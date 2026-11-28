@@ -1,30 +1,47 @@
-# 供应商与认证（P25）
+# 供应商与认证
 
-Provider 描述模型来源与可用认证方法；Auth 描述 **Pi 确认的本地状态**。
+本文描述认证 owner 与公开合同，不是验收通过声明。2026-11-28 重构的冻结源码参考见
+[源码对照](provider-auth-rebuild-reference.md)，当前证据和未验证范围见
+[重构验收材料](provider-auth-rebuild-acceptance.md)；后者完成前不得沿用历史 P25 通过结论。
+
+Provider 描述模型来源与公开认证方法；Auth 描述 **Pi 确认的本地状态**。
 「已连接（本机凭据）」只表示 Pi 确认保存了 OAuth 登录，不证明远端账户仍有效，
 也不证明下一次模型请求一定成功。API Key 配置证据同样不等于账户认证成功。
-未知字段保持 `null`，界面显示「未知（无法确认）」。
+未知字段保持 `null`，界面显示「未知（无法确认）」。Pi SDK/AuthStorage 是 OAuth 协议和
+原生凭据事实的唯一 owner；GUI 不另建 OAuth secret store、账户凭据缓存或第二认证 controller。
 
 ## 原生入口与身份
 
-本机 Pi 1.0.0 的公开 `ModelRuntime` 提供 `getProviders`、`listCredentials`、
-`checkAuth`、`login`、`logout`。聊天 RPC 没有 login/logout 命令；GUI 不模拟它们。
+公开 `ModelRuntime` 入口包括 `getProviders`、`listCredentials`、`checkAuth`、
+`login`、`logout`；2026-11-28 的只读 SDK 调查核对的是已安装 Pi 1.6.0，不再以旧文档的
+Pi 1.0.0 作为当前版本事实。聊天 RPC 没有 login/logout 命令；GUI 不模拟它们。
 `server/provider-auth-sdk.js` 只从主聊天 Pi 已证明的 launch identity 解析同一安装包
-根公开 export，再由隔离 worker 调用 SDK。没有公开 API 时降级为官方交互式
-`pi` 的 `/login <provider>`、`/logout` 说明，不读取 `auth.json` 原文。
+根公开 export，再由隔离 worker 调用 SDK。没有合格公开 API 时降级为官方交互式
+`pi` 的 `/login <provider>`、`/logout` 说明；普通 renderer 和 HTTP 不读取 `auth.json` 原文。
+方法存在不代表所有版本的凭据写入、存储资格或 Runtime 同步均已合格；这些门控分别核验。
 
-方法来自 Pi descriptor。`openai` 支持 ChatGPT 订阅 OAuth 和 API Key；
-`openai-codex` 保留为 legacy OAuth 入口。GUI 不复制 OAuth 协议常量，
-callback、PKCE、凭据保存和 token refresh 均归 Pi 管理。
+OAuth 登录资格来自当前 Runtime descriptor 实际公开的 `auth.oauth` 方法及其 `canLogin`，
+不是由供应商名称、存储槽、metadata marker 或 `isSubscription` 推断。`isSubscription`
+仅作分类：`true` 为 subscription，`false` 为 oauth-account，缺失/未知保持 oauth 中性分类；
+API-key-only provider 不生成 OAuth tile。mixed provider 保留原 API-key 配置 tile，同时独立呈现
+Runtime OAuth tile。API-key 与 OAuth 是两个方法入口，不合并成一种认证事实。
+入口资格看当前管理快照的 SDK 能力以及**目标 provider**实际公开的 OAuth method 和 `canLogin`；目录顶层 `readbackFresh:false` 若仅因其他 runtime-only provider 的凭据状态未知，不得遮蔽已明确的目标登录方法。此分离只允许开始目标登录，不产生任何凭据/成功事实：本地凭据仍须严格 fresh read，登录/退出终态仍须经目标槽位的独立回读确认。
+
+GUI 不复制 OAuth 协议常量，callback、PKCE、凭据保存和 token refresh 均归 Pi 管理。
+Pi 原生凭据是每个 provider 的单槽，不是 GUI 自建的多账户数据库；账户身份只用 `providerId`，
+不从凭据推测 email、账户名、套餐或远端有效期。`checkAuth` 的 OAuth 本地结果及
+`status:'connected'` 不证明远端验证成功，GUI 不主动声明 `remoteVerified:true`。
 
 ## 用户级认证流程
 
-`server/provider-auth.js` 维护单个用户级 flow，独立于项目与 Composer 模型代次。
-快照为 `{ok, capability, providers, flow, sync}`；descriptor 只包含白名单元数据、
-本地凭据三值、方法与模型摘要。flow 带 `id`、`generation`、`revision`，
-交互另带 prompt ID，旧回复不能应答新步骤。
+`server/provider-auth.js` 是唯一用户级 flow owner，独立于项目与 Composer 模型代次。
+快照为 `{ok, capability, providers, flow, sync, readbackFresh}`；`readbackFresh` 是显式 boolean。
+descriptor 只包含白名单元数据、本地凭据三值、方法与模型摘要。flow 带 `id`、`generation`、
+`revision`，交互另带 prompt ID，旧回复不能应答新步骤。
 
-`GET /api/provider-auth` 刷新快照。POST 子路由为：
+`GET /api/provider-auth` 刷新快照。该路由及其五个 POST 都是 application scope，
+不依赖 Classic/Runtime owner；`public/api.js` 的认证 POST 使用 `applicationScoped:true`。
+这不豁免应用 token、Host、Origin 与本地访问控制。POST 子路由为：
 
 | 路由 | 请求字段 | 行为 |
 |---|---|---|
@@ -37,8 +54,41 @@ callback、PKCE、凭据保存和 token refresh 均归 Pi 管理。
 状态闭集为 `starting`、`waiting-browser`、`waiting-device-code`、`waiting-input`、
 `verifying`、`success`、`cancelled`、`failed`。URL、设备码、授权回复、方法选择、
 取消与超时都有明确阶段；错误和进度采用固定文案，不回显 SDK 原始消息。
-面板关闭仅卸载视图，重新打开仍能继续当前流程。SDK prompt 自行取消时，
-GUI 清除过期输入并等待 Pi 回调。
+
+新的目标化入口 `openProviderOAuthLogin` 只观察/操作指定 provider 的用户级 flow；
+发起新登录前读取现有快照，同 provider 的在飞流程可续接，不以重渲染再起登录。
+登录与退出共用 `oauth-session.js` 的单一前端 session/poller；账户 logout 不另建 modal 或第二套
+poller。独立 management GET 是退出终态的一次性核验，不是另一个 flow owner。
+关闭按钮、Escape、遮罩与显式取消共用取消和回读路径；不能把取消未确认写成成功关闭。
+`oauth-session.dispose()` 只卸载观察，不表示底层认证已经取消。旧通用认证面板的卸载语义
+不能套用到新 OAuth 对话框。SDK prompt 自行取消时，GUI 清除相应旧输入并等待 Pi 回调。
+
+前端核对 `providerId/operation/flowId/generation/revision/promptId`，拒绝旧流程、旧问题及
+倒序快照；普通 renderer 不持有原生凭据或 API Key，只支持 `text/manual_code/select` 三种
+Pi OAuth 交互，不接受 `secret`。prompt 回答不是凭据存储，也不改变 Pi/AuthStorage owner。
+
+### 必须满足的 fresh-readback 成功资格
+
+1. `GET /api/provider-auth` 每次回传顶层 `readbackFresh`，且值必须是 boolean；只有 `=== true`
+   表示该次 SDK 认证状态读回可信。缺字段、`false`、HTTP/网络异常、超时或 unknown 都不新鲜。
+2. 后端 `login/logout` 只有在原生操作之后完成 fresh read 才能生成 `success`：login 要求目标 provider
+   同时满足 `authenticated === true`、`authType === 'oauth'`、`credentialStored === true`；logout 要求目标槽
+   `credentialStored === false`。SDK Promise resolve、POST 旧 terminal 或 operation 已结束都不够。
+3. `GET /api/provider-management` 也必须每次 fresh read；顶层 `readbackFresh` 与 `auth.readbackFresh`
+   必须同为严格 `true`。若 native 私有 inspector 失败，或 `present/type` 与 SDK 事实不一致，目标认证事实降为
+   unknown，且管理快照 freshness 变为 false。
+4. renderer 在终态之后必须另发独立 `/api/provider-auth` GET；只接受与本次
+   `providerId/operation/flowId/generation/revision` 精确匹配、仍是同一终态、`readbackFresh === true`
+   的结果，并核对目标槽：login 为 `true`，logout 为 `false`。缺失、false、异常、timeout、foreign、older、
+   contrary 或 unknown 结果一律不能触发 `onAuthenticated`。成功 POST 或历史 terminal success 不能替代这次 GET。
+5. 账户登出在上述终态核验之外，还必须再做一次独立 management GET，要求该快照顶层与 `auth.readbackFresh`
+   都严格为 `true`，且同一 `providerId` 的管理/auth 投影均确认 `credentialStored === false`；任一读回缺失、失败、
+   unknown 或仍显示已存均不报告登出成功。
+
+失败不代表 Pi 没有落盘：原生写入可能已提交而强制回读失败。后续新 GET 可以更新当前本地事实，
+但不得追认或改写已经 `failed/unconfirmed` 的旧 flow；重试仅可重读，不得因读回不确定而重放 login/logout。
+`onAuthenticated` 只用于经上述独立 auth GET 确认的 login success。`startProviderOAuthLogout` 复用同一个
+session 核心但没有登录 modal，也永不调用 `onAuthenticated`。实现与自动化结果不等于真实 GUI 或第三方 OAuth 验收。
 
 ## 凭据边界与聊天同步
 
@@ -55,23 +105,33 @@ SDK worker 的秘密隔离不改变 Pi 工具对继承环境的访问权限。
 
 token 与 SDK 返回凭据只存在私有 worker，worker stdout/stderr 丢弃，
 不进入 HTTP、SSE、DOM、诊断、日志或草稿。授权链接必须通过安全 URL 检查。
-秘密输入不进入 renderer；API Key 原文应在官方 Pi `/login` 配置，
-自定义模型配置只允许环境变量引用。既有磁盘密钥保留，但不回显。
+秘密输入不进入普通应用 renderer；API Key 可在官方 Pi `/login` 配置，或经能力与存储资格
+均成立的 Electron 专用受限输入窗进入既有私有凭据链路，不能通过普通 HTTP `/respond`
+传 Key。自定义模型配置的非秘密编辑仍可使用环境变量引用。既有磁盘密钥保留，但不回显；
+专用窗的暂存/写入资格不由 OAuth 可用性推导。
 
-登录、退出、取消或失败后都重新读 Pi 状态，不能凭 Promise 成功推断凭据已保存。
-随后安全重载聊天 Pi 并保留当前会话；任务正在运行时延迟到空闲后同步，
-同步失败提供重试。模型、当前选择与思考档位继续由聊天 RPC 回读，认证 adapter
-不替 Composer 选择模型。相同 launch identity 的项目切换或重启不重启认证；
-安装包身份变化使旧 flow 失效。
+登录、退出、取消或失败后都重新读 Pi 状态，不能凭 Promise 成功推断凭据已保存；
+freshness false/unknown 不代表未落盘，也不回滚 Pi 的原生写入。生产 `server.js` 注入的是
+`providerConfigSync.oauthSnapshot/retry/observe`，不是 `provider-auth-runtime.js` 中带重启的
+历史辅助实现。**认证后不强制重启 Pi、不终止会话，不自动 `set_model` 或修改当前模型、项目偏好、
+Pi 全局默认。**模型、当前选择与思考档位继续由聊天 RPC 回读，认证 adapter 不替 Composer
+选择模型。相同 launch identity 的项目切换或重启不重启认证；安装包身份变化使旧 flow 失效。
 
-Pi 更新、扩展安装或受控 CLI 已在进行时不启动新认证；认证在飞时也不允许开始
-更新或安装。聊天任务本身不阻止登录，认证后的重载等待任务空闲。
-同步期间暂时拒绝新的聊天命令，项目切换仍可进行；跨项目的同步结果会失效并重试。
-`PI_NO_SESSION` 或无法回读非空 `sessionFile` 时不自动重启，显示同步未确认，
-避免用 `--continue` 切到其它历史会话。API Key 远端有效性与 OAuth 远端有效性均未主动验证。
+生产配置同步是独立的只读 Runtime 核验：不会 restart、不会 `set_model`，也不会修复或改写当前模型。
+它核验已运行目标的 owner/epoch、launch 凭据指纹、sessionFile/文件身份、空闲状态及模型/思考档位
+前后稳定性。旧进程、忙碌或无合格 session 见证时保持 pending，稍后重试不等于热重载承诺。
+同步合同为 `idle/pending/syncing/applied/error`；认证快照将 `applied` 投影为 `synced`。
+同步 `error` 与认证 flow 的 `failed` 不同，认证 `success` 也不推出同步 `applied`。
+版本资格以同步实现的独立门控为准，不能由 SDK 方法存在放宽。
 
-退出只移除保存的凭据，环境变量或自定义配置仍可能提供认证。
-测试与离线视觉入口见 [testing.md](testing.md)。
+Pi 更新、扩展安装或受控 CLI 已在进行时不启动新认证；认证在飞时也不允许开始更新或安装。
+聊天任务本身不阻止登录，只读同步核验需等待目标空闲。API Key 与 OAuth 的远端有效性
+均未主动验证。
+
+退出只由 Pi 删除目标 provider 的原生凭据槽，不删除 models/config、GUI metadata、环境变量
+或其他 provider 的凭据，也不强制改变当前/默认模型；环境变量或自定义配置仍可能提供认证。
+GUI 内单飞不构成外部 CLI 并发 CAS：同 provider 外部凭据变化仍是需明示的残余竞争边界，
+不能通过 GUI 手写 auth 文件补锁。测试与离线视觉入口见 [testing.md](testing.md)。
 
 P25.2 的原生额度查询使用同一个私有 Auth worker。ModelRuntime 确认 Provider
 存在，worker 内获取凭据并调用已有 DeepSeek/OpenRouter adapter，仅规范化额度
@@ -100,10 +160,10 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 
 | 范围 | 文件 |
 |---|---|
-| 原生认证与回读 | `server/provider-auth-sdk.js`、`server/provider-auth.js`、`server/provider-auth-runtime.js` |
+| 原生认证与回读 | `server/provider-auth-sdk.js`、`server/provider-auth.js`；生产只读同步为 `server/provider-config-sync.js`，`server/provider-auth-runtime.js` 为历史/测试辅助 |
 | 后端接线与安全出口 | `server.js`、`server/router.js`、`server/providers.js`、`server/rpc-bridge.js` |
-| 前端 | `public/provider-auth.js`、`public/providers.js`、`public/api.js`、`public/usage.js`、`public/styles.css` |
-| 离线认证测试 | `tests/provider-auth.cjs`、`tests/provider-auth-runtime.cjs` |
+| 前端 | 目标化流程：`public/provider-management/oauth-session.js`、`oauth-login.js`、`oauth-login.css`；调用：`public/api.js`；旧入口与安全 URL：`public/provider-auth.js`；任务文案：`public/provider-auth-copy.js` |
+| 离线认证测试 | `tests/provider-auth.cjs`、`tests/provider-auth-runtime.cjs`、`tests/provider-oauth-session.cjs`、`tests/provider-oauth-login.cjs`；实测范围见本次验收，不由文件存在推定通过 |
 | 已有回归与视觉 | `tests/smoke.cjs`、`tests/models-api.cjs`、`tests/capability-install.cjs`、`tests/visual-harness.cjs`、`tests/cdp-shot.cjs` |
 | 测试入口 | `package.json` |
 | 文档 | `README.md`、`docs/architecture.md`、`docs/security.md`、`docs/testing.md`、`docs/provider-auth.md` |
