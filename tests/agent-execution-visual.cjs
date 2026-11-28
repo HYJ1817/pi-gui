@@ -855,14 +855,17 @@ if (!process.versions.electron) {
     await check('阶段 1：用量收进操作栏，Popover 展示真实字段', async () => {
       const f = await read(`(() => {
         const pop = document.querySelector('#messageUsagePopover');
-        const values = pop ? [...pop.querySelectorAll('.usage-pop-grid .usage-pop-value')].map(n => n.textContent) : [];
+        const values = pop ? [...pop.querySelectorAll('.usage-pop-value')].map(n => n.textContent) : [];
         return { hidden: pop?.hidden !== false, text: pop?.textContent || '', values,
-          sections: pop?.querySelectorAll('.usage-pop-response').length || 0,
+          total: pop?.querySelector('.usage-pop-total')?.textContent || '',
+          bar: pop?.querySelector('.usage-pop-bar')?.getAttribute('aria-label') || '',
+          responseSections: pop?.querySelectorAll('section').length || 0,
           oldEntry: document.querySelectorAll('.ui2-msg-meta, .ui2-runtime-usage').length };
       })()`);
       must(f.hidden === false, '用量 Popover 没有打开');
-      must(f.text.includes('Token 1,540') && f.values.includes('120 Token'), '用量没显示真实总量/推理：' + f.text);
-      must(f.values.includes('1,200 Token') && f.values.includes('800 Token'), '缺输入或缓存读取');
+      must(f.total === '1,540' && f.values.includes('120'), '用量没显示真实总量/推理：' + f.text);
+      must(f.values.includes('1,200') && f.values.includes('800'), '缺输入或缓存读取');
+      must(f.bar.includes('输入 1,200') && f.responseSections === 0, '缺比例条或仍保留逐响应分区');
       must(f.oldEntry === 0, '旧的 Token 页脚/明细入口仍然存在');
       return f;
     });

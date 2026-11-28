@@ -518,12 +518,23 @@ async function suite(send) {
   await expect('B · 长思考文本不产生容器横向滚动',
     `(() => { const b = document.getElementById('u2c-think-body');
       return b.scrollWidth <= b.clientWidth + 1; })()`);
-  await expect('B · 用量字段网格两列对齐且等宽数字',
-    `(() => { const grid = document.createElement('div'); grid.className = 'usage-pop-grid';
-      grid.innerHTML = '<span class="usage-pop-term">输入</span><b class="usage-pop-value">1,234 Token</b>';
-      document.getElementById('u2c-ab').append(grid);
-      const s = getComputedStyle(grid);
-      return s.display === 'grid' && s.fontVariantNumeric.includes('tabular'); })()`);
+  /* 用离线 usage 夹具走真实触发器/浮层入口，不手拼已删除的用量网格。 */
+  await evalJs(`(async () => {
+    const { createUsageButton } = await import('/ui/usage-action.js');
+    const button = createUsageButton([{ usage: { input: 1234, output: 66, totalTokens: 1300 } }]);
+    document.querySelector('#u2c-ab .message-usage').replaceWith(button);
+    button.click();
+  })()`);
+  await expect('B · 真实用量浮层字段网格两列对齐且等宽数字（离线夹具）',
+    `(() => { const pop = document.querySelector('#messageUsagePopover');
+      const grid = pop?.querySelector('.usage-pop-breakdown');
+      const value = grid?.querySelector('.usage-pop-value[data-kind="input"]');
+      if (!pop || pop.hidden || !grid || !value) return false;
+      const s = getComputedStyle(grid), v = getComputedStyle(value);
+      return s.display === 'grid' && s.gridTemplateColumns.split(' ').length === 2
+        && s.fontVariantNumeric.includes('tabular') && v.textAlign === 'end'
+        && value.textContent === '1,234'; })()`);
+  await evalJs(`(async () => (await import('/ui/usage-popover.js')).closeUsagePopover())()`);
   await expect('B · .ui2-runtime-tools 每项一行（flex 纵排）',
     `getComputedStyle(document.querySelector('#u2c-ab .ui2-runtime-tools')).flexDirection === 'column'`);
   await expect('B · .ui2-runtime-tool[data-state=running] = run 色',

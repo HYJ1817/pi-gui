@@ -173,10 +173,12 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   bUsage.click();
   const bUsagePop = d.querySelector('#messageUsagePopover');
   assert.equal(bUsagePop.hidden, false);
-  assert.equal(bUsagePop.querySelectorAll('.usage-pop-response').length, 2,
-    'both recorded rows stay reachable without duplicates');
-  assert.match(bUsagePop.textContent, /first-model/);
-  assert.match(bUsagePop.textContent, /final-model/);
+  assert.equal(bUsagePop.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0,
+    'history popover aggregates records without response/model rows');
+  assert.equal(bUsagePop.querySelector('.usage-pop-value[data-kind="output"]')?.textContent, '6',
+    'both recorded responses contribute to the cumulative output');
+  assert.equal(bUsagePop.querySelector('.usage-pop-total'), null,
+    'neither response reported totalTokens, so history does not invent a hero');
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   requests.get('A').resolve(packet(a));
   assert.equal(await readingA, false);
@@ -199,7 +201,7 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   output.scrollTop = 610;
   view.show(b.conversationId);
   assert.equal(d.querySelector('#messageUsagePopover').hidden, true,
-    'switching conversations closes the usage detail of the previous one');
+    'switching conversations closes the previous usage popover');
   view.show(a.conversationId);
   assert.equal(output.scrollTop, 610, 'returning to the same read-only history preserves the resulting reading position');
   const reopeningA = view.openHistory(locator(a), { messageId: 'A-answer' });
@@ -211,9 +213,9 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   assert.ok(rebuiltUsage, 'rebuilding the same native cut keeps its usage action');
   rebuiltUsage.click();
   const rebuiltPop = d.querySelector('#messageUsagePopover');
-  assert.equal(rebuiltPop.querySelector('.usage-pop-grid [data-kind="totalTokens"]')?.textContent, '4 Token',
-    'rebuilt verified history still carries the recorded usage row');
-  assert.match(rebuiltPop.textContent, /history-model/);
+  assert.equal(rebuiltPop.querySelector('.usage-pop-total')?.textContent, '4',
+    'rebuilt verified history still carries its cumulative usage');
+  assert.equal(rebuiltPop.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0);
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
   const readingC = view.openHistory(locator(c), { messageId: 'C-progress' });

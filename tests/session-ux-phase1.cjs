@@ -175,7 +175,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     ok('运行中的组耗时按当前时间推进', /0\.[5-7]s/.test(runningGroup.querySelector('.tl-group-time')?.textContent || ''));
   }
 
-  console.log('单条消息 Token 用量入口');
+  console.log('本轮累计 Token 用量入口');
   {
     const closeUsage = () => d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     M.rebuildFromMessages([{ role: 'user', content: [text('q')] },
@@ -187,11 +187,12 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     button.click();
     const pop = d.querySelector('#messageUsagePopover');
     equal(pop.hidden, false, '点击打开用量弹层');
-    equal(pop.querySelector('.usage-pop-total')?.textContent, 'Token 14', '摘要只放总量');
-    equal(pop.querySelector('.usage-pop-grid [data-kind="input"]')?.textContent, '11 Token', '输入字段保持不变');
-    equal(pop.querySelector('.usage-pop-grid [data-kind="reasoning"]')?.textContent, '0 Token', '推理 0 仍是真实值');
-    ok('推理标注含在输出中', pop.textContent.includes('推理（含在输出中）'));
-    equal(pop.querySelectorAll('.usage-pop-grid [data-kind]').length, 4, '完整字段都在弹层里');
+    equal(pop.querySelector('.usage-pop-total')?.textContent, '14', '醒目总量只显示数值');
+    equal(pop.querySelector('.usage-pop-unit')?.textContent, 'Token', '总量单位使用次级文字');
+    equal(pop.querySelector('.usage-pop-value[data-kind="input"]')?.textContent, '11', '输入显示真实累计值');
+    equal(pop.querySelector('.usage-pop-extras [data-kind="reasoning"]')?.textContent, '0', '真实推理零值保留');
+    ok('推理标注为总量中的子项', pop.textContent.includes('其中推理'));
+    equal(pop.querySelectorAll('.usage-pop-breakdown .usage-pop-value[data-kind]').length, 2, '缺失缓存分项不补零');
     closeUsage();
 
     M.rebuildFromMessages([{ role: 'user', content: [text('q')] },
@@ -199,8 +200,10 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
         usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, reasoning: 0, totalTokens: 0 } }]);
     d.querySelector('#stream .message-usage')?.click();
     const zero = d.querySelector('#messageUsagePopover');
-    equal(zero.querySelectorAll('.usage-pop-grid [data-kind]').length, 7, '七个真实 0 字段全部保留');
-    equal(zero.querySelector('.usage-pop-total')?.textContent, 'Token 0', '0 不被省略');
+    equal(zero.querySelectorAll('.usage-pop-breakdown .usage-pop-value[data-kind]').length, 3, '输入、输出与缓存读取真实零值保留');
+    equal(zero.querySelectorAll('.usage-pop-swatch').length, 3, '零缓存写入不显示图例行');
+    equal(zero.querySelector('.usage-pop-total')?.textContent, '0', '0 不被省略');
+    equal(zero.querySelectorAll('.usage-pop-segment').length, 0, '零值不绘制比例条区段');
     closeUsage();
 
     M.rebuildFromMessages([{ role: 'user', content: [text('q')] },

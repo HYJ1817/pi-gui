@@ -1,7 +1,7 @@
 /* 会话过程 UI/UX 第三阶段（P3）定向行为测试。
  *
  * 覆盖：
- * 1. Token 摘要/明细在 Classic、Runtime 实时与历史中的字段名、格式和 0/缺失语义；
+ * 1. 用量字段在 Classic、Runtime 实时与历史中的整轮汇总、比例、格式和 0/缺失语义；
  * 2. 历史 usage 白名单投影（timelineFromMessages / cloneBlock / blockChars / 服务端读取）；
  * 3. 工具组状态计数、并行组耗时、缺失时间戳与用户折叠优先级；
  * 4. 任务列表折叠摘要（真实完成数、当前 in_progress 标题、stalled 文案）；
@@ -64,6 +64,8 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const RD = await import(url('runtime-display.js'));
   const RS = await import(url('runtime-state.js'));
   const RTC = await import(url('runtime-conversation.js'));
+  const UA = await import(url('ui/usage-action.js'));
+  const UP = await import(url('ui/usage-popover.js'));
   const V = await import(url('tool-view.js'));
   const TM = await import(url('tool-model.js'));
   const PV = await import(url('plan-view.js'));
@@ -329,14 +331,43 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
       return d.querySelector('#messageUsagePopover');
     };
     const closeUsage = () => d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    /* 第一个网格是整轮汇总；逐响应网格排在它后面。 */
-    const popValue = (pop, kind) => pop?.querySelector('.usage-pop-grid')
-      ?.querySelector(`[data-kind="${kind}"]`)?.textContent || '';
+    const popValue = (pop, kind) => pop?.querySelector(`.usage-pop-content [data-kind="${kind}"].usage-pop-value, .usage-pop-content [data-kind="${kind}"].usage-pop-total`)
+      ?.textContent || '';
     let sequence = 0;
     const frame = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner('R'),
       eventSequence: ++sequence, event });
     frame({ type: 'agent_start' });
     frame({ type: 'message_start', message: { role: 'user', content: [text('live q')] } });
+    frame({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    frame({ type: 'message_update', usage: { ...usage, input: 5, output: 2, totalTokens: 7 },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'live' } });
+    await tick();
+    const streamingButton = usageButtonIn(host);
+    const streamingPop = openUsage(streamingButton);
+    equal(streamingPop?.hidden, false, '真实流式帧生成的用量入口可打开');
+    equal(popValue(streamingPop, 'totalTokens'), '7', '首帧只显示 Pi 当前上报的总量');
+    const popStructure = pop => ({
+      hero: pop?.querySelectorAll('.usage-pop-hero').length,
+      bar: pop?.querySelectorAll('.usage-pop-bar').length,
+      breakdown: pop?.querySelectorAll('.usage-pop-breakdown').length,
+      rows: pop?.querySelectorAll('.usage-pop-breakdown .usage-pop-value').length,
+      sections: pop?.querySelectorAll('section').length,
+      blocks: pop?.querySelector('.usage-pop-content')?.childElementCount,
+    });
+    const streamingStructure = popStructure(streamingPop);
+    deep([streamingStructure.hero, streamingStructure.bar, streamingStructure.breakdown,
+      streamingStructure.rows, streamingStructure.sections], [1, 1, 1, 4, 0],
+    '流式累计视图只有一个总量、一条比例条和一组分项');
+    frame({ type: 'message_update', usage,
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' a' } });
+    await tick();
+    equal(usageButtonIn(host), streamingButton, '后续真实帧复用同一用量触发器');
+    equal(streamingPop?.hidden, false, '后续真实帧不会关闭已打开的浮层');
+    equal(popValue(streamingPop, 'totalTokens'), '21', '后续真实帧自动刷新已打开浮层的累计 Token');
+    equal(popValue(streamingPop, 'input'), '11', '后续真实帧自动刷新分项，不依赖手动调用更新函数');
+    deep(popStructure(streamingPop), streamingStructure,
+      '帧更新不追加内容分区或行；实际高度由 Chromium 截图验收');
+    closeUsage();
     frame({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage, content: [text('live a')] } });
     await tick();
     const liveButton = usageButtonIn(host.querySelector('.rtc-output .rtc-timeline-message[data-role="assistant"]'));
@@ -346,14 +377,132 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     equal(liveButton?.title, '', '不再叠加原生 title tooltip');
     const livePop = openUsage(liveButton);
     equal(livePop?.hidden, false, '点击浮出轻量用量弹层');
+    equal(livePop?.getAttribute('role'), 'dialog', '用量浮层保留 dialog 角色');
+    equal(livePop?.getAttribute('aria-label'), livePop?.querySelector('.usage-pop-head > span')?.textContent,
+      '浮层可访问名称与可见标题一致');
+    equal(livePop?.querySelector('.usage-pop-bar')?.getAttribute('role'), 'img', '比例条具有图像语义');
+    equal(livePop?.hasAttribute('aria-live') || Boolean(livePop?.querySelector('[aria-live]')), false,
+      '流式刷新不逐 token 播报');
     equal(livePop?.querySelector('.usage-pop-head > span')?.textContent, '本轮用量');
-    equal(popValue(livePop, 'input'), '11 Token');
-    equal(popValue(livePop, 'output'), '7 Token');
-    equal(popValue(livePop, 'reasoning'), '4 Token');
-    equal(popValue(livePop, 'totalTokens'), '21 Token');
-    ok('推理仍标注为含在输出中', livePop?.textContent.includes('推理（含在输出中）'));
-    ok('实时摘要带整轮 Token 总量', livePop?.textContent.includes('Token 21'));
+    equal(popValue(livePop, 'input'), '11');
+    equal(popValue(livePop, 'output'), '7');
+    equal(popValue(livePop, 'reasoning'), '4');
+    equal(popValue(livePop, 'totalTokens'), '21');
+    equal(livePop?.querySelector('.usage-pop-unit')?.textContent, 'Token');
+    equal(livePop?.querySelector('.usage-pop-head > span:first-child')?.textContent, '本轮用量');
+    ok('推理显示为总量中的子项', livePop?.textContent.includes('其中推理'));
+    const liveSegments = [...(livePop?.querySelectorAll('.usage-pop-segment') || [])];
+    deep(liveSegments.map(node => node.dataset.kind), ['input', 'output', 'cacheRead', 'cacheWrite'], '比例条只按四类分项绘制，忽略推理和 cacheWrite1h');
+    equal(liveSegments[0]?.style.flexBasis, (11 / 23 * 100) + '%', '输入比例来自整轮真实分项');
+    ok('比例条可访问名称包含字段数值与占比', livePop?.querySelector('.usage-pop-bar')?.getAttribute('aria-label').includes('输入 11，47.83%'));
+    equal(livePop?.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0, '不再生成单次响应或模型明细');
+    UA.updateUsageButton(liveButton, [{ usage: { input: 20, output: 8, cacheRead: 2, totalTokens: 30 } }], {
+      label: '本轮用量', timing: { durationMs: 145000, evidence: 'observed' },
+    });
+    equal(popValue(livePop, 'totalTokens'), '30', '浮层已打开时更新累计 Token');
+    equal(popValue(livePop, 'input'), '20', '浮层已打开时刷新分项与比例数据');
+    equal(livePop?.querySelector('.usage-pop-time')?.textContent, '2 分 25 秒', '耗时显示在标题行右侧');
     closeUsage();
+
+    const zeroButton = UA.createUsageButton([{ usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0 } }]);
+    d.body.append(zeroButton);
+    const zeroPop = openUsage(zeroButton);
+    equal(popValue(zeroPop, 'totalTokens'), '0', '真实零总量保留');
+    equal(zeroPop?.querySelectorAll('.usage-pop-segment').length, 0, '全零不绘制比例条区段');
+    equal(zeroPop?.querySelectorAll('.usage-pop-swatch').length, 3, '零缓存写入不额外显示');
+    closeUsage();
+    zeroButton.remove();
+
+    const missingButton = UA.createUsageButton([{ usage: { output: 3 } }]);
+    d.body.append(missingButton);
+    const missingPop = openUsage(missingButton);
+    equal(popValue(missingPop, 'totalTokens'), '', '缺失总计不根据部分分类虚构');
+    equal(missingPop?.querySelectorAll('.usage-pop-breakdown [data-kind="input"]').length, 0,
+      '缺失分类不补零');
+    closeUsage();
+    missingButton.remove();
+
+    const disjointButton = UA.createUsageButton([{ usage: { output: 7 } }, { usage: { input: 9 } }]);
+    d.body.append(disjointButton);
+    const disjointPop = openUsage(disjointButton);
+    equal(popValue(disjointPop, 'output'), '', '字段无交集时不把首条输出冒充整轮汇总');
+    equal(popValue(disjointPop, 'input'), '', '字段无交集时不拼接不同记录冒充完整汇总');
+    equal(disjointPop?.querySelector('.usage-pop-hero'), null, '字段无交集时仍不虚构总量');
+    closeUsage();
+    disjointButton.remove();
+
+    const noSharedRecords = [
+      { usage: { totalTokens: 10, output: 2 } },
+      { usage: { input: 50, costTotal: 0.003 } },
+    ];
+    const noSharedButton = UA.createUsageButton(noSharedRecords, {
+      label: '本轮用量', timing: { durationMs: 145000, evidence: 'observed' },
+    });
+    d.body.append(noSharedButton);
+    const noSharedPop = openUsage(noSharedButton);
+    equal(noSharedPop?.hidden, false, '没有公共字段时仍可打开浮层读取数据状态');
+    equal(noSharedPop?.querySelector('.usage-pop-head > span')?.textContent, '本轮用量', '没有公共字段时保留标题');
+    equal(noSharedPop?.querySelector('.usage-pop-time')?.textContent, '2 分 25 秒', '没有公共字段时保留真实耗时');
+    equal(noSharedPop?.querySelector('.usage-pop-total'), null, '没有公共字段时不把首条 totalTokens 当作整轮总量');
+    equal(noSharedPop?.querySelector('.usage-pop-hero'), null, '没有公共字段时不生成大数字区域');
+    equal(noSharedPop?.querySelector('.usage-pop-bar'), null, '没有公共字段时不生成比例条');
+    equal(noSharedPop?.querySelector('.usage-pop-value'), null, '没有公共字段时不展示任何单条记录数值');
+    equal(noSharedPop?.querySelector('.usage-pop-breakdown'), null, '没有公共字段时不生成分项区域');
+    equal(noSharedPop?.querySelector('.usage-pop-extras'), null, '没有公共字段时不生成成本或推理区域');
+    equal(noSharedPop?.querySelectorAll('.usage-pop-note').length, 1, '没有公共字段时仅显示一条数据状态说明');
+    equal(noSharedPop?.querySelector('.usage-pop-note')?.textContent, '本轮记录缺少可汇总字段', '没有公共字段时准确说明不能汇总');
+    closeUsage();
+    noSharedButton.remove();
+
+    const sharedRecords = [
+      { usage: { input: 4, output: 2, totalTokens: 10 } },
+      { usage: { output: 5 } },
+    ];
+    const sharedButton = UA.createUsageButton(sharedRecords);
+    d.body.append(sharedButton);
+    const sharedPop = openUsage(sharedButton);
+    equal(sharedPop?.hidden, false, '仅有部分公共字段时仍可打开浮层');
+    equal(sharedPop?.querySelector('.usage-pop-total'), null, '总量不在交集时不从首条补 totalTokens');
+    equal(sharedPop?.querySelector('.usage-pop-hero'), null, '总量不在交集时不生成大数字区域');
+    deep([...(sharedPop?.querySelectorAll('.usage-pop-breakdown .usage-pop-value') || [])]
+      .map(node => [node.dataset.kind, node.textContent]), [['output', '7']], '分项只展示真实交集的输出合计 7');
+    equal(sharedPop?.querySelector('.usage-pop-value[data-kind="input"]'), null, '输入不在交集时不从首条补 input');
+    equal(sharedPop?.querySelector('.usage-pop-value[data-kind="cost"]'), null, '没有公共成本时不生成成本行');
+    equal(sharedPop?.querySelector('.usage-pop-value[data-kind="reasoning"]'), null, '没有公共推理时不生成推理行');
+    equal(sharedPop?.querySelector('.usage-pop-extras'), null, '没有公共成本或推理时不生成额外区域');
+    equal(sharedPop?.querySelector('.usage-pop-note'), null, '有真实交集时不显示无法汇总状态');
+    const sharedSegments = [...(sharedPop?.querySelectorAll('.usage-pop-segment') || [])];
+    deep(sharedSegments.map(node => node.dataset.kind), ['output'], '比例条只有一个真实 output 区段');
+    equal(sharedSegments[0]?.style.flexBasis, '100%', '唯一的公共 output 区段占比为 100%');
+    equal(sharedPop?.querySelector('.usage-pop-bar')?.getAttribute('aria-label'), 'Token 占比：输出 7，100%', '比例条名称只包含真实交集与占比');
+    closeUsage();
+    sharedButton.remove();
+
+    const detachedButton = UA.createUsageButton(sharedRecords);
+    d.body.append(detachedButton);
+    const detachedPop = openUsage(detachedButton);
+    equal(detachedPop?.hidden, false, '移除触发器前浮层已打开');
+    equal(detachedButton.getAttribute('aria-expanded'), 'true', '移除触发器前展开状态为 true');
+    UP.updateUsagePopover(d.createElement('button'), sharedRecords);
+    equal(detachedPop?.hidden, false, '非当前 anchor 的刷新不关闭已打开浮层');
+    detachedButton.remove();
+    UP.updateUsagePopover(detachedButton, sharedRecords);
+    equal(detachedPop?.hidden, true, '刷新已离开文档的当前触发器时直接关闭浮层');
+    equal(detachedButton.getAttribute('aria-expanded'), 'false', '触发器移除后关闭仍复位 aria-expanded');
+    equal(detachedPop?.childElementCount, 0, '触发器移除后关闭会清空旧内容而非继续刷新');
+    UP.updateUsagePopover(detachedButton, sharedRecords);
+    equal(detachedPop?.hidden, true, '浮层已关闭时刷新不会重新打开');
+
+    const tinyButton = UA.createUsageButton([{ usage: {
+      input: Number.MAX_SAFE_INTEGER - 3, output: 1, cacheRead: 1, cacheWrite: 1,
+      totalTokens: Number.MAX_SAFE_INTEGER,
+    } }]);
+    d.body.append(tinyButton);
+    const tinyPop = openUsage(tinyButton);
+    equal(tinyPop?.querySelectorAll('.usage-pop-segment').length, 4, '极小非零分项仍绘制区段');
+    ok('极小非零占比不舍入成 0%', tinyPop?.querySelector('.usage-pop-bar')?.getAttribute('aria-label').includes('输出 1，<0.01%'));
+    closeUsage();
+    tinyButton.remove();
 
     view.show('HIST');
     await tick();
@@ -365,15 +514,12 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
       '同一回合的 Thinking 与正文用量合成一个入口');
     const historyPop = openUsage(historyButton);
     equal(historyPop?.querySelector('.usage-pop-head > span')?.textContent, '本轮用量');
-    equal(popValue(historyPop, 'input'), '12 Token', '整轮汇总只累加每条响应都有的字段');
-    equal(popValue(historyPop, 'output'), '9 Token');
-    equal(popValue(historyPop, 'totalTokens'), '24 Token');
+    equal(popValue(historyPop, 'input'), '12', '整轮汇总只累加每条响应都有的字段');
+    equal(popValue(historyPop, 'output'), '9');
+    equal(popValue(historyPop, 'totalTokens'), '24');
     equal(popValue(historyPop, 'reasoning'), '', '缺失字段不伪造，推理仅在第 2 条响应里出现');
-    const historySections = historyPop?.querySelectorAll('.usage-pop-response') || [];
-    equal(historySections.length, 2, '逐响应明细保留两条真实记录');
-    equal(historySections[0]?.querySelector('[data-kind="totalTokens"]')?.textContent, '3 Token');
-    equal(historySections[1]?.querySelector('[data-kind="totalTokens"]')?.textContent, '21 Token');
-    equal(historySections[1]?.querySelector('[data-kind="reasoning"]')?.textContent, '4 Token');
+    equal(historyPop?.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0,
+      '历史回合只显示累计值，不按响应或模型增高');
     closeUsage();
     ok('历史提示说明用量可用', host.querySelector('.rtc-state').textContent.includes('正文与用量'));
 
@@ -393,7 +539,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
       && host.querySelectorAll('.rtc-output .message-usage').length === 1);
     ok('思考折叠时用量入口仍在折叠列表之外', thinkingBar?.closest('.conversation-work-list') === null);
     const thinkingPop = openUsage(usageButtonIn(thinkingBar));
-    equal(popValue(thinkingPop, 'totalTokens'), '3 Token');
+    equal(popValue(thinkingPop, 'totalTokens'), '3');
     equal(popValue(thinkingPop, 'reasoning'), '', 'Thinking 记录没有的字段不补 0');
     closeUsage();
 
@@ -413,8 +559,8 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     const planButton = usageButtonIn(planBar);
     ok('plan-only 历史显示真实 usage', Boolean(planButton));
     const planPop = openUsage(planButton);
-    equal(popValue(planPop, 'totalTokens'), '21 Token');
-    equal(popValue(planPop, 'reasoning'), '4 Token');
+    equal(popValue(planPop, 'totalTokens'), '21');
+    equal(popValue(planPop, 'reasoning'), '4');
     equal(popValue(planPop, 'cost'), '0.0123', 'Pi 已算好的成本仍可达');
     closeUsage();
     equal(host.querySelectorAll('.rtc-output .message-usage').length, 1,
@@ -463,12 +609,15 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     ok('两条真实 usage 合成一个整轮入口', Boolean(steerButton)
       && host.querySelectorAll('.rtc-output .message-usage').length === 1);
     const steerPop = openUsage(steerButton);
-    const steerSections = steerPop?.querySelectorAll('.usage-pop-response') || [];
-    equal(steerSections.length, 2, '逐响应明细保留两条真实 usage');
-    equal(steerSections[0]?.querySelector('[data-kind="totalTokens"]')?.textContent, '12 Token');
-    equal(steerSections[1]?.querySelector('[data-kind="totalTokens"]')?.textContent, '23 Token',
-      '两条 usage 数值不同且没有被覆盖');
-    equal(popValue(steerPop, 'totalTokens'), '35 Token', '整轮汇总等于两条真实记录之和');
+    equal(steerPop?.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0,
+      '多次调用不追加逐响应或模型分区');
+    deep([steerPop?.querySelectorAll('.usage-pop-hero').length,
+      steerPop?.querySelectorAll('.usage-pop-bar').length,
+      steerPop?.querySelectorAll('.usage-pop-breakdown').length], [1, 1, 1],
+    '多次记录仍只有一个总量、一条比例条和一组分项');
+    equal(popValue(steerPop, 'input'), '30', '整轮输入汇总两条真实记录');
+    equal(popValue(steerPop, 'output'), '5', '整轮输出汇总两条真实记录');
+    equal(popValue(steerPop, 'totalTokens'), '35', '整轮汇总等于两条真实记录之和');
     closeUsage();
     equal(host.querySelectorAll('.rtc-output .rtc-timeline-message[data-role="assistant"]').length, 0,
       '同一 turnId 的 plan-only 历史仍不伪造正文');

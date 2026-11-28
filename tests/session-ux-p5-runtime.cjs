@@ -110,11 +110,10 @@ test('Runtime groups only its current owned live evidence and preserves the orig
   assert.equal(view.element.querySelector('.ui2-runtime-usage'), null, 'no old bottom usage strip');
   provisionalButton.click();
   const provisionalPop = d.querySelector('#messageUsagePopover');
-  assert.match(provisionalPop.textContent, /流式中/);
-  const provisionalGrid = provisionalPop.querySelector('.usage-pop-grid');
-  assert.equal(provisionalGrid.querySelector('[data-kind="totalTokens"]'), null,
-    'streaming value is the current real projection, not an invented total');
-  assert.equal(provisionalGrid.querySelector('[data-kind="output"]')?.textContent, '7 Token',
+  const provisionalGrid = provisionalPop.querySelector('.usage-pop-breakdown');
+  assert.equal(provisionalPop.querySelector('.usage-pop-total'), null,
+    'streaming projection does not invent a total that Pi has not reported');
+  assert.equal(provisionalGrid.querySelector('.usage-pop-value[data-kind="output"]')?.textContent, '7',
     'verified responses and the current streaming usage are both real and not double counted');
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   emit(end(final));
@@ -142,10 +141,9 @@ test('Runtime groups only its current owned live evidence and preserves the orig
   settledButton.click();
   const settledPop = d.querySelector('#messageUsagePopover');
   assert.doesNotMatch(settledPop.textContent, /流式中/);
-  assert.match(settledPop.textContent, /model-b/);
-  assert.equal(settledPop.querySelectorAll('.usage-pop-response').length, 3,
-    'each verified response keeps its own detail');
-  assert.equal(settledPop.querySelector('.usage-pop-grid [data-kind="totalTokens"]')?.textContent, '9 Token',
+  assert.equal(settledPop.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0,
+    'settled turn shows only cumulative values, with no response/model details');
+  assert.equal(settledPop.querySelector('.usage-pop-total')?.textContent, '9',
     'whole-turn total comes from verified recorded rows');
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   assert.equal(turn.querySelectorAll('.message-regenerate').length, 1);
