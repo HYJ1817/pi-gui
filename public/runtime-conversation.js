@@ -1379,8 +1379,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   /* ---------- 用量动作 ----------
    * 用量只作为助手动作条上的一个统计入口。原生 block 的 usage 先按真实
-   * turn 边界聚合；P5 已验证回合随后用 turn.usage 覆盖为整轮记录，并保留
-   * 逐响应明细。没有真实数字时不创建按钮。 */
+   * turn 边界聚合；P5 已验证回合随后用 turn.usage 覆盖为整轮记录。
+   * 没有真实数字时不创建按钮。 */
   function usageTimingOf(owner) {
     const startedAt = Number(owner?.dataset?.turnStartAt);
     const endedAt = Number(owner?.dataset?.turnEndedAt);
@@ -1502,10 +1502,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!node) return;
     const ownerNode = owner ? view.timeline.nodes.get(owner.id)?.node || null : null;
     applyTurnUsage(node, [{ usage: recorded }], {
-      label: owner ? '本轮用量' : '本条助手消息用量',
+      label: '本轮用量',
       timing: usageTimingOf(ownerNode),
       status: ownerNode?.dataset?.turnStatus || '',
-      partial: currentUsage.source === 'message_update',
     });
   }
 
@@ -1514,8 +1513,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     for (const row of Array.isArray(turn?.usage) ? turn.usage : []) {
       const recorded = usageProjection(row?.recorded);
       if (!recorded) continue;
-      const model = [row?.model?.provider, row?.model?.id].filter(Boolean).join(' / ');
-      records.push({ usage: recorded, responseId: row?.responseId || '', ...(model ? { model } : {}) });
+      records.push({ usage: recorded });
     }
     return records;
   }
@@ -1641,7 +1639,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     execution.update({ turn, group: turn.group, items: turn.items, input: rows[0].info.node,
       plan, progress, steers, answer, boundaries, workOrder, outcomes: execution.outcome ? [execution.outcome] : [] });
     /* Verified whole-turn usage replaces the per-block fallback on the closing
-     * assistant answer; per-response rows stay inside the popover. */
+     * assistant answer. */
     applyTurnUsage(answer.at(-1), verifiedUsageRecords(turn), verifiedUsageOptions(turn));
     return { key, node: execution.node };
   }
@@ -1737,17 +1735,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       execution.update({ turn, group, items, input: row.info.node, plan, progress,
         steers: steers.map(steer => steer.node), thinking, answer, outcomes, boundaries, workOrder });
       let records = verifiedUsageRecords(turn);
-      let partial = false;
-      /* 当前回复仍在流式时，把它真实上报的累计用量追加为一条部分记录，
-       * 并明确标注仍在累计；它替代不了已验证记录，也不补缺失字段。 */
+      /* 当前回复仍在流式时，把它真实上报的累计用量追加为一条部分记录；
+       * 它替代不了已验证记录，也不补缺失字段。 */
       if (end === rows.length) {
         const currentUsage = projection.usageOf(record.owner.conversationId);
         if (currentUsage?.source === 'message_update') {
           const recorded = usageProjection(currentUsage);
-          if (recorded) { records = [...records, { usage: recorded }]; partial = true; }
+          if (recorded) records = [...records, { usage: recorded }];
         }
       }
-      applyTurnUsage(answer.at(-1), records, { ...verifiedUsageOptions(turn), partial });
+      applyTurnUsage(answer.at(-1), records, verifiedUsageOptions(turn));
       nodes.push(execution.node);
       used.add(turn.id);
     }

@@ -4,7 +4,7 @@
 
 import { iconMarkup } from './icons.js';
 import { bindTooltip } from './tooltip.js';
-import { closeUsagePopover, toggleUsagePopover, usagePopoverVisible } from './usage-popover.js';
+import { closeUsagePopover, toggleUsagePopover, updateUsagePopover, usagePopoverVisible } from './usage-popover.js';
 
 function usable(records) {
   return (Array.isArray(records) ? records : []).filter(record => {
@@ -45,5 +45,6 @@ export function updateUsageButton(button, records, options = {}) {
   if (!target) return null;
   target._usageRecords = list;
   target._usageOptions = { ...options };
+  updateUsagePopover(target, list, target._usageOptions);
   return target;
 }

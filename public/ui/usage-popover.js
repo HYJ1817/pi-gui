@@ -1,133 +1,158 @@
-/* Lightweight usage popover owned by the assistant action bar.
+/* Lightweight turn-usage popover owned by the assistant action bar.
  *
  * It is fixed-positioned, so opening and closing never changes message height
  * or scroll position. It avoids viewport edges and the composer, closes on
- * outside pointer, Escape, Tab-away, resize or scroll, and only shows real Pi
- * usage fields. Reasoning is a subset of output and is labelled as such. */
+ * outside pointer, Escape, Tab-away, resize or scroll. It aggregates only shared
+ * Pi fields; records without shared fields show a data-status note. */
 
-import { USAGE_FIELDS, formatUsageNumber, mergeUsages, normalizeUsage, validCost } from '../message-meta.js';
-import { formatElapsed, elapsedOf } from './turn-fold.js';
+import { formatUsageNumber, mergeUsages, normalizeUsage, validCost } from '../message-meta.js';
+import { elapsedOf } from './turn-fold.js';
 import { hideTooltip } from './tooltip.js';
+
+const TOKEN_PARTS = [
+  ['input', '输入'],
+  ['output', '输出'],
+  ['cacheRead', '缓存读取'],
+  ['cacheWrite', '缓存写入'],
+];
 
 let pop = null;
 let anchor = null;
 
-function documentOf() {
-  return anchor?.ownerDocument || globalThis.document || null;
-}
-
 function recordList(records) {
-  return (Array.isArray(records) ? records : []).map(record => {
-    const usage = normalizeUsage(record?.usage ?? record);
-    if (!usage) return null;
-    return {
-      usage,
-      model: typeof record?.model === 'string' ? record.model : '',
-      responseId: typeof record?.responseId === 'string' ? record.responseId : '',
-    };
-  }).filter(Boolean);
+  return (Array.isArray(records) ? records : []).map(record => normalizeUsage(record?.usage ?? record)).filter(Boolean);
 }
 
-function addRows(grid, usage) {
-  for (const [key, label] of USAGE_FIELDS) {
-    if (!Number.isSafeInteger(usage[key]) || usage[key] < 0) continue;
-    const term = document.createElement('span');
-    term.className = 'usage-pop-term';
-    term.textContent = key === 'reasoning' ? label + '（含在输出中）' : label;
-    const value = document.createElement('b');
-    value.className = 'usage-pop-value';
-    value.dataset.kind = key;
-    value.textContent = formatUsageNumber(usage[key]) + ' Token';
-    grid.append(term, value);
-  }
-  const cost = validCost(usage);
-  if (cost !== null) {
-    const term = document.createElement('span');
-    term.className = 'usage-pop-term';
-    term.textContent = '预估成本';
-    const value = document.createElement('b');
-    value.className = 'usage-pop-value';
-    value.dataset.kind = 'cost';
-    value.textContent = cost.toFixed(4);
-    grid.append(term, value);
-  }
+function hasTokenValue(usage, key) {
+  return Number.isSafeInteger(usage?.[key]) && usage[key] >= 0;
 }
 
-function sectionTitle(document, text, sub = '') {
-  const head = document.createElement('div');
-  head.className = 'usage-pop-section-title';
-  const title = document.createElement('span');
-  title.textContent = text;
-  head.append(title);
-  if (sub) {
-    const model = document.createElement('span');
-    model.className = 'usage-pop-model';
-    model.textContent = sub;
-    head.append(model);
+function tokenParts(usage) {
+  return TOKEN_PARTS
+    .filter(([key]) => hasTokenValue(usage, key))
+    .map(([key, label]) => ({ key, label, value: usage[key] }));
+}
+
+function totalTokens(usage) {
+  return hasTokenValue(usage, 'totalTokens') ? usage.totalTokens : null;
+}
+
+function formatShare(value, total) {
+  const percent = value / total * 100;
+  if (percent > 0 && percent < 0.01) return '<0.01%';
+  return percent.toLocaleString('en-US', { maximumFractionDigits: 2 }) + '%';
+}
+
+function appendTokenBar(root, parts, total) {
+  if (!(total > 0) || !parts.some(part => part.value > 0)) return;
+  const bar = root.ownerDocument.createElement('div');
+  bar.className = 'usage-pop-bar';
+  bar.setAttribute('role', 'img');
+  bar.setAttribute('aria-label', 'Token 占比：' + parts
+    .filter(part => part.value > 0)
+    .map(part => `${part.label} ${formatUsageNumber(part.value)}，${formatShare(part.value, total)}`)
+    .join('；'));
+
+  for (const part of parts) {
+    if (part.value <= 0) continue;
+    const segment = root.ownerDocument.createElement('span');
+    segment.className = 'usage-pop-segment';
+    segment.dataset.kind = part.key;
+    segment.style.flexBasis = (part.value / total * 100) + '%';
+    bar.append(segment);
   }
-  return head;
+  root.append(bar);
+}
+
+function appendValueRow(grid, key, label, value, { swatch = false, token = false } = {}) {
+  const document = grid.ownerDocument;
+  const term = document.createElement('span');
+  term.className = swatch ? 'usage-pop-term usage-pop-token-term' : 'usage-pop-term';
+  if (swatch) {
+    const dot = document.createElement('span');
+    dot.className = 'usage-pop-swatch';
+    dot.dataset.kind = key;
+    dot.setAttribute('aria-hidden', 'true');
+    term.append(dot);
+  }
+  const name = document.createElement('span');
+  name.textContent = label;
+  term.append(name);
+
+  const number = document.createElement('b');
+  number.className = 'usage-pop-value';
+  number.dataset.kind = key;
+  number.textContent = token ? formatUsageNumber(value) : value;
+  grid.append(term, number);
 }
 
 function buildContent(document, records, options) {
   const list = recordList(records);
   if (!list.length) return null;
-  const merged = mergeUsages(list.map(record => record.usage));
+  const summary = list.length === 1 ? list[0] : mergeUsages(list);
   const root = document.createElement('div');
   root.className = 'usage-pop-content';
 
   const head = document.createElement('div');
   head.className = 'usage-pop-head';
   const title = document.createElement('span');
-  title.textContent = options.label || (list.length > 1 ? '本轮用量' : '本条助手消息用量');
+  title.textContent = options.label || '本轮用量';
   head.append(title);
-  const summary = mergeUsages(list.map(record => record.usage));
-  const total = summary?.totalTokens;
-  if (Number.isSafeInteger(total)) {
-    const big = document.createElement('b');
-    big.className = 'usage-pop-total';
-    big.textContent = 'Token ' + formatUsageNumber(total);
-    head.append(big);
+
+  const timing = options.timing || null;
+  const duration = timing
+    ? elapsedOf(timing, { status: options.status || '', now: options.now ?? Date.now() })
+    : '';
+  if (duration) {
+    const time = document.createElement('span');
+    time.className = 'usage-pop-time';
+    time.textContent = duration;
+    head.append(time);
   }
   root.append(head);
 
-  const timing = options.timing || null;
-  const status = options.status || '';
-  const duration = timing ? elapsedOf(timing, { status, now: options.now ?? Date.now() }) : '';
-  if (duration && duration !== '不到 1 秒') {
-    const meta = document.createElement('div');
-    meta.className = 'usage-pop-meta';
-    meta.textContent = (status === 'running' ? '已运行 ' : '耗时 ') + duration;
-    root.append(meta);
-  }
-
-  const grid = document.createElement('div');
-  grid.className = 'usage-pop-grid';
-  addRows(grid, merged || list[0].usage);
-  root.append(grid);
-
-  if (options.partial) {
+  if (!summary) {
     const note = document.createElement('div');
     note.className = 'usage-pop-note';
-    note.textContent = '流式中，Pi 仍在累计；显示的是当前可用值。';
+    note.textContent = '本轮记录缺少可汇总字段';
     root.append(note);
+    return root;
   }
 
-  if (list.length > 1) {
-    for (const [index, record] of list.entries()) {
-      const section = document.createElement('section');
-      section.className = 'usage-pop-response';
-      section.append(sectionTitle(document, '响应 ' + (index + 1), record.model));
-      const rows = document.createElement('div');
-      rows.className = 'usage-pop-grid';
-      addRows(rows, record.usage);
-      section.append(rows);
-      root.append(section);
-    }
-  } else if (list[0].model) {
-    const model = document.createElement('div');
-    model.className = 'usage-pop-meta usage-pop-model-line';
-    model.textContent = '模型 ' + list[0].model;
-    root.append(model);
+  const parts = tokenParts(summary);
+  const total = totalTokens(summary);
+  if (total !== null) {
+    const hero = document.createElement('div');
+    hero.className = 'usage-pop-hero';
+    const number = document.createElement('b');
+    number.className = 'usage-pop-total';
+    number.dataset.kind = 'totalTokens';
+    number.textContent = formatUsageNumber(total);
+    const unit = document.createElement('span');
+    unit.className = 'usage-pop-unit';
+    unit.textContent = 'Token';
+    hero.append(number, unit);
+    root.append(hero);
+  }
+
+  appendTokenBar(root, parts, parts.reduce((sum, part) => sum + part.value, 0));
+
+  const breakdown = document.createElement('div');
+  breakdown.className = 'usage-pop-breakdown';
+  for (const part of parts) {
+    if (part.key === 'cacheWrite' && part.value === 0) continue;
+    appendValueRow(breakdown, part.key, part.label, part.value, { swatch: true, token: true });
+  }
+  if (breakdown.childElementCount) root.append(breakdown);
+
+  const reasoning = hasTokenValue(summary, 'reasoning') ? summary.reasoning : null;
+  const cost = validCost(summary);
+  if (reasoning !== null || cost !== null) {
+    const extras = document.createElement('div');
+    extras.className = 'usage-pop-extras';
+    if (reasoning !== null) appendValueRow(extras, 'reasoning', '其中推理', reasoning, { token: true });
+    if (cost !== null) appendValueRow(extras, 'cost', '预估成本', cost.toFixed(4));
+    root.append(extras);
   }
   return root;
 }
@@ -158,7 +183,7 @@ function ensurePop(document) {
   pop.className = 'ui-usage-pop';
   pop.id = 'messageUsagePopover';
   pop.setAttribute('role', 'dialog');
-  pop.setAttribute('aria-label', '消息用量');
+  pop.setAttribute('aria-label', '本轮用量');
   pop.hidden = true;
   document.body.append(pop);
 
@@ -213,11 +238,25 @@ function place() {
   pop.style.top = Math.round(top) + 'px';
 }
 
+/** Refresh an already-open popover without adding a row for each response. */
+export function updateUsagePopover(target, records, options = {}) {
+  if (!pop || pop.hidden || anchor !== target) return;
+  if (!target.isConnected) {
+    close();
+    return;
+  }
+  const content = buildContent(pop.ownerDocument, records, options);
+  if (!content) return;
+  pop.replaceChildren(content);
+  pop.setAttribute('aria-label', options.label || '本轮用量');
+  place();
+}
+
 /** Open (or toggle) the popover for an action-bar usage button. */
 export function toggleUsagePopover(target, records, options = {}) {
   const document = target?.ownerDocument;
   if (!document) return;
-  /* 触发器上的悬停提示在浮层打开后就是重复的一层：收起，避免盖住浮层顶部。 */
+  /* The trigger tooltip would duplicate the visible popover. */
   hideTooltip();
   if (anchor === target && pop && !pop.hidden) {
     close({ restoreFocus: true });
@@ -228,6 +267,7 @@ export function toggleUsagePopover(target, records, options = {}) {
   const content = buildContent(document, records, options);
   if (!content) return;
   element.replaceChildren(content);
+  element.setAttribute('aria-label', options.label || '本轮用量');
   element.hidden = false;
   element.style.left = '-9999px';
   element.style.top = '-9999px';
