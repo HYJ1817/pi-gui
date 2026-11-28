@@ -29,6 +29,10 @@ export function runtimeWitnessCurrent(evidence) {
 }
 
 const same = (left, right) => JSON.stringify(left) === JSON.stringify(right);
+// Runtime readback is a strictly read-only capability. Pi 1.6 exposes the
+// same bounded RPC shape used below; this allowlist does not qualify the
+// separate credential/key worker (which remains pinned to its own proof).
+const READONLY_RUNTIME_VERSIONS = new Set(['1.5.0', '1.6.0']);
 const modelKey = model => typeof model?.provider === 'string' && typeof model.id === 'string' ? `${model.provider}/${model.id}` : null;
 const stateKey = state => [state?.sessionId, state?.sessionFile, modelKey(state?.model), state?.thinkingLevel];
 const idleState = state => state?.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0 &&
@@ -43,7 +47,7 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
   function capture(binding) {
     try {
       const source = evidence();
-      return source && !source.unconfirmed && binding?.identity && binding.version === '1.5.0' && binding.agent
+      return source && !source.unconfirmed && binding?.identity && READONLY_RUNTIME_VERSIONS.has(binding.version) && binding.agent
         ? { binding, native: source.native } : null;
     } catch { return null; }
   }

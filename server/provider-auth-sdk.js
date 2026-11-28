@@ -27,13 +27,14 @@ function text(value, fallback = '') {
 export function authDescriptor(meta = {}) {
   const id = text(meta.providerId);
   const methods = (Array.isArray(meta.methods) ? meta.methods : []).filter(m => ['oauth', 'api-key', 'environment'].includes(m?.type)).map(m => ({
-    type: m.type, label: text(m.label, m.type), canLogin: m.type === 'oauth' && m.canLogin === true, isSubscription: m.isSubscription === true,
+    type: m.type, label: text(m.label, m.type), canLogin: m.type === 'oauth' && m.canLogin === true,
+    isSubscription: typeof m.isSubscription === 'boolean' ? m.isSubscription : null,
   }));
   const oauth = methods.some(m => m.type === 'oauth');
   const stored = ['oauth', 'api_key'].includes(meta.storedType);
   const check = ['oauth', 'api_key'].includes(meta.checkType);
   const unknown = meta.unknown === true;
-  const source = unknown ? (['extension', 'models-json', 'environment'].includes(meta.source) ? meta.source : 'unknown') : stored ? 'pi'
+  const source = unknown ? (meta.storedType === 'oauth' ? 'native-oauth' : ['extension', 'models-json', 'environment'].includes(meta.source) ? meta.source : 'unknown') : stored ? 'pi'
     : ['models-json', 'environment', 'extension'].includes(meta.source) ? meta.source : check ? 'environment' : 'pi';
   const type = unknown ? 'unknown' : meta.storedType === 'oauth' || meta.checkType === 'oauth' ? 'oauth'
     : source === 'environment' && meta.checkType === 'api_key' ? 'environment'
@@ -166,9 +167,22 @@ async function initialize() {
 function ready() { return initialization || (initialization = initialize()); }
 function methods(p) {
   const out=[];
-  if (p.auth?.oauth) out.push({type:'oauth',label:p.auth.oauth.name,canLogin:typeof p.auth.oauth.login==='function',isSubscription:p.auth.oauth.isSubscription===true});
+  if (p.auth?.oauth) out.push({type:'oauth',label:p.auth.oauth.name,canLogin:typeof p.auth.oauth.login==='function',isSubscription:typeof p.auth.oauth.isSubscription==='boolean'?p.auth.oauth.isSubscription:null});
   if (p.auth?.apiKey) out.push({type:typeof p.auth.apiKey.login==='function'?'api-key':'environment',label:p.auth.apiKey.name,canLogin:false,isSubscription:false});
   return out;
+}
+// Reject credential-bearing URLs before they cross the worker boundary. The
+// main thread repeats this check, but the worker message itself is observable
+// to its owner and must never contain an access/refresh token.
+function safeWorkerAuthUrl(value) {
+  if (typeof value !== 'string' || value.length > 8192 || /[\u0000- \u007f]/.test(value)) return null;
+  try {
+    const u = new URL(value);
+    if (u.protocol !== 'https:' || u.username || u.password || !u.hostname) return null;
+    if ([...u.searchParams.keys()].some(k => /^(access_token|refresh_token|api[_-]?key|authorization|password|client_secret|id_token)$/i.test(k))) return null;
+    if (/(?:access_token|refresh_token|api[_-]?key|authorization|client_secret|id_token)=/i.test(u.hash)) return null;
+    return u.href;
+  } catch { return null; }
 }
 async function list(signal) {
   // Refresh composition without catalog network calls. Pi performs its own
@@ -216,8 +230,8 @@ parentPort.on('message', async m => {
           if (signal.aborted) return;
           // No raw info/progress message or instructions: provider error/progress
           // strings may contain response bodies or credentials.
-          const data = event.type==='auth_url' ? {type:'auth_url',url:event.url}
-            : event.type==='device_code' ? {type:'device_code',verificationUri:event.verificationUri,userCode:event.userCode}
+          const data = event.type==='auth_url' ? {type:'auth_url',url:safeWorkerAuthUrl(event.url)}
+            : event.type==='device_code' ? {type:'device_code',verificationUri:safeWorkerAuthUrl(event.verificationUri),userCode:event.userCode}
             : {type:'progress'};
           parentPort.postMessage({id:m.id,type:'event',data});
         },
@@ -247,7 +261,7 @@ parentPort.on('message', async m => {
 });
 `;
 
-export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env = process.env, authPath, modelsPath = null, workerFactory = null, quotaTimeoutMs = 15_000 } = {}) {
+export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env = process.env, authPath, modelsPath = null, workerFactory = null, quotaTimeoutMs = 15_000, listTimeoutMs = 15_000 } = {}) {
   let worker = null, workerKey = null, sequence = 0, capability = { sdkAvailable: false, reason: '当前 Pi 不支持 GUI 登录；请在 Pi 交互终端使用 /login、/logout', piVersion: null };
   const pending = new Map();
   function dispose() {
@@ -302,7 +316,7 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
       const finish = result => { clearTimeout(timer); signal?.removeEventListener('abort', abort); pending.delete(id); resolve(result); };
       const mutation = type === 'login' || type === 'logout';
       pending.set(id, { finish, abortedPrompts: new Set(), ...callbacks, mutation });
-      if (type === 'list' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : 15_000); timer.unref?.(); }
+      if (type === 'list' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : listTimeoutMs); timer.unref?.(); }
       if (signal?.aborted) { finish({ ok: false, code: 'cancelled' }); return; }
       try { worker.postMessage({ id, type, ...args }); }
       catch { finish({ ok: false, code: 'unavailable' }); return; }

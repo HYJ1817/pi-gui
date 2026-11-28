@@ -23,8 +23,8 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
   let generation = 0, active = null, current = null, revision = 0, readSequence = 0, disposed = false;
   let data = { capability: { sdkAvailable: false, reason: '正在读取 Pi 认证能力', piVersion: null }, providers: [] };
   let synchronization = { state: 'idle', reason: null }; let needsSync = false, syncPromise = null;
-  let readQueue = Promise.resolve();
-  const snapshot = () => structuredClone({ ok: true, ...data, flow: current,
+  let readQueue = Promise.resolve(), dataIdentity = null, readbackFresh = false;
+  const snapshot = () => structuredClone({ ok: true, ...data, readbackFresh: readbackFresh && dataIdentity === identity(), flow: current,
     sync: !active && synchronization.state !== 'error' && runtimeSync ? runtimeSync() : synchronization });
   const fail = code => ({ ok: false, code, error: ERRORS[code] || ERRORS['native-auth-failed'] });
   function update(flow, patch) {
@@ -42,13 +42,34 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
     return next;
   }
   async function refreshOnce(gen) {
-    const seq = ++readSequence;
+    const seq = ++readSequence, sourceIdentity = identity();
+    readbackFresh = false;
     let result;
     try { result = await adapter.list(); } catch { result = { capability: { sdkAvailable: false, reason: '无法读取 Pi 认证状态（未知）', piVersion: null }, providers: [] }; }
     let models = null;
     try { models = await readModels(); } catch { /* model availability remains unknown */ }
     if (disposed || seq !== readSequence || gen !== generation) return snapshot();
-    const providers = new Map((result.providers || []).map(p => [p.providerId, p]));
+    if (sourceIdentity !== identity()) {
+      dataIdentity = null;
+      data = { capability: { sdkAvailable: false, reason: '无法读取 Pi 认证状态（未知）', piVersion: null }, providers: [] };
+      return snapshot();
+    }
+    const providers = new Map((result.providers || []).map(p => [p.providerId, { ...p }]));
+    // Retain known native account *identity* on failed reads, never the old
+    // credential assertion. A later successful CLI logout removes this marker.
+    // This stays in the auth owner instead of adding another credential cache
+    // to management. The source marker carries no account/token attributes.
+    for (const prior of dataIdentity === sourceIdentity ? data.providers : []) {
+      const knownNative = (prior.authType === 'oauth' && prior.credentialStored === true) || prior.source === 'native-oauth';
+      if (!knownNative) continue;
+      const fresh = providers.get(prior.providerId);
+      if (!fresh && result.capability?.sdkAvailable !== true) {
+        providers.set(prior.providerId, { ...authDescriptor({ providerId: prior.providerId, displayName: prior.displayName,
+          methods: prior.methods, unknown: true }), source: 'native-oauth' });
+      } else if (fresh && fresh.credentialStored == null) {
+        fresh.source = 'native-oauth';
+      }
+    }
     // Runtime-only extension providers are discoverable but cannot be falsely
     // attributed to the separate SDK instance. Their auth status stays unknown.
     const custom = new Set(customProviders());
@@ -60,6 +81,10 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
       p.models = (models || []).filter(m => m.provider === p.providerId).map(m => ({ id: m.id, name: m.name || m.id }));
       p.modelAvailable = Array.isArray(models) ? p.models.length > 0 : null;
     }
+    dataIdentity = sourceIdentity;
+    readbackFresh = result.capability?.sdkAvailable === true && (current
+      ? typeof providers.get(current.providerId)?.credentialStored === 'boolean'
+      : [...providers.values()].every(provider => typeof provider.credentialStored === 'boolean'));
     data = { capability: result.capability, providers: [...providers.values()] };
     return snapshot();
   }
@@ -132,7 +157,7 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
         await refresh();
         if (!TERMINAL.has(flow.state)) {
           const provider = data.providers.find(p => p.providerId === flow.providerId);
-          const confirmed = flow.operation === 'login' ? provider?.authenticated === true && provider?.authType === 'oauth' && provider?.credentialStored === true : provider?.credentialStored === false && data.capability.sdkAvailable;
+          const confirmed = readbackFresh && (flow.operation === 'login' ? provider?.authenticated === true && provider?.authType === 'oauth' && provider?.credentialStored === true : provider?.credentialStored === false);
           const code = errorCode || (confirmed ? null : 'unconfirmed');
           update(flow, { state: code ? 'failed' : 'success', errorCode: code, prompt: null, url: null, userCode: null,
             notice: code ? ERRORS[code] : flow.operation === 'login' ? 'Pi 已确认保存登录；正在同步模型状态' : 'Pi 已确认移除保存的认证；环境变量或自定义配置仍可能有效' });

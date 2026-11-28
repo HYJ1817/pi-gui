@@ -211,6 +211,12 @@ export function createRouter({
     if (url.pathname === '/api/provider-management' || url.pathname.startsWith('/api/provider-management/')) {
       return providerManagement ? providerManagement.handle(req, res, url) : json(res, 503, { ok: false, code: 'unavailable' });
     }
+    /* 用户级 Pi 原生认证与管理页面同属 application scope：它没有
+     * Classic owner，但仍已通过 token + Host + Origin 的本地访问控制。 */
+    if (url.pathname === '/api/provider-auth' || url.pathname.startsWith('/api/provider-auth/')) {
+      if (!providerAuth) return json(res, 503, { ok: false, error: '认证模块未启用' });
+      return providerAuth.handle(req, res, url);
+    }
     /* 日志是应用级能力：认证已完成，但不能因为并行会话活着就要求经典 owner。 */
     if (url.pathname === '/api/logs' || url.pathname.startsWith('/api/logs/')) {
       return logging ? logging.handle(req, res, url) : json(res, 503, { ok: false, code: 'logs_unavailable' });
@@ -304,10 +310,6 @@ export function createRouter({
     // 当成「保存一个叫 models 的供应商」，而且前端拿不到任何报错。
     if (url.pathname === '/api/providers/models' && req.method === 'POST') {
       return providers.handleModels(req, res);
-    }
-    if (url.pathname === '/api/provider-auth' || url.pathname.startsWith('/api/provider-auth/')) {
-      if (!providerAuth) return json(res, 503, { ok: false, error: '认证模块未启用' });
-      return providerAuth.handle(req, res, url);
     }
     if (url.pathname === '/api/providers' || url.pathname.startsWith('/api/providers/')) {
       return providers.handle(req, res, url);

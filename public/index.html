@@ -32,6 +32,7 @@
 <link rel="stylesheet" href="/collab-panel.css">
 <link rel="stylesheet" href="/collab-productivity.css">
 <link rel="stylesheet" href="/provider-management.css">
+<link rel="stylesheet" href="/provider-management/oauth-login.css">
 <link rel="stylesheet" href="/environment-setup.css">
 <link rel="stylesheet" href="/system-settings.css">
 <link rel="stylesheet" href="/file-links.css">
@@ -76,8 +77,7 @@
         <button type="button" class="settings-destination" id="navPlanner" aria-label="任务" title="任务"><svg data-icon="task" aria-hidden="true" focusable="false"></svg><span>任务与审阅</span><span class="rail-badge" id="planCount"></span></button>
       </section>
       <section role="group" aria-labelledby="settingsAccounts"><h3 id="settingsAccounts">模型与账户</h3>
-        <button type="button" id="navProviders"><svg data-icon="package" aria-hidden="true" focusable="false"></svg><span>模型供应商</span><span class="rp-count" id="providerCount"></span></button>
-        <button type="button" id="navProviderAuth"><svg data-icon="key" aria-hidden="true" focusable="false"></svg><span>供应商与认证</span></button>
+        <button type="button" id="navProviders" data-search="模型供应商 provider providers 供应商 OAuth oauth 登录 login 认证 authentication 账户 account API Key key subscription 订阅"><svg data-icon="package" aria-hidden="true" focusable="false"></svg><span>模型供应商</span><span class="rp-count" id="providerCount"></span></button>
       </section>
       <section role="group" aria-labelledby="settingsAgent"><h3 id="settingsAgent">Agent 能力</h3>
         <button type="button" class="settings-destination" id="navSkills" data-search="技能 skill skills SKILL.md 启用 停用 全局 项目 agent 能力"><svg data-icon="book" aria-hidden="true" focusable="false"></svg><span>技能</span><span class="rail-badge" id="skillCount"></span></button>

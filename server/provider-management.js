@@ -22,22 +22,40 @@ function safeOverrides(model) {
   }).map(key => [key, model[key]]));
 }
 
+function tri(value) { return typeof value === 'boolean' ? value : null; }
+
 function projectAuth(snapshot) {
   const providers = (Array.isArray(snapshot?.providers) ? snapshot.providers : []).filter(item => isProviderId(item?.providerId)).slice(0, 300).map(item => ({
     providerId: item.providerId,
     displayName: safeText(item.displayName, 200) ?? item.providerId,
     status: ['connected','disconnected','unknown','unsupported'].includes(item.status) ? item.status : 'unknown',
     authType: ['oauth','api-key','environment'].includes(item.authType) ? item.authType : null,
-    credentialStored: item.credentialStored === true,
-    authConfigured: item.authConfigured === true,
+    authenticated: tri(item.authenticated),
+    credentialStored: tri(item.credentialStored),
+    authConfigured: tri(item.authConfigured),
+    remoteVerified: null,
     canLogin: item.canLogin === true,
     canLogout: item.canLogout === true,
+    source: item.source === 'native-oauth' ? 'native-oauth' : null,
+    models: (Array.isArray(item.models) ? item.models : []).filter(model => isModelId(model?.id)).slice(0, 3000).map(model => ({
+      id: model.id, name: safeText(model.name, 200) ?? model.id,
+    })),
     methods: (Array.isArray(item.methods) ? item.methods : []).filter(method => ['oauth','api-key','environment'].includes(method?.type)).slice(0, 8).map(method => ({
-      type: method.type, canLogin: method.canLogin === true, isSubscription: method.isSubscription === true,
+      type: method.type, canLogin: method.canLogin === true, isSubscription: tri(method.isSubscription),
     })),
   }));
   const piVersion = typeof snapshot?.capability?.piVersion === 'string' && /^\d+\.\d+\.\d+$/.test(snapshot.capability.piVersion) ? snapshot.capability.piVersion : null;
-  return { sdkAvailable: snapshot?.capability?.sdkAvailable === true, piVersion, providers, flow: null };
+  return { sdkAvailable: snapshot?.capability?.sdkAvailable === true, readbackFresh: snapshot?.readbackFresh === true, piVersion, providers, flow: null };
+}
+
+function knownNative(provider) {
+  return provider.source === 'native-oauth' || (provider.authType === 'oauth' && provider.credentialStored === true);
+}
+
+function unknownAuth(provider) {
+  return { ...provider, status: 'unknown', authType: null, authenticated: null, credentialStored: null,
+    authConfigured: null, remoteVerified: null, canLogin: false, canLogout: false,
+    source: knownNative(provider) ? 'native-oauth' : null };
 }
 
 function projectService(id, config, meta, auth) {
@@ -45,15 +63,20 @@ function projectService(id, config, meta, auth) {
   const apiSupported = config?.api == null || PROVIDER_API_TYPES.includes(config.api);
   const safeModels = new Map(safe.models.map(model => [model.id, model]));
   const configModels = new Map((Array.isArray(config?.models) ? config.models : []).filter(m => isModelId(m?.id)).map(m => [m.id, m]));
-  const modelIds = new Set([...configModels.keys(), ...Object.keys(config?.modelOverrides ?? {}).filter(isModelId)]);
+  const nativeModels = new Map((Array.isArray(auth?.models) ? auth.models : []).filter(m => isModelId(m?.id)).map(m => [m.id, m]));
+  const modelIds = new Set([...configModels.keys(), ...Object.keys(config?.modelOverrides ?? {}).filter(isModelId), ...nativeModels.keys()]);
   const models = [...modelIds].slice(0, 3000).map(modelId => {
     const local = configModels.get(modelId);
+    const native = nativeModels.get(modelId);
     const overrides = { ...safeOverrides(local), ...safeOverrides(own(config?.modelOverrides, modelId)) };
     const projected = safeModels.get(modelId);
-    return { modelId, providerId: id, configSource: local ? 'configured' : 'builtin-override', effectiveValues: {
-      ...overrides, toolCalling: projected?.capability?.capabilities?.toolCalling ?? null,
+    const effectiveValues = {
+      ...(native && !local ? { name: native.name } : {}), ...overrides,
+      toolCalling: projected?.capability?.capabilities?.toolCalling ?? null,
       streaming: typeof local?.capabilities?.streaming === 'boolean' ? local.capabilities.streaming : null,
-    }, editableOverrides: overrides };
+    };
+    return { modelId, providerId: id, configSource: local ? 'configured' : native ? 'native-oauth' : 'builtin-override', effectiveValues,
+      editableOverrides: overrides };
   });
   const selected = Array.isArray(meta?.selectedModelIds) ? [...new Set(meta.selectedModelIds.filter(isModelId))].slice(0, 3000) : null;
   const ordered = Array.isArray(meta?.modelOrder) ? [...new Set(meta.modelOrder.filter(isModelId))].slice(0, 3000) : selected;
@@ -61,19 +84,23 @@ function projectService(id, config, meta, auth) {
   /* 只回传环境变量**引用名**（$NAME / ${NAME}），用于编辑既有服务时原样显示。
    * 字面量 Key、!command 以及其他 apiKey 写法一律不进入投影。 */
   const envReference = key.kind === 'env' && isEnvKeyReference(config?.apiKey) ? String(config.apiKey).trim() : null;
-  /* `status: connected` 只表示 Pi 已经**验证**了远端登录（OAuth）；已保存的
-   * API Key 在 Pi 的认证描述里是 `credentialStored:true` + `status:'unknown'`
-   * ——远端有效性未经检查，但槽位里确实有凭据。只认 connected 会把重启后
-   * 的已保存 Key 误报成「未配置凭据」，并禁用更换入口，形成“重启就再也
-   * 改不了 Key”的死角。来源仍只报 Pi 本机槽；环境变量等未落槽的认证保
-   * 持 unknown，避免误替换。 */
-  const stored = auth?.credentialStored === true || auth?.status === 'connected';
+  /* Only the fresh credential fact establishes a stored Pi slot. OAuth
+   * `connected` is local metadata, never remote verification; status labels
+   * and persisted GUI source hints cannot confer credential authority. */
+  const stored = auth?.credentialStored === true;
   const credentialState = ['env','literal','command'].includes(key.kind) ? { state: key.ok ? 'saved' : 'none', source: key.kind } :
-    { state: stored ? 'saved' : 'none', source: stored ? 'pi-credential' : 'unknown' };
+    { state: stored ? 'saved' : 'none', source: stored ? 'pi-credential' : auth?.authType === 'oauth' ? 'pi-credential' : 'unknown' };
+  // Metadata is GUI-owned projection, not a Pi provider registration. A
+  // native OAuth row therefore remains native-oauth even after its label or
+  // model order has been persisted to provider-management.json.
+  const nativeOAuth = config === undefined && (meta?.source === 'native-oauth' || auth?.authType === 'oauth' || auth?.source === 'native-oauth');
+  const authentication = auth ? { credentialStored: tri(auth.credentialStored), configured: tri(auth.authConfigured), remoteVerified: null } :
+    { credentialStored: null, configured: null, remoteVerified: null };
   return { serviceId: id, providerId: id, catalogId: isOpaqueId(meta?.catalogId) ? meta.catalogId : null,
     displayName: safeText(meta?.displayName, 200) ?? auth?.displayName ?? id, enabled: meta?.enabled !== false,
-    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api } : null, credentialState, envReference,
-    authMode: auth?.authType === 'oauth' ? 'oauth' : key.kind === 'env' ? 'environment' : key.kind !== 'none' || credentialState.state === 'saved' ? 'pi-credential' : 'none',
+    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api } : null, credentialState, authentication,
+    source: nativeOAuth ? 'native-oauth' : 'configuration', envReference,
+    authMode: auth?.authType === 'oauth' || nativeOAuth ? 'oauth' : key.kind === 'env' ? 'environment' : key.kind !== 'none' || credentialState.state === 'saved' ? 'pi-credential' : 'none',
     models, selectedModelIds: selected, modelOrder: ordered,
     readOnly: Boolean(config && (!isRecord(config) || !apiSupported || (config.baseUrl && !safe.baseUrl))),
     compatibility: apiSupported ? 'unknown' : 'unsupported' };
@@ -101,41 +128,63 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     for (const [id, item] of syncOperations) if (item.expires <= time) syncOperations.delete(id);
   }
 
-  /* Pi 的认证快照是**按需**读取的（/api/provider-auth）。管理页重启后先打开
-   * 编辑弹窗时，快照可能还没读过，已保存的本机凭据就会被报成 unknown 并禁用
-   * 更换入口。只在快照缺少当前服务时才补读一次，避免每次 GET 都重建 worker；
-   * 补读失败保留上一份快照（fail-closed，不凭空声称凭据存在）。 */
-  async function authProjection(ids = []) {
-    let auth = projectAuth(readAuth());
-    if (typeof refreshAuth !== 'function') return auth;
-    const missing = ids.filter(isProviderId).some(id => !auth.providers.some(item => item.providerId === id));
-    if (!missing) return auth;
-    try { auth = projectAuth(await refreshAuth()); } catch { /* 保留上一份只读快照 */ }
-    return auth;
+  /* 管理 GET 是认证状态的 freshness boundary：CLI 登录/退出可能绕过 GUI，
+   * 因此每次快照都必须等待一次真实 Pi 状态读取，包括空配置冷启动。读取失败
+   * 不把旧的已知凭据投影成 disconnected；保留身份并将认证事实降为 unknown。 */
+  async function authProjection() {
+    const previous = projectAuth(readAuth());
+    if (typeof refreshAuth !== 'function') return previous;
+    try {
+      const fresh = projectAuth(await refreshAuth());
+      if (fresh.sdkAvailable === false && fresh.providers.length === 0) fresh.providers = previous.providers.map(unknownAuth);
+      return fresh;
+    } catch {
+      return { ...previous, sdkAvailable: false, readbackFresh: false, providers: previous.providers.map(unknownAuth) };
+    }
   }
 
   async function snapshot() {
     /* Desktop qualification can yield to a concurrent configuration commit. */
     const desktopSource = typeof desktopCapabilities === 'function' ? await Promise.resolve(desktopCapabilities()).catch(() => null) : desktopCapabilities ?? null;
     const desktop = desktopSource && typeof desktopSource === 'object' ? desktopSource : null;
+    const auth = await authProjection();
     const { config, metadata, revision } = store.read();
-    const ids = new Set([...Object.keys(config.providers), ...Object.keys(metadata.services)]);
-    const auth = await authProjection([...ids]);
+    const nativeIds = new Set(auth.providers.filter(knownNative).map(item => item.providerId));
+    for (const [id, service] of Object.entries(metadata.services)) if (service.source === 'native-oauth') nativeIds.add(id);
+    // A source marker preserves historical identity only. Independently read
+    // the exact slot through the existing private inspector; a stale auth
+    // descriptor, failed inspection or type mismatch can only yield unknown.
+    for (const id of [...nativeIds].slice(0, 300)) {
+      const index = auth.providers.findIndex(item => item.providerId === id);
+      const provider = auth.providers[index];
+      let inspected;
+      try { inspected = await inspectCredential(id); } catch { /* Unknown, never absent. */ }
+      const consistent = provider && typeof inspected?.present === 'boolean' && provider.credentialStored === inspected.present &&
+        (!inspected.present || (inspected.type === 'oauth' && provider.authType === 'oauth'));
+      if (!consistent) {
+        if (provider) auth.providers[index] = unknownAuth(provider);
+        auth.readbackFresh = false;
+      }
+    }
     const byProvider = new Map(auth.providers.map(p => [p.providerId, p]));
+    const ids = new Set([...Object.keys(config.providers), ...Object.keys(metadata.services), ...nativeIds]);
     const services = [...ids].filter(isProviderId).slice(0, 300).map(id => projectService(id, own(config.providers, id), own(metadata.services, id), byProvider.get(id)));
-    const subscriptions = auth.providers.filter(p => p.methods.some(method => method.type === 'oauth' && method.isSubscription)).map(p => ({
-      id: `${p.providerId}-subscription`, providerId: p.providerId, name: p.displayName, category: 'subscription', authMode: 'oauth',
-      connection: null, enabled: p.canLogin, disabledReason: p.canLogin ? null : 'oauth_unavailable',
-    }));
+    const oauthCatalog = auth.providers.filter(p => p.methods.some(method => method.type === 'oauth')).map(p => {
+      const method = p.methods.find(item => item.type === 'oauth');
+      return { id: `${p.providerId}-subscription`, providerId: p.providerId, name: p.displayName,
+        category: method.isSubscription === true ? 'subscription' : method.isSubscription === false ? 'oauth-account' : 'oauth',
+        isSubscription: method.isSubscription, authMode: 'oauth', connection: null,
+        enabled: p.canLogin, disabledReason: p.canLogin ? null : 'oauth_unavailable' };
+    });
     /* P5：发现传输已由 P3-B 接通。无凭据与环境变量模式总是可用；
      * pi-credential 需要私有桌面桥完成了握手（在快照生成前已 await）。 */
     const discoveryModes = discoveryService
       ? ['none', 'environment', ...(desktop?.privateDesktopBridge === true ? ['pi-credential'] : [])]
       : [];
-    return { ok: true, schemaVersion: PROVIDER_MANAGEMENT_SCHEMA_VERSION, revision,
-      capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && auth.piVersion === '1.5.0' ? true : null, desktop,
+    return { ok: true, schemaVersion: PROVIDER_MANAGEMENT_SCHEMA_VERSION, revision, readbackFresh: auth.readbackFresh,
+      capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0'].includes(auth.piVersion) ? true : null, desktop,
         runtimeSync: Boolean(runtimeSync), discoveryModes }),
-      catalog: [...PROVIDER_CATALOG, ...subscriptions], services, auth,
+      catalog: [...PROVIDER_CATALOG, ...oauthCatalog], services, auth,
       sync: runtimeSync ? runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
   }
 
@@ -255,7 +304,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const meta = own(current.metadata.services, serviceId);
     const config = own(current.config.providers, serviceId);
     if (!config && !meta) providerFailure('not_found');
-    const auth = await authProjection([serviceId]);
+    const auth = await authProjection();
     const service = projectService(serviceId, config, meta, auth.providers.find(item => item.providerId === serviceId));
     if (!service.connection) providerFailure('unsupported');
     const cached = await discoveryService.cachedForDraft({ providerId: serviceId, connection: service.connection, authMode: service.authMode });
@@ -301,7 +350,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       }
       if (kind === 'commit') {
         const saved = await commit(request);
-        if (saved.saved) runtimeSync?.observe?.();
+        if (saved.saved && saved.sync?.state !== 'idle') runtimeSync?.observe?.();
         return json(res, 200, saved);
       }
       if (kind === 'sync' && runtimeSync) return json(res, 202, retrySync(request));

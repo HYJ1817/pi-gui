@@ -91,7 +91,7 @@ import {
 import { requestSessionStats } from './session-stats.js';
 import { handleFiles, renderAttachments } from './attachments.js';
 import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction } from './projects.js';
-import { loadProviders, openProvidersPanel, openProviderAuthPanel, restartPi } from './providers.js';
+import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
 import { openExtensions } from './extensions/page.js';
@@ -430,8 +430,8 @@ async function runRecoveryAction(id, expected) {
   try {
     if (id === 'provider_auth') {
       openProviderAuthPanel();
-      if ($('modal').hidden) return { ok: false, message: '设置没有打开，请重试。' };
-      return { ok: true, message: '已打开供应商认证。' };
+      if ($('modal').hidden) return { ok: false, message: '模型供应商设置没有打开，请重试。' };
+      return { ok: true, message: '已打开模型供应商设置。' };
     }
     if (id === 'model_picker') {
       openModelPicker();
@@ -950,6 +950,10 @@ function openModelPicker() {
   }
   renderModelPicker(modelPickerOptions());
 }
+setProviderModelPicker(() => {
+  if (!$('settingsReturn').hidden) $('settingsReturn').click();
+  queueMicrotask(() => openModelPicker());
+});
 
 /* 兼容/诊断镜像：真实入口已合并进 #btnModel。隐藏节点被程序化点击时
  * 仍打开同一份统一菜单，避免出现第二套选择状态。 */
@@ -1316,7 +1320,7 @@ const settingsSurface = initSettingsSurface({
 });
 const presentSettingsDetail = (id) => (build, dispose, options) => settingsSurface.presentDetail(id, build, dispose, options);
 for (const [id, render] of [
-  ['navProviders', openProvidersPanel], ['navProviderAuth', openProviderAuthPanel],
+  ['navProviders', openProvidersPanel],
   ['navDiagnostics', openDiagnostics], ['navLogs', openLogs],
   ['navAppearance', openAppearance],
   ['navShortcutHelp', openShortcutHelp],
@@ -1486,8 +1490,9 @@ defineCommands([
   /* 重启仍然走 restartPi()（唯一入口 + 确认）—— 命令注册表不提供跳过确认的路径。 */
   { id: 'run.restart', title: '重启 Pi', group: '执行', keywords: 'restart 重载 reload pi', when: () => S.hasProject, run: () => restartPi() },
   { id: 'app.settings', title: '项目设置', group: '全局', keywords: 'settings 设置 配置', when: () => S.hasProject, run: () => openProjectSettings() },
-  { id: 'app.providers', title: '模型供应商', group: '全局', keywords: 'provider 供应商 模型 key', run: () => $('navProviders').click() },
-  { id: 'app.providerAuth', title: '供应商与认证', group: '全局', keywords: 'provider authentication OAuth login 认证', run: () => $('navProviderAuth').click() },
+  { id: 'app.providers', title: '模型供应商', group: '全局', keywords: 'provider providers 供应商 模型 key authentication OAuth login 认证 账户 account subscription 订阅', run: () => $('navProviders').click() },
+  // Keep the old command ID callable without offering a duplicate search row.
+  { id: 'app.providerAuth', title: '模型供应商', group: '全局', when: () => false, run: () => $('navProviders').click() },
   { id: 'app.diagnostics', title: '诊断', group: '全局', keywords: 'diagnostics 诊断 版本 兼容', run: () => $('navDiagnostics').click() },
   { id: 'app.logs', title: '日志与故障报告', group: '全局', keywords: 'logs 日志 故障报告 bug report zip 导出', run: () => $('navLogs').click() },
   { id: 'app.copy-diagnostics', title: '复制诊断摘要', group: '全局', keywords: 'copy diagnostics 复制 摘要 issue', run: () => copyDiagnosticsSummary() },
