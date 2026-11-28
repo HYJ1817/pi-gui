@@ -23,11 +23,17 @@ function boot({
   managementReply: managementOverride = null,
   legacyDelete: legacyDeleteOverride = null,
   restart: restartOverride = null,
+  authReply = null,
 } = {}) {
   const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
   const dom = new JSDOM(html, { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://127.0.0.1:7788/' });
   const { window } = dom;
   const snapshot = clone(snapshotOverride || fixture.live.snapshot);
+  // The persisted scenario predates the backend's paired freshness DTO. Treat
+  // an omitted field as an explicitly fresh fixture baseline; individual tests
+  // can still set either/top-level field false or null for negative cases.
+  if (!Object.hasOwn(snapshot, 'readbackFresh')) snapshot.readbackFresh = true;
+  if (snapshot.auth && !Object.hasOwn(snapshot.auth, 'readbackFresh')) snapshot.auth.readbackFresh = snapshot.readbackFresh;
   const legacyData = clone(legacyOverride || {
     ok: true,
     path: 'C:\\fixture\\models.json',
@@ -93,7 +99,8 @@ function boot({
     }
     if (target.includes('/api/provider-auth')) {
       calls.auth.push(target);
-      return { status: 200, json: async () => ({ ok: true, capability: { sdkAvailable: true }, providers: [], flow: null, sync: { state: 'idle' } }) };
+      return { status: 200, json: async () => authReply ? (typeof authReply === 'function' ? authReply(target, options) : clone(authReply))
+        : ({ ok: true, readbackFresh: true, capability: { sdkAvailable: true }, providers: [], flow: null, sync: { state: 'idle' } }) };
     }
     if (target.includes('/api/restart')) {
       calls.restart.push(target);
@@ -185,6 +192,250 @@ function addCustom(card, id) {
   card.querySelector('[data-add-custom-model]').click();
 }
 
+/* ---------- Native OAuth account/route regression ---------- */
+
+function nativeAccount(overrides = {}) {
+  return { serviceId: 'runtime-oauth-fixture', providerId: 'runtime-oauth-fixture', catalogId: 'runtime-oauth-fixture-subscription',
+    displayName: 'Runtime OAuth Fixture', source: 'native-oauth', authMode: 'oauth', connection: null,
+    authentication: { credentialStored: true, configured: true, remoteVerified: null },
+    credentialState: { state: 'saved', source: 'pi-credential' }, models: [], selectedModelIds: [], modelOrder: [],
+    enabled: true, readOnly: false, compatibility: 'unknown', ...overrides };
+}
+
+test('provider auth copy has matching Chinese/English keys and safely interpolates values', async () => {
+  const { providerAuthCopy, createProviderAuthTranslator, t } = await import('../public/provider-auth-copy.js');
+  assert.deepEqual(Object.keys(providerAuthCopy.en).sort(), Object.keys(providerAuthCopy['zh-CN']).sort());
+  assert.equal(t('pm.oauth.title', { provider: 'Fixture' }), '登录 Fixture');
+  assert.equal(createProviderAuthTranslator('en')('pm.oauth.title', { provider: '<fixture>$&' }), 'Sign in to <fixture>$&');
+  assert.equal(createProviderAuthTranslator('missing')('pm.account.save'), '保存');
+  assert.equal(t('missing.key'), 'missing.key');
+});
+
+test('runtime-only OAuth choice closes the chooser and starts only the selected provider once', async () => {
+  const account = nativeAccount();
+  const snapshot = clone(fixture.live.snapshot);
+  snapshot.capabilities.oauthLogin = true;
+  snapshot.catalog.push({ id: account.catalogId, providerId: account.providerId, name: account.displayName,
+    category: 'subscription', authMode: 'oauth', connection: null, enabled: true });
+  const descriptor = { providerId: account.providerId, displayName: account.displayName, canLogin: true, canLogout: true,
+    credentialStored: false, authType: null, methods: [{ type: 'oauth', isSubscription: true }] };
+  snapshot.auth = { capability: { sdkAvailable: true }, providers: [descriptor] };
+  let active = null;
+  const starts = [], reads = [], saves = [];
+  const { dom, window, api } = boot({ snapshot, authReply: (url, options) => {
+    if (url.endsWith('/login')) {
+      starts.push(JSON.parse(options.body));
+      active = { id: 'targeted-flow', providerId: account.providerId, operation: 'login', generation: 1, revision: 1,
+        state: 'waiting-input', prompt: { id: 'prompt-targeted', type: 'manual_code', options: [] } };
+    }
+    if (url.endsWith('/cancel')) active = { ...active, revision: 2, state: 'cancelled', prompt: null };
+    return { ok: true, readbackFresh: true, capability: { sdkAvailable: true }, providers: [descriptor], flow: active, sync: { state: 'pending' } };
+  } });
+  try {
+    window.openProviderDialog({ snapshot, api, onReadback: value => reads.push(value), onAuthReadback: value => reads.push(value), onSaved: value => saves.push(value) });
+    const chooser = window.document.querySelector('.pm-chooser');
+    const tile = chooser.querySelector(`[data-service-id="${account.catalogId}"]`);
+    tile.click(); tile.click(); await tick(30);
+    assert.equal(window.document.querySelector('.pm-chooser'), null);
+    assert.ok(window.document.querySelector('.pm-oauth-dialog'));
+    assert.equal(window.document.querySelector('.pm-dialog-card'), null);
+    assert.equal(window.document.querySelector('.provider-auth'), null);
+    assert.deepEqual(starts, [{ providerId: account.providerId, authType: 'oauth' }]);
+    window.document.querySelector('.pm-oauth-actions button:last-child').click(); await tick(30);
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0].state, 'cancelled');
+    assert.equal(saves.length, 0, 'cancelled readback must never be reported as a green save');
+  } finally { dom.window.close(); }
+});
+
+test('OAuth row opens a compact account editor without starting a login or inventing connection fields', async () => {
+  const snapshot = clone(fixture.live.snapshot);
+  snapshot.services = [nativeAccount()];
+  const { dom, window, calls } = boot({ snapshot });
+  try {
+    window.openProvidersPanel(); await tick(20);
+    window.document.querySelector('.pm-service-row').click(); await tick(20);
+    const card = window.document.querySelector('.pm-account-dialog');
+    assert.equal(card.dataset.accountProvider, snapshot.services[0].providerId);
+    assert.ok(card.querySelector('[data-account-name]'));
+    assert.ok(card.querySelector('[data-account-enabled]'));
+    assert.equal(card.querySelector('[data-connection-base-url]'), null);
+    assert.equal(card.querySelector('[data-account-action="edit-models"]'), null);
+    assert.ok(card.textContent.includes('这不代表登录失败'));
+    assert.ok(card.textContent.includes('尚未验证远端'));
+    assert.equal(calls.auth.length, 0);
+  } finally { dom.window.close(); }
+});
+
+test('a connectionless service without OAuth proof stays in an explanatory error rather than a blank login', async () => {
+  const snapshot = clone(fixture.live.snapshot);
+  const service = { ...nativeAccount(), authMode: 'none' };
+  const { dom, window, api, calls } = boot({ snapshot });
+  try {
+    window.openProviderDialog({ mode: 'edit', snapshot, api, service }); await tick();
+    assert.ok(window.document.getElementById('modalCard').textContent.includes('尚未确认这是可管理的 OAuth 账户'));
+    assert.equal(window.document.getElementById('modal').hidden, false);
+    assert.equal(calls.auth.length, 0);
+  } finally { dom.window.close(); }
+});
+
+test('native account metadata save preserves selection and uses strict null-connection update plus keep', async () => {
+  const account = nativeAccount({ models: [{ modelId: 'm-one', configSource: 'native-oauth', effectiveValues: { name: 'Model One' }, editableOverrides: {} }],
+    selectedModelIds: ['m-one'], modelOrder: ['m-one'] });
+  const { dom, window, snapshot, api, calls } = boot();
+  const saved = [];
+  try {
+    window.openProviderAccountDialog({ service: account, snapshot, api, onSaved: value => saved.push(value) });
+    const card = window.document.querySelector('.pm-account-dialog');
+    card.querySelector('[data-account-name]').value = 'Renamed';
+    card.querySelector('[data-account-enabled]').checked = false;
+    card.querySelector('[data-account-action="save"]').click(); await tick(20);
+    assert.equal(calls.drafts.length, 1);
+    const draft = calls.drafts[0].draft;
+    assert.equal(draft.connection, null); assert.equal(draft.authMode, 'oauth');
+    assert.deepEqual(draft.modelPatches, []);
+    assert.deepEqual(draft.selectedModelIds, ['m-one']); assert.deepEqual(draft.modelOrder, ['m-one']);
+    assert.equal(draft.displayName, 'Renamed'); assert.equal(draft.enabled, false);
+    assert.equal(calls.commits[0].action, 'update');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+    assert.equal(saved.length, 1);
+  } finally { dom.window.close(); }
+});
+
+test('account logout is green only after fresh flow and management readbacks agree', async t => {
+  for (const state of ['success', 'failed', 'cancelled', 'unconfirmed']) await t.test(state, async () => {
+    const account = nativeAccount();
+    const base = clone(fixture.live.snapshot);
+    const stored = state !== 'success';
+    const descriptor = { providerId: account.providerId, displayName: account.displayName, status: stored ? 'connected' : 'disconnected',
+      authType: stored ? 'oauth' : null, authenticated: stored, credentialStored: stored, authConfigured: stored, remoteVerified: null,
+      canLogin: true, canLogout: stored, methods: [{ type: 'oauth', canLogin: true, isSubscription: true }], models: [] };
+    const service = { ...account, authentication: { credentialStored: stored, configured: stored, remoteVerified: null } };
+    const snapshot = { ...base, readbackFresh: true, services: [service], auth: { ...base.auth, readbackFresh: true, providers: [descriptor] } };
+    const { dom, window, api } = boot({ snapshot });
+    const seen = [], reads = [];
+    let finish;
+    try {
+      const model = { provider: account.providerId, id: 'active-model' };
+      window.S.state = { model }; window.S.models = [{ providerId: account.providerId, modelId: 'active-model' }];
+      const candidates = window.S.models;
+      window.openProviderAccountDialog({ service: account, snapshot, api, confirm: async options => { seen.push(options); return true; },
+        startLogout: options => { seen.push(options.providerId); return { finished: new Promise(resolve => { finish = resolve; }),
+          cancel: async () => ({ providerId: account.providerId, operation: 'logout', state: 'cancelled', readbackFresh: true,
+            snapshot: { readbackFresh: true, providers: [{ providerId: account.providerId, credentialStored: true }] } }) }; },
+        onReadback: value => reads.push(value) });
+      const card = window.document.querySelector('.pm-account-dialog');
+      card.querySelector('[data-account-action="logout"]').click(); await tick();
+      assert.ok(seen[0].message.includes('不删除服务配置'));
+      assert.ok(seen[0].message.includes('默认模型'));
+      assert.equal(seen[1], account.providerId);
+      assert.equal(card.querySelector('[data-account-action="save"]').disabled, true);
+      const sessionStored = state === 'success' ? false : state === 'unconfirmed' ? null : true;
+      finish({ providerId: account.providerId, operation: 'logout', state,
+        readbackFresh: state !== 'unconfirmed', snapshot: { readbackFresh: state !== 'unconfirmed',
+          providers: [{ providerId: account.providerId, credentialStored: sessionStored }] } }); await tick(); await tick();
+      const status = card.querySelector('.pm-account-status');
+      assert.equal(status.classList.contains('is-success'), state === 'success');
+      if (state === 'unconfirmed') assert.ok(status.textContent.includes('凭据可能已移除'));
+      assert.equal(window.S.state.model, model);
+      assert.equal(window.S.models, candidates);
+      assert.equal(reads.length, 1);
+      assert.equal(reads[0].readbackFresh, state !== 'unconfirmed');
+    } finally { dom.window.close(); }
+  });
+});
+
+test('account logout readback retry never replays the native logout', async () => {
+  const account = nativeAccount();
+  const base = clone(fixture.live.snapshot);
+  const stored = { providerId: account.providerId, displayName: account.displayName, status: 'unknown', authType: null,
+    authenticated: null, credentialStored: null, authConfigured: null, remoteVerified: null, canLogin: true, canLogout: false,
+    methods: [{ type: 'oauth', canLogin: true, isSubscription: true }], models: [] };
+  let reads = 0, finish, starts = 0, retries = 0;
+  const freshAbsent = { ...stored, status: 'disconnected', authType: null, authenticated: false, credentialStored: false,
+    authConfigured: false, canLogout: false };
+  const { dom, window, snapshot, api } = boot();
+  api.fetchProviderManagement = async () => {
+    reads++;
+    const fresh = reads > 1;
+    const descriptor = fresh ? freshAbsent : stored;
+    return { ...base, ok: true, readbackFresh: fresh, services: [{ ...account, authentication: {
+      credentialStored: fresh ? false : null, configured: fresh ? false : null, remoteVerified: null } }],
+      auth: { ...base.auth, readbackFresh: fresh, providers: [descriptor] } };
+  };
+  try {
+    window.openProviderAccountDialog({ service: account, snapshot, api, confirm: async () => true,
+      startLogout: () => { starts++; return { finished: new Promise(resolve => { finish = resolve; }),
+        retry: async () => { retries++; return { providerId: account.providerId, operation: 'logout', flowId: 'flow-1', state: 'success',
+          readbackFresh: true, snapshot: { readbackFresh: true, providers: [{ providerId: account.providerId, credentialStored: false }] } }; },
+        cancel: async () => ({ providerId: account.providerId, operation: 'logout', flowId: 'flow-1', state: 'unconfirmed', readbackFresh: false }) }; } });
+    const card = window.document.querySelector('.pm-account-dialog');
+    card.querySelector('[data-account-action="logout"]').click(); await tick();
+    finish({ providerId: account.providerId, operation: 'logout', flowId: 'flow-1', state: 'unconfirmed', readbackFresh: false,
+      snapshot: { readbackFresh: false, providers: [{ providerId: account.providerId, credentialStored: null }] } });
+    await tick(); await tick();
+    assert.ok(card.querySelector('.pm-account-status').textContent.includes('凭据可能已移除'));
+    const retry = card.querySelector('[data-account-action="logout"]');
+    assert.equal(retry.textContent, '重新读取状态');
+    retry.click(); await tick(); await tick();
+    assert.equal(starts, 1); assert.equal(retries, 1); assert.equal(reads, 2);
+    assert.equal(card.querySelector('.pm-account-status').classList.contains('is-success'), true);
+  } finally { dom.window.close(); }
+});
+
+test('account logout cancellation and late completion never mutate a replacement modal', async () => {
+  const { dom, window, snapshot, api } = boot();
+  let finish, finishCancel, cancels = 0;
+  try {
+    const handle = window.openProviderAccountDialog({ service: nativeAccount(), snapshot, api, confirm: async () => true,
+      startLogout: () => ({ finished: new Promise(resolve => { finish = resolve; }),
+        cancel: () => { cancels++; return new Promise(resolve => { finishCancel = resolve; }); } }) });
+    window.document.querySelector('[data-account-action="logout"]').click(); await tick();
+    const closing = handle.close(); await tick();
+    assert.ok(window.document.querySelector('.pm-account-dialog'), 'close must await backend cancellation');
+    finishCancel({ operation: 'logout', state: 'cancelled' });
+    finish({ operation: 'logout', state: 'cancelled' }); await closing; await tick();
+    assert.equal(cancels, 1);
+    window.openModal(card => { card.textContent = 'replacement'; });
+    assert.equal(window.document.getElementById('modalCard').textContent, 'replacement');
+  } finally { dom.window.close(); }
+});
+
+test('configured OAuth account reuses the existing real model editor', async () => {
+  const snapshot = clone(fixture.live.snapshot);
+  const service = { ...snapshot.services[0], authMode: 'oauth', authentication: { credentialStored: true, configured: true, remoteVerified: null } };
+  snapshot.services = [service];
+  const { dom, window } = boot({ snapshot });
+  try {
+    window.openProvidersPanel(); await tick(20);
+    window.document.querySelector('.pm-service-row').click(); await tick(20);
+    window.document.querySelector('[data-account-action="edit-models"]').click(); await tick(20);
+    assert.ok(window.document.querySelector('.pm-model-panes'));
+    window.document.querySelector('.pm-advanced-entry').click();
+    assert.ok(window.document.querySelector('[data-advanced-view]').textContent.includes(service.connection.baseUrl));
+    assert.equal(window.document.querySelector('.provider-auth'), null);
+    assert.equal(window.document.querySelector('.pm-oauth-dialog'), null);
+  } finally { dom.window.close(); }
+});
+
+test('unknown or missing OAuth model keeps current identity and offers explicit recovery', async () => {
+  const snapshot = clone(fixture.live.snapshot);
+  snapshot.services = [nativeAccount({ authentication: { credentialStored: null, configured: null, remoteVerified: null } })];
+  const { dom, window } = boot({ snapshot });
+  let picks = 0;
+  try {
+    const model = { provider: snapshot.services[0].providerId, id: 'kept-model' };
+    window.S.state = { model }; const models = window.S.models;
+    window.openProvidersPanel({ chooseModel: () => { picks++; } }); await tick(20);
+    const warning = window.document.querySelector('[data-current-model-status="unknown"]');
+    assert.ok(warning.textContent.includes('当前会话和模型身份保持不变'));
+    assert.equal(window.S.state.model, model); assert.equal(window.S.models, models);
+    [...warning.querySelectorAll('button')].find(node => node.textContent === '选择模型').click();
+    assert.equal(picks, 1);
+    assert.equal(window.S.state.model, model);
+  } finally { dom.window.close(); }
+});
+
 /* ---------- 纯模块 ---------- */
 
 test('catalog groups subscription first and keeps custom first in API-key group', async () => {
@@ -196,6 +447,66 @@ test('catalog groups subscription first and keeps custom first in API-key group'
   assert.equal(filterCatalog(items, 'claude').some(item => item.id === 'anthropic'), true);
   assert.equal(filterCatalog(items, 'api.deepseek.com').some(item => item.id === 'deepseek'), true);
   assert.equal(filterCatalog(items, '豆包').length, 0);
+});
+
+test('runtime OAuth classification is tri-state, eligibility is independent, and stale markers stay unknown', async () => {
+  const { normalizeCatalog, groupCatalog, oauthAvailability, oauthCredentialStored } = await import('../public/provider-management/catalog.js');
+  const ids = ['dynamic-sub', 'dynamic-account', 'dynamic-neutral'];
+  const snapshot = clone(fixture.live.snapshot);
+  snapshot.readbackFresh = true;
+  snapshot.capabilities.oauthLogin = true;
+  snapshot.catalog = [
+    ...ids.map((providerId, index) => ({ id: `${providerId}-oauth`, providerId, name: providerId,
+      category: 'oauth', authMode: 'oauth', connection: null, enabled: true,
+      isSubscription: [true, false, null][index] })),
+    { id: 'dynamic-key', providerId: 'dynamic-key', name: 'API Key only', category: 'api-key', authMode: 'environment',
+      connection: { baseUrl: 'https://key.invalid/v1', api: 'openai-completions' } },
+  ];
+  snapshot.auth = { sdkAvailable: true, readbackFresh: true, providers: [
+    ...ids.map((providerId, index) => ({ providerId, displayName: providerId, canLogin: true, canLogout: false,
+      credentialStored: true, authType: 'oauth', methods: [{ type: 'oauth', canLogin: true, isSubscription: [true, false, null][index] }] })),
+    { providerId: 'dynamic-key', canLogin: false, canLogout: false, credentialStored: true, authType: 'api-key',
+      methods: [{ type: 'api-key', canLogin: false, isSubscription: null }] },
+  ] };
+  const grouped = groupCatalog(normalizeCatalog(snapshot));
+  assert.deepEqual(grouped.subscription.map(item => item.providerId), ['dynamic-sub']);
+  assert.deepEqual(grouped.oauthAccount.map(item => item.providerId), ['dynamic-account']);
+  assert.deepEqual(grouped.oauth.map(item => item.providerId), ['dynamic-neutral']);
+  assert.ok(grouped.apiKey.some(item => item.providerId === 'dynamic-key'));
+  for (const providerId of ids) {
+    const item = grouped.subscription.concat(grouped.oauthAccount, grouped.oauth).find(candidate => candidate.providerId === providerId);
+    assert.equal(oauthAvailability(snapshot, item).available, true, `${providerId} remains eligible regardless of classification`);
+  }
+  assert.equal(oauthAvailability(snapshot, grouped.apiKey.find(item => item.providerId === 'dynamic-key')).available, false,
+    'an API-key-only provider never becomes OAuth eligible from stored credentials');
+  const service = { ...nativeAccount({ providerId: 'dynamic-sub', serviceId: 'dynamic-sub' }), authentication: {
+    credentialStored: true, configured: true, remoteVerified: null } };
+  const stale = { ...snapshot, readbackFresh: false, auth: { ...snapshot.auth, readbackFresh: false } };
+  assert.equal(oauthCredentialStored(stale, 'dynamic-sub', service), null, 'marker, connected and saved legacy state do not override stale freshness');
+  assert.equal(oauthCredentialStored(snapshot, 'different-provider', service), null, 'a mismatched service identity cannot supply another provider’s fact');
+  const { draftFromService } = await import('../public/provider-management/state.js');
+  assert.deepEqual(draftFromService(service, stale).credentialState, { state: 'unknown', source: 'unknown' });
+});
+
+test('review regression: OAuth eligibility ignores unrelated unknown credentials but rejects missing target capability', async () => {
+  const { oauthAvailability, oauthCredentialStored } = await import('../public/provider-management/catalog.js');
+  const item = { id: 'known-oauth-subscription', providerId: 'known-oauth', authMode: 'oauth', enabled: true };
+  const target = { providerId: item.providerId, credentialStored: false, canLogin: true,
+    methods: [{ type: 'oauth', canLogin: true, isSubscription: null }] };
+  const snapshot = { ok: true, readbackFresh: false, capabilities: { oauthLogin: true },
+    auth: { sdkAvailable: true, readbackFresh: false, providers: [target,
+      { providerId: 'runtime-extension', credentialStored: null, canLogin: false, methods: [] }] } };
+  assert.equal(oauthAvailability(snapshot, item).available, true, 'a known Runtime method is not a credential success claim');
+  assert.equal(oauthCredentialStored(snapshot, target.providerId), null, 'directory freshness still gates credential facts');
+  for (const providers of [[], [{ ...target, canLogin: false }], [{ ...target, canLogin: null }],
+    [{ ...target, methods: [] }], [{ ...target, methods: [{ type: 'oauth', canLogin: false }] }]]) {
+    assert.equal(oauthAvailability({ ...snapshot, auth: { ...snapshot.auth, providers } }, item).available, false);
+  }
+  assert.equal(oauthAvailability({ ...snapshot, auth: { ...snapshot.auth, sdkAvailable: false } }, item).available, false);
+  assert.equal(oauthAvailability({ ...snapshot, auth: { ...snapshot.auth, capability: { sdkAvailable: false } } }, item).available, false);
+  for (const oauthLogin of [false, null, undefined]) {
+    assert.equal(oauthAvailability({ ...snapshot, capabilities: { oauthLogin } }, item).available, false);
+  }
 });
 
 test('draft keeps service order and patches only explicit model edits', async () => {
@@ -452,6 +763,33 @@ test('chooser keyboard navigation and IME composition do not fire fake picks', a
   search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '添加 AI 服务');
   assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+});
+
+test('chooser tile keyboard activates onPick once without relying on login single-flight', () => {
+  const { dom, window, snapshot } = boot();
+  try {
+    let picked = 0, unavailable = 0;
+    const chooser = window.renderServiceChooser({ snapshot,
+      onPick: () => { picked++; }, onUnavailable: () => { unavailable++; } });
+    window.document.body.append(chooser.node);
+    const tile = chooser.node.querySelector('[data-service-id="deepseek"]');
+    tile.focus();
+    for (const key of ['Enter', ' ']) {
+      const before = picked;
+      const event = new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true });
+      tile.dispatchEvent(event);
+      tile.dispatchEvent(new window.KeyboardEvent('keyup', { key, bubbles: true }));
+      assert.equal(picked, before + 1, `${key} invokes the public callback exactly once`);
+      assert.equal(event.defaultPrevented, true, 'native default cannot create another click');
+      tile.dispatchEvent(new window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, isComposing: true }));
+      assert.equal(picked, before + 1, 'IME confirmation must not pick a service');
+    }
+    tile.click(); assert.equal(picked, 3, 'pointer click retains the same single callback');
+    const disabled = chooser.node.querySelector('[data-service-id="anthropic-subscription"]');
+    disabled.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    assert.equal(picked, 3, 'unavailable OAuth cannot be picked');
+    assert.equal(unavailable, 1, 'the reason is reported once');
+  } finally { dom.window.close(); }
 });
 
 test('unsupported subscription card never starts login', async () => {
@@ -1114,7 +1452,7 @@ test('page list renders management services, badges, and opens the new chooser',
   window.openProvidersPanel();
   await tick(20);
   const card = window.document.getElementById('modalCard');
-  assert.equal(card.querySelector('.settings-page-title').textContent, '模型配置');
+  assert.equal(card.querySelector('.settings-page-title').textContent, '模型供应商');
   assert.equal(card.querySelectorAll('.prov').length, 2);
   assert.ok(card.querySelector('.prov-warn').textContent.includes('EXAMPLE_KEY'));
   assert.ok(card.querySelector('.pm-badge'));

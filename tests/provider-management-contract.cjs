@@ -22,6 +22,25 @@ test('strict drafts preserve safe model fields and reject secret or invalid data
   }
 });
 
+test('native OAuth metadata drafts allow null connection only for the matching existing identity', async () => {
+  const { validateProviderRequest } = await import('../public/provider-management/contract.js');
+  const native = { providerId: 'native-fixture', serviceId: 'native-fixture', authMode: 'oauth', displayName: 'Fixture account',
+    connection: null, modelPatches: [], selectedModelIds: ['model-a'], modelOrder: ['model-a'], enabled: true };
+  const request = { requestId: 'native-draft-1', expectedRevision: 'revision-1', serviceId: 'native-fixture', draft: native };
+  assert.deepEqual(validateProviderRequest('drafts', request), request);
+  for (const edit of [
+    { authMode: 'none' }, { modelPatches: [{ modelId: 'model-a', operation: 'remove' }] },
+    { piRegistrationReference: '$PI_CUSTOM' }, { confirmBuiltinOverride: true }, { providerId: 'other' },
+  ]) {
+    assert.throws(() => validateProviderRequest('drafts', { ...request, draft: { ...native, ...edit } }), { code: 'invalid_request' });
+  }
+  assert.throws(() => validateProviderRequest('drafts', { ...request, serviceId: 'other' }), { code: 'invalid_request' });
+  assert.throws(() => validateProviderRequest('drafts', { ...request, draft: { ...native, serviceId: 'other' } }), { code: 'invalid_request' });
+  assert.throws(() => validateProviderRequest('drafts', { ...request, draft: { ...native, selectedModelIds: ['model-a'], modelOrder: [] } }), { code: 'invalid_request' });
+  assert.throws(() => validateProviderRequest('drafts', { ...request, draft: { ...draft, connection: null } }), { code: 'invalid_request' },
+    'ordinary API-key/provider drafts cannot use a null connection');
+});
+
 test('only the private staging frame may carry literal key material', async () => {
   const { validateCredentialFrame, validateProviderRequest, providerManagementCapabilities } = await import('../public/provider-management/contract.js');
   const frame = { type: 'provider-credential', action: 'stage', requestId: 'r', backendEpoch: 'b', flowId: 'f', promptId: 'p', nonce: 'n', input: '$SECRET', allowDiscovery: false, rememberTarget: false };

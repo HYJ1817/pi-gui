@@ -935,7 +935,7 @@ test('management resolves a stored native API key before the auth page has ever 
   assert.equal(service.authMode, 'pi-credential');
   assert.equal(refreshes, 1);
   await http(management.handle, 'GET', root);
-  assert.equal(refreshes, 1, '已有该服务的认证快照时不再重读');
+  assert.equal(refreshes, 2, '管理 GET 每次都重新读取认证，反映 CLI 登录/退出变化');
 });
 
 test('management projects environment references but never literal API keys', async t => {
@@ -953,4 +953,225 @@ test('management projects environment references but never literal API keys', as
   assert.equal(env.credentialState.source, 'env');
   assert.equal(literal.envReference, null, '字面量 Key 不进入投影');
   assert.ok(!JSON.stringify(body).includes(key));
+});
+
+const nativeDraft = (id = 'native-fixture') => ({ providerId: id, displayName: 'Native fixture', authMode: 'oauth',
+  connection: null, enabled: true, selectedModelIds: [], modelOrder: [], modelPatches: [] });
+async function nativeManagement(t, extra = {}, methods = [{ type: 'oauth', canLogin: true, isSubscription: true }]) {
+  const f = await setup(t);
+  f.legacy.store.transact({ apply: ({ config }) => { config.providers = {}; } });
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const { createProviderAuth } = await import('../server/provider-auth.js');
+  const { authDescriptor } = await import('../server/provider-auth-sdk.js');
+  let mode = 'stored';
+  const descriptor = () => authDescriptor({ providerId: 'native-fixture', displayName: 'Native fixture',
+    methods, storedType: mode === 'absent' ? null : 'oauth',
+    checkType: mode === 'absent' ? null : 'oauth', unknown: mode === 'unknown' });
+  const auth = createProviderAuth({ adapter: { identityKey: () => 'native-install', list: async () => {
+    if (mode === 'failed') throw Error(key);
+    return { capability: { sdkAvailable: true, piVersion: '1.6.0' }, providers: [descriptor()] };
+  } } });
+  t.after(() => auth.dispose());
+  f.native.set('native-fixture', { present: true, type: 'oauth', builtIn: true });
+  const options = { store: f.legacy.store, enabled: true, inspectCredential: async id => f.native.get(id) ?? { present: false },
+    readAuth: auth.snapshot, refreshAuth: auth.read, ...extra };
+  const management = createProviderManagement(options);
+  return { ...f, auth, descriptor, options, management, setMode: value => { mode = value; },
+    get: async () => (await http(management.handle, 'GET', root)).body };
+}
+
+test('review regression: an unrelated runtime-only unknown does not block a known OAuth login', async t => {
+  const f = await setup(t);
+  const { createProviderAuth } = await import('../server/provider-auth.js');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const { authDescriptor } = await import('../server/provider-auth-sdk.js');
+  const { normalizeCatalog, oauthAvailability, oauthCredentialStored } = await import('../public/provider-management/catalog.js');
+  const auth = createProviderAuth({ adapter: { identityKey: () => 'eligibility-fixture', list: async () => ({
+    capability: { sdkAvailable: true, piVersion: '1.6.0' }, providers: [authDescriptor({ providerId: 'known-oauth',
+      methods: [{ type: 'oauth', canLogin: true, isSubscription: null }] })],
+  }) }, readModels: async () => [{ provider: 'runtime-extension', id: 'extension-model' }],
+  runtimeSync: () => ({ state: 'idle', reason: null }) });
+  t.after(() => auth.dispose());
+  const management = createProviderManagement({ store: f.legacy.store, enabled: true,
+    inspectCredential: async id => f.native.get(id) ?? { present: false }, readAuth: auth.snapshot, refreshAuth: auth.read });
+  const response = await http(management.handle, 'GET', root), snapshot = response.body;
+  assert.equal(response.status, 200);
+  assert.equal(snapshot.auth.sdkAvailable, true);
+  assert.equal(snapshot.readbackFresh, false);
+  assert.equal(snapshot.auth.readbackFresh, false);
+  assert.equal(snapshot.auth.providers.find(p => p.providerId === 'runtime-extension').credentialStored, null);
+  assert.equal(snapshot.auth.providers.find(p => p.providerId === 'known-oauth').canLogin, true);
+  assert.equal(oauthCredentialStored(snapshot, 'known-oauth'), null, 'do not weaken credential confirmation to enable a method');
+  const item = normalizeCatalog(snapshot).find(candidate => candidate.providerId === 'known-oauth');
+  assert.equal(oauthAvailability(snapshot, item).available, true);
+});
+
+for (const action of ['enable', 'disable']) test(`review regression: first native ${action} keeps mixed-method account identity after logout`, async t => {
+  const observed = t.mock.fn();
+  const f = await nativeManagement(t, { runtimeSync: { observe: observed, snapshot: () => ({ state: 'idle', reason: null }) } },
+    [{ type: 'oauth', canLogin: true, isSubscription: false }, { type: 'api-key' }]);
+  const bytes = fs.readFileSync(f.modelsJson), first = await f.get();
+  assert.equal(first.services[0].source, 'native-oauth');
+  assert.equal(Object.hasOwn(f.legacy.store.read().metadata.services, 'native-fixture'), false);
+  const result = await http(f.management.handle, 'POST', root + '/commit', { requestId: `first-native-${action}`,
+    expectedRevision: first.revision, action, serviceId: 'native-fixture' });
+  assert.equal(result.status, 200);
+  assert.equal(result.body.saved, true);
+  assert.deepEqual(result.body.sync, { state: 'idle', reason: null });
+  assert.equal(f.legacy.store.read().metadata.services['native-fixture'].source, 'native-oauth');
+  assert.equal(observed.mock.callCount(), 0);
+  assert.deepEqual(f.native.get('native-fixture'), { present: true, type: 'oauth', builtIn: true });
+  assert.deepEqual(fs.readFileSync(f.modelsJson), bytes);
+  // Pi owns logout; simulate its next independent descriptor and slot read, not
+  // a GUI metadata write or a second credential store.
+  f.setMode('absent'); f.native.set('native-fixture', { present: false, type: null });
+  const signedOut = await f.get(), service = signedOut.services.find(item => item.providerId === 'native-fixture');
+  assert.equal(signedOut.readbackFresh, true);
+  assert.equal(service.source, 'native-oauth');
+  assert.equal(service.authMode, 'oauth', 'row-level editing must remain the OAuth account route');
+  assert.equal(service.enabled, action === 'enable');
+  assert.equal(service.connection, null);
+  assert.deepEqual(service.models, []);
+  assert.deepEqual(service.authentication, { credentialStored: false, configured: false, remoteVerified: null });
+  const { oauthAvailability } = await import('../public/provider-management/catalog.js');
+  assert.equal(oauthAvailability(signedOut, signedOut.catalog.find(item => item.providerId === 'native-fixture')).available, true);
+  assert.deepEqual(fs.readFileSync(f.modelsJson), bytes);
+});
+
+test('cold native identity survives repeated auth failures without stale facts and fresh absence removes it', async t => {
+  const f = await nativeManagement(t);
+  const bytes = fs.readFileSync(f.modelsJson);
+  const first = await f.get();
+  assert.equal(first.readbackFresh, true);
+  assert.equal(first.services.length, 1);
+  assert.equal(first.services[0].source, 'native-oauth');
+  assert.deepEqual(first.services[0].authentication, { credentialStored: true, configured: true, remoteVerified: null });
+  assert.equal(first.services[0].connection, null);
+  assert.deepEqual(first.services[0].models, []);
+  for (const mode of ['unknown', 'failed', 'failed', 'failed']) {
+    f.setMode(mode);
+    const result = await f.get();
+    assert.equal(result.readbackFresh, false);
+    assert.equal(result.services[0].providerId, 'native-fixture');
+    assert.deepEqual(result.services[0].authentication, { credentialStored: null, configured: null, remoteVerified: null });
+    assert.equal(result.auth.providers[0].canLogout, false);
+    assert.notEqual(result.auth.providers[0].status, 'connected');
+  }
+  f.setMode('absent'); f.native.set('native-fixture', { present: false, type: null });
+  const absent = await f.get();
+  assert.equal(absent.readbackFresh, true);
+  assert.deepEqual(absent.services, []);
+  assert.deepEqual(fs.readFileSync(f.modelsJson), bytes);
+});
+
+test('native inspector independently confirms presence and rejects failures or contradictory descriptors', async t => {
+  let inspected = { present: true, type: 'oauth' };
+  const f = await nativeManagement(t, { inspectCredential: async () => {
+    if (inspected === 'throw') throw Error(key);
+    return inspected;
+  } });
+  assert.equal((await f.get()).services[0].authentication.credentialStored, true);
+  for (const evidence of [{ present: null, type: null }, { present: false, type: null }, { present: true, type: 'api_key' }, 'throw']) {
+    inspected = evidence;
+    const result = await f.get();
+    assert.equal(result.readbackFresh, false);
+    assert.equal(result.auth.readbackFresh, false);
+    assert.deepEqual(result.services[0].authentication, { credentialStored: null, configured: null, remoteVerified: null });
+    assert.equal(result.auth.providers[0].status, 'unknown');
+    assert.equal(result.auth.providers[0].canLogout, false);
+    assert.ok(!JSON.stringify(result).includes(key));
+  }
+  f.setMode('absent');
+  inspected = { present: true, type: 'oauth' };
+  // Persisted identity is needed to keep the row once the auth read says absent.
+  f.legacy.store.transact({ apply: ({ metadata }) => { metadata.services['native-fixture'] = { source: 'native-oauth' }; } });
+  assert.equal((await f.get()).services[0].authentication.credentialStored, null);
+  inspected = { present: false, type: null };
+  const absent = await f.get();
+  assert.equal(absent.readbackFresh, true);
+  assert.equal(absent.services[0].authentication.credentialStored, false);
+});
+
+test('native metadata commit is idle, byte-preserving and source hint stays non-authoritative across reopening', async t => {
+  const observed = t.mock.fn();
+  const f = await nativeManagement(t, { runtimeSync: { observe: observed, snapshot: () => ({ state: 'idle', reason: null }) } });
+  const bytes = fs.readFileSync(f.modelsJson), first = await f.get();
+  const form = (await http(f.management.handle, 'POST', root + '/drafts', { requestId: 'native-metadata-form', expectedRevision: first.revision,
+    serviceId: 'native-fixture', draft: nativeDraft() })).body;
+  const saved = (await http(f.management.handle, 'POST', root + '/commit', { requestId: 'native-metadata-save', expectedRevision: first.revision,
+    action: 'update', serviceId: 'native-fixture', draftId: form.draftId, draftRevision: form.draftRevision })).body;
+  assert.equal(saved.saved, true);
+  assert.deepEqual(saved.sync, { state: 'idle', reason: null });
+  assert.equal(observed.mock.callCount(), 0);
+  assert.equal(f.legacy.store.read().metadata.services['native-fixture'].source, 'native-oauth');
+  assert.deepEqual(fs.readFileSync(f.modelsJson), bytes);
+  const { createProviderConfigStore } = await import('../server/provider-config-store.js');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const reopened = createProviderConfigStore({ modelsJson: f.modelsJson, metadataPath: f.metadataPath });
+  assert.deepEqual(reopened.read().metadata.receipts['native-metadata-save'].result, saved);
+  for (const mode of ['stored', 'absent', 'unknown', 'failed', 'failed']) {
+    f.setMode(mode);
+    f.native.set('native-fixture', mode === 'stored' ? { present: true, type: 'oauth' } : mode === 'absent' ? { present: false, type: null } : { present: null, type: null });
+    const management = createProviderManagement({ ...f.options, store: reopened });
+    const result = (await http(management.handle, 'GET', root)).body;
+    assert.equal(result.services[0].source, 'native-oauth');
+    assert.deepEqual(result.services[0].authentication, { credentialStored: mode === 'stored' ? true : mode === 'absent' ? false : null,
+      configured: mode === 'stored' ? true : mode === 'absent' ? false : null, remoteVerified: null });
+    assert.equal(result.readbackFresh, mode === 'stored' || mode === 'absent');
+    if (mode !== 'stored') assert.notEqual(result.auth.providers[0]?.status, 'connected');
+  }
+  const storedMetadata = fs.readFileSync(f.metadataPath);
+  assert.deepEqual(fs.readFileSync(f.modelsJson), bytes);
+  await f.get();
+  assert.deepEqual(fs.readFileSync(f.metadataPath), storedMetadata, 'GET never upgrades the hint');
+  f.legacy.store.transact({ apply: ({ config }) => { config.providers['native-fixture'] = { baseUrl: 'https://fixture.invalid/v1', models: [] }; } });
+  assert.equal((await f.get()).services[0].source, 'configuration');
+});
+
+test('a valid or forged source hint cannot grant OAuth mutation authority or methods', async t => {
+  const f = await nativeManagement(t);
+  f.legacy.store.transact({ apply: ({ metadata }) => { metadata.services['native-fixture'] = { source: 'native-oauth' }; } });
+  const bytes = fs.readFileSync(f.modelsJson);
+  for (const present of [false, null]) {
+    f.setMode(present === false ? 'absent' : 'unknown'); f.native.set('native-fixture', { present, type: null });
+    const snapshot = await f.get(), metadata = fs.readFileSync(f.metadataPath);
+    const form = (await http(f.management.handle, 'POST', root + '/drafts', { requestId: 'denied-form-' + present,
+      expectedRevision: snapshot.revision, serviceId: 'native-fixture', draft: nativeDraft() })).body;
+    const result = await http(f.management.handle, 'POST', root + '/commit', { requestId: 'denied-save-' + present,
+      expectedRevision: snapshot.revision, action: 'update', serviceId: 'native-fixture', draftId: form.draftId, draftRevision: form.draftRevision });
+    assert.equal(result.body.code, 'credential_conflict');
+    assert.deepEqual(fs.readFileSync(f.modelsJson), bytes); assert.deepEqual(fs.readFileSync(f.metadataPath), metadata);
+  }
+  const { validateMetadata } = await import('../lib/provider-management-metadata.mjs');
+  for (const source of ['configuration', 'oauth', true, { credentialStored: true }]) assert.throws(() => validateMetadata({ schemaVersion: 1,
+    services: { fixture: { source } }, receipts: {} }), { code: 'config_invalid' });
+  const request = await http(f.management.handle, 'POST', root + '/drafts', { requestId: 'forged-marker', expectedRevision: f.legacy.store.read().revision,
+    serviceId: 'native-fixture', draft: { ...nativeDraft(), source: 'native-oauth' } });
+  assert.equal(request.body.code, 'invalid_request', 'source is never accepted from an HTTP draft');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const forged = createProviderManagement({ ...f.options, refreshAuth: async () => ({ readbackFresh: true, capability: { sdkAvailable: true }, providers: [] }) });
+  const result = (await http(forged.handle, 'GET', root)).body;
+  assert.deepEqual(result.services[0].authentication, { credentialStored: null, configured: null, remoteVerified: null });
+  assert.deepEqual(result.auth.providers, []);
+  assert.equal(result.catalog.filter(item => item.authMode === 'oauth').length, 0);
+  assert.equal(result.readbackFresh, false);
+});
+
+test('Runtime OAuth catalog preserves true false unknown classification without name or subscription gating', async t => {
+  const f = await nativeManagement(t);
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const { authDescriptor } = await import('../server/provider-auth-sdk.js');
+  const providers = [true, false, undefined].map((subscription, index) => authDescriptor({ providerId: 'oauth-fixture-' + index,
+    methods: [{ type: 'oauth', canLogin: true, ...(subscription === undefined ? {} : { isSubscription: subscription }) }, { type: 'api-key' }] }));
+  providers.push(authDescriptor({ providerId: 'misleading-name', displayName: 'ChatGPT subscription OAuth', methods: [{ type: 'api-key' }] }));
+  const reads = t.mock.fn(async () => ({ readbackFresh: true, capability: { sdkAvailable: true, piVersion: '1.6.0' }, providers }));
+  const management = createProviderManagement({ ...f.options, refreshAuth: reads });
+  const result = (await http(management.handle, 'GET', root)).body;
+  const catalog = result.catalog.filter(item => item.authMode === 'oauth');
+  assert.deepEqual(catalog.map(item => item.category), ['subscription', 'oauth-account', 'oauth']);
+  assert.deepEqual(catalog.map(item => item.isSubscription), [true, false, null]);
+  assert.ok(catalog.every(item => item.connection === null && item.enabled === true));
+  assert.ok(!catalog.some(item => item.providerId === 'misleading-name'));
+  assert.equal(reads.mock.callCount(), 1);
+  assert.equal(result.capabilities.modelOverrides, true);
 });

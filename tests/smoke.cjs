@@ -1360,10 +1360,10 @@ staticCheck();
   check('供应商计数 = 1', () => $('providerCount').textContent === '1');
   window.openProviderAuthPanel();
   await new Promise((r) => setTimeout(r, 20));
-  check('P25 发现 OAuth 时 OpenAI 显示 ChatGPT', () => $('modalCard').textContent.includes('ChatGPT'));
-  check('P25 发现模型不推断登录状态', () => Boolean($('modalCard').querySelector('[data-provider-id="openai"]')?.textContent.includes('未知')));
-  check('P25 API Key 方法提供官方交互说明，不提供原文输入', () => $('modalCard').textContent.includes('/login key-only') && !$('modalCard').querySelector('input[type="password"]'));
-  check('P25 OAuth 登录按钮仅按发现方法显示', () => $('modalCard').querySelectorAll('[data-auth-login]').length === 1);
+  check('旧供应商认证函数迁移到模型供应商', () => $('modalCard').textContent.includes('模型供应商'));
+  check('模型供应商入口不再挂通用认证目录', () => !$('modalCard').querySelector('.provider-auth'));
+  check('模型供应商主页面不提供密钥原文输入', () => !$('modalCard').querySelector('input[type="password"]'));
+  check('模型供应商页面保留添加服务入口', () => Boolean($('modalCard').querySelector('.prov-btn-main')));
   window.closeModal();
   {
     const saved = authStub;
@@ -1427,10 +1427,10 @@ staticCheck();
     check('P25 最后消费者卸载后停止轮询且不取消登录', () => authCalls.length === beforeDispose);
     authStub = { ...saved, flow: { ...flow, id: 'resume-flow', revision: 3, state: 'waiting-input', prompt: { id: 'resume-prompt', type: 'text', options: [] } } };
     window.openProviderAuthPanel(); await flush();
-    check('P25 重新打开恢复服务端 flow', () => Boolean($('modalCard').querySelector('[data-auth-prompt="resume-flow:resume-prompt"]')));
+    check('旧认证路由重开仍是模型供应商，不自动接管后台flow', () => Boolean($('modalCard').querySelector('.providers')) && !$('modalCard').querySelector('[data-auth-prompt]'));
     const beforeClose = authCalls.filter((c) => c.url.endsWith('/cancel')).length;
     window.closeModal(); await flush();
-    check('P25 关闭面板不取消认证', () => authCalls.filter((c) => c.url.endsWith('/cancel')).length === beforeClose);
+    check('关闭无认证owner的供应商页不取消后台认证', () => authCalls.filter((c) => c.url.endsWith('/cancel')).length === beforeClose);
     authStub = saved;
   }
 

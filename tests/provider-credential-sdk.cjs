@@ -66,12 +66,12 @@ export class ModelRuntime {
 `;
 const binding = { draftId: 'draft-a', providerId: 'fixture', connectionRevision: 1,
   connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' } };
-async function setup(t, overrides = {}) {
+async function setup(t, { version = '1.5.0', sdkSource = fakeSdk, ...overrides } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-sdk-'));
   const pkg = path.join(root, 'pi');
   fs.mkdirSync(pkg);
-  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0', exports: { '.': { import: './sdk.mjs' } } }));
-  fs.writeFileSync(path.join(pkg, 'sdk.mjs'), fakeSdk);
+  fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version, exports: { '.': { import: './sdk.mjs' } } }));
+  fs.writeFileSync(path.join(pkg, 'sdk.mjs'), sdkSource);
   const authPath = path.join(root, 'auth.json');
   const { createProviderCredentialSdk } = await import('../server/provider-credential-sdk.js');
   const sdk = createProviderCredentialSdk({ resolvePackageDir: () => pkg, identityKey: () => 'fixture-install', authPath,
@@ -83,6 +83,70 @@ async function stage(sdk, key, context = binding, confirmOAuthReplacement = fals
   const state = await sdk.inspect(context.providerId);
   return sdk.stageNativeLogin(context, key, { expectedCredentialRevision: state.credentialRevision, confirmOAuthReplacement });
 }
+
+test('Pi 1.6 private public contract qualifies and round-trips literal input without resolving or leaking secrets', async t => {
+  const { sdk, authPath } = await setup(t, { version: '1.6.0' });
+  assert.equal(await sdk.qualified(), true);
+  assert.equal(fs.existsSync(authPath), false, 'qualification never creates auth storage');
+  const oauth = { type: 'oauth', access: 'fixture-access', refresh: 'fixture-refresh', expires: 1700000000000 };
+  const other = { type: 'api_key', key: 'other-fixture' };
+  fs.writeFileSync(authPath, JSON.stringify({ fixture: oauth, other }), { mode: 0o600 });
+  const inspected = await sdk.inspect('fixture');
+  assert.equal(inspected.present, true); assert.equal(inspected.type, 'oauth');
+  assert.ok(!JSON.stringify(inspected).includes('fixture-access'));
+  assert.equal((await stage(sdk, 'replacement')).code, 'oauth_conflict');
+  const literal = '!must-not-run-$ENV-${VALUE}-$$-$!';
+  const staged = await stage(sdk, literal, binding, true);
+  assert.equal(staged.credentialState, 'staged');
+  assert.deepEqual(JSON.parse(fs.readFileSync(authPath)).fixture, oauth);
+  const saved = await sdk.persistNative(binding, staged.stagedRevision);
+  assert.equal(saved.credentialSaved, true); assert.ok(!JSON.stringify(saved).includes('must-not-run'));
+  assert.equal(JSON.parse(fs.readFileSync(authPath)).fixture.key, '$!must-not-run-$$ENV-$${VALUE}-$$$$-$$!');
+  const state = await sdk.inspect('fixture');
+  const cleared = await sdk.stageClear(binding, { confirmed: true, expectedCredentialRevision: state.credentialRevision });
+  assert.equal((await sdk.clearNative(binding, cleared.stagedRevision)).credentialState, 'cleared');
+  assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other });
+});
+
+for (const version of ['1.4.9', '1.6.1', '1.6.0-beta.1', '2.0.0']) {
+  test('unreviewed credential SDK version cannot start a private worker: ' + version, async t => {
+    let workers = 0;
+    const { sdk, authPath } = await setup(t, { version, workerFactory(entry, options) { workers++; return new Worker(entry, options); } });
+    fs.writeFileSync(authPath, JSON.stringify({ fixture: { type: 'api_key', key: 'qualification-fixture' } }));
+    const before = fs.readFileSync(authPath);
+    assert.equal(await sdk.qualified(), false);
+    assert.equal((await sdk.inspect('fixture')).present, null);
+    assert.equal((await sdk.stageNativeLogin(binding, 'must-not-write', { expectedCredentialRevision: 'a'.repeat(64) })).ok, false);
+    assert.equal((await sdk.persistNative(binding)).credentialSaved, false);
+    assert.equal(workers, 0); assert.deepEqual(fs.readFileSync(authPath), before);
+  });
+}
+for (const [label, source] of [
+  ['missing raw helper', fakeSdk.replace('export function readStoredCredential', 'function readStoredCredential')],
+  ['missing public mutation method', fakeSdk + '\nModelRuntime.prototype.logout = undefined;'],
+  ['invalid provider shape', fakeSdk + '\nModelRuntime.prototype.getProviders = () => [{id: 1}];'],
+  ['invalid credential list shape', fakeSdk + '\nModelRuntime.prototype.listCredentials = async () => ({providerId:"fixture",type:"api_key"});'],
+]) {
+  test('Pi 1.6 credential qualification fails closed for ' + label, async t => {
+    const { sdk, authPath } = await setup(t, { version: '1.6.0', sdkSource: source });
+    fs.writeFileSync(authPath, JSON.stringify({ fixture: { type: 'api_key', key: 'qualification-fixture' } }));
+    const before = fs.readFileSync(authPath);
+    assert.equal(await sdk.qualified(), false);
+    assert.equal((await sdk.inspect('fixture')).present, null);
+    assert.equal((await sdk.stageNativeLogin(binding, 'must-not-write', { expectedCredentialRevision: 'a'.repeat(64) })).ok, false);
+    assert.equal((await sdk.persistNative(binding)).credentialSaved, false);
+    assert.deepEqual(fs.readFileSync(authPath), before);
+  });
+}
+
+test('raw helper invalid OAuth shape never authorizes metadata or credential replacement', async t => {
+  const { sdk, authPath } = await setup(t, { version: '1.6.0' });
+  fs.writeFileSync(authPath, JSON.stringify({ fixture: { type: 'oauth', access: 1, refresh: 'fixture-only', expires: 'tomorrow' } }));
+  const before = fs.readFileSync(authPath);
+  assert.equal((await sdk.inspect('fixture')).present, null);
+  assert.equal((await sdk.stageNativeLogin(binding, 'must-not-write', { expectedCredentialRevision: 'a'.repeat(64), confirmOAuthReplacement: true })).ok, false);
+  assert.deepEqual(fs.readFileSync(authPath), before);
+});
 
 test('private discovery worker preserves only the validated main proxy capability, not ambient proxies or GUI secrets', async t => {
   const gateway = 'http://pi-gui:pi-proxy-token-' + 'a'.repeat(64) + '@127.0.0.1:1234';

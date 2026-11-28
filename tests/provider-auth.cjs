@@ -9,7 +9,7 @@ const { Readable } = require('node:stream');
 let passed = 0;
 function check(name, fn) { fn(); passed++; console.log('  ok  ' + name); }
 const tick = () => new Promise(r => setTimeout(r, 5));
-const until = async fn => { for (let n = 0; n < 200; n++) { if (fn()) return; await tick(); } throw Error('fixture did not settle'); };
+const until = async (fn, attempts = 200) => { for (let n = 0; n < attempts; n++) { if (fn()) return; await tick(); } throw Error('fixture did not settle'); };
 const importFile = name => import(pathToFileURL(path.resolve(__dirname, '..', name)).href);
 const SECRET = 'fixture-credential-MUST-NEVER-LEAVE-BACKEND';
 async function main() {
@@ -119,6 +119,7 @@ async function main() {
     check('changed Pi identity invalidates old login',()=>assert.equal(controller.snapshot().flow.state,'cancelled'));
     controller.dispose();
     await controllerEdgeCases(flow, sdk, meta, d);
+    await freshReadbackCases(flow, sdk, meta);
     await actualWorkerCases(dir, flow, sdk);
     if (process.env.PI_GUI_AUTH_PACKAGED_SERVER) await packagedServerCases(dir);
     console.log(`\n${passed}/${passed} 通过`);
@@ -250,6 +251,82 @@ async function controllerEdgeCases(flow, sdk, meta, descriptor) {
   }
 }
 
+async function freshReadbackCases(flow, sdk, meta) {
+  let mode = 'stored', identity = 'install-a';
+  const adapter = { identityKey: () => identity, async list() {
+    if (mode === 'failed') throw Error(SECRET);
+    return { capability: { sdkAvailable: true }, providers: [sdk.authDescriptor({ ...meta,
+      storedType: mode === 'absent' ? null : 'oauth', checkType: mode === 'absent' ? null : 'oauth', unknown: mode === 'unknown' })] };
+  }, login: async () => {}, logout: async () => {} };
+  const native = flow.createProviderAuth({ adapter, runtimeSync: () => ({ state: 'idle', reason: null }) });
+  try {
+    check('unread auth snapshot cannot confer fresh evidence', () => assert.equal(native.snapshot().readbackFresh, false));
+    const stored = await native.read();
+    check('successful GET exposes explicit fresh credential evidence', () => { assert.equal(stored.readbackFresh, true); assert.equal(stored.providers[0].credentialStored, true); });
+    mode = 'unknown';
+    const unknown = await native.read();
+    check('unknown credential retains native identity without credential facts', () => {
+      assert.equal(unknown.readbackFresh, false); assert.equal(unknown.providers[0].source, 'native-oauth'); assert.equal(unknown.providers[0].authenticated, null);
+      assert.equal(unknown.providers[0].credentialStored, null); assert.equal(unknown.providers[0].authConfigured, null);
+    });
+    mode = 'failed';
+    for (let n = 0; n < 3; n++) {
+      const failed = await native.read();
+      check('consecutive failed GET retains identity only: ' + n, () => {
+        assert.equal(failed.readbackFresh, false); assert.equal(failed.providers[0].providerId, meta.providerId);
+        assert.equal(failed.providers[0].credentialStored, null); assert.equal(failed.providers[0].canLogout, false);
+        assert.ok(!JSON.stringify(failed).includes(SECRET));
+      });
+    }
+    mode = 'absent';
+    const absent = await native.read();
+    check('successful external logout replaces identity hint with fresh absence', () => {
+      assert.equal(absent.readbackFresh, true); assert.equal(absent.providers[0].credentialStored, false);
+      assert.notEqual(absent.providers[0].source, 'native-oauth');
+    });
+    mode = 'stored'; await native.read(); mode = 'failed'; identity = 'install-b';
+    const changed = await native.read();
+    check('changed installation cannot inherit prior native identity', () => { assert.equal(changed.readbackFresh, false); assert.deepEqual(changed.providers, []); });
+  } finally { native.dispose(); }
+  for (const operation of ['login', 'logout']) {
+    for (const failedRead of ['failed', 'unknown']) {
+      let mutated = false;
+      const owner = flow.createProviderAuth({ adapter: { ...adapter, identityKey: () => 'mutation-fixture',
+        async list() {
+          if (mutated && failedRead === 'failed') throw Error(SECRET);
+          return { capability: { sdkAvailable: true }, providers: [sdk.authDescriptor({ ...meta, unknown: mutated })] };
+        }, async login() { mutated = true; }, async logout() { mutated = true; } }, runtimeSync: () => ({ state: 'pending' }) });
+      try {
+        await (operation === 'login' ? owner.start(meta.providerId, 'oauth') : owner.logout(meta.providerId));
+        await until(() => !owner.inFlight());
+        check(operation + ' Promise resolution plus ' + failedRead + ' read cannot report success', () => {
+          assert.equal(owner.snapshot().flow.state, 'failed'); assert.equal(owner.snapshot().flow.errorCode, 'unconfirmed');
+          assert.equal(owner.snapshot().readbackFresh, false); assert.equal(owner.snapshot().providers[0].credentialStored, null);
+        });
+      } finally { owner.dispose(); }
+    }
+  }
+  let readable = true;
+  const historical = flow.createProviderAuth({ adapter: { ...adapter, async list() {
+    if (!readable) throw Error(SECRET);
+    return { capability: { sdkAvailable: true }, providers: [sdk.authDescriptor(meta)] };
+  } }, runtimeSync: () => ({ state: 'idle' }) });
+  try {
+    await historical.start(meta.providerId, 'oauth'); await until(() => !historical.inFlight());
+    check('operation success is gated by actual fresh post-write read', () => { assert.equal(historical.snapshot().flow.state, 'success'); assert.equal(historical.snapshot().readbackFresh, true); });
+    readable = false;
+    const late = await historical.read();
+    check('historical terminal success is not fresh evidence after GET failure', () => { assert.equal(late.flow.state, 'success'); assert.equal(late.readbackFresh, false); assert.equal(late.providers[0].credentialStored, null); });
+  } finally { historical.dispose(); }
+  const gate = Promise.withResolvers(); let started = false, install = 'before';
+  const replaced = flow.createProviderAuth({ adapter: { identityKey: () => install, list: async () => { started = true; await gate.promise; return { capability: { sdkAvailable: true }, providers: [sdk.authDescriptor(meta)] }; } } });
+  try {
+    const pending = replaced.read(); await until(() => started); install = 'after'; gate.resolve();
+    const result = await pending;
+    check('identity change during GET invalidates otherwise successful SDK result', () => { assert.equal(result.readbackFresh, false); assert.deepEqual(result.providers, []); });
+  } finally { gate.resolve(); replaced.dispose(); }
+}
+
 async function actualWorkerCases(dir, flow, sdk) {
   const packageDir = path.join(dir, 'fake-public-sdk'); fs.mkdirSync(packageDir);
   fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.0.0', type: 'module', exports: { '.': './index.js' } }));
@@ -270,7 +347,7 @@ export class ModelRuntime {
  }
  constructor(){this.stored=stored;}
  getProviders(){return [...providerIds.map(id=>({id,name:id,auth:{oauth:{name:'Subscription',isSubscription:true,login(){}}}})),{id:'key-only',name:'API Key',auth:{apiKey:{name:'API Key',login(){}}}},{id:'env-only',name:'Environment',auth:{apiKey:{name:'Environment'}}}];}
- async listCredentials(){return [...this.stored].map(providerId=>({providerId,type:'oauth',access:secret,refresh:secret,account:secret})).concat([{providerId:'key-only',type:'api_key',key:secret}]);}
+ async listCredentials(){if(fs.existsSync(new URL('./list-timeout',import.meta.url)))await new Promise(()=>{});return [...this.stored].map(providerId=>({providerId,type:'oauth',access:secret,refresh:secret,account:secret})).concat([{providerId:'key-only',type:'api_key',key:secret}]);}
  async checkAuth(id){if(id==='key-only')throw Error('stored API key must not be resolved'); return this.stored.has(id)?{type:'oauth',access:secret,refresh:secret}:id==='env-only'?{type:'api_key',key:secret}:null;}
  getProviderAuthStatus(id){return {source:id==='env-only'?'environment':'pi',apiKey:secret};}
  async login(id,type,{signal,notify,prompt}) {
@@ -283,9 +360,9 @@ export class ModelRuntime {
   if(id==='manual'){const value=await prompt({type:'manual_code',message:secret});if(value!=='fixture-code')throw Error(secret);}
   if(id==='select'){const value=await prompt({type:'select',message:secret,options:[{id:'browser',label:'Browser',secret},{id:'device',label:'Device',secret}]});if(value!=='device')throw Error(secret);}
   if(id==='native-abort'){const c=new AbortController();setTimeout(()=>c.abort(),10);try{await prompt({type:'text',signal:c.signal,message:secret});throw Error('prompt unexpectedly resolved');}catch(error){if(signal.aborted)throw error;}notify({type:'progress',message:secret});await new Promise(resolve=>setTimeout(resolve,25));}
-  signal.throwIfAborted();this.stored.add(id);return {access:secret,refresh:secret};
+  signal.throwIfAborted();this.stored.add(id);if(fs.existsSync(new URL('./timeout-after-write',import.meta.url)))fs.writeFileSync(new URL('./list-timeout',import.meta.url),'fixture');return {access:secret,refresh:secret};
  }
- async logout(id,{signal}){signal.throwIfAborted();console.log(secret);console.error(secret);if(id==='failure')throw Error(secret);this.stored.delete(id);return {oldCredential:secret};}
+ async logout(id,{signal}){signal.throwIfAborted();console.log(secret);console.error(secret);if(id==='failure')throw Error(secret);this.stored.delete(id);if(fs.existsSync(new URL('./timeout-after-write',import.meta.url)))fs.writeFileSync(new URL('./list-timeout',import.meta.url),'fixture');return {oldCredential:secret};}
 }
 `);
   const privateStreams = []; const wireMessages = []; let workerEnv;
@@ -319,6 +396,7 @@ export class ModelRuntime {
     check('actual public SDK credentials omitted from descriptors and worker messages', () => { assert.ok(!JSON.stringify(listed).includes(SECRET)); assert.ok(!JSON.stringify(wireMessages).includes(SECRET)); });
     check('actual stdout/stderr contain fixture secrets only on private streams', () => { assert.ok(privateStreams.join('').includes(SECRET)); assert.ok(!parentOutput.join('').includes(SECRET)); });
     check('actual progress and browser instructions projected before worker exit', () => { assert.ok(events.some(e => e.type === 'progress')); assert.ok(events.some(e => e.url === 'https://auth.example.test/oauth?state=fixture')); assert.ok(!JSON.stringify(events).includes(SECRET)); });
+    check('actual worker wire preserves a safe HTTPS browser URL', () => assert.ok(wireMessages.some(message => message.type === 'event' && message.data?.url === 'https://auth.example.test/oauth?state=fixture')));
     for (const id of ['device', 'manual', 'select']) {
       let promptData; const received = [];
       await adapter.login(id, 'oauth', { notify: e => received.push(e), prompt: async p => { promptData = p; return id === 'manual' ? 'fixture-code' : 'device'; } });
@@ -344,8 +422,20 @@ export class ModelRuntime {
     check('actual worker logout re-enumeration confirms removed stored OAuth', () => assert.equal(afterLogout.providers.find(p => p.providerId === 'browser').credentialStored, false));
     const controller = flow.createProviderAuth({ adapter, timeoutMs: 1000 });
     try {
+      const boundary = wireMessages.length;
       await controller.start('unsafe', 'oauth'); await until(() => !controller.inFlight());
       check('actual worker unsafe URL flow fails closed and aborts native SDK', () => { assert.equal(controller.snapshot().flow.errorCode, 'unsafe-url'); assert.ok(!JSON.stringify(controller.snapshot()).includes(SECRET)); });
+      check('dangerous OAuth URL is redacted before actual worker postMessage', () => {
+        const messages = wireMessages.slice(boundary);
+        assert.ok(messages.some(message => message.type === 'event' && message.data?.type === 'auth_url' && message.data.url === null));
+        assert.ok(!JSON.stringify(messages).includes(SECRET));
+      });
+      let response;
+      await controller.handle({ method: 'GET' }, { writeHead() {}, end(body) { response = JSON.parse(body); } }, new URL('http://fixture/api/provider-auth'));
+      check('actual HTTP terminal DTO cannot expose rejected OAuth URL', () => {
+        assert.equal(response.flow.state, 'failed'); assert.equal(response.flow.errorCode, 'unsafe-url'); assert.equal(response.flow.url, null);
+        assert.equal(typeof response.readbackFresh, 'boolean'); assert.ok(!JSON.stringify(response).includes(SECRET));
+      });
     } finally { controller.dispose(); }
     for (const operation of ['cancel', 'timeout']) {
       const native = flow.createProviderAuth({ adapter, timeoutMs: operation === 'timeout' ? 500 : 1500 });
@@ -371,6 +461,47 @@ export class ModelRuntime {
     let error; try { await missing.login('browser', 'oauth', { notify() {}, prompt: async () => 'code' }); } catch(e) { error = e; }
     check('actual unsupported public SDK login fails with unsupported code', () => assert.equal(error?.code, 'unsupported'));
   } finally { missing.dispose(); }
+  const timedAdapter = sdk.createAuthSdk({ resolvePackageDir: () => packageDir, identityKey: () => 'list-timeout-fixture',
+    authPath: expectedAuthPath, modelsPath: expectedModelsPath, listTimeoutMs: 2000 });
+  const timedOwner = flow.createProviderAuth({ adapter: timedAdapter, runtimeSync: () => ({ state: 'idle', reason: null }) });
+  const hang = path.join(packageDir, 'list-timeout'), afterWrite = path.join(packageDir, 'timeout-after-write');
+  try {
+    await timedOwner.start('browser', 'oauth'); await until(() => !timedOwner.inFlight(), 1200);
+    check('actual worker timeout fixture first establishes fresh terminal success', () => {
+      assert.equal(timedOwner.snapshot().flow.state, 'success'); assert.equal(timedOwner.snapshot().readbackFresh, true);
+    });
+    fs.writeFileSync(hang, 'fixture');
+    let response;
+    await timedOwner.handle({ method: 'GET' }, { writeHead() {}, end(body) { response = JSON.parse(body); } }, new URL('http://fixture/api/provider-auth'));
+    check('actual worker list timeout makes terminal GET stale without losing known native identity', () => {
+      assert.equal(response.flow.state, 'success'); assert.equal(response.readbackFresh, false); assert.equal(response.capability.sdkAvailable, false);
+      const provider = response.providers.find(item => item.providerId === 'browser');
+      assert.equal(provider.source, 'native-oauth'); assert.equal(provider.authenticated, null);
+      assert.equal(provider.credentialStored, null); assert.equal(provider.authConfigured, null); assert.equal(provider.canLogout, false);
+      assert.ok(!JSON.stringify(response).includes(SECRET));
+    });
+    fs.rmSync(hang);
+    const recovered = await timedOwner.read();
+    check('actual worker fresh read after list timeout restores explicit credential facts', () => {
+      assert.equal(recovered.readbackFresh, true); assert.equal(recovered.providers.find(item => item.providerId === 'browser').credentialStored, true);
+    });
+    for (const operation of ['login', 'logout']) {
+      fs.writeFileSync(afterWrite, 'fixture');
+      await (operation === 'login' ? timedOwner.start('browser', 'oauth') : timedOwner.logout('browser'));
+      await until(() => !timedOwner.inFlight(), 1200);
+      check('actual worker ' + operation + ' resolution followed by list timeout cannot report success', () => {
+        const result = timedOwner.snapshot();
+        assert.equal(result.flow.state, 'failed'); assert.equal(result.flow.errorCode, 'unconfirmed'); assert.equal(result.readbackFresh, false);
+        assert.equal(result.providers.find(item => item.providerId === 'browser').credentialStored, null); assert.ok(!JSON.stringify(result).includes(SECRET));
+      });
+      fs.rmSync(hang); fs.rmSync(afterWrite);
+      const reread = await timedOwner.read();
+      check('actual worker ' + operation + ' persisted result is confirmed only by later fresh read', () => {
+        assert.equal(reread.readbackFresh, true); assert.equal(reread.providers.find(item => item.providerId === 'browser').credentialStored, operation === 'login');
+        assert.equal(reread.flow.state, 'failed');
+      });
+    }
+  } finally { timedOwner.dispose(); fs.rmSync(hang, { force: true }); fs.rmSync(afterWrite, { force: true }); }
 }
 /* Opt-in: exercise the built Electron backend against the same offline public
  * SDK fixture. No build requirement or skipped assertions in normal npm test. */
