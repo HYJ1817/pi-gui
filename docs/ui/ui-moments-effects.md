@@ -12,3 +12,18 @@
 | **左下角 → 软件更新**（桌面发现可下载版本时） | 点击下载。已知大小时按字节绘制进度环，未知时不显示百分比；收齐后仍区分校验中和已校验。 | 桌面更新器快照。已校验对勾只打开详情，不授权安装或重启。浏览器保留手动链接。见[更新说明](../updates.md)。 |
 
 开启系统「减少动态效果」后，对勾、通知、展开状态、扫描文字和下载进度仍然可见；不飞、不摆、不逐字起伏，也不等待展开过渡。验证时使用临时项目、假剪贴板和更新桥；不以真实消息、真实安装或模型调用验证动效。
+
+## 怎样核对铃铛和起飞时机
+
+- [左下角工具行：通知为空时的铃铛](evidence/ui-moments/700-light-clean-sidebar.png)。无需先打开设置或等待扩展发出通知。
+- 正常速度的实际录制：[普通会话，浅色窄窗](evidence/ui-moments/700-light-classic-natural-flight.png) · [并行会话，深色宽窗](evidence/ui-moments/1320-dark-runtime-natural-flight.png)。两段都暂扣了后端应答，从输入框发起一次有效发送。画面仅裁去控件以外的部分，未暂停或慢放动画。
+
+**实测范围。** 基线 `99c27ad4832832742d24d6a0b60ee52c34ad6f48`；下列本地证据对应 `d2c4478f20aa15bfc1e2e9f572d85d2e7c5061d5`，本节及三张图不改变产品行为。
+
+| 检查 | 结果 |
+| --- | --- |
+| Windows 桌面包：`npm run build:app -- --rebuild`；隔离临时目录中 `npm run fixtures && npm run test:app` | Electron 44.4.3 离线重建，冒烟 27/27。27 个前端资源与源码逐字节一致，按相对路径排序、依次散列「路径、NUL、文件内容」所得 SHA-256 为 `952b0c1fbdb578b8b7d8b289a852bdec8f260c5c18ad03652c6e2584bfa9b6e0`。 |
+| 正常沙箱 Chromium 158 加载**包内页面**；1320×820、700×600，各测深浅色，使用离线演示数据 | 100/100 项交互检查，40 张检查截图。两种会话都在应答前飞行：图形高出按钮上沿至少 12px 且不透明度不低于 0.65 的采样段约 317ms，最高 37px。另测了拒绝保留草稿、减少动态效果、设置侧栏铃铛和 Escape 回焦。 |
+| `node tests/model-fallback.cjs`、`node tests/runtime-conversation.cjs`、`node tests/bridge-state-recovery.cjs`、`node tests/agent-capability-pages.cjs` | 分别为 75/75、123/123、70/70、55/55。包括后端重启复用运行编号时，已打开的铃铛面板清除旧提示并拒绝旧事件。 |
+
+这些是定向和包内证据，不是最终提交的完整 `npm test` 或独立复审通过证明。作为对照，未改的基线与整合候选 `7895e3accbac0c60aeab00bf4ecf80223d0aa3f4` 的 `surface-materials` 均为 2513/2920；本次没有修改主线颜色或放宽断言。[该基线的 push CI](https://github.com/HYJ1817/pi-gui/actions/runs/46280314244) 也未通过。未用真实模型、未安装或升级。回滚时只撤销上述基线之后的本功能提交，并重新构建桌面包；无需回退基线 UI 或恢复用户数据。
