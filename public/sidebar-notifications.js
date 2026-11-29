@@ -10,7 +10,7 @@ export function initSidebarNotifications() {
   if (!button || !home || !content) return;
 
   const refresh = () => {
-    renderExtensionNotices(list);
+    renderExtensionNotices(list, { compact: true });
     empty.hidden = !list.hidden;
   };
   const events = ['pi-gui:extension-notices', 'pi-gui:workspace-generation', 'pi-gui:feedback-context', 'pi-gui:capability-bridge-ready'];

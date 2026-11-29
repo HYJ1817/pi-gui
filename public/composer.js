@@ -138,13 +138,13 @@ export function playSendFlight(button = el.btnSend) {
   plane.getAnimations().find(animation => animation.id === 'composer-send-flight')?.cancel();
   plane.animate([
     { transform: 'none', opacity: 1 },
-    { offset: .16, transform: 'translate(-4px, 4px) scale(.88)', opacity: 1 },
-    { offset: .44, transform: 'translate(10px, -18px) scale(1.12)', color: 'var(--ds-accent)', opacity: 1 },
-    { offset: .67, transform: 'translate(21px, -38px) rotate(-12deg) scale(1.12)', color: 'var(--ds-accent)', opacity: 1 },
-    { offset: .77, transform: 'translate(25px, -46px)', color: 'var(--ds-accent)', opacity: 0 },
-    { offset: .78, transform: 'translate(-5px, 5px) scale(.85)', opacity: 0 },
+    { offset: .13, transform: 'translate(-4px, 4px) scale(.88)', opacity: 1, easing: 'ease-in' },
+    { offset: .36, transform: 'translate(10px, -22px) scale(1.2)', color: 'var(--ds-text-primary)', opacity: 1 },
+    { offset: .73, transform: 'translate(21px, -38px) rotate(-12deg) scale(1.16)', color: 'var(--ds-text-primary)', opacity: 1 },
+    { offset: .84, transform: 'translate(25px, -46px)', color: 'var(--ds-text-primary)', opacity: 0 },
+    { offset: .85, transform: 'translate(-5px, 5px) scale(.85)', opacity: 0, easing: 'ease-out' },
     { transform: 'none', opacity: 1 },
-  ], { id: 'composer-send-flight', duration: 640, easing: 'ease-in-out' });
+  ], { id: 'composer-send-flight', duration: 740 });
 }
 
 export function updateSendState() {

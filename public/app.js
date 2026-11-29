@@ -42,7 +42,7 @@ import { cancelPendingApprovals, expireAll, observeApprovalEvent, approvalSnapsh
 import { acceptSubagentEvent } from './subagent-capabilities.js';
 import { configureFeedbackContext, configureNotificationLogging, refreshFeedbackContext, toast, withNotificationSource } from './ui/toast.js';
 import { resumePendingMessageEdit, clearPendingMessageEdit, messageEditErrorText } from './ui/message-edit.js';
-import { handleExtensionNotification } from './extension-notices.js';
+import { handleExtensionNotification, syncExtensionNoticeRun } from './extension-notices.js';
 import { closePop, currentAnchor, openPop, pop, popItem, popTitle, popVisible } from './ui/popover.js';
 import { closeModal, openModal } from './ui/modal.js';
 import { applyProjectState, loadStatus, setBridgeState, setBridgeReconciler, setTransportOnline, setStatus, setTitleText, setRuntimeTitle } from './shell.js';
@@ -751,6 +751,7 @@ export function reconcileBridgeSnapshot(snapshot) {
   }
   if (Number.isInteger(evt.bridgeRun)) S.bridgeRun = evt.bridgeRun;
   if (Number.isInteger(evt.bridgeRevision)) S.bridgeRevision = evt.bridgeRevision;
+  syncExtensionNoticeRun();
   if (typeof evt.cwd === 'string') S.cwd = evt.cwd;
   if (snapshot.legacyOwner) {
     S.legacyOwner = snapshot.legacyOwner;

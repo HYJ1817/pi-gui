@@ -268,7 +268,8 @@ button.pj-sess-primary { cursor: pointer; }
   .project-sidebar .sidebar-app-update:focus-visible { outline-color: Highlight; }
   .sidebar-update-track { stroke: GrayText; opacity: 1; }
 }
-.sidebar-notifications { position: relative; margin-inline-start: auto; flex: none; }
+.sidebar-preferences .sidebar-notifications { position: relative; margin-inline-start: auto; flex: none; width: var(--ds-control-size); height: var(--ds-control-size); color: var(--ds-text-sidebar); }
+.sidebar-notifications > svg { width: 20px; height: 20px; }
 .sidebar-notifications[data-connection-issue]::after { content: ''; position: absolute; inset: 3px 3px auto auto; width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--ds-error); }
 .settings-mode > .sidebar-preferences { order: 100; }
 .sidebar-notice-panel {
@@ -280,6 +281,7 @@ button.pj-sess-primary { cursor: pointer; }
 .sidebar-notice-panel:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 1px; }
 .sidebar-notice-title { margin: 0 0 var(--ui-space-2); font-size: var(--text-base); font-weight: var(--font-weight-medium); }
 #sidebarNoticeEmpty { margin: 0; color: var(--ds-text-secondary); }
+#sidebarNoticeList .extension-notice[data-kind="error"] { color: var(--ds-text-danger); }
 .sidebar-notice-context { display: flex; align-items: center; gap: var(--ui-space-2); margin-top: var(--ui-space-3); padding-top: var(--ui-space-2); border-top: 1px solid var(--ds-border-default); color: var(--ds-text-secondary); }
 .sidebar-notice-context .foot-name { margin-inline-start: auto; }
 @media (prefers-reduced-motion: no-preference) {

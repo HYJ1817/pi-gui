@@ -6,10 +6,20 @@ import { logRendererEvent } from './log-client.js';
 
 let scope = '';
 let notices = [];
+const runScope = () => JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
 function current() {
-  const next = JSON.stringify([S.workspaceGeneration, S.bridgeRun]);
+  const next = runScope();
   if (scope !== next) { scope = next; notices = []; }
   return notices;
+}
+
+// A backend restart can reuse the same run number. An open panel must drop its
+// old rows on the authoritative snapshot, even if no new notification arrives.
+export function syncExtensionNoticeRun() {
+  if (scope === runScope()) return;
+  const hadNotices = notices.length > 0;
+  current();
+  if (hadNotices) document.dispatchEvent(new window.Event('pi-gui:extension-notices'));
 }
 
 export function extensionNotices() {
@@ -17,7 +27,8 @@ export function extensionNotices() {
 }
 
 export function handleExtensionNotification(event) {
-  if (event?._replay || S.switching || (Number.isInteger(event?.bridgeRun) && event.bridgeRun !== S.bridgeRun)) return;
+  if (event?._replay || S.switching || (event?.bridgeInstance && event.bridgeInstance !== S.bridgeInstance) ||
+      (Number.isInteger(event?.bridgeRun) && event.bridgeRun !== S.bridgeRun)) return;
   if (typeof event?.message !== 'string' || !event.message.trim()) return;
   const kind = event.notifyType === 'error' ? 'error' : event.notifyType === 'warning' ? 'warning' : 'info';
   // Recognize only the reported dependency failure, not arbitrary qmd mentions.
@@ -38,20 +49,21 @@ export function handleExtensionNotification(event) {
   return null;
 }
 
-export function renderExtensionNotices(host, { feature = null } = {}) {
+export function renderExtensionNotices(host, { feature = null, compact = false } = {}) {
   host.replaceChildren();
   const list = extensionNotices().filter(item => feature === null || item.feature === feature);
   host.hidden = !list.length;
   if (!list.length) return;
   const title = document.createElement('div');
   title.className = 'ext-sec-head';
-  title.textContent = feature === 'memory' ? '本次运行的 Memory 提示' : '本次运行的扩展提示（未提供来源的提示不归属到具体扩展）';
+  title.textContent = compact ? '主会话 · 本次运行的扩展提示' : feature === 'memory' ? '本次运行的 Memory 提示' : '本次运行的扩展提示（未提供来源的提示不归属到具体扩展）';
   host.append(title);
   for (const item of list) {
     const row = document.createElement('div');
     row.className = 'extension-notice';
     row.dataset.kind = item.kind;
-    row.textContent = item.text + (item.count > 1 ? `（重复 ${item.count} 次）` : '');
+    const kindLabel = compact ? { error: '错误：', warning: '警告：', info: '提示：' }[item.kind] : '';
+    row.textContent = kindLabel + item.text + (item.count > 1 ? `（重复 ${item.count} 次）` : '');
     host.append(row);
   }
 }
