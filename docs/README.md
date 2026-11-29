@@ -75,4 +75,4 @@ T4-C 的[采纳设计](T4-C-design.md)沿可信快照冲突检查进入明确确
 当前验证、平台限制和待独立验收项目见 [T4-C 验收](T4-C-acceptance.md)。
 
 - Provider Auth 重构的固定 SHA 行为/尺寸/SDK 与不可照搬边界见[源码对照](provider-auth-rebuild-reference.md)。
-- 本次作者自测、冻结失败、证据范围与授权状态见[重构验收材料](provider-auth-rebuild-acceptance.md)；**尚未整体通过**：两组 150% GUI 保留 5 个布局 capture／9 个对比度问题，原始 freshness 失败仍只作未分类历史；两项全 diff Important 已修复并有回归与双主题 Chromium 实测，星驰 6.1 Sol max 增量功能复审无新增发现、完整静态安全复审 0 项 HIGH/MEDIUM；管理定向套件仍有 3 项 DACL 资格测试因本机 TEMP/Profile 外来写权限而 fail-closed，旧 P5 账户断言已按新 modal 契约修正并 46/46 通过。PR 完整 canonical 尚待运行；正式 SEA 因 vendor 同步改变源码身份而停止，未生成 exe。
+- 本次作者自测、冻结失败、证据范围与授权状态见[重构验收材料](provider-auth-rebuild-acceptance.md)，[41 张永久代表图与最小摘要](ui/provider-auth-rebuild-evidence/README.md)可直接审查。收尾已修复对比度、150% 焦点裁切、真实形状 OAuth fixture，并清理废弃 renderer/CSS；同源码累计 Chromium 八组 **3,096 checks / 256 PNG**（主命令时限停止后显式续跑，不是一次完整命令成功），最终两文件焦点增量另有 **224/224**。私有 TEMP 存储夹具 **58/58**，真实 Electron 凭据窗 **50/50**，正常生产沙箱/完整桌面资格与真实 OAuth 仍未验证；隔离 SEA 已成功重建但未替换安装。独立功能/安全静态收尾复审无确认问题，后续增量边界单列；**当前 PR 完整 canonical 仍待 CI，尚未整体验收通过**。历史失败保留，不追认旧运行成功；没有合并、打 tag 或发布授权。

@@ -162,7 +162,7 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 |---|---|
 | 原生认证与回读 | `server/provider-auth-sdk.js`、`server/provider-auth.js`；生产只读同步为 `server/provider-config-sync.js`，`server/provider-auth-runtime.js` 为历史/测试辅助 |
 | 后端接线与安全出口 | `server.js`、`server/router.js`、`server/providers.js`、`server/rpc-bridge.js` |
-| 前端 | 目标化流程：`public/provider-management/oauth-session.js`、`oauth-login.js`、`oauth-login.css`；调用：`public/api.js`；旧入口与安全 URL：`public/provider-auth.js`；任务文案：`public/provider-auth-copy.js` |
+| 前端 | 目标化流程：`public/provider-management/oauth-session.js`、`oauth-login.js`、`oauth-login.css`；调用：`public/api.js`；兼容入口：`public/providers.js` 的 `openProviderAuthPanel()`；安全 URL helper：`public/provider-auth.js`（旧通用 renderer 已移除）；任务文案：`public/provider-auth-copy.js` |
 | 离线认证测试 | `tests/provider-auth.cjs`、`tests/provider-auth-runtime.cjs`、`tests/provider-oauth-session.cjs`、`tests/provider-oauth-login.cjs`；实测范围见本次验收，不由文件存在推定通过 |
 | 已有回归与视觉 | `tests/smoke.cjs`、`tests/models-api.cjs`、`tests/capability-install.cjs`、`tests/visual-harness.cjs`、`tests/cdp-shot.cjs` |
 | 测试入口 | `package.json` |

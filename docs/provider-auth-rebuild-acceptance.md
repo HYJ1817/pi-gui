@@ -1,21 +1,19 @@
 # Provider Auth 重构验收材料（证据增量，未整体通过）
 
-日期：2026-11-28。本文按证据对应的源码范围分别记账，不把局部通过拼成整树通过。
+初始日期：2026-11-28；收尾更新：2026-11-29。本文按证据对应的源码范围分别记账，不把局部通过拼成整树通过。
 当前合同见[供应商认证](provider-auth.md)和[管理前端合同](provider-management-frontend-contract.md)，
 参考范围与许可见[冻结源码对照](provider-auth-rebuild-reference.md)。
 
 ## 1. 身份、范围与授权
 
-- 代码基线 HEAD：`97d66dc6b91c759748c41db60a37aa6a23b4405c`；分支 `feat/provider-auth-rebuild`。
-  当前 worktree 有多个 owner 的未提交实现、测试、package、CSS 与文档差异；HEAD 相同不代表工作区文件相同。
+- 当前 PR #117 分支 `feat/provider-auth-rebuild`；本轮收尾起点 HEAD：`6e9cde5362e44da1a2051427082745333a58fa7f`；冻结 main 基线：`97d66dc6b91c759748c41db60a37aa6a23b4405c`。
+  收尾增量包括四个真实形状 OAuth fixture、TEMP 存储夹具私有目录 ACL、共享 Danger ink/两处辅助文字对比度、OAuth scrollport 焦点留白、废弃认证 renderer/CSS 清理与相关 smoke/CDP 驱动迁移；不修改认证后端校验、原生凭据窗口或隔离边界。
 - 原实现、测试与文档差异仍按各 owner 分批管理。2026-11-29 收尾另修订
   `tests/provider-management-p5.cjs` 中已被新 OAuth 账户 modal 取代的旧 `.pm-auth-view` 断言；
-  不改凭据存储产品代码或 `package.json`。这次仅运行该 P5 定向 suite 与文档格式/链接检查，
-  不运行完整 `npm test`、credential-desktop、`test:exe` 或构建。
-- 完整 canonical 已选择由当前 PR CI 提供；本地完整 `npm test` 未启动且曾被拒绝，不能换工具、参数或入口补跑。
-  当前尚无 PR CI 结果，canonical 为**待验证**。
-- 父任务允许按回滚边界提交、推送并创建一个 PR 等待人工；本次文档子任务未提交、未推送、未创建 PR。
-  没有 merge、tag 或 release 授权。
+  当时不改凭据存储产品代码或 `package.json`，也未运行完整 `npm test`、credential-desktop、`test:exe` 或构建。
+- 完整 canonical 由当前 PR CI 提供，本地不运行完整 `npm test`。此前拒绝的调用属于历史；用户随后明确要求真实 Electron 运行 `tests/provider-credential-desktop.cjs`，本轮已按该授权运行并保留失败，详见 §4.8。
+  PR CI run `46171569428` 已完成但失败；该 run 不含本轮收尾修正，canonical **未通过，待新 CI 验证**。
+- 用户此前授权按回滚边界提交、推送并创建 PR 等待人工；没有 merge、tag 或 release 授权。
 - 风险为**高**：认证、凭据、worker/HTTP 边界、配置写入与退出。独立功能审查、静态安全审查、GUI、产物和 CI
   是不同证据层，任一不能替代另一项。
 
@@ -100,7 +98,7 @@ source digest `9e95ce714f8b5d8f0385462aac8ebca3ca6a0f5761057d99e0f920cc8b98ceb2`
 UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-final-8BpUZB/ui-QF1ICa/`
 的 `result.json`、`output.log`。独立命令 `node --test tests/provider-auth-rebuild-ui.cjs` exit 0，**48/48 tests、971 assertions、0 skip/cancel/todo**，Node `434680.9031ms`，wall `438228ms`；`sourceStable=true`、`repositoryStable=true`，运行绑定上列 digest `6b4b…`。这是 UI jsdom/生产 ESM 的独立层，不是实际 Chromium GUI。
 
-### 4.4 Chromium GUI 累计证据（未通过；保留各轮差异）
+### 4.4 Chromium GUI 历史累计证据（当时未通过；保留各轮差异）
 
 原始运行、错误历史及截图仍保存在 TEMP；最终汇总目录为
 `C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-close-4oWM72/`，机器可读报告为 `close-outcome.json`，
@@ -117,12 +115,12 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 
 本轮累计汇总、源码桥接、完整逐图观察和原始失败文件分别见 `close-outcome.json`、`source-bridge.json`、`visual-review.json`、`continuation-14yQmU/result.json` 与两轮早期 collect 证据；当前作者视觉检查不是独立审查。
 
-### 4.5 独立审查、canonical 与产物
+### 4.5 收尾前独立审查、canonical 与产物历史
 
 - 先前独立后端及前端静态安全审查各报告 **HIGH 0 / MEDIUM 0**；其中一份明确没有可用 diff/baseline，属于受限初步审查，且没有动态测试或真实 OAuth，不能扩展成当前整树安全 sign-off。
 - 完整功能复审由用户指定星驰 6.1 Sol max 执行。首轮完整 diff review 确认 **Important 2 / Blocker 0 / Nit 0**；两项缺陷及其修复证据见 §4.6。修复后的增量复审结论为 **Blocker 0 / Important 0 / Nit 0**，两项修复通过定向回归与双主题窄范围 Chromium 验证。
 - 完整静态安全复审由用户指定星驰 6.1 Sol max 执行，使用只读 Git 检查和仓库搜索实际检查当前 worktree 对 HEAD 的改动；覆盖 22 个 tracked 与 5 个 untracked production 文件。结论为 **HIGH 0 / MEDIUM 0（门槛置信度 ≥8/10）**，没有生产区域被跳过。该审查为静态只读，不含测试、真实 Pi/OAuth、网络或动态浏览器验证；不等于绝对安全保证。此前一次接收空 diff 的初步审查不作为完整 sign-off。
-- 当前 PR 完整 canonical 由用户预先选择；尚无 PR CI 结果，需在 PR 创建后由全部 CI 分组与最终 gate 验证，完成前为**待验证**。没有真实第三方 OAuth、真实 Pi 授权、远端账号有效性或真实推理结果。
+- 当前 PR 完整 canonical 由用户预先选择。PR #117 的 run `46171569428` 已结束且 gate 失败（详见 §4.8）；其结果不是通过证明。fixture 修正推送后，需由新 run 的全部 CI 分组与最终 gate 验证。没有真实第三方 OAuth、真实 Pi 授权、远端账号有效性或真实推理结果。
 - `package.json` 差异仅为 `scripts`：既有 `npm test` 次序保留，canonical 命令 leaves 从 **367 增至 369**；OAuth 两文件与 rebuild 两文件各注册一次。`test:provider-auth-rebuild:chromium` 是单独 GUI alias，不进入 canonical。注册、`--validate`、`--check-driver`、`--check-safety` 及链接静态检查不算测试执行。
 - 正式 SEA 命令 `npm run build:exe` **确已启动**，wall `4677ms`、exit **1**。`sync-preview-vendor` 新增 ignored `public/vendor/file-preview` **363 个文件 / 14,336,763 bytes**，发现 `public/vendor/file-preview/exceljs.js` 造成 source identity 变化后按 guard 停止；这是源码身份漂移停止，**不是观测到的编译器错误**。生成文件被保留且不纳入 Git diff；没有替换或继续构建。taskkill 返回 128，不足以单独证明清理完成；随后只读进程扫描未发现匹配构建进程。最终源码身份从已测试的 `48cc1a46…` 变为含新增 vendor 的本地树 `fa687918…`，既有文件投影 digest 与 tested source 相同，但新 vendor 文件没有 GUI/产物验收。
 - 正式目标 `build/Pi GUI.exe` 不存在；exe 字节数、SHA-256、嵌入 public/server/worker 一致性均**未运行、无证明**。构建脚本/现存已跟踪产品文件未被同步过程修改。App 仍受 fresh-checksum 预检阻塞，未使用本地 ZIP、代理或跳校验入口。既有 Liberation 1.07.4 源码对应审查仍需解决；vendor 生成或未来构建成功不等同再分发许可。当前修改**跑源码版才看得到**。
@@ -148,6 +146,40 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 - 更新后受影响的管理首段实测 **223 tests：220 pass / 3 fail / 0 skip / 0 cancelled / 0 todo**，Node `v24.22.1`，`duration_ms=111241.3401`，命令 exit **1**。仅余 3 项为 `tests/provider-config-store.cjs` 的 Windows native credential storage 正向资格案例；其产品与测试文件未在本分支修改。临时启用既有 `PI_GUI_ACL_DEBUG` 后，三项都由祖先目录 `ancestor-danger` 拒绝触发，报告 TEMP/profile 路径上存在非可信 SID 的 `Modify` 权限；安全检查在 private credential 目录创建前 fail-closed。未更改或放宽 ACL 策略、未把失败改成 skip。故这是本机 fixture 路径 ACL 不满足该资格合同的已证据失败，不是存储可用性通过；仍待 Windows PR runner 的 canonical 实际结果确认。
 - `npm run test:provider-management` 使用 `&&` 串接三组命令，首段非零后会短路；因此本次 wrapper 没有执行后续 OAuth/rebuild alias。此前独立复审分别实测 `npm run test:provider-oauth` **84/84**、`npm run test:provider-auth-rebuild` **81/81**（integration 595 assertions、UI 971 assertions）；这些不代替当前 PR canonical，也不是完整 `npm run test:provider-management` 的成功结果。
 
+### 4.8 2026-11-29 收尾增量（当前结果，不覆盖历史）
+
+- `public/provider-auth.js` 只保留原样 `safeAuthUrl()`；删除无生产调用者的 `mountProviderAuth()`、旧 DOM/轮询及依赖。`public/providers.js` 的 `openProviderAuthPanel()`、原认证 HTTP/API、Runtime 同步接口、安全 URL 校验及原生 API Key 输入链保持。
+- 删除 `styles.css` 的 `.auth-*` 与 `provider-management.css` 的 `.pm-auth-*` 废弃样式。真实失败样本是 `.pm-discovery-text`（从 `.pm-discovery-note.is-unsupported` 继承）与 `.pm-pane-hint`，两处改用既有 `--ds-text-secondary`；不是修改 `.pm-credential-note`。Danger 修复在共享 `--ds-button-danger-ink` owner，不做 provider 私有按钮覆盖。
+- 四个 OAuth 正向 fixture（两个 bridge Map、两个真实落盘）按 Pi raw credential 形状使用 `type/access/refresh/expires`；未改生产 strict inspector，unknown/无效结构反例保留。
+- smoke 将旧 renderer 的安全 URL、最小请求、设备码、browser bridge 成败、prompt 草稿/焦点、旧 revision、稳定 option ID、取消、新鲜独立 GET、模型不乐观赋值、sync、倒序 HTTP、dispose 与兼容入口检查迁移到当前 dialog/shared session。**1339/1339，通过数未减少**。
+- `cdp-shot.cjs --auth-only=true` 与其中原认证场景统一调用严格 `provider-auth-rebuild-chromium.cjs --run`，不再维护已删除 DOM 的第二驱动。旧 700/900/1200/1536 单主题宽度组改为规范要求的宽/窄×深/浅×中/英文/150% 八组。旧几何/内部滚动、Composer 稳定、无秘密输入/泄漏、真实 descriptor 资格、browser/device/select/unknown/connected 语义由当前矩阵对应检查承担；折叠全局目录与默认 `/login` 提示不再是产品合同。加入真实 wheel 到内部底部、状态/账户操作/固定 footer 可达性，以及明确标注的 40 条公开模型长标签布局 fixture；不伪造认证或模型可用事实。
+
+| 本轮实际命令 | 结果与范围 |
+|---|---|
+| `node --test tests/provider-oauth-session.cjs tests/provider-oauth-login.cjs tests/provider-credential-sdk.cjs`（编辑前定向基线） | **106/106 tests**，0 fail/skip/cancel/todo，exit 0，`14837.53ms`。 |
+| `node tests/smoke.cjs`（迁移后） | **1339/1339 checks**，exit 0；未减少原套件检查数。 |
+| `node --test tests/provider-oauth-session.cjs tests/provider-oauth-login.cjs tests/provider-credential-sdk.cjs tests/provider-management-p5.cjs tests/provider-management-ui.cjs` | **249/249 tests**，0 fail/skip/cancel/todo，exit 0，`17090.3645ms`。 |
+| `node tests/settings-acceptance.cjs` / `node tests/ux-state.cjs` | **19/19** / **15/15 checks**，exit 0；未宣称 jsdom 为布局验收。 |
+| `node tests/provider-auth.cjs` / `node tests/provider-auth-runtime.cjs` | **135/135** / **89/89 checks**，exit 0；保持终态、同步与秘密边界回归。 |
+| `node --test tests/provider-auth-rebuild-integration.cjs tests/provider-auth-rebuild-ui.cjs` | **81/81 tests**，0 fail/skip/cancel/todo，exit 0，`390354.6191ms`；integration **595 assertions**、UI **971 assertions**，断言数未减少。 |
+| `node tests/design-system-buttons.cjs` | Node CSS 合同 **6/6**；真实 Electron **40/40**，其中新增深浅 Danger default/hover/pressed 普通文字 AA 各三项；其他原有几何、焦点、disabled/loading、信息页和窄窗检查保留。此既有测试宿主使用 `--no-sandbox`，不是正常生产沙箱证明。 |
+| 临时 `TEMP/TMP=C:\Windows\Temp`；`node --test tests/provider-management-contract.cjs tests/provider-config-store.cjs tests/provider-management-http.cjs` | 夹具修正前 **58 tests：55 pass / 3 fail**（`108536.8079ms`）；只将新建 TEMP `agent` 目录设为私有 DACL 后，同一套件 **58/58**，0 fail/skip/cancel/todo，exit 0，`118814.3327ms`。正向原生文件资格、原子迁移、并发文件保存均已通过；原子替换失败、foreign path/hardlink、未保护 journal 等反例继续通过，没有删除失败断言。 |
+| `node tests/provider-credential-desktop.cjs` | bridge **43 assertions passed**；正常 Electron sandbox 在本机启动失败，既有 runner 转 `--no-sandbox` 后实际执行，仍返回 `key_input_unqualified` 并 timeout，exit **1**。原摘要 **2/4** 与逐行 3 PASS 的差异原样保留，不重算成成功。后续 OAuth 替换/clear UI 断言未抵达。 |
+
+默认凭据 fixture 失败的只读 ACL 核验确认本机 TEMP 与 profile 祖先存在不受信任主体的 Modify/DeleteChild ACE。之后核验系统 `C:\Windows\Temp` 及其祖先的既有 ACL，使用临时 `TEMP/TMP=C:\Windows\Temp` 运行**同一未删减套件**：bridge **43 assertions**、真实 Electron **50/50 checks**，exit **0**，OAuth 替换/清除、原生落盘/清除、外来 renderer/frame、并发与 restart 均已抵达。所有写入仍在 `os.tmpdir()` 的唯一 fixture；未改真实用户 ACL、未替换生产资格、未删失败断言或 skip。原有 `isDesktopQualified: () => true` 仅是装配 double，正常 sandbox 仍启动失败并使用既有 `--no-sandbox` fallback；**不证明正常生产沙箱或完整 desktop qualification**。输入窗功能回归通过，正常沙箱专项仍未验证。代表图及精简逐项结果已归档到[证据目录](ui/provider-auth-rebuild-evidence/README.md)，不是只留 TEMP。
+
+存储夹具的独立 before/after probe 在系统 TEMP 下复现：新建 `agent` 继承 Users 的 `CreateFiles, AppendData, ExecuteFile, Synchronize`，严格生产检查报 `ancestor-danger` 并返回 false，不创建 auth 文件；只在这个新 fixture 目录去掉继承并设当前 SID 的 FullControl 后，同一生产检查返回 true，生成 Pi-compatible 空文件。**5/5 probe assertions、exit 0**；祖先 ACL 与生产策略均未改变。首次 Bash probe 因 PATH 命中 MSYS `whoami.exe` 中断；改用 Windows System32 绝对工具路径后完成，不把该工具调用失败当成产品缺陷。
+
+真实 Chromium：首次新 Composer 检查在启动布局仍变化时失败（**1/2 checks、0 PNG**），失败留存；基线改为真实几何稳定 300ms 后才采样，保留同一 `<0.5px` 不位移断言。其后单组 `--first-case` **352/352 checks、30 PNG、exit 0、sourceStable=true**；这不是八组证明。追加长模型布局 fixture 后完整严格运行在第三组中断：**3 cases、895 已执行 checks、76 PNG、exit 1、sourceStable=true**；两组 wide 各 385 checks，无 measured layout issue，第三组 narrow-dark-zh 的 wheel 命中嵌套模型列表而非外层正文，等待外层到底超时。驱动改为正文 padding 命中区，并独立滚动模型列表、验证最后标签；没有改生产 CSS、降低门槛或删断言。
+
+修订后的 `node tests/provider-auth-rebuild-chromium.cjs --run` 在完成六组、每组 **387/387 checks / 32 PNG** 后达到宿主 20 分钟后台时限而停止，不能记为完整命令成功。随后使用既有 `--collect-layout --from-case narrow-dark-en-large` 入口完成两组 **774/774 checks / 64 PNG、exit 0、sourceStable=true**。checkpoint 六组与续跑两组的 HEAD 和 source digest `325b836b9d433379dca4fbb65de74cbd73983087085c1bd4c6ce0338f2fc42a3` 完全相同；累计八组 **3,096/3,096 checks / 256 PNG**、0 自动 layout finding，各组所有计划步骤完成、browser cleanup exit 0、无 forced termination。深浅×宽窄×中英/150% 的各组配置、耗时及机器摘要见[Chromium 摘要](ui/provider-auth-rebuild-evidence/chromium-summary.json)。该累计证明不与 §4.4 的旧源码组混用，也不冒充一次严格全矩阵成功。
+
+人工查看主矩阵的 28 张代表图时，又发现 150% 英文 copy-link 的 focus outline 被正文 scrollport 左侧裁掉 **2px**：outline width/offset 各 2px，outlineLeft=111、bodyClipLeft=113。修复前代表图保留为 `narrow-dark-en-large-browser-focus-before.png`。最小修复仅将 `.pm-oauth-body` 的 padding/等量 negative margin 从 2px 改为既有 `--ui-space-1`（4px），不改变公共按钮 focus、颜色、尺寸或认证逻辑。同期 driver 增加真实 Tab/Shift+Tab outline 边界回归与 `--probe-browser-focus` 专项；该专项在最终源码八组 **224/224 checks / 8 PNG、exit 0、sourceStable=true**，每组 5 个适用的 4px outline 样本都完整。最终八张截图也已逐张实际查看并永久归档；八组 modal 的 x/y/width/height 相对主矩阵差值均为 **0px**。主矩阵到最终 digest `f122b5e0c7e49153c927e8bed2c2b0b0e5d6e00743a70527296c10b72333036e` 仅上述 CSS 与 driver 两文件变化，没有其他 public/server/lib 增量；不声称最终 digest 重跑了全部协议矩阵。共 **41 张永久代表 PNG**（Chromium 主矩阵 28、最终 focus 8、按钮 2、凭据窗 3），并非全部捕获都人工审阅。
+
+正式本地重建历史：前次成功为 **16,409ms**、SHA-256 `f88f3933fac6a685442c924720b5d2d293f4c46ba5a92b535d11521c3e9f2244`；焦点修复后已用同一 `node scripts/build-exe.mjs --output-root <fresh TEMP>` 重新构建，最终 **exit 0、16,022ms、sourceStable=true**，881 项资源、server bundle 3.84MB、产物 **121,942,016 bytes**，SHA-256 `1f941fd29619d0b94d87dbba97ff163370f74ec4186c51077121f69dfc82c7e3`。最终构建与 focus 专项使用相同 `f122b5e0…` digest；再次逐项重核 **894 个 public/server/lib + package.json 输入、0 mismatch**。产物位于全新 TEMP，未替换既有安装；未执行 `test:exe` 或正式签名/安装。构建保留 Liberation 源码对应许可警告及 postject signature warning，不将本地构建成功视为签名、再分发或发布许可。[最小构建摘要](ui/provider-auth-rebuild-evidence/build-summary.json)。当前已装版本不会自动更新；直接运行源码版或使用重建产物才会看到本次改动。
+
+本轮收尾独立复审均使用用户指定的星驰 6.1 Sol max：功能 **Blocker 0 / Important 0 / Nit 0**，安全 **HIGH 0 / MEDIUM 0（confidence ≥8/10）**。实际审查 HEAD `6e9cde53…` 对工作树的 11 个 dirty 文件，确认旧 renderer 无生产消费者、安全 URL 函数体不变、17 条 smoke 认证检查仍在、CDP 不吞子进程失败、共享 Token 不改按钮几何、四个真实形状 fixture 不放宽生产 inspector。两份报告仅静态只读；报告结束早于最新嵌套 wheel/私有 TEMP 目录 fixture、最终焦点 CSS/driver 和永久证据文档，这些后续增量由作者自查及对应运行证明，**不伪称最终 CSS 增量已获独立复审**。复审提到的 credential-desktop 阻断属于当时提供的旧结果，之后的作者 50/50 不被追认为独立动态测试。Composer 不位移新增证明只直接覆盖 chooser 打开前后，不扩写为全部 OAuth 相位。
+
 ## 5. H5/H6 历史发现状态（已修，不再列为待修）
 
 | 编号 | 原始稳定 probe 发现 | 当前状态 |
@@ -159,20 +191,20 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 
 ## 6. 仍待验证、未授权与回滚
 
-1. Chromium UI **未通过**：跨源码选定覆盖不是一次当前整树 8 组运行，150% 两组虽各完成 320 checks/27 PNG，仍有 5 个 failed layout captures / 9 issues；原 `backend-login-freshness-explicit` 首轮失败继续作为未分类历史。已有 API Key 对比度和公共 Danger 问题未解决、未获批准延期。
-2. 完整 canonical 等待本 PR 的全部 CI 分组与最终 gate；用户拒绝的本地完整 `npm test`、credential-desktop 与 `test:exe` 没有运行，不能改入口规避。PR CI 未完成前状态待验证。
-3. 首轮独立功能复审的两项 Important 已修复；星驰 6.1 Sol max 增量复审无新发现。完整静态安全复审报告 0 项 HIGH/MEDIUM（confidence ≥8/10），覆盖当前完整 worktree production diff；它不包含动态测试。三项本机 DACL 资格测试仍 fail-closed，原因已分类为 TEMP/Profile 祖先 ACL 不满足产品安全门控，需由当前 PR CI 对其 canonical 执行结果给出该 runner 的实际证明。真实 Pi/OAuth、Pi 1.6.0 的生产账户体验、Electron 专用凭据窗、真实远端有效性及推理均无证明。
-4. 正式 `npm run build:exe` 因 vendor 同步源码身份漂移而停止，未生成 exe；忽略的 363 个 vendor 文件留在本地，不进入提交。App fresh-checksum 预检仍阻塞，未绕过。跑源码版才见当前变更。
+1. Chromium 同源码累计八组 **3,096/3,096 checks / 256 PNG**，主命令时限停止与两组显式续跑分别记录。最终两文件焦点增量另有八组 **224/224 / 8 PNG**，不冒充最终源码一次完整矩阵成功。41 张永久代表 PNG 已实际查看；先前 9 项问题与首轮 freshness 失败保留为历史，不追认旧运行成功。准确源码范围见 §4.8 与永久摘要。
+2. 完整 canonical 等待本 PR 的全部 CI 分组与最终 gate；按用户要求**没有运行本地完整 `npm test`**。用户后来明确要求的 credential-desktop 已执行并单列结果；`test:exe` 未运行。PR CI 未完成前仍为待验证，失败不能由定向套件冲抵。
+3. 独立功能/安全复审的范围与后续增量边界见 §4.8。存储三项正向资格已通过私有 TEMP 目录 fixture 修正获得 **58/58**，安全负例保留；默认 profile TEMP 的不合格祖先仍会按生产门控拒绝。真实 Electron 凭据窗 **50/50** 仅证明所述离线功能链；**正常生产沙箱/完整 desktop qualification 未验证**。真实 Pi/OAuth、Pi 1.6.0 的生产账户体验、远端有效性及推理均未验证。
+4. 隔离 SEA 已成功重建，摘要/字节/身份见 §4.8；不是签名、安装或打包后运行证明，也未替换用户安装。App fresh-checksum 预检仍未解决，未绕过。Liberation 源码对应许可问题仍不构成再分发批准；忽略的 vendor 生成内容保留，不进入提交或擅自清理。
 5. OAuth `remoteVerified` 仍为 null。原生凭据以 Pi 为唯一事实来源；未用真实用户 auth/session/config 作写测试。回滚代码不撤销 Pi 已执行的登录/退出，也不备份或恢复用户 auth 文件。
-6. 本报告记录时变更仍在工作树，尚无 PR CI。若回滚，按独立提交边界分别回退业务、测试与文档；只撤销 `public/provider-management.css` 中账户 success 规则及相应 fixture/helper/断言增量，不得整文件 restore/reset 其他既有 dirty 工作。忽略的生成 vendor 内容保留，清理须另行授权。
+6. 交付按业务 `9b0267ce`、测试 `f7a29341`、文档/证据三个回滚边界提交。需要回退时，对具体收尾提交使用 `git revert <SHA>`，不整文件 restore/reset 其他工作；业务回退只恢复此前 renderer/CSS/Token，不删除或恢复用户凭据。隔离 SEA 可不使用，原安装从未被替换。完整交付 SHA 定义为包含本报告的收尾文档提交，可用 `git log -1 --format=%H -- docs/provider-auth-rebuild-acceptance.md` 精确解析；最终交付消息另列实际 SHA。
 
 ## 7. 分阶段结论
 
 | 阶段 | 当前结论 |
 |---|---|
-| 本次文档更新 | **已完成**：更新验收材料及导航，使其反映最新 GUI、fixture 与 SEA 证据；链接/格式检查结果以末节实测为准。 |
-| 功能开发完成 | **实现已交付，保留未通过项**：功能代码和最小视觉修复已落地；仍有 GUI layout failures，不能声明 UI 验收通过。 |
-| 代码验收通过 | **未通过 / 待验证**：当前 PR 完整 canonical 尚无结果；本机管理首段有 3 项 ACL 资格测试 fail-closed，GUI 旧 layout findings 未解决，正式产物未生成。功能增量审查无新发现，完整静态安全审查 0 项 HIGH/MEDIUM，但都不能替代 CI 与 GUI/产物验证。 |
+| 本次文档更新 | 更新验收材料、永久代表图及导航，历史失败与最新结果分列；链接/格式检查结果以末节实测为准。 |
+| 功能开发完成 | 收尾实现、废弃代码清理与回归迁移已完成；同源码累计 GUI 八组及最终焦点专项分别有结果，41 张代表图已归档。没有最终源码一次完整矩阵或真实 OAuth 通过声明。 |
+| 代码验收通过 | **待验证**：当前 PR 完整 canonical 尚无通过证明。定向套件、私有 TEMP 存储、真实 Electron 功能链、隔离 SEA 和静态增量审查分别有证据，不能替代 canonical 或正常生产沙箱/真实 OAuth 验证。 |
 | 允许合并 | **未授权**；不因开 PR、CI 或审查意见自动授权合并。 |
 | 允许发布 | **未授权**；不打 tag、不发布。 |
 
@@ -197,4 +229,6 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 
 ## 9. 文档自检
 
-针对本报告、源码参考、供应商认证合同、管理前端合同与导航实际检查：**221 个相对 Markdown 链接，0 个缺失；尾随空白 0 行**。`git diff --check` 实测 exit 0。该项仅证明文档格式/相对路径，不代表代码、GUI、打包产物、审查或 CI 通过。
+针对本报告、源码参考、供应商认证合同、管理前端合同、导航和永久证据 README 共 6 份文档实际检查：**272 个相对 Markdown 链接，0 个目标文件缺失；尾随空白 0 行**（不宣称验证所有 heading anchor）。永久证据 **41 PNG / 2,595,024 bytes**；最终 8 张 after 与 before 图逐项核验 byte count/SHA-256，0 mismatch，全部 JSON 摘要可解析。`safeAuthUrl` 函数体与收尾起点逐字相同，生产目录未发现旧 renderer/CSS 消费者。`git diff --check` 实测 exit 0；六个修改测试文件的 `node --check` 通过，最终 `--check-driver` **42/42 静态 checks、sourceStable=true**，不是新增 GUI 运行。
+
+`node scripts/report-file-size.mjs --base HEAD` exit 0，扫描 **1,253 个 tracked 文件**；既有 smoke **9,282 行（+13）**、styles **4,594 行（−15）**，没有新增超阈值业务模块。规模阈值是软警告，不作为测试通过证明。最终源码 digest 与 focus 专项及 SEA 构建一致；提交只改变 Git HEAD 身份，不改变已核验内容，后续 canonical 仍以 PR CI 实际 head 为准。上述检查均不能替代代码、GUI、打包后运行、独立审查或 CI 证明。

@@ -1,0 +1,28 @@
+{
+  "kind": "isolated-local-SEA-build-not-release-or-runtime-acceptance",
+  "date": "2026-11-29",
+  "command": "node scripts/build-exe.mjs --output-root <fresh TEMP>",
+  "exitCode": 0,
+  "durationMs": 16022,
+  "sourceStableDuringBuild": true,
+  "sourceHeadAtExecution": "6e9cde5362e44da1a2051427082745333a58fa7f",
+  "sourceDigest": "f122b5e0c7e49153c927e8bed2c2b0b0e5d6e00743a70527296c10b72333036e",
+  "resources": 881,
+  "productionInputsRechecked": {
+    "scope": "public/server/lib and package.json",
+    "files": 894,
+    "mismatches": 0
+  },
+  "exe": {
+    "bytes": 121942016,
+    "sha256": "1f941fd29619d0b94d87dbba97ff163370f74ec4186c51077121f69dfc82c7e3"
+  },
+  "existingInstallationReplaced": false,
+  "testExeRun": false,
+  "signed": false,
+  "releaseAuthorized": false,
+  "warnings": [
+    "Liberation 1.07.4 source correspondence remains unresolved; build success is not redistribution approval",
+    "postject reported: The signature seems corrupted!"
+  ]
+}
