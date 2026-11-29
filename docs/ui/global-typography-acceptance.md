@@ -284,3 +284,39 @@ Electron **44.4.3**；真实 Windows **150%**（screen scaleFactor / DPR **1.5**
 - 代码/回归/规范检查点、三项修复独立增量审查、Chromium / Windows / 产物本地专项与六张永久代表图：**已完成对应范围**，I1 / I2 / I3 已收敛。
 - 代码验收：**尚未通过**。完整 canonical / 当前 PR CI、明确未验证的平台/状态及系统/启动/安装资格、用户验收仍待验证或决定；本地专项完成、独立审查通过不能代替整体验收。
 - 推送/PR/合并/tag/发布：**均未执行、无本阶段授权**。
+
+## PR 119 首轮 CI：正文旧契约定向修复（2026-11-29）
+
+本节为上述归档之后的接续记录；前文“未操作 PR”仅描述各自历史阶段。本阶段**只本地提交测试与本文，不推送、不编辑 PR、不重跑或取消旧 CI**；完整 canonical / 当前 PR gate 仍未通过，不以本地 UI 组追认远端成功。
+
+### 身份、首失败与根因
+
+- 起点：`6436156d6f2c0ddff3861ceba1635ddc9a7edc84`，原 `feat/global-typography` worktree，开始时 clean；本次 `git fetch origin` 后 `origin/main` 仍为 `82fda2a86403ee58a04a9c0811c83962dde2c08d`，且已是 HEAD 祖先。成功 main 基线仍仅为前述 run `46230127736`，不冒充 Typography 的完整证明。
+- 主线程交接的准确远端证据：[PR 119](https://github.com/HYJ1817/pi-gui/pull/119)、run `46237699554` / attempt 1、UI job `141267385801`，PR head 为上述 `6436156d`；日志合成 merge SHA 为 `d139ee08dfd1a15fd35aa3a2301b6172208f7002`，**不是 head SHA**。UI 第 **16/28** 条 `node tests/ui2-visual.cjs` exit **1**，**55/57、skip 0**，只失败 C1 / C3 的旧“14px / 1.6”契约；该组 **15 passed / 1 failed / 12 未执行**，不能把尾段记为通过。交接时 plan / Electron build 成功、其他测试组 pending；本文未再次查询其后续状态。
+- 原样本地复现同样 **55/57、exit 1**。随后仅在 TEMP 派生探针插入计算样式采集、保留旧断言，再次 **55/57、exit 1**。实际已加载 `tokens.css → styles.css → runtime-conversation.css` 等生产样式：Classic 最终正文与 Runtime `.rtc-output` 均为 **14px / 24px / 300**；生产重建的 Classic `progress` 为 **14px / 22.4px / 400**；三者均为 **`"ROND" 25` / optical auto**。
+- **根因是本次 Typography 已核准角色变更后，两条旧测试契约遗漏同步，不是产品回归。** [当前规范](design-system.md#排版)明确消息正文 14px / 24px / Light；`styles.css` 的 final owner 与 `runtime-conversation.css` 的 output owner 使用 `--leading-message`，Classic work owner 仍保持 `--leading-prose` / Regular。未为 CI 回退产品，也未改工作行、颜色、几何或动画。
+
+### 最小修改与本地实数
+
+测试提交：**`18b7e50b0f0d101a193eb56e0de561e8485b1228`**，只改 [tests/ui2-visual.cjs](../../tests/ui2-visual.cjs)。C1 精确选择 final 与真实 `progress`，分别断言 300/14/24 与 400/14/22.4；C3 保留原 Runtime CSS probe，精确断言 300/14/24。两处同时检查 ROND / optical，期望为独立字面契约，**不从被测 Token / computed style 生成 expected，不接受两种正文行高，不放宽容差、不删或 skip 检查**。报告保留实际与期望字段，缺目标返回 null 并失败。
+
+以下实际运行均为 **6436156d + 唯一测试 diff**，不是新提交 SHA 的 CI；其测试文件 SHA256 为 `d097279a7d4b3918ba8e1b5284ca95994c42a9ab8df0b7bfe85dc02a3b03d605`，与上述测试提交一致。Node **v24.22.1** / Windows 11，复用既有离线依赖；未运行依赖安装、真 Pi / 模型入口或真实用户数据写入。
+
+| 实际命令 | 结果 / exit code |
+| --- | --- |
+| 修前 `node tests/ui2-visual.cjs` | **55/57、failed 2、skip 0；exit 1；11.885s** |
+| 修后同命令 | **57/57、failed 0、skip 0；exit 0；10.763s**；总数仍 57，其余 55 条报告逐项相同 |
+| `node scripts/run-test-group.mjs --group ui --results <TEMP>/canonical-ui/ui-results.json` | 当前 package 递归 canonical 计划 **371 leaves** 中 UI **28/28 命令全部完成、exit 全 0；126.790s**；没有复抄清单、改 CI 或只跑到第 16 条 |
+| UI 组关键相邻与原未执行尾段 | Classic **55/55**、Runtime display **83/83**、组内 visual **57/57**；Theme **47/47**、smoke **1339/1339**；其余命令与独立退出码详见结构化结果，不混加不同统计口径 |
+| `node tests/typography.cjs` | **15/15；exit 0** |
+| `node tests/typography-visual.cjs --check-driver` | **11/11；exit 0**，不是真实渲染矩阵 |
+| `node tests/font-picker.cjs` | **57/57；exit 0** |
+| `node --check tests/ui2-visual.cjs`、`git diff --check` | **exit 均 0**；未变化的 55 条 claim、28 条 passed 记录与测试摘要已另作交叉校验 |
+
+### 证据、等价与未运行
+
+- 本次 TEMP 证据根：`C:\Users\21022\AppData\Local\Temp\pi-gui-typography-ci119-WlfhUO`。`before/`、`measured-before/`、`after/` 各留 `run.log` / `report.json` / `command.json`；计算值与实际样式加载表另在 `measured-before/measured-{classic,runtime}.json`。`canonical-ui/ui-results.json`、`canonical-ui/run.log`、`canonical-ui/command.json` 保存 28 条有序命令、状态、耗时和测试摘要；`validation-summary.json` 保存 57 项不减量 / 55 项未变 / 28 项完成的交叉校验。字体三项各有同名目录日志及退出记录，不复制长日志进仓库。
+- 修后原驱动生成 **12 PNG**，保留 `after/c1-thread-layout.png`、`after/c3-reserved-probes.png` 等；已实际查看这两张。C3 仍为原测试侧 CSS probe，浮层覆盖下的截图不冒充可见真实 Runtime owner / glyph 或新全局验收；本次不重开此前已归档的矩阵。
+- **产品树仍为 `283d02c836b52659c6cd9204e2acac042b4bba48`**；对实际构建提交 `5cca2f16` 核对 `public server electron scripts package.json package-lock.json` 的 `git diff --quiet` 为 **0**。本阶段只有 tests / docs，复用既有 App / SEA 构建输入等价，**无需重建、没有重新构建或替换安装**。
+- **未运行：完整 `npm test`、其他四组 canonical、字体大矩阵 / 桌面 / 打包重验、新远端 CI。** 完整证明仍交给授权范围内的后续精确 PR CI；既有 run 失败不追认成功。Artifact 存储 / 共享进程身份及其测试 / CI 完全未改；`tests/html-artifact-process.cjs` 不在 UI 组，本阶段未运行、未修、未重跑它。未派子代理、未新建 worktree、未改 sidebar / glass / 认证 / 思考动画 / 版本。
+- 本节交付 SHA 由最终消息固定；可用 `git log -1 --format=%H -- docs/ui/global-typography-acceptance.md` 解析。测试与报告分开提交；回滚使用新的 revert 提交分别回退本节报告提交与 `18b7e50b`，不撤销原产品或 main 合并。主线程仍须核对本地 diff 后另行决定推送，**本阶段无 push / PR 编辑 / merge / tag / release**。
