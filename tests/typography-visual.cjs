@@ -41,26 +41,131 @@ function ensureTempWorld(value) {
   }
   return real;
 }
-function checkDriver() {
+// Runs unchanged in the renderer and the offline driver tests. Preserve null,
+// false and undefined instead of coercing an owner's result to availability.
+async function openSecondaryEvidence(name, owners, doc, timeoutMs = 15000) {
+  const tool = owners.secondaryTools().find(tool => tool.id === name);
+  const disabled = tool && (typeof tool.disabled === 'function' ? tool.disabled() : tool.disabled);
+  const result = await owners.openSecondaryTool(name);
+  const openResult = { type: result === null ? 'null' : typeof result };
+  if (result === null || typeof result === 'boolean') openResult.value = result;
+  if (result && typeof result === 'object') openResult.view = result.view || null;
+  if (!tool || disabled) return { status: 'not-covered', openResult,
+    reason: disabled ? 'owner disabled in this environment' : 'owner not registered or unavailable in this environment' };
+  if (result === null || result === false) return { status: 'failed', openResult, reason: 'available owner declined to open' };
+  const marker = { files: 'files-surface', changes: 'changes', terminal: 'terminal-surface', browser: 'browser-surface' }[name];
+  const start = Date.now();
+  let state;
+  do {
+    const instance = owners.secondarySurfaceInstance(name), host = instance?.host;
+    const active = owners.secondaryTabs().find(tab => tab.active);
+    const tab = host && doc.getElementById(host.getAttribute('aria-labelledby'));
+    const rect = host?.getBoundingClientRect();
+    let visible = Boolean(host?.isConnected && rect.width > 0 && rect.height > 0 && instance.isVisible());
+    for (let node = host; visible && node; node = node.parentElement) {
+      const style = doc.defaultView.getComputedStyle(node);
+      if (node.hidden || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') visible = false;
+    }
+    state = { activeView: active?.view || null, mounted: Boolean(active?.mounted && instance),
+      domActive: Boolean(tab?.getAttribute('aria-selected') === 'true' && tab.getAttribute('aria-controls') === host.id && active?.view === instance.view),
+      domVisible: visible, ownerDom: Boolean(host?.classList.contains(marker) && host.childElementCount > 0) };
+    if (state.mounted && state.domActive && state.domVisible && state.ownerDom) return { status: 'passed', openResult, state };
+    if (Date.now() - start >= timeoutMs) break;
+    await new Promise(resolve => doc.defaultView.setTimeout(resolve, Math.min(70, timeoutMs)));
+  } while (true);
+  return { status: 'failed', openResult, state, reason: 'available owner did not show its active, visible surface before timeout' };
+}
+function recordSecondaryEvidence(report, name, cfg, evidence) {
+  const entry = { label: name + ': owner open and visible surface', configuration: cfg, detail: evidence };
+  if (evidence.status === 'not-covered') { report.notCovered.push(entry); return false; }
+  const passed = evidence.status === 'passed';
+  report.checks.push({ ...entry, passed });
+  if (!passed) report.failures.push(entry.label);
+  return passed;
+}
+async function checkDriver() {
   const assert = require('node:assert/strict');
   let checks = 0;
-  const check = (label, run) => { run(); checks++; console.log(`ok ${checks} - ${label}`); };
-  check('wide/narrow and dark/light baseline dimensions are explicit', () => {
+  const check = async (label, run) => { await run(); checks++; console.log(`ok ${checks} - ${label}`); };
+  await check('wide/narrow and dark/light baseline dimensions are explicit', () => {
     assert.equal(BASE.length, 4);
     assert.deepEqual([...new Set(BASE.map(cfg => cfg.theme))].sort(), ['dark', 'light']);
     assert.deepEqual([...new Set(BASE.map(cfg => cfg.width))].sort((a,b) => a-b), [700, 1320]);
   });
-  check('representative settings, messages and secondary tools remain in the matrix', () => {
+  await check('representative settings, messages and secondary tools remain in the matrix', () => {
     for (const surface of ['classic', 'appearance', 'providers', 'info', 'files', 'terminal', 'browser']) assert.ok(SURFACES.includes(surface));
   });
-  check('mixed fixture covers CJK, Latin, numbers, rare glyphs and monospace code', () => {
+  await check('mixed fixture covers CJK, Latin, numbers, rare glyphs and monospace code', () => {
     assert.match(MIXED, /0123456789/); assert.match(MIXED, /𠮷/);
     assert.ok(MESSAGES[1].content.some(part => part.text?.includes('```js')));
   });
-  check('TEMP root and project directories are refused before any browser/profile write', () => {
+  await check('TEMP root and project directories are refused before any browser/profile write', () => {
     assert.throws(() => ensureTempWorld(os.tmpdir()), /os.tmpdir/);
     assert.throws(() => ensureTempWorld(ROOT), /os.tmpdir/);
   });
+  async function withOwners(run) {
+    const { JSDOM } = require('jsdom'), { bundle } = require('./esm-bundle.cjs');
+    const dom = new JSDOM('<section id="pane" hidden><div id="workPanelTabs"></div><div class="rp-body"></div></section>', {
+      url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
+    });
+    const w = dom.window, root = w.document.getElementById('pane');
+    // Explicit rectangle double: these tests verify driver decisions, not layout.
+    w.HTMLElement.prototype.getBoundingClientRect = () => ({ width: 400, height: 300 });
+    w.eval(bundle(path.join(ROOT, 'public/ui/secondary-surface.js')).code);
+    w.configureSecondaryPane({ root, isOpen: () => !root.hidden, open: () => { root.hidden = false; }, refresh() {} });
+    const mount = (view, marker = view === 'browser' ? 'browser-surface' : 'files-surface') => w.openSecondarySurface(view, host => {
+      host.classList.add(marker); host.append(w.document.createElement('div'));
+    });
+    try { await run(w, w.document, mount, root); }
+    finally { w.configureSecondaryPane(null); w.close(); }
+  }
+  const emptyReport = () => ({ checks: [], failures: [], notCovered: [] });
+  await check('missing owner null is N/A, never a pass or permission to capture', () => withOwners(async (w, doc) => {
+    const evidence = await openSecondaryEvidence('browser', w, doc, 0), report = emptyReport();
+    assert.equal(evidence.status, 'not-covered'); assert.deepEqual(evidence.openResult, { type: 'null', value: null });
+    assert.match(evidence.reason, /not registered or unavailable/);
+    assert.equal(recordSecondaryEvidence(report, 'browser', BASE[0], evidence), false);
+    assert.equal(report.checks.length, 0); assert.equal(report.failures.length, 0); assert.equal(report.notCovered.length, 1);
+  }));
+  await check('unavailable and disabled owners are explicitly not covered', () => withOwners(async (w, doc) => {
+    for (const options of [{ available: () => false }, { disabled: true }]) {
+      w.registerSecondaryTool({ id: 'browser', ...options, open: () => { throw Error('must not open'); } });
+      const evidence = await openSecondaryEvidence('browser', w, doc, 0);
+      assert.equal(evidence.status, 'not-covered'); assert.equal(evidence.openResult.value, null);
+    }
+  }));
+  await check('undefined success waits for the real active owner DOM instead of testing truthiness', () => withOwners(async (w, doc, mount) => {
+    w.registerSecondaryTool({ id: 'browser', open: () => { w.setTimeout(() => mount('browser'), 5); } });
+    const evidence = await openSecondaryEvidence('browser', w, doc, 1000), report = emptyReport();
+    assert.equal(evidence.status, 'passed'); assert.deepEqual(evidence.openResult, { type: 'undefined' });
+    assert.equal(evidence.state.domActive && evidence.state.domVisible && evidence.state.ownerDom, true);
+    assert.equal(recordSecondaryEvidence(report, 'browser', BASE[0], evidence), true); assert.equal(report.checks.length, 1);
+  }));
+  await check('an available owner opening the wrong surface fails and cannot be captured', () => withOwners(async (w, doc, mount) => {
+    w.registerSecondaryTool({ id: 'browser', open: () => mount('files') });
+    const evidence = await openSecondaryEvidence('browser', w, doc, 0), report = emptyReport();
+    assert.equal(evidence.status, 'failed'); assert.equal(evidence.openResult.view, 'files');
+    assert.equal(recordSecondaryEvidence(report, 'browser', BASE[0], evidence), false);
+    assert.equal(report.checks[0].passed, false); assert.equal(report.failures.length, 1); assert.equal(report.notCovered.length, 0);
+  }));
+  await check('a mounted but hidden owner surface is a failure, not N/A', () => withOwners(async (w, doc, mount, root) => {
+    w.registerSecondaryTool({ id: 'browser', open: () => { const result = mount('browser'); root.hidden = true; return result; } });
+    const evidence = await openSecondaryEvidence('browser', w, doc, 0);
+    assert.equal(evidence.status, 'failed'); assert.equal(evidence.state.domVisible, false);
+  }));
+  await check('active tab metadata without the matching owner DOM is insufficient', () => withOwners(async (w, doc, mount) => {
+    w.registerSecondaryTool({ id: 'browser', open: () => mount('browser', 'files-surface') });
+    const evidence = await openSecondaryEvidence('browser', w, doc, 0);
+    assert.equal(evidence.status, 'failed'); assert.equal(evidence.state.domActive, true); assert.equal(evidence.state.ownerDom, false);
+  }));
+  await check('null and false from an available owner remain failures with their original result type', () => withOwners(async (w, doc) => {
+    for (const value of [null, false]) {
+      w.registerSecondaryTool({ id: 'browser', open: () => value });
+      const evidence = await openSecondaryEvidence('browser', w, doc, 0);
+      assert.equal(evidence.status, 'failed'); assert.equal(evidence.openResult.value, value);
+      assert.equal(evidence.openResult.type, value === null ? 'null' : 'boolean');
+    }
+  }));
   console.log(`Typography visual driver: ${checks}/${checks} checks passed (driver only; no screenshots).`);
 }
 
@@ -91,7 +196,7 @@ async function run(page, world, baseUrl, engine) {
     platform: process.platform, version: process.versions, fixture: 'production frontend + offline visual-harness + typography messages',
     dpi: 'OS DPI unchanged; zoom is Electron webContents zoom / Chromium CSS zoom, NOT system DPI',
     coverageLimits: ['Driver is a starting matrix, not global acceptance', 'Runtime timeline, real desktop shell/titlebar/native menus, credential window, system DPI and full interaction-state matrix require separate evidence', 'FontFace loading is not proof of per-glyph platform-font hits'],
-    sandbox: args.has('--no-sandbox') ? 'disabled-explicitly' : 'normal', checks: [], captures: [], failures: [] };
+    sandbox: args.has('--no-sandbox') ? 'disabled-explicitly' : 'normal', checks: [], captures: [], failures: [], notCovered: [] };
   function check(ok, label, detail) { report.checks.push({ label, passed: !!ok, detail }); if (!ok) report.failures.push(label); }
   const evaluate = page.evaluate;
   async function capture(surface, cfg) {
@@ -118,7 +223,7 @@ async function run(page, world, baseUrl, engine) {
     if (engine === 'chromium') await evaluate(`document.documentElement.style.zoom = ${j(cfg.zoom)}`);
     await sleep(200);
   }
-  async function surface(name) {
+  async function surface(name, cfg) {
     if (name === 'welcome') {
       await evaluate(`(async()=>{await fetch('/api/__conversation?what=empty');})()`);
       return;
@@ -129,9 +234,8 @@ async function run(page, world, baseUrl, engine) {
       return;
     }
     if (['files', 'changes', 'terminal', 'browser'].includes(name)) {
-      const available = await evaluate(`(async()=>{const m=await import('/ui/secondary-surface.js'); return (await m.openSecondaryTool(${j(name)})) !== false;})()`);
-      report.checks.push({label:name + ': owner open result', passed:true, detail:{available, note: name === 'browser' ? 'Web/native Browser availability is reported by its owner; external page typography is not modified' : 'production secondary surface'}});
-      return;
+      const evidence = await evaluate(`(async()=>{const m=await import('/ui/secondary-surface.js'); return (${openSecondaryEvidence.toString()})(${j(name)},m,document);})()`);
+      return recordSecondaryEvidence(report, name, cfg, evidence);
     }
     if (name === 'feedback') {
       await evaluate(`(async()=>{const {confirmModal}=await import('/ui/modal.js'); confirmModal({title:'Confirm 确认操作',message:${j(MIXED)},confirmText:'Confirm 确认',onConfirm:()=>{}});})()`);
@@ -147,7 +251,8 @@ async function run(page, world, baseUrl, engine) {
   }
   for (const cfg of BASE) {
     for (const name of (args.has('--quick') ? ['classic', 'appearance'] : SURFACES)) {
-      await boot(cfg); await surface(name); await capture(name, cfg);
+      await boot(cfg);
+      if (await surface(name, cfg) !== false) await capture(name, cfg);
     }
   }
   for (const zoom of [1.25, 1.5]) for (const theme of ['dark', 'light']) {
@@ -181,7 +286,7 @@ async function run(page, world, baseUrl, engine) {
     })()`);
     check(fonts.every(row => row.faces.length > 0 && row.faces.every(face => face.status === 'loaded' && face.family.replace(/["']/g,'') === row.family)), 'declared local faces really load (not a fallback-only fonts.check)', fonts);
   }
-  report.summary = { passed: report.checks.filter(c => c.passed).length, failed: report.failures.length, screenshots: report.captures.length };
+  report.summary = { passed: report.checks.filter(c => c.passed).length, failed: report.failures.length, notCovered: report.notCovered.length, screenshots: report.captures.length };
   fs.writeFileSync(path.join(world, 'report.json'), j(report, null, 2) + '\n');
   console.log(JSON.stringify({ evidence: world, ...report.summary }));
   if (report.failures.length) throw new Error(report.failures.join('\n'));
@@ -223,5 +328,4 @@ async function main() {
     }
   } finally { host.child.kill(); if(page)await page.close(); }
 }
-if (args.has('--check-driver')) checkDriver();
-else main().catch(error => { console.error(error.stack); process.exit(1); });
+(args.has('--check-driver') ? checkDriver() : main()).catch(error => { console.error(error.stack); process.exit(1); });

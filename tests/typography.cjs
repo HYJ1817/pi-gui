@@ -96,4 +96,46 @@ check('MiSans copyright, separate agreement and source interpretation boundary t
   assert.match(notice, /不在原 ZIP 内/);
   assert.doesNotMatch(JSON.stringify(manifest), /sourcePath|AppData|pending license/);
 });
+function ownerStyle(file, selector) {
+  const sheet = require('rrweb-cssom').parse(fs.readFileSync(path.join(PUB, file), 'utf8'));
+  const rule = [...sheet.cssRules].find(rule => rule.selectorText === selector);
+  assert.ok(rule, `${file}: ${selector}`);
+  return rule.style;
+}
+check('file Markdown prose preserves inherited axes and numeric semantics without resetting code fonts', () => {
+  const prose = ownerStyle('file-preview/preview.css', '.files-surface .fp-markdown-body');
+  assert.equal(prose.getPropertyValue('font'), '', 'font shorthand resets inherited ROND and numeric variants');
+  for (const [property, value] of Object.entries({
+    'font-family': 'var(--font-sans)', 'font-size': 'var(--text-base)',
+    'font-weight': 'var(--font-weight-message)', 'line-height': 'var(--leading-message)',
+  })) assert.equal(prose.getPropertyValue(property), value, property);
+  for (const property of ['font-variation-settings', 'font-optical-sizing', 'font-variant-numeric']) {
+    assert.ok(['', 'inherit'].includes(prose.getPropertyValue(property)), `${property} must keep its inherited value`);
+  }
+  assert.equal(ownerStyle('file-preview/preview.css', '.files-surface .fp-markdown-body code').getPropertyValue('font-family'), 'var(--font-mono)');
+  assert.match(ownerStyle('file-preview/preview.css', '.files-surface .fp-markdown-body pre').getPropertyValue('font'), /var\(--font-mono\)/);
+});
+check('production Classic text plus toolCall uses the Regular work owner while final prose stays Light', () => {
+  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
+    url: 'http://fixture.invalid/', pretendToBeVisual: true, runScripts: 'outside-only',
+  });
+  const w = dom.window;
+  try {
+    w.fetch = async () => ({ ok: true, json: async () => ({ ok: true, files: [], isRepo: false }) });
+    w.eval(bundle(path.join(PUB, 'tools.js')).code);
+    w.rebuildFromMessages([
+      { role: 'user', content: [{ type: 'text', text: 'fixture task' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'progress 正在读取' }, { type: 'toolCall', id: 'font-read', name: 'read', arguments: { path: 'fixture.txt' } }] },
+      { role: 'toolResult', toolCallId: 'font-read', toolName: 'read', content: [{ type: 'text', text: 'fixture output' }], isError: false },
+      { role: 'assistant', content: [{ type: 'text', text: 'final 最终回答' }], stopReason: 'stop' },
+    ], 'typography-fixture');
+    const progress = w.document.querySelector('.msg.assistant[data-conversation-work-kind="progress"] .msg-body');
+    const final = w.document.querySelector('.msg.assistant:not([data-conversation-work-kind]) .msg-body');
+    assert.match(progress?.textContent || '', /progress 正在读取/);
+    assert.match(final?.textContent || '', /final 最终回答/);
+    // CSSOM contracts, not a computed-style/layout claim from jsdom.
+    assert.equal(ownerStyle('styles.css', '.msg.assistant[data-conversation-work-kind] .msg-body').getPropertyValue('font-weight'), 'var(--font-weight-normal)');
+    assert.equal(ownerStyle('styles.css', '.msg.assistant .msg-body').getPropertyValue('font-weight'), 'var(--font-weight-message)');
+  } finally { w.resetTimeline?.(); w.close(); }
+});
 console.log(`\nTypography resource/contracts: ${checks}/${checks} checks passed (no visual proof).`);

@@ -1,6 +1,6 @@
 # 全局字体接入：本地阶段检查点
 
-记录日：2026-11-29。**本阶段只交付代码、定向回归、规范和本地提交；不等于全局覆盖完成或 UI 验收通过。** after 全矩阵、真实桌面/DPI、构建及独立审查留待接续。规范只维护在[全局 UI/UX 设计规范](design-system.md#排版)，本文仅记录实现与证据。
+记录日：2026-11-29。**本阶段只交付代码、定向回归、规范和本地提交；不等于全局覆盖完成或 UI 验收通过。** 下方先保留最初检查点，首轮独立审查后的三项最小修复另节记录；修后真实渲染、桌面/DPI、构建、独立增量复核及完整 canonical 仍待接续。规范只维护在[全局 UI/UX 设计规范](design-system.md#排版)，本文仅记录实现与证据。
 
 ## 身份与勘察结论
 
@@ -73,7 +73,7 @@
 
 ## before 证据、接续步骤与未验证项
 
-既有成功 before 不重跑：TEMP `C:\Users\21022\AppData\Local\Temp\pi-gui-typography-lEF2cd` 的 `report.json` 绑定上述完整 before SHA，**96 checks / 77 PNG、exit 0**；例如 `before-chromium-1320-dark-100-classic.png`、`before-chromium-700-light-100-appearance.png`。这是 Chromium/离线夹具证据，不是桌面、真实系统 DPI 或全局覆盖证明。本轮未生成 after 截图，不将 before 当作 after。
+既有 before 原始证据不重跑、不改写：TEMP `C:\Users\21022\AppData\Local\Temp\pi-gui-typography-lEF2cd` 的 `report.json` 绑定上述完整 before SHA，原始统计 **96 checks / 77 PNG、exit 0**；例如 `before-chromium-1320-dark-100-classic.png`、`before-chromium-700-light-100-appearance.png`。**这只是旧驱动原始输出，不是 96 项有效覆盖通过。** 首轮独立审查确认旧驱动的 secondary owner 检查无条件记通过，Web harness 实际无可用 Browser owner，4 个标为 `browser` 的宽/窄深/浅截图并未打开 Browser，均不计 Browser 有效 coverage；原 16 条 secondary owner 检查也不能用作已打开对应 surface 的证明。Classic、外观等已确认同页的 before 截图仍可与相同入口/数据/尺寸的 after 作排版对照；Files/Changes/Terminal 须核实实际截图与 owner 后逐项采用，不能仅凭文件名认定覆盖。这些证据不是桌面、真实系统 DPI 或全局覆盖证明。本小阶段未生成修后截图，不将 before 或 `f95bd99f` 的渲染当作修后通过。
 
 下一阶段从本阶段 after HEAD 接续，保持相同离线数据；视觉专项入口已提交：
 
@@ -92,6 +92,48 @@ npm run test:typography:electron
 5. **待验证：**最终完整 `npm test` / 精确 PR CI canonical 与 gate。本阶段按授权只跑定向；`npm run test:primitives` 整链也未运行（其中真实 Electron 按钮阶段留待接续），不冒充全绿。Typography 提交没有 PR/main CI 证明；已核验的成功 main CI 仅是待同步基线，未重触发旧失败。
 6. **待接续集成：**最终 PR 前同步上述已核验 main，保留原 before 与新基线两份身份；不要合并尚未完成的 `feat/sidebar-surface-system`。本轮在共享 tokens/styles/app-shell/primitives/design-system/package 等文件中仅占字体相关区块，侧栏宽度、颜色和 surface/glass 归并行专项，不在此扩任务。
 7. **待验证：**独立上下文代码复审及必要许可/安全边界复查。本阶段未派子代理；作者自查不能替代独立复审或用户接受。
+
+## 首轮独立审查三项最小修复（2026-11-29）
+
+本节是短阶段接续，不重启全量审查或构建。独立审查交接结论为 **Blocker 0 / Important 3 / Nit 0 / Pre-existing 0**，三项均有真实 Chromium 证据；下表记录源码修复，不把作者定向测试当作修后浏览器或独立复核通过。
+
+- 接续 before HEAD：`f95bd99fa11a73a21242b89147bfb7458d8b3341`，`feat/global-typography` 原 worktree，开始时干净。它已经合入 `82fda2a86403ee58a04a9c0811c83962dde2c08d`；本次 `git fetch origin` 后远端仍为该 SHA，未再 merge。上方“待同步 main”是最初检查点的历史状态，已由 `f95bd99f` 完成。
+- 成功 main 基线再次核验为 run `46230127736`、push、attempt 1、8/8 jobs（含 gate）success；它只证明 main，不证明本轮修复。未触发远端 CI/PR。
+- 产品 CSS 修复：`5cca2f166bf7e4c7afe67742cd9d21c393039f73`，只改两个 owner 的两行声明。测试/驱动与本节报告另作一个本地交付提交，完整 SHA 由最终交付消息固定；当前解析命令：`git log -1 --format=%H -- tests/typography-visual.cjs`。
+- 精确本小阶段范围：`git diff --name-status f95bd99fa11a73a21242b89147bfb7458d8b3341 <本节交付 SHA>`：`public/file-preview/preview.css`、`public/styles.css`、`tests/typography.cjs`、`tests/typography-visual.cjs`、本文。
+
+| 编号 / 原定位 | 已确认现象与最小修复 | 处置与证据范围 |
+| --- | --- | --- |
+| I1 · `public/file-preview/preview.css:58` | `.fp-markdown-body` 的 `font:` 简写使继承的 ROND 25 重置为 normal（Allo 自身默认 50）；审查 CDP 已确认实际 Allo/MiSans 命中而非 fallback。拆为 family/size/weight/line-height longhand，继续继承 variation/optical/numeric 语义；`pre` / `code` 等宽声明未改。 | **已修复（源码/定向）**。新增第 14 项 CSSOM 契约修前失败、修后通过；真实字体轴与字库命中待修后浏览器增量。 |
+| I2 · `public/styles.css:462–463` | 生产 Classic 将混合 text + toolCall 标为 `data-conversation-work-kind="progress"`，子 `.msg-body` 的显式 300 覆盖父 `.execution-turn` 的 400；审查实测 progress 为 300/14/22.4、final 为 300/14/24。只在既有 Classic work-kind owner 补 `--font-weight-normal`（400），final 仍为 message Light 300；Runtime 已有 Regular，不重复修改。 | **已修复（源码/定向）**。新增第 15 项调用生产 `rebuildFromMessages` 验证真实分类，并检查两个 CSS owner 的字重契约；修前失败、修后通过。颜色、行高、动画与结构未改；computed style 待修后浏览器增量。 |
+| I3 · `tests/typography-visual.cjs` 原 `132–133` | `openSecondaryTool()` 的 null 被 `!== false` 当作可用，随后无条件 `passed:true` 且未等 DOM。现在保留原结果类型，结合生产 registry、active tab / ARIA 对应、非零可见 host 和匹配的 owner DOM 等待真正 surface。 | **已修复（驱动/自检）**。原 4 项保留，新增 7 项实际执行生产 secondary registry + jsdom DOM/显式矩形替身，覆盖缺 owner null、不可用/禁用、undefined 成功延迟挂载、错误 surface、隐藏、错误 owner DOM、可用 owner 返回 null/false；不是仅编译检查。真实 renderer 驱动增量仍待执行。 |
+
+驱动统计语义：
+
+- 未注册/当前环境不可用/禁用的 owner → `not-covered`，带原因与 `openResult`（null/false 保留值，undefined 保留类型），只进入 `report.notCovered` 与 `summary.notCovered`；**不进入 `report.checks` 的分子或分母，不允许 capture**。Web harness 的 Browser 不再伪装已覆盖；外部网页字体依然不在本任务替换范围。
+- 已知可用 owner 返回 null/false，或等待后没有匹配的 active、可见 owner DOM → **failed**，计入失败并使最终运行非零退出，不降为 N/A；不把其他 surface 截图标作目标 surface。
+- undefined 不是失败判据：对应 owner DOM 真正出现后才记 passed 并允许 capture。Surface 对象不原样入报告，仅保留结果类型及 view 结构。
+- 自检使用的矩形替身不是布局、像素或字体实际命中证明。旧 before 原始 96/77 保持原样，其误标与可复用范围见上节；没有用新的统计语义追认旧数据。
+
+### 本小阶段实际定向结果
+
+Windows 11 10.0.26200 / Node `v24.22.1`，无新增依赖、下载、Pi/模型或真实用户数据写入；记录来自本阶段命令输出。下列成功运行均 exit 0，覆盖 `5cca2f16` 的产品树与待提交测试 diff；提交后仅报告文字/提交身份变化不改变被测行为。
+
+| 命令 | 实测结果 | 增量 / 边界 |
+| --- | --- | --- |
+| `npm run test:typography` | 资源/契约 **15/15**；驱动 **11/11** | 原 **13 → 15**、**4 → 11**，旧检查全部保留；新增 2 + 7 个检查，非真实渲染 |
+| `node tests/font-picker.cjs` | **57/57** | 历史 v2 空 system、v1、自定义、重置/拒绝保存等保持 |
+| `node tests/about-info.cjs` | **42/42** | MiSans 声明与本地完整许可入口保持 |
+| `node tests/file-preview-panel.cjs` | **70 个检查通过** | 文件 owner、阅读/生命周期等定向边界 |
+| `node tests/conversation-flow.cjs` | **23/23 tests**，failed/cancelled/skipped 0 | 生产 Classic / Runtime 分类、折叠、焦点与选择边界；不是底层 assert 总数 |
+| `node tests/agent-execution-ui.cjs` | **228/228**，failed/skipped 0 | 工作记录相邻回归 |
+| `node --check tests/typography.cjs`、`node --check tests/typography-visual.cjs`、`git diff --check` | 两文件语法通过，diff check 无输出 | 作者自查；未代替独立增量复核 |
+
+首次失败与重跑：先新增回归再修 CSS。第一次 `node tests/typography.cjs` 在原 13 项之后的第 14 项 exit 1：期望无 `font` 简写，实际仍为 `var(--font-weight-message) var(--text-base)/var(--leading-message) var(--font-sans)`。只修 I1 后再次运行，第 14 项通过、第 15 项 exit 1：work-kind 的 `font-weight` 实际为空，期望 `var(--font-weight-normal)`。补 I2 后全部 15 项通过，连同新驱动 11 项通过。两次是预期修前失败，不是环境假红；没有删旧断言、取消运行或把失败改 skip。新增驱动回归首跑通过，不声称曾在旧驱动上运行这 7 项。
+
+本小阶段结论：三项最小源码/驱动修复与定向自测已交付；**修后真实 Chromium / Electron、产物 rebuild、独立增量复核、完整 `npm test` / 当前 PR CI canonical 仍待验证，代码验收未通过。** 按授权未运行大矩阵或 build，未派子代理；既有产物没有本小阶段更新，**跑源码版才看得到修复**。未改 Artifact 存储、共享进程身份及其测试/CI，也未改配色、sidebar、glass、思考动画、认证权限或字体资源许可。无推送/PR/合并/tag/发布。
+
+本小阶段回滚以新 revert 提交分别回退测试/报告交付提交和 `5cca2f16`；不 reset 原分支、不撤销 `f95bd99f` 中的 main 合并、不修改用户偏好。产物仍需从选定源码另行构建。
 
 ## 回滚与状态
 
