@@ -68,6 +68,10 @@
 - [存储回归摘要](storage-summary.json)：contract/store/HTTP 同一组从 **55 pass / 3 fail** 到 **58/58**。独立 **5/5** probe 证实系统 TEMP 的新 `agent` 目录继承了不受信任写权限；仅将这个新 fixture 目录改为单用户 DACL 后，原样生产资格检查通过。没有修改祖先/真实用户 ACL、生产资格或安全反例。
 - [最终隔离 SEA 构建摘要](build-summary.json)：**exit 0、16,022ms、121,942,016 bytes**，SHA-256 `1f941fd29619d0b94d87dbba97ff163370f74ec4186c51077121f69dfc82c7e3`；与最终焦点专项相同 digest，894 个 `public/server/lib + package.json` 输入逐项重核，**0 mismatch**。产物未替换用户安装，未运行 `test:exe`、签名或正式安装；许可与 postject warning 原样保留。构建不是发布批准；现有安装不会自动更新。
 
+## 当前 CI 与后续测试夹具
+
+[精简 CI 摘要](ci-summary.json)：head `f1056344…` 的 run `46209346577` **failure**；core 的模型路由 fixture 只有旧的 SDK 方法形状，本地复现 **42/50** 后，补齐公开接口并新增四项安全回归，得到 **54/54**；相邻 credential SDK **22/22 tests**。原有检查没有减少，生产校验未改。faults 同 main 基线的 `html_store_unavailable` 仍未解决；gate 因两组失败正常拒绝。ui/security/native 和 build-check 成功不冲抵 canonical 失败。此次只测试/文档改动，视觉/构建输入不变，未重复运行 GUI/构建，不将旧结果追认为新 CI。
+
 ## 证据边界
 
-共 **41 张永久代表 PNG**：主矩阵 28、最终焦点 8、公共按钮 2、凭据窗 3。真实 Electron 不等于真实 Pi 或第三方 OAuth；本轮未调用真实账户，也未验证远端有效性、模型可用性或真实推理。完整 canonical 由 PR #117 CI 提供，未完成前仍为待验证。最终焦点 CSS/driver 增量在独立收尾静态复审之后，仅有作者自查与上述专项实测，不伪称已获独立复审。
+共 **41 张永久代表 PNG**：主矩阵 28、最终焦点 8、公共按钮 2、凭据窗 3。真实 Electron 不等于真实 Pi 或第三方 OAuth；本轮未调用真实账户，也未验证远端有效性、模型可用性或真实推理。完整 canonical 由 PR #117 CI 提供，当前未通过，后续 fixture 提交仍待新 CI。最终焦点 CSS/driver 增量在独立收尾静态复审之后，仅有作者自查与上述专项实测，不伪称已获独立复审。

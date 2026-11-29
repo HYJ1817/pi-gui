@@ -12,7 +12,7 @@
   `tests/provider-management-p5.cjs` 中已被新 OAuth 账户 modal 取代的旧 `.pm-auth-view` 断言；
   当时不改凭据存储产品代码或 `package.json`，也未运行完整 `npm test`、credential-desktop、`test:exe` 或构建。
 - 完整 canonical 由当前 PR CI 提供，本地不运行完整 `npm test`。此前拒绝的调用属于历史；用户随后明确要求真实 Electron 运行 `tests/provider-credential-desktop.cjs`，本轮已按该授权运行并保留失败，详见 §4.8。
-  PR CI run `46171569428` 已完成但失败；该 run 不含本轮收尾修正，canonical **未通过，待新 CI 验证**。
+  PR CI run `46171569428` 已完成但失败；收尾 head `f1056344…` 的 run `46209346577` 也已结束失败，canonical **未通过**。最新 CI、模型路由 fixture 修正及基线阻断分别见 §4.9，新提交仍待新 CI，不覆盖历史失败。
 - 用户此前授权按回滚边界提交、推送并创建 PR 等待人工；没有 merge、tag 或 release 授权。
 - 风险为**高**：认证、凭据、worker/HTTP 边界、配置写入与退出。独立功能审查、静态安全审查、GUI、产物和 CI
   是不同证据层，任一不能替代另一项。
@@ -180,6 +180,24 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 
 本轮收尾独立复审均使用用户指定的星驰 6.1 Sol max：功能 **Blocker 0 / Important 0 / Nit 0**，安全 **HIGH 0 / MEDIUM 0（confidence ≥8/10）**。实际审查 HEAD `6e9cde53…` 对工作树的 11 个 dirty 文件，确认旧 renderer 无生产消费者、安全 URL 函数体不变、17 条 smoke 认证检查仍在、CDP 不吞子进程失败、共享 Token 不改按钮几何、四个真实形状 fixture 不放宽生产 inspector。两份报告仅静态只读；报告结束早于最新嵌套 wheel/私有 TEMP 目录 fixture、最终焦点 CSS/driver 和永久证据文档，这些后续增量由作者自查及对应运行证明，**不伪称最终 CSS 增量已获独立复审**。复审提到的 credential-desktop 阻断属于当时提供的旧结果，之后的作者 50/50 不被追认为独立动态测试。Composer 不位移新增证明只直接覆盖 chooser 打开前后，不扩写为全部 OAuth 相位。
 
+### 4.9 当前 PR CI 失败与模型路由夹具跟进
+
+[run 46209346577](https://github.com/HYJ1817/pi-gui/actions/runs/46209346577)，event `pull_request`、attempt 1、PR head `f10563448cafd9639f8482c3f73bb57f71b57ae8`，实际合并测试 SHA `2235f36271134bfcfe5587db70a126d0c0d64925`，最终 **failure**。完整证据记录 **311 passed / 2 failed / 56 unexecuted，共 369 leaf commands**，不是 tests/assertions 的总数：
+
+| 分组 | 已通过 leaf | 失败 leaf | 未执行 leaf | 计划 |
+|---|---:|---:|---:|---:|
+| core | 251 | 1 | 35 | 287 |
+| ui | 28 | 0 | 0 | 28 |
+| security | 28 | 0 | 0 | 28 |
+| native | 4 | 0 | 0 | 4 |
+| faults | 0 | 1 | 21 | 22 |
+
+- **core：本分支引入的 fixture 不兼容，已作最小测试修正。** `node tests/models-api.cjs` **42/50 checks、exit 1**，首错为保存返回 `credential_conflict`，随后七个字段透传检查因没有配置而失败。准确 main 基线同一套件是 **50/50**，不能将本次 core 失败说成基线已有。该旧 SDK double 的 `create()` 只返回带 `getProviders` 的对象，不满足本次收紧的 prototype 方法证明；凭据 inspector 正确保留 unknown，不能据此写配置。先本地复现相同 **42/50**，再只在该测试补齐公开 `ModelRuntime.create/getProviders/registerProvider/listCredentials/login/logout` 形状和真实 raw helper；create 强制离线选项，注册/登录/退出一律抛错，测试不调用真实 Pi 或网络账户。保留原 **50** 个检查，并新增无效 OAuth 结构拒绝、拒绝后 auth 字节不变、不创建 models.json、环境变量配置保存不改 auth 四项，修后 **54/54、exit 0**。相邻 `node --test tests/provider-credential-sdk.cjs` **22/22 tests、0 fail/skip/cancel/todo、15796.0032ms、exit 0**，缺 raw helper/公开方法、错误 list/provider/raw shape、资格与存储拒绝反例全部保留。
+- **faults：仍是范围外的基线同症状阻断。** 首 leaf `tests/html-artifact-process.cjs` 为 **9 tests：3 pass / 6 fail / 0 skip / 0 cancelled**，`13832.8785ms`、exit 1，首错 `:189` 为 `html_store_unavailable`，后续缺 ref TypeError 和父测试失败为级联。已只读核对准确 main SHA `97d66dc6…` 的 push run `46123799395`，首错与计数相同；底层存储根因未证实。本 PR 未改 Artifact、Visual Replies、私有预览、相关存储或 CI workflow/group runner；按用户范围不修改、不删除/skip 断言、不盲目重跑。
+- **gate：按合同正确拒绝。** `test-plan=success / build-check=success / test-matrix=failure`，故最终 gate 失败；没有修改 gate 或降低门槛。远端 build-check 成功只绑定该合并测试 SHA，不扩写为新提交的打包后证明。本轮此前未通过的 auth/management 问题没有在 CI 重现：auth **135/135**、runtime **89/89**、管理组合 **223/223 tests**、OAuth **84/84 tests**、rebuild **81/81 tests**、bridge **43**、credential-desktop **50/50**，但它们不能冲抵失败或未执行的 leaf。
+
+[精简 CI 摘要](ui/provider-auth-rebuild-evidence/ci-summary.json)保留 run、计数、测试文件 hash 与修前/修后结果。此次仅测试/文档增量，生产/UI 输入未改变，既有视觉与 SEA 证明按原范围复用，不无故重跑；provider 专属 identity 不包含 `models-api.cjs`，故该测试另记 SHA-256，不能把旧 digest 当作全测试树不变。作者自查和定向运行不是新增独立复审或完整 canonical；本地仍不运行完整 `npm test`。新 PR CI 待验证，已知 faults 阻断没有被本次 fixture 修正解决。
+
 ## 5. H5/H6 历史发现状态（已修，不再列为待修）
 
 | 编号 | 原始稳定 probe 发现 | 当前状态 |
@@ -192,11 +210,11 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 ## 6. 仍待验证、未授权与回滚
 
 1. Chromium 同源码累计八组 **3,096/3,096 checks / 256 PNG**，主命令时限停止与两组显式续跑分别记录。最终两文件焦点增量另有八组 **224/224 / 8 PNG**，不冒充最终源码一次完整矩阵成功。41 张永久代表 PNG 已实际查看；先前 9 项问题与首轮 freshness 失败保留为历史，不追认旧运行成功。准确源码范围见 §4.8 与永久摘要。
-2. 完整 canonical 等待本 PR 的全部 CI 分组与最终 gate；按用户要求**没有运行本地完整 `npm test`**。用户后来明确要求的 credential-desktop 已执行并单列结果；`test:exe` 未运行。PR CI 未完成前仍为待验证，失败不能由定向套件冲抵。
+2. 当前 PR run `46209346577` 已完成，**canonical 未通过**；core 模型路由 fixture 已修，仍待新 CI。faults 的 Artifact 基线同症状阻断未解决，35+21 个 leaf 未执行不能记成功。按用户要求**没有运行本地完整 `npm test`**。用户明确要求的 credential-desktop 已执行并单列结果；作者本地 `test:exe` 未运行。失败不能由定向套件或 build-check 成功冲抵。
 3. 独立功能/安全复审的范围与后续增量边界见 §4.8。存储三项正向资格已通过私有 TEMP 目录 fixture 修正获得 **58/58**，安全负例保留；默认 profile TEMP 的不合格祖先仍会按生产门控拒绝。真实 Electron 凭据窗 **50/50** 仅证明所述离线功能链；**正常生产沙箱/完整 desktop qualification 未验证**。真实 Pi/OAuth、Pi 1.6.0 的生产账户体验、远端有效性及推理均未验证。
 4. 隔离 SEA 已成功重建，摘要/字节/身份见 §4.8；不是签名、安装或打包后运行证明，也未替换用户安装。App fresh-checksum 预检仍未解决，未绕过。Liberation 源码对应许可问题仍不构成再分发批准；忽略的 vendor 生成内容保留，不进入提交或擅自清理。
 5. OAuth `remoteVerified` 仍为 null。原生凭据以 Pi 为唯一事实来源；未用真实用户 auth/session/config 作写测试。回滚代码不撤销 Pi 已执行的登录/退出，也不备份或恢复用户 auth 文件。
-6. 交付按业务 `9b0267ce`、测试 `f7a29341`、文档/证据三个回滚边界提交。需要回退时，对具体收尾提交使用 `git revert <SHA>`，不整文件 restore/reset 其他工作；业务回退只恢复此前 renderer/CSS/Token，不删除或恢复用户凭据。隔离 SEA 可不使用，原安装从未被替换。完整交付 SHA 定义为包含本报告的收尾文档提交，可用 `git log -1 --format=%H -- docs/provider-auth-rebuild-acceptance.md` 精确解析；最终交付消息另列实际 SHA。
+6. 交付按业务 `9b0267ce`、测试 `f7a29341`、文档/证据三个回滚边界提交；§4.9 的模型路由 fixture 跟进独立为 `f45e1087`。需要回退时，对具体收尾提交使用 `git revert <SHA>`，不整文件 restore/reset 其他工作；业务回退只恢复此前 renderer/CSS/Token，不删除或恢复用户凭据。隔离 SEA 可不使用，原安装从未被替换。完整交付 SHA 定义为包含本报告的收尾文档提交，可用 `git log -1 --format=%H -- docs/provider-auth-rebuild-acceptance.md` 精确解析；最终交付消息另列实际 SHA。
 
 ## 7. 分阶段结论
 
@@ -204,7 +222,7 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 |---|---|
 | 本次文档更新 | 更新验收材料、永久代表图及导航，历史失败与最新结果分列；链接/格式检查结果以末节实测为准。 |
 | 功能开发完成 | 收尾实现、废弃代码清理与回归迁移已完成；同源码累计 GUI 八组及最终焦点专项分别有结果，41 张代表图已归档。没有最终源码一次完整矩阵或真实 OAuth 通过声明。 |
-| 代码验收通过 | **待验证**：当前 PR 完整 canonical 尚无通过证明。定向套件、私有 TEMP 存储、真实 Electron 功能链、隔离 SEA 和静态增量审查分别有证据，不能替代 canonical 或正常生产沙箱/真实 OAuth 验证。 |
+| 代码验收通过 | **未通过，待新 CI**：run `46209346577` 的 core/faults 失败，gate 正确拒绝；core fixture 已定向修正，faults 基线同症状仍阻断。定向套件、私有 TEMP 存储、真实 Electron 功能链、隔离 SEA 和静态增量审查不能替代 canonical 或正常生产沙箱/真实 OAuth 验证。 |
 | 允许合并 | **未授权**；不因开 PR、CI 或审查意见自动授权合并。 |
 | 允许发布 | **未授权**；不打 tag、不发布。 |
 
@@ -229,6 +247,6 @@ UI-only 原始实物：`C:/Users/21022/AppData/Local/Temp/provider-auth-rebuild-
 
 ## 9. 文档自检
 
-针对本报告、源码参考、供应商认证合同、管理前端合同、导航和永久证据 README 共 6 份文档实际检查：**272 个相对 Markdown 链接，0 个目标文件缺失；尾随空白 0 行**（不宣称验证所有 heading anchor）。永久证据 **41 PNG / 2,595,024 bytes**；最终 8 张 after 与 before 图逐项核验 byte count/SHA-256，0 mismatch，全部 JSON 摘要可解析。`safeAuthUrl` 函数体与收尾起点逐字相同，生产目录未发现旧 renderer/CSS 消费者。`git diff --check` 实测 exit 0；六个修改测试文件的 `node --check` 通过，最终 `--check-driver` **42/42 静态 checks、sourceStable=true**，不是新增 GUI 运行。
+针对本报告、源码参考、供应商认证合同、管理前端合同、导航和永久证据 README 共 6 份文档实际检查：**274 个相对 Markdown 链接，0 个目标文件缺失；尾随空白 0 行**（不宣称验证所有 heading anchor）。永久证据 **41 PNG / 2,595,024 bytes**；最终 8 张 after 与 before 图逐项核验 byte count/SHA-256，0 mismatch，全部 JSON 摘要可解析。`safeAuthUrl` 函数体与收尾起点逐字相同，生产目录未发现旧 renderer/CSS 消费者。`git diff --check` 实测 exit 0；原六个修改测试文件的 `node --check` 通过，§4.9 跟进的 `models-api.cjs` 也通过语法检查；最终 `--check-driver` **42/42 静态 checks、sourceStable=true**，不是新增 GUI 运行。
 
 `node scripts/report-file-size.mjs --base HEAD` exit 0，扫描 **1,253 个 tracked 文件**；既有 smoke **9,282 行（+13）**、styles **4,594 行（−15）**，没有新增超阈值业务模块。规模阈值是软警告，不作为测试通过证明。最终源码 digest 与 focus 专项及 SEA 构建一致；提交只改变 Git HEAD 身份，不改变已核验内容，后续 canonical 仍以 PR CI 实际 head 为准。上述检查均不能替代代码、GUI、打包后运行、独立审查或 CI 证明。
