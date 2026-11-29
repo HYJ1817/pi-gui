@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "scope": "isolated-combination-renderer-only",
+  "completed": false,
+  "qualification": "unverified",
+  "head": "9a0816f13221cd95fc8951789b88354aa7131569",
+  "tree": "a546ceb79f351cdeba72e7bfe8d7e4f5333f3ad7",
+  "publicTree": "83527a5df8b1825495f85251c4470ef8fa65fcd3",
+  "fontInput": "6b4e31ecb4c39bc98f3856b0d9a98c83784d14d6",
+  "report": {
+    "source": "isolated-font-combination-worktree/.shots/sidebar-surface-after-VBUcGr/results.json",
+    "bytes": 7549790,
+    "sha256": "efa57aae9e12e33ca4d839ce8070c55fa7b01b02ece076d519df28905f66f3cf"
+  },
+  "passedAssertions": 315,
+  "runtimeFailures": 1,
+  "unreachedAssertions": 107,
+  "screenshots": 178,
+  "pngBytes": 15614865,
+  "elapsedMs": 208261,
+  "liveSourceStable": true,
+  "processRestartProof": true,
+  "phases": [
+    {
+      "phase": "after-100",
+      "completed": true,
+      "checks": 211,
+      "exit": {
+        "code": 0,
+        "signal": null,
+        "spawnError": null,
+        "timedOut": false
+      },
+      "screenshots": 103
+    },
+    {
+      "phase": "after-150",
+      "completed": false,
+      "checks": 104,
+      "exit": {
+        "code": 1,
+        "signal": null,
+        "spawnError": null,
+        "timedOut": false
+      },
+      "failure": {
+        "code": "condition_timeout:modal-help-visible",
+        "stack": "Error: condition_timeout:modal-help-visible\n    at until (C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\t3-cf748af0-4fb84a53895efbb7\\tests\\fixtures\\sidebar-surface-desktop.cjs:40:9)\n    at async helpMatrix (C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\t3-cf748af0-4fb84a53895efbb7\\tests\\fixtures\\sidebar-surface-desktop.cjs:201:45)\n    at async afterMatrix (C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\t3-cf748af0-4fb84a53895efbb7\\tests\\fixtures\\sidebar-surface-desktop.cjs:493:3)\n    at async main (C:\\Users\\21022\\.t3\\worktrees\\pi-GUI\\t3-cf748af0-4fb84a53895efbb7\\tests\\fixtures\\sidebar-surface-desktop.cjs:534:8)"
+      },
+      "screenshots": 75
+    }
+  ],
+  "cause": "not-established; passive input/focus/popover-lifecycle observation pending",
+  "limitations": [
+    "DPR1.5 final help geometry/status/reload checks unreached",
+    "font150 only narrow-light mixed-language image per DPR",
+    "computed family/loading/actual glyph face not recorded",
+    "disabled-provider-row opacity not qualified",
+    "not production main, native Browser or packaged App",
+    "not canonical proof"
+  ],
+  "selectedOriginalPng": [
+    {
+      "file": "combination-9a-150-failure.png",
+      "source": "isolated-font-combination-worktree/.shots/sidebar-surface-after-VBUcGr/after-150-failure.png",
+      "bytes": 85629,
+      "sha256": "94fba661fae261ed5a33880dc6ac04fc8ed5a9993a69f2726f219b7ff901fdc2",
+      "pixels": {
+        "width": 1050,
+        "height": 900
+      }
+    },
+    {
+      "file": "combination-9a-150-app-font-scale-150-narrow.png",
+      "source": "isolated-font-combination-worktree/.shots/sidebar-surface-after-VBUcGr/after-150-app-font-scale-150-narrow.png",
+      "bytes": 114129,
+      "sha256": "e238baf607f743b0b461f8417f0b71f7dd48a4a617723520c3a0cb7a99e782c6",
+      "pixels": {
+        "width": 1050,
+        "height": 900
+      }
+    }
+  ]
+}

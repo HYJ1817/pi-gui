@@ -1,0 +1,807 @@
+{
+  "schemaVersion": 1,
+  "scope": "renderer-interaction-only",
+  "reportSource": {
+    "source": ".shots/sidebar-surface-after-zFfs4t/results.json",
+    "bytes": 9537394,
+    "sha256": "b20d3ff8ba7257929af8f87078512abd2c912d1ef537ed52cb5ff58e90d6f23d",
+    "summary": "after-summary.json",
+    "selectedOriginalPng": 13,
+    "selectedBytes": 845256
+  },
+  "startedAt": "2026-11-29T09:45:20.160Z",
+  "endedAt": "2026-11-29T09:49:10.756Z",
+  "checks": 422,
+  "passed": 422,
+  "failed": 0,
+  "screenshots": 207,
+  "pngBytes": 15456206,
+  "elapsedMs": 230596,
+  "liveSourceStable": true,
+  "processRestartProof": true,
+  "harnessStopped": true,
+  "sourceStart": {
+    "head": "82fda2a86403ee58a04a9c0811c83962dde2c08d",
+    "diffSha256": "57c5480772fd6111b78bd5402c9f7b71079eb984bc62f2ff4373aeb307dca7ea",
+    "diffBytes": 70668,
+    "assetsSha256": "210aee917a46844b86e32205f8b596247c47a50b69bc2d3a6af8aa8c43c3d5b7",
+    "assetFileCount": 329,
+    "driverSha256": "8f4f7d1a6d263f72643fea2f56a541483be7db3ec9c11b398c31ff3cb2ee5f60",
+    "driverDigests": {
+      "tests/sidebar-surface-electron.cjs": "2126eda5c873c8ff0b4ad189f21705cb2dd01fcacb0df6d206781193101f588b",
+      "tests/fixtures/sidebar-surface-desktop.cjs": "e9ffb8c1c338255466984aa7d8cab55c1af46c619d4d2c7cd32afcee97636d55",
+      "tests/fixtures/sidebar-surface-renderer.cjs": "9bfa4e387d7ca0e8b967750c5ed3f8e686dd69f19dcbd4ba5b387bcf783185a3"
+    }
+  },
+  "sourceEnd": {
+    "head": "82fda2a86403ee58a04a9c0811c83962dde2c08d",
+    "diffSha256": "57c5480772fd6111b78bd5402c9f7b71079eb984bc62f2ff4373aeb307dca7ea",
+    "diffBytes": 70668,
+    "assetsSha256": "210aee917a46844b86e32205f8b596247c47a50b69bc2d3a6af8aa8c43c3d5b7",
+    "assetFileCount": 329,
+    "driverSha256": "8f4f7d1a6d263f72643fea2f56a541483be7db3ec9c11b398c31ff3cb2ee5f60",
+    "driverDigests": {
+      "tests/sidebar-surface-electron.cjs": "2126eda5c873c8ff0b4ad189f21705cb2dd01fcacb0df6d206781193101f588b",
+      "tests/fixtures/sidebar-surface-desktop.cjs": "e9ffb8c1c338255466984aa7d8cab55c1af46c619d4d2c7cd32afcee97636d55",
+      "tests/fixtures/sidebar-surface-renderer.cjs": "9bfa4e387d7ca0e8b967750c5ed3f8e686dd69f19dcbd4ba5b387bcf783185a3"
+    }
+  },
+  "runtime": {
+    "electronVersion": "44.4.3",
+    "node": "v24.22.1",
+    "sourceSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+    "copiedSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+    "sandboxOverride": false
+  },
+  "unverified": [
+    "unsupported-backdrop branch: this Chromium supports it; media fallback is tested, CSS support was not falsified",
+    "trusted pointercancel injection for mouse/pen unavailable through CDP; native lostcapture/blur/buttons-zero and Escape tested",
+    "native Browser instance/occlusion not proven in renderer fixture",
+    "packaged-app behavior",
+    "Historical disabled Provider row opacity=.62 and its descendant menu are not qualified by the normal-enabled-service pixel matrix."
+  ],
+  "phases": [
+    {
+      "phase": "after-100",
+      "qualification": "renderer-normal-sandbox-only",
+      "checks": 211,
+      "passed": 211,
+      "failed": 0,
+      "exit": {
+        "code": 0,
+        "signal": null,
+        "spawnError": null,
+        "timedOut": false
+      },
+      "screenshots": 103,
+      "pngBytes": 5623349,
+      "statusEvidence": {
+        "threshold": 4.5,
+        "actualPixelSamples": 52,
+        "minimumContrast": 6.557723313698723,
+        "serviceScope": "Normal enabled API-key configuration service only. Historical disabled-row ancestor opacity=.62 is explicitly NOT qualified.",
+        "byTargetMinimum": [
+          {
+            "id": "environment-success-small",
+            "token": "--ds-text-success",
+            "contrast": 8.776931771416109,
+            "sampleOwner": ".env-list > .env-row:nth-child(1)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 930,
+              "y": 354,
+              "bg": [
+                216,
+                216,
+                216
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              32,
+              57,
+              41,
+              255
+            ],
+            "effectiveInk": [
+              32,
+              57,
+              41
+            ]
+          },
+          {
+            "id": "environment-warning-small",
+            "token": "--ds-text-warning",
+            "contrast": 8.688734987243718,
+            "sampleOwner": ".env-list > .env-row:nth-child(3)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 930,
+              "y": 547,
+              "bg": [
+                216,
+                216,
+                216
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              67,
+              49,
+              29,
+              255
+            ],
+            "effectiveInk": [
+              67,
+              49,
+              29
+            ]
+          },
+          {
+            "id": "environment-warning-kind",
+            "token": "--ds-text-warning",
+            "contrast": 6.99709520606848,
+            "sampleOwner": ".env-kind.is-recommended",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 493,
+              "y": 522,
+              "bg": [
+                88,
+                68,
+                59
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              244,
+              224,
+              175,
+              255
+            ],
+            "effectiveInk": [
+              244,
+              224,
+              175
+            ]
+          },
+          {
+            "id": "environment-error-callout",
+            "token": "--ds-text-danger",
+            "contrast": 7.6724008807166175,
+            "sampleOwner": ".env-callout.is-error",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 930,
+              "y": 409,
+              "bg": [
+                67,
+                53,
+                53
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "environment-install-error-tile",
+            "token": "--ds-text-danger",
+            "contrast": 7.708314627799442,
+            "sampleOwner": ".env-install-row:nth-child(3)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 930,
+              "y": 613,
+              "bg": [
+                56,
+                56,
+                56
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "environment-install-success-small",
+            "token": "--ds-text-success",
+            "contrast": 8.691831331824355,
+            "sampleOwner": ".env-install-row:nth-child(1)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 930,
+              "y": 375,
+              "bg": [
+                215,
+                215,
+                215
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              32,
+              57,
+              41,
+              255
+            ],
+            "effectiveInk": [
+              32,
+              57,
+              41
+            ]
+          },
+          {
+            "id": "environment-install-warning-small",
+            "token": "--ds-text-warning",
+            "contrast": 8.688734987243718,
+            "sampleOwner": ".env-install-row:nth-child(3)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 930,
+              "y": 564,
+              "bg": [
+                216,
+                216,
+                216
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              67,
+              49,
+              29,
+              255
+            ],
+            "effectiveInk": [
+              67,
+              49,
+              29
+            ]
+          },
+          {
+            "id": "provider-page-error-title",
+            "token": "--ds-text-danger",
+            "contrast": 10.147973621579577,
+            "sampleOwner": ".pm-sync-banner.is-error",
+            "surfaceOwner": ".prov-settings-page",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 320,
+              "y": 223,
+              "bg": [
+                47,
+                33,
+                33
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "provider-page-error-reason",
+            "token": "--ds-text-danger",
+            "contrast": 8.407830620077634,
+            "sampleOwner": ".pm-sync-banner.is-error",
+            "surfaceOwner": ".prov-settings-page",
+            "effectiveOpacity": 0.9,
+            "pixel": {
+              "x": 320,
+              "y": 241,
+              "bg": [
+                248,
+                232,
+                232
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              84,
+              33,
+              33,
+              255
+            ],
+            "effectiveInk": [
+              100.4,
+              52.89999999999999,
+              52.89999999999999
+            ]
+          },
+          {
+            "id": "provider-enabled-api-menu-danger",
+            "token": "--ds-text-danger",
+            "contrast": 8.144416560996437,
+            "sampleOwner": ".pm-service-row[data-service-id=\"surface-enabled-api\"] .pm-row-menu:not([hidden]) .pm-row-menu-item.is-danger",
+            "surfaceOwner": ".pm-service-row[data-service-id=\"surface-enabled-api\"] .pm-row-menu:not([hidden])",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1249,
+              "y": 469,
+              "bg": [
+                63,
+                49,
+                49
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "provider-error-banner-title",
+            "token": "--ds-text-danger",
+            "contrast": 7.6724008807166175,
+            "sampleOwner": ".pm-status-banner.is-error",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 162,
+              "y": 136,
+              "bg": [
+                67,
+                53,
+                53
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "provider-error-banner-message",
+            "token": "--ds-text-danger",
+            "contrast": 6.557723313698723,
+            "sampleOwner": ".pm-status-banner.is-error",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 0.9,
+            "pixel": {
+              "x": 162,
+              "y": 155,
+              "bg": [
+                67,
+                53,
+                53
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              225.4,
+              184.4,
+              184.4
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "phase": "after-150",
+      "qualification": "renderer-normal-sandbox-only",
+      "checks": 211,
+      "passed": 211,
+      "failed": 0,
+      "exit": {
+        "code": 0,
+        "signal": null,
+        "spawnError": null,
+        "timedOut": false
+      },
+      "screenshots": 104,
+      "pngBytes": 9832857,
+      "statusEvidence": {
+        "threshold": 4.5,
+        "actualPixelSamples": 52,
+        "minimumContrast": 6.557723313698723,
+        "serviceScope": "Normal enabled API-key configuration service only. Historical disabled-row ancestor opacity=.62 is explicitly NOT qualified.",
+        "byTargetMinimum": [
+          {
+            "id": "environment-success-small",
+            "token": "--ds-text-success",
+            "contrast": 8.776931771416109,
+            "sampleOwner": ".env-list > .env-row:nth-child(1)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1395,
+              "y": 532,
+              "bg": [
+                216,
+                216,
+                216
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              32,
+              57,
+              41,
+              255
+            ],
+            "effectiveInk": [
+              32,
+              57,
+              41
+            ]
+          },
+          {
+            "id": "environment-warning-small",
+            "token": "--ds-text-warning",
+            "contrast": 8.688734987243718,
+            "sampleOwner": ".env-list > .env-row:nth-child(3)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1395,
+              "y": 820,
+              "bg": [
+                216,
+                216,
+                216
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              67,
+              49,
+              29,
+              255
+            ],
+            "effectiveInk": [
+              67,
+              49,
+              29
+            ]
+          },
+          {
+            "id": "environment-warning-kind",
+            "token": "--ds-text-warning",
+            "contrast": 6.99709520606848,
+            "sampleOwner": ".env-kind.is-recommended",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 738,
+              "y": 783,
+              "bg": [
+                88,
+                68,
+                59
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              244,
+              224,
+              175,
+              255
+            ],
+            "effectiveInk": [
+              244,
+              224,
+              175
+            ]
+          },
+          {
+            "id": "environment-error-callout",
+            "token": "--ds-text-danger",
+            "contrast": 7.6724008807166175,
+            "sampleOwner": ".env-callout.is-error",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1395,
+              "y": 614,
+              "bg": [
+                67,
+                53,
+                53
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "environment-install-error-tile",
+            "token": "--ds-text-danger",
+            "contrast": 7.708314627799442,
+            "sampleOwner": ".env-install-row:nth-child(3)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1395,
+              "y": 919,
+              "bg": [
+                56,
+                56,
+                56
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "environment-install-success-small",
+            "token": "--ds-text-success",
+            "contrast": 8.691831331824355,
+            "sampleOwner": ".env-install-row:nth-child(1)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1395,
+              "y": 564,
+              "bg": [
+                215,
+                215,
+                215
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              32,
+              57,
+              41,
+              255
+            ],
+            "effectiveInk": [
+              32,
+              57,
+              41
+            ]
+          },
+          {
+            "id": "environment-install-warning-small",
+            "token": "--ds-text-warning",
+            "contrast": 8.688734987243718,
+            "sampleOwner": ".env-install-row:nth-child(3)",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1395,
+              "y": 846,
+              "bg": [
+                216,
+                216,
+                216
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              67,
+              49,
+              29,
+              255
+            ],
+            "effectiveInk": [
+              67,
+              49,
+              29
+            ]
+          },
+          {
+            "id": "provider-page-error-title",
+            "token": "--ds-text-danger",
+            "contrast": 10.147973621579577,
+            "sampleOwner": ".pm-sync-banner.is-error",
+            "surfaceOwner": ".prov-settings-page",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 480,
+              "y": 334,
+              "bg": [
+                47,
+                33,
+                33
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "provider-page-error-reason",
+            "token": "--ds-text-danger",
+            "contrast": 8.407830620077634,
+            "sampleOwner": ".pm-sync-banner.is-error",
+            "surfaceOwner": ".prov-settings-page",
+            "effectiveOpacity": 0.9,
+            "pixel": {
+              "x": 480,
+              "y": 362,
+              "bg": [
+                248,
+                232,
+                232
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              84,
+              33,
+              33,
+              255
+            ],
+            "effectiveInk": [
+              100.4,
+              52.89999999999999,
+              52.89999999999999
+            ]
+          },
+          {
+            "id": "provider-enabled-api-menu-danger",
+            "token": "--ds-text-danger",
+            "contrast": 8.144416560996437,
+            "sampleOwner": ".pm-service-row[data-service-id=\"surface-enabled-api\"] .pm-row-menu:not([hidden]) .pm-row-menu-item.is-danger",
+            "surfaceOwner": ".pm-service-row[data-service-id=\"surface-enabled-api\"] .pm-row-menu:not([hidden])",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 1874,
+              "y": 702,
+              "bg": [
+                63,
+                49,
+                49
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "provider-error-banner-title",
+            "token": "--ds-text-danger",
+            "contrast": 7.6724008807166175,
+            "sampleOwner": ".pm-status-banner.is-error",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 1,
+            "pixel": {
+              "x": 242,
+              "y": 203,
+              "bg": [
+                67,
+                53,
+                53
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              243,
+              199,
+              199
+            ]
+          },
+          {
+            "id": "provider-error-banner-message",
+            "token": "--ds-text-danger",
+            "contrast": 6.557723313698723,
+            "sampleOwner": ".pm-status-banner.is-error",
+            "surfaceOwner": "#modalCard",
+            "effectiveOpacity": 0.9,
+            "pixel": {
+              "x": 242,
+              "y": 231,
+              "bg": [
+                67,
+                53,
+                53
+              ],
+              "alpha": 255
+            },
+            "ink": [
+              243,
+              199,
+              199,
+              255
+            ],
+            "effectiveInk": [
+              225.4,
+              184.4,
+              184.4
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

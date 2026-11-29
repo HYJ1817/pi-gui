@@ -1,0 +1,413 @@
+{
+  "schemaVersion": 1,
+  "baseline": "82fda2a86403ee58a04a9c0811c83962dde2c08d",
+  "layer": "immutable-baseline-renderer-normal-sandbox-only",
+  "before": [
+    {
+      "file": "before-100-1320-dark-shell.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-1320-dark-shell.png",
+      "bytes": 96619,
+      "sha256": "5c1d9dba5d46ffd312c57107186a8e3f60b4f303c9181ce63569bfb110a9abe9",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark"
+    },
+    {
+      "file": "before-100-1320-light-shell.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-1320-light-shell.png",
+      "bytes": 102259,
+      "sha256": "ba985d38316a35b63f8c4b38881a8c0abc59c09319731668d22ab3c0bedf1518",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "light"
+    },
+    {
+      "file": "before-100-700-dark-shell.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-700-dark-shell.png",
+      "bytes": 68493,
+      "sha256": "76e72d820369a0f833fb3ad8c7db44f65e5fd1ef381b2e936b912bd0d640a6dc",
+      "pixels": {
+        "width": 700,
+        "height": 600
+      },
+      "viewport": {
+        "width": 700,
+        "height": 600,
+        "dpr": 1,
+        "scrollWidth": 700
+      },
+      "theme": "dark"
+    },
+    {
+      "file": "before-100-700-light-shell.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-700-light-shell.png",
+      "bytes": 73864,
+      "sha256": "eda4d675ce45f167263ed15eff44d90aa71f01efa4076616db728f278f031600",
+      "pixels": {
+        "width": 700,
+        "height": 600
+      },
+      "viewport": {
+        "width": 700,
+        "height": 600,
+        "dpr": 1,
+        "scrollWidth": 700
+      },
+      "theme": "light"
+    },
+    {
+      "file": "before-100-1320-dark-appearance.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-1320-dark-appearance.png",
+      "bytes": 64954,
+      "sha256": "e4a5686295f07491ee362b30bc301b5630e13246751740a4aa5d88bfc014b0e4",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark"
+    },
+    {
+      "file": "before-100-1320-light-appearance.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-1320-light-appearance.png",
+      "bytes": 67026,
+      "sha256": "d07ca63aab750ff6af6c92a21e6e5bcc5087df86a5b120795cb52a6f6eacae49",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "light"
+    },
+    {
+      "file": "before-100-1320-dark-model-provider-thinking.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-1320-dark-model-provider-thinking.png",
+      "bytes": 106200,
+      "sha256": "94cabe8fe0e61121d1f2a7975b3286941e7e204ebdc88265ac90af432a637aaa",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark"
+    },
+    {
+      "file": "before-100-1320-light-model-provider-thinking.png",
+      "source": ".shots/sidebar-surface-before-H6clgG/before-100-1320-light-model-provider-thinking.png",
+      "bytes": 112174,
+      "sha256": "f6ca0f50dd67ad07bdf5e7deab6e86858f8007b19bf1925163310c9c68a221cf",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "light"
+    }
+  ],
+  "after": [
+    {
+      "file": "after-100-1320-dark-shell.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-1320-dark-shell.png",
+      "bytes": 68281,
+      "sha256": "71320ca5591d10066fb36e6c6c412aabd36d9cb8792c0825ea7afa7baa674881",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-1320-light-shell.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-1320-light-shell.png",
+      "bytes": 69428,
+      "sha256": "8870c1e0b00f2317870ca6bc3fdda272e7441b79e3b5ae08964b43713f1fc000",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "light",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-700-dark-shell.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-700-dark-shell.png",
+      "bytes": 46179,
+      "sha256": "1c45dbadb3290a748973d0c17160abc0be0332758f378428340a858dcb79062d",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 700,
+        "height": 600
+      },
+      "viewport": {
+        "width": 700,
+        "height": 600,
+        "dpr": 1,
+        "scrollWidth": 700
+      },
+      "theme": "dark",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-700-light-shell.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-700-light-shell.png",
+      "bytes": 47591,
+      "sha256": "03f1e353dde495b13a1f502421a50e766646ca1b10317bcd28066ec86c8a8f00",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 700,
+        "height": 600
+      },
+      "viewport": {
+        "width": 700,
+        "height": 600,
+        "dpr": 1,
+        "scrollWidth": 700
+      },
+      "theme": "light",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-1320-dark-appearance.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-1320-dark-appearance.png",
+      "bytes": 67249,
+      "sha256": "f1734da690f9a83be53d4e6cd75c590e71949941ee5282628aef772def41c4d8",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-1320-light-appearance.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-1320-light-appearance.png",
+      "bytes": 68088,
+      "sha256": "ceebff05189eb507d54524aebc639f3342f8b94c8a93aef59ff56a65f9a679de",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "light",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-1320-dark-model-provider-thinking.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-1320-dark-model-provider-thinking.png",
+      "bytes": 73936,
+      "sha256": "4d98e5a31c5d424ae75702c1919098275a72e430e9bd2465c3ebabffec998f8d",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-1320-light-model-provider-thinking.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-1320-light-model-provider-thinking.png",
+      "bytes": 75317,
+      "sha256": "c70bab2769e056fef37c7baf9e10412eb54a0bcdb61a387d7ea09e77d750a789",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "light",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-modal-help-1320-dark-80.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-modal-help-1320-dark-80.png",
+      "bytes": 70719,
+      "sha256": "6ee36c2a79f6760b3265345548ec521c89ac9469dba14e64331219b4b23005b0",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-modal-help-700-light-80.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-modal-help-700-light-80.png",
+      "bytes": 54254,
+      "sha256": "c4780de51775903d3d0215b690fc196582daa89b238c30de01c2f7ef307b338a",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 700,
+        "height": 600
+      },
+      "viewport": {
+        "width": 700,
+        "height": 600,
+        "dpr": 1,
+        "scrollWidth": 700
+      },
+      "theme": "light",
+      "surfaceOpacity": "80"
+    },
+    {
+      "file": "after-100-status-dark-40-environment-install-error-tile.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-status-dark-40-environment-install-error-tile.png",
+      "bytes": 62415,
+      "sha256": "def557ed6fb1b40c76ad6a92407dff2c6dd6e0d834eae4154d05209a0e8410d5",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark",
+      "surfaceOpacity": "40"
+    },
+    {
+      "file": "after-100-status-dark-40-provider-error-banner.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-100-status-dark-40-provider-error-banner.png",
+      "bytes": 81465,
+      "sha256": "1aca80e12e7a81751872f66edf1e7c455dd313ffb06283bac7503f0275ed59f0",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-100",
+      "pixels": {
+        "width": 1320,
+        "height": 820
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1,
+        "scrollWidth": 1320
+      },
+      "theme": "dark",
+      "surfaceOpacity": "40"
+    },
+    {
+      "file": "after-150-status-light-40-provider-own-opaque-menu-hover.png",
+      "source": ".shots/sidebar-surface-after-zFfs4t/after-150-status-light-40-provider-own-opaque-menu-hover.png",
+      "bytes": 60334,
+      "sha256": "3406e5498826c500fe670ad3525d7c22b58bad4882ac32fc800846b672b99a5f",
+      "layer": "renderer-normal-sandbox-only",
+      "phase": "after-150",
+      "pixels": {
+        "width": 1980,
+        "height": 1230
+      },
+      "viewport": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "scrollWidth": 1320
+      },
+      "theme": "light",
+      "surfaceOpacity": "40"
+    }
+  ],
+  "afterReport": {
+    "source": ".shots/sidebar-surface-after-zFfs4t/results.json",
+    "bytes": 9537394,
+    "sha256": "b20d3ff8ba7257929af8f87078512abd2c912d1ef537ed52cb5ff58e90d6f23d",
+    "summary": "after-summary.json",
+    "selectedOriginalPng": 13,
+    "selectedBytes": 845256
+  }
+}

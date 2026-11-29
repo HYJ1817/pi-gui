@@ -42,13 +42,36 @@ Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optica
 | 正文、次级、弱化 | `--ds-text-primary` / `--ds-text-secondary` / `--ds-text-muted`，`--ds-text-faint` 只用于可弱化且已实测对比度的内容 |
 | 边界 | `--ds-border-default`、`--ds-border-input`；确需增强时用 `--ds-border-strong` 并验证 |
 | Hover / Pressed / Focus | `--ds-bg-hover` / `--ds-bg-active` / `--ds-focus`，选中用已有选中语义和状态标记 |
-| 主动作 | `--ds-accent` / `--ds-accent-hover`，前景选择与实测表面相配的语义色（现有发送键使用 `--ds-bg-primary`） |
+| 主动作 | `--ds-accent` / `--ds-accent-hover`，前景使用 `--ui-on-primary`（包括 Classic / Runtime 的发送图标） |
 | 成功、警告、失败、信息 | `--ds-success`、`--ds-warning`、`--ds-error`、`--ds-info` 与对应 `-surface`，配文字或可识别图形 |
 | 浮层与遮罩 | `--ds-shadow-popover` / `--ds-shadow-dialog`，遮罩用 `--ds-scrim` 或现有 `--ds-modal-veil` |
 
 深浅主题通过根 `data-theme` 和 `color-scheme` 切换。复用 [首屏解析](../../public/theme-init.js)、[Web/renderer 主题接口](../../public/theme.js) 和 [Electron 主题桥](../../electron/theme.cjs)，保留系统模式、原生窗口同步和主题优先级。新样式优先取公共语义 Token。 `--ui-*`、`--focus-ring` 和短名变量仍服务既有消费者。需要补齐语义时在共同所有者定义一次，并核对两个主题及相关调用方。禁止把调色板原始色值或自定义暗色规则散到页面里。终端 ANSI、图表数据系列、外部网页及隔离窗口的安全边界沿用各自所有者，需按场景验收。
 
 按 WCAG 2.2 AA，启用控件的 placeholder、辅助说明、正文和状态文字都必须可读。普通文字至少 4.5:1，大字按 WCAG 定义至少 3:1。识别控件、选中态和焦点所需的非文本线索与相邻颜色至少 3:1。分别用深、浅主题实际生效的前景和背景计算，对透明色与状态叠层先做合成。验收记录前景、相邻背景、状态及比值。错误、成功、警告与选中使用文字、可识别图形或形状标记辅助区分，并同步相应的可访问名称或 ARIA 状态。 [WCAG 2.2](https://www.w3.org/TR/WCAG22/)
+
+### 应用表面与公共材质
+
+默认工作区颜色跟随[固定版本的 T3 Code Web 主题](../sidebar-surface-reference.md)，不取 T3 Chat 品牌主题或移动端的近似色。`tokens.css` 统一持有画布、正文、侧栏局部行状态和浮层色值，既有 `--ui-*`、`--shell`、`--main` 等别名继续映射到它。深色会话和项目侧栏同为实黑底；浅色画布为 zinc-25，侧栏为 zinc-50。侧栏不是玻璃，普通与设置导航共用其表面。深色行用侧栏前景的 8% / 11% / 7% 区分 hover / pressed / selected，不能把主区 hover 当成侧栏选中态。材质纹理在实际表面绘制，不使用整窗 fixed 蒙层。
+
+| 区域 | 表面入口 |
+| --- | --- |
+| 应用、会话、主工作区 | `--ds-bg-primary` / `--ds-surface-canvas` |
+| 标题栏 | Web 的 `--ds-bg-titlebar` 与画布同色；原生窗口底色为白／黑，按钮带独立，不能与 CSS 颜色做相等断言 |
+| 项目/设置侧栏 | `--ds-bg-sidebar` / `--ds-settings-rail-bg` |
+| 右侧工作区 | `--ds-bg-dock` / `--ds-bg-dock-raised`；终端 ANSI、外部网页仍由原 owner 持有 |
+| 浮层与输入区 | `--ds-bg-elevated-opaque` / `--ds-bg-composer` 提供材质基色 |
+| 交互状态 | `--ds-bg-hover` / `--ds-bg-active` / `--ds-bg-selected`，配合原有选中标记与 ARIA |
+
+公共材质入口为 [surface-materials.css](../../public/ui/surface-materials.css)，在 Token 后、组件样式前加载。菜单、Popover、picker 等由公共入口设置 `data-material="glass"`，默认取下拉菜单配方；实际 Dialog 或普通表面另标 `data-material-kind="dialog"` 或 `"surface"`，不要把这两个类别画成下拉菜单。组件背景使用 `--ds-material-background`，滤镜只由该表面的绘制者持有。Composer 复用 `.ds-composer-field`；内流侧栏搜索不额外包一层玻璃。已在材质 Dialog 内绘制的普通内容可显式选择 `data-material="solid"`，不要用泛化的后代覆盖规则破坏独立 portal 菜单。
+
+模态 Dialog 内的帮助保留原 DOM/ARIA 归属，用原生 manual Popover 顶层绘制逃离材质滤镜产生的 fixed 包含块与卡片裁切；定位仍由公共 Popover 入口负责。无 Popover API 的引擎降级为卡片内流说明，不能把帮助隐藏或为此偷偷修改玻璃偏好。关闭、切换和独立确认叠层须先释放顶层绘制，再清空/移动节点。
+
+状态文字与状态底色分离：材质浮层、设置及 Composer 内的错误、警告、成功前景使用公共 `--ds-text-danger` / `--ds-text-warning` / `--ds-text-success`，从既有主题状态色与正常文字色导出；原始状态 hue 继续服务叠层及边框，不直接用作小字前景。危险动作菜单与按钮复用 `--ds-button-danger-ink`（指向公共 danger 前景）。对透明内容必须按真实 owner 合成后景、模态遮罩、材质、tile 和状态 tint；独立实色菜单按自己的背景验收，不假设它直接透出 glass。枚举普通、hover、focus 与 pressed 的对比度，不能只检查常规灰阶文字，也不能只用动作菜单通过推定环境/供应商状态通过。终端 ANSI、思考动画和隔离网页颜色仍由原 owner 持有。
+
+Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应用，恢复默认回到 80%。设 `p` 为滑块百分比：普通表面和 Dialog 取画布色、Composer 取自己的卡片色，三者背景不透明度均为 `p`；菜单与 picker 取浮层色，不透明度为 `18% + 0.82 × p`。不额外设置全局保底，不给容器整体加 opacity。Dialog 后的独立遮罩为浅色画布 60%／深色画布 64% 与 4px 模糊，不随滑块变化。实际可读性须在真实后景上按 AA 门槛取证，配方对齐不等于对比度通过。
+
+玻璃滤镜浅色为 `blur(12px) saturate(1.14)`、深色为 `blur(16px) saturate(1.08)`。100% 时卡片背景不透明、blur 为 0px，保留 saturation；无滤镜支持、减少透明度或强制颜色的实色降级另行检查。避免同一区域多层 blur、重复边框与厚重阴影，不改变 Surface 挂载、会话状态或原生 Browser 授权。偏好由 [surface-preferences.js](../../public/surface-preferences.js) 的应用级 owner 持有，Appearance 只订阅；首帧恢复与模块规范化通过回归核对。设计取舍及当次证据见[侧栏与材质验收](../sidebar-surface-acceptance.md)。
 
 ## 间距、形状与布局
 
@@ -130,6 +153,14 @@ Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optica
 会话搜索图标是 **toggle**，侧栏与顶栏两个入口共享同一份状态（`aria-expanded` + `is-active`）。第一次点击：展开侧栏、项目分组与当前项目会话块，显示搜索框与范围选项，聚焦输入框；第二次点击：通过同一个关闭入口隐藏搜索、清空关键词、把范围复位到「活跃」、取消 debounce、作废在途请求、把列表区重画回普通会话列表、复原两个图标，并把焦点还给触发入口。再次打开必须是干净的搜索框；范围按钮的 `.on` 与 `aria-pressed` 同步复位。折叠整个「项目」分组、整个侧栏或当前项目的会话块时，搜索也走同一关闭入口，不能留下图标亮着却看不见的搜索态。Escape 走同一个关闭入口；明确要求「打开搜索」的命令 / 菜单入口只开不关，搜索已开时只把焦点送回输入框。关闭搜索不得关闭当前会话、切换项目或改变聊天滚动位置。
 
 视觉上继续使用侧栏既有的紧凑图标按钮（`.icon-btn` / `.pj-header-action`），不要把它们套成 Secondary 实底按钮；整行 hover 覆盖标题与动作区，焦点环使用 `--ds-focus`。
+
+### 桌面侧栏调宽
+
+侧栏可见性与搜索协调仍由应用原入口持有；[sidebar-layout.js](../../public/ui/sidebar-layout.js) 只控制宽度、轨道和拖拽生命周期。保留 275px 默认，桌面范围为 224px 到 `max(224, min(480, floor(viewport)-640))`；≤900px 维持 240px、隐藏并禁用 rail。临时窄窗不覆盖保存的 preferred 宽度，展开与设置模式使用同一偏好；折叠状态不新增持久化。
+
+轨道是 aside 的外侧兄弟元素，不盖住侧栏滚动条；右侧面板最大化时为可见轨道保留实际命中宽度，不用 z-index 压过原生 Browser。拖动开始时关闭旧锚点上的动作菜单；普通 Escape 取消拖动，输入法合成期间的 Escape 则交还输入框。hover/拖动用公共 focus 色提示。桌面主鼠标/笔指针需要 capture，超过 2px 才计拖拽，rAF 合批并在 pointerup 冲刷最终位置。拖动帧只覆盖 aside 局部变量，提交才更新根 `--ds-sidebar-width` 和存储。取消、失焦、隐藏、外部折叠或销毁清理 capture、监听、帧和临时样式，取消不保存。拖动时禁用宽度过渡，拖后不能误触底下操作，下一次正常点击不受影响。
+
+轨道提供 `role="separator"`、vertical、aria-controls、当前值与上下限；Tab 可达，左右方向键调整 12px，Shift 为 40px，Home/End 到边界，双击恢复 275px，Escape 可取消拖拽/隐藏提示。窄窗与 coarse/touch 不启用桌面拖拽。宽度保存失败须明确提示当前只在内存生效，不能静默称已保存。原生 Browser 的遮挡和重新测量仍由 `right-pane.js` 持有，不另建原生几何 owner。
 
 ## 交互状态与焦点
 
