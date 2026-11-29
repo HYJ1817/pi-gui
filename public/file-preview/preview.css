@@ -55,7 +55,7 @@
 .files-surface .fp-md-toc-level-4 { margin-left: var(--ui-space-4); }
 .files-surface .fp-md-toc-link { display: block; width: 100%; padding: var(--ui-space-1); border: 0; text-align: left; color: var(--ds-text-secondary); background: transparent; font: inherit; cursor: pointer; }
 .files-surface .fp-md-toc-link:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
-.files-surface .fp-markdown-body { flex: 1; min-width: 0; overflow: auto; padding: var(--ui-space-5); color: var(--ds-text-primary); font: var(--font-weight-message) var(--text-base)/var(--leading-message) var(--font-sans); overflow-wrap: anywhere; }
+.files-surface .fp-markdown-body { flex: 1; min-width: 0; overflow: auto; padding: var(--ui-space-5); color: var(--ds-text-primary); font-family: var(--font-sans); font-size: var(--text-base); font-weight: var(--font-weight-message); line-height: var(--leading-message); overflow-wrap: anywhere; }
 .files-surface .fp-markdown-body > :first-child { margin-top: 0; }
 .files-surface .fp-markdown-body pre,
 .files-surface .fp-markdown-body table { max-width: 100%; overflow: auto; }
