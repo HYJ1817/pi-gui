@@ -21,18 +21,25 @@ const snapshot = root => fs.readdirSync(root).sort().map(name => {
 async function check(name, action) { await action(); checks++; console.log('  ok ' + name); }
 (async () => {
   const { createHtmlArtifactStore } = await import('../server/html-artifact-store.js');
-  const { htmlArtifactLockOwner, htmlArtifactOwnerDead, queryHtmlArtifactProcess,
+  const { recoverableHtmlArtifactLock, queryHtmlArtifactProcess,
     acquireHtmlArtifactGate } = await import('../server/html-artifact-lock.js');
+  // Recreate the exact P2 wire shape with real process evidence for migration tests.
+  async function legacyOwner() {
+    const current = await queryHtmlArtifactProcess(process.pid);
+    assert.equal(current.state, 'found');
+    return { version: 2, pid: process.pid, processIdentity: current.identity, nonce: randomUUID() };
+  }
   if (process.argv[2] === '--child') {
     const [dataDir, action, barrier] = process.argv.slice(3);
     const emit = value => fs.writeSync(1, JSON.stringify(value) + '\n');
-    if (action === 'cold-self') {
+    if (action === 'legacy-owner') { emit(await legacyOwner()); return; }
+    if (action === 'recover-cold') {
       const query = processIdentity.queryProcessIdentity;
       // Observe which reviewed probe is used, but return only its REAL OS
       // evidence. The barrier models delayed startup, not permission success.
       processIdentity.queryProcessIdentitySync = () => { throw Error('sync_probe_used'); };
       processIdentity.queryProcessIdentity = async pid => {
-        emit({ stage: 'self-query-pending' });
+        emit({ stage: 'recovery-query-pending' });
         const deadline = Date.now() + 20000;
         while (!fs.existsSync(barrier) && Date.now() < deadline)
           await new Promise(resolve => setTimeout(resolve, 10));
@@ -96,36 +103,49 @@ async function check(name, action) { await action(); checks++; console.log('  ok
     ? JSON.stringify(['linux', '12345678-1234-4234-8234-123456789abc', '12345'])
     : JSON.stringify(['win32', '133000000000000000', 'c:\\fixture\\node.exe']);
   const owner = () => ({ version: 2, pid: 12345, processIdentity: identity, nonce: randomUUID() });
+  const gateKey = 'a'.repeat(64);
   try {
+    if (supported) await check('ordinary storage operations never request process identity', async () => {
+      let probes = 0;
+      const f = fixture({ queryProcess: () => { probes++; throw Error('unexpected process query'); } });
+      const ref = await f.store.publish(input);
+      assert.deepEqual(await f.store.read(ref.id), { artifact: ref, html: input.html });
+      assert.equal((await f.store.stats()).count, 1);
+      assert.deepEqual(await f.store.recoverLock(), { ok: true, exists: true });
+      assert.equal(probes, 0);
+    });
     await check('empty, malformed, denied or throwing identity probes cannot prove a dead owner', async () => {
       const value = owner();
       for (const query of [() => ({ state: 'unknown' }), () => ({ state: 'found', identity: '' }),
         () => ({ state: 'found' }), () => { throw Error('probe denied'); }]) {
-        assert.equal(htmlArtifactOwnerDead(value, query), false);
+        assert.equal(await recoverableHtmlArtifactLock(value, gateKey, query), false);
       }
-      assert.equal(htmlArtifactOwnerDead({ ...value, processIdentity: 'unrecognized-owner' }, () => ({ state: 'gone' })), false);
+      assert.equal(await recoverableHtmlArtifactLock({ ...value, processIdentity: 'unrecognized-owner' }, gateKey, () => ({ state: 'gone' })), false);
     });
     await check('PID existence is not identity; same birth stays live, reused birth proves only the OLD owner dead', async () => {
       const value = owner();
-      assert.equal(htmlArtifactOwnerDead(value, () => ({ state: 'found', identity })), false);
+      assert.equal(await recoverableHtmlArtifactLock(value, gateKey, () => ({ state: 'found', identity })), false);
       const reused = process.platform === 'linux' ? JSON.stringify(['linux', '12345678-1234-4234-8234-123456789abc', '12346'])
         : JSON.stringify(['win32', '133000000000000001', 'c:\\fixture\\node.exe']);
-      assert.equal(htmlArtifactOwnerDead(value, () => ({ state: 'found', identity: reused })), true);
-      assert.equal(htmlArtifactOwnerDead(value, () => ({ state: 'gone' })), true);
+      assert.equal(await recoverableHtmlArtifactLock(value, gateKey, () => ({ state: 'found', identity: reused })), true);
+      assert.equal(await recoverableHtmlArtifactLock(value, gateKey, () => ({ state: 'gone' })), true);
       for (const bad of [{ ...value, version: 1 }, { ...value, nonce: 'unknown' }, { ...value, pid: 0 },
         { ...value, extra: 'not-our-schema' }, null, [], {}]) {
-        assert.equal(htmlArtifactOwnerDead(bad, () => ({ state: 'gone' })), false);
+        assert.equal(await recoverableHtmlArtifactLock(bad, gateKey, () => ({ state: 'gone' })), false);
       }
     });
-    await check('unknown self identity prevents lock creation, not merely recovery', async () => {
+    await check('P2 unknown identity preserves the owner record and blocks ordinary operations', async () => {
       const f = fixture({ queryProcess: () => ({ state: 'unknown' }) });
+      fs.mkdirSync(f.root, { mode: 0o700 }); fs.writeFileSync(f.lock, JSON.stringify(owner()));
+      const before = snapshot(f.root);
+      await assert.rejects(f.store.recoverLock(), busy);
       await assert.rejects(f.store.publish(input), busy);
-      assert.deepEqual(fs.readdirSync(f.root), []);
-      await assert.rejects(htmlArtifactLockOwner(() => ({ state: 'found', identity: '' })), busy);
+      assert.deepEqual(snapshot(f.root), before);
     });
     await check('legacy, empty, torn, future and unknown records stay byte-for-byte intact on recovery', async () => {
       for (const bytes of ['', 'abandoned', '{"version":2', JSON.stringify({ pid: 1 }),
-        JSON.stringify({ ...owner(), version: 3 }), JSON.stringify({ ...owner(), processIdentity: 'unknown' })]) {
+        JSON.stringify({ ...owner(), version: 3 }), JSON.stringify({ ...owner(), version: 4 }),
+        JSON.stringify({ ...owner(), processIdentity: 'unknown' })]) {
         const f = fixture({ queryProcess: () => ({ state: 'gone' }) });
         fs.mkdirSync(f.root, { mode: 0o700 }); fs.writeFileSync(f.lock, bytes);
         const before = snapshot(f.root);
@@ -136,65 +156,107 @@ async function check(name, action) { await action(); checks++; console.log('  ok
       }
     });
     if (process.platform === 'win32') await check('Windows successful query lacking image/time is UNKNOWN, not a different owner', async () => {
-      const original = processIdentity.queryProcessIdentitySync;
+      const original = processIdentity.queryProcessIdentity;
       try {
         for (const value of [{ state: 'found', creationTimeUtc: '133000000000000000', imagePath: '' },
           { state: 'found', creationTimeUtc: 'bad', imagePath: 'C:\\fixture\\node.exe' }]) {
-          processIdentity.queryProcessIdentitySync = () => value;
-          assert.deepEqual(queryHtmlArtifactProcess(1), { state: 'unknown' });
+          processIdentity.queryProcessIdentity = async () => value;
+          assert.deepEqual(await queryHtmlArtifactProcess(1), { state: 'unknown' });
         }
-      } finally { processIdentity.queryProcessIdentitySync = original; }
+      } finally { processIdentity.queryProcessIdentity = original; }
     });
-    await check('async unknown, gone, malformed and rejected self probes still fail closed', async () => {
-      for (const value of [{ state: 'unknown' }, { state: 'gone' }, { state: 'found', identity: '' }])
-        await assert.rejects(htmlArtifactLockOwner(async () => value), busy);
-      await assert.rejects(htmlArtifactLockOwner(async () => { throw Error('denied'); }), busy);
+    await check('v3 recovery needs the matching gate and rejects unknown, occupied or reused PID', async () => {
+      const marker = { version: 3, pid: 12345, gate: gateKey, nonce: randomUUID() };
+      for (const current of [{ state: 'unknown' }, { state: 'found', identity }, { state: 'found', identity: '' }])
+        assert.equal(await recoverableHtmlArtifactLock(marker, gateKey, async () => current), false);
+      assert.equal(await recoverableHtmlArtifactLock(marker, gateKey, async () => { throw Error('denied'); }), false);
+      assert.equal(await recoverableHtmlArtifactLock(marker, 'b'.repeat(64), () => ({ state: 'gone' })), false);
+      assert.equal(await recoverableHtmlArtifactLock({ ...marker, version: 4 }, gateKey, () => ({ state: 'gone' })), false);
     });
     if (supported) {
-      if (process.platform === 'win32') await check('cold self probe yields under the gate and uses real async OS evidence', async () => {
-        const f = fixture(), running = child(f, 'cold-self');
+      for (const replaced of ['root', 'data']) await check('gate acquisition rejects directory replacement during publish: ' + replaced, async () => {
+        const f = fixture(), publishing = f.store.publish(input);
+        // The queued publish creates the root and awaits the kernel listen.
+        await Promise.resolve();
+        const target = replaced === 'root' ? f.root : f.dataDir;
+        fs.renameSync(target, target + '-original'); fs.mkdirSync(target, { mode: 0o700 });
+        await assert.rejects(publishing, error => error.code === 'html_artifact_storage_unsafe');
+        assert.deepEqual(fs.readdirSync(target), []);
+        const original = replaced === 'root' ? target + '-original' : path.join(target + '-original', 'html-artifacts');
+        assert.deepEqual(fs.readdirSync(original), []);
+        await (await acquireHtmlArtifactGate(original)).release();
+      });
+      if (process.platform === 'win32') await check('cold recovery yields under the gate and requires real async OS evidence', async () => {
+        const f = fixture();
+        assert.equal((await child(f, 'crash').done).status, 73);
+        const before = snapshot(f.root), running = child(f, 'recover-cold');
         try {
-          assert.equal((await running.ready).stage, 'self-query-pending');
-          assert.deepEqual(fs.readdirSync(f.root), []);
+          assert.equal((await running.ready).stage, 'recovery-query-pending');
+          assert.deepEqual(snapshot(f.root), before);
           await assert.rejects(acquireHtmlArtifactGate(f.root), busy);
           await assert.rejects(f.store.publish(input), busy);
         } finally { running.release(); }
         const done = await running.done;
         assert.equal(done.status, 0); assert.equal(done.messages.at(-1).ok, true);
-        assert.equal((await f.store.read(done.messages.at(-1).result.id)).html, input.html);
+        assert.equal(fs.existsSync(f.lock), false);
+        await f.store.cleanupTemporary();
+        const ref = await f.store.publish(input);
+        assert.equal((await f.store.read(ref.id)).html, input.html);
       });
-      for (const replaced of ['root', 'data']) await check('identity await rejects physical directory replacement: ' + replaced, async () => {
+      for (const replaced of ['root', 'data']) await check('recovery await rejects physical directory replacement: ' + replaced, async () => {
         let enter, resume;
         const entered = new Promise(resolve => { enter = resolve; });
         const paused = new Promise(resolve => { resume = resolve; });
         const f = fixture({ queryProcess: async pid => { enter(); await paused; return queryHtmlArtifactProcess(pid); } });
-        const publishing = f.store.publish(input);
+        assert.equal((await child(f, 'crash').done).status, 73);
+        const before = snapshot(f.root), recovering = f.store.recoverLock();
         await entered;
         try {
           const target = replaced === 'root' ? f.root : f.dataDir;
           fs.renameSync(target, target + '-original'); fs.mkdirSync(target, { mode: 0o700 });
         } finally { resume(); }
-        await assert.rejects(publishing, error => error.code === 'html_artifact_storage_unsafe');
+        await assert.rejects(recovering, error => error.code === 'html_artifact_storage_unsafe');
         assert.deepEqual(fs.readdirSync(replaced === 'root' ? f.root : f.dataDir), []);
         const original = replaced === 'root' ? f.root + '-original' : path.join(f.dataDir + '-original', 'html-artifacts');
-        assert.deepEqual(fs.readdirSync(original), []);
-        await (await acquireHtmlArtifactGate(original))();
+        assert.deepEqual(snapshot(original), before);
+        await (await acquireHtmlArtifactGate(original)).release();
       });
       await check('real local OS reports a stable creation identity for THIS process', async () => {
-        const first = queryHtmlArtifactProcess(process.pid), second = queryHtmlArtifactProcess(process.pid);
+        const first = await queryHtmlArtifactProcess(process.pid), second = await queryHtmlArtifactProcess(process.pid);
         assert.equal(first.state, 'found'); assert.deepEqual(second, first);
-        const record = await htmlArtifactLockOwner();
+        const record = await legacyOwner();
         assert.equal(record.pid, process.pid); assert.equal(record.processIdentity, first.identity);
-        assert.equal(htmlArtifactOwnerDead(record), false);
+        assert.equal(await recoverableHtmlArtifactLock(record, gateKey), false);
+      });
+      await check('dead P2 writer can be recovered without changing an existing snapshot', async () => {
+        const f = fixture(), ref = await f.store.publish(input), before = snapshot(f.root);
+        const exited = await child(f, 'legacy-owner').done;
+        assert.equal(exited.status, 0);
+        fs.writeFileSync(f.lock, JSON.stringify(exited.messages[0]) + '\n', { flag: 'wx' });
+        await assert.rejects(f.store.read(ref.id), busy);
+        assert.deepEqual(await f.store.recoverLock(), { ok: true, exists: true });
+        assert.deepEqual(snapshot(f.root), before);
+        assert.deepEqual(await f.store.read(ref.id), { artifact: ref, html: input.html });
+      });
+      await check('copying a crashed v3 marker to a different root grants no recovery', async () => {
+        const source = fixture(), other = fixture();
+        assert.equal((await child(source, 'crash').done).status, 73);
+        const ref = await other.store.publish(input);
+        fs.copyFileSync(source.lock, other.lock, fs.constants.COPYFILE_EXCL);
+        const before = snapshot(other.root);
+        await assert.rejects(other.store.recoverLock(), busy);
+        await assert.rejects(other.store.read(ref.id), busy);
+        assert.deepEqual(snapshot(other.root), before);
+        assert.deepEqual(await source.store.recoverLock(), { ok: true, exists: true });
       });
       await check('kernel gate excludes aliases and releases after normal close', async () => {
         const f = fixture(); fs.mkdirSync(f.root, { mode: 0o700 });
-        const release = await acquireHtmlArtifactGate(f.root);
+        const { release } = await acquireHtmlArtifactGate(f.root);
         try {
           const alias = process.platform === 'win32' ? f.root.toUpperCase() : path.join(f.root, '.');
           await assert.rejects(acquireHtmlArtifactGate(alias), busy);
         } finally { await release(); }
-        await (await acquireHtmlArtifactGate(f.root))();
+        await (await acquireHtmlArtifactGate(f.root)).release();
         assert.deepEqual(fs.readdirSync(f.root), []);
       });
       await check('live writer excludes recovery and a second writer before temp publication', async () => {
@@ -231,7 +293,11 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         const killed = await running.done;
         assert.notEqual(killed.status, 0); assert.deepEqual(snapshot(f.root), before);
         const stale = JSON.parse(fs.readFileSync(f.lock));
-        assert.equal(htmlArtifactOwnerDead(stale), true);
+        const held = await acquireHtmlArtifactGate(f.root);
+        try {
+          assert.equal(stale.version, 3); assert.equal(stale.gate, held.key);
+          assert.equal(await recoverableHtmlArtifactLock(stale, held.key), true);
+        } finally { await held.release(); }
         await f.store.recoverLock(); assert.equal(fs.existsSync(f.lock), false);
         const names = fs.readdirSync(f.root);
         if (action === 'hold') {
@@ -264,14 +330,14 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         assert.equal((await f.store.read(ref.id)).html, input.html);
       });
       await check('PID-reuse simulation recovers only an old record, never signals its live replacement', async () => {
-        const f = fixture(), current = queryHtmlArtifactProcess(process.pid);
+        const f = fixture(), current = await queryHtmlArtifactProcess(process.pid);
         const parts = JSON.parse(current.identity);
         parts[process.platform === 'linux' ? 2 : 1] = (BigInt(parts[process.platform === 'linux' ? 2 : 1]) - 1n).toString();
         fs.mkdirSync(f.root, { mode: 0o700 });
         fs.writeFileSync(f.lock, JSON.stringify({ version: 2, pid: process.pid, processIdentity: JSON.stringify(parts), nonce: randomUUID() }));
         assert.equal((await f.store.recoverLock()).ok, true);
         assert.equal(fs.existsSync(f.lock), false);
-        assert.deepEqual(queryHtmlArtifactProcess(process.pid), current);
+        assert.deepEqual(await queryHtmlArtifactProcess(process.pid), current);
       });
       function releaseFixture() {
         const io = Object.create(fs), fault = { remaining: 0, attempts: 0 };
@@ -301,7 +367,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         assert.equal(f.fault.attempts, 1); assert.equal(fs.existsSync(f.lock), true);
         assert.equal(JSON.parse(fs.readFileSync(f.lock)).pid, process.pid);
         // Failure must release the kernel gate, not strand it or spin on unlink.
-        await (await acquireHtmlArtifactGate(f.root))();
+        await (await acquireHtmlArtifactGate(f.root)).release();
         assert.deepEqual(await f.store.recoverLock(), { ok: true, exists: true });
         assert.equal(f.fault.attempts, 3); assert.deepEqual(snapshot(f.root), before);
         assert.equal((await f.store.read(ref.id)).html, input.html);
@@ -314,7 +380,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         for (const action of [() => f.store.read(ref.id), () => f.store.stats(), () => f.store.recoverLock()]) {
           await assert.rejects(action(), releaseFailed);
           assert.deepEqual(snapshot(f.root), before);
-          await (await acquireHtmlArtifactGate(f.root))();
+          await (await acquireHtmlArtifactGate(f.root)).release();
         }
         assert.equal(f.fault.attempts, 4);
         f.fault.remaining = 0;
@@ -347,7 +413,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         };
         await assert.rejects(f.store.publish(input), releaseFailed);
         assert.equal(fs.existsSync(f.lock), mode === 'no-op');
-        await (await acquireHtmlArtifactGate(f.root))();
+        await (await acquireHtmlArtifactGate(f.root)).release();
         const ref = await f.store.publish(input);
         assert.equal((await f.store.read(ref.id)).html, input.html);
         assert.equal(fs.existsSync(f.lock), false);
@@ -364,7 +430,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
       for (const replacement of ['inode', 'owner-bytes', 'root']) await check('residual release proof rejects replacement: ' + replacement, async () => {
         const f = releaseFixture(); await f.store.publish(input); f.fault.remaining = 1;
         await assert.rejects(f.store.recoverLock(), releaseFailed);
-        const foreign = JSON.stringify(await htmlArtifactLockOwner()) + '\n';
+        const foreign = JSON.stringify(await legacyOwner()) + '\n';
         if (replacement === 'root') {
           fs.renameSync(f.root, path.join(f.dataDir, 'original-root'));
           fs.mkdirSync(f.root, { mode: 0o700 });
@@ -423,7 +489,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         await assert.rejects(f.store.publish(input), error => error.code === 'html_artifact_storage_failed'
           && error.message === error.code);
         assert.equal(fs.existsSync(f.lock), false); assert.equal(writerFds.size, 0);
-        await (await acquireHtmlArtifactGate(f.root))();
+        await (await acquireHtmlArtifactGate(f.root)).release();
         const ref = await f.store.publish(input);
         assert.equal((await f.store.read(ref.id)).html, input.html);
       });
@@ -455,7 +521,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
       });
       await check('a different owner in the acquisition inode cannot be laundered as a partial owner write', async () => {
         const io = Object.create(fs), f = fixture({ io }), writers = new Set();
-        const foreign = JSON.stringify(await htmlArtifactLockOwner()) + '\n';
+        const foreign = JSON.stringify(await legacyOwner()) + '\n';
         io.openSync = (file, flags, ...args) => {
           const fd = fs.openSync(file, flags, ...args);
           if (file === f.lock && flags === 'wx') writers.add(fd);
@@ -467,7 +533,7 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         assert.equal(fs.readFileSync(f.lock, 'utf8'), foreign);
         await assert.rejects(f.store.recoverLock(), error => error.code === 'html_artifact_storage_unsafe');
         assert.equal(fs.readFileSync(f.lock, 'utf8'), foreign);
-        await (await acquireHtmlArtifactGate(f.root))();
+        await (await acquireHtmlArtifactGate(f.root)).release();
       });
       await check('acquisition fsync plus release failure preserves the original error and releases the gate', async () => {
         const f = releaseFixture(), writerFds = new Set(); let failures = 1;
@@ -484,13 +550,13 @@ async function check(name, action) { await action(); checks++; console.log('  ok
         f.fault.remaining = 1;
         await assert.rejects(f.store.publish(input), error => error.code === 'html_artifact_storage_failed');
         assert.equal(fs.existsSync(f.lock), true);
-        await (await acquireHtmlArtifactGate(f.root))();
+        await (await acquireHtmlArtifactGate(f.root)).release();
         assert.equal((await f.store.recoverLock()).ok, true);
         const ref = await f.store.publish(input); assert.equal((await f.store.read(ref.id)).html, input.html);
       });
       await check('a later foreign lock swapped after identity proof is preserved, not removed', async () => {
         const f = fixture(); assert.equal((await child(f, 'crash').done).status, 73);
-        const foreign = JSON.stringify(await htmlArtifactLockOwner());
+        const foreign = JSON.stringify(await legacyOwner());
         const store = createHtmlArtifactStore({ dataDir: f.dataDir, checkpoint(stage) {
           if (stage === 'recovery-proven') { fs.unlinkSync(f.lock); fs.writeFileSync(f.lock, foreign); }
         } });
