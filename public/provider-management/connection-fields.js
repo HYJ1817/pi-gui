@@ -8,8 +8,10 @@ import {
   catalogEndpointText,
   credentialSourceLabel,
   endpointLabel,
-  isSubscription,
+  isOAuth,
   monogram,
+  oauthAccountLabel,
+  oauthCredentialStored,
   serviceCredentialText,
 } from './catalog.js';
 import { credentialClearSupport } from './state.js';
@@ -40,10 +42,10 @@ function credentialCapability(snapshot, { legacy = false } = {}) {
   return { available: true, nativePersistence: true, storageReason: '' };
 }
 
-function serviceChip({ item, draft, onOpenAuth, onChangeService }) {
+function serviceChip({ item, draft, snapshot, onOpenAuth, onChangeService }) {
   const cloning = draft.mode === 'clone';
-  const subscription = !cloning && (isSubscription(item) || draft.authMode === 'oauth');
-  const auth = item?.auth;
+  const subscription = !cloning && (isOAuth(item) || draft.authMode === 'oauth');
+  const stored = oauthCredentialStored(snapshot, draft.providerId);
   const chip = h('div', { class: 'pm-service-chip' },
     h('span', { class: 'pm-service-monogram', 'aria-hidden': 'true', text: monogram(item || { id: draft.providerId, name: draft.displayName }) }),
     h('span', { class: 'pm-service-chip-copy' },
@@ -51,7 +53,7 @@ function serviceChip({ item, draft, onOpenAuth, onChangeService }) {
       h('span', { class: 'pm-service-chip-detail', text: cloning
         ? '复制为新服务 · 不携带凭据'
         : subscription
-          ? (auth?.status === 'connected' ? '订阅账户 · 已连接' : '订阅账户 · 使用 Pi 登录')
+          ? `${oauthAccountLabel(item || { authMode: 'oauth' })} · ${stored === true ? '本机已保存' : stored === false ? '未保存本机凭据' : '认证状态未知'}`
           : endpointLabel(draft.connection) || catalogEndpointText(item || {}) || '自定义端点' }),
     ),
     cloning ? null
@@ -197,20 +199,21 @@ export function renderConnectionFields({
   onDiscardStage = () => {},
 }) {
   const root = h('div', { class: 'pm-connection-fields' });
-  const subscription = draft.mode !== 'clone' && (draft.authMode === 'oauth' || isSubscription(item));
+  const subscription = draft.mode !== 'clone' && (draft.authMode === 'oauth' || isOAuth(item));
   if (subscription) {
+    const stored = oauthCredentialStored(snapshot, draft.providerId);
     root.appendChild(h('div', { class: 'pm-oauth-panel' },
       h('div', { class: 'pm-oauth-status' },
         icon('lock', 16),
         h('div', {},
-          h('div', { class: 'pm-oauth-title', text: item?.auth?.status === 'connected' ? '订阅账户已连接' : '订阅账户由 Pi 登录管理' }),
+          h('div', { class: 'pm-oauth-title', text: `${oauthAccountLabel(item || { authMode: 'oauth' })} · ${stored === true ? '本机已保存' : stored === false ? '未保存本机凭据' : '认证状态未知'}` }),
           h('div', { class: 'pm-oauth-detail', text: '账户状态来自 Pi 认证；这里不显示、也不接收令牌。' }),
         ),
       ),
       button('管理登录', 'pm-btn pm-btn-small', onOpenAuth),
       h('div', { class: 'pm-oauth-pending' },
         icon('info', 14),
-        h('span', { text: '订阅账户的模型配置由 Pi 登录状态提供；这里不写入 API Key，也不会伪造模型列表。' }),
+        h('span', { text: 'OAuth 账户的模型候选来自 Pi；这里不写入 API Key，也不会伪造模型列表。' }),
       ),
     ));
     return root;
@@ -224,7 +227,7 @@ export function renderConnectionFields({
   const top = h('div', { class: 'pm-setup-top' },
     h('div', { class: 'pm-service-column' },
       h('div', { class: 'pm-connection-label', text: '服务' }),
-      serviceChip({ item, draft, onOpenAuth, onChangeService }),
+      serviceChip({ item, draft, snapshot, onOpenAuth, onChangeService }),
     ),
     h('div', { class: 'pm-credential-column' },
       draft.mode === 'clone'

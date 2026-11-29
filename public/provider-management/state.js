@@ -15,7 +15,7 @@ import {
   validateConnection,
   validateModelValues,
 } from './contract.js';
-import { suggestProviderId } from './catalog.js';
+import { oauthCredentialStored, suggestProviderId } from './catalog.js';
 import {
   allVisibleSelected,
   moveBefore,
@@ -190,6 +190,10 @@ export function draftFromService(service, snapshot, mode = 'edit') {
   const models = serviceModels(service);
   const order = selectedOrder(service);
   const serviceConnection = copyConnection(service?.connection);
+  const stored = oauthCredentialStored(snapshot, service?.providerId, service);
+  const credentialState = service?.authMode === 'oauth'
+    ? { state: stored === true ? 'saved' : stored === false ? 'none' : 'unknown', source: stored === null ? 'unknown' : 'pi-credential' }
+    : service?.credentialState ? { ...service.credentialState } : { state: 'none', source: 'none' };
   const draft = baseDraft({
     // 编辑既有服务在合同里叫 update；'edit' 只是对话框的入口名。
     mode: mode === 'edit' ? 'update' : mode,
@@ -209,7 +213,7 @@ export function draftFromService(service, snapshot, mode = 'edit') {
     models,
     order,
     inheritedSelection: !Array.isArray(service?.selectedModelIds),
-    credentialState: service?.credentialState ? { ...service.credentialState } : { state: 'none', source: 'none' },
+    credentialState,
     readOnly: service?.readOnly === true,
     compatibility: service?.compatibility || null,
     sourceState: {
@@ -220,7 +224,7 @@ export function draftFromService(service, snapshot, mode = 'edit') {
       enabled: service?.enabled !== false,
       order: [...order],
       models: models.map(model => ({ modelId: model.modelId, ...model.baseline })),
-      credentialState: service?.credentialState ? { ...service.credentialState } : null,
+      credentialState: { ...credentialState },
     },
   });
   return draft;
@@ -419,7 +423,13 @@ export function draftPatches(draft) {
 }
 
 export function toDraftPayload(draft) {
-  const connection = validateConnection({
+  const nativeMetadataOnly = draft.mode === 'update' && draft.sourceServiceId === draft.providerId
+    && draft.authMode === 'oauth' && draft.connection === null;
+  const patches = draftPatches(draft);
+  if (nativeMetadataOnly && (patches.length || draft.piRegistrationReference || draft.confirmBuiltinOverride)) {
+    throw new Error('Native OAuth drafts may only update GUI metadata');
+  }
+  const connection = nativeMetadataOnly ? null : validateConnection({
     baseUrl: String(draft.connection?.baseUrl || '').trim(),
     api: draft.connection?.api || 'openai-completions',
   });
@@ -428,7 +438,7 @@ export function toDraftPayload(draft) {
     authMode: effectiveAuthMode(draft),
     displayName: String(draft.displayName || '').trim(),
     connection,
-    modelPatches: draftPatches(draft),
+    modelPatches: patches,
     selectedModelIds: [...draft.order],
     modelOrder: [...draft.order],
     enabled: draft.enabled !== false,

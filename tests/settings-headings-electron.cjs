@@ -128,7 +128,7 @@ if (!process.versions.electron) {
     })()`);
 
     assert.ok(providers, 'Providers H3 must exist');
-    assert.equal(providers.text, '模型配置', 'Providers H3 text must be 模型配置');
+    assert.equal(providers.text, '模型供应商', 'Providers H3 text must be 模型供应商');
     assert.equal(providers.display, 'block');
     assert.equal(providers.visibility, 'visible');
     assert.ok(providers.top >= 46, `Providers H3 top (${providers.top}) must be below top titlebar`);

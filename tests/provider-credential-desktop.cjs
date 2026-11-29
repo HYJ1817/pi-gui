@@ -208,7 +208,7 @@ async function moduleTests() {
   }
 
   {
-    const { bridge, state } = make({ sdkState: { qualified: true, native: new Map([['fixture', { type: 'oauth', key: 'oauth-sentinel' }]]), staged: new Map(), calls: [], disposed: [] } });
+    const { bridge, state } = make({ sdkState: { qualified: true, native: new Map([['fixture', { type: 'oauth', access: 'oauth-sentinel', refresh: 'oauth-refresh-sentinel', expires: 1700000000000 }]]), staged: new Map(), calls: [], disposed: [] } });
     const prepared = await bridge.handle({ type: 'provider-credential', action: 'prepare', requestId: 'r11',
       backendEpoch: bridge.epoch, draftId: 'draft-a', draftRevision: 1, purpose: 'replace' });
     check('prepare surfaces OAuth slot conflict', () => assert.equal(prepared.oauthConflict, true));
@@ -265,7 +265,7 @@ async function moduleTests() {
     // FIX-04：OAuth 凭据的清除也要受限窗内二次确认——worker 层拒绝非确认
     // 调用，bridge 首次应答固定文案让页面提示影响，确认后再带 confirmOAuth
     // 替换标志重试。落盘清除仍属于 P3 保存编排。
-    const { bridge, state } = make({ sdkState: { qualified: true, native: new Map([['fixture', { type: 'oauth', key: 'oauth-sentinel' }]]), staged: new Map(), calls: [], disposed: [] } });
+    const { bridge, state } = make({ sdkState: { qualified: true, native: new Map([['fixture', { type: 'oauth', access: 'oauth-sentinel', refresh: 'oauth-refresh-sentinel', expires: 1700000000000 }]]), staged: new Map(), calls: [], disposed: [] } });
     const prepared = await bridge.handle({ type: 'provider-credential', action: 'prepare', requestId: 'r16a',
       backendEpoch: bridge.epoch, draftId: 'draft-a', draftRevision: 1, purpose: 'clear' });
     const first = await bridge.handle({ type: 'provider-credential', action: 'clear-stage', requestId: 'r16b',
@@ -673,7 +673,9 @@ async function electronMain() {
     await evil.destroy();
 
     // OAuth 同槽替换：受限窗内两次提交（与生产一致的桥链路）
-    fs.writeFileSync(path.join(agentDir, 'auth.json'), JSON.stringify({ 'fixture-oauth': { type: 'oauth', key: 'oauth-sentinel' } }), { mode: 0o600 });
+    fs.writeFileSync(path.join(agentDir, 'auth.json'), JSON.stringify({ 'fixture-oauth': {
+      type: 'oauth', access: 'oauth-sentinel', refresh: 'oauth-refresh-sentinel', expires: 1700000000000,
+    } }), { mode: 0o600 });
     const oauthDraft = await createDraft('fixture-oauth');
     await read(win, `window.piGuiDesktop.providerCredentials.open({ draftId: ${JSON.stringify(oauthDraft.draftId)}, draftRevision: ${oauthDraft.draftRevision}, action: 'replace' })`);
     const oauthSheet = await waitForSheet();
@@ -742,7 +744,9 @@ async function electronMain() {
     // （由控制器按 flow.purpose 决定 action；真机断言见 openClear 后的模式检查。）
 
     // FIX-04 真机端到端：OAuth 凭据的清除在受限窗内二次确认。
-    fs.writeFileSync(path.join(agentDir, 'auth.json'), JSON.stringify({ 'fixture-oauth-clear': { type: 'oauth', key: 'oauth-clear-sentinel' } }), { mode: 0o600 });
+    fs.writeFileSync(path.join(agentDir, 'auth.json'), JSON.stringify({ 'fixture-oauth-clear': {
+      type: 'oauth', access: 'oauth-clear-sentinel', refresh: 'oauth-clear-refresh-sentinel', expires: 1700000000000,
+    } }), { mode: 0o600 });
     const oauthClearDraft = await createDraft('fixture-oauth-clear');
     const openOauthClear = await read(win, `window.piGuiDesktop.providerCredentials.open({ draftId: ${JSON.stringify(oauthClearDraft.draftId)}, draftRevision: ${oauthClearDraft.draftRevision}, action: 'clear' })`);
     check('OAuth clear open succeeds', openOauthClear?.ok === true, openOauthClear);

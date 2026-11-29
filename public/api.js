@@ -30,11 +30,11 @@ function reportRequestFailure(url, status) {
 export const fetchSystemStorage = () => getJSON('/api/system/storage');
 /* 用户级认证不携带 workspace/model generation。 */
 export const fetchProviderAuth = () => getJSON('/api/provider-auth');
-export const loginProviderAuth = (providerId) => sendJSON('/api/provider-auth/login', { body: { providerId, authType: 'oauth' } });
-export const logoutProviderAuth = (providerId) => sendJSON('/api/provider-auth/logout', { body: { providerId } });
-export const respondProviderAuth = (flowId, promptId, value) => sendJSON('/api/provider-auth/respond', { body: { flowId, promptId, value } });
-export const cancelProviderAuth = (flowId) => sendJSON('/api/provider-auth/cancel', { body: { flowId } });
-export const syncProviderAuth = () => sendJSON('/api/provider-auth/sync', { body: {} });
+export const loginProviderAuth = (providerId) => sendJSON('/api/provider-auth/login', { body: { providerId, authType: 'oauth' }, applicationScoped: true });
+export const logoutProviderAuth = (providerId) => sendJSON('/api/provider-auth/logout', { body: { providerId }, applicationScoped: true });
+export const respondProviderAuth = (flowId, promptId, value) => sendJSON('/api/provider-auth/respond', { body: { flowId, promptId, value }, applicationScoped: true });
+export const cancelProviderAuth = (flowId) => sendJSON('/api/provider-auth/cancel', { body: { flowId }, applicationScoped: true });
+export const syncProviderAuth = () => sendJSON('/api/provider-auth/sync', { body: {}, applicationScoped: true });
 
 export async function downloadSessionHtml() {
   try {

@@ -5,7 +5,7 @@ import os from 'node:os';
 import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { createDiscoveryTransport } from './provider-network.js';
 import { createPinnedSystemAgent } from './system-network-agent.js';
-import { isLiteralKeyInput } from '../public/provider-management/contract.js';
+import { isLiteralKeyInput, isProviderId, isRecord } from '../public/provider-management/contract.js';
 const { authPath, entry, ttlMs, systemProxy } = workerData;
 delete workerData.systemProxy;
 const stages = new Map();
@@ -60,9 +60,28 @@ function pathState() {
   } catch (error) { if (error.code === 'ENOENT') return { stamp: null, file: null, parents: identity }; throw error; }
 }
 
+const requiredMethods = ['getProviders', 'registerProvider', 'listCredentials', 'login', 'logout'];
+function providersOf(rt) {
+  if (!rt || requiredMethods.some(name => typeof rt[name] !== 'function')) throw new Error('unsupported');
+  const providers = rt.getProviders();
+  if (!Array.isArray(providers) || providers.some(item => !isRecord(item) || !isProviderId(item.id)) ||
+      new Set(providers.map(item => item.id)).size !== providers.length) throw new Error('unsupported');
+  return providers;
+}
+function credentialList(value) {
+  if (!Array.isArray(value) || value.some(item => !isRecord(item) || !isProviderId(item.providerId) || !['api_key', 'oauth'].includes(item.type)) ||
+      new Set(value.map(item => item.providerId)).size !== value.length) throw new Error('unknown');
+  return value;
+}
+function storedShape(value) {
+  return isRecord(value) && (value.type === 'api_key'
+    ? (!Object.hasOwn(value, 'key') || typeof value.key === 'string') && (!Object.hasOwn(value, 'env') || isRecord(value.env))
+    : value.type === 'oauth' && typeof value.access === 'string' && typeof value.refresh === 'string' && Number.isFinite(value.expires));
+}
 async function sdk() {
   loaded ??= import(entry).then(value => {
-    if (typeof value.ModelRuntime?.create !== 'function' || typeof value.readStoredCredential !== 'function') throw new Error('unsupported');
+    if (typeof value.ModelRuntime?.create !== 'function' || typeof value.readStoredCredential !== 'function' ||
+        requiredMethods.some(name => typeof value.ModelRuntime.prototype?.[name] !== 'function')) throw new Error('unsupported');
     return value;
   });
   return loaded;
@@ -70,11 +89,13 @@ async function sdk() {
 async function runtime({ credentials, signal, modelsPath = null } = {}) {
   const { ModelRuntime } = await sdk();
   const models = new Map();
-  return ModelRuntime.create({ authPath, ...(credentials ? { credentials } : {}), modelsPath,
+  const rt = await ModelRuntime.create({ authPath, ...(credentials ? { credentials } : {}), modelsPath,
     ...(modelsPath ? { modelsStore: {
       async read(id) { return models.get(id); }, async write(id, item) { models.set(id, item); }, async delete(id) { models.delete(id); },
     } } : {}),
     allowModelNetwork: false, refreshOnCreate: false, signal });
+  providersOf(rt);
+  return rt;
 }
 async function builtIn(id) {
   catalogue ??= runtime({ credentials: memoryStore() }).then(rt => new Set(rt.getProviders().map(provider => provider.id)));
@@ -85,17 +106,17 @@ async function inspect(id, signal = new AbortController().signal) {
   let known = null;
   try { known = await builtIn(id); } catch { /* Method proof is independent of file absence. */ }
   try {
+    await sdk();
     const before = pathState();
     if (before.stamp === null) return { present: false, type: null, builtIn: known, revision: fingerprint([id,before,null]), raw: null,
       identity: null, parents: before.parents };
     const { readStoredCredential } = await sdk();
     const rt = await runtime({ signal });
-    const listed = await rt.listCredentials({ signal });
-    if (!Array.isArray(listed)) throw new Error('unknown');
+    const listed = credentialList(await rt.listCredentials({ signal }));
     const matches = listed.filter(item => item.providerId === id);
     const raw = readStoredCredential(id, authPath);
     if (!unchanged(before, pathState()) || matches.length > 1 || (matches.length === 0) !== (raw === undefined)) throw new Error('unknown');
-    if (raw && (!['api_key','oauth'].includes(raw.type) || raw.type !== matches[0]?.type)) throw new Error('unknown');
+    if (raw !== undefined && (!storedShape(raw) || raw.type !== matches[0]?.type)) throw new Error('unknown');
     return { present: Boolean(raw), type: raw?.type ?? null, builtIn: known, revision: fingerprint([id,before,raw ?? null]), raw: raw ?? null,
       identity: before.file, parents: before.parents };
   } catch { return { present: null, type: null, builtIn: known, revision: null, raw: null }; }
@@ -304,7 +325,10 @@ async function persist(message, signal) {
 
 async function handle(message, signal) {
   if (message.action === 'probe') {
-    await sdk();
+    // Prove the reviewed offline, memory-backed public shape, not just the
+    // presence of names. No credential resolution, login or disk write here.
+    const rt = await runtime({ credentials: memoryStore() });
+    if (credentialList(await rt.listCredentials()).length !== 0) throw new Error('unsupported');
     return { ok: true, sdk: true };
   }
   if (message.action === 'inspect') return publicInspection(await inspect(message.providerId));

@@ -73,3 +73,6 @@ T4-B 受限候选执行见[设计与安全边界](T4-B-design.md)及[验收记�
 
 T4-C 的[采纳设计](T4-C-design.md)沿可信快照冲突检查进入明确确认、Windows NTFS 受控写入和单独授权恢复。
 当前验证、平台限制和待独立验收项目见 [T4-C 验收](T4-C-acceptance.md)。
+
+- Provider Auth 重构的固定 SHA 行为/尺寸/SDK 与不可照搬边界见[源码对照](provider-auth-rebuild-reference.md)。
+- 本次作者自测、冻结失败、证据范围与授权状态见[重构验收材料](provider-auth-rebuild-acceptance.md)，[41 张永久代表图与最小摘要](ui/provider-auth-rebuild-evidence/README.md)可直接审查。收尾已修复对比度、150% 焦点裁切、真实形状 OAuth fixture，并清理废弃 renderer/CSS；同源码累计 Chromium 八组 **3,096 checks / 256 PNG**（主命令时限停止后显式续跑，不是一次完整命令成功），最终两文件焦点增量另有 **224/224**。私有 TEMP 存储夹具 **58/58**，真实 Electron 凭据窗 **50/50**，正常生产沙箱/完整桌面资格与真实 OAuth 仍未验证；隔离 SEA 已成功重建但未替换安装。独立功能/安全静态收尾复审无确认问题，后续增量边界单列；**当前 PR 完整 canonical 未通过**：run `46209346577` 的 core/faults 失败，gate 正确拒绝；模型路由旧 SDK fixture 已最小修正、本地 **54/54**，原 50 项保留并新增 4 项安全回归，仍待新 CI；Artifact 基线同症状阻断保留，不按本任务范围修补。历史失败不追认成功；没有合并、打 tag 或发布授权。

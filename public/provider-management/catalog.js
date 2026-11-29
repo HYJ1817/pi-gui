@@ -1,10 +1,7 @@
 /* 供应商目录的展示层。
- *
- * 数据来源只有两份：
- *   - snapshot.catalog（P0 后端已把订阅条目并进来）
- *   - snapshot.auth（订阅是否真的能登录）
- *
- * 这里不发现新供应商，也不猜测认证能力。目录里没有的条目不会被编出来。 */
+ * snapshot.catalog 提供配置方式，snapshot.auth 提供 Runtime 公开认证方法。
+ * OAuth 资格与订阅分类分开；缺少分类证据保持中性，不按名称猜测能力。 */
+import { t as defaultTranslate } from '../provider-auth-copy.js';
 
 const ALIASES = Object.freeze({
   custom: 'custom 自定义 端点 endpoint 兼容',
@@ -18,8 +15,6 @@ const ALIASES = Object.freeze({
   siliconflow: 'siliconflow 硅基流动',
   zhipu: 'zhipu glm 智谱',
   dashscope: 'dashscope 百炼 qwen 千问 阿里',
-  'openai-subscription': 'openai chatgpt 订阅 subscription',
-  'anthropic-subscription': 'anthropic claude 订阅 subscription',
 });
 
 const MONOGRAMS = Object.freeze({
@@ -34,8 +29,6 @@ const MONOGRAMS = Object.freeze({
   siliconflow: '硅',
   zhipu: '智',
   dashscope: '阿',
-  'openai-subscription': 'O',
-  'anthropic-subscription': 'A',
 });
 
 export function monogram(item) {
@@ -43,8 +36,26 @@ export function monogram(item) {
   return MONOGRAMS[item.id] || (String(item.name || item.id || '?').trim().charAt(0) || '?').toUpperCase();
 }
 
+export function isOAuth(item) {
+  return item?.authMode === 'oauth';
+}
+
+export function oauthClassification(item) {
+  if (!isOAuth(item)) return null;
+  // Explicit unknown must not fall back to a label, marker or an older value.
+  const value = Object.hasOwn(item, 'isSubscription') ? item.isSubscription
+    : item.auth?.methods?.find(method => method.type === 'oauth')?.isSubscription;
+  return typeof value === 'boolean' ? value : null;
+}
+
 export function isSubscription(item) {
-  return Boolean(item && item.category === 'subscription');
+  return oauthClassification(item) === true;
+}
+
+export function oauthAccountLabel(item, t = defaultTranslate) {
+  const classification = oauthClassification(item);
+  return t(classification === true ? 'pm.management.accounts'
+    : classification === false ? 'pm.management.oauthAccounts' : 'pm.management.oauth');
 }
 
 export function endpointLabel(connection) {
@@ -58,14 +69,14 @@ export function endpointLabel(connection) {
   }
 }
 
-export function catalogEndpointText(item) {
-  if (isSubscription(item)) return '订阅账户 · 使用 Pi 官方登录';
+export function catalogEndpointText(item, t = defaultTranslate) {
+  if (isOAuth(item)) return `${oauthAccountLabel(item, t)} · ${t('pm.management.piLogin')}`;
   if (item.id === 'custom' || !item.connection) return '任何兼容协议的端点';
   return endpointLabel(item.connection);
 }
 
-export function catalogDescription(item) {
-  if (isSubscription(item)) return '使用已有订阅登录，由 Pi 管理账户';
+export function catalogDescription(item, t = defaultTranslate) {
+  if (isOAuth(item)) return t('pm.management.piAccount');
   if (item.id === 'custom') return '手动填写服务地址与协议';
   if (item.suggestedEnvReference) return `API Key 环境变量 ${item.suggestedEnvReference}`;
   return '本机服务，无需 API Key';
@@ -78,7 +89,9 @@ function haystack(item, authProviders) {
     item.providerId,
     item.name,
     item.category,
-    ALIASES[item.id] || '',
+    ALIASES[item.id] || ALIASES[item.providerId] || '',
+    isOAuth(item) ? 'oauth 登录 账户 account' : '',
+    isSubscription(item) ? 'subscription 订阅' : '',
     item.connection?.baseUrl || '',
     item.connection?.api || '',
     auth?.displayName || '',
@@ -96,7 +109,7 @@ export function normalizeCatalog(snapshot) {
     seen.add(raw.id);
     items.push({
       ...raw,
-      ...(isSubscription(raw) ? { auth: authProviders.find(provider => provider.providerId === raw.providerId) || null } : {}),
+      ...(isOAuth(raw) ? { auth: authProviders.find(provider => provider.providerId === raw.providerId) || null } : {}),
     });
   }
   return items;
@@ -104,7 +117,7 @@ export function normalizeCatalog(snapshot) {
 
 export function authenticateCatalog(items, snapshot) {
   const authProviders = Array.isArray(snapshot?.auth?.providers) ? snapshot.auth.providers : [];
-  return items.map(item => (isSubscription(item)
+  return items.map(item => (isOAuth(item)
     ? { ...item, auth: authProviders.find(provider => provider.providerId === item.providerId) || null }
     : item));
 }
@@ -116,48 +129,71 @@ export function filterCatalog(items, query, authProviders = []) {
 }
 
 export function groupCatalog(items) {
-  const subscription = [];
-  const apiKey = [];
-  for (const item of items) (isSubscription(item) ? subscription : apiKey).push(item);
-  return { subscription, apiKey };
+  const groups = { subscription: [], oauthAccount: [], oauth: [], apiKey: [] };
+  for (const item of items) {
+    const classification = oauthClassification(item);
+    const group = !isOAuth(item) ? 'apiKey' : classification === true ? 'subscription'
+      : classification === false ? 'oauthAccount' : 'oauth';
+    groups[group].push(item);
+  }
+  return groups;
 }
 
-/** 订阅条目是不是真的能点。
- * 任何一项不确定都按不可用处理 —— 宁可显示「待接通」，也不伪造一个登录入口。 */
-export function subscriptionAvailability(snapshot, item) {
-  if (!isSubscription(item)) return { available: false, reason: '不是订阅服务' };
+/** Only public Runtime OAuth methods prove a login capability. Stored identity,
+ * credentials, display names and subscription classification cannot grant it. */
+export function oauthAvailability(snapshot, item) {
+  if (!isOAuth(item)) return { available: false, reason: '不是 OAuth 认证方式' };
   if (item.enabled === false || item.disabledReason) {
     return { available: false, reason: subscriptionReason(item.disabledReason) };
   }
+  // Directory credential freshness may be false because an unrelated Runtime
+  // extension is unknown. Login eligibility is the target's public method;
+  // credential facts and terminal success still require their strict readback.
   const oauth = snapshot?.capabilities?.oauthLogin;
-  if (oauth === false) return { available: false, reason: '当前 Pi 版本未开放订阅登录' };
+  if (oauth === false) return { available: false, reason: '当前 Pi 版本未开放 OAuth 登录' };
   if (oauth !== true) return { available: false, reason: '正在确认 Pi 认证能力' };
-  if (snapshot?.auth?.capability?.sdkAvailable === false) {
-    return { available: false, reason: snapshot.auth.capability.reason || 'Pi 认证 SDK 不可用' };
+  if (snapshot?.auth?.sdkAvailable === false || snapshot?.auth?.capability?.sdkAvailable === false) {
+    return { available: false, reason: snapshot.auth.capability?.reason || 'Pi 认证 SDK 不可用' };
   }
-  const auth = item.auth || (Array.isArray(snapshot?.auth?.providers)
-    ? snapshot.auth.providers.find(provider => provider.providerId === item.providerId) : null);
+  const auth = Array.isArray(snapshot?.auth?.providers)
+    ? snapshot.auth.providers.find(provider => provider.providerId === item.providerId) : null;
   if (!auth) return { available: false, reason: '未找到对应的 Pi 认证供应商' };
-  if (auth.canLogin === true || auth.status === 'connected') return { available: true, reason: '' };
-  if (auth.canLogin === false) return { available: false, reason: '该订阅登录不可用' };
-  return { available: false, reason: '订阅登录状态未知' };
+  const method = auth.methods?.find(entry => entry.type === 'oauth');
+  if (!method) return { available: false, reason: 'Pi 未公开此供应商的 OAuth 方法' };
+  if (auth.canLogin === true && method.canLogin !== false) return { available: true, reason: '' };
+  return { available: false, reason: auth.canLogin === false ? '该 OAuth 登录不可用' : 'OAuth 登录能力未知' };
 }
 
 export function subscriptionReason(code) {
   switch (code) {
-    case 'oauth_unavailable': return '该订阅登录在当前 Pi 版本不可用';
-    case 'oauthLogin': return '订阅登录尚未接通';
+    case 'oauth_unavailable': return '该 OAuth 登录在当前 Pi 版本不可用';
+    case 'oauthLogin': return 'OAuth 登录尚未接通';
     case 'p2_pending': return '桌面凭据输入待接通';
     case 'discovery_transport_pending': return '自动发现尚未接通';
     default: return code ? `暂不可用（${code}）` : '暂不可用';
   }
 }
 
-export function authStatusLabel(auth) {
-  if (!auth) return '认证状态未知';
-  if (auth.status === 'connected') return '已连接';
-  if (auth.status === 'unknown') return '认证状态未知';
-  return '未连接';
+// Management's top-level and auth projection must describe the same fresh GET.
+// A source marker, connected label or legacy credentialState is identity only.
+export function authReadbackFresh(snapshot) {
+  return snapshot?.ok === true && snapshot.readbackFresh === true && snapshot.auth?.readbackFresh === true
+    && !snapshot.network && (snapshot.status === undefined || Number.isInteger(snapshot.status) && snapshot.status >= 200 && snapshot.status < 300);
+}
+
+export function oauthCredentialStored(snapshot, providerId, service = null) {
+  if (!authReadbackFresh(snapshot)) return null;
+  const target = service?.providerId === providerId ? service : snapshot.services?.find(item => item.providerId === providerId);
+  const value = target ? target.authentication?.credentialStored
+    : snapshot.auth?.providers?.find(item => item.providerId === providerId)?.credentialStored;
+  return typeof value === 'boolean' ? value : null;
+}
+
+export function authStatusLabel(auth, snapshot) {
+  const stored = oauthCredentialStored(snapshot, auth?.providerId);
+  if (stored === true) return '本机已保存';
+  if (stored === false) return '未保存本机凭据';
+  return '认证状态未知';
 }
 
 export function catalogItemByService(snapshot, service) {

@@ -106,7 +106,7 @@
 
 .pm-search-hint {
   font-size: 9.5px;
-  color: var(--ds-text-faint);
+  color: var(--ds-text-secondary);
   border: 1px solid var(--ds-border-subtle);
   border-radius: var(--radius-3xs);
   padding: 1px 4px;
@@ -185,7 +185,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.pm-service-hint { color: var(--ds-text-faint); font-size: 10px; }
+.pm-service-hint { color: var(--ds-text-secondary); font-size: 10px; }
 .pm-service-tile.is-disabled .pm-service-detail { white-space: normal; overflow: visible; color: var(--ds-warning); }
 .pm-chooser-empty, .pm-pane-empty { display: flex; flex-direction: column; gap: 5px; padding: 26px 14px; text-align: center; }
 .pm-empty-title { font-size: 12px; font-weight: 500; color: var(--ds-text-secondary); }
@@ -278,10 +278,10 @@
   border-radius: var(--radius-sm);
   background: var(--ds-tile);
 }
-.pm-oauth-status { display: flex; align-items: flex-start; gap: 9px; }
-.pm-oauth-status > svg { flex: 0 0 auto; margin-top: 2px; color: var(--ds-text-muted); }
-.pm-oauth-title { font-size: 12.5px; font-weight: 600; color: var(--ds-text-primary); }
-.pm-oauth-detail { margin-top: 3px; font-size: 11px; line-height: 1.5; color: var(--ds-text-muted); }
+.pm-oauth-panel .pm-oauth-status { display: flex; align-items: flex-start; gap: 9px; }
+.pm-oauth-panel .pm-oauth-status > svg { flex: 0 0 auto; margin-top: 2px; color: var(--ds-text-muted); }
+.pm-oauth-panel .pm-oauth-title { font-size: 12.5px; font-weight: 600; color: var(--ds-text-primary); }
+.pm-oauth-panel .pm-oauth-detail { margin-top: 3px; font-size: 11px; line-height: 1.5; color: var(--ds-text-muted); }
 .pm-oauth-panel > .pm-btn { align-self: flex-start; }
 .pm-oauth-pending { display: flex; align-items: flex-start; gap: 6px; padding-top: 8px; border-top: 1px solid var(--ds-border-subtle); font-size: 10.5px; line-height: 1.5; color: var(--ds-text-muted); }
 
@@ -325,7 +325,7 @@
   font-size: 9.5px;
   font-weight: 500;
 }
-.pm-pane-hint { margin-left: auto; font-size: 10px; color: var(--ds-text-faint); }
+.pm-pane-hint { margin-left: auto; font-size: 10px; color: var(--ds-text-secondary); }
 .pm-select-all { margin-left: auto; display: flex; align-items: center; gap: 5px; font-size: 10.5px; color: var(--ds-text-muted); cursor: pointer; }
 .pm-reorder-lock { flex-basis: 100%; font-size: 10px; color: var(--ds-text-faint); }
 .pm-pane-search { flex: 0 0 auto; height: 28px; margin: 7px 8px 0; border-radius: var(--radius-3xs); }
@@ -463,7 +463,7 @@
 }
 .pm-discovery-note > svg { flex: 0 0 auto; }
 .pm-discovery-text { flex: 1; min-width: 0; }
-.pm-discovery-note.is-unsupported { color: var(--ds-text-faint); }
+.pm-discovery-note.is-unsupported { color: var(--ds-text-secondary); }
 .pm-discovery-note.is-error { color: var(--ui-danger); }
 .pm-discovery-note.is-busy svg { animation: pm-spin 1s linear infinite; }
 .pm-refresh-models { flex: 0 0 auto; height: 24px; padding: 0 7px; font-size: 10.5px; }
@@ -553,16 +553,6 @@
   animation: pm-spin .8s linear infinite;
 }
 @keyframes pm-spin { to { transform: rotate(360deg); } }
-
-/* ---------- 认证视图 ---------- */
-
-.pm-auth-view { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
-.pm-auth-intro { display: flex; align-items: flex-start; gap: 8px; padding: 10px; border-radius: var(--radius-2xs); background: var(--ds-tile); }
-.pm-auth-intro > svg { flex: 0 0 auto; margin-top: 2px; color: var(--ds-text-muted); }
-.pm-auth-title { font-size: 12.5px; font-weight: 600; color: var(--ds-text-primary); }
-.pm-auth-sub { margin-top: 3px; font-size: 11px; line-height: 1.5; color: var(--ds-text-muted); }
-.pm-auth-mount { min-height: 0; overflow: auto; }
-.pm-auth-mount .auth-content { padding-bottom: 8px; }
 
 /* ---------- 设置页服务列表 ---------- */
 
@@ -727,4 +717,46 @@
 
 @media (prefers-reduced-motion: reduce) {
   .pm-dialog-card *, .pm-dialog-card *::before, .pm-dialog-card *::after { animation-duration: .001ms !important; transition-duration: .001ms !important; }
+}
+
+/* Compact native subscription account surface; modal primitives still own focus,
+   Escape/backdrop and restoration. No provider model/editor fields are invented. */
+#modal .modal-card.pm-account-dialog {
+  display: flex;
+  flex-direction: column;
+  width: min(600px, calc(100vw - 32px));
+  max-width: none;
+  max-height: min(86vh, 680px);
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--ds-border-strong);
+  border-radius: var(--radius-lg-plus);
+  background: var(--ds-bg-tertiary);
+  color: var(--ds-text-primary);
+  box-shadow: var(--ds-shadow-dialog);
+}
+.pm-account-head { flex: none; padding: 20px 22px 10px; }
+.pm-account-head .pm-dialog-title { white-space: normal; overflow-wrap: anywhere; font-size: var(--text-lg); }
+.pm-account-body { min-height: 0; overflow: auto; padding: 0 22px 16px; scrollbar-gutter: stable; }
+.pm-account-facts { display: grid; gap: 8px; margin: 0 0 16px; }
+.pm-account-facts p, .pm-account-note { margin: 0; color: var(--ds-text-muted); font-size: var(--text-sm); line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
+.pm-account-identity { color: var(--ds-text-secondary) !important; font-weight: var(--font-weight-medium); }
+.pm-account-credential { color: var(--ds-text-primary) !important; }
+.pm-account-models { display: grid; gap: 5px; max-height: 132px; overflow: auto; margin: 0; padding: 0 0 0 20px; color: var(--ds-text-secondary); font-size: var(--text-sm); }
+.pm-account-models li { overflow-wrap: anywhere; }
+.pm-account-enabled { display: flex; align-items: center; gap: 9px; margin: 14px 0; color: var(--ds-text-primary); font-size: var(--text-sm); }
+.pm-account-enabled input { flex: none; }
+.pm-account-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.pm-account-status { margin-top: 12px; padding: 10px 12px; border-radius: var(--radius-sm); background: var(--ds-tile); color: var(--ds-text-secondary); font-size: var(--text-sm); line-height: var(--leading-relaxed); overflow-wrap: anywhere; }
+.pm-account-status.is-error { background: var(--ds-error-surface); color: var(--ds-error); }
+.pm-account-status.is-success { background: var(--ui-success-surface); color: var(--ui-success); }
+.pm-account-actions { display: flex; flex: none; justify-content: flex-end; gap: 8px; padding: 12px 22px 18px; border-top: 1px solid var(--ds-border-subtle); }
+.pm-account-actions .pm-primary { min-width: 96px; }
+.pm-current-model-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--ds-border-subtle); border-radius: var(--radius-sm); background: var(--ds-tile); }
+.pm-current-model-warning p { flex: 1 1 100%; margin: 0; color: var(--ds-text-secondary); font-size: var(--text-sm); line-height: var(--leading-relaxed); }
+@media (max-width: 560px) {
+  #modal .modal-card.pm-account-dialog { width: calc(100vw - 16px); max-height: calc(100dvh - 24px); border-radius: var(--radius-md); }
+  .pm-account-head { padding: 16px 16px 8px; }
+  .pm-account-body { padding: 0 16px 14px; }
+  .pm-account-actions { padding: 10px 16px 14px; }
 }

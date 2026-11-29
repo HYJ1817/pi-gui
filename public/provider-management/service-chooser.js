@@ -1,7 +1,5 @@
-/* 服务选择器：订阅组在前，API Key 组在后；自定义端点固定在 API Key 组首位。
- *
- * 没有网络、没有假登录。订阅卡能不能点只看 snapshot.auth / capabilities，
- * 不确定一律 disabled 并写明原因。 */
+/* 服务选择器：真实 Runtime OAuth 方式在前，API Key 组在后。
+ * 订阅分类只用于呈现；未知分类保持中性，登录能力不确定则禁用。 */
 
 import {
   authenticateCatalog,
@@ -9,19 +7,23 @@ import {
   catalogEndpointText,
   filterCatalog,
   groupCatalog,
+  isOAuth,
   isSubscription,
   monogram,
   normalizeCatalog,
-  subscriptionAvailability,
+  oauthAvailability,
+  oauthCredentialStored,
 } from './catalog.js';
 import { h, icon, isComposing } from './dom.js';
+import { t as defaultTranslate } from '../provider-auth-copy.js';
 
-function tile(item, snapshot, { selectedId, onPick, onUnavailable }) {
+function tile(item, snapshot, { selectedId, onPick, onUnavailable, t }) {
+  const oauth = isOAuth(item);
   const subscription = isSubscription(item);
-  const availability = subscription
-    ? subscriptionAvailability(snapshot, item)
+  const availability = oauth
+    ? oauthAvailability(snapshot, item)
     : { available: true, reason: '' };
-  const connected = subscription && item.auth?.status === 'connected';
+  const connected = oauth && oauthCredentialStored(snapshot, item.providerId) === true;
   const button = h('button', {
     type: 'button',
     class: `pm-service-tile${selectedId === item.id ? ' is-selected' : ''}${availability.available ? '' : ' is-disabled'}`,
@@ -29,17 +31,17 @@ function tile(item, snapshot, { selectedId, onPick, onUnavailable }) {
     'data-service-category': item.category || 'api-key',
     'aria-current': selectedId === item.id ? 'true' : 'false',
     'aria-disabled': availability.available ? 'false' : 'true',
-    title: availability.available ? `${item.name} · ${catalogEndpointText(item)}` : `${item.name} · ${availability.reason}`,
+    title: availability.available ? `${item.name} · ${catalogEndpointText(item, t)}` : `${item.name} · ${availability.reason}`,
   },
   h('span', { class: `pm-service-monogram${subscription ? ' is-subscription' : ''}`, 'aria-hidden': 'true', text: monogram(item) }),
   h('span', { class: 'pm-service-copy' },
     h('span', { class: 'pm-service-name-row' },
       h('span', { class: 'pm-service-name', text: item.name || item.id }),
-      connected ? h('span', { class: 'pm-service-connected', text: '已连接' }) : null,
+      connected ? h('span', { class: 'pm-service-connected', text: t('pm.management.storedBadge') }) : null,
       !availability.available && item.disabledReason ? h('span', { class: 'pm-service-soon', text: '待接通' }) : null,
     ),
-    h('span', { class: 'pm-service-detail', text: availability.available ? catalogEndpointText(item) : availability.reason }),
-    availability.available && !subscription ? h('span', { class: 'pm-service-hint', text: catalogDescription(item) }) : null,
+    h('span', { class: 'pm-service-detail', text: availability.available ? catalogEndpointText(item, t) : availability.reason }),
+    availability.available && !oauth ? h('span', { class: 'pm-service-hint', text: catalogDescription(item, t) }) : null,
   ));
   button.addEventListener('click', () => {
     if (!availability.available) {
@@ -47,12 +49,6 @@ function tile(item, snapshot, { selectedId, onPick, onUnavailable }) {
       return;
     }
     onPick(item);
-  });
-  button.addEventListener('keydown', event => {
-    if (event.key === 'Enter' || event.key === ' ') {
-      event.preventDefault();
-      button.click();
-    }
   });
   return button;
 }
@@ -73,6 +69,7 @@ export function renderServiceChooser({
   onPick = () => {},
   onUnavailable = () => {},
   initialQuery = '',
+  t = defaultTranslate,
 } = {}) {
   const root = h('div', { class: 'pm-chooser' });
   const searchWrap = h('div', { class: 'pm-search ds-search-field ds-search-control' },
@@ -80,12 +77,12 @@ export function renderServiceChooser({
     h('input', {
       class: 'pm-search-input pm-chooser-search',
       type: 'search',
-      placeholder: '搜索服务、模型或网址…',
-      'aria-label': '搜索服务',
+      placeholder: t('pm.management.search'),
+      'aria-label': t('pm.management.searchLabel'),
       autocomplete: 'off',
       spellcheck: 'false',
     }),
-    h('span', { class: 'pm-search-hint', 'aria-hidden': 'true', text: '方向键选择' }),
+    h('span', { class: 'pm-search-hint', 'aria-hidden': 'true', text: t('pm.management.keyboardHint') }),
   );
   const input = searchWrap.querySelector('input');
   const body = h('div', { class: 'pm-chooser-body' });
@@ -164,22 +161,23 @@ export function renderServiceChooser({
     status.hidden = true;
     if (!visible.length) {
       body.appendChild(h('div', { class: 'pm-chooser-empty' },
-        h('div', { class: 'pm-empty-title', text: '没有匹配的服务' }),
-        h('div', { class: 'pm-empty-text', text: '换一个名称、别名或网址试试。' }),
+        h('div', { class: 'pm-empty-title', text: t('pm.management.emptySearch') }),
+        h('div', { class: 'pm-empty-text', text: t('pm.management.emptyHint') }),
       ));
       return;
     }
-    if (groups.subscription.length) {
-      const group = h('section', { class: 'pm-chooser-group', 'aria-label': '订阅账户' },
-        h('h3', { class: 'pm-chooser-group-title', text: '订阅账户' }),
-        tileGrid(groups.subscription, snapshot, { selectedId: currentSelected, onPick, onUnavailable: notifyUnavailable }),
-      );
-      body.appendChild(group);
+    for (const [key, label] of [['subscription', 'accounts'], ['oauthAccount', 'oauthAccounts'], ['oauth', 'oauth']]) {
+      if (!groups[key].length) continue;
+      const title = t(`pm.management.${label}`);
+      body.appendChild(h('section', { class: 'pm-chooser-group', 'data-oauth-group': key, 'aria-label': title },
+        h('h3', { class: 'pm-chooser-group-title', text: title }),
+        tileGrid(groups[key], snapshot, { selectedId: currentSelected, onPick, onUnavailable: notifyUnavailable, t }),
+      ));
     }
     if (groups.apiKey.length) {
       const group = h('section', { class: 'pm-chooser-group', 'aria-label': 'API Key' },
-        h('h3', { class: 'pm-chooser-group-title', text: 'API Key 与本地服务' }),
-        tileGrid(groups.apiKey, snapshot, { selectedId: currentSelected, onPick, onUnavailable: notifyUnavailable }),
+        h('h3', { class: 'pm-chooser-group-title', text: t('pm.management.services') }),
+        tileGrid(groups.apiKey, snapshot, { selectedId: currentSelected, onPick, onUnavailable: notifyUnavailable, t }),
       );
       body.appendChild(group);
     }

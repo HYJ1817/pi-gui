@@ -23,16 +23,20 @@ import {
 import { PROVIDER_CATALOG, isEnvReference, providerManagementCapabilities } from './provider-management/contract.js';
 import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
-import { mountProviderAuth } from './provider-auth.js';
+import { t as defaultTranslate } from './provider-auth-copy.js';
+import { openProviderOAuthLogin } from './provider-management/oauth-login.js';
+import { openProviderAccountDialog } from './provider-management/oauth-account-dialog.js';
 import { openProviderDialog } from './provider-management/dialog.js';
 import {
   credentialSourceLabel,
   endpointLabel,
   monogram,
+  authReadbackFresh,
+  oauthAccountLabel,
+  oauthCredentialStored,
   serviceDisplayName,
   serviceModelCount,
   serviceSelectable,
-  subscriptionAvailability,
 } from './provider-management/catalog.js';
 import { draftFromService, newRequestId, toDraftPayload } from './provider-management/state.js';
 import { connectionTestSupported, discoveryUnavailableReason } from './provider-management/discovery.js';
@@ -131,6 +135,81 @@ let lastSaveNotice = null;
 // 每次打开/关闭供应商设置页都换一代。旧页面的核验回调只能丢弃自己的结果，
 // 不能改写新页面的横幅、状态条或全局 syncController。
 let providersPageEpoch = 0;
+let providerTranslate = defaultTranslate;
+let chooseCurrentModel = null;
+let dismissProvidersSurface = () => {};
+let authFeedbackSerial = 0;
+
+function authCallbacks() {
+  const pageEpoch = providersPageEpoch;
+  const t = providerTranslate;
+  return {
+    t,
+    onOpenAccount: target => openAccount(target),
+    onAuthReadback: async result => {
+      if (providersPageEpoch !== pageEpoch) return;
+      // Every terminal result refreshes facts, but cancellation, errors and
+      // uncertain readback must never become an authentication success notice.
+      const feedback = ++authFeedbackSerial;
+      const confirmed = result.readbackFresh === true && result.snapshot?.readbackFresh === true;
+      if (result.operation === 'logout') {
+        lastSaveNotice = { text: t('pm.account.logoutUnconfirmed'), tone: 'info' };
+        pageStatus(lastSaveNotice.text, lastSaveNotice.tone);
+        const fresh = await refreshManagement();
+        if (providersPageEpoch !== pageEpoch || feedback !== authFeedbackSerial) return;
+        const absent = confirmed && authReadbackFresh(fresh)
+          && result.snapshot.providers?.find(item => item.providerId === result.providerId)?.credentialStored === false
+          && oauthCredentialStored(fresh, result.providerId) === false;
+        const state = result.state === 'success' ? (absent ? 'success' : 'unconfirmed')
+          : confirmed && authReadbackFresh(fresh) ? result.state : 'unconfirmed';
+        lastSaveNotice = { text: t(`pm.account.${state === 'success' ? 'logoutSuccess'
+          : state === 'cancelled' ? 'logoutCancelled' : state === 'failed' ? 'logoutFailed' : 'logoutUnconfirmed'}`),
+        tone: state === 'success' ? 'success' : 'info' };
+        pageStatus(lastSaveNotice.text, lastSaveNotice.tone);
+        return;
+      } else if (result.state !== 'success' || !confirmed) {
+        lastSaveNotice = { text: t(`pm.oauth.${['cancelled', 'failed'].includes(result.state) ? result.state : 'unconfirmed'}`), tone: 'info' };
+      }
+      const syncState = result.snapshot?.sync?.state;
+      if (['pending', 'syncing', 'error'].includes(syncState)) {
+        const text = t(`pm.oauth.${syncState === 'error' ? 'syncFailed' : 'syncPending'}`);
+        lastSaveNotice = { text: [lastSaveNotice?.text, text].filter(Boolean).join(' '), tone: 'info' };
+      }
+      return refreshManagement();
+    },
+    onAuthenticated: result => {
+      if (providersPageEpoch !== pageEpoch || result.operation !== 'login' || result.state !== 'success'
+        || result.readbackFresh !== true || result.snapshot?.readbackFresh !== true
+        || result.snapshot.providers?.find(item => item.providerId === result.providerId)?.credentialStored !== true) return;
+      authFeedbackSerial += 1;
+      const pending = ['pending', 'syncing', 'error'].includes(result.snapshot?.sync?.state);
+      lastSaveNotice = { text: t('pm.management.loginSaved') + (pending ? ` ${t(result.snapshot.sync.state === 'error' ? 'pm.oauth.syncFailed' : 'pm.oauth.syncPending')}` : ''),
+        tone: pending ? 'info' : 'success' };
+      pageStatus(lastSaveNotice.text, lastSaveNotice.tone);
+    },
+  };
+}
+
+function currentModelWarning(snapshot, onChooseModel = null) {
+  const model = S.state?.model;
+  const providerId = model?.providerId || model?.provider;
+  const modelId = model?.modelId || model?.id;
+  if (!providerId || !modelId) return null;
+  const service = snapshot?.services?.find(item => item.providerId === providerId);
+  const auth = snapshot?.auth?.providers?.find(item => item.providerId === providerId);
+  const stored = oauthCredentialStored(snapshot, providerId, service);
+  const oauth = service?.authMode === 'oauth' || auth?.authType === 'oauth'
+    || auth?.methods?.some(method => method.type === 'oauth');
+  if (!oauth) return null;
+  const listed = service?.models?.some(item => item.modelId === modelId);
+  if (stored === true && listed) return null;
+  const unknown = stored === null;
+  const t = providerTranslate;
+  return h('div', { class: 'pm-current-model-warning', role: 'status', 'data-current-model-status': unknown ? 'unknown' : 'missing' },
+    h('p', { text: `${providerId}/${modelId} · ${t(unknown ? 'pm.management.currentUnknown' : 'pm.management.currentMissing')}` }),
+    button(t('pm.management.refresh'), 'pm-btn-small', () => refreshManagement()),
+    chooseCurrentModel && onChooseModel ? button(t('pm.management.chooseModel'), 'pm-btn-small', onChooseModel) : null);
+}
 
 /* 只有「明确未启用」才允许旧接口写入。
  * 后端关闭管理接口时回 422 {code:'unsupported'}；404/405/400 也属于同一类
@@ -492,17 +571,31 @@ async function verifySync() {
 function serviceBadges(service) {
   const badges = [];
   if (service.enabled === false) badges.push({ text: '已停用', tone: 'muted' });
-  if (service.authMode === 'oauth') badges.push({ text: '订阅账户', tone: 'info' });
+  if (service.authMode === 'oauth') {
+    const auth = managementSnapshot?.auth?.providers?.find(item => item.providerId === service.providerId);
+    badges.push({ text: oauthAccountLabel({ authMode: 'oauth', auth }, providerTranslate), tone: 'info' });
+  }
   if (service.credentialState?.source === 'env') badges.push({ text: '环境变量', tone: '' });
   if (service.credentialState?.source === 'pi-credential') badges.push({ text: 'Pi 凭据', tone: '' });
-  if (service.credentialState?.state === 'none') badges.push({ text: '无凭据', tone: 'muted' });
+  if (service.authMode === 'oauth') {
+    if (oauthCredentialStored(managementSnapshot, service.providerId, service) === null) {
+      badges.push({ text: providerTranslate('pm.management.authUnknown'), tone: 'warning' });
+    }
+  } else if (service.credentialState?.state === 'none') badges.push({ text: '无凭据', tone: 'muted' });
   if (service.readOnly) badges.push({ text: '只读', tone: 'muted' });
   if (service.compatibility === 'unsupported') badges.push({ text: '兼容性未知', tone: 'warning' });
   return badges;
 }
 
 function serviceMeta(service) {
-  const endpoint = endpointLabel(service.connection) || '订阅账户';
+  if (service.authMode === 'oauth') {
+    const stored = oauthCredentialStored(managementSnapshot, service.providerId, service);
+    const identity = providerTranslate(`pm.account.${stored === true ? 'stored' : stored === false ? 'notStored' : 'unknown'}`);
+    const count = service.models?.length || 0;
+    const modelText = providerTranslate(count ? 'pm.management.modelCount' : 'pm.management.noModels', { count });
+    return `${identity} · ${modelText} · ${providerTranslate('pm.account.remoteUnknown')}`;
+  }
+  const endpoint = endpointLabel(service.connection) || '未配置连接';
   const count = service.selectedModelIds === null
     ? `${service.models?.length || 0} 个已配置模型 · 继承`
     : `${serviceModelCount(service)} 个已选模型`;
@@ -539,7 +632,9 @@ function serviceMenu(service, { onEdit, onClone, onToggle, onDelete, onAuth, onT
       disabled: service.readOnly,
       reason: service.readOnly ? '只读服务不能停用或启用' : '',
     }),
-    item('删除', onDelete, { danger: true, disabled: service.readOnly, reason: service.readOnly ? '只读服务不能删除' : '' }),
+    item('删除', onDelete, { danger: true, disabled: service.readOnly || (service.authMode === 'oauth' && service.connection === null),
+      reason: service.readOnly ? '只读服务不能删除' : service.authMode === 'oauth' && service.connection === null
+        ? '此原生账户没有可删除的服务配置；请在管理账户中退出登录。停用只隐藏 GUI 候选，不会删除凭据。' : '' }),
   );
   return menu;
 }
@@ -600,7 +695,7 @@ function openMenu(row, menu, trigger) {
 async function refreshManagement() {
   const run = loadProviders(panels.providers || document.querySelector('.providers'));
   managementRefresh = run;
-  try { await run; } finally { if (managementRefresh === run) managementRefresh = null; }
+  try { return await run; } finally { if (managementRefresh === run) managementRefresh = null; }
 }
 
 async function settleManagement() {
@@ -719,20 +814,42 @@ function refocusAfterClose(target = {}) {
   };
 }
 
+async function openAccount(service) {
+  if (managementRefresh) await settleManagement();
+  if (!managementSnapshot) return;
+  const target = latestService(service);
+  if (target.authMode !== 'oauth') return openEdit(target);
+  openProviderAccountDialog({ service: target, snapshot: managementSnapshot, t: providerTranslate,
+    onReadback: authCallbacks().onAuthReadback,
+    onLogin: account => {
+      const hooks = authCallbacks();
+      openProviderOAuthLogin({ providerId: account.providerId, providerName: account.displayName || account.providerId,
+        t: providerTranslate, onReadback: hooks.onAuthReadback, onAuthenticated: hooks.onAuthenticated });
+    },
+    onEditConfiguration: account => openProviderDialog({ present: openModal, snapshot: managementSnapshot, mode: 'edit-configuration', service: account,
+      t: providerTranslate, ...authCallbacks(), onSaved: result => { lastSaveNotice = saveNoticeFor(result); refreshManagement(); },
+      onClosed: refocusAfterClose({ serviceId: account.serviceId }) }),
+    onSaved: result => {
+      lastSaveNotice = target.connection === null
+        ? { text: providerTranslate('pm.account.saved'), tone: 'success' } : saveNoticeFor(result);
+      refreshManagement();
+    },
+    onClosed: refocusAfterClose({ serviceId: target.serviceId }),
+  });
+}
+
 async function openEdit(service, { intent = null } = {}) {
   if (managementRefresh) await settleManagement();
   if (!managementSnapshot) return;
   service = latestService(service);
-  if (service.authMode === 'oauth') {
-    openProviderDialog({ present: openModal, snapshot: managementSnapshot, mode: 'auth', service, onSaved: refreshManagement, onClosed: refocusAfterClose({ serviceId: service.serviceId }) });
-    return;
-  }
+  if (service.authMode === 'oauth') return openAccount(service);
   openProviderDialog({
     present: openModal,
     snapshot: managementSnapshot,
     mode: 'edit',
     service,
     intent,
+    ...authCallbacks(),
     onSaved: result => {
       lastSaveNotice = saveNoticeFor(result);
       refreshManagement();
@@ -809,13 +926,12 @@ async function openLegacyEdit(name) {
 }
 
 function managementRow(service) {
-  const editable = serviceSelectable(service) && service.authMode !== 'oauth';
   const row = h('div', {
     class: `prov pm-service-row${service.enabled === false ? ' is-disabled' : ''}${service.readOnly ? ' is-readonly' : ''}`,
     'data-service-id': service.serviceId,
     role: 'button',
     tabindex: '0',
-    'aria-label': `编辑服务 ${serviceDisplayName(service, managementSnapshot)}`,
+    'aria-label': `${service.authMode === 'oauth' ? '管理账户' : '编辑服务'} ${serviceDisplayName(service, managementSnapshot)}`,
   });
   const canTest = connectionTestSupported(managementSnapshot) && service.authMode !== 'oauth';
   const menu = serviceMenu(service, {
@@ -823,7 +939,7 @@ function managementRow(service) {
     onClone: () => openClone(service),
     onToggle: () => toggleService(service),
     onDelete: () => removeService(service),
-    onAuth: () => openProviderDialog({ present: openModal, snapshot: managementSnapshot, mode: 'auth', service, onSaved: refreshManagement, onClosed: refocusAfterClose({ serviceId: service.serviceId }) }),
+    onAuth: () => openAccount(service),
     onTest: () => openEdit(service, { intent: 'test' }),
     canTest,
     testReason: service.authMode === 'oauth'
@@ -987,6 +1103,7 @@ async function loadProvidersNow(container) {
     providerError = '';
   }
   renderProviders(container || panels.providers || document.querySelector('.providers'));
+  return managementSnapshot;
 }
 
 export function renderProviders(box) {
@@ -1024,6 +1141,11 @@ export function renderProviders(box) {
   // 同步事实来自 P3-C 协调器；这里只展示与手动触发只读核验，不重启任何 Runtime。
   const banner = syncBanner(managementSnapshot);
   if (banner) target.appendChild(banner);
+  const currentWarning = currentModelWarning(managementSnapshot, () => {
+    dismissProvidersSurface();
+    chooseCurrentModel?.();
+  });
+  if (currentWarning) target.appendChild(currentWarning);
   if (!services.length) target.appendChild(emptyCard());
   else for (const service of services) target.appendChild(managementRow(service));
   if (lastSaveNotice) pageStatus(lastSaveNotice.text, lastSaveNotice.tone);
@@ -1045,11 +1167,16 @@ export function setProvidersData(data) {
   renderProviders(panels.providers || (typeof document !== 'undefined' ? document.querySelector('.providers') : null));
 }
 
-export function openProvidersPanel({ present = openModal } = {}) {
+export function setProviderModelPicker(handler) { chooseCurrentModel = typeof handler === 'function' ? handler : null; }
+
+export function openProvidersPanel({ present = openModal, t = defaultTranslate, chooseModel = chooseCurrentModel } = {}) {
+  providerTranslate = typeof t === 'function' ? t : defaultTranslate;
+  chooseCurrentModel = typeof chooseModel === 'function' ? chooseModel : null;
   let ownedBox = null;
   const pageEpoch = ++providersPageEpoch;
   lastSaveNotice = null;
   present((card, close) => {
+    dismissProvidersSurface = close;
     card.classList.add('wide', 'prov-settings-page', 'pm-settings-page');
 
     const topHeader = document.createElement('div');
@@ -1058,7 +1185,7 @@ export function openProvidersPanel({ present = openModal } = {}) {
     const titleCol = document.createElement('div');
     const hTitle = document.createElement('h3');
     hTitle.className = 'settings-page-title';
-    hTitle.textContent = '模型配置';
+    hTitle.textContent = providerTranslate('pm.management.title');
     const subLabel = document.createElement('div');
     subLabel.className = 'ds-settings-group-header';
     subLabel.style.marginTop = '14px';
@@ -1071,7 +1198,7 @@ export function openProvidersPanel({ present = openModal } = {}) {
       type: 'button',
       class: 'btn primary prov-btn-main',
       on: { click: () => openAddProvider() },
-    }, '+ 添加服务');
+    }, `+ ${providerTranslate('pm.management.add')}`);
     actionCol.append(addTopBtn);
     topHeader.append(titleCol, actionCol);
     card.appendChild(topHeader);
@@ -1162,6 +1289,7 @@ export async function openAddProvider({ present = openModal, snapshot = null } =
         mode: 'create',
         legacy: true,
         api: createLegacyProviderApi(),
+        ...authCallbacks(),
         onSaved: () => {
           pageStatus('服务已保存；重载 pi 配置后生效。', 'info');
           refreshManagement();
@@ -1183,6 +1311,7 @@ export async function openAddProvider({ present = openModal, snapshot = null } =
     present,
     snapshot: active,
     mode: 'create',
+    ...authCallbacks(),
     onSaved: result => {
       lastSaveNotice = saveNoticeFor(result);
       refreshManagement();
@@ -1191,25 +1320,9 @@ export async function openAddProvider({ present = openModal, snapshot = null } =
   });
 }
 
-export function openProviderAuthPanel({ present = openModal } = {}) {
-  let dispose = () => {};
-  present((card, close) => {
-    card.classList.add('wide');
-    const heading = document.createElement('h3');
-    heading.textContent = '供应商与认证';
-    const auth = document.createElement('div');
-    auth.className = 'provider-auth';
-    const actions = document.createElement('div');
-    actions.className = 'modal-actions';
-    const done = document.createElement('button');
-    done.className = 'btn';
-    done.textContent = '关闭';
-    done.onclick = close;
-    actions.appendChild(done);
-    card.append(heading, auth, actions);
-    dispose = mountProviderAuth(auth, () => loadProviders());
-  }, () => dispose());
-}
+// Compatibility export for old callers. The old auth page now lands on the
+// single provider-management surface; it never mounts the generic auth catalog.
+export function openProviderAuthPanel(options = {}) { return openProvidersPanel(options); }
 
 export async function removeProvider(name) {
   // 确认不可由调用方跳过：兼容模式删除必须始终经过用户明确同意。

@@ -1,4 +1,4 @@
-import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, isProviderId, isRecord, providerFailure, validateConnection, validateModelValues } from '../public/provider-management/contract.js';
+import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, isNativeOAuthMetadataDraft, isProviderId, isRecord, providerFailure, validateConnection, validateModelValues } from '../public/provider-management/contract.js';
 
 export const own = (record, key) => record && Object.hasOwn(record, key) ? record[key] : undefined;
 const presetTargets = new Map(PROVIDER_CATALOG.filter(item => item.connection).map(item => [item.id, item.connection]));
@@ -171,7 +171,7 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
   const previousMeta = own(metadata.services, id);
   // A compatibility grant for a credential-free HTTP directory is not an
   // authorization to publish an env key for Pi's later inference requests.
-  if (draft?.connection?.baseUrl.startsWith('http:') && (request.credentialAction?.type === 'env' || draft.piRegistrationReference)) {
+  if (draft?.connection?.baseUrl?.startsWith('http:') && (request.credentialAction?.type === 'env' || draft.piRegistrationReference)) {
     providerFailure('credential_target_conflict');
   }
   const exists = previous !== undefined || previousMeta !== undefined;
@@ -181,16 +181,41 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
   } else if (request.action === 'disable' || request.action === 'enable') {
     /* P6：enable 与 disable 对称——OAuth/订阅服务没有可写端点草稿，停用后必须
      * 有恢复入口；两者都只改 GUI 元数据，不触碰 Pi 配置与认证。 */
-    if (!exists) providerFailure('not_found');
-    metadata.services[id] = { ...previousMeta, providerId: id, enabled: request.action === 'enable' };
+    const nativeOnly = previous === undefined && credential?.present === true && credential.type === 'oauth';
+    if (!exists && !nativeOnly) providerFailure('not_found');
+    metadata.services[id] = { ...previousMeta, providerId: id, ...(nativeOnly ? { source: 'native-oauth' } : {}), enabled: request.action === 'enable' };
+    // No Pi provider definition changes for a native account. An existing
+    // marker is only a UI hint and cannot substitute for fresh OAuth proof.
+    if (nativeOnly) return { ok: true, serviceId: id, saved: true, credentialSaved: null, credentialState: 'none', operationId: null,
+      sync: { state: 'idle', reason: null } };
     metadata.syncRequired = true;
   } else {
     const cloning = request.action === 'clone';
-    if (request.action === 'update' && (!exists || id !== request.serviceId)) providerFailure('not_found');
-    if (request.action !== 'update' && exists) providerFailure('provider_exists');
     if (previous !== undefined && !isRecord(previous)) providerFailure('config_invalid');
     const action = request.credentialAction?.type ?? 'keep';
     if (cloning && (action !== 'keep' || draft.authMode !== 'none' || draft.piRegistrationReference)) providerFailure('invalid_request', 'credentialAction');
+
+    /* A Pi-native OAuth account has no models.json endpoint to edit. The only
+     * supported management mutation is GUI metadata (name, enabled state and
+     * model selection/order). Require the worker's non-secret inspection to
+     * prove the exact OAuth slot; never turn this draft into a fake provider.
+     * This check intentionally precedes the config/metadata existence check:
+     * a freshly discovered native account may have no GUI metadata row yet. */
+    const nativeMetadataOnly = request.action === 'update' && isNativeOAuthMetadataDraft(draft) && action === 'keep';
+    if (nativeMetadataOnly) {
+      if (id !== request.serviceId) providerFailure('not_found');
+      if (credential?.present !== true || credential.type !== 'oauth') providerFailure('credential_conflict');
+      metadata.services[id] = { ...previousMeta, providerId: id, source: 'native-oauth', displayName: draft.displayName,
+        ...(draft.catalogId ? { catalogId: draft.catalogId } : {}), enabled: draft.enabled,
+        selectedModelIds: draft.selectedModelIds, modelOrder: draft.modelOrder,
+        kind: previousMeta?.kind ?? (credential.builtIn === true ? 'builtin' : 'custom') };
+      return { ok: true, serviceId: id, saved: true, credentialSaved: null, credentialState: 'none', operationId: null,
+        sync: { state: 'idle', reason: null } };
+    }
+
+    if (request.action === 'update' && (!exists || id !== request.serviceId)) providerFailure('not_found');
+    if (request.action !== 'update' && exists) providerFailure('provider_exists');
+
     const service = { ...previousMeta, providerId: id, displayName: draft.displayName,
       ...(draft.catalogId ? { catalogId: draft.catalogId } : {}), enabled: draft.enabled,
       selectedModelIds: draft.selectedModelIds, modelOrder: draft.modelOrder, kind: builtin ? 'builtin' : 'custom' };

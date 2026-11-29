@@ -148,7 +148,67 @@ async function main() {
   modelGate = null;
   await sync.retry();
   check('explicit retry can confirm the current stable native instance', () => { assert.equal(sync.snapshot().state, 'applied'); assert.equal(sync.oauthSnapshot().state, 'synced'); });
+  await readOnlyVersionCases(createProviderConfigSync);
   console.log(`\n${passed}/${passed} 通过`);
+}
+
+async function readOnlyVersionCases(createProviderConfigSync) {
+  const state = { sessionId: 'fixture', sessionFile: 'fixture-only.jsonl', model: { provider: 'fixture', id: 'model' },
+    thinkingLevel: 'low', isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
+  function world(version = '1.6.0', transform = (_type, data) => data) {
+    const calls = []; let busy = false, owner = true, epoch = 1, native = 'credential-before';
+    const source = () => ({ revision: 'fixture-revision', native, required: true, expected: [], removed: [] });
+    let targets;
+    const sync = createProviderConfigSync({ store: { readSyncEvidence: source }, targets: () => targets });
+    const launch = sync.capture({ identity: 'fixture-install', agent: 'pi', version });
+    const target = { id: 'session-a', kind: 'runtime', get key() { return 'epoch-' + epoch; }, launch,
+      ready: true, busy: () => busy, current: () => owner, session: async () => 'fixture-file-witness',
+      request: async type => {
+        calls.push(type);
+        assert.ok(['get_state', 'get_available_models', 'get_available_thinking_levels'].includes(type), 'no mutation/restart RPC');
+        return transform(type, type === 'get_state' ? structuredClone(state) : type === 'get_available_models'
+          ? { models: [{ provider: 'fixture', id: 'model' }] } : { levels: ['off', 'low'] });
+      } };
+    targets = [target];
+    return { sync, calls, target, source, setBusy: value => { busy = value; }, replaceOwner: () => { owner = false; },
+      bumpEpoch: () => { epoch++; }, mutateCredential: () => { native = 'credential-after'; }, setTargets: value => { targets = value; } };
+  }
+  for (const version of ['1.5.0', '1.6.0']) {
+    const f = world(version); await f.sync.retry();
+    check('explicit read-only Runtime contract is supported: ' + version, () => { assert.equal(f.sync.snapshot().state, 'applied');
+      assert.deepEqual(f.calls, ['get_state', 'get_available_models', 'get_available_thinking_levels', 'get_state']); });
+  }
+  for (const version of ['1.6.1', '1.6.0-beta.1', '2.0.0', null]) {
+    const f = world(version); await f.sync.retry();
+    check('unreviewed read-only Runtime version remains pending: ' + version, () => { assert.equal(f.target.launch, null); assert.equal(f.sync.snapshot().state, 'pending'); assert.deepEqual(f.calls, []); });
+  }
+  for (const [label, type, malformed] of [
+    ['model directory', 'get_available_models', { models: [{}] }],
+    ['thinking levels', 'get_available_thinking_levels', { levels: [1] }],
+    ['native error', 'get_available_models', { __error: 'sensitive-fixture' }],
+  ]) {
+    const f = world('1.6.0', (command, data) => command === type ? malformed : data); await f.sync.retry();
+    check('Pi 1.6 malformed ' + label + ' cannot report applied', () => { assert.equal(f.sync.snapshot().state, 'error'); assert.ok(!JSON.stringify(f.sync.snapshot()).includes('sensitive-fixture')); });
+  }
+  {
+    const f = world(); f.setBusy(true); await f.sync.retry();
+    check('Pi 1.6 busy session receives zero background commands', () => { assert.deepEqual(f.calls, []); assert.equal(f.sync.snapshot().state, 'pending'); });
+  }
+  for (const change of ['owner', 'epoch', 'credential']) {
+    const gate = Promise.withResolvers(), entered = Promise.withResolvers();
+    const f = world('1.6.0', async (type, data) => { if (type === 'get_available_models') { entered.resolve(); await gate.promise; } return data; });
+    const pending = f.sync.retry(); await entered.promise;
+    if (change === 'owner') f.replaceOwner(); else if (change === 'epoch') f.bumpEpoch(); else f.mutateCredential();
+    gate.resolve(); await pending;
+    check('Pi 1.6 ' + change + ' replacement invalidates in-flight readback', () => assert.equal(f.sync.snapshot().state, 'pending'));
+  }
+  {
+    const f = world(); f.setTargets([f.target, { ...f.target, id: 'session-b', key: 'epoch-b', busy: () => true }]);
+    await f.sync.retry();
+    check('one ready Pi 1.6 session cannot apply on behalf of another busy owner', () => {
+      assert.deepEqual(f.sync.snapshot().runtimes.map(item => item.state), ['applied', 'pending']); assert.equal(f.sync.oauthSnapshot().state, 'pending');
+    });
+  }
 }
 
 async function bridgeCases(createAuthRuntimeSync) {

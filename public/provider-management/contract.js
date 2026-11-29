@@ -1,5 +1,12 @@
 export const PROVIDER_MANAGEMENT_SCHEMA_VERSION = 1;
 export const PROVIDER_API_TYPES = Object.freeze(['openai-completions', 'openai-responses', 'anthropic-messages', 'google-generative-ai']);
+export const PROVIDER_SOURCES = Object.freeze(['configuration', 'native-oauth']);
+
+export const isProviderSource = value => PROVIDER_SOURCES.includes(value);
+export const isProviderAuthentication = value => isRecord(value)
+  && Object.keys(value).length === 3
+  && ['credentialStored', 'configured'].every(key => value[key] === null || typeof value[key] === 'boolean')
+  && value.remoteVerified === null;
 export const EDITABLE_MODEL_FIELDS = Object.freeze(['name', 'contextWindow', 'maxTokens', 'reasoning', 'input']);
 export const PROVIDER_MANAGEMENT_STATES = Object.freeze({
   dialog: Object.freeze(['loading','ready','empty','discovering','testing','saving','saved-pending-sync','saved-credential-error','credential-unconfirmed','syncing','success','conflict','error','unsupported','disabled']),
@@ -142,6 +149,15 @@ function modelPatch(value) {
     need(value.unsetFields.every(k => !has(value.set ?? {}, k)), 'modelPatches');
   }
 }
+export function isNativeOAuthMetadataDraft(value) {
+  return isRecord(value)
+    && value.authMode === 'oauth'
+    && value.connection === null
+    && Array.isArray(value.modelPatches) && value.modelPatches.length === 0
+    && !has(value, 'piRegistrationReference')
+    && !has(value, 'confirmBuiltinOverride');
+}
+
 function draft(value) {
   fields(value, ['providerId','authMode','displayName','connection','modelPatches','selectedModelIds','modelOrder','enabled'],
     ['serviceId','catalogId','piRegistrationReference','confirmBuiltinOverride'], 'draft');
@@ -157,6 +173,10 @@ function draft(value) {
   uniqueList(value.modelOrder, isModelId, 3000, 'modelOrder');
   const selected = new Set(value.selectedModelIds);
   need(value.modelOrder.length === selected.size && value.modelOrder.every(id => selected.has(id)), 'modelOrder');
+  if (value.connection === null) {
+    need(isNativeOAuthMetadataDraft(value), 'connection');
+    return { ...value, connection: null };
+  }
   return { ...value, connection: validateConnection(value.connection) };
 }
 function credentialAction(action) {
@@ -187,7 +207,15 @@ export function validateProviderRequest(kind, value) {
   for (const key of ['expectedDraftRevision','draftRevision']) if (has(value,key)) need(positive(value[key]), key);
   if (kind === 'drafts') {
     need(has(value,'draftId') === has(value,'expectedDraftRevision'), 'draftId');
-    return { ...value, draft: draft(value.draft) };
+    const validated = draft(value.draft);
+    // Null connection is an existing native identity's metadata-only update,
+    // never a new endpoint or a credential registration path. Commit still
+    // proves the native OAuth slot and permits only action:update + keep.
+    if (validated.connection === null) {
+      need(value.serviceId === validated.providerId &&
+        (!has(validated, 'serviceId') || validated.serviceId === value.serviceId), 'serviceId');
+    }
+    return { ...value, draft: validated };
   }
   if (kind === 'commit') {
     const action = value.action;

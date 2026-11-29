@@ -12,6 +12,8 @@ export const providerKeyInputEnabled = false;
 const fail = (code, credentialSaved = false) => ({ ok: false, code, credentialSaved,
   credentialState: credentialSaved === null ? 'credential-unconfirmed' : code === 'expired' ? 'expired' : 'none' });
 const unknown = () => ({ ok: false, present: null, type: null, builtIn: null, credentialRevision: null });
+// Fixed, reviewed public contracts only; no semver range or method-only grant.
+const CREDENTIAL_SDK_VERSIONS = new Set(['1.5.0', '1.6.0']);
 
 function authPathAbsent(authPath) {
   const chain = [];
@@ -64,8 +66,9 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
       void dispose();
       const directory = resolvePackageDir();
       const resolved = resolveAuthSdk(directory);
-      // Literal semantics and the local-only auth surface were qualified at 1.5.0.
-      if (resolved?.version !== '1.5.0') return false;
+      // The public literal/storage contract is qualified independently from
+      // OAuth/RPC support; the worker still proves methods and return shapes.
+      if (!CREDENTIAL_SDK_VERSIONS.has(resolved?.version)) return false;
       const entry = fileURLToPath(resolved.entry);
       const relative = path.relative(fs.realpathSync(directory), fs.realpathSync(entry));
       if (!relative || relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return false;
@@ -213,8 +216,9 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     discardStage: (draftId, stagedRevision) => isOpaqueId(draftId) && isOpaqueId(stagedRevision) && worker ?
       call('discard-stage', { draftId, stagedRevision }) : Promise.resolve({ ok: true }),
     disposeDraft: draftId => isOpaqueId(draftId) && worker ? call('dispose-draft', { draftId }) : Promise.resolve({ ok: true }),
-    /* P2 桥的能力探测：worker 是否能按 1.5.0 合同应答。只读、不写盘。
-     * worker 的 probe 应答带 sdk:true；任何降级/失败路径都产不出这个字段。 */
+    /* Private capability probe for the explicit 1.5.0/1.6.0 allowlist.
+     * The worker proves the offline memory-runtime and list shapes; it never
+     * resolves credentials or writes disk. Storage authorization stays separate. */
     qualified: async () => {
       if (!ensure()) return false;
       const result = await call('probe', {});

@@ -385,7 +385,7 @@ const pub = path.join(root, 'public');
       window.openProvidersPanel({ present: (build) => { provCard = window.document.createElement('div'); build(provCard, () => {}); } });
       const provH3 = provCard.querySelector('.settings-page-title');
       assert.ok(provH3, 'Providers page title must exist');
-      assert.equal(provH3.textContent, '模型配置');
+      assert.equal(provH3.textContent, '模型供应商');
       assert.equal(provH3.hidden, false);
 
       // 4. Info heading

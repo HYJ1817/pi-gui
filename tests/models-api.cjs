@@ -287,7 +287,32 @@ async function waitReady(ms = 20000) {
   const sdkEntry = path.join(sdkDir, 'sdk.mjs');
   fs.writeFileSync(path.join(sdkDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.0',
     bin: { pi: 'sdk.mjs' }, exports: { '.': { import: './sdk.mjs' } } }));
-  fs.writeFileSync(sdkEntry, 'export class ModelRuntime { static async create() { return { getProviders: () => [] }; } }\nexport function readStoredCredential() { return undefined; }\n');
+  // Pi's reviewed public contract has prototype methods as well as create().
+  // Match that shape without resolving real credentials or enabling mutations.
+  fs.writeFileSync(sdkEntry, String.raw`
+import fs from 'node:fs';
+function read(authPath) {
+  try { return JSON.parse(fs.readFileSync(authPath, 'utf8')); }
+  catch (error) { if (error.code === 'ENOENT') return {}; throw error; }
+}
+export function readStoredCredential(id, authPath) { return read(authPath)[id]; }
+export class ModelRuntime {
+  static async create(options) {
+    if (options.allowModelNetwork !== false || options.refreshOnCreate !== false) throw Error('offline fixture required');
+    return new ModelRuntime(options);
+  }
+  constructor({ authPath, credentials }) { this.authPath = authPath; this.credentials = credentials; }
+  getProviders() { return []; }
+  registerProvider() { throw Error('unexpected fixture registration'); }
+  async listCredentials(options) {
+    options?.signal?.throwIfAborted();
+    if (this.credentials) return this.credentials.list(options);
+    return Object.entries(read(this.authPath)).map(([providerId, value]) => ({ providerId, type: value.type }));
+  }
+  async login() { throw Error('unexpected fixture login'); }
+  async logout() { throw Error('unexpected fixture logout'); }
+}
+`);
 
   const server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
@@ -357,7 +382,7 @@ async function waitReady(ms = 20000) {
     check('HTTP 路径同样不泄露 key', () => !JSON.stringify(failCase.json).includes(FAKE_KEY) || '泄露了 key');
 
     // 字段透传：带能力参数 + 一个不该被接受的字段
-    const saved = await post('/api/providers', {
+    const payload = {
       name: 'test-models-passthrough',
       config: {
         baseUrl: 'https://example.com/v1',
@@ -368,8 +393,21 @@ async function waitReady(ms = 20000) {
           { id: 'b', contextWindow: -5, maxTokens: 'nope', bogus: 'should be dropped', apiKey: 'leak?' },
         ],
       },
-    });
+    };
+    const agent = path.join(FAKE_HOME, '.pi', 'agent');
+    const authPath = path.join(agent, 'auth.json');
+    fs.mkdirSync(agent, { recursive: true });
+    const malformed = JSON.stringify({ [payload.name]: { type: 'oauth', access: 'fixture-only', refresh: 'fixture-only', expires: 'invalid' } });
+    fs.writeFileSync(authPath, malformed, { mode: 0o600 });
+    const rejected = await post('/api/providers', payload);
+    check('无效 OAuth 结构不能证明凭据不存在', () => rejected.status === 409 && rejected.json.code === 'credential_conflict');
+    check('拒绝保存后原凭据字节不变', fs.readFileSync(authPath, 'utf8') === malformed);
+    check('拒绝保存后没有创建 models.json', !fs.existsSync(path.join(agent, 'models.json')));
+    // A fresh, explicit empty Pi slot permits the original passthrough checks.
+    fs.writeFileSync(authPath, '{}');
+    const saved = await post('/api/providers', payload);
     check('供应商能保存', () => saved.json.ok === true || JSON.stringify(saved.json));
+    check('环境变量配置保存不改原生凭据文件', fs.readFileSync(authPath, 'utf8') === '{}');
 
     const listed = await (await fetch(BASE + '/api/providers')).json();
     const cfg = listed.providers?.['test-models-passthrough'];

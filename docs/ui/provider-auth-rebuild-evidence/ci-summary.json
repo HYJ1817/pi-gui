@@ -1,0 +1,90 @@
+{
+  "kind": "failed-canonical-CI-and-targeted-fixture-followup-not-full-acceptance",
+  "date": "2026-11-29",
+  "failedRun": {
+    "url": "https://github.com/HYJ1817/pi-gui/actions/runs/46209346577",
+    "runId": 46209346577,
+    "attempt": 1,
+    "event": "pull_request",
+    "prHead": "f10563448cafd9639f8482c3f73bb57f71b57ae8",
+    "testedMergeSha": "2235f36271134bfcfe5587db70a126d0c0d64925",
+    "conclusion": "failure",
+    "leafCommands": { "passed": 311, "failed": 2, "unexecuted": 56, "planned": 369 },
+    "groups": {
+      "core": { "passed": 251, "failed": 1, "unexecuted": 35, "planned": 287 },
+      "ui": { "passed": 28, "failed": 0, "planned": 28 },
+      "security": { "passed": 28, "failed": 0, "planned": 28 },
+      "native": { "passed": 4, "failed": 0, "planned": 4 },
+      "faults": { "passed": 0, "failed": 1, "unexecuted": 21, "planned": 22 }
+    },
+    "buildCheck": "success",
+    "gate": "failure-correctly-rejected-test-matrix-failure",
+    "coreFailure": {
+      "command": "node tests/models-api.cjs",
+      "checks": 50,
+      "passed": 42,
+      "failed": 8,
+      "exitCode": 1,
+      "firstCode": "credential_conflict",
+      "cause": "outdated test SDK exposes create/getProviders only; strict prototype-method proof cannot qualify absence",
+      "subsequentFailures": "seven field-passthrough checks depend on the rejected config save"
+    },
+    "faultsFailure": {
+      "command": "node tests/html-artifact-process.cjs",
+      "tests": 9,
+      "passed": 3,
+      "failed": 6,
+      "skipped": 0,
+      "durationMs": 13832.8785,
+      "firstCode": "html_store_unavailable",
+      "firstAssertionLine": 189,
+      "baselineRun": 46123799395,
+      "baselineHead": "97d66dc6b91c759748c41db60a37aa6a23b4405c",
+      "sameFirstFailureAndCountsOnBaseline": true,
+      "underlyingStorageCauseProven": false,
+      "leftUnchangedPerUserScope": true
+    },
+    "providerResultsBeforeCoreStopped": {
+      "authChecksPassed": 135,
+      "runtimeChecksPassed": 89,
+      "managementCombinedTestsPassed": 223,
+      "oauthTestsPassed": 84,
+      "rebuildTestsPassed": 81,
+      "credentialBridgeAssertionsPassed": 43,
+      "credentialDesktopChecksPassed": 50
+    }
+  },
+  "localFixtureFollowup": {
+    "changedCodeFile": "tests/models-api.cjs",
+    "fileSha256": "1c420daa56f25e58230633a39e8770c90e88ddd8ef075980fdf9a961b4a32414",
+    "before": { "command": "node tests/models-api.cjs", "passed": 42, "checks": 50, "exitCode": 1 },
+    "after": { "command": "node tests/models-api.cjs", "passed": 54, "checks": 54, "exitCode": 0 },
+    "original50ChecksRetained": true,
+    "addedChecks": [
+      "invalid OAuth structure cannot establish absence and cannot authorize config save",
+      "rejected save preserves credential file bytes",
+      "rejected save creates no models.json",
+      "env-reference configuration save leaves native credential bytes unchanged"
+    ],
+    "adjacentSecurityRegression": {
+      "command": "node --test tests/provider-credential-sdk.cjs",
+      "tests": 22,
+      "passed": 22,
+      "failed": 0,
+      "skipped": 0,
+      "cancelled": 0,
+      "todo": 0,
+      "durationMs": 15796.0032,
+      "exitCode": 0
+    },
+    "productionOrUIChanged": false,
+    "productionQualificationWeakened": false,
+    "realCredentialFilesUsed": false,
+    "fullNpmTestRunLocally": false,
+    "priorProductionAndProviderSourceDigest": "f122b5e0c7e49153c927e8bed2c2b0b0e5d6e00743a70527296c10b72333036e",
+    "digestScopeNote": "models-api.cjs is outside the provider-specific identity manifest and is tracked by its separate fileSha256",
+    "priorVisualAndBuildEvidenceRetainedNotRerun": true,
+    "independentReviewOfThisTestOnlyIncrement": false,
+    "nextCanonical": "pending-new-PR-CI-after-push; known baseline faults failure remains unresolved"
+  }
+}

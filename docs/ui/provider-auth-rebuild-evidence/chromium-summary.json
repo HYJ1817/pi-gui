@@ -1,0 +1,109 @@
+{
+  "kind": "offline-Chromium-incremental-evidence-not-canonical-or-real-OAuth",
+  "date": "2026-11-29",
+  "platform": "win32",
+  "node": "v24.22.1",
+  "browser": "Chrome/158.0.8127.88",
+  "dpr": 1,
+  "sourceHeadAtExecution": "6e9cde5362e44da1a2051427082745333a58fa7f",
+  "mainMatrix": {
+    "sourceDigest": "325b836b9d433379dca4fbb65de74cbd73983087085c1bd4c6ce0338f2fc42a3",
+    "command": "node tests/provider-auth-rebuild-chromium.cjs --run",
+    "commandOutcome": "stopped-at-host-20-minute-background-timeout-not-command-success",
+    "completedCheckpointCases": 6,
+    "checkpointChecks": 2322,
+    "checkpointPNGs": 192,
+    "continuationCommand": "node tests/provider-auth-rebuild-chromium.cjs --collect-layout --from-case narrow-dark-en-large",
+    "continuationExitCode": 0,
+    "continuationChecks": 774,
+    "continuationPNGs": 64,
+    "continuationSourceStable": true,
+    "checkpointAndContinuationSourceIdentical": true,
+    "cumulativeCases": 8,
+    "cumulativeChecks": 3096,
+    "cumulativePassedChecks": 3096,
+    "cumulativePNGs": 256,
+    "automatedLayoutFindings": 0,
+    "singleFullStrictCommandPassed": false,
+    "checksPerCase": 387,
+    "PNGsPerCase": 32,
+    "allPlannedStepsCompletedPerCase": true,
+    "browserCleanupExitCodePerCase": 0,
+    "forcedBrowserTermination": false,
+    "cases": [
+      { "id": "wide-dark-zh", "viewport": [1320, 820], "theme": "dark", "locale": "zh-CN", "fontPercent": 100, "durationMs": 213754 },
+      { "id": "wide-light-zh", "viewport": [1320, 820], "theme": "light", "locale": "zh-CN", "fontPercent": 100, "durationMs": 207147 },
+      { "id": "narrow-dark-zh", "viewport": [700, 600], "theme": "dark", "locale": "zh-CN", "fontPercent": 100, "durationMs": 208689 },
+      { "id": "narrow-light-zh", "viewport": [700, 600], "theme": "light", "locale": "zh-CN", "fontPercent": 100, "durationMs": 200285 },
+      { "id": "narrow-dark-en", "viewport": [700, 600], "theme": "dark", "locale": "en", "fontPercent": 100, "durationMs": 184511 },
+      { "id": "narrow-light-en", "viewport": [700, 600], "theme": "light", "locale": "en", "fontPercent": 100, "durationMs": 177638 },
+      { "id": "narrow-dark-en-large", "viewport": [700, 600], "theme": "dark", "locale": "en", "fontPercent": 150, "durationMs": 180568 },
+      { "id": "narrow-light-en-large", "viewport": [700, 600], "theme": "light", "locale": "en", "fontPercent": 150, "durationMs": 178764 }
+    ]
+  },
+  "manualFindingAfterMainMatrix": {
+    "surface": "narrow-dark-en-large browser keyboard focus",
+    "defect": "copy-link focus outline clipped by OAuth body scrollport",
+    "clippedLeftPx": 2,
+    "outlineWidthPx": 2,
+    "outlineOffsetPx": 2,
+    "bodyClipLeftPx": 113,
+    "outlineLeftPx": 111,
+    "beforeFile": "narrow-dark-en-large-browser-focus-before.png",
+    "beforeBytes": 47806,
+    "beforeSha256": "56c8f55f31615906201e31cb9e0b59e036de16c397070fae6c65d1b85a516ef5",
+    "fix": "OAuth scrollport padding and matching negative margin use existing 4px ui-space-1; shared button focus rules unchanged"
+  },
+  "sourceBridgeToFinal": {
+    "finalDigest": "f122b5e0c7e49153c927e8bed2c2b0b0e5d6e00743a70527296c10b72333036e",
+    "onlyChangedFiles": [
+      "public/provider-management/oauth-login.css",
+      "tests/provider-auth-rebuild-chromium.cjs"
+    ],
+    "otherPublicServerLibInputsUnchanged": true,
+    "fullProtocolMatrixRerunOnFinalDigest": false
+  },
+  "finalFocusRegression": {
+    "command": "node tests/provider-auth-rebuild-chromium.cjs --probe-browser-focus",
+    "scope": "oauth-keyboard-focus-only",
+    "exitCode": 0,
+    "sourceStable": true,
+    "cases": 8,
+    "checks": 224,
+    "passedChecks": 224,
+    "PNGs": 8,
+    "checksPerCase": 28,
+    "applicableOutlineSamplesPerCase": 5,
+    "outlineExtentPx": 4,
+    "allApplicableOutlinesFit": true,
+    "allEightModalRectDeltasPx": { "x": 0, "y": 0, "width": 0, "height": 0 },
+    "manualImagesViewed": 8,
+    "archivedBytes": 472662,
+    "images": [
+      { "file": "wide-dark-zh-browser-focus-after.png", "bytes": 75342, "sha256": "9007d4324b91e889b76e52722877548b4729b57eb9c214964e91123334a8521e" },
+      { "file": "wide-light-zh-browser-focus-after.png", "bytes": 85535, "sha256": "8502993a2a6ebb2b9b4276262208c63f3e96d4eab6420be5052177dbd1196fd8" },
+      { "file": "narrow-dark-zh-browser-focus-after.png", "bytes": 42139, "sha256": "02ba834f3763794e413f9c1cf2666f22392c12acc2633ea0f6ca0e25e029c6f2" },
+      { "file": "narrow-light-zh-browser-focus-after.png", "bytes": 48278, "sha256": "82054f5cbed1e3e85512a3a7f99450bf5d4b619a36f33d4c31aee4c0fdcc1527" },
+      { "file": "narrow-dark-en-browser-focus-after.png", "bytes": 45683, "sha256": "8ef2d306a9b2f7756a38e9f95a93923708cde3b68d5ecd14ba750a6e454c0a0c" },
+      { "file": "narrow-light-en-browser-focus-after.png", "bytes": 52774, "sha256": "848e45e6d133356471f8af8738479324d4cb3444e5c46eb7d750c096497e5bb6" },
+      { "file": "narrow-dark-en-large-browser-focus-after.png", "bytes": 57264, "sha256": "bbe6147055b0732712e6b9b3fdbdd8bf08b5d9ba51c1038d10d9da24971d171d" },
+      { "file": "narrow-light-en-large-browser-focus-after.png", "bytes": 65647, "sha256": "e9c243ec8d5b6d79993f8d0bdf733b116a86f4fce1225c9aedb9c800bea2bf39" }
+    ]
+  },
+  "manualReviewScope": {
+    "mainMatrixRepresentativeImagesViewedAndArchived": 28,
+    "finalFocusImagesViewedAndArchived": 8,
+    "all256MainMatrixCapturesClaimedManuallyReviewed": false,
+    "english": "existing public translator/builder presentation fixture, not global application language switching",
+    "longModelList": "40 public DTO labels for presentation only; not remote model availability"
+  },
+  "boundaries": {
+    "offlineTempFixturesOnly": true,
+    "realThirdPartyOAuthVerified": false,
+    "realPiAccountVerified": false,
+    "remoteCredentialValidityVerified": false,
+    "normalProductionSandboxVerified": false,
+    "canonical": "pending-current-PR-CI",
+    "independentReviewCoversFinalFocusIncrement": false
+  }
+}

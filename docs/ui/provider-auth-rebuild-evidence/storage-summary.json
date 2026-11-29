@@ -1,0 +1,47 @@
+{
+  "kind": "offline-TEMP-storage-fixture-regression-not-real-user-credential-test",
+  "date": "2026-11-29",
+  "command": "node --test tests/provider-management-contract.cjs tests/provider-config-store.cjs tests/provider-management-http.cjs",
+  "processTempOverride": "C:\\Windows\\Temp",
+  "beforeFixtureFix": {
+    "tests": 58,
+    "passed": 55,
+    "failed": 3,
+    "skipped": 0,
+    "durationMs": 108536.8079,
+    "exitCode": 1
+  },
+  "afterFixtureFix": {
+    "tests": 58,
+    "passed": 58,
+    "failed": 0,
+    "skipped": 0,
+    "cancelled": 0,
+    "todo": 0,
+    "durationMs": 118814.3327,
+    "exitCode": 0
+  },
+  "controlledProbe": {
+    "assertions": 5,
+    "exitCode": 0,
+    "inheritedDirectoryQualified": false,
+    "privateDirectoryQualified": true,
+    "rejectionCode": "config_unsafe",
+    "rejectionReason": "ancestor-danger",
+    "untrustedFixtureDirectoryRights": ["CreateFiles", "AppendData", "ExecuteFile", "Synchronize"],
+    "rejectedBeforeCredentialFileCreation": true
+  },
+  "fixtureChange": "Protect only the newly-created os.tmpdir() agent directory DACL; grant current SID FullControl, matching the existing desktop fixture",
+  "productionQualifierChanged": false,
+  "ancestorAclChanged": false,
+  "realUserAclChanged": false,
+  "failedAssertionsDeleted": false,
+  "negativeCasesRetained": [
+    "foreign credential paths and hardlinks rejected",
+    "permissive existing file copied onto a new inode with a private DACL",
+    "atomic replacement failure stays fail-closed",
+    "concurrent native file contents preserved",
+    "unprotected recovery journal rejected"
+  ],
+  "canonicalProof": "pending current PR CI; no local full npm test"
+}

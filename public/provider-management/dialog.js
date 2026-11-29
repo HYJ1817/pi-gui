@@ -1,6 +1,6 @@
 /* 供应商管理弹窗。
  *
- * 一个壳，三种视图：服务选择 → 服务配置 → 高级设置；订阅服务直接进认证视图。
+ * 服务选择 → 服务配置 → 高级设置；订阅服务先关闭此壳，再进入独立认证弹窗。
  * 真实可用的只有 snapshot / drafts / commit 与既有 OAuth；发现、测试、同步
  * 由 capabilities 门控，P4 一律显示「待接通」，不会用 fixture 成功态冒充连接。 */
 
@@ -18,13 +18,18 @@ import {
 } from '../api.js';
 import { confirmModal, openModal } from '../ui/modal.js';
 import { toast } from '../ui/toast.js';
-import { mountProviderAuth } from '../provider-auth.js';
+import { t as defaultTranslate } from '../provider-auth-copy.js';
+import { openProviderOAuthLogin } from './oauth-login.js';
+import { openProviderAccountDialog } from './oauth-account-dialog.js';
 import {
   authenticateCatalog,
   catalogEndpointText,
   endpointLabel,
-  isSubscription,
+  isOAuth,
   normalizeCatalog,
+  oauthAvailability,
+  oauthAccountLabel,
+  oauthCredentialStored,
   suggestProviderId,
 } from './catalog.js';
 import {
@@ -131,6 +136,10 @@ export function openProviderDialog({
   legacy = false,
   onSaved = null,
   onClosed = null,
+  onAuthReadback = () => {},
+  onAuthenticated = () => {},
+  onOpenAccount = null,
+  t = defaultTranslate,
   intent = null,
   api = DEFAULT_API,
 } = {}) {
@@ -170,7 +179,6 @@ export function openProviderDialog({
   let recommendedHandled = false;
   let autoPickedIds = new Set();
   let currentErrors = { errors: {}, modelErrors: {} };
-  let authDispose = null;
   let lastSnapshotRead = 0;
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
@@ -205,7 +213,6 @@ export function openProviderDialog({
       controller.dispose();
     }
     credentials?.dispose();
-    if (authDispose) { authDispose(); authDispose = null; }
   };
 
   function draftTargetSignature(value) {
@@ -360,13 +367,6 @@ export function openProviderDialog({
       if (saveButton) saveButton.hidden = true;
       return;
     }
-    if (view === 'auth') {
-      titleNode.textContent = '订阅账户';
-      subtitleNode.textContent = '状态来自 Pi 官方认证；这里不接收令牌。';
-      if (advancedButton) advancedButton.hidden = true;
-      if (saveButton) saveButton.hidden = true;
-      return;
-    }
     if (!draft) return;
     if (advancedButton) advancedButton.hidden = false;
     if (saveButton) {
@@ -511,15 +511,16 @@ export function openProviderDialog({
     if (!connectionHost || !draft || view !== 'setup') return;
     const item = catalogForDraft(snapshotState, draft);
     const cloning = draft.mode === 'clone';
-    const subscription = !cloning && (draft.authMode === 'oauth' || isSubscription(item));
+    const subscription = !cloning && (draft.authMode === 'oauth' || isOAuth(item));
     const name = connectionHost.querySelector('.pm-service-chip-name');
     if (name) name.textContent = draft.displayName || draft.providerId || '未命名服务';
     const detail = connectionHost.querySelector('.pm-service-chip-detail');
     if (!detail) return;
+    const stored = oauthCredentialStored(snapshotState, draft.providerId);
     detail.textContent = cloning
       ? '复制为新服务 · 不携带凭据'
       : subscription
-        ? (item?.auth?.status === 'connected' ? '订阅账户 · 已连接' : '订阅账户 · 使用 Pi 登录')
+        ? `${oauthAccountLabel(item || { authMode: 'oauth' }, t)} · ${stored === true ? '本机已保存' : stored === false ? '未保存本机凭据' : '认证状态未知'}`
         : endpointLabel(draft.connection) || catalogEndpointText(item || {}) || '自定义端点';
   };
 
@@ -802,7 +803,7 @@ export function openProviderDialog({
       onChangeService: () => changeService(),
       onOpenAuth: () => {
         const providerId = item?.providerId || draft.providerId;
-        showAuth(providerId);
+        showAuth(providerId, item?.name || draft.displayName || providerId);
       },
       onCredentialTrigger: () => openCredentialSheet(),
       onClearCredential: intent => clearCredential(intent),
@@ -1054,10 +1055,11 @@ export function openProviderDialog({
     bodyHost.innerHTML = '';
     const chooser = renderServiceChooser({
       snapshot: snapshotState,
+      t,
       selectedId: draft?.catalogId || null,
       onPick: picked => {
-        if (isSubscription(picked)) {
-          showAuth(picked.providerId);
+        if (isOAuth(picked)) {
+          showAuth(picked.providerId, picked.name);
           return;
         }
         const existingIds = (snapshotState.services || []).map(service => service.providerId);
@@ -1076,39 +1078,38 @@ export function openProviderDialog({
     chooser.focusSearch();
   }
 
-  function showAuth(providerId) {
-    view = 'auth';
-    previousView = null;
-    disposeDiscovery();
-    if (authDispose) { authDispose(); authDispose = null; }
-    bodyHost.innerHTML = '';
-    const authBox = h('div', { class: 'pm-auth-view', 'data-auth-provider': providerId || '' });
-    authBox.appendChild(h('div', { class: 'pm-auth-intro' },
-      icon('lock', 16),
-      h('div', {},
-        h('div', { class: 'pm-auth-title', text: 'Pi 官方认证' }),
-        h('div', { class: 'pm-auth-sub', text: '以下状态是真实读取；登录、退出与授权回复都由 Pi 处理，页面不接触令牌。' }),
-      ),
-    ));
-    const mount = h('div', { class: 'pm-auth-mount' });
-    authBox.appendChild(mount);
-    bodyHost.appendChild(authBox);
-    if (statusHost) statusHost.innerHTML = '';
-    try {
-      authDispose = mountProviderAuth(mount, () => {
-        successState = {
-          tone: 'success',
-          title: '认证状态已更新',
-          message: '已重新读取 Pi 的认证状态；服务列表会在关闭后刷新。',
-        };
-        onSaved?.({ authChanged: true, providerId });
-        renderStatus();
-      });
-    } catch {
-      authBox.appendChild(renderBanner({ tone: 'error', title: '无法加载认证视图', message: '请关闭后重试。' }));
+  function showAuth(providerId, providerName = providerId) {
+    if (disposed || saving || !providerId) return;
+    const availability = oauthAvailability(snapshotState, { providerId, authMode: 'oauth' });
+    if (!availability.available) {
+      view = 'error';
+      bodyHost.replaceChildren(renderBanner({ title: t('pm.management.authUnknown'), message: availability.reason }));
+      return;
     }
-    refreshHeader();
-    mount.querySelector('button')?.focus();
+    // Leave the chooser/configuration owner before opening the independent,
+    // targeted flow. In particular, readback is never a green save result.
+    close();
+    openProviderOAuthLogin({ providerId, providerName, t,
+      onReadback: onAuthReadback, onAuthenticated });
+  }
+
+  function showAccount(target) {
+    if (disposed || saving || !target) return;
+    if (target.authMode !== 'oauth') {
+      view = 'error';
+      bodyHost.replaceChildren(renderBanner({ title: '此服务没有可编辑的连接',
+        message: '尚未确认这是可管理的 OAuth 账户，也没有受支持的连接配置。请关闭后刷新状态；不会自动开始登录。' }));
+      return;
+    }
+    close();
+    if (onOpenAccount) { onOpenAccount(target); return; }
+    openProviderAccountDialog({ service: target, snapshot: snapshotState, t,
+      onSaved, onReadback: onAuthReadback, onClosed,
+      onLogin: account => openProviderOAuthLogin({ providerId: account.providerId, providerName: account.displayName || account.providerId,
+        t, onReadback: onAuthReadback, onAuthenticated }),
+      onEditConfiguration: account => openProviderDialog({ snapshot: snapshotState, mode: 'edit-configuration', service: account,
+        t, onSaved, onClosed, onAuthReadback, onAuthenticated, onOpenAccount }),
+    });
   }
 
   function changeService() {
@@ -1693,7 +1694,6 @@ export function openProviderDialog({
     if (saving) return;
     if (view === 'advanced') { renderSetup(draftStore.get()); return; }
     if (view === 'chooser' && previousView === 'setup' && draft) { renderSetup(draft); return; }
-    if (view === 'auth') { close(); return; }
     if (!draft || !draft.dirty) { close(); return; }
     confirmModal({
       title: '放弃未保存的更改？',
@@ -1759,8 +1759,8 @@ export function openProviderDialog({
   function start() {
     if (!snapshotState) { loadSnapshot(); return; }
     const existingIds = (snapshotState.services || []).map(service => service.providerId);
-    if (mode === 'auth') {
-      showAuth(service?.providerId || item?.providerId || 'openai');
+    if (mode === 'auth' && service) {
+      queueMicrotask(() => showAccount(service));
       return;
     }
     if (mode === 'create' && !item) {
@@ -1768,14 +1768,14 @@ export function openProviderDialog({
       return;
     }
     if (mode === 'create' && item) {
-      if (isSubscription(item)) { showAuth(item.providerId); return; }
+      if (isOAuth(item)) { queueMicrotask(() => showAuth(item.providerId, item.name)); return; }
       const chosen = legacy ? { ...item, name: item.providerId || item.id } : item;
       openDraft(draftFromCatalog(snapshotState, chosen, { existingIds }));
       return;
     }
-    if (mode === 'edit' && service) {
-      if (service.authMode === 'oauth' || !service.connection) {
-        showAuth(service.providerId);
+    if (['edit', 'edit-configuration'].includes(mode) && service) {
+      if ((service.authMode === 'oauth' && mode !== 'edit-configuration') || !service.connection) {
+        queueMicrotask(() => showAccount(service));
         return;
       }
       openDraft(draftFromService(service, snapshotState, 'edit'));

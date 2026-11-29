@@ -4,7 +4,7 @@
  * 不重新读错误文本、不猜 provider、不发命令、不保存任何 payload。
  *
  * 能显示动作的只有两类，且都必须同时具备受信来源与匹配的结构化状态码：
- *   - `auth_error` + 401/403  → 打开既有的「供应商与认证」设置；
+ *   - `auth_error` + 401/403  → 打开「模型供应商」设置；
  *   - `model_unavailable` + 404 → 打开既有的模型选择器。
  * 网络、超时、限流、余额、5xx、请求不兼容、上下文超限、未知与取消都没有
  * 经本轮验证的一键恢复路径，一律不显示按钮。权限/审批属于既有审批入口，
@@ -16,7 +16,7 @@ export const RECOVERY_ACTIONS = {
   provider_auth: {
     id: 'provider_auth',
     label: '检查供应商认证',
-    title: '打开现有的「供应商与认证」设置，检查当前模型的登录或 API Key 状态',
+    title: '打开「模型供应商」，检查当前模型对应的账户登录或 API Key 状态；不会自动切换模型',
   },
   model_picker: {
     id: 'model_picker',

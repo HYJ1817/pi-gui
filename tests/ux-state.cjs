@@ -122,14 +122,32 @@ async function main() {
     [...card.querySelectorAll('.pm-dialog-actions .pm-btn')].find(button => button.textContent === '取消').click(); await wait();
     assert.equal(modal.hidden, true);
   });
-  await check('independent auth entry opens Pi authentication UI', async () => { w.document.querySelector('#navProviderAuth').click(); await wait(); assert.ok(w.document.querySelector('.provider-auth')); assert.equal(w.document.querySelector('.providers'), null); });
-  await check('configured authenticated current and model providers precede others', () => {
-    const rows = [...w.document.querySelectorAll('.auth-provider')].map(n => n.dataset.providerId);
-    assert.equal(rows.slice(0, 4).join(','), 'configured,authenticated,current,models');
+  await check('old provider-auth settings destination aliases to model providers', async () => {
+    assert.equal(w.resolveSettingsDestination('navProviderAuth'), 'navProviders');
+    assert.equal(w.document.querySelector('#navProviderAuth'), null);
   });
-  await check('other Pi providers are collapsed by default', () => { const details = w.document.querySelector('.auth-other'); assert.ok(details); assert.equal(details.open, false); assert.ok(details.querySelector('[data-provider-id="bedrock"]')); });
-  await check('unknown stays unknown even with models', () => { for (const id of ['bedrock', 'current', 'models']) assert.equal(w.document.querySelector(`[data-provider-id="${id}"] .auth-status`).textContent, '未知（无法确认）'); });
-  await check('auth refresh preserves expanded catalog', async () => { w.document.querySelector('.auth-other').open = true; auth.sync = { state: 'error' }; [...w.document.querySelectorAll('.provider-auth button')].find(b => b.textContent === '刷新认证状态').click(); await wait(); assert.equal(w.document.querySelector('.auth-other').open, true); });
+  await check('model provider is the sole settings destination and mounts no generic auth catalog', async () => {
+    w.document.querySelector('#navProviders').click(); await wait();
+    assert.ok(w.document.querySelector('.providers'));
+    assert.equal(w.document.querySelector('.provider-auth'), null);
+  });
+  await check('OAuth settings search resolves to the single model-provider destination', async () => {
+    w.document.querySelector('#navGlobalMore').click(); await wait();
+    const input = w.document.querySelector('#settingsSearchInput'); input.value = 'OAuth';
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    const visible = [...w.document.querySelectorAll('#globalMoreMenu section button')].filter(node => !node.hidden);
+    assert.equal(visible.length, 1); assert.equal(visible[0].id, 'navProviders');
+  });
+  await check('OAuth command search exposes one canonical provider action', () => {
+    const rows = w.filterCommands(w.allCommands(), 'OAuth');
+    assert.equal(rows.filter(item => ['app.providers', 'app.providerAuth'].includes(item.id)).length, 1);
+    assert.equal(rows.find(item => item.id === 'app.providers').title, '模型供应商');
+  });
+  await check('old authentication command ID remains callable and opens model providers', async () => {
+    w.registeredCommands().find(item => item.id === 'app.providerAuth').run(); await wait();
+    assert.ok(w.document.querySelector('.pm-settings-page'));
+    assert.equal(w.document.querySelector('.provider-auth'), null);
+  });
   dom.window.close();
   console.log(`${passed}/${passed + failed} passed`); process.exitCode = failed ? 1 : 0;
 }

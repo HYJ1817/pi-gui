@@ -1413,18 +1413,24 @@ test('capabilities advertise only the discovery modes the backend actually wires
   assert.equal(unwired.reasons.discoveryModes, 'discovery_transport_pending');
 });
 
-test('subscription services keep the Pi login path and never show a key entry', async () => {
+test('subscription services keep the Pi login path and never show a key entry', async t => {
   const snapshot = p5Snapshot();
   const service = snapshot.services.find(item => item.authMode === 'oauth');
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
-  const { card } = openDialog({ snapshot, api, bridge, service });
-  await waitFor(() => card.querySelector('.pm-dialog-title')?.textContent === '订阅账户');
-  assert.ok(card.querySelector('.pm-auth-view'), 'subscription services open the Pi auth view');
+  const { window, card } = openDialog({ snapshot, api, bridge, service });
+  t.after(() => window.close());
+  assert.ok(await waitFor(() => card.matches('.pm-account-dialog')), 'existing subscriptions open account management');
+  assert.equal(card.querySelector('.pm-dialog-title')?.textContent, `管理 ${service.displayName} 账户`);
+  assert.equal(card.dataset.accountProvider, service.providerId, 'account identity remains the Pi provider slot');
+  assert.ok(card.querySelector('[data-account-action="login"]'), 'the targeted Pi sign-in path remains available');
+  assert.ok(card.querySelector('[data-account-action="logout"]'));
+  assert.equal(card.matches('.pm-oauth-dialog'), false, 'opening an existing account does not start another login');
   assert.equal(card.querySelector('[data-credential-trigger]'), null);
   assert.equal(card.querySelectorAll('input[type=password]').length, 0);
   await tick(20);
   assert.equal(bridge.calls.open.length, 0);
+  assert.equal(api.calls.drafts.length, 0);
   assert.equal(api.calls.commits.length, 0);
 });
 
