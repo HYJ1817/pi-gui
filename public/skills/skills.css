@@ -449,7 +449,23 @@
 .skills-import-conflict-text { margin: 0; font-size: var(--text-sm); line-height: var(--leading-normal); color: var(--ds-text-primary); overflow-wrap: anywhere; }
 .skills-import-conflict-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 
-/* 从其他工具扫描 */
+/* 从其他工具扫描：静态文本始终可读；装饰层只在有动效时绘制。 */
+.skills-scan-wave { display: none; }
+@media (prefers-reduced-motion: no-preference) {
+  .skills-scan-label { display: inline-grid; }
+  .skills-scan-label > span { grid-area: 1 / 1; }
+  .skills-scan-text { opacity: 0; }
+  .skills-scan-wave { display: inline-flex; pointer-events: none; user-select: none; }
+  .skills-scan-wave > span {
+    animation: skills-scan-rise calc(5 * var(--ui-duration-base)) ease-in-out 3;
+    animation-delay: calc(var(--scan-order) * var(--ui-duration-fast));
+  }
+  .skills-scan-wave > span::before { content: attr(data-glyph); }
+  @keyframes skills-scan-rise {
+    0%, 55%, 100% { transform: translateY(0); }
+    26% { transform: translateY(-.24em); }
+  }
+}
 .skills-external-sources { display: flex; flex-wrap: wrap; gap: 6px; }
 .skills-external-source {
   display: grid;

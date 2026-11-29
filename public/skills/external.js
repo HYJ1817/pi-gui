@@ -148,7 +148,21 @@ export function openSkillExternal({ project = 'none', data = null, onImported = 
       resultBox.hidden = true;
       resultBox.replaceChildren();
       selected.clear();
-      setStatus('正在扫描…');
+      const text = '正在扫描…';
+      const line = note('');
+      const label = el('span', 'skills-scan-label');
+      const wave = el('span', 'skills-scan-wave');
+      wave.setAttribute('aria-hidden', 'true');
+      for (const [index, glyph] of Array.from(text).entries()) {
+        const letter = el('span');
+        letter.dataset.glyph = glyph;
+        letter.style.setProperty('--scan-order', index);
+        wave.append(letter);
+      }
+      // Only the uninterrupted phrase contributes to selection, search and the existing live region.
+      label.append(el('span', 'skills-scan-text', text), wave);
+      line.append(label);
+      status.replaceChildren(line);
       setBusy(true);
       const result = await scanExternalSkills(project);
       if (disposed || current !== token) return;

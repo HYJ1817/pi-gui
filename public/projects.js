@@ -16,7 +16,7 @@ import {
   listDirectory,
   fetchSessions,
 } from './api.js';
-import { projectExpanded, setProjectExpanded, pruneProjectExpansion } from './sidebar-expansion.js';
+import { projectExpanded, setProjectExpanded, pruneProjectExpansion, paintProjectDisclosure } from './sidebar-expansion.js';
 import { openModal, confirmModal } from './ui/modal.js';
 import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { openProjectSettings } from './project-config.js';
@@ -91,15 +91,12 @@ function attachPreview(item, p, index) {
   const box = document.createElement('div');
   box.className = 'pj-sessions pj-preview';
   box.id = 'pjPreview-' + index;
-  box.hidden = !projectExpanded(p.path);
   item.after(box);
   let request = 0;
   let loading = false;
   let loaded = false;
   const trigger = item.querySelector('.pj-select');
-  function sync() {
-    if (trigger && trigger.isConnected) trigger.setAttribute('aria-expanded', String(!box.hidden));
-  }
+  paintProjectDisclosure(box, trigger, projectExpanded(p.path));
   function status(text) {
     const hint = document.createElement('div');
     hint.className = 'pj-sess-hint';
@@ -145,15 +142,13 @@ function attachPreview(item, p, index) {
   }
   function setExpanded(value) {
     const next = Boolean(value);
-    box.hidden = !next;
     setProjectExpanded(p.path, next);
-    sync();
+    paintProjectDisclosure(box, trigger, next, true);
     if (next && !loaded && !loading) void load();
   }
   /* 项目行上唯一的折叠触发器（.pj-select）把点击交给这里。
    * 非当前项目只读写自己的预览，不碰当前工作区。 */
   item.__pjToggle = () => setExpanded(box.hidden);
-  sync();
   if (!box.hidden) void load();
 }
 

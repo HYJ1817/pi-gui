@@ -99,7 +99,23 @@
     <div class="rail-spacer"></div>
     <details class="quota" id="usageDetails"><summary class="quota-head"><svg class="quota-ic" data-icon="context" aria-hidden="true" focusable="false"></svg><span>上下文</span><b id="uPct">—</b></summary><div class="quota-detail"><div class="bar"><span id="uCtxBar"></span></div><div class="quota-note" id="uNote">上下文 —</div><div class="quota-rows"><div><span>输入 / 输出</span><b id="uTok">—</b></div><div><span>缓存读取</span><b id="uCache">—</b></div><div><span>累计成本</span><b id="uCost">—</b></div><div><span>远端额度</span><b id="uQuota">—</b></div></div></div></details>
     <div class="sidebar-preferences"><button type="button" class="rail-icon nav-item" id="navGlobalMore" aria-label="设置" aria-controls="globalMoreMenu" aria-expanded="false" title="设置"><svg data-icon="settings" aria-hidden="true" focusable="false"></svg><span class="rp-dot" id="updateDot" hidden></span><span>设置</span></button><button type="button" class="icon-btn" id="btnTheme" aria-label="外观与主题" title="外观与主题"><svg data-icon="sun" aria-hidden="true" focusable="false"></svg></button>
-    <footer class="rail-foot"><span class="avatar">π</span><span class="foot-name" id="footName">—</span><span class="grow"></span><span class="conn" id="conn"></span><span class="foot-state" id="connText">连接中</span></footer></div>
+      <button type="button" id="sidebarAppUpdate" class="icon-btn sidebar-app-update" aria-label="下载软件更新" hidden>
+        <svg class="sidebar-update-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
+          <circle class="sidebar-update-track" cx="12" cy="12" r="9"></circle>
+          <circle class="sidebar-update-fill" cx="12" cy="12" r="9" pathLength="100" stroke-dasharray="100" stroke-dashoffset="100" transform="rotate(-90 12 12)"></circle>
+        </svg>
+        <svg data-icon="arrowDown" aria-hidden="true" focusable="false"></svg>
+      </button>
+      <button type="button" class="icon-btn sidebar-notifications" id="sidebarNotifications" aria-label="通知" aria-haspopup="dialog" aria-expanded="false" title="通知"><svg data-icon="bell" aria-hidden="true" focusable="false"></svg></button>
+    </div>
+    <div id="sidebarNoticeHome" hidden>
+      <div id="sidebarNoticeContent">
+        <h2 class="sidebar-notice-title">通知</h2>
+        <p id="sidebarNoticeEmpty">暂无运行通知</p>
+        <div id="sidebarNoticeList"></div>
+        <div class="sidebar-notice-context"><span class="conn" id="conn" aria-hidden="true"></span><span id="connText">连接中</span><span class="foot-name" id="footName">—</span></div>
+      </div>
+    </div>
   </aside>
   <div id="sidebarResizeHandle" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" aria-controls="projectSidebar" aria-valuemin="224" aria-valuemax="480" aria-valuenow="275" tabindex="-1" hidden></div>
 
@@ -226,7 +242,7 @@
               <span>停止</span>
             </button>
             <button type="button" class="mic-btn" id="btnSend" disabled title="发送" aria-label="发送消息">
-              <svg data-icon="arrowUp" aria-hidden="true" focusable="false"></svg>
+              <svg data-icon="paperPlane" aria-hidden="true" focusable="false"></svg>
             </button>
           </div>
         </div>

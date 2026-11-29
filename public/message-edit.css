@@ -113,6 +113,18 @@
   stroke-linejoin: round;
 }
 
+/* Both glyphs occupy the same cell. The button, its name and its focus never move. */
+.message-copy > svg { grid-area: 1 / 1; }
+.message-copy > [data-icon="check"] { opacity: 0; stroke-dasharray: 24; stroke-dashoffset: 24; }
+.message-copy[data-copied] > [data-icon="copy"] { opacity: 0; transform: scale(.72); }
+.message-copy[data-copied] > [data-icon="check"] { opacity: 1; stroke-dashoffset: 0; }
+@media (prefers-reduced-motion: no-preference) {
+  .message-copy > svg {
+    transition: opacity var(--ui-duration-snap), transform var(--ui-duration-snap) var(--ui-ease-out),
+      stroke-dashoffset var(--ui-duration-base) var(--ui-ease-out);
+  }
+}
+
 @media (max-width: 560px) {
   .message-edit { padding: 9px 10px; }
   .message-edit-actions { gap: 6px; }

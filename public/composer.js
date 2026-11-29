@@ -129,6 +129,24 @@ export function initComposerLayout() {
   });
 }
 
+// A locally valid Send gesture, not a receipt. Keep the glyph legible over the
+// composer after it leaves the button; never wait for the flight or lock input.
+export function playSendFlight(button = el.btnSend) {
+  if (!window.matchMedia?.('(prefers-reduced-motion: no-preference)').matches) return;
+  const plane = button?.querySelector('[data-icon="paperPlane"]');
+  if (!plane?.animate) return;
+  plane.getAnimations().find(animation => animation.id === 'composer-send-flight')?.cancel();
+  plane.animate([
+    { transform: 'none', opacity: 1 },
+    { offset: .16, transform: 'translate(-4px, 4px) scale(.88)', opacity: 1 },
+    { offset: .44, transform: 'translate(10px, -18px) scale(1.12)', color: 'var(--ds-accent)', opacity: 1 },
+    { offset: .67, transform: 'translate(21px, -38px) rotate(-12deg) scale(1.12)', color: 'var(--ds-accent)', opacity: 1 },
+    { offset: .77, transform: 'translate(25px, -46px)', color: 'var(--ds-accent)', opacity: 0 },
+    { offset: .78, transform: 'translate(-5px, 5px) scale(.85)', opacity: 0 },
+    { transform: 'none', opacity: 1 },
+  ], { id: 'composer-send-flight', duration: 640, easing: 'ease-in-out' });
+}
+
 export function updateSendState() {
   el.btnStop.disabled = Boolean(S.stopping);
   // Presentation mirrors the authoritative button state, never a second gate.

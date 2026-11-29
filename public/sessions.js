@@ -49,7 +49,7 @@ import { openActionMenu, MENU_ICONS } from './ui/action-menu.js';
 import { classicThreadSessionId, clearClassicSessionView, setAfterHistoryRendered } from './messages.js';
 import { scrollToUserTurn } from './conversation-nav.js';
 import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
-import { projectExpanded, setProjectExpanded } from './sidebar-expansion.js';
+import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
 import { runtimeStore } from './runtime-state.js';
 import {
@@ -169,19 +169,15 @@ function toggleSessions() {
   if (!boxRef || !boxRef.isConnected) return;
   collapsed = !collapsed;
   setProjectExpanded(projectKey, !collapsed);
-  applyCollapsed();
+  applyCollapsed(true);
   /* 搜索框就在这块列表里；把它折起来后 search-open 不能继续亮着，
    * 否则用户再点搜索图标只会「关掉」一个已经看不见的搜索。统一交给
    * sidebar-search 的关闭入口处理（本模块不直接改 search-open）。 */
   if (collapsed) document.dispatchEvent(new CustomEvent('pi-gui:active-sessions-collapsed'));
 }
 
-function applyCollapsed() {
-  const box = boxRef;
-  if (!box || !box.isConnected) return;
-  box.hidden = collapsed;
-  const trigger = triggerRef;
-  if (trigger && trigger.isConnected) trigger.setAttribute('aria-expanded', String(!collapsed));
+function applyCollapsed(animate = false) {
+  if (boxRef?.isConnected) paintProjectDisclosure(boxRef, triggerRef, !collapsed, animate);
 }
 
 /** 展开当前项目的会话列表（搜索入口要用它）。已经是展开态就什么都不做。 */

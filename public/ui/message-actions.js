@@ -1,4 +1,4 @@
-import { iconMarkup } from './icons.js';
+import { createIcon, iconMarkup } from './icons.js';
 import { bindTooltip } from './tooltip.js';
 import { createUsageButton, updateUsageButton } from './usage-action.js';
 
@@ -42,6 +42,8 @@ export function messageActions(text, {
   feedback.setAttribute('role', 'status');
   let currentText = '';
   let copy = null;
+  let copying = false;
+  let textRevision = 0;
   let usageButton = null;
   const hasPrimary = typeof onEdit === 'function' || typeof onRegenerate === 'function';
 
@@ -60,19 +62,38 @@ export function messageActions(text, {
   // caller still owns edit/regenerate authorization and callback lifetime.
   bar.updateText = value => {
     const next = typeof value === 'string' ? value : '';
-    if (next !== currentText) feedback.textContent = '';
+    if (next !== currentText) {
+      textRevision++;
+      feedback.textContent = '';
+      copy?.removeAttribute('data-copied');
+    }
     currentText = next;
     if (next && !copy) {
       copy = actionButton('copy', '复制消息', 'message-copy', async () => {
+        if (copying) return;
         const button = copy;
-        button.disabled = true;
+        const revision = textRevision;
+        const isCurrent = () => button === copy && button.isConnected && revision === textRevision;
+        copying = true;
+        // A native disabled button drops focus in Chromium. Keep it focusable and guard the action instead.
+        button.setAttribute('aria-disabled', 'true');
+        button.removeAttribute('data-copied');
+        feedback.textContent = '';
         try {
           await bar.ownerDocument.defaultView.navigator.clipboard.writeText(currentText);
-          feedback.textContent = '已复制';
+          if (isCurrent()) {
+            button.setAttribute('data-copied', '');
+            feedback.textContent = '已复制';
+          }
         } catch {
-          feedback.textContent = '复制失败，请手动选择';
-        } finally { button.disabled = false; }
+          if (isCurrent()) feedback.textContent = '复制失败，请手动选择';
+        } finally {
+          copying = false;
+          copy?.removeAttribute('aria-disabled');
+        }
       });
+      copy.append(createIcon('check'));
+      if (copying) copy.setAttribute('aria-disabled', 'true');
       if (usageButton) bar.insertBefore(copy, usageButton);
       else bar.append(copy);
     } else if (!next && copy) {

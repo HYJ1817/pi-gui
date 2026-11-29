@@ -6,6 +6,8 @@ const glyphs = Object.freeze({
   arrowUp: '<path d="M12 19V5"/><path d="M6 11l6-6 6 6"/>',
   /* Attachment media: repository-authored geometry, same local outline family. */
   audio: '<path d="M9 18V5l10-2v13"/><circle cx="6.5" cy="18" r="2.5"/><circle cx="16.5" cy="16" r="2.5"/>',
+  bell: '<path d="M5 16.5c1.4-1.9 1.7-3.4 1.7-6.4a5.3 5.3 0 0 1 10.6 0c0 3 .3 4.5 1.7 6.4zM10 19a2.3 2.3 0 0 0 4 0M12 3v1.5"/>',
+  paperPlane: '<path d="m3.5 10 17-6.5-6.6 17-3.1-7.3zM10.8 13.2l9.7-9.7"/>',
   book: '<path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20M4 4.5A2.5 2.5 0 0 1 6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5z"/>',
   /* Lucide brain (ISC, lucide.dev/icons/brain), embedded locally.
    * The conversation work row uses the same reasoning glyph as the reference UI. */

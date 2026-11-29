@@ -19,11 +19,13 @@
  * painted under the glass while scrolling; reserve that space for focus too. */
 #stream {scroll-padding-bottom:var(--composer-reserved-height,112px)}
 #chatComposer .composer-bar {position:relative;gap:var(--ui-space-2);flex-wrap:wrap;padding:0}
-#chatComposer #btnSend {position:static;width:28px;height:28px;background:var(--ds-accent);color:var(--ui-on-primary)}
+#chatComposer #btnSend {position:static;overflow:visible;width:28px;height:28px;background:var(--ds-accent);color:var(--ui-on-primary)}
 #chatComposer #btnSend:disabled {background:var(--ds-send-disabled-bg);color:var(--ds-send-disabled-fg)}
 #chatComposer #btnStop {width:28px;height:28px;padding:0;border:0;border-radius:var(--radius-full);justify-content:center;background:var(--ds-bg-active)}
 #chatComposer #btnStop span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 #chatComposer :is(#btnSend,#btnStop) svg {width:16px;height:16px;stroke-width:1.7}
+/* A flying glyph must not extend either send button's hit area. */
+:is(#btnSend,.rtc-send) > [data-icon="paperPlane"] {pointer-events:none}
 #chatComposer .chip-dot {display:none}
 #chatComposer .chip {font-size:var(--text-sm-plus);border-radius:var(--radius-md)}
 #chatComposer #btnModel {font-weight:var(--font-weight-semibold)}

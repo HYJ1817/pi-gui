@@ -2662,8 +2662,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .settings-mode > .rail-nav,
 .settings-mode > .rail-group,
 .settings-mode > .quota,
-.settings-mode > .rail-foot,
-.settings-mode > .sidebar-preferences {
+.settings-mode > .sidebar-preferences > :not(.sidebar-notifications) {
   display: none !important;
 }
 .settings-mode .settings-return {

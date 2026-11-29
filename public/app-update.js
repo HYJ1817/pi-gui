@@ -37,6 +37,24 @@ export function connectAppUpdateNotices(onNotice) {
   });
 }
 export function appUpdateSnapshot(){return latest;}
+
+// Both entry points express the same explicit intent. Only main selects the asset.
+let downloadRequest = null;
+export function requestAppUpdateDownload() {
+  const api = globalThis.piGuiDesktop?.appUpdate;
+  if (typeof api?.download !== 'function') return Promise.resolve({ok:false, code:'unavailable'});
+  if (!downloadRequest) {
+    // Dispatch from the click itself; only completion is asynchronous.
+    downloadRequest = Promise.resolve(api.download()).finally(() => { downloadRequest = null; });
+  }
+  return downloadRequest;
+}
+
+// The first downloading snapshot precedes metadata. Missing is not zero percent.
+export function appDownloadProgress({received, total}) {
+  if (!Number.isSafeInteger(total) || total <= 0 || !Number.isSafeInteger(received) || received < 0) return null;
+  return {received, total, percent: Math.min(100, Math.floor(received * 100 / total))};
+}
 export function requestAppUpdateCheck(){
   const api=globalThis.piGuiDesktop?.appUpdate;
   return api&&typeof api.check==='function'?api.check():Promise.resolve({ok:false,code:'unavailable'});
@@ -58,7 +76,7 @@ export function unignoreAppUpdateVersion(){
 const size=n=>n>=1048576?`${(n/1048576).toFixed(1)} MB`:`${Math.round((n||0)/1024)} KB`;
 const versionOf=s=>s?.version||s?.discovery?.latestVersion||'';
 function strictVersion(value){return typeof value==='string'&&/^\d+\.\d+\.\d+$/.test(value);}
-function isNewer(candidate,current){
+export function isNewerAppVersion(candidate,current){
   if(!strictVersion(candidate)||!strictVersion(current))return false;
   const a=candidate.split('.').map(Number),b=current.split('.').map(Number);
   for(let i=0;i<3;i+=1){if(a[i]!==b[i])return a[i]>b[i];}
@@ -282,9 +300,12 @@ export function paintAppUpdate(container,{available=false,onLater=()=>{}}={}) {
   if(s.error)note(s.error);
   if(s.phase==='downloading') {
     if(!strictVersion(s.version))note(`正在获取${s.discovery?.latestVersion?` v${s.discovery.latestVersion}`:''}的下载信息…`);
-    const p=document.createElement('progress');p.max=s.total||1;p.value=s.received||0;p.setAttribute('aria-label','更新下载进度');container.appendChild(p);
-    const pct=s.total?Math.floor(s.received*100/s.total):0;
-    note(`${pct}% · ${size(s.received)} / ${size(s.total)} · ${size(s.speed)}/s`);
+    const progress=appDownloadProgress(s);
+    const p=document.createElement('progress');p.setAttribute('aria-label','更新下载进度');
+    if(progress){p.max=progress.total;p.value=progress.received;}
+    container.appendChild(p);
+    if(progress)note(`${progress.percent}% · ${size(progress.received)} / ${size(progress.total)} · ${size(s.speed)}/s`);
+    else if(strictVersion(s.version))note('正在下载，文件大小尚未确定。');
     action('取消下载',()=>api.cancel(),{name:'cancel'});
     if(target)action('忽略此版本',ignoreAction,{ghost:true,name:'ignore'});
   } else if(s.phase==='verifying') {
@@ -297,7 +318,7 @@ export function paintAppUpdate(container,{available=false,onLater=()=>{}}={}) {
   else if(s.phase==='installing')note('正在退出并准备安装…');
   else if(s.phase==='ready') {
     const latest=s.discovery?.latestVersion;
-    const newer=isNewer(latest,s.version);
+    const newer=isNewerAppVersion(latest,s.version);
     const latestIgnored=strictVersion(latest)&&s.ignoredVersion===latest;
     note(`v${s.version} 已下载并通过 SHA256 校验。`);
     if(newer){
@@ -306,7 +327,7 @@ export function paintAppUpdate(container,{available=false,onLater=()=>{}}={}) {
         action('取消忽略',async()=>{const r=await unignoreAppUpdateVersion();if(r?.ok!==false)await readState();return r;},{primary:true,name:'unignore-newer'});
       }else{
         note(`发现更高版本 v${latest}；下载新版本会替换当前已校验包。`);
-        action(`下载 v${latest}`,()=>api.download(),{primary:true,name:'download-newer'});
+        action(`下载 v${latest}`,requestAppUpdateDownload,{primary:true,name:'download-newer'});
       }
       if(s.mode==='installed')action('重启以更新',()=>api.install(),{name:'install-older'});
       action('稍后',async()=>{onLater();return {ok:true};},{ghost:true,name:'later'});
@@ -320,7 +341,7 @@ export function paintAppUpdate(container,{available=false,onLater=()=>{}}={}) {
     if(target)action('忽略此版本',ignoreAction,{ghost:true,name:'ignore'});
   } else {
     if(s.phase==='cancelled')note(s.paused?'下载已取消；在重新下载或发现新版本前，不会自动重试此版本。':'下载已取消，可以重新下载。');
-    action(['failed','cancelled'].includes(s.phase)?'重新下载':s.mode==='portable'?'下载便携版':'下载更新',()=>api.download(),{primary:true,name:'download'});
+    action(['failed','cancelled'].includes(s.phase)?'重新下载':s.mode==='portable'?'下载便携版':'下载更新',requestAppUpdateDownload,{primary:true,name:'download'});
     if(target)action('忽略此版本',ignoreAction,{ghost:true,name:'ignore'});
   }
   appendActions();

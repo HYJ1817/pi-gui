@@ -18,7 +18,7 @@ import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSession
 import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
-import { autoGrow, updateSendState, renderModelControls, imageInputBlocked } from './composer.js';
+import { autoGrow, updateSendState, renderModelControls, imageInputBlocked, playSendFlight } from './composer.js';
 import { attachmentImages, buildMessage, renderAttachments } from './attachments.js';
 import { attachmentSendBlocked } from './attachment-types.js';
 import { clearChanges } from './changes.js';
@@ -395,6 +395,7 @@ export async function submit() {
     if (!el.input.value.trim()) clearDraft();
   };
   try {
+    playSendFlight();
     if (!S.streaming && await startFallbackRequest({ type: 'prompt', ...cmd }, cleanup)) return;
     let result;
     let promptSent = false;

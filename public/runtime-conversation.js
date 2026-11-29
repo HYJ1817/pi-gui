@@ -56,7 +56,7 @@ import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml } from './markdown.js';
 import { createRuntimePicker } from './runtime-picker.js';
-import { bindComposerPointerFocus } from './composer.js';
+import { bindComposerPointerFocus, playSendFlight } from './composer.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
 import { startThinkingDotsCycle, stopThinkingDotsCycle, thinkingDots } from './thinking-dots.js';
@@ -509,7 +509,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const stop = el('button', 'btn ghost', '停止'); stop.type = 'button';
   send.classList.add('rtc-send'); send.setAttribute('aria-label', '发送消息'); send.title = '发送消息';
   stop.classList.add('rtc-stop'); stop.setAttribute('aria-label', '停止当前会话'); stop.title = '停止当前会话';
-  send.innerHTML = iconMarkup('arrowUp') + '<span>发送</span>';
+  send.innerHTML = iconMarkup('paperPlane') + '<span>发送</span>';
   stop.innerHTML = iconMarkup('stop') + '<span>停止</span>';
   const restart = el('button', 'btn ghost', '重启'); restart.type = 'button';
   const end = el('button', 'btn ghost', '关闭会话'); end.type = 'button';
@@ -554,9 +554,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const target = id;
     flushCurrentDraft(target);
     const r = store.get(target), text = input.value.trim();
-    if (!target || !r?.owner || !text || current().pending || r.item.activity !== 'idle') return;
+    if (!alive || !active || send.disabled || !target || !r?.owner || !text || current().pending || r.item.activity !== 'idle') return;
     viewOf(target).history = null;        // 一旦真的要发，就回到实时视图
     const owner = { ...r.owner };
+    playSendFlight(send);
     const draft = input.value, draftRevision = r.draftRevision;
     const loc = extractStableLocator(r.item, owner);
     const draftKey = runtimeDraftKey(loc);

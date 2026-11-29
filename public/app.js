@@ -112,6 +112,7 @@ import { createScrollButton } from './scroll-button.js';
 import { copyDiagnosticsSummary } from './diagnostics.js';
 import { openLogs } from './logs.js';
 import { initUpdateAuto } from './update.js';
+import { initSidebarNotifications } from './sidebar-notifications.js';
 import { initPiUpdateAuto } from './pi-update.js';
 import { showChat, showRuntimeConversation, runtimeViewElement, workspaceView } from './ui/workspace-surface.js';
 import { createRuntimeConversation } from './runtime-conversation.js';
@@ -1604,6 +1605,7 @@ function restoreOrdinaryPanel() {
  * （那时 pi 桥接正在拉起，任何并发都只会互相干扰）。
  * 失败与无更新都完全静默，只有真的发现新版才给一次轻提示 ——
  * 不弹 Modal、不重复打扰。详见 public/update.js。 */
+initSidebarNotifications();
 initUpdateAuto();
 
 /* Pi 运行时（外部程序 pi）的版本检查：同样延迟、同样静默、同样只检查。

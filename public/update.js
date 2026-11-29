@@ -31,6 +31,7 @@
  */
 
 import { fetchUpdate } from './api.js';
+import { bindSidebarUpdate } from './sidebar-update.js';
 import { md } from './markdown.js';
 import { $ } from './state.js';
 import { toast } from './ui/toast.js';
@@ -72,6 +73,7 @@ let mounted = null;
 let fallbackVersionText = '';
 let autoTimer = null;
 let postponed = false;
+let paintSidebarUpdate = null;
 
 function snapshot() {
   return { status, currentVersion, latestVersion, release, error: errorText };
@@ -119,6 +121,7 @@ function hasDesktopCheck() {
 }
 /** 主进程是桌面版的唯一状态源；网页版仍由本模块的 fetch 负责发现。 */
 function applyDesktopSnapshot(next) {
+  paintSidebarUpdate?.();
   if (!next || typeof next.phase !== 'string') return;
   const d = next.discovery;
   if (d && typeof d.status === 'string') {
@@ -326,6 +329,13 @@ export function checkForUpdate() {
  * 状态与一次性通知；网页版没有主进程，继续用这里的 8 秒本地定时器。 */
 export function initUpdateAuto({ delayMs = AUTO_DELAY_MS } = {}) {
   if (hasDesktopCheck()) {
+    const button = $('sidebarAppUpdate');
+    if (button && !paintSidebarUpdate) {
+      paintSidebarUpdate = bindSidebarUpdate(button, {
+        openDetails: () => $('navInfo')?.click(),
+        returnFocus: () => $('navGlobalMore')?.focus(),
+      });
+    }
     connectAppUpdate(() => {
       applyDesktopSnapshot(appUpdateSnapshot());
     });
