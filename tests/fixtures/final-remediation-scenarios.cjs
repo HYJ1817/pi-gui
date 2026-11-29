@@ -101,12 +101,12 @@ module.exports = async ({ read, click, key, shot, paint, check, win, waitFor }) 
   check('R1 valid provider form delegates once to the real API wrapper', await read(`(()=>{const posts=rManagementCalls.filter(c=>c.method==='POST');const draft=posts.find(c=>c.path.endsWith('/drafts'));const commit=posts.find(c=>c.path.endsWith('/commit'));return posts.length===2&&draft.body.draft.providerId==='fixture-provider'&&commit.body.credentialAction.reference==='$FIXTURE_KEY'&&!JSON.stringify(posts).includes('fixture-plaintext-rejected')&&rProviderWrites.length===0})()`));
   await waitFor(`!!document.querySelector('.prov')`);
   check('R1 saved provider appears in the final service list', await read(`document.querySelector('.prov').textContent.includes('Fixture Provider')`));
-  await read(`document.querySelector('#navDiagnostics').scrollIntoView({block:'nearest'})`);
-  await click('#navDiagnostics');
-  await waitFor(`document.querySelectorAll('.settings-detail-card > .modal-actions button').length >= 4`);
-  check('R1 diagnostic export and refresh remain reachable', await read(`(()=>{let b=[...document.querySelectorAll('.settings-detail-card > .modal-actions button')];return b.length>=4&&b.every(e=>e.checkVisibility())})()`));
+  await read(`document.querySelector('#navLogs').scrollIntoView({block:'nearest'})`);
+  await click('#navLogs'); await click('#ui5-log-tab-export');
+  await waitFor(`document.querySelector('[data-log-action="copy-json"]')?.disabled === false`);
+  check('R1 diagnostic export and refresh remain reachable', await read(`(()=>{const card=document.querySelector('.settings-detail-card.ui5-logs-modal');return card && !document.getElementById('navDiagnostics') && ['[data-log-action="copy-summary"]','[data-log-action="copy-json"]','[data-log-action="export-json"]','button[aria-label="刷新诊断快照"]'].every(s=>{const b=card.querySelector(s);return b && !b.disabled && b.checkVisibility()})})()`));
   await shot('r10-diagnostics-dark');
-  for(const [id,name] of [['navShortcutHelp','shortcuts'],['navProviderAuth','auth'],['navInfo','info'],['navMcp','mcp'],['navSkills','skills']]){
+  for(const [id,name] of [['navShortcutHelp','shortcuts'],['navProviders','auth'],['navInfo','info'],['navMcp','mcp'],['navSkills','skills']]){
     if(!await read(`!!document.getElementById(${JSON.stringify(id)})`))throw Error('Unknown settings navigation '+id);
     await read(`document.getElementById(${JSON.stringify(id)}).scrollIntoView({block:'nearest'})`);await click('#'+id);await paint();
     await shot('r11-settings-'+name+'-dark');

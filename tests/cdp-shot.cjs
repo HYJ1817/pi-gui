@@ -127,6 +127,17 @@ async function main() {
     return r.result?.result?.value;
   };
 
+  const diagnosticsCard = '#workSurface .settings-detail-card.ui5-logs-modal';
+  async function showDiagnosticDetails() {
+    await evalJs(`document.querySelector('#navLogs').click(); document.querySelector('#ui5-log-tab-export').click()`);
+    const deadline = Date.now() + 12000;
+    while (!await evalJs(`document.querySelector('[data-log-action="copy-json"]')?.disabled === false`)) {
+      if (Date.now() >= deadline) throw Error('诊断快照未就绪');
+      await sleep(50);
+    }
+    await evalJs(`(() => {const section=document.querySelector('.diagnostic-details').closest('details');if(!section.open)section.querySelector('summary').click();document.getElementById('workSurface').scrollTop=0;})()`);
+  }
+
   const shot = async (n) => {
     const r = await send('Page.captureScreenshot', { format: 'png' });
     const p = path.join(OUT, name(n) + '.png');
@@ -1430,28 +1441,26 @@ async function main() {
 
   /* ---------- P23：诊断面板（升级安全面） ---------- */
   await send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
-  await evalJs(`document.querySelector('#navGlobalMore').click(); document.querySelector('#navDiagnostics').click()`);
-  await sleep(500);
-  await evalJs(`(() => { const p = document.querySelector('#globalMoreMenu'); if (p) p.hidden = true; })()`);
-  await shotOf('#modalCard', '181-diagnostics-upgrade', 'P23：诊断面板 —— 版本核对 / 能力 probe / 兼容矩阵 / Native MCP / Extension 版本 + 复制诊断摘要', ['版本真值', '能力 probe', '兼容矩阵', 'Native MCP', '关键 Extension 版本', '复制诊断摘要'], [
-    ['版本核对显示「已核对」与基线', `(() => {const t=document.querySelector('#modalCard').textContent;return t.includes('已核对')&&t.includes('0.99.2')})()`],
-    ['probe 三值文案分得开', `(() => {const t=document.querySelector('#modalCard').textContent;return t.includes('支持')&&t.includes('未知')})()`],
-    ['probe 带出处（相对路径）', `document.querySelector('#modalCard').textContent.includes('dist/modes/rpc/rpc-types.d.ts')`],
-    ['Native MCP 显示状态与计数', `(() => {const t=document.querySelector('#modalCard').textContent;return t.includes('生效中')&&t.includes('server 条目')})()`],
-    ['Extension 版本按 name@version 显示', `document.querySelector('#modalCard').textContent.includes('pi-memory@0.4.2')`],
-    ['按钮区不溢出（复制诊断摘要在最前）', `(() => {const a=document.querySelector('#modalCard .modal-actions');return a.scrollWidth<=a.clientWidth+1&&[...a.querySelectorAll('button')].every(b=>b.getBoundingClientRect().height>=30)})()`],
-    ['内容区自己滚动、底部按钮可见', `(() => {const b=document.querySelector('#modalCard .diag-body'),a=document.querySelector('#modalCard .modal-actions');return b.scrollHeight>b.clientHeight&&a.getBoundingClientRect().bottom<=innerHeight+1})()`],
+  await showDiagnosticDetails();
+  const diagnosticsSelector = JSON.stringify(diagnosticsCard);
+  await shotOf(diagnosticsCard, '181-diagnostics-upgrade', 'P23：日志与诊断 → 导出故障报告 → 故障排查详情', ['版本真值', '能力 probe', '兼容矩阵', 'Native MCP', '关键 Extension 版本', '复制诊断摘要'], [
+    ['版本核对显示「已核对」与基线', `(() => {const t=document.querySelector(${diagnosticsSelector}).textContent;return t.includes('已核对')&&t.includes('0.99.2')})()`],
+    ['probe 三值文案分得开', `(() => {const t=document.querySelector(${diagnosticsSelector}).textContent;return t.includes('支持')&&t.includes('未知')})()`],
+    ['probe 带出处（相对路径）', `document.querySelector(${diagnosticsSelector}).textContent.includes('dist/modes/rpc/rpc-types.d.ts')`],
+    ['Native MCP 显示状态与计数', `(() => {const t=document.querySelector(${diagnosticsSelector}).textContent;return t.includes('生效中')&&t.includes('server 条目')})()`],
+    ['Extension 版本按 name@version 显示', `document.querySelector(${diagnosticsSelector}).textContent.includes('pi-memory@0.4.2')`],
+    ['诊断操作有独立按钮、可见并且不溢出', `(() => {const c=document.querySelector(${diagnosticsSelector});return ['copy-summary','copy-json','export-json'].every(k=>{const b=c.querySelector('[data-log-action="'+k+'"]');return b&&!b.disabled&&b.checkVisibility()&&b.scrollWidth<=b.clientWidth+1})})()`],
+    ['设置详情持有滚动区，正文不裁切', `(() => {const s=document.querySelector('#workSurface'),b=document.querySelector('.ui5-logs-body');return s.scrollHeight>s.clientHeight&&getComputedStyle(s).overflowY==='auto'&&getComputedStyle(b).overflowY==='visible'})()`],
   ]);
-  /* 窄窗口：底部有六个按钮，必须换行而不是横向溢出 */
   await send('Emulation.setDeviceMetricsOverride', { width: 700, height: 900, deviceScaleFactor: 1, mobile: false });
   await sleep(420);
-  await shotOf('#modalCard', '182-diagnostics-700', 'P23：700px —— 诊断面板按钮换行、内容区滚动、无横向溢出', ['版本真值', '能力 probe'], [
+  await shotOf(diagnosticsCard, '182-diagnostics-700', 'P23：700px —— 诊断操作换行、设置详情滚动、无横向溢出', ['版本真值', '能力 probe'], [
     ['没有横向溢出', `document.documentElement.scrollWidth<=innerWidth+1`],
-    ['卡片在视口内', `(() => {const r=document.querySelector('#modalCard').getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1})()`],
-    ['按钮区换行而不是溢出', `(() => {const a=document.querySelector('#modalCard .modal-actions');return a.scrollWidth<=a.clientWidth+1})()`],
+    ['卡片不超出横向视口', `(() => {const r=document.querySelector(${diagnosticsSelector}).getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1})()`],
+    ['导出按钮组不溢出', `(() => {const g=[...document.querySelectorAll('.ui5-logs-actions,.ui5-logs-export-actions')];return g.length>0&&g.every(a=>a.scrollWidth<=a.clientWidth+1)})()`],
   ]);
   await send('Emulation.clearDeviceMetricsOverride');
-  await evalJs(`document.querySelector('#modal').hidden = true; document.querySelector('#modalCard').innerHTML = ''`);
+  await evalJs(`document.querySelector('#settingsReturn').click()`);
   await sleep(200);
   /* ---------- P24：日常使用面（快捷键帮助 / 草稿恢复 / 状态条）----------
    *
@@ -1596,22 +1605,16 @@ async function main() {
   await evalJs(`document.querySelector('#navHome').click()`);
   await sleep(300);
 
-  /* --- UX-02 诊断：滚动条 --- */
-  await evalJs(`document.querySelector('#navGlobalMore').click()`);
-  await sleep(220);
-  await evalJs(`document.querySelector('#navDiagnostics').click()`);
-  await sleep(760);
-  await shotOf('.diag-body', 'UX-02-scrollbars-diagnostics', 'UX-02：诊断弹层 —— 中间滚动区同样是深色细滚动条', ['版本'], [
-    ['诊断内容区可滚动', scrollableOk('.diag-body')],
-    ['滚动条全局规则命中', barStyleOk('.diag-body')],
-    ['弹层卡片本身也没有亮白条', barStyleOk('.modal-card')],
-    ['弹层完整在视口内', `(() => {const c=document.querySelector('.modal-card').getBoundingClientRect();return c.top>=0&&c.left>=0&&c.right<=innerWidth+1&&c.bottom<=innerHeight+1})()`],
+  /* --- UX-02 诊断：统一设置详情区持有滚动条 --- */
+  await showDiagnosticDetails();
+  await shotOf('#workSurface', 'UX-02-scrollbars-diagnostics', 'UX-02：日志与诊断 —— 设置详情区使用主题滚动条', ['版本真值'], [
+    ['诊断详情可滚动', scrollableOk('#workSurface')],
+    ['详情滚动条全局规则命中', barStyleOk('#workSurface')],
+    ['日志正文不另建滚动区', `getComputedStyle(document.querySelector('.ui5-logs-body')).overflowY === 'visible'`],
+    ['设置滚动区在视口内', `(() => {const c=document.querySelector('#workSurface').getBoundingClientRect();return c.top>=0&&c.left>=0&&c.right<=innerWidth+1&&c.bottom<=innerHeight+1})()`],
     ['没有整体横向溢出', noOverflowX],
   ]);
-  await evalJs(`document.querySelector('#modalClose') ? document.querySelector('#modalClose').click() : document.querySelector('#modal').setAttribute('hidden','')`);
-  await sleep(260);
-  /* 兜底：不管关没关掉，都把它藏起来，别影响后面的取景 */
-  await evalJs(`document.querySelector('#modal').hidden = true`);
+  await evalJs(`document.querySelector('#settingsReturn').click()`);
   await sleep(160);
 
   /* --- UX-03 侧栏：项目行紧凑 + 会话展开 --- */
