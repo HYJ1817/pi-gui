@@ -240,6 +240,108 @@ test('manual ready never claims quit installation',async t=>{
   assert.ok(!/正常安全退出应用时自动安装/.test(f.container.textContent));
   assert.deepEqual(f.buttons().filter(b=>b.classList.contains('primary')).map(b=>b.textContent),['重启以更新']);
 });
+const settle=()=>new Promise(resolve=>setImmediate(resolve));
+async function sidebarFixture(t,snapshot=desktopSnapshot()) {
+  const f=await desktopFixture(t,{snapshot});
+  f.w.initUpdateAuto();
+  const doc=f.w.document,btn=doc.getElementById('sidebarAppUpdate');
+  assert.ok(btn,'stable, independent sidebar button');
+  const actions={details:0,install:0};
+  doc.getElementById('navInfo').onclick=()=>{actions.details++;};
+  f.w.piGuiDesktop.appUpdate.install=async()=>{actions.install++;return {ok:true};};
+  return {...f,btn,actions,label:()=>btn.getAttribute('aria-label')};
+}
+
+test('sidebar offers only an actionable desktop release; discovery and gear never initiate a download',async t=>{
+  const f=await sidebarFixture(t),doc=f.w.document;
+  assert.equal(f.btn.hidden,false);assert.match(f.label(),/下载.*0\.30\.0/);
+  assert.equal(f.btn.parentElement,doc.getElementById('navGlobalMore').parentElement);
+  doc.getElementById('navGlobalMore').click();assert.equal(f.calls.download,0);
+  for(const patch of [
+    {ignored:true,ignoredVersion:'0.30.0'}, {mode:'development'}, {automaticUnsupportedReason:'platform'},
+    {phase:'unavailable'}, {phase:'unrecognized'}, {completion:{phase:'waiting'}},
+    {discovery:{status:'checking'}}, {discovery:{status:'latest',latestVersion:'0.29.0'}},
+    {discovery:{status:'available',latestVersion:'invalid'}}, {currentVersion:'0.30.0'},
+  ]){
+    f.set(desktopSnapshot(patch));assert.equal(f.btn.hidden,true,JSON.stringify(patch));f.btn.click();
+  }
+  assert.equal(f.calls.download,0);
+  f.set(desktopSnapshot({mode:'portable',automaticSupported:false,automaticUnsupportedReason:'portable'}));
+  let args;f.w.piGuiDesktop.appUpdate.download=async(...xs)=>{args=xs;return {ok:true};};
+  f.btn.click();await settle();assert.deepEqual(args,[],'renderer supplies no URL, version, path or flags');
+  assert.equal(f.actions.install,0);
+});
+
+test('one user download across both entry points; auto progress, verification and ready never imply install',async t=>{
+  const f=await sidebarFixture(t);let finish,requests=0;
+  f.w.piGuiDesktop.appUpdate.download=()=>{requests++;return new Promise(r=>{finish=r;});};
+  f.btn.focus();f.btn.click();assert.equal(requests,1,'the explicit click dispatches immediately');
+  f.btn.click();byText(f.buttons(),'下载更新').click();await settle();
+  assert.equal(requests,1);assert.equal(f.btn.getAttribute('aria-disabled'),'true');
+  f.set(desktopSnapshot({phase:'downloading',version:null,total:0,received:0}));
+  assert.equal(f.container.querySelector('progress').position,-1);assert.doesNotMatch(f.container.textContent,/0%|0 KB \/ 0 KB/);
+  assert.doesNotMatch(f.label(),/\d%/);
+  for(const [received,pct] of [[0,0],[25,25],[29,29],[100,100]]) {
+    f.set(desktopSnapshot({phase:'downloading',version:'0.30.0',total:100,received}));
+    assert.match(f.label(),new RegExp(`${pct}%`));
+    assert.equal(Number(f.btn.querySelector('[pathLength]').getAttribute('stroke-dashoffset')),100-pct);
+    assert.equal(f.container.querySelector('progress').position,received/100);
+    assert.notEqual(f.btn.dataset.state,'ready');
+  }
+  assert.equal(f.w.document.activeElement,f.btn);f.btn.click();assert.equal(f.actions.details,1);
+  f.set(desktopSnapshot({phase:'verifying',version:'0.30.0'}));assert.match(f.label(),/校验中|正在校验/);
+  f.set(desktopSnapshot({phase:'ready',version:'0.30.0'}));assert.match(f.label(),/查看/);
+  f.btn.click();finish({ok:true});await settle();assert.equal(requests,1);assert.equal(f.actions.details,2);assert.equal(f.actions.install,0);
+  f.set(desktopSnapshot({phase:'idle',discovery:{status:'latest'}}));
+  assert.equal(f.btn.hidden,true);assert.equal(f.w.document.activeElement.id,'navGlobalMore');
+});
+
+test('sidebar failure is retryable in place, stale rejection cannot mark the next release, no automatic retry',async t=>{
+  const f=await sidebarFixture(t);let attempts=0,reject;
+  f.w.piGuiDesktop.appUpdate.download=async()=>{attempts++;if(attempts===1)throw Error('fixture');return new Promise((_,r)=>{reject=r;});};
+  f.btn.click();await settle();assert.match(f.label(),/重试|重新下载/);assert.equal(attempts,1);
+  f.btn.click();await settle();assert.equal(attempts,2);
+  f.set(desktopSnapshot({discovery:{status:'available',latestVersion:'0.31.0',release:releaseFixture({tag:'v0.31.0'})}}));
+  reject(Error('late'));await settle();assert.match(f.label(),/0\.31\.0/);assert.doesNotMatch(f.label(),/重试|重新下载/);
+  for(const phase of ['failed','cancelled']) {
+    f.set(desktopSnapshot({phase,version:'0.30.0'}));assert.match(f.label(),/重试|重新下载/);
+  }
+  assert.equal(attempts,2);assert.equal(f.actions.install,0);
+});
+
+test('sidebar targets the newly discovered release, not a failed or ignored previous transaction',async t=>{
+  const f=await sidebarFixture(t),next={status:'available',latestVersion:'0.31.0',release:releaseFixture({tag:'v0.31.0'})};
+  f.w.initUpdateAuto(); // reinitializing the shell must not install a second click listener
+  f.set(desktopSnapshot({phase:'failed',version:'0.30.0',discovery:next}));
+  assert.equal(f.btn.dataset.state,'download');assert.match(f.label(),/0\.31\.0/);
+  f.set(desktopSnapshot({phase:'cancelled',version:'0.30.0',ignored:true,ignoredVersion:'0.30.0',discovery:next}));
+  f.btn.click();await settle();assert.equal(f.calls.download,1);
+  f.set(desktopSnapshot({phase:'ready',version:'0.30.0',discovery:next}));
+  f.btn.click();assert.equal(f.actions.details,1);assert.equal(f.calls.download,1);assert.equal(f.actions.install,0);
+  delete f.w.piGuiDesktop.appUpdate.download;f.set(desktopSnapshot({discovery:next}));
+  assert.equal(f.btn.hidden,true);
+});
+
+test('background download is projected before opening settings, without a renderer request',async t=>{
+  const dom=new JSDOM(fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8'),{url:'http://127.0.0.1:7788',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());const w=dom.window;let publish,requests=0;
+  w.piGuiDesktop={appUpdate:{state:async()=>desktopSnapshot({phase:'downloading',version:'0.30.0',transactionId:1,total:100,received:63}),onState:fn=>{publish=fn;},check(){},download(){requests++;}}};
+  w.eval(source);w.initUpdateAuto();await settle();const btn=w.document.getElementById('sidebarAppUpdate');
+  assert.equal(btn.hidden,false);assert.match(btn.getAttribute('aria-label'),/63%/);
+  publish(desktopSnapshot({ignored:true,ignoredVersion:'0.30.0'}));assert.equal(btn.hidden,true);assert.equal(requests,0);
+});
+
+test('browser-only discovery keeps the manual update links, never shows a desktop download shortcut',async t=>{
+  const dom=new JSDOM(fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8'),{url:'http://127.0.0.1:7788',runScripts:'outside-only'});
+  t.after(()=>dom.window.close());const w=dom.window;
+  w.fetch=async()=>({ok:true,json:async()=>({ok:true,currentVersion:'0.29.0',latestVersion:'0.30.0',updateAvailable:true,release:releaseFixture()})});
+  w.eval(source);w.initUpdateAuto();w.cancelUpdateAuto();await w.checkForUpdate();
+  const box=w.document.createElement('div');w.document.body.append(box);w.renderUpdateSection(box);
+  assert.ok(byText([...box.querySelectorAll('button')],'安装版'),'manual asset remains available');
+  assert.equal(w.document.getElementById('sidebarAppUpdate').hidden,true);
+  assert.equal(w.document.getElementById('updateDot').hidden,false);
+});
+
 test('check button asks the trusted main process exactly once',async t=>{
   const f=await desktopFixture(t);
   const check=byText(f.buttons(),'检查更新');assert.ok(check);

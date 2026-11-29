@@ -100,6 +100,23 @@ async function uiChecks(){
     const st=calls.filter(c=>c.type==='get_state'&&c.id).at(-1),lv=calls.filter(c=>c.type==='get_available_thinking_levels').at(-1);
     w.onResponse({command:'get_state',id:st.id,success:true,data:{model,sessionId:'session',thinkingLevel:'off'}});
     w.onResponse({command:'get_available_thinking_levels',id:lv.id,success:true,data:{levels:[]}});await tick();};
+  await check('one immediate flight per local submission, never for fallback retries, blocked sends or reduced motion', async () => {
+    const matchMedia = w.matchMedia, plane = w.el.btnSend.querySelector('[data-icon="paperPlane"]');
+    assert.ok(plane); let flights = 0;
+    w.matchMedia = q => ({matches:q.includes('no-preference'),addEventListener(){}});
+    plane.getAnimations = () => []; plane.animate = (_, options) => { assert.equal(options.id, 'composer-send-flight'); flights++; };
+    try {
+      reset(); const starting = w.submit();
+      assert.equal(flights, 1, 'the click flies synchronously, even before fallback configuration returns');
+      await w.submit(); await starting;
+      const cmd = calls.find(c => c.type === 'prompt');
+      assert.equal(calls.filter(c => c.type === 'prompt').length, 1); assert.equal(flights, 1); assert.equal(w.el.input.value, 'original');
+      await failed(cmd.id); await confirm(B); assert.equal(flights, 1);
+      reset(); w.S.streaming = true; await w.submit(); assert.equal(flights, 2); assert.equal(calls.at(-1).type, 'steer');
+      reset(); w.S.stopping = true; await w.submit(); w.S.stopping = false; assert.equal(flights, 2);
+      w.matchMedia = () => ({matches:false,addEventListener(){}}); reset(); await w.submit(); assert.equal(flights, 2);
+    } finally { w.matchMedia = matchMedia; delete plane.animate; delete plane.getAnimations; }
+  });
   await check('fallback coordinator wired into submit',async()=>{const cmd=await begin();assert.equal(w.S.fallbackActive,true);assert.ok(cmd.id);assert.equal(w.el.input.value,'original');});
   if(typeof w.cancelFallback!=='function'){dom.window.close();return;}
   await check('A -> B confirmed success preserves B and cleans once',async()=>{const cmd=await begin();w.S.attachments=[{kind:'text',name:'later',text:'keep'}];await failed(cmd.id);assert.equal(calls.filter(c=>c.type==='set_model').length,1);await confirm(B);const replay=calls.filter(c=>c.type==='prompt').at(-1);assert.equal(replay.message,cmd.message);assert.equal(replay.__fallbackOwner,cmd.id);

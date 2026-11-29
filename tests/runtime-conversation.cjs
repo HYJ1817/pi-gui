@@ -406,7 +406,15 @@ const { JSDOM } = require('jsdom');
 
   requests.length = 0;
   draftView2.show('DRAFT-A');
+  const originalMotion = dom.window.matchMedia;
+  dom.window.matchMedia = q => ({ matches: q.includes('no-preference'), addEventListener() {} });
+  let flights = 0;
+  const plane = btn('发送').querySelector('[data-icon="paperPlane"]');
+  plane.getAnimations = () => []; plane.animate = () => { flights++; };
   btn('发送').click();
+  ok('Runtime 有效点击当场起飞，尚未收到 ACK 也不清草稿', flights === 1 && input().value === '持久草稿 A');
+  btn('发送').click();
+  ok('等待 ACK 的第二次点击不重播飞机', flights === 1);
   await tick();
   ok('点击发送发出 prompt', requests.length === 1 && requests[0].command?.message === '持久草稿 A');
 
@@ -418,6 +426,7 @@ const { JSDOM } = require('jsdom');
   finishSend({ ok: true });
   await tick();
   ok('旧 ACK 不清除用户新输入的草稿', input().value === '发送后的新思考');
+  ok('Runtime 迟到的接受应答不再播放动画', flights === 1);
 
   // 3.2 正常发送并成功清除
   requests.length = 0;
@@ -450,6 +459,8 @@ const { JSDOM } = require('jsdom');
   btn('发送').click(); await tick();
   ok('协调器拒绝只提交一次且带原 owner', submissions.length === 1 && submissions[0].owner.runtimeId === 'rt-a2');
   ok('协调器拒绝保留输入和内存草稿', input().value === '协调恢复后由用户决定提交' && runtimeStore.get('DRAFT-A').draft === input().value);
+  ok('Runtime 显式重试会起飞，被拒时不重播也不当作成功', flights === 3);
+  dom.window.matchMedia = originalMotion; delete plane.animate; delete plane.getAnimations;
   ok('协调器错误只提示重启受影响会话', /手动重启受影响会话/.test(host.querySelector('.rtc-notice').textContent) && !/重启应用/.test(host.querySelector('.rtc-notice').textContent));
   const recoveredOwner = { ...draftOwnerA, backendInstance: 'backend-new', runtimeId: 'rt-a3', runtimeGeneration: 'g-a3' };
   runtimeStore.seed({ backendInstance: 'backend-new', items: [

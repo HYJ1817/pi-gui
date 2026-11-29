@@ -1121,6 +1121,10 @@ function createWorld(label, entry) {
     assert.equal(notices.tagName, 'DETAILS');
     assert.equal(notices.open, false, 'new messages do not expand diagnostics');
     const summary = notices.querySelector('summary');
+    const bell = B.$('sidebarNotifications');
+    assert.equal(bell.querySelector('svg[data-icon="bell"]').getAttribute('aria-hidden'), 'true', 'the persistent sidebar button owns the bell');
+    assert.equal(summary.querySelector('[data-icon="bell"]'), null, 'extension details retain their own information disclosure');
+    assert.equal(summary.querySelector('button,[aria-live]'), null);
     assert.match(summary.textContent, /1 条警告/);
     assert.doesNotMatch(summary.textContent, /Setup notes/);
     assert.ok(notices.textContent.includes(warn.message));

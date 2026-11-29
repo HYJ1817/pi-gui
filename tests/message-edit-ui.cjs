@@ -69,6 +69,32 @@ const path = require('node:path');
     assert.equal(bar.querySelector('.message-regenerate'), null);
   });
 
+  await pass('copy morph follows the actual write, remains focused, and clears on failure or new text', async () => {
+    const bar = messageActions('A'); document.body.append(bar);
+    const button = bar.querySelector('.message-copy'), status = bar.querySelector('[role="status"]');
+    const writes = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: value =>
+      new Promise((resolve, reject) => writes.push({ value, resolve, reject })) } });
+    button.focus(); button.click(); button.click();
+    assert.deepEqual(writes.map(w => w.value), ['A']);
+    assert.equal(button.getAttribute('aria-disabled'), 'true');
+    assert.equal(button.hasAttribute('data-copied'), false);
+    writes[0].resolve(); await tick();
+    assert.equal(button.hasAttribute('data-copied'), true);
+    assert.equal(status.textContent, '已复制'); assert.equal(document.activeElement, button);
+    assert.equal(button.getAttribute('aria-label'), '复制消息');
+    button.click(); writes[1].reject(Error('denied')); await tick();
+    assert.match(status.textContent, /失败/); assert.equal(button.hasAttribute('data-copied'), false);
+    button.click(); bar.updateText('B'); bar.updateText('A'); writes[2].resolve(); await tick();
+    assert.equal(status.textContent, ''); assert.equal(button.hasAttribute('data-copied'), false);
+    button.click(); bar.updateText(''); bar.updateText('C');
+    const replacement = bar.querySelector('.message-copy'); replacement.click();
+    assert.equal(writes.length, 4, 'one in-flight write across replacement buttons');
+    writes[3].reject(Error('late')); await tick(); assert.equal(status.textContent, '');
+    replacement.click(); assert.equal(writes[4].value, 'C');
+    bar.remove(); writes[4].resolve(); await tick(); assert.equal(status.textContent, '');
+  });
+
   await pass('edit action uses the existing icon set, one tooltip layer and accessible name', async () => {
     let clicked = 0;
     const bar = messageActions('hello', { onEdit: () => { clicked++; } });

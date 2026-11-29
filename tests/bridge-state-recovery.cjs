@@ -135,6 +135,18 @@ async function main() {
   }
   const b = await browser('ready');
   check(b.w.el.input.placeholder !== '等待 pi 就绪…', 'fresh ready Browser needs no historical ready');
+  const d = b.w.document, bell = d.getElementById('sidebarNotifications'), home = d.getElementById('sidebarNoticeHome');
+  bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
+  check(bell.parentElement.classList.contains('sidebar-preferences') && !bell.hidden && !bell.parentElement.contains(b.w.el.connText), 'bell replaces the connection label and is present with zero notifications');
+  const beforeOpen = b.calls.length;
+  bell.click();
+  const panel = d.getElementById(bell.getAttribute('aria-controls'));
+  check(panel?.contains(b.w.el.connText) && !d.getElementById('sidebarNoticeEmpty').hidden && d.activeElement === panel, 'empty bell opens a focused panel with real connection details');
+  b.w.handleExtensionNotification({ message: '<b>fixture</b>', notifyType: 'warning', bridgeRun: 5 });
+  check(panel?.querySelector('.extension-notice')?.textContent === '<b>fixture</b>' && !panel.querySelector('b') && d.getElementById('sidebarNoticeEmpty').hidden, 'open panel updates with inert live notification text');
+  panel.dispatchEvent(new b.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  check(bell.getAttribute('aria-expanded') === 'false' && d.activeElement === bell && home.contains(b.w.el.connText) && !d.querySelector('.sidebar-notice-panel'), 'Escape restores focus and preserves the live connection projection');
+  check(!b.calls.slice(beforeOpen).some(([, opts]) => opts.method === 'POST' && !String(opts.body).includes('ui.notification')), 'reading notices issues no preference or command write');
   const commands = () => b.calls.filter(([u]) => u === '/api/command').length;
   const before = commands(); b.w.el.input.value = '正在输入的草稿';
   b.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true, bridgeRun: 5, bridgeRevision: 10 });
@@ -147,6 +159,7 @@ async function main() {
   check(b.w.S.bridgeState === 'ready', 'historical lifecycle never overwrites status');
   b.w.events.onerror();
   check(b.w.S.bridgeState === 'ready' && b.w.S.transportOnline === false && b.w.el.connText.textContent.includes('后端连接断开'), 'transport loss preserves Pi lifecycle');
+  check(bell.hasAttribute('data-connection-issue') && bell.getAttribute('aria-label').includes('连接断开'), 'offline bell signals transport loss without inventing an unread count');
   b.w.events.onopen(); b.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', bridgeRun: 5, bridgeRevision: 10 });
   check(b.w.el.connText.textContent === '已连接' && commands() === before, 'reconnect restores ready idempotently');
   b.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true, bridgeInstance: 'fixture-server-2', bridgeRun: 1, bridgeRevision: 2 });

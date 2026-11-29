@@ -645,7 +645,12 @@ async function chooseTarget(card, value, field = 'target') {
     const page = mount();
     await tick();
     cardButton(page.card, '从其他工具扫描').click();
+    const scanning = modal().querySelector('[aria-live="polite"] .skills-scan-label');
+    assert.equal(scanning.textContent, '正在扫描…');
+    const wave = scanning.querySelector('[aria-hidden="true"]');
+    assert.equal(Array.from(wave.children, letter => letter.dataset.glyph).join(''), scanning.textContent);
     await tick();
+    assert.equal(scanning.isConnected, false);
     assert.equal(A.lastCall('GET', '/api/skills/external').url, '/api/skills/external?project=' + PROJECT_ID);
     assert.ok(modal().classList.contains('skills-external-dialog'));
     assert.match(modal().textContent, /Claude Code/);

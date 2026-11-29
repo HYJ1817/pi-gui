@@ -170,6 +170,17 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     }
   });
 
+  await check('折叠立即隔离列表焦点，搜索展开不等待动画，也不重建行', () => {
+    const box = activeBox(), trigger = selectOf(A), child = box.querySelector('button:not(:disabled)');
+    assert.ok(child); child.focus(); assert.equal(d.activeElement, child);
+    click(trigger);
+    assert.equal(box.hidden, true); assert.equal(box.hasAttribute('inert'), true);
+    assert.equal(d.activeElement, trigger); assert.equal(box.classList.contains('pj-disclosure-motion'), true);
+    assert.equal(w.expandSidebarSessions(), true);
+    assert.equal(box.hidden, false); assert.equal(box.hasAttribute('inert'), false);
+    assert.equal(box.classList.contains('pj-disclosure-motion'), false); assert.ok(box.contains(child));
+  });
+
   await check('名称 / 文件夹图标 / 箭头 / 标题空白：点任意一处都只切换同一项目的展开', async () => {
     const gen = w.S.workspaceGeneration;
     const activationCount = activations.length;
