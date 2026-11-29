@@ -353,8 +353,8 @@ function createWorld(label, entry) {
       assert.ok(at >= 0, `missing rule ${selector}`);
       return css.slice(at, css.indexOf('}', at));
     };
-    assert.match(rule('.project-sidebar:not(.settings-mode) .rail-nav > .nav-item[aria-current="page"]'), /background:\s*var\(--ds-bg-active\)/);
-    assert.match(rule('.project-sidebar .pj-sess.on'), /background:\s*var\(--ds-bg-active\)/, 'nav and session share one selected token');
+    assert.match(rule('.project-sidebar:not(.settings-mode) .rail-nav > .nav-item[aria-current="page"]'), /background:\s*var\(--ds-bg-sidebar-selected\)/);
+    assert.match(rule('.project-sidebar .pj-sess.on'), /background:\s*var\(--ds-bg-sidebar-selected\)/, 'nav and session share the sidebar selected token');
     assert.match(rule('.project-sidebar:has(.rail-nav > .nav-item[aria-current="page"]) .pj-sess.on'), /background:\s*transparent/);
     const html = fs.readFileSync(path.join(PUB, 'index.html'), 'utf8');
     assert.match(html, /<nav class="rail-nav"[^>]*>(?:(?!<\/nav>)[\s\S])*?<button[^>]*id="navExtensions"/, '扩展 sits in the rail nav');

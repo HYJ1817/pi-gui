@@ -25,7 +25,8 @@ if (!process.versions.electron) {
   });
 } else {
   const { app, BrowserWindow, ipcMain, nativeTheme, desktopCapturer, screen } = require('electron');
-  const { createDesktopTheme, THEME_PALETTE } = require('../electron/theme.cjs');
+  const { createDesktopTheme } = require('../electron/theme.cjs');
+  const { colorBytes, sameBytes, nativeCaptionMatches, referencePaints } = require('./fixtures/theme-convergence-scenarios.cjs');
   const { createBrowserController } = require('../electron/browser-view.cjs');
   const { createBrowserAgentHost } = require('../electron/browser-agent-host.cjs');
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -108,40 +109,69 @@ if (!process.versions.electron) {
   }
   const stateExpression = `(()=>{
     const q=s=>document.querySelector(s), box=s=>{const e=q(s);if(!e)return null;const b=e.getBoundingClientRect();return {x:b.x,y:b.y,width:b.width,height:b.height}};
-    const color=s=>q(s)?getComputedStyle(q(s)).backgroundColor:null;
-    return {theme:document.documentElement.dataset.theme,preference:document.documentElement.dataset.themePreference,inner:[innerWidth,innerHeight],dpr:devicePixelRatio,scroll:[document.documentElement.scrollWidth,document.documentElement.scrollHeight],stage:box('.stage-head'),rail:box('.rail-head'),global:box('.global-rail'),project:box('#projectSidebar'),pane:box('#rightPane'),paneHidden:q('#rightPane').hidden,paneMode:q('#rightPane').dataset.mode,paneSurface:q('#rightPane').dataset.surface,sidebarHidden:q('#projectSidebar').hidden,stageColor:color('.stage-head'),railColor:color('.rail-head'),paneColor:color('.rp-titlebar'),canvasColor:color('#workspace'),modalBackdrop:!q('#modal').hidden?color('#modal'):null,active:document.activeElement?.id,captionReserve:innerWidth-q('.head-right').getBoundingClientRect().right,nav:[...document.querySelectorAll('.global-rail button[id],#projectSidebar .nav-item[id],#globalMoreMenu button[id]')].map(e=>e.id).sort(),firstFrames:window.__ui1FirstFrames||[]};
+    const rgba=${colorBytes}, css=s=>getComputedStyle(q(s)), color=s=>rgba(css(s).backgroundColor);
+    const grain=s=>{const c=css(s);return {image:c.backgroundImage,size:c.backgroundSize,repeat:c.backgroundRepeat,matches:(${hasReferenceGrain})(c)}};
+    const modal=q('#modal'), veil=getComputedStyle(modal,'::before');
+    return {theme:document.documentElement.dataset.theme,preference:document.documentElement.dataset.themePreference,inner:[innerWidth,innerHeight],dpr:devicePixelRatio,scroll:[document.documentElement.scrollWidth,document.documentElement.scrollHeight],stage:box('.stage-head'),rail:box('.rail-head'),global:box('.global-rail'),project:box('#projectSidebar'),pane:box('#rightPane'),paneHidden:q('#rightPane').hidden,paneMode:q('#rightPane').dataset.mode,paneSurface:q('#rightPane').dataset.surface,sidebarHidden:q('#projectSidebar').hidden,
+      stageColor:color('.stage-head'),railColor:color('.rail-head'),sidebarColor:color('#projectSidebar'),paneColor:color('.rp-titlebar'),dockColor:color('#rightPane'),canvasColor:color('#workspace'),grain:{canvas:grain('#workspace'),sidebar:grain('#projectSidebar')},
+      modalBackdrop:modal.hidden?null:{host:rgba(getComputedStyle(modal).backgroundColor),color:rgba(veil.backgroundColor),content:veil.content,filter:veil.backdropFilter},
+      active:document.activeElement?.id,captionReserve:innerWidth-q('.head-right').getBoundingClientRect().right,nav:[...document.querySelectorAll('.global-rail button[id],#projectSidebar .nav-item[id],#globalMoreMenu button[id]')].map(e=>e.id).sort(),firstFrames:window.__ui1FirstFrames||[]};
   })()`;
-  function rgbHex(hex) { const v=hex.replace('#',''); return `rgb(${parseInt(v.slice(0,2),16)}, ${parseInt(v.slice(2,4),16)}, ${parseInt(v.slice(4,6),16)})`; }
+  function hasReferenceGrain(style) {
+    const tile = /^url\(["']?data:image\/svg\+xml,([^"\n]+?)["']?\)$/.exec(style.backgroundImage);
+    if (!tile || style.backgroundSize !== '256px 256px' || style.backgroundRepeat !== 'repeat') return false;
+    const xml = new DOMParser().parseFromString(decodeURIComponent(tile[1]), 'image/svg+xml');
+    const noise = xml.querySelector('svg > filter > feTurbulence'), rect = xml.querySelector('svg > rect');
+    return xml.documentElement.getAttribute('viewBox') === '0 0 256 256' && noise?.getAttribute('type') === 'fractalNoise' &&
+      Number(noise.getAttribute('baseFrequency')) === .9 && Number(noise.getAttribute('numOctaves')) === 4 &&
+      noise.getAttribute('stitchTiles') === 'stitch' && rect?.getAttribute('filter') === `url(#${noise.parentElement.id})` &&
+      rect.getAttribute('width') === '100%' && rect.getAttribute('height') === '100%' && Number(rect.getAttribute('opacity')) === .035;
+  }
+  const expectedColors = mode => {
+    const {canvas,sidebar,scrim} = referencePaints(mode);
+    return read(`(()=>{const rgba=${colorBytes};return ${JSON.stringify([canvas,sidebar,scrim,'transparent'])}.map(rgba)})()`);
+  };
   async function shot(name, context = {}) {
     await sleep(120);
-    const f = await read(stateExpression), expected = THEME_PALETTE[theme.snapshot().resolved];
-    const nativeImage = await win.webContents.capturePage(), imageSize = nativeImage.getSize();
-    const bitmap = nativeImage.toBitmap();
+    const f = await read(stateExpression), mode=theme.snapshot().resolved;
+    const [canvas,sidebar,scrim,clear]=await expectedColors(mode);
+    const nativeImage=await win.webContents.capturePage(), png=nativeImage.toPNG(), bitmap=nativeImage.toBitmap();
+    // The PNG and bitmap use the same scale representation. Sample its actual
+    // backing pixels (not DIP width) or fail rather than clamping to another pixel.
+    const imageSize={width:png.readUInt32BE(16),height:png.readUInt32BE(20)};
+    if(bitmap.length!==4*imageSize.width*imageSize.height)throw Error('Capture bitmap and PNG dimensions disagree');
     function pixel(x,y) {
-      const xx=Math.max(0,Math.min(imageSize.width-1,Math.round(x*imageSize.width/f.inner[0]))), yy=Math.max(0,Math.min(imageSize.height-1,Math.round(y*imageSize.height/f.inner[1])));
+      if(!(x>=0&&x<f.inner[0]&&y>=0&&y<f.inner[1]))throw Error('Titlebar sample outside CSS viewport');
+      const xx=Math.floor(x*imageSize.width/f.inner[0]), yy=Math.floor(y*imageSize.height/f.inner[1]);
       const off=(yy*imageSize.width+xx)*4;return [bitmap[off+2],bitmap[off+1],bitmap[off]];
     }
-    const expectedRgb=expected.background.match(/\w\w/g).map(x=>parseInt(x,16));
-    // A real modal backdrop composites over the titlebar; compare the composed
-    // color in that case rather than treating its intentional dimming as drift.
-    const backdrop=f.modalBackdrop?.match(/[\d.]+/g)?.map(Number);
-    const composedRgb=backdrop?expectedRgb.map((v,i)=>Math.round(v*(1-backdrop[3])+backdrop[i]*backdrop[3])):expectedRgb;
-    const pixels={stage:pixel(f.stage.x+Math.max(4,f.stage.width/2),3),captionArea:pixel(f.inner[0]-150,3)};
-    if(!f.paneHidden)pixels.pane= pixel(f.pane.x+10,3);
+    // Only the title bands are opaque, flat canvas. Grain belongs to the stage
+    // and sidebar beneath them; rail-head exposes it rather than repainting it.
+    const backdrop=f.modalBackdrop, alpha=backdrop?scrim[3]/255:0;
+    const composedRgb=canvas.slice(0,3).map((v,i)=>Math.round(v*(1-alpha)+scrim[i]*alpha));
+    // An overlay can cover the center of the stage (and cast a left shadow).
+    // Sample its exposed title band, not a second copy of the pane pixel.
+    const stageRight=Math.min(f.stage.x+f.stage.width,f.paneHidden?f.inner[0]:f.pane.x);
+    const stageX=f.stage.x+Math.min(16,(stageRight-f.stage.x)/2);
+    if(!(stageX>f.stage.x&&stageX<stageRight))throw Error('No visible stage title band to sample');
+    const pixels={stage:pixel(stageX,3),captionArea:pixel(f.inner[0]-150,3)};
+    if(!f.paneHidden)pixels.pane=pixel(f.pane.x+10,3);
     check(f.scroll[0] <= f.inner[0] + 1 && f.scroll[1] <= f.inner[1] + 1, name + ' no page overflow');
     check(Math.abs(f.stage.y) <= 1 && Math.abs(f.stage.height-46) <= 1, name + ' stage titlebar 46px');
-    check(f.stageColor===rgbHex(expected.background) && f.railColor===f.stageColor && f.paneColor===f.stageColor, name + ' three titlebar CSS colors match');
-    check(lastOverlay.color===expected.background && lastOverlay.symbolColor===expected.symbol && lastOverlay.height===46 && win.getBackgroundColor().toLowerCase()===expected.background, name + ' actual native overlay/background match');
-    check(pixels.stage.every((v,i)=>Math.abs(v-composedRgb[i])<=1) && (!pixels.pane || pixels.pane.every((v,i)=>Math.abs(v-composedRgb[i])<=1)), name + ' captured titlebar surface pixels match', {pixels,composedRgb});
+    check(f.theme===mode&&[f.stageColor,f.paneColor,f.dockColor,f.canvasColor].every(c=>sameBytes(c,canvas))&&sameBytes(f.sidebarColor,sidebar)&&sameBytes(f.railColor,clear), name + ' Web canvas/dock and transparent sidebar header use the correct bases', {canvas,sidebar,stage:f.stageColor,rail:f.railColor,aside:f.sidebarColor,pane:f.paneColor,dock:f.dockColor,workspace:f.canvasColor});
+    check(f.grain.canvas.matches&&f.grain.sidebar.matches, name + ' actual stage and sidebar carry the 256px reference grain',f.grain);
+    check(nativeCaptionMatches(mode,win.getBackgroundColor(),lastOverlay), name + ' actual native window backing and non-Mac caption strip', {background:win.getBackgroundColor(),overlay:lastOverlay});
+    if(backdrop)check(sameBytes(backdrop.host,clear)&&sameBytes(backdrop.color,scrim)&&!['none','normal'].includes(backdrop.content)&&backdrop.filter==='blur(4px)',name+' modal scrim is painted only by ::before',backdrop);
+    check(sameBytes(pixels.stage,composedRgb,1) && (!pixels.pane || sameBytes(pixels.pane,composedRgb,1)), name + ' captured titlebar surface pixels match the Web reference', {pixels,composedRgb});
     if(f.paneHidden)check(f.captionReserve>=138, name+' native caption space remains');
     check(f.nav.includes('navAppearance') && f.nav.includes('navHome') && f.nav.includes('navPlanner') && f.nav.includes('navExtensions') && f.nav.includes('navGlobalMore'),name+' navigation entries remain');
-    const file=name+'.png';fs.writeFileSync(path.join(OUT,file),nativeImage.toPNG());screenshots.push(file);
+    const file=name+'.png';fs.writeFileSync(path.join(OUT,file),png);screenshots.push(file);
     facts.push({name,...context,...f,zoom:win.webContents.getZoomFactor(),nativeBounds:win.getContentBounds(),imageSize,pixels,appliedNativeOverlay:{...lastOverlay},controllerTheme:theme.snapshot()});
     console.log('SCENE '+name);
   }
   async function installEarlyFrames() {
     await win.webContents.debugger.sendCommand('Page.enable');
-    await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{window.__ui1FirstFrames=[];let ticks=0;const take=()=>{const head=document.querySelector('.stage-head');if(head&&getComputedStyle(document.documentElement).getPropertyValue('--ui-titlebar').trim()){window.__ui1FirstFrames.push({theme:document.documentElement.dataset.theme,preference:document.documentElement.dataset.themePreference,color:getComputedStyle(head).backgroundColor,time:performance.now()});if(window.__ui1FirstFrames.length>=3)return;}if(++ticks<300)requestAnimationFrame(take);};requestAnimationFrame(take);})()`});
+    await win.webContents.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument',{source:`(()=>{const rgba=${colorBytes};window.__ui1FirstFrames=[];let ticks=0;const take=()=>{const head=document.querySelector('.stage-head');if(head&&getComputedStyle(document.documentElement).getPropertyValue('--ui-titlebar').trim()){const color=getComputedStyle(head).backgroundColor;window.__ui1FirstFrames.push({theme:document.documentElement.dataset.theme,preference:document.documentElement.dataset.themePreference,color,rgba:rgba(color),time:performance.now()});if(window.__ui1FirstFrames.length>=3)return;}if(++ticks<300)requestAnimationFrame(take);};requestAnimationFrame(take);})()`});
   }
   async function captureNativeWindow(mode) {
     // Enumerate window sources, but save only the exact current fixture window.
@@ -197,8 +227,10 @@ try {$bitmap.Save('${destination}',[System.Drawing.Imaging.ImageFormat]::Png)} f
     theme=createDesktopTheme({ipcMain,nativeTheme,getWindow:()=>win,origin,preferenceFile});theme.register();
     const options=theme.windowOptions();lastOverlay={...options.titleBarOverlay};overlayCalls.push({initial:true,...lastOverlay});
     win=new BrowserWindow({width:1536,height:900,useContentSize:true,show:false,titleBarStyle:'hidden',...options,autoHideMenuBar:true,webPreferences:{preload:path.join(ROOT,'electron/preload.cjs'),contextIsolation:true,nodeIntegration:false,additionalArguments:['--pi-gui-theme-bridge']}});
-    const actualSetOverlay=win.setTitleBarOverlay.bind(win);
-    win.setTitleBarOverlay=options=>{actualSetOverlay(options);lastOverlay={...options};overlayCalls.push({...options});};
+    if(process.platform!=='darwin') {
+      const actualSetOverlay=win.setTitleBarOverlay.bind(win);
+      win.setTitleBarOverlay=options=>{actualSetOverlay(options);lastOverlay={...options};overlayCalls.push({...options});};
+    }
     win.webContents.on('console-message',(_event,level,message)=>{if(level>=3&&!message.includes('Electron Security Warning'))consoleErrors.push(message);});
     win.webContents.on('render-process-gone',(_event,details)=>consoleErrors.push('render-process-gone:'+details.reason));
     if(!controller){controller=createBrowserController({origin,getWindow:()=>win,ipcMain});controller.register();}
@@ -232,6 +264,12 @@ try {$bitmap.Save('${destination}',[System.Drawing.Imaging.ImageFormat]::Png)} f
     for(const mode of ['dark','light']) {
       await selectTheme(mode);
       win.setContentSize(1200,900);await sleep(180);await captureNativeWindow(mode);
+      // Appearance is a settings page, not a modal. Return to chat for both
+      // its real More dialog (scrim pixels) and the subsequent pane scenarios.
+      await pointer('#settingsReturn');await waitFor(`document.querySelector('#workspace').dataset.workspaceView==='chat'`, 'return to chat');
+      await pointer('#btnMore');await waitFor(`!document.querySelector('#modal').hidden`, 'More dialog');
+      await shot(mode+'-modal-scrim');await key('Escape','Escape',27);
+      await waitFor(`document.querySelector('#modal').hidden`, 'More dialog dismissed');
       for(const width of [700,900,1200,1536]) {
         win.setContentSize(width,width===700?600:900);await sleep(180);
         for(const sidebar of [true,false]) {
@@ -264,11 +302,12 @@ try {$bitmap.Save('${destination}',[System.Drawing.Imaging.ImageFormat]::Png)} f
     await selectTheme('light');await closePane();await setSidebar(true);
     win.webContents.reload();await waitFor(`document.querySelector('#connText').textContent==='已连接'&&window.__ui1FirstFrames?.length`,'reload');
     const reloadFrames=await read(`window.__ui1FirstFrames`);frameSamples.push({kind:'reload',frames:reloadFrames});
-    check(reloadFrames.every(f=>f.theme==='light'&&f.color===rgbHex(THEME_PALETTE.light.background)),'reload earliest available shell frames remain light',reloadFrames);
+    const [lightCanvas]=await expectedColors('light');
+    check(reloadFrames.length>0&&reloadFrames.every(f=>f.theme==='light'&&sameBytes(f.rgba,lightCanvas)),'reload earliest available shell frames use the light Web canvas',reloadFrames);
     await shot('light-reload-first-shell');
     await disposeWindow();await makeWindow();
     const recreateFrames=await read(`window.__ui1FirstFrames`);frameSamples.push({kind:'window-recreate',frames:recreateFrames});
-    check(theme.snapshot().preference==='light'&&recreateFrames.every(f=>f.theme==='light'&&f.color===rgbHex(THEME_PALETTE.light.background)),'recreated controller/window restores persisted light before visible shell',recreateFrames);
+    check(theme.snapshot().preference==='light'&&recreateFrames.length>0&&recreateFrames.every(f=>f.theme==='light'&&sameBytes(f.rgba,lightCanvas)),'recreated controller/window restores persisted light Web canvas before visible shell',recreateFrames);
     await shot('light-recreated-window');
     win.maximize();await sleep(350);check(win.isMaximized(),'native maximize');await shot('light-maximized');
     win.unmaximize();await sleep(350);check(!win.isMaximized(),'native unmaximize');await shot('light-unmaximized');
@@ -280,7 +319,7 @@ try {$bitmap.Save('${destination}',[System.Drawing.Imaging.ImageFormat]::Png)} f
   main().catch(error=>{errors.push(error.stack||String(error));console.error(error);exitCode=1;}).finally(async()=>{
     clearTimeout(watchdog);
     if(errors.length)exitCode=1;
-    const report={passed:checks.filter(x=>x.pass).length,failed:checks.filter(x=>!x.pass).length,checks,errors,consoleErrors,screenshots,facts,frameSamples,overlayCalls,nativeWindowSnapshots,durationMs:Date.now()-started,coverage:{matrix:'light/dark × widths 700/900/1200/1536 × sidebar open/closed × pane closed/Changes/Browser at zoom 1',additional:'both themes at zoom .8/1.25/1.5; appearance keyboard; app-local nativeTheme events; reload/recreate first shell frame; maximize/unmaximize; reduced motion; exact native window thumbnails where supported',limits:'offline visual harness, actual Electron/controller/preload; system events simulated within app, not OS theme or OS DPI validation; earliest available shell rAF is not compositor first-paint proof; capturePage pixels cover web surfaces only, native caption thumbnails reported separately'},versions:{electron:process.versions.electron,chrome:process.versions.chrome},fixture:'temporary os.tmpdir userData and port-0 offline harness; no real Pi/model/session writes'};
+    const report={passed:checks.filter(x=>x.pass).length,failed:checks.filter(x=>!x.pass).length,checks,errors,consoleErrors,screenshots,facts,frameSamples,overlayCalls,nativeWindowSnapshots,durationMs:Date.now()-started,coverage:{matrix:'light/dark × widths 700/900/1200/1536 × sidebar open/closed × pane closed/Changes/Browser at zoom 1',additional:'both themes at zoom .8/1.25/1.5; appearance keyboard; actual More dialog scrim and titlebar pixels; app-local nativeTheme events; reload/recreate first shell frame; maximize/unmaximize; reduced motion; exact native window thumbnails where supported',limits:'offline visual harness, actual Electron/controller/preload; system events simulated within app, not OS theme or OS DPI validation; earliest available shell rAF is not compositor first-paint proof; capturePage pixels cover web surfaces only, native caption thumbnails reported separately'},versions:{electron:process.versions.electron,chrome:process.versions.chrome},fixture:'temporary os.tmpdir userData and port-0 offline harness; no real Pi/model/session writes'};
     fs.writeFileSync(path.join(OUT,'results.json'),JSON.stringify(report,null,2));
     console.log(`Theme Electron ${report.passed}/${checks.length}; failed ${report.failed}; errors ${errors.length}; screenshots ${screenshots.length}`);
     await disposeWindow(true).catch(()=>{});fixture?.close();harness?.kill();await sleep(200);app.exit(exitCode);

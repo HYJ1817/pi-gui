@@ -8,7 +8,7 @@ module.exports = function measurePreviewGeometry() {
     return { x: r.x, y: r.y, width: r.width, height: r.height, right: r.right, bottom: r.bottom };
   };
   const app = rect('.app');
-  const reserved = ['#globalRail', '#projectSidebar'].reduce((width, selector) => {
+  const reserved = ['#globalRail', '#projectSidebar', '#sidebarResizeHandle'].reduce((width, selector) => {
     const element = document.querySelector(selector);
     return width + (element && !element.hidden ? element.getBoundingClientRect().width : 0);
   }, 0);

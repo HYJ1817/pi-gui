@@ -14,6 +14,7 @@ function check(name, actual, expected = true) {
   checks++;
   console.log(`  ok ${name}`);
 }
+const { resolvedToken } = require('./fixtures/resolved-theme-token.cjs');
 const fixture = () => ({
   documentId: 'doc-1', schemaVersion: 1, revision: 2, title: '流程图', boundSessionId: 'session-1', appliedOps: [],
   graph: { nodes: [{ id: 'n1', label: '开始', x: 0, y: 0 }, { id: 'n2', label: '处理', x: 200, y: 0 },
@@ -46,11 +47,14 @@ async function main() {
   check('canvas keyboard focus', q('svg').getAttribute('tabindex'), '0');
   check('narrow toolbar wraps', win.getComputedStyle(q('.collab-toolbar')).flexWrap, 'wrap');
   check('narrow inspector permits shrinking', win.getComputedStyle(q('.collab-edit-form label')).minWidth, '0');
-  const darkCanvas = win.getComputedStyle(win.document.documentElement).getPropertyValue('--ui-canvas');
+  const darkCanvas = resolvedToken(win, '--ui-canvas');
+  check('dark canvas resolves to opaque T3 black', /^#(?:000|000000)$/i.test(darkCanvas));
   win.document.documentElement.dataset.theme = 'light';
-  check('light theme token differs', win.getComputedStyle(win.document.documentElement).getPropertyValue('--ui-canvas') !== darkCanvas);
+  const lightCanvas = resolvedToken(win, '--ui-canvas');
+  check('light canvas resolves to opaque T3 zinc-25', lightCanvas, 'oklch(99.2% 0 0)');
+  check('light theme token differs', lightCanvas !== darkCanvas);
   win.document.documentElement.dataset.theme = 'dark';
-  check('dark theme token restored', win.getComputedStyle(win.document.documentElement).getPropertyValue('--ui-canvas'), darkCanvas);
+  check('dark theme token restored', resolvedToken(win, '--ui-canvas'), darkCanvas);
   check('mount never writes', calls.length, 0);
   fire(q('[data-node-id="n2"]'), 'click');
   check('selection accessible', q('[data-node-id="n2"]').getAttribute('aria-pressed'), 'true');

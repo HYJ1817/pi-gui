@@ -149,7 +149,7 @@ if (!process.versions.electron) {
       await waitFor(`document.querySelectorAll('.extensions-list .extensions-card').length >= 1`, 'installed tab');
     }
     /* 主导航选中态要真的画出来：jsdom 不套外部样式表，aria-current 对了也证明不了画面。
-     * 这里量真实计算样式，并与同一主题下 --ds-bg-active 的解析值比较。 */
+     * 这里量真实计算样式，并与同一侧栏作用域内选中态的解析值比较。 */
     const CLEAR = 'rgba(0, 0, 0, 0)';
     /* .nav-item / .pj-sess 的底色有 120ms 过渡：先等两者没有进行中的动画再量，
      * 否则视图一切换就量，读到的是过渡起点（不把期望值写进等待条件，断言仍由 check 做）。 */
@@ -161,8 +161,8 @@ if (!process.versions.electron) {
     const readNavSelection = () => read(`(()=>{
       const bg = (node) => node ? getComputedStyle(node).backgroundColor : null;
       const probe = document.createElement('div');
-      probe.style.backgroundColor = 'var(--ds-bg-active)';
-      document.body.append(probe);
+      probe.style.backgroundColor = 'var(--ds-bg-sidebar-selected)';
+      document.querySelector('#projectSidebar').append(probe);
       const active = getComputedStyle(probe).backgroundColor;
       probe.remove();
       const nav = document.querySelector('#navExtensions');

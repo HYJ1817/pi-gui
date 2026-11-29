@@ -10,7 +10,6 @@
  */
 const { spawn } = require('node:child_process');
 const fs = require('node:fs');
-const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -31,7 +30,11 @@ const BASE = `http://127.0.0.1:${PORT}`;
  *
  * PI_BIN 指到一个不存在的命令是双保险：即使将来有人把 PI_CWD 加回来，
  * 重试循环也只会立刻失败，不会真去拉起一个 pi 会话（同 tests/git.cjs 的做法）。 */
-const DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-devserver-'));
+const fixture = require('./fixtures/visual-replies-support.cjs');
+const DATA = fixture.createWorld();
+function serverEnv(world, port, switches = {}) {
+  return { ...fixture.childEnvironment(world), PORT: String(port), PI_CWD: '', PI_BIN: 'pi-gui-test-nonexistent-bin', ...switches };
+}
 
 let pass = 0;
 let fail = 0;
@@ -62,34 +65,27 @@ async function waitReady(ms = 20000, base = BASE) {
   return false;
 }
 
+// All three fixtures launch Node directly with no selected project. Stop only
+// the ChildProcess we spawned. A PID or a PPID-derived tree is not ownership.
+async function closeFixture(child, dir) {
+  const { waitForExit } = require('./fixtures/visual-replies-functional-support.cjs');
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+  if (!await waitForExit(child, 5000)) {
+    check('fixture server exited before removing its TEMP directory', false, '直接子进程未确认退出，保留临时目录');
+    child.unref(); child.stdout?.unref?.(); child.stderr?.unref?.(); return;
+  }
+  await fs.promises.rm(fixture.validateWorld(dir), { recursive: true, force: true, maxRetries: 3 });
+}
+
 (async () => {
   const server = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
-    env: {
-      ...process.env,
-      PORT: String(PORT),
-      PI_GUI_OPEN: '0',
-      PI_GUI_DATA: DATA,
-      PI_CWD: '',
-      PI_BIN: 'pi-gui-test-nonexistent-bin',
-    },
+    env: serverEnv(DATA, PORT),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
   server.stdout.on('data', (d) => (out += d));
   server.stderr.on('data', (d) => (out += d));
-
-  const cleanup = () => {
-    try {
-      if (process.platform === 'win32') {
-        spawn('taskkill', ['/pid', String(server.pid), '/T', '/F'], { stdio: 'ignore' });
-      } else {
-        server.kill();
-      }
-    } catch {
-      /* noop */
-    }
-  };
 
   try {
     check('服务能起来', await waitReady(), out.slice(0, 300));
@@ -194,18 +190,27 @@ async function waitReady(ms = 20000, base = BASE) {
       (!/\.modal-card::-webkit-scrollbar\s*[,{]/.test(cssClean) && rulesFor(/^::-webkit-scrollbar-thumb$/).length > 0) ||
       '要么还留着旧的重复补丁，要么全局规则不见了');
 
-    /* 标题栏颜色是**跨进程常量**：主进程的 titleBarOverlay 画右侧原生按钮带，
-     * 页面用 --titlebar 画 .stage-head。两边漂移时右上角会露出一块异色，
-     * 看起来就是「顶部断开」。这里把两个文件钉在一起。 */
-    check('两主题的 --titlebar 与 Electron overlay 调色板一致', () => {
-      const tokens = fs.readFileSync(path.join(ROOT, 'public', 'tokens.css'), 'utf8');
+    // The caption buttons no longer paint an opaque patch. Verify that the CSS
+    // header resolves to its canvas in both themes, and that the native window
+    // still has an opaque backing. theme.cjs tests the actual overlay options.
+    const stylesheet = await get('/tokens.css');
+    check('两主题的 CSS 顶栏随画布，独立原生窗口保持不透明', () => {
+      if (stylesheet.status !== 200) return 'tokens.css 未送达';
+      const { JSDOM } = require('jsdom');
+      const { resolvedToken } = require('./fixtures/resolved-theme-token.cjs');
       const { THEME_PALETTE } = require('../electron/theme.cjs');
-      const blocks = [...tokens.matchAll(/:root(?:\[data-theme="light"\])?\s*\{([^}]+)\}/g)];
-      if (blocks.length < 2 || !/--titlebar:\s*var\(--ui-titlebar\)/.test(tokens)) return '缺少主题别名';
-      return ['dark', 'light'].every((mode, i) => {
-        const color = blocks[i][1].match(/--ui-titlebar:\s*(#[0-9a-f]+)/)?.[1];
-        return color === THEME_PALETTE[mode].background;
-      }) || 'CSS 与 native 调色板漂移';
+      const dom = new JSDOM('<style></style>');
+      try {
+        const doc = dom.window.document;
+        doc.querySelector('style').textContent = stylesheet.body;
+        return ['dark', 'light'].every(mode => {
+          doc.documentElement.dataset.theme = mode;
+          const header = resolvedToken(dom.window, '--titlebar');
+          return header === resolvedToken(dom.window, '--ui-canvas')
+            && (mode === 'dark' ? /^#(?:000|000000)$/i.test(header) : header === 'oklch(99.2% 0 0)')
+            && THEME_PALETTE[mode].background === (mode === 'dark' ? '#000000' : '#ffffff');
+        }) || 'CSS 画布或原生窗口底色漂移';
+      } finally { dom.window.close(); }
     });
     check('stage-head 有明确背景（不靠 .stage 透上来）且抬在正文之上', () => {
       const hit = rulesFor(/(^|,)\s*\.stage-head\s*$/).find((r) => /background\s*:/.test(r.body));
@@ -313,23 +318,17 @@ async function waitReady(ms = 20000, base = BASE) {
     const missing = await get('/nope-does-not-exist.js');
     check('不存在的文件返回 404', () => missing.status === 404 || '状态 ' + missing.status);
   } finally {
-    cleanup();
-    try {
-      fs.rmSync(DATA, { recursive: true, force: true, maxRetries: 3 });
-    } catch {
-      /* Windows 偶发占用，留在 tmp 里不影响 */
-    }
+    await closeFixture(server, DATA);
   }
 
   /* P6 回滚：只关闭密钥输入（PI_GUI_PROVIDER_KEY_INPUT=0）不能连管理页
    * 一起关掉。非秘密的供应商管理必须继续可用，能力快照保持 false。 */
   const KEY_OFF_PORT = PORT + 2;
   const KEY_OFF_BASE = `http://127.0.0.1:${KEY_OFF_PORT}`;
-  const KEY_OFF_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-devserver-keyoff-'));
+  const KEY_OFF_DATA = fixture.createWorld();
   const keyOff = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(KEY_OFF_PORT), PI_GUI_OPEN: '0', PI_GUI_DATA: KEY_OFF_DATA,
-      PI_CWD: '', PI_BIN: 'pi-gui-test-nonexistent-bin', PI_GUI_PROVIDER_KEY_INPUT: '0' },
+    env: serverEnv(KEY_OFF_DATA, KEY_OFF_PORT, { PI_GUI_PROVIDER_KEY_INPUT: '0' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let keyOffOut = '';
@@ -348,22 +347,17 @@ async function waitReady(ms = 20000, base = BASE) {
     const keyOffLegacy = await fetch(KEY_OFF_BASE + '/api/providers');
     check('只关闭密钥输入时旧供应商路由仍可用', () => keyOffLegacy.status === 200 || `状态 ${keyOffLegacy.status}`);
   } finally {
-    try {
-      if (process.platform === 'win32') spawn('taskkill', ['/pid', String(keyOff.pid), '/T', '/F'], { stdio: 'ignore' });
-      else keyOff.kill();
-    } catch { /* noop */ }
-    try { fs.rmSync(KEY_OFF_DATA, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Windows 偶发占用 */ }
+    await closeFixture(keyOff, KEY_OFF_DATA);
   }
 
   /* P6 回滚：显式 PI_GUI_PROVIDER_MANAGEMENT=0 必须关闭管理路由，而旧
    * /api/providers 兼容入口继续可用。用独立的临时数据目录与端口。 */
   const OFF_PORT = PORT + 1;
   const OFF_BASE = `http://127.0.0.1:${OFF_PORT}`;
-  const OFF_DATA = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-devserver-off-'));
+  const OFF_DATA = fixture.createWorld();
   const off = spawn(process.execPath, [path.join(ROOT, 'server.js')], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(OFF_PORT), PI_GUI_OPEN: '0', PI_GUI_DATA: OFF_DATA,
-      PI_CWD: '', PI_BIN: 'pi-gui-test-nonexistent-bin', PI_GUI_PROVIDER_MANAGEMENT: '0' },
+    env: serverEnv(OFF_DATA, OFF_PORT, { PI_GUI_PROVIDER_MANAGEMENT: '0' }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let offOut = '';
@@ -382,11 +376,7 @@ async function waitReady(ms = 20000, base = BASE) {
     const offLegacy = await fetch(OFF_BASE + '/api/providers');
     check('显式关闭后旧供应商路由仍可用', () => offLegacy.status === 200 || `状态 ${offLegacy.status}`);
   } finally {
-    try {
-      if (process.platform === 'win32') spawn('taskkill', ['/pid', String(off.pid), '/T', '/F'], { stdio: 'ignore' });
-      else off.kill();
-    } catch { /* noop */ }
-    try { fs.rmSync(OFF_DATA, { recursive: true, force: true, maxRetries: 3 }); } catch { /* Windows 偶发占用 */ }
+    await closeFixture(off, OFF_DATA);
   }
 
   console.log('');

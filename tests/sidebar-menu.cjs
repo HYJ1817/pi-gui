@@ -204,6 +204,15 @@ function section(title) {
     return ok || '禁用操作被执行';
   });
 
+  check('A12. 开始拖动侧栏即可关闭旧菜单，不依赖被取消的兼容 mousedown', () => {
+    const handle = window.document.createElement('div'); window.document.body.append(handle);
+    handle.onpointerdown = event => event.preventDefault();
+    openActionMenu(anchor, sampleItems());
+    handle.dispatchEvent(new window.MouseEvent('pointerdown', { bubbles: true, cancelable: true }));
+    const closed = !actionMenuOpen() && anchor.getAttribute('aria-expanded') === 'false';
+    closeActionMenu(); handle.remove(); return closed || 'pointerdown 后仍保留旧锚点菜单';
+  });
+
   /* ================= B. 定位 ================= */
   section('B. 定位（锚定 / 翻转 / 夹紧）');
 

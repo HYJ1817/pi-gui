@@ -29,10 +29,10 @@ function fixture(file = path.join(world, 'theme.json')) {
   try {
     const x = fixture();
     check('default stays dark even on light OS', () => assert.equal(x.manager.snapshot().resolved, 'dark'));
-    check('native initial window and overlay share background', () => {
-      assert.equal(x.manager.windowOptions().backgroundColor, THEME_PALETTE.dark.background);
-      assert.equal(x.overlays.at(-1).color, x.backgrounds.at(-1));
-      assert.equal(x.overlays.at(-1).height, 46);
+    check('dark native window stays opaque behind the caption buttons', () => {
+      assert.equal(x.manager.windowOptions().backgroundColor, '#000000');
+      assert.equal(x.backgrounds.at(-1), THEME_PALETTE.dark.background);
+      assert.deepEqual(x.overlays.at(-1), { color: '#01000000', symbolColor: '#f8fafc', height: 46 });
     });
     const get = e => { x.ipc.emit('pi-gui:theme-snapshot', e); return e.returnValue; };
     check('trusted preload receives only bounded snapshot fields', () => {
@@ -57,12 +57,20 @@ function fixture(file = path.join(world, 'theme.json')) {
     check('origin prefix spoof refused', () => assert.equal(get(x.event()), null));
     x.frame.url = 'http://127.0.0.1:18741/';
     x.native.shouldUseDarkColors = true; x.native.emit('updated');
-    check('system OS update repaints native overlay', () => { assert.equal(x.manager.snapshot().resolved, 'dark'); assert.equal(x.overlays.at(-1).color, THEME_PALETTE.dark.background); });
+    check('system OS update repaints native overlay', () => {
+      assert.equal(x.manager.snapshot().resolved, 'dark');
+      assert.equal(x.backgrounds.at(-1), '#000000');
+      assert.deepEqual(x.overlays.at(-1), { color: '#01000000', symbolColor: '#f8fafc', height: 46 });
+    });
     await x.ipc.handlers.get('pi-gui:theme-set')(x.event(), 'light');
     x.native.shouldUseDarkColors = true; x.native.emit('updated');
     check('explicit light ignores OS change', () => assert.equal(x.manager.snapshot().resolved, 'light'));
     const y = fixture(x.file);
-    check('restart restores preference before window creation', () => { assert.equal(y.manager.snapshot().preference, 'light'); assert.equal(y.manager.windowOptions().titleBarOverlay.color, THEME_PALETTE.light.background); });
+    check('restart restores preference before window creation', () => {
+      assert.equal(y.manager.snapshot().preference, 'light');
+      assert.equal(y.manager.windowOptions().backgroundColor, '#ffffff');
+      assert.deepEqual(y.manager.windowOptions().titleBarOverlay, { color: '#01000000', symbolColor: '#1f2937', height: 46 });
+    });
     y.manager.dispose(); x.manager.dispose();
     check('dispose removes owned IPC and native listener', () => { assert.equal(x.ipc.handlers.size, 0); assert.equal(x.native.listenerCount('updated'), 0); });
     fs.writeFileSync(x.file, '{bad json');

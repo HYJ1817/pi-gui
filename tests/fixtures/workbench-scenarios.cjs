@@ -1,4 +1,5 @@
 /* Actual app wiring and owner modules. All HTTP data below is offline fixture data. */
+const { colorBytes, sameBytes, referencePaints } = require('./theme-convergence-scenarios.cjs');
 module.exports = async ({ read, click, key, shot, nativeShot, paint, check, win, browser, browserFixtureUrl, waitFor }) => {
   win.setContentSize(1205, 803);
   await read(`(async()=>{
@@ -20,10 +21,17 @@ module.exports = async ({ read, click, key, shot, nativeShot, paint, check, win,
     const box=s=>{const e=document.querySelector(s),r=e.getBoundingClientRect(),c=getComputedStyle(e);return {x:r.x,y:r.y,right:r.right,bottom:r.bottom,width:r.width,height:r.height,bg:c.backgroundColor,border:c.borderLeftWidth,radius:c.borderRadius,pad:c.padding,font:c.fontSize,drag:c.webkitAppRegion}};
     return {pane:box('#rightPane'),header:box('#workPanelNav'),close:box('#workPanelClose'),row:box('.work-panel-launcher-row'),card:box('.work-panel-launcher-row'),body:box('.work-panel-empty'),native:navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),viewport:[innerWidth,innerHeight],overflow:document.documentElement.scrollWidth>innerWidth};
   })()`);
+  async function dockPaintMatches(m, mode) {
+    // The launcher body is transparent. Its secondary-surface, dock and header
+    // supply the actual canvas; do not attribute an opaque fill to the list.
+    const canvas=referencePaints(mode).canvas;
+    const [body,host,pane,header,expected,clear]=await read(`(()=>{const rgba=${colorBytes};return [${JSON.stringify(m.body.bg)},getComputedStyle(document.querySelector('.work-panel-empty').closest('.secondary-surface')).backgroundColor,${JSON.stringify(m.pane.bg)},${JSON.stringify(m.header.bg)},${JSON.stringify(canvas)},'transparent'].map(rgba)})()`);
+    return sameBytes(body,clear)&&[host,pane,header].every(color=>sameBytes(color,expected));
+  }
   let m=await metrics();
   check('E single 46px tool band starts at the window top without a blank title band', m.header.y===0&&m.header.height===46&&m.pane.border==='0px'&&m.body.y===46,m);
   check('E native caption lane stays beyond header drag and close hit target', m.native&&m.header.right<=m.native.right+1&&m.close.right<=m.native.right+1&&m.header.drag==='drag',m);
-  check('E launcher uses the calibrated 60px cards, 20px icons and #181818 canvas',m.row.height===60&&m.body.bg==='rgb(24, 24, 24)'&&m.card.radius==='12px'&&await read(`getComputedStyle(document.querySelector('.work-panel-launcher-icon svg')).width==='20px'`),m);
+  check('E launcher uses the calibrated 60px cards, 20px icons and dark dock canvas',await dockPaintMatches(m,'dark')&&m.row.height===60&&m.card.radius==='12px'&&await read(`getComputedStyle(document.querySelector('.work-panel-launcher-icon svg')).width==='20px'`),m);
   check('E launcher entries share the actual capability and disabled states',await read(`[...document.querySelectorAll('.work-panel-launcher-row')].every(row=>{const src=document.getElementById(row.dataset.tool);return row.hidden===src.hidden&&row.disabled===src.disabled})`));
   check('E launcher exposes live primary cards and a collapsed more control',await read(`(()=>{
     const root=document.querySelector('.work-panel-empty');
@@ -89,6 +97,7 @@ module.exports = async ({ read, click, key, shot, nativeShot, paint, check, win,
   await shot('e04-changes-dark');
   await read(`ETheme.setThemePreference('light')`);await shot('e05-changes-light');
   await click('#workPanelHome');await shot('e06-launcher-light');await nativeShot('e06-launcher-light');
+  m=await metrics();check('E light launcher reveals the zinc-25 dock, not the native white backing',await dockPaintMatches(m,'light'),m);
   await click('.work-panel-launcher-more');await shot('e06b-launcher-more-light');await click('.work-panel-launcher-more');
   await read(`eSpecs='empty'`);await click('.work-panel-launcher-more');await click('.work-panel-launcher-row[data-tool="btnSpecs"]');
   await waitFor(`!!document.querySelector('.specs-empty')`);

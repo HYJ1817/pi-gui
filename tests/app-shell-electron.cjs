@@ -20,6 +20,7 @@ if (!process.versions.electron) {
 async function run() {
   const { app, BrowserWindow, ipcMain, nativeTheme, desktopCapturer, screen } = require('electron');
   const { createDesktopTheme } = require('../electron/theme.cjs');
+  const { colorBytes, sameBytes, nativeCaptionMatches, referencePaints } = require('./fixtures/theme-convergence-scenarios.cjs');
   const world = process.env.SHELL_WORLD;
   const out = process.env.SHELL_OUTPUT || path.join(world, 'evidence');
   app.setPath('userData', path.join(world, 'profile'));
@@ -55,6 +56,14 @@ async function run() {
   }
   async function geometry() {
     return read(`(()=>{const rect=s=>{const e=document.querySelector(s);if(!e||!e.getClientRects().length)return null;const r=e.getBoundingClientRect(),c=getComputedStyle(e);return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom,bg:c.backgroundColor,ink:c.color,borderRight:c.borderRightWidth,borderBottom:c.borderBottomWidth,font:c.fontSize,region:c.webkitAppRegion,overflow:c.overflowY}};return {viewport:{width:innerWidth,height:innerHeight,dpr:devicePixelRatio},sidebar:rect('#projectSidebar'),head:rect('.stage-head'),workspace:rect('#workspace'),heading:rect('.conversation-heading'),project:rect('.project.active'),session:rect('.pj-sess'),actions:rect('.head-right'),expand:rect('#btnSidebarExpand'),menu:rect('#actionMenu'),footer:rect('.sidebar-preferences'),scroll:rect('.rail-group'),native:navigator.windowControlsOverlay?.getTitlebarAreaRect().toJSON(),bodyOverflow:document.documentElement.scrollWidth>innerWidth}})()`);
+  }
+  async function shellPaint(mode, g) {
+    const { canvas, sidebar } = referencePaints(mode);
+    const [head, workspace, rail, expectedCanvas, expectedSidebar] = await read(`(()=>{const rgba=${colorBytes};return ${JSON.stringify([g.head.bg, g.workspace.bg, g.sidebar.bg, canvas, sidebar])}.map(rgba)})()`);
+    const windowBackground = win.getBackgroundColor(), overlay = theme.windowOptions().titleBarOverlay;
+    return { head, workspace, rail, expectedCanvas, expectedSidebar, windowBackground, overlay,
+      matches: sameBytes(head,expectedCanvas) && sameBytes(workspace,expectedCanvas) && sameBytes(rail,expectedSidebar) &&
+        nativeCaptionMatches(mode,windowBackground,overlay) };
   }
   async function shot(name) {
     await paint();
@@ -160,8 +169,12 @@ async function run() {
     await waitFor(`!!document.querySelector('.pj-sess-title')`);
     const initial = await geometry();
     check('normal sandbox and DPR 1.5', win.webContents.getLastWebPreferences().sandbox && initial.viewport.dpr === 1.5, initial.viewport);
-    check('275px sidebar / 46px continuous header', Math.abs(initial.sidebar.width - 275) < 1 && initial.head.height === 46 && initial.head.borderBottom === '0px' && initial.sidebar.borderRight === '0px', initial);
-    check('dark canvas/sidebar and native overlay share semantic palette', initial.head.bg === 'rgb(24, 24, 24)' && initial.sidebar.bg === 'rgb(0, 0, 0)' && theme.windowOptions().titleBarOverlay.color === '#181818');
+    // The T3 desktop sidebar has a 1 CSS px right divider (fractional device
+    // scales snap that stroke to a physical pixel). The title band stays flush.
+    const divider = parseFloat(initial.sidebar.borderRight);
+    check('275px sidebar, single hairline divider and 46px continuous header', Math.abs(initial.sidebar.width - 275) < 1 && initial.head.height === 46 && initial.head.borderBottom === '0px' && divider > 0 && divider <= 1, initial);
+    const darkPaint=await shellPaint('dark',initial);
+    check('dark Web canvas and sidebar are black, independent of the native caption strip',darkPaint.matches,darkPaint);
     check('titlebar drag / buttons no-drag / native control clearance', initial.head.region === 'drag' && await read(`getComputedStyle(document.querySelector('#btnWorkPanel')).webkitAppRegion==='no-drag'`) && initial.actions.right <= initial.viewport.width - 138, initial.actions);
     check('28px project and session rows', initial.project.height === 28 && initial.session.height === 28, { project: initial.project, session: initial.session });
     check('reference row and toolbar corner aliases are preserved', await read(`getComputedStyle(document.querySelector('.project.active')).borderRadius==='10px'&&getComputedStyle(document.querySelector('.pj-sess')).borderRadius==='10px'&&getComputedStyle(document.querySelector('#btnTopbarNew')).borderRadius==='12px'`));
@@ -192,7 +205,8 @@ async function run() {
     check('completion clears running indication without reordering', await read(`document.querySelector('[data-classic-current]').dataset.activity==='idle'`) && JSON.stringify(order) === JSON.stringify(await read(`[...document.querySelectorAll('#pjSessionsBox .pj-sess-title')].map(e=>e.textContent)`)));
     await read(`TH.setThemePreference('light')`); await paint();
     const light = await geometry();
-    check('light palette also updates real native titlebar', light.head.bg === 'rgb(255, 255, 255)' && light.sidebar.bg === 'rgb(243, 243, 243)' && theme.windowOptions().titleBarOverlay.color === '#ffffff');
+    const lightPaint=await shellPaint('light',light);
+    check('light Web canvas and sidebar use zinc-25 and zinc-50, not native white',lightPaint.matches,lightPaint);
     await shot('07-light-expanded'); await nativeShot('07-light-expanded');
     /* 浅色下同样只折叠会话；箭头与加号/三点保持可见，行尾按钮不被挤出。 */
     const lightTitle = await read(`document.querySelector('#title').textContent`);
