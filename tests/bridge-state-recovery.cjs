@@ -143,7 +143,7 @@ async function main() {
   const panel = d.getElementById(bell.getAttribute('aria-controls'));
   check(panel?.contains(b.w.el.connText) && !d.getElementById('sidebarNoticeEmpty').hidden && d.activeElement === panel, 'empty bell opens a focused panel with real connection details');
   b.w.handleExtensionNotification({ message: '<b>fixture</b>', notifyType: 'warning', bridgeRun: 5 });
-  check(panel?.querySelector('.extension-notice')?.textContent === '<b>fixture</b>' && !panel.querySelector('b') && d.getElementById('sidebarNoticeEmpty').hidden, 'open panel updates with inert live notification text');
+  check(panel?.querySelector('.extension-notice')?.textContent === '警告：<b>fixture</b>' && !panel.querySelector('b') && d.getElementById('sidebarNoticeEmpty').hidden, 'open panel updates with inert live notification text');
   panel.dispatchEvent(new b.w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   check(bell.getAttribute('aria-expanded') === 'false' && d.activeElement === bell && home.contains(b.w.el.connText) && !d.querySelector('.sidebar-notice-panel'), 'Escape restores focus and preserves the live connection projection');
   check(!b.calls.slice(beforeOpen).some(([, opts]) => opts.method === 'POST' && !String(opts.body).includes('ui.notification')), 'reading notices issues no preference or command write');
@@ -166,6 +166,12 @@ async function main() {
   check(b.w.S.bridgeRun === 1 && commands() > before, 'new backend instance accepts reset counters and boots once');
   b.w.events.emit({ type: 'bridge_status', state: 'exited', bridgeInstance: 'fixture-server-1', bridgeRun: 6, bridgeRevision: 12 });
   check(b.w.S.bridgeState === 'ready' && b.w.S.bridgeInstance === 'fixture-server-2', 'old instance live event cannot revive previous epoch');
+  bell.click();
+  b.w.handleExtensionNotification({ message: 'old instance', bridgeInstance: 'fixture-server-2', bridgeRun: 1 });
+  check(!d.getElementById('sidebarNoticeList').hidden, 'current instance notice is visible in the panel');
+  b.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'starting', cwd: 'C:\\fixture', hasProject: true, bridgeInstance: 'fixture-server-3', bridgeRun: 1, bridgeRevision: 1 });
+  b.w.handleExtensionNotification({ message: 'late previous instance', bridgeInstance: 'fixture-server-2', bridgeRun: 1 });
+  check(!d.getElementById('sidebarNoticeEmpty').hidden && !d.querySelector('#sidebarNoticeList .extension-notice'), 'a replacement backend reusing the run number clears open notices and rejects late old events');
   await new Promise(r => setTimeout(r, 20));
   b.dom.window.close();
   const delayedBrowser = await browser('starting');
