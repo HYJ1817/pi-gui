@@ -675,7 +675,9 @@
   --ds-button-danger-bg: var(--ui-danger-surface);
   --ds-button-danger-bg-hover: color-mix(in srgb, var(--ui-danger) 16%, transparent);
   --ds-button-danger-bg-active: color-mix(in srgb, var(--ui-danger) 22%, transparent);
-  --ds-button-danger-ink: var(--ui-danger);
+  /* Raise ink contrast on neutral confirmation surfaces in both themes without
+     changing the shared danger hue or introducing page-specific button colors. */
+  --ds-button-danger-ink: color-mix(in srgb, var(--ui-danger) 85%, var(--ds-text-primary));
   --ds-button-danger-border: var(--ui-danger-border);
 
   /* Outline: only when a business reason requires visible separation from a
