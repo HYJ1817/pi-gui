@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "retrievedAt": "2026-11-29",
+  "scope": "Local UI fonts; code, diffs and terminals retain their existing monospace fonts.",
+  "fonts": [
+    {
+      "family": "Allo Variable",
+      "postScriptName": "AlloVariable-Regular",
+      "release": "1.1.1",
+      "fontVersion": "Version 1.101",
+      "homepage": "https://allo.joshpuckett.me/",
+      "repository": "https://github.com/joshpuckett/allo",
+      "tag": "v1.1.1",
+      "commit": "b37d6d19b638fae82d8bc000571882af2fbf0d62",
+      "archive": {
+        "url": "https://allo.joshpuckett.me/downloads/Allo-1.1.1.zip",
+        "releaseUrl": "https://github.com/joshpuckett/allo/releases/download/v1.1.1/Allo-1.1.1.zip",
+        "bytes": 4395860,
+        "sha256": "772977ae6b38d9de871ddd4d78e2ef75d3228db24ab7e7cc11d4f7dbabfdd2b1",
+        "releaseAssetDigestMatched": true
+      },
+      "file": {
+        "path": "allo/AlloVariable.woff2",
+        "archivePath": "Allo-1.1.1/fonts/webfonts/AlloVariable.woff2",
+        "bytes": 738492,
+        "sha256": "3274267ecffcca17450caeaa751280647e0509b2176001e96fb333f0ddbb3c34",
+        "modifications": "none; byte-for-byte official WOFF2; no subset, axis pinning, conversion or renaming",
+        "unicodeCodePoints": 716,
+        "glyphs": 755
+      },
+      "axes": [
+        { "tag": "opsz", "min": 9, "default": 14, "max": 32 },
+        { "tag": "wght", "min": 100, "default": 400, "max": 900 },
+        { "tag": "ROND", "min": 0, "default": 50, "max": 100 }
+      ],
+      "features": {
+        "GSUB": ["calt", "case", "ccmp", "clig", "cv01", "cv02", "cv03", "cv04", "cv05", "dnom", "frac", "liga", "numr", "ss01", "ss02", "ss03", "ss04", "subs", "sups", "tnum", "zero"],
+        "GPOS": ["kern", "mark", "mkmk"]
+      },
+      "license": {
+        "spdx": "OFL-1.1",
+        "path": "allo/OFL.txt",
+        "archivePath": "Allo-1.1.1/OFL.txt",
+        "bytes": 4433,
+        "sha256": "abd0d6f604be7d1471efaa0bf89bca030d4a666437bfb507b85974d127902690",
+        "copyright": [
+          "Copyright 2026 Josh Puckett (https://joshpuckett.me)",
+          "Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)"
+        ]
+      },
+      "configuration": {
+        "weight": 300,
+        "roundness": 25,
+        "opticalSizing": "auto",
+        "tabularNumbers": "font-variant-numeric: tabular-nums",
+        "referenceUrl": "https://allo.joshpuckett.me/configure/15aiOaWEqwZpTZiHxDJXjC0e",
+        "referenceCaveat": "The page Open Graph description on retrieval said SemiBold at roundness 50; use the explicit 300/25 requirements, not a presumed custom instance."
+      }
+    }
+  ]
+}
