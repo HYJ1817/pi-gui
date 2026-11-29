@@ -78,6 +78,8 @@ export function closeModal() {
   el.modalCard.innerHTML = '';
   el.modalCard.className = 'modal-card';
   el.modalCard.removeAttribute('data-surface');
+  el.modalCard.removeAttribute('data-material');
+  el.modalCard.removeAttribute('data-material-kind');
   el.modalCard.removeAttribute('aria-labelledby');
   el.modalCard.removeAttribute('aria-describedby');
   el.modalCard.removeAttribute('aria-busy');
@@ -105,6 +107,8 @@ export function openModal(build, onClose, options = {}) {
   releaseOwnedPanels();
   el.modalCard.innerHTML = '';
   el.modalCard.className = 'modal-card' + (options.className ? ' ' + options.className : '');
+  el.modalCard.dataset.material = 'glass';
+  el.modalCard.dataset.materialKind = 'dialog';
   if (options.surface) el.modalCard.setAttribute('data-surface', String(options.surface));
   else el.modalCard.removeAttribute('data-surface');
   if (options.labelledBy) el.modalCard.setAttribute('aria-labelledby', String(options.labelledBy));
@@ -151,10 +155,13 @@ function closeConfirm(value) {
   confirmResolve = null;
   confirmMeta = null;
   confirmCancelPath = null;
+  if (el.confirmCard.contains(currentAnchor())) closePop();
   el.confirmLayer.hidden = true;
   el.confirmCard.innerHTML = '';
   el.confirmCard.className = 'modal-card';
   el.confirmCard.removeAttribute('data-surface');
+  el.confirmCard.removeAttribute('data-material');
+  el.confirmCard.removeAttribute('data-material-kind');
   el.confirmCard.removeAttribute('aria-labelledby');
   el.confirmCard.removeAttribute('aria-describedby');
   el.confirmCard.removeAttribute('aria-busy');
@@ -271,6 +278,9 @@ export function confirmModal({
   failureText = '发送失败，请重试。',
 }) {
   if (confirmResolve) closeConfirm(false);
+  // A help disclosure in the lower dialog must not stay in the native top
+  // layer above this independent confirmation layer.
+  if (el.modalCard.contains(currentAnchor())) closePop();
 
   return new Promise((resolve) => {
     confirmReturnFocus = document.activeElement;
@@ -278,6 +288,8 @@ export function confirmModal({
     confirmMeta = meta && typeof meta === 'object' ? { ...meta } : null;
     el.confirmCard.innerHTML = '';
     el.confirmCard.className = 'modal-card';
+    el.confirmCard.dataset.material = 'glass';
+    el.confirmCard.dataset.materialKind = 'dialog';
     el.confirmCard.removeAttribute('aria-busy');
     if (surface) el.confirmCard.setAttribute('data-surface', String(surface));
     else el.confirmCard.removeAttribute('data-surface');

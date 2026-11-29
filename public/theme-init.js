@@ -11,6 +11,25 @@
   document.documentElement.dataset.theme = resolved;
   document.documentElement.dataset.themePreference = preference;
 
+  /* Presentation boot contract, mirrored by ui/sidebar-layout.js and
+   * surface-preferences.js. This blocking script cannot import ES modules;
+   * tests/presentation-init.cjs checks normalization parity. Restoration is
+   * read-only: viewport clamping must not replace a saved desktop preference. */
+  let savedWidth = null;
+  try { savedWidth = localStorage.getItem('pi-gui.sidebar-width.v1'); } catch { /* Use default. */ }
+  const widthNumber = typeof savedWidth === 'string' && savedWidth.trim() ? Number(savedWidth) : NaN;
+  const preferredWidth = Number.isFinite(widthNumber) ? Math.min(480, Math.max(224, Math.round(widthNumber))) : 275;
+  const viewport = Number.isFinite(window.innerWidth) ? Math.max(0, Math.floor(window.innerWidth)) : 1280;
+  const effectiveWidth = viewport <= 900 ? 240 : Math.min(Math.max(224, Math.min(480, viewport - 640)), preferredWidth);
+  document.documentElement.style.setProperty('--ds-sidebar-width', effectiveWidth + 'px');
+
+  let savedOpacity = null;
+  try { savedOpacity = localStorage.getItem('pi-gui.surface-opacity.v1'); } catch { /* Use default. */ }
+  const opacityNumber = typeof savedOpacity === 'string' && /^-?\d+(?:\.\d+)?$/.test(savedOpacity.trim()) ? Number(savedOpacity) : NaN;
+  const opacity = Number.isFinite(opacityNumber) ? Math.max(40, Math.min(100, Math.round(opacityNumber))) : 80;
+  document.documentElement.style.setProperty('--ds-glass-opacity', opacity + '%');
+  document.documentElement.dataset.surfaceOpacity = String(opacity);
+
   try {
     let fontScale = null;
     try { fontScale = localStorage.getItem('pi-gui.font-scale.v1'); } catch { /* Font restoration is independent of scale storage. */ }

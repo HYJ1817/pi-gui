@@ -126,7 +126,11 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 
 .rail{
   width:216px;flex:0 0 216px;display:flex;flex-direction:column;
-  background:var(--shell);border-right:1px solid var(--line-soft);
+  background-color:var(--shell);border-right:1px solid var(--line-soft);
+}
+/* Texture belongs to the two opaque paint surfaces, not a viewport overlay. */
+.rail,.stage{
+  background-image:var(--ds-surface-grain);background-size:var(--ds-surface-grain-size);background-repeat:repeat;
 }
 
 .rail-head{
@@ -241,10 +245,11 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .pj-row-menu-trigger:focus-visible{outline:2px solid var(--focus-ring);outline-offset:1px}
 
 .group-add{
-  display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;
+  display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:transparent;
   font-size:12.5px;color:var(--t3);cursor:pointer;transition:background .12s,color .12s;
 }
-.group-add:hover{background:var(--hover);color:var(--t1)}
+.group-add:hover{background:var(--ds-bg-sidebar-hover);color:var(--t1)}
+.group-add:active{background:var(--ds-bg-sidebar-active)}
 .group-add svg{width:13px;height:13px;flex:0 0 auto}
 
 .rail-spacer{flex:1;min-height:12px}
@@ -314,7 +319,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
  * `overflow:clip` 让这个盒子**根本不是滚动容器**：内容照样裁掉、布局完全不变，
  * 但任何 scrollIntoView / scrollTop 都动不了它。跳转改成只写 #stream.scrollTop
  * 之后这里是第二道保险。 */
-.stage{flex:1;min-width:0;display:flex;flex-direction:column;background:var(--main);position:relative;overflow:clip}
+.stage{flex:1;min-width:0;display:flex;flex-direction:column;background-color:var(--main);position:relative;overflow:clip}
 
 /* P14-D: one Stage host for primary work; Chat stays mounted behind it. */
 :root{--work-surface-padding:24px;--work-sidebar-width:260px;--work-toolbar-height:48px}
@@ -424,7 +429,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .msg.user .msg-role{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap}
 .msg.user .msg-body{
   width:fit-content;max-width:min(82%,600px);min-width:0;
-  background:var(--ds-tile-deep);border:0;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);
+  background:var(--ui-user-surface);border:0;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);
   /* Effective chat-shell user rule overrides the generic message bubble. */
   padding:10px 15px;
   color:var(--t1);
@@ -530,7 +535,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .msg-body .md-task.on{background:var(--t2);border-color:var(--t2)}
 .msg-body .md-task.on::after{
   content:"";position:absolute;left:3px;top:.5px;width:3px;height:6px;
-  border:solid var(--ui-on-primary);border-width:0 1.6px 1.6px 0;transform:rotate(45deg);
+  border:solid var(--ds-bg-primary);border-width:0 1.6px 1.6px 0;transform:rotate(45deg);
 }
 
 /* Reasoning is a flat work row, not a second card: brain glyph, one-line
@@ -824,8 +829,17 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 /* ============ 弹层 ============ */
 
 .modal{
-  position:fixed;inset:0;background:var(--ui-backdrop);display:flex;
+  position:fixed;inset:0;display:flex;
   align-items:center;justify-content:center;z-index:60;padding:24px;
+}
+/* Paint the scrim behind the card, not on its ancestor: the card's own
+ * backdrop filter must still be able to sample the veiled page. The full-size
+ * modal remains the original hit target for dismissal. */
+.modal::before{
+  content:"";position:absolute;inset:0;z-index:-1;pointer-events:none;
+  background:var(--ds-modal-veil);
+  -webkit-backdrop-filter:var(--ds-dialog-backdrop-filter);
+  backdrop-filter:var(--ds-dialog-backdrop-filter);
 }
 .modal[hidden]{display:none}
 /* 二次确认层永远压在其他弹层之上（它经常盖在「文件变更」面板上）。 */
@@ -866,9 +880,9 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
   /* Dense dialogs/settings keep captions and secondary text readable. Rows
    * and message bodies opt into Light at their own existing role owner. */
   font-weight:var(--font-weight-normal);
-  width:100%;max-width:440px;max-height:78vh;overflow:auto;background:var(--ui-popover-surface);
-  border:1px solid var(--line);border-radius:14px;padding:18px;
-  box-shadow:var(--ui-shadow-popover);
+  width:100%;max-width:440px;max-height:78vh;overflow:auto;background:var(--ds-material-background, var(--ui-popover-surface));
+  border:1px solid var(--ds-border-dialog);border-radius:14px;padding:18px;
+  box-shadow:var(--ds-shadow-dialog);
 }
 .modal-card.wide{max-width:540px}
 /* 弹层里的滚动条不再单独点名 —— 文件顶部那条全局 `::-webkit-scrollbar`
@@ -916,8 +930,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   font-size:12px;color:var(--t2);line-height:1.7;white-space:pre-wrap;
   background:var(--card);border:1px solid var(--line-soft);border-radius:9px;padding:11px 13px;
 }
-.chg-hint.err{color:var(--err);border-color:var(--ui-danger-border);background:var(--ui-danger-surface)}
-.chg-hint.warn{color:var(--warn);border-color:var(--ui-warning-border);background:var(--ui-warning-surface)}
+.chg-hint.err{color:var(--ds-text-danger);border-color:var(--ui-danger-border);background:var(--ui-danger-surface)}
+.chg-hint.warn{color:var(--ds-text-warning);border-color:var(--ui-warning-border);background:var(--ui-warning-surface)}
 
 .chg-list{
   display:flex;flex-direction:column;gap:2px;overflow:auto;
@@ -940,9 +954,9 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 .chg-code[data-s="A"]{background:var(--ui-success-surface);color:var(--ok)}
 .chg-code[data-s="??"]{background:var(--ui-success-surface);color:var(--ok)}
-.chg-code[data-s="D"]{background:var(--ui-danger-surface);color:var(--err)}
+.chg-code[data-s="D"]{background:var(--ui-danger-surface);color:var(--ds-text-danger)}
 .chg-code[data-s="R"],.chg-code[data-s="C"]{background:var(--ui-info-surface);color:var(--ui-diff-hunk)}
-.chg-code[data-s="U"]{background:var(--ui-warning-surface);color:var(--warn)}
+.chg-code[data-s="U"]{background:var(--ui-warning-surface);color:var(--ds-text-warning)}
 
 .chg-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:1px}
 .chg-path{
@@ -1074,7 +1088,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .d-review-head{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
 .d-review-where{color:var(--t2);min-width:0;overflow-wrap:anywhere}
 .d-review-status{margin-left:auto;color:var(--t3);font-family:var(--mono);font-size:10px}
-.d-review-status.err{color:var(--err)}
+.d-review-status.err{color:var(--ds-text-danger)}
 .d-review-editor textarea{
   width:100%;box-sizing:border-box;min-height:62px;max-height:190px;resize:vertical;
   padding:7px 8px;border:1px solid var(--line);border-radius:7px;
@@ -1318,7 +1332,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 .prov-del:hover {
   background: var(--ds-error-surface);
-  color: var(--ds-error);
+  color: var(--ds-text-danger);
 }
 .prov-del svg {
   width: 14px;
@@ -1389,10 +1403,10 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   background:transparent;border:1px solid var(--line);color:var(--t3);cursor:pointer;
   transition:background .12s,color .12s;
 }
-.cfg-cmd-del:hover{background:var(--ui-danger-surface);border-color:var(--ui-danger-border);color:var(--err)}
+.cfg-cmd-del:hover{background:var(--ui-danger-surface);border-color:var(--ui-danger-border);color:var(--ds-text-danger)}
 
 /* 指令字数超限：输入的时候就要看得见，而不是等保存被截断 */
-.field .hint.over{color:var(--err)}
+.field .hint.over{color:var(--ds-text-danger)}
 
 /* 分支树 */
 .tree{display:flex;flex-direction:column;gap:1px}
@@ -1458,7 +1472,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .stat-rows b{font-weight:400;font-family:var(--mono);font-size:11.5px;color:var(--t1);text-align:right;word-break:break-all}
 /* 诊断面板里的值有「标签」语义：正常 / 不支持 / 未验证 要一眼分得开。
  * 不支持用警示色，未验证用弱化色（未验证 ≠ 有问题）。 */
-.stat-rows b.warn{color:var(--err)}
+.stat-rows b.warn{color:var(--ds-text-danger)}
 .stat-rows b.dim{color:var(--t3)}
 /* 兼容性区下面的说明（缺少的能力、协议异常）。等宽字体给操作名用。 */
 .diag-note{
@@ -1483,7 +1497,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .update-head .btn{flex:0 0 auto}
 .update-hint{font-size:12px;color:var(--t2);line-height:1.65;margin-bottom:3px}
 .update-hint.ok{color:var(--ok)}
-.update-hint.warn{color:var(--err)}
+.update-hint.warn{color:var(--ds-text-danger)}
 .update-sub{font-size:11.5px;color:var(--t2);font-family:var(--mono);margin-bottom:3px}
 .update-label{font-size:11.5px;color:var(--t2);margin:8px 0 4px}
 .update-notes{
@@ -1519,8 +1533,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .update-pref-tail{flex:0 0 auto}
 .update-pref-note{font-size:11.5px;color:var(--t2);line-height:1.6;margin-top:6px}
 .update-state{font-size:11.5px;color:var(--t2);line-height:1.55;margin-top:8px}
-.update-pref-error{font-size:11.5px;color:var(--err);line-height:1.55;margin-top:6px}
-.update-action-error{font-size:11.5px;color:var(--err);line-height:1.55;margin-top:6px;flex-shrink:0}
+.update-pref-error{font-size:11.5px;color:var(--ds-text-danger);line-height:1.55;margin-top:6px}
+.update-action-error{font-size:11.5px;color:var(--ds-text-danger);line-height:1.55;margin-top:6px;flex-shrink:0}
 @media (max-width:560px){
   .update-pref-row{align-items:flex-start;flex-direction:column}
   .update-pref-tail{width:100%}
@@ -1541,8 +1555,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 
 .pop{
   font-weight:var(--font-weight-normal);
-  position:fixed;z-index:70;background:var(--ui-popover-surface);border:1px solid var(--line);
-  border-radius:12px;padding:5px;box-shadow:var(--ui-shadow-popover);
+  position:fixed;z-index:70;background:var(--ds-material-background, var(--ui-popover-surface));border:1px solid var(--ds-border-popover);
+  border-radius:12px;padding:5px;box-shadow:var(--ds-shadow-popover);
   min-width:232px;max-width:min(420px,92vw);max-height:min(62vh,520px);overflow:auto;
 }
 .pop[hidden]{display:none}
@@ -1597,7 +1611,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .tip-quota-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:4px}
 .tip-refresh-btn{background:transparent;border:1px solid var(--control-border);border-radius:4px;color:var(--t2);font-size:10.5px;padding:1px 6px;cursor:pointer}
 .tip-refresh-btn:hover{background:var(--hover);color:var(--t1)}
-.tip-warn{color:var(--warn)}
+.tip-warn{color:var(--ds-text-warning)}
 
 /* 附件托盘的布局、预览与状态统一由 attachments.css 持有。 */
 
@@ -2141,7 +2155,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .pj-search{display:flex;flex-direction:column;gap:5px;margin-bottom:6px}
 .pj-search-row{
   display:flex;align-items:center;gap:6px;height:26px;padding:0 8px;
-  background:var(--input);border:1px solid var(--line);border-radius:7px;
+  background:var(--ds-bg-sidebar-control);border:1px solid var(--ds-border-sidebar-input);border-radius:7px;
   transition:border-color .12s;
 }
 .pj-search-ic svg{width:14px;height:14px}
@@ -2159,8 +2173,9 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   font-size:10.5px;font-family:inherit;padding:1px 7px;border-radius:5px;
   transition:background .12s,color .12s;
 }
-.pj-search-scope:hover{background:var(--hover);color:var(--t2)}
-.pj-search-scope.on{background:var(--control-active);color:var(--t1)}
+.pj-search-scope:hover{background:var(--ds-bg-sidebar-hover);color:var(--ds-text-sidebar)}
+.pj-search-scope:active{background:var(--ds-bg-sidebar-active)}
+.pj-search-scope.on{background:var(--ds-bg-sidebar-selected);color:var(--ds-text-sidebar)}
 
 /* 一条搜索结果 = 一个会话一块，块内每条命中一行 */
 .pj-sr{padding:5px 7px;border-radius:7px;cursor:pointer;transition:background .12s}
@@ -2181,7 +2196,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   display:flex;gap:5px;align-items:baseline;
   padding:2px 4px;border-radius:5px;font-size:11px;color:var(--t2);line-height:1.5;
 }
-.pj-sr-hit:hover{background:var(--ui-user-surface)}
+.pj-sr-hit:hover{background:var(--ds-bg-sidebar-hover)}
+.pj-sr-hit:active{background:var(--ds-bg-sidebar-active)}
 .pj-sr-type{
   flex:0 0 auto;align-self:flex-start;margin-top:1px;
   font-size:9.5px;color:var(--t3);
@@ -2658,8 +2674,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .project-sidebar.settings-mode {
   width: var(--ds-settings-nav-width, 275px);
   flex: 0 0 var(--ds-settings-nav-width, 275px);
-  background: var(--ds-settings-rail-bg);
-  border-right: 1px solid var(--ds-border-subtle);
+  background-color: var(--ds-settings-rail-bg);
+  border-right: 1px solid var(--ds-border-sidebar);
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -2667,7 +2683,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   transition: background var(--motion-duration-normal) var(--motion-ease-out);
 }
 .settings-mode > .rail-head {
-  border-bottom: 1px solid var(--ds-border-subtle);
+  background: transparent;
+  border-bottom: 1px solid var(--ds-border-sidebar);
 }
 .settings-mode > .rail-nav,
 .settings-mode > .rail-group,
@@ -2691,7 +2708,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   border: 0;
   border-radius: var(--ds-radius-8);
   background: transparent;
-  color: var(--ds-text-secondary);
+  color: var(--ds-text-sidebar-muted);
   font-family: inherit;
   font-size: var(--text-sm-plus);
   font-weight: var(--font-weight-medium);
@@ -2701,9 +2718,10 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
               color var(--motion-duration-fast) var(--motion-ease-out);
 }
 .settings-mode .settings-return:hover {
-  background: var(--ds-tile-hover);
-  color: var(--ds-text-primary);
+  background: var(--ds-bg-sidebar-hover);
+  color: var(--ds-text-sidebar);
 }
+.settings-mode .settings-return:active { background: var(--ds-bg-sidebar-active); }
 .settings-mode .settings-return:focus-visible {
   outline: 2px solid var(--ds-focus);
   outline-offset: 2px;
@@ -2715,11 +2733,18 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   fill: none;
   flex-shrink: 0;
 }
-.settings-search-bar { margin: 12px 14px 8px; }
+.settings-search-bar {
+  margin: 12px 14px 8px;
+  /* Local inputs to the shared search primitive, including its focus policy. */
+  --ds-field-inset-bg: var(--ds-bg-sidebar-control);
+  --ds-border-input: var(--ds-border-sidebar-input);
+  --ds-text-primary: var(--ds-text-sidebar);
+  --ds-text-secondary: var(--ds-text-sidebar-muted);
+}
 .settings-search-bar .search-ic {
   width: 14px;
   height: 14px;
-  stroke: var(--ds-text-muted);
+  stroke: var(--ds-text-sidebar-muted);
   fill: none;
   flex-shrink: 0;
 }
@@ -2739,7 +2764,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   font-weight: 500;
   letter-spacing: 0.02em;
   text-transform: none;
-  color: var(--ds-text-muted);
+  color: var(--ds-text-sidebar-metadata);
   margin: 0;
 }
 .settings-menu button {
@@ -2753,7 +2778,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--ds-text-secondary);
+  color: var(--ds-text-sidebar-muted);
   font-family: inherit;
   font-size: var(--text-sm-plus);
   font-weight: var(--font-weight-normal);
@@ -2764,16 +2789,16 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
               color var(--motion-duration-fast) var(--motion-ease-out);
 }
 .settings-menu button:hover {
-  background: var(--ds-hover-overlay);
-  color: var(--ds-text-primary);
+  background: var(--ds-bg-sidebar-hover);
+  color: var(--ds-text-sidebar);
 }
 .settings-menu button.is-active,
 .settings-menu button[aria-current="page"] {
-  background: var(--ds-settings-nav-active);
-  color: var(--ds-text-primary);
+  background: var(--ds-bg-sidebar-selected);
+  color: var(--ds-text-sidebar);
   font-weight: var(--font-weight-medium);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.05);
 }
+.settings-menu button:active { background: var(--ds-bg-sidebar-active); }
 .settings-menu button svg {
   width: 16px;
   height: 16px;
@@ -2785,7 +2810,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .settings-menu button.is-active svg,
 .settings-menu button[aria-current="page"] svg {
   opacity: 1;
-  stroke: var(--ds-text-primary);
+  stroke: currentColor;
 }
 .settings-menu button:focus-visible {
   outline: 2px solid var(--ds-focus);
@@ -2797,8 +2822,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   margin-left: auto;
   padding: 1px 7px;
   border-radius: var(--radius-full);
-  background: var(--ds-badge-neutral-bg);
-  color: var(--ds-text-muted);
+  background: var(--ds-bg-sidebar-control);
+  color: var(--ds-text-sidebar-metadata);
   font-size: 11px;
   font-weight: 500;
 }
@@ -2978,11 +3003,11 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   box-shadow: none !important;
 }
 .appearance-status.is-error {
-  color: var(--ui-danger);
+  color: var(--ds-text-danger);
   font-weight: var(--font-weight-medium);
 }
 .appearance-status.is-warning {
-  color: var(--ui-warning);
+  color: var(--ds-text-warning);
 }
 
 /* --------------------------------------------------------------------------
@@ -3063,10 +3088,10 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   width: min(240px, calc(100vw - 32px));
   max-height: min(420px, calc(100vh - 32px));
   overflow: hidden;
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid var(--ds-border-popover);
   border-radius: var(--radius-lg);
-  background: var(--ds-bg-elevated-opaque);
-  box-shadow: var(--ds-shadow-dialog);
+  background: var(--ds-material-background, var(--ds-bg-elevated-opaque));
+  box-shadow: var(--ds-shadow-popover);
   color: var(--ds-text-primary);
 }
 
@@ -3710,8 +3735,6 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .settings-titlebar {
   display: none !important;
 }
-.global-more-menu button.is-active,
-.global-more-menu button[aria-current="page"],
 .settings-nav-item.active {
   background: var(--ds-settings-nav-active) !important;
   color: var(--ds-text-primary) !important;
@@ -4116,7 +4139,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 .prov-del:hover {
   background: var(--ds-tile-hover);
-  color: var(--ds-error);
+  color: var(--ds-text-danger);
 }
 .prov-del svg {
   width: 16px;
@@ -4149,8 +4172,8 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .action-menu{
   font-weight:var(--font-weight-normal);
   position:fixed;z-index:30;min-width:184px;max-width:min(280px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;padding:5px;
-  background:var(--ds-bg-elevated-opaque);border:1px solid var(--ds-border-subtle);border-radius:var(--radius-md-plus);
-  box-shadow:var(--ds-shadow-dialog);
+  background:var(--ds-material-background, var(--ds-bg-elevated-opaque));border:1px solid var(--ds-border-popover);border-radius:var(--radius-md-plus);
+  box-shadow:var(--ds-shadow-popover);
 }
 .action-menu-item{
   display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:0 9px;
@@ -4158,15 +4181,17 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   font:inherit;font-size:var(--text-sm-plus);text-align:left;cursor:pointer;
 }
 .action-menu-item:hover,.action-menu-item:focus-visible{background:var(--hover);outline:none}
+.action-menu-item:focus-visible{outline:2px solid var(--ds-focus);outline-offset:-2px}
 /* 图标：细线、单色、比文字略暗；hover 时和文字一起提亮。 */
 .action-menu-ic{flex:0 0 auto;display:flex;color:var(--t3)}
 .action-menu-ic svg{width:15px;height:15px}
 .action-menu-item:hover .action-menu-ic,.action-menu-item:focus-visible .action-menu-ic{color:var(--t1)}
 .action-menu-label{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-/* danger **只在 hover / focus 时轻微红色**，不整行常驻鲜红。 */
-.action-menu-item.danger{color:var(--err)}
-.action-menu-item.danger:hover,.action-menu-item.danger:focus-visible{background:var(--ui-danger-surface);color:var(--err)}
-.action-menu-item.danger:hover .action-menu-ic,.action-menu-item.danger:focus-visible .action-menu-ic{color:var(--err)}
+/* Destructive menu buttons share readable danger ink with other buttons;
+ * the low-emphasis tint still appears only on hover / keyboard focus. */
+.action-menu-item.danger{color:var(--ds-button-danger-ink)}
+.action-menu-item.danger:hover,.action-menu-item.danger:focus-visible{background:var(--ui-danger-surface);color:var(--ds-button-danger-ink)}
+.action-menu-item.danger:hover .action-menu-ic,.action-menu-item.danger:focus-visible .action-menu-ic{color:var(--ds-button-danger-ink)}
 .action-menu-item:disabled{opacity:.45;cursor:not-allowed}
 .action-menu-item:disabled:hover{background:transparent;color:inherit}
 .action-menu-item:disabled:hover .action-menu-ic{color:var(--t3)}
@@ -4372,11 +4397,12 @@ body.rp-resizing{cursor:col-resize;user-select:none}
 .pj-runtime-dot.outcome-interrupted{background:var(--ds-warning);opacity:1}
 .pj-runtime-dot.outcome-unknown{background:transparent;box-shadow:inset 0 0 0 1.5px var(--ds-text-muted)}
 /* 项目内只放一条聚合提示；具体是哪条会话由下面的行或既有 Runtime 列表展开。 */
-.pj-runtime-results{display:flex;align-items:center;gap:var(--ui-space-1);align-self:stretch;min-height:28px;margin:2px var(--ui-space-2) var(--ui-space-1);padding:var(--ui-space-1) var(--ui-space-2);border:1px solid var(--ds-border-subtle);border-radius:var(--radius-2xs);background:var(--ds-bg-chip);color:var(--ds-text-secondary);font:inherit;font-size:var(--text-xs);line-height:var(--leading-normal);text-align:left;cursor:pointer}
-.pj-runtime-results:hover{background:var(--ds-bg-hover);color:var(--ds-text-primary)}
+.pj-runtime-results{display:flex;align-items:center;gap:var(--ui-space-1);align-self:stretch;min-height:28px;margin:2px var(--ui-space-2) var(--ui-space-1);padding:var(--ui-space-1) var(--ui-space-2);border:1px solid var(--ds-border-sidebar);border-radius:var(--radius-2xs);background:var(--ds-bg-sidebar-control);color:var(--ds-text-sidebar);font:inherit;font-size:var(--text-xs);line-height:var(--leading-normal);text-align:left;cursor:pointer}
+.pj-runtime-results:hover{background:var(--ds-bg-sidebar-hover)}
+.pj-runtime-results:active{background:var(--ds-bg-sidebar-active)}
 .pj-runtime-results:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 .pj-runtime-results-text{min-width:0;overflow-wrap:anywhere}
-.pj-runtime-results-hint{margin-left:auto;flex:0 0 auto;color:var(--ds-text-muted)}
+.pj-runtime-results-hint{margin-left:auto;flex:0 0 auto;color:var(--ds-text-sidebar-metadata)}
 .pj-runtime-attention{flex:0 0 6px;width:6px;height:6px;margin-left:6px;border-radius:50%;background:var(--run)}
 .pj-runtime-new{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:0;text-align:left;font:inherit;cursor:pointer;color:var(--t3)}
 .pj-runtime-new:hover{color:var(--t1);background:var(--hover)}
@@ -4543,9 +4569,9 @@ body.rp-resizing{cursor:col-resize;user-select:none}
   z-index:80;
   max-inline-size:min(240px,calc(100vw - 16px));
   padding:4px 8px;
-  border:1px solid var(--ds-border-default);
+  border:1px solid var(--ds-border-popover);
   border-radius:var(--radius-sm);
-  background:var(--ds-bg-elevated-opaque);
+  background:var(--ds-material-background, var(--ds-bg-elevated-opaque));
   color:var(--ds-text-secondary);
   box-shadow:var(--ui-shadow-popover);
   font-size:var(--text-xs);
@@ -4568,9 +4594,9 @@ body.rp-resizing{cursor:col-resize;user-select:none}
   overflow:auto;
   overscroll-behavior:contain;
   padding:10px 12px;
-  border:1px solid var(--ds-border-default);
+  border:1px solid var(--ds-border-popover);
   border-radius:var(--radius-md);
-  background:var(--ds-bg-elevated-opaque);
+  background:var(--ds-material-background, var(--ds-bg-elevated-opaque));
   color:var(--ds-text-primary);
   box-shadow:var(--ui-shadow-popover);
   font-size:var(--text-xs);

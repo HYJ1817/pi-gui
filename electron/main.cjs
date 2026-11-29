@@ -830,8 +830,8 @@ function createWindow() {
      * 高度取 46 是为了和 .rail-head / .stage-head 的行高对齐。
      *
      * theme.cjs 在建窗前恢复偏好，并同步原生按钮带与页面的主题快照。
-     * tests/dev-server.cjs 核对两种调色板与 tokens.css 的标题栏颜色；
-     * 右栏标题也使用同一 --titlebar，防止顶部出现异色色块。 */
+     * 原生窗口始终不透明；按钮覆盖层让下方 CSS 标题栏透出，
+     * 不用另一块不透明的颜色去拼接左右标题栏。 */
     titleBarStyle: 'hidden',
     titleBarOverlay: desktopTheme.windowOptions().titleBarOverlay,
     show: false,

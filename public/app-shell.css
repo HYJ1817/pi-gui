@@ -4,11 +4,27 @@
 /* Compact sidebar labels and muted metadata keep Regular for readability. */
 .project-sidebar { font-weight: var(--font-weight-normal); }
 
+.project-sidebar {
+  /* Project/search markup still consumes these short aliases. Keep them local:
+   * a body-portaled picker or the toolbar must not inherit the sidebar palette. */
+  --t1: var(--ds-text-sidebar);
+  --t2: var(--ds-text-sidebar-muted);
+  --t3: var(--ds-text-sidebar-metadata);
+  --hover: var(--ds-bg-sidebar-hover);
+  --control-active: var(--ds-bg-sidebar-selected);
+  --input: var(--ds-bg-sidebar-control);
+  --line: var(--ds-border-sidebar);
+  --line-soft: var(--ds-border-sidebar);
+  color: var(--ds-text-sidebar);
+  /* Settings replaces this aside's contents, not its geometry preference. */
+  --ds-settings-nav-width: var(--ds-sidebar-width, 275px);
+  width: var(--ds-sidebar-width, 275px);
+  flex: 0 0 var(--ds-sidebar-width, 275px);
+  min-width: 0;
+}
 .project-sidebar:not(.settings-mode) {
-  width: var(--ds-sidebar-width);
-  flex: 0 0 var(--ds-sidebar-width);
-  background: var(--ds-bg-sidebar);
-  border-right: 0;
+  background-color: var(--ds-bg-sidebar);
+  border-right: 1px solid var(--ds-border-sidebar);
 }
 .project-sidebar:not(.settings-mode) .rail-head {
   height: var(--ds-toolbar-height);
@@ -31,8 +47,8 @@
   width: 18px;
   height: 18px;
   border-radius: var(--ds-radius-4);
-  background: var(--ds-bg-active);
-  color: var(--ds-text-primary);
+  background: var(--ds-bg-sidebar-control);
+  color: var(--ds-text-sidebar);
   font: 600 16px Georgia, serif;
 }
 .project-sidebar:not(.settings-mode) .icon-btn,
@@ -40,14 +56,12 @@
   width: var(--ds-control-size);
   height: var(--ds-control-size);
   border-radius: var(--radius-md);
-  color: var(--ds-text-muted);
 }
 .stage-head .icon-btn { color: var(--ds-text-secondary); }
-.project-sidebar:not(.settings-mode) .icon-btn:hover,
-.stage-head .icon-btn:hover {
-  color: var(--ds-text-primary);
-  background: var(--ds-bg-hover);
-}
+.stage-head .icon-btn:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
+.project-sidebar .icon-btn { color: var(--ds-text-sidebar-muted); }
+.project-sidebar .icon-btn:hover:not(:disabled) { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
+.project-sidebar .icon-btn:active:not(:disabled) { background: var(--ds-bg-sidebar-active); }
 .project-sidebar:not(.settings-mode) .rail-nav {
   padding: 8px 8px 4px;
   gap: 1px;
@@ -64,24 +78,25 @@
   border: 0;
   border-radius: var(--radius-sm);
   background: transparent;
-  color: var(--ds-text-secondary);
+  color: var(--ds-text-sidebar-muted);
   font: inherit;
   font-size: var(--text-md);
   text-align: left;
 }
-.project-sidebar:not(.settings-mode) .nav-item:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
+.project-sidebar:not(.settings-mode) .nav-item:hover { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
+.project-sidebar:not(.settings-mode) .nav-item:active { background: var(--ds-bg-sidebar-active); }
 /* 主导航目的地（扩展）打开时画出选中态，与当前会话行用同一个 Token。
  * 状态源是 workspace-surface.js 写的 aria-current="page"，CSS 只做投影；
  * 「会话」标题 #navHome 嵌在 .sidebar-session-heading 里，不是 .rail-nav 的直接子项，不受影响。 */
-.project-sidebar:not(.settings-mode) .rail-nav > .nav-item[aria-current="page"] { color: var(--ds-text-primary); background: var(--ds-bg-active); }
-.project-sidebar:not(.settings-mode) .rail-nav > .nav-item[aria-current="page"] .ni-ic { color: var(--ds-text-primary); }
+.project-sidebar:not(.settings-mode) .rail-nav > .nav-item[aria-current="page"] { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-selected); }
+.project-sidebar:not(.settings-mode) .rail-nav > .nav-item[aria-current="page"] .ni-ic { color: var(--ds-text-sidebar); }
 .project-sidebar #navHome {
   flex: 1;
   height: 24px;
   min-height: 24px;
   padding-left: 4px;
   font-size: var(--text-sm);
-  color: var(--ds-text-muted);
+  color: var(--ds-text-sidebar-muted);
   font-weight: var(--font-weight-medium);
 }
 .project-sidebar #navHome::before { content: none; }
@@ -89,8 +104,8 @@
 /* 搜索开启时两个入口（侧栏 / 顶栏）保持同一选中态。aria-expanded 是状态源，
  * `is-active` 只负责视觉，不反过来当逻辑判断。 */
 #navSearch[aria-expanded="true"],
+.project-sidebar #navSearch.is-active { background: var(--ds-bg-sidebar-selected); color: var(--ds-text-sidebar); }
 #btnTopbarSearch[aria-expanded="true"],
-.project-sidebar #navSearch.is-active,
 .head-right #btnTopbarSearch.is-active { background: var(--ds-bg-active); color: var(--ds-text-primary); }
 .project-sidebar:not(.settings-mode) .rail-group {
   flex: 1 1 0;
@@ -113,15 +128,17 @@
   padding: 0 4px;
   border: 0;
   background: transparent;
-  color: var(--ds-text-muted);
+  color: var(--ds-text-sidebar-muted);
   font: inherit;
   font-size: var(--text-sm);
   text-align: left;
 }
+.project-sidebar .group-head:hover { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
+.project-sidebar .group-head:active { background: var(--ds-bg-sidebar-active); }
 .project-sidebar .group-head .chev { width: 10px; height: 10px; }
 .project-actions-toggle { font-size: 18px; line-height: 1; }
-.project-actions { margin: 0 0 6px; padding: 3px; border-radius: var(--ds-radius-6); background: var(--ds-bg-hover); }
-.project-actions .group-add { width: 100%; height: 28px; border: 0; background: transparent; font: inherit; font-size: var(--text-sm); text-align: left; }
+.project-actions { margin: 0 0 6px; padding: 3px; border-radius: var(--ds-radius-6); background: var(--ds-bg-sidebar-control); }
+.project-actions .group-add { width: 100%; height: 28px; border: 0; font: inherit; font-size: var(--text-sm); text-align: left; }
 .project-sidebar .group-body { padding-top: 2px; }
 .project-sidebar .projects { gap: 1px; }
 .project-sidebar .project {
@@ -133,13 +150,14 @@
   border-radius: var(--radius-sm);
   background: transparent;
 }
-.project-sidebar .project:hover { background: var(--ds-bg-hover); }
+.project-sidebar .project:hover { background: var(--ds-bg-sidebar-hover); }
+.project-sidebar .project:has(> .pj-select:active) { background: var(--ds-bg-sidebar-active); }
 /* 项目标题区域整体是一颗按钮：箭头 / 图标 / 名称 / 空白共用同一个点击语义。
  * 行尾的 + 与 … 是它的兄弟按钮，各自独立命中区域。 */
 .pj-select { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; min-height: 24px; padding: 0; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
-.project-sidebar .project .pj-icon { display: flex; color: var(--ds-text-muted); }
+.project-sidebar .project .pj-icon { display: flex; color: var(--ds-text-sidebar-muted); }
 .project-sidebar .project .pj-icon svg { width: 12px; height: 12px; }
-.project-sidebar .pj-name { color: var(--ds-text-secondary); font-size: var(--text-md); font-weight: var(--font-weight-medium); }
+.project-sidebar .pj-name { color: var(--ds-text-sidebar); font-size: var(--text-md); font-weight: var(--font-weight-medium); }
 .project-sidebar .project.active .pj-name::after {
   content: '';
   display: inline-block;
@@ -147,23 +165,24 @@
   height: 4px;
   margin: 0 0 2px 6px;
   border-radius: 50%;
-  background: var(--ds-text-primary);
+  background: var(--ds-text-sidebar);
 }
-.project-sidebar .pj-chev { position: static; width: 20px; height: 24px; opacity: 1; color: var(--ds-text-muted); pointer-events: none; }
+.project-sidebar .pj-chev { position: static; width: 20px; height: 24px; opacity: 1; color: var(--ds-text-sidebar-muted); pointer-events: none; }
 .project-sidebar .project:hover .pj-chev,
-.project-sidebar .project:focus-within .pj-chev { color: var(--ds-text-primary); }
+.project-sidebar .project:focus-within .pj-chev { color: var(--ds-text-sidebar); }
 .project-sidebar .pj-chev svg { width: 12px; height: 12px; }
 .project-sidebar .pj-select[aria-expanded="true"] .pj-chev svg { transform: rotate(90deg); }
-.pj-header-action { display: flex; align-items: center; justify-content: center; flex: 0 0 22px; width: 22px; height: 22px; padding: 3px; border: 0; border-radius: var(--ds-radius-4); background: transparent; color: var(--ds-text-muted); cursor: pointer; }
+.pj-header-action { display: flex; align-items: center; justify-content: center; flex: 0 0 22px; width: 22px; height: 22px; padding: 3px; border: 0; border-radius: var(--ds-radius-4); background: transparent; color: var(--ds-text-sidebar-muted); cursor: pointer; }
 .pj-header-action svg { width: 15px; height: 15px; }
-.pj-header-action:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
+.pj-header-action:hover { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
+.pj-header-action:active,.pj-row-menu-trigger:active,.pj-sess-menu-trigger:active { background: var(--ds-bg-sidebar-active); }
 .project-sidebar .pj-sessions { margin: 2px 0 6px; padding-left: 12px; border-left: 0; }
 .project-sidebar:not(.search-open) .pj-search { display: none; }
 .project-sidebar .pj-sess {
   min-height: 28px;
   padding: 0 2px 0 8px;
   border-radius: var(--radius-sm);
-  color: var(--ds-text-secondary);
+  color: var(--ds-text-sidebar);
   font-size: var(--text-md);
   font-weight: var(--font-weight-normal);
   line-height: var(--leading-ui);
@@ -171,38 +190,38 @@
 .pj-sess-primary { display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0; min-height: 28px; padding: 4px 0; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: inherit; }
 button.pj-sess-primary { cursor: pointer; }
 .pj-sess-dot { width: 5px; height: 5px; flex: 0 0 5px; border: 0; border-radius: 50%; background: transparent; }
-.project-sidebar .pj-sess:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
-.project-sidebar .pj-sess.on { color: var(--ds-text-primary); background: var(--ds-bg-active); font-weight: var(--font-weight-normal); }
+.project-sidebar .pj-sess:hover { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
+.project-sidebar .pj-sess.on { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-selected); font-weight: var(--font-weight-normal); }
 /* 侧栏同一时间只画一处选中：主导航目的地打开时，当前会话行退回普通行的样子
  * （aria-current、运行中圆点与点击回到会话都保留）。 */
-.project-sidebar:has(.rail-nav > .nav-item[aria-current="page"]) .pj-sess.on { color: var(--ds-text-secondary); background: transparent; }
-.project-sidebar:has(.rail-nav > .nav-item[aria-current="page"]) .pj-sess.on:hover { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
+.project-sidebar:has(.rail-nav > .nav-item[aria-current="page"]) .pj-sess.on { color: var(--ds-text-sidebar); background: transparent; }
+.project-sidebar:has(.rail-nav > .nav-item[aria-current="page"]) .pj-sess.on:hover { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
+.project-sidebar .pj-sess:has(> button.pj-sess-primary:active) { background: var(--ds-bg-sidebar-active); }
 .project-sidebar .pj-sess-time { display: none; }
 .project-sidebar .pj-sess[data-activity="running"] .pj-sess-dot,
 .project-sidebar .pj-runtime-dot.running,
 .project-sidebar .pj-runtime-dot.stopping { border: 0; background: var(--ds-warning); opacity: 1; }
 .project-sidebar .pj-runtime-dot.ready { border: 0; background: transparent; }
-.project-sidebar .pj-sess[data-activity="running"] .pj-sess-time { display: inline; color: var(--ds-text-muted); font-size: var(--text-xs); }
-.project-sidebar .pj-runtime-status { font-size: var(--text-xs); color: var(--ds-text-muted); }
-.project-sidebar .pj-runtime-status.outcome-completed { color: var(--ds-text-secondary); }
-/* 11px 小字不能直接用浅色主题的 --ds-warning / --ds-error（对比度不足 4.5）；
- * 与主文字混合后保留语义色相，同时满足阅读阈值。 */
-.project-sidebar .pj-runtime-status.outcome-failed { color: color-mix(in oklab, var(--ds-error) 72%, var(--ds-text-primary)); }
-.project-sidebar .pj-runtime-status.outcome-interrupted { color: color-mix(in oklab, var(--ds-warning) 72%, var(--ds-text-primary)); }
-.project-sidebar .pj-runtime-status.outcome-unknown { color: var(--ds-text-muted); }
+.project-sidebar .pj-sess[data-activity="running"] .pj-sess-time { display: inline; color: var(--ds-text-sidebar-metadata); font-size: var(--text-xs); }
+.project-sidebar .pj-runtime-status { font-size: var(--text-xs); color: var(--ds-text-sidebar-metadata); }
+.project-sidebar .pj-runtime-status.outcome-completed { color: var(--ds-text-sidebar-muted); }
+.project-sidebar .pj-runtime-status.outcome-failed { color: var(--ds-text-danger); }
+.project-sidebar .pj-runtime-status.outcome-interrupted { color: var(--ds-text-warning); }
+.project-sidebar .pj-runtime-status.outcome-unknown { color: var(--ds-text-sidebar-metadata); }
 .pj-sess-more { display: block; width: 100%; border: 0; background: transparent; text-align: left; font: inherit; }
-.pj-sess-retry { display: inline-block; width: auto; margin: 2px 7px 4px; color: var(--ds-text-primary); text-decoration: underline; text-underline-offset: 2px; }
+.pj-sess-retry { display: inline-block; width: auto; margin: 2px 7px 4px; color: var(--ds-text-sidebar); text-decoration: underline; text-underline-offset: 2px; }
 .pj-sr-head,.pj-sr-hit { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }
-.pj-sr-head:hover,.pj-sr-hit:hover { color: var(--ds-text-primary); }
+.pj-sr-head:hover,.pj-sr-hit:hover { color: var(--ds-text-sidebar); }
 .project-sidebar .pj-sess-acts { opacity: 0; }
 .project-sidebar .pj-sess:hover .pj-sess-acts,.project-sidebar .pj-sess:focus-within .pj-sess-acts,
 .project-sidebar .pj-sess-acts:has([aria-expanded="true"]) { opacity: 1; }
-.project-sidebar .pj-sess-acts:has([aria-expanded="true"]) .pj-sess-menu-trigger { color: var(--ds-text-primary); background: var(--ds-bg-hover); }
+.project-sidebar .pj-sess-acts:has([aria-expanded="true"]) .pj-sess-menu-trigger { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-selected); }
 .project-sidebar .row-action-trigger { border-radius: var(--radius-2xs); }
 .project-sidebar .quota { flex: 0 0 auto; margin: 4px 8px 0; padding: 0; border: 0; border-radius: var(--ds-radius-6); background: transparent; }
 .quota>summary { list-style: none; padding: 6px 8px; border-radius: var(--ds-radius-6); cursor: pointer; }
 .quota>summary::-webkit-details-marker { display: none; }
-.quota>summary:hover { background: var(--ds-bg-hover); }
+.quota>summary:hover { background: var(--ds-bg-sidebar-hover); }
+.quota>summary:active { background: var(--ds-bg-sidebar-active); }
 .quota-detail { padding: 0 8px 8px; }
 .sidebar-preferences { display: flex; align-items: center; gap: 4px; padding: 7px 8px 8px; }
 .sidebar-preferences #navGlobalMore { flex: 0 0 var(--ds-control-size); width: var(--ds-control-size); height: var(--ds-control-size); padding: 0; justify-content: center; }
@@ -241,5 +260,5 @@ button.pj-sess-primary { cursor: pointer; }
 .stage[data-workspace-view]:not([data-workspace-view="chat"]):not([data-workspace-view="runtime"]) .conversation-actions { display: none; }
 .global-rail button:focus-visible,.project-sidebar button:focus-visible,.stage-head button:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 1px; }
 @media (max-width: 900px) {
-  .project-sidebar:not(.settings-mode) { width: 240px; flex-basis: 240px; }
+  .project-sidebar { --ds-settings-nav-width: 240px; width: 240px; flex-basis: 240px; }
 }

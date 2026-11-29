@@ -6,6 +6,7 @@
 <title>Pi GUI</title>
 <script src="/theme-init.js"></script>
 <link rel="stylesheet" href="/tokens.css">
+<link rel="stylesheet" href="/ui/surface-materials.css">
 <link rel="stylesheet" href="/ui/primitives.css">
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/message-edit.css">
@@ -15,6 +16,7 @@
 <link rel="stylesheet" href="/thinking-dots.css">
 <link rel="stylesheet" href="/agent-execution.css">
 <link rel="stylesheet" href="/app-shell.css">
+<link rel="stylesheet" href="/sidebar-layout.css">
 <link rel="stylesheet" href="/runtime-conversation.css">
 <link rel="stylesheet" href="/ui3-composer.css">
 <link rel="stylesheet" href="/attachments.css">
@@ -100,7 +102,7 @@
     <div class="sidebar-preferences"><button type="button" class="rail-icon nav-item" id="navGlobalMore" aria-label="设置" aria-controls="globalMoreMenu" aria-expanded="false" title="设置"><svg data-icon="settings" aria-hidden="true" focusable="false"></svg><span class="rp-dot" id="updateDot" hidden></span><span>设置</span></button><button type="button" class="icon-btn" id="btnTheme" aria-label="外观与主题" title="外观与主题"><svg data-icon="sun" aria-hidden="true" focusable="false"></svg></button>
     <footer class="rail-foot"><span class="avatar">π</span><span class="foot-name" id="footName">—</span><span class="grow"></span><span class="conn" id="conn"></span><span class="foot-state" id="connText">连接中</span></footer></div>
   </aside>
-
+  <div id="sidebarResizeHandle" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" aria-controls="projectSidebar" aria-valuemin="224" aria-valuemax="480" aria-valuenow="275" tabindex="-1" hidden></div>
 
   <main class="stage" id="workspace">
     <header class="stage-head">

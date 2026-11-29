@@ -11,6 +11,14 @@ import { createThemePicker } from './ui/theme-picker.js';
 import { createFontPicker } from './ui/font-picker.js';
 import { createEditorAndAccessCard } from './editor-settings.js';
 import {
+  SURFACE_OPACITY_DEFAULT,
+  SURFACE_OPACITY_MIN,
+  SURFACE_OPACITY_MAX,
+  SURFACE_OPACITY_STEP,
+  createSurfacePreferences,
+  surfacePreferences
+} from './surface-preferences.js';
+import {
   loadSessionTitleSettings,
   onSessionTitleSettings,
   sessionTitleSettingsSnapshot,
@@ -45,6 +53,7 @@ export function openAppearance({
   let themePicker = null;
   let fontPicker = null;
   let editorAccess = null;
+  let disposeSurfaceControl = null;
   let disposed = false;
   present((card, close) => {
     card.classList.add('appearance-card');
@@ -193,6 +202,67 @@ export function openAppearance({
       extraClass: 'ds-settings-row-multiline appearance-size-row'
     });
 
+    // Surface material: a local presentation preference, not a theme or Pi
+    // setting. The app owns the default controller; an injected store creates
+    // a page-owned controller for isolated hosts and tests.
+    const ownsSurface = Boolean(storage);
+    const surface = ownsSurface ? createSurfacePreferences({ storage: store }) : surfacePreferences();
+    const surfaceControl = document.createElement('div');
+    surfaceControl.className = 'font-size-ctrls appearance-surface-control';
+    const surfaceSliderRow = document.createElement('div');
+    surfaceSliderRow.className = 'ds-slider-row';
+    const surfaceSlider = document.createElement('input');
+    surfaceSlider.type = 'range';
+    surfaceSlider.className = 'ds-slider';
+    surfaceSlider.min = String(SURFACE_OPACITY_MIN);
+    surfaceSlider.max = String(SURFACE_OPACITY_MAX);
+    surfaceSlider.step = String(SURFACE_OPACITY_STEP);
+    surfaceSlider.setAttribute('aria-label', '毛玻璃不透明度');
+    const surfaceValue = document.createElement('span');
+    surfaceValue.className = 'ds-slider-val';
+    const resetSurface = document.createElement('button');
+    resetSurface.type = 'button';
+    resetSurface.className = 'btn tiny ghost';
+    resetSurface.textContent = '恢复默认';
+    resetSurface.setAttribute('aria-label', '恢复毛玻璃不透明度为 80%');
+
+    const unsubscribeSurface = surface.subscribe((snapshot) => {
+      if (disposed) return;
+      surfaceSlider.value = String(snapshot.opacity);
+      surfaceSlider.setAttribute('aria-valuetext', `${snapshot.opacity}%`);
+      surfaceValue.textContent = `${snapshot.opacity}%`;
+      resetSurface.disabled = snapshot.opacity === SURFACE_OPACITY_DEFAULT && snapshot.persisted;
+      if (!snapshot.persisted) setStatus('本地外观偏好不可用，当前值未保存。', 'warning');
+    });
+    function setSurfaceOpacity() {
+      if (disposed) return;
+      const result = surface.setOpacity(surfaceSlider.value);
+      if (result.ok) setStatus('');
+      else setStatus('毛玻璃偏好未能保存，已恢复原设置。', 'error');
+    }
+    function resetSurfaceOpacity() {
+      if (disposed) return;
+      const result = surface.reset();
+      if (result.ok) setStatus('');
+      else setStatus('毛玻璃偏好未能保存，已恢复原设置。', 'error');
+    }
+    surfaceSlider.addEventListener('input', setSurfaceOpacity);
+    resetSurface.addEventListener('click', resetSurfaceOpacity);
+    disposeSurfaceControl = () => {
+      unsubscribeSurface();
+      surfaceSlider.removeEventListener('input', setSurfaceOpacity);
+      resetSurface.removeEventListener('click', resetSurfaceOpacity);
+      if (ownsSurface) surface.dispose();
+    };
+    surfaceSliderRow.append(surfaceSlider, surfaceValue);
+    surfaceControl.append(surfaceSliderRow, resetSurface);
+    const surfaceRow = createSettingsRow({
+      label: '毛玻璃不透明度',
+      help: '调整菜单、弹窗和输入区的背景，文字保持清晰。40% 最通透，100% 为实色；侧栏始终为实色。偏好仅保存在本机，默认 80%。',
+      control: surfaceControl,
+      extraClass: 'ds-settings-row-multiline appearance-surface-row'
+    });
+
     // Session titles --------------------------------------------------------
     /* 自动标题是**服务端设置**（跟着 Pi 走、跨窗口一致），不是 localStorage
      * 偏好；这里只负责展示与提交。开关失败时拨回原值，绝不让界面显示一个
@@ -268,7 +338,7 @@ export function openAppearance({
     // Page assembly ---------------------------------------------------------
     const cardBlock = createSettingsCard({
       title: '外观',
-      children: [themeRow, fontRow, sizeRow]
+      children: [themeRow, fontRow, sizeRow, surfaceRow]
     });
     cardBlock.classList.add('appearance-body');
 
@@ -297,6 +367,7 @@ export function openAppearance({
     themePicker?.destroy();
     fontPicker?.destroy();
     editorAccess?.dispose();
+    disposeSurfaceControl?.();
   });
 }
 

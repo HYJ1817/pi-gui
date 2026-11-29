@@ -2,7 +2,7 @@
  *
  * 只消费 tokens.css 的语义 Token（--ds-* / --control-* / --ui-*），不写死颜色；
  * 深浅色由 data-theme 切换，这里不重复一份。几何沿用 .modal-card 的 14px 圆角
- * 与 --ui-shadow-popover，和设置、更新、审批是同一族弹层。
+ * 与对话框材质，和设置、更新、审批是同一族弹层。
  *
  * 结构：头部（说明）→ 步骤条 → 可滚动正文 → 固定操作区。正文滚动、操作区不动，
  * 状态再长也不会把「取消 / 继续」挤出屏幕。 */
@@ -16,8 +16,7 @@
   padding: 0;
   overflow: hidden;
   border-radius: var(--ds-radius-14);
-  background: var(--ds-bg-elevated-opaque);
-  box-shadow: var(--ui-shadow-popover);
+  background: var(--ds-material-background, var(--ds-bg-elevated-opaque));
 }
 
 .env-wizard {
@@ -271,7 +270,7 @@
 .env-kind.is-recommended {
   border-color: var(--ds-badge-warning-border);
   background: var(--ds-badge-warning-bg);
-  color: var(--ds-warning);
+  color: var(--ds-text-warning);
 }
 
 .env-kind.is-optional {
@@ -286,8 +285,8 @@
   color: var(--ds-text-muted);
 }
 
-.env-status.is-ok { color: var(--ds-success); }
-.env-status.is-warn { color: var(--ds-warning); }
+.env-status.is-ok { color: var(--ds-text-success); }
+.env-status.is-warn { color: var(--ds-text-warning); }
 .env-status.is-busy { color: var(--ds-text-primary); }
 
 /* ---------- 提示条 ---------- */
@@ -321,7 +320,7 @@
 .env-callout.is-error {
   border-color: var(--ui-danger-border);
   background: var(--ui-danger-surface);
-  color: var(--err);
+  color: var(--ds-text-danger);
   overflow-wrap: anywhere;
 }
 
@@ -510,8 +509,8 @@
   color: var(--ds-text-muted);
 }
 
-.env-install-status.is-ok { color: var(--ds-success); }
-.env-install-status.is-warn { color: var(--ds-warning); }
+.env-install-status.is-ok { color: var(--ds-text-success); }
+.env-install-status.is-warn { color: var(--ds-text-warning); }
 .env-install-status.is-busy { color: var(--ds-text-primary); }
 
 .env-install-row .env-progress {
@@ -522,7 +521,7 @@
   grid-column: 1 / -1;
   font-size: 11.5px;
   line-height: 1.55;
-  color: var(--err);
+  color: var(--ds-text-danger);
   overflow-wrap: anywhere;
 }
 
@@ -573,7 +572,7 @@
 .env-check-mark.is-ok {
   border-color: transparent;
   background: var(--ds-success-surface);
-  color: var(--ds-success);
+  color: var(--ds-text-success);
 }
 
 .env-check-mark.is-warn {

@@ -17,9 +17,9 @@
   overflow: hidden;
   /* Runtime inline width still bounds the available space beside native panes. */
   max-width: calc(100vw - 16px);
-  border: 0;
+  border: 1px solid var(--ds-border-popover);
   border-radius: var(--ds-composer-radius);
-  background: var(--ds-bg-elevated-opaque);
+  background: var(--ds-material-background, var(--ds-bg-elevated-opaque));
   box-shadow: var(--ds-shadow-model-menu);
   color: var(--ds-text-primary);
   font-family: var(--ui-font-sans);

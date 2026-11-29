@@ -23,9 +23,7 @@
   /* 卡片自身滚动：正文区（details）已经可以独立滚，这里是兜底 ——
    * 极窄或极矮窗口下按钮仍能被滚到，而不是被裁掉。 */
   overflow: auto;
-  border-color: var(--ui-border-strong);
-  background: var(--ui-popover-surface);
-  box-shadow: var(--ui-shadow-popover);
+  /* The shared .modal-card owns the background, border and shadow. */
   animation: ui4-approval-in var(--ui-duration-snap) var(--ui-ease-out) both;
 }
 
@@ -146,7 +144,7 @@
 }
 
 .modal-card[data-surface="approval"] .ui4-confirm-status[data-state="error"] {
-  color: var(--ui-danger);
+  color: var(--ui-text-danger);
   background: var(--ui-danger-surface);
   border: 1px solid var(--ui-danger-border);
 }
@@ -331,7 +329,7 @@
 
 .rtc-approval > .ui4-confirm-status[data-state="error"],
 .runtime-approval > .ui4-confirm-status[data-state="error"] {
-  color: var(--ui-danger);
+  color: var(--ui-text-danger);
   background: var(--ui-danger-surface);
   border-color: var(--ui-danger-border);
 }

@@ -1,6 +1,8 @@
 import { hydrateIcons } from './ui/icons.js';
 import { initSettingsSurface } from './ui/settings-surface.js';
 import { initFileLinks } from './file-links-ui.js';
+import { initSidebarLayout } from './ui/sidebar-layout.js';
+import { initSurfacePreferences } from './surface-preferences.js';
 /* Pi GUI — 前端入口。
  *
  * 这个文件只做三件事：
@@ -164,6 +166,9 @@ setRuntimeStoreRejectObserver((reason, extra = {}) => {
 }
 
 /* ---------- 装配 ---------- */
+
+// Local material preference is application-owned, not tied to an Appearance mount.
+const surfacePreferencesOwner = initSurfacePreferences();
 
 // tree.js 的节点点击要触发分叉，但 tree.js 不能 import rpc.js（会成环），
 // 所以在这里把回调递进去。
@@ -1365,6 +1370,18 @@ const sidebar = $('projectSidebar');
 const globalRail = $('globalRail');
 const expandSidebar = $('btnSidebarExpand');
 const collapseSidebar = $('btnSidebarCollapse');
+const sidebarLayout = initSidebarLayout({
+  sidebar,
+  handle: $('sidebarResizeHandle'),
+  isCollapsed: () => sidebar.hidden,
+  onPersistenceError: () => toast('宽度已应用，但未能保存，重启后可能恢复原值。', 'warn'),
+});
+window.addEventListener('pagehide', event => {
+  // A bfcache return resumes this document and its existing application owners.
+  if (event.persisted) return;
+  sidebarLayout?.dispose();
+  surfacePreferencesOwner.dispose();
+});
 /* 侧栏可见性只在这里改：hidden、aria-expanded 与折叠后的展开入口必须同步。
  * 展开入口是 .stage-head 拖拽区内的 no-drag 子元素（见 index.html），
  * 否则原生标题栏命中测试可能把点击当成拖拽起手，按钮看着在却点不动。 */
@@ -1382,6 +1399,7 @@ function setSidebarCollapsed(collapsed) {
   expandSidebar.hidden = expanded;
   collapseSidebar.setAttribute('aria-expanded', String(expanded));
   expandSidebar.setAttribute('aria-expanded', String(expanded));
+  sidebarLayout?.reconcile();
 }
 collapseSidebar.onclick = () => { setSidebarCollapsed(true); expandSidebar.focus(); };
 expandSidebar.onclick = () => { setSidebarCollapsed(false); collapseSidebar.focus(); };

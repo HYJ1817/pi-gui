@@ -1,21 +1,29 @@
 /* Refined Runtime surface. The transcript remains the original scroll owner;
  * this composer keeps the existing textarea node and session-local drafts. */
 .runtime-conversation-view{overflow:hidden;align-items:stretch;padding:0 24px 16px}
-.runtime-conversation{font-weight:var(--font-weight-normal);height:100%;gap:10px;min-width:0}
+.runtime-conversation{font-weight:var(--font-weight-normal);height:100%;--rtc-gap:10px;gap:var(--rtc-gap);min-width:0}
 .runtime-conversation .rtc-head{flex-shrink:0;gap:4px 10px}
 .runtime-conversation .rtc-title{font-size:13px;font-weight:500}
 .runtime-conversation .rtc-head>.rtc-state{font-size:11px}
 .runtime-conversation .rtc-head>.runtime-resource-count{margin-left:auto}
 .runtime-conversation .rtc-controls{gap:4px;padding-top:2px}
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
-.runtime-conversation .rtc-output{min-height:0;padding:20px 32px;white-space:normal;overscroll-behavior:contain;scrollbar-gutter:stable;font-size:var(--text-base);font-weight:var(--font-weight-message);line-height:var(--leading-message)}
+/* Keep the textarea's resizable height and notices in normal flow. With no
+ * approval in between, extend only the scroller's painted edge into the first
+ * 64px of the composer. Equal end padding and negative margin preserve the
+ * original last-row clearance and scroll range (including at narrow widths). */
+.rtc-output:has(+ .rtc-approvals:empty + .rtc-composer){--rtc-underlay:calc(var(--rtc-gap) + 64px)}
+/* The transcript underlaps the field, not its scrollbar: preserve a 12px
+ * pointer lane on the scrollbar side, including when Windows widens thin bars. */
+.rtc-output + .rtc-approvals:empty + .rtc-composer{margin-inline-end:var(--ui-space-3)}
+.runtime-conversation .rtc-output{min-height:0;margin-bottom:calc(0px - var(--rtc-underlay,0px));padding:20px 32px calc(20px + var(--rtc-underlay,0px));scroll-padding-bottom:var(--rtc-underlay,0px);white-space:normal;overscroll-behavior:contain;scrollbar-gutter:stable;font-size:var(--text-base);font-weight:var(--font-weight-message);line-height:var(--leading-message)}
 .rtc-markdown{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .rtc-markdown p{margin:0 0 13px;white-space:pre-wrap}
 .rtc-markdown>:first-child{margin-top:0}
 .rtc-markdown>:last-child{margin-bottom:0}
 .runtime-conversation .rtc-history-message{display:block;margin-bottom:var(--ui-space-3);min-width:0}
 .rtc-history-role{display:none} /* Accessible identity is on the message row. */
-.rtc-history-user-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(82%,600px);padding:10px 15px;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);background:var(--ds-tile-deep);font-weight:var(--font-weight-normal);line-height:var(--leading-message)}
+.rtc-history-user-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(82%,600px);padding:10px 15px;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);background:var(--ui-user-surface);font-weight:var(--font-weight-normal);line-height:var(--leading-message)}
 .runtime-conversation .rtc-history-message[data-role="user"]{display:flex;flex-direction:column;align-items:flex-end;width:100%;padding:0;border:0;background:transparent}
 /* 实时/历史时间线的用户消息只保留一个右对齐气泡：外层行不再是第二个盒子。
  * 这里用与旧外层规则同级（且加载更晚）的选择器兜底，防止其它样式再叠一层。 */
@@ -34,7 +42,7 @@
 .runtime-conversation>.ui2-runtime-thinking-wrap>.ui2-runtime-thinking{max-height:24vh;overflow:auto}
 .runtime-conversation>.ui2-runtime-tools{flex-shrink:0;max-height:100px;overflow:auto}
 .runtime-conversation>.rtc-approvals{flex-shrink:0;max-height:30vh;overflow:auto}
-.rtc-composer{flex-shrink:0;min-width:0;padding:10px 12px 8px;border:0;border-radius:var(--ds-composer-radius);background:var(--ds-bg-composer);box-shadow:var(--ds-shadow-composer)}
+.rtc-composer{flex-shrink:0;min-width:0;padding:10px 12px 8px;border:0;border-radius:var(--ds-composer-radius);background:var(--ds-material-background, var(--ds-bg-composer));box-shadow:var(--ds-shadow-composer)}
 .runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:vertical;background:transparent;font-size:var(--text-base);font-weight:var(--font-weight-control);line-height:var(--leading-message);outline:none}
 .runtime-conversation .rtc-composer>textarea:focus-visible{outline:none}
 .rtc-composer-bar{display:flex;align-items:center;gap:8px;min-width:0}
@@ -43,12 +51,12 @@
 .rtc-composer .rtc-model-field:first-child{flex:0 1 auto}
 .rtc-composer .rtc-model-notice{display:block;margin-top:6px;font-size:11px;line-height:1.5}
 .rtc-composer .rtc-model-notice:empty{display:none}
-.rtc-composer .rtc-draft-notice{font-size:11px;color:var(--warn);margin-top:6px}
+.rtc-composer .rtc-draft-notice{font-size:11px;color:var(--ds-text-warning);margin-top:6px}
 .rtc-composer-note{font-size:10px;color:var(--t3);line-height:1.5;padding:5px 4px 0}
 .rtc-composer-actions{display:flex;align-items:center;gap:5px;margin-left:auto;flex-shrink:0}
 .rtc-composer-actions>.btn{min-height:30px;padding:4px 11px;font-size:12px;border-radius:9px}
 .rtc-composer-actions>.rtc-send,.rtc-composer-actions>.rtc-stop{display:grid;place-items:center;width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:var(--radius-full)}
-.rtc-composer-actions>.rtc-send{background:var(--ds-accent);color:var(--ds-bg-primary)}
+.rtc-composer-actions>.rtc-send{background:var(--ds-accent);color:var(--ui-on-primary)}
 .rtc-composer-actions>.rtc-send:disabled{opacity:1;background:var(--ds-send-disabled-bg);color:var(--ds-send-disabled-fg)}
 .rtc-composer-actions>.rtc-stop{background:var(--ds-bg-active);color:var(--ds-text-primary)}
 .rtc-composer-actions>.btn svg{width:16px;height:16px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round}
@@ -69,7 +77,7 @@
 .rtc-picker-trigger:disabled{opacity:.5;cursor:default}
 .rtc-picker-trigger:focus-visible,.rtc-picker-menu button:focus-visible,.rtc-picker-search:focus-visible{outline:2px solid var(--ds-focus);outline-offset:2px}
 .runtime-conversation :is(.rtc-output,.rtc-composer>textarea){scrollbar-width:thin;scrollbar-color:var(--ds-bg-active) transparent}
-.rtc-picker-menu{font-weight:var(--font-weight-normal);position:fixed;z-index:50;display:flex;flex-direction:column;gap:4px;padding:5px;overflow:hidden;background:var(--ds-bg-elevated-opaque);color:var(--t1);border:0;border-radius:var(--ds-composer-radius);box-shadow:var(--ds-shadow-model-menu)}
+.rtc-picker-menu{font-weight:var(--font-weight-normal);position:fixed;z-index:50;display:flex;flex-direction:column;gap:4px;padding:5px;overflow:hidden;background:var(--ds-material-background, var(--ds-bg-elevated-opaque));color:var(--t1);border:1px solid var(--ds-border-popover);border-radius:var(--ds-composer-radius);box-shadow:var(--ds-shadow-model-menu)}
 .rtc-picker-title{font-size:11px;color:var(--t3);padding:3px 6px 5px;flex-shrink:0}
 .rtc-picker-search{width:100%;min-width:0;min-height:32px;padding:6px 9px;border:0;border-radius:var(--radius-md);background:var(--ds-bg-inset);color:var(--t1);font:inherit;font-size:12px;flex-shrink:0}
 .rtc-picker-list{min-height:0;overflow:auto;overscroll-behavior:contain}
@@ -78,4 +86,4 @@
 .rtc-picker-menu .rtc-picker-option[aria-current="true"]{font-weight:500;box-shadow:none}
 .rtc-picker-empty{padding:16px 10px;color:var(--t3);font-size:12px;text-align:center}
 @media(max-width:900px){.rtc-model-trigger{max-width:190px}.rtc-thinking-trigger{max-width:110px}.rtc-composer .rtc-models{gap:2px}.rtc-composer{padding:9px 9px 7px}}
-@media(max-width:700px){.runtime-conversation-view{padding:10px}.runtime-conversation .rtc-output{padding:20px var(--ui-space-5)}.runtime-conversation .rtc-head>.runtime-resource-count{display:none}.rtc-model-trigger{max-width:140px}.rtc-composer-bar{flex-wrap:wrap;gap:4px}.rtc-composer .rtc-models{flex-basis:100%}.rtc-composer-actions{margin-top:-1px}.rtc-composer-note{padding-top:3px}}
+@media(max-width:700px){.runtime-conversation-view{padding:10px}.runtime-conversation .rtc-output{padding-inline:var(--ui-space-5)}.runtime-conversation .rtc-head>.runtime-resource-count{display:none}.rtc-model-trigger{max-width:140px}.rtc-composer-bar{flex-wrap:wrap;gap:4px}.rtc-composer .rtc-models{flex-basis:100%}.rtc-composer-actions{margin-top:-1px}.rtc-composer-note{padding-top:3px}}

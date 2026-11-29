@@ -3,9 +3,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+// Only the native caption buttons use this nearly transparent backing. The
+// window itself stays opaque; the renderer paints its own toolbar and canvas.
+const CAPTION_OVERLAY = '#01000000';
 const THEME_PALETTE = Object.freeze({
-  dark: Object.freeze({ background: '#181818', symbol: '#bdbdbd' }),
-  light: Object.freeze({ background: '#ffffff', symbol: '#565656' }),
+  dark: Object.freeze({ background: '#000000', symbol: '#f8fafc' }),
+  light: Object.freeze({ background: '#ffffff', symbol: '#1f2937' }),
 });
 const valid = value => typeof value === 'string' && ['dark', 'light', 'system'].includes(value);
 
@@ -27,7 +30,7 @@ function createDesktopTheme({ ipcMain, nativeTheme, getWindow, origin, preferenc
   }
   function windowOptions() {
     const color = THEME_PALETTE[resolved()];
-    return { backgroundColor: color.background, titleBarOverlay: { color: color.background, symbolColor: color.symbol, height: 46 } };
+    return { backgroundColor: color.background, titleBarOverlay: { color: CAPTION_OVERLAY, symbolColor: color.symbol, height: 46 } };
   }
   function applyWindow() {
     const win = getWindow();

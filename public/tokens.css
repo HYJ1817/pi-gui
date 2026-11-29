@@ -1,6 +1,7 @@
 /* UI-1: presentation only. Theme resolution belongs to theme.js / Electron.
    Keep this file before styles.css; geometry stays in the component styles.
-   Audited & fully reconciled with PI-Desktop Design Tokens Specification. */
+   The application surfaces below follow T3 Web d1a1ede52b02, not its mobile
+   preset palette. Product-specific inks, geometry and typography stay local. */
 
 /* Official variable face: wght stays owned by each typography role; optical
  * sizing remains automatic. No network, local() or synthetic 300 face. */
@@ -75,61 +76,103 @@
   /* ==========================================================================
      Semantic Surface Tones (Dark)
      ========================================================================== */
-  --ds-bg-primary: var(--gray-900);
-  --ds-settings-rail-bg: var(--ds-bg-under);
-  --ds-bg-sidebar: var(--ds-settings-rail-bg, var(--ds-bg-under));
-  --ds-bg-sidebar-image: none;
-  --ds-bg-secondary: var(--gray-800);
-  --ds-bg-tertiary: var(--gray-750);
-  --ds-bg-inset: var(--gray-1000);
-  --ds-bg-under: #000000;
-  --ds-bg-dock: var(--ds-bg-secondary);
-  --ds-bg-dock-raised: transparent;
-  --ds-bg-elevated: color-mix(in oklab, var(--gray-800) 96%, transparent);
-  --ds-bg-elevated-primary: color-mix(in oklab, var(--gray-800) 96%, transparent);
-  --ds-bg-elevated-opaque: var(--gray-750);
-  --ds-bg-hover: color-mix(in oklab, var(--gray-0) 6%, transparent);
-  --ds-bg-active: color-mix(in oklab, var(--gray-0) 10%, transparent);
-  --ds-bg-composer: color-mix(in oklab, var(--gray-800) 96%, transparent);
-  --ds-sidebar-glass-tint: color-mix(in oklab, var(--ds-bg-sidebar) 40%, transparent);
-  --ds-sidebar-glass-sheen-top: color-mix(in oklab, var(--gray-0) 7%, transparent);
-  --ds-sidebar-glass-sheen-bottom: color-mix(in oklab, var(--gray-0) 4%, transparent);
-  --ds-bg-chip: color-mix(in oklab, var(--gray-0) 6%, transparent);
+  /* Tailwind theme.css values used by the pinned Web CSS; zinc-25 is T3's
+     own extension. Keep the original color spaces for interpolation. */
+  --zinc-25: oklch(99.2% 0 0);
+  --zinc-50: oklch(98.5% 0 none);
+  --zinc-100: oklch(96.7% 0.001 286.375);
+  --zinc-200: oklch(92% 0.004 286.32);
+  --zinc-300: oklch(87.1% 0.006 286.286);
+  --zinc-500: oklch(55.2% 0.016 285.938);
+  --zinc-800: oklch(27.4% 0.006 286.033);
+  --zinc-900: oklch(21% 0.006 285.885);
+  --neutral-100: oklch(97% 0 none);
+  --neutral-400: oklch(70.8% 0 none);
+  --neutral-950: oklch(14.5% 0 none);
+
+  --ds-bg-primary: #000;
+  --ds-bg-titlebar: var(--ds-bg-primary);
+  --ds-bg-secondary: color-mix(in srgb, var(--neutral-950) 97%, white);
+  --ds-bg-muted: rgb(255 255 255 / 3%);
+  --ds-bg-tertiary: var(--ds-bg-secondary);
+  --ds-bg-inset: var(--ds-bg-primary);
+  --ds-bg-under: var(--ds-bg-primary);
+  --ds-bg-dock: var(--ds-bg-primary);
+  --ds-bg-dock-raised: var(--ds-bg-secondary);
+  --ds-bg-elevated: var(--ds-bg-elevated-opaque);
+  --ds-bg-elevated-primary: var(--ds-bg-elevated-opaque);
+  --ds-bg-elevated-opaque: var(--ds-bg-secondary);
+  --ds-bg-hover: rgb(255 255 255 / 4%);
+  --ds-bg-active: var(--ds-bg-hover);
+  --ds-bg-selected: var(--ds-bg-active);
+  --ds-bg-composer: var(--ds-raised);
+  --ds-bg-chip: var(--ds-bg-muted);
+  --ds-message-surface: color-mix(in srgb, var(--neutral-950) 92%, white);
+
+  /* The *actual sidebar*, not the dark root's default sidebar aliases. These
+     inks must not recolor the canvas or menus portaled to the document body. */
+  --ds-bg-sidebar: var(--ds-bg-primary);
+  --ds-bg-sidebar-control: #0a0a0a;
+  --ds-text-sidebar: #f1f3f7;
+  --ds-text-sidebar-muted: #a3a3a3;
+  --ds-text-sidebar-metadata: #8f8f8f;
+  --ds-bg-sidebar-hover: color-mix(in srgb, var(--ds-text-sidebar) 8%, transparent);
+  --ds-bg-sidebar-active: color-mix(in srgb, var(--ds-text-sidebar) 11%, transparent);
+  --ds-bg-sidebar-selected: color-mix(in srgb, var(--ds-text-sidebar) 7%, transparent);
+  --ds-border-sidebar: var(--ds-border-default);
+  --ds-border-sidebar-input: rgb(255 255 255 / 18%);
+  --ds-settings-rail-bg: var(--ds-bg-sidebar);
+
+  /* T3 Tools Inc., MIT (ui/T3-MIT-LICENSE.txt), index.css:1791–1801.
+     One background tile, not a viewport overlay or a branded theme asset. */
+  --ds-surface-grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.035' filter='url(%23n)'/%3E%3C/svg%3E");
+  --ds-surface-grain-size: 256px 256px;
+  --ds-bg-sidebar-image: var(--ds-surface-grain);
+
+  --ds-glass-opacity: 80%;
+  --ds-glass-dropdown-coverage: 18%;
+  --ds-glass-blur: 16px;
+  --ds-glass-saturation: 1.08;
 
   /* Surfaces */
-  --ds-surface-canvas: var(--gray-900);
-  --ds-surface-card: var(--gray-800);
-  --ds-surface-elevated: var(--gray-750);
-  --ds-surface-input: var(--gray-800);
+  --ds-surface-canvas: var(--ds-bg-primary);
+  --ds-surface-card: var(--ds-bg-secondary);
+  --ds-surface-elevated: var(--ds-bg-elevated-opaque);
+  --ds-surface-input: var(--ds-bg-tertiary);
 
   /* ==========================================================================
      Typography & Text Inks (Dark)
      ========================================================================== */
-  --ds-text-primary: var(--gray-0);
-  --ds-text-secondary: color-mix(in oklab, var(--gray-0) 70%, transparent);
-  --ds-text-muted: color-mix(in oklab, var(--gray-0) 52%, transparent);
-  --ds-text-faint: color-mix(in oklab, var(--gray-0) 38%, transparent);
+  --ds-text-primary: var(--neutral-100);
+  --ds-text-secondary: var(--ds-text-primary);
+  --ds-text-muted: var(--neutral-400);
+  --ds-text-faint: var(--ds-text-muted);
 
   /* ==========================================================================
      Borders & In-Flow Elevation Layers (D297)
      ========================================================================== */
-  --ds-border-default: color-mix(in oklab, var(--gray-0) 8%, transparent);
-  --ds-border-subtle: color-mix(in oklab, var(--gray-0) 5%, transparent);
-  --ds-border-strong: color-mix(in oklab, var(--gray-0) 14%, transparent);
+  --ds-border-default: rgb(255 255 255 / 8%);
+  --ds-border-subtle: var(--ds-border-default);
+  --ds-border-strong: var(--ds-border-input);
   --ds-border-card: var(--ds-border-default);
-  --ds-border-input: var(--ds-border-default);
-  --ds-tile: color-mix(in oklab, var(--gray-0) 3.5%, transparent);
-  --ds-tile-hover: color-mix(in oklab, var(--gray-0) 6%, transparent);
-  --ds-tile-deep: color-mix(in oklab, var(--gray-0) 8%, transparent);
-  --ds-raised: var(--gray-750);
+  --ds-border-input: rgb(255 255 255 / 11%);
+  --ds-border-control: var(--ds-border-input);
+  --ds-border-popover: color-mix(in srgb, var(--ds-text-primary) 10%, transparent);
+  --ds-border-dialog: var(--ds-border-default);
+  --ds-border-composer: rgb(255 255 255 / 5%);
+  --ds-tile: var(--ds-bg-muted);
+  --ds-tile-hover: var(--ds-bg-hover);
+  --ds-tile-deep: var(--ds-message-surface);
+  --ds-raised: var(--ds-bg-secondary);
   --ds-raised-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
 
   /* ==========================================================================
      Accent, Focus & Form Controls (Dark)
      ========================================================================== */
-  --ds-accent: var(--gray-0);
-  --ds-accent-hover: var(--gray-100);
-  --ds-accent-soft: var(--gray-300);
+  /* pi-GUI calls the primary action accent; T3's neutral accent is our hover. */
+  --ds-accent: oklch(0.571 0.21 264);
+  --ds-accent-hover: color-mix(in srgb, var(--ds-accent) 90%, var(--ds-bg-primary));
+  --ds-accent-soft: var(--ds-accent-hover);
   --ds-focus: var(--ds-accent);
 
   /* File-type ink: 只用于文件类型图标，不承担正文语义。 */
@@ -162,10 +205,10 @@
   --code-tok-attr: #ffcb6b;
   --code-tok-meta: #9aa3ad;
 
-  --ds-settings-field-bg: #212121;
-  --ds-settings-nav-active: color-mix(in oklab, var(--gray-0) 10%, transparent);
-  --ds-field-inset-bg: color-mix(in oklab, var(--ds-text-primary) 5%, transparent);
-  --ds-field-inset-focus-bg: color-mix(in oklab, var(--ds-text-primary) 7%, transparent);
+  --ds-settings-field-bg: var(--ds-surface-input);
+  --ds-settings-nav-active: var(--ds-bg-selected);
+  --ds-field-inset-bg: var(--ds-bg-muted);
+  --ds-field-inset-focus-bg: var(--ds-bg-hover);
 
   --ds-switch-track-off: color-mix(in oklab, var(--gray-0) 10%, transparent);
   --ds-switch-track-off-hover: color-mix(in oklab, var(--gray-0) 18%, transparent);
@@ -182,14 +225,15 @@
   --ds-code-head-bg: color-mix(in oklab, #fff 4%, transparent);
   --ds-code-hover-bg: color-mix(in oklab, #fff 8%, transparent);
   --ds-scrim: color-mix(in oklab, #000 45%, transparent);
-  --ds-modal-veil: color-mix(in oklab, var(--ds-bg-primary) 78%, transparent);
+  --ds-modal-veil: color-mix(in srgb, var(--ds-bg-primary) 64%, transparent);
+  --ds-dialog-backdrop-filter: blur(4px);
   --ds-tool-row-bg: var(--ds-tile);
   --ds-send-disabled-bg: color-mix(in oklab, var(--ds-text-primary) 18%, transparent);
   --ds-send-disabled-fg: color-mix(in oklab, var(--gray-900) 70%, transparent);
-  --ds-placeholder-ink: color-mix(in oklab, var(--gray-0) 42%, transparent);
+  --ds-placeholder-ink: var(--ds-text-muted);
 
-  --ds-hover-overlay: color-mix(in oklab, var(--gray-0) 6%, transparent);
-  --ds-active-overlay: color-mix(in oklab, var(--gray-0) 10%, transparent);
+  --ds-hover-overlay: var(--ds-bg-hover);
+  --ds-active-overlay: var(--ds-bg-active);
 
   --ds-success: #40c977;
   --ds-success-surface: color-mix(in oklab, #40c977 12%, transparent);
@@ -223,11 +267,11 @@
   --ds-badge-warning-border: color-mix(in oklab, var(--ds-warning) 30%, transparent);
 
   /* Elevation Shadows */
-  --ds-shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.45);
-  --ds-shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.55);
-  --ds-shadow-model-menu: var(--ds-shadow-dialog);
+  --ds-shadow-popover: 0 18px 44px -18px rgb(0 0 0 / 80%);
+  --ds-shadow-dialog: inset 0 1px rgb(255 255 255 / 4%), 0 24px 72px -20px rgb(0 0 0 / 90%);
+  --ds-shadow-model-menu: var(--ds-shadow-popover);
   --ds-elevation-stroke: 0 0 0 0.5px color-mix(in oklab, var(--gray-0) 12%, transparent);
-  --ds-shadow-composer: 0 3px 7.5px #0000000a, 0 0 20px #0000000d;
+  --ds-shadow-composer: none;
   --ds-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.25);
 
   /* Layout & Geometry Tokens */
@@ -276,30 +320,30 @@
   --font-scale: 1;
 
   /* Legacy Bridge Tokens (UI-1 Strict Compatibility) */
-  --ui-canvas: #181818;
-  --ui-nav-surface: #111111;
-  --ui-panel-surface: #222222;
-  --ui-input-surface: #242424;
-  --ui-popover-surface: #242424;
-  --ui-titlebar: #181818;
-  --ui-code-surface: #202020;
-  --ui-text-primary: #eeeeee;
-  --ui-text-secondary: #bdbdbd;
-  --ui-text-muted: #b0b0b0;
-  --ui-border: rgba(255,255,255,.10);
-  --ui-border-strong: rgba(255,255,255,.20);
-  --ui-border-control: #7b7971;
-  --ui-hover: #303030;
-  --ui-selected: #333333;
-  --ui-brand: #eeeeee;
-  --ui-brand-hover: #bdbdbd;
+  --ui-canvas: var(--ds-surface-canvas);
+  --ui-nav-surface: var(--ds-bg-sidebar);
+  --ui-panel-surface: var(--ds-surface-card);
+  --ui-input-surface: var(--ds-surface-input);
+  --ui-popover-surface: var(--ds-bg-elevated-opaque);
+  --ui-titlebar: var(--ds-bg-titlebar);
+  --ui-code-surface: var(--ds-bg-secondary);
+  --ui-text-primary: var(--ds-text-primary);
+  --ui-text-secondary: var(--ds-text-secondary);
+  --ui-text-muted: var(--ds-text-muted);
+  --ui-border: var(--ds-border-default);
+  --ui-border-strong: var(--ds-border-strong);
+  --ui-border-control: var(--ds-border-control);
+  --ui-hover: var(--ds-bg-hover);
+  --ui-selected: var(--ds-bg-selected);
+  --ui-brand: var(--ds-accent);
+  --ui-brand-hover: var(--ds-accent-hover);
   --ui-link: #aac8ed;
-  --ui-focus: #aac8ed;
-  --ui-user-surface: #2a2a2a;
-  --ui-primary-surface: #eeeeee;
-  --ui-primary-hover: #ffffff;
-  --ui-primary-active: #bdbdbd;
-  --ui-on-primary: #181818;
+  --ui-focus: var(--ds-focus);
+  --ui-user-surface: var(--ds-message-surface);
+  --ui-primary-surface: var(--ds-accent);
+  --ui-primary-hover: var(--ds-accent-hover);
+  --ui-primary-active: var(--ds-accent-soft);
+  --ui-on-primary: white;
   --ui-success: #4ade80;
   --ui-warning: #fbbf24;
   --ui-danger: #f87171;
@@ -310,8 +354,8 @@
   --ui-scrollbar: #55534e;
   --ui-scrollbar-hover: #737069;
   --ui-scrollbar-active: #b0b0b0;
-  --ui-backdrop: rgba(0,0,0,.62);
-  --ui-shadow-popover: 0 8px 24px #00000052, 0 2px 6px #0003;
+  --ui-backdrop: var(--ds-modal-veil);
+  --ui-shadow-popover: var(--ds-shadow-popover);
   --ui-shadow-panel: -18px 0 34px rgba(0,0,0,.45);
   --ui-font-sans: var(--font-sans);
   --ui-font-mono: "Cascadia Code",Consolas,ui-monospace,SFMono-Regular,monospace;
@@ -398,7 +442,7 @@
 }
 
 /* ==========================================================================
-   LIGHT THEME OVERRIDES (Codex electron-light baseline)
+   LIGHT THEME OVERRIDES
    ========================================================================== */
 :root[data-theme="light"] {
   color-scheme: light;
@@ -406,55 +450,47 @@
   /* ==========================================================================
      Semantic Surface Tones (Light)
      ========================================================================== */
-  --ds-bg-primary: #ffffff;
-  --ds-settings-rail-bg: #f3f3f3;
-  --ds-bg-sidebar: var(--ds-settings-rail-bg, #f3f3f3);
-  --ds-bg-secondary: #f9f9f9;
-  --ds-bg-tertiary: #f3f3f3;
-  --ds-bg-inset: #ededed;
-  --ds-bg-under: #f9f9f9;
-  --ds-bg-dock: #fafafa;
-  --ds-bg-dock-raised: #ffffff;
-  --ds-bg-elevated: color-mix(in oklab, #ffffff 70%, transparent);
-  --ds-bg-elevated-primary: color-mix(in oklab, #ffffff 70%, transparent);
-  --ds-bg-elevated-opaque: #ffffff;
-  --ds-bg-hover: color-mix(in oklab, #1a1c1f 5%, transparent);
-  --ds-bg-active: color-mix(in oklab, #1a1c1f 8%, transparent);
-  --ds-bg-composer: #ffffff;
-  --ds-sidebar-glass-tint: color-mix(in oklab, var(--ds-bg-sidebar) 55%, transparent);
-  --ds-sidebar-glass-sheen-top: color-mix(in oklab, #ffffff 45%, transparent);
-  --ds-sidebar-glass-sheen-bottom: color-mix(in oklab, #ffffff 30%, transparent);
-  --ds-bg-chip: color-mix(in oklab, #1a1c1f 4%, transparent);
+  --ds-bg-primary: var(--zinc-25);
+  --ds-bg-secondary: white;
+  --ds-bg-muted: var(--zinc-50);
+  --ds-bg-hover: var(--zinc-100);
+  --ds-bg-composer: var(--ds-surface-card);
+  --ds-message-surface: color-mix(in srgb, var(--zinc-200) 55%, var(--zinc-100));
+
+  --ds-bg-sidebar: var(--zinc-50);
+  --ds-text-sidebar: var(--ds-text-primary);
+  --ds-text-sidebar-muted: var(--ds-text-muted);
+  --ds-text-sidebar-metadata: var(--ds-text-sidebar-muted);
+  --ds-bg-sidebar-control: var(--zinc-100);
+  --ds-bg-sidebar-hover: var(--zinc-25);
+  --ds-bg-sidebar-active: white;
+  --ds-bg-sidebar-selected: var(--ds-bg-sidebar-active);
+  --ds-border-sidebar-input: var(--ds-border-input);
+
+  --ds-glass-blur: 12px;
+  --ds-glass-saturation: 1.14;
 
   /* Surfaces (Light) */
-  --ds-surface-canvas: #ffffff;
-  --ds-surface-card: #f9f9f9;
-  --ds-surface-elevated: #ffffff;
-  --ds-surface-input: #ffffff;
+  --ds-surface-canvas: var(--ds-bg-primary);
+  --ds-surface-card: var(--ds-bg-secondary);
+  --ds-surface-elevated: var(--ds-bg-elevated-opaque);
+  --ds-surface-input: var(--ds-bg-primary);
 
   /* Typography (Light) */
-  --ds-text-primary: #1a1c1f;
-  --ds-text-secondary: color-mix(in oklab, #1a1c1f 74%, transparent);
-  --ds-text-muted: #5d5d5d;
-  --ds-text-faint: #afafaf;
+  --ds-text-primary: var(--zinc-900);
+  --ds-text-secondary: var(--zinc-800);
+  --ds-text-muted: var(--zinc-500);
 
   /* Borders (Light) */
-  --ds-border-default: color-mix(in oklab, #1a1c1f 8%, transparent);
-  --ds-border-subtle: color-mix(in oklab, #1a1c1f 5%, transparent);
-  --ds-border-strong: color-mix(in oklab, #1a1c1f 12%, transparent);
-  --ds-border-card: var(--ds-border-default);
-  --ds-border-input: var(--ds-border-default);
-  --ds-tile: color-mix(in oklab, #1a1c1f 3.5%, transparent);
-  --ds-tile-hover: color-mix(in oklab, #1a1c1f 6%, transparent);
-  --ds-tile-deep: color-mix(in oklab, #1a1c1f 8%, transparent);
-  --ds-raised: #ffffff;
+  --ds-border-default: var(--zinc-200);
+  --ds-border-input: var(--zinc-300);
+  --ds-border-dialog: var(--ds-border-popover);
+  --ds-border-composer: rgb(0 0 0 / 8%);
+  --ds-raised: color-mix(in srgb, var(--ds-surface-card) 20%, transparent);
   --ds-raised-shadow: 0 1px 2px rgba(0, 0, 0, 0.1), 0 0 0 0.5px rgba(0, 0, 0, 0.04);
 
   /* Accent & Controls (Light) */
-  --ds-accent: #1a1c1f;
-  --ds-accent-hover: #303030;
-  --ds-accent-soft: #5d5d5d;
-  --ds-focus: var(--ds-accent);
+  --ds-accent: oklch(0.488 0.217 264);
 
   --file-kind-code: #2563eb;
   --file-kind-style: #8b3fd9;
@@ -484,10 +520,10 @@
   --code-tok-attr: #a16207;
   --code-tok-meta: #6b7280;
 
-  --ds-settings-field-bg: #ffffff;
-  --ds-settings-nav-active: color-mix(in oklab, #1a1c1f 12%, #ffffff);
-  --ds-field-inset-bg: #f3f3f3;
-  --ds-field-inset-focus-bg: #ffffff;
+  --ds-settings-field-bg: var(--ds-surface-input);
+  --ds-settings-nav-active: var(--ds-bg-selected);
+  --ds-field-inset-bg: var(--ds-bg-muted);
+  --ds-field-inset-focus-bg: var(--ds-surface-card);
 
   --ds-switch-track-off: color-mix(in oklab, #1a1c1f 10%, transparent);
   --ds-switch-track-off-hover: color-mix(in oklab, #1a1c1f 18%, transparent);
@@ -495,8 +531,8 @@
   --ds-switch-knob-off: #ffffff;
   --ds-switch-knob-on: #ffffff;
 
-  --ds-hover-overlay: color-mix(in oklab, #1a1c1f 5%, transparent);
-  --ds-active-overlay: color-mix(in oklab, #1a1c1f 8%, transparent);
+  --ds-hover-overlay: var(--ds-bg-hover);
+  --ds-active-overlay: var(--ds-bg-active);
 
   /* Prose, Transcripts, Scrims & Feedback Colors (Light) */
   --ds-prose-kbd-fg: #303030;
@@ -505,11 +541,11 @@
   --ds-code-head-bg: color-mix(in oklab, #1a1c1f 3.5%, transparent);
   --ds-code-hover-bg: color-mix(in oklab, #1a1c1f 6%, transparent);
   --ds-scrim: color-mix(in oklab, #1a1c1f 28%, transparent);
-  --ds-modal-veil: color-mix(in oklab, #1a1c1f 32%, transparent);
+  --ds-modal-veil: color-mix(in srgb, var(--ds-bg-primary) 60%, transparent);
   --ds-tool-row-bg: color-mix(in oklab, #1a1c1f 2%, transparent);
   --ds-send-disabled-bg: #8e8e90;
   --ds-send-disabled-fg: #ffffff;
-  --ds-placeholder-ink: #4a4c4f;
+  --ds-placeholder-ink: var(--ds-text-muted);
 
   --ds-success: #00a240;
   --ds-success-surface: color-mix(in oklab, #00a240 10%, transparent);
@@ -543,41 +579,37 @@
   --ds-badge-warning-border: color-mix(in oklab, var(--ds-warning) 24%, transparent);
 
   /* Shadows (Light) */
-  --ds-shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.12);
-  --ds-shadow-dialog: 0 16px 48px rgba(0, 0, 0, 0.12);
-  --ds-shadow-model-menu:
-    0 0 0 0.5px color-mix(in oklab, #1a1c1f 10%, transparent),
-    0 8px 32px rgba(0, 0, 0, 0.1),
-    0 2px 8px rgba(0, 0, 0, 0.06);
+  --ds-shadow-popover: 0 16px 40px -18px rgb(0 0 0 / 55%);
+  --ds-shadow-dialog: 0 24px 64px -24px rgb(0 0 0 / 65%);
   --ds-elevation-stroke: 0 0 0 0.5px color-mix(in oklab, #1a1c1f 12%, transparent);
-  --ds-shadow-composer: 0 3px 7.5px #0000000a, 0 0 20px #0000000d;
+  --ds-shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
   --ds-shadow-card: 0 1px 3px rgba(0, 0, 0, 0.06);
 
   /* Legacy Bridge Tokens (Light) */
-  --ui-canvas: #ffffff;
-  --ui-nav-surface: #f4f4f4;
-  --ui-panel-surface: #fafafa;
-  --ui-input-surface: #f5f5f5;
-  --ui-popover-surface: #ffffff;
-  --ui-titlebar: #ffffff;
-  --ui-code-surface: #f4f4f4;
-  --ui-text-primary: #242424;
-  --ui-text-secondary: #565656;
-  --ui-text-muted: #606060;
-  --ui-border: rgba(11,11,11,.10);
-  --ui-border-strong: rgba(11,11,11,.20);
-  --ui-border-control: #8a8880;
-  --ui-hover: #e8e8e8;
-  --ui-selected: #e6e6e6;
+  --ui-canvas: var(--ds-surface-canvas);
+  --ui-nav-surface: var(--ds-bg-sidebar);
+  --ui-panel-surface: var(--ds-surface-card);
+  --ui-input-surface: var(--ds-surface-input);
+  --ui-popover-surface: var(--ds-bg-elevated-opaque);
+  --ui-titlebar: var(--ds-bg-titlebar);
+  --ui-code-surface: var(--ds-bg-secondary);
+  --ui-text-primary: var(--ds-text-primary);
+  --ui-text-secondary: var(--ds-text-secondary);
+  --ui-text-muted: var(--ds-text-muted);
+  --ui-border: var(--ds-border-default);
+  --ui-border-strong: var(--ds-border-strong);
+  --ui-border-control: var(--ds-border-control);
+  --ui-hover: var(--ds-bg-hover);
+  --ui-selected: var(--ds-bg-selected);
   --ui-link: #285b96;
-  --ui-focus: #285b96;
-  --ui-brand: #262626;
-  --ui-brand-hover: #3a3a3a;
-  --ui-user-surface: #efefef;
-  --ui-primary-surface: #262626;
-  --ui-primary-hover: #3a3a3a;
-  --ui-primary-active: #181818;
-  --ui-on-primary: #ffffff;
+  --ui-focus: var(--ds-focus);
+  --ui-brand: var(--ds-accent);
+  --ui-brand-hover: var(--ds-accent-hover);
+  --ui-user-surface: var(--ds-message-surface);
+  --ui-primary-surface: var(--ds-accent);
+  --ui-primary-hover: var(--ds-accent-hover);
+  --ui-primary-active: var(--ds-accent-soft);
+  --ui-on-primary: white;
   --ui-success: #166534;
   --ui-warning: #854d0e;
   --ui-danger: #b91c1c;
@@ -588,8 +620,8 @@
   --ui-scrollbar: #b4b1a9;
   --ui-scrollbar-hover: #8a8880;
   --ui-scrollbar-active: #606060;
-  --ui-backdrop: rgba(11,11,11,.32);
-  --ui-shadow-popover: 0 8px 24px #0000001f, 0 2px 6px #00000014;
+  --ui-backdrop: var(--ds-modal-veil);
+  --ui-shadow-popover: var(--ds-shadow-popover);
   --ui-shadow-panel: -18px 0 34px rgba(11,11,11,.12);
 
   --term-selection: #c9c9c9;
@@ -695,6 +727,16 @@
   --leading-status: calc(16px * var(--font-scale));
   --numeric-ui: tabular-nums;
 
+  /* Readable status foregrounds, separate from the existing tint/border hues.
+     Glass dialogs, pickers and composers use these for text, not raw accents.
+     Derive both themes from the same palette; leave thinking/terminal colors
+     and all status surface recipes under their existing owners. */
+  --ds-text-danger: color-mix(in srgb, var(--ui-danger) 32%, var(--ds-text-primary));
+  --ds-text-warning: color-mix(in srgb, var(--ui-warning) 32%, var(--ds-text-primary));
+  --ds-text-success: color-mix(in srgb, var(--ui-success) 32%, var(--ds-text-primary));
+  /* UI-1-only consumers keep their existing semantic bridge boundary. */
+  --ui-text-danger: var(--ds-text-danger);
+
   /* ==========================================================================
      Button semantic system
      Pages consume these aliases and never hardcode height, radius, padding,
@@ -745,9 +787,9 @@
   --ds-button-danger-bg: var(--ui-danger-surface);
   --ds-button-danger-bg-hover: color-mix(in srgb, var(--ui-danger) 16%, transparent);
   --ds-button-danger-bg-active: color-mix(in srgb, var(--ui-danger) 22%, transparent);
-  /* Raise ink contrast on neutral confirmation surfaces in both themes without
-     changing the shared danger hue or introducing page-specific button colors. */
-  --ds-button-danger-ink: color-mix(in srgb, var(--ui-danger) 85%, var(--ds-text-primary));
+  /* Use one foreground for destructive buttons and menu actions. The material
+     tests check it over both documents, including the 22% pressed tint. */
+  --ds-button-danger-ink: var(--ds-text-danger);
   --ds-button-danger-border: var(--ui-danger-border);
 
   /* Outline: only when a business reason requires visible separation from a

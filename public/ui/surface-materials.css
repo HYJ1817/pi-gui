@@ -1,0 +1,76 @@
+/* Opt in at the paint owner. Components consume --ds-material-background;
+ * neither the foreground nor a separately portaled popup inherits opacity. */
+:where([data-material="glass"], [data-material="solid"], .ds-composer-field) {
+  --ds-material-opaque: var(--ds-bg-elevated-opaque);
+  --ds-material-base: var(--ds-material-opaque);
+  --ds-material-background: var(--ds-material-opaque);
+  --ds-material-filter: none;
+  -webkit-backdrop-filter: var(--ds-material-filter);
+  backdrop-filter: var(--ds-material-filter);
+}
+
+/* Dialog glass uses the page tint, but falls back to solid popover when
+ * filtering is unavailable (T3 Web index.css:452–469). */
+:where([data-material="glass"][data-material-kind="dialog"]) {
+  --ds-material-base: var(--ds-bg-primary);
+}
+:where([data-material][data-material-kind="surface"]) {
+  --ds-material-opaque: var(--ds-bg-primary);
+}
+:where(.ds-composer-field) {
+  --ds-material-opaque: var(--ds-bg-composer);
+}
+
+@supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, black 80%, transparent)) {
+  :where([data-material="glass"], .ds-composer-field) {
+    --ds-material-tint: color-mix(in srgb, var(--ds-material-base) var(--ds-glass-opacity), transparent);
+    --ds-material-filter: blur(var(--ds-glass-blur)) saturate(var(--ds-glass-saturation));
+    /* Default: dropdown glass. Only this role mixes in 18% opaque popover. */
+    --ds-material-background: color-mix(in srgb, var(--ds-material-opaque) var(--ds-glass-dropdown-coverage), var(--ds-material-tint));
+  }
+  :where([data-material="glass"][data-material-kind="dialog"], [data-material="glass"][data-material-kind="surface"], .ds-composer-field) {
+    --ds-material-background: var(--ds-material-tint);
+  }
+}
+
+/* At 100% the tint itself is opaque. T3 zeroes only the material blur;
+ * saturation remains, and the dialog scrim still has its independent 4px blur. */
+:root[data-surface-opacity="100"] {
+  --ds-glass-blur: 0px;
+}
+:where([data-material="solid"]) {
+  --ds-material-background: var(--ds-material-opaque);
+  --ds-material-filter: none;
+}
+
+/* Accessibility exceptions to T3's ordinary drawing, not a slider floor. */
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme] {
+    --ds-modal-veil: var(--ds-bg-primary);
+    --ds-dialog-backdrop-filter: none;
+  }
+  :where([data-material="glass"], [data-material="solid"], .ds-composer-field) {
+    --ds-material-background: var(--ds-material-opaque);
+    --ds-material-filter: none;
+  }
+}
+
+@media (forced-colors: active) {
+  :root, :root[data-theme] {
+    --ds-modal-veil: Canvas;
+    --ds-dialog-backdrop-filter: none;
+    --ds-border-popover: CanvasText;
+    --ds-border-dialog: CanvasText;
+    --ds-border-composer: CanvasText;
+    --ds-shadow-popover: none;
+    --ds-shadow-dialog: none;
+    --ds-shadow-composer: none;
+  }
+  :where([data-material="glass"], [data-material="solid"], .ds-composer-field) {
+    --ds-material-background: Canvas;
+    --ds-material-filter: none;
+    color: CanvasText;
+    border-color: CanvasText;
+    box-shadow: none;
+  }
+}

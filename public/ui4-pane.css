@@ -339,7 +339,7 @@
 
 /* ================= Browser ================= */
 
-.rp-toolbar{background:var(--ui-panel-surface)}
+/* The browser toolbar shares the opaque dock canvas above, even in overlay mode. */
 .rp-surface-browser{container-type:inline-size}
 .ui4-browser-title{max-width:none}
 @container (max-width:500px){
@@ -351,7 +351,7 @@
   display:flex;flex-wrap:wrap;align-items:center;gap:8px;
   padding:6px var(--rp-pad);flex:0 0 auto;
   border-bottom:1px solid var(--ui-border);
-  background:var(--ui-panel-surface);
+  background:var(--ds-bg-dock);
 }
 .browser-agent-status{font-size:10.5px;color:var(--ui-text-muted);min-width:0;overflow-wrap:anywhere}
 /* 原生 view 落地的位置：底色与画布一致，view 还没摆好时不会闪一块异色。 */

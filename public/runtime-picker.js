@@ -10,6 +10,7 @@ export function createRuntimePicker({ select, label, className, searchable = fal
   button.setAttribute('aria-haspopup', 'dialog'); button.setAttribute('aria-expanded', 'false');
   const panel = document.createElement('div');
   panel.className = 'rtc-picker-menu'; panel.id = `runtimePicker-${++pickerId}`;
+  panel.dataset.material = 'glass';
   panel.hidden = true; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', label);
   button.setAttribute('aria-controls', panel.id);
   document.body.append(panel);

@@ -37,7 +37,7 @@
   margin: 0;
 }
 .pm-oauth-status[data-state="error"] {
-  color: var(--ds-error);
+  color: var(--ds-text-danger);
 }
 .pm-oauth-feedback,
 .pm-oauth-host {

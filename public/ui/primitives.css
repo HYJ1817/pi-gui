@@ -462,9 +462,9 @@
 
 .pop.help-mode {
   padding: var(--ui-space-3);
-  background: var(--ds-bg-elevated-opaque);
+  background: var(--ds-material-background, var(--ds-bg-elevated-opaque));
   color: var(--ds-text-primary);
-  border-color: var(--ds-border-default);
+  border-color: var(--ds-border-popover);
   box-shadow: var(--ds-shadow-popover);
   font-size: var(--text-sm);
   font-weight: var(--font-weight-caption);
@@ -473,6 +473,13 @@
   white-space: pre-line;
   overflow-y: auto;
 }
+
+/* Top-layer help keeps viewport coordinates and the dialog's DOM ownership.
+ * Reset native popover centering, not the shared typography or material. */
+.pop.help-mode[popover] { inset: auto; margin: 0; width: max-content; }
+.pop.help-mode[popover]::backdrop { background: transparent; pointer-events: none; }
+/* Engines without the Popover API keep the description readable in the card. */
+.pop.help-mode.help-inline { position: static; margin: var(--ui-space-2) 0; }
 
 /* ==========================================================================
    Badge (.ds-badge)
@@ -764,10 +771,10 @@
   overflow-x: hidden;
   overflow-y: auto;
   padding: 6px;
-  border: 1px solid var(--ds-border-subtle);
+  border: 1px solid var(--ds-border-popover);
   border-radius: var(--radius-md);
-  background: var(--ds-bg-elevated-opaque);
-  box-shadow: var(--ds-shadow-dialog);
+  background: var(--ds-material-background, var(--ds-bg-elevated-opaque));
+  box-shadow: var(--ds-shadow-popover);
   color: var(--ds-text-primary);
   box-sizing: border-box;
 }
@@ -899,6 +906,18 @@
     outline: 2px solid Highlight;
     outline-offset: -1px;
   }
+}
+
+/* The two composers already position their scroll-to-bottom button. Reuse the
+ * same containing block for a non-interactive stroke without changing input
+ * width, height, hit targets or the keyboard/drop outlines. */
+.ds-composer-field::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border: 1px solid var(--ds-border-composer);
+  border-radius: inherit;
+  pointer-events: none;
 }
 
 .ds-composer-field:has(> textarea:focus-visible:not([data-pointer-focus])) {

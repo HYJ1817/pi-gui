@@ -187,7 +187,10 @@ export function initRightPane() {
       const railW = byId('globalRail')?.getBoundingClientRect().width || 0;
       const sidebar = byId('projectSidebar');
       const sideW = sidebar && !sidebar.hidden ? sidebar.getBoundingClientRect().width : 0;
-      renderedWidth = Math.max(MIN_WIDTH, app.clientWidth - railW - sideW);
+      // The left resize rail sits outside the aside and has zero net flex
+      // width. Leave its actual hit box free, including over a native view.
+      const handleW = sideW ? byId('sidebarResizeHandle')?.getBoundingClientRect().width || 0 : 0;
+      renderedWidth = Math.max(MIN_WIDTH, app.clientWidth - railW - sideW - handleW);
     } else if (byId('workspace')?.dataset.workspaceView === 'runtime') {
       const railW = byId('globalRail')?.getBoundingClientRect().width || 0;
       const sidebar = byId('projectSidebar');
@@ -284,13 +287,17 @@ export function initRightPane() {
    * 做法先判存在再用 —— 见 composer.js:26 与 conversation-nav.js:291。
    * 没它只是「面板不会自动重量」，不该让整个模块加载失败。 */
   if (typeof ResizeObserver !== 'undefined') {
+    // applyWidth resizes an observed element. Reconcile outside the observer
+    // delivery cycle instead of feeding another layout change into that cycle.
+    let pendingWidth = false;
     const ro = new ResizeObserver(() => {
-      applyWidth();
-      scheduleMeasure();
+      if (pendingWidth) return;
+      pendingWidth = true;
+      requestAnimationFrame(() => { pendingWidth = false; applyWidth(); });
     });
     /* 也盯住两侧固定列：侧栏折叠时 app 的尺寸没变，变的是 stage 与面板各分到多少 ——
      * 只 observe(root) 的话，折叠侧栏后 dock/overlay 的判定会停在旧值。 */
-    for (const n of [root, app, byId('globalRail'), byId('projectSidebar')].filter(Boolean)) {
+    for (const n of [root, app, byId('globalRail'), byId('projectSidebar'), byId('sidebarResizeHandle')].filter(Boolean)) {
       ro.observe(n);
     }
   }
@@ -320,7 +327,8 @@ export function initRightPane() {
     const rect = vp?.getBoundingClientRect();
     const next = overlaysVisible() || root.hidden || !vp || Boolean(vp.closest('[hidden]')) ||
       !(rect?.width > 0 && rect?.height > 0) ||
-      document.body.classList.contains('rp-resizing') || document.body.classList.contains('workbench-resizing');
+      document.body.classList.contains('rp-resizing') || document.body.classList.contains('workbench-resizing') ||
+      document.body.classList.contains('sidebar-resizing');
     // Reveal only after measure() has delivered this frame's bounds.
     if (!next && occluded && reveal !== true) { scheduleMeasure(); return; }
     if (next === occluded) return;

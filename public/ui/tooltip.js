@@ -20,6 +20,7 @@ function ensureTip(document) {
   tip?.remove();
   tip = document.createElement('div');
   tip.className = 'ui-tooltip';
+  tip.dataset.material = 'glass';
   tip.setAttribute('role', 'tooltip');
   tip.hidden = true;
   document.body.append(tip);

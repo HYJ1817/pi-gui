@@ -181,6 +181,7 @@ function ensurePop(document) {
   pop?.remove();
   pop = document.createElement('div');
   pop.className = 'ui-usage-pop';
+  pop.dataset.material = 'glass';
   pop.id = 'messageUsagePopover';
   pop.setAttribute('role', 'dialog');
   pop.setAttribute('aria-label', '本轮用量');

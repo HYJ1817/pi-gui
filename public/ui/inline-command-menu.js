@@ -166,6 +166,7 @@ export function createInlineCommandMenu(options = {}) {
   function build() {
     if (menuEl) return;
     menuEl = node('div', 'ui3-inline-menu');
+    menuEl.dataset.material = 'glass';
     menuEl.hidden = true;
     menuEl.setAttribute('data-ui3-inline-menu', '');
     listEl = node('div', 'ui3-inline-list');

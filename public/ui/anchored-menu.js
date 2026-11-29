@@ -146,6 +146,7 @@ export function createAnchoredMenu({
     menu = globalThis.document.createElement('div');
     menu.id = menuId();
     menu.className = `pi-anchored-menu ${className}`.trim();
+    menu.dataset.material = 'glass';
     menu.setAttribute('role', role);
     if (label) menu.setAttribute('aria-label', label);
     menu.hidden = false;

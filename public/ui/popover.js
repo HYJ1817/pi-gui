@@ -9,6 +9,7 @@ import { createIcon } from './icons.js';
 
 export const pop = document.createElement('div');
 pop.className = 'pop';
+pop.dataset.material = 'glass';
 pop.id = 'composerPopover';
 pop.hidden = true;
 document.body.appendChild(pop);
@@ -21,6 +22,12 @@ export const popVisible = () => !pop.hidden;
 
 function clearHelpAnchor() {
   if (!pop.classList.contains('help-mode')) return;
+  // Leave the top layer before hiding/reparenting the persistent shared node.
+  if (pop.hasAttribute('popover')) {
+    pop.hidePopover();
+    pop.removeAttribute('popover');
+  }
+  pop.classList.remove('help-inline');
   anchor?.removeAttribute('aria-describedby');
   if (pop.parentElement !== document.body) document.body.appendChild(pop);
 }
@@ -45,14 +52,32 @@ export function openPop(target, { tip = false, model = false, help = false, alig
   pop.classList.toggle('tip-mode', tip);
   pop.classList.toggle('model-mode', model);
   pop.classList.toggle('help-mode', help);
+  // Help is mounted inside its dialog's accessible region. That dialog already
+  // owns the backdrop; do not filter the same pixels a second time.
+  pop.dataset.material = help && target.closest('[data-material="glass"]') ? 'solid' : 'glass';
   pop.setAttribute('role', help ? 'region' : tip ? 'tooltip' : 'dialog');
   pop.setAttribute('aria-label', help ? target.getAttribute('aria-label') : tip ? '上下文占用' : '选择选项');
+  const helpDialog = help ? target.closest('[aria-modal="true"]') : null;
   if (help) {
     target.setAttribute('aria-describedby', helpTextId);
     // Keep the disclosure inside the modal's accessible region, when present.
-    target.closest('[aria-modal="true"]')?.appendChild(pop);
+    helpDialog?.appendChild(pop);
   }
   pop.hidden = false;
+  const inlineHelp = helpDialog && typeof pop.showPopover !== 'function';
+  if (helpDialog) {
+    if (inlineHelp) {
+      // Old engines must not position a fixed descendant of a filtered card.
+      // Keep a readable in-flow disclosure, rather than changing the material
+      // preference or moving the description outside its accessible dialog.
+      pop.classList.add('help-inline');
+    } else {
+      // A manual native popover escapes the card's filter containing block and
+      // overflow clipping without changing DOM/ARIA ownership or focus rules.
+      pop.setAttribute('popover', 'manual');
+      pop.showPopover();
+    }
+  }
 
   // Native Browser content cannot be covered by page z-index. Keep anchored
   // menus on the available side of the existing pane without changing it.
@@ -60,7 +85,7 @@ export function openPop(target, { tip = false, model = false, help = false, alig
   const edge = pane && !pane.hidden && !(help && pane.contains(target))
     ? Math.max(40, Math.min(window.innerWidth, pane.getBoundingClientRect().left)) : window.innerWidth;
   pop.style.minWidth = Math.min(help ? 0 : tip ? 376 : 232, edge - 16) + 'px';
-  pop.style.maxWidth = Math.min(help ? 280 : tip ? 376 : 420, edge - 16) + 'px';
+  pop.style.maxWidth = inlineHelp ? 'min(280px, 100%)' : Math.min(help ? 280 : tip ? 376 : 420, edge - 16) + 'px';
 
   const a = target.getBoundingClientRect();
   const r = pop.getBoundingClientRect();
@@ -79,8 +104,8 @@ export function openPop(target, { tip = false, model = false, help = false, alig
   let top = (composer ? composer.getBoundingClientRect().top : a.top) - height - 8;
   if (top < 8) top = Math.max(8, Math.min(a.bottom + 8, window.innerHeight - height - 8));
 
-  pop.style.left = Math.round(left) + 'px';
-  pop.style.top = Math.round(top) + 'px';
+  pop.style.left = inlineHelp ? '' : Math.round(left) + 'px';
+  pop.style.top = inlineHelp ? '' : Math.round(top) + 'px';
   anchor = target;
   target.setAttribute('aria-expanded', 'true');
   if (!tip && !help) {

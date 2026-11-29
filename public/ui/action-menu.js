@@ -170,6 +170,7 @@ export function openActionMenu(anchor, items = []) {
   closeActionMenu({ restoreFocus: false });
 
   const menu = el('div', 'action-menu');
+  menu.dataset.material = 'glass';
   menu.id = MENU_ID;
   menu.setAttribute('role', 'menu');
   menu.setAttribute('aria-label', anchor.getAttribute('aria-label') || '操作');
@@ -229,6 +230,9 @@ export function openActionMenu(anchor, items = []) {
 
   const listeners = { keydown: onKeydown, mousedown: onDocMouseDown, scroll: onScroll, resize: onResize };
   document.addEventListener('keydown', listeners.keydown, true);
+  // A resize rail cancels pointerdown to keep the Composer focused. Such a
+  // gesture never produces a compatibility mousedown, but it moves the anchor.
+  document.addEventListener('pointerdown', listeners.mousedown, true);
   document.addEventListener('mousedown', listeners.mousedown, true);
   document.addEventListener('scroll', listeners.scroll, true);
   window.addEventListener('resize', listeners.resize);
@@ -249,6 +253,7 @@ export function closeActionMenu({ restoreFocus = false } = {}) {
   const { menu, anchor, listeners } = openState;
   openState = null;
   document.removeEventListener('keydown', listeners.keydown, true);
+  document.removeEventListener('pointerdown', listeners.mousedown, true);
   document.removeEventListener('mousedown', listeners.mousedown, true);
   document.removeEventListener('scroll', listeners.scroll, true);
   window.removeEventListener('resize', listeners.resize);

@@ -2,7 +2,7 @@
 #chatComposer {right:var(--ui3-composer-scrollbar-width,0px);background:transparent;padding:0 24px 16px}
 #chatComposer .composer-box {
   border:0;border-radius:var(--ds-composer-radius);
-  background:var(--ds-bg-composer);padding:10px 12px 8px;box-shadow:var(--ds-shadow-composer);
+  background:var(--ds-material-background, var(--ds-bg-composer));padding:10px 12px 8px;box-shadow:var(--ds-shadow-composer);
 }
 /* Dragging takes precedence over the shared focus ring on the same outline. */
 #chatComposer .composer-box.drop {outline:2px solid var(--ds-focus);outline-offset:3px}
@@ -15,9 +15,11 @@
 #chatComposer #input::placeholder {color:var(--ds-placeholder-ink,var(--ds-text-muted))}
 #chatComposer #input:focus-visible {outline:none}
 #chatComposer #input {scrollbar-width:thin;scrollbar-color:var(--ds-bg-active) transparent}
-#stream {mask-image:linear-gradient(to bottom,#000 calc(100% - var(--composer-reserved-height,112px) - 16px),transparent calc(100% - var(--composer-reserved-height,112px) + 2px))}
+/* The thread's measured bottom padding clears the last message. Keep history
+ * painted under the glass while scrolling; reserve that space for focus too. */
+#stream {scroll-padding-bottom:var(--composer-reserved-height,112px)}
 #chatComposer .composer-bar {position:relative;gap:var(--ui-space-2);flex-wrap:wrap;padding:0}
-#chatComposer #btnSend {position:static;width:28px;height:28px;background:var(--ds-accent);color:var(--ds-bg-primary)}
+#chatComposer #btnSend {position:static;width:28px;height:28px;background:var(--ds-accent);color:var(--ui-on-primary)}
 #chatComposer #btnSend:disabled {background:var(--ds-send-disabled-bg);color:var(--ds-send-disabled-fg)}
 #chatComposer #btnStop {width:28px;height:28px;padding:0;border:0;border-radius:var(--radius-full);justify-content:center;background:var(--ds-bg-active)}
 #chatComposer #btnStop span {position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
@@ -35,7 +37,7 @@
 #chatComposer .status-text {color:var(--ui-text-muted);font-size:var(--ui-font-caption)}
 #chatComposer button:focus-visible {outline:2px solid var(--ds-focus);outline-offset:2px}
 #chatComposer button:disabled {cursor:not-allowed}
-#chatComposer #btnSend:not(:disabled):hover {background:var(--ds-accent);opacity:.9}
+#chatComposer #btnSend:not(:disabled):hover {background:var(--ds-accent-hover)}
 #chatComposer .ui3-composer-stopping #btnStop {color:var(--ui-text-muted);background:var(--ui-selected)}
 /* Attachment geometry and states are owned by attachments.css. */
 @media (prefers-reduced-motion:reduce) {

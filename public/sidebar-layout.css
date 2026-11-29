@@ -1,0 +1,70 @@
+/* The rail is an aside sibling. Its net flex width is zero, and its hit area
+ * lies outside the aside so it never masks the sidebar's own scrollbar. */
+#sidebarResizeHandle {
+  position: relative;
+  align-self: stretch;
+  flex: 0 0 8px;
+  width: 8px;
+  margin-right: -8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  z-index: 7;
+  cursor: col-resize;
+  user-select: none;
+  touch-action: pan-y;
+  -webkit-app-region: no-drag;
+}
+#sidebarResizeHandle[hidden],
+.sidebar-collapsed > #sidebarResizeHandle { display: none; }
+#sidebarResizeHandle::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--ds-focus);
+  opacity: 0;
+  pointer-events: none;
+}
+#sidebarResizeHandle:hover::before,
+#sidebarResizeHandle.is-dragging::before { opacity: 1; }
+#sidebarResizeHandle:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+#sidebarResizeHandle:focus-visible::before { opacity: 0; }
+#sidebarResizeHandle::after {
+  content: attr(data-resize-hint);
+  position: absolute;
+  top: calc(var(--ds-toolbar-height, 46px) + var(--ui-space-2, 8px));
+  left: 12px;
+  width: max-content;
+  max-width: calc(100vw - 48px);
+  padding: 4px 8px;
+  border: 1px solid var(--ds-border-default);
+  border-radius: var(--radius-xs);
+  color: var(--ds-text-primary);
+  background: var(--ds-bg-elevated-opaque);
+  box-shadow: var(--ds-shadow-popover);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+#sidebarResizeHandle:hover::after,
+#sidebarResizeHandle:focus-visible::after { opacity: 1; visibility: visible; }
+#sidebarResizeHandle.is-dragging::after,
+#sidebarResizeHandle[data-hint-dismissed]::after { opacity: 0; visibility: hidden; }
+body.sidebar-resizing,
+body.sidebar-resizing * {
+  cursor: col-resize !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+}
+body.sidebar-resizing .project-sidebar { transition: none !important; }
+@media (max-width: 900px), (pointer: coarse), (pointer: none) {
+  #sidebarResizeHandle { display: none; }
+}
+@media (forced-colors: active) {
+  #sidebarResizeHandle::before { background: Highlight; }
+  #sidebarResizeHandle:focus-visible { outline-color: Highlight; }
+}
