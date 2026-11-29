@@ -10,18 +10,27 @@
 
 ## 排版
 
-正文界面使用 `--font-sans`，继承现有系统字体和 CJK 回退，尊重外观的字体与 `--font-scale` 设置。代码、命令、模型 ID 和路径可用 `--font-mono`。常规数值列可用 `font-variant-numeric: tabular-nums`。标题保留自然的语义层级，界面字体由角色统一决定。
+默认 UI 字体为本地 **Allo + MiSans**，由唯一 `--font-sans` 栈持有，`--ui-font-sans` 指向它；保留系统西文及 CJK 回退，尊重外观字体和 `--font-scale` 偏好。普通界面与消息正文优先 Light 300，但**不能全局强压 300**：按钮、输入、菜单、11–12px 小字、低对比辅助信息与密集工作区用 Regular 400，标题用 500/600。`--font-weight-normal` 仍是 400；用现有 `--text-*`、`--font-weight-*`、`--leading-*` 和别名表达角色，不在页面另造一套体系。
 
-| 角色 | 字号 | 字重 | 行高 | 前景 |
+| 角色（参考，不机械改布局） | 字号 | 字重 | 行高 | 前景 |
 | --- | --- | --- | --- | --- |
-| 页面标题 | `--text-xl`（20px） | `--font-weight-semibold`（600） | `--leading-heading`（1.15） | `--ds-text-primary` |
-| 分组标题 | `--text-lg`（16px） | 600 | `--leading-tight`（1.25） | 主文字 |
-| 表单标签、列表主标题 | `--text-md`（13px） | `--font-weight-medium`（500） | `--leading-compact`（1.3） | 主文字 |
-| 表单控件、菜单和紧凑操作 | `--text-sm-plus`（12.5px），沿用通用设置 Select 的 `--text-md`（13px） | `--font-weight-normal`（400），主动作 500–600 | `--leading-normal`（1.4） | 主文字或次级文字 |
-| 说明与正文 | `--text-base`（14px） | 400 | `--leading-body`（1.45），长正文用 `--leading-prose`（1.6） | 主文字，辅助信息用次级文字 |
-| 次要信息、状态徽标 | `--text-sm` / `--text-xs`（12 / 11px） | 400 / 500 | `--leading-normal`（1.4） | `--ds-text-secondary` / `--ds-text-muted`，状态搭配语义色 |
+| 主标题 | `--text-xl`（20px） | `--font-weight-semibold`（600） | `--leading-title`（28px） | `--ds-text-primary` |
+| 区域 / 设置卡片标题 | `--text-base`（14px） | `--font-weight-medium`（500） | `--leading-section`（20px） | 主文字 |
+| 普通 UI / 设置行标题 | `--text-md`（13px） | `--font-weight-ui`（300） | `--leading-ui`（20px） | 主文字 |
+| 消息正文 | `--text-base`（14px） | `--font-weight-message`（300），用户气泡等需更清晰时 400 | `--leading-message`（24px） | 主文字 |
+| 按钮、表单、菜单 | 复用组件现有字号（通常 12.5–14px） | `--font-weight-control`（400） | 紧凑动作 `--leading-control`（18px），Composer 24px；保留可达高度 | 主文字或次级文字 |
+| 辅助信息 | `--text-sm`（12px） | `--font-weight-caption`（400） | `--leading-caption`（18px） | `--ds-text-secondary` / `--ds-text-muted` |
+| 紧凑状态 | `--text-xs` / `--text-sm`（11 / 12px） | 400；必要语义强调 500 | `--leading-status`（16px） | 次级文字，状态搭配既有语义色 |
 
-同角色字号与字重随公共实现收敛。空间紧张时先换行、调整布局或把次要动作收入现有菜单。截断长路径或标识时保留键盘可获得的全文或复制入口。错误、字段要求和关键状态使用能在实际表面上读清的文字色。
+行高角色随 `--font-scale` 缩放一次；既有比例行高与字号 Token 保留，不全局替换虚拟滚动的行测量值。已有设置页 **30px** 页面标题（600）和欢迎页 **28px** 标题（500）保留其页面层级，不为了套 20px 参考值缩小。密集列表、工作行、弹层和右侧面板的 400 基线由现有样式所有者持有，明确需要 Light 的正文另按角色应用；保留原有业务层级强调，不靠新的 `!important` 堆叠。
+
+Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optical-sizing: auto` 驱动 `opsz`，只在 `font-variation-settings` 设置 `"ROND" 25`，不得固定 `wght` / `opsz`。自然字距为 `normal`，旧负 tracking 别名收敛到它；有意分隔的技术 overline 可保留既有正字距。MiSans 使用官方原字节四个静态 WOFF2，CSS 角色 300/400/500/600；不转换、不 subset、不改字体内部权重。均本地按需加载、`font-display: swap`，不全量预载、不请求字体 CDN。来源/摘要及独立许可见[字体资源说明](../../public/fonts/README.md)；信息页须注明“使用 MiSans 字体”并携带完整协议，字体不适用项目通用 LICENSE，不得另发独立字体包。
+
+无偏好记录使用新默认；历史 v2 空字符串仍表示用户明确选择的旧“跟随系统”，不可擅自迁成 Allo，也不可让遗留 v1 复活。v1 mono/sans/system 与 v2 非空选项保留；恢复新默认保存完整默认栈，失败须恢复旧选项和样式。`fonts.js` 与阻塞首屏 `theme-init.js` 保持同一语义，枚举失败时仍能选择内置默认与跟随系统。
+
+**不随 UI 默认替换的边界：**代码、Diff、终端、命令、模型 ID、路径继续使用 `--font-mono` / `--ui-font-mono`；品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿及外部网页保留自身字体。隔离凭据窗口暂保安全系统字体栈，不为换字体扩 CSP、preload 或认证协议；原生菜单由系统持有。常规数值列按需用 `font-variant-numeric: tabular-nums`（`--numeric-ui`），不把整个界面改成等宽。
+
+本轮仅改字体、必要行高和字体造成的对齐，不改颜色、总体几何、图标、业务交互或思考动画。空间紧张时复用现有换行/菜单机制；长路径或标识截断后保留键盘可获得的全文或复制入口。改动后的实际生效字重、字库命中、裁切、深浅主题、窄窗及缩放仍须按文末真实渲染要求验收，jsdom 不能代替。阶段证据与未验证项见[全局字体接入记录](global-typography-acceptance.md)。
 
 ## 色彩与主题
 
@@ -76,7 +85,7 @@
 | 高度 / 最小高度 | 32px | 28px | 24px |
 | 横向内边距 | 12px | 10px | 8px |
 | 圆角 | `--radius-sm`（10px） | `--radius-xs`（8px） | `--radius-xs`（8px） |
-| 字号 / 字重 | 13px / 500（primary 560） | 11.5px / 500 | 11px / 500 |
+| 字号 / 字重 | 13px / 400（含 primary） | 11.5px / 400 | 11px / 400 |
 | 图标与文字间距 | 6px | 6px | 6px |
 | 图标尺寸 | 14–16px，沿用各页面现有 SVG | 同左 | 同左 |
 

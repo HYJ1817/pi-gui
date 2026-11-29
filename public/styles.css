@@ -42,13 +42,29 @@
 html,body{height:100%}
 body{
   font-family:var(--font);
-  font-size:var(--ui-font-body);
-  line-height:1.65;
+  font-size:var(--text-md);
+  font-weight:var(--font-weight-ui);
+  line-height:var(--leading-ui);
+  letter-spacing:var(--tracking-normal);
+  font-optical-sizing:var(--font-optical-ui);
+  font-variation-settings:var(--font-variation-ui);
   background:var(--shell);
   color:var(--t1);
   -webkit-font-smoothing:antialiased;
   overflow:hidden;
 }
+
+/* UA controls do not inherit the UI family/axes by default. Keep native
+ * behavior, specialized mono editors and each component's size/weight owner. */
+:where(button,input,select,textarea){
+  font-family:inherit;
+  font-weight:var(--font-weight-control);
+  font-optical-sizing:inherit;
+  font-variation-settings:inherit;
+  letter-spacing:inherit;
+}
+:where(code,pre,kbd,samp){font-weight:var(--font-weight-normal)}
+:where(time,progress,.numeric){font-variant-numeric:var(--numeric-ui)}
 
 /* ============ 统一深色滚动条 ============
  *
@@ -302,7 +318,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 
 /* P14-D: one Stage host for primary work; Chat stays mounted behind it. */
 :root{--work-surface-padding:24px;--work-sidebar-width:260px;--work-toolbar-height:48px}
-.work-surface{flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;padding:var(--work-surface-padding);background:var(--main)}
+.work-surface{font-weight:var(--font-weight-normal);flex:1;min-height:0;min-width:0;display:flex;flex-direction:column;overflow:hidden;padding:var(--work-surface-padding);background:var(--main)}
 .work-surface.planner,.work-surface.ext,.work-surface.changes{max-width:none;height:auto;border:0;border-radius:0;box-shadow:none}
 .work-surface>.ext-tabs{margin-bottom:14px}
 .work-surface>.ext-body{min-height:0;overflow:hidden}
@@ -398,10 +414,10 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .thread{width:100%;max-width:var(--conversation-max-width);margin:0 auto;padding:20px 32px calc(var(--composer-reserved-height, 112px) + 16px);display:flex;flex-direction:column;gap:0;min-width:0}
 
 .msg{display:flex;flex-direction:column;gap:0;min-width:0}
-/* UI-2C：聊天正文用 UI-1 的 prose 字级（tokens.css --ui-font-prose），
-   行高放宽到 1.75 —— 这是「阅读文本」不是「界面文本」的排版诉求。
-   用户气泡里的正文随同一个字级，等宽/代码块有各自显式的更小字号。 */
-.msg-role{font-size:11px;color:var(--t3);letter-spacing:.3px;margin-bottom:5px}
+/* Chat uses the shared message role (14px / 24px), independent of compact
+   UI labels. User bubbles keep Regular; assistant prose opts into Light.
+   Monospace/code blocks retain their own explicit type sizes. */
+.msg-role{font-weight:var(--font-weight-caption);font-size:11px;color:var(--t3);letter-spacing:.3px;margin-bottom:5px}
 .msg-role::after{display:none}
 .msg.user{align-items:flex-end;margin-bottom:18px}
 .thread>.msg.user:not(:first-child){margin-top:var(--turn-gap)}
@@ -412,7 +428,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
   /* Effective chat-shell user rule overrides the generic message bubble. */
   padding:10px 15px;
   color:var(--t1);
-  font-size:var(--text-base);line-height:var(--leading-chat);
+  font-size:var(--text-base);font-weight:var(--font-weight-normal);line-height:var(--leading-message);
   overflow-wrap:anywhere;
 }
 .msg.user .msg-body>div+div{margin-top:8px}
@@ -443,8 +459,8 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 @media(hover:none){:is(#stream,#runtimeView) .message-actions{opacity:1}}
 .msg.assistant{margin-bottom:var(--ui-space-3)}
 .msg.assistant>.msg-role{display:none} /* Identity is the article's accessible label. */
-.msg.assistant[data-conversation-work-kind] .msg-body{font-size:var(--text-sm-plus);line-height:var(--leading-body);color:var(--ds-text-secondary)}
-.msg.assistant .msg-body{color:var(--ds-text-primary);overflow-wrap:anywhere;min-width:0;font-size:var(--text-base);line-height:var(--leading-prose)}
+.msg.assistant[data-conversation-work-kind] .msg-body{font-size:var(--text-sm-plus);font-weight:var(--font-weight-normal);line-height:var(--leading-body);color:var(--ds-text-secondary)}
+.msg.assistant .msg-body{color:var(--ds-text-primary);overflow-wrap:anywhere;min-width:0;font-size:var(--text-base);font-weight:var(--font-weight-message);line-height:var(--leading-message)}
 .msg.assistant .assistant-text+.assistant-text{margin-top:12px}
 .msg.assistant .assistant-text p{margin:0 0 13px}
 .msg.assistant .assistant-text>*:last-child{margin-bottom:0}
@@ -753,7 +769,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 
 #input{
   width:100%;background:transparent;border:0;outline:0;resize:none;
-  font-family:inherit;font-size:13.5px;line-height:1.7;color:var(--t1);
+  font-family:inherit;font-size:var(--text-base);font-weight:var(--font-weight-ui);line-height:var(--leading-message);color:var(--t1);
   max-height:min(184px,24vh);min-height:40px;overflow-y:auto;padding:2px 2px 10px;
 }
 #input::placeholder{color:var(--t3)}
@@ -761,7 +777,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .composer-bar{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:30px;min-width:0}
 .cb-left{display:flex;align-items:center;gap:8px;min-width:0;flex:1}
 .cb-right{display:flex;align-items:center;gap:5px;min-width:0;flex:0 1 auto}
-.status-text{font-size:11.5px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.status-text{font-weight:var(--font-weight-caption);font-size:11.5px;color:var(--t3);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
 .status-text:empty{display:none}
 
 .chip{
@@ -847,6 +863,9 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 .modal.confirm .modal-actions{flex-wrap:wrap}
 .modal.confirm .modal-actions .btn{height:auto;min-height:var(--ds-button-height);white-space:nowrap}
 .modal-card{
+  /* Dense dialogs/settings keep captions and secondary text readable. Rows
+   * and message bodies opt into Light at their own existing role owner. */
+  font-weight:var(--font-weight-normal);
   width:100%;max-width:440px;max-height:78vh;overflow:auto;background:var(--ui-popover-surface);
   border:1px solid var(--line);border-radius:14px;padding:18px;
   box-shadow:var(--ui-shadow-popover);
@@ -1041,7 +1060,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .d-row.has-range-comment > .dl{background:var(--hover)}
 .d-review-range-action,.d-review-range-marker{
   flex:0 1 auto;margin:2px 10px 2px 76px;white-space:normal;overflow-wrap:anywhere;
-  font-family:var(--sans);max-width:calc(100% - 90px);
+  font-family:var(--font-sans);max-width:calc(100% - 90px);
 }
 .d-review-range-action{flex:1 0 calc(100% - 90px)}
 
@@ -1050,7 +1069,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   flex:1 1 100%;min-width:0;display:flex;flex-direction:column;gap:7px;
   margin:4px 10px 8px 78px;padding:9px 10px;
   border:1px solid var(--line);border-radius:8px;background:var(--main);
-  white-space:normal;font-family:var(--sans);font-size:12px;
+  white-space:normal;font-family:var(--font-sans);font-size:12px;
 }
 .d-review-head{display:flex;align-items:flex-start;gap:8px;flex-wrap:wrap}
 .d-review-where{color:var(--t2);min-width:0;overflow-wrap:anywhere}
@@ -1066,7 +1085,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .d-review-hint{margin-left:auto;color:var(--t3);font-size:10.5px}
 .d-review-note{
   flex:1 0 100%;margin:0 0 5px 78px;color:var(--warn,var(--t2));
-  font-family:var(--sans);font-size:10.5px;line-height:1.5;white-space:normal;
+  font-family:var(--font-sans);font-size:10.5px;line-height:1.5;white-space:normal;
 }
 
 /* ---------- 审查意见汇总 ---------- */
@@ -1521,6 +1540,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 /* ============ 浮层（锚定在触发元素上方的弹层） ============ */
 
 .pop{
+  font-weight:var(--font-weight-normal);
   position:fixed;z-index:70;background:var(--ui-popover-surface);border:1px solid var(--line);
   border-radius:12px;padding:5px;box-shadow:var(--ui-shadow-popover);
   min-width:232px;max-width:min(420px,92vw);max-height:min(62vh,520px);overflow:auto;
@@ -2736,7 +2756,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   color: var(--ds-text-secondary);
   font-family: inherit;
   font-size: var(--text-sm-plus);
-  font-weight: var(--font-weight-regular);
+  font-weight: var(--font-weight-normal);
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;
@@ -2869,7 +2889,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   color: var(--ds-text-primary);
   font-family: inherit;
   font-size: var(--text-sm-plus);
-  font-weight: var(--font-weight-regular);
+  font-weight: var(--font-weight-normal);
   cursor: pointer;
   margin-bottom: 4px;
   transition: background var(--motion-duration-fast) var(--motion-ease-out);
@@ -2973,6 +2993,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
  * .is-open because the layer is measured while hidden before it is placed.
  * -------------------------------------------------------------------------- */
 .pi-anchored-menu {
+  font-weight: var(--font-weight-normal);
   position: fixed;
   z-index: 66;
   opacity: 0;
@@ -3653,11 +3674,13 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .settings-detail-header-row h3,
 .settings-page-title,
 .settings-section-title {
-  font-size: 30px !important;
-  font-weight: 700 !important;
+  /* Preserve this established 30px page-title hierarchy; the role table is
+   * a reference, not a request to shrink every existing page. */
+  font-size: calc(30px * var(--font-scale)) !important;
+  font-weight: var(--font-weight-semibold) !important;
   line-height: 1.25 !important;
   color: var(--ds-text-primary) !important;
-  letter-spacing: -0.02em !important;
+  letter-spacing: var(--tracking-normal) !important;
   margin: 0 0 6px !important;
 }
 .settings-page-desc {
@@ -3667,14 +3690,14 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   margin: 0 0 28px !important;
 }
 
-/* Card Heading strictly preserved at 13.5px / 600 weight */
+/* Shared section role; keep the existing cascade owner in this file. */
 .settings-card-heading,
 .ds-settings-card-title {
   margin: 0 !important;
   color: var(--ds-text-primary) !important;
-  font-size: var(--text-md-plus, 13.5px) !important;
-  font-weight: 600 !important;
-  line-height: var(--leading-compact, 18px) !important;
+  font-size: var(--text-base) !important;
+  font-weight: var(--font-weight-medium) !important;
+  line-height: var(--leading-section) !important;
 }
 
 .ds-settings-group-header {
@@ -4124,6 +4147,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .wt-form .primary{grid-column:1/-1;justify-self:end}
 @media(max-width:560px){.wt-form{grid-template-columns:1fr}.wt-row{gap:6px}}
 .action-menu{
+  font-weight:var(--font-weight-normal);
   position:fixed;z-index:30;min-width:184px;max-width:min(280px,calc(100vw - 16px));max-height:calc(100vh - 16px);overflow-y:auto;padding:5px;
   background:var(--ds-bg-elevated-opaque);border:1px solid var(--ds-border-subtle);border-radius:var(--radius-md-plus);
   box-shadow:var(--ds-shadow-dialog);

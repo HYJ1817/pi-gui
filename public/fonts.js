@@ -1,7 +1,8 @@
 /* Global UI font preference and optional system-font enumeration.
  *
  * A selection is stored as a complete CSS font-family stack in
- * `pi-gui.font-family.v2`; an empty string is the built-in system stack.
+ * `pi-gui.font-family.v2`. Missing keys mean the bundled Allo + MiSans default;
+ * a historical stored empty string means an explicit system-font preference.
  * Every custom stack ends with platform CJK faces so choosing an English-only
  * family cannot turn Chinese text into missing-glyph boxes. Code, terminals
  * and diffs keep their own `--font-mono` / `--ui-font-mono` stacks.
@@ -11,7 +12,11 @@ export const FONT_STORAGE_KEY = 'pi-gui.font-family.v2';
 export const LEGACY_FONT_STORAGE_KEY = 'pi-gui.font-family.v1';
 export const FONT_SCALE_KEY = 'pi-gui.font-scale.v1';
 
-export const CJK_FALLBACK = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Microsoft YaHei UI", sans-serif';
+export const DEFAULT_FONT_LABEL = 'Allo + MiSans';
+export const DEFAULT_FONT_STACK = '"Allo", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+// Preserve the former CSS default exactly for historical explicit “system”.
+export const SYSTEM_FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+export const CJK_FALLBACK = '"MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Microsoft YaHei UI", sans-serif';
 export const LEGACY_MONO_STACK = 'ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei", monospace';
 export const LEGACY_SANS_STACK = '"Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
 
@@ -42,7 +47,7 @@ export function systemStackForFamily(family) {
   return `${cssFamilyForName(family)}, ${CJK_FALLBACK}`;
 }
 
-const CJK_MARKERS = ['pingfang sc', 'hiragino sans gb', 'microsoft yahei', 'microsoft yahei ui'];
+const CJK_MARKERS = ['misans', 'pingfang sc', 'hiragino sans gb', 'microsoft yahei', 'microsoft yahei ui'];
 
 /** Keep a reliable CJK tier at the end of every custom UI stack. */
 export function withCjkFallback(stack) {
@@ -54,16 +59,15 @@ export function withCjkFallback(stack) {
   return clampText(`${trimmed}, ${CJK_FALLBACK}`, MAX_STACK_LENGTH);
 }
 
-/** Normalize a stored stack without inventing a family that is not installed. */
+/** Empty API/picker values select the built-in default, never legacy system. */
 export function normalizeFontValue(value) {
-  if (typeof value !== 'string') return '';
-  return withCjkFallback(value);
+  return (typeof value === 'string' && withCjkFallback(value)) || DEFAULT_FONT_STACK;
 }
 
 export function legacyFontValue(token) {
   if (token === 'mono') return LEGACY_MONO_STACK;
   if (token === 'sans') return LEGACY_SANS_STACK;
-  return '';
+  return SYSTEM_FONT_STACK;
 }
 
 function resolveStorage(storage) {
@@ -76,13 +80,16 @@ export function readFontPreference(storage = null) {
   const store = resolveStorage(storage);
   let current = null;
   try { current = store?.getItem(FONT_STORAGE_KEY) ?? null; } catch { /* Storage may be disabled. */ }
-  if (typeof current === 'string') return { value: normalizeFontValue(current), migrated: false, source: 'v2' };
+  if (typeof current === 'string') return {
+    value: current.trim() ? normalizeFontValue(current) : SYSTEM_FONT_STACK,
+    migrated: !current.trim(), source: 'v2'
+  };
   let previous = null;
   try { previous = store?.getItem(LEGACY_FONT_STORAGE_KEY) ?? null; } catch { /* Storage may be disabled. */ }
   if (typeof previous === 'string') {
-    return { value: legacyFontValue(previous), migrated: true, source: 'v1', legacyToken: previous };
+    return { value: legacyFontValue(previous) || SYSTEM_FONT_STACK, migrated: true, source: 'v1', legacyToken: previous };
   }
-  return { value: '', migrated: false, source: 'default' };
+  return { value: DEFAULT_FONT_STACK, migrated: false, source: 'default' };
 }
 
 /** Persist v2 and retire the legacy key. Throws when the write is refused. */
@@ -90,6 +97,8 @@ export function writeFontPreference(value, storage = null) {
   const normalized = normalizeFontValue(value);
   const store = resolveStorage(storage);
   if (!store) throw new Error('font storage unavailable');
+  // One authoritative write, including reset. A refused set leaves both old
+  // keys intact; best-effort legacy cleanup cannot undo an accepted v2 choice.
   store.setItem(FONT_STORAGE_KEY, normalized);
   try { store.removeItem(LEGACY_FONT_STORAGE_KEY); } catch { /* The v2 value is authoritative. */ }
   return normalized;
@@ -99,13 +108,8 @@ export function writeFontPreference(value, storage = null) {
 export function applyFontPreference(value, root = globalThis.document?.documentElement) {
   if (!root?.style) return;
   const normalized = normalizeFontValue(value);
-  if (normalized) {
-    root.style.setProperty('--font-sans', normalized);
-    root.style.setProperty('--ui-font-sans', normalized);
-  } else {
-    root.style.removeProperty('--font-sans');
-    root.style.removeProperty('--ui-font-sans');
-  }
+  root.style.setProperty('--font-sans', normalized);
+  root.style.setProperty('--ui-font-sans', normalized);
 }
 
 export function resolveFontScale(value) {
@@ -169,8 +173,11 @@ export function normalizeFontList(value) {
  */
 export function buildFontOptions(systemFonts, selectedValue) {
   const selected = normalizeFontValue(selectedValue);
-  const options = [{ value: '', label: '跟随系统', family: '', group: 'default' }];
-  const known = new Set(['']);
+  const options = [
+    { value: DEFAULT_FONT_STACK, label: DEFAULT_FONT_LABEL, family: DEFAULT_FONT_STACK, group: 'default' },
+    { value: SYSTEM_FONT_STACK, label: '跟随系统', family: SYSTEM_FONT_STACK, group: 'builtin' }
+  ];
+  const known = new Set(options.map(option => option.value));
   for (const family of normalizeFontList(systemFonts)) {
     const value = systemStackForFamily(family);
     if (known.has(value)) continue;
@@ -193,7 +200,7 @@ export function filterFontOptions(options, query) {
   const needle = String(query ?? '').trim().toLocaleLowerCase();
   if (!needle) return options;
   return options.filter((option) => {
-    const haystack = `${option.label} ${option.group === 'default' ? '默认 系统' : ''}`.toLocaleLowerCase();
+    const haystack = `${option.label} ${option.group === 'default' ? '默认' : ''}`.toLocaleLowerCase();
     return haystack.includes(needle);
   });
 }

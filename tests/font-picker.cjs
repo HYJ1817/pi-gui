@@ -182,15 +182,17 @@ function memoryStorage(initial = {}) {
       assert.match(stack, /'Consolas'/);
       assert.match(stack, /Microsoft YaHei/);
     });
-    check('font options keep system default first and an uninstalled selection visible', () => {
+    check('font options keep bundled default first and an uninstalled selection visible', () => {
       const selected = w.normalizeFontValue('"Gone Font"');
       const options = w.buildFontOptions(['Consolas', '微软雅黑'], selected);
       assert.equal(options[0].group, 'default');
-      assert.equal(options[0].value, '');
+      assert.equal(options[0].value, w.DEFAULT_FONT_STACK);
+      assert.equal(options[0].label, 'Allo + MiSans');
       assert.equal(options[1].group, 'custom');
       assert.equal(options[1].label, 'Gone Font');
       assert.ok(options.some((option) => option.group === 'system' && option.label === '微软雅黑'));
       assert.ok(options.some((option) => option.group === 'builtin' && option.value.includes('monospace')));
+      assert.ok(options.some((option) => option.label === '跟随系统' && option.value === w.SYSTEM_FONT_STACK));
       const filtered = w.filterFontOptions(options, '雅黑');
       assert.equal(filtered.length, 1);
       assert.equal(filtered[0].label, '微软雅黑');
@@ -207,19 +209,20 @@ function memoryStorage(initial = {}) {
       assert.equal(second.migrated, false);
       assert.equal(second.value, first.value);
       const sans = w.readFontPreference(memoryStorage({ 'pi-gui.font-family.v1': 'sans' }));
-      assert.match(sans.value, /Segoe UI/);
-      assert.equal(w.readFontPreference(memoryStorage({ 'pi-gui.font-family.v1': 'system' })).value, '');
-      assert.equal(w.readFontPreference(memoryStorage({})).value, '');
+      assert.equal(sans.value, w.LEGACY_SANS_STACK);
+      assert.equal(w.readFontPreference(memoryStorage({ 'pi-gui.font-family.v1': 'system' })).value, w.SYSTEM_FONT_STACK);
+      assert.equal(w.readFontPreference(memoryStorage({})).value, w.DEFAULT_FONT_STACK);
     });
-    check('v2 empty string means the built-in stack and is not replaced by stale v1', () => {
+    check('historical v2 empty string means explicit system and overrides stale v1', () => {
       const value = w.readFontPreference(memoryStorage({
         'pi-gui.font-family.v2': '',
         'pi-gui.font-family.v1': 'mono'
       }));
-      assert.equal(value.value, '');
+      assert.equal(value.value, w.SYSTEM_FONT_STACK);
       assert.equal(value.source, 'v2');
+      assert.equal(value.migrated, true);
     });
-    check('applying a font changes only sans/UI variables and empty clears them', () => {
+    check('applying a font changes only sans/UI variables and empty resets to bundled default', () => {
       const rootEl = w.document.documentElement;
       w.applyFontPreference('"Consolas", "Microsoft YaHei", sans-serif', rootEl);
       assert.match(rootEl.style.getPropertyValue('--font-sans'), /Consolas/);
@@ -227,13 +230,49 @@ function memoryStorage(initial = {}) {
       assert.equal(rootEl.style.getPropertyValue('--font-mono'), '');
       assert.equal(rootEl.style.getPropertyValue('--ui-font-mono'), '');
       w.applyFontPreference('', rootEl);
-      assert.equal(rootEl.style.getPropertyValue('--font-sans'), '');
-      assert.equal(rootEl.style.getPropertyValue('--ui-font-sans'), '');
+      assert.equal(rootEl.style.getPropertyValue('--font-sans'), w.DEFAULT_FONT_STACK);
+      assert.equal(rootEl.style.getPropertyValue('--ui-font-sans'), w.DEFAULT_FONT_STACK);
     });
     check('font storage failure propagates so the page can restore the old choice', () => {
       const storage = memoryStorage();
       storage.failKeys.add('pi-gui.font-family.v2');
       assert.throws(() => w.writeFontPreference('"Arial"', storage), /storage denied/);
+    });
+    check('new install reads bundled default without writing any preference', () => {
+      const storage = memoryStorage();
+      const preference = w.readFontPreference(storage);
+      assert.equal(preference.value, w.DEFAULT_FONT_STACK);
+      assert.equal(preference.source, 'default');
+      assert.equal(preference.migrated, false);
+      assert.equal(storage.map.size, 0);
+    });
+    check('reset persists a full unambiguous stack and survives a new read', () => {
+      const storage = memoryStorage({ [w.FONT_STORAGE_KEY]: w.SYSTEM_FONT_STACK, [w.LEGACY_FONT_STORAGE_KEY]: 'mono' });
+      assert.equal(w.writeFontPreference('', storage), w.DEFAULT_FONT_STACK);
+      assert.equal(storage.getItem(w.FONT_STORAGE_KEY), w.DEFAULT_FONT_STACK);
+      assert.equal(storage.getItem(w.LEGACY_FONT_STORAGE_KEY), null);
+      assert.equal(w.readFontPreference(storage).value, w.DEFAULT_FONT_STACK);
+      assert.equal(w.buildFontOptions([], w.readFontPreference(storage).value)[0].group, 'default');
+    });
+    check('refused reset is atomic and failed legacy cleanup cannot resurrect v1', () => {
+      const storage = memoryStorage({ [w.FONT_STORAGE_KEY]: w.SYSTEM_FONT_STACK, [w.LEGACY_FONT_STORAGE_KEY]: 'mono' });
+      storage.failKeys.add(w.FONT_STORAGE_KEY);
+      assert.throws(() => w.writeFontPreference('', storage), /storage denied/);
+      assert.equal(storage.getItem(w.FONT_STORAGE_KEY), w.SYSTEM_FONT_STACK);
+      assert.equal(storage.getItem(w.LEGACY_FONT_STORAGE_KEY), 'mono');
+      storage.failKeys.clear();
+      storage.removeItem = () => { throw new Error('remove denied'); };
+      w.writeFontPreference('', storage);
+      assert.equal(w.readFontPreference(storage).value, w.DEFAULT_FONT_STACK);
+      assert.equal(storage.getItem(w.LEGACY_FONT_STORAGE_KEY), 'mono');
+    });
+    check('existing v2 choices preserve the selected family and original complete stacks', () => {
+      for (const stack of [w.LEGACY_MONO_STACK, w.LEGACY_SANS_STACK, w.SYSTEM_FONT_STACK, '"Gone Font", "Microsoft YaHei", sans-serif']) {
+        const storage = memoryStorage({ [w.FONT_STORAGE_KEY]: stack });
+        assert.equal(w.readFontPreference(storage).value, stack);
+        assert.equal(w.readFontPreference(storage).migrated, false);
+        assert.equal(storage.getItem(w.FONT_STORAGE_KEY), stack);
+      }
     });
     check('font scale resolves to the legal 80-150/5 range and 100% is neutral', () => {
       assert.equal(w.resolveFontScale(100), 100);
@@ -262,10 +301,11 @@ function memoryStorage(initial = {}) {
   // 3. Pre-paint restoration --------------------------------------------------
   {
     const init = fs.readFileSync(path.join(pub, 'theme-init.js'), 'utf8');
-    const evaluate = (values) => {
+    const evaluate = (values, setup) => {
       const dom = new JSDOM('<html><head></head><body></body></html>', { url: 'http://fixture', runScripts: 'outside-only' });
       dom.window.matchMedia = () => ({ matches: false });
       for (const [key, value] of Object.entries(values)) dom.window.localStorage.setItem(key, value);
+      setup?.(dom.window);
       dom.window.eval(init);
       return dom;
     };
@@ -283,6 +323,52 @@ function memoryStorage(initial = {}) {
         assert.match(dom.window.document.documentElement.style.getPropertyValue('--font-sans'), expected);
         dom.window.close();
       }
+    });
+    check('pre-paint and module restore the same default, legacy and explicit preference matrix', () => {
+      const model = moduleDom('fonts.js');
+      const f = model.window;
+      const v2 = f.FONT_STORAGE_KEY, v1 = f.LEGACY_FONT_STORAGE_KEY;
+      for (const values of [
+        {}, { [v2]: '' }, { [v2]: '  ', [v1]: 'mono' },
+        { [v2]: f.DEFAULT_FONT_STACK }, { [v2]: f.SYSTEM_FONT_STACK },
+        { [v2]: '"Gone Font", sans-serif', [v1]: 'mono' },
+        { [v1]: 'mono' }, { [v1]: 'sans' }, { [v1]: 'system' }, { [v1]: 'unknown' },
+        { [v1]: 'constructor' }, { [v1]: 'toString' },
+        { [v2]: '\u0000Consolas\u0007, sans-serif' }, { [v2]: '\u0000' },
+        { [v2]: 'A'.repeat(600) }, { [v2]: f.LEGACY_MONO_STACK }, { [v2]: f.LEGACY_SANS_STACK }
+      ]) {
+        const dom = evaluate(values, (w) => {
+          w.document.documentElement.style.setProperty('--font-mono', 'fixture-mono');
+          w.document.documentElement.style.setProperty('--ui-font-mono', 'fixture-ui-mono');
+        });
+        try {
+          const style = dom.window.document.documentElement.style;
+          const expected = f.readFontPreference(memoryStorage(values)).value;
+          assert.equal(style.getPropertyValue('--font-sans'), expected, JSON.stringify(values));
+          assert.equal(style.getPropertyValue('--ui-font-sans'), expected);
+          assert.equal(style.getPropertyValue('--font-mono'), 'fixture-mono');
+          assert.equal(style.getPropertyValue('--ui-font-mono'), 'fixture-ui-mono');
+          assert.equal(dom.window.localStorage.length, Object.keys(values).length, 'pre-paint never migrates by writing');
+          assert.equal(dom.window.document.documentElement.dataset.theme, 'dark');
+        } finally { dom.window.close(); }
+      }
+      model.window.close();
+    });
+    check('font restoration survives a denied scale read and fully disabled storage', () => {
+      const model = moduleDom('fonts.js');
+      const f = model.window;
+      for (const denyAll of [false, true]) {
+        const dom = evaluate({ [f.FONT_STORAGE_KEY]: f.LEGACY_MONO_STACK }, (w) => {
+          const get = w.Storage.prototype.getItem;
+          w.Storage.prototype.getItem = function (key) {
+            if (denyAll || key === f.FONT_SCALE_KEY) throw new Error('read denied');
+            return get.call(this, key);
+          };
+        });
+        assert.equal(dom.window.document.documentElement.style.getPropertyValue('--font-sans'), denyAll ? f.DEFAULT_FONT_STACK : f.LEGACY_MONO_STACK);
+        dom.window.close();
+      }
+      model.window.close();
     });
     check('pre-paint clamps an out-of-range scale instead of applying it verbatim', () => {
       const high = evaluate({ 'pi-gui.font-scale.v1': '200' });
@@ -346,7 +432,7 @@ function memoryStorage(initial = {}) {
     await paint(w);
 
     await checkAsync('font trigger hugs the current label and opens a searchable menu', async () => {
-      assert.equal(picker.trigger.textContent.trim(), '跟随系统');
+      assert.equal(picker.trigger.textContent.trim(), 'Allo + MiSans');
       picker.trigger.click();
       await paint(w);
       const menu = w.document.querySelector('.pi-anchored-menu');
@@ -459,7 +545,7 @@ function memoryStorage(initial = {}) {
         .find((button) => button.textContent.trim() === 'Arial');
       option.click();
       await paint(w);
-      assert.equal(rejected.trigger.textContent.trim(), '跟随系统');
+      assert.equal(rejected.trigger.textContent.trim(), 'Allo + MiSans');
       rejected.destroy();
     });
 
@@ -497,6 +583,29 @@ function memoryStorage(initial = {}) {
         degraded.trigger.click();
         await paint(w);
         assert.match(w.document.querySelector('.settings-font-note').textContent, text);
+        degraded.destroy();
+      }
+    });
+
+    await checkAsync('bundled default and system choices remain selectable without font enumeration', async () => {
+      for (const status of ['failed', 'unavailable']) {
+        const selected = [];
+        const degraded = w.createFontPicker({
+          selectedValue: '', loadFonts: async () => ({ status, fonts: [] }),
+          onSelect: (value) => { selected.push(value); return true; }
+        });
+        w.document.body.appendChild(degraded.element);
+        stubRect(degraded.trigger);
+        for (const [label, stack] of [['跟随系统', w.SYSTEM_FONT_STACK], ['Allo + MiSans', w.DEFAULT_FONT_STACK]]) {
+          degraded.trigger.click();
+          await paint(w);
+          const option = [...w.document.querySelectorAll('.settings-font-option')].find((node) => node.querySelector('.settings-font-option-label')?.textContent === label);
+          assert.ok(option, `${status}: missing ${label}`);
+          option.click();
+          await paint(w);
+          assert.equal(selected.at(-1), stack);
+          assert.equal(degraded.trigger.textContent.trim(), label);
+        }
         degraded.destroy();
       }
     });
@@ -695,6 +804,35 @@ function memoryStorage(initial = {}) {
       assert.match(w.document.documentElement.style.getPropertyValue('--font-sans'), /微软雅黑/);
       assert.match(card.querySelector('.appearance-status').textContent, /字体未能保存，已恢复原设置/);
       storage.failKeys.delete('pi-gui.font-family.v2');
+    });
+
+    await checkAsync('appearance reset failure is atomic; a successful reset survives a fresh renderer read', async () => {
+      const before = storage.getItem(w.FONT_STORAGE_KEY);
+      const rootEl = w.document.documentElement;
+      rootEl.style.setProperty('--font-mono', 'fixture-mono');
+      rootEl.style.setProperty('--ui-font-mono', 'fixture-ui-mono');
+      const themeBefore = w.themePreference();
+      const scaleBefore = rootEl.style.getPropertyValue('--font-scale');
+      for (const fail of [true, false]) {
+        if (fail) storage.failKeys.add(w.FONT_STORAGE_KEY);
+        else storage.failKeys.delete(w.FONT_STORAGE_KEY);
+        fontTrigger.click();
+        await paint(w);
+        const option = [...w.document.querySelectorAll('.settings-font-option')].find((node) => node.textContent.trim() === 'Allo + MiSans');
+        assert.ok(option);
+        option.click();
+        await paint(w);
+        assert.equal(storage.getItem(w.FONT_STORAGE_KEY), fail ? before : w.DEFAULT_FONT_STACK);
+        assert.equal(rootEl.style.getPropertyValue('--font-sans'), fail ? before : w.DEFAULT_FONT_STACK);
+        assert.equal(fontTrigger.textContent.trim(), fail ? '微软雅黑' : 'Allo + MiSans');
+        assert.equal(rootEl.style.getPropertyValue('--font-scale'), scaleBefore);
+        assert.equal(w.themePreference(), themeBefore);
+        assert.equal(rootEl.style.getPropertyValue('--font-mono'), 'fixture-mono');
+        assert.equal(rootEl.style.getPropertyValue('--ui-font-mono'), 'fixture-ui-mono');
+      }
+      const fresh = moduleDom('fonts.js');
+      assert.equal(fresh.window.readFontPreference(storage).value, fresh.window.DEFAULT_FONT_STACK);
+      fresh.window.close();
     });
 
     check('page disposal removes menus and event subscriptions', () => {

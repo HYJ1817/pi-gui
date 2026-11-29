@@ -121,7 +121,8 @@ export function openAppearance({
 
     const fontRow = createSettingsRow({
       label: '字体',
-      help: '选择界面、对话和按钮使用的主要排版字体。代码块、终端、日志和 diff 继续使用等宽字体。',
+      detail: 'Aa 你好 0123456789',
+      help: '选择界面、对话和按钮使用的主要排版字体。Allo + MiSans 为默认；代码块、终端、日志和 diff 继续使用等宽字体。',
       control: fontPicker.element,
       extraClass: 'appearance-font-row'
     });

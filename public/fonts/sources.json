@@ -1,0 +1,135 @@
+{
+  "schemaVersion": 1,
+  "retrievedAt": "2026-11-29",
+  "scope": "Local UI fonts; code, diffs and terminals retain their existing monospace fonts.",
+  "fonts": [
+    {
+      "family": "Allo Variable",
+      "postScriptName": "AlloVariable-Regular",
+      "release": "1.1.1",
+      "fontVersion": "Version 1.101",
+      "homepage": "https://allo.joshpuckett.me/",
+      "repository": "https://github.com/joshpuckett/allo",
+      "tag": "v1.1.1",
+      "commit": "b37d6d19b638fae82d8bc000571882af2fbf0d62",
+      "archive": {
+        "url": "https://allo.joshpuckett.me/downloads/Allo-1.1.1.zip",
+        "releaseUrl": "https://github.com/joshpuckett/allo/releases/download/v1.1.1/Allo-1.1.1.zip",
+        "bytes": 4395860,
+        "sha256": "772977ae6b38d9de871ddd4d78e2ef75d3228db24ab7e7cc11d4f7dbabfdd2b1",
+        "releaseAssetDigestMatched": true
+      },
+      "file": {
+        "path": "allo/AlloVariable.woff2",
+        "archivePath": "Allo-1.1.1/fonts/webfonts/AlloVariable.woff2",
+        "bytes": 738492,
+        "sha256": "3274267ecffcca17450caeaa751280647e0509b2176001e96fb333f0ddbb3c34",
+        "modifications": "none; byte-for-byte official WOFF2; no subset, axis pinning, conversion or renaming",
+        "unicodeCodePoints": 716,
+        "glyphs": 755
+      },
+      "axes": [
+        { "tag": "opsz", "min": 9, "default": 14, "max": 32 },
+        { "tag": "wght", "min": 100, "default": 400, "max": 900 },
+        { "tag": "ROND", "min": 0, "default": 50, "max": 100 }
+      ],
+      "features": {
+        "GSUB": ["calt", "case", "ccmp", "clig", "cv01", "cv02", "cv03", "cv04", "cv05", "dnom", "frac", "liga", "numr", "ss01", "ss02", "ss03", "ss04", "subs", "sups", "tnum", "zero"],
+        "GPOS": ["kern", "mark", "mkmk"]
+      },
+      "license": {
+        "spdx": "OFL-1.1",
+        "path": "allo/OFL.txt",
+        "archivePath": "Allo-1.1.1/OFL.txt",
+        "bytes": 4433,
+        "sha256": "abd0d6f604be7d1471efaa0bf89bca030d4a666437bfb507b85974d127902690",
+        "copyright": [
+          "Copyright 2026 Josh Puckett (https://joshpuckett.me)",
+          "Copyright (c) 2016 The Inter Project Authors (https://github.com/rsms/inter)"
+        ]
+      },
+      "configuration": {
+        "weight": 300,
+        "roundness": 25,
+        "opticalSizing": "auto",
+        "tabularNumbers": "font-variant-numeric: tabular-nums",
+        "referenceUrl": "https://allo.joshpuckett.me/configure/15aiOaWEqwZpTZiHxDJXjC0e",
+        "referenceCaveat": "The page Open Graph description on retrieval said SemiBold at roundness 50; use the explicit 300/25 requirements, not a presumed custom instance."
+      }
+    },
+    {
+      "family": "MiSans",
+      "fontVersion": "Version 4.009",
+      "homepage": "https://hyperos.mi.com/font/",
+      "downloadPage": "https://hyperos.mi.com/font/zh/download",
+      "faq": "https://hyperos.mi.com/font/zh/faq",
+      "archive": {
+        "url": "https://hyperos.mi.com/font-download/MiSans.zip",
+        "bytes": 227880072,
+        "sha256": "b6aa1fc827035922612df8edf36e5609bca1c5441e25cd57572204569b7b81d9"
+      },
+      "license": {
+        "path": "misans/MiSans-License.pdf",
+        "notice": "misans/LICENSE.md",
+        "url": "https://hyperos.mi.com/font-download/MiSans字体知识产权许可协议.pdf",
+        "bytes": 79535,
+        "sha256": "4a93a27cd2bd81b3b5ecfd0a853144a876fa26938a93a68443c67d74172fcb86",
+        "origin": "Official PDF downloaded separately; the ZIP contains no license document.",
+        "copyright": "Copyright © 2020-2025 Beijing Xiaomi Mobile Software Co.,Ltd. All Rights Reserved.",
+        "terms": "Own agreement, not the project LICENSE. Indicate MiSans use in software; preserve copyright and full agreement; no adaptation, conversion, subset or standalone font redistribution/relicensing. Bundled solely as resources actually used by the complete App and source project under the App work exception.",
+        "interpretationBoundary": "Public source trees, raw files and third-party forks are not individually enumerated in the agreement; applying the App exception to the complete App source project is an interpretation, not a legal guarantee."
+      },
+      "axes": [],
+      "unicodeCodePointsPerFace": 29571,
+      "glyphsPerFace": 29758,
+      "features": {
+        "GSUB": ["aalt", "calt", "case", "dnom", "frac", "fwid", "hwid", "locl", "numr", "ordn", "pnum", "sinf", "ss01", "ss02", "ss03", "ss04", "ss05", "ss06", "ss07", "ss08", "ss09", "subs", "sups", "tnum", "vert", "vkna", "vrt2"],
+        "GPOS": ["kern", "mark", "mkmk"]
+      },
+      "modifications": "none; byte-for-byte official static WOFF2; no conversion, subset or renaming",
+      "files": [
+        {
+          "path": "misans/MiSans-Light.woff2",
+          "archivePath": "MiSans/woff2/MiSans-Light.woff2",
+          "postScriptName": "MiSans-Light",
+          "cssWeight": 300,
+          "internalWeightClass": 250,
+          "tabularDigitAdvance": 574,
+          "bytes": 4810368,
+          "sha256": "2d1502a1cf0e41917844b512fb64be547cfb737e593d0da782c6b6762ea71c33"
+        },
+        {
+          "path": "misans/MiSans-Regular.woff2",
+          "archivePath": "MiSans/woff2/MiSans-Regular.woff2",
+          "postScriptName": "MiSans-Regular",
+          "cssWeight": 400,
+          "internalWeightClass": 330,
+          "tabularDigitAdvance": 594,
+          "bytes": 4858624,
+          "sha256": "d704c1a932c0bd7e8a071d276cd81c0ed0c9fecfa26ac234f4bed0559fe1cb2d"
+        },
+        {
+          "path": "misans/MiSans-Medium.woff2",
+          "archivePath": "MiSans/woff2/MiSans-Medium.woff2",
+          "postScriptName": "MiSans-Medium",
+          "cssWeight": 500,
+          "internalWeightClass": 380,
+          "tabularDigitAdvance": 604,
+          "bytes": 4942368,
+          "sha256": "44e28ca6c2f0ca79829f192831ef87b5eec7c464f5cfb7a83467f57bb6e58114"
+        },
+        {
+          "path": "misans/MiSans-Semibold.woff2",
+          "archivePath": "MiSans/woff2/MiSans-Semibold.woff2",
+          "postScriptName": "MiSans-Semibold",
+          "cssWeight": 600,
+          "internalWeightClass": 520,
+          "tabularDigitAdvance": 631,
+          "bytes": 5034212,
+          "sha256": "78227c6ec59566785c65ac0b5312328bfa2f879918f3d7403725785615a9a8f6"
+        }
+      ],
+      "totalFontBytes": 19645572
+    }
+  ]
+}

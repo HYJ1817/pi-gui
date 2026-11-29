@@ -78,7 +78,7 @@ export function createFontPicker({
 
   function paintTrigger() {
     const option = selectedOption();
-    triggerLabel.textContent = option?.group === 'default' || !value ? '跟随系统' : option?.label || readableFontFamily(value);
+    triggerLabel.textContent = option?.label || readableFontFamily(value);
     triggerLabel.style.fontFamily = option?.family || '';
   }
 

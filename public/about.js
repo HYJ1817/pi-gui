@@ -311,6 +311,13 @@ export function openAboutSettings({
       ],
     }));
 
+    const fontNotice = node('p', 'settings-page-desc', '使用 MiSans 字体。字体适用其独立许可，不得单独分发。');
+    const fontLicense = node('a', '', 'MiSans 完整许可（PDF）');
+    fontLicense.href = '/fonts/misans/MiSans-License.pdf';
+    fontLicense.download = 'MiSans-License.pdf';
+    fontNotice.append(' ', fontLicense);
+    card.appendChild(fontNotice);
+
     loadHero();
   });
 }
