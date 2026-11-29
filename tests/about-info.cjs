@@ -191,6 +191,13 @@ async function openInfo(w) {
     check('info page opens with its own page heading', () =>
       card.querySelector('h3').textContent === '信息' && Boolean(card.querySelector('.about-hero')));
 
+    check('MiSans attribution has a bundled complete-license download without an external request', () => {
+      const license = card.querySelector('a[href="/fonts/misans/MiSans-License.pdf"]');
+      return card.textContent.includes('使用 MiSans 字体') && card.textContent.includes('不得单独分发') &&
+        license?.download === 'MiSans-License.pdf' && !license.target &&
+        fixture.externalOpens.length === 0 && fs.existsSync(path.join(PUB, 'fonts/misans/MiSans-License.pdf'));
+    });
+
     await sleep(30);
     check('diagnostics failure shows unknown versions and a clear error, not stale values', () => {
       const text = card.textContent;
