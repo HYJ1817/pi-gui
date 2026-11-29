@@ -27,8 +27,8 @@ Roundness 25 对应 `font-variation-settings: "ROND" 25`；正文 Light 300 对�
   font-weight: 100 900;
   font-display: swap;
 }
-/* 由共享 UI Token/样式入口应用；本资源提交不改变现有 UI。 */
-/* font-weight: 300; font-optical-sizing: auto;
+/* 由共享 UI Token/样式入口按角色应用，控件与小字不强制 Light。 */
+/* font-weight: var(--font-weight-ui); font-optical-sizing: auto;
    font-variation-settings: "ROND" 25; */
 ```
 
@@ -44,4 +44,18 @@ Roundness 25 对应 `font-variation-settings: "ROND" 25`；正文 Light 300 对�
 
 `allo/OFL.txt` 是同一官方 ZIP 内的未修改许可，版权保留 Josh Puckett 和 The Inter Project Authors。字体独立适用 **SIL Open Font License 1.1**，不是本项目的 MIT。允许随软件嵌入、再分发和商业使用；不得单独售卖字体；每份副本应保留版权及许可。该份版权声明后没有指定 Reserved Font Name；如日后修改字体，仍须重新核对 OFL 的修改/名称/宣传与同许可条件。
 
-现有 SEA 与 App 打包路径分别递归收集/复制 `public/`，所以字体与本目录许可能够一起携带；这只是源码路径检查，不代替最终产物的字节及许可验收。新增资源尚未被现有页面引用；共享 Token 接入、真实渲染、完整 canonical 和产物重建由集成任务完成。
+## MiSans
+
+- 官网：<https://hyperos.mi.com/font/>；[正式下载页](https://hyperos.mi.com/font/zh/download)、[官方 FAQ](https://hyperos.mi.com/font/zh/faq)。
+- 从官方 ZIP 原字节提取四个静态 WOFF2，共 **19,645,572 B**；未自行转换、subset 或修改字体。内部版本 `Version 4.009`，每个 face 有 29,571 个 Unicode 映射、29,758 个字形；这些内部元数据不等于已确认的发布日期。
+- CSS Light / Regular / Medium / Semibold 对应角色 `300 / 400 / 500 / 600`；原文件内部 OS/2 weight class 为 `250 / 330 / 380 / 520`，仅做 CSS 角色映射，不改写字库。
+- 四个 face 均支持 `tnum`。字体并不覆盖所有汉字，例如 `𠮷`（U+20BB7）、`𠀀`（U+20000）仍需系统 CJK 扩展 fallback。默认栈不会移除系统中文回退。
+- 按实际文字和角色按需加载，不把约 20 MB 字库一次预载；Light 单文件 4,810,368 B，首屏缓存前可能先显示系统 fallback，`font-display: swap` 不阻塞文字。
+
+MiSans 的版权、使用边界见 [独立许可说明](misans/LICENSE.md)，完整 [官方 PDF](misans/MiSans-License.pdf) 随应用保留。PDF 从官网单独取得，不是 ZIP 内置文件。MiSans 不适用项目通用 LICENSE，不得单独分发或再许可字体；软件「信息」页同时注明使用 MiSans，并提供本地完整许可入口。公开源码树/raw/fork 并未在协议中逐项列明，完整 App 源项目内嵌的定位及解释边界见上述说明；本项目不作法律担保。
+
+## 集成与验收边界
+
+默认 Allo + MiSans 由 `tokens.css`、`fonts.js` 及首屏 `theme-init.js` 共用语义接入；用户明确选择「跟随系统」与新默认是不同选项。等宽内容、品牌 π、KaTeX、Office/PDF/PPTX 原稿、外部网页及隔离凭据窗口不纳入 UI 字体替换。
+
+现有 SEA 与 App 打包路径分别递归收集/复制 `public/`，无需新增路由或依赖；这只是源码路径检查，不代替最终产物的字体字节、许可携带与实际渲染验收。本阶段未执行 after 全矩阵、产物重建或完整 canonical；完成情况以本轮验收记录为准。
