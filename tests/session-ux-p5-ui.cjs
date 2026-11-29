@@ -110,8 +110,14 @@ async function main() {
       usageButton.click();
       const pop = document.querySelector('#messageUsagePopover');
       assert.equal(pop.hidden, false);
-      assert.equal(pop.querySelectorAll('.usage-pop-response').length, 3, 'all three real responses stay reachable');
-      assert.ok([...pop.querySelectorAll('.usage-pop-model')].some(node => node.textContent === 'fixture-model-b'));
+      assert.equal(pop.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0,
+        'multiple real responses do not add per-response or model rows');
+      assert.equal(pop.querySelector('.usage-pop-total')?.textContent, '24', 'all three responses contribute to the cumulative total');
+      assert.equal(pop.querySelector('.usage-pop-value[data-kind="input"]')?.textContent, '15');
+      assert.equal(pop.querySelector('.usage-pop-value[data-kind="output"]')?.textContent, '9');
+      assert.deepEqual(['.usage-pop-hero', '.usage-pop-bar', '.usage-pop-breakdown']
+        .map(selector => pop.querySelectorAll(selector).length), [1, 1, 1],
+      'three model calls still render one fixed-shape turn summary');
       document.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     });
     check('preserves native nested reading anchors', () => {

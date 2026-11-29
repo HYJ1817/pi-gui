@@ -28,8 +28,8 @@ async function unit() {
   const usagePopup = () => d.querySelector('#messageUsagePopover');
   const openUsage = root => { root?.querySelector('.message-usage')?.click(); return usagePopup(); };
   const closeUsage = () => d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  const gridValue = (pop, kind) => pop?.querySelector('.usage-pop-grid')
-    ?.querySelector(`[data-kind="${kind}"]`)?.textContent || '';
+  const gridValue = (pop, kind) => pop?.querySelector(`.usage-pop-content [data-kind="${kind}"].usage-pop-value, .usage-pop-content [data-kind="${kind}"].usage-pop-total`)
+    ?.textContent || '';
   const usageValue = (root, kind) => { const pop = openUsage(root); const value = gridValue(pop, kind); closeUsage(); return value; };
   const usageState = () => all('.msg.assistant').map(node => {
     const button = node.querySelector('.message-usage');
@@ -46,19 +46,22 @@ async function unit() {
     w.rebuildFromMessages(data);
     check('message-specific usage exists for three known turns', () => equal(all('.message-usage').length, 3));
     check('each turn keeps its own input usage', () => {
-      equal(usageValue(all('.msg.assistant')[0], 'input'), '11 Token');
-      equal(usageValue(all('.msg.assistant')[1], 'input'), '29 Token');
+      equal(usageValue(all('.msg.assistant')[0], 'input'), '11');
+      equal(usageValue(all('.msg.assistant')[1], 'input'), '29');
     });
     check('missing usage stays absent despite global lastTurn', () => equal(all('.msg.assistant')[2].querySelector('.message-usage'), null));
     check('zero reasoning is distinct from unknown', () => {
       const pop = openUsage(all('.msg.assistant')[0]);
-      equal(gridValue(pop, 'reasoning'), '0 Token');
-      assert.ok(pop.textContent.includes('推理（含在输出中）'));
+      equal(gridValue(pop, 'reasoning'), '0');
+      assert.ok(pop.textContent.includes('其中推理'));
       closeUsage();
     });
-    check('all seven actual zero fields remain visible', () => {
+    check('zero values remain accurate without a zero-length chart legend', () => {
       const pop = openUsage(all('.msg.assistant')[3]);
-      equal(pop.querySelectorAll('.usage-pop-grid [data-kind]').length, 7);
+      equal(pop.querySelectorAll('.usage-pop-breakdown .usage-pop-value[data-kind]').length, 3);
+      equal(pop.querySelectorAll('.usage-pop-swatch').length, 3);
+      equal(pop.querySelectorAll('.usage-pop-segment').length, 0);
+      equal(gridValue(pop, 'totalTokens'), '0');
       closeUsage();
     });
     check('global or inferred time never enters usage', () => {
@@ -79,7 +82,7 @@ async function unit() {
     check('live authoritative body replaces streamed draft', () => equal(all('.msg.assistant')[0].querySelector('.msg-body').textContent, 'first'));
     w.rebuildFromMessages([question('bad'), assistant('bad', { input: '12', output: NaN, totalTokens: Infinity, reasoning: -1, cacheRead: null }), question('partial'), assistant('partial', { input: 4, output: 2 })]);
     check('malformed usage cannot create numeric metadata', () => equal(all('.msg.assistant')[0].querySelector('.message-usage'), null));
-    check('total is not invented by adding input/output', () => equal(usageValue(all('.msg.assistant')[1], 'totalTokens'), ''));
+    check('missing total stays absent instead of being inferred', () => equal(usageValue(all('.msg.assistant')[1], 'totalTokens'), ''));
     check('empty and malformed usage payloads create no entry', () => {
       equal(normalizeUsage({}), null);
       equal(normalizeUsage([]), null);
@@ -96,7 +99,7 @@ async function unit() {
     check('live tool-only final removes shell even with usage and streamed draft', () => equal(all('.msg.assistant').length, 0));
     w.rebuildFromMessages([question('tool-only'), { role: 'assistant', content: [call('only-tool')], usage: { input: 100, output: 0 } }, result('only-tool'),
       question('thinking-only'), { role: 'assistant', content: [{ type: 'thinking', thinking: 'provided thinking' }], usage: { output: 1 } }]);
-    check('thinking-only message keeps actual usage', () => equal(usageValue(one('.msg.assistant'), 'output'), '1 Token'));
+    check('thinking-only message keeps actual usage', () => equal(usageValue(one('.msg.assistant'), 'output'), '1'));
     check('single tool has no duplicate batch title', () => { equal(one('.tl-group-head').hidden, true); equal(one('.tl-group-head').textContent, ''); equal(one('.tl-list').hidden, false); });
     reset();
     w.onMessageStart({ message: { role: 'assistant' } });
@@ -164,12 +167,12 @@ async function unit() {
     w.onMessageStart({ message: { role: 'assistant' } });
     w.onMessageEnd({ message: { role: 'assistant', content: [], stopReason: 'aborted', usage: { input: 0 } } });
     w.onSettled();
-    check('owned cancellation remains neutral with real usage', () => { assert.match(one('.msg-note').textContent, /已由用户取消/); equal(one('.msg-err'), null); equal(usageValue(one('.msg.assistant'), 'input'), '0 Token'); });
+    check('owned cancellation remains neutral with real usage', () => { assert.match(one('.msg-note').textContent, /已由用户取消/); equal(one('.msg-err'), null); equal(usageValue(one('.msg.assistant'), 'input'), '0'); });
     reset(); w.S.stopOwnedTurn = false;
     w.rebuildFromMessages([question('cancelled'), { role: 'assistant', content: [], stopReason: 'aborted', errorMessage: 'provider cancelled' }]);
     check('unowned cancellation with error stays visible as error', () => assert.ok(one('.msg-err')));
     w.rebuildFromMessages([question('safe error'), { role: 'assistant', content: [], stopReason: 'error', errorMessage: '<img src=x onerror="evil()">', usage: { input: 0 } }]);
-    check('error message preserves real zero usage and safe text', () => { assert.ok(one('.msg-err')); equal(usageValue(one('.msg.assistant'), 'input'), '0 Token'); equal(one('.msg-err img'), null); });
+    check('error message preserves real zero usage and safe text', () => { assert.ok(one('.msg-err')); equal(usageValue(one('.msg.assistant'), 'input'), '0'); equal(one('.msg-err img'), null); });
     w.dropTrailingError();
     check('retry removes error-only shell even with sibling metadata', () => equal(all('.msg.assistant').length, 0));
     const evil = '<img src=x onerror="evil()"><script>evil()</script>';
@@ -257,7 +260,7 @@ async function electron() {
       await read(`(async()=>{const m=await import('/messages.js');m.rebuildFromMessages(${JSON.stringify(fixture)});return true})()`);
       check(await read(`document.documentElement.dataset.theme===${JSON.stringify(theme)}`), theme + ' actual theme');
       check(await read(`document.querySelectorAll('#stream .message-usage').length===1`), theme + ' one turn usage entry in real renderer');
-      check(await read(`(async()=>{const pop=document.querySelector('#messageUsagePopover');document.querySelector('#stream .message-usage')?.click();const ok=!pop.hidden&&!!pop.querySelector('.usage-pop-grid')&&pop.textContent.includes('输入');(await import('/ui/usage-popover.js')).closeUsagePopover();return ok})()`), theme + ' usage popover reads real fields');
+      check(await read(`(async()=>{document.querySelector('#stream .message-usage')?.click();const pop=document.querySelector('#messageUsagePopover');const ok=!pop.hidden&&!!pop.querySelector('.usage-pop-breakdown')&&!!pop.querySelector('.usage-pop-bar')&&pop.textContent.includes('输入');(await import('/ui/usage-popover.js')).closeUsagePopover();return ok})()`), theme + ' usage popover reads real fields');
       check(await read(`document.querySelector('.ui2-tool-summary').tagName==='BUTTON'`), theme + ' native summary button');
       for (const width of [700, 900, 1200, 1536]) {
         win.setContentSize(width, 900); await sleep(150);

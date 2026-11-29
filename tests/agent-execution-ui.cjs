@@ -994,9 +994,14 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     && !/\.message-actions\{[^}]*(?:margin-top|top):\s*-/s.test(baseCss));
   ok('用量弹层固定定位、内部滚动，打开不改变消息高度',
     /\.ui-usage-pop\s*\{[^}]*position:\s*fixed[^}]*max-block-size:[^}]*overflow:\s*auto/s.test(baseCss));
-  ok('用量字段等宽数字并保留逐响应分区',
-    /\.usage-pop-grid\s*\{[^}]*grid-template-columns:[^}]*font-variant-numeric:\s*tabular-nums/s.test(baseCss)
-    && /\.usage-pop-response\s*\{[^}]*border-block-start/s.test(baseCss));
+  ok('用量字段两列等宽数字，标题与耗时两端对齐',
+    /\.usage-pop-breakdown,\.usage-pop-extras\s*\{[^}]*grid-template-columns:[^}]*font-variant-numeric:\s*tabular-nums/s.test(baseCss)
+    && /\.usage-pop-value\s*\{[^}]*text-align:\s*end[^}]*font-variant-numeric:\s*tabular-nums/s.test(baseCss)
+    && /\.usage-pop-head\s*\{[^}]*justify-content:\s*space-between/s.test(baseCss)
+    && /\.usage-pop-total\s*\{[^}]*font-variant-numeric:\s*tabular-nums/s.test(baseCss));
+  ok('比例条极小非零区段可收缩且至少 2px，不用边框或轨道背景',
+    /\.usage-pop-segment\s*\{[^}]*flex:\s*0 1 auto[^}]*min-inline-size:\s*2px/s.test(baseCss)
+    && !/\.usage-pop-bar\s*\{[^}]*(?:background|border\s*:)/s.test(baseCss));
   ok('折叠头图标/箭头固定，标题与摘要按主次分配', /\.conversation-work-icon,[\s\S]*?flex:\s*0 0 24px/.test(css)
     && /\.conversation-work-chevron,[\s\S]*?flex:\s*0 0 16px/.test(css)
     && /\.conversation-work-title,\s*\.execution-activity-group > \.execution-head > \.execution-head-title \{\s*flex:\s*1 1 auto/.test(css));

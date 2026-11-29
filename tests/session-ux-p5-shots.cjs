@@ -549,7 +549,7 @@ async function seedGreetingCase() {
   const bar = messageActions(body.textContent, {
     onRegenerate: () => {},
     usage: [{ usage: { input: 12, output: 9, totalTokens: 21 } }],
-    usageOptions: { label: '本条助手消息用量' },
+    usageOptions: { label: '本轮用量' },
   });
   answer.append(body, bar);
   thread.append(user, answer);
@@ -985,7 +985,11 @@ async function main() {
         left: r.left, top: r.top, right: r.right, bottom: r.bottom, width: r.width, height: r.height,
         viewportWidth: innerWidth, viewportHeight: innerHeight, composerTop: c ? c.top : null,
         text: el.textContent, values: [...el.querySelectorAll('.usage-pop-value')].map(n => n.textContent),
-        sections: el.querySelectorAll('.usage-pop-response').length,
+        total: el.querySelector('.usage-pop-total')?.textContent || '',
+        time: el.querySelector('.usage-pop-time')?.textContent || '',
+        bars: el.querySelectorAll('.usage-pop-bar').length,
+        breakdowns: el.querySelectorAll('.usage-pop-breakdown').length,
+        sections: el.querySelectorAll('.usage-pop-content > section').length,
         expanded: bar.querySelector('.message-usage').getAttribute('aria-expanded'),
         tooltipHidden: !document.querySelector('.ui-tooltip') || document.querySelector('.ui-tooltip').hidden,
         bodyBottom: body.getBoundingClientRect().bottom, barTop: bar.getBoundingClientRect().top,
@@ -1010,14 +1014,15 @@ async function main() {
       assert.equal(pop[key], expected, 'opening the popover changed layout at ' + key + ': ' + JSON.stringify(pop));
     }
     assert.match(pop.text, /本轮用量/);
-    assert.match(pop.text, /Token 1,880/);
-    assert.match(pop.text, /耗时 3\.2 秒/);
-    assert.match(pop.text, /模型 fixture-model/);
-    assert.match(pop.text, /推理（含在输出中）/);
+    assert.equal(pop.total, '1,880');
+    assert.equal(pop.time, '3.2 秒');
+    assert.doesNotMatch(pop.text, /fixture-model|模型|响应/);
+    assert.match(pop.text, /其中推理/);
     assert.match(pop.text, /预估成本/);
-    assert.deepEqual(pop.values, ['1,540 Token', '220 Token', '64 Token', '32 Token',
-      '120 Token', '1,880 Token', '0.0123']);
-    assert.equal(pop.sections, 0, 'one response should not be split into sections');
+    assert.deepEqual(pop.values, ['1,540', '220', '64', '32', '120', '0.0123']);
+    assert.equal(pop.bars, 1, 'turn usage has exactly one stacked bar');
+    assert.equal(pop.breakdowns, 1, 'turn usage has exactly one breakdown');
+    assert.equal(pop.sections, 0, 'turn usage has no per-response sections');
     assert.doesNotMatch(pop.text, /流式中/);
     await shot('usage-popover-dark');
 
@@ -1142,14 +1147,17 @@ async function main() {
       const r = el.getBoundingClientRect();
       const composer = document.querySelector('#chatComposer');
       return { hidden: el.hidden, text: el.textContent, left: r.left, top: r.top, right: r.right, bottom: r.bottom,
+        total: el.querySelector('.usage-pop-total')?.textContent || '',
+        input: el.querySelector('.usage-pop-value[data-kind="input"]')?.textContent || '',
+        output: el.querySelector('.usage-pop-value[data-kind="output"]')?.textContent || '',
         viewportWidth: innerWidth, viewportHeight: innerHeight,
         composerTop: composer && composer.getClientRects().length ? composer.getBoundingClientRect().top : null,
         scrollTop: stream.scrollTop };
     })()`);
     assert.equal(greetPop.hidden, false, 'greeting usage entry did not open its popover');
-    assert.match(greetPop.text, /Token 21/);
-    assert.match(greetPop.text, /输入\s*12 Token/);
-    assert.match(greetPop.text, /输出\s*9 Token/);
+    assert.equal(greetPop.total, '21');
+    assert.equal(greetPop.input, '12');
+    assert.equal(greetPop.output, '9');
     assert.ok(greetPop.left >= 7.5 && greetPop.top >= 7.5
       && greetPop.right <= greetPop.viewportWidth - 7.5 && greetPop.bottom <= greetPop.viewportHeight - 7.5,
     'greeting popover left the viewport: ' + JSON.stringify(greetPop));
@@ -1189,10 +1197,11 @@ async function main() {
       const stream = document.querySelector('#stream');
       const answers = [...document.querySelectorAll('#stream .msg.assistant')];
       return { hidden: el.hidden, text: el.textContent,
+        total: el.querySelector('.usage-pop-total')?.textContent || '',
         heights: answers.map(answer => answer.offsetHeight), scrollTop: stream.scrollTop }; })()`);
     assert.equal(firstPop.hidden, false);
-    assert.match(firstPop.text, /Token 15/);
-    assert.doesNotMatch(firstPop.text, /Token 27/);
+    assert.equal(firstPop.total, '15');
+    assert.notEqual(firstPop.total, '27');
     assert.deepEqual(firstPop.heights, multi.messageHeights, 'opening turn-one usage moved a message');
     assert.equal(firstPop.scrollTop, multi.scrollTop, 'opening turn-one usage moved the scroll');
     await shot('multi-turn-usage-popover-dark');
@@ -1201,10 +1210,11 @@ async function main() {
     await hover('#multi-answer-2 .message-usage');
     await click('#multi-answer-2 .message-usage');
     const secondPop = await evaluate(`(() => { const el = document.querySelector('#messageUsagePopover');
-      return { hidden: el.hidden, text: el.textContent }; })()`);
+      return { hidden: el.hidden, text: el.textContent,
+        total: el.querySelector('.usage-pop-total')?.textContent || '' }; })()`);
     assert.equal(secondPop.hidden, false);
-    assert.match(secondPop.text, /Token 27/);
-    assert.doesNotMatch(secondPop.text, /Token 15/);
+    assert.equal(secondPop.total, '27');
+    assert.notEqual(secondPop.total, '15');
     assert.equal(await evaluate('document.querySelectorAll("#stream .message-usage").length'), 2,
       'opening usage created a duplicate entry');
     await key('Escape', 'Escape', 27);

@@ -4531,8 +4531,12 @@ body.rp-resizing{cursor:col-resize;user-select:none}
 }
 .ui-tooltip[hidden]{display:none}
 
-/* 用量浮层：只承载真实 Pi 字段；固定定位，开关不改变消息高度或滚动位置。 */
+/* 用量浮层：仅显示整轮汇总；固定定位，开关不改变消息高度或滚动位置。 */
 .ui-usage-pop {
+  --usage-input: var(--ds-usage-input);
+  --usage-output: var(--ds-usage-output);
+  --usage-cache-read: var(--ds-usage-cache-read);
+  --usage-cache-write: var(--ds-usage-cache-write);
   position:fixed;
   z-index:79;
   inline-size:min(340px,calc(100vw - 16px));
@@ -4554,35 +4558,88 @@ body.rp-resizing{cursor:col-resize;user-select:none}
   align-items:baseline;
   justify-content:space-between;
   gap:12px;
-  margin-block-end:6px;
   color:var(--ds-text-secondary);
+  font-size:var(--text-md);
+  font-weight:var(--font-weight-medium);
 }
-.usage-pop-total { color:var(--ds-text-primary); font-size:var(--text-sm); font-weight:500; font-variant-numeric:tabular-nums; }
-.usage-pop-meta { margin-block:2px 6px; color:var(--ds-text-muted); font-variant-numeric:tabular-nums; }
-.usage-pop-grid {
-  display:grid;
-  grid-template-columns:minmax(0,1fr) auto;
-  gap:3px 16px;
+.usage-pop-head > :first-child { min-inline-size:0; }
+.usage-pop-note {
+  margin-block-start:var(--ui-space-2);
+  color:var(--ds-text-secondary);
+  font-size:var(--text-sm);
+  line-height:var(--leading-normal);
+}
+.usage-pop-time {
+  flex:none;
+  color:var(--ds-text-muted);
+  font-size:var(--text-sm);
   font-variant-numeric:tabular-nums;
 }
-.usage-pop-term { color:var(--ds-text-secondary); min-inline-size:0; }
-.usage-pop-value { color:var(--ds-text-primary); font-weight:400; text-align:end; }
-.usage-pop-note { margin-block-start:6px; color:var(--ds-text-muted); }
-.usage-pop-response {
-  margin-block-start:8px;
-  padding-block-start:8px;
-  border-block-start:1px solid var(--ds-border-subtle);
-}
-.usage-pop-section-title {
+.usage-pop-hero {
   display:flex;
   align-items:baseline;
-  justify-content:space-between;
-  gap:12px;
-  margin-block-end:4px;
+  gap:8px;
+  min-inline-size:0;
+  margin-block-start:8px;
+}
+.usage-pop-total {
+  min-inline-size:0;
+  color:var(--ds-text-primary);
+  font-size:calc(var(--text-xl) * 2);
+  font-weight:var(--font-weight-semibold);
+  font-variant-numeric:tabular-nums;
+  line-height:1;
+  overflow-wrap:anywhere;
+}
+.usage-pop-unit {
+  flex:none;
+  color:var(--ds-text-secondary);
+  font-size:var(--text-md);
+  font-weight:var(--font-weight-medium);
+}
+.usage-pop-bar {
+  display:flex;
+  inline-size:100%;
+  block-size:6px;
+  margin-block:12px 10px;
+  overflow:hidden;
+  border-radius:var(--radius-full);
+}
+.usage-pop-segment { flex:0 1 auto; min-inline-size:2px; block-size:100%; }
+.usage-pop-segment[data-kind="input"],.usage-pop-swatch[data-kind="input"] { background:var(--usage-input); }
+.usage-pop-segment[data-kind="output"],.usage-pop-swatch[data-kind="output"] { background:var(--usage-output); }
+.usage-pop-segment[data-kind="cacheRead"],.usage-pop-swatch[data-kind="cacheRead"] { background:var(--usage-cache-read); }
+.usage-pop-segment[data-kind="cacheWrite"],.usage-pop-swatch[data-kind="cacheWrite"] { background:var(--usage-cache-write); }
+.usage-pop-breakdown,.usage-pop-extras {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) auto;
+  gap:7px 16px;
+  font-variant-numeric:tabular-nums;
+}
+.usage-pop-term {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  min-inline-size:0;
   color:var(--ds-text-secondary);
 }
-.usage-pop-model { min-inline-size:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--ds-text-muted); }
-.usage-pop-model-line { overflow-wrap:anywhere; }
+.usage-pop-token-term > span:last-child { min-inline-size:0; }
+.usage-pop-swatch {
+  flex:none;
+  inline-size:8px;
+  block-size:8px;
+  border-radius:var(--radius-full);
+}
+.usage-pop-value {
+  color:var(--ds-text-primary);
+  font-weight:var(--font-weight-medium);
+  text-align:end;
+  font-variant-numeric:tabular-nums;
+}
+.usage-pop-extras {
+  margin-block-start:8px;
+  color:var(--ds-text-secondary);
+}
 @media (prefers-reduced-motion:reduce){ .ui-tooltip,.ui-usage-pop{scroll-behavior:auto} }
 
 /* 中间进展与最终回答使用同一阅读字号（T3 text-sm）；层级靠次级颜色而非缩小字号，

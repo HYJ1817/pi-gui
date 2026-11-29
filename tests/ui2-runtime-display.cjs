@@ -77,11 +77,15 @@ const { JSDOM } = require('jsdom');
   const closeUsage = () => document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   const usageSnapshot = () => {
     const button = usageButton();
-    if (!button) return '';
+    if (!button) return { text: '', total: null, values: {} };
     button.click();
-    const text = document.querySelector('#messageUsagePopover')?.textContent || '';
+    const pop = document.querySelector('#messageUsagePopover');
+    const snapshot = { text: pop?.textContent || '',
+      total: pop?.querySelector('.usage-pop-total')?.textContent ?? null,
+      values: Object.fromEntries([...(pop?.querySelectorAll('.usage-pop-value') || [])]
+        .map(node => [node.dataset.kind, node.textContent])) };
     closeUsage();
-    return text;
+    return snapshot;
   };
   const toolRows = () => [...host.querySelectorAll('.ui2-runtime-tool')];
   /* 正文现在只是执行时间线里的一种 block；整只 output 的 textContent 还包含
@@ -148,22 +152,26 @@ const { JSDOM } = require('jsdom');
   frame('A', 6, { type: 'message_update', usage: { input: 10, output: 2, cost: { total: 0.001 } },
     assistantMessageEvent: { type: 'text_delta', delta: '!' } });
   await tick();
-  ok('流式 usage 显示，并标注仍在累计', Boolean(usageButton())
-    && /输入\s*10 Token/.test(usageSnapshot()) && usageSnapshot().includes('流式中'));
+  ok('流式 usage 只显示当前真实分项，不虚构总量', (() => {
+    const snapshot = usageSnapshot();
+    return Boolean(usageButton()) && snapshot.values.input === '10'
+      && snapshot.values.output === '2' && snapshot.values.cost === '0.0010' && snapshot.total === null;
+  })());
   ok('usage 文案不含货币符号与凭据', (() => {
-    const text = usageSnapshot();
+    const text = usageSnapshot().text;
     return !text.includes('$') && !/apiKey|token=/i.test(text);
   })());
   frame('A', 7, { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'thinking', thinking: '权威思考' }, { type: 'text', text: '权威正文' }],
     usage: { input: 100, output: 20, totalTokens: 120, cost: { total: 0.0025 } } } });
   await tick();
   ok('message_end 的 thinking 是权威值（覆盖流式累积）', thinkingBlock().querySelector('.ui2-runtime-thinking-body').textContent === '权威思考');
-  ok('message_end 的 usage 是终值（不再标「仍在累计」）', (() => {
-    const text = usageSnapshot();
-    return /输入\s*100 Token/.test(text) && /总计\s*120 Token/.test(text) && !text.includes('流式中');
+  ok('message_end 的真实 usage 覆盖流式值，不再显示累计提示', (() => {
+    const snapshot = usageSnapshot();
+    return snapshot.values.input === '100' && snapshot.values.output === '20'
+      && snapshot.total === '120' && snapshot.values.cost === '0.0025' && !snapshot.text.includes('流式中');
   })());
   ok('usage 缺的字段不出现（没有缓存/推理这一轮）', (() => {
-    const text = usageSnapshot();
+    const text = usageSnapshot().text;
     return !text.includes('缓存') && !text.includes('推理');
   })());
 
@@ -208,7 +216,7 @@ const { JSDOM } = require('jsdom');
   ok('关闭后正文与工具与 store 保持一致（store 保留，视图也保留）',
     assistantText() === lastAssistant.text && toolRows().length === closedRecord.tools.length);
   ok('关闭后 thinking 与 usage 同样保留（与 store 的保留语义一致）',
-    thinkingBlock().hidden === false && Boolean(usageButton()) && /输入\s*100 Token/.test(usageSnapshot()));
+    thinkingBlock().hidden === false && Boolean(usageButton()) && usageSnapshot().values.input === '100');
   ok('关闭后审批被清掉（store 关掉时清 approvals）', host.querySelectorAll('.rtc-approval').length === 0);
 
   observeRuntimeFrame({ type: 'runtime_state', owner: owner('A', 'two'), item: { ...item('A'), owner: owner('A', 'two'), revision: 99, activity: 'idle' } });
@@ -340,7 +348,7 @@ const { JSDOM } = require('jsdom');
   frame('G', 3, { type: 'message_update', usage: { output: 7 }, assistantMessageEvent: { type: 'text_delta', delta: '' } });
   await tick();
   ok('快照之前：G 有自己的 thinking 与 usage', thinkingBlock().hidden === false
-    && Boolean(usageButton()) && /输出\s*7 Token/.test(usageSnapshot()));
+    && Boolean(usageButton()) && usageSnapshot().values.output === '7');
   /* seedRuntimeSnapshot **不带帧**（runtime-state.js:25 的 broadcast() 无参）。这条路径
    * 在真机上就是「刷新会话列表」——owner 可能已经换代，投影必须自己核对。 */
   seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ ...item('G'), owner: owner('G', 'snapshot-two'), revision: 500 }] });

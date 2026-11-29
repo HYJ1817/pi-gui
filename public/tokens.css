@@ -169,6 +169,12 @@
   --ds-chart-5: #d55181;
   --ds-chart-6: #008300;
 
+  /* 仅用于本轮用量浮层的分项/比例条；已按 OKLab 相邻 CVD 与表面对比度校验。 */
+  --ds-usage-input: #6697d2;
+  --ds-usage-output: #845ccc;
+  --ds-usage-cache-read: #1baf7a;
+  --ds-usage-cache-write: #c98500;
+
   /* Badges */
   --ds-badge-neutral-bg: color-mix(in oklab, var(--gray-0) 8%, transparent);
   --ds-badge-neutral-border: color-mix(in oklab, var(--gray-0) 12%, transparent);
@@ -482,6 +488,12 @@
   --ds-chart-4: #eda100;
   --ds-chart-5: #e87ba4;
   --ds-chart-6: #008300;
+
+  /* 仅用于本轮用量浮层的分项/比例条；已按 OKLab 相邻 CVD 与表面对比度校验。 */
+  --ds-usage-input: #7cb1f3;
+  --ds-usage-output: #b06cf0;
+  --ds-usage-cache-read: #47b18d;
+  --ds-usage-cache-write: #c98500;
 
   /* Badges (Light) */
   --ds-badge-neutral-bg: color-mix(in oklab, #1a1c1f 6%, transparent);
