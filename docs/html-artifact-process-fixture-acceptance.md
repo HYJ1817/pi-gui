@@ -82,7 +82,7 @@
 
 ### 本轮定向证据
 
-证据范围为基线加 `server/html-artifact-lock.js`、`server/html-artifact-store.js`、`tests/html-artifact-lock.cjs`、`tests/html-artifact-process.cjs` 和 `tests/fixtures/html-artifact-fake-pi.cjs` 的本轮 diff；报告本身无产品行为变化。产品修复与锁回归提交为 `3911acdce1520d2a4eca4f28cbcc6fecc4dcb20e`；夹具与本节记录的交付提交可用 `git log -1 --format=%H -- docs/html-artifact-process-fixture-acceptance.md` 定位。提交操作未改变已验证的产品代码，不计作重新运行测试。风险为高：涉及存储锁的异步获取边界。
+证据范围为基线加 `server/html-artifact-lock.js`、`server/html-artifact-store.js`、`tests/html-artifact-lock.cjs`、`tests/html-artifact-process.cjs` 和 `tests/fixtures/html-artifact-fake-pi.cjs` 的本轮 diff；报告本身无产品行为变化。产品修复与锁回归提交为 `3911acdce1520d2a4eca4f28cbcc6fecc4dcb20e`；夹具与本节记录的交付提交为 `97d66dc6b91c759748c41db60a37aa6a23b4405c`。提交操作未改变已验证的产品代码，不计作重新运行测试。风险为高：涉及存储锁的异步获取边界。
 
 | 命令 / 场景 | 实测结果 |
 | --- | --- |
@@ -105,3 +105,13 @@
 - 未运行完整 `npm test`，没有新一轮真实 Pi/模型、Electron UI 或安装升级验收；本轮不是 UI 变更。当前工作区未获新的完整 canonical 或 GitHub 证明。
 - 用户于 2026-11-28 明确授权“合并吧”：本节按产品修复与测试诊断两个回滚边界提交，并直接快进推送 `main`；不另建 PR、不手动重跑远程 CI、不发版。新 main push 自动触发的 CI 结果仍待验证，不提前宣称 CI 恢复。
 - 回滚边界：先回退本节夹具与记录的交付提交，再回退 `3911acdce1520d2a4eca4f28cbcc6fecc4dcb20e`，然后重建；不需要回滚此前 `c74e115f`、`08c8a6cd` 两次修复，也没有用户数据迁移。保留共享工作区原有未跟踪文件。
+
+## v3 写锁与 P2 兼容性（2026-11-29）
+
+在 `5b4f38b0010bbf37670539cce2bc9b653ed698de` 的原进程夹具上，将 Windows 测试进程限制在单核，并运行 4 个有时限的 CPU worker。Named Pipe 已成功监听，真实 PowerShell 子进程超过 5000 ms 预算，在 5528 ms 回报终止。身份结果为 `unknown/query_failed`，Store 返回 `html_artifact_storage_busy`，Bridge 映射为 `html_store_unavailable`。此时 `wx` 打开次数为零。相同负载下，旧夹具结果为 3 通过 / 6 失败；只换新实现后为 9/9，记录到 9 次内核门闩、9 次独占文件打开和零次身份查询。前三次历史 CI 只记录了映射后的错误；更早的 run `46050012448`（attempt 2）先停在 prompt admission 409，不能归为同一底因。
+
+P1 只用 `wx` 文件锁排斥其他写者；P2 在其外加了按物理目录标识的内核门闩，并在首次获取时查询自身的创建身份。v3 保留队列、门闩和 `wx`，只在恢复残留锁时查询进程；新锁只保存版本、门闩摘要、PID 和本次随机数。快照格式、ID、配额、临时目录验证与原子 rename 均未改。[T3 固定版本的发布与取消路径](https://github.com/pingdotgg/t3code/blob/f98130d9b5518d36d789b0c718ba7e96a55c4397/apps/server/src/htmlRender/HtmlRender.ts#L569-L627)按线程和新 UUID 写独立附件，出错或中断时清理本次文件与引用；浏览器信号量不是存储锁。其[派生线程附件保留规则](https://github.com/pingdotgg/t3code/blob/f98130d9b5518d36d789b0c718ba7e96a55c4397/apps/server/src/orchestration-v2/ProjectionStore.ts#L6980-L7085)不能替代本项目的跨进程配额和不可变发布约束。
+
+启动或离线恢复须持有同一门闩，并在查询后复核物理目录、锁文件身份及完整字节。v2 仍可用原有创建身份识别 PID 复用。v3 还要求门闩摘要匹配、系统明确报告 PID 已不存在。PID 被复用时须等当前占用者退出。查询受拒、超时或锁损坏时保留原件。降级前如有残留 v3 锁，应先用新版执行 `recover-lock`，旧版会拒绝未知版本。恢复锁本身不会删除正式快照或清理未提交的临时目录。
+
+本轮 Windows / Node 24.22.1 定向：`node tests/html-artifact-<套件>.cjs` 的 process **9/9**、lock **42/42**（327 条断言）、store **135/135**（542 条断言，另 3 个符号链接权限 skip）、backend **39/39**、maintenance **35/35**（274 条断言）。maintenance 首次与其他套件并跑时 CLI plan 退出 1 而非 0，独立重跑通过；首错未归因。未改 process 断言或 canonical 清单。独立功能与故障审查未发现阻断项；未运行本地全量 `npm test` 或真 Pi/模型。`npm run build:app -- --rebuild` 离线成功，构建与打包后端同为 4,027,163 字节，SHA-256 `3f640dda4d83a67c456d85b26f97327d2ecdb0306c96776d2be154775c97297f`。完整验证以本次 PR CI 为准。

@@ -1,12 +1,11 @@
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import processIdentity from '../lib/process-identity.cjs';
 
 const busy = () => { throw Object.assign(Error('html_artifact_storage_busy'), { code: 'html_artifact_storage_busy' }); };
 const record = value => value && typeof value === 'object' && !Array.isArray(value);
-let self = null;
 
 function validIdentity(value) {
   if (typeof value !== 'string' || value.length > 2048) return false;
@@ -34,11 +33,11 @@ function windowsIdentity(value) {
 // Windows reuses the reviewed creation-time/image probe. Linux adds boot ID and
 // /proc start ticks; unsupported/denied probes remain unknown (including ESRCH
 // from a failed query, unless the OS explicitly reported a missing process).
-export function queryHtmlArtifactProcess(pid) {
+export async function queryHtmlArtifactProcess(pid) {
   if (!Number.isSafeInteger(pid) || pid < 1) return { state: 'unknown' };
   if (process.platform === 'win32') {
     try {
-      return windowsIdentity(processIdentity.queryProcessIdentitySync(pid));
+      return windowsIdentity(await processIdentity.queryProcessIdentity(pid));
     } catch { return { state: 'unknown' }; }
   }
   if (process.platform === 'linux') {
@@ -55,33 +54,22 @@ export function queryHtmlArtifactProcess(pid) {
   return { state: 'unknown' };
 }
 
-export async function htmlArtifactLockOwner(query = queryHtmlArtifactProcess) {
-  if (!self || query !== queryHtmlArtifactProcess) {
-    let value;
-    try {
-      // A live process cannot reuse its OWN PID while awaiting this read. Use
-      // the existing bounded async query, not the 2.5 s synchronous quit probe:
-      // cold PowerShell startup must not block RPC/HTTP or need a quit budget.
-      value = query === queryHtmlArtifactProcess && process.platform === 'win32'
-        ? windowsIdentity(await processIdentity.queryProcessIdentity(process.pid))
-        : await query(process.pid);
-    } catch { busy(); }
-    if (value?.state !== 'found' || !validIdentity(value.identity)) busy();
-    const owner = { version: 2, pid: process.pid, processIdentity: value.identity, nonce: randomUUID() };
-    if (query !== queryHtmlArtifactProcess) return owner;
-    self = owner;
-  }
-  return { ...self, nonce: randomUUID() };
-}
-
-export function htmlArtifactOwnerDead(owner, query = queryHtmlArtifactProcess) {
-  if (!record(owner) || Object.keys(owner).sort().join(',') !== 'nonce,pid,processIdentity,version'
-    || owner.version !== 2 || !Number.isSafeInteger(owner.pid) || owner.pid < 1
-    || !validIdentity(owner.processIdentity)
+// Called only inside recovery, under the same physical-root gate as the writer.
+export async function recoverableHtmlArtifactLock(owner, gateKey, query = queryHtmlArtifactProcess) {
+  if (!record(owner) || !Number.isSafeInteger(owner.pid) || owner.pid < 1
     || typeof owner.nonce !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(owner.nonce)) return false;
+  const keys = Object.keys(owner).sort().join(',');
+  if (owner.version === 2) {
+    if (keys !== 'nonce,pid,processIdentity,version' || !validIdentity(owner.processIdentity)) return false;
+  } else if (owner.version !== 3 || keys !== 'gate,nonce,pid,version' || owner.gate !== gateKey) {
+    return false;
+  }
   try {
-    const current = query(owner.pid);
-    return current?.state === 'gone' || current?.state === 'found'
+    const current = await query(owner.pid);
+    // V3 records identify the writer's kernel gate, not its process birth.
+    // Possession of that gate proves the critical section has ended. Also
+    // veto recovery while the PID is occupied (even reused) or indeterminate.
+    return current?.state === 'gone' || owner.version === 2 && current?.state === 'found'
       && validIdentity(current.identity) && current.identity !== owner.processIdentity;
   } catch { return false; }
 }
@@ -113,9 +101,10 @@ export async function acquireHtmlArtifactGate(root) {
   } catch { server.close(); busy(); }
   server.unref();
   let closed = false;
-  return async () => {
+  async function release() {
     if (closed) return;
     closed = true;
     await new Promise(resolve => server.close(resolve));
-  };
+  }
+  return { key, release };
 }

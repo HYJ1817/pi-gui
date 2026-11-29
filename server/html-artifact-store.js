@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { canonicalPath } from '../lib/safe-path.js';
-import { acquireHtmlArtifactGate, htmlArtifactLockOwner, htmlArtifactOwnerDead, queryHtmlArtifactProcess } from './html-artifact-lock.js';
+import { acquireHtmlArtifactGate, recoverableHtmlArtifactLock } from './html-artifact-lock.js';
 import {
   HTML_ARTIFACT_VERSION, HTML_ARTIFACT_MAX_BYTES, normalizeHtmlArtifactHeight,
   isHtmlArtifactId, projectHtmlArtifactReference,
@@ -37,15 +37,15 @@ const record = value => value !== null && typeof value === 'object' && !Array.is
  * Publish/read use bounded synchronous IO. Collection additionally holds the
  * exclusive wx lock across its awaited reference scan AND synchronous commit,
  * excluding other store calls and backend processes. Native reference writers
- * require separate caller admission. An abandoned v2 lock is recovered only
- * with a shared kernel gate and OS creation-identity proof its owner is dead.
+ * require separate caller admission. Recovery requires the kernel gate and a
+ * validated record. V2 compares process birth identity. V3 binds to the gate
+ * and refuses recovery while the recorded PID is occupied or unknown.
  * Only the creating Store can retry its own unconfirmed release, using its
  * in-memory inode + exact owner bytes under the same gate. Legacy/torn/unknown
  * locks stay blocked; there is no force-unlock override.
  * Node path checks are not an OS sandbox against a same-user malicious process,
  * nor does file fsync promise power-loss durability of directory metadata. */
-export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpoint = () => {},
-  queryProcess = queryHtmlArtifactProcess } = {}) {
+export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpoint = () => {}, queryProcess } = {}) {
   if (typeof dataDir !== 'string' || !dataDir || !record(limits)
     || Object.keys(limits).some(key => !Object.hasOwn(HTML_ARTIFACT_STORE_LIMITS, key))) fail('html_artifact_invalid');
   const quota = { ...HTML_ARTIFACT_STORE_LIMITS, ...limits };
@@ -201,7 +201,7 @@ export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpo
     }
   }
   async function acquireLock(create, recovery = false) {
-    let fd, expected, bytes, releaseGate, verified = false;
+    let fd, expected, bytes, gate, verified = false;
     const file = path.join(root, '.writer.lock');
     const release = async () => {
       let failure;
@@ -227,14 +227,13 @@ export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpo
         }
       } finally {
         // Unlink/identity/close failure must never strand the kernel gate.
-        const gate = releaseGate; releaseGate = undefined;
-        try { await gate?.(); } catch { failure ||= 'html_artifact_storage_failed'; }
+        try { await gate?.release(); } catch { failure ||= 'html_artifact_storage_failed'; }
       }
       if (failure) fail(failure);
     };
     try {
       if (!guard(create)) return { exists: false, release };
-      releaseGate = await acquireHtmlArtifactGate(root);
+      gate = await acquireHtmlArtifactGate(root);
       guard();
       // One attempt per call; persistent denial remains release_failed, not busy.
       // Other Stores (even in this PID) still require dead-owner recovery below.
@@ -246,16 +245,15 @@ export function createHtmlArtifactStore({ dataDir, limits = {}, io = fs, checkpo
         const before = readBytes(root, '.writer.lock', 4096);
         let owner;
         try { owner = JSON.parse(utf8(before.bytes)); } catch { fail('html_artifact_storage_busy'); }
-        if (!htmlArtifactOwnerDead(owner, queryProcess)) fail('html_artifact_storage_busy');
+        if (!await recoverableHtmlArtifactLock(owner, gate.key, queryProcess)) fail('html_artifact_storage_busy');
         checkpoint('recovery-proven');
+        guard(); // The OS query yielded while the gate still named the original directory.
         const after = readBytes(root, '.writer.lock', 4096);
         if (identity(before.stat) !== identity(after.stat) || !before.bytes.equals(after.bytes)) fail('html_artifact_storage_unsafe');
         ownedUnlink(file, identity(after.stat));
       }
-      bytes = encode(await htmlArtifactLockOwner(queryProcess));
-      // Self-identity now yields. Revalidate the physical root/ancestors under
-      // the held kernel gate before creating anything at its pathname.
-      guard();
+      // The wx marker also excludes P1 writers that do not acquire the gate.
+      bytes = encode({ version: 3, gate: gate.key, pid: process.pid, nonce: randomUUID() });
       try { fd = io.openSync(file, 'wx', 0o600); }
       catch (error) { if (error.code === 'EEXIST') fail('html_artifact_storage_busy'); throw error; }
       expected = identity(io.fstatSync(fd));

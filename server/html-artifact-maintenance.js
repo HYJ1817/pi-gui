@@ -51,7 +51,7 @@ export function createHtmlArtifactMaintenance({ store, roots, maintenance = null
       if (running) return { ok: false, code: 'html_artifact_storage_busy' };
       if (!['stats', 'plan', 'collect', 'recover-lock', 'cleanup-temporary'].includes(action)) return { ok: false, code: 'invalid_request' };
       if (action === 'collect') return { ok: false, code: 'native_mutation_unproven' };
-      // Only fixed, unpublished temporary inventory and a proven-dead v2 lock
+      // Only fixed, unpublished temporary inventory and a proven abandoned lock
       // may be maintained explicitly. These never select a native snapshot.
       if (['recover-lock', 'cleanup-temporary'].includes(action) && !offline) {
         return { ok: false, code: 'offline_maintenance_required' };
