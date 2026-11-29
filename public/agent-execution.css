@@ -726,7 +726,7 @@
 }
 /* 思考 / 工作记录 / 最终回答属于同一条阅读时间线，但需要可辨的分段间距。
  * 8px 与 T3 WorkLogBlock 的尾部间距一致；不再把所有段压成 2px。 */
-.execution-turn { gap: var(--ui-space-2); margin-block-end: var(--ui-space-2); }
+.execution-turn { gap: var(--ui-space-2); margin-block-end: var(--ui-space-2); font-weight: var(--font-weight-normal); }
 .thread > .execution-turn:not(:first-child) { margin-block-start: var(--ui-space-3); }
 
 /* T3 的工作行使用 14px（text-sm），与正文形成同一阅读字号；辅助信息才降到 11–12px。 */
@@ -742,11 +742,12 @@
 .execution-activity-item > .execution-head,
 .execution-activity-item > .execution-head > .execution-head-title,
 .execution-activity-item > .execution-head > .execution-activity-facts,
-.turn-outcome-line { font-size: var(--text-base); }
+.turn-outcome-line { font-size: var(--text-base); font-weight: var(--font-weight-normal); }
 
 .execution-activity-group > .execution-head { font-size: var(--text-base); }
 .runtime-conversation .rtc-output .rtc-timeline-message[data-conversation-work-kind] {
   font-size: var(--text-base);
+  font-weight: var(--font-weight-normal);
   line-height: var(--leading-prose);
   color: var(--ds-text-secondary);
 }

@@ -12,7 +12,8 @@
   document.documentElement.dataset.themePreference = preference;
 
   try {
-    const fontScale = localStorage.getItem('pi-gui.font-scale.v1');
+    let fontScale = null;
+    try { fontScale = localStorage.getItem('pi-gui.font-scale.v1'); } catch { /* Font restoration is independent of scale storage. */ }
     if (fontScale && Number.isFinite(Number(fontScale))) {
       const num = Math.min(150, Math.max(80, Number(fontScale)));
       const scale = Math.round(num / 5) * 5;
@@ -20,22 +21,30 @@
     }
     /* Keep these stacks in sync with public/fonts.js. v2 stores the complete
      * family list; v1 is the legacy token form kept for painless migration. */
-    const cjkFallback = '"PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Microsoft YaHei UI", sans-serif';
+    const defaultStack = '"Allo", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
+    const cjkFallback = '"MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Microsoft YaHei UI", sans-serif';
+    const systemStack = '-apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
     const legacy = {
       mono: `ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei", monospace`,
       sans: `"Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif`
     };
     let fontFamily = null;
     try { fontFamily = localStorage.getItem('pi-gui.font-family.v2'); } catch { /* Storage may be disabled. */ }
-    if (typeof fontFamily !== 'string') {
-      try { fontFamily = legacy[localStorage.getItem('pi-gui.font-family.v1')] || ''; } catch { fontFamily = ''; }
+    if (typeof fontFamily === 'string') {
+      if (!fontFamily.trim()) fontFamily = systemStack; // Historical explicit “system”.
+    } else {
+      try {
+        const previous = localStorage.getItem('pi-gui.font-family.v1');
+        fontFamily = typeof previous === 'string' ? (Object.hasOwn(legacy, previous) ? legacy[previous] : systemStack) : defaultStack;
+      } catch { fontFamily = defaultStack; }
     }
-    fontFamily = String(fontFamily || '').trim();
-    if (fontFamily && fontFamily.length <= 512) {
-      const hasCjk = /pingfang sc|hiragino sans gb|microsoft yahei/i.test(fontFamily);
-      const stack = hasCjk ? fontFamily : `${fontFamily.replace(/,\s*(sans-serif|system-ui|ui-sans-serif)\s*$/i, '')}, ${cjkFallback}`;
-      document.documentElement.style.setProperty('--font-sans', stack);
-      document.documentElement.style.setProperty('--ui-font-sans', stack);
-    }
+    // Blocking counterpart of normalizeFontValue; parity is covered by tests.
+    const clean = value => String(value || '').replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 512);
+    fontFamily = clean(fontFamily);
+    const hasCjk = /misans|pingfang sc|hiragino sans gb|microsoft yahei/i.test(fontFamily);
+    const stack = !fontFamily ? defaultStack : hasCjk ? fontFamily
+      : clean(`${fontFamily.replace(/,\s*(sans-serif|system-ui|ui-sans-serif)\s*$/i, '')}, ${cjkFallback}`);
+    document.documentElement.style.setProperty('--font-sans', stack);
+    document.documentElement.style.setProperty('--ui-font-sans', stack);
   } catch { /* Storage may be disabled. */ }
 })();

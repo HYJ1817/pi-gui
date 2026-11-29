@@ -2,6 +2,47 @@
    Keep this file before styles.css; geometry stays in the component styles.
    Audited & fully reconciled with PI-Desktop Design Tokens Specification. */
 
+/* Official variable face: wght stays owned by each typography role; optical
+ * sizing remains automatic. No network, local() or synthetic 300 face. */
+@font-face {
+  font-family: "Allo";
+  src: url("/fonts/allo/AlloVariable.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+
+/* Official static MiSans WOFF2, unchanged. These are CSS role weights, not
+ * rewritten OS/2 metadata; see fonts/sources.json. Load on demand, no preload. */
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/misans/MiSans-Light.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/misans/MiSans-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/misans/MiSans-Medium.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+}
+@font-face {
+  font-family: "MiSans";
+  src: url("/fonts/misans/MiSans-Semibold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
 
@@ -272,12 +313,12 @@
   --ui-backdrop: rgba(0,0,0,.62);
   --ui-shadow-popover: 0 8px 24px #00000052, 0 2px 6px #0003;
   --ui-shadow-panel: -18px 0 34px rgba(0,0,0,.45);
-  --ui-font-sans: "Segoe UI Variable Text","Segoe UI","Microsoft YaHei UI",-apple-system,BlinkMacSystemFont,sans-serif;
+  --ui-font-sans: var(--font-sans);
   --ui-font-mono: "Cascadia Code",Consolas,ui-monospace,SFMono-Regular,monospace;
-  --ui-font-caption: 11px;
-  --ui-font-body: 13px;
-  --ui-font-prose: 15px;
-  --ui-font-title: 20px;
+  --ui-font-caption: var(--text-xs);
+  --ui-font-body: var(--text-md);
+  --ui-font-prose: var(--text-base-plus);
+  --ui-font-title: var(--text-xl);
   --ui-weight-normal: 400;
   --ui-weight-medium: 500;
   --ui-weight-strong: 600;
@@ -591,7 +632,9 @@
   --radius-round: 50%;
 
   /* Font Families */
-  --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-sans: "Allo", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+  --font-variation-ui: "ROND" 25;
+  --font-optical-ui: auto;
   --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
 
   /* Type ramp (Codex metrics; "-plus" = half-step between named sizes) */
@@ -610,7 +653,8 @@
   --text-xl: calc(20px * var(--font-scale));
   --text-2xl: calc(28px * var(--font-scale));
 
-  /* Font Weights */
+  /* Font Weights: light UI, normal controls/emphasis, never force all text to 300. */
+  --font-weight-light: 300;
   --font-weight-normal: 400;
   --font-weight-medium: 500;
   --font-weight-medium-plus: 520;
@@ -632,10 +676,24 @@
   --leading-row: calc(18px * var(--font-scale));
 
   /* Letter Spacing */
-  --tracking-tighter: -0.03em;
-  --tracking-tight: -0.02em;
-  --tracking-normal: 0em;
-  --tracking-wide: 0.02em;
+  --tracking-normal: normal;
+  --tracking-tighter: var(--tracking-normal);
+  --tracking-tight: var(--tracking-normal);
+  --tracking-wide: 0.02em; /* Deliberately spaced technical overlines only. */
+
+  /* Shared typography roles. Sizes use the existing ramp and scale once. */
+  --font-weight-ui: var(--font-weight-light);
+  --font-weight-message: var(--font-weight-light);
+  --font-weight-control: var(--font-weight-normal);
+  --font-weight-caption: var(--font-weight-normal);
+  --leading-ui: calc(20px * var(--font-scale));
+  --leading-title: calc(28px * var(--font-scale));
+  --leading-section: calc(20px * var(--font-scale));
+  --leading-message: calc(24px * var(--font-scale));
+  --leading-control: calc(18px * var(--font-scale));
+  --leading-caption: calc(18px * var(--font-scale));
+  --leading-status: calc(16px * var(--font-scale));
+  --numeric-ui: tabular-nums;
 
   /* ==========================================================================
      Button semantic system
@@ -654,8 +712,8 @@
   --ds-button-font-size: var(--text-md);
   --ds-button-font-size-sm: var(--text-xs-plus);
   --ds-button-font-size-xs: var(--text-xs);
-  --ds-button-weight: var(--font-weight-medium);
-  --ds-button-weight-primary: var(--font-weight-strong);
+  --ds-button-weight: var(--font-weight-control);
+  --ds-button-weight-primary: var(--font-weight-control);
   --ds-button-gap: 6px;
   --ds-button-focus-width: 2px;
   --ds-button-focus-offset: 2px;

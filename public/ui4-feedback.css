@@ -29,7 +29,8 @@
   background: var(--ui-popover-surface);
   color: var(--ui-text-primary);
   font-family: var(--ui-font-sans);
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
+  font-weight: var(--font-weight-normal);
   line-height: 1.6;
   box-shadow: var(--ui-shadow-popover);
   overflow-wrap: anywhere;
@@ -162,7 +163,8 @@
   background: var(--ui-panel-surface);
   color: var(--ui-text-secondary);
   font-family: var(--ui-font-sans);
-  font-size: 12.5px;
+  font-size: var(--text-sm-plus);
+  font-weight: var(--font-weight-normal);
   line-height: 1.6;
 }
 
@@ -365,7 +367,7 @@
   margin: 0;
   color: var(--ui-text-primary);
   font-size: var(--text-2xl);
-  font-weight: var(--font-weight-normal);
+  font-weight: var(--font-weight-medium);
   line-height: 1.25;
 }
 
@@ -374,6 +376,7 @@
   margin: 0;
   color: var(--ui-text-muted);
   font-size: var(--text-base);
+  font-weight: var(--font-weight-normal);
   line-height: 1.6;
 }
 

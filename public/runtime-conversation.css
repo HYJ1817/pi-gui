@@ -1,21 +1,21 @@
 /* Refined Runtime surface. The transcript remains the original scroll owner;
  * this composer keeps the existing textarea node and session-local drafts. */
 .runtime-conversation-view{overflow:hidden;align-items:stretch;padding:0 24px 16px}
-.runtime-conversation{height:100%;gap:10px;min-width:0}
+.runtime-conversation{font-weight:var(--font-weight-normal);height:100%;gap:10px;min-width:0}
 .runtime-conversation .rtc-head{flex-shrink:0;gap:4px 10px}
 .runtime-conversation .rtc-title{font-size:13px;font-weight:500}
 .runtime-conversation .rtc-head>.rtc-state{font-size:11px}
 .runtime-conversation .rtc-head>.runtime-resource-count{margin-left:auto}
 .runtime-conversation .rtc-controls{gap:4px;padding-top:2px}
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
-.runtime-conversation .rtc-output{min-height:0;padding:20px 32px;white-space:normal;overscroll-behavior:contain;scrollbar-gutter:stable;font-size:var(--text-base);line-height:var(--leading-prose)}
+.runtime-conversation .rtc-output{min-height:0;padding:20px 32px;white-space:normal;overscroll-behavior:contain;scrollbar-gutter:stable;font-size:var(--text-base);font-weight:var(--font-weight-message);line-height:var(--leading-message)}
 .rtc-markdown{min-width:0;white-space:normal;overflow-wrap:anywhere}
 .rtc-markdown p{margin:0 0 13px;white-space:pre-wrap}
 .rtc-markdown>:first-child{margin-top:0}
 .rtc-markdown>:last-child{margin-bottom:0}
 .runtime-conversation .rtc-history-message{display:block;margin-bottom:var(--ui-space-3);min-width:0}
 .rtc-history-role{display:none} /* Accessible identity is on the message row. */
-.rtc-history-user-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(82%,600px);padding:10px 15px;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);background:var(--ds-tile-deep);line-height:var(--leading-chat)}
+.rtc-history-user-text{white-space:pre-wrap;overflow-wrap:anywhere;max-width:min(82%,600px);padding:10px 15px;border-radius:var(--radius-lg-plus);border-bottom-right-radius:var(--radius-xs);background:var(--ds-tile-deep);font-weight:var(--font-weight-normal);line-height:var(--leading-message)}
 .runtime-conversation .rtc-history-message[data-role="user"]{display:flex;flex-direction:column;align-items:flex-end;width:100%;padding:0;border:0;background:transparent}
 /* 实时/历史时间线的用户消息只保留一个右对齐气泡：外层行不再是第二个盒子。
  * 这里用与旧外层规则同级（且加载更晚）的选择器兜底，防止其它样式再叠一层。 */
@@ -35,7 +35,7 @@
 .runtime-conversation>.ui2-runtime-tools{flex-shrink:0;max-height:100px;overflow:auto}
 .runtime-conversation>.rtc-approvals{flex-shrink:0;max-height:30vh;overflow:auto}
 .rtc-composer{flex-shrink:0;min-width:0;padding:10px 12px 8px;border:0;border-radius:var(--ds-composer-radius);background:var(--ds-bg-composer);box-shadow:var(--ds-shadow-composer)}
-.runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:vertical;background:transparent;font-size:var(--text-base);line-height:var(--leading-body);outline:none}
+.runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:vertical;background:transparent;font-size:var(--text-base);font-weight:var(--font-weight-control);line-height:var(--leading-message);outline:none}
 .runtime-conversation .rtc-composer>textarea:focus-visible{outline:none}
 .rtc-composer-bar{display:flex;align-items:center;gap:8px;min-width:0}
 .rtc-composer .rtc-models{display:flex;flex:1;align-items:center;flex-wrap:nowrap;justify-content:flex-end;gap:6px;min-width:0}
@@ -69,7 +69,7 @@
 .rtc-picker-trigger:disabled{opacity:.5;cursor:default}
 .rtc-picker-trigger:focus-visible,.rtc-picker-menu button:focus-visible,.rtc-picker-search:focus-visible{outline:2px solid var(--ds-focus);outline-offset:2px}
 .runtime-conversation :is(.rtc-output,.rtc-composer>textarea){scrollbar-width:thin;scrollbar-color:var(--ds-bg-active) transparent}
-.rtc-picker-menu{position:fixed;z-index:50;display:flex;flex-direction:column;gap:4px;padding:5px;overflow:hidden;background:var(--ds-bg-elevated-opaque);color:var(--t1);border:0;border-radius:var(--ds-composer-radius);box-shadow:var(--ds-shadow-model-menu)}
+.rtc-picker-menu{font-weight:var(--font-weight-normal);position:fixed;z-index:50;display:flex;flex-direction:column;gap:4px;padding:5px;overflow:hidden;background:var(--ds-bg-elevated-opaque);color:var(--t1);border:0;border-radius:var(--ds-composer-radius);box-shadow:var(--ds-shadow-model-menu)}
 .rtc-picker-title{font-size:11px;color:var(--t3);padding:3px 6px 5px;flex-shrink:0}
 .rtc-picker-search{width:100%;min-width:0;min-height:32px;padding:6px 9px;border:0;border-radius:var(--radius-md);background:var(--ds-bg-inset);color:var(--t1);font:inherit;font-size:12px;flex-shrink:0}
 .rtc-picker-list{min-height:0;overflow:auto;overscroll-behavior:contain}

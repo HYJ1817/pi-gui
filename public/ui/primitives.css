@@ -38,7 +38,7 @@
   font-family: inherit;
   font-size: var(--ds-button-font-size);
   font-weight: var(--ds-button-weight);
-  line-height: 1;
+  line-height: var(--leading-control);
   text-align: center;
   text-decoration: none;
   white-space: nowrap;
@@ -467,7 +467,8 @@
   border-color: var(--ds-border-default);
   box-shadow: var(--ds-shadow-popover);
   font-size: var(--text-sm);
-  line-height: var(--leading-body);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
   overflow-wrap: anywhere;
   white-space: pre-line;
   overflow-y: auto;
@@ -534,9 +535,9 @@
 .ds-settings-card-title {
   margin: 0;
   color: var(--ds-text-primary);
-  font-size: var(--text-md-plus);
-  font-weight: var(--font-weight-strong);
-  line-height: var(--leading-compact);
+  font-size: var(--text-base);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-section);
 }
 
 .settings-card-heading-help {
@@ -626,9 +627,9 @@
   align-items: center;
   gap: 6px;
   color: var(--ds-text-primary);
-  font-size: var(--text-md-plus);
-  font-weight: var(--font-weight-medium);
-  line-height: var(--leading-compact);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-ui);
+  line-height: var(--leading-ui);
 }
 
 .settings-row-detail,
@@ -636,7 +637,8 @@
   margin-top: 3px;
   color: var(--ds-text-secondary);
   font-size: var(--text-sm);
-  line-height: var(--leading-body);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
 }
 
 .settings-row-control,
@@ -666,6 +668,7 @@
   color: var(--ds-text-primary);
   font-family: inherit;
   font-size: var(--text-md);
+  font-weight: var(--font-weight-control);
   cursor: pointer;
   box-sizing: border-box;
   appearance: none;
@@ -713,6 +716,7 @@
   color: var(--ds-text-primary);
   font: inherit;
   font-size: var(--text-md);
+  font-weight: var(--font-weight-control);
   text-align: left;
   cursor: pointer;
   box-sizing: border-box;

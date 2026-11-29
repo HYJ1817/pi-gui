@@ -39,6 +39,7 @@
   color:var(--ui-text-primary);
   font-family:var(--ui-font-sans);
   font-size:var(--ui-font-body);
+  font-weight:var(--font-weight-normal);
 }
 /* 覆盖式抽屉：阴影回答「它浮在对话上面」，边框回答「边界在哪」。 */
 .right-pane[data-mode="overlay"]{box-shadow:var(--ui-shadow-panel)}
@@ -135,6 +136,7 @@
 /* ================= 滚动容器 ================= */
 
 .secondary-surface{
+  font-weight:var(--font-weight-normal);
   display:flex;flex-direction:column;min-height:0;min-width:0;
   padding:0;overflow:auto;overscroll-behavior:contain;
   background:var(--ds-bg-dock);
