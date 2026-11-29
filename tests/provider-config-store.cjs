@@ -12,7 +12,19 @@ async function fixture(t, { fault, io } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-store-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const options = { modelsJson: path.join(root, 'agent', 'models.json'), metadataPath: path.join(root, 'gui', 'provider-management.json') };
-  fs.mkdirSync(path.dirname(options.modelsJson));
+  fs.mkdirSync(path.dirname(options.modelsJson), { mode: 0o700 });
+  // Match the existing desktop fixture: credentials live in a single-user
+  // directory. System TEMP can legitimately grant inherited create/write rights;
+  // remove those only on this newly-created fixture, never on its ancestors.
+  // The production qualifier remains strict, including every ancestor check.
+  if (process.platform === 'win32') {
+    const sidResult = spawnSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8', windowsHide: true });
+    assert.equal(sidResult.status, 0, 'fixture identity must resolve');
+    const sid = sidResult.stdout.match(/S-1-[\d-]+/u)?.[0];
+    assert.ok(sid, 'fixture identity must contain the current SID');
+    const acl = spawnSync('icacls.exe', [path.dirname(options.modelsJson), '/inheritance:r', '/grant:r', `*${sid}:(OI)(CI)F`], { encoding: 'utf8', windowsHide: true });
+    assert.equal(acl.status, 0, 'fixture-only private directory DACL must be installed');
+  }
   fs.mkdirSync(path.dirname(options.metadataPath));
   const { createProviderConfigStore } = await import(entry);
   return { ...options, options, store: createProviderConfigStore({ ...options, fault, io }), open: () => createProviderConfigStore(options) };

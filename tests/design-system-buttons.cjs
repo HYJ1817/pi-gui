@@ -150,8 +150,11 @@ async function electronMain() {
   app.commandLine.appendSwitch('disable-gpu');
   app.on('window-all-closed', () => {});
 
-  let failures = 0;
+  let failures = 0, checks = 0;
+  const evidence = [];
+  const { measureLayout } = require('./fixtures/provider-auth-rebuild-measure.cjs');
   const check = (name, value, detail) => {
+    checks += 1;
     const ok = Boolean(value);
     if (!ok) failures += 1;
     console.log(`${ok ? 'PASS' : 'FAIL'} ${name}${ok || detail === undefined ? '' : ' ' + JSON.stringify(detail)}`);
@@ -270,6 +273,20 @@ async function electronMain() {
       check(`${theme}: Ghost stays transparent and distinct`, ghost && isTransparent(ghost.bg) && ghost.bg !== secondary.bg, ghost);
       check(`${theme}: Primary is not overridden by page styles`, primary && !isTransparent(primary.bg) && primary.bg !== secondary.bg, primary);
       check(`${theme}: Danger is a low-emphasis tinted action`, danger && !isTransparent(danger.bg) && danger.bg !== secondary.bg && danger.color !== secondary.color, danger);
+      for (const state of ['default', 'hover', 'pressed']) {
+        const point = await read(`(() => {const r=document.querySelector('#dsProbeDanger').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()`);
+        if (state !== 'default') win.webContents.sendInputEvent({ type: 'mouseMove', ...point });
+        if (state === 'pressed') win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
+        await sleep(250);
+        const metrics = await read(`(${measureLayout.toString()})('#dsProbeDanger')`);
+        const sample = metrics.samples.find(value => value.tag === 'BUTTON');
+        check(`${theme}: Danger ${state} normal text meets AA`, sample?.contrastQualified && sample.minimum === 4.5 && sample.contrast >= 4.5, sample);
+        const file = `danger-${theme}-${state}.png`;
+        fs.writeFileSync(path.join(world, file), (await win.webContents.capturePage()).toPNG());
+        evidence.push({ theme, state, file, metrics });
+        if (state === 'pressed') win.webContents.sendInputEvent({ type: 'mouseUp', ...point, button: 'left', clickCount: 1 });
+      }
+      await parkMouse();
       check(`${theme}: base geometry is 32px / 10px / 13px`, secondary && secondary.height === 32 && secondary.radius === '10px' && secondary.fontSize === '13px' && secondary.padding === '0px 12px', secondary);
       check(`${theme}: compact size is 28px`, tiny && tiny.height === 28, tiny);
       check(`${theme}: disabled is dimmed and inert`, disabled && Math.abs(Number(disabled.opacity) - 0.45) < 0.02 && disabled.pointerEvents === 'none', disabled);
@@ -343,7 +360,8 @@ async function electronMain() {
     clearTimeout(watchdog);
     try { win.destroy(); } catch { /* 已销毁 */ }
     try { harness.kill(); } catch { /* 已退出 */ }
-    console.log(`phase B: ${failures === 0 ? 'passed' : failures + ' failure(s)'}`);
+    fs.writeFileSync(path.join(world, 'button-evidence.json'), JSON.stringify({ checks, failures, evidence }, null, 2) + '\n');
+    console.log(`phase B: ${checks - failures}/${checks} checks passed; evidence ${world}`);
     app.exit(failures === 0 ? 0 : 1);
   }
 }

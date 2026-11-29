@@ -1227,7 +1227,7 @@ window.fetch = async (url, opts) => {
   }
   if (u.includes('/api/provider-auth')) {
     authCalls.push({ url: u, body: opts?.body ? JSON.parse(opts.body) : null });
-    return { json: async () => typeof authStub === 'function' ? authStub(u, opts) : authStub };
+    return { status: 200, json: async () => typeof authStub === 'function' ? authStub(u, opts) : authStub };
   }
   if (u.includes('/api/providers')) {
     providerConfigCalls.push({ url: u, method: opts?.method || 'GET', body: opts?.body ? JSON.parse(opts.body) : null });
@@ -1366,72 +1366,85 @@ staticCheck();
   check('模型供应商页面保留添加服务入口', () => Boolean($('modalCard').querySelector('.prov-btn-main')));
   window.closeModal();
   {
-    const saved = authStub;
+    // Migrate every legacy renderer check to the production targeted dialog or
+    // its shared observer. The compatibility route is deliberately not a flow owner.
+    const saved = authStub, desktop = window.piGuiDesktop;
     const flush = () => new Promise((r) => setTimeout(r, 10));
-    const host = window.document.createElement('div');
-    window.document.body.appendChild(host);
-    let readbacks = 0;
-    const dispose = window.mountProviderAuth(host, () => { readbacks++; });
-    const click = (label) => [...host.querySelectorAll('button')].find((b) => b.textContent === label)?.click();
-    await flush();
+    const until = async predicate => {
+      for (let n = 0; n < 100; n++) { if (predicate()) return; await flush(); }
+      throw new Error('provider auth smoke fixture did not settle');
+    };
+    const host = $('modalCard');
+    const click = label => [...host.querySelectorAll('button, a')].find(b => b.textContent === label)?.click();
+    let readbacks = 0, browserOk = false, active = null;
+    let nextFlow = { id: 'auth-fixture', generation: 1, revision: 1, providerId: 'openai', operation: 'login', state: 'waiting-device-code', url: 'https://example.com/activate', userCode: 'ABCD-EFGH', prompt: null, errorCode: null };
+    const snapshot = () => ({ ...saved, readbackFresh: true, flow: active,
+      providers: saved.providers.map(p => p.providerId !== 'openai' ? p : { ...p,
+        credentialStored: active?.state === 'success', authenticated: active?.state === 'success', authType: active?.state === 'success' ? 'oauth' : null }),
+      sync: { state: active?.state === 'success' ? 'pending' : 'idle', reason: null } });
+    const respond = (url, opts) => {
+      if (url.endsWith('/login')) active = { ...nextFlow };
+      if (url.endsWith('/cancel')) active = { ...active, revision: active.revision + 1, state: 'cancelled', url: null, prompt: null };
+      return snapshot();
+    };
+    authStub = respond;
+    window.piGuiDesktop = { isDesktop: true, openWebUrl: async () => ({ ok: browserOk }) };
+    const open = () => window.openProviderOAuthLogin({ providerId: 'openai', pollInterval: 5, onReadback: () => { readbacks++; } });
+    let handle = open();
+    await until(() => host.querySelector('.pm-oauth-code'));
     check('P25 安全链接拒绝非 HTTPS、userinfo、token、fragment', () => ['http://example.com', 'https://u:p@example.com', 'https://example.com?access_token=secret', 'https://example.com/#token'].every((u) => window.safeAuthUrl(u) === null));
     check('P25 正常 PKCE 授权链接保留', () => Boolean(window.safeAuthUrl('https://example.com/oauth?state=fixture&code_challenge=fixture')));
-    const flow = { id: 'auth-fixture', revision: 1, providerId: 'openai', operation: 'login', state: 'waiting-device-code', url: 'https://example.com/activate', userCode: 'ABCD-EFGH', prompt: null, notice: 'fixture', errorCode: null };
-    authStub = { ...saved, flow };
-    click('登录'); await flush();
-    check('P25 登录只发送 OAuth 方法和 providerId', () => { const c = authCalls.find((c) => c.url.endsWith('/login')); return c?.body.providerId === 'openai' && c.body.authType === 'oauth' && Object.keys(c.body).length === 2; });
-    check('P25 设备码与取消动作实际呈现', () => host.querySelector('.auth-device-code')?.textContent === 'ABCD-EFGH' && host.textContent.includes('取消认证'));
-    const desktop = window.piGuiDesktop;
-    window.piGuiDesktop = { isDesktop: true, openWebUrl: async () => ({ ok: false }) };
-    host.querySelector('.auth-link').click(); await flush();
-    check('P25 浏览器 bridge 失败不声称已打开', () => host.querySelector('.auth-message').textContent.includes('打开失败') && !host.querySelector('.auth-message').textContent.includes('已请求'));
-    window.piGuiDesktop = { isDesktop: true, openWebUrl: async () => ({ ok: true }) };
-    host.querySelector('.auth-link').click(); await flush();
-    check('P25 浏览器 bridge 成功后才显示打开提示', () => host.querySelector('.auth-message').textContent.includes('已请求系统浏览器'));
-    window.piGuiDesktop = desktop;
-    authStub = { ...saved, flow: { ...flow, revision: 2, state: 'waiting-input', userCode: null, prompt: { id: 'prompt-text', type: 'manual_code', options: [] } } };
-    click('刷新认证状态'); await flush();
-    const reply = host.querySelector('[data-auth-prompt]'); reply.value = 'draft-code'; reply.focus();
-    click('刷新认证状态'); await flush();
-    check('P25 相同 revision 保留授权回复草稿和焦点', () => reply === host.querySelector('[data-auth-prompt]') && reply.value === 'draft-code' && window.document.activeElement === reply);
-    click('提交授权回复'); await flush();
-    check('P25 手动授权码只提交 flow 和 prompt 对应回复', () => { const c = authCalls.filter((c) => c.url.endsWith('/respond')).at(-1); return c?.body.value === 'draft-code' && c.body.promptId === 'prompt-text' && Object.keys(c.body).length === 3; });
-    authStub = { ...saved, flow: { ...flow, revision: 1 } };
-    click('刷新认证状态'); await flush();
-    check('P25 较低 flow revision 不覆盖当前回复', () => host.querySelector('[data-auth-prompt]') === reply);
-    authStub = { ...saved, flow: { ...flow, revision: 3, state: 'waiting-input', prompt: { id: 'prompt-select', type: 'select', options: [{ id: 'subscription', label: '订阅' }, { id: 'account', label: '账户' }] } } };
-    click('刷新认证状态'); await flush();
-    const select = host.querySelector('select'); select.value = 'account';
-    click('提交授权回复'); await flush();
-    check('P25 方法选择提交稳定 option ID 和 prompt ID', () => { const c = authCalls.filter((c) => c.url.endsWith('/respond')).at(-1); return c?.body.value === 'account' && c.body.promptId === 'prompt-select' && c.body.flowId === flow.id; });
-    authStub = { ...saved, flow: { ...flow, revision: 4, state: 'cancelled' } };
-    click('取消认证'); await flush();
-    check('P25 取消发送 flow ID 并回读真实状态', () => authCalls.some((c) => c.url.endsWith('/cancel') && c.body.flowId === flow.id) && host.textContent.includes('认证已取消') && readbacks === 1);
-    authStub = { ...saved, flow: { ...flow, id: 'success-fixture', revision: 5, state: 'success' }, sync: { state: 'pending', reason: 'busy' } };
-    const beforeGet = authCalls.filter((c) => !c.body).length;
-    const modelsBeforeAuth = window.S.models;
-    click('刷新认证状态'); await flush();
-    check('P25 成功后重新 GET，不乐观指派模型', () => readbacks === 2 && authCalls.filter((c) => !c.body).length >= beforeGet + 2 && host.textContent.includes('模型同步待完成') && window.S.models === modelsBeforeAuth);
-    click('重试模型同步'); await flush();
-    check('P25 pending 同步提供实际 retry API', () => authCalls.some((c) => c.url.endsWith('/sync') && Object.keys(c.body).length === 0));
+    check('P25 登录只发送 OAuth 方法和 providerId', () => { const c = authCalls.find(c => c.url.endsWith('/login')); return c?.body.providerId === 'openai' && c.body.authType === 'oauth' && Object.keys(c.body).length === 2; });
+    check('P25 设备码与取消动作实际呈现', () => host.querySelector('.pm-oauth-code')?.textContent === 'ABCD-EFGH' && host.textContent.includes('取消登录'));
+    active = { ...active, state: 'waiting-browser', revision: 2, userCode: null };
+    await until(() => host.querySelector('.pm-oauth-device').hidden);
+    click('打开授权页面'); await flush();
+    check('P25 浏览器 bridge 失败不声称已打开', () => host.querySelector('.pm-oauth-status').textContent.includes('未能确认') && !host.querySelector('.pm-oauth-status').textContent.includes('已请求'));
+    browserOk = true; click('打开授权页面'); await flush();
+    check('P25 浏览器 bridge 成功后才显示打开提示', () => host.querySelector('.pm-oauth-status').textContent.includes('已请求打开浏览器'));
+    active = { ...active, revision: 3, state: 'waiting-input', prompt: { id: 'prompt-text', type: 'manual_code', options: [] } };
+    await until(() => host.querySelector('.pm-oauth-answer input'));
+    const reply = host.querySelector('.pm-oauth-answer input'); reply.value = 'draft-code'; reply.dispatchEvent(new window.Event('input')); reply.focus();
+    await flush(); await flush();
+    check('P25 相同 revision 保留授权回复草稿和焦点', () => reply === host.querySelector('.pm-oauth-answer input') && reply.value === 'draft-code' && window.document.activeElement === reply);
+    host.querySelector('.pm-oauth-answer').dispatchEvent(new window.Event('submit', { cancelable: true })); await flush();
+    check('P25 手动授权码只提交 flow 和 prompt 对应回复', () => { const c = authCalls.filter(c => c.url.endsWith('/respond')).at(-1); return c?.body.value === 'draft-code' && c.body.promptId === 'prompt-text' && c.body.flowId === active.id && Object.keys(c.body).length === 3; });
+    active = { ...active, revision: 1, state: 'waiting-browser', prompt: null }; await flush(); await flush();
+    check('P25 较低 flow revision 不覆盖当前回复', () => host.querySelector('.pm-oauth-answer input') === reply);
+    active = { ...active, revision: 4, state: 'waiting-input', prompt: { id: 'prompt-select', type: 'select', options: [{ id: 'subscription', label: '订阅' }, { id: 'account', label: '账户' }] } };
+    await until(() => host.querySelector('.pm-oauth-choices')); click('账户'); await flush();
+    check('P25 方法选择提交稳定 option ID 和 prompt ID', () => { const c = authCalls.filter(c => c.url.endsWith('/respond')).at(-1); return c?.body.value === 'account' && c.body.promptId === 'prompt-select' && c.body.flowId === active.id; });
+    const cancelled = await handle.close();
+    check('P25 取消发送 flow ID 并回读真实状态', () => authCalls.some(c => c.url.endsWith('/cancel') && c.body.flowId === 'auth-fixture') && cancelled.state === 'cancelled' && cancelled.readbackFresh === true && readbacks === 1);
+    active = null; nextFlow = { ...nextFlow, id: 'success-fixture', generation: 2, state: 'verifying', url: null, userCode: null };
+    handle = open(); await until(() => active?.id === 'success-fixture');
+    const beforeGet = authCalls.filter(c => !c.body).length, modelsBeforeAuth = window.S.models;
+    active = { ...active, revision: 5, state: 'success' };
+    const success = await handle.finished;
+    check('P25 成功后重新 GET，不乐观指派模型', () => readbacks === 2 && authCalls.filter(c => !c.body).length >= beforeGet + 2 && success.readbackFresh === true && success.snapshot.sync.state === 'pending' && window.S.models === modelsBeforeAuth);
+    await window.syncProviderAuth();
+    check('P25 pending 同步提供实际 retry API', () => authCalls.some(c => c.url.endsWith('/sync') && Object.keys(c.body).length === 0));
+    active = { ...nextFlow, id: 'new-flow', generation: 3, revision: 1 };
+    const observer = window.createProviderOAuthSession({ providerId: 'openai', pollInterval: 1000,
+      api: { read: window.fetchProviderAuth, start: window.loginProviderAuth, respond: window.respondProviderAuth, cancel: window.cancelProviderAuth } });
+    await observer.start();
     let resolveOld;
-    authStub = () => new Promise((r) => { resolveOld = r; });
-    click('刷新认证状态'); await flush();
-    authStub = { ...saved, flow: { ...flow, id: 'new-flow', revision: 1, state: 'verifying' } };
-    click('刷新认证状态'); await flush();
-    resolveOld({ ...saved, flow: { ...flow, id: 'stale-flow', revision: 100, state: 'failed' } }); await flush();
-    check('P25 过期 HTTP 响应不替换新 flow', () => host.textContent.includes('正在确认认证状态') && !host.textContent.includes('认证失败或超时'));
+    authStub = () => new Promise(r => { resolveOld = r; });
+    const oldRead = observer.refresh(); await until(() => resolveOld);
+    authStub = respond; active = { ...active, revision: 2 }; await observer.refresh();
+    resolveOld({ ...snapshot(), flow: { ...active, id: 'stale-flow', revision: 100, state: 'failed' } }); await oldRead;
+    check('P25 过期 HTTP 响应不替换新 flow', () => observer.getState().flow.id === 'new-flow' && observer.getState().state === 'verifying');
+    observer.dispose();
     const beforeDispose = authCalls.length;
-    dispose(); host.remove();
-    await new Promise((r) => setTimeout(r, 1050));
+    await new Promise(r => setTimeout(r, 1050));
     check('P25 最后消费者卸载后停止轮询且不取消登录', () => authCalls.length === beforeDispose);
-    authStub = { ...saved, flow: { ...flow, id: 'resume-flow', revision: 3, state: 'waiting-input', prompt: { id: 'resume-prompt', type: 'text', options: [] } } };
+    active = { ...active, id: 'resume-flow', revision: 3, state: 'waiting-input', prompt: { id: 'resume-prompt', type: 'text', options: [] } };
     window.openProviderAuthPanel(); await flush();
-    check('旧认证路由重开仍是模型供应商，不自动接管后台flow', () => Boolean($('modalCard').querySelector('.providers')) && !$('modalCard').querySelector('[data-auth-prompt]'));
-    const beforeClose = authCalls.filter((c) => c.url.endsWith('/cancel')).length;
+    check('旧认证路由重开仍是模型供应商，不自动接管后台flow', () => Boolean(host.querySelector('.providers')) && !host.querySelector('.pm-oauth-prompt'));
+    const beforeClose = authCalls.filter(c => c.url.endsWith('/cancel')).length;
     window.closeModal(); await flush();
-    check('关闭无认证owner的供应商页不取消后台认证', () => authCalls.filter((c) => c.url.endsWith('/cancel')).length === beforeClose);
-    authStub = saved;
+    check('关闭无认证owner的供应商页不取消后台认证', () => authCalls.filter(c => c.url.endsWith('/cancel')).length === beforeClose);
+    authStub = saved; window.piGuiDesktop = desktop;
   }
 
   // 全局低频入口收进 More，仍保留原 handler。

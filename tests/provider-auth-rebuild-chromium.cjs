@@ -30,10 +30,12 @@ const SURFACES = Object.freeze(['settings', 'page-empty', 'chooser', 'chooser-em
   'browser', 'browser-keyboard', 'account', 'account-saving', 'manual-disabled', 'manual', 'method', 'method-responding',
   'device', 'ordinary-oauth', 'unknown-oauth', 'unconfirmed', 'freshness-unconfirmed', 'account-unknown',
   'logout-confirm', 'account-logging-out', 'account-logout-failed',
+  'account-scrolled', 'account-unknown-scrolled', 'account-logout-failed-scrolled',
+  'account-model-list', 'account-model-list-scrolled',
   'account-signed-out', 'api-key', 'mixed-provider-api-key', 'legacy-entry']);
 const CASE_STEPS = Object.freeze(['chooser-real-keys-single-callback', 'real-settings-navigation',
   'chooser-empty-hover-and-pressed', 'browser-auto-once-manual-once-and-clipboard-boundary',
-  'native-account-metadata-only-loading-and-idle-receipt', 'account-relogin-target-and-disabled-manual-submit',
+  'native-account-metadata-only-loading-and-idle-receipt', 'account-long-model-list-layout-fixture', 'account-relogin-target-and-disabled-manual-submit',
   'dynamic-service-keyboard-select-device-and-prompt-loading', 'ordinary-and-unknown-runtime-oauth-not-subscription-guesses',
   'uncommitted-native-result-is-error-with-retry-not-success',
   'committed-native-write-with-unfresh-read-and-independent-inspector-unknown',
@@ -136,8 +138,8 @@ function checkDriver() {
   console.log(JSON.stringify({ ...report, sourceBefore: sourceBefore.digest, sourceAfter: sourceAfter.digest, evidence: output }));
 }
 
-async function runCase(config, { promptProbe = null, chooserProbe = false, collectLayout = false } = {}) {
-  const plannedSteps = promptProbe ? ['account-relogin-target-and-disabled-manual-submit']
+async function runCase(config, { promptProbe = null, chooserProbe = false, focusProbe = false, collectLayout = false } = {}) {
+  const plannedSteps = focusProbe ? ['oauth-keyboard-focus-bounds'] : promptProbe ? ['account-relogin-target-and-disabled-manual-submit']
     : chooserProbe ? ['chooser-real-keys-single-callback'] : CASE_STEPS;
   const result = { ...config, state: 'running', collectLayout, steps: [], checks: [], captures: [],
     layoutChecks: [], layoutFindings: [], observations: [], plannedSteps };
@@ -335,6 +337,20 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
       for (const reverse of [false, true]) for (let index = 0; index <= count; index++) {
         await b.key('Tab', reverse);
         check(reverse ? 'reverse-tab-trapped' : 'forward-tab-trapped', await b.evaluate(`document.querySelector(${j(selector)}).contains(document.activeElement)`));
+        if (selector === '.pm-oauth-dialog') {
+          const focus = await b.evaluate(`(() => {
+            const n = document.activeElement, body = n.closest('.pm-oauth-body');
+            if (!body || !n.matches(':focus-visible')) return { applicable: false };
+            const s = getComputedStyle(n), extent = parseFloat(s.outlineWidth) + Math.max(0, parseFloat(s.outlineOffset));
+            if (s.outlineStyle === 'none' || !extent) return { applicable: false };
+            const r = n.getBoundingClientRect(), p = body.getBoundingClientRect();
+            const left = p.left + body.clientLeft, top = p.top + body.clientTop;
+            return { applicable: true, extent, fits: r.left - extent >= left - .5 && r.right + extent <= left + body.clientWidth + .5
+              && r.top - extent >= top - .5 && r.bottom + extent <= top + body.clientHeight + .5 };
+          })()`);
+          result.observations.push({ phase: 'oauth-keyboard-outline', reverse, ...focus });
+          check('oauth-keyboard-outline-fits-scrollport', !focus.applicable || focus.fits);
+        }
       }
     }
     async function waitSuccess(providerId = 'openai') {
@@ -372,14 +388,73 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
       check('backend-login-http-get-success', Number.isInteger(httpResponse.status) && httpResponse.status >= 200 && httpResponse.status < 300);
     }
     async function account() { await page(); await b.click('.pm-service-row[data-service-id="openai"]'); await b.wait(visible('.pm-account-dialog'), 'native account editor'); }
+    async function accountScrollProof(id) {
+      const geometry = `(() => {
+        const body = document.querySelector('.pm-account-body');
+        const footer = document.querySelector('.pm-account-actions');
+        const head = document.querySelector('.pm-account-head');
+        const r = body.getBoundingClientRect(), f = footer.getBoundingClientRect();
+        const fullyVisible = node => { const b = node.getBoundingClientRect(); return !b.width || !b.height ||
+          (b.top >= r.top - 1 && b.bottom <= r.bottom + 1 && b.left >= r.left - 1 && b.right <= r.right + 1); };
+        return { scrollTop: body.scrollTop, clientHeight: body.clientHeight, scrollHeight: body.scrollHeight,
+          // The body contains an independently scrollable model list. Wheel on
+          // the body's own padding, not the nested list's hit target.
+          center: { x: r.x + 8, y: r.y + r.height / 2 },
+          footerVisible: f.top >= 0 && f.bottom <= innerHeight && f.top >= r.bottom - 1,
+          headerVisible: !head || head.getBoundingClientRect().top >= 0,
+          toolsVisible: [...body.querySelectorAll('.pm-account-tools button')].every(fullyVisible),
+          statusVisible: [...body.querySelectorAll('.pm-account-status:not([hidden])')].every(fullyVisible) };
+      })()`;
+      const before = await b.evaluate(geometry);
+      await b.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', ...before.center, deltaX: 0, deltaY: 10000 });
+      await b.wait(`(() => { const n = document.querySelector('.pm-account-body'); return n.scrollHeight - n.clientHeight - n.scrollTop <= 1; })()`, 'account body reaches bottom by real wheel');
+      const after = await b.evaluate(geometry);
+      result.observations.push({ phase: id, before, after, input: 'trusted CDP mouseWheel' });
+      check(`${id}:body-has-visible-height`, after.clientHeight > 0);
+      check(`${id}:real-internal-scroll`, before.scrollHeight <= before.clientHeight + 1 || after.scrollTop > 0);
+      check(`${id}:fixed-header-and-footer-reachable`, after.headerVisible && after.footerVisible);
+      check(`${id}:all-account-tools-reachable`, after.toolsVisible);
+      check(`${id}:necessary-status-reachable`, after.statusVisible);
+      await capture(id, '.pm-account-dialog');
+    }
     async function confirmLogout() {
       await b.click('[data-account-action="logout"]'); await b.wait(visible('#confirmCard'), 'provider-local logout confirmation');
+    }
+
+    if (focusProbe) {
+      await at('oauth-keyboard-focus-bounds', async () => {
+        host.patchControl({ release: false });
+        await b.evaluate(`(async () => { ${translator} const { openProviderOAuthLogin } = await import('/provider-management/oauth-login.js');
+          openProviderOAuthLogin({ providerId: 'openai', providerName: 'ChatGPT', t }); })()`);
+        await b.wait(visible('.pm-oauth-url button'), 'actual safe copy-link action');
+        await b.click('.pm-oauth-url button'); await b.key('Tab', true); await b.key('Tab');
+        check('copy-link-has-real-keyboard-focus', await b.evaluate(`document.activeElement === document.querySelector('.pm-oauth-url button') && document.activeElement.matches(':focus-visible')`));
+        await keyboardTrap('.pm-oauth-dialog');
+        await capture('browser-focus', '.pm-oauth-dialog');
+        await b.key('Escape'); await b.wait(`!document.querySelector('.pm-oauth-dialog')`, 'focus probe cancels and closes');
+        await b.drainNetwork();
+        check('focus-probe-no-native-store', host.sdkEvents().every(event => event.kind !== 'stored'));
+        check('focus-probe-no-target-credential', !Object.hasOwn(host.readCredentials(), 'openai'));
+        check('focus-probe-no-page-exception-or-sentinel', !b.consoleStructure.some(item => item.type === 'exception' || item.hasSentinel));
+        check('focus-probe-no-external-network', b.blocked.length === 0);
+      });
+      result.state = 'passed-with-manual-visual-review-pending';
+      return result;
     }
 
     // Keep onPick observable independently of session single-flight. This public
     // builder fixture intentionally retains the chooser after each callback;
     // production navigation is exercised separately by choose() below.
     if (!promptProbe) await at('chooser-real-keys-single-callback', async () => {
+      // Bridge ready precedes asynchronous boot rendering and font/layout work.
+      // Take the baseline only after the real composer has settled, not halfway
+      // through its initial layout transition.
+      await b.wait(`(() => { const rect = JSON.stringify(document.querySelector('#composerBox').getBoundingClientRect().toJSON());
+        const p = window.__providerAuthComposerGeometry;
+        if (!p || p.rect !== rect) { window.__providerAuthComposerGeometry = { rect, since: performance.now() }; return false; }
+        return performance.now() - p.since >= 300; })()`, 'initial Composer geometry settles');
+      const composerBefore = await b.evaluate(`document.querySelector('#composerBox').getBoundingClientRect().toJSON()`);
+      check('composer-stability-probe-is-visible', composerBefore.width > 0 && composerBefore.height > 0);
       await b.evaluate(`(async () => {
         ${translator}
         const { renderServiceChooser } = await import('/provider-management/service-chooser.js');
@@ -391,6 +466,9 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
           onPick: () => { window.__providerAuthRebuildChooserPicks++; } });
           card.classList.add('pm-dialog-card'); card.append(chooser.node); chooser.focusSearch(); });
       })()`);
+      const composerAfter = await b.evaluate(`document.querySelector('#composerBox').getBoundingClientRect().toJSON()`);
+      result.observations.push({ phase: 'auth-modal-composer-stability', before: composerBefore, after: composerAfter });
+      check('auth-modal-does-not-move-composer', ['x', 'y', 'width', 'height'].every(key => Math.abs(composerBefore[key] - composerAfter[key]) < 0.5));
       result.chooserActivations = [];
       for (const key of ['Enter', 'Space']) {
         await b.fill('.pm-chooser-search', 'openai'); await b.key('ArrowDown');
@@ -447,6 +525,7 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
     });
     await at('native-account-metadata-only-loading-and-idle-receipt', async () => {
       await account(); await keyboardTrap('.pm-account-dialog'); await capture('account', '.pm-account-dialog');
+      await accountScrollProof('account-scrolled');
       const before = j(host.readCredentials());
       await b.fill('[data-account-name]', LONG_NAME); await b.click('[data-account-enabled]');
       const gate = b.holdRequest('/api/provider-management/commit');
@@ -474,6 +553,37 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
       check('metadata-receipt-idle', receipt?.reply?.syncState === 'idle');
     });
     }
+    if (!promptProbe) await at('account-long-model-list-layout-fixture', async () => {
+      // Explicit presentation-only DTO fixture: keep current credential facts and
+      // provider identity from the real GET, vary only public name/model labels.
+      // This does not claim the native-only account acquired configured models.
+      await b.evaluate(`(async () => {
+        ${translator}
+        const { fetchProviderManagement } = await import('/api.js');
+        const { openProviderAccountDialog } = await import('/provider-management/oauth-account-dialog.js');
+        const snapshot = await fetchProviderManagement();
+        const source = snapshot.services.find(item => item.providerId === 'openai');
+        const service = { ...source, displayName: ${j(LONG_NAME)}, models: Array.from({ length: 40 }, (_, n) => ({
+          modelId: 'layout-model-' + n, providerId: 'openai', effectiveValues: {
+            name: 'Long configured model label / 长模型名称 — ' + String(n).padStart(2, '0') + ' / ' + 'layout-only-'.repeat(6) } })) };
+        const layout = { ...snapshot, services: snapshot.services.map(item => item === source ? service : item) };
+        openProviderAccountDialog({ service, snapshot: layout, t, api: { fetchProviderManagement: async () => layout } });
+      })()`);
+      await b.wait(`document.querySelectorAll('.pm-account-models li').length === 40`, 'forty public model labels in real account builder');
+      check('long-list-preserves-full-model-count', await b.evaluate(`document.querySelectorAll('.pm-account-models li').length === 40`));
+      await capture('account-model-list', '.pm-account-dialog', { dataScope: 'presentation-only public name/model-list DTO fixture; credential facts unchanged' });
+      const listPoint = await b.evaluate(`(() => { const list = document.querySelector('.pm-account-models');
+        const r = list.getBoundingClientRect(), body = document.querySelector('.pm-account-body').getBoundingClientRect();
+        const top = Math.max(r.top, body.top), bottom = Math.min(r.bottom, body.bottom);
+        return { x: r.x + r.width / 2, y: (top + bottom) / 2, visible: bottom > top }; })()`);
+      check('long-model-list-has-visible-scroll-target', listPoint.visible);
+      await b.cdp.send('Input.dispatchMouseEvent', { type: 'mouseWheel', x: listPoint.x, y: listPoint.y, deltaX: 0, deltaY: 10000 });
+      await b.wait(`(() => { const n = document.querySelector('.pm-account-models'); return n.scrollTop > 0 && n.scrollHeight - n.clientHeight - n.scrollTop <= 1; })()`, 'nested model list reaches final label by real wheel');
+      check('long-model-list-final-label-reachable', await b.evaluate(`(() => {const n = document.querySelector('.pm-account-models'), last = n.lastElementChild.getBoundingClientRect(), r = n.getBoundingClientRect(); return last.bottom <= r.bottom + 1 && last.top >= r.top - 1;})()`));
+      await accountScrollProof('account-model-list-scrolled');
+      await keyboardTrap('.pm-account-dialog');
+      await b.key('Escape'); await b.wait(`!document.querySelector('.pm-account-dialog')`, 'long model-list layout fixture closes');
+    });
     await at('account-relogin-target-and-disabled-manual-submit', async () => {
       host.patchControl({ scenario: promptProbe || 'manual', release: false });
       await account(); await b.click('[data-account-action="login"]');
@@ -570,6 +680,7 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
       check('inspector-unknown-has-no-fresh-management-proof', unknown.readbackFresh === false && unknown.auth.readbackFresh === false);
       check('inspector-unknown-keeps-native-slot', Object.hasOwn(host.readCredentials(), 'openai'));
       await capture('account-unknown', '.pm-account-dialog', { faultBoundary: 'independent native inspector returns its public unknown DTO' });
+      await accountScrollProof('account-unknown-scrolled');
       host.patchControl({ inspector: {} }); await b.click('[data-account-action="refresh"]');
       await b.wait(`document.querySelector('[data-account-credential]')?.dataset.accountCredential === 'stored'`, 'fresh recovery restores facts without a second login');
       await b.key('Escape'); await b.wait(`!document.querySelector('.pm-account-dialog')`, 'recovered account closes');
@@ -591,6 +702,7 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
       check('failed-logout-keeps-native-slot', Object.hasOwn(host.readCredentials(), 'openai'));
       check('logout-does-not-open-login-modal', !await b.evaluate(`Boolean(document.querySelector('.pm-oauth-dialog'))`));
       await capture('account-logout-failed', '.pm-account-dialog');
+      await accountScrollProof('account-logout-failed-scrolled');
       host.patchControl({ logoutFails: false }); await confirmLogout(); await b.click('#confirmCard .btn.danger');
       await b.wait(`(async () => document.querySelector('.pm-account-status')?.textContent === (await import('/provider-auth-copy.js')).createProviderAuthTranslator(${j(config.locale)})('pm.account.logoutSuccess'))()`, 'confirmed provider-local logout');
       const drained = await host.settled(), workerDrained = !host.controller.inFlight();
@@ -735,7 +847,7 @@ async function runCase(config, { promptProbe = null, chooserProbe = false, colle
     result.behaviorComplete = plannedSteps.every(name => result.steps.includes(name));
     result.notExecutedSteps = plannedSteps.filter(name => !result.steps.includes(name))
       .map(name => ({ name, state: name === result.failure?.step ? 'failed-incomplete' : 'not-executed' }));
-    result.notCapturedSurfaces = (promptProbe || chooserProbe ? [] : SURFACES).filter(id => !result.captures.some(item => item.id === id));
+    result.notCapturedSurfaces = (promptProbe || chooserProbe || focusProbe ? [] : SURFACES).filter(id => !result.captures.some(item => item.id === id));
     result.durationMs = Math.round(performance.now() - started);
   }
   return result;
@@ -747,7 +859,8 @@ async function main() {
   const promptProbe = process.argv.length === 3 && ['--probe-manual-enter', '--probe-text-enter'].includes(process.argv[2])
     ? (process.argv[2] === '--probe-text-enter' ? 'text' : 'manual') : null;
   const chooserProbe = process.argv.length === 3 && process.argv[2] === '--probe-chooser-keys';
-  const diagnosticOnly = Boolean(promptProbe || chooserProbe);
+  const focusProbe = process.argv.length === 3 && process.argv[2] === '--probe-browser-focus';
+  const diagnosticOnly = Boolean(promptProbe || chooserProbe || focusProbe);
   const continuationFrom = process.argv.length === 5 && process.argv[2] === '--collect-layout'
     && process.argv[3] === '--from-case' ? process.argv[4] : null;
   const collectLayout = process.argv[2] === '--collect-layout' && (process.argv.length === 3 || continuationFrom !== null);
@@ -756,11 +869,11 @@ async function main() {
     || (!firstCaseOnly && !diagnosticOnly && process.argv[2] !== '--run')))) throw closedError('use_check_driver_or_explicit_run');
   // Explicit continuation does not mark omitted groups passed. Prior evidence
   // must be combined separately, with a verified production-source hash bridge.
-  const selectedCases = firstCaseOnly || diagnosticOnly ? MATRIX.slice(0, 1) : MATRIX.slice(continuationIndex);
+  const selectedCases = focusProbe ? MATRIX : firstCaseOnly || diagnosticOnly ? MATRIX.slice(0, 1) : MATRIX.slice(continuationIndex);
   const output = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-auth-rebuild-chromium-results-'));
   const sourceBefore = sourceIdentity(), results = [];
   for (const config of selectedCases) {
-    results.push(await runCase(config, { promptProbe, chooserProbe, collectLayout }));
+    results.push(await runCase(config, { promptProbe, chooserProbe, focusProbe, collectLayout }));
     // Safe checkpoint: no raw SDK/HTTP/DOM/console payloads or URLs are stored.
     fs.writeFileSync(path.join(output, 'progress.json'), j({ sourceBefore, completedCases: results }));
     // Explicit collection continues ONLY failed layout evidence. Every behavior,
@@ -772,7 +885,7 @@ async function main() {
   const sourceAfter = sourceIdentity();
   const sourceStable = sourceBefore.digest === sourceAfter.digest && sourceBefore.head === sourceAfter.head;
   const report = { kind: 'real-Chromium-offline-fixture-not-real-OAuth', sourceBefore, sourceAfter, sourceStable,
-    platform: process.platform, node: process.version, runScope: chooserProbe ? 'chooser-keys-diagnostic-only' : promptProbe ? `${promptProbe}-enter-diagnostic-only` : firstCaseOnly ? 'first-case-only' : continuationFrom ? 'matrix-continuation' : 'full-matrix',
+    platform: process.platform, node: process.version, runScope: focusProbe ? 'oauth-keyboard-focus-only' : chooserProbe ? 'chooser-keys-diagnostic-only' : promptProbe ? `${promptProbe}-enter-diagnostic-only` : firstCaseOnly ? 'first-case-only' : continuationFrom ? 'matrix-continuation' : 'full-matrix',
     mode: collectLayout ? 'collect-layout-not-acceptance' : 'strict-fail-fast', collectLayout,
     continuationFrom, selectedCaseIds: selectedCases.map(item => item.id),
     selectedBehaviorComplete: !diagnosticOnly && results.length === selectedCases.length && results.every(item => item.behaviorComplete && !item.failure

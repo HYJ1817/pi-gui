@@ -38,7 +38,23 @@ const ATTACH = ['发酵罐空气分布器设计.pdf', '发酵罐空气分布器�
   .map((f) => path.join(FIX, f))
   .filter((f) => fs.existsSync(f));
 
+// The auth-only entry follows the current production dialogs, actual HTTP/SDK
+// boundaries and shared CSS. Keep one auth driver rather than reviving the old
+// generic renderer; its strict matrix retains geometry, secret, descriptor and
+// phase assertions and adds theme/font-scale/keyboard coverage.
+async function authShots() {
+  const code = await new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [path.join(__dirname, 'provider-auth-rebuild-chromium.cjs'), '--run'], {
+      stdio: 'inherit', env: process.env,
+    });
+    child.once('error', reject);
+    child.once('exit', resolve);
+  });
+  if (code !== 0) throw new Error('Current provider authentication visual matrix failed');
+}
+
 async function main() {
+  if (AUTH_ONLY) return authShots();
   fs.mkdirSync(OUT, { recursive: true });
 
   const chrome = spawn(
@@ -348,35 +364,6 @@ async function main() {
         return true;
       })()`
     );
-  const authShots = async () => {
-    // Phase changes are local fixture routes; no browser authorization is opened.
-    for (const [width, height] of [[700, 600], [900, 700], [1200, 800], [1536, 900]]) {
-      await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-      for (const phase of ['native-list', 'browser', 'device', 'select', 'unknown', 'connected']) {
-        await evalJs(`if(!document.querySelector('#modal').hidden) document.querySelector('#modal').click()`);
-        await evalJs(`fetch('/api/__provider-auth/${phase}',{method:'POST'}).then(r=>r.json())`);
-        await evalJs(`window.__authComposerBefore=document.querySelector('#composerBox').getBoundingClientRect().toJSON();document.querySelector('#navProviderAuth').click()`);
-        await sleep(450);
-        await evalJs(`if(document.querySelector('.auth-other')) document.querySelector('.auth-other').open=true`);
-        const flowPhase = ['browser', 'device', 'select'].includes(phase);
-        const must = flowPhase ? [] : ['供应商与认证', 'ChatGPT'];
-        if (phase === 'browser') must.push('等待浏览器授权', '打开授权页面');
-        if (phase === 'device') must.push('DEMO-2048', '在浏览器中输入设备码');
-        if (phase === 'select') must.push('选择认证方法', '设备码授权');
-        if (phase === 'unknown') must.push('未知（无法确认）', '/login');
-        if (phase === 'connected') must.push('已连接（本机凭据）');
-        await shotOf(flowPhase ? '.auth-flow' : '.modal-card', `P25-auth-${phase}-${width}x${height}`, 'P25：离线认证状态、灰阶有界弹层与稳定 Composer', must, [
-          ['弹层完全在视口内，仅内部滚动', `(() => {const e=document.querySelector('.modal-card'),r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth+1&&r.top>=0&&r.bottom<=innerHeight+1&&e.scrollWidth<=e.clientWidth+1&&document.documentElement.scrollWidth<=innerWidth})()`],
-          ['Composer 不位移', `['x','y','width','height'].every(k=>Math.abs(document.querySelector('#composerBox').getBoundingClientRect()[k]-window.__authComposerBefore[k])<.5)`],
-          ['认证视图不含密钥输入或凭据值', `(() => {const e=document.querySelector('.provider-auth');return !e.querySelector('input[type="password"],input[name="apiKey"]')&&!/(access_token|refresh_token|client_secret|Bearer |sk-[a-z0-9]{12})/i.test(e.textContent)})()`],
-          ['原生登录方法来自安全描述', `document.querySelectorAll('.auth-provider').length===2&&document.querySelector('[data-provider-id="openai"] .auth-method').textContent==='ChatGPT 订阅'`],
-          ['认证状态和流程符合相位', phase === 'unknown' ? `document.querySelectorAll('[data-auth-login]').length===0` : phase === 'select' ? `document.querySelector('[data-auth-prompt]').tagName==='SELECT'&&document.querySelector('[data-auth-prompt]').options.length===2` : phase === 'device' ? `document.querySelector('.auth-device-code').textContent==='DEMO-2048'` : phase === 'connected' ? `document.querySelector('.auth-status').textContent==='已连接（本机凭据）'` : `!!document.querySelector('[data-auth-login="openai"]')`],
-        ]);
-        await clickIn('.modal-card button', '关闭');
-      }
-    }
-    await send('Emulation.clearDeviceMetricsOverride');
-  };
   if (UX_ONLY) {
     const assert = require('node:assert/strict');
     let checks = 0;
@@ -403,32 +390,15 @@ async function main() {
       await shot('UX-A-live-warning-once');
       await send('Page.reload'); await sleep(1800);
       await verify('reload restores A without replayed toasts', `document.querySelectorAll('#toasts .toast').length===0&&document.querySelector('#stream').textContent.includes('Memory search failed')`);
-      await mouse(`document.querySelector('#navGlobalMore')`);
-      await mouse(`document.querySelector('#navProviders')`); await sleep(200);
-      await mouse(`document.querySelector('#workSurface .settings-detail-card .prov-btn-main')`); await sleep(200);
-      await verify('add opens the final service chooser without native auth catalog', `!!document.querySelector('#modalCard .pm-chooser')&&!document.querySelector('.auth-provider')&&!document.querySelector('#modalCard').textContent.includes('Amazon Bedrock')`);
-      await shot('UX-B-add-custom-provider');
-      await evalJs(`document.querySelector('#modal').click()`);
-      await mouse(`document.querySelector('#navGlobalMore')`);
-      await mouse(`document.querySelector('#navProviderAuth')`); await sleep(250);
-      await verify('auth entry shows configured provider first and others collapsed', `document.querySelector('.auth-primary [data-provider-id="openai"]')&&document.querySelector('.auth-other').open===false&&document.querySelector('.auth-other [data-provider-id="amazon-bedrock"]')`);
-      await shot('UX-B-auth-collapsed');
-      await mouse(`document.querySelector('.auth-other > summary')`); await sleep(150);
-      await verify('expanded native catalog preserves unknown', `document.querySelector('.auth-other').open&&document.querySelector('[data-provider-id="amazon-bedrock"] .auth-status').textContent==='未知（无法确认）'`);
-      await shot('UX-B-auth-expanded');
+      // Chooser separation, the retained auth compatibility export, and unknown
+      // credential facts now live in the production-bound strict auth matrix.
+      // The removed global native catalog/collapsed sections are not UI contracts.
+      await authShots();
       assert.equal(pageErrors.length, 0, pageErrors.join('\n'));
       console.log(`UX real Chrome: ${checks}/${checks} passed; page exceptions: 0`);
     } finally { ws.close(); chrome.kill(); }
     return;
   }
-  if (AUTH_ONLY) {
-    await authShots();
-    console.log('页面异常: ' + (pageErrors.length ? pageErrors.join(' | ') : '无'));
-    console.log('P25 取景判据: ' + (shotFailures.length ? shotFailures.join('；') : '全部成立'));
-    ws.close(); chrome.kill();
-    process.exit(shotFailures.length || pageErrors.length ? 1 : 0);
-  }
-
   /* P14-A：同一夹具里的项目、会话与现有面板；每张图附结构与宽度判据。 */
   const shellChecks = [
     ['三列都在视口', `(() => { const a = ['#globalRail','#projectSidebar','#workspace'].map(s => document.querySelector(s).getBoundingClientRect()); return a.every(r => r.width > 0 && r.left >= 0 && r.right <= innerWidth + 1); })()`],
