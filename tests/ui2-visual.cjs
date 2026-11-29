@@ -21,6 +21,7 @@ const { execFileSync, spawn } = require('node:child_process');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 
 const BROWSER_CANDIDATES = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -160,13 +161,29 @@ const KEYFRAME_RISE = 'ui2-rise-in';
 
 const claims = [];
 let passed = 0, failed = 0;
-async function expect(label, expr) {
+async function expect(label, expr, expected = true) {
   const got = await evalJs(expr).catch((e) => 'EVAL_ERROR: ' + String(e && e.message).slice(0, 200));
-  const ok = got === true;
+  const ok = isDeepStrictEqual(got, expected);
   if (ok) passed++; else failed++;
-  claims.push({ label, ok, got });
+  claims.push({ label, ok, got, ...(expected === true ? {} : { expected }) });
   console.log((ok ? 'PASS ' : 'FAIL ') + label + (ok ? '' : '  —— 实际值: ' + JSON.stringify(got).slice(0, 240)));
   return ok;
+}
+
+/* 独立于被测 Token 的现行排版契约，见 docs/ui/design-system.md「排版」。
+ * 最终正文用 Light / 24px；Classic 工作记录仍由原 owner 保持 Regular / 1.6。 */
+const MESSAGE_TYPOGRAPHY = {
+  fontSize: '14px', lineHeight: '24px', fontWeight: '300',
+  fontVariationSettings: '"ROND" 25', fontOpticalSizing: 'auto',
+};
+function typographySnapshot(selectors) {
+  return `(${JSON.stringify(selectors)}).map(selector => {
+    const element = document.querySelector(selector);
+    if (!element) return null;
+    const s = getComputedStyle(element);
+    return { fontSize: s.fontSize, lineHeight: s.lineHeight, fontWeight: s.fontWeight,
+      fontVariationSettings: s.fontVariationSettings, fontOpticalSizing: s.fontOpticalSizing };
+  })`;
 }
 
 async function main() {
@@ -317,9 +334,11 @@ async function suite(send) {
     `(() => { const c = document.querySelector('.composer-box').getBoundingClientRect();
       const col = Math.min(760, innerWidth);
       return Math.abs(c.width - col) <= 1; })()`);
-  await expect('C1 · Phase D 参考正文 14px / 1.6 行高',
-    `(() => { const s = getComputedStyle(document.querySelector('.msg.assistant .msg-body'));
-      return s.fontSize === '14px' && Math.abs(parseFloat(s.lineHeight) - 14 * 1.6) < .1; })()`);
+  await expect('C1 · Classic 最终正文 300 / 14px / 24px，工作正文 400 / 14px / 22.4px',
+    typographySnapshot([
+      '#u2c-assistant:not([data-conversation-work-kind]) .msg-body',
+      '#stream .msg.assistant[data-conversation-work-kind="progress"] .msg-body',
+    ]), [MESSAGE_TYPOGRAPHY, { ...MESSAGE_TYPOGRAPHY, lineHeight: '22.4px', fontWeight: '400' }]);
   await expect('C1 · 用户气泡有效级联为 18/8px 圆角 / 15px 水平内距',
     `(() => { const s = getComputedStyle(document.querySelector('#u2c-short .msg-body'));
       return ['borderTopLeftRadius','borderTopRightRadius','borderBottomLeftRadius']
@@ -424,9 +443,8 @@ async function suite(send) {
   await expect('预留 · .ui2-runtime-meta 弱化小字',
     `(() => { const s = getComputedStyle(document.querySelector('#u2c-probes .ui2-runtime-meta'));
       return s.fontSize === '11.5px'; })()`);
-  await expect('C3 · Runtime 参考正文 14px / 1.6 行高',
-    `(() => { const s = getComputedStyle(document.querySelector('#u2c-probes .rtc-output'));
-      return s.fontSize === '14px' && Math.abs(parseFloat(s.lineHeight) - 14 * 1.6) < .1; })()`);
+  await expect('C3 · Runtime 正文 Light 300 / 14px / 24px',
+    typographySnapshot(['#u2c-probes .rtc-output']), [MESSAGE_TYPOGRAPHY]);
   await expect('C3 · runtime 会话跟随 760 阅读轴',
     `(() => { const r = document.querySelector('#u2c-probes .runtime-conversation').getBoundingClientRect();
       return Math.abs(r.width - Math.min(760, innerWidth)) <= 2; })()`);
