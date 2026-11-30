@@ -116,6 +116,8 @@
   --ds-text-sidebar: #f1f3f7;
   --ds-text-sidebar-muted: #a3a3a3;
   --ds-text-sidebar-metadata: #8f8f8f;
+  --ds-text-sidebar-control-muted: var(--ds-text-sidebar-muted);
+  --ds-text-sidebar-control-metadata: var(--ds-text-sidebar-metadata);
   --ds-bg-sidebar-hover: color-mix(in srgb, var(--ds-text-sidebar) 8%, transparent);
   --ds-bg-sidebar-active: color-mix(in srgb, var(--ds-text-sidebar) 11%, transparent);
   --ds-bg-sidebar-selected: color-mix(in srgb, var(--ds-text-sidebar) 7%, transparent);
@@ -461,6 +463,9 @@
   --ds-text-sidebar: var(--ds-text-primary);
   --ds-text-sidebar-muted: var(--ds-text-muted);
   --ds-text-sidebar-metadata: var(--ds-text-sidebar-muted);
+  /* zinc-500 on zinc-100 is 4.387:1. Only the filled controls need a darker ink. */
+  --ds-text-sidebar-control-muted: color-mix(in srgb, var(--ds-text-sidebar-muted) 97%, var(--ds-text-sidebar));
+  --ds-text-sidebar-control-metadata: var(--ds-text-sidebar-control-muted);
   --ds-bg-sidebar-control: var(--zinc-100);
   --ds-bg-sidebar-hover: var(--zinc-25);
   --ds-bg-sidebar-active: white;

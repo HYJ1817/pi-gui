@@ -246,7 +246,7 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 
 .group-add{
   display:flex;align-items:center;gap:8px;padding:5px 8px;border-radius:6px;background:transparent;
-  font-size:12.5px;color:var(--t3);cursor:pointer;transition:background .12s,color .12s;
+  font-size:12.5px;color:var(--ds-text-sidebar-control-metadata);cursor:pointer;transition:background .12s,color .12s;
 }
 .group-add:hover{background:var(--ds-bg-sidebar-hover);color:var(--t1)}
 .group-add:active{background:var(--ds-bg-sidebar-active)}
@@ -718,6 +718,10 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 }
 .ui2-tool-summary[aria-expanded=false]::before{transform:rotate(-45deg)}
 .ui2-tool-state{font-size:var(--text-xs);color:var(--t3);letter-spacing:.2px;line-height:var(--leading-normal);padding:0 9px 5px;font-variant-numeric:tabular-nums}
+/* Classic work records can sit outside .execution-turn. Keep the two roles
+ * Regular without changing the weight of the transcript or Runtime. */
+:where(#stream) .ui2-tool-summary{font-weight:var(--font-weight-control)}
+:where(#stream) .ui2-tool-state{font-weight:var(--font-weight-caption)}
 .tl-group-meta{display:flex;align-items:baseline;gap:8px;row-gap:1px;flex-wrap:wrap;min-width:0;padding:0 9px 5px}
 .tl-group-meta[hidden]{display:none}
 .tl-group-meta .ui2-tool-state{padding:0;flex:1 1 auto;min-width:0}
@@ -2137,7 +2141,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   flex:1;min-width:0;border:0;background:transparent;outline:none;
   color:var(--t1);font-size:12px;font-family:inherit;
 }
-.pj-search-input::placeholder{color:var(--t3)}
+.pj-search-input::placeholder{color:var(--ds-text-sidebar-control-metadata)}
 
 /* 活跃 / 已归档 / 全部。小胶囊，与侧栏其它小控件同一套语言。 */
 .pj-search-scopes{display:flex;gap:4px;padding-left:2px}
@@ -2711,7 +2715,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   --ds-field-inset-bg: var(--ds-bg-sidebar-control);
   --ds-border-input: var(--ds-border-sidebar-input);
   --ds-text-primary: var(--ds-text-sidebar);
-  --ds-text-secondary: var(--ds-text-sidebar-muted);
+  --ds-text-secondary: var(--ds-text-sidebar-control-muted);
 }
 .settings-search-bar .search-ic {
   width: 14px;
@@ -2806,7 +2810,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   padding: 1px 7px;
   border-radius: var(--radius-full);
   background: var(--ds-bg-sidebar-control);
-  color: var(--ds-text-sidebar-metadata);
+  color: var(--ds-text-sidebar-control-metadata);
   font-size: 11px;
   font-weight: 500;
 }
@@ -4386,7 +4390,7 @@ body.rp-resizing{cursor:col-resize;user-select:none}
 .pj-runtime-results:active{background:var(--ds-bg-sidebar-active)}
 .pj-runtime-results:focus-visible{outline:2px solid var(--focus-ring);outline-offset:2px}
 .pj-runtime-results-text{min-width:0;overflow-wrap:anywhere}
-.pj-runtime-results-hint{margin-left:auto;flex:0 0 auto;color:var(--ds-text-sidebar-metadata)}
+.pj-runtime-results-hint{margin-left:auto;flex:0 0 auto;color:var(--ds-text-sidebar-control-metadata)}
 .pj-runtime-attention{flex:0 0 6px;width:6px;height:6px;margin-left:6px;border-radius:50%;background:var(--run)}
 .pj-runtime-new{display:flex;align-items:center;gap:6px;width:100%;background:transparent;border:0;text-align:left;font:inherit;cursor:pointer;color:var(--t3)}
 .pj-runtime-new:hover{color:var(--t1);background:var(--hover)}
