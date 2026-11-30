@@ -112,12 +112,14 @@ function luminance(color) {
   const linear = color.map(channel => { const s = channel / 255; return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4; });
   return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2];
 }
-// Compare display colors, not unrepresentable fractional sRGB code values.
-// Keep OKLCH conversion, CSS alpha and intermediate composites at full precision;
-// quantize only the final opaque swatches, never the WCAG ratio or its threshold.
 function contrast(ink, background) {
-  const a = luminance(ink.map(Math.round)), b = luminance(background.map(Math.round));
+  const a = luminance(ink), b = luminance(background);
   return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+}
+// An 8-bit sRGB screenshot can straddle a threshold that the CSS recipe misses.
+// This is a diagnostic estimate, not the input to the AA gate or a rasterizer.
+function srgb8Contrast(ink, background) {
+  return contrast(ink.map(Math.round), background.map(Math.round));
 }
 
 // Run every existing AA case even when the pinned recipe fails the first one.
@@ -128,6 +130,10 @@ function aaMatrix() {
     test(label, ink, background, threshold, at) {
       const row = summaries.get(label) || { count: 0, failed: 0, min: Infinity };
       const ratio = contrast(ink, background);
+      const srgb8 = srgb8Contrast(ink, background);
+      if ((ratio >= threshold) !== (srgb8 >= threshold)) {
+        console.log(`  ${at}: CSS ${ratio.toFixed(6)}:1 vs 8-bit estimate ${srgb8.toFixed(6)}:1; gate uses unrounded CSS (threshold ${threshold}:1)`);
+      }
       if (ratio < row.min) { row.min = ratio; row.at = at; }
       row.count++;
       try { assert.ok(ratio >= threshold, `${at}: ${ratio.toFixed(6)} < ${threshold}`); }
@@ -540,14 +546,14 @@ function aaMatrix() {
     f.window.close();
   }
 
-  check('8-bit sRGB endpoints retain sub-threshold failures without rounding the AA ratio', () => {
+  check('an 8-bit sRGB observation never overrides a failing CSS recipe', () => {
     assert.equal(contrast([255, 255, 255], [0, 0, 0]), 21);
     // Adjacent sRGB grays straddle 4.5:1; both ratios round to 4.5 at one decimal.
     assert.ok(contrast([118, 118, 118], [255, 255, 255]) >= 4.5);
     assert.ok(contrast([119, 119, 119], [255, 255, 255]) < 4.5);
-    // Exercise the fractional endpoint that used to reject two neutral roles.
-    // These swatches round to #a1a1a1 on #383838 on an 8-bit sRGB output.
-    assert.ok(Math.abs(contrast([160.69, 160.69, 160.69], [56.36, 56.36, 56.36]) - 4.538439197248308) < 1e-9);
+    const ink = [160.69, 160.69, 160.69], background = [56.36, 56.36, 56.36];
+    assert.ok(contrast(ink, background) < 4.5, 'do not round away a recipe failure');
+    assert.ok(Math.abs(srgb8Contrast(ink, background) - 4.538439197248308) < 1e-9);
   });
   check('composited AA: all text roles and focus at 40/60/80/100 over white AND black', () => {
     const aa = aaMatrix();
