@@ -66,13 +66,17 @@
 
 **另行发现的产品缺陷。** 页面实际生成的 `.conversation-work-log > .conversation-work-list` 后代中，12px 工具组摘要按钮和 11px 组状态均继承 300，不是设计规范的 Regular 400（这也不是“暗色主次同色”）。`3a1219210e4e4df8c29e12a304f1fbc216b2992d` 给 body 接入 Light 300；原按钮 `font:inherit`、状态继承祖先，此工作记录不在 `.execution-turn` 的 400 作用域内。该问题在侧栏配色之前即存在；旧 UI2 没检查它，所以字体 CI 曾全绿。保留基于真实节点的检查。若授权，候选仅为这两个局部角色接已有 `--font-weight-control` / `--font-weight-caption`，不改字号、字库、所有正文或思考动画；本次未实施。
 
-最终在测试提交 `c0f11e6e1d9342c403597dc687ff606a697c2b0e` 独立 TEMP 重跑：**65/67，exit 1**。57 条原检查仍在：三条旧颜色检查已修正并通过；新增 10 条（每主题 5 条），仅两个真实工作记录字重守卫失败。首轮尚未加入该守卫时的 65/65 不代表最终状态。临时负控覆盖字号拉平、弱色层级拉平、secondary 指向错误色、浅色低对比、未知状态染运行色，以及仅让浅色 primary/secondary 同色；各自失败。暗色同色的例外不放行浅色层级丢失。
+最终在测试提交 `c0f11e6e1d9342c403597dc687ff606a697c2b0e` 独立 TEMP 重跑：**65/67，exit 1**。57 条原检查仍在：三条旧颜色检查已修正并通过；新增 10 条（每主题 5 条），仅两个真实工作记录字重守卫失败。首轮尚未加入该守卫时的 65/65 不代表最终状态。临时负控覆盖字号拉平、弱色层级拉平、secondary 指向错误色、浅色低对比、未知状态染运行色，以及仅让浅色 primary/secondary 同色；各自失败。暗色同色的例外不放行浅色层级丢失。最终核对基线 54 个原通过项全部仍通过。另在 1440×900、700×600、深浅主题、DPR 1 下比较两种探针，共 16 张同条件前后原图：336 项计算样式属性没有变化。该 UI2 专项以无头 Chrome 158 的离线夹具运行，不作为正常沙箱证明。
 
 ## 相邻定向与范围
 
 Win32、Node 24.22.1；`node tests/theme.cjs` **47/47**、`node tests/surface-preferences.cjs` **21/21 组、109 断言**、`node tests/t3-surface-consumers.cjs` **8/8**、`node tests/typography.cjs` **15/15**、`node tests/primitives.cjs` **9 个具名组**、`node tests/ui2-classic.cjs` **55/55**、`node tests/ui2-runtime-display.cjs` **83/83**，均 exit 0。`node scripts/run-test-group.mjs --validate` exit 0：Core 296、UI 28、Security 28、Native 4、Faults 22，共 378，只核对清单，不代替执行。
 
 对 `tests/design-system-buttons.cjs` 的相邻检查首轮是 Node **6/6**、Electron **39/40，exit 1**：浅色按钮虽是 `activeElement`，却没有实焦点轮廓。初次日志没有记录窗口是否激活，不能倒推出当时操作系统的焦点状态，也不是上述 main CI 的首个红项。用不激活桌面的窗口复查，真实键盘事件确实把活动节点从锚点移到按钮，但 document 无焦点时 `:focus` / `:focus-visible` 均不成立。原测试从 `9e565bcd` 起没有验证这个前提；这与 T3 配色提交无关。测试现在只在临时 Electron renderer 中建立文档已聚焦的前提；Chromium 仍从真实 pointer/Tab 选择 modality，未强制 CSS 伪类。鼠标负控、Tab 事件来源、实际轮廓线宽/偏移/语义色均需通过。它证明的是 renderer 按钮样式，不是系统窗口激活行为。最终 Node **6/6**、Electron **44/44**，exit 0；两主题原 2px 断言都保留。临时取消真实 Tab 是 40/44，移除轮廓是 42/44，各自非零退出，不能模拟出假绿。诊断中在页面导航前建立 CDP 焦点曾触发 watchdog，这次没有被计成通过；最终顺序是导航后建立上下文。
+
+## 独立复审
+
+增量复审复核了未舍入的 AA gate、五个边界断言与三种错误变体、双主题语义和真实工具行守卫，以及按钮夹具的焦点条件。**本轮新增 Blocker 0 / Important 0**；第一轮的 8 位替代 gate 问题已修复。保留一项既有测试基础设施风险：按钮 harness 在进入 `try/finally` 前等待启动 URL，若此处超时，直接子进程可能未被回收；没有证据把当前 CI 红灯归因此项。本轮不扩展到子进程生命周期重构。无 Tab 负控来自清理收尾前的驱动，移除轮廓的负控与最终驱动摘要相符；未将早期负控说成最终版本的完整复跑。测试改动复审不代替产品验收。
 
 ## 决策边界
 
