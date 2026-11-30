@@ -327,6 +327,15 @@ async function openInfo(w) {
       piPanel(w).querySelector('.update-sec').textContent.includes('Pi 0.87.0') &&
       $ (w, 'piUpdateDot').hidden === false);
 
+    const bell = $ (w, 'sidebarNotifications');
+    bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
+    bell.click();
+    check('global bell on the information page presents Pi discovery as a passive, single-line notice', () => {
+      const panel = w.document.getElementById(bell.getAttribute('aria-controls'));
+      return panel?.querySelector('#sidebarNoticeList')?.textContent.includes('Pi 运行时有新版本') &&
+        !panel.querySelector('button, a, [aria-live], [role="alert"]') && fixture.piUpdateCalls.length === beforePiCheck + 1;
+    });
+    bell.click();
     check('Pi update is never merged into the pi-GUI update action', () =>
       fixture.installs === 1 &&
       [...piPanel(w).querySelectorAll('.update-sec button')].some((b) => b.textContent === '更新到 1.0.0') &&
@@ -365,6 +374,7 @@ async function openInfo(w) {
     await w.checkPiUpdate({ force: true });
     await sleep(20);
     check('Pi dot turns off when there is no update', () => $ (w, 'piUpdateDot').hidden === true);
+    check('a resolved Pi version condition withdraws only its own notification', () => !w.applicationNotices().some(item => item.key === 'piUpdate'));
 
     /* ---------- 关闭重开：状态保持，不重复请求 ---------- */
     fixture.update = {

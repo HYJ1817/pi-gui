@@ -268,6 +268,7 @@ function makeJob(patch = {}) {
   };
 
   const wizard = await import('../public/environment-setup.js');
+  const { applicationNotices } = await import('../public/ui/application-notices.js');
 
   const textButton = (text) => [...document.querySelectorAll('button')]
     .find((button) => button.textContent.trim() === text);
@@ -300,6 +301,7 @@ function makeJob(patch = {}) {
     assert.ok(textButton('一键安装缺失依赖'));
     assert.equal(textButton('进入 Pi GUI'), undefined);
     assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+    assert.deepEqual(applicationNotices(), [{ key: 'environment', text: '运行环境需要配置' }]);
   });
 
   await check('确认页列出组件、来源与用户级范围，默认包含推荐项', async () => {
@@ -350,6 +352,7 @@ function makeJob(patch = {}) {
     assert.equal(rows.filter((row) => row.textContent.includes('通过')).length, 5);
     assert.ok(textButton('进入 Pi GUI'));
     assert.equal(document.getElementById('settingsEnvironmentDot').hidden, true);
+    assert.ok(!applicationNotices().some(item => item.key === 'environment'));
     const verifyCall = apiCalls.find((call) => call.path === '/api/environment/recheck');
     assert.ok(verifyCall);
   });

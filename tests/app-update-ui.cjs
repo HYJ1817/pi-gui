@@ -120,6 +120,18 @@ test('a pushed desktop discovery updates the already mounted info page',async t=
   assert.ok(byText([...container.querySelectorAll('button')],'下载更新'),'the discovery push must expose the real action');
   assert.equal(w.document.getElementById('updateDot').hidden,false);
 });
+test('inbox reflects discovery, ignores only the offered version, and never requests an update',async t=>{
+  const f=await desktopFixture(t), rows=()=>Array.from(f.w.applicationNotices(), item=>item.text);
+  assert.deepEqual(rows(),['Pi GUI 有新版本']);
+  f.set(desktopSnapshot({phase:'ready',version:'0.29.5',ignoredVersion:'0.30.0'}));
+  assert.deepEqual(rows(),[], 'ignoring the offered release also hides it when an older package is cached');
+  f.set(desktopSnapshot({phase:'ready',version:'0.29.5',ignoredVersion:'0.29.5'}));
+  f.set(desktopSnapshot({phase:'ready',version:'0.29.5',ignoredVersion:'0.29.5'}));
+  assert.deepEqual(rows(),['Pi GUI 有新版本'], 'duplicate pushes and an ignored older package do not mask the new release');
+  f.set(desktopSnapshot({discovery:{status:'latest',latestVersion:'0.29.0'}}));
+  assert.deepEqual(rows(),[]);
+  assert.deepEqual(f.calls,{check:0,preference:[],ignore:0,unignore:0,download:0,cancel:0});
+});
 test('portable explains manual replacement and never offers restart installation',async t=>{
   const f=await fixture(t,{phase:'ready',mode:'portable',currentVersion:'0.29.0',version:'0.30.0'});
   assert.match(f.container.textContent,/便携版.*手动替换/);

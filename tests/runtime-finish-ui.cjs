@@ -56,6 +56,7 @@ const { JSDOM } = require('jsdom');
     modelTrigger().textContent.includes('Reasoning') && thinkingTrigger().textContent.includes('low'));
   modelTrigger().click();
   ok('Runtime model picker is an accessible local dialog', picker()?.getAttribute('role') === 'dialog' && modelTrigger().getAttribute('aria-expanded') === 'true');
+  ok('Runtime model uses composer glass; the standalone thinking picker keeps dropdown glass', picker().matches('[data-material="glass"][data-material-kind="composer"]') && document.getElementById(thinkingTrigger().getAttribute('aria-controls')).matches('[data-material="glass"]:not([data-material-kind])'));
   const search = picker().querySelector('input[type="search"]');
   search.value = 'plain'; search.dispatchEvent(new dom.window.Event('input'));
   ok('Runtime picker filters its actual owner model catalogue', picker().querySelectorAll('[data-picker-value]').length === 1 && picker().textContent.includes('Plain'));

@@ -376,9 +376,10 @@ async function glassMatrix() {
       if (opacity === 40 || opacity === 100) await movingBackdrop('classic', opacity, composer, themeName);
       await click('#btnModel'); await until("!document.querySelector('#composerPopover').hidden&&!!document.querySelector('.model-rail')", 'glass-real-model-picker');
       const picker = (await shot('conversation-' + themeName + '-' + opacity + '-picker')).nodes.popover;
-      check('visible-model-picker-material-' + themeName + '-' + opacity, picker?.inside && picker.opacity === '1'
+      check('visible-model-picker-material-' + themeName + '-' + opacity, picker?.inside && composer?.inside && picker.opacity === '1'
         && await call(renderer.hitVisible, '#composerPopover .ui3-model-item')
-        && Math.abs(picker.backgroundRgba[3] - (.18 + .82 * alpha)) <= 1 / 255 && picker.backdropFilter === filter, picker, false);
+        && Math.abs(picker.backgroundRgba[3] - alpha) <= 1 / 255 && picker.backdropFilter === filter
+        && picker.background === composer.background && picker.backgroundImage === 'none' && picker.boxShadow === composer.boxShadow, picker, false);
       await esc();
       await click('.project.active .pj-row-menu-trigger');await until("!!document.querySelector('#actionMenu')",'glass-action-menu');
       await call(renderer.backdrop, 'pattern');
