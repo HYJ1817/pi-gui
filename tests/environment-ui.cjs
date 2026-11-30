@@ -386,6 +386,14 @@ function makeJob(patch = {}) {
   });
 
   await check('向导关闭期间安装成功：重新打开会重新检测并显示验证结果', async () => {
+    verifyReport = missingReport();
+    textButton('重试').click();
+    await waitFor(() => applicationNotices().some(item => item.key === 'environment'));
+    installJob = makeJob({ id: 'job-background-succeeded' });
+    wizard.observeEnvironmentEvent({ type: 'environment_job', job: installJob });
+    textButton('后台继续').click();
+    assert.equal(document.getElementById('modal').hidden, true);
+    const before = apiCalls.length;
     const succeeded = makeJob({
       id: 'job-background-succeeded',
       state: 'succeeded',
@@ -395,6 +403,12 @@ function makeJob(patch = {}) {
       components: makeJob().components.map((component) => ({ ...component, status: 'done', phase: 'done', progress: null })),
     });
     wizard.observeEnvironmentEvent({ type: 'environment_job', job: succeeded });
+    assert.ok(applicationNotices().some(item => item.key === 'environment'));
+    verifyReport = readyReport();
+    wizard.observeEnvironmentEvent({ type: 'environment_job', job: { ...succeeded, result: { requiredReady: true } } });
+    assert.ok(!applicationNotices().some(item => item.key === 'environment'));
+    assert.equal(document.getElementById('settingsEnvironmentDot').hidden, true);
+    assert.equal(apiCalls.length, before);
     wizard.openEnvironmentSettings();
     await waitFor(() => document.querySelectorAll('.env-verify-row').length === 5);
     assert.ok(textButton('进入 Pi GUI'));

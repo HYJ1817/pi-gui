@@ -84,8 +84,8 @@ function stopPolling() {
   state.pollTimer = null;
 }
 
-function syncBadge() {
-  const bad = state.report?.requiredReady === false;
+function syncBadge(requiredReady) {
+  const bad = requiredReady === false;
   setApplicationNotice('environment', bad);
   for (const id of ['environmentDot', 'settingsEnvironmentDot']) {
     const dot = $(id);
@@ -98,7 +98,7 @@ function applyReport(report) {
   state.report = report;
   if (!state.job && report.install && report.install.job) state.job = report.install.job;
   if (report.install && report.install.busy && report.install.job) state.job = report.install.job;
-  syncBadge();
+  syncBadge(report.requiredReady);
 }
 
 function modalCard() {
@@ -780,9 +780,11 @@ async function finish() {
 export function observeEnvironmentEvent(evt) {
   if (!evt || evt.type !== 'environment_job' || !evt.job) return;
   state.job = evt.job;
-  /* 向导打开时交给同一套 onJob 处理；关闭时只记住终态，等下次打开
-   * 由 openWizard 补刷新（见那里的 pendingTerminal）。 */
   if (state.root) onJob(evt.job);
+  else if (isJobTerminal(evt.job) && typeof evt.job.result?.requiredReady === 'boolean') {
+    // 后台安装已复检。立即更新应用提醒，完整组件报告仍由打开向导时刷新。
+    syncBadge(evt.job.result.requiredReady);
+  }
 }
 
 export async function initEnvironmentSetup() {
