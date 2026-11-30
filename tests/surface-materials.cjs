@@ -112,7 +112,13 @@ function luminance(color) {
   const linear = color.map(channel => { const s = channel / 255; return s <= .04045 ? s / 12.92 : ((s + .055) / 1.055) ** 2.4; });
   return .2126 * linear[0] + .7152 * linear[1] + .0722 * linear[2];
 }
-function contrast(a, b) { const x = luminance(a), y = luminance(b); return (Math.max(x, y) + .05) / (Math.min(x, y) + .05); }
+// Compare display colors, not unrepresentable fractional sRGB code values.
+// Keep OKLCH conversion, CSS alpha and intermediate composites at full precision;
+// quantize only the final opaque swatches, never the WCAG ratio or its threshold.
+function contrast(ink, background) {
+  const a = luminance(ink.map(Math.round)), b = luminance(background.map(Math.round));
+  return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+}
 
 // Run every existing AA case even when the pinned recipe fails the first one.
 // A failed comparison is counted, the group fails, and the process exits 1.
@@ -534,6 +540,15 @@ function aaMatrix() {
     f.window.close();
   }
 
+  check('8-bit sRGB endpoints retain sub-threshold failures without rounding the AA ratio', () => {
+    assert.equal(contrast([255, 255, 255], [0, 0, 0]), 21);
+    // Adjacent sRGB grays straddle 4.5:1; both ratios round to 4.5 at one decimal.
+    assert.ok(contrast([118, 118, 118], [255, 255, 255]) >= 4.5);
+    assert.ok(contrast([119, 119, 119], [255, 255, 255]) < 4.5);
+    // Exercise the fractional endpoint that used to reject two neutral roles.
+    // These swatches round to #a1a1a1 on #383838 on an 8-bit sRGB output.
+    assert.ok(Math.abs(contrast([160.69, 160.69, 160.69], [56.36, 56.36, 56.36]) - 4.538439197248308) < 1e-9);
+  });
   check('composited AA: all text roles and focus at 40/60/80/100 over white AND black', () => {
     const aa = aaMatrix();
     for (const theme of ['dark', 'light']) {
@@ -542,6 +557,8 @@ function aaMatrix() {
       const focus = rgb(resolve('--ds-focus'));
       const scrim = rgba(resolve('--ds-modal-veil'));
       const states = [['hover', '--ds-bg-hover'], ['selected', '--ds-bg-selected'], ['pressed', '--ds-bg-active']].map(([s, token]) => [s, rgba(resolve(token))]);
+      // Recipe stress matrix, not a count of distinct failing UI elements. In
+      // particular, the generic surface kind need not have a mounted consumer.
       for (const kind of glassKinds) for (const p of opacities) for (const behind of documents) {
         // A uniform black/white document is unchanged by blur or saturation.
         // The dialog alone has a scrim; interactive fills composite over the
