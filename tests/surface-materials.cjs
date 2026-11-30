@@ -88,6 +88,7 @@ function materialTokens(theme, kind, opacity, mode, paint = 'glass') {
   if (kind === 'composer') owner.className = 'ds-composer-field';
   if (kind !== 'composer' || paint === 'solid') owner.dataset.material = paint;
   if (kind === 'dialog' || kind === 'surface') owner.dataset.materialKind = kind;
+  if (kind === 'composer-popup') owner.dataset.materialKind = 'composer';
   return tokenScope(declarations(owner, mode), themeTokens(theme, opacity, mode));
 }
 const colorCache = new Map();
@@ -285,6 +286,17 @@ function aaMatrix() {
       }
     }
   });
+  check('composer popovers match the input material, including its solid fallbacks', () => {
+    const edge = cssRule(material, '[data-material="glass"][data-material-kind="composer"]');
+    assert.match(edge, /border-color:\s*var\(--ds-border-composer\)/);
+    assert.match(edge, /box-shadow:\s*var\(--ds-shadow-composer\)/);
+    for (const theme of ['dark', 'light']) for (const p of [40, 80, 100]) for (const mode of [{}, unsupported, reduced, forced]) {
+      const field = materialTokens(theme, 'composer', p, mode), panel = materialTokens(theme, 'composer-popup', p, mode);
+      for (const token of ['--ds-material-background', '--ds-material-filter']) {
+        assert.equal(panel.resolve(token), field.resolve(token), `${theme} ${p}% ${mode.media || 'normal'} ${token}`);
+      }
+    }
+  });
   check('sidebar and sticky project headers remain opaque; in-flow search is not a floating material', () => {
     const shell = read('app-shell.css');
     assert.match(cssRule(shell, '.project-sidebar:not(.settings-mode)'), /background(?:-color)?:\s*var\(--ds-bg-sidebar\)/);
@@ -312,6 +324,15 @@ function aaMatrix() {
     const modelCss = read('ui3-model.css');
     for (const selector of ['#composerPopover.model-mode,#composerPopover.tip-mode', '#composerPopover.model-mode']) {
       assert.doesNotMatch(cssRule(modelCss, selector), /(?:^|[;\s])(?:background(?:-color)?|(?:-webkit-)?backdrop-filter|box-shadow)\s*:/);
+    }
+    // Sample the actual small-text ink over its selected tile on the app canvas.
+    for (const [selector, tile] of [['.model-rail-count', '--ds-bg-active'], ['.pop.model-mode .ui3-model-item .pi-sub', '--ds-bg-hover']]) {
+      const ink = cssRule(modelCss, selector).match(/\bcolor:\s*var\((--[\w-]+)\)/)[1];
+      for (const theme of ['light', 'dark']) {
+        const { resolve } = themeTokens(theme, 80);
+        const menu = paint(materialFill(theme, 'composer-popup', 80), rgb(resolve('--ds-bg-primary')));
+        assert.ok(contrast(rgb(resolve(ink)), paint(rgba(resolve(tile)), menu)) >= 4.5, `${theme} selected ${selector}`);
+      }
     }
     const veil = cssRule(read('styles.css'), '.modal::before');
     assert.match(veil, /background:\s*var\(--ds-modal-veil\)/);
@@ -402,7 +423,14 @@ function aaMatrix() {
       assert.equal(w.pop.matches('#composerPopover.pop.model-mode'), true, 'The model dropdown is painted by the shared .pop rule');
       assert.equal(w.pop.dataset.material, 'glass');
       assert.equal(w.pop.parentElement, w.document.body);
+      assert.equal(w.pop.dataset.materialKind, 'composer');
+      w.openPop(anchor, { tip: true });
+      assert.ok(w.pop.matches('.tip-mode[data-material-kind="composer"][role="tooltip"]'));
+      w.openPop(anchor);
+      assert.equal(w.pop.dataset.materialKind, undefined, 'an ordinary menu does not inherit the input material');
+      w.openPop(anchor, { model: true });
       w.closePop();
+      assert.equal(w.pop.dataset.materialKind, undefined);
     });
     const pending = w.confirmModal({ title: 'Fixture confirmation', message: 'No operation will run.' });
     check('confirm is a separate material card and disposal does not leak its marker', () => {

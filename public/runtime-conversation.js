@@ -367,7 +367,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   thinkingSelect.onchange = () => { const target = id, level = thinkingSelect.value; draw(); if (target && level) void models?.setThinking(target, level); };
   modelRefresh.onclick = () => { if (id) void models?.refresh(id); };
   const pickerScope = () => JSON.stringify([active, id, focusEpoch, store.get(id)?.owner]);
-  const modelPicker = createRuntimePicker({ select: modelSelect, label: '当前会话模型', className: 'rtc-model-trigger', searchable: true, scope: pickerScope, onOpen: () => thinkingPicker.close() });
+  const modelPicker = createRuntimePicker({ select: modelSelect, label: '当前会话模型', className: 'rtc-model-trigger', searchable: true, materialKind: 'composer', scope: pickerScope, onOpen: () => thinkingPicker.close() });
   const thinkingPicker = createRuntimePicker({ select: thinkingSelect, label: '当前会话推理强度', className: 'rtc-thinking-trigger', scope: pickerScope, onOpen: () => modelPicker.close() });
   modelLabel.append(modelPicker.button); thinkingLabel.append(thinkingPicker.button);
 

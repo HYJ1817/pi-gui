@@ -16,6 +16,7 @@ import { $ } from './state.js';
 import { closeModal, openModal } from './ui/modal.js';
 import { iconMarkup } from './ui/icons.js';
 import { toast } from './ui/toast.js';
+import { setApplicationNotice } from './ui/application-notices.js';
 import { loadStatus } from './shell.js';
 import { openDiagnostics } from './diagnostics.js';
 import {
@@ -83,8 +84,9 @@ function stopPolling() {
   state.pollTimer = null;
 }
 
-function syncBadge() {
-  const bad = Boolean(state.report && !state.report.requiredReady);
+function syncBadge(requiredReady) {
+  const bad = requiredReady === false;
+  setApplicationNotice('environment', bad);
   for (const id of ['environmentDot', 'settingsEnvironmentDot']) {
     const dot = $(id);
     if (dot) dot.hidden = !bad;
@@ -96,7 +98,7 @@ function applyReport(report) {
   state.report = report;
   if (!state.job && report.install && report.install.job) state.job = report.install.job;
   if (report.install && report.install.busy && report.install.job) state.job = report.install.job;
-  syncBadge();
+  syncBadge(report.requiredReady);
 }
 
 function modalCard() {
@@ -778,9 +780,11 @@ async function finish() {
 export function observeEnvironmentEvent(evt) {
   if (!evt || evt.type !== 'environment_job' || !evt.job) return;
   state.job = evt.job;
-  /* 向导打开时交给同一套 onJob 处理；关闭时只记住终态，等下次打开
-   * 由 openWizard 补刷新（见那里的 pendingTerminal）。 */
   if (state.root) onJob(evt.job);
+  else if (isJobTerminal(evt.job) && typeof evt.job.result?.requiredReady === 'boolean') {
+    // 后台安装已复检。立即更新应用提醒，完整组件报告仍由打开向导时刷新。
+    syncBadge(evt.job.result.requiredReady);
+  }
 }
 
 export async function initEnvironmentSetup() {

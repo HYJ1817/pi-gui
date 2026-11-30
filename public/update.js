@@ -32,6 +32,7 @@
 
 import { fetchUpdate } from './api.js';
 import { bindSidebarUpdate } from './sidebar-update.js';
+import { setApplicationNotice } from './ui/application-notices.js';
 import { md } from './markdown.js';
 import { $ } from './state.js';
 import { toast } from './ui/toast.js';
@@ -108,9 +109,10 @@ function button(label, cls = 'btn') {
  *  HTML 里、没有代码维护，迁移到信息页时一并接上。 */
 function applyDot() {
   const desktop = appUpdateSnapshot();
-  const version = desktop?.version || desktop?.discovery?.latestVersion || '';
-  const ignored = Boolean(desktop?.ignoredVersion && desktop.ignoredVersion === version);
-  const hidden = status !== 'available' || ignored;
+  // Discovery and its ignore target refer to the offered release, not an older cached download.
+  const available = status === 'available' && Boolean(latestVersion) && desktop?.ignoredVersion !== latestVersion;
+  setApplicationNotice('guiUpdate', available);
+  const hidden = !available;
   for (const id of ['updateDot', 'menuUpdateDot']) {
     const dot = $(id);
     if (dot) dot.hidden = hidden;

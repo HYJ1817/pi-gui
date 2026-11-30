@@ -17,8 +17,14 @@
 :where([data-material][data-material-kind="surface"]) {
   --ds-material-opaque: var(--ds-bg-primary);
 }
-:where(.ds-composer-field) {
+:where(.ds-composer-field, [data-material-kind="composer"]) {
   --ds-material-opaque: var(--ds-bg-composer);
+}
+/* These popovers already have a 1px border. Use the field's stroke and
+ * shadow on that box; the field's focus outline and pseudo-element stay its own. */
+[data-material="glass"][data-material-kind="composer"] {
+  border-color: var(--ds-border-composer);
+  box-shadow: var(--ds-shadow-composer);
 }
 
 @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) and (background: color-mix(in srgb, black 80%, transparent)) {
@@ -28,7 +34,8 @@
     /* Default: dropdown glass. Only this role mixes in 18% opaque popover. */
     --ds-material-background: color-mix(in srgb, var(--ds-material-opaque) var(--ds-glass-dropdown-coverage), var(--ds-material-tint));
   }
-  :where([data-material="glass"][data-material-kind="dialog"], [data-material="glass"][data-material-kind="surface"], .ds-composer-field) {
+  :where([data-material="glass"][data-material-kind="dialog"], [data-material="glass"][data-material-kind="surface"],
+         [data-material="glass"][data-material-kind="composer"], .ds-composer-field) {
     --ds-material-background: var(--ds-material-tint);
   }
 }

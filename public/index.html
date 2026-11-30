@@ -111,10 +111,10 @@
     <div id="sidebarNoticeHome" hidden>
       <div id="sidebarNoticeContent">
         <h2 class="sidebar-notice-title">通知</h2>
-        <p id="sidebarNoticeEmpty">暂无运行通知</p>
-        <div id="sidebarNoticeList"></div>
-        <div class="sidebar-notice-context"><span class="conn" id="conn" aria-hidden="true"></span><span id="connText">连接中</span><span class="foot-name" id="footName">—</span></div>
+        <p id="sidebarNoticeEmpty">暂无通知</p>
+        <ul id="sidebarNoticeList" hidden></ul>
       </div>
+      <span class="conn" id="conn" aria-hidden="true"></span><span id="connText">连接中</span><span class="foot-name" id="footName">—</span>
     </div>
   </aside>
   <div id="sidebarResizeHandle" role="separator" aria-orientation="vertical" aria-label="调整侧边栏宽度" aria-controls="projectSidebar" aria-valuemin="224" aria-valuemax="480" aria-valuenow="275" tabindex="-1" hidden></div>
@@ -208,7 +208,7 @@
     <div class="composer" id="chatComposer">
       <div class="composer-box ds-composer-field" id="composerBox">
         <div class="attach-tray" id="attachTray" role="list" aria-label="待发送附件" hidden></div>
-        <textarea id="input" rows="1" placeholder="描述任务，或输入 / 查看命令…" aria-label="输入消息"></textarea>
+        <textarea id="input" rows="1" placeholder="描述任务，或输入 / 查看命令…" aria-label="输入消息" aria-describedby="connText"></textarea>
         <div class="composer-bar">
           <div class="cb-left">
             <button type="button" class="icon-btn" id="btnAttach" title="添加文件：图片 / PDF / Word / 文本" aria-label="添加文件">
