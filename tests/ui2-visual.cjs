@@ -22,6 +22,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { isDeepStrictEqual } = require('node:util');
+const { textRolesExpression, textHierarchy, unknownIsNeutral } = require('./ui2-semantic-text.cjs');
 
 const BROWSER_CANDIDATES = [
   'C:/Program Files/Google/Chrome/Application/chrome.exe',
@@ -160,9 +161,13 @@ const KEYFRAME_FADE = 'ui2-fade-in';
 const KEYFRAME_RISE = 'ui2-rise-in';
 
 const claims = [];
+const textMeasurements = [];
 let passed = 0, failed = 0;
 async function expect(label, expr, expected = true) {
   const got = await evalJs(expr).catch((e) => 'EVAL_ERROR: ' + String(e && e.message).slice(0, 200));
+  return expectValue(label, got, expected);
+}
+function expectValue(label, got, expected = true) {
   const ok = isDeepStrictEqual(got, expected);
   if (ok) passed++; else failed++;
   claims.push({ label, ok, got, ...(expected === true ? {} : { expected }) });
@@ -288,7 +293,7 @@ async function main() {
     }
   }
 
-  fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ passed, failed, claims, browser: usedBrowser, cdpPort: actualPort, out: OUT }, null, 2));
+  fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({ passed, failed, claims, textMeasurements, browser: usedBrowser, cdpPort: actualPort, out: OUT }, null, 2));
   console.log(`\nUI-2C 视觉自检: ${passed}/${passed + failed} 通过 —— 报告: ` + path.join(OUT, 'report.json'));
   if (failed) process.exitCode = 1;
 }
@@ -428,10 +433,13 @@ async function suite(send) {
     document.body.appendChild(probe);
     return 'ok';
   })()`);
-  await expect('预留 · .ui2-tool-summary 12px 次级色 + 120ms 过渡',
-    `(() => { const s = getComputedStyle(document.querySelector('#u2c-probes .ui2-tool-summary'));
-      return s.fontSize === '12px' && s.color !== getComputedStyle(document.querySelector('.msg.assistant .msg-body')).color &&
-        s.transitionDuration.split(',').some(d => Math.abs(parseFloat(d) - 0.12) < 0.02); })()`);
+  const reservedText = await evalJs(textRolesExpression({
+    summary: ['#u2c-probes .ui2-tool-summary', '--ds-text-secondary'],
+  }));
+  await expectValue('预留 · .ui2-tool-summary 12px 次级角色 + 120ms 过渡', {
+    fontSize: reservedText.summary.fontSize, secondary: reservedText.summary.tokenMatches,
+    transition: reservedText.summary.transitionDurations.some(d => Math.abs(d - 0.12) < 0.02),
+  }, { fontSize: 12, secondary: true, transition: true });
   await evalJs(`document.querySelector('#u2c-probes .ui2-tool-summary').setAttribute('aria-expanded','true')`);
   await expect('预留 · .ui2-chev 展开态旋转（与 .think-head 同构）',
     `getComputedStyle(document.querySelector('#u2c-probes .ui2-chev')).transform !== 'none'`);
@@ -516,9 +524,12 @@ async function suite(send) {
   const chevExpanded = await evalJs(`getComputedStyle(document.getElementById('u2c-sum'), '::before').transform`);
   await expect('A · .ui2-tool-summary 折叠图标随 aria-expanded 旋转',
     `${JSON.stringify(chevCollapsed)} !== 'none' && ${JSON.stringify(chevExpanded)} !== 'none' && ${JSON.stringify(chevCollapsed)} !== ${JSON.stringify(chevExpanded)}`);
-  await expect('A · .ui2-tool-state 组状态弱化小字（11px / t3）',
-    `(() => { const s = getComputedStyle(document.getElementById('u2c-st'));
-      return s.fontSize === '11px' && s.color === 'rgb(176, 176, 176)'; })()`);
+  const groupText = await evalJs(textRolesExpression({
+    muted: ['#u2c-st', '--ds-text-muted'],
+  }));
+  await expectValue('A · .ui2-tool-state 组状态弱化小字（11px / muted 角色）', {
+    fontSize: groupText.muted.fontSize, muted: groupText.muted.tokenMatches,
+  }, { fontSize: 11, muted: true });
   await expect('A · 操作栏与各动作共用 24px 尺寸，统计入口不另起一行',
     `(() => { const bar = document.querySelector('#u2c-ab .message-actions');
       const buttons = [...bar.querySelectorAll('.message-action-btn')];
@@ -564,9 +575,64 @@ async function suite(send) {
   await expect('B · .ui2-runtime-tool[data-state=error] = err 色',
     `(() => { const t = [...document.querySelectorAll('#u2c-ab .ui2-runtime-tool')];
       return getComputedStyle(t.find(e => e.dataset.state === 'error')).color === 'rgb(248, 113, 113)'; })()`);
-  await expect('B · 未知 data-state 不为任何真实状态着色（回落 t2）',
-    `(() => { const t = [...document.querySelectorAll('#u2c-ab .ui2-runtime-tool')];
-      return getComputedStyle(t.find(e => e.dataset.state === 'bogus')).color === 'rgb(189, 189, 189)'; })()`);
+  const unknownText = await evalJs(textRolesExpression({
+    unknown: ['#u2c-ab .ui2-runtime-tool[data-state="bogus"]', '--ds-text-secondary'],
+  }));
+  await expectValue('B · 未知 data-state 回落 secondary 角色', unknownText.unknown.tokenMatches);
+
+  /* 616a1c13 将旧 t2/t3 接到 DS：暗色主次允许同色。不能只比较 Token 与
+   * 自己；在两主题独立验证 14 > 12 > 11px、对比度层级、中性未知和 AA 下限。
+   * 实色 probe 内的原生 .msg-body 与真实正文共享样式，不把 stage 纹理当纯色。 */
+  const originalTheme = await evalJs(`document.documentElement.getAttribute('data-theme')`);
+  try {
+    for (const theme of ['dark', 'light']) {
+      await evalJs(`(() => {
+        document.documentElement.dataset.theme = ${JSON.stringify(theme)};
+        // 强制启动颜色过渡再等待，避免无头冷帧把第一次样式采样当作动画起点。
+        return getComputedStyle(document.getElementById('u2c-sum')).color;
+      })()`);
+      await sleep(200);
+      const roles = await evalJs(textRolesExpression({
+        primary: ['#u2c-ab .msg.assistant > .msg-body', '--ds-text-primary'],
+        summary: ['#u2c-sum', '--ds-text-secondary'],
+        muted: ['#u2c-st', '--ds-text-muted'],
+        unknown: ['#u2c-ab .ui2-runtime-tool[data-state="bogus"]', '--ds-text-secondary'],
+        running: ['#u2c-ab .ui2-runtime-tool[data-state="running"]', '--run'],
+        done: ['#u2c-ab .ui2-runtime-tool[data-state="done"]', '--ok'],
+        error: ['#u2c-ab .ui2-runtime-tool[data-state="error"]', '--err'],
+        warning: ['#u2c-ab .ui2-runtime-tool[data-state="bogus"]', '--warn'],
+      }));
+      // warning 仅作为禁止误用的语义色参照，不冒充真实 warning 状态节点。
+      const nativeText = await evalJs(`Object.fromEntries([
+        ['summary', '#stream .conversation-work-log .tl-group.is-work-embedded .ui2-tool-summary'],
+        ['muted', '#stream .conversation-work-log .tl-group.is-work-embedded .ui2-tool-state'],
+      ].map(([name, selector]) => {
+        const nodes = [...document.querySelectorAll(selector)];
+        return [name, { present: nodes.length > 0,
+          sizes: [...new Set(nodes.map(node => parseFloat(getComputedStyle(node).fontSize)))],
+          weights: [...new Set(nodes.map(node => Number(getComputedStyle(node).fontWeight)))],
+        }];
+      }))`);
+      textMeasurements.push({ theme, roles, nativeText });
+      expectValue(`文字 · ${theme}：真实 Classic 工具按钮和小字保持 Regular 400`, nativeText, {
+        summary: { present: true, sizes: [12], weights: [400] },
+        muted: { present: true, sizes: [11], weights: [400] },
+      });
+      expectValue(`文字 · ${theme}：独立字号与灰度层级`, textHierarchy(roles, theme), {
+        sizes: [14, 12, 11], sizeOrder: true, contrastOrder: true, neutralInks: true,
+      });
+      const actualRoles = Object.entries(roles).filter(([role]) => role !== 'warning');
+      expectValue(`文字 · ${theme}：各节点绑定对应角色`, actualRoles.every(([, role]) => role.tokenMatches));
+      expectValue(`文字 · ${theme}：未知状态中性且不借用 run/ok/err/warn`, unknownIsNeutral(roles));
+      expectValue(`文字 · ${theme}：正文、辅助和真实状态文字 WCAG AA >= 4.5:1`,
+        actualRoles.filter(([, role]) => !(role.contrast >= 4.5)).map(([name, role]) => ({ name, contrast: role.contrast })), []);
+      if (process.env.UI2C_AB_SHOT !== '0') await shot('c6-text-roles-' + theme, '#u2c-ab');
+    }
+  } finally {
+    await evalJs(originalTheme === null ? `document.documentElement.removeAttribute('data-theme')`
+      : `document.documentElement.dataset.theme = ${JSON.stringify(originalTheme)}`);
+    await sleep(200);
+  }
   if (process.env.UI2C_AB_SHOT !== '0') await shot('c6-ab-dom', '#u2c-ab');
   await evalJs(`document.getElementById('u2c-ab').remove()`);
 
