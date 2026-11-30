@@ -1,7 +1,8 @@
 # PDF 标准字体许可与对应源码核验（L1）
 
-> **状态：正式发布仍被阻断。** 2026-11-26 重核撤回旧版「1.07.4 无独立源工程、TTF 即完整源码、解除发布阻断」结论。
+> **状态：对应关系仍为 unresolved；未决本身是非阻断发布警告，不代表许可已核验或合规获批。** 2026-11-26 重核撤回旧版「1.07.4 无独立源工程、TTF 即完整源码、解除发布阻断」结论。
 > 已找到完整历史源码包及独立 TTF 发布包，但**尚未证明它们与 PDF.js 随包字体的准确对应关系**。
+> 2026-11-30 维护者决定移除“对应关系未决”这一项的发布硬门禁，接受并保留该未决风险；完整归档材料缺失、损坏或身份漂移仍阻断完整发布验证。
 > 本文记录可复核的工程事实与分发门槛，不是法律意见；缓存可用、测试通过或附带许可文本都不是合规批准。
 
 ## 1. 当前分发字体的精确身份
@@ -131,18 +132,19 @@ AUTHORS               0f056151c210fa1acc8dd8cf1ae3febbba19339322dcd9154c01a5991c
    版权与生成的源码获取/未决说明，明确包级 Apache-2.0 不覆盖字体；旧 vendor 缺失说明时拒绝静默省略。
    SEA 中同一法务目录随 public assets 可由既有静态路由读取（tar.gz 使用默认 octet-stream），不新增 HTTP API。
 5. 缓存缺失不破坏离线开发安装：仍产生含获取说明的 vendor，`legalReviewRequired` 明确记录缺失与未决，
-   `sourceDistributionVerified=false`。缓存齐全时虽附上完整已知上游归档，也**仍为 false**，只去掉“缺失”这一条。
-6. `release-check.mjs` 和正式 `publish-release.mjs` CLI 在任何构建/安装或 GitHub 操作前检查不可由
-   `--skip-tests`、`--skip-build`、环境变量或生成 manifest 的成功布尔值覆盖的未决门槛。
-   预检还接入 App 实际 vendor 的归档/法务文件验证；正式 workflow 显式准备缓存。
-   不能只把 `correspondence` / `sourceDistributionVerified` 改成 true 解禁：须补齐差异来源、准确源码及构建输入证据，
-   更新身份锁/测试，完成独立功能与安全复审及维护者明确发布决策。
+   `sourceDistributionVerified=false`。缓存齐全时附上完整已知上游归档，也**仍为 false**，只去掉“缺失”这一条。
+   发布验证必须核对实际 App vendor 中两份归档及法务材料的完整性；缺失、损坏或身份漂移仍然阻断。
+6. `release-check.mjs` 与正式 `publish-release.mjs` CLI 对应关系未决只输出非阻断警告。
+   `release-check` 仍独立验证 App 实际 vendor 中的 pinned 归档/法务文件；精确 SHA CI 证明、版本、构建、安装、产物和上传摘要守卫不变。
+   即使完整性验证通过，`correspondence` 必须仍为 `unresolved`、`sourceDistributionVerified` 必须仍为 `false`；
+   伪造 manifest 成功字段不能覆盖代码中的固定状态或归档大小/SHA256 校验。
+   未来若要把状态改成已核实，仍须先补齐差异来源、准确源码及构建输入证据，更新身份锁/测试，完成独立功能与安全复审及维护者明确决策。
 
 现有 SEA `build-exe.mjs` 递归收集 public、App `build-app.mjs` 递归复制 public，因而具备携带上述目录的路径；
 **实际新 SEA/App 产物的字节验收仍由父任务统一重建并执行，不能用源码或 VM hook 测试冒充已验证产物。**
 普通源码 vendor 缺少缓存时的产物不可作为满足对应源码义务的正式分发。
 
-## 5. 本次定向验证与残余边界
+## 5. 历史定向验证与残余边界（2026-11-26 实施状态）
 
 - 基线 `cba8398260a7272eca14a3a57d027dc3634f3ca1`：vendor 31/31；发布 fixture 77/77。
 - 新测试仍在既有 `tests/file-preview-vendor.cjs`，不修改共享 package.json 或 packaged 套件。
@@ -167,5 +169,17 @@ AUTHORS               0f056151c210fa1acc8dd8cf1ae3febbba19339322dcd9154c01a5991c
   已由 `fontDistributionNotice()` 明确写出实际 vendor 路径，并新增断言锁定（vendor 39/39）。
 - 基线 SHA 的 CI 未触发原因已查清：推送落在 GitHub 官方事故窗口，PR head 同步未完成；
   与字体代码或 workflow 配置无关。最终提交推送后重新核对。
-- **发布阻断 L1 保留**：源对应关系未闭合；人工发布审批仍未完成。
+- **当时的发布阻断结论（历史）**：2026-11-26 时源对应关系未闭合，因此记录为阻断；该时点结论被 2026-11-30 的维护者策略决定调整为非阻断警告，不追改本节及其它历史验收报告中的原始范围。
   不删除 PDF.js、不替换字体、不以系统字体或 Liberation 2.x 绕过该边界。
+
+## 6. 非阻断警告策略变更验收（2026-11-30）
+
+- 变更范围：只移除“对应关系 unresolved”这一项对发布的独立硬门禁。真实状态保持 `correspondence: "unresolved"`、`sourceDistributionVerified: false`，不作许可批准结论。
+- 发布完整性：两个原始归档及法务文件仍须随实际 App vendor 分发，逐项验证锁定大小 / SHA256、字体 / PDF.js 精确身份、清单、路径与许可字节。缺失、损坏、漂移、伪造成功字段均不得通过；完整材料可通过分发检查，但结果仍返回 unresolved / false。
+- 其他守卫不变：版本一致性、精确 SHA 的 main push CI 与最终 gate、测试 / 构建 / 安装、产物校验和、draft / 上传附件摘要与大小核对继续阻断失败状态。workflow、依赖、网络行为及全局授权规则未修改。
+- 定向命令与实测结果（Windows Node v24.22.1）：`node tests/file-preview-vendor.cjs` **41/41**；PowerShell 显式设置 `PI_GUI_FONT_SOURCE_TEST_CACHE=<本机只读缓存绝对路径>` 后运行同一命令 **42/42**（缓存只读）。默认 vendor 有 357 个文件、10,038,821 字节；manifest SHA256 `594ee9ae73c92fd3930cb359aa79d6c87aff4bac0c7436b4ea8f83a19c74f266`，tree SHA256 `cd5815daf30ff73978c8c668425718391d89e39f90935fa2fdc6bc54727e39ea`。正向夹具的 TEMP vendor 有 363 个文件、14,336,907 字节；manifest SHA256 `b24cfe958a4cb7c365cb46fe6b050b7054ab889ab9ed6fd68c9e6b916b99de83`，tree SHA256 `d73d4851a29e5b8f316473d9312b774d5e4ad8f091cbaa520371f6188fcf4e11`；实际完整性检查返回 `sourceDistributionVerified=false`、`correspondence=unresolved`。`node tests/release-artifacts.cjs` **77/77**；`node tests/release-ci-proof.cjs` **16/16**；`npm run version:check` 通过；`node scripts/preview-font-source.mjs --check-review` exit 0，并输出 unresolved / false 与非阻断警告。首次失败：无。断言从历史默认 39 增至 41（增加 CLI 状态与发布守卫回归两项）；显式缓存模式由 40 增至 42，未删除原断言。正向缓存只读，所有生成 vendor / 破坏性归档夹具均写在 `os.tmpdir()`。
+- 证据身份：基线 `d0d23f90ab2e2eb54f30bfc31235b3038c4d8803`，分支 `fix/font-review-release-policy` 加本节所列 diff；交付提交可由 `git log -1 --format=%H -- docs/pdf-font-license-verification.md` 解析。基线 main push CI run `46373430216` / attempt 1：canonical **378/378 条命令**、0 失败 / 0 跳过，Electron build 与最终 `CI gate` 成功；这不证明本次新增 diff。
+- 独立复审（星驰 GPT-6.1 Sol / max，两个独立上下文）：功能首轮 Blocker 0 / Important 1 / Nit 0，发现新增 CLI 用例写死当前发布 tag；已改为从当前 `package.json` 派生，父线程重跑 vendor **41/41**，只读模拟升版至 `0.36.1` 后正确到达 SHA 守卫，写入 0 / 网络 0。安全复审覆盖收尾的动态 tag 改动，Blocker 0 / Important 0 / Nit 0；生产字体验证器内存故障注入 **62/62**、CLI 前置拒绝与上传摘要探针 **10/10**、精确 SHA 证明 **16/16**。安全及父线程升版探针各曾因 shell 向 `node -e` 传参的引号问题报语法错误，未执行验证；修正传参后通过，未改产品判断或减断言。父线程补验 CI 编排 **5/5 + 15/15**。
+- 完整 canonical 证明由后续 PR CI 提供，在 CI 完成前标记为**待验证**；没有运行完整 `npm test`，未运行 build/app-check/exe-check/portable/installer，也未创建真实 Release / draft。实现和本地复审均未调用 GitHub API；远端基线由父线程只读查询。
+- 未验证 / 残余风险：本记录不构成法律意见或许可合规批准；对应关系仍未查清，用户明确接受此未决风险。未重建真实 App / SEA / 安装包，因而没有验证此次变更打包后的实际应用字节；不将这些未验证范围记作通过。
+- 回滚：撤销本次发布策略及测试 / 文档改动即可恢复旧门禁；保留的身份锁、归档验证及其它发布守卫不应一并移除。

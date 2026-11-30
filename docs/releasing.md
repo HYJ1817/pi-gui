@@ -175,10 +175,10 @@ dist-release/       ← 只放要上传的那三个文件
 4. **`build:app --rebuild`** → `fixtures` → `test:app` → `test:exe`
 5. **`build:installer --zip`** → `test:portable` →（`--with-installer` 时）`test:installer`
 6. **`release:collect`** —— 集中到 `dist-release/` 并重算校验和
-7. **产物守卫** —— 见下
+7. **产物守卫与字体材料完整性** —— 见下
 8. **独立复算 SHA256** —— 模拟「用户拿到文件之后会做的事」
 
-通过时最后一行是 `READY TO RELEASE`。
+通过时最后一行是 `READY TO RELEASE`。若 Liberation 字体对应源码仍未核实，预检会在该结果中保留醒目的非阻断警告；这表示完整性守卫通过，不代表该对应关系或许可已获核验。
 
 正式 tag 工作流使用：
 
@@ -212,6 +212,10 @@ npm run release:check -- --tag=<tag> --ci-sha=<checkout HEAD> --with-installer
   （目录里的正式文件必须都在清单里 —— 防止「传了但没登记」）
 - **构建 metadata**：`dist-app/.../resources/app/package.json` 的版本必须一致
   （产物是旧版本打的会在这里红）
+- **PDF.js Liberation 字体材料**：版本 / npm integrity、四字体完整 SHA256 与许可仍严格锁定。
+  `release-check` 还必须在实际 App vendor 中找到两个原始归档和完整法务文件，并核对归档大小、SHA256、清单身份及许可字节；缺失、损坏、漂移或伪造的成功状态仍失败，不能由 `--skip-tests` / `--skip-build` 绕过。
+  若材料完整，检查结果仍明确是 `sourceDistributionVerified=false`、`correspondence=unresolved`。
+  对应关系未决本身只输出非阻断警告；这不构成法律意见、许可核验或合规批准。
 
 明确不许出现的形态（会给出看得懂的原因）：`fake-pi.*`、`test-fixtures*`、
 `*.log` / `*.dmp` / `*.tmp`、`.env`、`*.pdb` / `*.map`、源码文件。

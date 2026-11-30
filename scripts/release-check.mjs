@@ -40,7 +40,7 @@ import { collectReleaseArtifacts, RELEASE_DIR } from './collect-release-artifact
 import { checkReleaseDir } from './check-release-artifacts.mjs';
 import { verifyChecksums } from './make-checksums.mjs';
 import { createGitHubApi, verifyCheckoutCiProof } from './verify-ci-proof.mjs';
-import { assertFontReviewComplete, verifyFontDistribution } from './preview-font-source.mjs';
+import { fontReviewWarning, verifyFontDistribution } from './preview-font-source.mjs';
 
 const argv = process.argv.slice(2);
 let skipTests = argv.includes('--skip-tests');
@@ -93,10 +93,10 @@ console.log(
 );
 console.log('  ══════════════════════════════════════════════════');
 
-// Never let --skip-tests/--skip-build or an old generated boolean bypass L1.
-// Stop before CI/network/build/installation while correspondence is unresolved.
-try { assertFontReviewComplete(); }
-catch (error) { fail('字体对应源码未核实，发布阻断', [error.message]); }
+// The maintainer removed the correspondence release block; retain the warning.
+// This does not approve the font license or relax any artifact/CI checks below.
+const fontWarning = fontReviewWarning();
+if (fontWarning) console.warn(`  ! 字体对应源码仍未核实（非阻断）：${fontWarning}`);
 
 /* ---------- 1. 版本一致性 ---------- */
 {
@@ -179,8 +179,11 @@ if (skipBuild) {
 
 // Required even with --skip-build: the App must carry the original source
 // archives and legal material, not merely a source-cache path on the builder.
-try { verifyFontDistribution(path.join(APP_DIR, 'resources/app/public/vendor/file-preview')); }
-catch (error) { fail('随包字体源码材料未通过', [error.message]); }
+// Passing proves pinned material integrity, not exact font/source correspondence.
+try {
+  const fontMaterials = verifyFontDistribution(path.join(APP_DIR, 'resources/app/public/vendor/file-preview'));
+  console.log(`     ✓ 随包字体材料完整且摘要匹配（sourceDistributionVerified=${fontMaterials.sourceDistributionVerified}, correspondence=${fontMaterials.correspondence}）`);
+} catch (error) { fail('随包字体源码材料未通过', [error.message]); }
 
 /* ---------- 4. 打包产物验证（打包链路真的能跑） ----------
  *

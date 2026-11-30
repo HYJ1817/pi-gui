@@ -19,10 +19,11 @@ export const FONT_REVIEW = freeze({
   npmIntegrity: 'sha512-ZHjSVpDa3D6izMq8/04lvkhkATUmL9px6ChPaXc1k6nU2Mrhlg1/7F0bdUqCwUjw3NsPTfPZsMDUU6ZIcRaeQw==',
   pdfjsCommit: '1c8020a7d4e43668ac287a3ecf9a8dbea17e4c56',
   fontVersion: '1.07.4',
-  // No operator flag, environment variable or generated boolean may approve this.
-  // A future change requires new correspondence evidence and independent review.
+  // Removing the release block does not establish source correspondence.
+  // Keep these statuses independent of generated manifests and operator flags.
   correspondence: 'unresolved',
-  blocker: 'Liberation 1.07.4 source correspondence is unresolved: PDF.js fonts differ in bytes and glyph counts from the preserved upstream TTF release. See docs/pdf-font-license-verification.md.',
+  sourceDistributionVerified: false,
+  warning: 'Liberation 1.07.4 source correspondence is unresolved: PDF.js fonts differ in bytes and glyph counts from the preserved upstream TTF release. See docs/pdf-font-license-verification.md.',
   fonts: {
     'LiberationSans-Regular.ttf': { bytes: 139512, sha256: 'f8ace1f892b2bd9dc1792ba7f097fa7588f84fed48321480e04de5390828221f', upstreamSha256: 'fc977b8f8a736c45ee4126383d0b8a929af7d4f4a9c4a1c974ed5a32387db822', sfdSha256: '27b216a54fb8f46b902f69c4310ac8d4de28bc1b2fb794bc3e7cd93da2492320' },
     'LiberationSans-Bold.ttf': { bytes: 137052, sha256: '361c61b82d575c5c35fd9157fda8b0194bcfcd0d88ea8521a4fb5dd53d33dddc', upstreamSha256: '32f8698422f13692f85b57b32b72d726e0aae3190a7cef0b5c10a8e36ef82845', sfdSha256: '433c768b831c1e34d4e0292dc2fd069cb8a2636ca3ca4ffe47681a32f7fdc2c6' },
@@ -142,8 +143,8 @@ export function fontSourceMaterials({ cacheDir = fontSourceCache() } = {}) {
     }
   }
   const review = { license: 'GPLv2 with Liberation font exceptions', fontVersion: FONT_REVIEW.fontVersion,
-    sourceDistributionVerified: false, correspondence: FONT_REVIEW.correspondence,
-    verification: 'docs/pdf-font-license-verification.md', blocker: FONT_REVIEW.blocker, archives,
+    sourceDistributionVerified: FONT_REVIEW.sourceDistributionVerified, correspondence: FONT_REVIEW.correspondence,
+    verification: 'docs/pdf-font-license-verification.md', warning: FONT_REVIEW.warning, archives,
     noticeFile: `${FONT_LEGAL_DIR}/SOURCE-INFO.txt`, identityFile: `${FONT_LEGAL_DIR}/identity.json` };
   files[review.identityFile] = Buffer.from(JSON.stringify({ ...FONT_REVIEW, archives }, null, 2) + '\n');
   files[review.noticeFile] = Buffer.from([
@@ -154,11 +155,12 @@ export function fontSourceMaterials({ cacheDir = fontSourceCache() } = {}) {
     'Full GPLv2 and exceptions: ../standard_fonts/LICENSE_LIBERATION (also next to the distributed TTFs).',
     'Source archive includes 16 SFD files, Makefile, three FontForge scripts, README, AUTHORS, License.txt and COPYING.',
     'Source acquisition (original archive bytes and SHA256):',
-    ...Object.values(archives).flatMap(spec => [`${spec.name}: ${spec.included ? 'included beside this notice' : 'NOT INCLUDED — release blocked'}`, spec.url, `SHA256 ${spec.sha256}`]),
+    ...Object.values(archives).flatMap(spec => [`${spec.name}: ${spec.included ? 'included beside this notice' : 'NOT INCLUDED — release materials incomplete; release-check rejects missing pinned archives'}`, spec.url, `SHA256 ${spec.sha256}`]),
+    'Source correspondence: unresolved; sourceDistributionVerified: false.',
     'The complete preserved upstream source is provided for inspection; exact correspondence to the PDF.js TTFs is NOT established.',
-    FONT_REVIEW.blocker,
+    FONT_REVIEW.warning,
     'A local cache is not a public source offer. No three-year written source offer is made here.',
-    'Release policy: accompany the binaries with the complete verified corresponding source, not a link-only offer.',
+    'Release policy: retain the preserved upstream archives and this unresolved correspondence notice; unresolved review alone does not block release.',
     'Do not substitute Liberation 2.x or rebuild fonts without reviewing PDF.js glyph-order/width-table coupling.',
     'No claim of bit-for-bit rebuilding or legal approval is made. See identity.json for full pinned identities.',
     '',
@@ -178,9 +180,10 @@ export function fontDistributionNotice(vendorDir) {
   return origin + fs.readFileSync(noLinks(path.join(vendorDir, FONT_LEGAL_DIR, 'SOURCE-INFO.txt')), 'utf8') + '\n' + license.toString('utf8');
 }
 
-export function assertFontReviewComplete() {
-  // This gate is intentionally independent of generated/possibly stale booleans.
-  if (FONT_REVIEW.correspondence !== 'verified') throw new Error(FONT_REVIEW.blocker);
+export function fontReviewWarning() {
+  return FONT_REVIEW.correspondence === 'verified' && FONT_REVIEW.sourceDistributionVerified === true
+    ? null
+    : FONT_REVIEW.warning;
 }
 
 export function verifyFontDistribution(vendorDir) {
@@ -194,21 +197,50 @@ export function verifyFontDistribution(vendorDir) {
   const files = Object.fromEntries(Object.keys(manifest.files || {}).filter(name => /^pdf\/standard_fonts\/.*\.ttf$/i.test(name)).map(name => [name, get(name)]));
   for (const name of Object.keys(FONT_REVIEW.assets)) files[name] = get(name);
   verifyPdfFontIdentity({ version: pkg?.version, integrity: pkg?.instances?.[0]?.integrity, files });
+  const legalFiles = pkg?.legalFiles || [];
   let sourceMembers;
   for (const [kind, spec] of Object.entries(FONT_REVIEW.archives)) {
-    const bytes = readArchiveFile(path.join(vendorDir, FONT_LEGAL_DIR, spec.name), spec);
+    const name = `${FONT_LEGAL_DIR}/${spec.name}`;
+    const bytes = readArchiveFile(path.join(vendorDir, name), spec);
+    const info = manifest.files?.[name];
+    if (!legalFiles.includes(name) || !info || info.sha256 !== hash(bytes) || info.bytes !== bytes.length) throw new Error('font legal distribution is incomplete: ' + name);
     if (kind === 'source') sourceMembers = readFontTar(bytes);
   }
   for (const name of ['License.txt', 'COPYING', 'AUTHORS', 'README']) {
     if (!get(`${FONT_LEGAL_DIR}/upstream/${name}`).equals(sourceMembers.get(FONT_REVIEW.archives.source.prefix + name))) throw new Error('font source legal bytes changed: ' + name);
   }
-  const legalFiles = pkg?.legalFiles || [];
-  for (const name of [FONT_LEGAL_DIR + '/SOURCE-INFO.txt', FONT_LEGAL_DIR + '/identity.json', ...['License.txt', 'COPYING', 'AUTHORS', 'README'].map(name => FONT_LEGAL_DIR + '/upstream/' + name)]) {
+  const requiredLegal = [FONT_LEGAL_DIR + '/SOURCE-INFO.txt', FONT_LEGAL_DIR + '/identity.json', ...['License.txt', 'COPYING', 'AUTHORS', 'README'].map(name => FONT_LEGAL_DIR + '/upstream/' + name)];
+  for (const name of requiredLegal) {
     const bytes = get(name), info = manifest.files?.[name];
     if (!legalFiles.includes(name) || !info || info.sha256 !== hash(bytes) || info.bytes !== bytes.length) throw new Error('font legal distribution is incomplete: ' + name);
   }
-  assertFontReviewComplete();
-  return { sourceDistributionVerified: true };
+
+  // Archive integrity only establishes that the pinned materials were shipped.
+  // It does not establish that they correspond to PDF.js's exact TTF bytes.
+  const review = pkg?.fontLicenseReview;
+  if (review?.sourceDistributionVerified !== FONT_REVIEW.sourceDistributionVerified
+    || review?.correspondence !== FONT_REVIEW.correspondence
+    || review?.warning !== FONT_REVIEW.warning
+    || manifest.legalReviewRequired?.includes(FONT_REVIEW.warning) !== true) {
+    throw new Error('font review status must remain unresolved and unverified');
+  }
+  for (const [kind, spec] of Object.entries(FONT_REVIEW.archives)) {
+    const declared = review.archives?.[kind];
+    if (declared?.included !== true || declared.sha256 !== spec.sha256 || declared.bytes !== spec.bytes
+      || declared.file !== `${FONT_LEGAL_DIR}/${spec.name}`) throw new Error('font archive manifest identity mismatch: ' + kind);
+  }
+  const identity = JSON.parse(get(FONT_LEGAL_DIR + '/identity.json'));
+  if (identity.sourceDistributionVerified !== FONT_REVIEW.sourceDistributionVerified
+    || identity.correspondence !== FONT_REVIEW.correspondence) throw new Error('font identity status must remain unresolved and unverified');
+  const sourceInfo = get(FONT_LEGAL_DIR + '/SOURCE-INFO.txt').toString('utf8');
+  if (!sourceInfo.includes('Source correspondence: unresolved; sourceDistributionVerified: false.')
+    || !sourceInfo.includes(FONT_REVIEW.warning)) throw new Error('font source notice status is incomplete');
+  const expectedFonts = Object.keys(FONT_REVIEW.fonts).map(name => 'pdf/standard_fonts/' + name).sort();
+  if (JSON.stringify([...(review.files || [])].sort()) !== JSON.stringify(expectedFonts)
+    || review.licenseFile !== `licenses/${encodeURIComponent(id)}/standard_fonts/LICENSE_LIBERATION`) {
+    throw new Error('font review asset inventory mismatch');
+  }
+  return { sourceDistributionVerified: FONT_REVIEW.sourceDistributionVerified, correspondence: FONT_REVIEW.correspondence };
 }
 
 // Explicit maintenance command; production/test imports never fetch. Each item
@@ -255,8 +287,11 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const args = process.argv.slice(2);
   const value = flag => { const at = args.indexOf(flag); if (at < 0) return undefined; if (!args[at + 1] || args[at + 1].startsWith('--')) throw new Error(flag + ' requires a value'); return args[at + 1]; };
   try {
-    if (args.includes('--check-review')) assertFontReviewComplete();
-    else if (args.includes('--verify-vendor')) console.log(verifyFontDistribution(value('--verify-vendor')));
+    if (args.includes('--check-review')) {
+      const warning = fontReviewWarning();
+      if (warning) console.warn('Font source correspondence remains unresolved (non-blocking): ' + warning);
+      console.log(JSON.stringify({ correspondence: FONT_REVIEW.correspondence, sourceDistributionVerified: FONT_REVIEW.sourceDistributionVerified }));
+    } else if (args.includes('--verify-vendor')) console.log(verifyFontDistribution(value('--verify-vendor')));
     else console.log(JSON.stringify(await prepareFontArchives({ cacheDir: value('--cache-dir'), download: args.includes('--download'), source: value('--source'), binary: value('--binary') }), null, 2));
-  } catch (error) { console.error('Font source gate: ' + error.message); process.exitCode = 1; }
+  } catch (error) { console.error('Font source check: ' + error.message); process.exitCode = 1; }
 }

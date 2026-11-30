@@ -243,11 +243,14 @@ syncBuiltinESMExports();
       // availability is proof that corresponding-source obligations are met.
       assert.equal(review.sourceDistributionVerified, false);
       assert.equal(review.correspondence, 'unresolved');
+      assert.equal(fonts.FONT_REVIEW.sourceDistributionVerified, false);
+      assert.equal(readJson(path.join(output, review.identityFile)).sourceDistributionVerified, false);
       assert.equal(review.archives.source.included, false);
       assert.equal(review.archives.binary.included, false);
       assert.ok(pdf.legalFiles.includes(review.noticeFile));
       assert.ok(pdf.legalFiles.includes(review.identityFile));
-      assert.match(fs.readFileSync(path.join(output, review.noticeFile), 'utf8'), /NOT INCLUDED — release blocked/);
+      assert.match(fs.readFileSync(path.join(output, review.noticeFile), 'utf8'), /NOT INCLUDED — release materials incomplete; release-check rejects missing pinned archives/);
+      assert.match(fs.readFileSync(path.join(output, review.noticeFile), 'utf8'), /Source correspondence: unresolved; sourceDistributionVerified: false\./);
       assert.equal(review.license, 'GPLv2 with Liberation font exceptions');
       assert.equal(review.fontVersion, '1.07.4');
       assert.equal(review.verification, 'docs/pdf-font-license-verification.md');
@@ -276,7 +279,8 @@ syncBuiltinESMExports();
       assert.match(notice, /Apache-2.0 不覆盖随附字体/);
       assert.match(notice, /SOURCE-INFO\.txt；原文中的 .* 均相对该目录，不是本通知所在的 App 根目录/, 'root notice states where its relative references resolve');
       assert.match(notice, /Copyright \(c\) 2007 Red Hat/);
-      assert.match(notice, /NOT INCLUDED — release blocked/);
+      assert.match(notice, /NOT INCLUDED — release materials incomplete; release-check rejects missing pinned archives/);
+      assert.match(notice, /Source correspondence: unresolved; sourceDistributionVerified: false\./);
       for (const spec of Object.values(fonts.FONT_REVIEW.archives)) { assert.ok(notice.includes(spec.url)); assert.ok(notice.includes(spec.sha256)); }
       assert.ok(notice.includes(fs.readFileSync(path.join(output, 'pdf/standard_fonts/LICENSE_LIBERATION'), 'utf8')));
       assert.throws(() => fonts.fontDistributionNotice(stage), /ENOENT/);
@@ -362,16 +366,64 @@ syncBuiltinESMExports();
       const badChecksum = Buffer.from(entry); badChecksum[10] ^= 1;
       assert.throws(() => fonts.readFontTar(gzipSync(Buffer.concat([badChecksum, Buffer.alloc(1024)]))), /checksum/);
     });
-    await check('Release precheck and publish CLI refuse unresolved fonts even with bypass flags, without network/build', () => {
-      assert.throws(fonts.assertFontReviewComplete, /source correspondence is unresolved/);
-      for (const [script, args] of [['release-check.mjs', ['--skip-tests', '--skip-build']], ['publish-release.mjs', ['--tag=v0.0.0', '--dry-run']]]) {
-        const child = require('node:child_process').spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], {
-          cwd: fixture, env: { ...process.env, GITHUB_TOKEN: '', GH_TOKEN: '', PI_GUI_OFFLINE: '1' }, encoding: 'utf8', windowsHide: true, timeout: 15000,
-        });
-        assert.ifError(child.error); assert.equal(child.status, 1);
-        assert.match(child.stdout + child.stderr, /source correspondence is unresolved/);
-        assert.doesNotMatch(child.stdout, /READY TO RELEASE\s*$|npm run build:|创建 draft|已发布：/m);
-      }
+    await check('font review CLI preserves unresolved/unverified status as a non-blocking warning', () => {
+      assert.equal(fonts.FONT_REVIEW.correspondence, 'unresolved');
+      assert.equal(fonts.FONT_REVIEW.sourceDistributionVerified, false);
+      assert.match(fonts.fontReviewWarning(), /source correspondence is unresolved/);
+      const child = require('node:child_process').spawnSync(process.execPath, [path.join(ROOT, 'scripts/preview-font-source.mjs'), '--check-review'], {
+        cwd: fixture, env: { ...process.env, PI_GUI_OFFLINE: '1' }, encoding: 'utf8', windowsHide: true, timeout: 15000,
+      });
+      assert.ifError(child.error); assert.equal(child.status, 0, child.stderr);
+      assert.match(child.stdout, /"correspondence":"unresolved"/);
+      assert.match(child.stdout, /"sourceDistributionVerified":false/);
+      assert.match(child.stderr, /non-blocking/);
+    });
+    await check('release CLIs warn on unresolved fonts while version, CI identity and credentials still block', () => {
+      const spawn = (script, args, env = {}) => require('node:child_process').spawnSync(process.execPath, [path.join(ROOT, 'scripts', script), ...args], {
+        cwd: fixture, env: { ...process.env, PI_GUI_OFFLINE: '1', GITHUB_TOKEN: '', GH_TOKEN: '', GITHUB_REPOSITORY: 'fixture/repo', ...env },
+        encoding: 'utf8', windowsHide: true, timeout: 15000,
+      });
+      const version = spawn('release-check.mjs', ['--tag=v0.0.0', '--skip-tests', '--skip-build']);
+      assert.ifError(version.error); assert.equal(version.status, 1);
+      assert.match(version.stdout + version.stderr, /字体对应源码仍未核实（非阻断）/);
+      assert.match(version.stdout + version.stderr, /tag 与 package\.json 的版本不匹配/);
+      assert.doesNotMatch(version.stdout, /npm test|npm run build:|READY TO RELEASE/);
+
+      const head = require('node:child_process').execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim();
+      const currentTag = `--tag=v${readJson(path.join(ROOT, 'package.json')).version}`;
+      const ci = spawn('release-check.mjs', [currentTag, `--ci-sha=${'0'.repeat(40)}`, '--skip-tests', '--skip-build'], {
+        GITHUB_TOKEN: 'offline-fixture-' + '0'.repeat(16), EXPECTED_SHA: head,
+      });
+      assert.ifError(ci.error); assert.equal(ci.status, 1);
+      assert.match(ci.stdout + ci.stderr, /字体对应源码仍未核实（非阻断）/);
+      assert.match(ci.stdout + ci.stderr, /参数中的 SHA 与当前 checkout 不一致/);
+      assert.doesNotMatch(ci.stdout, /npm test|npm run build:|READY TO RELEASE/);
+
+      const publish = spawn('publish-release.mjs', [currentTag, '--dry-run']);
+      assert.ifError(publish.error); assert.equal(publish.status, 1);
+      assert.match(publish.stdout + publish.stderr, /字体对应源码仍未核实（非阻断）/);
+      assert.match(publish.stdout + publish.stderr, /GITHUB_TOKEN is required to verify CI/);
+      assert.doesNotMatch(publish.stdout + publish.stderr, /创建 draft|release upload|已发布：/);
+    });
+    await check('release font distribution rejects missing archives and font-byte drift despite forged manifest success', () => {
+      const manifestPath = path.join(output, 'versions.json');
+      const originalManifest = fs.readFileSync(manifestPath);
+      const manifest = JSON.parse(originalManifest);
+      const review = manifest.versions.packages['pdfjs-dist@' + fonts.FONT_REVIEW.pdfjsVersion].fontLicenseReview;
+      review.sourceDistributionVerified = true;
+      review.correspondence = 'verified';
+      for (const archive of Object.values(review.archives)) archive.included = true;
+      manifest.legalReviewRequired = [];
+      fs.writeFileSync(manifestPath, JSON.stringify(manifest));
+      try {
+        assert.throws(() => fonts.verifyFontDistribution(output), /ENOENT/, 'missing pinned archives cannot be waived by generated booleans');
+        const fontPath = path.join(output, 'pdf/standard_fonts/LiberationSans-Regular.ttf');
+        const originalFont = fs.readFileSync(fontPath), changedFont = Buffer.from(originalFont);
+        changedFont[changedFont.length - 1] ^= 1;
+        fs.writeFileSync(fontPath, changedFont);
+        try { assert.throws(() => fonts.verifyFontDistribution(output), /PDF\/font bytes changed/); }
+        finally { fs.writeFileSync(fontPath, originalFont); }
+      } finally { fs.writeFileSync(manifestPath, originalManifest); }
     });
     if (process.env.PI_GUI_FONT_SOURCE_TEST_CACHE) await check('real pinned archives are copied into TEMP vendor legal distribution but do not resolve correspondence', async () => {
       const cacheDir = process.env.PI_GUI_FONT_SOURCE_TEST_CACHE;
@@ -379,6 +431,7 @@ syncBuiltinESMExports();
       const withSource = readJson(path.join(output, 'versions.json'));
       const review = withSource.versions.packages['pdfjs-dist@' + fonts.FONT_REVIEW.pdfjsVersion].fontLicenseReview;
       assert.equal(review.sourceDistributionVerified, false);
+      assert.equal(review.correspondence, 'unresolved');
       assert.equal(archived.legalReviewRequired.length, 1);
       for (const spec of Object.values(review.archives)) {
         assert.equal(spec.included, true);
@@ -389,11 +442,32 @@ syncBuiltinESMExports();
         const members = fonts.readFontTar(fs.readFileSync(path.join(output, review.archives.source.file)));
         assert.ok(members.has(review.archives.source.prefix + name));
       }
-      assert.throws(() => fonts.verifyFontDistribution(output), /source correspondence is unresolved/);
-      // A stale/forged success boolean cannot bypass the immutable review gate.
-      withSource.legalReviewRequired = []; review.sourceDistributionVerified = true;
-      fs.writeFileSync(path.join(output, 'versions.json'), JSON.stringify(withSource));
-      assert.throws(() => fonts.verifyFontDistribution(output), /source correspondence is unresolved/);
+      assert.deepEqual(fonts.verifyFontDistribution(output), { sourceDistributionVerified: false, correspondence: 'unresolved' });
+
+      const manifestPath = path.join(output, 'versions.json');
+      const originalManifest = fs.readFileSync(manifestPath);
+      const forged = JSON.parse(originalManifest);
+      const forgedReview = forged.versions.packages['pdfjs-dist@' + fonts.FONT_REVIEW.pdfjsVersion].fontLicenseReview;
+      forgedReview.sourceDistributionVerified = true;
+      forgedReview.correspondence = 'verified';
+      forged.legalReviewRequired = [];
+      fs.writeFileSync(manifestPath, JSON.stringify(forged));
+      try { assert.throws(() => fonts.verifyFontDistribution(output), /font review status must remain unresolved and unverified/); }
+      finally { fs.writeFileSync(manifestPath, originalManifest); }
+
+      for (const spec of Object.values(review.archives)) {
+        const archivePath = path.join(output, spec.file);
+        const originalArchive = fs.readFileSync(archivePath), damagedArchive = Buffer.from(originalArchive);
+        fs.rmSync(archivePath);
+        try { assert.throws(() => fonts.verifyFontDistribution(output), /ENOENT/, `${spec.name} must be present`); }
+        finally { fs.writeFileSync(archivePath, originalArchive); }
+        damagedArchive[damagedArchive.length - 1] ^= 1;
+        fs.writeFileSync(archivePath, damagedArchive);
+        try { assert.throws(() => fonts.verifyFontDistribution(output), /font source archive integrity mismatch/, `${spec.name} must match its pinned digest`); }
+        finally { fs.writeFileSync(archivePath, originalArchive); }
+      }
+      fs.writeFileSync(manifestPath, originalManifest);
+
       await materializePreviewVendor({ root: fixture });
       assert.deepEqual(inventory(output), before);
       console.log('Real font archive distribution: ' + JSON.stringify({ files: archived.files, bytes: archived.bytes, manifest: archived.manifestSha256, tree: archived.treeSha256 }));

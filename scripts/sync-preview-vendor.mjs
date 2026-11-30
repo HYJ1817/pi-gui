@@ -367,7 +367,7 @@ export async function materializePreviewVendor({ root = ROOT, fontSourceCache } 
     verifyPdfFontIdentity({ version: direct['pdfjs-dist'], integrity: pdfPackage.instances[0].integrity,
       files: Object.fromEntries(identityNames.map(name => [name, fs.readFileSync(checkedPath(stage, name))])) });
     const fontSource = fontSourceMaterials({ cacheDir: fontSourceCache });
-    const legalReviewRequired = [FONT_REVIEW.blocker];
+    const legalReviewRequired = [FONT_REVIEW.warning];
     if (Object.values(fontSource.review.archives).some(archive => !archive.included)) legalReviewRequired.push('Liberation source archives missing from distribution; prepare the pinned third-party cache explicitly.');
     const legalName = /^(?:licen[sc]e|copying|notice|copyright|ofl|authors)(?:$|[._-])/i;
     function legalFiles(directory, prefix = '') {
