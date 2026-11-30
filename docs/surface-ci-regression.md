@@ -49,12 +49,15 @@
 
 ### 正常沙箱 Electron 的可见控件
 
-另在 Electron 44.4.3、DPR 1、1320×820（另有窄窗子集）用离线应用 renderer 实测。确认 `sandbox:true`、`contextIsolation:true`、`nodeIntegration:false`，实际字形包含 Allo Variable 与 MiSans。深浅 × 40/60/80/100 × 应用字体 100%/150%，分别取普通、hover、按下、选中、键盘焦点的适用场景。首轮 320 组同条件双拍、640 张 PNG；1168 个候选测点中 1000 个满足可见/取样条件，814 达标、186 未达标，另 168 个不可验证（遮挡/出视口、节点不存在或无本元素无字形采样点）。**整体 exit 1**；双拍不是两版产品，不能用截图存在替代断言成功。
+另在 Electron 44.4.3、DPR 1、1320×820 用离线应用 renderer 实测（该矩阵未跑窄窗）。确认 `sandbox:true`、`contextIsolation:true`、`nodeIntegration:false`，实际字形包含 Allo Variable 与 MiSans。深浅 × 40/60/80/100 × 应用字体 100%/150%，分别取普通、hover、按下、选中、键盘焦点的适用场景。首轮 40/41 项驱动检查、640 PNG、236.866 秒；补充 38/39、160 PNG、83.376 秒。两次 Electron 均 **exit 1**；首轮外层 wrapper 未传播失败而返回 0，不算通过。
+
+800/800 张 PNG 的大小、SHA-256 和尺寸核对相符（共 170,938,125 字节）。1408 个候选观察剔除 240 个被补测替代的行和 80 个同一模型项的重复别名后，**804/1000 达标，196 个失败，另 88 个未验证**。8 次失败是正常可达的浅侧栏 placeholder，188 次是明确标注的相反亮暗压力后景；不是 196 个独立产品缺陷。1000 个有效点在同条件第二次截图中的背景 RGB 都相同。未验证的 88 项是离屏/隐藏文字或缺少无字形采样背景。焦点环的完整光栅化边缘/面积验收未完成，不从配方的 49 条失败反推 49 个实物缺陷。
 
 - [浅色侧栏搜索](ui/surface-ci-regression-evidence/electron-light-sidebar.png)：真实常规背景，不需要极端夹具。placeholder 前景 zinc-500、背景实像 `[244,244,245]`，**4.393:1**。同色搜索图标的门槛是 3:1，不据此重复报为第二个文字缺陷。
 - [深色 40% Classic 输入框](ui/surface-ci-regression-evidence/electron-dark-composer-40.png)：白色压力后景，placeholder **1.008:1**。真实菜单的危险行在同类压力后景 hover **2.473:1**。
 - [深色 40% 模型列表 / 字体 150%](ui/surface-ci-regression-evidence/electron-dark-model-40-font150.png)：真实模型选择器采用 Composer 材质，选中条目的该类样本最低 **2.285:1**。对向纯色是有意的边界输入，不冒称普通会话总是这样。
-- Dialog 小字不能套用 Composer 结果：其独立遮罩在场，首轮有资格的 128 个测点都通过，最低 **4.647:1**。首轮上下文弹层曾因指针离开自行关闭；消失后的空白和不能准确取样的区域不计通过。
+- [上下文弹层警告](ui/surface-ci-regression-evidence/electron-dark-context-warning-40.png) 和[超长草稿自然触发的 Runtime 警告](ui/surface-ci-regression-evidence/electron-dark-runtime-warning-40.png)：暗色 40% / 白色压力后景下均为 **2.074219:1**，正常主题后景的警告样本达标。补充矩阵保持输入框实际宽度与后景层的邻接，16/16 布局保护通过，替换了首轮已关闭的上下文弹层与 Runtime 模糊边缘采样。
+- 重命名 Dialog 不能套用 Composer 结果：其独立遮罩在场，128/128 个有资格的测点都通过，最低 **4.647:1**。完整 Environment/Provider 状态矩阵、正常生产 main、打包窗口均未在本轮实测。
 
 ## 会话 UI2：保留层级与语义，不锁旧调色板
 
