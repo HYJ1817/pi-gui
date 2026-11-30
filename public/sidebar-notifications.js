@@ -1,35 +1,48 @@
-/* The bell is always an entry point, never an unread counter. Reuse the run's
- * notice projection and move the live connection details, not a stale copy. */
 import { $ } from './state.js';
-import { renderExtensionNotices } from './extension-notices.js';
+import { applicationNotices, subscribeApplicationNotices } from './ui/application-notices.js';
 import { createAnchoredMenu } from './ui/anchored-menu.js';
 
 export function initSidebarNotifications() {
   const button = $('sidebarNotifications'), home = $('sidebarNoticeHome');
   const content = $('sidebarNoticeContent'), list = $('sidebarNoticeList'), empty = $('sidebarNoticeEmpty');
-  if (!button || !home || !content) return;
+  if (!button || !home || !content || !list || !empty) return;
 
-  const refresh = () => {
-    renderExtensionNotices(list, { compact: true });
+  function render(notices) {
+    list.replaceChildren(...notices.map(({ text }) => {
+      const row = document.createElement('li');
+      row.textContent = text;
+      return row;
+    }));
+    list.hidden = !notices.length;
     empty.hidden = !list.hidden;
-  };
-  const events = ['pi-gui:extension-notices', 'pi-gui:workspace-generation', 'pi-gui:feedback-context', 'pi-gui:capability-bridge-ready'];
+  }
   const panel = createAnchoredMenu({
     anchor: button, role: 'dialog', label: '通知', className: 'sidebar-notice-panel', initialFocus: 'none',
     build(node) {
-      node.tabIndex = -1; // Arrow/PageDown scroll long notices. Escape returns to the bell.
+      node.dataset.materialKind = 'composer';
+      node.tabIndex = -1;
       node.append(content);
-      refresh();
-      for (const type of events) document.addEventListener(type, refresh);
+      render(applicationNotices());
     },
     onClose() {
-      for (const type of events) document.removeEventListener(type, refresh);
-      list.replaceChildren();
       home.append(content);
+      list.replaceChildren();
     },
   });
+  const refresh = () => {
+    const notices = applicationNotices();
+    const offline = notices.find(item => item.key === 'transport');
+    button.toggleAttribute('data-has-notices', notices.length > 0);
+    button.toggleAttribute('data-connection-issue', Boolean(offline));
+    button.title = offline ? `通知：${offline.text}` : notices.length ? '通知：有应用提醒' : '通知';
+    button.setAttribute('aria-label', button.title);
+    if (panel.isOpen()) render(notices);
+  };
+  const unsubscribe = subscribeApplicationNotices(refresh);
+  refresh();
   button.onclick = () => {
     if (panel.isOpen()) panel.close();
     else if (panel.open()) panel.element()?.focus({ preventScroll: true });
   };
+  return () => { unsubscribe(); panel.close(); button.onclick = null; };
 }

@@ -49,21 +49,20 @@ export function handleExtensionNotification(event) {
   return null;
 }
 
-export function renderExtensionNotices(host, { feature = null, compact = false } = {}) {
+export function renderExtensionNotices(host, { feature = null } = {}) {
   host.replaceChildren();
   const list = extensionNotices().filter(item => feature === null || item.feature === feature);
   host.hidden = !list.length;
   if (!list.length) return;
   const title = document.createElement('div');
   title.className = 'ext-sec-head';
-  title.textContent = compact ? '主会话 · 本次运行的扩展提示' : feature === 'memory' ? '本次运行的 Memory 提示' : '本次运行的扩展提示（未提供来源的提示不归属到具体扩展）';
+  title.textContent = feature === 'memory' ? '本次运行的 Memory 提示' : '本次运行的扩展提示（未提供来源的提示不归属到具体扩展）';
   host.append(title);
   for (const item of list) {
     const row = document.createElement('div');
     row.className = 'extension-notice';
     row.dataset.kind = item.kind;
-    const kindLabel = compact ? { error: '错误：', warning: '警告：', info: '提示：' }[item.kind] : '';
-    row.textContent = kindLabel + item.text + (item.count > 1 ? `（重复 ${item.count} 次）` : '');
+    row.textContent = item.text + (item.count > 1 ? `（重复 ${item.count} 次）` : '');
     host.append(row);
   }
 }

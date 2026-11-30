@@ -10,20 +10,16 @@ import { maintenanceCopy } from './status-copy.js';
 import { samePath } from './util.js';
 import { updateSendState, renderModelControls } from './composer.js';
 import { toast } from './ui/toast.js';
+import { setApplicationNotice } from './ui/application-notices.js';
 
 export function setConn(kind, text) {
   el.conn.className = 'conn' + (kind ? ' ' + kind : '');
   el.connText.textContent = text;
-  const bell = $('sidebarNotifications');
-  if (bell) {
-    bell.toggleAttribute('data-connection-issue', kind === 'bad');
-    bell.title = kind === 'bad' ? `通知：${text}` : '通知';
-    bell.setAttribute('aria-label', bell.title);
-  }
 }
 
 export function setTransportOnline(online) {
   S.transportOnline = online;
+  setApplicationNotice('transport', online === false);
   setBridgeState(S.bridgeState);
 }
 

@@ -16,6 +16,7 @@ import { $ } from './state.js';
 import { closeModal, openModal } from './ui/modal.js';
 import { iconMarkup } from './ui/icons.js';
 import { toast } from './ui/toast.js';
+import { setApplicationNotice } from './ui/application-notices.js';
 import { loadStatus } from './shell.js';
 import { openDiagnostics } from './diagnostics.js';
 import {
@@ -84,7 +85,8 @@ function stopPolling() {
 }
 
 function syncBadge() {
-  const bad = Boolean(state.report && !state.report.requiredReady);
+  const bad = state.report?.requiredReady === false;
+  setApplicationNotice('environment', bad);
   for (const id of ['environmentDot', 'settingsEnvironmentDot']) {
     const dot = $(id);
     if (dot) dot.hidden = !bad;

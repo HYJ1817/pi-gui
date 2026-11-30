@@ -40,6 +40,7 @@ import { fetchPiUpdate, postPiUpdate } from './api.js';
 import { $ } from './state.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
+import { setApplicationNotice } from './ui/application-notices.js';
 
 /** 自动检查的启动延迟。不阻塞启动、不在启动瞬间请求（那时桥接正在拉起）。
  *  比 GUI 自己的检查（8s）再晚一点：pi 的版本探测要走一次 pi 包的读盘。 */
@@ -194,8 +195,10 @@ function str(v) {
  *  必须熄灭 —— 否则「检查失败」的面板外面还亮着一颗「有新版本」的点，
  *  两处说的是两件事。 */
 export function applyPiUpdateDot() {
+  const available = displayPhase() === 'available';
+  setApplicationNotice('piUpdate', available);
   const dot = $('piUpdateDot');
-  if (dot) dot.hidden = displayPhase() !== 'available';
+  if (dot) dot.hidden = !available;
 }
 
 function setState(next) {

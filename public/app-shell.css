@@ -270,20 +270,20 @@ button.pj-sess-primary { cursor: pointer; }
 }
 .sidebar-preferences .sidebar-notifications { position: relative; margin-inline-start: auto; flex: none; width: var(--ds-control-size); height: var(--ds-control-size); color: var(--ds-text-sidebar); }
 .sidebar-notifications > svg { width: 20px; height: 20px; }
-.sidebar-notifications[data-connection-issue]::after { content: ''; position: absolute; inset: 3px 3px auto auto; width: 6px; height: 6px; border-radius: var(--radius-full); background: var(--ds-error); }
+.sidebar-notifications[data-has-notices]::after { content: ''; position: absolute; inset: 3px 3px auto auto; width: 6px; height: 6px; border-radius: var(--radius-full); background: currentColor; }
+.sidebar-notifications[data-connection-issue]::after { background: var(--ds-error); }
 .settings-mode > .sidebar-preferences { order: 100; }
 .sidebar-notice-panel {
-  box-sizing: border-box; width: min(320px, calc(100vw - 16px)); max-height: min(56vh, 360px); overflow: auto;
-  padding: var(--ui-space-3); border: 1px solid var(--ds-border-popover, var(--ds-border-default)); border-radius: var(--radius-md);
+  box-sizing: border-box; width: min(264px, calc(100vw - 16px)); max-height: min(56vh, 360px); overflow: auto;
+  padding: var(--ui-space-3) var(--ui-space-4); border: 1px solid var(--ds-border-popover, var(--ds-border-default)); border-radius: var(--radius-md);
   color: var(--ds-text-primary); background: var(--ds-material-background, var(--ds-bg-elevated-opaque)); box-shadow: var(--ds-shadow-popover);
   font-size: var(--text-sm); line-height: var(--leading-caption); overflow-wrap: anywhere;
 }
 .sidebar-notice-panel:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 1px; }
 .sidebar-notice-title { margin: 0 0 var(--ui-space-2); font-size: var(--text-base); font-weight: var(--font-weight-medium); }
 #sidebarNoticeEmpty { margin: 0; color: var(--ds-text-secondary); }
-#sidebarNoticeList .extension-notice[data-kind="error"] { color: var(--ds-text-danger); }
-.sidebar-notice-context { display: flex; align-items: center; gap: var(--ui-space-2); margin-top: var(--ui-space-3); padding-top: var(--ui-space-2); border-top: 1px solid var(--ds-border-default); color: var(--ds-text-secondary); }
-.sidebar-notice-context .foot-name { margin-inline-start: auto; }
+#sidebarNoticeList { margin: 0; padding: 0; list-style: none; }
+#sidebarNoticeList li + li { padding-top: var(--ui-space-2); }
 @media (prefers-reduced-motion: no-preference) {
   .sidebar-notifications[aria-expanded="true"] svg { transform-origin: 50% 18%; animation: sidebar-bell-ring calc(2 * var(--ui-duration-base)) ease-out; }
   @keyframes sidebar-bell-ring {
