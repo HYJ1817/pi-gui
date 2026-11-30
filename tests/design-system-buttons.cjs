@@ -185,9 +185,11 @@ async function electronMain() {
   }
 
   const win = new BrowserWindow({
-    width: 1320, height: 820, useContentSize: true, show: true,
+    width: 1320, height: 820, useContentSize: true, show: false,
     webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: false },
   });
+  // Keep the test visible for rendering without taking the person's desktop focus.
+  win.showInactive();
   const read = js => win.webContents.executeJavaScript(js, true);
   const errors = [];
   win.webContents.on('console-message', (event, level, message) => {
@@ -222,7 +224,7 @@ async function electronMain() {
     return {cls:String(b.className),text:(b.textContent||'').trim().slice(0,40),bg:s.backgroundColor,color:s.color,
       borderWidth:s.borderTopWidth,borderColor:s.borderTopColor,radius:s.borderRadius,
       height:Math.round(r.height),width:Math.round(r.width),fontSize:s.fontSize,fontWeight:s.fontWeight,
-      padding:s.padding,outlineStyle:s.outlineStyle,outlineWidth:s.outlineWidth,outlineColor:s.outlineColor,
+      padding:s.padding,outlineStyle:s.outlineStyle,outlineWidth:s.outlineWidth,outlineColor:s.outlineColor,outlineOffset:s.outlineOffset,
       opacity:s.opacity,pointerEvents:s.pointerEvents,transform:s.transform,whiteSpace:s.whiteSpace};
   })()`);
   const isTransparent = value => !value || value === 'transparent' || /rgba\([^)]*,\s*0\)/.test(value) || /\/\s*0\)/.test(value);
@@ -230,7 +232,7 @@ async function electronMain() {
     await read(`(()=>{
       document.getElementById('dsButtonProbe')?.remove();
       const anchor=document.createElement('button');anchor.id='dsProbeAnchor';anchor.textContent='锚点';
-      anchor.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;padding:0;border:0';
+      anchor.style.cssText='position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;padding:0;border:0;color:var(--ds-focus)';
       const host=document.createElement('div');host.id='dsButtonProbe';
       host.style.cssText='position:fixed;left:12px;top:12px;z-index:2147483647;display:flex;flex-wrap:wrap;gap:8px;padding:8px;background:var(--ds-bg-primary)';
       host.innerHTML='<button id="dsProbeSecondary" class="btn">次要动作</button>'+
@@ -240,12 +242,31 @@ async function electronMain() {
         '<button id="dsProbeTiny" class="btn tiny">紧凑</button>'+
         '<button id="dsProbeDisabled" class="btn" disabled>禁用</button>'+
         '<button id="dsProbeBusy" class="btn" aria-busy="true">载入</button>';
+      host.__buttonInput=[];
+      for(const target of [anchor,host]) {
+        for(const type of ['keydown','keyup','pointerdown','pointerup']) target.addEventListener(type,event=>{
+          if(!['dsProbeAnchor','dsProbeSecondary'].includes(event.target.id))return;
+          if(type.startsWith('key')&&event.key!=='Tab')return;
+          host.__buttonInput.push({type,target:event.target.id,key:event.key==='Tab'?'Tab':null,
+            trusted:event.isTrusted,hasFocus:document.hasFocus()});
+        },{capture:true,passive:true});
+      }
       document.body.append(anchor,host);
       return true;
     })()`);
     await sleep(150);
   };
   const removeProbe = () => read(`document.getElementById('dsButtonProbe')?.remove();document.getElementById('dsProbeAnchor')?.remove()`);
+  const focusState = async () => ({
+    windowFocused: win.isFocused(), webContentsFocused: win.webContents.isFocused(),
+    ...await read(`(()=>{
+      const button=document.getElementById('dsProbeSecondary');
+      return {hasFocus:document.hasFocus(),active:document.activeElement?.id,
+        focused:button.matches(':focus'),focusVisible:button.matches(':focus-visible'),
+        tokenColor:getComputedStyle(document.getElementById('dsProbeAnchor')).color,
+        input:document.getElementById('dsButtonProbe').__buttonInput};
+    })()`),
+  });
   /* 探针固定在左上角；切主题/重建探针时鼠标若仍停在上一个探针的位置，
    * 新探针会立即处于 :hover，基线就采不到默认填充。先把指针移到探针外。 */
   const parkMouse = async () => {
@@ -255,6 +276,12 @@ async function electronMain() {
 
   try {
     await win.loadURL(origin);
+    // A real Tab can move activeElement in an unfocused document while :focus and
+    // :focus-visible stay false. Isolate renderer focus from OS window activation;
+    // Chromium still decides modality from the actual pointer/keyboard input below.
+    // Attach after navigation: the initial empty view cannot handle this command.
+    win.webContents.debugger.attach('1.3');
+    await win.webContents.debugger.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true });
     await sleep(1600);
     await dismissModal();
 
@@ -303,13 +330,33 @@ async function electronMain() {
       win.webContents.sendInputEvent({ type: 'mouseUp', x: r.x, y: r.y, button: 'left', clickCount: 1 });
       check(`${theme}: pressed keeps geometry and scales down`, pressed && pressed.height >= 30 && pressed.height <= 32 && /matrix\(0\.98/.test(pressed.transform), pressed);
 
+      const pointerFocus = await focusState();
+      const pointerStyle = await styleOf('#dsProbeSecondary');
+      check(`${theme}: trusted pointer focus does not draw a keyboard ring`, pointerFocus.hasFocus
+        && pointerFocus.active === 'dsProbeSecondary' && pointerFocus.focused && !pointerFocus.focusVisible
+        && pointerStyle.outlineStyle === 'none'
+        && ['pointerdown', 'pointerup'].every(type => pointerFocus.input.some(event => event.type === type
+          && event.target === 'dsProbeSecondary' && event.trusted && event.hasFocus)), { pointerFocus, pointerStyle });
+      evidence.push({ theme, state: 'pointer-focus', focus: pointerFocus, style: pointerStyle });
+
       await read(`document.getElementById('dsProbeAnchor').focus()`);
       win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
       win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
       await sleep(150);
       const focused = await styleOf('#dsProbeSecondary');
-      const active = await read(`document.activeElement?.id`);
-      check(`${theme}: keyboard focus draws the shared 2px ring`, active === 'dsProbeSecondary' && focused && focused.outlineStyle === 'solid' && focused.outlineWidth === '2px', { active, focused });
+      const keyboardFocus = await focusState();
+      const tabEvents = keyboardFocus.input.filter(event => event.key === 'Tab');
+      check(`${theme}: trusted Tab traverses the anchor to Secondary`, tabEvents.length === 2
+        && tabEvents[0].type === 'keydown' && tabEvents[0].target === 'dsProbeAnchor'
+        && tabEvents[1].type === 'keyup' && tabEvents[1].target === 'dsProbeSecondary'
+        && tabEvents.every(event => event.trusted && event.hasFocus), keyboardFocus);
+      check(`${theme}: keyboard focus draws the shared 2px ring`, keyboardFocus.hasFocus
+        && keyboardFocus.active === 'dsProbeSecondary' && keyboardFocus.focused && keyboardFocus.focusVisible
+        && focused && focused.outlineStyle === 'solid' && focused.outlineWidth === '2px'
+        && focused.outlineOffset === '2px' && focused.outlineColor === keyboardFocus.tokenColor, { keyboardFocus, focused });
+      const file = `focus-${theme}.png`;
+      fs.writeFileSync(path.join(world, file), (await win.webContents.capturePage()).toPNG());
+      evidence.push({ theme, state: 'keyboard-focus', file, focus: keyboardFocus, style: focused });
       await removeProbe();
     }
 
@@ -358,6 +405,9 @@ async function electronMain() {
     console.error('FAIL electron assertions:', error && error.stack ? error.stack : error);
   } finally {
     clearTimeout(watchdog);
+    try {
+      if (!win.isDestroyed() && win.webContents.debugger.isAttached()) win.webContents.debugger.detach();
+    } catch { /* 窗口或 renderer 可能已在异常路径中销毁，继续清理 harness。 */ }
     try { win.destroy(); } catch { /* 已销毁 */ }
     try { harness.kill(); } catch { /* 已退出 */ }
     fs.writeFileSync(path.join(world, 'button-evidence.json'), JSON.stringify({ checks, failures, evidence }, null, 2) + '\n');
