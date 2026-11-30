@@ -266,9 +266,15 @@ function aaMatrix() {
     for (const theme of ['dark', 'light']) {
       const { resolve } = themeTokens(theme);
       const sidebar = rgb(resolve('--ds-bg-sidebar'));
+      if (theme === 'dark') {
+        for (const role of ['muted', 'metadata']) assert.equal(resolve(`--ds-text-sidebar-control-${role}`), resolve(`--ds-text-sidebar-${role}`));
+      }
       for (const state of ['normal', 'control', 'hover', 'active', 'selected']) {
         const bg = state === 'normal' ? sidebar : paint(rgba(resolve(`--ds-bg-sidebar-${state}`)), sidebar);
-        for (const role of ['--ds-text-sidebar', '--ds-text-sidebar-muted', '--ds-text-sidebar-metadata']) {
+        // Keep all three text roles on every background. Filled controls have
+        // their own secondary inks; ordinary rows still use the sidebar palette.
+        const secondary = state === 'control' ? '--ds-text-sidebar-control' : '--ds-text-sidebar';
+        for (const role of ['--ds-text-sidebar', `${secondary}-muted`, `${secondary}-metadata`]) {
           aa.test(`${theme} sidebar`, rgb(resolve(role)), bg, 4.5, `${theme} sidebar ${state} ${role}`);
         }
       }

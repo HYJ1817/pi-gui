@@ -47,6 +47,19 @@ test('settings and conversation rows distinguish hover, pressed and selected wit
   assert.equal(style(base, '.settings-menu h3')('color'), 'var(--ds-text-sidebar-metadata)');
 });
 
+test('sidebar control text uses its own ink without recoloring navigation, icons or typed text', () => {
+  const metadata = 'var(--ds-text-sidebar-control-metadata)';
+  for (const selector of ['.group-add', '.pj-search-input::placeholder', '.settings-menu .rail-badge', '.settings-menu .rp-count', '.pj-runtime-results-hint']) {
+    assert.equal(style(base, selector)('color'), metadata, selector);
+  }
+  // Settings search supplies the local secondary ink to the shared placeholder rule.
+  assert.equal(style(base, '.settings-search-bar')('--ds-text-secondary'), 'var(--ds-text-sidebar-control-muted)');
+  assert.equal(style('ui/primitives.css', '.ds-search-control > input::placeholder')('color'), 'var(--ds-text-secondary)');
+  assert.equal(style(base, '.pj-search-input')('color'), 'var(--t1)');
+  for (const selector of ['.pj-search-ic', '.pj-search-scope']) assert.equal(style(base, selector)('color'), 'var(--t3)', selector);
+  assert.equal(style(base, '.group-add:hover')('color'), 'var(--t1)');
+});
+
 test('opaque shell paints its grain locally; the Browser toolbar and dock share the canvas', () => {
   for (const selector of ['.stage', '.rail']) {
     const owner = style(base, selector);
