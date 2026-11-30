@@ -2,7 +2,7 @@
  * choices are submitted through the original, owner-scoped change handlers. */
 let pickerId = 0;
 
-export function createRuntimePicker({ select, label, className, searchable = false, scope, onOpen = () => {} }) {
+export function createRuntimePicker({ select, label, className, searchable = false, materialKind, scope, onOpen = () => {} }) {
   const button = document.createElement('button');
   button.type = 'button'; button.className = `rtc-picker-trigger ${className}`;
   const buttonLabel = document.createElement('span'); buttonLabel.className = 'rtc-picker-label'; button.append(buttonLabel);
@@ -11,6 +11,7 @@ export function createRuntimePicker({ select, label, className, searchable = fal
   const panel = document.createElement('div');
   panel.className = 'rtc-picker-menu'; panel.id = `runtimePicker-${++pickerId}`;
   panel.dataset.material = 'glass';
+  if (materialKind) panel.dataset.materialKind = materialKind;
   panel.hidden = true; panel.setAttribute('role', 'dialog'); panel.setAttribute('aria-label', label);
   button.setAttribute('aria-controls', panel.id);
   document.body.append(panel);

@@ -38,6 +38,7 @@ export function closePop({ restoreFocus = false } = {}) {
   pop.hidden = true;
   pop.innerHTML = '';
   pop.classList.remove('tip-mode', 'model-mode', 'help-mode', 'model-menu');
+  delete pop.dataset.materialKind;
   pop.style.maxHeight = '';
   pop.style.minWidth = '';
   pop.style.maxWidth = '';
@@ -51,6 +52,8 @@ export function openPop(target, { tip = false, model = false, help = false, alig
   if (anchor && anchor !== target) anchor.setAttribute('aria-expanded', 'false');
   pop.classList.toggle('tip-mode', tip);
   pop.classList.toggle('model-mode', model);
+  if (!help && (model || tip)) pop.dataset.materialKind = 'composer';
+  else delete pop.dataset.materialKind;
   pop.classList.toggle('help-mode', help);
   // Help is mounted inside its dialog's accessible region. That dialog already
   // owns the backdrop; do not filter the same pixels a second time.
