@@ -1,8 +1,28 @@
 # 材质与会话视觉 CI 回归
 
-基线：`fix/surface-ci-regression` 从 `origin/main` 的 `78bf30021dabc581338c7fc78365bcdc04703845` 创建。只改测试和验收证据；产品、CSS 加载顺序、依赖、canonical 清单和 CI gate 不改。**仍有真实可读性失败；不是整体验收通过。**
+分支 `fix/surface-ci-regression` 从 `origin/main` 的 `78bf30021dabc581338c7fc78365bcdc04703845` 创建。**当前仅实施后来获准的两项产品修复。玻璃配方及其 405 个未通过的压力断言保留；整体验收未通过。**
 
-本轮修改为 `tests/surface-materials.cjs`（配方/栅格分歧诊断）、`tests/ui2-visual.cjs` 与其专用 `tests/ui2-semantic-text.cjs`（双主题语义、真实 DOM 字重）、`tests/design-system-buttons.cjs`（按钮测试的文档焦点前提），以及本报告和引用的 PNG。产品修改清单为空。
+## 后续授权：Classic 工具行和浅色侧栏控件
+
+本轮基线为前次 PR head `2e3762c5765af567da6af3bab5e85eb9bf7cd062`。[该次 Actions](https://github.com/HYJ1817/pi-gui/actions/runs/46358479073) 在合成提交 `56717cda16e8bcb557951264a9d9b231cdfe3a20` 得到 235 条通过、2 条失败、141 条未执行。它不证明下面的新代码状态。
+
+- 产品提交 `96f14f19de1f10bcecc9808e0fbcc2bb06a6820a`：只改 `public/styles.css`、`public/tokens.css`。Classic 的 `#stream` 内，两种原生工具组角色分别用已有 `--font-weight-control` / `--font-weight-caption`（400）；不改字号、可见性、折叠逻辑、正文或 Runtime。嵌入工作记录时，产品仍按原逻辑隐藏内层组头，不把隐藏节点的计算样式说成可见的版式变化。
+- 侧栏保留原来普通行的 muted/metadata。仅实色控件底（会话搜索、设置搜索、计数、项目操作和项目内结果提示）的次要文字取专用角色，浅色用原次要前景的 97% 和侧栏主前景的 3% 作 sRGB 混合。深色两个角色分别仍是 `#a3a3a3` / `#8f8f8f`；范围按钮、搜索图标、实际输入文字不改。没有改背景、模糊、透明度、持久化、动画、字库或窗口布局。
+- 测试提交 `4d37b25cbe736a2476f416ac1be871b0295dbb0c`：`tests/surface-materials.cjs` 的同一双主题 × 5 个状态 × 3 个文字角色继续全测，只有 control 状态取控件实际颜色；新增深色颜色不变检查。`tests/t3-surface-consumers.cjs` 验证实际消费者和不受影响的元素。`ui2-visual.cjs` 及玻璃的所有断言未为本轮修改。
+
+| 定向检查 | 修复前 | 修订后 |
+| --- | --- | --- |
+| `node tests/ui2-visual.cjs` | 65/67，exit 1 | **67/67，exit 0**；Chrome 中深浅主题都为摘要 12px/400、状态 11px/400。 |
+| `node tests/surface-materials.cjs` | 2587/2994，20/24 组，407 失败，exit 1 | **2592/2997，21/24 组，405 失败，exit 1**。浅侧栏 13/15 → **15/15**；精确配方最低 **4.387439 → 4.562208:1**。暗侧栏仍为 15/15，最低 **5.341976:1**。总断言数 +3 是两项深色角色检查及解析新颜色的一次有效性检查。三组玻璃失败仍为 376/26/3；没有删减样本或四舍五入阈值。 |
+| `node tests/t3-surface-consumers.cjs` | 8/8 | **9/9，exit 0**，新增角色接线及不受影响的图标/文字检查。 |
+
+还通过：字体 15/15、偏好 21 组/109 断言、主题 47/47、Classic 55/55、Runtime 83/83、思考动画 90/90、侧栏布局 35 组/513 断言、侧栏项目交互 27/27、设置验收 20/20、原语 9 组、按钮设计 Node 6/6 与 Electron 44/44，均 exit 0。恢复旧浅色墨色的内存负控会在 **4.387439:1** 被拒绝；只把实际搜索 placeholder 接回旧色，消费者套件也会从 9/9 变为 8/9、exit 1。修前后 13 个玻璃子矩阵的通过数、最低值和触发条件逐行一致。`--validate` 仍为 378 条；完整 canonical 取本次新提交的 PR Actions，不在本机跑全量。
+
+独立工作树从已有缓存离线执行 `node scripts/build-app.mjs --rebuild`，21.520 秒、exit 0，产出本工作树的 SEA 和桌面包。源码、staging 和桌面包的 **698/698** 个前端文件逐字节相同，共 39,772,082 字节，路径/NUL/文件摘要/LF 集合 SHA-256 为 `5fdca783fededc0b1c4c0ce2c01b0cb809abd08291ae41728940b9b449da3a60`。保留既有的 SEA 签名提示和 PDF 字体许可审查提示；未替换用户安装，不冒称签名或已安装窗口验收。回滚此授权增量时，配对还原上述产品/测试提交并重建；不涉及用户数据。
+
+---
+
+**以下是 `2e3762c5` 的历史证据。** 当时只改 `tests/surface-materials.cjs`（配方/栅格分歧诊断）、`tests/ui2-visual.cjs` 与专用 `tests/ui2-semantic-text.cjs`（双主题语义、真实 DOM 字重）、`tests/design-system-buttons.cjs`（按钮测试的文档焦点前提）以及报告和原图；历史的“未授权”“失败”均指该版本，不覆盖上方后续授权和结果。
 
 ## 先区分引入、接线与观察点
 
