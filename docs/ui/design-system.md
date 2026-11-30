@@ -69,9 +69,11 @@ Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optica
 
 状态文字与状态底色分离：材质浮层、设置及 Composer 内的错误、警告、成功前景使用公共 `--ds-text-danger` / `--ds-text-warning` / `--ds-text-success`，从既有主题状态色与正常文字色导出；原始状态 hue 继续服务叠层及边框，不直接用作小字前景。危险动作菜单与按钮复用 `--ds-button-danger-ink`（指向公共 danger 前景）。对透明内容必须按真实 owner 合成后景、模态遮罩、材质、tile 和状态 tint；独立实色菜单按自己的背景验收，不假设它直接透出 glass。枚举普通、hover、focus 与 pressed 的对比度，不能只检查常规灰阶文字，也不能只用动作菜单通过推定环境/供应商状态通过。终端 ANSI、思考动画和隔离网页颜色仍由原 owner 持有。
 
-Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应用，恢复默认回到 80%。设 `p` 为滑块百分比：普通表面和 Dialog 取画布色、Composer 取自己的卡片色，三者背景不透明度均为 `p`；菜单与 picker 取浮层色，不透明度为 `18% + 0.82 × p`。不额外设置全局保底，不给容器整体加 opacity。Dialog 后的独立遮罩为浅色画布 60%／深色画布 64% 与 4px 模糊，不随滑块变化。实际可读性须在真实后景上按 AA 门槛取证，配方对齐不等于对比度通过。
+Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应用，恢复默认回到 80%。设 `p` 为滑块百分比：普通表面和 Dialog 取画布色、Composer 取自己的卡片色，三者背景不透明度均为 `p`；默认菜单与 picker 取浮层色，不透明度为 `18% + 0.82 × p`。不额外设置全局保底，不给容器整体加 opacity。Dialog 后的独立遮罩为浅色画布 60%／深色画布 64% 与 4px 模糊，不随滑块变化。实际可读性须在真实后景上按 AA 门槛取证，配方对齐不等于对比度通过。
 
 玻璃滤镜浅色为 `blur(12px) saturate(1.14)`、深色为 `blur(16px) saturate(1.08)`。100% 时卡片背景不透明、blur 为 0px，保留 saturation；无滤镜支持、减少透明度或强制颜色的实色降级另行检查。避免同一区域多层 blur、重复边框与厚重阴影，不改变 Surface 挂载、会话状态或原生 Browser 授权。偏好由 [surface-preferences.js](../../public/surface-preferences.js) 的应用级 owner 持有，Appearance 只订阅；首帧恢复与模块规范化通过回归核对。设计取舍及当次证据见[侧栏与材质验收](../sidebar-surface-acceptance.md)。
+
+通知面板、普通与并行会话的模型列表、输入区的上下文占用弹层使用 `data-material-kind="composer"`：底色、不透明度 `p`、滤镜、1px 细边和阴影均跟随聊天输入框，不叠纹理、渐变或内亮边。它们保留各自的圆角、尺寸和焦点规则。普通菜单、Dialog 内帮助和独立的推理强度菜单不使用这个外观。
 
 ## 间距、形状与布局
 
