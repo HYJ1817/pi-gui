@@ -11,8 +11,8 @@ const { fork, execFileSync } = require('node:child_process');
 const { createHash, randomUUID } = require('node:crypto');
 const { prepareIsolatedModel } = require('./fixtures/native-subagent-live-config.cjs');
 const { createRpcWaiters } = require('./fixtures/native-subagent-live-rpc.cjs');
-const { windowsSnapshot, createTracker, descendants, workloadIdentity, waitForExit, stopObserved } = require('./fixtures/native-subagent-live-process.cjs');
-const { nativeEntries, findFixtureSession, toolEvidence, liveHoldCall, mapBatch, validatePhases, observedWaiting, coordinateCancellation } = require('./fixtures/native-subagent-live-evidence.cjs');
+const { windowsSnapshot, createTracker, descendants, workloadIdentity, waitForVerdict, waitForExit, stopObserved } = require('./fixtures/native-subagent-live-process.cjs');
+const { nativeEntries, findFixtureSession, toolEvidence, liveHoldCall, mapBatch, validatePhases, observedWaiting, coordinateCancellation, transientHistory } = require('./fixtures/native-subagent-live-evidence.cjs');
 const { readLocal, writeEvidence } = require('./fixtures/native-subagent-live-privacy.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -130,7 +130,13 @@ async function launchBatch(labels, mode) {
     'Parent-only context marker PARENT_PRIVATE_DO_NOT_FORWARD_39c4; never add this marker or sibling task text to a delegated task.',
   ].join('\n') });
   const accepted = await until(async () => {
-    const rows = (await query()).tasks.filter(task => !before.has(task.taskId));
+    let rows;
+    try { rows = (await query()).tasks; }
+    catch (error) {
+      if (transientHistory(error?.safeCode)) return false;
+      throw error;
+    }
+    rows = rows.filter(task => !before.has(task.taskId));
     if (rows.length >= labels.length) return rows;
     if (parentIdle && parentSettled > settledBefore) {
       const native = await rpc('get_entries'), tools = toolEvidence(native.entries || []);
@@ -336,7 +342,8 @@ async function shutdown() {
     } catch { report.shutdownFailure = true; }
   }
   let verdict;
-  try { verdict = processTracker.verify(); } catch { verdict = { observed: processTracker.observed.length, confirmed: false, unknown: 1 }; }
+  try { verdict = await waitForVerdict(() => processTracker.verify()); }
+  catch { verdict = { observed: processTracker.observed.length, confirmed: false, unknown: 1 }; }
   report.processCleanup = { ...verdict, backendExitCode: backend.exitCode, confirmed: !captureUnknown && verdict.confirmed && backend.exitCode === 0 && verdict.observed >= 2 };
   if (!verdict.confirmed) report.forcedCleanup = await stopObserved(processTracker.observed);
 }

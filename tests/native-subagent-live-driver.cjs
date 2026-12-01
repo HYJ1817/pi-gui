@@ -7,8 +7,8 @@ const { EventEmitter } = require('node:events');
 const { randomUUID, createHash } = require('node:crypto');
 const { readSelectedConfig, prepareIsolatedModel } = require('./fixtures/native-subagent-live-config.cjs');
 const { createRpcWaiters } = require('./fixtures/native-subagent-live-rpc.cjs');
-const { known, same, descendants, exitVerdict, createTracker, stopObserved, workloadIdentity } = require('./fixtures/native-subagent-live-process.cjs');
-const { hashJson, nativeEntries, findFixtureSession, liveHoldCall, mapBatch, validatePhases, observedWaiting, coordinateCancellation } = require('./fixtures/native-subagent-live-evidence.cjs');
+const { known, same, descendants, exitVerdict, createTracker, waitForVerdict, stopObserved, workloadIdentity } = require('./fixtures/native-subagent-live-process.cjs');
+const { hashJson, nativeEntries, findFixtureSession, liveHoldCall, mapBatch, validatePhases, observedWaiting, coordinateCancellation, transientHistory } = require('./fixtures/native-subagent-live-evidence.cjs');
 const { readLocal, scanIsolation, safeReport, writeEvidence } = require('./fixtures/native-subagent-live-privacy.cjs');
 const openBrowser = require('./fixtures/native-subagent-live-browser.cjs');
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -56,6 +56,7 @@ function batchFixture() {
   const inputs = labels.map(key => ({ key, name: 'Task ' + key, task: 'Fixture ' + key, access: 'write', workspace: 'worktree' }));
   const anchor = { kind: 'classic', nativeSessionId: 'native-parent', branchId: 'spawn-message', turnId: 'user-entry' };
   const parentEntries = [{ type: 'session', id: 'native-parent', cwd: temp },
+    { type: 'message', id: 'user-entry', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text: 'Fixture spawn request' }] } },
     { type: 'message', id: 'spawn-message', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'spawn-call', name: 'gui_subagent_spawn', arguments: { tasks: clone(inputs) } }] } }];
   const ledgerTasks = inputs.map(input => ({ taskId: randomUUID(), childConversationId: randomUUID(), name: input.name, task: input.task,
     access: input.access, isolation: input.workspace, parentAnchor: clone(anchor), requestKey: hashJson([anchor, 'spawn-call', input.key]) }));
@@ -239,6 +240,19 @@ test('unknown snapshot/identity cannot qualify process exit', () => {
   assert.equal(exitVerdict([rootProcess], null).confirmed, false);
   assert.equal(exitVerdict([], []).confirmed, false);
 });
+test('a recycled PID with an unreadable command is not an unknown residual', () => {
+  const reused = { ...rootProcess, birth: '9000', commandKnown: false, commandSha256: '' };
+  assert.deepEqual(exitVerdict([rootProcess], [reused]), { confirmed: true, residual: 0, unknown: 0 });
+});
+test('final cleanup verdict waits out a transient unknown identity but never a residual', async () => {
+  const sequence = [{ confirmed: false, residual: 0, unknown: 2 }, { confirmed: false, residual: 0, unknown: 1 }, { confirmed: true, residual: 0, unknown: 0 }];
+  let calls = 0;
+  const settled = await waitForVerdict(() => sequence[Math.min(calls++, sequence.length - 1)], { sleep: tick, timeoutMs: 1000 });
+  assert.equal(settled.confirmed, true); assert.equal(calls, 3);
+  let residualCalls = 0;
+  const residual = await waitForVerdict(() => { residualCalls++; return { confirmed: false, residual: 1, unknown: 0 }; }, { sleep: tick, timeoutMs: 1000 });
+  assert.equal(residual.confirmed, false); assert.equal(residualCalls, 1);
+});
 test('fallback never kills PID-reused or unknown identities', async () => {
   const killed = [];
   const verdict = await stopObserved([rootProcess, workProcess], { snapshot: () => [{ ...rootProcess, birth: '9999' }, { ...workProcess, commandKnown: false }], terminate: p => killed.push(p.pid), timeoutMs: 0 });
@@ -300,7 +314,7 @@ test('same-time shuffled query rows map by verified label/key', () => {
   assert.deepEqual([...map.keys()], ['A', 'B', 'C']); assert.equal(map.get('A').taskId, f.ledgerTasks[0].taskId);
 });
 test('spawn argument order may differ without changing verified label mapping', () => {
-  const f = batchFixture(); f.parentEntries[1].message.content[0].arguments.tasks.reverse();
+  const f = batchFixture(); f.parentEntries[2].message.content[0].arguments.tasks.reverse();
   assert.equal(mapBatch(f.labels, f.rows, f).get('B').taskId, f.ledgerTasks[1].taskId);
 });
 for (const [name, change] of [
@@ -308,13 +322,46 @@ for (const [name, change] of [
   ['duplicate task id', f => { f.rows[0].taskId = f.rows[1].taskId; }],
   ['duplicate conversation', f => { f.rows[0].childConversationId = f.rows[1].childConversationId; f.ledgerTasks[2].childConversationId = f.rows[0].childConversationId; }],
   ['wrong request key', f => { f.ledgerTasks[0].requestKey = sha('wrong'); }],
-  ['changed input key', f => { f.parentEntries[1].message.content[0].arguments.tasks[0].key = 'Z'; }],
+  ['changed input key', f => { f.parentEntries[2].message.content[0].arguments.tasks[0].key = 'Z'; }],
   ['changed task text', f => { f.rows[0].task = 'wrong'; }],
   ['missing task', f => { f.rows.pop(); }],
   ['task reused from previous batch', f => { f.beforeTaskIds.add(f.rows[0].taskId); }],
 ]) test('batch mapping rejects ' + name, () => { const f = batchFixture(); change(f); assert.throws(() => mapBatch(f.labels, f.rows, f)); });
+test('a later spawn in the same parent scope maps through the scope stable anchor', () => {
+  const f = batchFixture(), laterTasks = clone(f.inputs);
+  f.parentEntries.push(
+    { type: 'message', id: 'later-user', timestamp: new Date().toISOString(), message: { role: 'user', content: [{ type: 'text', text: 'Second prompt' }] } },
+    { type: 'message', id: 'later-spawn-message', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'later-spawn-call', name: 'gui_subagent_spawn', arguments: { tasks: laterTasks } }] } });
+  for (const input of laterTasks) {
+    const task = f.ledgerTasks.find(row => row.name === input.name);
+    task.requestKey = hashJson([task.parentAnchor, 'later-spawn-call', input.key]);
+  }
+  const map = mapBatch(f.labels, f.rows, f);
+  assert.equal(map.get('A').taskId, f.ledgerTasks[0].taskId);
+});
+for (const [name, anchorChange] of [
+  ['an anchor that is not a verified control call', { branchId: 'user-entry', turnId: 'user-entry' }],
+  ['an anchor from another native session', { nativeSessionId: 'other-session' }],
+  ['an anchor whose turn does not own the anchor message', { turnId: 'other-turn' }],
+]) test('a spawned batch rejects ' + name, () => {
+  const f = batchFixture(), anchor = { ...f.ledgerTasks[0].parentAnchor, ...anchorChange };
+  for (const task of f.ledgerTasks) { task.parentAnchor = clone(anchor); task.requestKey = hashJson([anchor, 'spawn-call', task.name.slice(-1)]); }
+  assert.throws(() => mapBatch(f.labels, f.rows, f));
+});
+test('a spawned batch rejects an anchor that appears after the matched spawn call', () => {
+  const f = batchFixture(), anchor = { ...f.ledgerTasks[0].parentAnchor, branchId: 'later-status', turnId: 'user-entry' };
+  f.parentEntries.push({ type: 'message', id: 'later-status', timestamp: new Date().toISOString(), message: { role: 'assistant', content: [{ type: 'toolCall', id: 'status-call', name: 'gui_subagent_status', arguments: {} }] } });
+  for (const task of f.ledgerTasks) { task.parentAnchor = clone(anchor); task.requestKey = hashJson([anchor, 'spawn-call', task.name.slice(-1)]); }
+  assert.throws(() => mapBatch(f.labels, f.rows, f));
+});
 
 // 5. Real-shaped JSONL must prove each model-directed phase and matched result.
+test('only transient parent history availability is retried', () => {
+  assert.equal(transientHistory('history_unavailable'), true);
+  assert.equal(transientHistory('native_history_unavailable'), true);
+  assert.equal(transientHistory('invalid_request'), false);
+  assert.equal(transientHistory(undefined), false);
+});
 test('a live session locator can be found uniquely in its isolated Pi session directory', () => {
   const sessions=fixture('session-locator'), one=path.join(sessions,'first'), two=path.join(sessions,'second');
   fs.mkdirSync(one); fs.mkdirSync(two);
@@ -339,9 +386,40 @@ test('one successful initial directory listing does not count as a workload phas
     toolCallId:'list',toolName:'bash',isError:false,content:[{type:'text',text:'fixture directory'}]} };
   const withListing = entries => entries.splice(1,0,clone(listing),clone(result));
   assert.equal(nativeCheck(withListing).independentBashCalls,12);
-  assert.throws(()=>nativeCheck(entries=>{withListing(entries);entries[1].message.content[0].arguments.command+=' && git status';}));
+  assert.throws(()=>nativeCheck(entries=>{withListing(entries);entries[1].message.content[0].arguments.command+=' && node workload.cjs A soak 1';}));
   assert.throws(()=>nativeCheck(entries=>{withListing(entries);entries[2].message.isError=true;}));
   assert.throws(()=>nativeCheck(entries=>{entries.push(clone(listing),clone(result));}));
+});
+test('multiple preflight bash calls in one assistant turn still prove twelve phases', () => {
+  const callAt = 1700000000000 - 3000;
+  const preflight = { type: 'message', id: 'preflight-calls', timestamp: new Date(callAt).toISOString(), message: { role: 'assistant', content: [
+    { type: 'toolCall', id: 'preflight-ls', name: 'bash', arguments: { command: 'ls -la' } },
+    { type: 'toolCall', id: 'preflight-cat', name: 'bash', arguments: { command: 'cat workload.cjs 2>/dev/null | head -50' } }] } };
+  const preflightResult = (id, at) => ({ type: 'message', id: 'preflight-result-' + id, timestamp: new Date(at).toISOString(),
+    message: { role: 'toolResult', toolCallId: id, toolName: 'bash', isError: false, content: [{ type: 'text', text: 'fixture' }] } });
+  const proof = nativeCheck(entries => entries.splice(1, 0,
+    clone(preflight), preflightResult('preflight-ls', callAt + 1000), preflightResult('preflight-cat', callAt + 2000)));
+  assert.equal(proof.independentBashCalls, 12);
+});
+test('a combined read-only preflight command still proves twelve phases', () => {
+  const callAt = 1700000000000 - 3000;
+  const preflight = { type: 'message', id: 'preflight-combined', timestamp: new Date(callAt).toISOString(), message: { role: 'assistant', content: [
+    { type: 'toolCall', id: 'preflight-combined-call', name: 'bash', arguments: { command: 'ls -la && cat workload.cjs 2>/dev/null | head -60' } }] } };
+  const result = { type: 'message', id: 'preflight-combined-result', timestamp: new Date(callAt + 1000).toISOString(),
+    message: { role: 'toolResult', toolCallId: 'preflight-combined-call', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'fixture' }] } };
+  const proof = nativeCheck(entries => entries.splice(1, 0, clone(preflight), clone(result)));
+  assert.equal(proof.independentBashCalls, 12);
+});
+test('a preflight result after the first phase result cannot be trimmed from the proof', () => {
+  const callAt = 1700000000000 - 3000;
+  const preflight = { type: 'message', id: 'preflight-late', timestamp: new Date(callAt).toISOString(), message: { role: 'assistant', content: [
+    { type: 'toolCall', id: 'preflight-late-call', name: 'bash', arguments: { command: 'ls -la' } }] } };
+  assert.throws(() => nativeCheck(entries => {
+    entries.splice(1, 0, clone(preflight));
+    const phaseResult = entries.findIndex(row => row.message?.role === 'toolResult' && row.message.toolCallId === 'bash-1');
+    entries.splice(phaseResult + 1, 0, { type: 'message', id: 'preflight-late-result', timestamp: new Date(1700000001000).toISOString(),
+      message: { role: 'toolResult', toolCallId: 'preflight-late-call', toolName: 'bash', isError: false, content: [{ type: 'text', text: 'late' }] } });
+  }), /native_workload_preflight_unproven/);
 });
 for (const [name, change] of [
   ['single shell loop masquerading as twelve phases', entries => { bashCall(entries).arguments.command = 'for n in 1 2 3; do node workload.cjs A soak $n; done'; for (let i = entries.length - 1; i >= 0; i--) if (entries[i].message?.content?.some(part => /^bash-(?:[2-9]|1[0-2])$/.test(part.id || ''))) entries.splice(i, 1); }],

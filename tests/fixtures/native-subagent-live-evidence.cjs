@@ -57,26 +57,46 @@ function toolEvidence(entries) {
   return { calls, results, result };
 }
 const textContent = result => result.content.filter(part => part.type === 'text' && typeof part.text === 'string').map(part => part.text).join('\n');
+function transientHistory(code) {
+  // A newly created parent turn can return this until its native session file
+  // is persisted; polling must retry rather than fail the acceptance batch.
+  return code === 'history_unavailable' || code === 'native_history_unavailable';
+}
 function mapBatch(labels, rows, { ledgerTasks, parentEntries, inputs, beforeTaskIds = new Set() }) {
   if (rows.length !== labels.length || new Set(rows.map(row => row.taskId)).size !== labels.length) fail('batch_identity_invalid');
-  const byLabel = new Map();
+  const byLabel = new Map(), anchors = new Set();
   const candidates = toolEvidence(parentEntries).calls.filter(call => call.name === 'gui_subagent_spawn'
     && Array.isArray(call.arguments.tasks) && call.arguments.tasks.length === inputs.length
     && Object.keys(call.arguments).length === 1 && new Set(call.arguments.tasks.map(item => item.key)).size === inputs.length
     && inputs.every(input => isDeepStrictEqual(call.arguments.tasks.find(item => item.key === input.key), input)));
+  const sessionId = parentEntries[0]?.type === 'session' ? parentEntries[0].id : null;
+  const isControlCall = entry => entry?.type === 'message' && entry.message?.role === 'assistant'
+    && Array.isArray(entry.message.content)
+    && entry.message.content.some(part => part?.type === 'toolCall' && /^gui_subagent_(spawn|status|wait|cancel)$/.test(part.name));
   for (const label of labels) {
     const input = inputs.find(item => item.key === label);
     const matching = rows.filter(row => row.name === input?.name);
     if (!input || matching.length !== 1) fail('batch_label_invalid');
     const row = matching[0], records = ledgerTasks.filter(task => task.taskId === row.taskId);
     if (records.length !== 1 || beforeTaskIds.has(row.taskId)) fail('batch_identity_invalid');
-    const record = records[0];
-    const call = candidates.find(item => record.parentAnchor?.branchId === item.messageId
-      && record.requestKey === hashJson([record.parentAnchor, item.id, label]));
+    const record = records[0], anchor = record.parentAnchor;
+    // One parent scope keeps the first verified control-call anchor for its
+    // launch, so a later spawn legitimately reuses an earlier message id.
+    // requestKey still binds that stable anchor to the exact spawn call id.
+    const anchorIndex = parentEntries.findIndex(entry => entry?.type === 'message' && entry.id === anchor?.branchId);
+    const anchorValid = anchorIndex >= 0 && isControlCall(parentEntries[anchorIndex]);
+    const anchorTurn = anchorValid
+      ? parentEntries.slice(0, anchorIndex + 1).findLast(entry => entry.type === 'message' && entry.message?.role === 'user') : null;
+    if (!anchorValid || anchor.kind !== 'classic' || anchor.nativeSessionId !== sessionId
+      || anchor.turnId !== (anchorTurn?.id || parentEntries[anchorIndex]?.id)) fail('batch_key_unproven');
+    const call = candidates.find(item => item.index >= anchorIndex
+      && record.requestKey === hashJson([anchor, item.id, label]));
     if (!call || record.name !== input.name || record.task !== input.task || record.access !== input.access || record.isolation !== input.workspace
       || row.task !== input.task || !row.childConversationId || record.childConversationId !== row.childConversationId) fail('batch_key_unproven');
+    anchors.add(JSON.stringify(anchor));
     byLabel.set(label, row);
   }
+  if (anchors.size !== 1) fail('batch_key_unproven');
   if (new Set([...byLabel.values()].map(row => row.childConversationId)).size !== labels.length) fail('batch_conversation_duplicate');
   return byLabel;
 }
@@ -93,12 +113,22 @@ function phaseObject(text, label, phase, bash = false) {
     || value.phaseRuntimeMs < 15000 || !Number.isFinite(Date.parse(value.phaseStartedAt)) || !Number.isFinite(Date.parse(value.endedAt))) fail('native_phase_result_invalid');
   return value;
 }
-function workloadBashCalls(evidence) {
+function workloadBashCalls(evidence, label) {
   const calls = evidence.calls.filter(call => call.name === 'bash');
-  if (calls[0]?.arguments.command !== 'ls -la') return calls;
-  const listing = evidence.result(calls[0]);
-  if (calls[1] && listing.index >= calls[1].index) fail('native_workload_preflight_unproven');
-  return calls.slice(1);
+  const first = calls.findIndex(call => call.arguments?.command === 'node workload.cjs ' + label + ' soak 1');
+  if (first < 0) return calls;
+  const firstResult = evidence.result(calls[first]);
+  for (const call of calls.slice(0, first)) {
+    // The model may inspect the fixture first, including several read-only
+    // calls issued in one assistant turn. Tool calls in a turn execute and
+    // append results in order, so a preflight result index before the first
+    // phase result proves it finished before the workload started. A preflight
+    // may not execute the workload itself, or the phase sequence is unprovable.
+    const command = call.arguments?.command || '';
+    if (/\bnode(?:\.exe)?\b[^\n;&|]*\bworkload\.cjs\b/i.test(command)
+      || evidence.result(call).index >= firstResult.index) fail('native_workload_preflight_unproven');
+  }
+  return calls.slice(first);
 }
 function liveHoldCall(entries, label) {
   const evidence = toolEvidence(entries);
@@ -114,7 +144,7 @@ function liveHoldCall(entries, label) {
 }
 function validatePhases(entries, { label, cwd, sourceDigest, finalOutput, workloadDigest }) {
   if (sourceDigest !== workloadDigest) fail('workload_source_changed');
-  const evidence = toolEvidence(entries), bash = workloadBashCalls(evidence);
+  const evidence = toolEvidence(entries), bash = workloadBashCalls(evidence, label);
   if (bash.length !== 12) fail('native_phase_call_count');
   // Final bytes alone cannot prove the model did not edit and later restore
   // the workload. Exact bash commands plus no other mutation tool close that
@@ -182,4 +212,4 @@ async function coordinateCancellation({ labels, waitAnyStarted, waitStarted, cap
   if (!secondExit.confirmed) fail('stop_process_exit_unconfirmed');
   return { cancelledLabel: first, stoppedLabel: other, cancel: firstExit, parentStop: secondExit };
 }
-module.exports = { sha, hashJson, nativeEntries, findFixtureSession, toolEvidence, liveHoldCall, mapBatch, phaseObject, validatePhases, observedWaiting, coordinateCancellation };
+module.exports = { sha, hashJson, nativeEntries, findFixtureSession, toolEvidence, liveHoldCall, mapBatch, phaseObject, validatePhases, observedWaiting, coordinateCancellation, transientHistory };

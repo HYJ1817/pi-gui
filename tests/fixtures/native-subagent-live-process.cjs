@@ -63,6 +63,9 @@ function exitVerdict(observed, all) {
   for (const before of observed) {
     const now = all.find(p => p.pid === before.pid);
     if (!now || now.exited === true) continue;
+    // A reused PID is a different process even when its command is unreadable.
+    // Identity is PID + creation time + command, never the PID alone.
+    if (hasBirth(now) && now.birth !== before.birth) continue;
     if (!known(now)) unknown++;
     else if (same(before, now)) residual++;
   }
@@ -99,6 +102,17 @@ function createTracker({ pid, marker, snapshot = windowsSnapshot }) {
   }
   return { capture, add, verify, get observed() { return [...identities.values()]; }, get root() { return root; } };
 }
+async function waitForVerdict(verify, { timeoutMs = 15000, sleep = delay } = {}) {
+  const deadline = Date.now() + timeoutMs;
+  for (;;) {
+    const verdict = verify();
+    // Residual means a real leak; unknown means identity is not yet readable
+    // during teardown. Never mask residual; give a transient unknown time to
+    // settle, then return the last honest verdict.
+    if (verdict.confirmed || verdict.residual > 0 || Date.now() >= deadline) return verdict;
+    await sleep(500);
+  }
+}
 async function waitForExit(observed, { snapshot = windowsSnapshot, timeoutMs = 10000, sleep = delay } = {}) {
   const deadline = Date.now() + timeoutMs;
   for (;;) {
@@ -118,6 +132,7 @@ async function stopObserved(observed, { snapshot = windowsSnapshot, terminate = 
     try { now = snapshot().find(p => p.pid === before.pid); } catch { unknown++; continue; }
     if (!known(before)) { unknown++; continue; }
     if (!now || now.exited === true) continue;
+    if (hasBirth(now) && now.birth !== before.birth) continue;
     if (!known(now)) { unknown++; continue; }
     if (!same(before, now)) continue;
     try { terminate(before); terminated++; } catch { errors++; }
@@ -134,4 +149,4 @@ function workloadIdentity(all, family, marker, label, mode) {
   if (!/\bnode(?:\.exe)?\s/i.test(command) || !command.endsWith('workload.cjs ' + label + ' ' + mode + ' 1')) fail('workload_identity_unknown');
   return p;
 }
-module.exports = { known, same, identityKey, windowsSnapshot, descendants, exitVerdict, createTracker, waitForExit, stopObserved, workloadIdentity };
+module.exports = { known, same, identityKey, windowsSnapshot, descendants, exitVerdict, createTracker, waitForVerdict, waitForExit, stopObserved, workloadIdentity };
