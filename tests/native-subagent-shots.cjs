@@ -15,6 +15,7 @@ const chromePath = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/App
 const OUT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-subagent-ui-'));
 let browser, harness, socket, sseServer, browserVersion, projectTask, timelineFromMessages, sourceDigestsAtStart;
 let fixtureCount = 6, revision = 1, historyUnavailable = false, cancelFailure = false, queryFailure = false, holdHistory = false, holdQuery = false;
+let cleanupVisual = null;
 let holdChildHistory = false, childHistoryUnavailable = false, holdConversation = false, holdSend = false, failSend = false;
 let sseConnections = 0, snapshotFirst = 'running', coverageGroup = 'retained-list-and-regressions';
 const heldHistory = [], heldQueries = [], heldChildHistory = [], heldConversations = [], heldSends = [];
@@ -71,7 +72,7 @@ function childHistory(conversationId) {
     execution: { timeline: projected.blocks, truncated: projected.truncated }, truncated: projected.truncated };
 }
 function tasks(source) {
-  const lateOffsets = { 'native-late-pinned-success': 30000, 'native-late-reading-success': 40000, 'native-late-pinned-failure': 50000, 'native-late-reading-failure': 60000 };
+  const lateOffsets = { 'native-late-pinned-success': 30000, 'native-late-reading-success': 40000, 'native-late-pinned-failure': 50000, 'native-late-reading-failure': 60000, 'native-cleanup-visual': 70000 };
   const offset = source?.kind === 'runtime' ? 10000 : source?.nativeSessionId === 'native-paging' ? 20000 : lateOffsets[source?.nativeSessionId] || 0;
   // The actual backend projection, not an independently invented wire schema.
   return Array.from({ length: fixtureCount }, (_, i) => projectTask({ taskId: id(offset + i + 1), rootJobId: id(offset + 900), childConversationId: id(offset + 200 + i), parentTaskId: null,
@@ -80,11 +81,12 @@ function tasks(source) {
     state: i === 0 ? snapshotFirst : ['running', 'completed', 'failed', 'cancelled', 'cancelling', 'interrupted'][i % 6],
     actualModel: { provider: 'fixture-provider', modelId: 'long-actual-model-selection-for-Chinese-and-English-layout' }, requestedModel: null,
     result: i % 6 === 1 ? { summary: '已核对模型与隔离边界；完整过程包含多页安全执行记录。', truncated: true } : null,
-    cleanup: i % 6 >= 4 ? 'unknown' : 'confirmed', recoveryRequired: i % 6 === 5,
+    cleanup: source?.nativeSessionId === 'native-cleanup-visual' && i === 1 ? cleanupVisual : i % 6 >= 4 ? 'unknown' : 'confirmed', recoveryRequired: i % 6 === 5,
     // Synthetic execution facts pass through the actual backend allowlist.
     // Never introduce raw arguments, credentials or token estimates.
     progress: i % 6 === 0 ? { currentTool: 'read', toolCount: 0, turnCount: 2, durationMs: 1200 } : {},
-  })).map(task => rememberChild(task, source));
+  })).map((task, index) => rememberChild(source?.nativeSessionId === 'native-cleanup-visual' && index === 1
+    ? { ...task, canCancel: cleanupVisual !== 'confirmed' } : task, source));
 }
 const emit = frame => { for (const client of clients) client.write('data: ' + JSON.stringify(frame) + '\n\n'); };
 const nativeFrame = (task, source) => ({ type: 'subagent_task', version: 1, origin: 'app_owned', parent: source, rootJobId: task.rootJobId, taskId: task.taskId, revision: task.revision, task });
@@ -181,7 +183,12 @@ async function main() {
         payload = queryFailure ? { ok: false, code: 'unavailable' } : { version: 1, tasks: list.slice(start, start + body.limit), cursor: start + body.limit < list.length ? 'p' + (start + body.limit) : null };
         if (holdQuery) { heldQueries.push(() => fulfill(requestId, payload)); return; }
       } else if (route.endsWith('/cancel')) {
-        payload = cancelFailure ? { ok: false, code: 'scope_changed' } : { version: 1, tasks: [{ ...tasks(body.parent)[0], revision: ++revision, state: 'cancelling', capabilities: { cancel: false, details: true } }] };
+        if (body.parent.nativeSessionId === 'native-cleanup-visual') {
+          if (body.taskIds.length !== 1 || body.taskIds[0] !== id(70002)) throw Error('wrong cleanup task');
+          if (!cancelFailure) cleanupVisual = 'confirmed';
+          revision++;
+          payload = { version: 1, tasks: [tasks(body.parent)[1]] };
+        } else payload = cancelFailure ? { ok: false, code: 'scope_changed' } : { version: 1, tasks: [{ ...tasks(body.parent)[0], revision: ++revision, state: 'cancelling', capabilities: { cancel: false, details: true } }] };
       } else if (route === '/api/subagents/history') {
         // Independent legacy read-only renderer coverage, NOT the task opener.
         const entries = body.cursor ? [{ id: 'entry:4', kind: 'assistant', text: '第二页：核对完成。可用执行记录已经全部读取。', state: 'complete' }]
@@ -667,6 +674,26 @@ async function main() {
     check(label + ' asynchronous response retains parent messages', after.messages === 80, after);
     await screenshot(label); queryFailure = false;
   }
+  coverageGroup = 'terminal-cleanup';
+  cleanupVisual = 'unknown'; fixtureCount = 2; revision++;
+  await js("(async()=>{const {S}=await import('/state.js');const M=await import('/messages.js');S.legacyOwner={sessionId:'native-cleanup-visual'};M.rebuildFromMessages([{role:'user',content:'复核已完成任务的资源清理'}],'native-cleanup-visual');return true})()");
+  const completed = '.thread .tl-native-subagent:nth-child(2)';
+  const cleanupButton = completed + ' .native-subagent-cancel';
+  const cleanupError = completed + ' .native-subagent-error';
+  const nodeFor = selector => 'document.querySelector(' + JSON.stringify(selector) + ')';
+  await waitFor(nodeFor(cleanupButton) + "?.textContent==='重试清理'");
+  cancelFailure = true;
+  await focus(cleanupButton); await key('Enter');
+  await waitFor(nodeFor(cleanupError) + "?.textContent.includes('资源清理未获确认')");
+  check('unconfirmed cleanup preserves completed state and available retry', await js(nodeFor(completed + ' .tl-status') + ".textContent==='已完成' && !" + nodeFor(cleanupButton) + '.hidden'));
+  await screenshot('terminal-cleanup-retry');
+  cancelFailure = false;
+  await focus(cleanupButton); await key('Enter');
+  await waitFor(nodeFor(cleanupButton) + "?.getAttribute('aria-disabled')==='true'");
+  check('confirmed cleanup preserves completed state', await js(nodeFor(completed + ' .tl-status') + ".textContent==='已完成'"));
+  await focus('.thread .native-subagent-group-toggle');
+  await waitFor(nodeFor(cleanupButton) + '?.hidden===true');
+  await screenshot('terminal-cleanup-confirmed');
   fixtureCount = 0;
   await js(`(async()=>{const {S}=await import('/state.js');const {rebuildFromMessages}=await import('/messages.js');S.legacyOwner={sessionId:'native-empty'};rebuildFromMessages([{role:'user',content:'没有原生子任务的普通父会话'}],'native-empty');return true})()`);
   await waitFor('!document.querySelector(".thread .native-subagent-tasks")');
