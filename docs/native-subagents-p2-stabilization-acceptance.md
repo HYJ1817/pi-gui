@@ -4,7 +4,7 @@
 
 - 分支：`feat/native-subagents-p2`。
 - before HEAD：`13219d8756d5a62968c1ee8d97c20f1f90d67d2d`；核对后远端与本地一致。该 SHA 未查到可信完整 CI，不追认成功。
-- 行为提交 `d85e74ae`，测试基建提交 `2a5a8534`；证据覆盖这两项的实际文件树。仅补报告的交付 SHA 用 `git log -1 --format=%H -- docs/native-subagents-p2-stabilization-acceptance.md` 定位。
+- 行为提交 `d85e74ae`，测试基建提交 `2a5a8534`；真实模型验收驱动修正提交 `690c12d9`（仅 `tests/`）；证据覆盖这些提交的实际文件树。仅补报告的交付 SHA 用 `git log -1 --format=%H -- docs/native-subagents-p2-stabilization-acceptance.md` 定位。
 - 风险：高，涉及 native 结果持久化证据、Stop/owner 换代和资源释放资格。
 - 不纳入、不删除任务外的既有未跟踪文件；不新增依赖、设置项或第二套 Runtime/进程池。
 
@@ -58,9 +58,30 @@ Windows 11 x64、离线 fixture；写入均为临时测试数据。数字区分 
 ## 渲染、兼容与产物
 
 - 真实 Chromium：879/879、118 张 PNG；Classic/Runtime、1320×820/700×600、深浅主题、100%/150% 字体，含终态清理/重试/焦点和详情/续聊。`TEMP/pi-native-subagent-ui-vkEGaW/measurements.json` 的 24 个来源摘要全部与当前源码一致。代表图为同目录 `terminal-cleanup-retry.png`、`terminal-cleanup-confirmed.png`。不是正常沙箱 Electron 或原生 DPI 证明。
-- 真实 Pi 1.7.0 公共控制面实测：`get_state/get_entries`、Extension hello、fence 创建/撤销均成功，模型调用 0。该历史实测后只改了撤销失败处理与测试，不扩展 Pi API。真实模型交付未验证，未消耗用户模型额度。
+- 真实 Pi 1.7.0 公共控制面实测：`get_state/get_entries`、Extension hello、fence 创建/撤销均成功，模型调用 0。该历史实测后只改了撤销失败处理与测试，不扩展 Pi API。真实模型交付见下节实测。
 - `npm run build:app -- --rebuild` 成功，SEA 136.2 MB、桌面整包 370.1 MB。使用 SHA-256 已与本地 Electron 包校验单匹配的 44.4.3 缓存，无下载。3 个前端文件、Extension 和 bundle 逐字节一致（5/5）；server.cjs 为 4,294,700 字节。
 - `CHECK_PORT=18792 npm run test:app`：27/27。SEA 首次用系统 TEMP 和 18791 端口启动失败，30 秒未监听、stdout 为空。按既有测试政策仅将该产物验证进程的 TEMP/TMP/TMPDIR 指到唯一 `.probe/native-p2-execheck-CbSFXJ`，先生成 fixture 再以 18793 端口重跑：57/57。未改产品代码或放宽断言；首次环境失败保留，重跑不证明默认系统 TEMP 路径通过。
+
+## 真实模型交付实测
+
+用户明确授权使用 `magpie` 供应商的 `workbuddy/deepseek-v4.1-flash`（本机 127.0.0.1 代理）进行真实模型调用，不受额度限制。所有写入均在 `os.tmpdir()` 独立 fixture；未读取或写入用户真实会话、项目或凭据。
+
+最终有效运行：`PI_GUI_NATIVE_LIVE=1`，2026-12-01 18:50:54–19:08:43 UTC，证据 `TEMP/pi-native-live-WF1S3K/evidence/summary.json`，日志 `TEMP/pi-gui-native-live-workbuddy-20261202-r8.log`。结果 **31/31、completed=true**；本机 Pi 1.7.0、Node v24.22.1、Windows 11 x64，父 RPC 确认实际模型为 `magpie / workbuddy/deepseek-v4.1-flash`。
+
+- 3 个并发子代理各完成 12 个独立 bash 阶段和阶段间 read 回读（每个 24 个模型工具消息）；任务墙钟 897,664 / 942,170 / 966,117 ms，三者重叠 890,676 ms，workload 活跃约 313 s/个；报告字节与 `result-*.json` 最终值全部匹配，上下文隔离断言通过。
+- 三个自然完成结果全部持久化为 `recorded` 并回到父会话；终态 cleanup 全部 `confirmed`。
+- 2 个 hold 子任务：单任务取消与父 Stop 都观察到 workload 进程退出（各自 confirmed，residual 0，unknown 0）。
+- 进程身份清理 confirmed：observed 191、residual 0、unknown 0、backend exit 0；headless Chrome 关闭确认。
+- 隐私扫描 842 个常规文件 / 63,813,080 字节，0 命中；源 `models.json`/`settings.json` 与 fixture 配置未变；未保存原始 payload。
+- 截图（TEMP 同目录）：`01-three-real-native-children-running.png`、`02-three-children-after-five-minutes.png`、`03-three-real-native-children-completed.png`、`04-isolated-cancel-and-parent-stop.png`。
+
+验收驱动修正（均为证据/环境问题，未改产品行为；提交 `690c12d9`，离线回归 106/106）：
+
+1. 旧驱动假设每批任务锚定自己的 spawn 消息；实现按父 scope 保留首个已验证控制调用锚点。改为稳定锚点 + 精确 `requestKey`（绑定 spawn toolCallId）、同会话/回合校验，并补伪造、跨会话、晚于 spawn 的锚点拒绝用例。
+2. 终态快照撞上进程退出竞态时 `unknown` 非零；增加有界落定复验，`residual>0` 立即失败，不掩盖泄漏。
+3. 模型在同一回合发出多个只读预检（如 `ls -la && cat workload.cjs | head`）；接收先于第一阶段完成且不执行 workload 的预检，仍拒绝预检执行 workload。
+4. 清理判定把 PID 复用但命令行不可读的进程计为 unknown；按创建时间判定为不同身份。
+5. 新会话尚未落盘时查询返回瞬时 `history_unavailable`；驱动继续轮询；一次 setup 抖动重跑。
 
 ## 独立审查与完整证明
 
@@ -73,10 +94,10 @@ Windows 11 x64、离线 fixture；写入均为临时测试数据。数字区分 
 
 默认 write/独立 Worktree、显式 read、模型自主委派、并行/独立上下文、供应商/模型选择及继承、直接续聊、正常工具调用语义、既有布局/交互/思考动画和普通会话多并行保持不变。Runtime Registry 仍唯一持有进程生命周期；task/runtime 数量无固定准入上限，协议分页/字节预算不是并发配额。
 
-未验证：真实模型连续交付、12 个真实 native Pi 同时执行、正常沙箱打包窗口交互、长时 soak/断电、当前提交完整 CI。停止后未落盘的 unknown 保守不重发，需保留历史对账/用户知情处置，不伪造 exactly-once 保证。无有效原始清理 owner 的重启历史不授予 Stop 权限。
+未验证：12 个真实 native Pi 同时执行（本轮为 3 个并发 + 2 个串行 hold）、正常沙箱打包窗口交互（本轮 headless Chrome）、长时 soak/断电、当前提交完整 CI。真实模型交付已在本节配置下实测通过，不覆盖其他供应商或模型。停止后未落盘的 unknown 保守不重发，需保留历史对账/用户知情处置，不伪造 exactly-once 保证。无有效原始清理 owner 的重启历史不授予 Stop 权限。
 
 回滚：按逆序 revert 本轮测试/证据提交和业务修复提交后重新 `npm run build:app -- --rebuild`；不删除任务账本/会话、Worktree 或未合并分支，不重置真实项目。回滚前如存在 inflight/unknown，应先显式停用相关任务并保留账本，旧逻辑仍可能恢复整体阻塞。
 
 用户在收尾阶段明确要求「npm test 不必进行」，故不再运行或续跑完整链，不以完整 canonical 阻塞本轮提交推送；历史失败仍如实保留，不声称完整通过。
 
-结论：三个修复已实现，定向验证、产物及安全/功能两项独立审查均无阻断（Blocker 0 / Important 0）；完整 canonical 未通过且按用户决定不再续跑，真实模型交付等未验证项保留。人工验收及合并/发布授权未给出；本轮已获提交/推送当前分支授权，不合并 main、不发版。
+结论：三个修复已实现，定向验证、产物、安全/功能两项独立审查及真实模型交付实测均通过（31/31、completed=true）；完整 canonical 未通过且按用户决定不再续跑，12 并发等未验证项保留。用户已明确要求在无问题时创建 PR 并合并，本轮据此执行；未获发版授权。
