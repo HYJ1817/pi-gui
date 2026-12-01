@@ -1,0 +1,425 @@
+/* Offline control-plane fixtures only: no Pi, provider, or user data. */
+const test = require('node:test');
+const baseAssert = require('node:assert/strict');
+let assertions = 0;
+const assert = new Proxy(baseAssert, { get(target, name) {
+  if (typeof target[name] !== 'function') return target[name];
+  return (...args) => { const result = target[name](...args); assertions++; return result; };
+} });
+test.after(() => console.log(`native-subagent-service: ${assertions} assertions passed`));
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+
+const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
+const turn = () => new Promise(resolve => setImmediate(resolve));
+async function until(condition) {
+  const deadline = Date.now() + 5000;
+  while (!condition()) { if (Date.now() > deadline) throw Error('fixture_condition_timeout'); await turn(); }
+}
+async function fixture(t, overrides = {}) {
+  const [{ createSubagentStore }, { createSubagentService }] = await Promise.all([
+    import('../server/subagents/store.js'), import('../server/subagents/service.js'),
+  ]);
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-service-'));
+  const diskStore = createSubagentStore({ dataDir });
+  const { wrapStore, ...injected } = overrides;
+  const store = wrapStore ? wrapStore({ ...diskStore }) : diskStore;
+  const scope = { id: randomUUID(), parentAnchor: { kind: 'runtime', nativeSessionId: randomUUID(),
+    branchId: 'branch-a', turnId: 'assistant-a', conversationId: randomUUID() } };
+  const events = [], steps = [], prompted = [], stopped = [];
+  let active = true, selection = { provider: 'fixture', modelId: 'model-a', thinkingLevel: 'high' };
+  let service;
+  const options = {
+    store, validateScope: value => value === scope && active,
+    captureSelection: async () => ({ ...selection }),
+    capturePolicy: async (_scope, item) => ({ version: 1, leaf: true,
+      builtinTools: item.access === 'read' ? ['read', 'ls', 'find', 'grep'] : ['read', 'edit', 'write'] }),
+    prepareWorkspace: async () => { steps.push('prepare'); return { workspaceId: 'project-fixture', workspaceEpoch: 'epoch-1' }; },
+    reserveChild: async ({ requestId }) => {
+      const task = store.listRoots().flatMap(root => root.tasks).find(item => item.taskId === requestId);
+      assert.ok(task, 'intent is durable before Registry reserve');
+      steps.push('reserve'); return { conversationId: randomUUID() };
+    },
+    launchChild: async ({ requestId, conversationId }) => {
+      const task = store.listRoots().flatMap(root => root.tasks).find(item => item.taskId === requestId);
+      assert.equal(task.childConversationId, conversationId, 'task back-reference commits before launch');
+      const profile = service.resolveExecutionProfile({ requestId, conversationId,
+        workspace: { workspaceId: 'project-fixture', workspaceEpoch: 'epoch-1' } });
+      assert.equal(profile.taskId, requestId); assert.equal(profile.leaf, true);
+      steps.push('launch'); return { conversationId };
+    },
+    configureChild: async (_scope, task) => { steps.push('configure'); return { actualModel: task.requestedModel }; },
+    promptChild: async (_scope, task) => {
+      const persisted = store.listRoots().flatMap(root => root.tasks).find(item => item.taskId === task.taskId);
+      assert.deepEqual(persisted.actualModel, task.requestedModel, 'actual model is durable before prompt');
+      steps.push('prompt'); prompted.push(task.task);
+    },
+    stopChild: async task => { stopped.push(task.taskId); return { confirmed: true, cleanup: 'confirmed' }; },
+    releaseWorkspace: async () => ({ confirmed: true, cleanup: 'confirmed' }),
+    publish: event => events.push(event), ...injected,
+  };
+  service = createSubagentService(options);
+  t.after(async () => { await service.dispose(); fs.rmSync(dataDir, { recursive: true, force: true }); });
+  return { store, scope, service, steps, prompted, stopped, events,
+    deactivate: () => { active = false; }, select: value => { selection = value; },
+    task: id => store.listRoots().flatMap(root => root.tasks).find(item => item.taskId === id) };
+}
+const input = (key = 'research') => ({ tasks: [{ key, task: `Explicit task ${key}` }] });
+const spawn = (f, data = input(), toolCallId = 'tool-call-a') => f.service.spawn(f.scope, { toolCallId, input: data });
+
+test('durable intent, reserve, back-reference, model confirmation and prompt stay ordered', async t => {
+  const f = await fixture(t), receipt = await spawn(f), id = receipt.tasks[0].taskId;
+  assert.equal(id[14], '8');
+  await until(() => f.prompted.length === 1);
+  assert.deepEqual(f.steps, ['prepare', 'reserve', 'launch', 'configure', 'prompt']);
+  assert.equal(f.task(id).state, 'starting', 'prompt accepted does not mean settled or completed');
+  f.service.markRunning(f.scope, id);
+  assert.equal(f.task(id).state, 'running');
+  f.service.settle(f.scope, id, { state: 'completed', result: { summary: 'Verified fixture result' }, cleanup: 'pending' });
+  assert.equal(f.task(id).state, 'completed');
+  assert.equal(f.store.listRoots()[0].deliveries.length, 1);
+  assert.equal(f.store.listRoots()[0].deliveries[0].state, 'pending');
+  assert.ok(f.events.every(event => !JSON.stringify(event).includes('executionPolicy')));
+});
+
+test('workspace queue notifications expose waiting and resume preparation before launch', async t => {
+  const gate = deferred(); let notify;
+  const f = await fixture(t, { prepareWorkspace: async (_scope, _task, { onWaiting }) => {
+    notify = onWaiting; onWaiting(true); await gate.promise; onWaiting(false);
+    return { workspaceId: 'project-fixture', workspaceEpoch: 'epoch-1' };
+  } });
+  const id = (await spawn(f)).tasks[0].taskId;
+  await until(() => f.task(id).state === 'waiting');
+  assert.equal(f.task(id).waitReason, 'workspace');
+  assert.equal(f.steps.length, 0);
+  gate.resolve(); await until(() => f.prompted.length === 1);
+  assert.ok(f.events.some(event => event.task.state === 'preparing' && event.task.waitReason === null && event.revision > 2));
+  assert.equal(f.task(id).state, 'starting'); assert.equal(f.task(id).waitReason, null);
+  f.service.freeze(f.scope);
+  assert.throws(() => notify(true), { code: 'stale_parent_scope' });
+});
+
+test('all terminal outcomes clear waiting facts and reject late state changes', async t => {
+  const f = await fixture(t), states = ['completed', 'failed', 'interrupted', 'cancelled'];
+  const receipt = await spawn(f, { tasks: states.map(key => ({ key, task: key })) });
+  await until(() => f.prompted.length === states.length);
+  for (let i = 0; i < states.length; i++) {
+    const id = receipt.tasks[i].taskId, state = states[i];
+    f.service.markRunning(f.scope, id);
+    f.service.recordWaiting(f.scope, id, { waiting: true, reason: 'resource' });
+    assert.equal(f.task(id).state, 'waiting'); assert.equal(f.task(id).waitReason, 'resource');
+    if (state === 'cancelled') await f.service.cancel(f.scope, { taskIds: [id] });
+    else f.service.settle(f.scope, id, { state, result: state === 'completed' ? { summary: 'verified' } : null, cleanup: 'confirmed' });
+    assert.equal(f.task(id).state, state); assert.equal(f.task(id).waitReason, null);
+    assert.equal(f.service.status(f.scope, { taskIds: [id] }).tasks[0].waitReason, null);
+    const revision = f.task(id).revision;
+    f.service.recordWaiting(f.scope, id, { waiting: false });
+    f.service.recordWaiting(f.scope, id, { waiting: true });
+    assert.equal(f.task(id).revision, revision);
+  }
+});
+
+test('progress persists only whitelisted monotonic facts and never changes terminal tasks', async t => {
+  const f = await fixture(t), id = (await spawn(f)).tasks[0].taskId;
+  await until(() => f.prompted.length === 1); f.service.markRunning(f.scope, id);
+  f.service.recordProgress(f.scope, id, { currentTool: 'read', toolCount: 1, turnCount: 2, durationMs: 3,
+    token: 'private-fixture', args: { path: 'private-fixture' }, tokens: 900 });
+  assert.deepEqual(f.task(id).progress, { currentTool: 'read', toolCount: 1, turnCount: 2, durationMs: 3 });
+  assert.ok(!JSON.stringify(f.events.filter(event => event.task.progress)).includes('private-fixture'));
+  assert.throws(() => f.service.recordProgress(f.scope, id, { toolCount: 0, turnCount: 2, durationMs: 4 }), { code: 'invalid_task_progress' });
+  f.service.recordProgress(f.scope, id, { toolCount: 1, turnCount: 2, durationMs: 4 });
+  assert.equal(f.task(id).progress.currentTool, undefined);
+  await f.service.cancel(f.scope, { taskIds: [id] }); const revision = f.task(id).revision;
+  f.service.recordProgress(f.scope, id, { toolCount: 2, turnCount: 3, durationMs: 5 });
+  assert.equal(f.task(id).revision, revision);
+});
+
+test('maximum task text stays durable while spawn/status tool projections fit the nested output budget', async t => {
+  const f = await fixture(t), taskText = '汉'.repeat(16_000);
+  const receipt = await spawn(f, { tasks: [{ key: 'large', task: taskText }] });
+  const id = receipt.tasks[0].taskId;
+  assert.equal(receipt.acceptedCount, 1);
+  assert.ok(Buffer.byteLength(JSON.stringify(receipt), 'utf8') <= 24 * 1024);
+  assert.ok(Buffer.byteLength(receipt.tasks[0].task, 'utf8') <= 256);
+  assert.equal(f.task(id).task, taskText, 'the full task remains in private durable storage');
+  const status = f.service.status(f.scope, { taskIds: [id] });
+  assert.ok(Buffer.byteLength(JSON.stringify(status), 'utf8') <= 24 * 1024);
+  assert.ok(Buffer.byteLength(status.tasks[0].task, 'utf8') <= 256);
+  const second = await spawn(f, input('second'), 'tool-call-b');
+  assert.equal(second.acceptedCount, 1);
+  assert.equal(second.tasks.length, 1);
+  assert.equal(second.tasks[0].task, 'Explicit task second');
+  await until(() => f.prompted.length === 2);
+});
+
+test('same native call replays its original selection after the parent switches model', async t => {
+  const f = await fixture(t), a = await spawn(f);
+  await until(() => f.prompted.length === 1);
+  f.select({ provider: 'fixture', modelId: 'model-b', thinkingLevel: 'low' });
+  const b = await spawn(f);
+  assert.equal(a.tasks[0].taskId, b.tasks[0].taskId);
+  assert.equal(f.task(a.tasks[0].taskId).requestedModel.modelId, 'model-a');
+  await turn(); assert.equal(f.prompted.length, 1);
+  await assert.rejects(spawn(f, { tasks: [{ key: 'research', task: 'Changed payload' }] }), { code: 'idempotency_conflict' });
+});
+
+test('simultaneous retries of one native tool call join one acceptance and preserve original selection', async t => {
+  const gate = deferred(); let selectionReads = 0;
+  const f = await fixture(t, { captureSelection: async () => { selectionReads++; await gate.promise;
+    return { provider: 'fixture', modelId: 'model-a', thinkingLevel: 'high' }; } });
+  const first = spawn(f), second = spawn(f);
+  await assert.rejects(spawn(f, { tasks: [{ key: 'research', task: 'different' }] }), { code: 'idempotency_conflict' });
+  assert.equal(selectionReads, 1); gate.resolve();
+  const [a, b] = await Promise.all([first, second]);
+  assert.deepEqual(a, b); assert.equal(f.store.listRoots()[0].tasks.length, 1);
+  a.tasks[0].name = 'caller mutation'; assert.notEqual(a.tasks[0].name, b.tasks[0].name);
+  await until(() => f.prompted.length === 1); assert.equal(selectionReads, 1);
+});
+
+test('whole batch schema rejection has no root, task, workspace or runtime side effects', async t => {
+  const f = await fixture(t);
+  await assert.rejects(spawn(f, { tasks: [{ key: 'same', task: 'a' }, { key: 'same', task: 'b' }] }));
+  assert.equal(f.store.listRoots().length, 0); assert.equal(f.steps.length, 0);
+  await assert.rejects(spawn(f, { ...input(), cwd: '/untrusted' }));
+  assert.equal(f.store.listRoots().length, 0);
+});
+
+test('an invalid read-only policy cannot start a runtime or silently grant a tool', async t => {
+  const f = await fixture(t, { capturePolicy: async () => ({ version: 1, leaf: true, builtinTools: ['bash'] }) });
+  await assert.rejects(spawn(f, { tasks: [{ ...input().tasks[0], access: 'read' }] }), { code: 'task_policy_unavailable' });
+  assert.equal(f.store.listRoots().length, 0); assert.equal(f.steps.length, 0);
+});
+
+test('freeze during workspace preparation prevents a late reservation and automatic wake', async t => {
+  const gate = deferred(); let preparing = false;
+  const f = await fixture(t, { prepareWorkspace: async () => { preparing = true; await gate.promise;
+    return { workspaceId: 'project-fixture', workspaceEpoch: 'epoch-1' }; } });
+  const receipt = await spawn(f), id = receipt.tasks[0].taskId;
+  await until(() => preparing);
+  f.service.freeze(f.scope); gate.resolve();
+  await until(() => f.task(id).state === 'cancelled');
+  assert.equal(f.steps.length, 0); assert.equal(f.prompted.length, 0);
+  assert.equal(f.store.listRoots()[0].closed, true);
+  assert.deepEqual(f.store.listRoots()[0].deliveries, [], 'closed root cannot create a new automatic wake');
+  await assert.rejects(f.service.getDeliveries(f.scope), { code: 'stale_parent_scope' });
+  await assert.rejects(spawn(f, input('late'), 'late-call'), { code: 'stale_parent_scope' });
+});
+
+test('concurrent cancellation joins one stop and never stops a sibling', async t => {
+  const gate = deferred(); let stopCalls = 0;
+  const f = await fixture(t, { stopChild: async () => { stopCalls++; await gate.promise;
+    return { confirmed: true, cleanup: 'confirmed' }; } });
+  const receipt = await spawn(f, { tasks: [{ key: 'a', task: 'a' }, { key: 'b', task: 'b' }] });
+  await until(() => f.prompted.length === 2);
+  const [a, b] = receipt.tasks;
+  const first = f.service.cancel(f.scope, { taskIds: [a.taskId] });
+  const second = f.service.cancel(f.scope, { taskIds: [a.taskId] });
+  await until(() => stopCalls === 1); gate.resolve(); await Promise.all([first, second]);
+  assert.equal(stopCalls, 1); assert.equal(f.task(a.taskId).state, 'cancelled');
+  assert.equal(f.task(b.taskId).state, 'starting');
+});
+
+test('unconfirmed stop remains cancelling with unknown cleanup', async t => {
+  const f = await fixture(t, { stopChild: async () => ({ confirmed: false }) });
+  const receipt = await spawn(f); await until(() => f.prompted.length === 1);
+  await f.service.cancel(f.scope, { taskIds: [receipt.tasks[0].taskId] });
+  const task = f.task(receipt.tasks[0].taskId);
+  assert.equal(task.state, 'cancelling'); assert.equal(task.cleanup, 'unknown');
+  assert.equal(f.store.listRoots()[0].deliveries.length, 0);
+});
+
+test('a model mismatch fails explicitly and never sends the task prompt', async t => {
+  const f = await fixture(t, { configureChild: async () => ({ actualModel: { provider: 'fixture', modelId: 'wrong' } }) });
+  const receipt = await spawn(f), id = receipt.tasks[0].taskId;
+  await until(() => f.task(id).state === 'failed');
+  assert.equal(f.task(id).errorCode, 'child_model_mismatch'); assert.equal(f.prompted.length, 0);
+});
+
+test('one child preparation failure does not stop another accepted batch item', async t => {
+  const f = await fixture(t, { prepareWorkspace: async (_scope, task) => {
+    if (task.task === 'fail') throw Object.assign(Error('private'), { code: 'isolation_unavailable' });
+    return { workspaceId: 'project-fixture', workspaceEpoch: 'epoch-1' };
+  } });
+  const receipt = await spawn(f, { tasks: [{ key: 'a', task: 'fail' }, { key: 'b', task: 'continue' }] });
+  await until(() => f.prompted.length === 1);
+  assert.equal(f.task(receipt.tasks[0].taskId).state, 'failed');
+  assert.deepEqual(f.prompted, ['continue']);
+});
+
+test('delivery ACK is not proof; unknown is visible and is not automatically requeued', async t => {
+  let proven = false;
+  const f = await fixture(t, { verifyDelivery: async () => ({ state: proven ? 'recorded' : 'unknown' }) });
+  const receipt = await spawn(f); await until(() => f.prompted.length === 1);
+  f.service.settle(f.scope, receipt.tasks[0].taskId, { state: 'completed', result: { summary: 'result' }, cleanup: 'confirmed' });
+  const deliveries = f.service.claimDeliveries(f.scope);
+  assert.equal(deliveries.length, 1);
+  assert.deepEqual(Object.keys(deliveries[0]).sort(), ['contentDigest', 'deliveryId', 'digest', 'summary']);
+  assert.equal(f.store.listRoots()[0].deliveries[0].state, 'inflight');
+  const ack = { deliveryId: deliveries[0].deliveryId, contentDigest: deliveries[0].contentDigest };
+  assert.deepEqual(await f.service.confirmDelivery(f.scope, ack), { state: 'delivery_unknown' });
+  assert.deepEqual(f.service.claimDeliveries(f.scope), []);
+  proven = true;
+  assert.deepEqual(await f.service.confirmDelivery(f.scope, ack), { state: 'recorded' });
+});
+
+test('native child cannot be resumed outside its one backend launch permit', async t => {
+  const f = await fixture(t), receipt = await spawn(f); await until(() => f.prompted.length === 1);
+  await turn();
+  const task = f.task(receipt.tasks[0].taskId);
+  assert.throws(() => f.service.resolveExecutionProfile({ requestId: task.taskId,
+    conversationId: task.childConversationId, workspace: { workspaceId: 'project-fixture', workspaceEpoch: 'epoch-1' } }),
+  { code: 'execution_profile_unavailable' });
+});
+
+test('delivery claims exactly the bounded returned IDs and never strands later rows', async t => {
+  const f = await fixture(t), tasks = Array.from({ length: 6 }, (_, i) => ({ key: `result-${i}`, task: `result ${i}` }));
+  const receipt = await spawn(f, { tasks }); await until(() => f.prompted.length === 6);
+  for (const task of receipt.tasks) f.service.settle(f.scope, task.taskId,
+    { state: 'completed', result: { summary: 'bounded result' }, cleanup: 'confirmed' });
+  const first = await f.service.getDeliveries(f.scope, { limit: 4 });
+  assert.equal(first.length, 4);
+  assert.deepEqual(f.store.listRoots()[0].deliveries.map(row => row.state), ['inflight', 'inflight', 'inflight', 'inflight', 'pending', 'pending']);
+  const second = f.service.claimDeliveries(f.scope, { limit: 4 });
+  assert.equal(second.length, 2);
+  assert.equal(new Set([...first, ...second].map(row => row.deliveryId)).size, 6);
+  assert.deepEqual(f.service.claimDeliveries(f.scope), []);
+  assert.throws(() => f.service.claimDeliveries(f.scope, { limit: 5 }), { code: 'invalid_delivery_limit' });
+});
+
+test('JSON escaping is budgeted before claiming and oversized rows remain pending', async t => {
+  const f = await fixture(t), receipt = await spawn(f, { tasks: Array.from({ length: 4 }, (_, i) => ({ key: `escaped-${i}`, task: 'fixture' })) });
+  await until(() => f.prompted.length === 4);
+  for (const task of receipt.tasks) f.service.settle(f.scope, task.taskId,
+    { state: 'completed', result: { summary: 'R' + '\t'.repeat(8191) }, cleanup: 'confirmed' });
+  assert.throws(() => f.service.claimDeliveries(f.scope, { maxBytes: 1024 }), { code: 'delivery_response_too_large' });
+  assert.equal(f.store.listRoots()[0].deliveries.filter(row => row.state === 'pending').length, 4);
+  const first = await f.service.getDeliveries(f.scope);
+  assert.equal(first.length, 3);
+  assert.ok(Buffer.byteLength(JSON.stringify({ ok: true, deliveries: first })) < 64 * 1024);
+  assert.equal(f.store.listRoots()[0].deliveries.filter(row => row.state === 'pending').length, 1);
+  assert.equal(f.service.claimDeliveries(f.scope).length, 1);
+});
+
+test('byte-bounded Unicode result and body digests survive disk and receipt round trips', async t => {
+  let proofCalls = 0;
+  const f = await fixture(t, { verifyDelivery: async () => { proofCalls++; return { state: 'recorded' }; } });
+  const receipt = await spawn(f); await until(() => f.prompted.length === 1);
+  const id = receipt.tasks[0].taskId;
+  assert.throws(() => f.service.settle(f.scope, id, { state: 'completed', result: { summary: '' } }), { code: 'invalid_task_result' });
+  f.service.settle(f.scope, id, { state: 'completed', result: { summary: '汉😀'.repeat(4000) }, cleanup: 'confirmed' });
+  assert.equal(f.task(id).result.truncated, true);
+  assert.ok(Buffer.byteLength(f.task(id).result.summary) <= 8192);
+  assert.equal(Buffer.from(f.task(id).result.summary).toString('utf8'), f.task(id).result.summary);
+  const [row] = f.service.claimDeliveries(f.scope);
+  assert.ok(Buffer.byteLength(row.summary) <= 12 * 1024);
+  const digest = require('node:crypto').createHash('sha256').update(row.summary, 'utf8').digest('hex');
+  assert.equal(row.digest, digest); assert.equal(row.contentDigest, digest);
+  await assert.rejects(f.service.confirmDelivery(f.scope, { deliveryId: row.deliveryId, digest, summaryDigest: '0'.repeat(64) }), { code: 'delivery_not_found' });
+  assert.equal(proofCalls, 0);
+  assert.deepEqual(await f.service.confirmDelivery(f.scope, { deliveryId: row.deliveryId, digest, contentDigest: digest, summaryDigest: digest }), { state: 'recorded' });
+  assert.equal(proofCalls, 1);
+});
+
+test('status pages obey serialized bytes and flag compacted result summaries', async t => {
+  const f = await fixture(t), tasks = Array.from({ length: 14 }, (_, i) => ({ key: `page-${i}`, task: `task ${i}` }));
+  const receipt = await spawn(f, { tasks });
+  await until(() => f.prompted.length === tasks.length);
+  const ids = f.store.listRoots()[0].tasks.map(task => task.taskId);
+  for (const id of ids) f.service.settle(f.scope, id,
+    { state: 'completed', result: { summary: 'R' + '\t'.repeat(3999) }, cleanup: 'confirmed' });
+  let page = f.service.status(f.scope, { limit: 100 });
+  assert.ok(page.cursor, 'byte budget may end the page before the protocol row limit');
+  assert.ok(Buffer.byteLength(JSON.stringify(page), 'utf8') <= 24 * 1024);
+  assert.equal(page.tasks[0].result.truncated, true);
+  const seen = [...page.tasks.map(task => task.taskId)];
+  while (page.cursor) {
+    page = f.service.status(f.scope, { limit: 100, cursor: page.cursor });
+    assert.ok(Buffer.byteLength(JSON.stringify(page), 'utf8') <= 24 * 1024);
+    seen.push(...page.tasks.map(task => task.taskId));
+  }
+  assert.equal(new Set(seen).size, tasks.length);
+  assert.equal(receipt.acceptedCount, tasks.length);
+  const selected = f.service.status(f.scope, { taskIds: ids });
+  assert.ok(Buffer.byteLength(JSON.stringify(selected), 'utf8') <= 24 * 1024);
+  assert.equal(selected.tasks.length + selected.omittedCount, ids.length);
+  const cancelled = await f.service.cancel(f.scope, { taskIds: ids });
+  assert.ok(Buffer.byteLength(JSON.stringify(cancelled), 'utf8') <= 24 * 1024);
+  assert.equal(cancelled.tasks.length + cancelled.omittedCount, ids.length);
+});
+
+test('delivery digest mismatch is refused before any claim commits', async t => {
+  let corrupt = false;
+  const f = await fixture(t, { wrapStore: store => ({ ...store, readRoot(id) {
+    const root = store.readRoot(id);
+    if (corrupt && root?.deliveries[0]) root.deliveries[0].contentDigest = '0'.repeat(64);
+    return root;
+  } }) });
+  const receipt = await spawn(f); await until(() => f.prompted.length === 1);
+  f.service.settle(f.scope, receipt.tasks[0].taskId, { state: 'completed', result: { summary: 'result' }, cleanup: 'confirmed' });
+  corrupt = true;
+  assert.throws(() => f.service.claimDeliveries(f.scope), { code: 'delivery_digest_mismatch' });
+  assert.deepEqual(f.store.listRoots()[0].deliveries.map(row => row.state), ['pending']);
+  corrupt = false;
+});
+
+test('long polling before first spawn creates no disk root and aborts promptly', async t => {
+  const f = await fixture(t), controller = new AbortController();
+  assert.deepEqual(f.service.status(f.scope), { version: 1, tasks: [], cursor: null });
+  const waiting = f.service.getDeliveries(f.scope, { signal: controller.signal, waitMs: 45000 });
+  assert.equal(f.store.listRoots().length, 0);
+  controller.abort(); await assert.rejects(waiting, { code: 'stale_parent_scope' });
+  assert.equal(f.store.listRoots().length, 0);
+});
+
+test('freeze during asynchronous acceptance cannot create a late root or launch', async t => {
+  const gate = deferred();
+  const f = await fixture(t, { captureSelection: async () => { await gate.promise; return { provider: 'fixture', modelId: 'model-a' }; } });
+  const accepting = spawn(f); f.service.freeze(f.scope); gate.resolve();
+  await assert.rejects(accepting, { code: 'stale_parent_scope' });
+  assert.equal(f.store.listRoots().length, 0); assert.equal(f.steps.length, 0);
+});
+
+test('Stop still attempts the original parent and every child if ledger access fails', async t => {
+  let broken = false;
+  const f = await fixture(t, { wrapStore: store => new Proxy(store, { get(target, key) {
+    if (['readRoot', 'closeRoot', 'transact'].includes(key)) return (...args) => {
+      if (broken) throw Object.assign(Error('private raw path'), { code: 'subagent_storage_write_failed' });
+      return target[key](...args);
+    };
+    return target[key];
+  } }) });
+  const receipt = await spawn(f, { tasks: [{ key: 'a', task: 'a' }, { key: 'b', task: 'b' }] });
+  await until(() => f.prompted.length === 2);
+  broken = true; let parentStops = 0;
+  const result = await f.service.stopScope(f.scope, async () => { parentStops++; throw Error('parent failure'); });
+  assert.equal(parentStops, 1); assert.equal(result.parent.status, 'rejected');
+  assert.equal(result.children.length, 2);
+  assert.equal(result.closure.code, 'subagent_storage_write_failed');
+  assert.deepEqual(new Set(f.stopped), new Set(receipt.tasks.map(task => task.taskId)));
+  await assert.rejects(spawn(f, input('late'), 'late'), { code: 'stale_parent_scope' });
+  broken = false;
+});
+
+test('parent Stop cleans settled runtimes without changing their terminal task result', async t => {
+  const f = await fixture(t), receipt = await spawn(f); await until(() => f.prompted.length === 1);
+  const id = receipt.tasks[0].taskId;
+  f.service.settle(f.scope, id, { state: 'completed', result: { summary: 'completed data' }, cleanup: 'pending' });
+  const result = await f.service.stopScope(f.scope);
+  assert.equal(result.children.length, 1); assert.deepEqual(f.stopped, [id]);
+  assert.equal(f.task(id).state, 'completed'); assert.equal(f.task(id).result.summary, 'completed data');
+  assert.equal(f.task(id).cleanup, 'confirmed'); assert.equal(f.store.listRoots()[0].deliveries[0].state, 'disposed');
+});
+
+test('more than the old display window remains accessible through scope-bound pagination', async t => {
+  const f = await fixture(t), tasks = Array.from({ length: 26 }, (_, i) => ({ key: `task-${i}`, task: `task ${i}` }));
+  const receipt = await spawn(f, { tasks }); assert.equal(receipt.tasks.length, 26);
+  const seen = []; let cursor;
+  do {
+    const page = f.service.status(f.scope, { limit: 10, ...(cursor ? { cursor } : {}) });
+    seen.push(...page.tasks.map(task => task.taskId)); cursor = page.cursor;
+  } while (cursor);
+  assert.equal(new Set(seen).size, 26);
+  assert.throws(() => f.service.status({ ...f.scope }, {}), { code: 'stale_parent_scope' });
+});
