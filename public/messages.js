@@ -1907,6 +1907,7 @@ function finishHistoryRender(t, sessionId, generation, { userScrolled = false } 
   };
   renderClassicConversationFlow(sessionChoice);
   mountHtmlArtifacts(t);
+  document.dispatchEvent(new CustomEvent('pi-gui:classic-history-rendered', { detail: { sessionId } }));
 
   /* 历史重建完之后**重新扫一遍 DOM** 建导航（§10）—— 刷新页面、重开 App、
    * 恢复旧会话、fork、retry 之后走的都是这条路。不自己维护消息副本，

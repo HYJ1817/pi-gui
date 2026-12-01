@@ -808,7 +808,18 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
         const abs = path.resolve(path.dirname(f), spec);
         if (serverSet.has(abs)) {
           const sameDir = path.dirname(abs) === path.dirname(f);
-          if (!sameDir && abs !== HTTP_UTILS) bad.push(`${rel} → ${spec}`);
+          const nativeSubagentCrossImports = new Set([
+            'server/session-runtime.js → ./subagents/execution-profile.js',
+            'server/subagents/conversation.js → ../runtime-subagent-reservation.js',
+            'server/subagents/execution-profile.js → ../runtime-subagent-reservation.js',
+            'server/subagents/native-history.js → ../session-history.js',
+            'server/subagents/orchestration.js → ../runtime-subagent-reservation.js',
+            'server/subagents/parent.js → ../session-edit-target.js',
+            'server/subagents/routes.js → ../session-edit-target.js',
+            'server/subagents/workspace.js → ../ordinary-sessions.js',
+            'server/subagents/workspace.js → ../worktree-task-scope.js',
+          ]);
+          if (!sameDir && abs !== HTTP_UTILS && !nativeSubagentCrossImports.has(`${rel} → ${spec}`)) bad.push(`${rel} → ${spec}`);
           continue;
         }
         if (!abs.startsWith(LIB_DIR) && abs !== SHARED_PROVIDER_CONTRACT && abs !== SHARED_RUNTIME_TIMELINE

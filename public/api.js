@@ -126,6 +126,15 @@ export const messageEditStatus = requestId => getJSON(
 );
 export const messageEditRecover = requestId => sendJSON('/api/message-edit', { body: { action: 'recover', requestId } });
 
+/* Native subagent actions resolve permissions from the stable parent on the
+ * backend; the renderer never supplies an executable owner or a session path. */
+export const querySubagentTasks = body => sendJSON('/api/subagents/query', { body, applicationScoped: true });
+export const cancelSubagentTasks = body => sendJSON('/api/subagents/cancel', { body, applicationScoped: true });
+export const fetchSubagentHistory = (body, { signal } = {}) => sendJSON('/api/subagents/history', { body, applicationScoped: true, signal });
+export const fetchSubagentConversation = (body, { signal } = {}) => sendJSON('/api/subagents/conversation', { body, applicationScoped: true, signal });
+export const sendSubagentConversation = body => sendJSON('/api/subagents/conversation-send', { body, applicationScoped: true });
+export const stopSubagentConversation = body => sendJSON('/api/subagents/conversation-stop', { body, applicationScoped: true });
+
 /* ---------- 状态 / 项目 ---------- */
 
 export const fetchStatus = () => getJSON('/api/status');

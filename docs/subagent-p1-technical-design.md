@@ -2,6 +2,8 @@
 
 日期：2026-11-30。状态：**P1 设计交付，尚未实现，进入 P2 需另行授权**。事实依据：[参考源码](subagent-p1-reference-analysis.md)与[本项目映射](subagent-p1-architecture-mapping.md)。本文的模块名、协议和状态均为提案，不表示当前产品已经支持。
 
+P2 实施决定（2026-12-01）：新委派省略 `access` 时使用 `write`，默认工作区为 `worktree`。显式 `read` 默认使用 `shared`，也适用于非 Git 目录。已存任务按原工具权限续聊。写任务使用父会话可用的内置工具，沿用工作区协调规则。Pi GUI 未启用独立审批模式，原生子任务无需额外审批。子 Pi 按自身启动策略加载扩展，父会话第三方扩展的审批钩子适用于父进程内的调用。
+
 ## 1. 决策与路线比较
 
 推荐 **B：自带 Pi Extension 注入工具，Pi-GUI 后端统一编排，子执行完全复用现有 RPC Registry**。这也使用 C 中的现有 RPC 能力，但不创建独立执行池、不把聊天改成 SDK。
@@ -89,7 +91,7 @@ type SpawnInput = {
     key: string;             // 单次 batch 内唯一，由模型给的关联名
     name?: string;
     task: string;
-    access?: "read" | "write"; // 默认 read，后端再与父工具权限相交
+    access?: "read" | "write"; // P2 默认 write，后端再与父工具权限相交
     workspace?: "shared" | "worktree";
     target?: { provider: string; modelId: string }; // 缺省继承实际父模型
   }>;

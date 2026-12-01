@@ -103,6 +103,7 @@ export function createRpcBridge({
   planLaunch = null,
   editLaunch = null,
   htmlLaunch = null,
+  subagentLaunch = null,
   compat = null,
   captureProviderLaunch = null,
   providerSessionChanged = null,
@@ -329,6 +330,36 @@ export function createRpcBridge({
 
   let starting = false;
   let launchGeneration = 0;
+  let subagentLaunchRevision = 0;
+  let subagentLaunchDisposal = null;
+  function invalidateSubagentLaunch() {
+    subagentLaunchRevision++;
+    // Revocation must never prevent the original process/Stop teardown. The
+    // launch owner retains any unconfirmed cleanup; this is not its success ACK.
+    try {
+      const result = subagentLaunch?.invalidate?.();
+      if (result?.then) result.catch(() => safeLog('bridge.subagent_revoke_failed', { bridgeRun }));
+    } catch { safeLog('bridge.subagent_revoke_failed', { bridgeRun }); }
+  }
+  function notifySubagentLaunch(method) {
+    try {
+      const result = subagentLaunch?.[method]?.();
+      if (result?.then) result.catch(() => safeLog(`bridge.subagent_${method}_failed`, { bridgeRun }));
+      return result;
+    } catch {
+      safeLog(`bridge.subagent_${method}_failed`, { bridgeRun });
+      return null;
+    }
+  }
+  function disposeSubagentLaunch() {
+    if (subagentLaunchDisposal) return subagentLaunchDisposal;
+    try { subagentLaunchDisposal = Promise.resolve(subagentLaunch?.dispose?.()).then(() => undefined); }
+    catch (error) { subagentLaunchDisposal = Promise.reject(error); }
+    // Legacy callers may ignore stop()'s result. Observe the failure without
+    // converting it into confirmed cleanup for Runtime's awaiting caller.
+    subagentLaunchDisposal.catch(() => safeLog('bridge.subagent_dispose_failed', { bridgeRun }));
+    return subagentLaunchDisposal;
+  }
   async function start() {
     if (runtime.isShuttingDown() || pi || starting) return;
     /* 维护中不拉起新 child —— resumeFromMaintenance() 才会。 */
@@ -440,7 +471,42 @@ export function createRpcBridge({
         if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { htmlLaunch.invalidate(); return; }
         starting = false;
       }
-      child = spawnPi(launchBin, [...args,...(browser?.args||[]),...(managed?.args||[]),...(changes?.args||[]),...(tools?.args||[]),...(plans?.args||[]),...(edit?.args||[]),...(html?.args||[])], {env:{...(browser?.env||{}),...(managed?.env||{}),...(changes?.env||{}),...(tools?.env||{}),...(plans?.env||{}),...(edit?.env||{}),...(html?.env||{})}});
+      let subagents = null;
+      if (subagentLaunch) {
+        const revision = subagentLaunchRevision;
+        starting = true;
+        try {
+          const available = typeof subagentLaunch.available !== 'function' || subagentLaunch.available() === true;
+          if (available && typeof subagentLaunch.prepare === 'function') subagents = await subagentLaunch.prepare();
+          if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) {
+            // Restart/Stop already revoked that preparation. A late old result
+            // must not invalidate the newer launch's binding.
+            if (revision === subagentLaunchRevision) invalidateSubagentLaunch();
+            if (generation === launchGeneration) starting = false;
+            return;
+          }
+          // Only a current preparation may revoke a partial capability. A late
+          // null result from an old generation must leave a newer binding alone.
+          if (!available || subagents === null) invalidateSubagentLaunch();
+          if (available && subagents !== null && (!subagents || !Array.isArray(subagents.args)
+            || !subagents.env || typeof subagents.env !== 'object' || Array.isArray(subagents.env))) {
+            throw Object.assign(Error('subagent_launch_unavailable'), { code: 'subagent_launch_unavailable' });
+          }
+        } catch {
+          if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) {
+            if (revision === subagentLaunchRevision) invalidateSubagentLaunch();
+            if (generation === launchGeneration) starting = false;
+            return;
+          }
+          // Native orchestration is optional. A broken/unknown capability is
+          // omitted; ordinary chat still starts without granting partial access.
+          invalidateSubagentLaunch();
+          subagents = null;
+          safeLog('bridge.subagent_prepare_failed', { bridgeRun: run });
+        }
+        starting = false;
+      }
+      child = spawnPi(launchBin, [...args,...(browser?.args||[]),...(managed?.args||[]),...(changes?.args||[]),...(tools?.args||[]),...(plans?.args||[]),...(edit?.args||[]),...(html?.args||[]),...(subagents?.args||[])], {env:{...(browser?.env||{}),...(managed?.env||{}),...(changes?.env||{}),...(tools?.env||{}),...(plans?.env||{}),...(edit?.env||{}),...(html?.env||{}),...(subagents?.env||{})}});
       pi = child;
     } catch (err) {
       starting = false;
@@ -451,6 +517,7 @@ export function createRpcBridge({
       planLaunch?.invalidate();
       editLaunch?.invalidate();
       htmlLaunch?.invalidate();
+      invalidateSubagentLaunch();
       restartRequested = false;
       safeLog('bridge.start_failed', { phase: 'spawn', reason: 'spawn_error' });
       publish({ type: 'bridge_status', state: 'error', error: '无法启动 pi。', hint: '确认 pi 已安装并在 PATH 中，或检查 PI_BIN 配置。', cwd, bridgeRun: run });
@@ -477,6 +544,7 @@ export function createRpcBridge({
       planLaunch?.invalidate();
       editLaunch?.invalidate();
       htmlLaunch?.invalidate();
+      invalidateSubagentLaunch();
       restartRequested = false;
       safeLog('bridge.start_failed', { phase: 'process', reason: 'process_error' });
       publish({
@@ -592,6 +660,7 @@ export function createRpcBridge({
       const state = await request({ type: 'get_state' }, { timeoutMs: 30000 });
       if (pi !== child || child === retiringChild || maintenance || runtime.getCurrentCwd() !== cwd) return;
       if (snapshot.state !== 'ready' && (!state || state.__error || readinessId !== null)) {
+        invalidateSubagentLaunch();
         safeLog('bridge.start_failed', { phase: 'readiness', reason: 'readiness_timeout' });
         publish({ type: 'bridge_status', state: 'error', error: 'Pi 未能完成 RPC 就绪确认。', hint: '重新同步状态，或在诊断中检查 Pi 启动情况。', cwd, bridgeRun: run });
       }
@@ -611,6 +680,7 @@ export function createRpcBridge({
       planLaunch?.invalidate();
       editLaunch?.invalidate();
       htmlLaunch?.invalidate();
+      invalidateSubagentLaunch();
       pi = null;
       /* 进程没了：旧 run 不可能还在跑，停止屏障随之作废
        * （否则一次没等到应答的停止会把界面永久锁死）。 */
@@ -690,7 +760,11 @@ export function createRpcBridge({
     const wire = mutation ? { ...wireCommand, id: nextRequestId++ } : wireCommand;
     const line = JSON.stringify(wire) + '\n'; // Encoding may fail before any send.
     if (mutation) providerSessionEpoch++;
-    if (['prompt', 'steer', 'follow_up'].includes(wire.type)) htmlLaunch?.resume();
+    if (mutation || wire.type === 'navigate_tree') notifySubagentLaunch('sessionChanged');
+    if (['prompt', 'steer', 'follow_up'].includes(wire.type)) {
+      htmlLaunch?.resume();
+      subagentLaunch?.resume?.();
+    }
     if (wire.type === 'extension_ui_response') {
       pi.stdin.write(line); updateApprovals.delete(wire.id);
     } else {
@@ -750,6 +824,7 @@ export function createRpcBridge({
       if (typeof timer.unref === 'function') timer.unref();
       const changesSession = sessionMutation(cmd.type);
       pending.set(id, { resolve, timer, command: cmd.type, strictCommand: strict ? cmd.type : null });
+      if (changesSession || cmd.type === 'navigate_tree') notifySubagentLaunch('sessionChanged');
       if (changesSession) {
         providerSessionEpoch++;
         // A timeout or a partial pipe write is not evidence that Pi did not
@@ -768,7 +843,10 @@ export function createRpcBridge({
         resolve(definitelyNotSent ? notSent() : null);
       };
       try {
-        if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) htmlLaunch?.resume();
+        if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) {
+          htmlLaunch?.resume();
+          subagentLaunch?.resume?.();
+        }
         pi.stdin.write(line, error => { if (error) writeFailed(error); });
       } catch (error) { writeFailed(error); }
     });
@@ -1018,6 +1096,14 @@ export function createRpcBridge({
       resolveDone: (value) => resolveDone(value),
     };
     stopRun = run;
+    // Freeze spawning/wake synchronously, before even the stopping observation.
+    // A later prompt only calls resume(); the launch owner must create a new
+    // execution root rather than reopen the one closed by pause().
+    try { subagentLaunch?.pause?.(); }
+    catch {
+      invalidateSubagentLaunch();
+      run.resolveReport({ ok: false, code: 'subagent_cancel_unconfirmed', error: 'Pi 已收到停止请求，但子任务通道取消确认不可用。' });
+    }
     publish({
       type: 'stop_state',
       state: 'stopping',
@@ -1052,6 +1138,8 @@ export function createRpcBridge({
     launchGeneration++;
     starting = false;
     htmlLaunch?.invalidate();
+    notifySubagentLaunch('restart');
+    invalidateSubagentLaunch();
     browserLaunch?.invalidate({disable:true,revoke:true});
       processLaunch?.invalidate({disable:true,revoke:true}).catch(()=>{});
       sessionChangeLaunch?.invalidate().catch(()=>{});
@@ -1096,6 +1184,8 @@ export function createRpcBridge({
     launchGeneration++;
     starting = false;
     htmlLaunch?.invalidate();
+    invalidateSubagentLaunch();
+    const subagentCleanup = disposeSubagentLaunch();
     browserLaunch?.invalidate({disable:true,revoke:true});
       processLaunch?.invalidate({disable:true,revoke:true}).catch(()=>{});
       sessionChangeLaunch?.invalidate().catch(()=>{});
@@ -1105,17 +1195,19 @@ export function createRpcBridge({
       clearTimeout(restartTimer);
       restartTimer = null;
     }
-    if (!pi) return;
-    try {
-      pi.stdin.end();
-    } catch {
-      /* noop */
+    if (pi) {
+      try {
+        pi.stdin.end();
+      } catch {
+        /* noop */
+      }
+      try {
+        pi.kill();
+      } catch {
+        /* noop */
+      }
     }
-    try {
-      pi.kill();
-    } catch {
-      /* noop */
-    }
+    return subagentCleanup;
   }
 
   /* ---------- 维护暂停 / 恢复（Pi 自更新专用） ---------- */
@@ -1144,6 +1236,7 @@ export function createRpcBridge({
     launchGeneration++;
     starting = false;
     htmlLaunch?.invalidate();
+    invalidateSubagentLaunch();
     browserLaunch?.invalidate({disable:true,revoke:true});
       processLaunch?.invalidate({disable:true,revoke:true}).catch(()=>{});
       sessionChangeLaunch?.invalidate().catch(()=>{});

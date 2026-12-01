@@ -4,6 +4,7 @@ import { randomUUID, createHash } from 'node:crypto';
 import { isInside, canonicalPath } from '../lib/safe-path.js';
 import { samePath, failure, fileIdentity, worktreeGit, repository, inventory, sourceCommit, validBranch, dirtyStatus, branchName, adminDirectory } from '../lib/git-worktree.js';
 import { json, readRawBody } from './http-utils.js';
+import { withTaskGrant, proveTaskSource, markTaskCreationSettled } from './worktree-task-scope.js';
 
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
@@ -27,7 +28,7 @@ const MESSAGES = {
 
 export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cwd: null, generation: 0 }),
   busyReason = () => null, activate = async () => { throw failure('workspace_unavailable'); }, onMissing = async () => {}, now = Date.now,
-  isWorkspaceInUse = () => false } = {}) {
+  isWorkspaceInUse = () => false, withTaskCreation = null } = {}) {
   fs.mkdirSync(dataDir, { recursive: true });
   // 受控根必须是**规范形式**：Windows 的 `fs.realpathSync` 不展开 8.3 短名，而 git 与
   // 系统 API 返回长名。用短名（CI 运行器的临时目录就是短名）建 dataRoot 会让下面所有
@@ -45,12 +46,13 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
       const parsed = JSON.parse(fs.readFileSync(manifest, 'utf8'));
       if (parsed.version !== 1 || !Array.isArray(parsed.entries)) throw Error();
       entries = parsed.entries;
-      const seen = new Set();
+      const seen = new Set(), tasks = new Set();
       for (const r of entries) {
         if (!uuid(r.id) || !uuid(r.epoch) || !/^[0-9a-f]{24}$/.test(r.repoId) || seen.has(r.id)
           || !['anchor', 'common', 'project', 'branch', 'sourceHash', 'prefix'].every(k => typeof r[k] === 'string')
-          || path.isAbsolute(r.prefix) || r.prefix.split(/[\\/]/).includes('..')) throw Error();
-        seen.add(r.id);
+          || path.isAbsolute(r.prefix) || r.prefix.split(/[\\/]/).includes('..')
+          || (r.taskId !== undefined && (!uuid(r.taskId) || tasks.has(r.taskId)))) throw Error();
+        seen.add(r.id); if (r.taskId !== undefined) tasks.add(r.taskId);
       }
     }
   } catch { invalid = true; }
@@ -58,11 +60,12 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
     if (disposed || invalid) throw failure('metadata_invalid');
     if (fs.lstatSync(dataRoot).isSymbolicLink() || fileIdentity(dataRoot) !== dataIdentity || !samePath(fs.realpathSync(dataRoot), dataRoot)) throw failure('unsafe_path');
   }
+  function enqueue(fn, guard) {
+    const task = queue.catch(() => {}).then(() => { guard(); return fn(guard); });
+    queue = task.catch(() => {}); return task;
+  }
   function serialize(fn, expected = getContext().generation) {
-    const task = queue.catch(() => {}).then(async () => {
-      const guard = () => { baseGuard(); if (expected !== getContext().generation) throw failure('stale_workspace'); };
-      guard(); return fn(guard);
-    }); queue = task.catch(() => {}); return task;
+    return enqueue(fn, () => { baseGuard(); if (expected !== getContext().generation) throw failure('stale_workspace'); });
   }
   function save() {
     baseGuard(); const tmp = path.join(dataRoot, `.worktrees-${randomUUID()}.tmp`);
@@ -175,14 +178,88 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
     await validBranch(repo.root, r.branch); await verify(); guard(); checkBusy();
     safeParent(r, true); if (fs.existsSync(target(r))) throw failure('path_occupied');
     guard(); checkBusy();
-    entries.push(r); save();
-    try {
-      await worktreeGit(repo.root, ['worktree', 'add', '-b', r.branch, '--', target(r), r.sourceHash]);
-      r.admin = await adminDirectory(target(r)); r.rootIdentity = fileIdentity(target(r)); r.adminIdentity = fileIdentity(r.admin);
-      r.health = 'healthy'; await owned(r); save(); return { ok: true, workspace: summary(r) };
-    } catch (e) { r.health = 'unavailable'; save(); throw failure(e.code === 'metadata_write_failed' ? e.code : 'partial_creation'); }
+    return materializeCreation(r, repo.root);
   }, expected);
+  // One journal/identity/health owner for public, Candidate and trusted tasks.
+  // Once journaled, failure never removes a branch, directory or Git admin entry.
+  async function materializeCreation(r, from, task = null) {
+    entries.push(r); save();
+    let gitStarted = false, gitCompleted = false;
+    try {
+      if (task) { await task.checkpoint('before-git'); task.guard('git-launch'); safeParent(r); if (fs.existsSync(target(r))) throw failure('path_occupied'); }
+      gitStarted = true;
+      await worktreeGit(from, ['worktree', 'add', '-b', r.branch, '--', target(r), r.sourceHash]);
+      gitCompleted = true;
+      // Capture a task child's identity before yielding to another checkpoint;
+      // otherwise a replaced directory could be recorded as the one Git created.
+      if (task) { r.rootIdentity = fileIdentity(target(r)); await task.checkpoint('git-added'); }
+      r.admin = await adminDirectory(target(r));
+      if (task) { r.adminIdentity = fileIdentity(r.admin); await task.checkpoint('child-admin'); }
+      else { r.rootIdentity = fileIdentity(target(r)); r.adminIdentity = fileIdentity(r.admin); }
+      r.health = 'healthy'; await owned(r);
+      if (task) await task.checkpoint('child-health');
+      save();
+      if (task) task.guard('complete');
+      return { ok: true, ...(task ? { sourceHash: r.sourceHash } : {}),
+        workspace: { ...summary(r), ...(task ? { projectId: task.projectId } : {}) } };
+    } catch (e) {
+      const canRelease = task && (!gitStarted || (gitCompleted && e.code === 'stale_parent_scope'));
+      r.health = 'unavailable';
+      let storageFailed = e.code === 'metadata_write_failed';
+      try { save(); } catch (error) {
+        if (!task) throw error;
+        storageFailed = true;
+      }
+      // Keep the original journal and artifacts for inspection. A journal write
+      // failure cannot turn unknown Git cleanup into an authorized lease release.
+      const error = failure(storageFailed && (!task || canRelease) ? 'metadata_write_failed' : 'partial_creation');
+      if (canRelease) markTaskCreationSettled(error);
+      throw error;
+    }
+  }
   const create = (args, expected) => createImpl(args,expected);
+  // Backend only: there is no nonce, user-supplied path/source/branch or HTTP
+  // action. Absence of a composition-root capability leaves task writes disabled.
+  async function createTask(args) {
+    if (!closed(args, ['taskId']) || !uuid(args.taskId)) throw failure('invalid_request');
+    const taskId = args.taskId;
+    return withTaskGrant(withTaskCreation, taskId, (grant, scope) => enqueue(async () => {
+      let storageIdentities = null;
+      const guard = (phase, sourceHash) => {
+        baseGuard(); scope(phase, sourceHash);
+        if (!getProjects().some(p => samePath(p.path, grant.project))) throw failure('unknown_project');
+        if (storageIdentities) for (const [dir, identity] of storageIdentities) {
+          if (fs.lstatSync(dir).isSymbolicLink() || !samePath(canonicalPath(dir), dir) || fileIdentity(dir) !== identity) throw failure('unsafe_path');
+        }
+      };
+      guard('queued');
+      if (entries.some(r => r.taskId === taskId)) throw failure('task_workspace_exists');
+      const repo = await projectInfo(grant.project); guard('project');
+      if (isInside(repo.root, root) || isInside(repo.common, root) || isInside(grant.parent.root, root)) throw failure('storage_inside_project');
+      const proof = await proveTaskSource(grant.parent, repo, guard);
+      await proof.checkpoint('parent-proved');
+      const parent = entries.find(r => samePath(target(r), grant.parent.root));
+      if (parent || isInside(root, grant.parent.root) || !samePath(repo.root, grant.parent.root)) {
+        if (!parent || parent.removed) throw failure('unknown_workspace');
+        if (parent.id !== grant.parent.workspaceId || parent.epoch !== grant.parent.workspaceEpoch) throw failure('stale_workspace');
+        if (!samePath(parent.project, repo.project) || parent.prefix !== repo.prefix || parent.repoId !== repo.repoId) throw failure('invalid_project');
+        await proof.checked(() => owned(parent), 'parent-owned');
+        if (parent.archived) throw failure('workspace_archived');
+      }
+      const id = randomUUID(), branch = `pi-gui/tasks/${id}`;
+      await proof.checked(() => validBranch(grant.parent.root, branch), 'task-branch');
+      const r = { id, epoch: randomUUID(), repoId: repo.repoId, project: repo.project, prefix: repo.prefix, anchor: repo.root, common: repo.common,
+        taskId, source: 'HEAD', sourceHash: proof.sourceHash, integration: proof.integration, branch, health: 'creating', archived: false };
+      await proof.checkpoint('before-path');
+      proof.guard('before-path'); safeParent(r, true);
+      storageIdentities = [root, path.join(root, r.repoId)].map(dir => [dir, fileIdentity(dir)]);
+      if (fs.existsSync(target(r))) throw failure('path_occupied');
+      await proof.beforeWrite();
+      proof.guard('before-journal');
+      if (fs.existsSync(target(r))) throw failure('path_occupied');
+      return materializeCreation(r, grant.parent.root, { ...proof, projectId: repo.projectId });
+    }, () => { baseGuard(); scope('queued'); }));
+  }
   const list = args => serialize(async () => {
     if (!closed(args, ['project'])) throw failure('invalid_request');
     const repo = await projectInfo(args.project), found = await inventory(repo.root);
@@ -276,7 +353,7 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
       return json(res, 200, await actions[action](args, contextGeneration));
     } catch (e) { const code = Object.hasOwn(MESSAGES, e.code) ? e.code : 'invalid_request'; return json(res, 409, { ok: false, code, error: MESSAGES[code] }); }
   }
-  return { prepare, create, list, open, archive, remove, projectFor, validateCurrent, withActivation, withWorkspace, handle,
+  return { prepare, create, createTask, list, open, archive, remove, projectFor, validateCurrent, withActivation, withWorkspace, handle,
     prepareCandidate:(args,expected)=>serialize(()=>prepareImpl(args,true),expected),
     createCandidate:(args,expected,verify)=>createImpl(args,expected,verify),
     monitor() { if (!timer) { timer = setInterval(() => { void validateCurrent().catch(() => {}); }, 5000); timer.unref(); } },

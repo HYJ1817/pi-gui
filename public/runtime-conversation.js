@@ -1,4 +1,5 @@
 import { iconMarkup } from './ui/icons.js';
+import { createSubagentTasks } from './subagent-tasks.js';
 /* P32.4-B：中央的「focused conversation」承载。
  *
  * ---------- 它是什么 ----------
@@ -273,7 +274,12 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, openBrowser = null, openProcesses = null, openSessionChanges = null, models = null, display = null }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, openBrowser = null, openProcesses = null, openSessionChanges = null, models = null, display = null, channel = null, subagentOpener = null }) {
+  // An embedded restricted child shares rendering, never the ordinary runtime
+  // action transport. Its channel owns explicit send/stop authorization.
+  if (channel) { models = null; openBrowser = openProcesses = openSessionChanges = null; }
+  const channelCurrent = () => !channel || channel.isCurrent() === true;
+  const channelState = () => channel?.getState() || {};
   const scrollTops = new Map();       // conversationId -> display bookmark (ID + offset)
   const views = new Map();            // conversationId -> 该会话自己的纯 UI 态
   const modelOwners = new Map();
@@ -293,6 +299,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   const root = el('div', 'runtime-conversation');
   root.dataset.conversationId = '';
+  if (channel) root.dataset.channel = 'subagent';
   host.append(root);
   /* store 一变就重画。本模块只**订阅**、不自己 apply —— 各视图各自 apply 会把
    * eventSequence 游标吃两遍，第二个视图就再也看不到那一帧。 */
@@ -303,7 +310,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!view.history && !view.pendingHistory) continue;
       const record = store.get(target);
       if (record === view.historyRecord && historyStamp(record) === view.historyStamp) continue;
-      if (view.historyLocator && !matchesLocator(record?.item, view.historyLocator)) view.notice = '会话历史身份已变化，请重新搜索。';
+      // Child history is an explicit read-only snapshot, not an alternate
+      // reducer. Live frames switch back only when a real live timeline exists.
+      if (channel && matchesLocator(record?.item, view.historyLocator)) {
+        if (record?.owner && record.cursor > 0 && record.timeline?.length) {
+          view.history = null; view.pendingHistory = false; view.historyToken++;
+        }
+        continue;
+      }
+      if (view.historyLocator && !matchesLocator(record?.item, view.historyLocator)) {
+        view.notice = '会话历史身份已变化，请重新搜索。';
+        view.childHistoryBase = null;
+      }
       view.history = null; view.historyPosition = null; view.pendingHistory = false; view.historyToken++;
     }
   }
@@ -331,7 +349,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
   function focusResumed() {
     const view = current(), record = store.get(id);
-    if (!active || !view.focusOnReady || !record?.owner || record.item.lifecycle !== 'ready'
+    if (channel || !active || !view.focusOnReady || !record?.owner || record.item.lifecycle !== 'ready'
       || typeof record.owner.sessionId !== 'string' || !record.owner.sessionId) return;
     if (record.owner.runtimeId !== view.focusOnReady) return;
     view.focusOnReady = null;
@@ -395,6 +413,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   output.setAttribute('aria-relevant', 'additions');
   output.setAttribute('aria-atomic', 'false');
   root.append(output);
+  const subagentTasks = channel ? null : createSubagentTasks({ getHost: () => output,
+    ...(subagentOpener ? { openHistory: subagentOpener } : {}) });
   const captureOutput = () => captureReadingPosition(output, output,
     output.clientHeight > 0 ? {} : { isPinned: false });
   const restoreOutput = bookmark => {
@@ -475,7 +495,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   input.addEventListener('compositionend', () => { composing = false; });
   input.oninput = () => {
     const r = store.get(id);
-    if (r && !current().history) {
+    if (r && (!current().history || channel)) {
       r.draft = input.value;
       r.draftRevision++;
       const loc = extractStableLocator(r.item, r.owner);
@@ -517,7 +537,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const historyBtn = el('button', 'btn ghost', '打开历史'); historyBtn.type = 'button';
   const liveBtn = el('button', 'btn ghost', '返回实时会话'); liveBtn.type = 'button';
   liveBtn.onclick = () => { if (id) { current().history = null; draw(); } };
-  controls.append(restart, end, resume, historyBtn, liveBtn);
+  if (channel) {
+    const refresh = el('button', 'btn ghost', '刷新状态'); refresh.type = 'button';
+    refresh.onclick = () => { if (channelCurrent()) void channel.refresh(); };
+    historyBtn.textContent = '刷新记录';
+    controls.append(refresh, historyBtn, liveBtn);
+    input.setAttribute('aria-label', '给子代理发送消息');
+  } else controls.append(restart, end, resume, historyBtn, liveBtn);
   const composer = el('div', 'rtc-composer ds-composer-field');
   const composerBar = el('div', 'rtc-composer-bar');
   const composerActions = el('div', 'rtc-composer-actions');
@@ -550,7 +576,40 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     });controls.append(more);
   }
 
+  async function childAction(kind, text = '') {
+    const target = id, view = current(), record = store.get(target);
+    if (!alive || !active || !channelCurrent() || !target || view.pending
+      || channelState()[kind === 'send' ? 'canSend' : 'canStop'] !== true) return;
+    const draft = input.value, revision = record?.draftRevision;
+    const locator = extractStableLocator(record?.item, record?.owner);
+    view.pending = true; view.notice = ''; draw();
+    try {
+      const result = await (kind === 'send' ? channel.send(text) : channel.stop());
+      if (!alive || !channelCurrent() || target !== id) return;
+      if (result?.ok !== true || (kind === 'send' && result.accepted !== true)) {
+        view.notice = kind === 'send' ? '发送未获确认，草稿已保留。请刷新状态；不会自动重试。' : '停止未获确认，请刷新状态。';
+        return;
+      }
+      const currentRecord = store.get(target);
+      const currentLocator = extractStableLocator(currentRecord?.item, currentRecord?.owner);
+      if (kind === 'send' && sameStableLocator(locator, currentLocator)
+        && currentRecord?.draftRevision === revision && currentRecord.draft === draft) {
+        currentRecord.draft = ''; currentRecord.draftRevision++;
+        if (input.value === draft) input.value = '';
+        const key = runtimeDraftKey(locator); if (key) clearRuntimeDraft(key, draft);
+        draftCoordinator.cancel(); draftNotice.hidden = true;
+      }
+      // A durable HTTP receipt is not a runtime frame or completion evidence.
+      // Keep the transcript until the single shared store receives real output.
+    } catch { if (alive && channelCurrent()) view.notice = '操作未获确认，请刷新状态；不会自动重试。'; }
+    finally { view.pending = false; if (alive && target === id) draw(); }
+  }
+
   send.onclick = () => {
+    if (channel) {
+      if (!send.disabled && input.value.trim()) { flushCurrentDraft(id); void childAction('send', input.value.trim()); }
+      return;
+    }
     const target = id;
     flushCurrentDraft(target);
     const r = store.get(target), text = input.value.trim();
@@ -576,7 +635,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     });
   };
-  stop.onclick = () => owned('command', { command: { type: 'abort' } });
+  stop.onclick = () => channel ? (!stop.disabled && void childAction('stop')) : owned('command', { command: { type: 'abort' } });
   restart.onclick = () => owned('restart');
   end.onclick = () => owned('close');
   resume.onclick = () => {
@@ -591,13 +650,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     });
   };
-  historyBtn.onclick = () => { void loadHistory(); };
+  historyBtn.onclick = () => {
+    const record = store.get(id);
+    void loadHistory(channel ? extractStableLocator(record?.item, record?.owner) : null);
+  };
 
   /** 发一个动作。target 在**开始时捕获**，响应只写 target 自己的视图态。 */
   async function action(target, payload, after) {
     const view = viewOf(target);
     const selection = focusEpoch;
-    if (view.pending || !alive) return null;
+    if (channel || view.pending || !alive) return null;
     view.pending = true; if (id === target) draw();
     try {
       const result = await (payload.action === 'resume' ? launchRuntimeSession(payload) : runtimeSessionAction(payload));
@@ -627,7 +689,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   /** 只读历史不启动运行。请求归属、缓存键、结果归属都用 captured target。 */
   async function loadHistory(expectedLocator = null, match = null) {
     const target = id;
-    if (!target) return;
+    if (!target || !channelCurrent()) return;
     const view = viewOf(target);
     if (view.pendingHistory) return;
     if (expectedLocator) view.history = null;
@@ -640,21 +702,33 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     try {
       const result = await fetchRuntimeHistory(target);
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
-      if (!alive || view.historyToken !== token || store.get(target) !== record || historyStamp(record) !== stamp) return;
+      if (!alive || !channelCurrent() || view.historyToken !== token || store.get(target) !== record || historyStamp(record) !== stamp) return;
+      if (result?.ok === false) {
+        if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
+        else view.notice = result.code === 'history_unavailable' ? '这条会话没有可读的历史（原生记录已失效），只能新建会话。' : '读取历史失败。';
+        return;
+      }
       if (expectedLocator && (!matchesLocator(store.get(target)?.item, expectedLocator)
         || !result.locator || Object.keys(expectedLocator).some(key => result.locator[key] !== expectedLocator[key]))) {
         view.history = null; view.notice = '会话历史身份已变化，请重新搜索。'; return;
-      }
-      if (result?.ok === false) {
-        view.notice = result.code === 'history_unavailable' ? '这条会话没有可读的历史（原生记录已失效），只能新建会话。' : '读取历史失败。';
-        return;
       }
       const payload = { messages: result.messages || [], truncated: result.truncated === true, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match };
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       view.history = payload;
+      view.notice = '';
       view.historyPosition = null;
-    } catch { if (alive && view.historyToken === token) view.notice = '读取历史失败。'; }
+      if (channel) {
+        // A native snapshot read with no writer is a proven prefix of a later
+        // runtime, not a guessed overlap with its deltas. Never concatenate a
+        // snapshot captured from the same live runtime (that would duplicate it).
+        view.childHistoryBase = !record?.owner && Array.isArray(payload.execution?.timeline)
+          ? { record, blocks: payload.execution.timeline.map((block, index) => ({ ...block, id: 'child-history:' + index })) }
+          : null;
+      }
+    } catch {
+      if (alive && view.historyToken === token) view.notice = channel ? '暂时无法读取子会话历史，请刷新记录重试。' : '读取历史失败。';
+    }
     finally {
       if (view.historyToken === token) view.pendingHistory = false;
       if (alive && id === target) draw();
@@ -814,7 +888,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * conversation 时用原 requestId 查一次；仍未解决就显示“重新同步”入口。
    * 作用域不匹配（别的会话、别的 backend 代次）时不动记录。 */
   async function resumeRuntimePendingEdit(conversationId) {
-    if (!conversationId) return;
+    if (channel || !conversationId) return;
     const record = readPendingMessageEdit({ kind: 'runtime', conversationId });
     if (!record || record.scope?.kind !== 'runtime' || record.scope.conversationId !== conversationId) return;
     const owner = runtimeOwnerOf(store.get(conversationId));
@@ -849,6 +923,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function openRuntimeUserEdit(row, block, record, notify) {
+    if (channel) return null;
     const owner = runtimeOwnerOf(record);
     if (!owner || !Number.isInteger(block.userIndex)) return null;
     const conversationId = record.item.conversationId;
@@ -901,6 +976,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   async function regenerateRuntimeTurn(button, userIndex, record, notify) {
+    if (channel) return;
     const owner = runtimeOwnerOf(record);
     if (!owner || !Number.isInteger(userIndex) || button?.disabled) return;
     if (messageEditorBusy()) { notify('请先完成当前的编辑操作。'); return; }
@@ -1013,7 +1089,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const missingAttachment = el('div', 'msg-att-chips', '附件暂不可恢复');
         missingAttachment.hidden = true;
         row.append(textBody, missingAttachment);
-        const editAction = history || !Number.isInteger(block.userIndex)
+        const editAction = channel || history || !Number.isInteger(block.userIndex)
           ? null
           : () => openRuntimeUserEdit(row, block, record, options.notify);
         const actionBar = messageActions(block.text, editAction ? { onEdit: editAction } : {});
@@ -1084,7 +1160,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
         row.dataset.state = next.state || '';
         regenerateIndex = regenerateUserIndex;
-        if (Number.isInteger(regenerateIndex)) {
+        if (!channel && Number.isInteger(regenerateIndex)) {
           if (!actionBar) {
             actionBar = messageActions(next.text, history ? {} : { onRegenerate: event =>
               regenerateRuntimeTurn(event.currentTarget, regenerateIndex, record, options.notify) });
@@ -1981,15 +2057,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function draw() {
-    if (!host) return;
-    const r = store.get(id), view = current();
+    if (!host || !alive) return;
+    const r = store.get(id), view = current(), child = channelState();
+    if (channel && !channelCurrent()) {
+      setState(child.statusText || '子聊天身份已失效，请重新打开', false);
+      input.disabled = send.disabled = stop.disabled = historyBtn.disabled = true;
+      return; // Never project a replacement native identity into an old tab.
+    }
     /* 「这一次 draw 是不是刚切到这条会话」——必须在下面写 renderedId 之前取。
      * 滚动策略要用它区分「用户主动切过来」与「同一条会话内的流式更新」。 */
     const entered = renderedId !== id;
     /* 切换会话/视图时，旧的就地编辑器不能留在 detached DOM 里继续持有
      * “正在编辑”状态；恢复原节点，但不抢新视图的焦点。用量弹层锚在旧
      * 会话的动作条上，也必须随视图一起关闭，不能浮在另一条会话上。 */
-    if (entered) {
+    if (entered && !channel) {
       closeUsagePopover();
       try { closeMessageEditor({ restore: true, focus: false }); } catch { /* editor may be detached */ }
     }
@@ -1999,15 +2080,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const reading = !entered && !wasNearBottom && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
-    if (!id) return;
+    if (!id) { subagentTasks?.setParent(null); return; }
     title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
     drawModels(r, view);
-    resources.textContent = resourceText();
-    notice.textContent = view.notice;
+    resources.hidden = Boolean(channel);
+    resources.textContent = channel ? '' : resourceText();
+    notice.textContent = view.notice || child.notice || '';
+    composerNote.textContent = child.hint || 'Enter 发送 · Shift+Enter 换行';
     locateNotice.textContent = view.locateNotice || '';
-    if (view.history) setState(formatHistoryState(view.history, r?.owner), false);
+    if (channel) setState(child.statusText || '读取子聊天状态…', showsWorkingDots(r?.item, r, view), entered);
+    else if (view.history) setState(formatHistoryState(view.history, r?.owner), false);
     else if (view.pendingHistory) setState('读取历史…', false);
     else {
       /* 正文/执行记录被截断时说出来 —— 不声不响地少显示一段，用户会以为那就是全部。 */
@@ -2100,7 +2184,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       locateNotice.textContent = '';
       delete output.dataset.historyMatch;
       delete output.dataset.historyMatchState;
-      const blocks = Array.isArray(r?.timeline) ? r.timeline : [];
+      const liveBlocks = Array.isArray(r?.timeline) ? r.timeline : [];
+      const prefix = channel && view.childHistoryBase?.record !== r ? view.childHistoryBase?.blocks : null;
+      const blocks = prefix?.length ? [...prefix, ...liveBlocks] : liveBlocks;
       if (blocks.length) {
         delete output.dataset.renderedText;
         renderTimeline(blocks, view, r, false);
@@ -2123,6 +2209,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
+    if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
+
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
     const curLocKey = runtimeDraftKey(curLoc);
     const locatorChanged = curLocKey !== renderedLocatorKey;
@@ -2132,12 +2220,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.draftRestored = false;
     }
 
-    if (!view.draftRestored && !view.history) {
+    if (!view.draftRestored && (!view.history || channel)) {
       maybeRestoreDraft(id);
     }
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
-      input.value = view.history ? '' : (r?.draft || '');
+      input.value = view.history && !channel ? '' : (r?.draft || '');
       if (input.value.length > DRAFT_MAX_CHARS) {
         updateDraftNotice({ status: 'exceeded', notice: '草稿超过本地恢复上限，请复制保存完整文本' });
       } else if (draftNotice.textContent.includes('超过本地恢复上限')) {
@@ -2145,8 +2233,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
     renderedId = id;
-    input.disabled = Boolean(view.history);
-    input.placeholder = view.history ? '查看历史时不发送；需要继续请点「恢复会话」' : '给当前会话发送任务…';
+    input.disabled = channel ? !channelCurrent() : Boolean(view.history);
+    input.placeholder = channel ? '给子代理发送消息…' : view.history ? '查看历史时不发送；需要继续请点「恢复会话」' : '给当前会话发送任务…';
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
     const live = Boolean(r?.owner), busy = view.pending;
@@ -2156,12 +2244,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     resume.disabled = busy || live;
     historyBtn.disabled = busy || live || view.pendingHistory;
     liveBtn.hidden = !live || !view.history; liveBtn.disabled = busy;
+    if (channel) {
+      const current = channelCurrent();
+      send.disabled = busy || !current || child.canSend !== true;
+      stop.disabled = busy || !current || child.canStop !== true;
+      stop.hidden = child.canStop !== true;
+      historyBtn.disabled = busy || !current || view.pendingHistory;
+      send.setAttribute('aria-busy', String(busy));
+    }
 
     const key = JSON.stringify([id, r?.owner, r?.approvals]);
     if (key !== approvalKey) {
       const priorRows = new Map([...approvals.children].map(row => [row._runtimeApproval, row]));
       approvalKey = key; approvals.replaceChildren();
-      for (const a of r?.approvals || []) {
+      for (const a of channel ? [] : r?.approvals || []) {
         const priorRow = priorRows.get(a);
         if (priorRow && same(r.owner, priorRow._runtimeOwner) && same(priorRow._runtimeOwner, r.owner)) {
           priorRow.querySelectorAll('button,textarea').forEach(control => { control.disabled = a.submitting === true; });
@@ -2243,6 +2339,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       void resumeRuntimePendingEdit(id);
     },
     draw,
+    refreshSubagents: () => subagentTasks?.refresh(),
+    /** Embedded child reads use the same proven history endpoint; never resume. */
+    async readHistory() {
+      const record = store.get(id), locator = extractStableLocator(record?.item, record?.owner);
+      if (!alive || !channelCurrent() || !locator) return false;
+      await loadHistory(locator);
+      return alive && channelCurrent() && Boolean(current().history);
+    },
     async openHistory(locator, match = null) {
       if (!matchesLocator(store.get(locator?.conversationId)?.item, locator)) return false;
       this.show(locator.conversationId);
@@ -2266,6 +2370,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       composing = false;
       flushCurrentDraft(id);
       draftCoordinator.dispose();
+      subagentTasks?.dispose();
       scrollButton.dispose();
       if (typeof window !== 'undefined' && unloadHandler) {
         window.removeEventListener('beforeunload', unloadHandler);

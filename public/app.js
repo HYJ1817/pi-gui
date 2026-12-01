@@ -74,6 +74,7 @@ import {
   classicThreadSessionId,
   clearRetryNotice,
   dropTrailingError,
+  ensureThread,
   onMessageEnd,
   onMessageStart,
   onMessageUpdate,
@@ -116,6 +117,9 @@ import { initSidebarNotifications } from './sidebar-notifications.js';
 import { initPiUpdateAuto } from './pi-update.js';
 import { showChat, showRuntimeConversation, runtimeViewElement, workspaceView } from './ui/workspace-surface.js';
 import { createRuntimeConversation } from './runtime-conversation.js';
+import { createSubagentTasks } from './subagent-tasks.js';
+import { openSubagentConversation, observeSubagentConversation } from './subagent-conversation.js';
+import { nativeSubagentStore } from './subagent-model.js';
 import { createRuntimeSecondary } from './runtime-secondary.js';
 import { setGitConversationScope, gitConversationScope } from './api.js';
 import { setRuntimeFocusHandler, createParallelConversation, focusRuntimeById } from './runtime-nav.js';
@@ -183,7 +187,23 @@ setSessionsSlot(renderSidebarSessions);
  * focus 本身由 runtime-nav 发（带 captured owner），这里只负责把中央视图换过去；
  * 切回经典会话/项目时由 showChat() 换回来。 */
 const runtimeModels = createRuntimeModels({ onChange: conversationId => { if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw(); } });
-const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle, openBrowser: () => runtimeSecondary.openBrowser(), openProcesses: () => runtimeSecondary.openProcesses(), openSessionChanges:openSessionChangesPanel });
+const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle, openBrowser: () => runtimeSecondary.openBrowser(), openProcesses: () => runtimeSecondary.openProcesses(), openSessionChanges:openSessionChangesPanel, subagentOpener: openSubagentConversation });
+const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
+let replacedClassicSubagentSession = null;
+function syncClassicSubagentTasks() {
+  const threadId = classicThreadSessionId();
+  const sessionId = threadId || S.legacyOwner?.sessionId || S.state?.sessionId;
+  const blocked = !threadId && sessionId === replacedClassicSubagentSession;
+  classicSubagentTasks.setParent(!S.hasProject || S.switching || blocked || !sessionId ? null
+    : { kind: 'classic', nativeSessionId: sessionId }, { readOnly: S.legacyOwner?.sessionId !== sessionId });
+}
+for (const name of ['pi-gui:classic-history-rendered', 'pi-gui:session-evidence-context'])
+  document.addEventListener(name, syncClassicSubagentTasks);
+document.addEventListener('pi-gui:session-switch', () => {
+  replacedClassicSubagentSession = classicThreadSessionId() || S.legacyOwner?.sessionId || S.state?.sessionId;
+  classicSubagentTasks.setParent(null);
+});
+document.addEventListener('pi-gui:workspace-generation', () => classicSubagentTasks.setParent(null));
 configureFeedbackContext(() => {
   if (workspaceView() !== 'runtime') return null;
   const id = runtimeConversation.conversationId, owner = runtimeStore.get(id)?.owner;
@@ -358,6 +378,9 @@ function connect() {
   const es = new EventSource('/api/events');
   es.onopen = () => {
     void recoverRuntimes();
+    syncClassicSubagentTasks();
+    void classicSubagentTasks.refresh();
+    void runtimeConversation.refreshSubagents();
     setTransportOnline(true);
     if (sseWasDown) {
       logRendererEvent('network.sse_reconnect', {}, { durationMs: Date.now() - sseDownAt });
@@ -470,7 +493,16 @@ function handleEvent(evt) {
     document.dispatchEvent(new CustomEvent('pi-gui:external-grants', { detail: evt.detail || {} }));
     return;
   }
-  if (['runtime_event', 'runtime_state', 'runtime_closed'].includes(evt.type)) { observeRuntimeEvent(evt); return; }
+  if (evt.type === 'subagent_task') {
+    syncClassicSubagentTasks();
+    nativeSubagentStore.observe(evt);
+    observeSubagentConversation(evt);
+    return;
+  }
+  if (evt.type === 'subagent_conversation') { observeSubagentConversation(evt); return; }
+  if (['runtime_event', 'runtime_state', 'runtime_closed'].includes(evt.type)) {
+    observeRuntimeEvent(evt); return;
+  }
   /* 标题服务是**应用级**的：事件可能属于另一个项目、或侧栏里并非当前会话的
    * 那一行。它必须在「没有项目」与 bridgeRun 的过滤之前到达，否则后台会话
    * 生成的标题会被静默丢掉，用户切回去看到的还是旧标题。 */

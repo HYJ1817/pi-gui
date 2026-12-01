@@ -1,0 +1,391 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
+import { TextDecoder } from 'node:util';
+import { materializeDir } from '../../lib/assets.js';
+import { json } from '../http-utils.js';
+import { createSubagentAuthority } from './authority.js';
+
+export const SUBAGENT_BODY_MAX_BYTES = 64 * 1024;
+export const SUBAGENT_DELIVERY_CUSTOM_TYPE = 'pi-gui-subagent-delivery';
+const MAX_RESPONSE_BYTES = 64 * 1024;
+const MAX_DELIVERY_SUMMARY_BYTES = 12 * 1024;
+const MAX_DELIVERY_BATCH = 4;
+const MAX_LONG_POLL_MS = 25_000;
+const REQUEST_TIMEOUT_MS = 50_000;
+const ROUTES = new Set(['/hello', '/tool', '/deliveries', '/ack']);
+const TOOLS = new Set(['gui_subagent_spawn', 'gui_subagent_status', 'gui_subagent_wait', 'gui_subagent_cancel']);
+const failure = code => Object.assign(Error('Native subagent bridge unavailable.'), { code });
+const fail = code => { throw failure(code); };
+const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 160 && !/[\x00-\x1f\x7f]/.test(value);
+const closed = (value, keys) => object(value) && Object.keys(value).every(key => keys.includes(key));
+const byteLength = value => Buffer.byteLength(value, 'utf8');
+const digest = value => createHash('sha256').update(value, 'utf8').digest('hex');
+const same = (a, b) => typeof a === 'string' && typeof b === 'string'
+  && Buffer.byteLength(a) === Buffer.byteLength(b) && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+function sourceFile(file) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > 1024 * 1024) throw Error();
+    const real = fs.realpathSync.native(file);
+    const bytes = fs.readFileSync(fd);
+    const after = fs.fstatSync(fd), named = fs.statSync(file);
+    if (after.size !== stat.size || after.mtimeMs !== stat.mtimeMs || after.ctimeMs !== stat.ctimeMs
+      || after.dev !== named.dev || after.ino !== named.ino || fs.realpathSync.native(file) !== real) throw Error();
+    return { text: bytes.toString('utf8'), stamp: createHash('sha256')
+      .update(JSON.stringify([real, stat.dev, stat.ino, stat.birthtimeMs])).update(bytes).digest('hex') };
+  } finally { fs.closeSync(fd); }
+}
+const stamp = file => sourceFile(file).stamp;
+
+/** Static source evidence only. It is not a live Pi/runtime capability proof. */
+export function probeSubagentSource(launch) {
+  try {
+    const root = launch?.packageDir?.();
+    if (typeof root !== 'string' || !path.isAbsolute(root)) return { state: null, digest: null };
+    const files = [
+      'dist/core/extensions/types.d.ts',
+      'dist/core/extensions/runner.js',
+      'dist/core/extensions/loader.js',
+      'dist/core/agent-session.js',
+      'dist/core/session-manager.js',
+    ].map(relative => path.join(root, relative));
+    const sources = files.map(sourceFile);
+    const [types, runner, loader, agentSession, sessionManager] = sources.map(source => source.text);
+    const supported = types.includes('registerTool<') && types.includes('sendMessage<T = unknown>')
+      && types.includes('deliverAs?: "steer" | "followUp" | "nextTurn"') && types.includes('isIdle(): boolean')
+      && ['session_start', 'session_shutdown', 'agent_settled', 'before_agent_start'].every(name => types.includes(name))
+      && runner.includes('this.runtime.sendMessage = actions.sendMessage') && loader.includes('registerTool')
+      && agentSession.includes('sendCustomMessage(message, options)')
+      && agentSession.includes('_appendCustomMessage(appMessage)')
+      && sessionManager.includes('type: "custom_message"') && sessionManager.includes('appendCustomMessageEntry')
+      && ['getSessionId()', 'getLeafId()', 'getBranch('].every(name => sessionManager.includes(name));
+    return { state: supported, digest: digest(sources.map(source => source.stamp).join('\n')) };
+  } catch { return { state: null, digest: null }; }
+}
+
+function abortable(signal, operation) {
+  if (signal.aborted) return Promise.reject(failure('cancelled'));
+  return new Promise((resolve, reject) => {
+    const abort = () => { signal.removeEventListener('abort', abort); reject(failure('cancelled')); };
+    signal.addEventListener('abort', abort, { once: true });
+    Promise.resolve().then(() => {
+      if (signal.aborted) fail('cancelled');
+      return operation();
+    }).then(value => { signal.removeEventListener('abort', abort); resolve(value); },
+      error => { signal.removeEventListener('abort', abort); reject(error); });
+  });
+}
+
+function parseJsonBody(req, signal) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let size = 0, settled = false;
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      req.off('data', data); req.off('end', end); req.off('error', errored);
+      signal.removeEventListener('abort', abort);
+      if (error) { req.resume(); reject(error); } else resolve(value);
+    };
+    const errored = () => finish(failure('invalid_request'));
+    const abort = () => finish(failure('cancelled'));
+    const data = chunk => {
+      size += chunk.length;
+      if (size > SUBAGENT_BODY_MAX_BYTES) { chunks.length = 0; finish(failure('body_too_large')); }
+      else chunks.push(chunk);
+    };
+    const end = () => {
+      try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks));
+        finish(null, JSON.parse(text));
+      } catch { finish(failure('invalid_request')); }
+    };
+    if (signal.aborted) return abort();
+    if (req.headers['content-encoding'] && req.headers['content-encoding'] !== 'identity') return finish(failure('invalid_request'));
+    const advertised = req.headers['content-length'];
+    if (advertised !== undefined && (!/^\d+$/.test(advertised) || Number(advertised) > SUBAGENT_BODY_MAX_BYTES)) {
+      return finish(failure(Number(advertised) > SUBAGENT_BODY_MAX_BYTES ? 'body_too_large' : 'invalid_request'));
+    }
+    req.on('data', data); req.once('end', end); req.once('error', errored);
+    signal.addEventListener('abort', abort, { once: true });
+  });
+}
+
+function writeJson(res, status, value) {
+  if (res.destroyed || res.writableEnded) return;
+  const payload = Buffer.from(JSON.stringify(value));
+  if (payload.length > MAX_RESPONSE_BYTES) return json(res, 413, { ok: false, code: 'response_too_large' });
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Length': payload.length });
+  res.end(payload);
+}
+
+function requestController(binding, req, res) {
+  const controller = new AbortController();
+  binding.requests.add(controller);
+  const close = () => { if (!res.writableEnded) controller.abort(); };
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, REQUEST_TIMEOUT_MS);
+  req.once('aborted', abort); res.once('close', close);
+  return { signal: controller.signal, release() {
+    clearTimeout(timer); binding.requests.delete(controller);
+    req.off('aborted', abort); res.off('close', close);
+  } };
+}
+
+function validateDelivery(row) {
+  if (!closed(row, ['deliveryId', 'digest', 'contentDigest', 'summary']) || !identifier(row.deliveryId)
+    || !/^[a-f0-9]{64}$/.test(row.digest) || !/^[a-f0-9]{64}$/.test(row.contentDigest)
+    || typeof row.summary !== 'string' || byteLength(row.summary) > MAX_DELIVERY_SUMMARY_BYTES
+    || digest(row.summary) !== row.digest) return null;
+  return { deliveryId: row.deliveryId, digest: row.digest, contentDigest: row.contentDigest, summary: row.summary };
+}
+
+function errorCode(error) {
+  return ['invalid_request', 'body_too_large', 'stale_scope', 'native_history_unavailable', 'not_ready', 'cancelled', 'unavailable']
+    .includes(error?.code) ? error.code : 'unavailable';
+}
+
+/**
+ * One private loopback capability per parent Pi launch; no session/task pool.
+ * captureScope/validateScope own an opaque private witness, never UI focus.
+ * dispatch(scope, {tool, toolCallId, input}, signal) owns domain validation.
+ * getDeliveries(scope, {signal, waitMs, limit}) MUST durably claim no more
+ * than `limit` pending rows (1..4) before returning {deliveryId,digest=sha256(summary UTF8),
+ * contentDigest,summary}; each summary is at most 12 KiB UTF-8. Inflight/unknown rows must
+ * never automatically become pending, including after process restart.
+ * onInvalidate(scope,{reason}) is called synchronously after revoke/abort.
+ * The composition root should freeze immediately, then initiate stopScope.
+ */
+export function createSubagentBridge({ launch, supported, authority, captureScope, validateScope,
+  readState, readEntries, readPersistedEntries, sessionFromScope, resolveActivePath,
+  dispatch, getDeliveries, ack, onInvalidate, probeSource = probeSubagentSource } = {}) {
+  const owner = authority || createSubagentAuthority({ captureScope, validateScope, readState, readEntries,
+    readPersistedEntries, sessionFromScope, resolveActivePath });
+  if (typeof dispatch !== 'function' || typeof getDeliveries !== 'function') {
+    throw new TypeError('Subagent bridge requires dispatch and delivery callbacks.');
+  }
+  let server = null, binding = null, disposed = false, preparing = null, revision = 0;
+  const sourceKey = () => launch?.identityKey?.() ?? launch?.packageDir?.() ?? null;
+
+  function valid(b) {
+    try {
+      const evidence = typeof supported === 'boolean' ? { state: supported, digest: b.sourceDigest } : probeSource(launch);
+      return !disposed && binding === b && !b.revoked && b.source === sourceKey()
+        && stamp(b.extension) === b.extensionStamp && evidence?.state === true && evidence.digest === b.sourceDigest;
+    } catch { return false; }
+  }
+  function invalidateBinding(b, reason = 'revoked') {
+    if (!b || b.revoked) return;
+    revision++;
+    b.revoked = true;
+    b.controller.abort();
+    for (const request of b.requests) request.abort();
+    b.requests.clear(); b.inflight.clear();
+    if (binding === b) binding = null;
+    if (b.scope && typeof onInvalidate === 'function') {
+      try { Promise.resolve(onInvalidate(b.scope, Object.freeze({ reason }))).catch(() => {}); }
+      catch { /* Revocation must not depend on service cleanup succeeding. */ }
+    }
+  }
+  function resetScope(b, reason, paused = false) {
+    if (!b || b.revoked) return;
+    revision++;
+    const scope = b.scope;
+    b.scope = null; b.nativeSessionId = null; b.hello = null; b.paused = paused;
+    b.controller.abort();
+    for (const request of b.requests) request.abort();
+    b.requests.clear(); b.inflight.clear();
+    b.controller = new AbortController();
+    if (scope && typeof onInvalidate === 'function') {
+      try { Promise.resolve(onInvalidate(scope,Object.freeze({reason}))).catch(() => {}); } catch { /* Authority is already revoked. */ }
+    }
+  }
+  function check(b, sessionId) {
+    if (!valid(b)) { invalidateBinding(b, 'source_changed'); fail('stale_scope'); }
+    if (b.paused || b.nativeSessionId !== sessionId || !b.scope) fail('stale_scope');
+    owner.isCurrent(b.scope, sessionId);
+  }
+
+  async function route(req, res) {
+    const b = binding;
+    if (req.method !== 'POST' || req.headers.origin !== undefined || !b
+      || !same(req.headers['x-pi-gui-subagent-token'], b.token)) {
+      return json(res, 403, { ok: false, code: 'unauthorized' });
+    }
+    if (!ROUTES.has(req.url)) return json(res, 404, { ok: false, code: 'not_found' });
+    const request = requestController(b, req, res);
+    const { signal } = request;
+    try {
+      if (!valid(b)) { invalidateBinding(b, 'source_changed'); fail('stale_scope'); }
+      if (req.headers['content-type']?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') fail('invalid_request');
+      const body = await parseJsonBody(req, signal);
+      if (!object(body) || !identifier(body.sessionId)) fail('invalid_request');
+      if (signal.aborted || b.paused) fail('cancelled');
+      if (b.reusable && !b.scope && req.url !== '/hello') fail('unavailable');
+
+      if (req.url === '/hello') {
+        if (!closed(body, ['sessionId'])) fail('invalid_request');
+        if (b.scope) {
+          check(b, body.sessionId);
+          return writeJson(res, 200, { ok: true });
+        }
+        b.hello ||= Promise.resolve().then(() => owner.verifyHello(body.sessionId));
+        const scope = await abortable(signal, () => b.hello);
+        if (!valid(b) || signal.aborted) fail('stale_scope');
+        owner.isCurrent(scope, body.sessionId);
+        b.nativeSessionId = body.sessionId; b.scope = scope;
+        return writeJson(res, 200, { ok: true });
+      }
+
+      check(b, body.sessionId);
+      const scope = b.scope;
+      if (req.url === '/tool') {
+        if (!closed(body, ['sessionId', 'messageId', 'toolCallId', 'tool', 'input'])
+          || !identifier(body.messageId) || !identifier(body.toolCallId) || !TOOLS.has(body.tool)
+          || !object(body.input)) fail('invalid_request');
+        await abortable(signal, () => owner.verifyToolCall(scope, body.sessionId, body));
+        check(b, body.sessionId);
+        const result = await abortable(signal, () => dispatch(scope, { tool: body.tool, toolCallId: body.toolCallId, input: body.input }, signal));
+        check(b, body.sessionId);
+        if (signal.aborted) fail('cancelled');
+        return writeJson(res, 200, { ok: true, result });
+      }
+
+      if (req.url === '/deliveries') {
+        if (!closed(body, ['sessionId', 'waitMs']) || body.waitMs !== undefined
+          && (!Number.isSafeInteger(body.waitMs) || body.waitMs < 0 || body.waitMs > MAX_LONG_POLL_MS)) fail('invalid_request');
+        if (b.inflight.size) {
+          check(b, body.sessionId);
+          return writeJson(res, 200, { ok: true, deliveries: [] });
+        }
+        if (!b.inflight.size) {
+          const rows = await abortable(signal, () => getDeliveries(scope, {
+            signal, waitMs: body.waitMs ?? MAX_LONG_POLL_MS, limit: MAX_DELIVERY_BATCH,
+          }));
+          check(b, body.sessionId);
+          if (signal.aborted) fail('cancelled');
+          if (!Array.isArray(rows) || rows.length > MAX_DELIVERY_BATCH) fail('unavailable');
+          const deliveries = rows.map(validateDelivery);
+          if (deliveries.some(delivery => !delivery) || deliveries.some(delivery => b.attempted.has(delivery.deliveryId))) {
+            fail('unavailable');
+          }
+          const responseSize = byteLength(JSON.stringify({ ok: true, deliveries }));
+          if (responseSize > MAX_RESPONSE_BYTES - 256) fail('unavailable');
+          // Service durably claimed exactly these rows. Attempt them before
+          // writing; a lost response remains unknown and cannot be re-enqueued.
+          for (const delivery of deliveries) {
+            b.attempted.add(delivery.deliveryId);
+            b.inflight.set(delivery.deliveryId, { digest: delivery.digest, contentDigest: delivery.contentDigest });
+          }
+          check(b, body.sessionId);
+          return writeJson(res, 200, { ok: true, deliveries });
+        }
+      }
+
+      if (req.url === '/ack') {
+        if (!closed(body, ['sessionId', 'deliveryId', 'digest', 'contentDigest']) || !identifier(body.deliveryId)
+          || !/^[a-f0-9]{64}$/.test(body.digest) || !/^[a-f0-9]{64}$/.test(body.contentDigest)
+          || b.inflight.get(body.deliveryId)?.digest !== body.digest
+          || b.inflight.get(body.deliveryId)?.contentDigest !== body.contentDigest) fail('invalid_request');
+        const result = await abortable(signal, () => owner.reconcileDelivery(scope, body.sessionId,
+          { deliveryId: body.deliveryId, digest: body.digest, contentDigest: body.contentDigest }, ack));
+        check(b, body.sessionId);
+        if (result.state === 'recorded') b.inflight.delete(body.deliveryId);
+        return writeJson(res, 200, { ok: true, state: result.state });
+      }
+    } catch (error) {
+      if (error?.code === 'stale_scope') {
+        if (b.reusable && valid(b)) resetScope(b,'stale_scope',b.paused);
+        else invalidateBinding(b,'stale_scope');
+      }
+      if (!res.destroyed) return writeJson(res, error?.code === 'invalid_request' ? 400
+        : error?.code === 'body_too_large' ? 413 : 409, { ok: false, code: errorCode(error) });
+    } finally { request.release(); }
+  }
+
+  async function listen() {
+    if (server) return;
+    server = http.createServer((req, res) => { void route(req, res); });
+    server.requestTimeout = REQUEST_TIMEOUT_MS;
+    server.headersTimeout = 10_000;
+    server.maxHeadersCount = 32;
+    await new Promise((resolve, reject) => {
+      const failed = error => { server?.off('listening', ready); reject(error); };
+      const ready = () => { server?.off('error', failed); resolve(); };
+      server.once('error', failed); server.once('listening', ready);
+      server.listen(0, '127.0.0.1');
+    });
+  }
+
+  function prepare() {
+    if (preparing) return preparing;
+    invalidateBinding(binding, 'replaced');
+    preparing = (async () => {
+      if (disposed) return null;
+      const evidence = typeof supported === 'boolean' ? { state: supported, digest: 'injected-fixture' } : probeSource(launch);
+      if (evidence?.state !== true || typeof evidence.digest !== 'string') return null;
+      const extension = path.join(materializeDir('extensions/pi-gui-subagents'), 'index.js');
+      const b = { token: randomBytes(32).toString('hex'), source: sourceKey(), sourceDigest: evidence.digest,
+        extension, extensionStamp: stamp(extension), nativeSessionId: null, scope: null, hello: null,
+        controller: new AbortController(), requests: new Set(),
+        inflight: new Map(), attempted: new Set(), revoked: false };
+      binding = b;
+      try { await listen(); } catch { invalidateBinding(b, 'unavailable'); return null; }
+      if (!valid(b)) { invalidateBinding(b, 'source_changed'); return null; }
+      return {
+        args: ['--extension', extension], extensionPaths: [extension],
+        env: { PI_GUI_SUBAGENT_URL: `http://127.0.0.1:${server.address().port}`, PI_GUI_SUBAGENT_TOKEN: b.token },
+      };
+    })().finally(() => { preparing = null; });
+    return preparing;
+  }
+
+  async function reconcileDelivery(delivery) {
+    const b = binding;
+    const claimed = b?.inflight.get(delivery?.deliveryId);
+    if (!b?.scope || !b.nativeSessionId || !claimed || claimed.digest !== delivery?.digest
+      || claimed.contentDigest !== delivery?.contentDigest) return { state: 'unknown' };
+    try {
+      check(b, b.nativeSessionId);
+      const result = await abortable(b.controller.signal, () => owner.reconcileDelivery(b.scope, b.nativeSessionId, delivery, ack));
+      check(b, b.nativeSessionId);
+      if (result.state === 'recorded') b.inflight.delete(delivery.deliveryId);
+      return result;
+    } catch (error) {
+      if (error?.code === 'stale_scope') invalidateBinding(b, 'stale_scope');
+      return { state: 'unknown' };
+    }
+  }
+
+  return Object.freeze({
+    available: () => !disposed,
+    revision: () => revision,
+    prepare,
+    invalidate(reason = 'revoked') { invalidateBinding(binding, reason); },
+    pause() { invalidateBinding(binding, 'paused'); },
+    // Explicit backend rebind boundary for a still-running parent Pi. It retains
+    // this launch's transport token, never the revoked scope/root or its outbox.
+    // No model/HTTP caller can unpause it; the RPC owner does so only on a new turn.
+    suspend(reason = 'parent_stopped') { if (binding) binding.reusable = true; resetScope(binding,reason,true); },
+    sessionChanged() { if (binding) binding.reusable = true; resetScope(binding,'session_changed',false); },
+    resume() { const b = binding; if (!b?.reusable || !valid(b)) return false; b.paused = false; return true; },
+    reconcileDelivery,
+    status: () => Object.freeze({ prepared: Boolean(binding && !binding.revoked), verified: Boolean(binding?.scope && !binding.revoked) }),
+    async dispose() {
+      if (disposed) return;
+      disposed = true;
+      invalidateBinding(binding, 'disposed');
+      await preparing?.catch(() => {});
+      if (server) {
+        server.closeAllConnections?.();
+        await new Promise(resolve => server.close(resolve));
+        server = null;
+      }
+    },
+  });
+}
