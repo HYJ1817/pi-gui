@@ -27,7 +27,7 @@ import { preserveScrollAround } from './reading-position.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { webActivity, webSourceLink } from './web-activity.js';
 import { subagentActivity } from './subagent-activity.js';
-import { nativeTaskActivity } from './subagent-model.js';
+import { nativeTaskActivity, needsNativeTaskCleanup } from './subagent-model.js';
 import { memoryActivity } from './memory-activity.js';
 import { browserActivity } from './browser-activity.js';
 import { guiBrowserActivity } from './gui-browser-activity.js';
@@ -427,6 +427,9 @@ function syncNativeActions(node, entry) {
     p.nativeCancel.textContent = '取消';
     p.toggle.parentNode.insertBefore(p.nativeCancel, p.toggle);
     p.nativeCancel.onclick = event => { event.stopPropagation(); if (p.nativeCancel.getAttribute('aria-disabled') !== 'true') actions.cancel?.(); };
+    p.nativeCancel.onblur = () => {
+      if (p.nativeCancel.getAttribute('aria-disabled') === 'true' && p.nativeCancel.getAttribute('aria-busy') === 'false') p.nativeCancel.hidden = true;
+    };
     p.nativeDetails = document.createElement('button');
     p.nativeDetails.type = 'button';
     p.nativeDetails.className = 'btn ghost tiny native-subagent-details';
@@ -442,8 +445,7 @@ function syncNativeActions(node, entry) {
   p.nativeCancel.hidden = !cancellable && document.activeElement !== p.nativeCancel;
   p.nativeCancel.setAttribute('aria-disabled', String(!cancellable || entry.nativePending === true));
   p.nativeCancel.setAttribute('aria-busy', String(entry.nativePending === true));
-  const cleanupRetry = ['completed', 'failed', 'cancelled', 'interrupted'].includes(task.state)
-    && ['unknown', 'pending'].includes(task.cleanup);
+  const cleanupRetry = needsNativeTaskCleanup(task);
   setText(p.nativeCancel, cleanupRetry ? '重试清理' : '取消');
   p.nativeCancel.setAttribute('aria-label', (cleanupRetry ? '重试清理子任务：' : '取消子任务：') + task.name);
   p.nativeDetails.hidden = !task.canViewDetails;

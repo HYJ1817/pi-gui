@@ -50,7 +50,11 @@ export function createSessionToolScheduler({ admission = null } = {}) {
       try { grant(item); } catch (e) { forget(item); item.reject(e.code ? e : failure('stale_workspace')); }
     }
     // Last native task may finish while an ordinary shell is still draining.
-    for (const g of groups) if (g.closing && groupIdle(g)) groups.delete(g);
+    for (const g of groups) if (g.closing && groupIdle(g)) closeGroup(g);
+  }
+  function closeGroup(group) {
+    if (!groups.delete(group)) return;
+    try { group.onClose?.(); } catch { /* Lifecycle observer only. */ }
   }
   function groupIdle(g) {
     return ![...tasks].some(t => t.common.root === g.root)
@@ -127,7 +131,7 @@ export function createSessionToolScheduler({ admission = null } = {}) {
     // common-dir (or proven non-Git null), and all existing IO must be drained.
     // participantsReady also covers writers outside this scheduler; there is no
     // production default proof and this API is not exposed by any HTTP route.
-    coordinateCommonDir(commonDir, { participantsReady } = {}) {
+    coordinateCommonDir(commonDir, { participantsReady, onClose } = {}) {
       const d = directory(commonDir);
       const ready = typeof participantsReady === 'function' ? participantsReady() : false;
       if (ready instanceof Promise) void ready.catch(() => {});
@@ -135,9 +139,9 @@ export function createSessionToolScheduler({ admission = null } = {}) {
         || [...channels].some(c => !c.commonKnown || c.common?.root === d.root && [...c.calls.values()].some(call => call.resources.length))
         || [...tasks].some(t => t.common.root === d.root)) throw failure('tool_coordination_unproven');
       if ([...groups].some(g => g.root === d.root)) throw failure('tool_coordination_active');
-      const g = {...d}; groups.add(g);
+      const g = {...d, onClose}; groups.add(g);
       const scope = Object.freeze({
-        close() { if (!groupIdle(g)) return false; groups.delete(g); return true; },
+        close() { if (!groupIdle(g)) return false; closeGroup(g); return true; },
         keepOpen() { g.closing = false; return groups.has(g); },
         closeWhenIdle() { g.closing = true; pump(); return !groups.has(g); },
       });

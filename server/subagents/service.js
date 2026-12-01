@@ -1,20 +1,20 @@
 /* Task relations and delivery only. Runtime Registry remains the sole process
  * owner. Every execution callback is backend-injected; none accepts wire owners. */
 import { createHash, randomUUID } from 'node:crypto';
-import { validateSpawnInput, validateTaskQuery, projectTask, projectTaskProgress, createTaskId, validateExecutionPolicy, TERMINAL_TASK_STATES } from './protocol.js';
+import { validateSpawnInput, validateTaskQuery, projectTask, projectTaskProgress, createTaskId, validateExecutionPolicy, needsTaskStop, TERMINAL_TASK_STATES } from './protocol.js';
 import { normalizeTaskResult, deliverySummary, projectToolTask, taskPage, taskSelection } from './result.js';
 
 const fail = code => Object.assign(new Error(code), { code });
 const copy = value => structuredClone(value);
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const terminal = task => TERMINAL_TASK_STATES.includes(task.state);
-const needsStop = task => !terminal(task) || ['unknown', 'pending'].includes(task.cleanup);
 const safeCode = value => typeof value === 'string' && /^[a-z][a-z0-9_]{0,79}$/.test(value) ? value : 'subagent_operation_failed';
 
 export function createSubagentService({ store, validateScope = () => false,
   captureSelection, capturePolicy, prepareWorkspace, reserveChild, launchChild,
-  configureChild, promptChild, stopChild, releaseWorkspace, verifyDelivery, publish = () => {} } = {}) {
+  configureChild, promptChild, stopChild, releaseWorkspace, verifyDelivery, onCleanupConfirmed = () => {}, canCleanupResources = () => true, publish = () => {} } = {}) {
   if (!store) throw fail('subagent_store_unavailable');
+  const revoked = new WeakSet(), roots = new Map();
   const scopes = new Map(), work = new Map(), cancellations = new Map(), launchPermits = new Set(), listeners = new Set(), accepting = new Map();
   let disposed = false;
 
@@ -26,10 +26,10 @@ export function createSubagentService({ store, validateScope = () => false,
     let binding = scopes.get(scope.id);
     if (binding && binding.scope !== scope) throw fail('stale_parent_scope');
     if (!binding && create) {
-      if (disposed || validateScope(scope) !== true) throw fail('stale_parent_scope');
+      if (disposed || revoked.has(scope) || validateScope(scope) !== true) throw fail('stale_parent_scope');
       // Register before any await, but do not write an empty ledger just for a
       // hello/long poll or a batch whose policy has not yet been accepted.
-      binding = { scope, rootJobId: null, snapshot: null, frozen: false };
+      binding = { scope, rootJobId: null, stopTasks: new Map(), frozen: false, closed: false };
       scopes.set(scope.id, binding);
     }
     if (!binding || !current(binding)) throw fail('stale_parent_scope');
@@ -38,40 +38,42 @@ export function createSubagentService({ store, validateScope = () => false,
   function rootFor(binding) {
     const root = binding.rootJobId && store.readRoot(binding.rootJobId);
     if (!root) throw fail('task_root_unavailable');
-    binding.snapshot = root;
     return root;
   }
   function assertCurrent(binding, signal) {
     if (signal?.aborted || !current(binding)) throw fail('stale_parent_scope');
   }
   function authorizedView(task, binding, projection) {
-    const canCancel = current(binding) && needsStop(task);
+    const canCancel = canStopFromUi(task, binding);
     return { ...projection, capabilities: { ...projection.capabilities, cancel: canCancel }, canCancel,
       canViewDetails: typeof task.childConversationId === 'string' };
   }
   function view(task, binding) { return authorizedView(task, binding, projectTask(task)); }
   function toolView(task, binding) { return authorizedView(task, binding, projectToolTask(task)); }
-  function changed(root, binding) {
+  function changed(root, binding, tasks, deliveriesChanged = false) {
     // Last successfully returned durable snapshot is ONLY a best-effort Stop
     // inventory if storage later fails. It never grants launch or recovery.
-    binding.snapshot = root;
-    for (const task of root.tasks) {
+    for (const task of tasks) {
+      if (needsTaskStop(task)) binding.stopTasks.set(task.taskId, task);
+      else binding.stopTasks.delete(task.taskId);
       try {
         publish({ type: 'subagent_task', version: 1, origin: 'app_owned', rootJobId: root.rootJobId,
           taskId: task.taskId, revision: task.revision, task: view(task, binding) }, binding.scope);
       } catch { /* An observer cannot change a committed task or its authority. */ }
     }
-    for (const wake of [...listeners]) wake(binding);
+    for (const wake of listeners) wake(binding, deliveriesChanged, tasks);
   }
-  function update(binding, taskId, mutate) {
-    const before = rootFor(binding), task = before.tasks.find(item => item.taskId === taskId);
+  function update(binding, taskId, mutate, before = rootFor(binding)) {
+    const task = before.tasks.find(item => item.taskId === taskId);
     if (!task) throw fail('task_not_found');
     const root = store.transact(before.rootJobId, before.revision, draft => {
       const target = draft.tasks.find(item => item.taskId === taskId);
       mutate(target, draft);
     });
-    changed(root, binding);
-    return root.tasks.find(item => item.taskId === taskId);
+    const next = root.tasks.find(item => item.taskId === taskId);
+    changed(root, binding, next.revision === task.revision ? [] : [next], root.deliveries.length !== before.deliveries.length);
+    if (terminal(next) && next.cleanup === 'confirmed') onCleanupConfirmed(next);
+    return next;
   }
   function taskFor(binding, taskId) {
     const task = rootFor(binding).tasks.find(item => item.taskId === taskId);
@@ -145,11 +147,11 @@ export function createSubagentService({ store, validateScope = () => false,
     if (!binding.rootJobId) {
       const root = store.createRoot({ parentAnchor: scope.parentAnchor });
       binding.rootJobId = root.rootJobId;
-      binding.snapshot = root;
+      roots.set(root.rootJobId, binding);
     }
     const before = rootFor(binding);
     const accepted = store.acceptIntents(before.rootJobId, before.revision, intents);
-    changed(accepted.root, binding);
+    changed(accepted.root, binding, accepted.replayed ? [] : accepted.root.tasks.slice(before.tasks.length));
     for (const task of accepted.tasks) if (task.state === 'queued') enqueue(binding, task.taskId);
     return taskSelection({ tasks: accepted.tasks, binding, view: toolView,
       extra: { rootJobId: binding.rootJobId, acceptedCount: accepted.tasks.length } });
@@ -279,10 +281,12 @@ export function createSubagentService({ store, validateScope = () => false,
   }
 
   function recordProgress(scope, taskId, facts) {
-    const binding = bindingFor(scope), task = taskFor(binding,taskId), progress = projectTaskProgress(facts);
+    const binding = bindingFor(scope), before = rootFor(binding), progress = projectTaskProgress(facts);
+    const task = before.tasks.find(item => item.taskId === taskId);
+    if (!task) throw fail('task_not_found');
     if (!['starting','running','waiting'].includes(task.state) || !progress) return;
     for (const key of ['toolCount','turnCount','durationMs']) if ((progress[key] ?? 0) < (task.progress?.[key] ?? 0)) throw fail('invalid_task_progress');
-    if (JSON.stringify(task.progress) !== JSON.stringify(progress)) update(binding,taskId,value=>{value.progress=progress;});
+    if (JSON.stringify(task.progress) !== JSON.stringify(progress)) update(binding,taskId,value=>{value.progress=progress;},before);
   }
 
   function cancelTask(binding, taskId, reason = 'task_cancelled', outcome = 'cancelled') {
@@ -294,13 +298,13 @@ export function createSubagentService({ store, validateScope = () => false,
   }
   async function cancelOnce(binding, taskId, reason, outcome) {
     let task = taskFor(binding, taskId);
-    if (!needsStop(task)) return task;
+    if (!needsTaskStop(task)) return task;
     work.get(taskId)?.controller.abort();
     if (!terminal(task) && task.state !== 'cancelling') task = update(binding, taskId, value => { value.state = 'cancelling'; });
     if (!task.childConversationId) {
       const confirmed = await cleanupPreparation(binding, taskId);
       task = taskFor(binding, taskId);
-      if (terminal(task)) return update(binding, taskId, value => { value.cleanup = confirmed ? 'confirmed' : 'unknown'; });
+      if (terminal(task)) return task.cleanup === 'confirmed' ? task : update(binding, taskId, value => { value.cleanup = confirmed ? 'confirmed' : 'unknown'; });
       if (confirmed) return finish(binding, taskId, { state: outcome, cleanup: 'confirmed', errorCode: reason });
       return update(binding, taskId, value => { value.cleanup = 'unknown'; value.errorCode = 'workspace_cleanup_unconfirmed'; });
     }
@@ -309,7 +313,7 @@ export function createSubagentService({ store, validateScope = () => false,
     catch { /* Failure is unknown, not proof that the runtime stopped. */ }
     task = taskFor(binding, taskId);
     const confirmed = stopped?.confirmed === true && stopped.cleanup === 'confirmed';
-    if (terminal(task)) return update(binding, taskId, value => { value.cleanup = confirmed ? 'confirmed' : 'unknown'; });
+    if (terminal(task)) return task.cleanup === 'confirmed' ? task : update(binding, taskId, value => { value.cleanup = confirmed ? 'confirmed' : 'unknown'; });
     if (confirmed) return finish(binding, taskId, { state: outcome, cleanup: 'confirmed', errorCode: reason });
     return update(binding, taskId, value => { value.cleanup = 'unknown'; value.errorCode = 'child_stop_unconfirmed'; });
   }
@@ -326,7 +330,11 @@ export function createSubagentService({ store, validateScope = () => false,
       return { version: 1, tasks: [], cursor: null };
     }
     const root = rootFor(binding);
-    if (query.taskIds) return taskSelection({ tasks: query.taskIds.map(id => taskFor(binding, id)), binding, view: toolView });
+    if (query.taskIds) return taskSelection({ tasks: query.taskIds.map(id => {
+      const task = root.tasks.find(item => item.taskId === id);
+      if (!task) throw fail('task_not_found');
+      return task;
+    }), binding, view: toolView });
     let offset = 0;
     if (query.cursor) {
       const match = /^([0-9a-f-]{36})\.(\d+)$/.exec(query.cursor);
@@ -337,12 +345,12 @@ export function createSubagentService({ store, validateScope = () => false,
     const limit = query.limit || 25;
     return taskPage({ root, binding, offset, limit, view: toolView });
   }
-  function waitForChange(binding, timeoutMs, signal) {
+  function waitForChange(binding, timeoutMs, signal, relevant) {
     if (signal?.aborted || !current(binding)) return Promise.resolve();
     return new Promise(resolve => {
       let timer;
-      const done = owner => {
-        if (owner && owner !== binding) return;
+      const done = (owner, delivery, tasks) => {
+        if (owner && (owner !== binding || relevant && !relevant(delivery, tasks))) return;
         clearTimeout(timer); listeners.delete(done); signal?.removeEventListener('abort', aborted); resolve();
       };
       const aborted = () => done();
@@ -353,31 +361,34 @@ export function createSubagentService({ store, validateScope = () => false,
   async function wait(scope, input, { signal } = {}) {
     const binding = bindingFor(scope), query = validateTaskQuery(input, { operation: 'wait' });
     const tasks = query.taskIds.map(id => taskFor(binding, id));
-    if (!tasks.every(terminal) && query.timeoutMs > 0) await waitForChange(binding, query.timeoutMs, signal);
+    if (!tasks.every(terminal) && query.timeoutMs > 0) await waitForChange(binding, query.timeoutMs, signal,
+      (_delivery, changed) => !changed || changed.some(task => query.taskIds.includes(task.taskId)));
     assertCurrent(binding, signal);
     return status(scope, { taskIds: query.taskIds });
   }
 
   function freeze(scope, reason = 'parent_stopped') {
     if (!scope || typeof scope.id !== 'string' || !scope.id || scope.id.length > 200) return;
-    let binding = scopes.get(scope.id);
-    if (!binding) {
-      binding = { scope, rootJobId: null, snapshot: null, frozen: false };
-      scopes.set(scope.id, binding);
+    const binding = scopes.get(scope.id);
+    if (binding && binding.scope !== scope) return;
+    revoked.add(scope);
+    if (!binding) return;
+    if (!binding.frozen) {
+      binding.frozen = true;
+      // Revocation and long-poll cancellation survive a failed ledger write.
+      for (const entry of work.values()) if (entry.scopeId === scope.id) entry.controller.abort();
+      for (const wake of listeners) wake(binding);
     }
-    if (binding.scope !== scope || binding.frozen) return;
-    binding.frozen = true;
-    // Revocation and long-poll cancellation must survive a failed ledger write.
-    for (const entry of work.values()) if (entry.scopeId === scope.id) entry.controller.abort();
-    for (const wake of [...listeners]) wake(binding);
-    if (!binding.rootJobId) return;
+    if (!binding.rootJobId || binding.closed) return;
     const before = rootFor(binding);
-    const root = store.closeRoot(before.rootJobId, before.revision);
-    changed(root, binding);
+    const root = before.closed ? before : store.closeRoot(before.rootJobId, before.revision);
+    // Authority changed even where the durable task revision did not.
+    binding.closed = true;
+    changed(root, binding, root.tasks.filter(needsTaskStop));
   }
   function stopInventory(binding) {
-    try { return binding.rootJobId ? rootFor(binding).tasks.filter(needsStop) : []; }
-    catch { return (binding.snapshot?.tasks || []).filter(needsStop); }
+    try { return binding.rootJobId ? rootFor(binding).tasks.filter(needsTaskStop) : []; }
+    catch { return [...binding.stopTasks.values()]; }
   }
   async function stopRemembered(binding, task) {
     try { return await cancelTask(binding, task.taskId); }
@@ -399,7 +410,32 @@ export function createSubagentService({ store, validateScope = () => false,
     // A late workspace prepare is still owned by this scope, even if its task
     // was cancelled before a conversation existed. Drain its release path too.
     await Promise.allSettled([...work.values()].filter(entry => entry.scopeId === scope?.id).map(entry => entry.promise));
+    if (!closure && binding?.scope === scope) pruneClosedBinding(binding);
     return { parent: results[0], children: results.slice(1), closure };
+  }
+
+  function pruneClosedBinding(binding) {
+    if (!binding.frozen || binding.rootJobId && !binding.closed || binding.stopTasks.size) return;
+    scopes.delete(binding.scope.id);
+    if (binding.rootJobId) roots.delete(binding.rootJobId);
+  }
+  function canStopFromUi(task, binding = roots.get(task.rootJobId)) {
+    if (!binding || disposed || task.rootJobId !== binding.rootJobId) return false;
+    const owned = binding.stopTasks.get(task.taskId);
+    if (!owned || owned.state === 'unknown') return false;
+    if (!terminal(owned)) return current(binding);
+    return canCleanupResources(owned) && (current(binding) || binding.frozen);
+  }
+  async function retryCleanupFromUi(task) {
+    const binding = roots.get(task.rootJobId);
+    if (!binding || !terminal(task) || !canStopFromUi(task, binding)) throw fail('stale_parent_scope');
+    const actual = taskFor(binding, task.taskId);
+    if (actual.requestKey !== task.requestKey || actual.childConversationId !== task.childConversationId
+      || !terminal(actual)) throw fail('stale_parent_scope');
+    if (!needsTaskStop(actual)) return;
+    if (!canStopFromUi(actual, binding)) throw fail('stale_parent_scope');
+    await cancelTask(binding, actual.taskId);
+    pruneClosedBinding(binding);
   }
 
   function claimDeliveries(scope, { limit = 4, maxBytes = 60 * 1024 } = {}) {
@@ -409,7 +445,7 @@ export function createSubagentService({ store, validateScope = () => false,
     if (!binding.rootJobId) return [];
     const before = rootFor(binding);
     const pending = before.deliveries.filter(item => item.state === 'pending').slice(0, limit);
-    if (!pending.length) return [];
+    if (!pending.length && !before.deliveries.some(item => item.state === 'inflight')) return [];
     // Validate every returned body BEFORE the durable claim; a mismatch must
     // not strand an otherwise valid sibling. Claim exactly the returned IDs.
     const rows = [];
@@ -429,10 +465,14 @@ export function createSubagentService({ store, validateScope = () => false,
       rows.push(row);
     }
     const ids = new Set(rows.map(item => item.deliveryId));
-    const root = store.transact(before.rootJobId, before.revision, draft => {
-      for (const item of draft.deliveries) if (ids.has(item.deliveryId) && item.state === 'pending') item.state = 'inflight';
+    store.transact(before.rootJobId, before.revision, draft => {
+      for (const item of draft.deliveries) {
+        // A previous poll consumed its send window, even when the response or
+        // ACK was lost. Reconcile it from native evidence, never return it again.
+        if (item.state === 'inflight') item.state = 'delivery_unknown';
+        else if (ids.has(item.deliveryId)) item.state = 'inflight';
+      }
     });
-    binding.snapshot = root;
     return rows;
   }
   async function getDeliveries(scope, { signal, waitMs = 0, limit = 4, maxBytes = 60 * 1024 } = {}) {
@@ -440,11 +480,41 @@ export function createSubagentService({ store, validateScope = () => false,
     assertCurrent(binding, signal);
     let deliveries = claimDeliveries(scope, { limit, maxBytes });
     if (!deliveries.length && waitMs > 0) {
-      await waitForChange(binding, waitMs, signal);
+      await waitForChange(binding, waitMs, signal, delivery => delivery === true);
       assertCurrent(binding, signal);
       deliveries = claimDeliveries(scope, { limit, maxBytes });
     }
     return deliveries;
+  }
+  function receiptState(root, receipt) {
+    return root?.deliveries.find(row => row.deliveryId === receipt.deliveryId
+      && row.contentDigest === receipt.contentDigest && row.contentDigest === receipt.digest
+      && ['inflight', 'delivery_unknown', 'recorded'].includes(row.state))?.state || null;
+  }
+  function deliveryReceipt(scope, receipt) {
+    const binding = bindingFor(scope, true);
+    return receiptState(binding.rootJobId ? rootFor(binding) : null, receipt);
+  }
+  function deliveryPermits(scope, receipts) {
+    const binding = bindingFor(scope, true);
+    const root = binding.rootJobId ? rootFor(binding) : null;
+    return receipts.filter(receipt => ['inflight', 'delivery_unknown'].includes(receiptState(root, receipt)))
+      .map(receipt => receipt.deliveryId);
+  }
+  function reconciliationReceipts(scope, offset, limit) {
+    const binding = bindingFor(scope, true);
+    if (!binding.rootJobId) return { receipts: [], next: 0 };
+    const rows = rootFor(binding).deliveries;
+    // Scan from a stable append-only index. Confirmed rows cannot shift the
+    // cursor or starve later ambiguous deliveries.
+    const receipts = [];
+    let index = offset < rows.length ? offset : 0;
+    for (; index < rows.length && receipts.length < limit; index++) {
+      const row = rows[index];
+      if (row.state !== 'delivery_unknown') continue;
+      receipts.push({ deliveryId: row.deliveryId, digest: row.contentDigest, contentDigest: row.contentDigest });
+    }
+    return { receipts, next: index === rows.length ? 0 : index };
   }
   async function confirmDelivery(scope, receipt, { signal } = {}) {
     const binding = bindingFor(scope), before = rootFor(binding);
@@ -458,9 +528,11 @@ export function createSubagentService({ store, validateScope = () => false,
       || receipt?.summaryDigest !== undefined && receipt.summaryDigest !== expectedSummaryDigest) throw fail('delivery_not_found');
     if (delivery.state === 'recorded') return { state: 'recorded' };
     if (!['inflight', 'delivery_unknown'].includes(delivery.state) || typeof verifyDelivery !== 'function') throw fail('delivery_unproven');
-    const proof = await verifyDelivery(scope, copy(delivery), copy(receipt));
+    const proof = await verifyDelivery(scope, copy(delivery), receipt);
     assertCurrent(binding, signal);
     const latest = rootFor(binding);
+    const state = latest.deliveries.find(item => item.deliveryId === delivery.deliveryId).state;
+    if (state === 'recorded' || state === 'disposed' || state === 'delivery_unknown' && proof?.state !== 'recorded') return { state };
     const root = store.transact(latest.rootJobId, latest.revision, draft => {
       const target = draft.deliveries.find(item => item.deliveryId === delivery.deliveryId);
       if (target.state === 'disposed' || target.state === 'recorded') return;
@@ -492,8 +564,9 @@ export function createSubagentService({ store, validateScope = () => false,
     await Promise.allSettled(bindings.flatMap(binding => stopInventory(binding).map(task => stopRemembered(binding, task))));
     await Promise.allSettled([...work.values()].map(item => item.promise));
     for (const wake of [...listeners]) wake();
-    scopes.clear();
+    scopes.clear(); roots.clear();
   }
   return { spawn, status, wait, cancel, markRunning, recordProgress, recordWaiting, settle, freeze, stopScope,
-    claimDeliveries, getDeliveries, confirmDelivery, resolveExecutionProfile, dispose };
+    claimDeliveries, getDeliveries, deliveryReceipt, deliveryPermits, reconciliationReceipts, confirmDelivery, resolveExecutionProfile,
+    canStopFromUi, retryCleanupFromUi, dispose };
 }

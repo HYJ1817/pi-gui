@@ -52,7 +52,7 @@ async function fixture(t) {
   const scope = Object.freeze({ id: randomUUID(), parentAnchor: Object.freeze({ kind: 'runtime',
     nativeSessionId: sessionId, conversationId: randomUUID(), branchId: 'assistant-1', turnId: 'assistant-1' }) });
   let active = true, prompted = 0, ackCalls = 0, extension;
-  let liveSessionId = sessionId, launchId = 'fixture-launch-1';
+  let liveSessionId = sessionId, launchId = 'fixture-launch-1', readHook, failAck = new Set();
   const timestamp = '2026-12-01T00:00:00.000Z';
   let native = { leafId: 'assistant-1', entries: [
     { type: 'message', id: 'user-1', parentId: null, message: { role: 'user', content: [{ type: 'text', text: 'delegate' }] } },
@@ -73,7 +73,7 @@ async function fixture(t) {
     captureScope: id => id === sessionId ? scope : null,
     validateScope: (value, id) => active && value === scope && id === sessionId,
     sessionFromScope: value => value.parentAnchor.nativeSessionId,
-    readState: async () => ({ sessionId: liveSessionId }), readEntries: async () => structuredClone(native),
+    readState: async () => ({ sessionId: liveSessionId }), readEntries: async () => { const snapshot = structuredClone(native); readHook?.(); return snapshot; },
     readPersistedEntries: async () => readSubagentNativeHistory(nativeFile, { sessionId, cwd: dataDir }),
     resolveActivePath: activePath,
   });
@@ -99,7 +99,13 @@ async function fixture(t) {
       return service.spawn(value, request, { signal });
     },
     getDeliveries: (value, options) => service.getDeliveries(value, options),
-    ack: async (value, receipt) => { ackCalls++; return (await service.confirmDelivery(value, receipt)).state === 'recorded'; },
+    deliveryReceipt: (value, receipt) => service.deliveryReceipt(value, receipt),
+    reconciliationReceipts: (value, offset, limit) => service.reconciliationReceipts(value, offset, limit),
+    ack: async (value, receipt) => {
+      ackCalls++;
+      if (failAck.has(receipt.deliveryId)) throw Error('fixture_ledger_write_failed');
+      return (await service.confirmDelivery(value, receipt)).state === 'recorded';
+    },
     onInvalidate: value => service.freeze(value),
   });
   t.after(async () => {
@@ -141,10 +147,10 @@ async function fixture(t) {
       native.leafId = id;
       persist();
     },
-    startExtension({ loseRecordedAck = false } = {}) {
-      const hooks = new Map(), messages = [], polls = [], acknowledgements = [], waits = [], rejected = [];
+    startExtension({ loseRecordedAck = false, idle = false, onSend = null, holdBatch = null, holdPermit = null } = {}) {
+      const hooks = new Map(), messages = [], polls = [], acknowledgements = [], waits = [], rejected = [], permits = [];
       let lostRecordedAck = false;
-      const ctx = { cwd: dataDir, isIdle: () => false, sessionManager: {
+      const ctx = { cwd: dataDir, isIdle: () => idle, sessionManager: {
         getSessionId: () => sessionId, getLeafId: () => native.leafId,
         getBranch: () => activePath(native.entries, native.leafId),
       } };
@@ -152,17 +158,22 @@ async function fixture(t) {
         on: (name, handler) => hooks.set(name, handler), registerTool() {},
         // Match public Pi: busy followUp enqueues, returns void and does NOT
         // append a custom_message until the current turn drains its queue.
-        sendMessage(message, options) { messages.push({ message, options }); },
-      }, { url: spec.env.PI_GUI_SUBAGENT_URL, token: spec.env.PI_GUI_SUBAGENT_TOKEN },
+        sendMessage(message, options) { messages.push({ message, options }); onSend?.(JSON.parse(message.content)); },
+      }, { url: spec.env.PI_GUI_SUBAGENT_URL, token: spec.env.PI_GUI_SUBAGENT_TOKEN, fenceFile: spec.env.PI_GUI_SUBAGENT_FENCE },
       async (connection, action, body, options) => {
         if (action === 'deliveries') waits.push(body.waitMs);
         let response;
         try { response = await subagentTransport(connection, action, body, options); }
         catch (error) {
           if (action === 'ack') rejected.push({ deliveryId: body.deliveryId, code: error.code });
+          if (action === 'delivery-permit') permits.push(false);
           throw error;
         }
-        if (action === 'deliveries') polls.push(response.deliveries);
+        if (action === 'deliveries') {
+          polls.push(response.deliveries);
+          if (response.deliveries.length) await holdBatch?.();
+        }
+        if (action === 'delivery-permit') { permits.push(true); await holdPermit?.(); }
         if (action === 'ack') acknowledgements.push({ ...body, state: response.state });
         if (action === 'ack' && response.state === 'recorded' && loseRecordedAck && !lostRecordedAck) {
           lostRecordedAck = true;
@@ -171,12 +182,15 @@ async function fixture(t) {
         return response;
       });
       assert.equal(hooks.get('session_start')({ type: 'session_start', reason: 'startup' }, ctx), undefined);
-      return { messages, polls, acknowledgements, waits, rejected,
+      return { messages, polls, acknowledgements, waits, rejected, hooks, ctx, permits,
         get lostRecordedAck() { return lostRecordedAck; }, get rows() {
         return messages.map(({ message }) => JSON.parse(message.content));
       } };
     },
+    fenceFile: spec.env.PI_GUI_SUBAGENT_FENCE,
     get ackCalls() { return ackCalls; },
+    failAck,
+    onNextRead(run) { readHook = () => { readHook = null; run(); }; },
     deactivate() { active = false; },
     changeSession() { liveSessionId = randomUUID(); },
     changeLaunch() { launchId = 'fixture-launch-2'; },
@@ -211,10 +225,12 @@ test('escaped service summaries stay below the HTTP budget without claiming or r
   assert.equal(first.status, 200); assert.equal(first.data.ok, true);
   assert.equal(first.data.deliveries.length, 3); assert.ok(first.bytes < 64 * 1024);
   assert.deepEqual(h.store.listRoots()[0].deliveries.map(row => row.state), ['inflight', 'inflight', 'inflight', 'pending']);
-  assert.deepEqual((await h.send('/deliveries', { waitMs: 0 })).data.deliveries, []);
+  const second = await h.send('/deliveries', { waitMs: 0 });
+  assert.equal(second.data.deliveries.length, 1, 'unconfirmed deliveries cannot block a new batch');
+  assert.deepEqual(h.store.listRoots()[0].deliveries.map(row => row.state),
+    ['delivery_unknown', 'delivery_unknown', 'delivery_unknown', 'inflight']);
   h.append(first.data.deliveries, { durable: true });
   for (const row of first.data.deliveries) assert.deepEqual(await h.bridge.reconcileDelivery(row), { state: 'recorded' });
-  const second = await h.send('/deliveries', { waitMs: 0 });
   assert.equal(second.data.deliveries.length, 1);
   assert.equal(first.data.deliveries.some(row => row.deliveryId === second.data.deliveries[0].deliveryId), false);
   assert.deepEqual(h.store.listRoots()[0].deliveries.map(row => row.state), ['recorded', 'recorded', 'recorded', 'inflight']);
@@ -224,91 +240,158 @@ test('escaped service summaries stay below the HTTP budget without claiming or r
   assert.equal((await h.send('/hello')).status, 403);
 });
 
-test('production Extension poll reconciles a later durable append and releases the next pending delivery once', async t => {
+test('busy Extension delivers several batches while one proof or persistence attempt fails', async t => {
   const h = await fixture(t);
-  await h.complete(5, 'busy followUp result');
+  await h.complete(10, 'busy followUp result');
   const extension = h.startExtension();
-  await until(() => new Set(extension.acknowledgements.map(row => row.deliveryId)).size === 4);
-  assert.equal(extension.messages.length, 4);
+  await until(() => extension.messages.length === 10);
+  assert.deepEqual(extension.polls.filter(batch => batch.length).map(batch => batch.length), [4, 4, 2]);
   assert.ok(extension.messages.every(row => row.message.customType === 'pi-gui-subagent-delivery'));
   assert.ok(extension.messages.every(row => JSON.stringify(row.options) === JSON.stringify({ deliverAs: 'followUp' })));
-  assert.ok(extension.acknowledgements.every(row => row.state === 'unknown'));
-  assert.deepEqual(h.store.listRoots()[0].deliveries.map(row => row.state), ['inflight', 'inflight', 'inflight', 'inflight', 'pending']);
-
-  let previousPolls = extension.polls.length;
-  await until(() => extension.polls.length > previousPolls);
-  assert.equal(h.ackCalls, 0, 'queued void send does not supply live or durable proof');
-  assert.equal(extension.messages.length, 4, 'unknown inflight never re-enqueues');
-  h.append(extension.rows);
-  previousPolls = extension.polls.length;
-  await until(() => extension.polls.length > previousPolls);
-  assert.equal(h.ackCalls, 0, 'memory-only append cannot record via production poll');
-  assert.equal(extension.messages.length, 4);
-  const { deliveryId, digest, contentDigest } = extension.acknowledgements[0];
-  assert.deepEqual(await h.service.confirmDelivery(h.scope, { deliveryId, digest, contentDigest }), { state: 'delivery_unknown' });
-  assert.equal((await h.send('/ack', { deliveryId, digest, contentDigest: '0'.repeat(64) })).status, 400,
-    'a forged outbox digest cannot replace the immutable receipt being retried');
-  previousPolls = extension.polls.length;
-  await until(() => extension.polls.length > previousPolls);
-  assert.equal(h.store.listRoots()[0].deliveries[0].state, 'delivery_unknown', 'unknown is never reset to pending');
-  assert.equal(extension.messages.length, 4);
-
+  assert.equal(new Set(extension.rows.map(row => row.deliveryId)).size, 10);
+  assert.equal(h.ackCalls, 0, 'queued void send is not evidence');
+  const [late, writeFailure, ...good] = extension.rows;
+  h.failAck.add(writeFailure.deliveryId);
+  h.append([writeFailure, ...good]);
+  const receiptOf = ({ summary, ...receipt }) => ({ ...receipt, contentDigest: receipt.digest });
+  assert.equal((await h.send('/ack', receiptOf(good[0]))).data.state, 'unknown', 'memory-only is not durable');
+  assert.equal((await h.send('/ack', { ...receiptOf(good[0]), contentDigest: '0'.repeat(64) })).status, 400);
   h.persist();
-  previousPolls = extension.polls.length;
-  await until(() => extension.polls.length > previousPolls);
-  assert.deepEqual(h.store.listRoots()[0].deliveries.slice(0, 4).map(row => row.state),
-    ['recorded', 'recorded', 'recorded', 'recorded'], 'a production poll must reconcile the later durable append');
-  await until(() => new Set(extension.acknowledgements.map(row => row.deliveryId)).size === 5);
-  assert.equal(h.ackCalls, 4);
-  assert.equal(extension.messages.length, 5);
-  assert.equal(new Set(extension.rows.map(row => row.deliveryId)).size, 5, 'each delivery is sent once');
-  assert.equal(extension.polls.at(-1).length, 1, 'only the remaining pending delivery is claimed');
-  assert.equal(extension.acknowledgements.at(-1).state, 'unknown');
-  h.append(extension.rows.slice(4), { durable: true });
-  await until(() => h.store.listRoots()[0].deliveries.every(row => row.state === 'recorded'));
-  assert.equal(h.ackCalls, 5);
-  assert.equal(extension.messages.length, 5);
+  await until(() => h.store.listRoots()[0].deliveries.filter(row => row.state === 'recorded').length === 8);
+  const read = id => h.store.listRoots()[0].deliveries.find(row => row.deliveryId === id).state;
+  assert.equal(read(late.deliveryId), 'delivery_unknown');
+  assert.equal(read(writeFailure.deliveryId), 'delivery_unknown');
+  h.append([late], { durable: true });
+  h.failAck.delete(writeFailure.deliveryId);
+  assert.deepEqual((await h.send('/ack', receiptOf(late))).data, { ok: true, state: 'recorded' });
+  assert.deepEqual((await h.send('/ack', receiptOf(writeFailure))).data, { ok: true, state: 'recorded' });
+  assert.equal(extension.messages.length, 10);
 });
 
-test('a lost recorded HTTP response retires only the retry receipt and restores long polling without another send', async t => {
+test('an idle batch that loses its recorded ACK response remains recorded and never wakes twice', async t => {
   const h = await fixture(t);
   await h.complete(1, 'durable receipt response lost');
-  const extension = h.startExtension({ loseRecordedAck: true });
-  await until(() => extension.acknowledgements.length >= 1);
-  assert.equal(extension.acknowledgements[0].state, 'unknown');
-  h.append(extension.rows, { durable: true });
-  await until(() => extension.lostRecordedAck && extension.rejected.length === 1 && extension.waits.at(-1) === 25_000);
+  const extension = h.startExtension({ idle: true, loseRecordedAck: true, onSend: row => h.append([row], { durable: true }) });
+  await until(() => extension.lostRecordedAck);
   assert.equal(h.store.listRoots()[0].deliveries[0].state, 'recorded');
   assert.equal(h.ackCalls, 1);
-  assert.deepEqual(extension.rejected, [{ deliveryId: extension.rows[0].deliveryId, code: 'invalid_request' }]);
-  assert.equal(extension.messages.length, 1);
+  const { deliveryId, digest, contentDigest } = extension.acknowledgements[0];
+  assert.deepEqual((await h.send('/ack', { deliveryId, digest, contentDigest })).data, { ok: true, state: 'recorded' });
+  assert.equal(h.ackCalls, 1, 'recorded response reads the committed ledger without repeating proof');
+  assert.deepEqual(extension.messages.map(row => row.options), [{ triggerTurn: true }]);
+});
+
+test('Stop discards an already serialized batch received late by an idle Extension', async t => {
+  const h = await fixture(t);
+  await h.complete(2, 'cannot wake after Stop');
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const extension = h.startExtension({ idle: true, holdBatch: () => hold });
+  await until(() => extension.polls.length && extension.polls[0].length === 2);
+  h.bridge.suspend('parent_stopped');
+  assert.equal(h.store.listRoots()[0].closed, true);
+  release();
+  await until(() => extension.permits.includes(false));
+  assert.equal(extension.messages.length, 0);
+  assert.equal(h.store.listRoots()[0].deliveries.every(row => row.state === 'disposed'), true);
+});
+
+for (const nextTurn of ['still idle', 'new user turn']) {
+test('a serialized permit cannot inject a result after Stop: ' + nextTurn, async t => {
+  const h = await fixture(t);
+  await h.complete(1, 'old turn result');
+  let release;
+  const hold = new Promise(resolve => { release = resolve; });
+  const extension = h.startExtension({ idle: true, holdPermit: () => hold });
+  await until(() => extension.permits.length === 1);
+  h.bridge.suspend('parent_stopped');
+  assert.equal(fs.existsSync(h.fenceFile), false);
+  if (nextTurn === 'new user turn') {
+    assert.equal(h.bridge.resume(), true);
+    // Pi emits no agent_settled for an already idle Stop.
+    await extension.hooks.get('before_agent_start')({ messageType: 'user' }, extension.ctx);
+    extension.hooks.get('agent_start')();
+  }
+  release();
+  await until(() => extension.waits.length > 1);
+  assert.deepEqual(extension.messages, []);
+  assert.equal(h.store.listRoots()[0].deliveries[0].state, 'disposed');
+});
+}
+
+test('a native append between ACK evidence reads keeps the parent and later results live', async t => {
+  const h = await fixture(t);
+  await h.complete(5, 'native branch can advance during proof');
+  const batch = (await h.send('/deliveries', { waitMs: 0 })).data.deliveries;
+  const [row] = batch;
+  h.onNextRead(() => h.append([row], { durable: true }));
+  const { summary, ...receipt } = row;
+  assert.deepEqual((await h.send('/ack', receipt)).data, { ok: true, state: 'unknown' });
+  assert.equal(h.bridge.status().verified, true);
+  assert.equal(h.store.listRoots()[0].closed, false);
+  h.onNextRead(() => { throw Object.assign(Error('fixture RPC timeout'), { code: 'native_history_unavailable' }); });
+  assert.deepEqual((await h.send('/ack', receipt)).data, { ok: true, state: 'unknown' });
+  assert.equal(h.bridge.status().verified, true);
+  assert.equal((await h.send('/deliveries', { waitMs: 0 })).data.deliveries.length, 1);
+  assert.deepEqual((await h.send('/ack', receipt)).data, { ok: true, state: 'recorded' });
+});
+
+test('delivery and ACK cannot cross authenticated native parents', async t => {
+  const a = await fixture(t), b = await fixture(t);
+  await Promise.all([a.complete(1, 'parent A'), b.complete(1, 'parent B')]);
+  const [rowA] = (await a.send('/deliveries', { waitMs: 0 })).data.deliveries;
+  const [rowB] = (await b.send('/deliveries', { waitMs: 0 })).data.deliveries;
+  const { summary, ...receiptA } = rowA;
+  assert.notEqual(rowA.deliveryId, rowB.deliveryId);
+  assert.equal((await b.send('/ack', receiptA)).status, 400);
+  assert.equal((await b.send('/delivery-permit', { receipts: [receiptA] })).status, 409);
+  a.append([rowA], { durable: true });
+  assert.equal((await a.send('/ack', receiptA)).data.state, 'recorded');
+  assert.equal(b.store.listRoots()[0].deliveries[0].state, 'inflight');
+});
+
+test('a rejected permit only excludes its own row', async t => {
+  const h = await fixture(t);
+  await h.complete(2, 'independent delivery permit');
+  const [bad, good] = (await h.send('/deliveries', { waitMs: 0 })).data.deliveries;
+  const { summary: badSummary, ...badReceipt } = bad;
+  const { summary: goodSummary, ...goodReceipt } = good;
+  const permit = await h.send('/delivery-permit', {
+    receipts: [{ ...badReceipt, digest: '0'.repeat(64) }, goodReceipt],
+  });
+  assert.equal(permit.data.ok, true);
+  assert.deepEqual(permit.data.allowed, [good.deliveryId]);
+  assert.equal(permit.data.deliveryEpoch, fs.readFileSync(h.fenceFile, 'ascii'));
+  assert.equal(h.store.listRoots()[0].deliveries.every(row => row.state === 'inflight'), true);
 });
 
 for (const fault of ['wrong digest', 'sibling branch', 'changed scope', 'changed session', 'changed launch']) {
-  test(`production poll rejects ${fault} proof without resending or claiming blocked pending rows`, async t => {
+  test('native proof rejects ' + fault + ' without re-enqueuing the original deliveries', async t => {
     const h = await fixture(t);
     await h.complete(5, 'fault guarded result');
-    const extension = h.startExtension();
-    await until(() => new Set(extension.acknowledgements.map(row => row.deliveryId)).size === 4);
-    assert.ok(extension.acknowledgements.every(row => row.state === 'unknown'));
-    const rows = extension.rows;
+    const rows = (await h.send('/deliveries', { waitMs: 0 })).data.deliveries;
+    assert.equal(rows.length, 4);
     h.append(fault === 'wrong digest' ? rows.map(row => ({ ...row, digest: '0'.repeat(64) })) : rows, { durable: true });
     if (fault === 'sibling branch') h.siblingBranch();
     if (fault === 'changed scope') h.deactivate();
     if (fault === 'changed session') h.changeSession();
     if (fault === 'changed launch') h.changeLaunch();
+    const { summary, ...receipt } = rows[0];
+    const ack = await h.send('/ack', receipt);
     if (fault.startsWith('changed')) {
-      await until(() => h.bridge.status().prepared === false);
+      assert.equal(ack.status, 409);
+      assert.equal(h.bridge.status().prepared, false);
       assert.equal(h.store.listRoots()[0].closed, true);
     } else {
-      const previousPolls = extension.polls.length;
-      await until(() => extension.polls.length >= previousPolls + 2);
-      assert.deepEqual(h.store.listRoots()[0].deliveries.map(row => row.state), ['inflight', 'inflight', 'inflight', 'inflight', 'pending']);
-      assert.ok(extension.polls.slice(previousPolls).every(batch => batch.length === 0));
+      assert.equal(ack.data.state, 'unknown');
+      const next = (await h.send('/deliveries', { waitMs: 0 })).data.deliveries;
+      assert.equal(next.length, 1);
+      assert.ok(rows.every(row => row.deliveryId !== next[0].deliveryId));
+      assert.deepEqual(h.store.listRoots()[0].deliveries.map(row => row.state),
+        ['delivery_unknown', 'delivery_unknown', 'delivery_unknown', 'delivery_unknown', 'inflight']);
+      assert.deepEqual((await h.send('/deliveries', { waitMs: 0 })).data.deliveries, []);
     }
     assert.equal(h.ackCalls, 0);
     assert.equal(h.store.listRoots()[0].deliveries.some(row => row.state === 'recorded'), false);
-    assert.equal(extension.messages.length, 4);
-    assert.equal(new Set(extension.rows.map(row => row.deliveryId)).size, 4);
   });
 }

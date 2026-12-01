@@ -1,11 +1,15 @@
 import { createSubagentService } from './service.js';
 import { createSubagentParent } from './parent.js';
 import { messageText } from './result.js';
+import { taskCreationSettled } from '../worktree-task-scope.js';
 import { isSubagentRequestId } from '../runtime-subagent-reservation.js';
 
 const fail = code => { throw Object.assign(Error('Native task execution unavailable.'), {code}); };
 const sameOwner = (a,b) => a && b && Object.keys(a).length === Object.keys(b).length
   && Object.keys(a).every(key=>a[key]===b[key]);
+// sessionId is bound during startup; runtimeId and its generation survive
+// that transition and still distinguish every replacement launch.
+const sameLaunch = (a,b) => a && b && Object.keys(a).every(key=>key==='sessionId'||a[key]===b[key]);
 const reads = new Set(['read','ls','find','grep']);
 const workspaceKeys = ['projectId','repoId','workspaceId','workspaceEpoch','cwd','root','branch'];
 const workspaceIdentity = value => Object.fromEntries(workspaceKeys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
@@ -13,7 +17,8 @@ const workspaceIdentity = value => Object.fromEntries(workspaceKeys.filter(key =
 // Relations and task callbacks only: Registry and Runtime retain all process,
 // native-session and workspace authority. No process/SDK/session pool lives here.
 export function createNativeSubagents({ store, getRegistry, prepareWorkspace, getLease = () => null, publish = () => {}, stopConversations = () => Promise.resolve([]) } = {}) {
-  const parents = new Map(), children = new Map(), waiters = new Set(), receipts = new Map();
+  const parents = new Map(), children = new Map(), byConversation = new Map();
+  const waiters = new Map(), receipts = new WeakSet();
   let disposed = false;
   const registry = () => { const value=getRegistry(); if(!value) fail('registry_unavailable'); return value; };
   const parent = scope => {const record=parents.get(scope);if(disposed||!record||record.valid()!==true)fail('stale_parent_scope');return record;};
@@ -30,14 +35,14 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     if(signal?.aborted) return Promise.reject(Object.assign(Error('stale_parent_scope'),{code:'stale_parent_scope'}));
     const now=ready(record);if(now)return Promise.resolve(now);
     return new Promise((resolve,reject)=>{
-      const finish=(error,value)=>{clearTimeout(timer);waiters.delete(check);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
+      const finish=(error,value)=>{clearTimeout(timer);if (waiters.get(record) === check) waiters.delete(record);signal?.removeEventListener('abort',abort);error?reject(error):resolve(value);};
       const abort=()=>finish(Object.assign(Error('stale_parent_scope'),{code:'stale_parent_scope'}));
       const check=()=>{
         if(record.stopRequested||record.failed) return finish(Object.assign(Error('child_runtime_failed'),{code:'child_runtime_failed'}));
         const value=ready(record);if(value)finish(null,value);
       };
       const timer=setTimeout(()=>finish(Object.assign(Error('child_readiness_unconfirmed'),{code:'child_readiness_unconfirmed'})),30000);
-      waiters.add(check);signal?.addEventListener('abort',abort,{once:true});check();
+      waiters.set(record,check);signal?.addEventListener('abort',abort,{once:true});check();
     });
   }
   async function releaseWorkspace(record) {
@@ -62,19 +67,25 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     const record = child(task);
     if (record.stopping) return record.stopping;
     record.stopRequested = true;
-    for (const wake of [...waiters]) wake();
+    clearImmediate(record.progressFlush);
+    record.progressFlush = null;
+    record.tools.clear(); record.waitingTools.clear();
+    waiters.get(record)?.();
     record.stopping = (async () => {
-      const owner = registry().getOwner(record.conversationId);
-      if (owner) {
-        if (record.owner && !sameOwner(record.owner, owner)) fail('child_owner_changed');
-        await registry().close(owner);
-      } else {
-        // Registry retains a live owner on unknown cleanup. A dormant durable
-        // reservation is proof that this child has no unconfirmed process.
-        const reservation = registry().findByRequestId(task.taskId);
-        if (reservation?.conversationId !== record.conversationId) fail('child_unavailable');
+      if (!record.closed) {
+        if (!registry().getOwner(record.conversationId)) await record.launch?.catch(() => {});
+        const owner = registry().getOwner(record.conversationId);
+        if (owner) {
+          if (!sameLaunch(record.launchOwner, owner) || record.owner && !sameOwner(record.owner, owner)) fail('child_owner_changed');
+          await registry().close(owner);
+        } else {
+          // An unknown Registry cleanup retains the owner. An exact dormant
+          // reservation confirms there is no process left for this task.
+          const reservation = registry().findByRequestId(task.taskId);
+          if (reservation?.conversationId !== record.conversationId) fail('child_unavailable');
+        }
+        record.closed = true;
       }
-      record.closed = true;
       await releaseWorkspace(record);
       return {confirmed:true,cleanup:'confirmed'};
     })().finally(() => { record.stopping = null; });
@@ -110,7 +121,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
         return workspaceIdentity(workspace);
       } catch(error) {
         prepared.preparing=false;
-        prepared.preparationUnknown=error?.code==='partial_creation';
+        prepared.preparationUnknown=error?.code==='partial_creation' && !taskCreationSettled(error);
         // The service drains this preparation before requesting cleanup. Never
         // discard the error's owner or release unknown resources in a catch.
         throw error;
@@ -121,11 +132,24 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       const record=children.get(args.requestId);if(!record)fail('task_not_found');parent(record.scope);
       const reservation=await registry().reserveInternal(args);
       record.conversationId=reservation.conversationId;
+      if (children.get(record.taskId) === record) byConversation.set(record.conversationId,record);
       return reservation;
     },
-    launchChild:args=>{const record=children.get(args.requestId);if(!record)fail('task_not_found');parent(record.scope);return registry().launchReserved(args);},
+    launchChild:args=>{
+      const record=children.get(args.requestId);if(!record)fail('task_not_found');parent(record.scope);
+      if (registry().getOwner(record.conversationId)) fail('child_owner_changed');
+      record.launchStarted = true;
+      const launch = registry().launchReserved(args);
+      record.launch = launch;
+      return launch.then(result => {
+        record.launchOwner ||= result.owner || registry().getOwner(record.conversationId);
+        if (!sameLaunch(record.launchOwner, result.owner || registry().getOwner(record.conversationId))) fail('child_owner_changed');
+        return result;
+      }).finally(() => { record.launch = null; });
+    },
     configureChild:async(scope,task,_handle,{signal})=>{
       const record=child(task), target=await awaitReady(record,signal);parent(scope);
+      if (!sameLaunch(record.launchOwner,target.owner)) fail('child_owner_changed');
       record.owner=target.owner;
       const isCurrent=()=>{try{return !record.stopRequested&&parent(scope).valid()===true&&sameOwner(target.owner,registry().getOwner(record.conversationId));}catch{return false;}};
       const selection=await target.adapter.configureTaskSelection(task.requestedModel,{isCurrent});parent(scope);
@@ -133,11 +157,28 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     },
     promptChild:async(scope,task)=>{
       const record=child(task), target=adapter(record);parent(scope);
+      if (!sameOwner(record.owner, target.owner)) fail('child_owner_changed');
       record.prompted=true;record.startedAt=performance.now();
       await registry().command(target.owner,{type:'prompt',message:task.task});parent(scope);
     },
     stopChild,
-    verifyDelivery:(scope,delivery,receipt)=>({state:receipts.get(scope)?.get(delivery.deliveryId)===JSON.stringify(receipt)?'recorded':'unknown'}),
+    canCleanupResources(task) {
+      const record = children.get(task.taskId);
+      if (!record || record.preparing || record.conversationId !== task.childConversationId) return false;
+      if (!record.conversationId || record.closed) return true;
+      try {
+        const owner = registry().getOwner(record.conversationId);
+        return owner ? sameLaunch(record.launchOwner, owner) && (!record.owner || sameOwner(record.owner, owner))
+          : registry().findByRequestId(task.taskId)?.conversationId === record.conversationId;
+      } catch { return false; }
+    },
+    verifyDelivery:(_scope,_delivery,receipt)=>({state:receipts.has(receipt)?'recorded':'unknown'}),
+    onCleanupConfirmed(task) {
+      const record = children.get(task.taskId);
+      if (!record?.released) return;
+      children.delete(task.taskId);
+      if (byConversation.get(record.conversationId) === record) byConversation.delete(record.conversationId);
+    },
     publish,
   });
   async function settleChild(record,event) {
@@ -182,7 +223,7 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
       catch { /* Revoked parent/storage never grants a new execution state. */ }
     }
   }
-  function observeProgress(record,event,native) {
+  function observeProgress(record,native) {
     if (!record.prompted || record.stopRequested) return;
     if (!['agent_start','turn_start','tool_execution_start','tool_execution_end','agent_settled'].includes(native?.type)) return;
     const facts=record.progress;
@@ -196,25 +237,39 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     const currentTool=[...record.tools.values()].at(-1);
     if (currentTool) facts.currentTool=currentTool; else delete facts.currentTool;
     facts.durationMs=Math.max(facts.durationMs || 0,Math.floor(performance.now()-record.startedAt));
-    try {service.recordProgress(record.scope,record.taskId,facts);}catch{ /* Revoked scope/storage is not authority to invent progress. */ }
+    // RPC commonly emits several progress frames in one read. Persist their
+    // latest cumulative facts once, keeping lifecycle transitions synchronous.
+    if (native.type === 'agent_settled') flushProgress(record);
+    else record.progressFlush ||= setImmediate(() => flushProgress(record));
+  }
+  function flushProgress(record) {
+    clearImmediate(record.progressFlush);
+    record.progressFlush = null;
+    if (record.stopRequested) return;
+    try { service.recordProgress(record.scope, record.taskId, record.progress); }
+    catch { /* Revoked scope or storage never authorizes invented progress. */ }
   }
   function observe(event) {
     const id=event.owner?.conversationId||event.conversationId;
-    const record=[...children.values()].find(item=>item.conversationId===id);
-    const owner=record&&registry().getOwner(id);
+    const record=byConversation.get(id);
+    if (!record) return;
+    const owner=registry().getOwner(id);
+    if (record.launchStarted && !record.launchOwner && event.type === 'runtime_state' && sameOwner(event.owner,owner)) {
+      record.launchOwner = owner;
+    }
     // A conversation ID is not execution authority: delayed callbacks from a
     // retired runtime must not settle or stop its replacement owner.
     const current=record&&event.type==='runtime_event'&&sameOwner(event.owner,owner)
-      &&(!record.owner||sameOwner(record.owner,owner));
+      &&sameLaunch(record.launchOwner,owner)&&(!record.owner||sameOwner(record.owner,owner));
     const native=current?event.event:null;
     if(native?.type==='bridge_status'&&['error','exited'].includes(native.state)&&!record.stopRequested)record.failed=true;
-    for(const wake of [...waiters])wake();
+    waiters.get(record)?.();
     if(!current || record.stopRequested || !Number.isSafeInteger(event.eventSequence)
       || event.eventSequence<=record.lastSequence) return;
     try {parent(record.scope);} catch {return;}
     record.lastSequence=event.eventSequence;
     observeWaiting(record,native);
-    observeProgress(record,event,native);
+    observeProgress(record,native);
     if(native?.type==='agent_start') {try{service.markRunning(record.scope,record.taskId);}catch{ /* Revoked parent. */ }}
     if(native?.type==='agent_settled')void settleChild(record,native);
     if(native?.type==='bridge_status'&&['error','exited'].includes(native.state)&&!record.settling&&!record.stopRequested) {
@@ -235,13 +290,15 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     fail('stale_parent_scope');
   }
   const engine={service,observe,stopConversations,
-    canCancelTask(task) {
-      try {
-        const scope=scopeForAnchor(task?.parentAnchor);
-        return service.status(scope,{taskIds:[task.taskId]}).tasks.some(value=>value.taskId===task.taskId&&value.canCancel===true);
-      } catch { return false; }
-    },
-    async cancelFromUi(parentAnchor,taskIds) {
+    canCancelTask(task) { return service.canStopFromUi(task); },
+    async cancelFromUi(parentAnchor,taskIds,selected) {
+      if (selected?.length && selected.every(task => ['completed','failed','cancelled','interrupted'].includes(task.state))) {
+        if (selected.length !== taskIds.length || selected.some(task => !sameOwner(task.parentAnchor, parentAnchor)
+          || !taskIds.includes(task.taskId))) fail('stale_parent_scope');
+        // The HTTP route freshly verifies each native anchor. Retry uses the
+        // original in-memory cleanup owner only, even when delivery is revoked.
+        return Promise.all(selected.map(task => service.retryCleanupFromUi(task)));
+      }
       // The GUI route proves the persisted parent branch first. Resolve only
       // against private live scopes; a native session ID alone is never enough.
       return service.cancel(scopeForAnchor(parentAnchor),{taskIds});
@@ -250,7 +307,8 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     invalidateParent(scope, info = {}) {
       try{service.freeze(scope);}catch{ /* Memory authority was already revoked by the RPC parent. */ }
       try { void Promise.resolve(stopConversations(scope.parentAnchor)).catch(()=>{}); } catch { /* An unanchored parent has no followups. */ }
-      if (info.reason !== 'parent_stopped') void service.stopScope(scope).catch(()=>{});
+      parents.delete(scope);
+      if (info.reason !== 'parent_stopped') return service.stopScope(scope);
     },
     createParent(options) {return createSubagentParent({...options,engine});},
     async dispatch(scope,command,options) {
@@ -264,12 +322,11 @@ export function createNativeSubagents({ store, getRegistry, prepareWorkspace, ge
     async confirmReceipt(scope,receipt) {
       parent(scope);
       if(!receipt?.proof?.sourceIdentity||!receipt.proof.entryId||receipt.nativeSessionId!==scope.nativeSessionId)fail('delivery_unproven');
-      let approvals=receipts.get(scope);if(!approvals){approvals=new Map();receipts.set(scope,approvals);}
-      approvals.set(receipt.deliveryId,JSON.stringify(receipt));
-      try{return await service.confirmDelivery(scope,receipt);}finally{approvals.delete(receipt.deliveryId);}
+      receipts.add(receipt);
+      try{return await service.confirmDelivery(scope,receipt);}finally{receipts.delete(receipt);}
     },
     resolveExecutionProfile:args=>isSubagentRequestId(args.requestId)?service.resolveExecutionProfile(args):null,
-    async dispose() {if(disposed)return;await service.dispose();disposed=true;parents.clear();receipts.clear();},
+    async dispose() {if(disposed)return;await service.dispose();disposed=true;parents.clear();},
   };
   return Object.freeze(engine);
 }

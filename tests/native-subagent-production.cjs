@@ -298,12 +298,14 @@ test('runtime progress derives from current owner builtin events without project
   await until(()=>getTask(f,id).state==='running');const task=getTask(f,id);
   f.emitChild(task,{type:'turn_start'});
   const frame=f.emitChild(task,{type:'tool_execution_start',toolCallId:'read-a',toolName:'read',args:{path:'private-fixture-value'}});
+  await until(()=>getTask(f,id).progress?.currentTool==='read');
   assert.equal(getTask(f,id).progress.currentTool,'read');assert.equal(getTask(f,id).progress.toolCount,1);
   assert.equal(getTask(f,id).progress.turnCount,1);assert.ok(getTask(f,id).progress.durationMs>=0);
   f.engine.observe(frame);assert.equal(getTask(f,id).progress.toolCount,1);
   f.emitChild(task,{type:'tool_execution_start',toolCallId:'unknown',toolName:'extension-fixture-private'});
   assert.equal(getTask(f,id).progress.toolCount,1);
   f.emitChild(task,{type:'tool_execution_end',toolCallId:'read-a',result:{secret:'private-fixture-value'}});
+  await until(()=>getTask(f,id).progress?.currentTool===undefined);
   assert.equal(getTask(f,id).progress.currentTool,undefined);
   assert.ok(!JSON.stringify(f.frames.filter(event=>event.type==='subagent_task')).includes('private-fixture-value'));
 });
@@ -381,6 +383,43 @@ test('unknown Registry cleanup retains the task lease until explicit confirmed r
   assert.equal(result.tasks[0].state,'cancelling');assert.equal(getTask(f,task.taskId).cleanup,'unknown');assert.deepEqual(f.releases,[]);
   f.allowClose();await f.engine.cancelFromUi(task.parentAnchor,[task.taskId]);
   assert.equal(getTask(f,task.taskId).state,'cancelled');assert.deepEqual(f.releases,[task.taskId]);
+});
+
+test('terminal cleanup retries the exact original owner after parent Stop and keeps the original result', async t => {
+  const f = await fixture(t, { closeFails: true });
+  const [{ taskId }] = (await f.parent.spawn([input('terminal-cleanup')])).tasks;
+  await until(() => getTask(f, taskId).state === 'running');
+  await f.finish(getTask(f, taskId));
+  await until(() => getTask(f, taskId).state === 'completed');
+  const task = getTask(f, taskId);
+  assert.equal(task.cleanup, 'unknown');
+  assert.equal(f.engine.canCancelTask(task), true);
+  await f.parent.parent.stop(async () => ({ ok: true }));
+  assert.equal(f.store.listRoots()[0].closed, true);
+  assert.equal(f.engine.canCancelTask(task), true);
+  const getOwner = f.registry.getOwner, close = f.registry.close;
+  let calls = 0;
+  f.registry.close = owner => { calls++; return close(owner); };
+  f.registry.getOwner = id => {
+    const owner = getOwner(id);
+    return id === task.childConversationId ? { ...owner, runtimeGeneration: 'replacement' } : owner;
+  };
+  try {
+    assert.equal(f.engine.canCancelTask(task), false);
+    await assert.rejects(f.engine.cancelFromUi(task.parentAnchor, [taskId], [task]), { code: 'stale_parent_scope' });
+    assert.equal(calls, 0);
+    assert.deepEqual(f.releases, []);
+  } finally { f.registry.getOwner = getOwner; }
+  f.allowClose();
+  await Promise.all(Array.from({ length: 2 }, () => f.engine.cancelFromUi(task.parentAnchor, [taskId], [task])));
+  const cleaned = getTask(f, taskId);
+  assert.equal(calls, 1);
+  assert.equal(cleaned.state, 'completed');
+  assert.deepEqual(cleaned.result, task.result);
+  assert.equal(cleaned.cleanup, 'confirmed');
+  assert.equal(f.engine.canCancelTask(task), false);
+  assert.deepEqual(f.releases, [taskId]);
+  assert.equal(f.store.listRoots()[0].deliveries[0].state, 'disposed');
 });
 
 test('unknown assistant semantics and unavailable model never become successful tasks or silent fallbacks',async t=>{

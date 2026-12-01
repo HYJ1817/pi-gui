@@ -7,6 +7,8 @@ const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-
 const text = (value, max) => typeof value === 'string' ? value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, max) : '';
 export const NATIVE_TASK_STATES = Object.freeze({ queued: '排队中', preparing: '准备中', starting: '启动中', running: '运行中', waiting: '等待中', cancelling: '取消中', completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断', unknown: '状态未知' });
 const terminal = new Set(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']);
+export const needsNativeTaskCleanup = task => task.state !== 'unknown' && terminal.has(task.state)
+  && ['pending', 'unknown'].includes(task.cleanup);
 const model = value => object(value) && text(value.provider, 128) && text(value.modelId, 512)
   ? { provider: text(value.provider, 128), modelId: text(value.modelId, 512) } : null;
 
@@ -41,7 +43,7 @@ export function projectNativeTask(value) {
     waitReason: ['resource', 'workspace', 'approval'].includes(value.waitReason) ? value.waitReason : null,
     recoveryRequired: value.recoveryRequired === true,
     canCancel: state !== 'unknown' && state !== 'cancelling'
-      && (!terminal.has(state) || ['unknown', 'pending'].includes(value.cleanup)) && capability('canCancel', 'cancel'),
+      && (!terminal.has(state) || needsNativeTaskCleanup({ state, cleanup: value.cleanup })) && capability('canCancel', 'cancel'),
     canViewDetails: capability('canViewDetails', 'details'), progress,
   };
 }
@@ -49,36 +51,72 @@ export function projectNativeTask(value) {
 /** A per-parent revision reducer. Snapshots merge; they never erase newer live facts. */
 export function createSubagentTaskStore() {
   const parents = new Map(), bindings = new Map(), listeners = new Set();
-  const notify = key => { for (const fn of listeners) fn(key); };
+  const notify = (key, tasks) => { for (const fn of listeners) fn(key, tasks); };
+  function prune() {
+    // Mounted views pin their snapshots. Older parents can reload history from
+    // the server and do not retain their full task inventory for the app lifetime.
+    let inactive = [...parents.values()].filter(record => !record.users).length;
+    for (const [key, record] of parents) {
+      if (inactive <= 12) break;
+      if (record.users) continue;
+      parents.delete(key);
+      for (const id of record.tasks.keys()) if (bindings.get(id)?.key === key) bindings.delete(id);
+      inactive--;
+    }
+  }
   function get(parent) {
     const key = subagentParentKey(parent);
     if (!key) return null;
-    if (!parents.has(key)) parents.set(key, { parent: subagentParent(parent), tasks: new Map(), loaded: false, cursor: null, pending: false, error: '' });
-    return parents.get(key);
+    let record = parents.get(key);
+    if (!record) record = { tasks: new Map(), events: new Map(), eventSequence: 0,
+      loaded: false, cursor: null, pending: false, error: '', users: 0, open: true };
+    else parents.delete(key);
+    parents.set(key, record);
+    prune();
+    return record;
   }
-  function merge(parent, values) {
+  function merge(parent, values, { snapshotAfter, live = false } = {}) {
     const record = get(parent), key = subagentParentKey(parent);
     if (!record || !Array.isArray(values)) return false;
-    let changed = false;
+    const changed = [];
     for (const value of values) {
-      const task = projectNativeTask(value);
+      let task = projectNativeTask(value);
       if (!task) continue;
       const binding = bindings.get(task.taskId);
       if (binding && (binding.key !== key || binding.rootJobId !== task.rootJobId)) continue;
       const prior = record.tasks.get(task.taskId);
-      if (prior && prior.revision >= task.revision) continue;
+      if (prior && prior.revision > task.revision) continue;
+      if (live) record.events.set(task.taskId, ++record.eventSequence);
+      if (prior && prior.revision >= task.revision) {
+        // Authority and the read-only recovery projection can change without
+        // a ledger write. Only a snapshot begun after this task's last live
+        // observation may restore an action or project a recovery state.
+        const fresh = (record.events.get(task.taskId) || 0) <= snapshotAfter;
+        const recovery = fresh && (prior.recoveryRequired || task.recoveryRequired);
+        if (prior.cleanup !== task.cleanup || prior.state !== task.state && !recovery
+          || !fresh && (!prior.canCancel || task.canCancel)) continue;
+        const state = recovery ? task.state : prior.state;
+        const recoveryRequired = recovery ? task.recoveryRequired : prior.recoveryRequired;
+        if (prior.canCancel === task.canCancel && prior.state === state && prior.recoveryRequired === recoveryRequired) continue;
+        task = { ...prior, state, recoveryRequired, canCancel: task.canCancel };
+      }
       bindings.set(task.taskId, { key, rootJobId: task.rootJobId });
-      record.tasks.set(task.taskId, task); changed = true;
+      record.tasks.set(task.taskId, task); changed.push(task);
     }
-    if (changed) notify(key);
-    return changed;
+    if (changed.length) notify(key, changed);
+    return changed.length > 0;
   }
-  return { get, merge, notify: parent => notify(subagentParentKey(parent)),
+  return { get, merge, peek: parent => parents.get(subagentParentKey(parent)), notify: parent => notify(subagentParentKey(parent)),
+    retain(parent) {
+      const record = get(parent);
+      record.users++;
+      return () => { record.users--; prune(); };
+    },
     observe(event) {
       if (event?.type !== 'subagent_task' || event.version !== 1 || event.origin !== 'app_owned'
           || !subagentParent(event.parent) || event.taskId !== event.task?.taskId || event.rootJobId !== event.task?.rootJobId
           || event.revision !== event.task?.revision) return false;
-      return merge(event.parent, [event.task]);
+      return merge(event.parent, [event.task], { live: true });
     },
     subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); },
   };

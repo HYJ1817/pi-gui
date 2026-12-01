@@ -348,7 +348,7 @@ export function createRpcBridge({
       return result;
     } catch {
       safeLog(`bridge.subagent_${method}_failed`, { bridgeRun });
-      return null;
+      return method === 'sessionChanged' ? false : null;
     }
   }
   function disposeSubagentLaunch() {
@@ -759,8 +759,10 @@ export function createRpcBridge({
     const mutation = sessionMutation(wireCommand.type);
     const wire = mutation ? { ...wireCommand, id: nextRequestId++ } : wireCommand;
     const line = JSON.stringify(wire) + '\n'; // Encoding may fail before any send.
+    if ((mutation || wire.type === 'navigate_tree') && notifySubagentLaunch('sessionChanged') === false) {
+      throw Object.assign(Error('子任务结果通道撤销未获确认，请重试。'), { code: 'subagent_stop_fence_unconfirmed' });
+    }
     if (mutation) providerSessionEpoch++;
-    if (mutation || wire.type === 'navigate_tree') notifySubagentLaunch('sessionChanged');
     if (['prompt', 'steer', 'follow_up'].includes(wire.type)) {
       htmlLaunch?.resume();
       subagentLaunch?.resume?.();
@@ -810,6 +812,11 @@ export function createRpcBridge({
       let line;
       try { line = JSON.stringify({ ...cmd, id }) + '\n'; }
       catch { resolve(notSent()); return; }
+      const changesSession = sessionMutation(cmd.type);
+      if ((changesSession || cmd.type === 'navigate_tree') && notifySubagentLaunch('sessionChanged') === false) {
+        resolve(notSent());
+        return;
+      }
       // Internal request identity is captured before the write, so even a synchronous
       // fake Pi reply cannot be mistaken for a different Stop generation.
       if (typeof onId === 'function') onId(id);
@@ -822,9 +829,7 @@ export function createRpcBridge({
       }, timeoutMs);
       // timer.unref() 让一个挂起的请求不会拖住进程退出
       if (typeof timer.unref === 'function') timer.unref();
-      const changesSession = sessionMutation(cmd.type);
       pending.set(id, { resolve, timer, command: cmd.type, strictCommand: strict ? cmd.type : null });
-      if (changesSession || cmd.type === 'navigate_tree') notifySubagentLaunch('sessionChanged');
       if (changesSession) {
         providerSessionEpoch++;
         // A timeout or a partial pipe write is not evidence that Pi did not

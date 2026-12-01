@@ -58,6 +58,23 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('event external origin rejected', () => assert.equal(store.observe({ ...frame(task(2)), origin: 'external' }), false));
   check('task cannot migrate to another parent', () => assert.equal(store.observe(frame(task(1, { revision: 9 }), other)), false));
   check('task cannot migrate to another root', () => assert.equal(store.observe(frame(task(1, { revision: 9, rootJobId: id(200) }))), false));
+  const cleanupProjection = { ...task(3, { state: 'completed', cleanup: 'unknown' }), canCancel: true };
+  store.observe(frame(cleanupProjection));
+  const beforeRevoked = store.get(parent).eventSequence;
+  store.observe(frame({ ...cleanupProjection, canCancel: false }));
+  check('an old snapshot cannot restore a revoked action at the same revision', () => {
+    assert.equal(store.merge(parent, [cleanupProjection], { snapshotAfter: beforeRevoked }), false);
+  });
+  check('a fresh snapshot can restore a proved cleanup capability at the same revision', () => {
+    assert.equal(store.merge(parent, [cleanupProjection], { snapshotAfter: store.get(parent).eventSequence }), true);
+    assert.equal(store.get(parent).tasks.get(id(3)).canCancel, true);
+  });
+  store.observe(frame({ ...task(4), canCancel: false }));
+  check('a fresh reconnect snapshot can report read-only recovery at the same revision', () => {
+    const recovered = { ...task(4), state: 'interrupted', recoveryRequired: true, canCancel: false };
+    assert.equal(store.merge(parent, [recovered], { snapshotAfter: store.get(parent).eventSequence }), true);
+    assert.equal(store.get(parent).tasks.get(id(4)).state, 'interrupted');
+  });
   check('tool receipt is not an authoritative task', () => assert.equal(nativeTaskActivity({ name: 'gui_subagent_spawn', details: task() }), null));
   check('third-party details cannot masquerade as native', () => assert.equal(renderEntry({ ...makeEntry({ toolName: 'subagent', toolCallId: 'external' }), details: { tasks: [task()] } }).querySelector('.native-subagent-cancel'), null));
   check('requested model not misrepresented as actual', () => assert.match(nativeTaskActivity({ nativeTask: task(2, { actualModel: null }) }).summary, /请求模型 test\/requested/));
@@ -107,11 +124,31 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('switch parent only shows own task', () => assert.match(host.textContent, /核对任务 80/));
   ui.setParent(parent); resolveQuery({ ok: false, code: 'unavailable' }); await tick();
   check('fetch failure retains previous tasks', () => assert.equal(host.querySelectorAll('.tl-native-subagent').length, 60));
+  check('switching away and back rebuilds rows with their prior disclosure', () => {
+    const restored = host.querySelector('.tl-native-subagent');
+    assert.notEqual(restored, first);
+    assert.equal(restored.querySelector('.tl-toggle').getAttribute('aria-expanded'), 'true');
+  });
   check('fetch failure has persistent retry explanation', () => assert.match(host.querySelector('.native-subagent-notice').textContent, /读取失败/));
   check('cancel failure notice precedes long task disclosure', () => assert.equal(first.querySelector('.native-subagent-error').nextElementSibling, first.querySelector('.tl-more')));
   uiStore.observe(frame({ ...task(2, { revision: 2 }), name: '<img src=x onerror="evil()">', result: { summary: '<script>evil()</script>', truncated: true } }));
   check('hostile task name remains inert', () => assert.equal(host.querySelector('img,script'), null));
   check('hostile task remains text', () => assert.match(host.textContent, /<img/));
+  const cleanup = { ...task(2, { revision: 3, state: 'completed', cleanup: 'unknown',
+    result: { summary: '已完成的结果', truncated: false } }), canCancel: true };
+  uiStore.observe(frame(cleanup));
+  const cleanupRow = host.querySelectorAll('.tl-native-subagent')[1];
+  const cleanupAction = cleanupRow.querySelector('.native-subagent-cancel');
+  check('terminal task exposes cleanup using the existing button', () => assert.equal(cleanupAction.textContent, '重试清理'));
+  cleanupAction.focus(); cleanupAction.click();
+  resolveCancel({ version: 1, tasks: [{ ...cleanup, revision: 4, cleanup: 'confirmed', canCancel: false }] }); await tick();
+  check('confirmed cleanup preserves terminal status and result', () => {
+    assert.equal(cleanupRow.querySelector('.tl-status').textContent, '已完成');
+    assert.match(cleanupRow.textContent, /已完成的结果/);
+    assert.equal(cleanupAction.getAttribute('aria-disabled'), 'true');
+  });
+  cleanupAction.blur();
+  check('confirmed cleanup action hides after focus leaves', () => assert.equal(cleanupAction.hidden, true));
   ui.dispose(); check('dispose detaches native view', () => assert.equal(host.childElementCount, 0));
   const badBlock = renderSubagentHistoryBlock({ id: 'b', kind: 'assistant', text: '<img src=x onerror="evil()"> [bad](javascript:evil())' });
   check('child Markdown uses safe renderer', () => assert.equal(badBlock.querySelector('img,script,[href^="javascript:"]'), null));

@@ -35,13 +35,23 @@ function createHarness(options = {}) {
     resolveActivePath,
   });
   const root = mkdtempSync(path.join(os.tmpdir(), 'native-subagent-bridge-'));
+  const claimed = new Map();
   const bridge = createSubagentBridge({
     launch: options.launch || { identityKey: () => 'fixture-launch-1' },
     supported: Object.hasOwn(options, 'supported') ? options.supported : true,
     probeSource: options.probeSource,
     authority,
     dispatch: options.dispatch || (async (_scope, request) => ({ ok: true, tool: request.tool, taskIds: [] })),
-    getDeliveries: async (_scope, { limit } = {}) => { lastDeliveryLimit = limit; return (options.deliveries || []).slice(0, limit || 4); },
+    getDeliveries: async (_scope, { limit } = {}) => {
+      lastDeliveryLimit = limit;
+      const rows = (options.deliveries || []).filter(row => !claimed.has(row.deliveryId)).slice(0, limit || 4);
+      for (const row of rows) claimed.set(row.deliveryId, row);
+      return rows;
+    },
+    deliveryReceipt(_scope, receipt) {
+      const row = claimed.get(receipt.deliveryId);
+      return row && row.digest === receipt.digest && row.contentDigest === receipt.contentDigest ? 'inflight' : null;
+    },
     onInvalidate: options.onInvalidate,
     ack: async (_scope, receipt) => {
       sent.push(receipt);
@@ -69,8 +79,8 @@ function createHarness(options = {}) {
 function writeSourceFixture(root, { supported = true } = {}) {
   const sources = {
     'dist/core/extensions/types.d.ts': [
-      'registerTool<', 'sendMessage<T = unknown>', 'deliverAs?: "steer" | "followUp" | "nextTurn"', 'isIdle(): boolean',
-      'session_start', 'session_shutdown', 'agent_settled', 'before_agent_start',
+      'registerTool<', 'sendMessage<T = unknown>', 'deliverAs?: "steer" | "followUp" | "nextTurn"', 'isIdle(): boolean', 'abort(): void',
+      'session_start', 'session_shutdown', 'agent_settled', 'before_agent_start', 'session_before_compact',
     ].join('\n'),
     'dist/core/extensions/runner.js': 'this.runtime.sendMessage = actions.sendMessage',
     'dist/core/extensions/loader.js': 'registerTool',
@@ -207,6 +217,29 @@ test('invalidation aborts an uncooperative callback and synchronously notifies t
   assert.deepEqual(notification, { scope: h.scope, reason: 'parent_stopped', alreadyRevoked: true });
   assert.equal((await request).data.code, 'cancelled');
   assert.equal((await post(address, token, '/hello', { sessionId: 'native-A' })).status, 403);
+});
+
+test('failed marker deletion revokes HTTP and is retried before authorizing another scope', async t => {
+  const fs = require('node:fs');
+  const h = createHarness();
+  t.after(h.cleanup);
+  const { spec, address, token } = await h.prepare();
+  const marker = spec.env.PI_GUI_SUBAGENT_FENCE;
+  assert.equal((await post(address, token, '/hello', { sessionId: 'native-A' })).data.ok, true);
+  const epoch = fs.readFileSync(marker, 'utf8');
+  const unlink = fs.unlinkSync;
+  fs.unlinkSync = file => {
+    if (file === marker) throw Object.assign(Error('fixture marker sharing violation'), { code: 'EPERM' });
+    return unlink(file);
+  };
+  try {
+    assert.equal(h.bridge.sessionChanged(), false);
+    assert.equal(fs.readFileSync(marker, 'utf8'), epoch);
+    assert.equal((await post(address, token, '/hello', { sessionId: 'native-A' })).data.ok, false);
+  } finally { fs.unlinkSync = unlink; }
+  assert.equal(h.bridge.sessionChanged(), true);
+  assert.equal((await post(address, token, '/hello', { sessionId: 'native-A' })).data.ok, true);
+  assert.notEqual(fs.readFileSync(marker, 'utf8'), epoch);
 });
 
 test('dispatch receives only opaque bound scope and closed task envelope', async t => {

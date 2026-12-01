@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { taskCreationSettled } from '../worktree-task-scope.js';
 import { TERMINAL_TASK_STATES } from './protocol.js';
 import { isSubagentRequestId, sameReservationWorkspace, validateSubagentExecutionProfile } from '../runtime-subagent-reservation.js';
 
@@ -63,6 +64,7 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
         run.lease ||= getLease(run.row.attemptId);
         if (run.lease && run.lease.release({ confirmed: true }) !== true && run.lease.status() !== 'released') fail('cleanup_pending');
         update(run, { state, cleanup: 'confirmed' }); run.finished = true;
+        if (runs.get(run.row.attemptId) === run) runs.delete(run.row.attemptId);
       } catch {
         update(run, { state: 'cleanup_pending', cleanup: 'unknown' });
       } finally { for (const wake of [...waiters]) wake(); }
@@ -114,7 +116,7 @@ export function createSubagentConversations({ journal, getRegistry, prepareWorks
       try { await registry().command(child.owner, command); }
       finally { allowedCommands.delete(command); }
     } catch (error) {
-      if (error?.code === 'partial_creation') run.preparationUnknown = true;
+      if (error?.code === 'partial_creation' && !taskCreationSettled(error)) run.preparationUnknown = true;
       if (!run.finished) await finish(run, run.cancelled ? 'cancelled' : 'failed');
     }
   }

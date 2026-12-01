@@ -8,8 +8,8 @@ const fail = code => { throw Object.assign(Error('Native task parent unavailable
 // callbacks can capture a witness or create a scope; wire JSON cannot recreate it.
 export function createSubagentParent({ launch, kind, conversationId = null, workspace = null, capture,
   isCurrent, read, readPersisted, getToolGuard, engine, supported } = {}) {
-  const scopes = new Map();
-  let active = null, disposed = false;
+  const scopes = new Map(), stopping = new Set();
+  let active = null, paused = null, disposed = false;
   function valid(scope, native = scope?.nativeSessionId) {
     const record = scopes.get(scope);
     return !disposed && record && record === active && !record.closed
@@ -39,7 +39,8 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     checked(scope);
     const value = await read(type);
     checked(scope);
-    if (!value || value.__error || type === 'get_state' && value.sessionId !== scope.nativeSessionId) fail('stale_scope');
+    if (!value || value.__error) fail('native_history_unavailable');
+    if (type === 'get_state' && value.sessionId !== scope.nativeSessionId) fail('stale_scope');
     return value;
   }
   function invalidateScope(scope, info = {}) {
@@ -48,7 +49,12 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
     record.closed = true;
     if (active === record) active = null;
     // Service freeze is synchronous and precedes every cleanup await.
-    engine.invalidateParent(scope, info);
+    scopes.delete(scope);
+    const cleanup = engine.invalidateParent(scope, info);
+    if (cleanup) {
+      stopping.add(cleanup);
+      void cleanup.finally(() => stopping.delete(cleanup)).catch(() => {});
+    }
   }
   async function anchor(scope, command) {
     const record = checked(scope);
@@ -77,6 +83,9 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
       return engine.dispatch(scope,command,{signal});
     },
     getDeliveries:(scope,options)=>engine.service.getDeliveries(scope,options),
+    deliveryReceipt:(scope,receipt)=>engine.service.deliveryReceipt(scope,receipt),
+    deliveryPermits:(scope,receipts)=>engine.service.deliveryPermits(scope,receipts),
+    reconciliationReceipts:(scope,offset,limit)=>engine.service.reconciliationReceipts(scope,offset,limit),
     ack:async(scope,receipt)=>{
       checked(scope);
       const result=await engine.confirmReceipt(scope,receipt);
@@ -87,27 +96,43 @@ export function createSubagentParent({ launch, kind, conversationId = null, work
   return Object.freeze({
     available:()=>bridge.available(),
     prepare:bridge.prepare, revision:bridge.revision, status:bridge.status,
-    invalidate(reason) { bridge.invalidate(reason); },
-    pause() { bridge.suspend('parent_stopped'); },
+    invalidate(reason) {
+      bridge.invalidate(reason);
+      if (active) invalidateScope(active.scope, { reason });
+    },
+    pause() {
+      paused ||= active;
+      const revoked = bridge.suspend('parent_stopped');
+      if (active) invalidateScope(active.scope, { reason: 'parent_stopped' });
+      if (revoked === false) fail('subagent_stop_fence_unconfirmed');
+    },
     resume:bridge.resume,
-    sessionChanged:bridge.sessionChanged,
+    sessionChanged() {
+      const revoked = bridge.sessionChanged();
+      if (active) invalidateScope(active.scope, { reason: 'session_changed' });
+      return revoked;
+    },
     async stop(stopOriginal) {
-      const record = active;
+      const record = active || paused;
+      paused = null;
       // Revoke delivery/spawn before starting either parent's or children's Stop.
-      bridge.suspend('parent_stopped');
-      if (!record) return {parent:await Promise.resolve().then(stopOriginal).then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason})),children:[],closure:null};
+      const revoked = bridge.suspend('parent_stopped');
+      const closure = revoked === false ? { code: 'subagent_stop_fence_unconfirmed' } : null;
+      if (active) invalidateScope(active.scope, { reason: 'parent_stopped' });
+      if (!record) return {parent:await Promise.resolve().then(stopOriginal).then(value=>({status:'fulfilled',value}),reason=>({status:'rejected',reason})),children:[],closure};
       let followups = Promise.resolve([]);
       try { followups = Promise.resolve(engine.stopConversations?.(record.scope.parentAnchor)); } catch { /* No anchored followups. */ }
       const [result, conversations] = await Promise.all([engine.service.stopScope(record.scope,stopOriginal),followups]);
-      return { ...result, conversations };
+      return { ...result, closure: closure || result.closure, conversations };
     },
     reconcileDelivery:bridge.reconcileDelivery,
     async dispose() {
       if (disposed) return;
       disposed = true;
-      const pending = [...scopes.keys()].map(scope=>engine.service.stopScope(scope));
+      const pending = [...scopes.keys(), ...(paused ? [paused.scope] : [])].map(scope=>engine.service.stopScope(scope));
+      paused = null;
       await bridge.dispose();
-      await Promise.allSettled(pending);
+      await Promise.allSettled([...pending, ...stopping]);
       scopes.clear(); active = null;
     },
   });

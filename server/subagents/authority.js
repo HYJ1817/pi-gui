@@ -60,20 +60,21 @@ export function createSubagentAuthority({ captureScope, validateScope, readState
       || typeof sessionFromScope === 'function' && sessionFromScope(scope) !== nativeSessionId) fail('stale_scope');
   }
 
-  async function readOnce(scope, nativeSessionId) {
+  async function readOnce(scope, nativeSessionId, reconcile) {
     current(scope, nativeSessionId);
     const state = await readState(scope);
     current(scope, nativeSessionId);
-    if (!object(state) || state.__error || state.sessionId !== nativeSessionId) fail('stale_scope');
+    if (!object(state) || state.__error) fail(reconcile ? 'native_history_unavailable' : 'stale_scope');
+    if (state.sessionId !== nativeSessionId) fail('stale_scope');
     const native = await readEntries(scope);
     current(scope, nativeSessionId);
     return snapshot(native, resolveActivePath);
   }
 
-  async function readLive(scope, nativeSessionId) {
-    const first = await readOnce(scope, nativeSessionId);
-    const second = await readOnce(scope, nativeSessionId);
-    if (!sameBranch(first, second)) fail('stale_scope');
+  async function readLive(scope, nativeSessionId, { reconcile = false } = {}) {
+    const first = await readOnce(scope, nativeSessionId, reconcile);
+    const second = await readOnce(scope, nativeSessionId, reconcile);
+    if (!sameBranch(first, second)) fail(reconcile ? 'native_history_changed' : 'stale_scope');
     return second;
   }
 
@@ -129,10 +130,10 @@ export function createSubagentAuthority({ captureScope, validateScope, readState
       || typeof readPersistedEntries !== 'function') return { state: 'unknown' };
     const { deliveryId, digest: summaryDigest, contentDigest } = receipt;
     try {
-      const live = await readLive(scope, nativeSessionId);
+      const live = await readLive(scope, nativeSessionId, { reconcile: true });
       const durable = await readDurable(scope, nativeSessionId, live, resolveActivePath);
       if (!durable) return { state: 'unknown' };
-      const finalLive = await readLive(scope, nativeSessionId);
+      const finalLive = await readLive(scope, nativeSessionId, { reconcile: true });
       if (!sameBranch(durable, finalLive)) return { state: 'unknown' };
       const match = deliveryInPath(durable.path, deliveryId, summaryDigest);
       if (!match || deliveryInPath(finalLive.path, deliveryId, summaryDigest)?.entryId !== match.entryId) return { state: 'unknown' };
@@ -145,6 +146,8 @@ export function createSubagentAuthority({ captureScope, validateScope, readState
       current(scope, nativeSessionId);
       return { state: committed === true ? 'recorded' : 'unknown' };
     } catch (error) {
+      // A changing history invalidates this proof only. A retired owner or
+      // native session still revokes the parent's authority.
       if (error?.code === 'stale_scope') throw error;
       return { state: 'unknown' };
     }

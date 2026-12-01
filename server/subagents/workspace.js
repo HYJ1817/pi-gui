@@ -73,7 +73,12 @@ export function createSubagentWorkspaceCoordinator({scheduler, getWorktrees, res
     const id = key(record.commonDir);
     let group = groups.get(id);
     if (!group?.scope.keepOpen()) {
-      group = {scope:createTaskLeaseScope(scheduler,record.commonDir,{participantsReady:() => {check(record); return true;}}), users:0};
+      group = { users: 0, scope: null };
+      const owned = group;
+      group.scope = createTaskLeaseScope(scheduler, record.commonDir, {
+        participantsReady: () => { check(record); return true; },
+        onClose: () => { if (groups.get(id) === owned && owned.users === 0) groups.delete(id); },
+      });
       groups.set(id,group);
     }
     group.users++; record.group = group;
@@ -81,14 +86,18 @@ export function createSubagentWorkspaceCoordinator({scheduler, getWorktrees, res
   function unref(record) {
     if (!record.group) return;
     const group = record.group; record.group = null;
-    if (--group.users === 0 && group.scope.closeWhenIdle()) groups.delete(key(record.commonDir));
+    if (--group.users === 0) group.scope.closeWhenIdle();
   }
   function release(record, options) {
     if (options?.confirmed !== true || record.released || record.preparing) return false;
     // confirmCleanup must detach the exact child channel first. A boolean from
     // Stop accepted, agent_settled or a timeout is not sufficient evidence.
     if (record.writer && record.writer.status() !== 'released' && !record.writer.release(true)) return false;
-    record.released = true; record.signal?.removeEventListener('abort',record.abort); unref(record); return true;
+    record.released = true;
+    record.signal?.removeEventListener('abort',record.abort);
+    if (tasks.get(record.taskId) === record) tasks.delete(record.taskId);
+    unref(record);
+    return true;
   }
   function cancel(record) {
     record.cancelled = true; record.writer?.cancel();

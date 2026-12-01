@@ -11,6 +11,9 @@ export const TERMINAL_TASK_STATES = Object.freeze([
   'completed', 'failed', 'cancelled', 'interrupted', 'unknown',
 ]);
 
+export const needsTaskStop = task => !TERMINAL_TASK_STATES.includes(task.state)
+  || ['pending', 'unknown'].includes(task.cleanup);
+
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const SAFE_CURSOR = /^[A-Za-z0-9._~-]{1,1024}$/;
 const BUILTIN_TOOLS = new Set(['read', 'ls', 'find', 'grep', 'edit', 'write', 'bash']);

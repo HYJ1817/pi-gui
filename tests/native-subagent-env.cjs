@@ -17,6 +17,7 @@ const check = (name, fn) => { fn(); checks++; console.log('  ok  ' + name); };
   check('new orchestration URL and token belong to the central scrub list', () => {
     assert.ok(INTERNAL_ENV_KEYS.includes('PI_GUI_SUBAGENT_URL'));
     assert.ok(INTERNAL_ENV_KEYS.includes('PI_GUI_SUBAGENT_TOKEN'));
+    assert.ok(INTERNAL_ENV_KEYS.includes('PI_GUI_SUBAGENT_FENCE'));
     assert.ok(Object.isFrozen(INTERNAL_ENV_KEYS));
   });
   check('provider credentials remain the existing Pi trust boundary, not a false sandbox claim', () => {

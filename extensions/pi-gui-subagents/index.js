@@ -1,4 +1,6 @@
 import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { TextDecoder } from 'node:util';
 
@@ -17,6 +19,23 @@ const object = value => value !== null && typeof value === 'object' && !Array.is
 const identifier = value => typeof value === 'string' && value.length > 0 && value.length <= 160 && !/[\x00-\x1f\x7f]/.test(value);
 const digest = value => createHash('sha256').update(value, 'utf8').digest('hex');
 const fail = code => Object.assign(Error('Native subagent bridge unavailable.'), { code });
+
+// The loopback response can reach Pi after the backend has already completed
+// Stop. Read this bounded, launch-private marker before crossing the native
+// side-effect boundary; the digest-based permit still governs which IDs qualify.
+function fenceCurrent(connection, epoch) {
+  if (typeof epoch !== 'string' || !/^[a-f0-9]{32}$/.test(epoch)
+    || typeof connection?.fenceFile !== 'string' || !path.isAbsolute(connection.fenceFile)) return false;
+  let fd;
+  try {
+    fd = fs.openSync(connection.fenceFile, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size !== 32) return false;
+    const bytes = Buffer.alloc(32);
+    return fs.readSync(fd, bytes, 0, bytes.length, 0) === bytes.length && bytes.toString('ascii') === epoch;
+  } catch { return false; }
+  finally { if (fd !== undefined) try { fs.closeSync(fd); } catch { /* Scope verification is read-only. */ } }
+}
 
 function abortable(signal, operation) {
   if (signal.aborted) return Promise.reject(fail('cancelled'));
@@ -47,7 +66,7 @@ export function subagentTransport(connection, action, body, { signal, timeoutMs 
       target = new URL(connection.url);
       if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1'
         || target.href !== target.origin + '/' || typeof connection.token !== 'string' || !connection.token
-        || !['hello', 'tool', 'deliveries', 'ack'].includes(action)) throw Error();
+        || !['hello', 'tool', 'deliveries', 'delivery-permit', 'ack'].includes(action)) throw Error();
     } catch { reject(fail('unavailable')); return; }
     if (signal?.aborted) { reject(fail('cancelled')); return; }
     const payload = Buffer.from(JSON.stringify(body));
@@ -155,18 +174,14 @@ export function installSubagentExtension(pi, connection, transport = subagentTra
   if (connection?.leaf === true) return Object.freeze({ dispose() {} });
   let state = null;
   let busy = true;
-  // Keep attempted IDs for this session even after receipt confirmation.
-  // Non-null values are receipts still eligible for durable-proof rechecks.
-  const sending = new Map();
 
   function post(s, action, body, options) {
     return transport(connection, action, { sessionId: s.sessionId, ...body }, options);
   }
   function start(ctx) {
     state?.controller.abort();
-    sending.clear();
     busy = typeof ctx.isIdle !== 'function' || ctx.isIdle() !== true;
-    state = { sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, controller: new AbortController(), hello: null, ready: false };
+    state = { sessionId: ctx.sessionManager.getSessionId(), cwd: ctx.cwd, controller: new AbortController(), hello: null, ready: false, lastBatch: new Set(), acking: null, poll: null, wakeReceipt: null };
     return state;
   }
   async function hello(s, ctx, signal = s.controller.signal) {
@@ -211,67 +226,75 @@ export function installSubagentExtension(pi, connection, transport = subagentTra
     }
   }
 
-  async function acknowledge(s, ctx, receipt) {
-    try {
-      const response = await post(s, 'ack', receipt, { signal: s.controller.signal, timeoutMs: 5_000 });
-      if (current(s, ctx) && response?.ok === true && response.state === 'recorded') {
-        sending.set(receipt.deliveryId, null);
-      }
-    } catch (error) {
-      // A recorded ACK may have lost its response, leaving no bridge claim to
-      // ACK again. Stop retrying an explicitly rejected receipt, but retain its
-      // attempted ID: this is NOT evidence that the delivery was recorded.
-      if (current(s, ctx) && error?.code === 'invalid_request') sending.set(receipt.deliveryId, null);
-      // Transport failures/unknown ACKs retain the receipt without resending.
-    }
+  async function permit(s, receipts, signal) {
+    const result = await post(s, 'delivery-permit', { receipts }, { signal, timeoutMs: 2_000 });
+    if (result?.ok !== true || signal.aborted || !Array.isArray(result.allowed)
+      || result.allowed.length > receipts.length
+      || result.allowed.some(id => !receipts.some(receipt => receipt.deliveryId === id))) throw fail('cancelled');
+    return { allowed: new Set(result.allowed), epoch: result.deliveryEpoch };
+  }
+  function acknowledge(s, receipts) {
+    if (!receipts.length || s.acking) return;
+    // Best-effort fast path for this batch. The durable server outbox owns all
+    // retry/reconciliation work, including lost responses and late followUps.
+    s.acking = Promise.allSettled(receipts.map(receipt =>
+      post(s, 'ack', receipt, { signal: s.controller.signal, timeoutMs: 5_000 })))
+      .finally(() => { s.acking = null; });
   }
 
   async function deliveryLoop(s, ctx) {
     while (current(s, ctx)) {
       try {
         await ensureHello(s, ctx);
-        let pendingAck = false;
-        for (const receipt of sending.values()) {
-          if (!current(s, ctx)) return;
-          if (!receipt) continue;
-          await acknowledge(s, ctx, receipt);
-          if (sending.get(receipt.deliveryId)) pendingAck = true;
-        }
-        if (!current(s, ctx)) return;
-        // Busy followUps may only persist on a later turn. Reuse this loop to
-        // reconcile their receipts, without a long poll blocking the next ACK.
-        const response = await post(s, 'deliveries', { waitMs: pendingAck ? 0 : MAX_LONG_POLL_MS }, {
-          signal: s.controller.signal, timeoutMs: MAX_LONG_POLL_MS + 2_000,
+        const poll = new AbortController();
+        s.poll = poll;
+        const signal = AbortSignal.any([s.controller.signal, poll.signal]);
+        const response = await post(s, 'deliveries', { waitMs: MAX_LONG_POLL_MS }, {
+          signal, timeoutMs: MAX_LONG_POLL_MS + 2_000,
         });
-        if (!current(s, ctx) || s.controller.signal.aborted) return;
+        if (!current(s, ctx)) return;
+        if (signal.aborted) continue;
         if (!Array.isArray(response.deliveries) || response.deliveries.length > 4) throw fail('unavailable');
         if (!response.deliveries.length) {
           await delay(s.controller.signal, 250);
           continue;
         }
+        const batch = new Map();
         for (const delivery of response.deliveries) {
-          if (!current(s, ctx)) return;
           if (!object(delivery) || Object.keys(delivery).some(key => !['deliveryId', 'digest', 'contentDigest', 'summary'].includes(key))
             || Object.keys(delivery).length !== 4 || !identifier(delivery.deliveryId) || !/^[a-f0-9]{64}$/.test(delivery.digest)
             || !/^[a-f0-9]{64}$/.test(delivery.contentDigest) || typeof delivery.summary !== 'string'
             || Buffer.byteLength(delivery.summary, 'utf8') > 12 * 1024 || digest(delivery.summary) !== delivery.digest
-            || sending.has(delivery.deliveryId)) continue;
+            || batch.has(delivery.deliveryId) || s.lastBatch.has(delivery.deliveryId)) continue;
           const receipt = { deliveryId: delivery.deliveryId, digest: delivery.digest, contentDigest: delivery.contentDigest };
-          sending.set(delivery.deliveryId, receipt);
-          const content = JSON.stringify({ deliveryId: delivery.deliveryId, digest: delivery.digest, summary: delivery.summary });
+          batch.set(delivery.deliveryId, { receipt, summary: delivery.summary });
+        }
+        if (!batch.size) continue;
+        const receipts = [...batch.values()].map(value => value.receipt);
+        // A response can outlive Stop even when the parent was already idle
+        // and Pi emits no settlement event for the abort.
+        const { allowed, epoch } = await permit(s, receipts, signal);
+        if (!current(s, ctx) || signal.aborted || !fenceCurrent(connection, epoch)) continue;
+        s.lastBatch = allowed;
+        for (const { receipt, summary } of batch.values()) {
+          if (!current(s, ctx) || signal.aborted) break;
+          if (!allowed.has(receipt.deliveryId)) continue;
+          if (!fenceCurrent(connection, epoch)) break;
+          const content = JSON.stringify({ deliveryId: receipt.deliveryId, digest: receipt.digest, summary });
+          const idle = !busy && ctx.isIdle?.() === true;
+          if (idle) s.wakeReceipt = { epoch, content };
+          busy = true;
           try {
-            pi.sendMessage({ customType: CUSTOM_TYPE, content, display: true }, busy
-              ? { deliverAs: 'followUp' }
-              : { triggerTurn: true });
-            // Public sendMessage returns void. The request is only queued/sent;
-            // the server must independently find it on the durable native branch.
-            busy = true;
-            await acknowledge(s, ctx, receipt);
+            pi.sendMessage({ customType: CUSTOM_TYPE, content, display: true }, idle
+              ? { triggerTurn: true }
+              : { deliverAs: 'followUp' });
           } catch {
-            // Keep this delivery in `sending`: an ambiguous send window must not
-            // enqueue it a second time during this launch.
+            // A throwing send is ambiguous and is never enqueued again.
+            if (idle) s.wakeReceipt = null;
+            busy = ctx.isIdle?.() !== true;
           }
         }
+        if (!signal.aborted) acknowledge(s, receipts.filter(receipt => allowed.has(receipt.deliveryId)));
       } catch (error) {
         if (!current(s, ctx) || s.controller.signal.aborted) return;
         s.ready = false;
@@ -291,10 +314,27 @@ export function installSubagentExtension(pi, connection, transport = subagentTra
     void helloPromise.catch(() => {});
     void deliveryLoop(s, ctx);
   });
-  pi.on('session_shutdown', () => { state?.controller.abort(); state = null; sending.clear(); busy = false; });
+  pi.on('session_shutdown', () => { state?.controller.abort(); state = null; busy = false; });
   pi.on('agent_start', () => { busy = true; });
-  pi.on('agent_settled', () => { busy = false; });
-  pi.on('before_agent_start', event => ({ systemPrompt: `${event.systemPrompt}\n\n${GUIDANCE}` }));
+  pi.on('agent_settled', event => {
+    busy = false;
+    if (state) state.wakeReceipt = null;
+    if (event?.aborted === true && state) {
+      state.ready = false;
+      state.poll?.abort();
+    }
+  });
+  pi.on('session_before_compact', (_event, ctx) => {
+    const s = state, wake = s?.wakeReceipt;
+    if (wake && (!current(s, ctx) || !fenceCurrent(connection, wake.epoch))) return { cancel: true };
+  });
+  pi.on('before_agent_start', (event, ctx) => {
+    const s = state, wake = s?.wakeReceipt;
+    if (s) s.wakeReceipt = null;
+    if (event.messageType === 'custom' && event.message?.customType === CUSTOM_TYPE
+      && (!wake || wake.content !== event.message.content || !current(s, ctx) || !fenceCurrent(connection, wake.epoch))) ctx.abort();
+    return { systemPrompt: event.systemPrompt + '\n\n' + GUIDANCE };
+  });
 
   for (const name of TOOL_NAMES) {
     pi.registerTool({
@@ -314,11 +354,12 @@ export function installSubagentExtension(pi, connection, transport = subagentTra
     });
   }
 
-  return Object.freeze({ dispose() { state?.controller.abort(); state = null; sending.clear(); busy = false; } });
+  return Object.freeze({ dispose() { state?.controller.abort(); state = null; busy = false; } });
 }
 
 export default function subagentExtension(pi) {
   const url = process.env.PI_GUI_SUBAGENT_URL;
   const token = process.env.PI_GUI_SUBAGENT_TOKEN;
-  if (url && token) installSubagentExtension(pi, { url, token });
+  const fenceFile = process.env.PI_GUI_SUBAGENT_FENCE;
+  if (url && token && fenceFile) installSubagentExtension(pi, { url, token, fenceFile });
 }

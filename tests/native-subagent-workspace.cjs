@@ -106,7 +106,7 @@ function git(cwd,...args) {
     }
     assert.deepEqual(notifications,[true]);
     controller.abort();await rejected;assert.deepEqual(notifications,[true,false,false]);assert.equal(one.taskLease.status(),'active');
-    assert.equal(f.coordinator.taskLease(second.taskId).release({confirmed:true}),false);
+    assert.equal(f.coordinator.taskLease(second.taskId),null,'released queued task is evicted');
     const next=delayed(c.acquire('ordinary'));await tick();assert.equal(next.done,false);
     assert.equal(one.taskLease.release({confirmed:true}),true);await next.promise;c.release('ordinary');
   });
@@ -192,7 +192,7 @@ function git(cwd,...args) {
         assert.equal(task.state,'cancelled');
         assert.equal(task.cleanup,'confirmed');
         assert.equal(task.childConversationId,null);
-        assert.equal(f.coordinator.taskLease(taskId).status(),'released');
+        assert.equal(f.coordinator.taskLease(taskId),null,'confirmed task lease is evicted');
         assert.equal(f.scheduler.busy(),false);
         assert.equal(f.scheduler.coordinating(),false);
         const record = f.records().find(row=>row.taskId===taskId);

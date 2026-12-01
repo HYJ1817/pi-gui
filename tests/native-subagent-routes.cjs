@@ -114,6 +114,32 @@ test('a foreign task in the same cancel batch rejects before any task is touched
   assert.equal(f.cancelled.length, 0);
 });
 
+test('terminal cleanup uses the existing action and preserves the outcome', async () => {
+  const f = await fixture({ count: 2 });
+  const [task, sibling] = f.tasks;
+  Object.assign(task, { state: 'completed', cleanup: 'unknown', result: { summary: 'durable result', truncated: false } });
+  const calls = [];
+  const routes = f.build({ cancelTasks: async (_anchor, ids) => {
+    calls.push(ids);
+    if (calls.length === 2) { task.cleanup = 'confirmed'; task.revision++; }
+  } });
+  const body = { parent: f.parent, taskIds: [task.taskId] };
+  assert.equal((await routes.query({ parent: f.parent })).tasks[0].canCancel, true);
+  assert.equal((await routes.cancel(body)).tasks[0].cleanup, 'unknown');
+  const result = (await routes.cancel(body)).tasks[0];
+  assert.equal(result.state, 'completed');
+  assert.equal(result.result.summary, 'durable result');
+  assert.equal(result.cleanup, 'confirmed');
+  assert.equal(result.canCancel, false);
+  await routes.cancel(body);
+  assert.deepEqual(calls, [[task.taskId], [task.taskId]]);
+  assert.equal(sibling.state, 'running');
+  const restarted = f.build({ canCancelTask: () => false });
+  task.cleanup = 'unknown';
+  assert.equal((await restarted.query({ parent: f.parent })).tasks[0].canCancel, false);
+  await assert.rejects(restarted.cancel(body), { code: 'stale_parent_scope' });
+});
+
 test('parent identity is checked after asynchronous source resolution and before mutation', async () => {
   const f = await fixture();
   const routes = f.build({ resolveParent: async request => { const value = await f.options.resolveParent(request); f.stale(); return value; } });

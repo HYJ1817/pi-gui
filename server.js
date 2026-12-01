@@ -1820,7 +1820,7 @@ const nativeConversations = nativeConversationsRef = createSubagentConversations
 const nativeSubagentRoutes = createSubagentRoutes({ store: nativeSubagentStore, ...subagentDisplaySources,
   conversations:nativeConversations,
   canCancelTask: task => nativeSubagents.canCancelTask(task),
-  cancelTasks: (anchor, taskIds) => nativeSubagents.cancelFromUi(anchor, taskIds),
+  cancelTasks: (anchor, taskIds, tasks) => nativeSubagents.cancelFromUi(anchor, taskIds, tasks),
 });
 const reviewCommentStore=createReviewCommentStore({dataDir:DATA_DIR,protectedRoots:resolveStoreProtectedRoots});
 const reviewCommentAuthority=createReviewCommentAuthority({registry:runtimeRegistry,withWorkspace:withWorkspaceIdentity,

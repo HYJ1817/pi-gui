@@ -136,7 +136,10 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
       fail('subagent_storage_write_failed');
     } finally {
       if (fd !== undefined) { try { io.closeSync(fd); } catch { /* Closed with uncertain IO outcome. */ } }
-      if (lockIdentity) removeOwned(lockPath, lockIdentity);
+      if (lockIdentity) {
+        removeOwned(lockPath, lockIdentity);
+        permissions.forgetFile(lockPath);
+      }
     }
   }
   function write(id, bytes, previous, verify) {
@@ -171,7 +174,10 @@ export function createStoreDisk({ dataDir, protectedRoots = () => [], io = fs, c
       }
     } finally {
       if (fd !== undefined) io.closeSync(fd);
-      if (tempIdentity) removeOwned(temp, tempIdentity);
+      if (tempIdentity) {
+        removeOwned(temp, tempIdentity);
+        permissions.forgetFile(temp);
+      }
     }
   }
   return { read, ids, withLock, write };

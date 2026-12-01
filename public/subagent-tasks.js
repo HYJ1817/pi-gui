@@ -1,5 +1,5 @@
 import { querySubagentTasks, cancelSubagentTasks } from './api.js';
-import { nativeSubagentStore, subagentParent, subagentParentKey } from './subagent-model.js';
+import { nativeSubagentStore, subagentParent, subagentParentKey, needsNativeTaskCleanup } from './subagent-model.js';
 import { renderEntry, updateEntry, setEntryExpanded } from './tool-view.js';
 import { openSubagentHistory } from './subagent-history.js';
 import { captureReadingPosition, findScrollContainer, preserveScrollAround, restoreReadingPosition } from './reading-position.js';
@@ -12,7 +12,8 @@ let groupId = 0;
 export function createSubagentTasks({ store = nativeSubagentStore, query = querySubagentTasks, cancel = cancelSubagentTasks,
   openHistory = openSubagentHistory, getHost = null } = {}) {
   let parent = null, key = '', readOnly = false, alive = true;
-  const views = new Map(), pendingCancels = new Set(), cancelErrors = new Map();
+  const rows = new Map(), pendingCancels = new Set(), cancelErrors = new Map();
+  let releaseParent = null, snapshot = null;
   const node = el('section', 'native-subagent-tasks'); node.hidden = true;
   node.setAttribute('aria-label', '原生子代理');
   const head = el('div', 'native-subagent-heading');
@@ -23,14 +24,10 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   const notice = el('p', 'native-subagent-notice'); notice.setAttribute('role', 'status');
   const more = el('button', 'btn ghost tiny native-subagent-more', '加载更多子任务'); more.type = 'button'; more.hidden = true;
   head.append(toggle, refresh); node.append(head, list, notice, more);
-  const view = () => {
-    if (!views.has(key)) views.set(key, { open: true, rows: new Map() });
-    return views.get(key);
-  };
   const taskEntry = task => ({ id: 'native:' + task.taskId, name: 'gui_subagent_task', nativeTask: task,
     nativeReadOnly: readOnly, nativePending: pendingCancels.has(task.taskId), nativeError: cancelErrors.get(task.taskId) || '',
     durationMs: Number.isFinite(task.progress?.durationMs) ? task.progress.durationMs : null });
-  function draw() {
+  function draw(changed) {
     if (!alive || !parent) { node.hidden = true; node.remove(); return; }
     const record = store.get(parent);
     const host = node.parentNode || record?.tasks.size || record?.error || record?.pending ? getHost?.() : null;
@@ -38,15 +35,15 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
     const height = scroller?.scrollHeight;
     const reading = scroller?.clientHeight > 0
       ? captureReadingPosition(scroller, host, { pinnedThreshold: 24 }) : null;
-    try { drawContent(host); }
+    try { drawContent(host, changed); }
     finally {
       // Appended task content cannot move earlier reading anchors. Do not write
       // scrollTop for those readers or cancel their in-progress navigation.
       if (reading?.isPinned && scroller.scrollHeight !== height) restoreReadingPosition(scroller, host, reading);
     }
   }
-  function drawContent(host) {
-    const record = store.get(parent), state = view();
+  function drawContent(host, changed) {
+    const record = store.get(parent);
     // Initial loading occupies the same feedback region as a later error.
     // Do not append that region after the parent's initial follow has settled.
     node.hidden = !record?.tasks.size && !record?.error && !record?.pending;
@@ -54,9 +51,10 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
     if (host && node.parentNode !== host) host.append(node);
     toggle.textContent = record.pending && !record.tasks.size ? '原生子代理'
       : `原生子代理 · ${record.tasks.size} 项${record.cursor ? '（可继续加载）' : ''}`;
-    toggle.setAttribute('aria-expanded', String(state.open)); list.hidden = !state.open;
-    for (const task of record.tasks.values()) {
-      let row = state.rows.get(task.taskId);
+    toggle.setAttribute('aria-expanded', String(record.open)); list.hidden = !record.open;
+    for (const task of changed || record.tasks.values()) {
+      let row = rows.get(task.taskId);
+      if (!task.canCancel) cancelErrors.delete(task.taskId);
       const entry = taskEntry(task);
       if (!row) {
         row = renderEntry(entry, null, {
@@ -66,70 +64,82 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
             if (current?.canViewDetails) openHistory({ parent: { ...parent }, task: current });
           },
         });
-        state.rows.set(task.taskId, row);
+        rows.set(task.taskId, row);
+        if (record.expanded?.has(task.taskId)) setEntryExpanded(row, true);
       } else updateEntry(row, entry);
       if (row.parentNode !== list) list.append(row);
       if (entry.nativeError) setEntryExpanded(row, true);
     }
     notice.textContent = record.error || (record.pending ? '读取子任务…' : ''); notice.hidden = !notice.textContent;
-    more.hidden = !record.cursor || !state.open;
+    more.hidden = !record.cursor || !record.open;
     more.setAttribute('aria-busy', String(record.pending)); more.disabled = record.pending;
     refresh.setAttribute('aria-busy', String(record.pending)); refresh.disabled = record.pending;
   }
   async function load({ more: next = false } = {}) {
     if (!parent) return false;
-    const target = { ...parent }, targetKey = key, record = store.get(target);
+    const target = { ...parent }, record = store.get(target);
     if (record.pending || next && !record.cursor) return false;
     const cursor = next ? record.cursor : null;
+    const snapshotAfter = record.eventSequence;
     record.pending = true; record.error = ''; store.notify(target);
     let response;
     try { response = await query({ parent: target, ...(cursor ? { cursor } : {}), limit: 25 }); }
     catch { response = { ok: false }; }
     record.pending = false;
+    if (store.peek(target) !== record) return false;
     if (response?.ok === false || response?.version !== 1 || !Array.isArray(response.tasks)) {
       record.error = '子任务读取失败，已显示的状态保留。请刷新重试。'; store.notify(target); return false;
     }
-    store.merge(target, response.tasks);
+    store.merge(target, response.tasks, { snapshotAfter });
     const received = typeof response.cursor === 'string' && response.cursor ? response.cursor : null;
     if (cursor && received === cursor) record.error = '子任务分页未推进。请刷新重试。';
     else record.cursor = received;
     record.loaded = true;
     store.notify(target);
-    if (alive && key === targetKey) draw();
     return true;
   }
   async function cancelTask(taskId) {
     const target = { ...parent }, targetKey = key, task = store.get(target)?.tasks.get(taskId);
     if (!task?.canCancel || readOnly || pendingCancels.has(taskId)) return false;
-    pendingCancels.add(taskId); cancelErrors.delete(taskId); draw();
+    const cleanup = needsNativeTaskCleanup(task);
+    pendingCancels.add(taskId); cancelErrors.delete(taskId); draw([task]);
     let response;
     try { response = await cancel({ parent: target, taskIds: [taskId] }); }
     catch { response = { ok: false }; }
     pendingCancels.delete(taskId);
-    if (response?.ok === false || response?.version !== 1) cancelErrors.set(taskId, '取消未获确认，请刷新状态后重试。');
-    else {
-      // Acknowledgment alone cannot turn a task into cancelled.
-      if (Array.isArray(response.tasks)) store.merge(target, response.tasks);
-      if (key === targetKey) void load();
+    const ok = response?.ok !== false && response?.version === 1;
+    if (ok && Array.isArray(response.tasks) && store.peek(target)) store.merge(target, response.tasks);
+    if (alive && key === targetKey) {
+      const latest = store.get(target).tasks.get(taskId);
+      if (!ok || cleanup && latest?.cleanup !== 'confirmed') {
+        cancelErrors.set(taskId, cleanup ? '资源清理未获确认，可以重试。' : '取消未获确认，请刷新状态后重试。');
+      }
+      if (latest) draw([latest]);
+      if (ok) void load();
     }
-    if (alive && key === targetKey) draw();
     return response?.ok !== false && response?.version === 1;
   }
   toggle.onclick = () => preserveScrollAround(toggle, () => {
-    const state = view(); state.open = !state.open;
+    const state = store.get(parent); state.open = !state.open;
     if (!state.open && list.contains(document.activeElement)) toggle.focus();
     draw();
   });
   refresh.onclick = () => void load(); more.onclick = () => void load({ more: true });
-  const unsubscribe = store.subscribe(changed => { if (changed === key) draw(); });
+  const unsubscribe = store.subscribe((changed, tasks) => { if (changed === key) draw(tasks); });
   return { node, refresh: () => load(), draw,
     setParent(value, options = {}) {
       const next = subagentParent(value), nextKey = subagentParentKey(next), changed = key !== nextKey;
       parent = next; key = nextKey; readOnly = options.readOnly === true;
-      if (changed) list.replaceChildren();
+      if (changed) {
+        if (snapshot) snapshot.expanded = new Set([...rows].filter(([, row]) => row.classList.contains('open')).map(([id]) => id));
+        releaseParent?.();
+        releaseParent = parent ? store.retain(parent) : null;
+        snapshot = parent ? store.get(parent) : null;
+        rows.clear(); cancelErrors.clear(); list.replaceChildren();
+      }
       draw();
       if (parent && (changed || !store.get(parent).loaded) && !store.get(parent).pending) void load();
     },
-    dispose() { alive = false; unsubscribe(); node.remove(); views.clear(); },
+    dispose() { alive = false; unsubscribe(); releaseParent?.(); releaseParent = null; node.remove(); rows.clear(); cancelErrors.clear(); },
   };
 }

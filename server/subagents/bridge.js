@@ -1,5 +1,6 @@
 import http from 'node:http';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { TextDecoder } from 'node:util';
@@ -13,8 +14,10 @@ const MAX_RESPONSE_BYTES = 64 * 1024;
 const MAX_DELIVERY_SUMMARY_BYTES = 12 * 1024;
 const MAX_DELIVERY_BATCH = 4;
 const MAX_LONG_POLL_MS = 25_000;
+const RECONCILE_MIN_MS = 1_000;
+const RECONCILE_MAX_MS = 10_000;
 const REQUEST_TIMEOUT_MS = 50_000;
-const ROUTES = new Set(['/hello', '/tool', '/deliveries', '/ack']);
+const ROUTES = new Set(['/hello', '/tool', '/deliveries', '/delivery-permit', '/ack']);
 const TOOLS = new Set(['gui_subagent_spawn', 'gui_subagent_status', 'gui_subagent_wait', 'gui_subagent_cancel']);
 const failure = code => Object.assign(Error('Native subagent bridge unavailable.'), { code });
 const fail = code => { throw failure(code); };
@@ -42,6 +45,13 @@ function sourceFile(file) {
 }
 const stamp = file => sourceFile(file).stamp;
 
+function revokeDeliveryFence(binding) {
+  binding.deliveryEpoch = null;
+  try { fs.unlinkSync(binding.fenceFile); binding.fenceRevocationPending = false; }
+  catch (error) { binding.fenceRevocationPending = error?.code !== 'ENOENT'; }
+  return !binding.fenceRevocationPending;
+}
+
 /** Static source evidence only. It is not a live Pi/runtime capability proof. */
 export function probeSubagentSource(launch) {
   try {
@@ -57,8 +67,8 @@ export function probeSubagentSource(launch) {
     const sources = files.map(sourceFile);
     const [types, runner, loader, agentSession, sessionManager] = sources.map(source => source.text);
     const supported = types.includes('registerTool<') && types.includes('sendMessage<T = unknown>')
-      && types.includes('deliverAs?: "steer" | "followUp" | "nextTurn"') && types.includes('isIdle(): boolean')
-      && ['session_start', 'session_shutdown', 'agent_settled', 'before_agent_start'].every(name => types.includes(name))
+      && types.includes('deliverAs?: "steer" | "followUp" | "nextTurn"') && types.includes('isIdle(): boolean') && types.includes('abort(): void')
+      && ['session_start', 'session_shutdown', 'agent_settled', 'before_agent_start', 'session_before_compact'].every(name => types.includes(name))
       && runner.includes('this.runtime.sendMessage = actions.sendMessage') && loader.includes('registerTool')
       && agentSession.includes('sendCustomMessage(message, options)')
       && agentSession.includes('_appendCustomMessage(appMessage)')
@@ -163,10 +173,10 @@ function errorCode(error) {
  */
 export function createSubagentBridge({ launch, supported, authority, captureScope, validateScope,
   readState, readEntries, readPersistedEntries, sessionFromScope, resolveActivePath,
-  dispatch, getDeliveries, ack, onInvalidate, probeSource = probeSubagentSource } = {}) {
+  dispatch, getDeliveries, deliveryReceipt, deliveryPermits, reconciliationReceipts, ack, onInvalidate, probeSource = probeSubagentSource } = {}) {
   const owner = authority || createSubagentAuthority({ captureScope, validateScope, readState, readEntries,
     readPersistedEntries, sessionFromScope, resolveActivePath });
-  if (typeof dispatch !== 'function' || typeof getDeliveries !== 'function') {
+  if (typeof dispatch !== 'function' || typeof getDeliveries !== 'function' || typeof deliveryReceipt !== 'function') {
     throw new TypeError('Subagent bridge requires dispatch and delivery callbacks.');
   }
   let server = null, binding = null, disposed = false, preparing = null, revision = 0;
@@ -185,11 +195,12 @@ export function createSubagentBridge({ launch, supported, authority, captureScop
     b.revoked = true;
     b.controller.abort();
     for (const request of b.requests) request.abort();
-    b.requests.clear(); b.inflight.clear();
+    b.requests.clear(); b.poll = null; b.reconciliation = null; clearTimeout(b.reconcileTimer); b.reconcileTimer = null;
     if (binding === b) binding = null;
-    if (b.scope && typeof onInvalidate === 'function') {
-      try { Promise.resolve(onInvalidate(b.scope, Object.freeze({ reason }))).catch(() => {}); }
-      catch { /* Revocation must not depend on service cleanup succeeding. */ }
+    try { return revokeDeliveryFence(b); }
+    finally {
+      try { fs.rmdirSync(path.dirname(b.fenceFile)); } catch { /* Preserve unrelated entries. */ }
+      notifyInvalidated(b.scope, reason);
     }
   }
   function resetScope(b, reason, paused = false) {
@@ -199,8 +210,15 @@ export function createSubagentBridge({ launch, supported, authority, captureScop
     b.scope = null; b.nativeSessionId = null; b.hello = null; b.paused = paused;
     b.controller.abort();
     for (const request of b.requests) request.abort();
-    b.requests.clear(); b.inflight.clear();
+    b.requests.clear(); b.poll = null; b.reconciliation = null; clearTimeout(b.reconcileTimer); b.reconcileTimer = null;
     b.controller = new AbortController();
+    b.reconcileOffset = 0; b.reconcileDelay = RECONCILE_MIN_MS;
+    const revoked = revokeDeliveryFence(b);
+    if (!revoked) b.paused = true;
+    notifyInvalidated(scope, reason);
+    return revoked;
+  }
+  function notifyInvalidated(scope, reason) {
     if (scope && typeof onInvalidate === 'function') {
       try { Promise.resolve(onInvalidate(scope,Object.freeze({reason}))).catch(() => {}); } catch { /* Authority is already revoked. */ }
     }
@@ -234,10 +252,20 @@ export function createSubagentBridge({ launch, supported, authority, captureScop
           check(b, body.sessionId);
           return writeJson(res, 200, { ok: true });
         }
-        b.hello ||= Promise.resolve().then(() => owner.verifyHello(body.sessionId));
+        if (!b.hello) {
+          const hello = Promise.resolve().then(() => owner.verifyHello(body.sessionId));
+          b.hello = hello;
+          void hello.catch(() => { if (b.hello === hello) b.hello = null; });
+        }
         const scope = await abortable(signal, () => b.hello);
         if (!valid(b) || signal.aborted) fail('stale_scope');
         owner.isCurrent(scope, body.sessionId);
+        if (!b.deliveryEpoch) {
+          if (b.fenceRevocationPending && !revokeDeliveryFence(b)) fail('unavailable');
+          const epoch = randomBytes(16).toString('hex');
+          fs.writeFileSync(b.fenceFile, epoch, { flag: 'wx', mode: 0o600 });
+          b.deliveryEpoch = epoch;
+        }
         b.nativeSessionId = body.sessionId; b.scope = scope;
         return writeJson(res, 200, { ok: true });
       }
@@ -259,53 +287,63 @@ export function createSubagentBridge({ launch, supported, authority, captureScop
       if (req.url === '/deliveries') {
         if (!closed(body, ['sessionId', 'waitMs']) || body.waitMs !== undefined
           && (!Number.isSafeInteger(body.waitMs) || body.waitMs < 0 || body.waitMs > MAX_LONG_POLL_MS)) fail('invalid_request');
-        if (b.inflight.size) {
-          check(b, body.sessionId);
-          return writeJson(res, 200, { ok: true, deliveries: [] });
-        }
-        if (!b.inflight.size) {
-          const rows = await abortable(signal, () => getDeliveries(scope, {
-            signal, waitMs: body.waitMs ?? MAX_LONG_POLL_MS, limit: MAX_DELIVERY_BATCH,
-          }));
-          check(b, body.sessionId);
-          if (signal.aborted) fail('cancelled');
-          if (!Array.isArray(rows) || rows.length > MAX_DELIVERY_BATCH) fail('unavailable');
-          const deliveries = rows.map(validateDelivery);
-          if (deliveries.some(delivery => !delivery) || deliveries.some(delivery => b.attempted.has(delivery.deliveryId))) {
-            fail('unavailable');
-          }
-          const responseSize = byteLength(JSON.stringify({ ok: true, deliveries }));
-          if (responseSize > MAX_RESPONSE_BYTES - 256) fail('unavailable');
-          // Service durably claimed exactly these rows. Attempt them before
-          // writing; a lost response remains unknown and cannot be re-enqueued.
-          for (const delivery of deliveries) {
-            b.attempted.add(delivery.deliveryId);
-            b.inflight.set(delivery.deliveryId, { digest: delivery.digest, contentDigest: delivery.contentDigest });
-          }
-          check(b, body.sessionId);
-          return writeJson(res, 200, { ok: true, deliveries });
-        }
+        // One transport window per launch. An earlier outstanding long poll
+        // cannot retire a batch the Extension has not received yet.
+        if (b.poll) return writeJson(res, 200, { ok: true, deliveries: [] });
+        b.poll = request;
+        const pending = getDeliveries(scope, {
+          signal, waitMs: body.waitMs ?? MAX_LONG_POLL_MS, limit: MAX_DELIVERY_BATCH,
+        });
+        scheduleReconciliation(b, scope, body.sessionId);
+        const rows = await abortable(signal, () => pending);
+        check(b, body.sessionId);
+        if (signal.aborted || b.scope !== scope) fail('cancelled');
+        if (!Array.isArray(rows) || rows.length > MAX_DELIVERY_BATCH) fail('unavailable');
+        const deliveries = rows.map(validateDelivery);
+        if (deliveries.some(delivery => !delivery)
+          || new Set(deliveries.map(delivery => delivery.deliveryId)).size !== deliveries.length) fail('unavailable');
+        const responseSize = byteLength(JSON.stringify({ ok: true, deliveries }));
+        if (responseSize > MAX_RESPONSE_BYTES - 256) fail('unavailable');
+        return writeJson(res, 200, { ok: true, deliveries });
+      }
+
+      if (req.url === '/delivery-permit') {
+        if (!closed(body, ['sessionId', 'receipts']) || !Array.isArray(body.receipts)
+          || !body.receipts.length || body.receipts.length > MAX_DELIVERY_BATCH
+          || !body.receipts.every(receipt => closed(receipt, ['deliveryId', 'digest', 'contentDigest'])
+            && identifier(receipt.deliveryId) && /^[a-f0-9]{64}$/.test(receipt.digest)
+            && /^[a-f0-9]{64}$/.test(receipt.contentDigest))) fail('invalid_request');
+        const allowed = deliveryPermits ? deliveryPermits(scope, body.receipts) : body.receipts
+          .filter(receipt => ['inflight', 'delivery_unknown'].includes(deliveryReceipt(scope, receipt)))
+          .map(receipt => receipt.deliveryId);
+        check(b, body.sessionId);
+        if (!allowed.length || signal.aborted || b.scope !== scope) fail('cancelled');
+        return writeJson(res, 200, { ok: true, allowed, deliveryEpoch: b.deliveryEpoch });
       }
 
       if (req.url === '/ack') {
         if (!closed(body, ['sessionId', 'deliveryId', 'digest', 'contentDigest']) || !identifier(body.deliveryId)
-          || !/^[a-f0-9]{64}$/.test(body.digest) || !/^[a-f0-9]{64}$/.test(body.contentDigest)
-          || b.inflight.get(body.deliveryId)?.digest !== body.digest
-          || b.inflight.get(body.deliveryId)?.contentDigest !== body.contentDigest) fail('invalid_request');
-        const result = await abortable(signal, () => owner.reconcileDelivery(scope, body.sessionId,
-          { deliveryId: body.deliveryId, digest: body.digest, contentDigest: body.contentDigest }, ack));
+          || !/^[a-f0-9]{64}$/.test(body.digest) || !/^[a-f0-9]{64}$/.test(body.contentDigest)) fail('invalid_request');
+        const receipt = { deliveryId: body.deliveryId, digest: body.digest, contentDigest: body.contentDigest };
+        const state = deliveryReceipt(scope, receipt);
+        if (!state) fail('invalid_request');
+        const result = state === 'recorded' ? { state } : await abortable(signal,
+          () => owner.reconcileDelivery(scope, body.sessionId, receipt, ack));
         check(b, body.sessionId);
-        if (result.state === 'recorded') b.inflight.delete(body.deliveryId);
+        if (signal.aborted || b.scope !== scope) fail('cancelled');
         return writeJson(res, 200, { ok: true, state: result.state });
       }
     } catch (error) {
-      if (error?.code === 'stale_scope') {
+      if (!signal.aborted && error?.code === 'stale_scope') {
         if (b.reusable && valid(b)) resetScope(b,'stale_scope',b.paused);
         else invalidateBinding(b,'stale_scope');
       }
       if (!res.destroyed) return writeJson(res, error?.code === 'invalid_request' ? 400
         : error?.code === 'body_too_large' ? 413 : 409, { ok: false, code: errorCode(error) });
-    } finally { request.release(); }
+    } finally {
+      if (b.poll === request) b.poll = null;
+      request.release();
+    }
   }
 
   async function listen() {
@@ -330,34 +368,84 @@ export function createSubagentBridge({ launch, supported, authority, captureScop
       const evidence = typeof supported === 'boolean' ? { state: supported, digest: 'injected-fixture' } : probeSource(launch);
       if (evidence?.state !== true || typeof evidence.digest !== 'string') return null;
       const extension = path.join(materializeDir('extensions/pi-gui-subagents'), 'index.js');
+      const extensionStamp = stamp(extension);
+      let fenceFile;
+      try { fenceFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-subagent-fence-')), 'scope'); }
+      catch { return null; }
       const b = { token: randomBytes(32).toString('hex'), source: sourceKey(), sourceDigest: evidence.digest,
-        extension, extensionStamp: stamp(extension), nativeSessionId: null, scope: null, hello: null,
+        extension, extensionStamp, nativeSessionId: null, scope: null, hello: null, fenceFile, deliveryEpoch: null,
         controller: new AbortController(), requests: new Set(),
-        inflight: new Map(), attempted: new Set(), revoked: false };
+        poll: null, reconciliation: null, reconcileOffset: 0, reconcileDelay: RECONCILE_MIN_MS, reconcileTimer: null, revoked: false };
       binding = b;
       try { await listen(); } catch { invalidateBinding(b, 'unavailable'); return null; }
       if (!valid(b)) { invalidateBinding(b, 'source_changed'); return null; }
       return {
         args: ['--extension', extension], extensionPaths: [extension],
-        env: { PI_GUI_SUBAGENT_URL: `http://127.0.0.1:${server.address().port}`, PI_GUI_SUBAGENT_TOKEN: b.token },
+        env: { PI_GUI_SUBAGENT_URL: `http://127.0.0.1:${server.address().port}`, PI_GUI_SUBAGENT_TOKEN: b.token,
+          PI_GUI_SUBAGENT_FENCE: b.fenceFile },
       };
     })().finally(() => { preparing = null; });
     return preparing;
   }
 
+  function scheduleReconciliation(b, scope, sessionId) {
+    if (!reconciliationReceipts || b.reconciliation || b.reconcileTimer) return;
+    const signal = b.controller.signal;
+    let retry = false, confirmed = false;
+    // Native evidence reads and ACK persistence never sit on the delivery
+    // response path. Keep one bounded worker per currently bound launch.
+    const job = Promise.resolve().then(async () => {
+      if (signal.aborted || b.scope !== scope) return;
+      check(b, sessionId);
+      const offset = b.reconcileOffset;
+      const { receipts, next } = reconciliationReceipts(scope, offset, MAX_DELIVERY_BATCH);
+      b.reconcileOffset = next;
+      retry = receipts.length > 0 || next !== offset;
+      for (const receipt of receipts) {
+        if (signal.aborted || b.scope !== scope) return;
+        const result = await abortable(signal, () => owner.reconcileDelivery(scope, sessionId, receipt, (verifiedScope, proof) => {
+          if (signal.aborted || b.scope !== verifiedScope) fail('cancelled');
+          check(b, sessionId);
+          return ack(verifiedScope, proof);
+        }));
+        confirmed ||= result.state === 'recorded';
+      }
+    }).catch(error => {
+      if (!signal.aborted && b.scope === scope && error?.code === 'stale_scope') {
+        if (b.reusable && valid(b)) resetScope(b, 'stale_scope', b.paused);
+        else invalidateBinding(b, 'stale_scope');
+      }
+    }).finally(() => {
+      if (b.reconciliation !== job) return;
+      b.reconciliation = null;
+      if (!retry || signal.aborted || b.scope !== scope) {
+        b.reconcileDelay = RECONCILE_MIN_MS;
+        return;
+      }
+      b.reconcileDelay = confirmed ? RECONCILE_MIN_MS : Math.min(b.reconcileDelay * 2, RECONCILE_MAX_MS);
+      b.reconcileTimer = setTimeout(() => {
+        b.reconcileTimer = null;
+        scheduleReconciliation(b, scope, sessionId);
+      }, b.reconcileDelay);
+      b.reconcileTimer.unref?.();
+    });
+    b.reconciliation = job;
+  }
+
   async function reconcileDelivery(delivery) {
-    const b = binding;
-    const claimed = b?.inflight.get(delivery?.deliveryId);
-    if (!b?.scope || !b.nativeSessionId || !claimed || claimed.digest !== delivery?.digest
-      || claimed.contentDigest !== delivery?.contentDigest) return { state: 'unknown' };
+    const b = binding, scope = b?.scope, sessionId = b?.nativeSessionId;
+    if (!scope || !sessionId) return { state: 'unknown' };
     try {
-      check(b, b.nativeSessionId);
-      const result = await abortable(b.controller.signal, () => owner.reconcileDelivery(b.scope, b.nativeSessionId, delivery, ack));
-      check(b, b.nativeSessionId);
-      if (result.state === 'recorded') b.inflight.delete(delivery.deliveryId);
+      check(b, sessionId);
+      const state = deliveryReceipt(scope, delivery);
+      if (!state) return { state: 'unknown' };
+      if (state === 'recorded') return { state };
+      const result = await abortable(b.controller.signal, () => owner.reconcileDelivery(scope, sessionId, delivery, ack));
+      if (b.scope !== scope) return { state: 'unknown' };
+      check(b, sessionId);
       return result;
     } catch (error) {
-      if (error?.code === 'stale_scope') invalidateBinding(b, 'stale_scope');
+      if (b.scope === scope && error?.code === 'stale_scope') invalidateBinding(b, 'stale_scope');
       return { state: 'unknown' };
     }
   }
@@ -371,8 +459,8 @@ export function createSubagentBridge({ launch, supported, authority, captureScop
     // Explicit backend rebind boundary for a still-running parent Pi. It retains
     // this launch's transport token, never the revoked scope/root or its outbox.
     // No model/HTTP caller can unpause it; the RPC owner does so only on a new turn.
-    suspend(reason = 'parent_stopped') { if (binding) binding.reusable = true; resetScope(binding,reason,true); },
-    sessionChanged() { if (binding) binding.reusable = true; resetScope(binding,'session_changed',false); },
+    suspend(reason = 'parent_stopped') { if (binding) binding.reusable = true; return resetScope(binding,reason,true); },
+    sessionChanged() { if (binding) binding.reusable = true; return resetScope(binding,'session_changed',false); },
     resume() { const b = binding; if (!b?.reusable || !valid(b)) return false; b.paused = false; return true; },
     reconcileDelivery,
     status: () => Object.freeze({ prepared: Boolean(binding && !binding.revoked), verified: Boolean(binding?.scope && !binding.revoked) }),

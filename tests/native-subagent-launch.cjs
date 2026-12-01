@@ -138,6 +138,21 @@ async function until(fn) {
       const trace = [], slot = makeSlot(trace), f = fixture({ slot }); await ready(f);
       assert.deepEqual(await f.bridge.request({ type: 'prompt', message: 'new-task' }), {}); assert.deepEqual(trace, ['resume']); f.shutdown();
     });
+    await check('a failed delivery fence revocation never writes a native session mutation', async () => {
+      let revoked = false;
+      const f = fixture({ slot: makeSlot([], { sessionChanged: () => revoked }) });
+      await ready(f);
+      assert.throws(() => f.bridge.send({ type: 'navigate_tree', targetId: 'fixture-leaf' }),
+        { code: 'subagent_stop_fence_unconfirmed' });
+      await f.bridge.request({ type: 'switch_session', sessionPath: 'fixture-session' });
+      assert.equal(f.trace.includes('navigate_tree'), false);
+      assert.equal(f.trace.includes('switch_session'), false);
+      assert.equal((await f.bridge.request({ type: 'get_state' })).sessionId, 'fixture-native');
+      revoked = true;
+      await f.bridge.request({ type: 'navigate_tree', targetId: 'fixture-leaf' });
+      assert.equal(f.trace.includes('navigate_tree'), true);
+      f.shutdown();
+    });
     await check('process error and exit revoke the current capability', async () => {
       const slot = makeSlot(), f = fixture({ slot }); await ready(f);
       f.children[0].emit('error', Error('fixture-private-process-error')); assert.equal(slot.revoked(), 1);

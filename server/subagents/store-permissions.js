@@ -64,5 +64,5 @@ export function createStorePermissions({ io = fs, privacyCheck } = {}) {
     // directory. Pin the final metadata only after writing through our handle.
     if (!privacyCheck && process.platform === 'win32') knownFiles.set(file, stamp(io.lstatSync(file)));
   }
-  return { check, ownedFile };
+  return { check, ownedFile, forgetFile: file => knownFiles.delete(file) };
 }

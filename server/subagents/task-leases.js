@@ -16,8 +16,8 @@
 //
 // workspace.js composes this seam. A complete synchronous witness for writers
 // outside the scheduler is still required from the real composition root.
-export function createTaskLeaseScope(scheduler, commonDir, {participantsReady} = {}) {
-  const scope = scheduler.coordinateCommonDir(commonDir,{participantsReady});
+export function createTaskLeaseScope(scheduler, commonDir, {participantsReady, onClose} = {}) {
+  const scope = scheduler.coordinateCommonDir(commonDir,{participantsReady,onClose});
   return Object.freeze({
     acquire: (workspaceRoot, options) => scheduler.requestTaskLease(scope,workspaceRoot,options),
     close: () => scope.close(),

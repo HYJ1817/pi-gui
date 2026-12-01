@@ -6,6 +6,16 @@ const assert = new Proxy(baseAssert, { get(target, key) {
   return (...args) => { const result = target[key](...args); assertions++; return result; };
 } });
 test.after(() => console.log(`native-subagent-extension: ${assertions} assertions passed`));
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+const deliveryEpoch = '1234567890abcdef'.repeat(2);
+let fenceDir, fenceFile;
+test.before(() => {
+  fenceDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-extension-fence-'));
+  fenceFile = path.join(fenceDir, 'scope');
+  fs.writeFileSync(fenceFile, deliveryEpoch, { mode: 0o600 });
+});
+test.after(() => fs.rmSync(fenceDir, { recursive: true, force: true }));
+
 let installSubagentExtension;
 test.before(async () => {
   ({ installSubagentExtension } = await import('../extensions/pi-gui-subagents/index.js'));
@@ -35,9 +45,9 @@ function deferred() {
   return { promise, resolve };
 }
 
- test('all four model tools are registered with closed, path-free inputs and concise guidance', () => {
+ test('all four model tools are registered with closed, path-free inputs and concise guidance', async () => {
   const pi = fakePi();
-  installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token' }, async () => ({ ok: true }));
+  installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token', fenceFile }, async () => ({ ok: true }));
   assert.deepEqual([...pi.tools.keys()].sort(), [
     'gui_subagent_cancel', 'gui_subagent_spawn', 'gui_subagent_status', 'gui_subagent_wait',
   ]);
@@ -53,7 +63,7 @@ function deferred() {
   assert.equal(pi.tools.get('gui_subagent_status').parameters.properties.limit.maximum, 100);
   assert.equal(pi.tools.get('gui_subagent_wait').parameters.properties.timeoutMs.maximum, 45_000);
   const event = { systemPrompt: 'BASE SYSTEM PROMPT', prompt: '/command keep unchanged', messageType: 'user' };
-  const result = pi.hooks.get('before_agent_start')(event, context());
+  const result = await pi.hooks.get('before_agent_start')(event, context());
   assert.ok(result.systemPrompt.startsWith(event.systemPrompt));
   assert.ok(result.systemPrompt.includes('independent research'));
   assert.equal(event.prompt, '/command keep unchanged');
@@ -68,7 +78,7 @@ test('leaf execution profile does not install parent orchestration tools or hook
 
 test('session_start launches hello without awaiting a Pi RPC reader and loop cancels on shutdown', async t => {
   const pi = fakePi(), hello = deferred();
-  const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token' },
+  const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token', fenceFile },
     async (_connection, action, _body, { signal } = {}) => {
       if (action === 'hello') return hello.promise;
       if (action === 'deliveries') return new Promise((resolve, reject) => {
@@ -88,10 +98,11 @@ test('session_start launches hello without awaiting a Pi RPC reader and loop can
 
 test('tool execution binds the actual nested assistant tool call and returns only dispatch result', async t => {
   const pi = fakePi(), calls = [];
-  const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token' },
+  const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token', fenceFile },
     async (_connection, action, body) => {
       calls.push({ action, body });
       if (action === 'hello') return { ok: true };
+      if (action === 'delivery-permit') return { ok: true, allowed: body.receipts.map(receipt => receipt.deliveryId), deliveryEpoch };
       if (action === 'tool') return { ok: true, result: { version: 1, tasks: [{ taskId: 'task-safe', state: 'queued' }] } };
       return { ok: true, deliveries: [] };
     });
@@ -115,9 +126,10 @@ test('delivery send is only queued; busy follows up, idle triggers a turn, and e
   const digest = value => require('node:crypto').createHash('sha256').update(value).digest('hex');
   const deliveries = ['one', 'two'].map((summary, index) => ({ deliveryId: `delivery-${index + 1}`,
     digest: digest(summary), contentDigest: digest(`outbox:${summary}`), summary }));
-  const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token' },
+  const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token', fenceFile },
     async (_connection, action, body, { signal } = {}) => {
       if (action === 'hello') return { ok: true };
+      if (action === 'delivery-permit') return { ok: true, allowed: body.receipts.map(receipt => receipt.deliveryId), deliveryEpoch };
       if (action === 'deliveries') {
         if (deliveryPoll++ === 0) return { ok: true, deliveries };
         return new Promise((resolve, reject) => {
@@ -135,7 +147,7 @@ test('delivery send is only queued; busy follows up, idle triggers a turn, and e
   t.after(() => extension.dispose());
   pi.hooks.get('session_start')({ type: 'session_start', reason: 'startup' }, context());
   for (let n = 0; n < 50 && pi.messages.length < 1; n++) await new Promise(resolve => setTimeout(resolve, 2));
-  assert.equal(pi.messages.length, 1);
+  assert.equal(pi.messages.length, 2, 'a blocked ACK must not delay a sibling send');
   assert.deepEqual(pi.messages[0].options, { triggerTurn: true });
   assert.equal(pi.messages[0].message.customType, 'pi-gui-subagent-delivery');
   const firstContent = JSON.parse(pi.messages[0].message.content);
@@ -144,8 +156,6 @@ test('delivery send is only queued; busy follows up, idle triggers a turn, and e
   assert.equal(sentAck[0].deliveryId, 'delivery-1');
   pi.hooks.get('agent_start')({ type: 'agent_start' }, context());
   releaseFirstAck.resolve();
-  for (let n = 0; n < 50 && pi.messages.length < 2; n++) await new Promise(resolve => setTimeout(resolve, 2));
-  assert.equal(pi.messages.length, 2);
   assert.deepEqual(pi.messages[1].options, { deliverAs: 'followUp' });
   assert.equal(sentAck.some(row => row.state === 'recorded'), false);
   pi.hooks.get('session_shutdown')({ type: 'session_shutdown', reason: 'quit' }, context());
@@ -159,9 +169,10 @@ for (const ackState of ['unknown', 'lost', 'recorded', 'rejected after lost resp
     const digest = value => require('node:crypto').createHash('sha256').update(value).digest('hex');
     const row = { deliveryId: 'delivery-repeated', summary: 'busy queued result',
       digest: digest('busy queued result'), contentDigest: digest('outbox result') };
-    const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token' },
+    const extension = installSubagentExtension(pi, { url: 'http://127.0.0.1:12345', token: 'fixture-token', fenceFile },
       async (_connection, action, body, { signal } = {}) => {
         if (action === 'hello') return { ok: true };
+      if (action === 'delivery-permit') return { ok: true, allowed: body.receipts.map(receipt => receipt.deliveryId), deliveryEpoch };
         if (action === 'ack') {
           acknowledgements++;
           if (ackState === 'lost') throw Error('fixture_lost_ack');
@@ -185,10 +196,8 @@ for (const ackState of ['unknown', 'lost', 'recorded', 'rejected after lost resp
     pi.hooks.get('session_start')({ type: 'session_start', reason: 'startup' }, ctx);
     await polledAgain.promise;
     assert.equal(polls, 3);
-    const retrying = ['unknown', 'lost'].includes(ackState);
-    assert.equal(acknowledgements, retrying ? 3 : ackState === 'recorded' ? 1 : 2, 'retry proof, never resend the custom message');
-    assert.deepEqual(waits, retrying ? [25_000, 0, 0] : [25_000, 25_000, 25_000],
-      'only unresolved receipts disable long polling; rejected/recorded IDs still cannot resend');
+    assert.equal(acknowledgements, 1, 'the durable server owns ACK retries');
+    assert.deepEqual(waits, [25_000, 25_000, 25_000], 'ACK state never degrades delivery long polling');
     assert.equal(pi.messages.length, 1);
     assert.deepEqual(pi.messages[0].options, { deliverAs: 'followUp' });
     assert.equal(JSON.parse(pi.messages[0].message.content).deliveryId, row.deliveryId);

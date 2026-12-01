@@ -6,7 +6,7 @@ import { TextDecoder } from 'node:util';
 import { json, readRawBody } from '../http-utils.js';
 import { activePath } from '../session-edit-target.js';
 import { timelineFromMessages } from '../../public/runtime-timeline.js';
-import { projectTask, TERMINAL_TASK_STATES } from './protocol.js';
+import { projectTask, needsTaskStop, TERMINAL_TASK_STATES } from './protocol.js';
 
 const fail = code => { throw Object.assign(Error('Native task operation unavailable.'), { code }); };
 const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -88,7 +88,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const projected = projectTask(task);
     // A dormant/recovered nonterminal record is not proof of a live process.
     // Preserve its durable state, but make interrupted recovery explicit.
-    const canCancel = !TERMINAL_TASK_STATES.includes(task.state) && canCancelTask(task) === true;
+    const canCancel = needsTaskStop(task) && canCancelTask(task) === true;
     const recoveryRequired = !TERMINAL_TASK_STATES.includes(task.state) && !canCancel;
     return { ...projected, ...(recoveryRequired ? { state: 'interrupted', recoveryRequired: true } : {}),
       canCancel, canViewDetails: Boolean(projected.childConversationId),
@@ -121,16 +121,17 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const { parent, rows } = await inventory(request);
     const selected = taskIds.map(taskId => rows.find(row => row.task.taskId === taskId));
     if (selected.some(row => !row)) fail('task_not_found');
-    if (selected.some(row => !TERMINAL_TASK_STATES.includes(row.task.state) && !canCancelTask(row.task))) fail('stale_parent_scope');
+    if (selected.some(row => needsTaskStop(row.task) && !canCancelTask(row.task))) fail('stale_parent_scope');
     const groups = new Map();
     for (const row of selected) {
-      if (TERMINAL_TASK_STATES.includes(row.task.state)) continue;
-      const key = hash(row.anchor);
-      if (!groups.has(key)) groups.set(key, { anchor: row.anchor, ids: [] });
+      if (!needsTaskStop(row.task)) continue;
+      const key = hash([row.anchor, row.task.rootJobId, TERMINAL_TASK_STATES.includes(row.task.state)]);
+      if (!groups.has(key)) groups.set(key, { anchor: row.anchor, ids: [], tasks: [] });
       groups.get(key).ids.push(row.task.taskId);
+      groups.get(key).tasks.push(row.task);
     }
     if (!parent.isCurrent()) fail('stale_parent_scope');
-    await Promise.all([...groups.values()].map(group => cancelTasks(group.anchor, group.ids)));
+    await Promise.all([...groups.values()].map(group => cancelTasks(group.anchor, group.ids, group.tasks)));
     if (!parent.isCurrent()) fail('stale_parent_scope');
     const latest = await inventory(request);
     return { ok: true, version: 1, tasks: taskIds.map(taskId => {
