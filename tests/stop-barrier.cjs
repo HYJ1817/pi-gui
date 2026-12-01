@@ -174,6 +174,16 @@ async function main() {
   const { createCollabRoutes } = await import('../server/collab-routes.js');
   const { createMessageEditRoutes } = await import('../server/message-edit-routes.js');
   const { createMessageEditService } = await import('../server/message-edit.js');
+  const { createSessionToolScheduler } = await import('../server/session-tool-scheduler.js');
+  const { createSubagentMutationAdmission } = await import('../server/subagents/mutation-admission.js');
+  const { createSubagentStore } = await import('../server/subagents/store.js');
+  const { createSubagentCoordinationProof } = await import('../server/subagents/coordination.js');
+  const { createSubagentWorkspaceCoordinator } = await import('../server/subagents/workspace.js');
+  const { createNativeSubagents } = await import('../server/subagents/orchestration.js');
+  const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+  const { createSubagentConversations } = await import('../server/subagents/conversation.js');
+  const { createSubagentConversationStore } = await import('../server/subagents/conversation-store.js');
+  const { createSubagentRoutes } = await import('../server/subagents/routes.js');
 
   const cwd = os.tmpdir();
   const pi = createFakePi();
@@ -198,6 +208,14 @@ async function main() {
   assert.ok(start >= 0 && end > start, 'server.js Router assembly must be found');
   let syncing = false, workspaceGate = null, captureGate = null, admissionEntered = false;
   const guarded = [], modelAccepted = [], activityAccepted = [];
+  /* server.js now wraps the single writer admission for GUI actions outside the
+   * cooperating tool scheduler, and routes abort through the native parent Stop
+   * fence. Evaluate the real adapter over the same admission; this Stop-only
+   * fixture has no native task scope, so the parent is a documented passthrough. */
+  const mutationAdmission = createSessionRevertAdmission();
+  const toolScheduler = createSessionToolScheduler({ admission: mutationAdmission });
+  const externalMutationAdmission = createSubagentMutationAdmission({ admission: mutationAdmission,
+    isCoordinating: () => toolScheduler.coordinating() });
   const context = {
     // Construct the actual lazy comment dependencies; this Stop-only fixture
     // never enters their routes and must not hide production assembly drift.
@@ -223,7 +241,16 @@ async function main() {
     path, process: { env: {} }, runningInSea: false, createSystemStorage,
     withWorkspaceIdentity: (...args) => context.conversationWorkspaces.withWorkspace(...args),
     createSessionRevertRoutes, createSessionRevertAuthority, createSessionRevertMutationAuthority, createSessionRevertStopAndDrain,
-    mutationAdmission: createSessionRevertAdmission(), getEvidenceStore: async () => { throw Error('fixture evidence unavailable'); },
+    mutationAdmission, toolScheduler, externalMutationAdmission,
+    /* Production now constructs the native subagent composition before Router.
+     * Keep the real factories and production dependency shape; this Stop-only
+     * fixture does not create or query native tasks. */
+    createSubagentStore, createSubagentCoordinationProof, createSubagentWorkspaceCoordinator,
+    createNativeSubagents, createSubagentDisplaySources, createSubagentConversations,
+    createSubagentConversationStore, createSubagentRoutes,
+    nativeRuntimeConversations: new Set(), nativeWorkspaceRef: null, nativeSubagentsRef: null, nativeConversationsRef: null,
+    runtimeRegistryRef: null,
+    getEvidenceStore: async () => { throw Error('fixture evidence unavailable'); },
     managedProcesses: { manager: null }, worktrees: { async validateCurrent() { if (workspaceGate) { admissionEntered = true; await workspaceGate; } } }, specs: null,
     extensionPackages: null, extensionMarket: null,
     /* Stop-only facade fixture; Files/Terminal have their own route suites. */
@@ -247,6 +274,12 @@ async function main() {
     },
     piActivity: { noteCommandAccepted: (command) => activityAccepted.push(command) },
     primaryToolGuard: { resume() {} },
+    /* The real parent has no active native scope here; its documented no-anchor
+     * branch awaits the original Stop and returns its real result. */
+    primaryNativeParent: { stop: async (stopOriginal) => {
+      try { return { parent: { status: 'fulfilled', value: await stopOriginal() }, children: [], closure: null }; }
+      catch (reason) { return { parent: { status: 'rejected', reason }, children: [], closure: null }; }
+    } },
     observeClassicSubmission() {},
     serveClassicExecutionHistory() { assert.fail('Stop test routed to execution history'); },
     createSessionExport: () => null,

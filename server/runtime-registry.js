@@ -5,6 +5,8 @@ import { runtimeWitnessCurrent } from './provider-config-sync.js';
 import { createExecutionDetailIndex } from './execution-timeline.js';
 import { createExecutionTimelineCapture } from './execution-timeline-capture.js';
 import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
+import { reservationId, reservationInput, reservedLaunchInput, sameReservationWorkspace,
+  isSubagentRequestId, validateSubagentExecutionProfile } from './runtime-subagent-reservation.js';
 
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
 /* status / recover 允许 bridge 换代后的旧 owner 继续查询：runtimeId /
@@ -31,10 +33,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   publish = () => {}, externalCount = () => 0, beforeStart = () => null, beforeCommand = () => null,
   admission = (_args, action) => action(), onFocus = async () => {}, maxEvents = 200, maxBytes = 1024 * 1024,
   logEvent = null, providerLifecycle = () => {}, sharedAdmission = async () => { throw fail('tool_guard_unavailable'); },
-  sessionTitle = null, executionValidation = false, executionStore = null } = {}) {
+  sessionTitle = null, executionValidation = false, executionStore = null, resolveExecutionProfile = null } = {}) {
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
+  // In-flight request coalescing only; lives/leases remain the lifetime owners.
+  const reservedLaunches = new Map();
   let revision = 0, contextRevision = 0;
   const details = executionValidation === true ? createExecutionDetailIndex({
     isCurrent: async (scope, branchEpoch) => {
@@ -431,15 +435,21 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (beforeStart()) throw fail(beforeStart());
     const key = rootKey(fs.realpathSync(record.workspace.root));
     const occupants = leases.get(key);
-    if (!projectWorkspace(record.workspace)) { if (occupants?.size) throw fail('workspace_in_use'); }
-    else {
-      if (occupants && [...occupants].some(l => !projectWorkspace(l.record.workspace))) throw fail('workspace_in_use');
-      const sharedCurrent = await sharedAdmission(record.workspace, [...lives.values()].map(l => ({ workspace:l.record.workspace, adapter:l.adapter })));
+    const sharedPeers = projectWorkspace(record.workspace) ? [...lives.values()] : null;
+    let sharedProof = null;
+    const proveShared = async () => {
+      const sharedCurrent = await sharedAdmission(record.workspace, sharedPeers.map(l => ({ workspace:l.record.workspace, adapter:l.adapter })));
       // Startup/hello waits may outlive workspace, native-session or maintenance authority.
       await validateWorkspace(record.workspace, record.sessionId);
       guardStore();
-      if (beforeStart()) throw fail(beforeStart());
+      const blocked = beforeStart(); if (blocked) throw fail(blocked);
       if (typeof sharedCurrent !== 'function' || !sharedCurrent()) throw fail('tool_guard_unavailable');
+      sharedProof = sharedCurrent;
+    };
+    if (!sharedPeers) { if (occupants?.size) throw fail('workspace_in_use'); }
+    else {
+      if (occupants && [...occupants].some(l => !projectWorkspace(l.record.workspace))) throw fail('workspace_in_use');
+      if (!options.deferFactory) await proveShared();
     }
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
       providerSessionIdentity: record.sessionIdentity,
@@ -454,6 +464,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
        * 「response 已到、agent_start 还没到」那段窗口。`editUnresolved` 表示
        * 结果未知：锁必须保留到状态查询 / recover 给出可核对结论。 */
       editing: null, editTurn: false, editUnresolved: false };
+    live.launchCurrent = () => !sharedPeers || typeof sharedProof === 'function' && sharedProof();
     if (executionStore) live.executionCapture = createExecutionTimelineCapture({
       store: executionStore, identity: scope => runtimeExecutionIdentity(scope.owner),
       readBranch: () => executionBranch(owner(live)),
@@ -462,11 +473,27 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     leases.get(key).add(live); lives.set(record.conversationId, live);
     live.adapterReady = Promise.resolve().then(async () => {
       if (!belongs(live)) throw fail('stale_runtime');
+      // A peer's tool-guard hello can wait for its startup. Internal launches
+      // hold their own lease but must not hold the global lifecycle queue here.
+      if (options.deferFactory && sharedPeers) await proveShared();
+      if (!belongs(live)) throw fail('stale_runtime');
+      // The task store, not this v1 record, owns child policy. Consult it on
+      // every launch (including ordinary resume), never just the initial call.
+      let executionProfile = resolveExecutionProfile ? await resolveExecutionProfile({
+        requestId: record.requestId || null, conversationId: record.conversationId,
+        workspace: { ...record.workspace }, sessionId: record.sessionId,
+      }) : null;
+      if (isSubagentRequestId(record.requestId)) executionProfile = validateSubagentExecutionProfile(executionProfile, record.requestId);
+      if (!belongs(live)) throw fail('stale_runtime');
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
-        sessionId: record.sessionId, sessionLocator: record.sessionLocator, isCurrent: () => belongs(live), getOwner: () => owner(live) }, event => emit(live, event));
+        sessionId: record.sessionId, sessionLocator: record.sessionLocator, requestId: record.requestId || null,
+        executionProfile: executionProfile || null, isCurrent: () => belongs(live), getOwner: () => owner(live) }, event => emit(live, event));
     });
     changed(live);
     try {
+      // Internal reserve/launch must not hold the global queue while factory
+      // prepares bridges either. Its caller observes and retires failed work.
+      if (options.deferFactory) return { live };
       await live.adapterReady;
       if (!belongs(live)) throw fail('stale_runtime');
       /* HTTP start 的启动等待不能在全局生命周期队列里进行：登记、租约和 factory
@@ -532,12 +559,109 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
     });
   }
+  function recordByRequestId(requestId) {
+    let found = null;
+    for (const record of records.values()) if (record.requestId === requestId) {
+      // Old ordinary callers scoped their keys to workspace. Ambiguous local
+      // metadata is evidence to preserve, not authority to pick one child.
+      if (found) throw fail('idempotency_conflict');
+      found = record;
+    }
+    return found;
+  }
+  function reservationHandle(record) {
+    return { ok: true, requestId: record.requestId, conversationId: record.conversationId,
+      owner: lives.has(record.conversationId) ? owner(lives.get(record.conversationId)) : null, item: summary(record) };
+  }
+  function findByRequestId(requestId) {
+    guardStore();
+    if (!reservationId(requestId)) throw fail('invalid_request');
+    const record = recordByRequestId(requestId);
+    return record ? reservationHandle(record) : null;
+  }
+  function withReservationWorkspace(workspace, sessionId, action) {
+    return admission({ id: workspace.workspaceId, epoch: workspace.workspaceEpoch }, async admitted => {
+      guardStore();
+      const blocked = beforeStart(); if (blocked) throw fail(blocked);
+      if (admitted && !sameReservationWorkspace(workspace, admitted)) throw fail('stale_workspace');
+      // Production admission proves the workspace (and project resume/session)
+      // while holding its lifecycle lock. Re-entering validateWorkspace here
+      // would wait on the very Worktrees queue that is awaiting this callback.
+      // The default/no-witness admission still needs the independent validation.
+      if (!admitted) await validateWorkspace(workspace, sessionId);
+      guardStore();
+      const currentBlock = beforeStart(); if (currentBlock) throw fail(currentBlock);
+      return action();
+    }, { workspace: { ...workspace }, sessionId });
+  }
+  // Backend-only: persist taskId/requestId BEFORE task->conversation writeback.
+  // No adapter, model, root lease or parent lifetime is acquired by reserve.
+  async function reserveInternal(args) {
+    const { requestId, workspace } = reservationInput(args);
+    return serialize(() => {
+      guardStore();
+      const existing = recordByRequestId(requestId);
+      if (existing && !sameReservationWorkspace(existing.workspace, workspace)) throw fail('idempotency_conflict');
+      return withReservationWorkspace(workspace, existing?.sessionId || null, () => {
+        if (existing) return reservationHandle(existing);
+        const record = { conversationId: randomUUID(), workspace, requestId, sessionId: null,
+          sessionLocator: null, nameSource: 'seed', createdAt: new Date().toISOString() };
+        records.set(record.conversationId, record);
+        try { save(); }
+        catch (error) { records.delete(record.conversationId); throw error; }
+        return reservationHandle(record);
+      });
+    });
+  }
+  // Explicit execution/resume only. A failed launch preserves the reservation;
+  // replaying reserve or reading history never retries execution. The caller
+  // must separately authorize any subsequent launch after confirmed cleanup.
+  function launchReserved(args) {
+    let input;
+    try { input = reservedLaunchInput(args); }
+    catch (error) { return Promise.reject(error); }
+    const { requestId, conversationId } = input;
+    const pending = reservedLaunches.get(conversationId);
+    if (pending) return pending.requestId === requestId ? pending.promise : Promise.reject(fail('idempotency_conflict'));
+    const reserved = serialize(() => {
+      guardStore();
+      const record = records.get(conversationId);
+      if (!record) throw fail('unknown_conversation');
+      if (record.requestId !== requestId || recordByRequestId(requestId) !== record) throw fail('idempotency_conflict');
+      const live = lives.get(conversationId);
+      if (live?.retired) throw fail('cleanup_pending');
+      if (live) return { live, existing: true };
+      return withReservationWorkspace(record.workspace, record.sessionId, () =>
+        launchRecord(record, { workspaceChecked: true, deferFactory: true }));
+    });
+    const promise = reserved.then(async ({ live, existing }) => {
+      if (existing) return reservationHandle(live.record);
+      try {
+        await live.adapterReady;
+        if (!belongs(live)) throw fail('stale_runtime');
+        await validateWorkspace(live.record.workspace, live.record.sessionId);
+        guardStore();
+        if (!belongs(live)) throw fail('stale_runtime');
+        const blocked = beforeStart(); if (blocked) throw fail(blocked);
+        if (!live.launchCurrent()) throw fail('tool_guard_unavailable');
+        await live.adapter.start();
+        if (!belongs(live)) throw fail('stale_runtime');
+        return reservationHandle(live.record);
+      } catch (error) {
+        safeLog('runtime.start_failed', { phase: 'reserved_launch', code: error?.code || 'runtime_start_failed' });
+        await retire(live).catch(() => {}); // Unconfirmed cleanup retains its own lease/live.
+        throw fail(error?.code || 'runtime_start_failed');
+      }
+    }).finally(() => { if (reservedLaunches.get(conversationId)?.promise === promise) reservedLaunches.delete(conversationId); });
+    reservedLaunches.set(conversationId, { requestId, promise });
+    return promise;
+  }
   // Backend-only input: HTTP callers cannot provide workspace paths or native
   // locators. The ordinary-session resolver must prove them before this method.
   function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', requestId }) {
     return serialize(async () => {
       guardStore();
-      if (!projectWorkspace(workspace)) throw fail('invalid_request');
+      if (!projectWorkspace(workspace) || isSubagentRequestId(requestId)) throw fail('invalid_request');
       await validateWorkspace(workspace);
       let record = [...records.values()].find(r => r.workspace.workspaceId === workspace.workspaceId
         && r.workspace.workspaceEpoch === workspace.workspaceEpoch && (sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId));
@@ -944,14 +1068,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         current: () => belongs(live) && key === JSON.stringify(owner(live)) && live.lifecycle === 'ready' &&
           adapter.providerLaunch() === launch && adapter.providerLaunchCurrent(launch),
         busy: () => live.activity !== 'idle' || live.approvals.size > 0 || adapter.updateBusy() || Boolean(adapter.getState().stop?.pending) ||
-          adapter.managed.manager.snapshot().processes.some(process => !process.cleanupConfirmed),
+          Boolean(adapter.managed?.manager.snapshot().processes.some(process => !process.cleanupConfirmed)),
         request: type => adapter.providerRead(type),
         async session(state) { await validateWorkspace(live.record.workspace); return witness(state); },
         witnessCurrent: runtimeWitnessCurrent,
       };
     });
   }
-  return { start, openProjectSession, resume, close, restart, command, read, focus, blur, events, executionBranch, executionHistory,
+  return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
+    resume, close, restart, command, read, focus, blur, events, executionBranch, executionHistory,
     captureExecutionDetail, readExecutionDetail, snapshot, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,

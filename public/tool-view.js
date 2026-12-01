@@ -27,6 +27,7 @@ import { preserveScrollAround } from './reading-position.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { webActivity, webSourceLink } from './web-activity.js';
 import { subagentActivity } from './subagent-activity.js';
+import { nativeTaskActivity, needsNativeTaskCleanup } from './subagent-model.js';
 import { memoryActivity } from './memory-activity.js';
 import { browserActivity } from './browser-activity.js';
 import { guiBrowserActivity } from './gui-browser-activity.js';
@@ -81,7 +82,7 @@ function sub(parent, cls, tag = 'div') {
  * 画一条 entry。
  * @returns {HTMLElement} 节点；子引用缓存在 node._tl 上，供 updateEntry 复用
  */
-export function renderEntry(entry, onExpanded) {
+export function renderEntry(entry, onExpanded, nativeActions = null) {
   const node = document.createElement('div');
   node.className = 'tl-item';
   node.dataset.id = entry.id;
@@ -142,6 +143,7 @@ export function renderEntry(entry, onExpanded) {
     flip();
   };
 
+  node._nativeActions = nativeActions;
   updateEntry(node, entry);
   return node;
 }
@@ -164,7 +166,7 @@ function syncToggle(p) {
   }
   const label = p.hasOutput ? (p.more.hidden ? '展开输出' : '收起') : p.more.hidden ? (p.toggleLabel || '详细信息') : '收起';
   setText(p.toggleCaption, label);
-  p.toggle.setAttribute('aria-label', label);
+  p.toggle.setAttribute('aria-label', p.nativeName ? `${label}：${p.nativeName}` : label);
   p.toggle.title = label;
 }
 
@@ -260,7 +262,8 @@ export function updateEntry(node, entry) {
   const web = webActivity(entry);
   /* 语义适配器按工具名匹配，互不依赖包名：命中一个就接管，raw args/details
    * 一律不进 DOM（见下面的 argsText 分支）。 */
-  const semantic = htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry) || memoryActivity(entry) || guiBrowserActivity(entry) || browserActivity(entry) || mcpActivity(entry);
+  const native = nativeTaskActivity(entry);
+  const semantic = native || htmlArtifactActivity(entry) || processActivity(entry) || web || subagentActivity(entry) || memoryActivity(entry) || guiBrowserActivity(entry) || browserActivity(entry) || mcpActivity(entry);
   /* P23：一个适配器都不认识的工具名 —— 走 generic fallback。
    * **这正是一条 schema/工具面漂移**（pi 或 Extension 加了新工具），
    * 记下来进诊断；只记「有个不认识的工具名」这件事，不记名字（名字是数据）。 */
@@ -296,7 +299,9 @@ export function updateEntry(node, entry) {
   }
 
   setText(p.label, entry.label + (entry.known ? '' : ' ' + entry.name));
-  setText(p.statusText, status==='running'&&entry.waiting ? '等待写入' : STATUS_TEXT[status] || STATUS_TEXT.unknown);
+  setText(p.statusText, native?.nativeState || (status==='running'&&entry.waiting ? '等待写入' : STATUS_TEXT[status] || STATUS_TEXT.unknown));
+  node.classList.toggle('tl-native-subagent', Boolean(native));
+  if (native) syncNativeActions(node, entry);
   setText(p.arg, entry.summary);
   p.arg.title = String(entry.summary || '');
 
@@ -392,7 +397,7 @@ export function updateEntry(node, entry) {
   setText(p.detailNote, restricted ? '当前视图无权读取原始参数与输出' : '');
   p.hasOutput = hasOutput;
   p.output = output;
-  p.hasMore = hasOutput || Boolean(argsText) || Boolean(entry.resultLine) || sources.length > 0 || Boolean(subagents) || restricted;
+  p.hasMore = hasOutput || Boolean(argsText) || Boolean(entry.resultLine) || sources.length > 0 || Boolean(subagents) || restricted || Boolean(native && entry.nativeTask?.canViewDetails);
   node.classList.toggle('has-more', p.hasMore);
   syncToggle(p);
   syncTitle(node, p);
@@ -408,6 +413,50 @@ export function updateEntry(node, entry) {
   /* 预览行数不再单独占位：resultLine 已经给了「最有价值的一行」（§5/§6），
    * 完整输出在折叠区里。多铺一块预览会让紧凑的时间线变成三倍高。 */
   return node;
+}
+
+/* Native controls are supplied only by the parent-scoped task view. External
+ * extension results never receive this action object or native task facts. */
+function syncNativeActions(node, entry) {
+  const p = tl(node), actions = node._nativeActions;
+  if (!actions) return;
+  if (!p.nativeCancel) {
+    p.nativeCancel = document.createElement('button');
+    p.nativeCancel.type = 'button';
+    p.nativeCancel.className = 'btn ghost micro native-subagent-cancel';
+    p.nativeCancel.textContent = '取消';
+    p.toggle.parentNode.insertBefore(p.nativeCancel, p.toggle);
+    p.nativeCancel.onclick = event => { event.stopPropagation(); if (p.nativeCancel.getAttribute('aria-disabled') !== 'true') actions.cancel?.(); };
+    p.nativeCancel.onblur = () => {
+      if (p.nativeCancel.getAttribute('aria-disabled') === 'true' && p.nativeCancel.getAttribute('aria-busy') === 'false') p.nativeCancel.hidden = true;
+    };
+    p.nativeDetails = document.createElement('button');
+    p.nativeDetails.type = 'button';
+    p.nativeDetails.className = 'btn ghost tiny native-subagent-details';
+    p.nativeDetails.textContent = '执行过程';
+    p.nativeDetails.onclick = () => actions.details?.();
+    p.more.append(p.nativeDetails);
+  }
+  const task = entry.nativeTask;
+  p.nativeName = task.name;
+  p.label.title = task.name;
+  const cancellable = task.canCancel && !entry.nativeReadOnly;
+  // A cancelling/settled update must not discard the keyboard's focused node.
+  p.nativeCancel.hidden = !cancellable && document.activeElement !== p.nativeCancel;
+  p.nativeCancel.setAttribute('aria-disabled', String(!cancellable || entry.nativePending === true));
+  p.nativeCancel.setAttribute('aria-busy', String(entry.nativePending === true));
+  const cleanupRetry = needsNativeTaskCleanup(task);
+  setText(p.nativeCancel, cleanupRetry ? '重试清理' : '取消');
+  p.nativeCancel.setAttribute('aria-label', (cleanupRetry ? '重试清理子任务：' : '取消子任务：') + task.name);
+  p.nativeDetails.hidden = !task.canViewDetails;
+  p.nativeDetails.setAttribute('aria-label', '查看执行过程：' + task.name);
+  if (!p.nativeError) {
+    p.nativeError = sub(p.more.parentNode, 'native-subagent-error', 'p');
+    p.more.before(p.nativeError); // Keep failure next to the action, before long details.
+    p.nativeError.setAttribute('role', 'status');
+  }
+  p.nativeError.hidden = !entry.nativeError;
+  setText(p.nativeError, entry.nativeError || '');
 }
 
 function setText(n, text) {

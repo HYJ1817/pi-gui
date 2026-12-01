@@ -104,6 +104,19 @@ import { createExecutionTimelineStore } from './server/execution-timeline-store.
 import { projectExecutionHistory, readStoredExecutionHistory, runtimeExecutionIdentity } from './server/execution-timeline-history.js';
 import { createRuntimeRoutes } from './server/runtime-routes.js';
 import { createSessionRuntime } from './server/session-runtime.js';
+import { createNativeSubagents } from './server/subagents/orchestration.js';
+import { createSubagentParent } from './server/subagents/parent.js';
+import { createSubagentStore } from './server/subagents/store.js';
+import { createSubagentConversations } from './server/subagents/conversation.js';
+import { createSubagentConversationStore } from './server/subagents/conversation-store.js';
+import { createNativeToolPolicy, createSubagentToolPolicy, bindNativeToolPolicy } from './server/subagents/tool-policy.js';
+import { probeSubagentModelSelection } from './server/subagents/capabilities.js';
+import { readSubagentNativeHistory } from './server/subagents/native-history.js';
+import { createSubagentDisplaySources } from './server/subagents/display-source.js';
+import { createSubagentRoutes } from './server/subagents/routes.js';
+import { createSubagentWorkspaceCoordinator, resolveToolCommonDir, resolveTaskProject } from './server/subagents/workspace.js';
+import { createSubagentMutationAdmission } from './server/subagents/mutation-admission.js';
+import { createSubagentCoordinationProof } from './server/subagents/coordination.js';
 import { createHtmlArtifactStore } from './server/html-artifact-store.js';
 import { createHtmlRenderBridge } from './server/html-render-bridge.js';
 import { createHtmlPreviewClient } from './server/html-preview-client.js';
@@ -550,6 +563,19 @@ let cliInFlight = 0;
 const processManagers = new Set();
 const mutationAdmission = createSessionRevertAdmission();
 const toolScheduler = createSessionToolScheduler({admission:mutationAdmission});
+// Tool guards use the original admission; other GUI writers cannot bypass the
+// task's common-dir scope via Git/revert/candidate HTTP actions.
+const externalMutationAdmission = createSubagentMutationAdmission({admission:mutationAdmission,
+  isCoordinating:()=>toolScheduler.coordinating()});
+let nativeSubagentsRef = null, nativeWorkspaceRef = null, nativeConversationsRef = null;
+const nativeRuntimeConversations = new Set();
+const nativeParentPolicy = createNativeToolPolicy({role:'parent'});
+// The orchestration bridge owns installing its extension. The guard only binds
+// its exact source; loading the same extension twice would duplicate hooks/tools.
+const bindRuntimeToolPolicy = (policy, launch) => {
+  const bound = bindNativeToolPolicy(policy,launch);
+  return bound.role === 'parent' ? Object.freeze({...bound,args:Object.freeze([])}) : bound;
+};
 function primaryToolOwner(epoch = rpc.providerSessionEpoch()) {
   const owner = primaryOwner();
   // The last public readback is not native authority after a mutation. Reuse its
@@ -572,8 +598,9 @@ function primaryToolAdvance(previous, witness) {
     && previous.bridgeRun === witness.bridgeRun && previous.pid === witness.pid
     && sameClassicOwner({...previous.owner,sessionId:null},{...witness.owner,sessionId:null}));
 }
-const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch:piLaunch,getCwd:()=>runtime.getCurrentCwd(),
+const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch:piLaunch,toolPolicy:nativeParentPolicy,bindToolPolicy:bindRuntimeToolPolicy,getCwd:()=>runtime.getCurrentCwd(),
   getRoot:()=>toolWorkspaceRoot(runtime.getCurrentCwd()),
+  resolveCoordination:({root})=>resolveToolCommonDir(root),allowLegacyPolicy:()=>!toolScheduler.coordinating(),
   readState:()=>rpc.request({type:'get_state'},{strict:true,timeoutMs:1000}),
   capture:sessionId => {
     const state = rpc.getState(), sessionEpoch = rpc.providerSessionEpoch();
@@ -584,7 +611,18 @@ const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch
   canRevalidate:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness),
   isInitializing:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness,true) && rpc.providerSessionPending(),
   onEvent:publishClassicExecution});
-const processAdmission = () => [...processManagers].reduce((n, manager) => n + manager.snapshot().activeCount, 0) <= 8;
+const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic',
+  capture:sessionId=>{const state=rpc.getState(),sessionEpoch=rpc.providerSessionEpoch();return {owner:primaryToolOwner(sessionEpoch),sessionId,
+    cwd:runtime.getCurrentCwd(),sessionEpoch,bridgeInstance:state.bridgeInstance,bridgeRun:state.bridgeRun,pid:state.pid};},
+  isCurrent:primaryToolCurrent,read:type=>rpc.request({type},{strict:true,timeoutMs:3000}),getToolGuard:()=>primaryToolGuard,
+  readPersisted:scope=>{const target=sessions.resolveByUuid(scope.nativeSessionId);return readSubagentNativeHistory(target?.file,target);},
+  engine:{registerParent:(...args)=>nativeSubagentsRef.registerParent(...args),invalidateParent:(...args)=>nativeSubagentsRef.invalidateParent(...args),
+    dispatch:(...args)=>nativeSubagentsRef.dispatch(...args),confirmReceipt:(...args)=>nativeSubagentsRef.confirmReceipt(...args),
+    stopConversations:anchor=>nativeConversationsRef?.stopParent(anchor),get service(){return nativeSubagentsRef.service;}},
+});
+const primaryToolLaunch = primaryToolGuard;
+const processAdmission = () => !toolScheduler.coordinating()
+  && [...processManagers].reduce((n, manager) => n + manager.snapshot().activeCount, 0) <= 8;
 const htmlRenderBridge = createHtmlRenderBridge({ store: htmlArtifactStore, publication: htmlPublication,
   preview: previewHtml, prepareHtml,
   launch: piLaunch, getCwd: () => runtime.getCurrentCwd(),
@@ -715,7 +753,8 @@ const rpc = createRpcBridge({
   isWin: IS_WIN,
   projectLaunch: projectConfig,
   compat: piCompat,
-  toolLaunch: primaryToolGuard,
+  toolLaunch: primaryToolLaunch,
+  subagentLaunch: primaryNativeParent,
   planLaunch: planBridge,
   editLaunch: messageEditLaunch,
   htmlLaunch: htmlRenderBridge,
@@ -767,6 +806,7 @@ const projects = createProjects({
 
 const worktrees = createWorktrees({
   dataDir: DATA_DIR, getProjects: () => projects.read().items,
+  withTaskCreation:(args,run)=>nativeWorkspaceRef.withTaskCreation(args,run),
   getContext: () => ({ cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration() }),
   busyReason: () => piBusyReason()?.code || (rpc.stopState()?.pending || ['starting', 'restarting', 'maintenance'].includes(rpc.getState().state) ? 'workspace_busy' : null)
     || (managedProcesses.manager.snapshot().cleanupPending || managedProcesses.manager.snapshot().processes.some(p => !p.cleanupConfirmed) ? 'workspace_busy' : null),
@@ -869,7 +909,7 @@ const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identity
 const quota = createQuotaManager({ readModelsConfig: providers.readModelsConfig, nativeAdapter: authSdk });
 const uploads = createUploads({ dataDir: DATA_DIR });
 const gitRoutes = createGitRoutes({
-  runtime, admission: mutationAdmission,
+  runtime, admission: externalMutationAdmission,
   /* P32.4-C：Changes 跟随 focused 会话。前端只给 conversationId（请求头），
    * registry 只提供 workspace identity；P32.2 在整个 Git 操作期间持锁，
    * 验证并提供 authoritative root。**不接受 Renderer 传路径**。
@@ -996,6 +1036,7 @@ const mcpNative = createMcpNative({
   readTrust: async () => (await skills.readIndex()).trust,
   rpc,
   runCli: async (entry, args, opts) => {
+    if (toolScheduler.coordinating()) return {ok:false,spawnFailed:true,error:'子任务仍在使用工作区，请先停止并确认清理。'};
     if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
     if (providerManagement.nativeInFlight()) return { ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' };
     if (runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
@@ -1252,7 +1293,7 @@ verifierRef = verifier;
  * 但「能不能跑、跑什么」的判断全在 Verifier 里。 */
 const planner = createPlanner({
   executionBlocked: () => {
-    if ((runtimeRegistryRef?.liveCount() || 0) > 0) return true;
+    if (toolScheduler.coordinating() || (runtimeRegistryRef?.liveCount() || 0) > 0) return true;
     try { if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd()); } catch { return true; }
     return false;
   },
@@ -1346,6 +1387,7 @@ function resolvePiCliEntry() {
 }
 
 function runPiCliCommand(args, opts = {}) {
+  if (toolScheduler.coordinating()) return Promise.resolve({ok:false,spawnFailed:true,error:'子任务仍在使用工作区，请先停止并确认清理。'});
   if (providerManagement.nativeInFlight()) return Promise.resolve({ ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' });
   if (runtimeRegistryRef?.liveCount()) return Promise.resolve({ ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' });
   const entry = (opts && opts.entry) || (() => {
@@ -1401,6 +1443,7 @@ function invalidatePiCaches() {
  * 闸门只在请求时被调用，那时它们已经就位。
  */
 function piBusyReason(includeAuth = true) {
+  if (toolScheduler.coordinating()) return {code:'busy-subagents',error:'子任务仍在使用工作区，请先停止并确认清理。'};
   if (providerManagement.nativeInFlight()) return { code: 'busy-auth', error: '供应商凭据正在保存，请稍后重试。' };
   if (includeAuth && providerAuthRef?.inFlight()) return { code: 'busy-auth', error: '供应商认证或模型同步正在进行，请稍后再试' };
   const turn = piActivity.busy();
@@ -1514,7 +1557,8 @@ function withWorkspaceIdentity(identity, action) {
 const conversationWorkspaces = {withWorkspace:withWorkspaceIdentity};
 const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   dataDir: DATA_DIR, executionStore: executionTimelineStore,
-  publish: event => { sse.publish(event); try { collabProposalsRef?.observeRuntime(event); } catch { /* observation only */ } void candidateRunsRef?.observe(event).catch(() => {}); },
+  publish: event => { sse.publish(event); nativeSubagentsRef?.observe(event); nativeConversationsRef?.observe(event); try { collabProposalsRef?.observeRuntime(event); } catch { /* observation only */ } void candidateRunsRef?.observe(event).catch(() => {}); },
+  resolveExecutionProfile: args => nativeConversationsRef?.resolveExecutionProfile(args) || nativeSubagentsRef.resolveExecutionProfile(args),
   providerLifecycle: providerConfigSync.observe,
   logEvent: (event, details) => logging.log('runtime', event, details),
   /* 标题的读取与触发都走注入：registry 不 import 标题模块，也不往会话
@@ -1526,7 +1570,8 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   externalCount: () => Number(Boolean(runtime.getCurrentCwd())) + cliInFlight + Number(Boolean(plannerRef?.projectSwitchBlockReason())),
   beforeStart: () => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
     || rpc.maintenanceState() || plannerRef?.projectSwitchBlockReason() || cliInFlight ? 'maintenance' : null,
-  beforeCommand: (cmd,live) => ['prompt','steer','follow_up'].includes(cmd.type) && candidateRunsRef?.busy() && !candidateRunsRef.owns(runtimeRegistryRef.getOwner(live.record.conversationId)) ? 'runtime_busy' : null,
+  beforeCommand: (cmd,live) => nativeConversationsRef?.beforeCommand(cmd,live.record)
+    || (['prompt','steer','follow_up'].includes(cmd.type) && candidateRunsRef?.busy() && !candidateRunsRef.owns(runtimeRegistryRef.getOwner(live.record.conversationId)) ? 'runtime_busy' : null),
   admission: (args, action, target) => target && isProjectWorkspace(target.workspace)
     ? ordinarySessions.withResume(target, action) : worktrees.withWorkspace(args, workspace => {
     const current = runtime.getCurrentCwd(), relative = current ? path.relative(workspace.root, fs.realpathSync(current)) : null;
@@ -1555,10 +1600,20 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
       env: process.env,
       getCwd: () => context.cwd,
     });
-    const browser = await runtimeBrowser.allocate(launch, context.owner);
+    // Starting a new ambient-extension Runtime during a coordinated task must
+    // first prove its policy. Restricted children cannot prompt before readiness.
+    if (!context.executionProfile && toolScheduler.coordinating()) bindRuntimeToolPolicy(nativeParentPolicy,launch);
+    if (context.executionProfile) nativeRuntimeConversations.add(context.owner.conversationId);
+    const browser = context.executionProfile ? null : await runtimeBrowser.allocate(launch, context.owner);
     let adapter;
     try { adapter = await createSessionRuntime({ context, emit, piBin: effectivePiBin, env: process.env, dataDir: DATA_DIR,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
+      parentToolPolicy:nativeParentPolicy,createSubagentToolPolicy,bindToolPolicy:bindRuntimeToolPolicy,probeSubagentModelSelection,
+      resolveToolCoordination: context.executionProfile
+        ? ()=>nativeConversationsRef?.toolOptions(context.executionProfile.taskId,context.getOwner())
+          || nativeWorkspaceRef.toolOptions(context.executionProfile.taskId) : ({root})=>resolveToolCommonDir(root),
+      createSubagentParent: options => nativeSubagentsRef.createParent({...options,
+        readPersisted:()=>{const target=runtimeRegistryRef.historyTarget(context.owner.conversationId);return readSubagentNativeHistory(target?.sessionLocator,target);}}),
       captureProviderLaunch, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml,
       candidateAudit: context.workspace.branch?.startsWith('pi-gui/t4b/') ? event => candidateRunsRef?.audit(context.getOwner(),event) : null,
       createChanges: ({ launch, context, requestState }) => createSessionChangeBridge({ store: getEvidenceStore, launch,
@@ -1580,10 +1635,14 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
         }),
       }),
     }); }
-    catch (error) { await browser?.dispose(); throw error; }
-    processManagers.add(adapter.managed.manager);
+    catch (error) { nativeRuntimeConversations.delete(context.owner.conversationId); await browser?.dispose(); throw error; }
+    if (adapter.managed) processManagers.add(adapter.managed.manager);
     const dispose = adapter.dispose;
-    adapter.dispose = async () => { await dispose(); processManagers.delete(adapter.managed.manager); };
+    adapter.dispose = async () => {
+      await dispose();
+      nativeRuntimeConversations.delete(context.owner.conversationId);
+      if(adapter.managed)processManagers.delete(adapter.managed.manager);
+    };
     return adapter;
   },
 });
@@ -1688,7 +1747,7 @@ const environmentRoutes = createEnvironmentRoutes({
 const revertAuthority = createSessionRevertAuthority({ classicBridge:sessionChanges, classicOwner:primaryOwner,
       classicNativeState:()=>rpc.request({type:'get_state'}), classicBusy:()=>Boolean(piActivity.busy() || rpc.getState().stop?.pending),
       registry:runtimeRegistry, worktrees:conversationWorkspaces, classicRoot:()=>runtime.getCurrentCwd() });
-const revertMutationAuthority = createSessionRevertMutationAuthority({ withAuthority: revertAuthority, admission: mutationAdmission,
+const revertMutationAuthority = createSessionRevertMutationAuthority({ withAuthority: revertAuthority, admission: externalMutationAdmission,
   stopAndDrain: createSessionRevertStopAndDrain({ admission:mutationAdmission, registry:runtimeRegistry, worktrees:conversationWorkspaces,
     classic:{ root:()=>runtime.getCurrentCwd(), blocked:()=>Boolean(plannerRef?.projectSwitchBlockReason()||cliInFlight),
       manager:managedProcesses.manager, abort:command=>rpc.abortAndWait(command) } }) });
@@ -1700,6 +1759,68 @@ const resolveStoreProtectedRoots = () => getProtectedRoots({
   execPath: process.execPath,
   projects: projects?.read?.()?.items || [],
   activeCwd: runtime?.getCurrentCwd(),
+});
+const nativeSubagentStore=createSubagentStore({dataDir:DATA_DIR,protectedRoots:resolveStoreProtectedRoots});
+const nativeCoordinationReady = createSubagentCoordinationProof({scheduler:toolScheduler,admission:mutationAdmission,
+  classic:()=>({running:rpc.getState().piRunning === true,stopping:Boolean(rpc.stopState()?.pending),guard:primaryToolGuard}),
+  registry:()=>runtimeRegistry,restrictedStarting:id=>nativeRuntimeConversations.has(id),managers:()=>processManagers,
+  blocked:()=>Boolean(runtime.isShuttingDown() || providerAuth.inFlight() || providerManagement.nativeInFlight()
+    || piUpdate.isRunning() || capabilityInstall.isRunning() || environmentInstall.busy() || rpc.maintenanceState()
+    || plannerRef?.projectSwitchBlockReason() || cliInFlight || candidateRunsRef?.busy()),
+});
+nativeWorkspaceRef = createSubagentWorkspaceCoordinator({scheduler:toolScheduler,getWorktrees:()=>worktrees,
+  participantsReady:nativeCoordinationReady,canCreateTask:nativeCoordinationReady,
+  resolveProject:workspace=>resolveTaskProject(workspace,{ordinarySessions,worktrees}),
+  resolveParentWorkspace:async(scope,task,{parent})=>{
+    parent.check();
+    let workspace=parent.workspace;
+    if(workspace)workspace=await withWorkspaceIdentity({id:workspace.workspaceId,epoch:workspace.workspaceEpoch},value=>value);
+    else {
+      const project=worktrees.projectFor(parent.witness.cwd);
+      if(project){
+        const list=await worktrees.list({project}), item=list.items.find(item=>samePath(item.cwd,parent.witness.cwd));
+        if(!item)throw Object.assign(Error('stale_workspace'),{code:'stale_workspace'});
+        workspace=await worktrees.withWorkspace({id:item.id,epoch:item.epoch},value=>value);
+      } else workspace=await ordinarySessions.workspaceFor(parent.witness.cwd);
+    }
+    parent.check();return workspace;
+  },
+});
+const nativeSubagents=nativeSubagentsRef=createNativeSubagents({store:nativeSubagentStore,getRegistry:()=>runtimeRegistryRef,
+  stopConversations:anchor=>nativeConversationsRef?.stopParent(anchor),
+  prepareWorkspace:nativeWorkspaceRef.prepareWorkspace,getLease:nativeWorkspaceRef.taskLease,
+  publish:(event,scope)=>{let anchor=null;try{anchor=scope.parentAnchor;}catch{}
+    if(anchor)sse.publish({...event,parent:anchor});},
+});
+const subagentDisplaySources = createSubagentDisplaySources({ getRegistry: () => runtimeRegistryRef,
+  classic: {
+    resolveSession: id => sessions.resolveByUuid(id),
+    capture: () => ({ cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration() }),
+    isCurrent: witness => witness.cwd === runtime.getCurrentCwd() && witness.generation === runtime.getWorkspaceGeneration(),
+    async readLive(sessionId) {
+      if (sessionId !== primaryNativeSession) return null;
+      const expected = primaryOwner(), branchEpoch = classicExecutionEpoch, nativeEpoch = rpc.providerSessionEpoch();
+      const isCurrent = () => sameClassicOwner(expected, primaryOwner()) && branchEpoch === classicExecutionEpoch
+        && nativeEpoch === rpc.providerSessionEpoch() && primarySessionWitnessEpoch === nativeEpoch;
+      let native = null;
+      const branch = await classicExecutionBranch(expected, (entries, witness) => {
+        native = { entries: structuredClone(entries), leafId: witness.leafId };
+      });
+      if (!branch || !native || !isCurrent()) throw Object.assign(Error('history_unavailable'), { code: 'history_unavailable' });
+      return { ...native, isCurrent };
+    },
+  },
+});
+const nativeConversations = nativeConversationsRef = createSubagentConversations({
+  journal:createSubagentConversationStore({dataDir:DATA_DIR,protectedRoots:resolveStoreProtectedRoots}),
+  getRegistry:()=>runtimeRegistryRef,prepareWorkspace:nativeWorkspaceRef.prepareWorkspace,
+  toolOptions:nativeWorkspaceRef.toolOptions,getLease:nativeWorkspaceRef.taskLease,
+  publish:event=>sse.publish(event),
+});
+const nativeSubagentRoutes = createSubagentRoutes({ store: nativeSubagentStore, ...subagentDisplaySources,
+  conversations:nativeConversations,
+  canCancelTask: task => nativeSubagents.canCancelTask(task),
+  cancelTasks: (anchor, taskIds, tasks) => nativeSubagents.cancelFromUi(anchor, taskIds, tasks),
 });
 const reviewCommentStore=createReviewCommentStore({dataDir:DATA_DIR,protectedRoots:resolveStoreProtectedRoots});
 const reviewCommentAuthority=createReviewCommentAuthority({registry:runtimeRegistry,withWorkspace:withWorkspaceIdentity,
@@ -1790,7 +1911,7 @@ const collabProposals = collabProposalsRef = createCollabProposalSource({
 const collabService=createCollabService({store:collabStore,proposals:collabProposals});
 const candidateRuns=candidateRunsRef=createCandidateRuns({dataDir:DATA_DIR,worktrees,registry:runtimeRegistry,readComments:scope=>reviewCommentStore.read(scope),
   projectFor:cwd=>worktrees.projectFor(cwd)||projects.read().items.find(p=>samePath(p.path,cwd))?.path,
-  admission:mutationAdmission,contextGeneration:()=>runtime.getWorkspaceGeneration(),busy:(ownAdmission=false)=>Boolean(piBusyReason()||rpc.stopState()?.pending||rpc.maintenanceState()||toolScheduler.busy()||!ownAdmission&&mutationAdmission.busy()),
+  admission:externalMutationAdmission,contextGeneration:()=>runtime.getWorkspaceGeneration(),busy:(ownAdmission=false)=>Boolean(piBusyReason()||rpc.stopState()?.pending||rpc.maintenanceState()||toolScheduler.busy()||!ownAdmission&&mutationAdmission.busy()),
   protectedRoots:resolveStoreProtectedRoots});
 const messageEditRoutes = createMessageEditRoutes({
   service: messageEditService,
@@ -1883,6 +2004,7 @@ const route = createRouter({
     } catch { return json(res, 409, { ok: false, code: 'capture_unavailable' }); }
   } },
   runtimeSessions: runtimeRoutes,
+  subagents: nativeSubagentRoutes,
   classicExecutionHistory: serveClassicExecutionHistory,
   htmlArtifacts,
   messageEdit: messageEditRoutes,
@@ -1915,7 +2037,9 @@ const route = createRouter({
       if (['prompt', 'steer', 'follow_up'].includes(cmd.type) && runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
       modelGeneration.guardCommand(cmd);
       const { __fallbackOwner, ...wire } = cmd;
-      const result = rpc.send(wire);
+      const result = wire.type === 'abort' ? primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
+        if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
+      }) : rpc.send(wire);
       modelGeneration.noteCommandAccepted(cmd);
       piActivity.noteCommandAccepted(cmd);
       observeClassicSubmission(cmd);
@@ -1927,7 +2051,9 @@ const route = createRouter({
       const { __fallbackOwner, ...wire } = cmd;
       modelGeneration.noteCommandAccepted(cmd);
       piActivity.noteCommandAccepted(cmd);
-      return rpc.abortAndWait(wire);
+      return primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
+        if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
+      });
     },
   },
   providers,
@@ -2089,6 +2215,10 @@ if (process.send) process.on('message', async message => {
 async function shutdown() {
   if(runtime.isShuttingDown())return;
   runtime.setShuttingDown(true);
+  await nativeConversations.dispose();
+  await nativeSubagents.dispose();
+  await primaryNativeParent.dispose();
+  nativeWorkspaceRef.dispose();
   await htmlReconciler.dispose();
   await htmlRenderBridge.dispose();
   htmlPreviewClient.dispose();

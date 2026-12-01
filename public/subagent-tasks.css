@@ -1,0 +1,39 @@
+/* Native tasks are neutral tool rows, not nested highlighted cards. The
+ * shared tool-view and .btn owners retain their geometry and state rules. */
+.native-subagent-tasks{min-width:0;margin-block:var(--ui-space-3);font-weight:var(--font-weight-normal);white-space:normal}
+.native-subagent-tasks[hidden]{display:none}
+.native-subagent-heading{display:flex;align-items:center;gap:var(--ui-space-2);padding:var(--ui-space-1) 2px}
+.native-subagent-group-toggle{min-width:0;flex:1;text-align:start;border:0;border-radius:var(--radius-xs);padding:var(--ui-space-1);background:transparent;color:var(--ds-text-secondary);font:inherit;font-size:var(--text-sm);cursor:pointer}
+.native-subagent-group-toggle::before{content:'›';display:inline-block;margin-inline-end:var(--ui-space-2);transform:rotate(90deg)}
+.native-subagent-group-toggle[aria-expanded=false]::before{transform:none}
+.native-subagent-group-toggle:hover{background:var(--ds-bg-hover);color:var(--ds-text-primary)}
+.native-subagent-group-toggle:focus-visible,.native-subagent-history-thinking>summary:focus-visible,.native-subagent-history-output:focus-visible{outline:2px solid var(--ds-focus);outline-offset:2px}
+.native-subagent-list{padding:2px}
+.native-subagent-list[hidden]{display:none}
+.native-subagent-list>.tl-item{margin-block:var(--ui-space-1)}
+.native-subagent-list .tl-head{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:2px var(--ui-space-2);padding-block:2px}
+.native-subagent-list .tl-label{grid-column:1;max-inline-size:none;color:var(--ds-text-primary)}
+.native-subagent-list .tl-status{grid-column:2;position:static;width:auto;height:auto;clip-path:none;overflow:visible;color:var(--ds-text-secondary);font-size:var(--text-sm)}
+.native-subagent-list .tl-arg{grid-column:1/-1;grid-row:2;opacity:1;font-size:var(--text-sm)}
+.native-subagent-list .tl-acts{grid-column:3;grid-row:1;display:flex;align-items:center;gap:var(--ui-space-1);margin:0}
+.native-subagent-list .tl-time{grid-column:2/-1;grid-row:3;opacity:1}
+.native-subagent-list .tl-stat{display:none}
+.native-subagent-list .tl-out{font-family:var(--font-sans);font-size:var(--text-md);font-weight:var(--font-weight-normal);line-height:var(--leading-ui)}
+.native-subagent-list .tl-sec{display:none}
+.native-subagent-list .tl-toggle{min-width:24px;min-height:24px;opacity:1}
+.native-subagent-list .tl-more{padding-block:var(--ui-space-1)}
+.native-subagent-list .tl-item[data-status=error] .tl-status,.native-subagent-error{color:var(--ds-text-danger)}
+.native-subagent-notice,.native-subagent-error{margin:var(--ui-space-1) 2px;font-size:var(--text-sm);line-height:var(--leading-caption)}
+.native-subagent-notice{color:var(--ds-text-secondary)}
+.native-subagent-history.modal-card{width:min(860px,calc(100vw - 32px));max-height:calc(100dvh - 32px);display:flex;flex-direction:column;gap:var(--ui-space-2);overflow:hidden}
+.native-subagent-history-head{display:flex;align-items:flex-start;gap:var(--ui-space-3);flex:none}
+.native-subagent-history-head h2{min-width:0;flex:1;margin:0;font-size:var(--text-base);line-height:var(--leading-section);font-weight:var(--font-weight-medium);overflow-wrap:anywhere}
+.native-subagent-return{flex:none}
+.native-subagent-history-note{margin:0;color:var(--ds-text-secondary);font-size:var(--text-sm);font-weight:var(--font-weight-caption);line-height:var(--leading-caption);overflow-wrap:anywhere}
+.native-subagent-history-output.rtc-output{flex:1;min-height:120px;overflow:auto;padding:var(--ui-space-2);white-space:normal;overscroll-behavior:contain;scrollbar-gutter:stable}
+.native-subagent-history-message{margin-block-end:var(--ui-space-4);font-size:var(--text-base);line-height:var(--leading-message);overflow-wrap:anywhere}
+.native-subagent-history-message .rtc-history-role{font-size:var(--text-sm);font-weight:var(--font-weight-medium);color:var(--ds-text-secondary);margin-block-end:var(--ui-space-1)}
+.native-subagent-history-thinking>summary{cursor:pointer;color:var(--ds-text-secondary);border-radius:var(--radius-xs)}
+.native-subagent-history-actions{display:flex;gap:var(--ui-space-2);flex:none}
+@media(max-width:800px){.native-subagent-history-head{flex-direction:column;gap:var(--ui-space-2)}.native-subagent-list .tl-head{column-gap:var(--ui-space-1)}}
+@media(forced-colors:active){.native-subagent-group-toggle:focus-visible,.native-subagent-history-thinking>summary:focus-visible,.native-subagent-history-output:focus-visible{outline-color:Highlight}}

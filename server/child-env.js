@@ -24,12 +24,28 @@ export const INTERNAL_ENV_KEYS = Object.freeze([
   'PI_GUI_EDIT_TOKEN',
   'PI_GUI_HTML_URL',
   'PI_GUI_HTML_TOKEN',
+  'PI_GUI_TOOL_URL',
+  'PI_GUI_TOOL_TOKEN',
+  'PI_GUI_CANDIDATE_AUDIT',
+  'PI_GUI_TOOL_REVERT_SOURCE',
+  'PI_GUI_TOOL_POLICY_PROOF',
+  'PI_GUI_SESSION_CHANGE_URL',
+  'PI_GUI_SESSION_CHANGE_TOKEN',
+  'PI_GUI_SESSION_CHANGE_API',
+  'PI_GUI_SUBAGENT_URL',
+  'PI_GUI_SUBAGENT_TOKEN',
+  'PI_GUI_SUBAGENT_FENCE',
   PRIVATE_PROXY_KEY,
 ]);
 
+const internalKeys = new Set(INTERNAL_ENV_KEYS.map(key => key.toUpperCase()));
+
 export function scrubInternalEnv(env) {
   const childEnv = { ...env };
-  for (const key of INTERNAL_ENV_KEYS) delete childEnv[key];
-  for (const key of Object.keys(childEnv)) if (isPrivateProxyEnvironment(key, childEnv[key])) delete childEnv[key];
+  // Windows treats environment names case-insensitively. Remove every spelling
+  // before the current launch contributes its own narrowly scoped capability.
+  for (const key of Object.keys(childEnv)) {
+    if (internalKeys.has(key.toUpperCase()) || isPrivateProxyEnvironment(key, childEnv[key])) delete childEnv[key];
+  }
   return childEnv;
 }

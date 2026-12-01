@@ -1,5 +1,12 @@
 /* Refined Runtime surface. The transcript remains the original scroll owner;
  * this composer keeps the existing textarea node and session-local drafts. */
+/* Child tabs use the existing panel geometry and transcript/composer owners. */
+.subagent-conversation-surface{overflow:hidden;min-height:0}
+.subagent-conversation-surface>.runtime-conversation{flex:1;min-height:0}
+.runtime-conversation[data-channel="subagent"] .rtc-output{padding-inline:var(--ui-space-3)}
+.runtime-conversation[data-channel="subagent"] .rtc-head{flex-wrap:wrap}
+.runtime-conversation[data-channel="subagent"] .rtc-title{overflow-wrap:anywhere}
+.runtime-conversation[data-channel="subagent"] .rtc-composer-note{font-size:var(--text-xs);line-height:var(--leading-caption)}
 .runtime-conversation-view{overflow:hidden;align-items:stretch;padding:0 24px 16px}
 .runtime-conversation{font-weight:var(--font-weight-normal);height:100%;--rtc-gap:10px;gap:var(--rtc-gap);min-width:0}
 .runtime-conversation .rtc-head{flex-shrink:0;gap:4px 10px}

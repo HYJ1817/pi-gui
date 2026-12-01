@@ -278,7 +278,11 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
         child.kill=()=>{queueMicrotask(()=>child.emit('exit',0,null));return true;};queueMicrotask(()=>child.emit('spawn'));return child;}});
     Object.assign(scope,{rpc,runtime,toolScheduler:scheduler,piLaunch:{identityKey:()=>source},toolWorkspaceRoot:()=>world,
       primaryOwner:()=>({...identity,sessionId:cache}),sameClassicOwner:(a,b)=>a&&Object.keys(a).length===Object.keys(b).length&&Object.keys(b).every(k=>a[k]===b[k]),
-      createSessionToolBridge:options=>createSessionToolBridge({...options,supported:true,initializationMs:1000,readTimeoutMs:80,retryDelayMs:1}),publishClassicExecution:()=>{}});
+      // This fixture exercises the existing mutation ledger, not native policy
+      // source probing or orchestration. Keep those collaborators explicit.
+      nativeParentPolicy:null,bindRuntimeToolPolicy:null,resolveToolCommonDir:async()=>({commonDir:null}),
+      createSubagentParent:()=>({}),sessions:{},nativeSubagentsRef:null,
+      createSessionToolBridge:options=>createSessionToolBridge({...options,resolveCoordination:null,supported:true,initializationMs:1000,readTimeoutMs:80,retryDelayMs:1}),publishClassicExecution:()=>{}});
     guard=vm.runInNewContext(classicAssembly+'\nprimaryToolGuard',scope);
     try{rpc.start();await until(()=>rpc.getState().state==='ready');scope.primarySessionWitnessEpoch=rpc.providerSessionEpoch();
       const spec=await guard.prepare();

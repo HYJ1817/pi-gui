@@ -130,6 +130,7 @@ export function createRouter({
   processes = null,
   worktrees = null,
   runtimeSessions = null,
+  subagents = null,
   classicExecutionHistory = null,
   htmlArtifacts = null,
   messageEdit = null,
@@ -230,6 +231,7 @@ export function createRouter({
       return environment.handle(req, res, url);
     }
     if (url.pathname === '/api/runtime-sessions') return runtimeSessions ? runtimeSessions.handle(req, res) : json(res,503,{ok:false,code:'runtime_unavailable'});
+    if (url.pathname.startsWith('/api/subagents/')) return subagents ? subagents.handle(req, res, url) : json(res,503,{ok:false,code:'subagent_operation_unavailable'});
     // Scope authority belongs to the artifact reader, not the focused Classic chat.
     if (url.pathname === '/api/html-artifacts/read') {
       return htmlArtifacts ? htmlArtifacts.handle(req, res) : json(res, 409, { ok: false, code: 'reference_pending' });

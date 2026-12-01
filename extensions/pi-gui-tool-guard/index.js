@@ -5,7 +5,8 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const failure = code => Object.assign(Error('Workspace tool coordination unavailable; restart this session before retrying.'), {code});
-// No raw arguments, command text, source paths or contents enter this transport.
+// No raw arguments, command text or contents enter this transport. Native policy
+// adds only a private registry-source proof (never logs/renderer/diagnostics).
 // begin may wait for another writer; hello/end/fault have a finite control budget.
 export function toolTransport(connection, action, body, {signal,timeoutMs = action === 'begin' ? 0 : 8000} = {}) {
   return new Promise((resolve,reject) => {
@@ -29,7 +30,7 @@ export function toolTransport(connection, action, body, {signal,timeoutMs = acti
         try {
           const value = JSON.parse(Buffer.concat(chunks));
           if (res.statusCode !== 200 || value.ok !== true) {
-            const code = ['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized'].includes(value.code) ? value.code : 'tool_guard_unavailable';
+            const code = ['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','unauthorized','tool_policy_denied','tool_lease_upgrade'].includes(value.code) ? value.code : 'tool_guard_unavailable';
             finish(failure(code)); return;
           }
           finish(null,value);
@@ -112,8 +113,17 @@ export function installToolGuard(pi, connection) {
     const s = await hello(ctx); check(s,ctx);
     if (ctx.signal?.aborted) throw failure('tool_wait_cancelled');
     if (leases.has(event.toolCallId)) throw failure('invalid_request');
-    const sourceProof = () => { const s = pi.getAllTools().find(t => t.name === event.toolName)?.sourceInfo; return JSON.stringify(['source','path','scope','origin','baseDir','changelogPath'].map(key => s?.[key])); };
-    const tools = pi.getAllTools(), source = tools.find(t => t.name === event.toolName)?.sourceInfo, sourceIdentity = sourceProof();
+    const snapshot = () => {
+      const matches = pi.getAllTools().filter(t => t.name === event.toolName);
+      if (connection.policyProof && matches.length !== 1) throw failure('tool_policy_denied');
+      const source = matches[0]?.sourceInfo;
+      const evidence = {name:event.toolName,source:source ? Object.fromEntries(['source','path','scope','origin','baseDir','changelogPath'].filter(key => source[key] !== undefined).map(key => [key,source[key]])) : null};
+      return {source,evidence,identity:JSON.stringify(evidence)};
+    };
+    // Capture values, not a reference to mutable sourceInfo. The registry is read
+    // again before and after the awaited grant; source overrides cannot inherit a
+    // previous builtin/control classification.
+    const observed = snapshot(), source = observed.source, sourceIdentity = observed.identity;
     const readOnly = ['read','ls','find','grep'].includes(event.toolName) && source?.source === 'builtin';
     const lease = {id:randomUUID(),state:s,submitted:false}; leases.set(event.toolCallId,lease);
     let audit;
@@ -139,12 +149,22 @@ export function installToolGuard(pi, connection) {
         }
       }
       check(s,ctx);
-      if (sourceProof() !== sourceIdentity) throw failure('stale_runtime');
-      lease.submitted = true;
+      if (snapshot().identity !== sourceIdentity) throw failure('stale_runtime');
       const signal = ctx.signal ? AbortSignal.any([s.controller.signal,ctx.signal]) : s.controller.signal;
-      await post(s,'begin',{callId:lease.id,toolCallId:event.toolCallId,readOnly,...(audit?{audit}:{})},{signal});
+      const captureRegistry = () => connection.policyProof && event.toolName === 'gui_subagent_spawn'
+        ? pi.getActiveTools().filter(name => ['read','ls','find','grep','edit','write','bash'].includes(name)).sort().map(name => {
+          const matches = pi.getAllTools().filter(tool => tool.name === name);
+          if (matches.length !== 1) throw failure('tool_policy_denied');
+          const source = matches[0].sourceInfo;
+          return {name,source:source ? Object.fromEntries(['source','path','scope','origin','baseDir','changelogPath']
+            .filter(key => source[key] !== undefined).map(key => [key,source[key]])) : null};
+        }) : undefined;
+      const registry = captureRegistry(), registryIdentity = JSON.stringify(registry);
+      lease.submitted = true;
+      await post(s,'begin',{callId:lease.id,toolCallId:event.toolCallId,readOnly,
+        ...(connection.policyProof?{launchProof:connection.policyProof,evidence:observed.evidence,...(registry?{registry}:{})}:{}),...(audit?{audit}:{})},{signal});
       check(s,ctx);
-      if (sourceProof() !== sourceIdentity || ctx.signal?.aborted) throw failure('stale_runtime');
+      if (snapshot().identity !== sourceIdentity || JSON.stringify(captureRegistry()) !== registryIdentity || ctx.signal?.aborted) throw failure('stale_runtime');
     } catch (error) {
       if (!lease.submitted && leases.get(event.toolCallId) === lease) leases.delete(event.toolCallId);
       throw error;
@@ -166,6 +186,6 @@ export function installToolGuard(pi, connection) {
 }
 
 export default function toolGuardExtension(pi) {
-  const connection = {url:process.env.PI_GUI_TOOL_URL,token:process.env.PI_GUI_TOOL_TOKEN,audit:process.env.PI_GUI_CANDIDATE_AUDIT === '1',revertSource:process.env.PI_GUI_TOOL_REVERT_SOURCE};
+  const connection = {url:process.env.PI_GUI_TOOL_URL,token:process.env.PI_GUI_TOOL_TOKEN,policyProof:process.env.PI_GUI_TOOL_POLICY_PROOF,audit:process.env.PI_GUI_CANDIDATE_AUDIT === '1',revertSource:process.env.PI_GUI_TOOL_REVERT_SOURCE};
   if (connection.url && connection.token) installToolGuard(pi,connection);
 }

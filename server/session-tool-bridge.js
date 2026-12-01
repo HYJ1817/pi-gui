@@ -18,15 +18,21 @@ const stamp = p => {
   return JSON.stringify([canonical(p),s.dev,s.ino,s.birthtimeMs,s.mtimeMs,s.size,createHash('sha256').update(bytes).digest('hex')]);
 };
 const directory = p => { const s = fs.statSync(p); return JSON.stringify([canonical(p),s.dev,s.ino,s.birthtimeMs]); };
+const gitMarker = root => {
+  const marker = path.join(root,'.git'), stat = fs.lstatSync(marker,{throwIfNoEntry:false});
+  if (!stat) return 'absent';
+  if (stat.isSymbolicLink()) fail('stale_workspace');
+  return stat.isDirectory() ? directory(marker) : stamp(marker);
+};
 
 // One private capability per launched child. Renderer never chooses a root or
 // supplies a lock owner. Revocation/Stop cancel waiting calls, never active writers.
 // The existing RPC owner supplies the synchronous session-mutation witness; it is
 // not reconstructed from a possibly stale get_state response.
-export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported,
+export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null,
   capture = () => null, isCurrent = () => true, canRevalidate = () => false, isInitializing = () => false, onEvent = () => {}, audit = null,
-  initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50 } = {}) {
-  let server = null, binding = null, disposed = false, preparing = null, revision = 0;
+  initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false } = {}) {
+  let server = null, binding = null, disposed = false, preparing = null, preparingOptions = null, revision = 0;
   const bindings = new Set();
   const sourceKey = () => launch.identityKey?.() ?? launch.packageDir?.() ?? null;
   function sourceStamp() {
@@ -37,7 +43,9 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
   function valid(b) {
     try {
       return !disposed && binding === b && !b.revoked && b.cwd === directory(getCwd()) && b.rootIdentity === directory(b.rootPath)
-        && b.source === sourceKey() && b.contract === sourceStamp() && b.guardStamp === stamp(b.guardPath);
+        && b.source === sourceKey() && b.contract === sourceStamp() && b.guardStamp === stamp(b.guardPath)
+        && (!b.toolPolicy || b.toolPolicy.current()) && (!b.commonPath || b.commonIdentity === directory(b.commonPath))
+        && (b.gitMarker === undefined || b.gitMarker === gitMarker(b.rootPath));
     } catch { return false; }
   }
   function check(b, witness, epoch = b.epoch, revalidating = false) {
@@ -53,7 +61,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
   }
   function cancelWaits(b) { for (const cancel of [...b.waits]) cancel(); }
   function retire(b) {
-    if (b.revoked && !b.calls.size) { b.channel.close(false); bindings.delete(b); }
+    if (b.revoked && !b.calls.size) { b.channel.close(false); if (!b.taskBound) bindings.delete(b); }
   }
   function revoke(b) {
     if (!b || b.revoked) return;
@@ -112,14 +120,14 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       if (typeof source !== 'string' || !source || /[\x00-\x1f\x7f]/.test(source)) return false;
       if (source.startsWith('file:')) { const url = new URL(source); if (url.search || url.hash) return false; source = fileURLToPath(url); }
       if (!path.isAbsolute(source) || !fs.statSync(source).isFile()) return false;
-      return canonical(source) !== canonical(b.guardPath);
+      return canonical(source) !== canonical(b.guardPath) && (!b.toolPolicy?.controlPath || canonical(source) !== canonical(b.toolPolicy.controlPath));
     } catch { return false; }
   }
   async function route(req,res) {
     const b = [...bindings].find(candidate => same(req.headers['x-pi-gui-tool-token'],candidate.token));
     if (req.method !== 'POST' || req.headers.origin || !b) return json(res,403,{ok:false,code:'unauthorized'});
     try {
-      const body = JSON.parse((await readRawBody(req,4096)).toString('utf8'));
+      const body = JSON.parse((await readRawBody(req,req.url === '/begin' ? 16*1024 : 4096)).toString('utf8'));
       if (disposed) fail('tool_guard_unavailable');
       if (req.url === '/end') {
         if (!closed(body,['sessionId','callId']) || !text(body.callId)) fail('invalid_request');
@@ -173,7 +181,17 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       }
       if (body.sessionId !== b.native || !text(b.native)) fail('stale_runtime');
       if (req.url !== '/begin') fail('invalid_request');
-      if (!closed(body,['sessionId','callId','toolCallId','readOnly',...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean' || b.calls.has(body.callId)) fail('invalid_request');
+      if (!closed(body,['sessionId','callId','toolCallId','readOnly',...(b.toolPolicy?['evidence','launchProof','registry']:[]),...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean' || b.calls.has(body.callId)) fail('invalid_request');
+      // The extension reports a registry observation, not its own authorization.
+      // Only the policy and per-launch proof bound by backend prepare can classify
+      // control/native tools; a request's readOnly flag is ignored on this path.
+      const classification = b.toolPolicy
+        ? same(body.launchProof,b.policyProof) ? b.toolPolicy.classify(body.evidence) : fail('tool_policy_denied')
+        : {readOnly:body.readOnly,kind:'unknown'};
+      const spawnControl = b.toolPolicy?.role === 'parent' && classification.kind === 'control'
+        && body.evidence?.name === 'gui_subagent_spawn';
+      if (spawnControl && !Object.hasOwn(body,'registry') || !spawnControl && Object.hasOwn(body,'registry')) fail('tool_policy_denied');
+      const parentBuiltins = spawnControl ? b.toolPolicy.captureBuiltins(body.registry) : null;
       if (body.audit !== undefined && (!closed(body.audit,['kind','path','expectedHash']) || !['read','write','edit','unknown'].includes(body.audit.kind)
         || body.audit.path !== null && (typeof body.audit.path !== 'string' || body.audit.path.length > 512)
         || body.audit.expectedHash !== null && !/^[a-f0-9]{64}$/.test(body.audit.expectedHash))) fail('invalid_request');
@@ -183,12 +201,17 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       check(b,witness,epoch,refreshing);
       b.witness = witness;
       if (b.paused || b.calls.has(body.callId)) fail('tool_wait_cancelled');
-      const call = {toolCallId:body.toolCallId,sessionId:body.sessionId,granted:false};
+      // A nested control call under codemode/another writer would still inherit
+      // that outer writer's lifetime. Refuse instead of allowing parent wait to
+      // hold the workspace while waiting for its child to acquire the same lock.
+      if (classification.kind === 'control' && [...b.calls.values()].some(call => call.granted && !call.readOnly)) fail('tool_policy_denied');
+      const call = {toolCallId:body.toolCallId,toolName:body.evidence?.name ?? null,kind:classification.kind,
+        parentBuiltins,sessionId:body.sessionId,witness,epoch,readOnly:classification.readOnly,granted:false};
       b.calls.set(body.callId,call);
       const disconnected = () => b.channel.cancel(body.callId);
       res.once('close',disconnected);
       try {
-        await b.channel.acquire(body.callId,{readOnly:body.readOnly}); call.granted = true;
+        await b.channel.acquire(body.callId,classification); call.granted = true;
         check(b,witness,epoch);
         await audit?.({phase:'begin',callId:body.callId,audit:body.audit});
         check(b,witness,epoch);
@@ -201,27 +224,88 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         throw error;
       } finally { res.off('close',disconnected); }
       return json(res,200,{ok:true});
-    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
+    } catch(e) { return json(res,409,{ok:false,code:['stale_runtime','tool_guard_initializing','invalid_request','tool_wait_cancelled','stale_workspace','workspace_revert_busy','tool_policy_denied','tool_lease_upgrade'].includes(e.code)?e.code:'tool_guard_unavailable'}); }
+  }
+  function controlCall(toolCallId, toolName) {
+    const b = binding;
+    if (!b || !text(toolCallId) || !valid(b) || b.paused || !b.native || b.toolPolicy?.role !== 'parent') fail('tool_policy_unproven');
+    const matches = [...b.calls.values()].filter(call => call.toolCallId === toolCallId);
+    if (matches.length !== 1) fail('tool_policy_unproven');
+    const call = matches[0], witness = capture(b.native);
+    if (!call.granted || call.kind !== 'control' || call.toolName !== toolName
+      || call.epoch !== b.epoch || !isCurrent(call.witness)) fail('tool_policy_unproven');
+    check(b,witness,b.epoch);
+    return call;
   }
   return {
     available: () => true,
     revision: () => revision,
-    prepare() {
-      if (preparing) return preparing;
+    parentCapable: () => Boolean(binding?.toolPolicy?.role === 'parent' && valid(binding)),
+    coordinationReady() {
+      try { const b = binding; return Boolean(b?.toolPolicy && b.gitMarker !== undefined && !b.paused
+        && valid(b) && b.native && b.witness && isCurrent(b.witness)); }
+      catch { return false; }
+    },
+    prepare(options = {}) {
+      if (!closed(options,['toolPolicy','taskLease','commonDir'])) fail('invalid_request');
+      const prepared = {toolPolicy:defaultToolPolicy,...options};
+      if (defaultToolPolicy && prepared.toolPolicy !== defaultToolPolicy) fail('tool_policy_unproven');
+      if (preparing) {
+        if (['toolPolicy','taskLease','commonDir'].some(k => prepared[k] !== preparingOptions[k])
+          || Object.hasOwn(prepared,'commonDir') !== Object.hasOwn(preparingOptions,'commonDir')) fail('tool_policy_unproven');
+        return preparing;
+      }
+      // Snapshot the backend options before awaiting. No request body can select
+      // policy, workspace/common-dir or the opaque scheduler task binding.
+      preparingOptions = prepared;
       preparing = (async () => {
         revoke(binding);
         const capable = supported !== undefined ? supported : probeSessionToolGuard(launch.packageDir()).state === true;
         if (disposed || !await capable) return null;
         const cwd = directory(getCwd()), source = sourceKey(), contract = sourceStamp();
         const guardPath = path.join(materializeDir('extensions/pi-gui-tool-guard'),'index.js'), guardStamp = stamp(guardPath);
+        // Cross-subsystem policy comes only from the composition root. A missing
+        // binder/result must not silently downgrade a restricted child to legacy.
+        let toolPolicy = null, legacyPolicy = false;
+        if (prepared.toolPolicy != null) {
+          try { toolPolicy = typeof bindToolPolicy === 'function' ? bindToolPolicy(prepared.toolPolicy,launch) : fail('tool_policy_unproven'); }
+          catch (error) {
+            // Composition may preserve ordinary chat on an unknown parent source.
+            // Such a channel is explicitly uncoordinated; scheduler refuses it
+            // whenever a native scope exists. Restricted launch still checks its
+            // complete allowlist/proof and cannot use this fallback.
+            if (allowLegacyPolicy() !== true || Object.hasOwn(prepared,'commonDir') || prepared.taskLease != null) throw error;
+            legacyPolicy = true;
+          }
+        }
+        if (prepared.toolPolicy != null && !legacyPolicy && (!toolPolicy || typeof toolPolicy.current !== 'function' || typeof toolPolicy.classify !== 'function'
+          || !['parent','child','session'].includes(toolPolicy.role) || !['read','write'].includes(toolPolicy.access)
+          || toolPolicy.role === 'parent' && typeof toolPolicy.captureBuiltins !== 'function'
+          || !Array.isArray(toolPolicy.args) || toolPolicy.args.some(arg => typeof arg !== 'string')
+          || !toolPolicy.current())) fail('tool_policy_unproven');
         const rootPath = await getRoot(), rootIdentity = directory(rootPath);
-        if (disposed || cwd !== directory(getCwd()) || source !== sourceKey() || contract !== sourceStamp()) return null;
-        const b = {token:randomUUID(),cwd,source,contract,guardPath,guardStamp,rootPath,rootIdentity,native:null,epoch:0,revoked:false,paused:false,calls:new Map(),waits:new Set()};
+        const marker = (!legacyPolicy && resolveCoordination !== null) || Object.hasOwn(prepared,'commonDir') ? gitMarker(rootPath) : undefined;
+        // Composition-only resolver runs for EVERY ordinary/parent/child launch,
+        // before registration. Never infer non-Git from a failed/unknown probe.
+        let coordination = prepared;
+        if (!legacyPolicy && resolveCoordination !== null) {
+          const resolved = await resolveCoordination(Object.freeze({root:rootPath,cwd:getCwd()}));
+          if (!closed(resolved,['commonDir','taskLease']) || !Object.hasOwn(resolved,'commonDir')
+            || Object.keys(resolved).some(k => Object.hasOwn(prepared,k) && prepared[k] !== resolved[k])) fail('tool_coordination_unproven');
+          coordination = {...prepared,...resolved};
+        }
+        if (coordination.taskLease != null && (toolPolicy?.role !== 'child' || toolPolicy.access !== 'write' || !coordination.commonDir)) fail('tool_policy_unproven');
+        if (Object.hasOwn(coordination,'commonDir') && !toolPolicy) fail('tool_policy_unproven');
+        const commonPath = coordination.commonDir ?? null, commonIdentity = commonPath ? directory(commonPath) : null;
+        if (Object.hasOwn(coordination,'commonDir') && marker !== gitMarker(rootPath)) fail('stale_workspace');
+        if (disposed || cwd !== directory(getCwd()) || rootIdentity !== directory(rootPath) || source !== sourceKey() || contract !== sourceStamp() || toolPolicy && !toolPolicy.current()) return null;
+        const b = {token:randomUUID(),policyProof:toolPolicy?randomUUID():null,toolPolicy,taskBound:coordination.taskLease!=null,gitMarker:Object.hasOwn(coordination,'commonDir')?marker:undefined,commonPath,commonIdentity,cwd,source,contract,guardPath,guardStamp,rootPath,rootIdentity,native:null,epoch:0,revoked:false,paused:false,calls:new Map(),waits:new Set()};
         b.initial = new Promise(resolve => {
           let done = false;
           b.finishInitial = value => { if (done) return; done = true; clearTimeout(b.initialTimer); resolve(value); };
         });
-        b.channel = scheduler.channel(rootPath,{onState:state => onEvent({type:'tool_wait_state',toolCallId:b.calls.get(state.callId)?.toolCallId,waiting:state.waiting})});
+        b.channel = scheduler.channel(rootPath,{onState:state => onEvent({type:'tool_wait_state',toolCallId:b.calls.get(state.callId)?.toolCallId,waiting:state.waiting}),
+          ...(Object.hasOwn(coordination,'commonDir')?{commonDir:coordination.commonDir}:{}),...(coordination.taskLease!=null?{taskLease:coordination.taskLease}:{})});
         binding = b; bindings.add(b);
         b.initialTimer = setTimeout(() => revoke(b),initializationMs);
         if (!server) {
@@ -230,14 +314,21 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         }
         if (!valid(b)) { revoke(b); return null; }
         b.installed = true;
-        return {args:['--extension',guardPath],env:{PI_GUI_TOOL_URL:`http://127.0.0.1:${server.address().port}`,PI_GUI_TOOL_TOKEN:b.token,
+        return {args:[...(toolPolicy?.args || []),'--extension',guardPath],env:{PI_GUI_TOOL_URL:`http://127.0.0.1:${server.address().port}`,PI_GUI_TOOL_TOKEN:b.token,
+          ...(toolPolicy?{PI_GUI_TOOL_POLICY_PROOF:b.policyProof}:{}),
           ...(audit?{PI_GUI_CANDIDATE_AUDIT:'1',PI_GUI_TOOL_REVERT_SOURCE:path.join(materializeDir('extensions/pi-gui-revert'),'index.js')}:{})}};
-      })().finally(() => { preparing = null; });
+      })().finally(() => { preparing = null; preparingOptions = null; });
       return preparing;
     },
     ready(cwd = getCwd(), sessionId = binding?.native) {
       try { const b = binding; return Boolean(b && valid(b) && b.native && b.native === sessionId && b.cwd === directory(cwd) && b.witness !== undefined && isCurrent(b.witness)); }
       catch { return false; }
+    },
+    assertControlCall(toolCallId, toolName) { controlCall(toolCallId,toolName); return true; },
+    captureParentBuiltins(toolCallId) {
+      const call = controlCall(toolCallId,'gui_subagent_spawn');
+      if (!Array.isArray(call.parentBuiltins)) fail('tool_policy_unproven');
+      return Object.freeze([...call.parentBuiltins]);
     },
     status: () => ({installed:Boolean(binding?.installed && !disposed),verified:Boolean(binding?.native && !binding.revoked && !disposed)}),
     async assertReady() {
