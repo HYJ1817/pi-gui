@@ -47,6 +47,12 @@ Windows 11 x64、离线 fixture；写入均为临时测试数据。数字区分 
 
 新增回归覆盖：单条确认/持久化失败与兄弟结果继续交付、多批次、busy followUp/idle wake、已落盘 ACK 丢失、已发送未落盘、迟到确认、Stop 后迟到批次/permit、新用户轮次、多父隔离、错误 digest/sibling branch、终态清理重试/重复/失败、owner 换代、重启只读、同 revision 撤销与新 snapshot、单项增量和视图释放。
 
+PR CI 首轮在 faults/core 两组暴露两处 P1 遗留的测试基建问题，均未改产品行为：
+
+- `tests/gui-browser-stop.cjs`、`tests/stop-barrier.cjs` 的 `server.js` 装配片段缺少 P1 新增的 `externalMutationAdmission`、原生子代理工厂和父级 Stop 入口。补齐真实工厂与生产依赖形状后分别 13/13、19/19。abort 的旧断言「Promise 身份不变」与父级停止屏障不兼容，改为断言屏障被调用、且交回的仍是 bridge 的真实应答对象，失败仍原样抛出。
+- `tests/modules.cjs` 的精确跨目录放行清单漏了 `subagents/conversation.js`、`subagents/orchestration.js` 对 `worktree-task-scope.js` 的导入（`workspace.js` 已放行同一文件）。补齐后 122/122。
+- 本机 PowerShell 执行策略禁止 `-File` 运行未签名脚本，`session-revert-inplace-safety.cjs` 需以 `PSExecutionPolicyPreference=Bypass` 运行；放行后 faults 组 22/22。该限制只影响本机复验，不改测试断言。
+
 ## 负载实测
 
 `node --expose-gc --test tests/native-subagent-load.cjs`：1/1，通过。3 批 × 12 项，共 36 项；4 个普通会话 peer，1,728 个子代理进度帧、576 个普通会话帧，分页 25 + 11。真实 ledger/磁盘与生产 orchestration，Registry/RPC peer 为进程内替身，不是 12 个真实 Pi/模型进程。
@@ -88,16 +94,17 @@ Windows 11 x64、离线 fixture；写入均为临时测试数据。数字区分 
 - 独立安全/故障审查使用用户指定 `xingchiapi/gpt-6.1-sol`、`effort=max`：Blocker 0 / Important 0，未发现可证实的安全阻断。独立运行 bridge 13、delivery 15、extension 9、production 19、routes 16、store 30 个 node:test 用例以及 workspace/launch/load；另造 TEMP 反例：同批首条 ACK 持续写盘失败时首条保持 unknown，其他三条 recorded。审查未编辑源码。
 - 独立功能复审同样使用用户指定 `xingchiapi/gpt-6.1-sol`、`effort=max`：结论 no confirmed findings，Blocker 0 / Important 0，未编辑源码。复审在输出调用链明细时收到 `Claude API server error` 中断，结论段已完整返回；中断后的明细未送达，不为其补充未给出的结论。
 - 本轮一次最终 `npm test` 退出码 1，日志 `TEMP/pi-gui-p2-canonical-verified-20261201.log`；最后通过 Object confirmation 45/45 后，未修改的 `tests/session-revert-sacl-witness.cjs` 输出 `witness_unavailable`，后续链未运行。完整 canonical 未通过；不修范围外系统，不将定向通过冒充完整证明。
+- PR CI 首轮（run 46723424783，merge SHA 218cd8b）faults 与 core 均失败于上述装配/放行遗漏；修复后 faults 组本地 22/22、模块 122/122，最终完整 CI 以 PR #125 检查页为准。
 - 审查来源：[安全边界独立审查](t3-thread://v2/54c2be41-16aa-490a-8cc2-bfd447f6c2a5/thread:delegated-task:command%3Amcp%3Aa7f8ea01-2231-4b84-a830-e841bc8a2266%3Adelegate-task%3A618d5a8d-2494-4673-8147-1c02ef816936)、[功能独立复审](t3-thread://v2/54c2be41-16aa-490a-8cc2-bfd447f6c2a5/thread:delegated-task:command%3Amcp%3Aa7f8ea01-2231-4b84-a830-e841bc8a2266%3Adelegate-task%3A8a650263-ded3-4ed7-88b6-0b8896e12143)。最初一次原生 Agent 启动曾因 429 配额失败；后续按用户指定模型重新启动成功，不以作者自查替代独立审查。
 
 ## 冻结功能、限制和回滚
 
 默认 write/独立 Worktree、显式 read、模型自主委派、并行/独立上下文、供应商/模型选择及继承、直接续聊、正常工具调用语义、既有布局/交互/思考动画和普通会话多并行保持不变。Runtime Registry 仍唯一持有进程生命周期；task/runtime 数量无固定准入上限，协议分页/字节预算不是并发配额。
 
-未验证：12 个真实 native Pi 同时执行（本轮为 3 个并发 + 2 个串行 hold）、正常沙箱打包窗口交互（本轮 headless Chrome）、长时 soak/断电、当前提交完整 CI。真实模型交付已在本节配置下实测通过，不覆盖其他供应商或模型。停止后未落盘的 unknown 保守不重发，需保留历史对账/用户知情处置，不伪造 exactly-once 保证。无有效原始清理 owner 的重启历史不授予 Stop 权限。
+未验证：12 个真实 native Pi 同时执行（本轮为 3 个并发 + 2 个串行 hold）、正常沙箱打包窗口交互（本轮 headless Chrome）、长时 soak/断电。完整 CI 首轮未通过，修复后的最终运行见 PR #125 检查页（本文写作时待验证）。真实模型交付已在本节配置下实测通过，不覆盖其他供应商或模型。停止后未落盘的 unknown 保守不重发，需保留历史对账/用户知情处置，不伪造 exactly-once 保证。无有效原始清理 owner 的重启历史不授予 Stop 权限。
 
 回滚：按逆序 revert 本轮测试/证据提交和业务修复提交后重新 `npm run build:app -- --rebuild`；不删除任务账本/会话、Worktree 或未合并分支，不重置真实项目。回滚前如存在 inflight/unknown，应先显式停用相关任务并保留账本，旧逻辑仍可能恢复整体阻塞。
 
 用户在收尾阶段明确要求「npm test 不必进行」，故不再运行或续跑完整链，不以完整 canonical 阻塞本轮提交推送；历史失败仍如实保留，不声称完整通过。
 
-结论：三个修复已实现，定向验证、产物、安全/功能两项独立审查及真实模型交付实测均通过（31/31、completed=true）；完整 canonical 未通过且按用户决定不再续跑，12 并发等未验证项保留。用户已明确要求在无问题时创建 PR 并合并，本轮据此执行；未获发版授权。
+结论：三个修复已实现，定向验证、产物、安全/功能两项独立审查及真实模型交付实测均通过（31/31、completed=true）；本地完整 canonical 未通过且按用户决定不再续跑，PR CI 首轮暴露的 P1 装配夹具/依赖放行遗漏已修复（本地 13/13、19/19、122/122，faults 22/22），最终完整 CI 见 PR #125。12 并发等未验证项保留。用户已明确要求在无问题时创建 PR 并合并，本轮据此执行；未获发版授权。
