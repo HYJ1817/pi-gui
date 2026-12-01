@@ -64,7 +64,17 @@ async function main() {
   const { createCollabRoutes } = await import('../server/collab-routes.js');
   const { createMessageEditRoutes } = await import('../server/message-edit-routes.js');
   const { createMessageEditService } = await import('../server/message-edit.js');
-  let ack, entered, stopped = false, writeError = null, lastSendResult;
+  const { createSessionToolScheduler } = await import('../server/session-tool-scheduler.js');
+  const { createSubagentMutationAdmission } = await import('../server/subagents/mutation-admission.js');
+  const { createSubagentStore } = await import('../server/subagents/store.js');
+  const { createSubagentCoordinationProof } = await import('../server/subagents/coordination.js');
+  const { createSubagentWorkspaceCoordinator } = await import('../server/subagents/workspace.js');
+  const { createNativeSubagents } = await import('../server/subagents/orchestration.js');
+  const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+  const { createSubagentConversations } = await import('../server/subagents/conversation.js');
+  const { createSubagentConversationStore } = await import('../server/subagents/conversation-store.js');
+  const { createSubagentRoutes } = await import('../server/subagents/routes.js');
+  let ack, entered, stopped = false, writeError = null, lastSendResult, parentStopCalls = 0;
   let abortReply = true;
   const writes = [], guarded = [], modelAccepted = [], activityAccepted = [];
   const raw = createRpcBridge({
@@ -112,6 +122,15 @@ async function main() {
   let syncing = false, guardError = null, wrapped = null, captureError = null, disabled = 0;
   const environmentReport = { requiredReady: false };
   const environmentJob = { id: 'fixture-environment-job', state: 'running' };
+  /* server.js now wraps the single writer admission for GUI actions outside the
+   * cooperating tool scheduler (Git/revert/candidate/native tasks). Evaluate the
+   * real adapter over the same admission; this Stop fixture never enters native
+   * task execution. The scheduler is real too, so coordination checks keep their
+   * production shape instead of becoming an undefined identifier. */
+  const mutationAdmission = createSessionRevertAdmission();
+  const toolScheduler = createSessionToolScheduler({ admission: mutationAdmission });
+  const externalMutationAdmission = createSubagentMutationAdmission({ admission: mutationAdmission,
+    isCoordinating: () => toolScheduler.coordinating() });
   const context = {
     // Keep the real composition dependency shape. This Stop fixture never
     // calls comment routes, so constructing the lazy store performs no I/O.
@@ -138,7 +157,16 @@ async function main() {
     path, process: { env: {} }, runningInSea: false, createSystemStorage,
     withWorkspaceIdentity: (...args) => context.conversationWorkspaces.withWorkspace(...args),
     createSessionRevertRoutes, createSessionRevertAuthority, createSessionRevertMutationAuthority, createSessionRevertStopAndDrain,
-    mutationAdmission: createSessionRevertAdmission(), getEvidenceStore: async () => { throw Error('fixture evidence unavailable'); },
+    mutationAdmission, toolScheduler, externalMutationAdmission,
+    /* Production now constructs the native subagent composition before Router.
+     * Keep the real factories and production dependency shape; this Stop
+     * fixture does not create or query native tasks. */
+    createSubagentStore, createSubagentCoordinationProof, createSubagentWorkspaceCoordinator,
+    createNativeSubagents, createSubagentDisplaySources, createSubagentConversations,
+    createSubagentConversationStore, createSubagentRoutes,
+    nativeRuntimeConversations: new Set(), nativeWorkspaceRef: null, nativeSubagentsRef: null, nativeConversationsRef: null,
+    runtimeRegistryRef: null,
+    getEvidenceStore: async () => { throw Error('fixture evidence unavailable'); },
     createRouter(options) { wrapped = options.rpc; return createRouter(options); },
     rpc: { ...raw, send(command) {
       lastSendResult = raw.send(command);
@@ -174,6 +202,14 @@ async function main() {
     },
     piActivity: { noteCommandAccepted: (command) => activityAccepted.push(command) },
     primaryToolGuard: { resume() {} },
+    /* server.js routes abort through the native parent Stop fence. This fixture
+     * has no native parent scope, so use its documented no-anchor passthrough:
+     * the original Stop still executes and its own suite proves the fence. */
+    primaryNativeParent: { stop: async (stopOriginal) => {
+      parentStopCalls++;
+      try { return { parent: { status: 'fulfilled', value: await stopOriginal() }, children: [], closure: null }; }
+      catch (reason) { return { parent: { status: 'rejected', reason }, children: [], closure: null }; }
+    } },
     observeClassicSubmission() {},
     serveClassicExecutionHistory() { assert.fail('Stop test routed to execution history'); },
     createSessionExport: () => null,
@@ -297,16 +333,20 @@ async function main() {
       finally { guardError = null; }
       assert.deepEqual([writes.length, modelAccepted.length, activityAccepted.length], before);
     });
-    await check('D 包装层把 bridge 的停止 Promise 原样返回（不吞、不替换），确认前不写 Pi', async () => {
+    await check('D 包装层经父级停止屏障后交回 bridge 的真实应答（不吞、不伪造），确认前不写 Pi', async () => {
       ack = deferred(); entered = deferred();
-      const before = writes.length;
+      const before = writes.length, callsBefore = parentStopCalls;
       const result = wrapped.send({ type: 'abort' });
       try {
-        assert.equal(result, lastSendResult, '包装层不许换掉 Promise 身份');
+        /* P1 起 abort 先经 primaryNativeParent.stop 撤销原生任务栅栏，包装层
+         * 必然生成新的 Promise；契约从「Promise 身份不变」改为「屏障被调用，
+         * 且最终交回的仍是 bridge 的真实应答对象」，失败仍原样抛出。 */
+        assert.ok(result instanceof Promise, '包装层必须返回 Promise');
+        assert.equal(parentStopCalls, callsBefore + 1, 'abort 必须经过父级停止屏障');
         await entered.promise;
         assert.equal(writes.length, before, '浏览器没确认之前一个字节都不写');
       } finally { ack.resolve(); }
-      assert.equal((await result).ok, true);
+      assert.equal(await result, await lastSendResult, '包装层必须交回 bridge 的真实应答，不能伪造或吞掉');
       assert.deepEqual(writes.slice(before).map((c) => c.type), ['clear_queue', 'abort']);
     });
   } finally {

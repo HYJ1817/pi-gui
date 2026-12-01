@@ -808,12 +808,18 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
         const abs = path.resolve(path.dirname(f), spec);
         if (serverSet.has(abs)) {
           const sameDir = path.dirname(abs) === path.dirname(f);
+          // Native subagent cross-directory imports stay file-exact. The task
+          // creation witness is a same-process WeakSet identity: children may
+          // read it, never mint it; widening to the whole subagents/ directory
+          // would hide new cross-subsystem coupling.
           const nativeSubagentCrossImports = new Set([
             'server/session-runtime.js → ./subagents/execution-profile.js',
             'server/subagents/conversation.js → ../runtime-subagent-reservation.js',
+            'server/subagents/conversation.js → ../worktree-task-scope.js',
             'server/subagents/execution-profile.js → ../runtime-subagent-reservation.js',
             'server/subagents/native-history.js → ../session-history.js',
             'server/subagents/orchestration.js → ../runtime-subagent-reservation.js',
+            'server/subagents/orchestration.js → ../worktree-task-scope.js',
             'server/subagents/parent.js → ../session-edit-target.js',
             'server/subagents/routes.js → ../session-edit-target.js',
             'server/subagents/workspace.js → ../ordinary-sessions.js',
