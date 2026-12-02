@@ -6,6 +6,7 @@ const {app,BrowserWindow}=require('electron');
 const world=process.env.UNIFIED_WORLD,ROOT=process.env.UNIFIED_ROOT,phase=process.env.UNIFIED_PHASE;
 if(!world||!path.basename(world).startsWith('pi-unified-runtime-'))process.exit(2);
 const out=path.join(world,'evidence'),projects=JSON.parse(process.env.UNIFIED_PROJECTS);
+const soakMs=Number(process.env.UNIFIED_SOAK_MS)||0;
 app.setPath('userData',path.join(world,'profile'));app.setPath('logs',path.join(world,'logs'));
 require(path.join(ROOT,'tests/fixtures/z4-offline-network.cjs'));
 require('node:module').syncBuiltinESMExports();
@@ -24,7 +25,7 @@ async function traceHistory(){
  win.webContents.debugger.on('message',async(_event,method,p)=>{try{
   if(method==='Network.requestWillBeSent'&&new URL(p.request.url).pathname==='/api/runtime-sessions'&&p.request.method==='POST'){
    let b;try{b=JSON.parse(p.request.postData||'{}');}catch{return;}
-   if(!['events','execution-history','read','resume'].includes(b.action))return;
+   if(!['events','execution-history','read','resume','branch'].includes(b.action))return;
    const fact={at:Date.now(),action:b.action,command:b.command?.type||null,requestCursor:b.cursor??null,before:await recordFact()};pending.set(p.requestId,fact);report.historyTrace.push(fact);
   }else if(method==='Network.loadingFinished'&&pending.has(p.requestId)){
    const fact=pending.get(p.requestId);pending.delete(p.requestId);const raw=await win.webContents.debugger.sendCommand('Network.getResponseBody',{requestId:p.requestId});const b=JSON.parse(raw.base64Encoded?Buffer.from(raw.body,'base64').toString():raw.body);
@@ -32,9 +33,17 @@ async function traceHistory(){
   }
  }catch(e){report.traceError=e.name;}});
 }
-async function api(body,route='/api/runtime-sessions'){return read(`(async()=>{const r=await fetch(${JSON.stringify(route)},${JSON.stringify(body?{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)}:{})});return r.json();})()`);}
+async function api(body,route='/api/runtime-sessions',headers={}){
+ const options=body?{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)}:{headers};
+ return read(`(async()=>{const r=await fetch(${JSON.stringify(route)},${JSON.stringify(options)});return r.json();})()`);
+}
 async function clickAt(source){const p=await read(source);for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,...p,button:'left',clickCount:1});}
 async function click(selector){await until(()=>visible(selector),'click_target_visible',10000);await clickAt(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing_target');e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();if(r.width<1||r.height<1)throw Error('target_hidden');return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);}
+async function clickText(selector,text){
+ const target=`[...document.querySelectorAll(${JSON.stringify(selector)})].find(el=>el.getClientRects().length&&el.textContent.trim()===${JSON.stringify(text)})`;
+ await until(()=>read(`Boolean(${target})`),'labeled_control_visible',10000);
+ await clickAt(`(()=>{const e=${target};e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+}
 async function clickProject(cwd,selector){await clickAt(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(cwd)});const e=p?.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing_project_target');e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();if(r.width<1||r.height<1)throw Error('project_target_hidden');return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);}
 function key(keyCode,modifiers=[]){for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode,modifiers});}
 const input='#runtimeView .rtc-composer textarea',send='#runtimeView .rtc-send',row=id=>'.pj-sess[data-conversation-id='+JSON.stringify(id)+']';
@@ -67,12 +76,33 @@ async function preflight(){
  stage='preflight-first-send';await sendText('UNIFIED_ONCE_PREFLIGHT');const owner=await ready(item.conversationId);await until(()=>read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('PREFLIGHT_DONE')`),'real_pi_fixture_roundtrip');
  requireCheck((await state(owner)).data?.model?.provider==='unified-local-fixture','real installed Pi roundtrip uses only the explicit local fixture provider');
  requireCheck(owner.sessionId===seed.sessionId&&(await api()).items.filter(x=>x.owner?.sessionId===seed.sessionId).length===1,'first send resumes the seeded native session with exactly one ordinary owner');
+ stage='preflight-context-stats';
+ const stats=await api({action:'read',owner,command:{type:'get_session_stats'}});
+ const context=stats.data?.contextUsage;
+ requireCheck(stats.ok&&context?.tokens>0&&context.contextWindow===128000,'native session reports its context usage',context);
+ await click('#btnMore');await click('#btnStats');
+ await until(()=>visible('#modal .stat-rows'),'scoped_stats_visible');
+ const rendered=await read(`(async()=>{const {fmt}=await import('./util.js');const row=[...document.querySelectorAll('#modal .stat-rows > div')].find(el=>el.firstChild.textContent==='上下文占用');return row?.lastChild.textContent===fmt(${context.tokens})+' / '+fmt(${context.contextWindow});})()`);
+ requireCheck(rendered,'stats panel uses the selected Runtime native context usage');
+ await click('#modal .modal-actions button');
  report.facts.preflightOwner=owner;await shot('preflight-production-entry');
 }
 // The selected DOM identity is authoritative; no injected state changes.
 async function awaitSelected(){return read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId`);}
 async function control(route){return new Promise((resolve,reject)=>{const u=new URL(route,process.env.UNIFIED_MODEL_ORIGIN);const req=require('node:http').request(u,{method:route.includes('/release/')?'POST':'GET'},res=>{let b='';res.on('data',c=>b+=c);res.on('end',()=>{try{resolve(JSON.parse(b));}catch(e){reject(e);}});});req.on('error',reject);req.end();});}
 async function hasOutput(text){return read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes(${JSON.stringify(text)})===true`);}
+async function openTree(){
+ if(!await visible('#rightPane:not([hidden])'))await click('#btnWorkPanel');
+ if(!await visible('.tree-surface')){await click('#workPanelNew');await clickText('button','分支树');}
+ await until(()=>visible('.tree-surface .tree-node'),'native_branch_tree');
+}
+async function addRecoveryAttachment() {
+ const cdp=win.webContents.debugger;
+ const point=await read('(()=>{const r=document.querySelector("#runtimeView .rtc-composer").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()');
+ const data={items:[],files:[path.join(world,'recovery-attachment.png')],dragOperationsMask:1};
+ for(const type of ['dragEnter','dragOver','drop'])await cdp.sendCommand('Input.dispatchDragEvent',{type,...point,data});
+ await until(()=>visible('#runtimeView .rtc-attachment-tray .att-media:not(.loading):not(.err)'),'image_attachment_ready',10000);
+}
 async function ordinary(id){return (await api()).items.find(x=>x.conversationId===id);}
 async function rename(id,title){stage='rename-open-menu';await menu(id,'重命名');stage='rename-type-title';await typeText(row(id)+' .pj-sess-input',title);stage='rename-commit-title';key('Enter');await until(()=>read(`document.querySelector(${JSON.stringify(row(id)+' .pj-sess-title')})?.textContent===${JSON.stringify(title)}`),'renamed');report.facts.renameTrace||=[];report.facts.renameTrace.push({id,titleLength:title.length,confirmed:true});save();}
 async function consistency(item,label,draft){
@@ -89,6 +119,27 @@ async function layoutMenu(name,w,h,theme,id){
  await shot(name,w,h,theme);key('Escape');await until(()=>read('!document.querySelector("#actionMenu")?.getClientRects().length'),'menu_dismissed');
  requireCheck(await read(`document.activeElement===document.querySelector(${JSON.stringify(row(id)+' .pj-sess-menu-trigger')})`),name+' Escape returns focus to its session trigger');
 }
+async function soakSessions(sessions) {
+ const samples=[];report.facts.soak=samples;
+ const started=Date.now();
+ async function sample() {
+  const snapshot=await api(),requests=(await control('/control/status')).requests;
+  const holding=requests.filter(row=>row.kind==='HOLD'&&'ABCDEFG'.includes(row.label)&&!row.finishedAt);
+  const owners=Object.values(sessions).every(session=>snapshot.items.some(item=>item.conversationId===session.conversationId
+    &&item.owner?.runtimeId===session.owner.runtimeId&&item.activity==='running'));
+  const page=await read('({errors:window.__unifiedErrors.length,rows:document.querySelectorAll(".pj-sess[data-conversation-id]").length})');
+  samples.push({ms:Date.now()-started,holding:holding.length,owners,errors:page.errors,rows:page.rows,
+    privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0)});
+  save();
+  return holding.length===7&&owners&&page.errors===0;
+ }
+ let stable=await sample();
+ while(stable&&Date.now()-started<soakMs){
+  await sleep(Math.min(60000,soakMs-(Date.now()-started)));
+  stable=await sample();
+ }
+ requireCheck(stable&&Date.now()-started>=soakMs,'seven packaged Pi streams keep their owners throughout the ten-minute soak',{samples:samples.length,durationMs:Date.now()-started});
+}
 async function exercise(){
  await appReady();stage='seven-live-sessions';const sessions={};
  for(const [i,label] of [...'ABCDEFG'].entries()){
@@ -100,17 +151,78 @@ async function exercise(){
  const held=(await control('/control/status')).requests.filter(x=>x.kind==='HOLD'&&'ABCDEFG'.includes(x.label)&&!x.finishedAt);
  requireCheck(held.length===7&&snap.liveCount===7,'seven real Pi streams overlap without quota confirmation',{held:held.length,liveCount:snap.liveCount,totalCount:snap.totalCount});
  requireCheck(all.every((x,i)=>path.resolve(x.workspace.cwd).toLowerCase()===path.resolve(projects[i%2]).toLowerCase()),'global and per-project create entries preserve their own project cwd');
+ const selections=await Promise.all(all.map(async entry=>(await state(entry.owner)).data));
+ requireCheck(selections.every((value,i)=>i%2===0?value?.model?.provider==='unified-local-fixture'&&value.thinkingLevel==='off'
+   :value?.model?.provider==='unified-local-fixture-alt'&&value?.model?.id==='fixture-alt'&&value.thinkingLevel==='medium'),
+   'each project starts its own provider, model and thinking preferences');
+ if(soakMs){stage='soak-seven-live-sessions';await soakSessions(sessions);}
  stage='switching-and-drafts';let switches=0;for(const label of 'ABGCFEDGABGCDABG')if(await consistency(sessions[label],label,'DRAFT_'+label+'_独立草稿'))switches++;report.facts.switches={attempted:16,consistent:switches};requireCheck(switches===16,'sixteen trusted sidebar switches keep row title message input identity consistent',report.facts.switches);
  await focus(sessions.A.conversationId);const before=await read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');return runtimeStore.get(${JSON.stringify(sessions.B.conversationId)}).cursor;})()`);await sleep(2300);const after=await read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');return runtimeStore.get(${JSON.stringify(sessions.B.conversationId)}).cursor;})()`);
  requireCheck(after>before&&await awaitSelected()===sessions.A.conversationId,'background streaming advances its own store without stealing selected session',{before,after});
  await control('/control/release/D');await until(async()=>!(await control('/control/status')).requests.some(x=>x.label==='D'&&!x.finishedAt),'background_completion');requireCheck(await awaitSelected()===sessions.A.conversationId,'background completion does not steal focus');await focus(sessions.D.conversationId);await until(()=>hasOutput('D_DONE'),'background_completed_body');requireCheck(await hasOutput('D_DONE'),'background completed assistant body is available on return');
+ stage='clone-idle-source-with-live-peers';
+ await until(async()=>(await ordinary(sessions.D.conversationId))?.activity==='idle','source_idle');
+ await openTree();await clickText('.tree-surface button','复制当前分支');
+ await until(async()=>await awaitSelected()!==sessions.D.conversationId,'clone_selected');
+ const clone=await ordinary(await awaitSelected());
+ requireCheck(clone?.nativeSessionId&&clone.nativeSessionId!==sessions.D.owner.sessionId,'clone has a distinct native conversation');
+ await until(()=>hasOutput('D_DONE'),'cloned_history');
+ const sourceAfterClone=await ready(sessions.D.conversationId,sessions.D.owner);
+ const cloneResume=await api({action:'resume',conversationId:clone.conversationId});
+ const cloneOwner=await ready(clone.conversationId);
+ requireCheck(cloneResume.ok&&cloneOwner.runtimeId!==sourceAfterClone.runtimeId&&sourceAfterClone.sessionId===sessions.D.owner.sessionId
+   &&(await ordinary(sessions.E.conversationId)).owner.runtimeId===sessions.E.owner.runtimeId,'source and clone have independent owners while peer E keeps streaming');
+ sessions.D.owner=sourceAfterClone;
+ await focus(sessions.D.conversationId);await openTree();
+ stage='fork-at-first-user-with-live-peers';
+ await click('.tree-surface .tree-node:not(.static)');
+ await until(async()=>await awaitSelected()!==sessions.D.conversationId,'fork_selected');
+ const fork=await ordinary(await awaitSelected());
+ requireCheck(fork?.nativeSessionId&&fork.nativeSessionId!==cloneOwner.sessionId&&fork.nativeSessionId!==sessions.D.owner.sessionId,'fork has a distinct native conversation even before history is written');
+ await sendText('UNIFIED_ONCE_FORK');const forkOwner=await ready(fork.conversationId);
+ await until(()=>hasOutput('FORK_DONE'),'fork_first_prompt');
+ requireCheck(forkOwner.sessionId===fork.nativeSessionId&&!await hasOutput('D_DONE'),'first fork prompt retains its native identity and excludes the selected old turn');
+ sessions.D.owner=await ready(sessions.D.conversationId,sessions.D.owner);
+ stage='planner-scoped-ui';
+ await focus(sessions.B.conversationId);
+ if(!await visible('#navPlanner'))await click('#navGlobalMore');
+ await click('#navPlanner');
+ await clickText('.planner button','新建空计划');
+ const plannerHeader=id=>({'X-Pi-Gui-Planner-Conversation':id});
+ let plan;
+ await until(async()=>{
+  const scoped=await api(null,'/api/plans',plannerHeader(sessions.B.conversationId));
+  plan=scoped.plans?.find(row=>row.title==='手工计划');
+  return !!plan;
+ },'project_B_plan_is_stored');
+ const [unrelated,detail,relations]=await Promise.all([
+  api(null,'/api/plans/'+plan.id,plannerHeader(sessions.A.conversationId)),
+  api(null,'/api/plans/'+plan.id,plannerHeader(sessions.B.conversationId)),
+  api(null,'/api/plans/relations?sessionId='+sessions.A.owner.sessionId,plannerHeader(sessions.B.conversationId)),
+ ]);
+ requireCheck(detail.ok&&!unrelated.ok&&relations.code==='stale_session','Planner creation and lookup stay in selected B while cross-owner relations are refused');
+ requireCheck((await control('/control/status')).requests.some(x=>x.label==='E'&&!x.finishedAt),'Planner navigation leaves ordinary peers running');
+ if(await visible('#settingsReturn'))await click('#settingsReturn');
+ await focus(sessions.B.conversationId);
  stage='long-title-focus-A';await focus(sessions.A.conversationId);stage='long-title-rename-A';const cn='跨项目并发会话的超长中文标题用于验证省略与菜单边界不串会话也不挤压输入区域';await rename(sessions.A.conversationId,cn);stage='long-title-focus-B';await focus(sessions.B.conversationId);stage='long-title-rename-B';const en='Long English session title for independent background ownership and menu bounds';await rename(sessions.B.conversationId,en);
  stage='layout-matrix';for(const [w,h,theme] of [[1320,820,'dark'],[1320,820,'light'],[700,600,'dark'],[700,600,'light']])await layoutMenu('matrix-'+w+'x'+h+'-'+theme,w,h,theme,sessions[theme==='dark'?'A':'B'].conversationId);
  win.setContentSize(1320,820);await focus(sessions.A.conversationId);stage='stop-isolation';await click('#runtimeView .rtc-stop');await until(async()=>!(await control('/control/status')).requests.some(x=>x.label==='A'&&!x.finishedAt),'A_aborted');await until(async()=>(await ordinary(sessions.A.conversationId))?.activity==='idle','A_idle');requireCheck((await ordinary(sessions.B.conversationId)).owner.runtimeId===sessions.B.owner.runtimeId&&(await control('/control/status')).requests.some(x=>x.label==='B'&&!x.finishedAt),'Stop A leaves B streaming with unchanged owner');
  stage='restart-isolation';await focus(sessions.B.conversationId);await menu(sessions.B.conversationId,'重启会话');const ownerB=await ready(sessions.B.conversationId,sessions.B.owner);requireCheck(ownerB.sessionId===sessions.B.owner.sessionId&&ownerB.runtimeId!==sessions.B.owner.runtimeId&&(await ordinary(sessions.A.conversationId)).owner.runtimeId===sessions.A.owner.runtimeId,'Restart B rotates only B runtime while retaining its native identity');
  const stale=await api({action:'events',owner:sessions.B.owner,cursor:0});requireCheck(!stale.ok&&stale.code==='stale_runtime','retired B owner cannot read replacement runtime events',{ok:stale.ok,code:stale.code});sessions.B.owner=ownerB;
- stage='close-isolation';await menu(sessions.C.conversationId,'关闭会话');await until(async()=>{const x=await ordinary(sessions.C.conversationId);return !x.owner&&x.lifecycle==='dormant';},'C_closed');requireCheck((await ordinary(sessions.B.conversationId)).owner.runtimeId===ownerB.runtimeId&&(await control('/control/status')).requests.some(x=>x.label==='E'&&!x.finishedAt),'Close C preserves B identity and E stream');
+ const setThinking=await api({action:'command',owner:ownerB,command:{type:'set_thinking_level',level:'high'}});
+ await until(async()=>(await state(ownerB)).data?.thinkingLevel==='high','explicit_thinking_applied');
+ await menu(sessions.B.conversationId,'重启会话');
+ const explicitOwner=await ready(sessions.B.conversationId,ownerB);
+ requireCheck(setThinking.ok&&(await state(explicitOwner)).data?.thinkingLevel==='high'
+   &&(await state(sessions.E.owner)).data?.thinkingLevel==='off','restart respects the existing explicit thinking setting and leaves a different project unchanged');
+ sessions.B.owner=explicitOwner;
+ stage='close-isolation';await menu(sessions.C.conversationId,'关闭会话');await until(async()=>{const x=await ordinary(sessions.C.conversationId);return !x.owner&&x.lifecycle==='dormant';},'C_closed');requireCheck((await ordinary(sessions.B.conversationId)).owner.runtimeId===explicitOwner.runtimeId&&(await control('/control/status')).requests.some(x=>x.label==='E'&&!x.finishedAt),'Close C preserves B identity and E stream');
  stage='native-write-read';await focus(sessions.D.conversationId);await sendText('UNIFIED_TOOLS_TOOLS');await until(()=>hasOutput('TOOLS_DONE'),'native_tools_complete');const bytes=fs.readFileSync(path.join(sessions.D.workspace.cwd,'native-TOOLS.txt'));requireCheck(bytes.toString()==='TOOLS_NATIVE_WRITE','real Pi native write creates exact TEMP bytes',{bytes:bytes.length,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')});const ev=await read('window.__unifiedEvents');requireCheck(['write','read'].every(tool=>ev.some(x=>x.owner?.conversationId===sessions.D.conversationId&&x.type==='tool_execution_end'&&x.tool===tool&&!x.isError)),'real Pi native write and subsequent native read both finish without tool errors');
+ stage='native-image-attachment';
+ await until(async()=>(await ordinary(sessions.D.conversationId))?.activity==='idle','before_attachment_idle');
+ await addRecoveryAttachment();
+ await sendText('UNIFIED_ONCE_ATTACHMENT');await until(()=>hasOutput('ATTACHMENT_DONE'),'attachment_answer');
+ requireCheck((await control('/control/status')).requests.some(request=>request.label==='ATTACHMENT'&&request.images===1),'sent image reaches only its owned native turn');
  stage='two-native-parent-sessions';for(const [label,child] of [['A','UA'],['B','UB']]){await focus(sessions[label].conversationId);await sendText('UNIFIED_SUBAGENT_'+child);await until(()=>hasOutput(child+'_DONE'),'parent_spawn_complete_'+label);}
  const query=id=>api({parent:{kind:'runtime',conversationId:id},limit:100},'/api/subagents/query');let qa,qb;await until(async()=>{qa=await query(sessions.A.conversationId);qb=await query(sessions.B.conversationId);return qa.tasks?.some(t=>t.state==='running')&&qb.tasks?.some(t=>t.state==='running');},'two_children_running',90000);
  const ta=qa.tasks[0],tb=qb.tasks[0];report.facts.nativeTasks={A:ta,B:tb};requireCheck(ta.taskId!==tb.taskId&&!qa.tasks.some(t=>t.taskId===tb.taskId)&&!qb.tasks.some(t=>t.taskId===ta.taskId),'two normal parent sessions expose disjoint native child task ledgers');
@@ -124,10 +236,12 @@ async function renameProbe(){await appReady();stage='rename-probe-create';const 
 async function recovery(){
  await appReady();stage='restart-dormant-history';const saved=JSON.parse(fs.readFileSync(path.join(world,'exercise-state.json'))),id=saved.recovery;await until(async()=>(await api()).items.some(x=>x.conversationId===id),'restored_registry');
  const snap=await api();requireCheck(snap.liveCount===0&&snap.items.filter(x=>x.kind==='project').every(x=>!x.owner),'app restart restores ordinary records dormant without automatically starting writers');await focus(id);await until(()=>hasOutput('TOOLS_DONE'),'automatic_history_on_select');requireCheck(await hasOutput('TOOLS_DONE'),'dormant session automatically renders native tool turn history before resume');const draft=await read(`document.querySelector(${JSON.stringify(input)}).value`);requireCheck(draft==='RECOVERY_DRAFT_独立恢复','per-session draft survives app restart',{matches:draft==='RECOVERY_DRAFT_独立恢复'});
+ await until(()=>visible('#runtimeView .rtc-output .msg-att-chip'),'restored_attachment_chip');
+ requireCheck(await hasOutput('ATTACHMENT_DONE'),'cold history restores the sent image and its assistant reply before resume');
  stage='dormant-first-send';await sendText('UNIFIED_ONCE_RECOVERY');const owner=await ready(id);await until(()=>hasOutput('RECOVERY_DONE'),'resumed_turn');requireCheck(owner.sessionId===saved.sessions.D.owner.sessionId&&owner.runtimeId!==saved.sessions.D.owner.runtimeId,'first dormant send resumes same native session with a new runtime identity');requireCheck((await api()).items.filter(x=>x.owner?.sessionId===owner.sessionId).length===1,'first dormant send creates exactly one writer owner');await shot('recovery-history-and-live');
 }
 async function main(){
- const deadline=setTimeout(()=>{expired=true;report.failure={stage,code:'total_deadline'};save();},480000);deadline.unref();let failed=false;
+ const deadline=setTimeout(()=>{expired=true;report.failure={stage,code:'total_deadline'};save();},480000+soakMs);deadline.unref();let failed=false;
  try{
   await app.whenReady();await until(()=>{win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith('http://127.0.0.1:'));return !!win;},'production_window');
   if(win.webContents.isLoading())await new Promise(r=>win.webContents.once('did-finish-load',r));win.show();win.focus();win.webContents.debugger.attach('1.3');

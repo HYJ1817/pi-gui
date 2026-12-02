@@ -223,6 +223,83 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(item.title,nativeTitle);
    });
   } finally { await titles.dispose(); }
+  /* 分叉收尾回归：分支 RPC 成功后 retire 失败（cleanup 未确认）不得把
+   * live.branching 留在 true —— 否则 close/restart 被 resolve 的 runtime_busy
+   * 挡死，租约永久占用，同工作区新建会话全部 session_in_use。 */
+  let cleanupConfirmed = false;
+  let emitBranchSession;
+  const branchLocatorFile=path.join(world,'source.jsonl');
+  const branchCopyFile=path.join(world,'copy.jsonl');
+  const branchLocators={'native-branch-source':branchLocatorFile,'native-branch-copy':branchCopyFile};
+  const branched = createRuntimeRegistry({
+   dataDir:path.join(world,'branch-data'),sharedAdmission:async()=>()=>true,
+   factory:async(context,emit)=>{
+    emitBranchSession=emit;
+    return {start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},getState:()=>({state:'ready'}),
+     request:async()=>({sessionId:context.sessionId||'native-branch-source',sessionName:''}),
+     sessionLocator:async state=>branchLocators[state?.sessionId]||null,
+     branchNative:async()=>({state:{sessionId:'native-branch-copy',sessionFile:branchCopyFile,sessionName:''}}),
+     dispose:async()=>{},cleanupConfirmed:()=>cleanupConfirmed};
+   },
+  });
+  try {
+   await check('branch cleanup failure releases the branch marker so close/restart can finish cleanup',async()=>{
+    const locator=branchLocatorFile;
+    fs.writeFileSync(locator,JSON.stringify({type:'session',version:3,id:'native-branch-source',cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n');
+    fs.writeFileSync(branchCopyFile,JSON.stringify({type:'session',version:3,id:'native-branch-copy',cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n');
+    const st=fs.statSync(locator);
+    const opened=await branched.openProjectSession({workspace,sessionId:'native-branch-source',sessionLocator:locator,
+     sessionIdentity:{dev:st.dev,ino:st.ino,birthtimeMs:st.birthtimeMs},sessionName:'source'});await tick();
+    const owner=branched.getOwner(opened.conversationId);
+    assert.ok(owner,'source must reach ready with a bound owner before branching');
+    await assert.rejects(()=>branched.branch(owner,{type:'clone'}),e=>e.code==='cleanup_pending');
+    const fresh=branched.getOwner(opened.conversationId);
+    assert.ok(fresh,'cleanup failure must keep the conversation listed with a fresh owner');
+    assert.equal(fresh.sessionId,'native-branch-source');
+    await assert.rejects(()=>branched.resume(opened.conversationId),e=>e.code==='workspace_in_use');
+    cleanupConfirmed=true;
+    await branched.close(fresh);
+    assert.equal(branched.inUse(world),false);
+    assert.equal(branched.liveCount(),0);
+    const reopened=await branched.openProjectSession({workspace,sessionId:'native-branch-source',sessionLocator:locator,
+     sessionIdentity:{dev:st.dev,ino:st.ino,birthtimeMs:st.birthtimeMs},sessionName:'source'});
+    assert.equal(reopened.conversationId,opened.conversationId);
+    assert.ok(reopened.owner,'a failed branch cleanup must not wedge the workspace lease');
+   });
+   await check('unflushed branch proof lives in a side-car, keeping the manifest shape rollback-compatible',async()=>{
+    cleanupConfirmed=true;
+    const uuid='123e4567-e89b-42d3-a456-426614174000';
+    const data=path.join(world,'branch-data');
+    /* 直接登记一条带 side-car 的待落盘分支记录，验证三件事：
+     * 1. manifest 不含 unflushedBranch（旧版本白名单不破坏）
+     * 2. side-car 文件存在且形状受控
+     * 3. 重新构造 registry 时 side-car 恢复内存标记、刷新后随身份落盘清除 */
+    const opened=await branched.openProjectSession({workspace,sessionId:uuid,sessionLocator:null,sessionIdentity:null,
+     sessionName:'copy',readOnly:true,unflushedBranch:true});
+    const manifestText=fs.readFileSync(path.join(data,'conversations.json'),'utf8');
+    assert.equal(manifestText.includes('unflushedBranch'),false,'manifest must keep the rollback-compatible shape');
+    const sidecar=path.join(data,'branch-pending',opened.conversationId);
+    assert.equal(fs.existsSync(sidecar),true,'branch proof must be durable outside the manifest');
+    assert.equal(fs.lstatSync(sidecar).isSymbolicLink(),false);
+    const {createRuntimeRegistry:recreate}=await import('../server/runtime-registry.js');
+    const reloaded=recreate({dataDir:data,sharedAdmission:async()=>()=>true,
+     factory:async(_context,emit)=>({start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},getState:()=>({state:'ready'}),
+      request:async()=>({sessionId:uuid,sessionName:''}),sessionLocator:async()=>branchCopyFile,
+      dispose:async()=>{},cleanupConfirmed:()=>true})});
+    try {
+     const item=reloaded.snapshot().items.find(entry=>entry.conversationId===opened.conversationId);
+     assert.ok(item,'reloaded registry must list the side-car backed record');
+     const resumed=await reloaded.resume(opened.conversationId);await tick();
+     assert.equal(resumed.ok,true);
+     await tick();await tick();
+     const itemAfter=reloaded.snapshot().items.find(entry=>entry.conversationId===opened.conversationId);
+     assert.equal(itemAfter?.nativeSessionId,uuid);
+     assert.equal(fs.existsSync(sidecar),false,'identity landing must clear the side-car proof');
+     const manifestAfter=fs.readFileSync(path.join(data,'conversations.json'),'utf8');
+     assert.equal(manifestAfter.includes('unflushedBranch'),false);
+    } finally { await reloaded.dispose().catch(()=>{}); }
+   });
+  } finally { await branched.dispose().catch(()=>{}); }
   console.log(`Ordinary session runtime: ${passed}/${passed}`);
  }finally{await registry.dispose();fs.rmSync(world,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

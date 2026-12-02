@@ -14,6 +14,8 @@ async function main() {
   const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { url: 'http://fixture', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window, calls = [], sources = [];
   const sessions = ['A', 'B'].map(id => ({ id, title: 'Session ' + id, sessionId: id, updatedAt: 1, messageCount: 3 }));
+  const runtimeIds = { A: 'aaaaaaaa-0000-4000-8000-000000000001', B: 'bbbbbbbb-0000-4000-8000-000000000002' };
+  const ordinary = new Map();
   const history = [
     { role: 'user', content: [{ type: 'text', text: 'historical warning' }] },
     { role: 'assistant', content: [{ type: 'toolCall', id: 'memory-call', name: 'memory_search', arguments: { query: 'fixture' } }] },
@@ -43,9 +45,19 @@ async function main() {
     let j = { ok: true };
     if (u === '/api/status') j = { ok: true, cwd: 'C:\\fixture', hasProject: true, bridgeState: 'ready', bridgeRun: 1, bridgeInstance: 'fixture', bridgeRevision: 1 };
     else if (u === '/api/projects') j = { ok: true, active: 'C:\\fixture', items: [{ path: 'C:\\fixture', name: 'fixture' }] };
-    else if (u === '/api/sessions') j = { ok: true, hasProject: true, sessions: sessions.map(s => ({ ...s, current: s.id === active })) };
+    else if (u === '/api/sessions' || u.startsWith('/api/sessions?')) j = { ok: true, hasProject: true, sessions: sessions.map(s => ({ ...s, current: s.id === active })) };
     else if (u.startsWith('/api/sessions/search')) j = { ok: true, results: [{ ...sessions[0], matches: [{ userIndex: 0, role: 'user', text: 'historical warning', snippet: 'historical warning' }] }], scanned: {} };
     else if (u === '/api/sessions/switch') active = JSON.parse(opts.body).id;
+    else if (u === '/api/runtime-sessions') {
+      const request = opts.body && JSON.parse(opts.body);
+      if (request?.action === 'open-session' && (runtimeIds[request.args?.session] || request.args?.requestId)) {
+        const id = request.args.session || 'A', conversationId = runtimeIds[id];
+        if (!ordinary.has(id)) ordinary.set(id, { conversationId, kind: 'project', title: 'Session ' + id, titleRevision: 1,
+          nativeSessionId: id, hasHistory: true, revision: 1, lifecycle: 'dormant', activity: 'idle', owner: null,
+          workspace: { projectId: 'fixture', repoId: null, workspaceId: 'project-fixture', workspaceEpoch: 'epoch', cwd: 'C:\\fixture' } });
+        j = { ok: true, conversationId };
+      } else if (!request) j = { ok: true, backendInstance: 'fixture-backend', items: [...ordinary.values()] };
+    }
     else if (u === '/api/provider-management') j = management;
     else if (u === '/api/providers') j = { ok: true, providers: {}, keyStates: {} };
     else if (u === '/api/provider-auth') j = auth;
@@ -80,7 +92,9 @@ async function main() {
       assert.ok(row); const button = row.querySelector('button.pj-sess-primary'); assert.ok(button); button.click(); await wait(280); replayWarnings();
     }
     assert.equal(toasts().length, 0);
-    assert.equal(calls.filter(([u]) => u === '/api/sessions/switch').length, 20);
+    assert.equal(calls.filter(([u]) => u === '/api/sessions/switch').length, 0);
+    assert.deepEqual([...ordinary.keys()].sort(), ['A', 'B']);
+    assert.equal(w.document.querySelector('.runtime-conversation').dataset.conversationId, runtimeIds.A);
   });
   await check('session switches never register another SSE listener', () => { assert.equal(sources.length, 1); assert.equal(typeof sources[0].onmessage, 'function'); });
   await check('historical tool warning remains in chat', () => assert.ok(w.document.querySelector('#stream').textContent.includes('Memory search failed')));

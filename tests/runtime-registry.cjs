@@ -646,6 +646,48 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         gate.resolve(); await pending;
       } finally { gate.resolve(); await slow.dispose(); }
     }
+    /* 回归 I-3：协调键。同一 git common-dir 的不同工作树（路径互不包含）必须
+     * 判定为重叠；不同仓库 / 非 Git 目录不重叠；不可读取的路径按保守重叠处理。 */
+    {
+      const repo = path.join(dir, 'coord-repo'); fs.mkdirSync(path.join(repo, '.git'), { recursive: true });
+      const treeA = path.join(dir, 'coord-tree-a'), treeB = path.join(dir, 'coord-tree-b');
+      fs.mkdirSync(treeA); fs.mkdirSync(treeB);
+      // 两份 linked worktree：.git 文件指向同一仓库的 per-worktree gitdir，
+      // gitdir 内的 commondir 指向共享对象库 —— 与 git worktree add 的真实形状一致。
+      const sharedGit = path.join(repo, '.git');
+      for (const [tree, name] of [[treeA, 'tree-a'], [treeB, 'tree-b']]) {
+        const gitdir = path.join(sharedGit, 'worktrees', name); fs.mkdirSync(gitdir, { recursive: true });
+        fs.writeFileSync(path.join(gitdir, 'commondir'), '../..\n');
+        fs.writeFileSync(path.join(tree, '.git'), 'gitdir: ' + gitdir + '\n');
+      }
+      const plain = path.join(dir, 'coord-plain'); fs.mkdirSync(plain);
+      const wAt = root => ({ projectId: 'project', repoId: 'repo', workspaceId: 'w-' + path.basename(root), workspaceEpoch: 'epoch', cwd: root, root, branch: '' });
+      const coord = createRuntimeRegistry({ dataDir: path.join(dir, 'coord-data'), publish: () => {},
+        resolveWorkspace: async args => { const root = { treeA, treeB, plain }[args.id] || args.id; return { ...wAt(root) }; },
+        validateWorkspace: async () => {},
+        factory: async (context, emit) => ({ start() { emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); },
+          request: async () => ({ sessionId: 'native-coord' }), getState: () => ({ state: 'ready', stop: null }), send() {},
+          dispose: async () => {}, cleanupConfirmed: () => true }) });
+      try {
+        const opened = await coord.start({ id: 'treeA', epoch: 'epoch' }); await tick();
+        assert.ok(opened.ok);
+        await check('同库 worktree 的普通会话被判定为协调重叠', () => {
+          assert.equal(coord.inUseOverlapping(treeB), true, 'same common-dir must overlap even without path containment');
+          assert.equal(coord.inUseOverlapping(treeA), true);
+        });
+        await check('非 Git 目录与同库 worktree 不重叠', () => {
+          assert.equal(coord.inUseOverlapping(plain), false);
+        });
+        await check('不可读取的协调键按保守重叠处理', () => {
+          const missing = path.join(dir, 'coord-missing');
+          assert.equal(coord.inUseOverlapping(missing), true, 'unknown keys must fail closed');
+        });
+        await coord.close(coord.getOwner(opened.conversationId));
+        await check('关闭后协调重叠随之解除', () => {
+          assert.equal(coord.inUseOverlapping(treeB), false);
+        });
+      } finally { await coord.dispose().catch(() => {}); }
+    }
   } finally { await registry.dispose(); fs.rmSync(dir, { recursive: true, force: true }); }
   console.log(`Runtime registry: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

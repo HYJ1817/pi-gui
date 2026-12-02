@@ -47,7 +47,8 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       if (!body) return json({ ok: true, backendInstance: 'app-fixture', items });
       if (body.action === 'restart' && deferRestarts) return new Promise(resolve => pendingRestarts.push(() => resolve(json({ ok: true }))));
       if (body.command?.type === 'get_session_stats') {
-        const response = json({ ok: true, data: { userMessages: 101, assistantMessages: 102, toolCalls: 103,
+        const response = json({ ok: true, data: { sessionId: body.owner.sessionId,
+          userMessages: 101, assistantMessages: 102, toolCalls: 103,
           tokens: { input: 104, output: 105 }, cost: 0.1234 } });
         if (deferStats) return new Promise(resolve => pending.push(() => resolve(response)));
         return response;
@@ -70,7 +71,7 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
     await tick();
     items = [item('A'), item('B')]; w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items });
     const select = id => { w.focusRuntimeById(ids[id] || id); };
-    await check('ordinary task relations keep Classic project scope and discard a late response after switching', async () => {
+    await check('ordinary task relations capture their project and discard a late response after switching', async () => {
       const hint = d.getElementById('sessionPlans');
       const foreign = { ...item('Foreign'), workspace: { ...item('Foreign').workspace, cwd: '/fixture/other' } };
       items.push(foreign); w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items });
@@ -82,9 +83,13 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       select('B'); await tick();
       const finishB = resolvePlanRelations;
       select('Foreign'); await tick();
-      assert.equal(calls.filter(call => call.path === '/api/plans/relations').at(-1)?.sessionId, 'native-B');
+      const foreignCall = calls.filter(call => call.path === '/api/plans/relations').at(-1);
+      assert.equal(foreignCall?.sessionId, 'native-Foreign');
+      assert.equal(foreignCall.headers['X-Pi-Gui-Planner-Conversation'], foreign.conversationId);
       finishB('Plan B'); await tick();
       assert.ok(hint.hidden && !hint.textContent.includes('Plan B'));
+      resolvePlanRelations('Foreign Plan'); await tick();
+      assert.ok(!hint.hidden && hint.textContent.includes('Foreign Plan'));
       w.S.cwd = ''; w.S.hasProject = false;
     });
     await check('More-menu compact captures A even when selection changes to B before click', async () => {
@@ -111,8 +116,8 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       assert.equal(w.runtimeStore.get(ids.A).item.title, 'Renamed A'); assert.equal(w.runtimeStore.get(ids.B).item.title, 'Title B');
     });
     await check('late stats for A cannot populate B or a replacement modal', async () => {
-      deferStats = true; select('A'); await tick(); menu(); find('会话统计').click(); await tick();
-      assert.equal(pending.length, 1); select('B'); menu(); pending.shift()(); await tick();
+      select('A'); await tick(); deferStats = true; menu(); find('会话统计').click(); await tick();
+      assert.equal(pending.length, 1); deferStats = false; select('B'); menu(); pending.shift()(); await tick();
       assert.equal(d.querySelector('#modalCard h3').textContent, '更多');
       assert.ok(!d.getElementById('modalCard').textContent.includes('101'));
       find('关闭').click(); deferStats = false;
@@ -127,6 +132,9 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       assert.ok(!text.includes('classic-provider-only')); assert.ok(!text.includes('987654')); assert.ok(!text.includes('876.54'));
       const contextRow = [...d.querySelectorAll('#modalCard .stat-rows > div')].find(row => row.firstElementChild.textContent === '上下文占用');
       assert.equal(contextRow.lastElementChild.textContent, '—');
+      assert.equal(w.el.uPct.textContent, '—', 'sidebar does not borrow Classic context');
+      assert.match(w.el.uTok.textContent, /104.*105/, 'sidebar shows selected Runtime token totals');
+      assert.ok(!w.el.uQuota.textContent.includes('876.54'), 'sidebar does not borrow Classic quota');
       find('关闭').click();
     });
     await check('command and sidebar restart share one lifecycle flight in both directions', async () => {
@@ -158,6 +166,30 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       w.seedRuntimeSnapshot({ backendInstance: 'app-fixture', items });
       const before = calls.filter(call => call.body?.command?.type === 'compact').length;
       compact.click(); await tick(); assert.equal(calls.filter(call => call.body?.command?.type === 'compact').length, before);
+    });
+    await check('Classic chat detaches the runtime scope; planner and badge share one source', async () => {
+      select('A'); await tick();
+      assert.equal(w.gitConversationScope(), ids.A);
+      w.showChat(); await tick();
+      assert.equal(w.gitConversationScope(), null, 'entering classic chat must release the runtime scope');
+      w.S.cwd = '/fixture/project'; w.S.hasProject = true;
+      const before = calls.length;
+      d.getElementById('navPlanner').click(); await tick();
+      const plannerCalls = calls.slice(before).filter(call => ['/api/plans', '/api/plans/generate'].some(p => call.path.startsWith(p)));
+      assert.ok(plannerCalls.every(call => !call.headers?.['X-Pi-Gui-Planner-Conversation']),
+        'classic planner must never carry a runtime conversation scope');
+      w.S.cwd = ''; w.S.hasProject = false; w.showChat(); await tick();
+    });
+    await check('planner opened from runtime keeps its scope while the surface is open', async () => {
+      select('A'); await tick();
+      const before = calls.length;
+      d.getElementById('navPlanner').click(); await tick();
+      assert.equal(w.gitConversationScope(), ids.A, 'runtime overlay pages must preserve the scope');
+      const plannerCalls = calls.slice(before).filter(call => call.path.startsWith('/api/plans') && call.method === 'GET');
+      assert.ok(plannerCalls.some(call => call.headers?.['X-Pi-Gui-Planner-Conversation'] === ids.A),
+        'runtime planner reads must carry the conversation scope');
+      w.showChat(); await tick();
+      assert.equal(w.gitConversationScope(), null, 'returning to classic chat releases the scope again');
     });
     assert.deepEqual(errors, []);
     global.console.log(`Session actions: ${passed}/${passed}; failed=0; skipped=0; jsdom not pixel acceptance`);

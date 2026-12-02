@@ -184,6 +184,7 @@ async function main() {
   const { createSubagentConversations } = await import('../server/subagents/conversation.js');
   const { createSubagentConversationStore } = await import('../server/subagents/conversation-store.js');
   const { createSubagentRoutes } = await import('../server/subagents/routes.js');
+  const { createUploadConversationGuard } = await import('../server/uploads.js');
 
   const cwd = os.tmpdir();
   const pi = createFakePi();
@@ -223,6 +224,7 @@ async function main() {
     createCollabStore, createCollabAuthority, createCollabService, createCollabRoutes,
     createCollabProposalSource, createProposalQueue,
     createEnvironmentRoutes,
+    createUploadConversationGuard,
     /* 生产装配现在也构造历史消息编辑路由与 collab 的编辑闸门。本 fixture
      * 不进入编辑或 collab 生成，但使用真实工厂保持生产形状，不让 VM 的
      * 隐式全局掩盖装配引用漂移。 */

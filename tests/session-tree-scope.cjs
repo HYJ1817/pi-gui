@@ -61,6 +61,10 @@ async function fixture(t) {
         if (delayed) return new Promise(resolve => pending.push({ call, resolve: result => resolve(json(result || value)) }));
         return json(value);
       }
+      if (body.action === 'branch') {
+        items = [...items.filter(entry => entry.conversationId !== ids.C), item('C')];
+        return json({ ok: true, conversationId: ids.C });
+      }
       if (body.action === 'read') return json({ ok: true, data: body.command?.type === 'get_state'
         ? { sessionId: body.owner.sessionId, model: { provider: 'fixture', id: 'fixture', input: ['text'] } }
         : body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } });
@@ -104,14 +108,21 @@ test('actual Refresh uses B and Classic get_tree events cannot overwrite the Run
   for (const call of f.treeCalls()) assert.deepEqual(call.body.owner, owner('B'));
 });
 
-test('Runtime clone and node fork remain explicitly unavailable instead of mutating Classic', async t => {
+test('Runtime clone and node fork capture B and open the returned conversation without a Classic command', async t => {
   const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
-  const clone = f.button('复制当前分支'); assert.equal(clone.disabled, true);
-  assert.match(f.surface().textContent, /分叉.*复制|复制.*分叉/); assert.match(f.surface().textContent, /身份|接管/);
-  const node = f.surface().querySelector('.tree-node'); assert.equal(node.getAttribute('aria-disabled'), 'true');
-  clone.click(); node.click(); if (clone.onclick) clone.onclick(); if (node.onclick) node.onclick(); await tick();
-  assert.equal(f.treeCalls().filter(call => ['fork', 'clone'].includes(call.body?.type || call.body?.command?.type)).length, 0);
-  assert.ok(f.surface().isConnected);
+  const clone = f.button('复制当前分支'); assert.equal(clone.disabled, false);
+  assert.ok(f.surface().querySelector('.tree-node').onclick);
+  assert.equal(f.surface().querySelectorAll('.tree-node')[1].onclick, null);
+  clone.click(); clone.click(); await tick();
+  assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.C);
+  f.select('B'); await tick(); f.open(); await tick();
+  f.surface().querySelector('.tree-node').click(); await tick();
+  assert.deepEqual(f.treeCalls().filter(call => call.body.action === 'branch').map(call => call.body), [
+    { action: 'branch', owner: owner('B'), command: { type: 'clone' } },
+    { action: 'branch', owner: owner('B'), command: { type: 'fork', entryId: 'user-1' } },
+  ]);
+  assert.equal(f.treeCalls().filter(call => call.path === '/api/command').length, 0);
+  assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.C);
 });
 
 test('late B read cannot replace A tree or revive its retired Surface', async t => {

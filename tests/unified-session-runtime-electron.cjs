@@ -26,8 +26,12 @@ if(process.argv.includes('--check-safety')){
 async function freePort(){for(let i=0;i<20;i++){const s=http.createServer();try{await new Promise((r,j)=>{s.once('error',j);s.listen(randomInt(16000,40000),'127.0.0.1',r);});const p=s.address().port;await new Promise(r=>s.close(r));return p;}catch(e){if(!['EACCES','EADDRINUSE'].includes(e.code))throw e;}}throw Error('port_unavailable');}
 async function main(){
  if(process.platform!=='win32')throw Error('windows_required');
+ const packaged=process.argv.includes('--packaged');
+ const noSandbox=process.argv.includes('--no-sandbox');
+ const soak=process.argv.includes('--soak');
+ if(packaged&&noSandbox)throw Error('packaged_acceptance_requires_normal_sandbox');
  const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-unified-runtime-')),out=path.join(world,'evidence');
- const summary={startedAt:new Date().toISOString(),world,kind:'real-Pi-production-source-loopback-model-protocol-fixture',externalModel:false,authRead:false,phases:[],requests:[],unverified:['external model inference','full canonical','normal sandbox unless a normal run completes']};
+ const summary={startedAt:new Date().toISOString(),world,kind:packaged?'real-Pi-production-package-loopback-model-protocol-fixture':'real-Pi-production-source-loopback-model-protocol-fixture',externalModel:false,authRead:false,phases:[],requests:[],unverified:['external model inference','full canonical','normal sandbox unless a normal run completes']};
  let modelServer,child,tracker;const controls=new Map();let requestNo=0;
  const save=()=>fs.writeFileSync(path.join(out,'summary.json'),JSON.stringify(summary,null,2));
  try{
@@ -36,8 +40,9 @@ async function main(){
   const {createPiLaunch}=await import(pathToFileURL(path.join(ROOT,'server/pi-launch.js')).href),launch=createPiLaunch({getCwd:()=>ROOT}),entry=launch.cliEntry();
   if(!entry.ok)throw Error('pi_entry_unavailable');
   const projects=['project-one','project-two'].map(n=>path.join(world,n));
-  const env=environment(world);Object.assign(env,{UNIFIED_WORLD:world,UNIFIED_ROOT:ROOT,UNIFIED_PROJECTS:JSON.stringify(projects),UNIFIED_APP_MAIN:path.join(ROOT,'electron/main.cjs'),PI_CWD:projects[0],PI_BIN:launch.identity().bin,PI_PROVIDER:'unified-local-fixture',PI_MODEL:'fixture',UNIFIED_SANDBOX:process.argv.includes('--no-sandbox')?'explicit-no-sandbox':'normal'});
+  const env=environment(world);Object.assign(env,{UNIFIED_WORLD:world,UNIFIED_ROOT:ROOT,UNIFIED_PROJECTS:JSON.stringify(projects),UNIFIED_APP_MAIN:path.join(ROOT,'electron/main.cjs'),PI_CWD:projects[0],PI_BIN:launch.identity().bin,PI_PROVIDER:'unified-local-fixture',PI_MODEL:'fixture',UNIFIED_SANDBOX:noSandbox?'explicit-no-sandbox':'normal',UNIFIED_SOAK_MS:soak?'600000':'0'});
   for(const cwd of projects){fs.writeFileSync(path.join(cwd,'seed.txt'),'SYNTHETIC_UNIFIED_INPUT\n');execFileSync('git',['init','-b','main'],{cwd,env,stdio:'ignore',windowsHide:true});}
+  fs.writeFileSync(path.join(world,'recovery-attachment.png'),require('./fixtures/attachment-files.cjs').tinyPng());
   fs.writeFileSync(path.join(world,'data/projects.json'),JSON.stringify({active:projects[0],items:projects.map((p,i)=>({path:p,name:i?'项目二 Long English project label for navigation isolation':'项目一 Unified session acceptance'}))}));
   fs.writeFileSync(path.join(world,'data/session-title-settings.json'),JSON.stringify({version:1,autoEnabled:false,revision:1,enabledAt:new Date().toISOString()}));
   modelServer=http.createServer(async(req,res)=>{
@@ -48,29 +53,74 @@ async function main(){
    const text=c=>typeof c==='string'?c:Array.isArray(c)?c.filter(x=>x.type==='text').map(x=>x.text).join(''):'';
    const messages=body.messages||[],last=messages.filter(m=>m.role==='user').at(-1),prompt=text(last?.content),label=/UNIFIED_(?:HOLD|TOOLS|SUBAGENT|CHILD|ONCE)_([A-Z0-9]+)/.exec(prompt)?.[1]||'ACK';
    const kind=/UNIFIED_(HOLD|TOOLS|SUBAGENT|CHILD|ONCE)_/.exec(prompt)?.[1]||'ONCE';
-   const fact={number:++requestNo,label,kind,startedAt:Date.now(),finishedAt:null,aborted:false,tools:Array.isArray(body.tools)?body.tools.map(t=>t.function?.name).filter(Boolean):[]};summary.requests.push(fact);save();
+   const images=Array.isArray(last?.content)?last.content.filter(part=>part.type==='image_url').length:0;
+   const fact={number:++requestNo,label,kind,startedAt:Date.now(),finishedAt:null,aborted:false,images,tools:Array.isArray(body.tools)?body.tools.map(t=>t.function?.name).filter(Boolean):[]};summary.requests.push(fact);save();
    req.on('error',()=>{});res.on('close',()=>{if(!fact.finishedAt){fact.aborted=true;fact.finishedAt=Date.now();}controls.delete(label);save();});
    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
    const chunk=(delta,finish=null)=>res.write('data: '+JSON.stringify({id:'fixture-'+fact.number,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
    chunk({role:'assistant'});
-   const finish=()=>{if(res.destroyed||fact.finishedAt)return;chunk({content:label+'_DONE'});chunk({},'stop');fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();};
+   const finish=()=>{
+    if(res.destroyed||fact.finishedAt)return;
+    chunk({content:label+'_DONE'});chunk({},'stop');
+    res.write('data: '+JSON.stringify({id:'fixture-'+fact.number,object:'chat.completion.chunk',created:1,model:'fixture',choices:[],
+      usage:{prompt_tokens:120,completion_tokens:12,total_tokens:132}})+'\n\n');
+    fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();
+   };
    const tail=messages.slice(messages.lastIndexOf(last)+1),called=name=>tail.some(m=>m.role==='assistant'&&m.tool_calls?.some(t=>t.function?.name===name));
    const call=(name,args)=>{fact.called=name;chunk({tool_calls:[{index:0,id:name+'-'+fact.number,type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();};
    if(kind==='TOOLS'&&!called('write'))call('write',{path:'native-'+label+'.txt',content:label+'_NATIVE_WRITE'});
    else if((kind==='TOOLS'||kind==='CHILD')&&!called('read'))call('read',{path:kind==='TOOLS'?'native-'+label+'.txt':'seed.txt'});
    else if(kind==='SUBAGENT'&&!called('gui_subagent_spawn'))call('gui_subagent_spawn',{tasks:[{key:'child-'+label,name:'Offline child '+label,access:'read',workspace:'shared',task:'Authorized TEMP protocol-fixture task. Read seed.txt with the native read tool. Do not write, run a shell, or delegate. UNIFIED_CHILD_'+label}]});
-   else if(kind==='HOLD'||kind==='CHILD'){chunk({content:label+'_STREAM '});controls.set(label,finish);let tick=0;const interval=setInterval(()=>{if(!res.destroyed&&!fact.finishedAt)chunk({content:label+'_T'+(++tick)+' '});},2000);interval.unref();const timer=setTimeout(finish,450000);timer.unref();res.on('close',()=>{clearTimeout(timer);clearInterval(interval);});}
+   else if(kind==='HOLD'||kind==='CHILD'){chunk({content:label+'_STREAM '});controls.set(label,finish);let tick=0;const interval=setInterval(()=>{if(!res.destroyed&&!fact.finishedAt)chunk({content:label+'_T'+(++tick)+' '});},2000);interval.unref();const timer=setTimeout(finish,soak?960000:450000);timer.unref();res.on('close',()=>{clearTimeout(timer);clearInterval(interval);});}
    else finish();
   });
   await new Promise(r=>modelServer.listen(0,'127.0.0.1',r));env.UNIFIED_MODEL_ORIGIN='http://127.0.0.1:'+modelServer.address().port;
-  fs.writeFileSync(path.join(world,'agent/models.json'),JSON.stringify({providers:{'unified-local-fixture':{baseUrl:env.UNIFIED_MODEL_ORIGIN+'/v1',api:'openai-completions',apiKey:'synthetic-unused',models:[{id:'fixture',name:'Local protocol fixture (not external AI)',api:'openai-completions',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:128000,maxTokens:4096,compat:{supportsDeveloperRole:false,supportsStore:false}}]}}}));
+  const provider=(id,reasoning,contextWindow)=>({baseUrl:env.UNIFIED_MODEL_ORIGIN+'/v1',api:'openai-completions',apiKey:'synthetic-unused',
+    models:[{id,name:id,api:'openai-completions',reasoning,input:['text','image'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow,maxTokens:4096,
+      compat:{supportsDeveloperRole:false,supportsStore:false}}]});
+  fs.writeFileSync(path.join(world,'agent/models.json'),JSON.stringify({providers:{
+    'unified-local-fixture':provider('fixture',false,128000),
+    'unified-local-fixture-alt':provider('fixture-alt',true,64000),
+  }}));
+  fs.mkdirSync(path.join(projects[1],'.pi-gui'));
+  fs.writeFileSync(path.join(projects[1],'.pi-gui/config.json'),JSON.stringify({version:1,
+    model:{provider:'unified-local-fixture-alt',id:'fixture-alt'},thinking:'medium'}));
   fs.writeFileSync(path.join(world,'agent/settings.json'),JSON.stringify({defaultProvider:env.PI_PROVIDER,defaultModel:env.PI_MODEL,defaultThinkingLevel:'off',packages:[],extensions:[],skills:[],promptTemplates:[],themes:[],retry:{enabled:false},quietStartup:true}));
-  const installedExe=require('electron'),dist=process.env.UNIFIED_ELECTRON_DIST||path.dirname(installedExe),copy=path.join(world,'electron');
-  fs.cpSync(dist,copy,{recursive:true,filter:source=>!inside(path.join(dist,'resources'),source)&&source!==path.join(dist,'resources')});
-  const exe=[path.join(copy,'Pi GUI.exe'),path.join(copy,'electron.exe')].find(f=>fs.existsSync(f));if(!exe)throw Error('existing_electron_distribution_missing');
-  // Source-entry launch needs Electron's default_app, not a removed packaged app.
-  if(digest(exe)!==digest(installedExe))throw Error('runtime_executable_digest_mismatch');
-  fs.mkdirSync(path.join(copy,'resources'));fs.copyFileSync(path.join(path.dirname(installedExe),'resources/default_app.asar'),path.join(copy,'resources/default_app.asar'));
+  const installedExe=require('electron');
+  const dist=process.env.UNIFIED_ELECTRON_DIST||(packaged?path.join(ROOT,'dist-app/Pi GUI-win32-x64'):path.dirname(installedExe));
+  const copy=path.join(world,'electron');
+  let exe,launchArgs,packageIdentity;
+  if(packaged){
+   const originalApp=path.join(dist,'resources/app');
+   if(!fs.existsSync(path.join(originalApp,'server.cjs')))throw Error('packaged_backend_missing');
+   fs.cpSync(dist,copy,{recursive:true});
+   exe=path.join(copy,'Pi GUI.exe');launchArgs=[];
+   const appDir=path.join(copy,'resources/app'),manifestPath=path.join(appDir,'package.json');
+   const manifest=JSON.parse(fs.readFileSync(manifestPath,'utf8'));
+   env.UNIFIED_APP_MAIN=path.join(appDir,manifest.main);
+   const rendererFiles=fs.readdirSync(path.join(ROOT,'public'),{recursive:true,withFileTypes:true})
+     .filter(entry=>entry.isFile()).map(entry=>path.relative(path.join(ROOT,'public'),path.join(entry.parentPath,entry.name)));
+   const mainMatches=digest(env.UNIFIED_APP_MAIN)===digest(path.join(ROOT,'electron/main.cjs'));
+   const rendererMatches=rendererFiles.every(file=>digest(path.join(ROOT,'public',file))===digest(path.join(appDir,'public',file)));
+   const backend=digest(path.join(appDir,'server.cjs'));
+   if(!mainMatches||!rendererMatches||backend!==digest(path.join(originalApp,'server.cjs'))
+     ||digest(exe)!==digest(path.join(dist,'Pi GUI.exe')))throw Error('packaged_byte_mismatch');
+   packageIdentity={version:manifest.version,main:digest(env.UNIFIED_APP_MAIN),backend,rendererFiles:rendererFiles.length,
+     mainMatches,rendererMatches,manifestBootstrapOverride:true};
+   // Observe a private copy. The packaged main, backend and renderer stay byte-identical.
+   manifest.main='unified-observer.cjs';
+   fs.writeFileSync(path.join(appDir,manifest.main),`require(${JSON.stringify(FIXTURE)});\n`,{flag:'wx'});
+   fs.writeFileSync(manifestPath,JSON.stringify(manifest));
+  }else{
+   fs.cpSync(dist,copy,{recursive:true,filter:source=>!inside(path.join(dist,'resources'),source)&&source!==path.join(dist,'resources')});
+   exe=[path.join(copy,'Pi GUI.exe'),path.join(copy,'electron.exe')].find(f=>fs.existsSync(f));
+   if(!exe)throw Error('existing_electron_distribution_missing');
+   if(digest(exe)!==digest(installedExe))throw Error('runtime_executable_digest_mismatch');
+   // Source-entry launch needs Electron's built-in app loader.
+   fs.mkdirSync(path.join(copy,'resources'));
+   fs.copyFileSync(path.join(path.dirname(installedExe),'resources/default_app.asar'),path.join(copy,'resources/default_app.asar'));
+   launchArgs=[FIXTURE];
+  }
   // Create an existing native log using the public upstream SessionManager. This
   // is synthetic history, not a copied real session, and only the TEMP is written.
   const {SessionManager}=await import(pathToFileURL(path.join(entry.packageDir,'dist/index.js')).href);
@@ -81,18 +131,19 @@ async function main(){
   native.appendMessage({role:'assistant',content:[{type:'text',text:'SEEDED_NATIVE_HISTORY_ONLY'}],api:'openai-completions',provider:env.PI_PROVIDER,model:env.PI_MODEL,stopReason:'stop',timestamp:Date.now(),usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
   native.appendSessionInfo('原有历史 Existing native session');
   fs.writeFileSync(path.join(world,'seed.json'),JSON.stringify({sessionId:native.getSessionId(),file:native.getSessionFile()}));
-  summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
+  for(const key of ['PI_PROVIDER','PI_MODEL','PI_THINKING'])delete env[key];
+  summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),...(packageIdentity?{package:packageIdentity}:{}),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
   const phases=process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
   // localStorage is origin-scoped. Reusing one port keeps the selected ordinary
   // session and per-session drafts available to the restart phase; a fresh port
   // per phase would silently replace the restart premise with a fresh origin.
   const port=phases.length>1?await freePort():null;
   for(const phase of phases){
-   const flags=[FIXTURE,'--user-data-dir='+path.join(world,'profile'),'--disable-background-networking'];if(env.UNIFIED_SANDBOX!=='normal')flags.push('--no-sandbox');
+   const flags=[...launchArgs,'--user-data-dir='+path.join(world,'profile'),'--disable-background-networking'];if(noSandbox)flags.push('--no-sandbox');
    child=spawn(exe,flags,{cwd:world,env:{...env,UNIFIED_PHASE:phase,PORT:String(port??await freePort())},stdio:['ignore','pipe','pipe'],windowsHide:false});
    let exit=null,spawnError=null,stdoutBytes=0,stderrBytes=0;child.stdout.on('data',c=>{stdoutBytes+=c.length;process.stdout.write(c);});child.stderr.on('data',c=>{stderrBytes+=c.length;process.stderr.write(c);});child.on('error',e=>{spawnError=e.code;});child.on('exit',(code,signal)=>{exit={code,signal};});
    tracker=createTracker({pid:child.pid,marker:world});try{tracker.capture();}catch{summary.identityObservation='unavailable';}
-   const end=Date.now()+(phase==='preflight'?150000:540000);let observed=false;
+   const end=Date.now()+(phase==='preflight'?150000:540000)+(phase==='exercise'&&soak?600000:0);let observed=false;
    while(!exit&&!spawnError&&Date.now()<end){if(!observed&&fs.existsSync(path.join(world,phase+'-cleanup-ready'))){tracker.capture();fs.writeFileSync(path.join(world,phase+'-observed'),'yes');observed=true;}await sleep(100);}
    if(!exit)throw Error(spawnError||'total_deadline');
    const file=path.join(out,phase+'.json'),report=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)): {checks:[],failed:1,failure:'before_report'};

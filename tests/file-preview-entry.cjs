@@ -297,10 +297,14 @@ const imagePart = (data = TINY_PNG_BASE64, name = 'same.png', mimeType = 'image/
     });
     await check('Runtime focus binds the preview scope before synchronous message rendering', () => {
       const source = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
-      const start = source.indexOf('const focusRuntimeConversation = conversationId => {');
+      const selection = source.indexOf('const sessionSelection = createSessionSelection({');
+      assert.ok(selection >= 0);
+      const start = source.indexOf('present(target) {', selection);
       assert.ok(start >= 0);
-      const focus = source.slice(start, source.indexOf('\n};', start));
-      const scope = focus.indexOf('setGitConversationScope(conversationId)'), render = focus.indexOf('runtimeConversation.show(conversationId)');
+      const end = source.indexOf('\n  },', start);
+      assert.ok(end > start);
+      const focus = source.slice(start, end);
+      const scope = focus.indexOf('setGitConversationScope(target.id)'), render = focus.indexOf('runtimeConversation.show(target.id)');
       assert.ok(scope >= 0 && render > scope, 'image callbacks must capture the conversation being drawn, not the previously focused owner');
     });
     await check('workspace generation changes also invalidate history without a lifecycle event', () => {
