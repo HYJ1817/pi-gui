@@ -295,6 +295,11 @@ async function exercise(){
  const detail=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.E.conversationId));
  report.facts.plannerScope={detailOk:detail.ok,sameProjectOk:sameProject.ok,crossProjectOk:crossProject.ok};
  requireCheck(detail.ok&&sameProject.ok&&!crossProject.ok,'Planner creation and lookup stay scoped to the owning project during real-model parallelism');
+ /* 关掉 Planner 覆盖面：它覆盖整个应用表面（含侧栏行），不关它后续
+  * focus() 永远等不到 sidebar_row —— 第七轮 post-matrix-state 即死于此。
+  * 真实用户也是点「返回应用」回到会话，驱动器走同一条路。 */
+ await clickText('button','返回应用');
+ await until(()=>visible('#runtimeView .runtime-conversation'),'runtime_view_restored',15000);
  stage='post-matrix-state';
  const finalSnap=await api();
  const runningPeers=finalSnap.items.filter(x=>x.owner&&x.activity==='running').length;
