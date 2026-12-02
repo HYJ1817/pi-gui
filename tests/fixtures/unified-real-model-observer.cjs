@@ -44,7 +44,17 @@ const input='#runtimeView .rtc-composer textarea',send='#runtimeView .rtc-send',
 async function visible(s){return read(`!!document.querySelector(${JSON.stringify(s)})?.getClientRects().length`);}
 async function typeText(s,text){stage='type-wait-input';await until(()=>visible(s),'input_visible');stage='type-click-input';await click(s);stage='type-select-all';key('A',['control']);await sleep(50);stage='type-insert-text';await win.webContents.debugger.sendCommand('Input.insertText',{text});}
 async function sendText(text){await typeText(input,text);await until(()=>visible(send+':enabled'),'send_enabled');await click(send);}
-async function focus(id){const sel=row(id)+' .pj-sess-primary';if(!await visible(sel)){const item=(await api()).items.find(x=>x.conversationId===id);const collapsed=await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);if(collapsed)await clickProject(item.workspace.cwd,'.pj-select[aria-expanded="false"]');}await until(()=>visible(sel),'sidebar_row');await click(sel);await until(()=>read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`),'selected');}
+async function focus(id){const sel=row(id)+' .pj-sess-primary';if(!await visible(sel)){const item=(await api()).items.find(x=>x.conversationId===id);const collapsed=await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);if(collapsed)await clickProject(item.workspace.cwd,'.pj-select[aria-expanded="false"]');}
+ /* 并行浸泡期间侧栏行随 runtime_event 高频重画，press/release 之间行位置
+  * 可能位移让这次点击打空 —— 真实用户面对没点中的反应也是再点一次。
+  * 两轮尝试，第二轮仍不选中才按失败上报。 */
+ for(let attempt=0;attempt<2;attempt++){
+  await until(()=>visible(sel),'sidebar_row');await click(sel);
+  let selected=false;const end=Date.now()+12000;
+  while(Date.now()<end&&!expired){if(await read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`)){selected=true;break;}await sleep(100);}
+  if(selected)return;
+ }
+ report.timeout='selected';throw Error('condition_timeout');}
 async function ready(id,old){let item;await until(async()=>{item=(await api()).items.find(x=>x.conversationId===id);return item?.lifecycle==='ready'&&!!item.owner?.sessionId&&(!old||item.owner.runtimeId!==old.runtimeId);},'owner_ready',120000);return item.owner;}
 async function state(owner){return api({action:'read',owner,command:{type:'get_state'}});}
 async function newOrdinary(cwd){const before=new Set((await api()).items.map(x=>x.conversationId));if(cwd)await clickProject(cwd,'.pj-header-action');else await click('#navNew');let item;await until(async()=>{if(await visible('#confirmLayer:not([hidden])'))throw Error('unexpected_quota_confirmation');item=(await api()).items.find(x=>!before.has(x.conversationId)&&x.kind==='project');return !!item;},'new_session');await focus(item.conversationId);return item;}
@@ -82,8 +92,13 @@ function jsonlBytes(){
 /* 冒烟（UNIFIED_REAL_SHORT=1）用 1500 词让首轮在一两分钟内写完，验证
  * keep-alive 续写机制；正式浸泡用 6000 词减少轮次与上下文重读成本。 */
 const words=process.env.UNIFIED_REAL_SHORT==='1'?'1500':'6000';
-const promptFor=label=>'Write an extremely detailed construction manual for building a backyard treehouse, at least '+words+' words, with numbered chapters, concrete measurements, tool lists and safety notes. This is document '+label+' of a series. The first line of the manual must be exactly "TREEHOUSE MANUAL '+label+'". When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
-const continueFor=label=>'Continue the manual exactly where you stopped, in the same style. Do not repeat earlier chapters. When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
+/* 工作负载必须是**纯文本流**：浸泡的并行度判据是 message_update chunk 在
+ * 采样窗口内增长。允许工具落盘时，模型会一次性 Write 巨型文件 —— token 全在
+ * 工具调用内部，会话「运行中」却没有文本流增长，7 条并行只能测出 1-4 条活跃，
+ * 断言与工作负载错位。这里明确要求全部内容写在回复正文里、不使用任何工具，
+ * 让整轮生成都是连续的 chunk 流。 */
+const promptFor=label=>'Write an extremely detailed construction manual for building a backyard treehouse, at least '+words+' words, with numbered chapters, concrete measurements, tool lists and safety notes. This is document '+label+' of a series. Output the entire manual directly as your reply text only: do not use any tools, do not write any files, do not run any commands. The first line of the manual must be exactly "TREEHOUSE MANUAL '+label+'". When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
+const continueFor=label=>'Continue the manual exactly where you stopped, in the same style, as reply text only without using any tools. Do not repeat earlier chapters. When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
 async function exercise(){
  await appReady();stage='seven-live-sessions';const sessions={};
  for(const [i,label] of [...'ABCDEFG'].entries()){
@@ -119,13 +134,15 @@ async function exercise(){
    if(grew)active++;per[s.label]={chunks,grew,running,activity:item?.activity};
    if(!running&&!grew&&item){
     if(item.lifecycle==='error'){errored++;per[s.label].error=item.error;}
-    else if(s.reprompts<4&&now-started<soakMs-90000){
+    /* 续写 margin 45s：一次续写只值几秒（focus+send），90s 的截止让浸泡末段
+     * 衰减成无人并行 —— 600s 浸泡的最后样本曾测出 active=0。 */
+    else if(s.reprompts<4&&now-started<soakMs-45000){
      try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;per[s.label].reprompted=true;}catch(e){per[s.label].repromptError=e.message;}
     }
    }
   }
-  const page=await read('({errors:window.__unifiedErrors.length,rows:document.querySelectorAll(".pj-sess[data-conversation-id]").length})');
-  samples.push({ms:now-started,active,errored,rows:page.rows,errors:page.errors,privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0),per});
+  const page=await read('({errors:window.__unifiedErrors.length,rows:document.querySelectorAll(".pj-sess[data-conversation-id]").length,forensics:(window.__orderForensics||[]).length})');
+  samples.push({ms:now-started,active,errored,rows:page.rows,errors:page.errors,forensics:page.forensics,privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0),per});
   save();console.log('soak sample active='+active+' t='+Math.round((now-started)/1000)+'s');
   if(!switchDone&&now-started>120000){
    switchDone=true;stage='soak-switching-consistency';let ok=0;
@@ -141,6 +158,12 @@ async function exercise(){
  requireCheck(samples.length>=Math.max(2,Math.floor(soakMs/60000)),'soak collected enough samples for its duration',{samples:samples.length});
  requireCheck(samples.every(s=>s.active>=5),'at least five sessions stream concurrently in every soak sample',{min:Math.min(...samples.map(s=>s.active)),series:samples.map(s=>s.active)});
  requireCheck(samples.every(s=>s.errors===0),'no renderer errors during the entire soak');
+ /* orderConversationNodes 的取证绊线：宿主排序输入出现「节点是列表自身或其
+  * 祖先」的非法环时，产品代码跳过该次移动并把结构身份记入 __orderForensics
+  * （只含标签/class/dataset 白名单，绝无文本内容）。这条检查保证浸泡期从未
+  * 触发——触发即说明宿主喂了坏输入，必须连证据一起修，不允许靠跳过混过去。 */
+ report.facts.orderForensics=await read('window.__orderForensics||[]');
+ requireCheck((report.facts.orderForensics||[]).length===0,'no illegal ordering input reached the conversation renderer during the soak',{offenses:(report.facts.orderForensics||[]).length});
  requireCheck(samples.every(s=>s.errored===0),'no session entered error lifecycle during the soak',{errored:samples.filter(s=>s.errored).length});
  const firstKb=samples[0].privateKb,lastKb=samples[samples.length-1].privateKb;
  report.facts.memory={startKb:firstKb,endKb:lastKb,growthKb:lastKb-firstKb};
@@ -255,7 +278,7 @@ async function main(){
   win.webContents.session.webRequest.onBeforeRequest((d,done)=>{let ok=false;try{const u=new URL(d.url);ok=['127.0.0.1','localhost','[::1]'].includes(u.hostname)||['devtools:','data:','blob:','file:'].includes(u.protocol);}catch{}done({cancel:!ok});});
   await observer();await read(`(()=>{window.__unifiedErrors=[];const pack=e=>({name:e?.name||'unknown',frames:String(e?.stack||'').split('\\n').filter(x=>/^\\s+at /.test(x)).slice(0,8)});window.addEventListener('error',e=>window.__unifiedErrors.push(pack(e.error)));window.addEventListener('unhandledrejection',e=>window.__unifiedErrors.push(pack(e.reason)));})()`);win.webContents.on('console-message',(_e,m)=>{if(m.level>=2)report.consoleErrors=(report.consoleErrors||[]).concat({level:m.level,line:m.lineNumber,source:m.sourceId});});report.electron=process.versions.electron;
   if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else throw Error('unknown_phase');
- }catch(e){failed=true;report.failure={stage,code:e.message,name:e.name};check(false,'runner completed '+stage,report.failure);try{report.facts.failureDOM=await read(`({title:document.querySelector('#title')?.textContent,selected:document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId,body:document.body.innerText.slice(0,3500),errors:window.__unifiedErrors||[]})`);await shot('failure-'+phase);}catch{}}
+ }catch(e){failed=true;report.failure={stage,code:e.message,name:e.name};check(false,'runner completed '+stage,report.failure);try{report.facts.failureDOM=await read(`({title:document.querySelector('#title')?.textContent,selected:document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId,body:document.body.innerText.slice(0,3500),errors:window.__unifiedErrors||[],forensics:window.__orderForensics||[]})`);await shot('failure-'+phase);}catch{}}
  finally{
   clearTimeout(deadline);
   fs.writeFileSync(path.join(world,phase+'-cleanup-ready'),'yes');let observed=false;try{await until(()=>fs.existsSync(path.join(world,phase+'-observed')),'process_observation',30000);observed=true;}catch{}
