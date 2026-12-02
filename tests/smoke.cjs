@@ -5499,9 +5499,15 @@ staticCheck();
       check('P7. 点「查看任务」打开 Planner 面板', () => Boolean($('workSurface').querySelector('.planner-detail')));
     }
 
-    /* 3) Planner 里的会话关联（用 P7 专用夹具，四种会话状态各一条） */
+    /* 3) Planner 里的会话关联（用 P7 专用夹具，四种会话状态各一条）。
+     * 前提是 **Classic 上下文**：第 1 步故意点选了普通会话，而统一运行时之后
+     * 覆盖页保留归属作用域 —— 不清掉它，planner 会按 runtime 会话走 preview
+     * （只读历史）路径，Classic 切换路径的断言就测错了对象。showChat 模拟用户
+     * 回到 Classic 聊天，正是归属作用域的唯一解除点。 */
     stubPlanDetail = stubPlanP7;
     window.closeModal();
+    window.showChat();
+    await settleSmokeUI();
     window.openPlanner();
     await new Promise((r) => setTimeout(r, 70));
     let card = $('workSurface');
@@ -5603,6 +5609,10 @@ staticCheck();
     stubSessions.currentId = null;
     stubSessions.sessions = savedSessions.map(session => ({ ...session, current: false }));
     leaveOrdinaryFixture();
+    /* 第 4 步现在真的会切到任务会话（窄条被填充）。真实世界里「换项目 / 会话
+     * 列表变化」一定伴随 renderProjects 重画 —— 清空窄条的钩子就挂在那条
+     * 重画链上。夹具只改数据不触发重画等于模拟了一个不可能出现的状态。 */
+    window.renderProjects();
     await settleSmokeUI();
     check('P7. 换项目/无会话时窄条被清空并隐藏（不残留上一个项目的关联）', () =>
       ($('sessionPlans').hidden === true && $('sessionPlans').childElementCount === 0) ||
