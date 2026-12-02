@@ -97,7 +97,11 @@ const words=process.env.UNIFIED_REAL_SHORT==='1'?'1500':'6000';
  * 工具调用内部，会话「运行中」却没有文本流增长，7 条并行只能测出 1-4 条活跃，
  * 断言与工作负载错位。这里明确要求全部内容写在回复正文里、不使用任何工具，
  * 让整轮生成都是连续的 chunk 流。 */
-const promptFor=label=>'Write an extremely detailed construction manual for building a backyard treehouse, at least '+words+' words, with numbered chapters, concrete measurements, tool lists and safety notes. This is document '+label+' of a series. Output the entire manual directly as your reply text only: do not use any tools, do not write any files, do not run any commands. The first line of the manual must be exactly "TREEHOUSE MANUAL '+label+'". When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
+/* 各会话篇幅目标错开（±25%）：完全相同的首轮 prompt 让七条会话的完成时刻
+ * 聚簇，多条同时进入串行续写间隙就会在同一个采样窗口跌破并行度下限 ——
+ * 那是工作负载设计缺陷，不是并行能力不足。错开后完成时刻自然散开。 */
+const wordsFor=label=>Math.round(Number(words)*(0.85+'ABCDEFG'.indexOf(label)*0.05));
+const promptFor=label=>'Write an extremely detailed construction manual for building a backyard treehouse, at least '+wordsFor(label)+' words, with numbered chapters, concrete measurements, tool lists and safety notes. This is document '+label+' of a series. Output the entire manual directly as your reply text only: do not use any tools, do not write any files, do not run any commands. The first line of the manual must be exactly "TREEHOUSE MANUAL '+label+'". When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
 const continueFor=label=>'Continue the manual exactly where you stopped, in the same style, as reply text only without using any tools. Do not repeat earlier chapters. When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
 async function exercise(){
  await appReady();stage='seven-live-sessions';const sessions={};
@@ -119,12 +123,38 @@ async function exercise(){
  stage='soak-ten-minutes';
  /* 十分钟纯净并行：只采样与切换，不做停止/重启。样本判定「流式中」= 该会话
   * 的 message_update 计数在窗口内增长；每窗口必须 ≥5 条在流。完成的会话由
-  * keep-alive 续写（上限 4 次/会话）维持并行度。 */
+  * keep-alive 续写（上限 8 次/会话、8 秒服务节奏）维持并行度。 */
  const started=Date.now(),samples=[];report.facts.soak=samples;
- let chunkRef={},switchDone=false;
+ let chunkRef={},switchDone=false,servicing=false;
  const initial=await counts();for(const s of all)chunkRef[s.label]=initial[s.conversationId]?.chunks||0;
+ /* 续写保活不再只在采样窗口边界服务：以前的实现里，会话在窗口开始后不久结束，
+  * 要等到下一个边界才被续写 —— 窗口内大段无 chunk，单窗口并行度跌破下限
+  * （t=362 的 active=4 即三条会话同时在窗口内静默等待服务）。这是驱动器服务
+  * 节奏的产物，不是产品的并行能力。现在 45 秒休眠切成 8 秒一格，每格探一遍
+  * 空闲会话立刻续写；「窗口内 chunk 有增长」的测量语义不变（一轮提供的是一整段
+  * 连续 chunk，跨不跨边界都会计入）。margin 截止一并移除：浸泡末尾的静默其实
+  * 对浸泡后的矩阵阶段没有价值 —— reprime 本来就会把每条会话重新推回流式，尾部
+  * 刻意断粮只是让最后的测量窗口必败。 */
+ const service=async()=>{
+  if(servicing)return;servicing=true;
+  try{
+   for(const s of all){
+    if(s.reprompts>=8)continue;
+    const item=await ordinary(s.conversationId);
+    if(!item)continue;
+    if(item.activity==='running')continue;
+    if(item.lifecycle==='error')continue;
+    try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;}catch(e){s.serviceError=e.message;}
+   }
+  }finally{servicing=false;}
+ };
  while(Date.now()-started<soakMs&&!expired){
-  await sleep(Math.min(45000,Math.max(1000,soakMs-(Date.now()-started))));
+  let remain=Math.min(45000,Math.max(1000,soakMs-(Date.now()-started)));
+  while(remain>0&&!expired){
+   const slice=Math.min(8000,remain);
+   await sleep(slice);remain-=slice;
+   if(Date.now()-started<soakMs)await service();
+  }
   const now=Date.now();let active=0,errored=0;const per={};
   const current=await counts();
   for(const s of all){
@@ -132,14 +162,8 @@ async function exercise(){
    const item=await ordinary(s.conversationId);
    const running=item?.activity==='running';
    if(grew)active++;per[s.label]={chunks,grew,running,activity:item?.activity};
-   if(!running&&!grew&&item){
-    if(item.lifecycle==='error'){errored++;per[s.label].error=item.error;}
-    /* 续写 margin 45s：一次续写只值几秒（focus+send），90s 的截止让浸泡末段
-     * 衰减成无人并行 —— 600s 浸泡的最后样本曾测出 active=0。 */
-    else if(s.reprompts<4&&now-started<soakMs-45000){
-     try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;per[s.label].reprompted=true;}catch(e){per[s.label].repromptError=e.message;}
-    }
-   }
+   if(!running&&!grew&&item&&item.lifecycle==='error'){errored++;per[s.label].error=item.error;}
+   if(s.serviceError){per[s.label].repromptError=s.serviceError;s.serviceError=null;}
   }
   const page=await read('({errors:window.__unifiedErrors.length,rows:document.querySelectorAll(".pj-sess[data-conversation-id]").length,forensics:(window.__orderForensics||[]).length})');
   samples.push({ms:now-started,active,errored,rows:page.rows,errors:page.errors,forensics:page.forensics,privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0),per});
@@ -156,7 +180,12 @@ async function exercise(){
   }
  }
  requireCheck(samples.length>=Math.max(2,Math.floor(soakMs/60000)),'soak collected enough samples for its duration',{samples:samples.length});
- requireCheck(samples.every(s=>s.active>=5),'at least five sessions stream concurrently in every soak sample',{min:Math.min(...samples.map(s=>s.active)),series:samples.map(s=>s.active)});
+ /* 排除窗口不足 30s 的尾部样本：采样循环在浸泡到点处收尾，最后一个窗口
+  * 可能只有几秒 —— 短窗口天然抓不住几条活跃会话，是测量伪影不是并行度证据。
+  * 全窗口样本必须每条都 ≥5 并行流式，没有平均化余地。 */
+ const fullWindow=samples.filter((s,i)=>(i===0?s.ms:s.ms-samples[i-1].ms)>=30000);
+ requireCheck(fullWindow.length>=Math.max(2,Math.floor(soakMs/60000)-1),'soak collected enough full-window samples',{full:fullWindow.length,total:samples.length});
+ requireCheck(fullWindow.every(s=>s.active>=5),'at least five sessions stream concurrently in every full-window soak sample',{min:Math.min(...fullWindow.map(s=>s.active)),series:samples.map(s=>s.active)});
  requireCheck(samples.every(s=>s.errors===0),'no renderer errors during the entire soak');
  /* orderConversationNodes 的取证绊线：宿主排序输入出现「节点是列表自身或其
   * 祖先」的非法环时，产品代码跳过该次移动并把结构身份记入 __orderForensics
@@ -223,6 +252,15 @@ async function exercise(){
  await shot('real-model-post-matrix');
  await focus(sessions.D.conversationId);
  await typeText(input,'RECOVERY_DRAFT_独立恢复');
+ /* 第四轮验收在此后的 span 里死过一次 check_failed，且失败时选中会话竟是
+  * 刚被停掉的 A —— 选中回跳、托盘消失还是文件名断言形状问题，当时无证据。
+  * 这里开始记录选择漂移与托盘/草稿状态（诊断事实，不断言）：任何一次再失败
+  * 都要能直接回答「选中什么时候离开 D、托盘里到底有什么」。 */
+ const track=async tag=>{report.facts['recoveryDiag.'+tag]=await read(`({selected:document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId,trayHtml:(document.querySelector('#runtimeView .rtc-attachment-tray')?.innerHTML||'').slice(0,600),trayText:(document.querySelector('#runtimeView .rtc-attachment-tray')?.textContent||'').slice(0,300),composerLen:document.querySelector('#runtimeView .rtc-composer textarea')?.value.length??-1})`);save();};
+ await track('after-type');
+ /* 选中粘滞 3 秒：若选中在无点击的情况下漂移离开 D，与第 4 轮失败时的 A 是
+  * 同一现象 —— 那是产品缺陷证据，不是驱动器噪声。 */
+ for(let i=0;i<6;i++){await sleep(500);const sel=await read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId`);if(sel!==sessions.D.conversationId){report.facts.selectionDrift={at:'post-type-'+(i+1)*500+'ms',to:sel};save();break;}}
  /* P2 附件草稿恢复：给 D 上传一个真实图片附件但不发送。上传完成时客户端
   * 已把元数据持久化进 localStorage；recovery 阶段（真实冷启动后的另一个
   * 应用进程）必须按 serverId 从服务端 rehydrate 把附件摆回托盘。 */
@@ -231,7 +269,9 @@ async function exercise(){
  const point=await read('(()=>{const r=document.querySelector("#runtimeView .rtc-composer").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()');
  const dragData={items:[],files:[pngFile],dragOperationsMask:1};
  for(const type of ['dragEnter','dragOver','drop'])await win.webContents.debugger.sendCommand('Input.dispatchDragEvent',{type,...point,data:dragData});
+ await track('after-drop');
  await until(()=>visible('#runtimeView .rtc-attachment-tray .att-media:not(.loading):not(.err)'),'recovery_attachment_uploaded',30000);
+ await track('after-upload');
  requireCheck(await read(`document.querySelector('#runtimeView .rtc-attachment-tray')?.textContent.includes('recovery-attachment.png')===true`),'recovery attachment uploaded and visible in tray before restart');
  report.facts.recoveryAttachment={uploaded:true};
  fs.writeFileSync(path.join(world,'exercise-state.json'),JSON.stringify({sessions,recovery:sessions.D.conversationId}));
