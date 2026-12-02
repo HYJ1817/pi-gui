@@ -631,3 +631,96 @@ Pi 上执行。同轮 43/44，失败点在之后的 `native-image-attachment`（
 - 跨项目/跨 worktree 并发写入的真实故障注入未做（协调键语义已离线回归）。
 - 自动模型故障转移仍绑定 Classic（`public/fallback.js`），普通会话暂无逐会话 failover ——
   属本次登记的残余 Classic 依赖，见 §10 功能矩阵。
+
+## 12. 最终整改（P0/P1/P2）
+
+用户验收提出的四项整改及处置。提交按回滚边界拆分：`a78cba59`（P0/P2）、
+`1a5fccb7`（P1 故障转移）。
+
+### P0：附件超时定位与处置（已闭环）
+
+现象：`native-image-attachment` 在部分运行中 condition_timeout（43/44），但
+分叉/复制相关断言全部通过。定位结论：**产品功能正确，成本真实**。失败运行与
+通过运行中 `.uploads` 均落盘成功；trace 证据显示服务端写入在失败运行中于
+drop 后约 4.5s 完成（总预算 10s 边缘抖动），而插桩通过的复现运行总耗时 596ms。
+成本来源：上传会话守卫 `withWorkspace` 此前为**每个已注册项目**做 git 工作区
+解析（每项目两次 rev-parse），注册项目多时单次上传守卫链达秒级。
+
+处置（两路）：
+- 产品优化：`server/ordinary-sessions.js` 的 `withWorkspace` 先用免 git 的
+  目录身份预筛，只有命中的项目才付 git 解析成本；epoch 与 stale 语义不变。
+  回归：ordinary-session-runtime 24/24、session-scoped-mutations 70/70、
+  session-change-startup 11/11、runtime-http 17/17。
+- 驱动证据化：观察者的附件步骤预算放宽到 20s（不断言速度），并新增
+  `uploadTrace`（/api/upload 时序与结果码，不含文件名/内容）与每秒托盘
+  DOM 采样，速度本身由证据呈现而不是被阈值隐藏。
+
+复现验证：修复后定向复跑 49/49，`uploadTrace` 单条 596ms，托盘 1s 内就绪。
+
+### P2：附件草稿重启恢复（已实现）
+
+之前：冷启动只恢复文本草稿，未发送附件只活在当前页面。现在：
+
+- 服务端新增 `POST /api/upload/rehydrate`：按 serverId 在**与上传完全相同的
+  会话守卫**授权下重取正文/图片字节；逐条降级（服务端文件被清理的条目
+  `upload_unavailable`），不整批失败；serverId 正则约束在 `.uploads` 内，
+  图片按扩展名白名单回 MIME 并以 dataUrl 内联（≤8 MiB）。
+- 客户端 `public/runtime-attachment-draft.js`：只持久化元数据
+  （serverId/name/size/mimeType/kind —— 不记正文、dataUrl、路径），key 复用
+  文本草稿的稳定 locator；每次列表变化即写，空列表清除持久副本（发送成功
+  路径同步清理，重启后不会把已发出的附件摆回托盘）。
+- 恢复纪律与文本草稿一致：每个 (会话, locator) 只尝试一次；尝试期间用户动过
+  列表（revision 变化）整体放弃；网络层失败不烧机会但只在重新进入会话时
+  重试（不逐 draw 锤击）；409 stale_workspace 等服务端明确拒绝按正常失败
+  降级并如实提示。
+- 顺带修复：`loadHistory` 成功路径此前无条件清空 `view.notice`，会吃掉同时
+  异步完成的附件恢复降级提示 —— 现在只清历史读取自己的提示集合。
+
+测试：runtime-attachment-draft 24/24（元数据存取/过滤/上限/重建形状）；
+attachments 69/69（新增 7 条 rehydrate：图片字节回取、文本抽取、逐条降级、
+非法 serverId、stale scope 拒绝、auth 先于解析、目录约束）；
+runtime-conversation 154/154（新增 10 条 P2 集成：冷启动恢复、会话守卫头、
+部分/全部失败降级、无元数据零请求、网络失败重入重试）。
+
+### P1：逐会话模型故障转移（已实现）
+
+之前：`public/fallback.js` 持有全局 active 状态，依赖 S.cwd/S.state/S.streaming
+与 Classic 事件 —— 普通会话统一到 Runtime 后自动备用模型实际不可用。现在：
+
+- 新增 `public/runtime-fallback.js`：按 conversationId 分槽的协调器。
+  身份判据为 runtime owner 全键比较（backendInstance/projectId/repoId/
+  workspaceId/workspaceEpoch/conversationId/runtimeId/runtimeGeneration/
+  sessionId），A 的故障转移与 B 的生成互不取消。
+- **原样保留 Classic 安全重试条件**：仅 outcome=failed 且
+  hasVisibleOutput=false 且 failure.retryable 才切换；
+  auth_error/context_overflow/request_incompatible/user_cancelled/unknown
+  一律不重试；重试前会话不得处于 running；切换必须由 Pi 读回确认；
+  能力不匹配走 capability_mismatch 转移链；链耗尽如实停止。
+- 证据链复用服务端按会话的 `generationResult`/`generationRequestId`
+  （model-generation 按 session 生成并经 runtime SSE 投影）；`set_model`
+  与重发 prompt 携带 `__fallbackOwner`，过期重试在服务端被 guardCommand 拒绝。
+- 配置读取走 `/api/project-config/scoped` 会话守卫而非 Classic 项目焦点；
+  候选能力证据来自该会话自己的 Pi 读回（runtime-models），不用全局发现列表。
+- 发送前装配：装配失败（无配置/未启用/await 期间身份变化）一律回退普通发送，
+  用户输入绝不因备用配置问题丢失。状态展示为 composer 内逐会话 details 盒，
+  不占 Classic composer。
+- Classic 会话（`chat` 视图）的 fallback.js 保持不动 —— 它服务的是 Classic
+  单桥，不属于本次整改范围。
+
+测试：runtime-fallback 31/31（arm 前提、证据链、五个否定面重试条件、链耗尽、
+能力不匹配、逐会话隔离、owner 变化取消、装配期身份变化放弃、queued 直收）；
+model-fallback 75/75（Classic 无回归）；runtime-models 52/52；smoke 1341/1341。
+
+### P1：MCP/扩展管理收敛复核
+
+已确认存在的机制（整改前已就位，本次复核验证）：
+`server.js` 的 `handleScopedMcp` + `mcpWorkspace`（AsyncLocalStorage）让
+scoped 请求的 cwd/RPC/trust 全部解析到目标会话工作区；unscoped CLI 管理在
+有存活 runtime 会话时被拒绝（`liveCount` 守卫）。扩展/能力安装的
+`pauseForMaintenance` 只暂停 Classic bridge。
+独立复审（WorkBuddy deepseek-v4.1-flash，只读）：**进行中，结论待登记**。
+
+### 真实模型验收
+
+`node tests/unified-session-runtime-electron.cjs --packaged --real-model --soak`：
+**进行中，证据待登记**。产物新鲜度：重建后 548 个生产输入与打包内容字节一致。
