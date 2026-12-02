@@ -29,7 +29,11 @@ function describeForForensics(node) {
   if (!node || typeof node !== 'object') return { kind: typeof node };
   const data = {};
   for (const key of ['blockId', 'executionTurn', 'executionPart', 'conversationWorkKind', 'anchorId', 'status']) {
-    if (node.dataset?.[key]) data[key] = node.dataset[key];
+    /* 白名单内的值也截断：这些字段按设计是内部生成的短标识符，但取证报告
+     * 会被贴进公开 issue —— 万一上游把长文本写进 dataset，报告不能成为
+     * 用户内容的搬运通道。 */
+    const value = node.dataset?.[key];
+    if (value) data[key] = String(value).slice(0, 64);
   }
   return {
     nodeType: node.nodeType, tag: node.tagName || null, className: typeof node.className === 'string' ? node.className.slice(0, 120) : null,
@@ -68,7 +72,9 @@ function recordOrderForensics(parent, node, cursor) {
 export function orderConversationNodes(parent, nodes) {
   return preserveTextSelection(parent, () => {
     const focused = parent.ownerDocument.activeElement;
-    const retainedFocus = focused && nodes.some(node => node.contains?.(focused));
+    /* null 容错必须先成立：下面的循环有 !node 防护，但这里的 contains 解引用
+     * 在防护之前 —— nodes 混入 null 时会先抛 TypeError，防护形同虚设。 */
+    const retainedFocus = focused && nodes.some(node => node?.contains?.(focused));
     let cursor = parent.firstChild;
     for (const node of nodes) {
       if (node === cursor) { cursor = cursor.nextSibling; continue; }
