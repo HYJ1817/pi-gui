@@ -143,12 +143,16 @@ async function exercise(){
   try{
    for(const s of all){
     if(s.reprompts>=12)continue;
+    /* 连续两次续写失败即放弃该会话：失败不消耗成功配额时，持续的 focus/
+     * sendText 失败会让驱动器在每个服务切片里反复重试同一条会话直到浸泡
+     * 结束，把别的会话的服务时间也吃掉（独立复审 F4-3）。 */
+    if((s.serviceFails||0)>=2)continue;
     if(frozen.has(s.conversationId))continue;
     const item=await ordinary(s.conversationId);
     if(!item)continue;
     if(item.activity==='running')continue;
     if(item.lifecycle==='error')continue;
-    try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;}catch(e){s.serviceError=e.message;}
+    try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;s.serviceFails=0;}catch(e){s.serviceFails=(s.serviceFails||0)+1;s.serviceError=e.message;}
    }
   }finally{servicing=false;}
  };
@@ -159,18 +163,20 @@ async function exercise(){
    await sleep(slice);remain-=slice;
    if(Date.now()-started<soakMs)await service();
   }
-  const now=Date.now();let active=0,errored=0;const per={};
+  const now=Date.now();let active=0,errored=0,simultaneous=0;const per={};
   const current=await counts();
   for(const s of all){
    const chunks=current[s.conversationId]?.chunks||0,grew=chunks>chunkRef[s.label];chunkRef[s.label]=chunks;
    const item=await ordinary(s.conversationId);
    const running=item?.activity==='running';
-   if(grew)active++;per[s.label]={chunks,grew,running,activity:item?.activity};
-   if(!running&&!grew&&item&&item.lifecycle==='error'){errored++;per[s.label].error=item.error;}
+   if(grew)active++;if(running)simultaneous++;per[s.label]={chunks,grew,running,activity:item?.activity};
+   /* lifecycle error 一见即计：旧逻辑要求同时 !running && !grew，会话在窗口内
+    * 先增长后进入 error 会被漏计（独立复审 F4-2）。 */
+   if(item&&item.lifecycle==='error'){errored++;per[s.label].error=item.error;}
    if(s.serviceError){per[s.label].repromptError=s.serviceError;s.serviceError=null;}
   }
   const page=await read('({errors:window.__unifiedErrors.length,rows:document.querySelectorAll(".pj-sess[data-conversation-id]").length,forensics:(window.__orderForensics||[]).length})');
-  samples.push({ms:now-started,active,errored,rows:page.rows,errors:page.errors,forensics:page.forensics,privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0),per});
+  samples.push({ms:now-started,active,simultaneous,errored,rows:page.rows,errors:page.errors,forensics:page.forensics,privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0),per});
   save();console.log('soak sample active='+active+' t='+Math.round((now-started)/1000)+'s');
   if(!switchDone&&now-started>120000){
    switchDone=true;stage='soak-switching-consistency';let ok=0;
@@ -190,6 +196,11 @@ async function exercise(){
  const fullWindow=samples.filter((s,i)=>(i===0?s.ms:s.ms-samples[i-1].ms)>=30000);
  requireCheck(fullWindow.length>=Math.max(2,Math.floor(soakMs/60000)-1),'soak collected enough full-window samples',{full:fullWindow.length,total:samples.length});
  requireCheck(fullWindow.every(s=>s.active>=5),'at least five sessions stream concurrently in every full-window soak sample',{min:Math.min(...fullWindow.map(s=>s.active)),series:samples.map(s=>s.active)});
+ /* 窗口内增长只证明「各自流过」，不证明流式区间重叠（独立复审 F4-1）。
+  * simultaneous 记录采样瞬间 activity==='running' 的会话数 —— 这才是并发性
+  * 的瞬时证据。8 秒服务节奏下续写间隙以秒计，采样瞬间恰好落入多条间隙的
+  * 概率极低；floor 定 5 与 active 一致。 */
+ requireCheck(fullWindow.every(s=>(s.simultaneous||0)>=5),'at least five sessions are simultaneously running at every full-window sample instant',{min:Math.min(...fullWindow.map(s=>s.simultaneous||0)),series:samples.map(s=>s.simultaneous)});
  requireCheck(samples.every(s=>s.errors===0),'no renderer errors during the entire soak');
  /* orderConversationNodes 的取证绊线：宿主排序输入出现「节点是列表自身或其
   * 祖先」的非法环时，产品代码跳过该次移动并把结构身份记入 __orderForensics
