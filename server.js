@@ -39,6 +39,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { isSea } from './lib/assets.js';
 import { createAuth } from './server/auth.js';
@@ -89,7 +90,7 @@ import { createPlanBridge } from './server/plan-bridge.js';
 import { createMessageEditLaunch } from './server/message-edit-launch.js';
 import { createMessageEditService } from './server/message-edit.js';
 import { createMessageEditRoutes } from './server/message-edit-routes.js';
-import { createOrdinarySessions, isProjectWorkspace, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
+import { createOrdinarySessions, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
 import { createSessionRevertAuthority, createSessionRevertMutationAuthority } from './server/session-revert-authority.js';
 import { createSessionRevertAdmission } from './server/session-revert-admission.js';
 import { inspectFileMetadata } from './server/session-revert-metadata.js';
@@ -1027,6 +1028,35 @@ const skills = createSkills({
   dataDir: DATA_DIR,
   getProjects: () => projects.read().items,
 });
+const mcpWorkspace = new AsyncLocalStorage();
+const mcpRuntime = {
+  getCurrentCwd() {
+    const scope = mcpWorkspace.getStore();
+    return scope ? (scope.current() ? scope.cwd : null) : runtime.getCurrentCwd();
+  },
+  getWorkspaceGeneration() {
+    return mcpWorkspace.getStore()?.epoch || runtime.getWorkspaceGeneration();
+  },
+};
+const mcpRpc = {
+  request(command) {
+    const scope = mcpWorkspace.getStore();
+    if (!scope) return rpc.request(command);
+    return scope.owner && scope.current() ? runtimeRegistryRef.read(scope.owner, command).catch(() => null) : null;
+  },
+  getState() {
+    const scope = mcpWorkspace.getStore();
+    if (!scope) return rpc.getState();
+    try {
+      const state = scope.owner && scope.current() && runtimeRegistryRef.getAdapter(scope.owner)?.getState();
+      return state ? { ...state, bridgeState: state.state, bridgeRun: scope.owner.runtimeId } : {};
+    } catch { return {}; }
+  },
+};
+function mcpTrust() {
+  const scope = mcpWorkspace.getStore();
+  return scope ? skills.readProjectTrust(mcpRuntime.getCurrentCwd()) : skills.readIndex().then(result => result.trust);
+}
 /* P20.6 Native MCP 状态与受控动作。
  *
  * 状态真相只有两条官方路：`pi mcp list --json`（显式刷新才跑，会启动用户
@@ -1035,7 +1065,7 @@ const skills = createSkills({
  * 的 runCli（shell:false + args 数组）—— 与 planner 注入 runShellCommand
  * 同一种装配，不新增 spawn 出口。 */
 const mcpNative = createMcpNative({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
   resolvePackageDir: piLaunch.packageDir,
   /* P20.6-Fix：runtime / replaced 缓存的第二个分键维度。
@@ -1043,13 +1073,15 @@ const mcpNative = createMcpNative({
    * **当前 workspace + 当前这份 pi** 的事实 —— 换项目或换 pi 实例后必须失效。
    * identityKey 是不透明哈希（不含路径原文），只参与内部比较，永不进响应。 */
   resolveLaunchIdentity: piLaunch.identityKey,
-  readTrust: async () => (await skills.readIndex()).trust,
-  rpc,
+  readTrust: mcpTrust,
+  rpc: mcpRpc,
   runCli: async (entry, args, opts) => {
     if (toolScheduler.coordinating()) return {ok:false,spawnFailed:true,error:'子任务仍在使用工作区，请先停止并确认清理。'};
-    if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
+    const scoped = mcpWorkspace.getStore();
+    if (scoped && !scoped.current()) return { ok: false, spawnFailed: true, error: '项目工作区已变化。' };
+    if (mcpRuntime.getCurrentCwd()) mutationAdmission.assertAllowed(mcpRuntime.getCurrentCwd());
     if (providerManagement.nativeInFlight()) return { ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' };
-    if (runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
+    if (!scoped && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
     /* 记在飞的 CLI 动作数：Pi 更新前要确认没有别的 pi 进程正在跑
      * （MCP login/logout 这类动作与替换 runtime 文件互斥）。 */
     cliInFlight += 1;
@@ -1072,7 +1104,7 @@ const mcpNative = createMcpNative({
   onDrift: (source, field, value) => piCompat.observeUnknownEnum(source, field, value),
 });
 const mcp = createMcp({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
   piBin: PI_BIN,
   /* 包目录与版本都来自同一个 launch identity —— `/api/mcp` 说的「这个 pi」
@@ -1090,9 +1122,9 @@ const mcp = createMcp({
  * `mcp.json`（原子写 + 备份 + 信任闸门），不建立第二套 runtime。
  * 项目信任源与 Skills / extension-registry 完全相同，避免三个地方各判一次。 */
 const mcpConfigStore = createMcpConfigStore({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
-  readTrust: async () => (await skills.readIndex()).trust,
+  readTrust: mcpTrust,
   networkPolicy: endpointNetworkPolicy,
 });
 /* 只有 Electron 直属子进程才有这条 IPC 通道；网页版 / SEA 独立运行时为 null，
@@ -1125,19 +1157,56 @@ if (process.env.PI_GUI_PREFETCH_REGISTRY === '1') {
   mcpMarket.warmRegistryCatalog();
 }
 const mcpImporter = createMcpImporter({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
   configStore: mcpConfigStore,
   listServers: async () => (await mcpNative.summary()).servers,
-  readTrust: async () => (await skills.readIndex()).trust,
+  readTrust: mcpTrust,
 });
 const mcpManager = createMcpManager({
-  runtime,
+  runtime: mcpRuntime,
   mcpNative,
   configStore: mcpConfigStore,
   market: mcpMarket,
   importer: mcpImporter,
 });
+async function handleScopedMcp(req, res, url) {
+  try {
+    const header = req.headers['x-pi-gui-mcp-workspace'];
+    if (typeof header !== 'string' || header.length > 4096) throw Error('invalid_scope');
+    const target = JSON.parse(decodeURIComponent(header));
+    if (!target || typeof target !== 'object' || Array.isArray(target) || Object.keys(target).length !== 1)
+      throw Error('invalid_scope');
+    const id = typeof target.conversationId === 'string' && /^[a-f\d-]{36}$/i.test(target.conversationId) ? target.conversationId : null;
+    const registered = typeof target.project === 'string' && target.project
+      ? await ordinarySessions.workspaceFor(target.project) : null;
+    const identity = id ? runtimeRegistryRef.workspaceIdentityOf(id)
+      : registered ? { id: registered.workspaceId, epoch: registered.workspaceEpoch } : null;
+    if (!identity) throw Error('stale_workspace');
+    return await withWorkspaceIdentity(identity, workspace => {
+      const real = fs.realpathSync(workspace.cwd), stat = fs.statSync(real);
+      const current = () => {
+        try {
+          const currentIdentity = id ? runtimeRegistryRef.workspaceIdentityOf(id) : identity;
+          const now = fs.statSync(workspace.cwd);
+          return currentIdentity?.id === identity.id && currentIdentity?.epoch === identity.epoch
+            && (id || projects.read().items.some(item => path.resolve(item.path) === workspace.cwd))
+            && fs.realpathSync(workspace.cwd) === real && now.dev === stat.dev && now.ino === stat.ino && now.birthtimeMs === stat.birthtimeMs;
+        } catch { return false; }
+      };
+      if (!current()) throw Error('stale_workspace');
+      const scope = { cwd: workspace.cwd, epoch: workspace.workspaceEpoch, owner: id ? runtimeRegistryRef.getOwner(id) : null, current };
+      return mcpWorkspace.run(scope, () => {
+        if (url.pathname === '/api/mcp') return mcp.handle(req, res, url);
+        if (url.pathname === '/api/mcp/servers') return mcpNative.handleServers(req, res);
+        if (url.pathname === '/api/mcp/status') return mcpNative.handleStatus(req, res);
+        return mcpManager.handle(req, res, url);
+      });
+    });
+  } catch {
+    if (!res.headersSent) json(res, 409, { ok: false, code: 'workspace-stale', error: 'MCP 工作区不可用。' });
+  }
+}
 /* P19：approval 能力报告（只读本机 pi 包，不执行它的代码）。 */
 const approvalProbe = createApprovalProbe({ env: process.env, piBin: PI_BIN, resolvePackageDir: piLaunch.packageDir });
 const extensions = createExtensionRegistry({
@@ -1298,9 +1367,26 @@ verifierRef = verifier;
  * P9：planner 再拿到 verifier —— 验证的路由挂在 Planner 的接口下，
  * 但「能不能跑、跑什么」的判断全在 Verifier 里。 */
 const planner = createPlanner({
-  executionBlocked: () => {
-    if (toolScheduler.coordinating() || (runtimeRegistryRef?.liveCount() || 0) > 0) return true;
-    try { if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd()); } catch { return true; }
+  withConversation: (conversationId, action) => {
+    const identity = runtimeRegistryRef.workspaceIdentityOf(conversationId);
+    if (!identity) throw Error('stale_workspace');
+    return withWorkspaceIdentity(identity, workspace => {
+      const target = runtimeRegistryRef.historyTarget(conversationId);
+      if (!target || target.locator.workspaceId !== identity.id || target.locator.workspaceEpoch !== identity.epoch)
+        throw Error('stale_workspace');
+      const projectName = projects.read().items.find(item => samePath(item.path, workspace.cwd))?.name || null;
+      return action({ cwd: workspace.cwd, sessionId: target.sessionId, ...(projectName ? { projectName } : {}) });
+    });
+  },
+  executionBlocked: cwd => {
+    if (toolScheduler.coordinating()) return true;
+    try {
+      if (cwd) {
+        const root = fs.realpathSync(cwd);
+        if (runtimeRegistryRef?.inUseOverlapping(root)) return true;
+        mutationAdmission.assertAllowed(root);
+      }
+    } catch { return true; }
     return false;
   },
   runtime,
@@ -1580,8 +1666,9 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     },
   },
   externalCount: () => Number(Boolean(runtime.getCurrentCwd())) + cliInFlight + Number(Boolean(plannerRef?.projectSwitchBlockReason())),
-  beforeStart: () => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
-    || rpc.maintenanceState() || plannerRef?.projectSwitchBlockReason() || cliInFlight ? 'maintenance' : null,
+  beforeStart: workspace => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
+    || rpc.maintenanceState() || plannerRef?.activeWorkspaceRoots().some(cwd => rootsOverlap(workspace.root, cwd))
+    || cliInFlight ? 'maintenance' : null,
   beforeCommand: (cmd,live) => nativeConversationsRef?.beforeCommand(cmd,live.record)
     || (['prompt','steer','follow_up'].includes(cmd.type) && candidateRunsRef?.busy() && !candidateRunsRef.owns(runtimeRegistryRef.getOwner(live.record.conversationId)) ? 'runtime_busy' : null),
   admission: (args, action, target) => target && isProjectWorkspace(target.workspace)
@@ -2093,6 +2180,7 @@ const route = createRouter({
   mcp,
   mcpNative,
   mcpManager,
+  scopedMcp: (...args) => handleScopedMcp(...args),
   approvalProbe,
   extensions,
   sessions,

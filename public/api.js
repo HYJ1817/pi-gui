@@ -894,30 +894,35 @@ export const installSkillMarketEntry = (project, body) => sendJSON(skillsUrl('/a
 /** MCP 原生能力摘要由服务端诊断保留；MCP 管理页不再渲染能力报告。 */
 /* P20.6 原生 MCP：Server 明细（GET，轻量摘要 + 上次运行时状态）与
  * 显式状态刷新（POST，会启动用户的 stdio servers，只在用户手势时调用）。 */
-export const fetchMcpServers = () => getJSON('/api/mcp/servers');
-export const refreshMcpStatus = () => sendJSON('/api/mcp/status', { body: { __expectedCwd: S.cwd } });
+function mcpHeaders(workspace) {
+  if (!workspace) return undefined;
+  const target = workspace.conversationId ? { conversationId: workspace.conversationId } : { project: workspace.projectPath };
+  return { 'X-Pi-Gui-Mcp-Workspace': encodeURIComponent(JSON.stringify(target)) };
+}
+const mcpGet = (url, workspace) => getJSON(url, mcpHeaders(workspace));
+const mcpSend = (url, body, workspace) => sendJSON(url, {
+  body: { ...body, __expectedCwd: workspace ? workspace.projectPath : S.cwd },
+  ...(workspace ? { headers: mcpHeaders(workspace), applicationScoped: true } : {}),
+});
+export const fetchMcpServers = workspace => mcpGet('/api/mcp/servers', workspace);
+export const refreshMcpStatus = workspace => mcpSend('/api/mcp/status', {}, workspace);
 /** 受控动作：add / remove / login / logout（enable 等走 /mcp TUI，不在此）。 */
-export const mcpServerAction = (payload) =>
-  sendJSON('/api/mcp/servers', { body: { ...payload, __expectedCwd: S.cwd } });
+export const mcpServerAction = (payload, workspace) => mcpSend('/api/mcp/servers', payload, workspace);
 
 /* P20.7 MCP 管理：配置编辑 / 启停 / 测试 / 市场 / 外部导入。
  *
  * 这些接口**不传凭据值以外的东西**给 renderer：读取详情时 env/header 的
  * 敏感字面值只回 `secret:true`，UI 用 `keep` 语义保留；市场安装只传
  * catalogId，command / url 由服务端目录模板决定。 */
-export const fetchMcpConfig = () => getJSON('/api/mcp/config');
-export const fetchMcpConfigDetail = (scope, name) =>
-  getJSON('/api/mcp/config?' + new URLSearchParams({ scope, name }));
-export const mcpConfigAction = (payload) =>
-  sendJSON('/api/mcp/config', { body: { ...payload, __expectedCwd: S.cwd } });
-export const fetchMcpMarket = (params = {}) =>
-  getJSON('/api/mcp/market?' + new URLSearchParams(params));
-export const fetchMcpMarketSources = () => getJSON('/api/mcp/market/sources');
-export const mcpMarketAction = (payload) =>
-  sendJSON('/api/mcp/market', { body: { ...payload, __expectedCwd: S.cwd } });
-export const fetchMcpImport = () => getJSON('/api/mcp/import');
-export const mcpImportApply = (payload) =>
-  sendJSON('/api/mcp/import', { body: { ...payload, __expectedCwd: S.cwd } });
+export const fetchMcpConfig = workspace => mcpGet('/api/mcp/config', workspace);
+export const fetchMcpConfigDetail = (scope, name, workspace) =>
+  mcpGet('/api/mcp/config?' + new URLSearchParams({ scope, name }), workspace);
+export const mcpConfigAction = (payload, workspace) => mcpSend('/api/mcp/config', payload, workspace);
+export const fetchMcpMarket = (params = {}, workspace) => mcpGet('/api/mcp/market?' + new URLSearchParams(params), workspace);
+export const fetchMcpMarketSources = workspace => mcpGet('/api/mcp/market/sources', workspace);
+export const mcpMarketAction = (payload, workspace) => mcpSend('/api/mcp/market', payload, workspace);
+export const fetchMcpImport = workspace => mcpGet('/api/mcp/import', workspace);
+export const mcpImportApply = (payload, workspace) => mcpSend('/api/mcp/import', payload, workspace);
 /* P19 的只读协议探测仍由服务端与文档保留；扩展页不再读取它。 */
 export const fetchExtensions = () => getJSON('/api/extensions');
 
@@ -973,31 +978,36 @@ export const uploadFile = (file, name, { signal, conversation = null } = {}) =>
 /* ---------- Planner / Agent 编排（P5） ---------- */
 
 /** 本机检测到哪些 Agent、各自能力。前端只消费统一 capability，不写 if codex / if claude。 */
-export const fetchAgents = () => getJSON('/api/agents');
+const plannerHeaders = conversationId => conversationId ? { 'X-Pi-Gui-Planner-Conversation': conversationId } : undefined;
+const plannerGet = (url, conversationId) => getJSON(url, plannerHeaders(conversationId));
+const plannerSend = (url, options, conversationId) => sendJSON(url, {
+  ...options, ...(conversationId ? { applicationScoped: true, headers: plannerHeaders(conversationId) } : {}),
+});
+export const fetchAgents = conversationId => plannerGet('/api/agents', conversationId);
 
 /** 当前项目的计划列表（摘要）。 */
-export const fetchPlans = () => getJSON('/api/plans');
+export const fetchPlans = conversationId => plannerGet('/api/plans', conversationId);
 
-export const fetchPlan = (id) => getJSON('/api/plans/' + encodeURIComponent(id));
+export const fetchPlan = (id, conversationId) => plannerGet('/api/plans/' + encodeURIComponent(id), conversationId);
 
 /** 手工新建（空计划或带 tasks）。Planner 不是唯一入口 —— AI 不可用时执行器照样能用。 */
-export const createPlan = (body) => sendJSON('/api/plans', { body });
+export const createPlan = (body, conversationId) => plannerSend('/api/plans', { body }, conversationId);
 
 /** 让 Planner 生成计划。失败时返回 ok:false + 原因 + 原始输出（诊断区用），不是 500。 */
-export const generatePlan = (body) => sendJSON('/api/plans/generate', { body });
+export const generatePlan = (body, conversationId) => plannerSend('/api/plans/generate', { body }, conversationId);
 
-export const updatePlan = (id, body) => sendJSON('/api/plans/' + encodeURIComponent(id), { method: 'PUT', body });
-export const deletePlan = (id) => sendJSON('/api/plans/' + encodeURIComponent(id), { method: 'DELETE' });
+export const updatePlan = (id, body, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id), { method: 'PUT', body }, conversationId);
+export const deletePlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id), { method: 'DELETE' }, conversationId);
 
-export const startPlan = (id) => sendJSON('/api/plans/' + encodeURIComponent(id) + '/start', {});
-export const stopPlan = (id) => sendJSON('/api/plans/' + encodeURIComponent(id) + '/stop', {});
+export const startPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/start', {}, conversationId);
+export const stopPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/stop', {}, conversationId);
 
 /** 单个任务的三个操作。cancelled 与 failed 分开，前端也按不同颜色呈现。 */
 const taskUrl = (id, taskId, action) =>
   '/api/plans/' + encodeURIComponent(id) + '/tasks/' + encodeURIComponent(taskId) + '/' + action;
-export const retryPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'retry'), {});
-export const cancelPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'cancel'), {});
-export const skipPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'skip'), {});
+export const retryPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'retry'), {}, conversationId);
+export const cancelPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'cancel'), {}, conversationId);
+export const skipPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'skip'), {}, conversationId);
 
 /* ---------- 人工审阅（P8-C） ---------- */
 
@@ -1017,8 +1027,8 @@ export const skipPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'skip')
  *  后端在这些情形回的是**同一个 200**（都属于「业务上不允许」，不是协议错误）：
  *  目标状态与执行结论不符（例如给失败的执行标「已接受」）、note 超长、
  *  attempt 还在执行还没有记录。所以调用方要**一律先看 `r.ok`，再看 `r.code`**。 */
-export const updateAttemptReview = (planId, taskId, attempt, body) =>
-  sendJSON(
+export const updateAttemptReview = (planId, taskId, attempt, body, conversationId) =>
+  plannerSend(
     '/api/plans/' +
       encodeURIComponent(planId) +
       '/tasks/' +
@@ -1026,7 +1036,7 @@ export const updateAttemptReview = (planId, taskId, attempt, body) =>
       '/attempts/' +
       encodeURIComponent(attempt) +
       '/review',
-    { method: 'PUT', body }
+    { method: 'PUT', body }, conversationId
   );
 
 /* ---------- 独立验证（P9） ---------- */
@@ -1051,12 +1061,12 @@ const verifyUrl = (planId, taskId, attempt) =>
   encodeURIComponent(attempt) +
   '/verify';
 
-export const verifyPlanAttempt = (planId, taskId, attempt) => sendJSON(verifyUrl(planId, taskId, attempt), {});
+export const verifyPlanAttempt = (planId, taskId, attempt, conversationId) => plannerSend(verifyUrl(planId, taskId, attempt), {}, conversationId);
 
 /** 停止正在跑的那一次验证。
  *  取消之后后端会把它收成 `interrupted`（不是 failed —— 你没跑完，不是它错了）。 */
-export const stopPlanAttemptVerification = (planId, taskId, attempt) =>
-  sendJSON(verifyUrl(planId, taskId, attempt) + '/stop', {});
+export const stopPlanAttemptVerification = (planId, taskId, attempt, conversationId) =>
+  plannerSend(verifyUrl(planId, taskId, attempt) + '/stop', {}, conversationId);
 
 /* ---------- 任务 ↔ 会话 / 任务 ↔ 文件（P7） ---------- */
 
@@ -1066,16 +1076,16 @@ export const stopPlanAttemptVerification = (planId, taskId, attempt) =>
  *  到底在哪个文件，并核对它确实属于当前项目。真正的切换复用现有的
  *  `switch_session` 链路，前端不需要（也不应该）另写一套加载。
  *  失败一律是 200 + ok:false（「这次执行没有关联会话」是正常结果，不是错误）。 */
-export const openPlanTaskSession = (planId, taskId, attempt, preview = false) =>
-  sendJSON(
+export const openPlanTaskSession = (planId, taskId, attempt, preview = false, conversationId) =>
+  plannerSend(
     taskUrl(planId, taskId, 'open-session') + (attempt ? '?attempt=' + encodeURIComponent(attempt) : '') + (preview ? (attempt ? '&' : '?') + 'preview=1' : ''),
-    {}
+    {}, conversationId
   );
 
 /** 反向查询：这个会话被哪些计划的哪些任务用过（会话头部那条「关联任务」用）。
  *  `sessionId` 是 pi 的会话 id（列表接口已经给了），不是路径。 */
-export const fetchSessionPlans = (sessionId) =>
-  getJSON('/api/plans/relations?sessionId=' + encodeURIComponent(sessionId));
+export const fetchSessionPlans = (sessionId, conversationId) =>
+  plannerGet('/api/plans/relations?sessionId=' + encodeURIComponent(sessionId), conversationId);
 
 /* ---------- 会话列表与切换 ---------- */
 

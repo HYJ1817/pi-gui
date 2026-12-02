@@ -10,6 +10,7 @@
 import { panels, S } from './state.js';
 import { sendCommand, runtimeSessionAction, gitConversationScope } from './api.js';
 import { runtimeStore, onRuntimeChange } from './runtime-state.js';
+import { launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
 import { closeModal } from './ui/modal.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { createPaneHeader } from './right-pane.js';
@@ -17,7 +18,6 @@ import { toast } from './ui/toast.js';
 
 const CLIP = 56;
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
-const FORK_UNAVAILABLE = '当前会话暂不支持分叉和复制：新分支的原生会话身份接管尚未接入。';
 const sameOwner = (a, b) => Boolean(a && b && OWNER_KEYS.every(key => Object.hasOwn(a, key) && Object.hasOwn(b, key) && a[key] === b[key]));
 const completeOwner = owner => owner && OWNER_KEYS.every(key => Object.hasOwn(owner, key)
   && (key === 'repoId' && owner[key] === null || typeof owner[key] === 'string' && owner[key].length > 0));
@@ -159,11 +159,15 @@ export function applyTree(data) {
  * 用注册而不是 import：applyTree 会在弹层开着时被 rpc.js 重新触发，
  * 需要拿到同一个回调，传参反而绕。 */
 let onFork = () => {};
+let onRuntimeFork = () => null;
 export function setForkHandler(fn) {
   onFork = fn;
 }
+export function setRuntimeForkHandler(fn) {
+  onRuntimeFork = fn;
+}
 
-export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id); }, disabledReason = '' } = {}) {
+export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id); }, canFork = () => true, disabledReason = '' } = {}) {
   box.innerHTML = '';
 
   if (!nodes.length) {
@@ -204,7 +208,7 @@ export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id)
       }
 
       const id = n.entry?.id;
-      if (id && fork) {
+      if (id && fork && canFork(n.entry)) {
         /* 节点文本截到 56 字，两条开头相似的消息会看不出区别 ——
          * 悬停给出完整那行，再补上可点击的说明。 */
         div.title = full === short ? '点击从此节点分叉' : `${full}\n点击从此节点分叉`;
@@ -243,24 +247,23 @@ export function openBranchPanel(target = null) {
     refresh.type = 'button'; refresh.className = 'btn tiny ghost'; refresh.textContent = '刷新';
     const clone = document.createElement('button');
     clone.type = 'button'; clone.className = 'btn tiny ghost'; clone.textContent = '复制当前分支';
-    clone.disabled = runtime;
-    if (runtime) clone.title = FORK_UNAVAILABLE;
+    if (runtime) clone.disabled = !readable();
     const header = createPaneHeader({ title: '分支树', actions: [refresh, clone] });
     const box = document.createElement('div'); box.className = 'tree rp-scroll';
     host.append(header.el);
-    if (runtime) {
-      const note = document.createElement('div'); note.className = 'hint-empty'; note.setAttribute('role', 'note');
-      note.textContent = FORK_UNAVAILABLE; host.append(note);
-    }
     host.append(box);
     const status = text => {
       const hint = document.createElement('div'); hint.className = 'hint-empty'; hint.setAttribute('role', 'status');
       hint.textContent = text; box.replaceChildren(hint);
     };
-    const render = nodes => renderTree(nodes, box, runtime ? { fork: null, disabledReason: FORK_UNAVAILABLE }
+    const render = nodes => renderTree(nodes, box, runtime ? {
+      fork: entryId => void branch({ type: 'fork', entryId }),
+      canFork: entry => (entry.message?.role || entry.role) === 'user',
+    }
       : { fork: entryId => { if (current()) { closeModal(); onFork(entryId); } } });
     const busy = value => {
       pending = value; refresh.disabled = value || runtime && !readable();
+      if (runtime) clone.disabled = value || !readable();
       refresh.setAttribute('aria-busy', String(value)); box.setAttribute('aria-busy', String(value));
     };
     async function read() {
@@ -280,9 +283,29 @@ export function openBranchPanel(target = null) {
       }
       if (runtime) render(toVisibleForest(result.data.tree));
     }
+    let branching = false;
+    async function branch(command) {
+      if (!readable() || pending || branching) return;
+      const selectBranch = onRuntimeFork(captured.id);
+      branching = true;
+      busy(true);
+      try {
+        const result = await launchRuntimeSession({ action: 'branch', owner: captured.owner, command });
+        if (result?.ok && result.conversationId) {
+          if (current()) view.close();
+          selectBranch?.(result.conversationId);
+          return;
+        }
+        if (current() && result?.code !== 'cancelled') toast(runtimeActionNotice(result) || '分叉或复制未获确认，请重试。', 'warn');
+      } finally {
+        branching = false;
+        if (current()) busy(false);
+      }
+    }
     refresh.onclick = read;
     clone.onclick = async () => {
-      if (runtime || !current() || pending || clone.disabled) return;
+      if (runtime) return branch({ type: 'clone' });
+      if (!current() || pending || clone.disabled) return;
       clone.disabled = true;
       const result = await sendCommand({ type: 'clone' }, { notify: false });
       if (!current()) return;
@@ -295,7 +318,7 @@ export function openBranchPanel(target = null) {
     classicPanel = runtime ? null : panel;
     if (!runtime) render(S.treeData);
     const unsubscribe = runtime ? onRuntimeChange(() => {
-      if (readable()) return;
+      if (branching || readable()) return;
       token++; busy(false); refresh.disabled = true;
       if (current()) status('会话已变化，请恢复会话后重新打开分支树。');
     }) : null;

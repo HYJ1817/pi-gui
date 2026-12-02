@@ -1147,6 +1147,9 @@ export function createSkills({
     handle,
     // 供测试与其它模块使用。不接受参数：读的永远是当前工作区（它也是全仓库项目信任的唯一来源）
     readIndex: () => buildIndex(),
+    readProjectTrust(cwd) {
+      return cwd ? readTrustState({ cwd, agentDir: AGENT_DIR, homeDir: HOME, trustOverride: approve }) : null;
+    },
     /** 把桌面端的代理线路接进技能市场（server.js 在网络桥就绪后调用一次）。 */
     configureMarket: (options) => routes.configureMarket(options),
     _internals: {

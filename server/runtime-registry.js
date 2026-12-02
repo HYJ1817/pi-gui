@@ -6,6 +6,8 @@ import { readSessionText } from './session-history.js';
 import { createExecutionDetailIndex } from './execution-timeline.js';
 import { createExecutionTimelineCapture } from './execution-timeline-capture.js';
 import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
+import { rootsOverlap } from './ordinary-sessions.js';
+import { syncGitCommonKey, gitCoordinationUnknown } from '../lib/git-common.js';
 import { reservationId, reservationInput, reservedLaunchInput, sameReservationWorkspace,
   isSubagentRequestId, validateSubagentExecutionProfile } from './runtime-subagent-reservation.js';
 
@@ -55,6 +57,32 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   fs.mkdirSync(dataDir, { recursive: true });
   const dataRoot = fs.realpathSync(dataDir), manifest = path.join(dataRoot, 'conversations.json');
   const rootIdentity = fs.statSync(dataRoot);
+  /* 待落盘分支标记（首节点分叉：后端已经选定新 native UUID，但 Pi 还没把
+   * 第一条消息写盘）放在 side-car 文件里，**不进 conversations.json** ——
+   * 否则一旦回退到不认识该键的旧版本，整份 manifest 会被判为非法，
+   * 全部普通会话不可见。旧版本天然忽略 side-car；降级后该记录退化为
+   * 普通的「文件尚未存在」会话，resume 以 session_unavailable 失败关闭，
+   * 不产生写操作，也不覆盖任何原生数据。 */
+  const branchPendingDir = path.join(dataRoot, 'branch-pending');
+  const branchPendingFile = conversationId => path.join(branchPendingDir, conversationId);
+  function loadBranchPending(record) {
+    if (!fs.existsSync(branchPendingFile(record.conversationId))) return false;
+    if (fs.lstatSync(branchPendingFile(record.conversationId)).isSymbolicLink()) throw Error();
+    if (record.sessionLocator || record.sessionIdentity
+      || typeof record.sessionId !== 'string' || !/^[a-f\d-]{36}$/i.test(record.sessionId) || !projectWorkspace(record.workspace)) throw Error();
+    return true;
+  }
+  function saveBranchPending(conversationId) {
+    fs.mkdirSync(branchPendingDir, { recursive: true });
+    const target = branchPendingFile(conversationId);
+    try { fs.unlinkSync(target); } catch { /* absent is fine; stale content is replaced below */ }
+    fs.writeFileSync(target, 'pending\n', { flag: 'wx', mode: 0o600 });
+  }
+  function dropBranchPending(conversationId) {
+    try {
+      if (!fs.lstatSync(branchPendingFile(conversationId)).isSymbolicLink()) fs.unlinkSync(branchPendingFile(conversationId));
+    } catch { /* 缺失或不可删都不构成写权限；内存态已收口，重启后形状校验兜底 */ }
+  }
   let queue = Promise.resolve(), disposed = false, invalid = false, focused = null;
   try {
     if (fs.existsSync(manifest)) {
@@ -77,6 +105,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
          * sessionName，无法证明它是 Pi 原生名。按 seed 保守处理，等一次
          * get_state 明确读到原生名后再升级为 native。 */
         r.nameSource = r.nameSource === 'native' ? 'native' : 'seed';
+        if (loadBranchPending(r)) r.unflushedBranch = true;
         records.set(r.conversationId, r);
       }
     }
@@ -92,8 +121,20 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
   }
   function save() {
-    guardStore(); const tmp = path.join(dataRoot, `.conversations-${randomUUID()}.tmp`);
-    try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, items: [...records.values()] }), { flag: 'wx', mode: 0o600 }); fs.renameSync(tmp, manifest); }
+    guardStore();
+    /* 待落盘分支标记只存在于内存与 side-car。manifest 序列化时剥掉
+     * unflushedBranch，保持与旧版本完全相同的白名单形状 —— 回退不再需要
+     * 清理或迁移。side-car 先写：中途崩溃只会丢标记（resume 失败关闭），
+     * 不会把错误授权带进磁盘。 */
+    const flagged = new Set([...records.values()].filter(r => r.unflushedBranch === true).map(r => r.conversationId));
+    if (flagged.size) fs.mkdirSync(branchPendingDir, { recursive: true });
+    for (const id of flagged) saveBranchPending(id);
+    try {
+      for (const name of fs.readdirSync(branchPendingDir)) if (!flagged.has(name)) dropBranchPending(name);
+    } catch { /* 目录不存在即没有可清理项 */ }
+    const items = [...records.values()].map(({ unflushedBranch: _pending, ...rest }) => rest);
+    const tmp = path.join(dataRoot, `.conversations-${randomUUID()}.tmp`);
+    try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, items }), { flag: 'wx', mode: 0o600 }); fs.renameSync(tmp, manifest); }
     catch { throw fail('metadata_write_failed'); }
     finally { try { fs.unlinkSync(tmp); } catch {} }
   }
@@ -109,7 +150,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   function conflictingNativeSession(sessionId, conversationId = null) {
     return Boolean(sessionId) && [...lives.values()].some(live => live.record.conversationId !== conversationId
-      && (live.sessionId === sessionId || live.record.sessionId === sessionId));
+      && (live.sessionId === sessionId || live.record.sessionId === sessionId || live.branchSessionId === sessionId));
   }
   function owner(live) { return { backendInstance, ...Object.fromEntries(['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].map(k => [k, live.record.workspace[k]])),
     conversationId: live.record.conversationId, runtimeId: live.id, runtimeGeneration: live.generation, sessionId: live.sessionId }; }
@@ -124,6 +165,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       safeLog('runtime.owner_rejected', { operation: 'resolve', reason: 'owner_stale' });
       throw fail('stale_runtime');
     }
+    if (live.branching) throw fail('runtime_busy');
     return live;
   }
   function resolveRecovery(expected) {
@@ -262,7 +304,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   function touch(live) { revisions.set(live.record.conversationId, ++revision); }
   function changed(live) { if (belongs(live)) { touch(live); publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); } }
   function emit(live, event) {
-    if (!belongs(live) || !event || typeof event.type !== 'string') return;
+    if (!belongs(live) || live.branching || !event || typeof event.type !== 'string') return;
     let executionBoundary = false;
     if (Number.isInteger(event.bridgeRun)) {
       if (event.bridgeRun < live.bridgeRun) return;
@@ -409,7 +451,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   async function refreshSession(live) {
     const generation = live.generation;
     const state = await live.adapter?.request({ type: 'get_state' });
-    if (!belongs(live) || generation !== live.generation || typeof state?.sessionId !== 'string' || !state.sessionId || state.sessionId.length > 128) return;
+    if (!belongs(live) || live.branching || generation !== live.generation || typeof state?.sessionId !== 'string' || !state.sessionId || state.sessionId.length > 128) return;
     if (live.record.sessionId && live.record.sessionId !== state.sessionId) {
       // Resume must select the proven disk session. Do not silently attach --continue.
       live.error = 'session_mismatch';
@@ -423,13 +465,14 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     // Publish a bound owner only after the adapter has proved the native file.
     const locator = live.adapter.sessionLocator ? await live.adapter.sessionLocator(state) : null;
-    if (!belongs(live) || generation !== live.generation) return;
+    if (!belongs(live) || live.branching || generation !== live.generation) return;
     const record = live.record;
     let identity = null;
     if (locator) try {
       const stat = fs.statSync(locator);
       if (stat.isFile()) identity = { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs };
     } catch { /* The persisted identity below fails closed if the file vanished. */ }
+    if (record.unflushedBranch && locator && !identity) throw fail('session_unavailable');
     if (record.sessionIdentity && (!identity || !locator || !record.sessionLocator || rootKey(locator) !== rootKey(record.sessionLocator)
       || Object.keys(record.sessionIdentity).some(key => record.sessionIdentity[key] !== identity[key]))) {
       live.error = 'session_unavailable';
@@ -440,6 +483,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     record.sessionId = state.sessionId;
     record.sessionLocator = locator;
     record.sessionIdentity = identity;
+    if (identity) delete record.unflushedBranch;
     live.providerSessionIdentity ??= identity;
     if (live.sessionId === null) live.executionBoundAt = live.sequence;
     live.sessionId = state.sessionId;
@@ -466,9 +510,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     providerLifecycle();
   }
   async function launchRecord(record, options = {}) {
-    guardStore(); const blocked = beforeStart(); if (blocked) throw fail(blocked);
+    guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
     if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId); guardStore();
-    if (beforeStart()) throw fail(beforeStart());
+    const afterValidation = beforeStart(record.workspace); if (afterValidation) throw fail(afterValidation);
     if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
     const key = rootKey(fs.realpathSync(record.workspace.root));
     const occupants = leases.get(key);
@@ -483,7 +527,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       // Startup/hello waits may outlive workspace, native-session or maintenance authority.
       await validateWorkspace(record.workspace, record.sessionId);
       guardStore();
-      const blocked = beforeStart(); if (blocked) throw fail(blocked);
+      const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
       if (typeof sharedCurrent !== 'function' || !sharedCurrent()) throw fail('tool_guard_unavailable');
       sharedProof = sharedCurrent;
     };
@@ -494,6 +538,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
       providerSessionIdentity: record.sessionIdentity,
+      /* 启动时捕获的协调键：与闸门（Planner 互斥）使用同一份同步算法。
+       * 同一仓库的所有工作树得到同一个键，路径包含之外的同库并发因此
+       * 仍然被挡住；unknown（读取失败/形状异常）按保守重叠处理。 */
+      gitCommon: syncGitCommonKey(record.workspace.root),
       executionStartSequence: 0, executionBoundAt: null, executionBranchEpoch: 0,
       sequence: 0, events: [], bytes: 0, bridgeRun: 0, everReady: false, attention: false, historyRequired: false, error: null, retired: false, key, resources: new Set(), approvals: new Map(),
       /* P4-E：每轮运行至多一条后台终态；revision 单调递增，作为前端去重/排序的
@@ -531,8 +579,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       } }).ok) throw fail('session_unavailable');
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
         sessionId: record.sessionId, sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
+        unflushedBranch: record.unflushedBranch === true,
         requestId: record.requestId || null,
-        executionProfile: executionProfile || null, isCurrent: () => belongs(live), getOwner: () => owner(live) }, event => emit(live, event));
+        executionProfile: executionProfile || null, isCurrent: () => belongs(live) && !live.branching,
+        isBranchCurrent: () => belongs(live) && Boolean(live.branching), getOwner: () => owner(live) }, event => emit(live, event));
     });
     changed(live);
     try {
@@ -627,7 +677,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   function withReservationWorkspace(workspace, sessionId, action) {
     return admission({ id: workspace.workspaceId, epoch: workspace.workspaceEpoch }, async admitted => {
       guardStore();
-      const blocked = beforeStart(); if (blocked) throw fail(blocked);
+      const blocked = beforeStart(workspace); if (blocked) throw fail(blocked);
       if (admitted && !sameReservationWorkspace(workspace, admitted)) throw fail('stale_workspace');
       // Production admission proves the workspace (and project resume/session)
       // while holding its lifecycle lock. Re-entering validateWorkspace here
@@ -635,7 +685,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       // The default/no-witness admission still needs the independent validation.
       if (!admitted) await validateWorkspace(workspace, sessionId);
       guardStore();
-      const currentBlock = beforeStart(); if (currentBlock) throw fail(currentBlock);
+      const currentBlock = beforeStart(workspace); if (currentBlock) throw fail(currentBlock);
       return action();
     }, { workspace: { ...workspace }, sessionId });
   }
@@ -687,7 +737,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         await validateWorkspace(live.record.workspace, live.record.sessionId);
         guardStore();
         if (!belongs(live)) throw fail('stale_runtime');
-        const blocked = beforeStart(); if (blocked) throw fail(blocked);
+        const blocked = beforeStart(live.record.workspace); if (blocked) throw fail(blocked);
         if (!live.launchCurrent()) throw fail('tool_guard_unavailable');
         await live.adapter.start();
         if (!belongs(live)) throw fail('stale_runtime');
@@ -710,7 +760,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const prepared = live.adapterReady.then(() => {
       if (!belongs(live)) throw fail('stale_runtime');
       if (!live.launchCurrent()) throw fail('tool_guard_unavailable');
-      const blocked = beforeStart(); if (blocked) throw fail(blocked);
+      const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
     });
     // Overlapping peers need the adapter to have begun startup before they can
     // ask for its native tool proof. Unrelated peers never wait on this.
@@ -754,7 +804,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   // Backend-only input: HTTP callers cannot provide workspace paths or native
   // locators. The ordinary-session resolver must prove them before this method.
-  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false }) {
+  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false, unflushedBranch = false }) {
     const reserve = () => serialize(async () => {
       guardStore();
       if (!projectWorkspace(workspace) || isSubagentRequestId(requestId) || readOnly && !sessionId && !requestId) throw fail('invalid_request');
@@ -763,6 +813,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (sessionId && [...records.values()].some(record => record.sessionId === sessionId && isSubagentRequestId(record.requestId))) {
         throw fail('session_unavailable');
       }
+      if (sessionId && [...lives.values()].some(live => live.branchSessionId === sessionId)) throw fail('session_in_use');
       let record = [...records.values()].find(r => r.workspace.workspaceId === workspace.workspaceId
         && r.workspace.workspaceEpoch === workspace.workspaceEpoch && (sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId));
       if (record && sessionLocator && record.sessionLocator && rootKey(sessionLocator) !== rootKey(record.sessionLocator)) {
@@ -772,7 +823,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (fresh) {
         record = { conversationId: randomUUID(), workspace, sessionId, sessionLocator, sessionIdentity,
           sessionName: String(sessionName).slice(0, 200), nameSource: 'seed', createdAt: createdAt || new Date().toISOString(),
-          ...(requestId ? { requestId } : {}) };
+          ...(requestId ? { requestId } : {}), ...(unflushedBranch ? { unflushedBranch: true } : {}) };
         records.set(record.conversationId, record);
         try { save(); } catch (error) { records.delete(record.conversationId); throw error; }
       }
@@ -794,6 +845,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       const project = projectWorkspace(record.workspace);
       const live = lives.get(id);
       if (live) {
+        if (live.branching) throw fail('runtime_busy');
         if (!project || isSubagentRequestId(record.requestId) || live.retired || !['starting', 'ready'].includes(live.lifecycle)) throw fail('workspace_in_use');
         await validateWorkspace(record.workspace);
         if (!belongs(live)) throw fail('stale_runtime');
@@ -807,6 +859,63 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
           : launchRecord(record, { workspaceChecked });
       }, { workspace: { ...record.workspace }, sessionId: record.sessionId });
     }).then(completeProjectLaunch));
+  }
+  async function branch(expected, command) {
+    const fork = command?.type === 'fork';
+    if (!closed(command, fork ? ['type', 'entryId'] : ['type']) || !['clone', 'fork'].includes(command.type)
+      || fork && (typeof command.entryId !== 'string' || !/^[\w-]{1,128}$/.test(command.entryId))) throw fail('invalid_command');
+    const live = resolve(expected), source = live.record;
+    if (!projectWorkspace(source.workspace) || isSubagentRequestId(source.requestId) || !live.adapter?.branchNative) throw fail('branch_unavailable');
+    await validateWorkspace(source.workspace);
+    resolve(expected);
+    if (live.lifecycle !== 'ready' || !source.sessionIdentity || !source.sessionLocator) throw fail('session_unavailable');
+    if (live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.approvals.size
+      || live.editing || live.editTurn || live.editUnresolved || live.adapter.updateBusy?.()) throw fail('runtime_busy');
+    if (!readSessionText(source.sessionLocator, { maxBytes: 0, expected: historyTarget(source) }).ok) throw fail('session_unavailable');
+    live.branching = true;
+    let native, failure;
+    try {
+      const result = await live.adapter.branchNative(command, source);
+      if (result?.unchanged) {
+        live.branching = false;
+        throw fail(result.code);
+      }
+      const state = result?.state;
+      if (!belongs(live) || !state?.sessionId || state.sessionId === source.sessionId) throw fail('branch_unconfirmed');
+      live.branchSessionId = state.sessionId;
+      const sessionLocator = await live.adapter.sessionLocator(state);
+      if (!belongs(live) || [...records.values()].some(record => record.sessionId === state.sessionId)
+        || conflictingNativeSession(state.sessionId, source.conversationId)) throw fail('branch_unconfirmed');
+      let sessionIdentity = null;
+      if (sessionLocator) {
+        if (rootKey(sessionLocator) === rootKey(source.sessionLocator)) throw fail('branch_unconfirmed');
+        const stat = fs.statSync(sessionLocator);
+        sessionIdentity = { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs };
+        if (!readSessionText(sessionLocator, { maxBytes: 0, expected: {
+          sessionId: state.sessionId, cwd: source.workspace.cwd, sessionIdentity,
+        } }).ok) throw fail('branch_unconfirmed');
+      } else if (!fork || fs.existsSync(state.sessionFile)) throw fail('branch_unconfirmed');
+      native = { workspace: source.workspace, sessionId: state.sessionId, sessionLocator, sessionIdentity,
+        sessionName: state.sessionName || '', readOnly: true, unflushedBranch: !sessionLocator };
+    } catch (error) {
+      if (!live.branching) throw error;
+      failure = error;
+    }
+    // The RPC replaces its own native file. Retire that process before either
+    // conversation can attach a writer; the original record was never rebound.
+    // A failed retire must release the branch marker: the same live is still
+    // the only cleanup authority, and close/restart need resolve() to pass so
+    // the cleanup can be retried instead of wedging the workspace lease.
+    try {
+      await retire(live);
+    } catch (error) {
+      live.branching = false;
+      if (failure) throw fail(failure.code || 'branch_unconfirmed');
+      throw error;
+    }
+    void resume(source.conversationId).catch(() => {});
+    if (failure) throw fail(failure.code || 'branch_unconfirmed');
+    return openProjectSession(native);
   }
   async function command(expected, cmd) {
     let live = resolve(expected);
@@ -1198,13 +1307,24 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     });
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
-    resume, close, restart, command, read, focus, blur, events, executionBranch, executionHistory,
+    resume, close, restart, command, read, branch, focus, blur, events, executionBranch, executionHistory,
     captureExecutionDetail, readExecutionDetail, snapshot, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,
     ownsNativeSession: id => pendingNativeAdmissions.has(id) || conflictingNativeSession(id),
     contextRevision: () => contextRevision,
     inUse: root => leases.has(rootKey(root)), liveCount: () => lives.size, runningCount: () => [...lives.values()].filter(l => l.activity !== 'idle').length,
+    inUseOverlapping: root => {
+      /* 协调键语义：路径包含之外，同一个 git common-dir 的所有工作树也
+       * 互相重叠 —— 它们共享 refs/objects，而计划执行进程不走工具调度
+       * 通道，彼此没有任何协调器。键未知（error:）按保守重叠处理。 */
+      const key = syncGitCommonKey(root);
+      return [...lives.values()].some(live => {
+        if (rootsOverlap(root, live.record.workspace.root)) return true;
+        if (gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon)) return true;
+        return Boolean(key) && key === live.gitCommon;
+      });
+    },
     busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.editing || l.editTurn || l.editUnresolved),
     updateBusy: () => [...lives.values()].some(l => l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
     async closeAll() { const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); },

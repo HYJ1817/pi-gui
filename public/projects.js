@@ -152,7 +152,7 @@ function attachPreview(item, p, index) {
   };
   function draw() {
     if (!loaded || !box.isConnected) return;
-    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId);
+    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load);
     else {
       const rows = sessions.filter(session => !session.archived);
       box.replaceChildren(...(rows.length
@@ -341,7 +341,7 @@ export function renderProjects() {
         { label: '工作区管理', icon: MENU_ICONS.archive, onClick: () => openWorktreeManager(p, {
           activateWorkspace: (workspace, run) => activateProject(workspace.cwd, `${label} · ${workspace.branch || '主工作区'}`, run),
         }) },
-        ...(isActive
+        ...(showsList
           ? [
               { label: '项目设置', icon: MENU_ICONS.pencil, onClick: () => openProjectSettings() },
               { separator: true },

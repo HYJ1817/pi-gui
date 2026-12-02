@@ -24,6 +24,10 @@ export function createSessionSelection({ lookup, register, present, failed = () 
 
   return {
     get selected() { return selected; },
+    captureIntent() {
+      const token = intent;
+      return () => token === intent;
+    },
     cancelPending() { ++intent; },
     select(id, userIndex = null) {
       ++intent;

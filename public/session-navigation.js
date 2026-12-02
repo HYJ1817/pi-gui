@@ -31,14 +31,19 @@ export function createSessionNavigation({ continueSession, newSession, createPar
     return true;
   }
 
-  function showHistory(session, project, locateUserIndex = null, resolved = null) {
+  function showHistory(session, project, locateUserIndex = null, resolved = null, returnToSession = null) {
     const key = JSON.stringify([project.path, session?.id || 'new']);
     const persistedKey = draftKey(hashKey(project.path), session?.sessionId ? hashKey(session.sessionId)
       : session?.id ? 'history-' + hashKey(session.id) : 'background-new');
     viewed = { session, project };
     openWorkSurface('history', (card, instance) => {
       const bar = node('div', 'ext-bar');
-      const backToMain = button('返回主会话', () => { viewed = null; showChat({ focusComposer: true }); }); backToMain.classList.add('ghost'); bar.append(node('h3', '', session?.title || '新会话草稿'), backToMain);
+      const backToMain = button('返回主会话', () => {
+        viewed = null;
+        if (returnToSession) returnToSession();
+        else showChat({ focusComposer: true });
+      });
+      backToMain.classList.add('ghost'); bar.append(node('h3', '', session?.title || '新会话草稿'), backToMain);
       card.append(bar, node('p', 'modal-desc', project.name));
       const status = node('p', 'cfg-note'); status.setAttribute('role', 'status');
       status.textContent = '其它会话继续在后台执行。此页只查看历史，不切换 Pi 的会话或工作目录。';
@@ -128,7 +133,9 @@ export function createSessionNavigation({ continueSession, newSession, createPar
   }
 
   return { open, openProject,
-    openResolvedHistory(result, project) { showHistory({ id: result.id, sessionId: result.sessionId, title: result.title, readOnly: true }, projectOf(project), null, result); },
+    openResolvedHistory(result, project, returnToSession = null) {
+      showHistory({ id: result.id, sessionId: result.sessionId, title: result.title, readOnly: true }, projectOf(project), null, result, returnToSession);
+    },
     observeResponse(event) {
       const transfer = pendingNewDraft;
       if (!transfer || event._replay) return;

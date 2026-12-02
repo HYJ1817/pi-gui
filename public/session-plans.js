@@ -33,6 +33,7 @@ const COLLAPSED = 1;
 let host = null;
 let token = 0;
 let currentSessionId = '';
+let currentConversationId = null;
 let expanded = false;
 
 function el(tag, cls, text) {
@@ -50,6 +51,7 @@ export function mountSessionPlans(node) {
 /** 换项目 / 没有会话时清空。**不请求**，只负责把界面收干净。 */
 export function clearSessionPlans() {
   currentSessionId = '';
+  currentConversationId = null;
   expanded = false;
   token++; // 让在途的响应作废
   if (host) {
@@ -64,15 +66,16 @@ export function clearSessionPlans() {
  * @param sessionId pi 的会话 id（会话列表接口给的 `sessionId` 字段）。
  *                  新会话还没落盘时它是空串 → 直接不显示。
  */
-export async function refreshSessionPlans(sessionId) {
+export async function refreshSessionPlans(sessionId, conversationId = null, { force = false } = {}) {
   if (!host) return;
   const id = typeof sessionId === 'string' ? sessionId : '';
-  if (id === currentSessionId) return;
+  if (!force && id === currentSessionId && conversationId === currentConversationId) return;
   if (!id) {
     clearSessionPlans();
     return;
   }
   currentSessionId = id;
+  currentConversationId = conversationId;
   expanded = false;
   const gen = S.workspaceGeneration;
   const my = ++token;
@@ -81,12 +84,12 @@ export async function refreshSessionPlans(sessionId) {
 
   let r;
   try {
-    r = await fetchSessionPlans(id);
+    r = await fetchSessionPlans(id, conversationId);
   } catch {
     return; // 关联信息拿不到就不显示 —— 它不该影响会话本身的任何功能
   }
   // 乱序返回 / 切了项目 / 又切了会话 —— 三种都丢弃
-  if (my !== token || !ownsWorkspace(gen) || id !== currentSessionId) return;
+  if (my !== token || !conversationId && !ownsWorkspace(gen) || id !== currentSessionId || currentConversationId !== conversationId) return;
   if (!r || !r.ok) return;
   const matches = Array.isArray(r.matches) ? r.matches : [];
   if (!matches.length) return;
@@ -108,7 +111,10 @@ function render(matches) {
     b.type = 'button';
     /* 直接打开 Planner 并定位到那个任务 —— 不新开一个「关联详情」弹层，
      * 用户想看的就是那个任务本身。 */
-    b.onclick = () => openPlanner({ planId: m.planId, taskId: m.taskId });
+    const conversationId = currentConversationId;
+    b.onclick = () => {
+      if (b.isConnected && currentConversationId === conversationId) openPlanner({ planId: m.planId, taskId: m.taskId, conversationId });
+    };
     row.append(b);
     host.append(row);
   }

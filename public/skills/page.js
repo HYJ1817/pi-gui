@@ -69,11 +69,11 @@ export async function loadSkillsBadge() {
   if (ownsWorkspace(generation)) writeSkillBadge(result);
 }
 
-export function openSkillsSettings({ present }) {
+export function openSkillsSettings({ present, project = null, restart = restartBackend }) {
   let page = null;
   present((card) => {
     card.setAttribute('aria-label', '技能');
-    page = createSkillsPage(card);
+    page = createSkillsPage(card, { project, restart });
   }, () => {
     page?.dispose();
     page = null;
@@ -111,12 +111,12 @@ function emptyState(text, { icon = 'book', hint = '', action = null, className =
   return box;
 }
 
-function createSkillsPage(card) {
+function createSkillsPage(card, { project, restart }) {
   const state = {
     data: null, loading: false, stale: false, error: '', diagnostics: [],
     loadedGeneration: S.workspaceGeneration,
     scope: '', query: '', openId: '', busyIds: new Set(),
-    project: null, view: 'list', notice: null, needsReload: false,
+    project, view: 'list', notice: null, needsReload: false,
   };
   let disposed = false;
   let loadToken = 0;
@@ -256,12 +256,12 @@ function createSkillsPage(card) {
       actions.append(undo);
     }
     if (notice.restart) {
-      const restart = actionButton('重启 pi', 'refresh', 'tiny', async () => {
+      const restartButton = actionButton('重启 pi', 'refresh', 'tiny', async () => {
         const operation = projectOperation();
         if (!operation.isCurrent() || state.notice !== notice) return;
-        restart.disabled = true;
-        restart.setAttribute('aria-busy', 'true');
-        const result = await restartBackend();
+        restartButton.disabled = true;
+        restartButton.setAttribute('aria-busy', 'true');
+        const result = await restart(operation.project);
         if (!operation.isCurrent() || state.notice !== notice) return;
         if (!result || result.ok === false) {
           setNotice({ tone: 'error', text: (result && result.error) || '重启失败' });
@@ -269,7 +269,7 @@ function createSkillsPage(card) {
         }
         setNotice({ tone: 'success', text: '已请求重启 pi，稍等一下。' });
       });
-      actions.append(restart);
+      actions.append(restartButton);
     }
     const close = iconButton('close', '关闭提示', () => setNotice(null));
     close.classList.add('skills-notice-close');
@@ -716,7 +716,7 @@ function createSkillsPage(card) {
   document.addEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
   syncScopeCounts();
   syncProjects();
-  void load(undefined);
+  void load(project ?? undefined);
 
   return {
     dispose() {

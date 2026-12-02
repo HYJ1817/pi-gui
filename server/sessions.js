@@ -565,11 +565,10 @@ export function createSessions({
    *
    * @returns {Map<string, object>} id → summarize() 结果（找不到的 id 不在 Map 里）
    */
-  function resolveManyByUuid(uuids) {
+  function resolveManyByUuid(uuids, cwd = runtime.getCurrentCwd()) {
     const want = new Set((Array.isArray(uuids) ? uuids : []).filter((u) => isSafeSessionId(u)));
     const out = new Map();
     if (!want.size) return out;
-    const cwd = runtime.getCurrentCwd();
     if (!cwd) return out;
     for (const root of [ROOT, ...EXTRA_ROOTS]) {
       for (const f of filesInRoot(root)) {
@@ -592,9 +591,9 @@ export function createSessions({
   }
 
   /** 按 pi 的会话 id 找会话（单条 = 批量版的封装，保证两者判据永远一致）。 */
-  function resolveByUuid(uuid) {
+  function resolveByUuid(uuid, cwd = runtime.getCurrentCwd()) {
     if (!isSafeSessionId(uuid)) return null; // 前端传进来的，先挡住路径类输入
-    return resolveManyByUuid([uuid]).get(uuid) || null;
+    return resolveManyByUuid([uuid], cwd).get(uuid) || null;
   }
 
   /* ---------- 归档 / 删除（Pi GUI 自己的状态，不碰 pi） ---------- */

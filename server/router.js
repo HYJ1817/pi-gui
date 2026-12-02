@@ -108,6 +108,7 @@ export function createRouter({
   mcp,
   mcpNative = null,
   mcpManager = null,
+  scopedMcp = null,
   approvalProbe,
   extensions,
   extensionPackages = null,
@@ -267,6 +268,20 @@ export function createRouter({
       return uploads.handle(req, res, url, { current: () => currentUploadConversation(req.headers['x-pi-gui-upload-conversation']) });
     }
     if (url.pathname === '/api/project-config/scoped') return projectConfig.handleScoped(req, res);
+    if (['/api/mcp', '/api/mcp/servers', '/api/mcp/status', '/api/mcp/config',
+      '/api/mcp/market', '/api/mcp/market/sources', '/api/mcp/import'].includes(url.pathname)
+      && Object.hasOwn(req.headers, 'x-pi-gui-mcp-workspace')) {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return scopedMcp ? scopedMcp(req, res, url)
+        : json(res, 409, { ok: false, code: 'workspace-stale' });
+    }
+    if ((url.pathname === '/api/agents' || url.pathname === '/api/plans' || url.pathname.startsWith('/api/plans/'))
+      && Object.hasOwn(req.headers, 'x-pi-gui-planner-conversation')) {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return planner.handleScoped(req, res, url);
+    }
     // Only these two registered-project mutations are independent of Classic.
     // Sessions resolves their stable id itself; all other session POSTs retain
     // the owner gate below, and the local Host policy is not bypassed either.

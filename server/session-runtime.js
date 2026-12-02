@@ -14,7 +14,7 @@ import { createProcessBridge } from './process-bridge.js';
 import { createPiActivity } from './pi-activity.js';
 import { createModelGeneration } from './model-generation.js';
 import { createSessions } from './sessions.js';
-import { readSessionText } from './session-history.js';
+import { nativeHistoryLines, readSessionText } from './session-history.js';
 import { sanitizeModelEvent } from './provider-auth-sdk.js';
 import { projectProcessEvent } from './process-activity.js';
 import { resolveExecutable } from './process-runner.js';
@@ -79,6 +79,26 @@ function projectRuntimeTreeDisplay(rawTree, projectedTree) {
 // This narrow surface projects tool activity. Raw args/result/worker diagnostics
 // stay in Pi; message text is intentional conversation content, not diagnostics.
 const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop']);
+
+function existingPreferences(file, expected) {
+  if (!file) return { model: false, thinking: false };
+  const source = readSessionText(file, { expected });
+  const lines = source.ok && !source.truncated ? nativeHistoryLines(source.text, false) : null;
+  // Missing ancestors or a malformed history cannot prove absence of a selection.
+  if (!lines) return { model: true, thinking: true };
+  let model = false, thinking = false;
+  try {
+    for (const line of lines.slice(1)) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      const message = entry.type === 'message' ? entry.message : null;
+      model ||= entry.type === 'model_change' || Boolean(message?.role === 'assistant' && message.provider && message.model);
+      thinking ||= entry.type === 'thinking_level_change';
+      if (model && thinking) break;
+    }
+  } catch { return { model: true, thinking: true }; }
+  return { model, thinking };
+}
 const REPORTED_TEXT_PARTS = new Set(['text', 'thinking']);
 const MESSAGE_ROLES = new Set(['assistant', 'user', 'toolResult', 'system', 'custom', 'bashExecution', 'compactionSummary', 'branchSummary']);
 const ID = /^[A-Za-z0-9_.:/#-]{1,160}$/;
@@ -332,13 +352,20 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   // synchronize a shared project instruction file outside the tool queue.
   const sessions = createSessions({ runtime, env: runtimeEnv, dataDir, extraSessionRoots: sessionDir ? [sessionDir] : [] });
   let resumeFile = null;
+  let unflushedSessionId = null;
   const resumeCurrent = file => readSessionText(file, { expected: context, maxBytes: 0 }).ok;
   if (context.sessionId) {
     try {
       const target = sessions.resolveByUuid(context.sessionId);
-      if (!target || !resumeCurrent(target.file)
-        || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) throw fail('session_unavailable');
-      resumeFile = target.file;
+      if (!target && context.unflushedBranch && !context.sessionLocator && !context.sessionIdentity
+        && context.workspace?.workspaceId?.startsWith('project-')
+        && /^[a-f\d-]{36}$/i.test(context.sessionId)) {
+        unflushedSessionId = context.sessionId;
+      } else {
+        if (!target || !resumeCurrent(target.file)
+          || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) throw fail('session_unavailable');
+        resumeFile = target.file;
+      }
     } catch {
       await managed?.dispose?.(); await supervisor.dispose(); throw fail('session_unavailable');
     }
@@ -348,9 +375,37 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const promptDir = restricted || context.workspace?.workspaceId?.startsWith('project-') || candidateAudit ? fs.mkdtempSync(path.join(os.tmpdir(),'pi-gui-runtime-prompt-')) : null;
   const promptFile = promptDir ? path.join(promptDir,'instructions.md') : null;
   const config = createProjectConfig({ runtime, env: runtimeEnv, restartPi: () => rpc.restart(), instructionsFile:promptFile });
-  const childExtraArgs = restricted ? [] : extraArgs;
-  const launchOptions = { ...config, launchArgs() { const value = config.launchArgs(); return { ...value, args: [...value.args, ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
-    prepareLaunch() { const value = config.prepareLaunch(); return { ...value, args: [...value.args, ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; } };
+  const ordinary = !restricted && context.workspace?.workspaceId?.startsWith('project-');
+  const projectPreferences = ordinary ? config.read().config : null;
+  const saved = projectPreferences?.model || projectPreferences?.thinking ? existingPreferences(resumeFile, context) : null;
+  const preferredModel = !saved?.model && !runtimeEnv.PI_MODEL && !runtimeEnv.PI_PROVIDER ? projectPreferences?.model : null;
+  const preferredThinking = !saved?.thinking && !runtimeEnv.PI_THINKING ? projectPreferences?.thinking : null;
+  const projectArgs = value => {
+    if (!ordinary) return value.args;
+    const index = value.args.indexOf('--thinking');
+    return index < 0 ? value.args : value.args.toSpliced(index, 2);
+  };
+  const childExtraArgs = restricted ? [] : [...extraArgs, ...(unflushedSessionId ? ['--session-id', unflushedSessionId] : [])];
+  const launchOptions = { ...config, launchArgs() { const value = config.launchArgs(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
+    prepareLaunch() { const value = config.prepareLaunch(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; } };
+  async function publishReadyAfterPreferences(event) {
+    const current = () => !disposed && context.isCurrent() && rpc.getState().state === 'ready'
+      && rpc.getState().bridgeRun === event.bridgeRun;
+    const request = command => rpc.request(command, { timeoutMs: 3000, strict: true });
+    // RPC selection is per session. A stale project model is rejected by Pi
+    // without making startup diagnostics fatal or changing global defaults.
+    try {
+      if (preferredModel && current()) {
+        const state = await request({ type: 'get_state' });
+        if (state && current() && (state.model?.provider !== preferredModel.provider || state.model?.id !== preferredModel.id)) {
+          await request({ type: 'set_model', provider: preferredModel.provider, modelId: preferredModel.id });
+        }
+      }
+      if (preferredThinking && current()) await request({ type: 'set_thinking_level', level: preferredThinking });
+    } finally {
+      if (current()) emit(projectRuntimeEvent(event));
+    }
+  }
   rpc = createRpcBridge({ runtime, launch: { ...launch, bin: node }, piBin: node, isWin: false,
     autoRestart: false,
     env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1' }, projectLaunch: launchOptions,
@@ -374,6 +429,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       // Ownership fields are generated on this side of the child protocol.
       const projected = projectProcessEvent(event);
       const { generationRequestId: _request, generationResult: _result, ...native } = projected;
+      if (event.type === 'bridge_status' && event.state === 'ready' && (preferredModel || preferredThinking)) {
+        void publishReadyAfterPreferences(native).catch(() => {});
+        return;
+      }
       emit(projectRuntimeEvent(generation.observe(sanitizeModelEvent(native,
         event.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? readModelsConfig() : null)), executionTools.observe(event)));
     },
@@ -629,6 +688,26 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     async sessionLocator(state) {
       const target = sessions.resolveByUuid(state.sessionId);
       return target && (!state.sessionFile || path.resolve(target.file) === path.resolve(state.sessionFile)) ? fs.realpathSync(target.file) : null;
+    },
+    async branchNative(command, source) {
+      if (restricted || !context.isBranchCurrent?.() || rpc.updateBusy()) return { unchanged: true, code: 'runtime_busy' };
+      const request = cmd => rpc.request(cmd, { timeoutMs: 8000 });
+      const before = await request({ type: 'get_state' });
+      if (!context.isBranchCurrent() || before?.sessionId !== source.sessionId
+        || !before.sessionFile || path.resolve(before.sessionFile) !== source.sessionLocator
+        || before.isStreaming || before.isCompacting || before.pendingMessageCount > 0) return { unchanged: true, code: 'stale_session' };
+      const result = await request(command);
+      const after = await request({ type: 'get_state' });
+      if (!context.isBranchCurrent() || !after?.sessionId || !after.sessionFile) throw fail('branch_unconfirmed');
+      if (after.sessionId === before.sessionId && after.sessionFile === before.sessionFile) {
+        if (result?.cancelled === true) return { unchanged: true, code: 'cancelled' };
+        if (result?.__error) return { unchanged: true, code: 'pi_request_failed' };
+      }
+      if (!result || result.__error || result.cancelled
+        || !/^[a-f\d-]{36}$/i.test(after.sessionId)
+        || after.sessionId === before.sessionId || after.sessionFile === before.sessionFile
+        || path.dirname(after.sessionFile) !== path.dirname(before.sessionFile)) throw fail('branch_unconfirmed');
+      return { state: after };
     },
     cleanupConfirmed: () => cleanup,
     updateBusy: () => rpc.updateBusy(),

@@ -281,10 +281,11 @@ function moreBtn(text, onclick, cls) {
  *
  * pending 没有落盘文件，也没有可确认的修订号，不显示三点。
  */
-function sessionMenuItems(s, row, titleEl, project, preview = false) {
+function sessionMenuItems(s, row, titleEl, project, preview = false, refresh = null) {
   if (s.pending) return [];
-  const capturedProject = currentProject?.ordinary && typeof project === 'string' && project ? project : null;
-  const mutationView = capturedProject ? captureMutationView() : null;
+  const capturedProject = (currentProject?.ordinary || refresh) && typeof project === 'string' && project ? project : null;
+  const mutationView = capturedProject ? captureMutationView(refresh ? row.closest('.pj-sessions') : null, refresh) : null;
+  const previewBlocked = preview && !refresh;
   const mutationTarget = { id: s.id, sessionId: s.sessionId, title: s.title };
   const lifecycle = runtimeMenu(s);
   const renameUnavailable = (!s.sessionId && !s.conversationId) || !project;
@@ -297,12 +298,12 @@ function sessionMenuItems(s, row, titleEl, project, preview = false) {
       disabledReason: renameUnavailable ? '这条会话还没有可确认的 Pi 会话身份。' : '',
       onClick: () => startRename(row, titleEl, s, project) },
     ...(s.conversationId && !s.nativeListed ? [] : [s.archived
-      ? { label: '取消归档', icon: MENU_ICONS.restore, disabled: s.current || preview || Boolean(s.runtimeOwner),
+      ? { label: '取消归档', icon: MENU_ICONS.restore, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
         disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doArchive(mutationTarget, false, capturedProject, mutationView) }
-      : { label: '归档', icon: MENU_ICONS.archive, disabled: s.current || preview || Boolean(s.runtimeOwner),
+      : { label: '归档', icon: MENU_ICONS.archive, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
         disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doArchive(mutationTarget, true, capturedProject, mutationView) },
     { separator: true },
-    { label: '删除会话', icon: MENU_ICONS.trash, danger: true, disabled: s.current || preview || Boolean(s.runtimeOwner),
+    { label: '删除会话', icon: MENU_ICONS.trash, danger: true, disabled: s.current || previewBlocked || Boolean(s.runtimeOwner),
       disabledReason: s.current || s.runtimeOwner ? currentReason : previewReason, onClick: () => doDelete(mutationTarget, capturedProject, mutationView) }]),
   ];
 }
@@ -394,8 +395,8 @@ function aiTitleMenuItems(s, project) {
  * 全部收进这一个菜单；菜单项调用的仍然是既有的 `startRename` / `doArchive` /
  * `doDelete`，**没有第二套实现**。
  */
-function makeRowMenu(s, row, titleEl, preview = false, project = '') {
-  if (!sessionMenuItems(s, row, titleEl, project, preview).length) return null; // 没有动作 → 连三点都不画（不留一个点了没反应的入口）
+function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = null) {
+  if (!sessionMenuItems(s, row, titleEl, project, preview, refresh).length) return null; // 没有动作 → 连三点都不画（不留一个点了没反应的入口）
   const acts = el('span', 'pj-sess-acts');
   const trigger = el('button', 'pj-sess-menu-trigger row-action-trigger');
   trigger.type = 'button';
@@ -410,7 +411,7 @@ function makeRowMenu(s, row, titleEl, preview = false, project = '') {
      * 这里拦住冒泡，两个行为完全隔离。 */
     e.preventDefault();
     e.stopPropagation();
-    openActionMenu(trigger, sessionMenuItems(s, row, titleEl, project, preview));
+    openActionMenu(trigger, sessionMenuItems(s, row, titleEl, project, preview, refresh));
   };
   acts.append(trigger);
   row.oncontextmenu = e => {
@@ -734,12 +735,12 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
   return rows.sort((a, b) => (Date.parse(b.createdAt) || b.updatedAt || 0) - (Date.parse(a.createdAt) || a.updatedAt || 0));
 }
 
-function cachedRow(area, session, onPick, project) {
+function cachedRow(area, session, onPick, project, refresh = null) {
   const key = session.conversationId || session.id;
   const previous = [...area.children].find(row => row.dataset.rowKey === key);
   const signature = JSON.stringify(session);
   if (previous?._rowSignature === signature || previous?.querySelector('.pj-sess-input')) return previous;
-  const row = makeRow(session, onPick, project);
+  const row = makeRow(session, onPick, project, refresh);
   row.dataset.rowKey = key;
   row._rowSignature = signature;
   return row;
@@ -762,9 +763,9 @@ function reconcileRows(area, rows) {
   }
 }
 
-export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId) {
+export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null) {
   const rows = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
-  reconcileRows(area, rows.length ? rows.map(session => cachedRow(area, session, pick, project))
+  reconcileRows(area, rows.length ? rows.map(session => cachedRow(area, session, pick, project, refresh))
     : [el('div', 'pj-sess-hint', '还没有会话')]);
 }
 
@@ -776,7 +777,7 @@ export async function openSidebarPreviewSession(s) {
   return doSwitch(s);
 }
 
-function makeRow(s, onPick = null, project = '') {
+function makeRow(s, onPick = null, project = '', refresh = null) {
   const row = el('div', 'pj-sess' + (s.current ? ' on' : '') + (s.pending ? ' pending' : ''));
   /* 标题就地更新按 **pi 的会话 id** 找行（`s.id` 是路径 sha1，只在本机列表里
    * 稳定；标题事件带的是会话文件 header 的 UUID）。 */
@@ -810,7 +811,7 @@ function makeRow(s, onPick = null, project = '') {
   primary.append(dot, title, time);
   row.append(primary);
 
-  const acts = makeRowMenu(s, row, title, Boolean(onPick), project || currentProject?.path || '');
+  const acts = makeRowMenu(s, row, title, Boolean(onPick), project || currentProject?.path || '', refresh);
   if (acts) row.append(acts);
 
   /* 切换会话要 pi 的 `switch_session`。它被证实不可用时不给点，并在 title 里
@@ -1044,10 +1045,11 @@ function pickResult(res, match) {
   doSwitch({ id: res.id, sessionId: res.sessionId, title: res.title, archived: res.archived }, match ? match.userIndex : null);
 }
 
-function captureMutationView() {
-  const project = currentProject, box = boxRef, selection = selectedConversation, context = feedbackContext();
-  return { context, current: () => currentProject === project && boxRef === box && selectedConversation === selection
-    && Boolean(box?.isConnected) && feedbackContext() === context };
+function captureMutationView(previewBox = null, refresh = null) {
+  const project = currentProject, box = previewBox || boxRef, selection = selectedConversation, context = feedbackContext();
+  return { context, refresh: refresh || refreshSidebarSessions,
+    current: () => (previewBox || currentProject === project && boxRef === box) && selectedConversation === selection
+      && Boolean(box?.isConnected) && feedbackContext() === context };
 }
 
 async function doArchive(s, archived, project = null, capturedView = null) {
@@ -1061,7 +1063,7 @@ async function doArchive(s, archived, project = null, capturedView = null) {
     }
     toast(archived ? '已归档：' + s.title : '已取消归档：' + s.title, 'info', { context: view.context });
     // Only refresh the still-owning project view; a late response must not paint a new one.
-    await refreshSidebarSessions();
+    await view.refresh();
     if (!view.current()) return;
     /* 归档会影响 scope 过滤（active / archived / all），所以搜索开着的时候
      * 要重搜一次 —— 不然刚归档的那条还挂在「活跃」结果里。 */
@@ -1095,7 +1097,7 @@ async function doDelete(s, project = null, capturedView = null) {
       /* 会话已删除：清掉前端的标题修订快照，避免同 id 的迟到事件被旧修订挡住。 */
       forgetTitleSnapshot(titleKey('classic', s.sessionId));
     }
-    await refreshSidebarSessions();
+    await view.refresh();
     if (!view.current()) return;
     // 删掉的东西不该再出现在搜索结果里
     refreshSearch();

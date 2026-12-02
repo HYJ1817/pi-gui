@@ -131,7 +131,7 @@ function settingsTarget() {
 export function hasProjectSettingsTarget() { return Boolean(settingsTarget()); }
 
 function targetCurrent(target) {
-  if (target.kind === 'classic') return ownsWorkspace(target.generation) && S.cwd === target.cwd && sameOwner(target.owner, S.legacyOwner);
+  if (target.kind === 'classic') return ownsWorkspace(target.generation) && S.cwd === target.cwd && sameOwner(target.owner, S.legacyOwner || null);
   const record = runtimeStore.get(target.scope.conversationId), workspace = record?.item?.workspace;
   return workspace?.cwd === target.cwd && workspace.workspaceId === target.scope.workspaceId
     && workspace.workspaceEpoch === target.scope.workspaceEpoch && sameOwner(target.scope.owner, record.owner);
@@ -226,7 +226,7 @@ export async function openProjectSettings() {
     const desc = document.createElement('div');
     desc.className = 'modal-desc';
     desc.textContent = target.kind === 'runtime'
-      ? `正在编辑「${target.label}」的项目配置，保存在项目内的 .pi-gui/config.json。普通会话的指令与思考档位在该会话下次启动或重启时生效；模型偏好已保存，现有会话仍使用当前模型。不会保存任何密钥。`
+      ? `正在编辑「${target.label}」的项目配置，保存在项目内的 .pi-gui/config.json。普通会话的指令与思考档位只在该会话首次启动时套用，之后以会话内已记录的设置为准；模型偏好已保存，现有会话仍使用当前模型。不会保存任何密钥。`
       : '这些偏好只对当前项目生效，保存在项目内的 .pi-gui/config.json，切换项目时会自动恢复。不会保存任何密钥（API Key、访问令牌都不会写进去）。';
     card.appendChild(desc);
 
@@ -253,7 +253,7 @@ export async function openProjectSettings() {
 
     /* ---- 默认模型 ---- */
     const fModel = field('默认模型', target.kind === 'runtime'
-      ? '此偏好会保存到项目配置，但普通会话目前不会自动套用；现有会话模型保持不变，请在输入区选择模型。'
+      ? '此项目的新会话会使用这个模型。'
       : '切换到这个项目时自动使用。模型失效时会沿用当前模型并提示一次，不会让项目打不开。');
     const selModel = document.createElement('select');
     /* 按 choices 的顺序渲染，`group` 相同的连续项收进同一个 <optgroup>。
@@ -287,7 +287,7 @@ export async function openProjectSettings() {
       card.appendChild(note('可用模型列表还没到手，下拉里暂时只有「不指定」—— 稍后重新打开这个窗口就有完整列表了。', 'dim'));
     }
 
-    const fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(selModel.value)]?.value || S.state?.model);
+    const fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(selModel.value)]?.value || cur.model);
     card.appendChild(fallbackEditor.element);
     selModel.addEventListener('change', fallbackEditor.refresh);
 

@@ -85,9 +85,9 @@ import {
 } from './messages.js';
 import { beginPlanTaskBoundary } from './plan-live.js';
 import { onToolEnd, onToolStart, onToolUpdate, onToolWait } from './tools.js';
-import { openBranchPanel, setForkHandler } from './tree.js';
+import { openBranchPanel, setForkHandler, setRuntimeForkHandler } from './tree.js';
 import {
-  openCtxTip, renderCtxChip, onTurnUsage, contextUsage,
+  openCtxTip, renderCtxChip, onTurnUsage, contextUsage, nativeContextUsage, setRuntimeUsageScope,
   beginUsageTurn, onAssistantMessageStart, onAssistantMessageEnd, onTurnThroughputSettled,
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
@@ -100,7 +100,7 @@ import { openExtensions } from './extensions/page.js';
 import { loadSkillsBadge, openSkillsSettings } from './skills/page.js';
 import { openMcpSettings } from './mcp-settings.js';
 import { resetDrift } from './schema-drift.js';
-import { loadPlannerBadge, openPlanner, setTaskSessionViewer } from './planner.js';
+import { loadPlannerBadge, onExecutionEvent, openPlanner, setTaskSessionViewer } from './planner.js';
 import { clearSessionPlans, mountSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession } from './sessions.js';
 import { handleSessionTitleEvent, loadSessionTitleSettings, renameSessionTitle } from './session-titles.js';
@@ -215,17 +215,16 @@ const syncRuntimeFocus = createSessionFocus({
   focus: owner => runtimeSessionAction({ action: 'focus', owner }),
   blur: owner => runtimeSessionAction({ action: 'blur', owner }),
 });
-function syncSelectedFocus() {
+function syncSelectedFocus(frame) {
   const showingRuntime = workspaceView() === 'runtime';
   const record = showingRuntime ? runtimeStore.get(sessionSelection.selected) : null;
   const owner = record?.owner;
   syncRuntimeFocus(owner?.sessionId ? owner : null);
+  setRuntimeUsageScope(showingRuntime ? (owner?.sessionId ? owner : null) : undefined,
+    frame?.type === 'runtime_event' && frame.owner?.conversationId === record?.item.conversationId
+      && ['agent_settled', 'compaction_end'].includes(frame.event?.type));
   if (showingRuntime) {
-    // Planner queries and task navigation are bound to the Classic project.
-    const item = record?.item;
-    const sessionId = !S.switching && S.hasProject && samePath(item?.workspace?.cwd, S.cwd)
-      ? item.nativeSessionId : null;
-    void refreshSessionPlans(sessionId);
+    void refreshSessionPlans(record?.item.nativeSessionId, record?.item.conversationId);
   }
 }
 
@@ -273,6 +272,12 @@ const sessionSelection = createSessionSelection({
 });
 onRuntimeChange(syncSelectedFocus);
 setRuntimeFocusHandler(id => sessionSelection.select(id));
+setRuntimeForkHandler(sourceId => {
+  const current = sessionSelection.captureIntent();
+  return id => {
+    if (current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId) sessionSelection.select(id);
+  };
+});
 setRuntimeHistoryHandler((locator, match) => {
   const current = runtimeLocator(runtimeStore.get(locator.conversationId)?.item);
   if (!current || Object.keys(current).some(key => current[key] !== locator[key])) {
@@ -284,7 +289,13 @@ setRuntimeHistoryHandler((locator, match) => {
 
 document.addEventListener('pi-gui:workspace-view', event => {
   if (event.detail?.view === 'runtime') return;
+  /* 进入 Classic 聊天才解除运行时归属：planner/settings 是那条会话的
+   * 覆盖页，作用域必须存活，否则页面按普通会话应答、徽标却回落 Classic。
+   * 归属解除时同时复位会话项目 —— conversationProjectPath 不归零会让
+   * Classic 的「项目设置」入口错指到那条会话所属的项目。 */
+  if (event.detail?.view !== 'chat') return;
   sessionSelection.cancelPending();
+  setConversationProject(null);
   if (!conversationScopeActive()) return;
   runtimeConversation.leave();
   runtimeSecondary?.leave();
@@ -296,7 +307,7 @@ document.addEventListener('pi-gui:workspace-view', event => {
 });
 
 const taskHistory = createSessionNavigation();
-setTaskSessionViewer(result => taskHistory.openResolvedHistory(result, { path: S.cwd }));
+setTaskSessionViewer(result => taskHistory.openResolvedHistory(result, result.project || { path: S.cwd }, result.project ? goChat : null));
 
 function selectedProject() {
   const item = runtimeStore.get(sessionSelection.selected)?.item;
@@ -552,6 +563,15 @@ function handleEvent(evt) {
   /* 环境安装是整机级任务，不属于任何项目/会话：在项目与 bridgeRun 的过滤之前
    * 就交给它，否则「还没选项目」时首次安装的进度会被静默丢掉。 */
   if (evt.type === 'environment_job') { observeEnvironmentEvent(evt); return; }
+  if (evt.type === 'execution_event') {
+    if (evt._replay) return;
+    onExecutionEvent(evt);
+    const record = runtimeStore.get(sessionSelection.selected);
+    if (workspaceView() === 'runtime' && record?.item.nativeSessionId && record.item.nativeSessionId === evt.data?.sessionId) {
+      void refreshSessionPlans(record.item.nativeSessionId, record.item.conversationId, { force: true });
+    }
+    return;
+  }
   if (evt.type === 'bridge_status' || evt.type === 'bridge_snapshot') {
     if (evt._replay) return;
     return reconcileBridgeSnapshot(evt);
@@ -594,13 +614,6 @@ function handleEvent(evt) {
     case 'project_config_notice':
       // 后端在同步项目指令、应用项目配置时的警告（写入失败、版本不认识…）
       return toast(evt.message, evt.level === 'error' ? 'error' : 'warn');
-    case 'execution_event':
-      /* Planner / Agent 编排的执行事件。**刻意不并进主对话时间线** ——
-       * 那是另一个进程在另一个工作目录里干的事，混进当前聊天会让人以为
-       * 是自己这轮对话的一部分（规格 §11 明确要求分开）。
-       * 但它复用同一套渲染语言（状态点 / 工具名 / 耗时），并且事件里带
-       * planId / taskId / agent，所以界面上能看清「谁在跑」。 */
-      return onExecutionEvent(evt);
     case 'response':
       onResponse(evt);
       if (S.syncPending && evt.success && (evt.command === 'get_state' || evt.command === 'get_messages')) {
@@ -1056,8 +1069,8 @@ thinkingInfo.onclick = () => {
 
 function renderStatsPanel(card, s, { classic = true } = {}) {
   const t = s.tokens || {};
-  // Classic's context, reasoning and quota are not evidence for a Runtime owner.
-  const ctx = classic ? contextUsage() : { used: null };
+  // Runtime stats are read from the captured Pi owner in one response.
+  const ctx = classic ? contextUsage() : nativeContextUsage(s);
   const rows = [
     ['用户消息', s.userMessages],
     ['助手消息', s.assistantMessages],
@@ -1186,7 +1199,7 @@ function openStatsPanel(target = selectedRuntimeActionTarget()) {
     void runtimeSessionAction({ action: 'read', owner: target.owner, command: { type: 'get_session_stats' } }).then(result => {
       if (!slot?.isConnected || workspaceView() !== 'runtime' || sessionSelection.selected !== target.id) return;
       slot.replaceChildren();
-      if (result.ok && currentActionOwner(target)) renderStatsPanel(slot, result.data, { classic: false });
+      if (result.ok && result.data && currentActionOwner(target)) renderStatsPanel(slot, result.data, { classic: false });
       else slot.textContent = '会话已变化或统计读取失败。';
     });
     return;
@@ -1414,11 +1427,34 @@ function goChat() {
   if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected)) showChat({ focusComposer: true });
 }
 
+/* 运行时归属的唯一解析入口：只认 gitConversationScope —— 它在进入 Classic
+ * 聊天时被解除，存活于 runtime 与它的覆盖页（planner/settings）。绝不能从
+ * sessionSelection.selected 推：那个选择在 Classic 视图下不清空，会把
+ * Classic 的设置页错误定到上一条普通会话。 */
+function scopedRuntimeConversation() {
+  const id = gitConversationScope();
+  return id && runtimeStore.get(id) ? id : null;
+}
+
+function openSelectedPlanner() {
+  const id = scopedRuntimeConversation();
+  return openPlanner(id ? { conversationId: id } : null);
+}
+
 $('navHome').onclick = goChat;
 /* MCP 是完整的设置页（管理 + 市场）。原生能力证据留在服务端诊断，
  * 管理页只负责服务器、配置与运行状态。 */
 function openMcpPage() {
+  const id = scopedRuntimeConversation();
+  const record = runtimeStore.get(id);
+  const workspace = record ? { conversationId: id, projectPath: record.item.workspace.cwd } : null;
   return openMcpSettings({
+    workspace,
+    restart: workspace ? async target => {
+      const owner = target?.conversationId === id && runtimeStore.get(id)?.owner;
+      if (!owner) return { ok: false, error: '会话未运行或工作区已变化。' };
+      return restartSelectedRuntime({ id, owner: { ...owner } });
+    } : undefined,
     present: (build, dispose, options) => settingsSurface.presentDetail('navMcp', build, dispose, options),
   });
 }
@@ -1432,7 +1468,7 @@ $('btnProjectSettings').onclick = openProjectSettings;
 
 // 扩展是应用主导航里的独立页面；技能与 MCP 在设置里（Agent 能力 / 扩展与 MCP）。
 $('navExtensions').onclick = () => openExtensions();
-$('navPlanner').onclick = () => openPlanner();
+$('navPlanner').onclick = openSelectedPlanner;
 
 const globalMenu = $('globalMoreMenu');
 const globalMore = $('navGlobalMore');
@@ -1467,10 +1503,22 @@ for (const [id, render] of [
   ['navAppearance', openAppearance],
   ['navShortcutHelp', openShortcutHelp],
   ['navSystem', openSystemSettings],
-  ['navSkills', openSkillsSettings],
 ]) {
   $(id).onclick = () => render({ present: presentSettingsDetail(id) });
 }
+$('navSkills').onclick = () => {
+  const id = scopedRuntimeConversation();
+  const project = projectForConversation(runtimeStore.get(id)?.item)?.path;
+  openSkillsSettings({
+    present: presentSettingsDetail('navSkills'),
+    project,
+    restart: project ? async targetProject => {
+      const owner = runtimeStore.get(id)?.owner;
+      if (!owner || !samePath(project, targetProject)) return { ok: false, error: '会话未运行或工作区已变化。' };
+      return restartSelectedRuntime({ id, owner: { ...owner } });
+    } : undefined,
+  });
+};
 /* 信息页独占更新区块；支持入口只导航到统一的日志与诊断，不复制其状态。 */
 $('navInfo').onclick = () => openAboutSettings({
   present: presentSettingsDetail('navInfo'),
@@ -1597,7 +1645,7 @@ function openSessionSearch() {
 
 const openView = (view) => () => {
   if (view === 'chat') return goChat();
-  if (view === 'planner') return openPlanner();
+  if (view === 'planner') return openSelectedPlanner();
   if (view === 'changes') return openChangesPanel();
   return openExtensions();
 };
@@ -1626,7 +1674,7 @@ defineCommands([
   { id: 'app.info', title: '信息', group: '全局', keywords: 'about info 信息 更新 版本 重启 日志 update restart logs version pi gui', run: () => $('navInfo').click() },
   { id: 'app.environment', title: '环境与依赖', group: '全局', keywords: 'environment 环境 node npm pi git 安装 修复', run: () => openEnvironmentSettings() },
   { id: 'view.chat', title: '对话', group: '视图', keywords: 'chat 会话 首页 home', shortcutId: 'view-chat', run: goChat },
-  { id: 'view.planner', title: '任务（Planner）', group: '视图', keywords: 'planner 计划 任务 plan', shortcutId: 'view-planner', run: () => openPlanner() },
+  { id: 'view.planner', title: '任务（Planner）', group: '视图', keywords: 'planner 计划 任务 plan', shortcutId: 'view-planner', run: openSelectedPlanner },
   { id: 'view.changes', title: '文件变更', group: '视图', keywords: 'git diff changes 变更', shortcutId: 'view-changes', run: () => openChangesPanel() },
   { id: 'view.extensions', title: '扩展（Extensions）', group: '视图', keywords: 'extension 扩展 注册表 已安装 插件 市场', shortcutId: 'view-extensions', run: () => openExtensions() },
   /* 内置浏览器：只是**右栏的一个面板**，不是第四个一级视图 —— 所以它在这里，
@@ -1634,7 +1682,12 @@ defineCommands([
   { id: 'view.browser', title: '打开内置浏览器', group: '视图', keywords: 'browser 浏览器 web preview localhost 预览 网页 内置', when: () => Boolean(browserPane), run: () => conversationScopeActive() ? runtimeSecondary?.openBrowser() : browserPane.open() },
   { id: 'view.skills', title: '技能（Skills）', group: '视图', keywords: 'skill skills 技能 SKILL.md', run: () => $('navSkills').click() },
   { id: 'view.mcp', title: 'MCP 服务器', group: '视图', keywords: 'mcp server 原生 市场 配置', run: () => openMcpPage() },
-  { id: 'view.usage', title: '用量与额度', group: '视图', keywords: 'usage quota 用量 额度 token 上下文', run: () => openCtxTip() },
+  { id: 'view.usage', title: '用量与额度', group: '视图', keywords: 'usage quota 用量 额度 token 上下文', run: () => {
+    if (!conversationScopeActive()) return openCtxTip();
+    const details = $('usageDetails');
+    details.open = true;
+    details.querySelector('summary')?.focus();
+  } },
   { id: 'session.new', title: '新对话', group: '会话', keywords: 'new session 新会话', when: () => Boolean(selectedProject()) || canPrompt(), run: () => newSession() },
   { id: 'session.search', title: '搜索会话', group: '会话', keywords: 'search session 查找 历史', run: openSessionSearch },
   { id: 'session.stats', title: '会话统计', group: '会话', keywords: 'stats 统计 token 成本', when: canUseLiveSession, run: () => openStatsPanel() },
