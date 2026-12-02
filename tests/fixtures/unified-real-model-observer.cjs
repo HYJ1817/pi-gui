@@ -285,9 +285,16 @@ async function exercise(){
  const plannerHeader=id=>({'X-Pi-Gui-Planner-Conversation':id});
  let plan;
  await until(async()=>{const scoped=await api(null,'/api/plans',plannerHeader(sessions.E.conversationId));plan=scoped.plans?.find(row=>row.title==='手工计划');return !!plan;},'project_E_plan_is_stored');
- const unrelated=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.C.conversationId));
+ /* Planner 作用域按设计是**项目级**（cwd），不是会话级 —— server/planner
+  * handleScoped 把会话解析到 scope.cwd，跨项目命中 403。第六轮的失败是
+  * 驱动器拿同项目的 C（C/E/G 都在 projects[0]）当无关探针：它读到了计划
+  * 恰恰证明作用域正确。正确的负探针是另一项目的 D（B/D/F 在 projects[1]），
+  * 同项目的 C 读取成功作为正对照 —— 两个方向同时成立才证明项目边界。 */
+ const sameProject=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.C.conversationId));
+ const crossProject=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.D.conversationId));
  const detail=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.E.conversationId));
- requireCheck(detail.ok&&!unrelated.ok,'Planner creation and lookup stay scoped to selected E during real-model parallelism');
+ report.facts.plannerScope={detailOk:detail.ok,sameProjectOk:sameProject.ok,crossProjectOk:crossProject.ok};
+ requireCheck(detail.ok&&sameProject.ok&&!crossProject.ok,'Planner creation and lookup stay scoped to the owning project during real-model parallelism');
  stage='post-matrix-state';
  const finalSnap=await api();
  const runningPeers=finalSnap.items.filter(x=>x.owner&&x.activity==='running').length;
