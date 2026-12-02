@@ -1464,6 +1464,13 @@ $('navHome').onclick = goChat;
 function openMcpPage() {
   const id = scopedRuntimeConversation();
   const record = runtimeStore.get(id);
+  /* F3：归属作用域还在但 store 里已没有这条会话时，绝不能静默退回 Classic
+   * 项目 —— 用户以为自己在这条普通会话的项目里管理 MCP，写操作却会落到
+   * Classic cwd。明确报错、不打开页面。 */
+  if (gitConversationScope() && !record) {
+    toast('所选会话已不可用，请重新选择会话后再管理 MCP。', 'warn');
+    return null;
+  }
   const workspace = record ? { conversationId: id, projectPath: record.item.workspace.cwd } : null;
   return openMcpSettings({
     workspace,

@@ -1081,6 +1081,13 @@ const mcpNative = createMcpNative({
     if (scoped && !scoped.current()) return { ok: false, spawnFailed: true, error: '项目工作区已变化。' };
     if (mcpRuntime.getCurrentCwd()) mutationAdmission.assertAllowed(mcpRuntime.getCurrentCwd());
     if (providerManagement.nativeInFlight()) return { ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' };
+    /* 守卫按动作的**作用面**分两层：login/logout 不带 `-l`，写的是所有 pi
+     * 进程共享的 agent 目录 mcp-auth.json —— 只要有任何独立会话存活就必须
+     * 拒绝，scoped 身份不能为它开口（两个 pi 对同一 JSON 是非原子写，运行中
+     * 会话的 token 刷新可能被覆盖）。工作区级 add/remove（带 `-l`）只写目标
+     * 项目的 mcp.json，pi 只在启动时读它，scoped 时可以放行。 */
+    const globalAuthAction = Array.isArray(args) && args[0] === 'mcp' && ['login', 'logout'].includes(args[1]);
+    if (globalAuthAction && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '有独立会话正在运行；登录/退出登录会改写共享凭据，请先关闭这些会话。' };
     if (!scoped && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
     /* 记在飞的 CLI 动作数：Pi 更新前要确认没有别的 pi 进程正在跑
      * （MCP login/logout 这类动作与替换 runtime 文件互斥）。 */
@@ -1174,7 +1181,11 @@ async function handleScopedMcp(req, res, url) {
   try {
     const header = req.headers['x-pi-gui-mcp-workspace'];
     if (typeof header !== 'string' || header.length > 4096) throw Error('invalid_scope');
-    const target = JSON.parse(decodeURIComponent(header));
+    /* 畸形编码 / 非 JSON 都是客户端输入失败（invalid_scope），不能让
+     * decodeURIComponent 的 URIError 漏到 F6 的内部错误分支 —— 那会把一个
+     * 可重试的作用域问题误报成 500 服务器故障。 */
+    let target = null;
+    try { target = JSON.parse(decodeURIComponent(header)); } catch { throw Error('invalid_scope'); }
     if (!target || typeof target !== 'object' || Array.isArray(target) || Object.keys(target).length !== 1)
       throw Error('invalid_scope');
     const id = typeof target.conversationId === 'string' && /^[a-f\d-]{36}$/i.test(target.conversationId) ? target.conversationId : null;
@@ -1203,8 +1214,15 @@ async function handleScopedMcp(req, res, url) {
         return mcpManager.handle(req, res, url);
       });
     });
-  } catch {
-    if (!res.headersSent) json(res, 409, { ok: false, code: 'workspace-stale', error: 'MCP 工作区不可用。' });
+  } catch (error) {
+    /* F6：作用域证明与工作区身份链的失败是 409；真正的内部异常不能也报成
+     * 「工作区不可用」—— 那会把真实故障掩盖成误导性的重试提示。 */
+    if (res.headersSent) return;
+    const scopeFailures = ['invalid_scope', 'stale_workspace', 'unknown_workspace', 'unknown_project', 'workspace_unavailable', 'workspace_in_use'];
+    if (scopeFailures.includes(error?.code) || scopeFailures.includes(error?.message)) {
+      return json(res, 409, { ok: false, code: 'workspace-stale', error: 'MCP 工作区不可用。' });
+    }
+    json(res, 500, { ok: false, code: 'mcp_internal_error', error: 'MCP 管理操作遇到内部错误。' });
   }
 }
 /* P19：approval 能力报告（只读本机 pi 包，不执行它的代码）。 */
