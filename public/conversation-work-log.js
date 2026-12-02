@@ -17,6 +17,53 @@ function visibleControl(node) {
     && control.isConnected && !control.closest('[hidden]'));
 }
 
+/* Forensic tripwire for host-supplied ordering input. moveBefore/insertBefore
+ * throw HierarchyRequestError when the node is the parent or its ancestor, and
+ * a throw inside a draw pass previously cascaded into hundreds of repeated
+ * renderer crashes (one per redraw) that killed the composer mid-stream.
+ * The ordering contract belongs to the caller — but a caller bug must not
+ * take down the renderer. Record the structural identity of the first few
+ * offenses (never text content), skip the illegal move, and keep going. */
+const ORDER_FORENSIC_LIMIT = 24;
+function describeForForensics(node) {
+  if (!node || typeof node !== 'object') return { kind: typeof node };
+  const data = {};
+  for (const key of ['blockId', 'executionTurn', 'executionPart', 'conversationWorkKind', 'anchorId', 'status']) {
+    if (node.dataset?.[key]) data[key] = node.dataset[key];
+  }
+  return {
+    nodeType: node.nodeType, tag: node.tagName || null, className: typeof node.className === 'string' ? node.className.slice(0, 120) : null,
+    connected: node.isConnected === true, data,
+    parentTag: node.parentNode?.tagName || null, parentClass: typeof node.parentNode?.className === 'string' ? node.parentNode.className.slice(0, 120) : null,
+  };
+}
+function forensicChain(node) {
+  const chain = [];
+  let current = node;
+  for (let depth = 0; current && depth < 8; depth++, current = current.parentNode) chain.push(describeForForensics(current));
+  return chain;
+}
+function recordOrderForensics(parent, node, cursor) {
+  const view = parent.ownerDocument?.defaultView;
+  if (!view) return;
+  const log = view.__orderForensics || (view.__orderForensics = []);
+  if (log.length < ORDER_FORENSIC_LIMIT) {
+    log.push({
+      at: Date.now(),
+      nodeIsParent: node === parent,
+      nodeContainsParent: typeof node?.contains === 'function' ? node.contains(parent) : false,
+      cursorIsChild: Boolean(cursor) && cursor.parentNode === parent,
+      node: describeForForensics(node),
+      parent: describeForForensics(parent),
+      cursor: describeForForensics(cursor),
+      nodeChain: forensicChain(node),
+      parentChain: forensicChain(parent),
+      frames: String(new Error().stack || '').split('\n').filter(line => /^\s+at /.test(line)).slice(0, 8),
+    });
+    view.console?.error?.('orderConversationNodes: illegal host node skipped (see __orderForensics)');
+  }
+}
+
 /** State-preserving ordering shared by native and verified timelines. */
 export function orderConversationNodes(parent, nodes) {
   return preserveTextSelection(parent, () => {
@@ -24,8 +71,22 @@ export function orderConversationNodes(parent, nodes) {
     const retainedFocus = focused && nodes.some(node => node.contains?.(focused));
     let cursor = parent.firstChild;
     for (const node of nodes) {
-      if (node === cursor) cursor = cursor.nextSibling;
-      else if (node.parentNode && node.isConnected === parent.isConnected && typeof parent.moveBefore === 'function') parent.moveBefore(node, cursor);
+      if (node === cursor) { cursor = cursor.nextSibling; continue; }
+      if (!node || node === parent || typeof node.contains === 'function' && node.contains(parent)) {
+        recordOrderForensics(parent, node, cursor);
+        continue;
+      }
+      /* moveBefore is stricter than insertBefore: it is a state-preserving atomic
+       * move within ONE tree. Both endpoints detached does not make them movable —
+       * a node in a detached host fragment and the view's own detached list are in
+       * different roots, and Chromium throws HierarchyRequestError ("invalid
+       * hierarchy") while insertBefore reparents legally. This exact first-render
+       * shape (fresh block nodes and a fresh turn view created in the same pass,
+       * neither yet in the document) is what the unified runtime hits on every
+       * redraw after the first throw aborts mount. Only moveBefore within the
+       * same root; everything else takes the reparenting path. */
+      const sameTree = node.getRootNode?.() === parent.getRootNode?.();
+      if (node.parentNode && sameTree && typeof parent.moveBefore === 'function') parent.moveBefore(node, cursor);
       else parent.insertBefore(node, cursor);
     }
     while (cursor) {
@@ -242,7 +303,10 @@ function createLog(document, first, preferences) {
         const parent = node.parentNode;
         const children = [...list.childNodes];
         for (const child of children) {
-          if (typeof parent.moveBefore === 'function' && child.isConnected === parent.isConnected) parent.moveBefore(child, node);
+          /* Same one-tree rule as orderConversationNodes: moveBefore only when
+           * child and parent share a root; cross-fragment reparenting is
+           * insertBefore's job. */
+          if (typeof parent.moveBefore === 'function' && child.getRootNode?.() === parent.getRootNode?.()) parent.moveBefore(child, node);
           else parent.insertBefore(child, node);
         }
         node.remove();
