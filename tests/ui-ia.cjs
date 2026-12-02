@@ -373,7 +373,9 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     const fetchBefore = w.fetch; const actions = [];
     try {
       w.fetch = (url, options) => { if (String(url) === '/api/runtime-sessions' && options?.body) actions.push(JSON.parse(options.body)); return fetchBefore(url, options); };
-      $('navGlobalMore').click(); assert.equal(w.gitConversationScope(), null);
+      /* 归属作用域在覆盖页存活（会话作用域契约），但资源焦点随离开 runtime
+       * 视图解除 —— blur/focus 仍各发生一次。 */
+      $('navGlobalMore').click(); assert.equal(w.gitConversationScope(), 'A');
       // Resource focus is serial and may coalesce rapid navigation. Let this
       // actual departure settle before testing the separate return intent.
       await tick();
@@ -435,9 +437,12 @@ const tick = () => new Promise(r => setTimeout(r, 40));
       assert.equal(typeof release, 'function', 'the delayed focus must be in flight');
       assert.equal($('workspace').dataset.workspaceView, 'runtime'); assert.equal(w.gitConversationScope(), 'A');
       $('navPlanner').click();
-      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), null);
+      /* planner 是该会话的覆盖页：切换表面只换视图，不解除归属作用域。 */
+      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), 'A');
       release(); await tick();
-      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), null);
+      /* 迟到聚焦完成时视图与 scope 都仍是 planner 的状态：planner 作为覆盖页
+       * 保留归属作用域，迟到的 focus 不得把它拉回 runtime。 */
+      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), 'A');
       assert.equal(d.querySelector('.settings-return-status').hidden, true);
       assert.deepEqual(actions.filter(action => ['focus', 'blur'].includes(action.action)).map(action => [action.action, action.owner.sessionId]), [['focus', 'native-A'], ['blur', 'native-A']]);
     } finally { release?.(); w.fetch = fetchBefore; $('navHome').click(); }

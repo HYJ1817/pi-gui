@@ -289,10 +289,13 @@ setRuntimeHistoryHandler((locator, match) => {
 
 document.addEventListener('pi-gui:workspace-view', event => {
   if (event.detail?.view === 'runtime') return;
-  /* 进入 Classic 聊天才解除运行时归属：planner/settings 是那条会话的
-   * 覆盖页，作用域必须存活，否则页面按普通会话应答、徽标却回落 Classic。
+  /* 覆盖页（planner/settings）保留归属作用域，但**资源焦点**仍随离开
+   * runtime 视图解除：离开期间完成的轮次要能点亮侧栏注意力，返回时重新
+   * 聚焦。进入 Classic 聊天才解除运行时归属 —— 覆盖页的作用域必须存活，
+   * 否则页面按普通会话应答、徽标却回落 Classic。
    * 归属解除时同时复位会话项目 —— conversationProjectPath 不归零会让
    * Classic 的「项目设置」入口错指到那条会话所属的项目。 */
+  syncSelectedFocus();
   if (event.detail?.view !== 'chat') return;
   sessionSelection.cancelPending();
   setConversationProject(null);
