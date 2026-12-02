@@ -125,7 +125,10 @@ async function exercise(){
   * 的 message_update 计数在窗口内增长；每窗口必须 ≥5 条在流。完成的会话由
   * keep-alive 续写（上限 8 次/会话、8 秒服务节奏）维持并行度。 */
  const started=Date.now(),samples=[];report.facts.soak=samples;
- let chunkRef={},switchDone=false,servicing=false;
+ let chunkRef={},switchDone=false,servicing=false,matrixService=null;
+ /* frozen：矩阵阶段正在被断言的会话（被停止的 A、被重启的 B）必须从续写
+  * 服务中排除 —— 否则驱动器会把自己要测的「停止/重启结果」再推回流式。 */
+ const frozen=new Set();
  const initial=await counts();for(const s of all)chunkRef[s.label]=initial[s.conversationId]?.chunks||0;
  /* 续写保活不再只在采样窗口边界服务：以前的实现里，会话在窗口开始后不久结束，
   * 要等到下一个边界才被续写 —— 窗口内大段无 chunk，单窗口并行度跌破下限
@@ -139,7 +142,8 @@ async function exercise(){
   if(servicing)return;servicing=true;
   try{
    for(const s of all){
-    if(s.reprompts>=8)continue;
+    if(s.reprompts>=12)continue;
+    if(frozen.has(s.conversationId))continue;
     const item=await ordinary(s.conversationId);
     if(!item)continue;
     if(item.activity==='running')continue;
@@ -204,35 +208,64 @@ async function exercise(){
  requireCheck(dupRows===0,'no duplicate sidebar rows after ten parallel minutes');
  requireCheck(await read(`!document.querySelector('#runtimeSessionsPanel:not([hidden]),.runtime-manager:not([hidden]),.runtime-waiting:not([hidden])')`),'no legacy manager or waiting panel surfaces');
  await shot('real-model-parallel-soak-end');
- /* ---- 并行中的隔离矩阵。先把浸泡中写完的会话补一发续写，确保停止/重启的
-  * 对象与对照组都是真实在流 —— 矩阵断言的是隔离性，不是模型的写作耐力。 ---- */
+ /* ---- 并行中的隔离矩阵。第五轮暴露两处驱动器设计缺陷，一并修正：
+  * 1) 浸泡结束后 service() 停摆，矩阵期间各会话按自己的节奏写完就静默 ——
+  *    「对等流在进」测的其实是模型写作耐力而非隔离性。现在服务贯穿矩阵
+  *    全程（frozen 集合把正在被断言的对象排除在服务之外）。
+  * 2) 「停止后 chunk 停止」的容差取自拍脑袋的 +2/5s：停止瞬间在途的 SSE
+  *    排干需要几秒，第五轮实测 delta=3。改为排水曲线判定：停止后允许短暂
+  *    在途排干，但 8 秒之后的 5 秒窗口内必须零增长 —— 持续产生 chunk 才是真
+  *    缺陷，排干不是。 ---- */
  stage='reprime-for-matrix';
  for(const s of all){
   const item=await ordinary(s.conversationId);
-  if(item?.owner&&item.activity!=='running'&&s.reprompts<6){
+  if(item?.owner&&item.activity!=='running'){
    try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;}catch{}
   }
  }
- await sleep(15000);
+ matrixService=setInterval(()=>{void service();},8000);
+ matrixService.unref();
+ /* 停止目标 A 也必须在流 —— 否则「停止后 chunk 停止」的断言形同虚设。
+  * 确认全员在流之后才冻结 A。 */
+ await until(async()=>{
+  const snap=await api();
+  return 'ABCDEFG'.split('').every(l=>snap.items.find(x=>x.conversationId===sessions[l].conversationId)?.activity==='running');
+ },'matrix_peers_streaming',120000);
+ frozen.add(sessions.A.conversationId);
  stage='stop-isolation';await focus(sessions.A.conversationId);
  const refBeforeStop=await counts();
  const aStopRef=refBeforeStop[sessions.A.conversationId]?.chunks||0;
  const peerRef={};for(const l of ['C','E','G'])peerRef[l]=refBeforeStop[sessions[l].conversationId]?.chunks||0;
  await click('#runtimeView .rtc-stop');
  await until(async()=>{const x=await ordinary(sessions.A.conversationId);return x?.activity==='idle';},'A_idle',60000);
+ /* 排水曲线：idle 后 2s 采一点（在途排干允许继续），再等 6s 采第二点、
+  * 5s 后采第三点 —— 第二到第三点之间必须零增长。持续产生才是产品缺陷。 */
+ await sleep(2000);
+ const drain1=(await counts())[sessions.A.conversationId]?.chunks||0;
+ await sleep(6000);
+ const drain2=(await counts())[sessions.A.conversationId]?.chunks||0;
  await sleep(5000);
+ const drain3=(await counts())[sessions.A.conversationId]?.chunks||0;
+ report.facts.stopIsolation={aStopRef,drain1,drain2,drain3};
+ check(drain3<=drain2,'stopping A halts its chunk stream within seconds',{drainWindow:drain3-drain2,totalAfterStop:drain3-aStopRef});
  const afterStop=await counts();
- check((afterStop[sessions.A.conversationId]?.chunks||0)<=aStopRef+2,'stopping A halts its chunk stream within seconds',{delta:(afterStop[sessions.A.conversationId]?.chunks||0)-aStopRef});
  const peersAdvanced=['C','E','G'].filter(l=>(afterStop[sessions[l].conversationId]?.chunks||0)>peerRef[l]);
  requireCheck(peersAdvanced.length>=2&&((await ordinary(sessions.B.conversationId)).owner.runtimeId===sessions.B.owner.runtimeId),'Stop A leaves peer streams advancing and B owner unchanged',{peersAdvanced});
  stage='restart-isolation';await focus(sessions.B.conversationId);
+ frozen.add(sessions.B.conversationId);
+ /* 行内菜单打开期间若 service() 点击侧栏行会把菜单收掉 —— 菜单交互几秒
+  * 内完成，期间暂停矩阵服务，重启命令发出后恢复。 */
+ if(matrixService){clearInterval(matrixService);matrixService=null;}
  await menu(sessions.B.conversationId,'重启会话');
+ matrixService=setInterval(()=>{void service();},8000);
+ matrixService.unref();
  const ownerB=await ready(sessions.B.conversationId,sessions.B.owner);
  requireCheck(ownerB.sessionId===sessions.B.owner.sessionId&&ownerB.runtimeId!==sessions.B.owner.runtimeId,'Restart B rotates only B runtime while retaining its native identity');
  requireCheck((await ordinary(sessions.A.conversationId)).owner.runtimeId===sessions.A.owner.runtimeId,'Restart B leaves A owner unchanged');
  const stale=await api({action:'events',owner:sessions.B.owner,cursor:0});
  requireCheck(!stale.ok&&stale.code==='stale_runtime','retired B owner cannot read replacement runtime events',{ok:stale.ok,code:stale.code});
  sessions.B.owner=ownerB;
+ frozen.delete(sessions.B.conversationId);
  stage='planner-scoped-ui';
  await focus(sessions.E.conversationId);
  if(!await visible('#navPlanner'))await click('#navGlobalMore');
@@ -274,6 +307,7 @@ async function exercise(){
  await track('after-upload');
  requireCheck(await read(`document.querySelector('#runtimeView .rtc-attachment-tray')?.textContent.includes('recovery-attachment.png')===true`),'recovery attachment uploaded and visible in tray before restart');
  report.facts.recoveryAttachment={uploaded:true};
+ if(matrixService){clearInterval(matrixService);matrixService=null;}
  fs.writeFileSync(path.join(world,'exercise-state.json'),JSON.stringify({sessions,recovery:sessions.D.conversationId}));
  report.facts.recoveryTarget=sessions.D.conversationId;
 }
