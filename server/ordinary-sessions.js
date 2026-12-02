@@ -106,15 +106,21 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
     return current;
   }
   async function withWorkspace(identity,action) {
+    /* P0 附件超时定位：上传会话守卫每次要为**每个已注册项目**做 git 工作区
+     * 解析（每个项目两次 rev-parse），注册项目多时单次上传的守卫链是秒级。
+     * workspaceId 完全由免 git 的目录身份决定 —— 先用它预筛，只有命中的项目
+     * 才付 git 解析成本；epoch 与 stale 语义不变。 */
     for(const p of getProjects()) {
+      let directory;
+      try { directory=projectDirectory(p.path); }
+      catch { continue; } // An unrelated offline registration is not authority over this target.
+      if(directory.workspaceId!==identity.id) continue;
       let workspace;
       try { workspace=await resolveWorkspace(p.path); }
-      catch { continue; } // An unrelated offline registration is not authority over this target.
-      if(workspace.workspaceId===identity.id) {
-        if(workspace.workspaceEpoch!==identity.epoch)fail('stale_workspace');
-        // Recheck on the same synchronous path as the scoped action, after Git resolution.
-        return action(confirmWorkspace(workspace));
-      }
+      catch { continue; }
+      if(workspace.workspaceEpoch!==identity.epoch)fail('stale_workspace');
+      // Recheck on the same synchronous path as the scoped action, after Git resolution.
+      return action(confirmWorkspace(workspace));
     }
     fail('unknown_workspace');
   }

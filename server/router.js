@@ -267,6 +267,11 @@ export function createRouter({
       if (!uploads || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
       return uploads.handle(req, res, url, { current: () => currentUploadConversation(req.headers['x-pi-gui-upload-conversation']) });
     }
+    if (url.pathname === '/api/upload/rehydrate' && req.method === 'POST'
+      && Object.hasOwn(req.headers, 'x-pi-gui-upload-conversation')) {
+      if (!uploads || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
+      return uploads.rehydrate(req, res, url, { current: () => currentUploadConversation(req.headers['x-pi-gui-upload-conversation']) });
+    }
     if (url.pathname === '/api/project-config/scoped') return projectConfig.handleScoped(req, res);
     if (['/api/mcp', '/api/mcp/servers', '/api/mcp/status', '/api/mcp/config',
       '/api/mcp/market', '/api/mcp/market/sources', '/api/mcp/import'].includes(url.pathname)

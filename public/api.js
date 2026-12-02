@@ -974,6 +974,15 @@ export const uploadFile = (file, name, { signal, conversation = null } = {}) =>
     signal,
   });
 
+/** P2：按 serverId 重取已上传附件的正文/图片字节（附件草稿重启恢复）。
+ * 与上传同一条会话守卫 —— 客户端只交元数据，内容以服务端落盘文件为准。 */
+export const rehydrateUploads = (items, conversation) =>
+  sendJSON('/api/upload/rehydrate', {
+    body: { items },
+    applicationScoped: conversation !== null,
+    headers: conversation ? { 'X-Pi-Gui-Upload-Conversation': JSON.stringify(conversation) } : undefined,
+  });
+
 
 /* ---------- Planner / Agent 编排（P5） ---------- */
 

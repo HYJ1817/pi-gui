@@ -528,6 +528,77 @@ async function scopedUploads() {
       beforeLease = () => { throw Error('private fixture path'); };
       try { assert.equal(await guard(JSON.stringify(scope)), false); } finally { beforeLease = null; }
     });
+    /* P2 附件草稿恢复：rehydrate 走与上传完全相同的会话守卫，服务端文件缺失时
+     * 逐条如实降级（ok:false + code），不让客户端把不存在的附件摆回托盘。 */
+    const rehydrateEndpoint = `http://127.0.0.1:${server.address().port}/api/upload/rehydrate`;
+    const postRehydrate = (items, value = scope, extra = {}) => fetch(rehydrateEndpoint, { method: 'POST',
+      body: JSON.stringify({ items }),
+      headers: { 'Content-Type': 'application/json', 'x-test-auth': 'fixture-only',
+        'X-Pi-Gui-Upload-Conversation': typeof value === 'string' ? value : JSON.stringify(value), ...extra } });
+    await check('rehydrate returns image bytes as native image data under the same conversation guard', async () => {
+      const uploadImage = await fetch(`http://127.0.0.1:${server.address().port}/api/upload?name=picture.png`, { method: 'POST', body: tinyPng(),
+        headers: { 'x-test-auth': 'fixture-only', 'X-Pi-Gui-Upload-Conversation': JSON.stringify(scope) } });
+      const uploaded = await uploadImage.json();
+      assert.equal(uploaded.ok, true); assert.equal(uploaded.kind, 'image');
+      const response = await postRehydrate([{ serverId: uploaded.id }]);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.ok, true); assert.equal(result.results.length, 1);
+      const entry = result.results[0];
+      assert.equal(entry.ok, true); assert.equal(entry.kind, 'image'); assert.equal(entry.name, 'picture.png');
+      assert.equal(entry.size, tinyPng().length);
+      assert.ok(entry.dataUrl.startsWith('data:image/png;base64,'));
+      assert.equal(Buffer.from(entry.dataUrl.split(',')[1], 'base64').compare(tinyPng()), 0);
+    });
+    await check('rehydrate returns text extraction for text-like uploads', async () => {
+      const uploadText = await fetch(`http://127.0.0.1:${server.address().port}/api/upload?name=note.md`, { method: 'POST', body: '# 标题\n正文内容',
+        headers: { 'x-test-auth': 'fixture-only', 'X-Pi-Gui-Upload-Conversation': JSON.stringify(scope) } });
+      const uploaded = await uploadText.json();
+      assert.equal(uploaded.ok, true); assert.equal(uploaded.kind, 'text');
+      const result = await (await postRehydrate([{ serverId: uploaded.id }])).json();
+      const entry = result.results[0];
+      assert.equal(entry.ok, true); assert.equal(entry.kind, 'text');
+      assert.ok(entry.text.includes('正文内容')); assert.ok(entry.chars > 0); assert.equal(entry.truncated, false);
+    });
+    await check('rehydrate reports missing server files per item without failing the batch', async () => {
+      const missing = 'a1b2c3d4e5f60718293a4b5c_gone.md';
+      const uploadText = await fetch(`http://127.0.0.1:${server.address().port}/api/upload?name=keep.md`, { method: 'POST', body: 'still here',
+        headers: { 'x-test-auth': 'fixture-only', 'X-Pi-Gui-Upload-Conversation': JSON.stringify(scope) } });
+      const uploaded = await uploadText.json();
+      const response = await postRehydrate([{ serverId: missing }, { serverId: uploaded.id }]);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.results.length, 2);
+      assert.equal(result.results[0].ok, false); assert.equal(result.results[0].code, 'upload_unavailable');
+      assert.equal(result.results[1].ok, true);
+    });
+    await check('rehydrate rejects malformed serverIds and empty batches before any authorization', async () => {
+      const before = leaseCalls;
+      for (const items of [null, [], 'garbage', [{ serverId: '../escape' }], [{ serverId: 'nothex_x.md' }],
+        [{ serverId: 'a1b2c3d4e5f60718293a4b5c_反斜\\杠.md' }], [{}], [{ serverId: '' }]]) {
+        const response = await postRehydrate(items);
+        assert.equal(response.status, 400, JSON.stringify(items)); await response.arrayBuffer();
+      }
+      assert.equal(leaseCalls, before);
+    });
+    await check('rehydrate refuses stale or foreign scopes without reading bytes', async () => {
+      for (const bad of [{ ...scope, workspaceEpoch: 'epoch-old' }, { ...scope, conversationId: 'unknown' }, '{']) {
+        const response = await postRehydrate([{ serverId: 'a1b2c3d4e5f60718293a4b5c_x.md' }], bad);
+        assert.equal(response.status, 409); assert.equal((await response.json()).code, 'stale_workspace');
+      }
+    });
+    await check('rehydrate authentication runs before workspace resolution', async () => {
+      const before = leaseCalls;
+      const response = await postRehydrate([{ serverId: 'a1b2c3d4e5f60718293a4b5c_x.md' }], scope, { 'x-test-auth': 'denied' });
+      assert.equal(response.status, 403); await response.arrayBuffer();
+      assert.equal(leaseCalls, before);
+    });
+    await check('rehydrate stays inside the upload directory even for crafted names', async () => {
+      const response = await postRehydrate([{ serverId: 'a1b2c3d4e5f60718293a4b5c_....md' }]);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.results[0].ok, false);
+    });
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(root, { recursive: true, force: true }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -1,0 +1,268 @@
+/* Real-model acceptance observer: Devin swe-2-1 through the loopback magpie
+ * gateway, explicitly authorized by the user. Read-only observation bootstrap
+ * around production main. No fetch replacement, no synthetic SSE. Public HTTP
+ * and trusted CDP input only. Model traffic is loopback-only from this app's
+ * network surface (the gateway itself does any external forwarding).
+ *
+ * Streaming evidence is the per-owner count of message_update SSE frames
+ * (pi emits one per model chunk; the server forwards them as runtime_event).
+ * Native JSONL file sizes are recorded as end-of-turn output evidence only —
+ * pi appends per completed entry, not per chunk, so sizes cannot prove liveness. */
+'use strict';
+const fs=require('node:fs'),path=require('node:path');
+const {app,BrowserWindow}=require('electron');
+const world=process.env.UNIFIED_WORLD,ROOT=process.env.UNIFIED_ROOT,phase=process.env.UNIFIED_PHASE;
+if(!world||!path.basename(world).startsWith('pi-unified-runtime-'))process.exit(2);
+const out=path.join(world,'evidence'),projects=JSON.parse(process.env.UNIFIED_PROJECTS);
+const soakMs=Number(process.env.UNIFIED_SOAK_MS)||600000;
+app.setPath('userData',path.join(world,'profile'));app.setPath('logs',path.join(world,'logs'));
+require(path.join(ROOT,'tests/fixtures/z4-offline-network.cjs'));
+require('node:module').syncBuiltinESMExports();
+require(process.env.UNIFIED_APP_MAIN);
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+let win,stage='startup',expired=false;
+const report={phase,kind:'real-model',model:'magpie/devin/swe-2-1',startedAt:new Date().toISOString(),checks:[],shots:[],facts:{},unverified:['byte-exact memory leak proof (only bounded growth sampled)','native OS/DPI beyond this machine']};
+const save=()=>fs.writeFileSync(path.join(out,phase+'.json'),JSON.stringify(report,null,2));
+const check=(pass,name,detail)=>{report.checks.push({name,pass:!!pass,...(detail===undefined?{}:{detail})});save();console.log((pass?'PASS ':'FAIL ')+name);return !!pass;};
+const requireCheck=(pass,name,detail)=>{if(!check(pass,name,detail))throw Error('check_failed');};
+async function until(fn,name,timeout=60000){const end=Date.now()+timeout;while(Date.now()<end&&!expired){if(await fn())return;await sleep(100);}report.timeout=name;throw Error('condition_timeout');}
+async function read(source){let timer;try{const value=await Promise.race([win.webContents.executeJavaScript(`(async()=>{try{return {value:await (${source})};}catch(e){return {failure:{name:e?.name||'Error',code:['missing_target','target_hidden','missing_project_target','project_target_hidden'].includes(e?.message)?e.message:'renderer_evaluation_failed'}};}})()`,true),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('renderer_read_deadline')),20000);timer.unref();})]);if(value?.failure){report.evalErrors=(report.evalErrors||[]).concat({stage,...value.failure});save();throw Error(value.failure.code);}return value.value;}finally{clearTimeout(timer);}}
+async function api(body,route='/api/runtime-sessions',headers={}){
+ const options=body?{method:'POST',headers:{...headers,'content-type':'application/json'},body:JSON.stringify(body)}:{headers};
+ return read(`(async()=>{const r=await fetch(${JSON.stringify(route)},${JSON.stringify(options)});return r.json();})()`);
+}
+async function clickAt(source){const p=await read(source);for(const type of ['mousePressed','mouseReleased'])await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent',{type,...p,button:'left',clickCount:1});}
+async function click(selector){await until(()=>visible(selector),'click_target_visible',10000);await clickAt(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing_target');e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();if(r.width<1||r.height<1)throw Error('target_hidden');return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);}
+async function clickText(selector,text){
+ const target=`[...document.querySelectorAll(${JSON.stringify(selector)})].find(el=>el.getClientRects().length&&el.textContent.trim()===${JSON.stringify(text)})`;
+ await until(()=>read(`Boolean(${target})`),'labeled_control_visible',10000);
+ await clickAt(`(()=>{const e=${target};e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+}
+async function clickProject(cwd,selector){await clickAt(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(cwd)});const e=p?.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing_project_target');e.scrollIntoView({block:'nearest',inline:'nearest'});const r=e.getBoundingClientRect();if(r.width<1||r.height<1)throw Error('project_target_hidden');return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);}
+function key(keyCode,modifiers=[]){for(const type of ['keyDown','keyUp'])win.webContents.sendInputEvent({type,keyCode,modifiers});}
+const input='#runtimeView .rtc-composer textarea',send='#runtimeView .rtc-send',row=id=>'.pj-sess[data-conversation-id='+JSON.stringify(id)+']';
+async function visible(s){return read(`!!document.querySelector(${JSON.stringify(s)})?.getClientRects().length`);}
+async function typeText(s,text){stage='type-wait-input';await until(()=>visible(s),'input_visible');stage='type-click-input';await click(s);stage='type-select-all';key('A',['control']);await sleep(50);stage='type-insert-text';await win.webContents.debugger.sendCommand('Input.insertText',{text});}
+async function sendText(text){await typeText(input,text);await until(()=>visible(send+':enabled'),'send_enabled');await click(send);}
+async function focus(id){const sel=row(id)+' .pj-sess-primary';if(!await visible(sel)){const item=(await api()).items.find(x=>x.conversationId===id);const collapsed=await read(`(()=>{const p=[...document.querySelectorAll('.project')].find(e=>e.dataset.projectPath===${JSON.stringify(item.workspace.cwd)});return p?.querySelector('.pj-select[aria-expanded="false"]')!=null;})()`);if(collapsed)await clickProject(item.workspace.cwd,'.pj-select[aria-expanded="false"]');}await until(()=>visible(sel),'sidebar_row');await click(sel);await until(()=>read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}`),'selected');}
+async function ready(id,old){let item;await until(async()=>{item=(await api()).items.find(x=>x.conversationId===id);return item?.lifecycle==='ready'&&!!item.owner?.sessionId&&(!old||item.owner.runtimeId!==old.runtimeId);},'owner_ready',120000);return item.owner;}
+async function state(owner){return api({action:'read',owner,command:{type:'get_state'}});}
+async function newOrdinary(cwd){const before=new Set((await api()).items.map(x=>x.conversationId));if(cwd)await clickProject(cwd,'.pj-header-action');else await click('#navNew');let item;await until(async()=>{if(await visible('#confirmLayer:not([hidden])'))throw Error('unexpected_quota_confirmation');item=(await api()).items.find(x=>!before.has(x.conversationId)&&x.kind==='project');return !!item;},'new_session');await focus(item.conversationId);return item;}
+async function menu(id,label){stage='menu-click-'+label;await click(row(id)+' .pj-sess-menu-trigger');let s;stage='menu-find-'+label;await until(async()=>{s=await read(`(()=>{const m=document.querySelector('#actionMenu[role="menu"]');if(!m?.getClientRects().length)return null;const i=[...m.querySelectorAll('button')].findIndex(b=>b.querySelector('.action-menu-label')?.textContent===${JSON.stringify(label)}&&!b.disabled);return i<0?null:'#actionMenu button:nth-of-type('+(i+1)+')';})()`);return !!s;},'menu_item');stage='menu-select-'+label;await click(s);}
+async function shot(name,w=1320,h=820,theme='dark'){
+ win.setContentSize(w,h);await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`);await sleep(200);
+ const metrics=await read(`({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,theme:document.documentElement.dataset.theme,scrollWidth:document.documentElement.scrollWidth})`),file=path.join(out,name+'.png');
+ fs.writeFileSync(file,(await win.webContents.capturePage()).toPNG());report.shots.push({file,metrics});check(metrics.scrollWidth<=metrics.width+1,name+' no horizontal page overflow',metrics);save();
+}
+/* 计数器而非事件数组：十分钟浸泡的 chunk 量级会溢出内存与报告体积。
+ * __unifiedCounts[conversationId] = message_update 帧数（流式判据）。 */
+async function observer(){await read(`(()=>{window.__unifiedCounts={};window.__unifiedOnline=false;window.__unifiedStream=new EventSource('/api/events');__unifiedStream.onopen=()=>{__unifiedOnline=true;};__unifiedStream.onmessage=m=>{let f;try{f=JSON.parse(m.data);}catch{return;}if(f.type!=='runtime_event')return;const id=f.owner?.conversationId;if(!id)return;const c=__unifiedCounts[id]||{chunks:0,agentEnd:0,agentStart:0};if(f.event?.type==='message_update')c.chunks++;else if(f.event?.type==='agent_end')c.agentEnd++;else if(f.event?.type==='agent_start')c.agentStart++;__unifiedCounts[id]=c;};})()`);await until(()=>read('window.__unifiedOnline===true'),'observer_open');}
+async function counts(){return read('window.__unifiedCounts||{}');}
+async function appReady(){
+ stage='production-app-ready';await until(async()=>{try{return (await api()).ok&&await visible('#navNew')&&await visible(input);}catch{return false;}},'production_app_ready');
+ const status=await api(null,'/api/status'),snapshot=await api();report.facts.initial={bridgeState:status.bridgeState,hasProject:status.hasProject,piRunning:status.piRunning,totalCount:snapshot.totalCount,liveCount:snapshot.liveCount};
+ requireCheck(await read('window.piGuiDesktop?.isDesktop===true'),'production preload is active');
+ requireCheck(snapshot.ok&&snapshot.items.every(x=>x.kind==='project'),'production ordinary runtime API responds');
+ const prefs=win.webContents.getLastWebPreferences();
+ requireCheck(prefs.contextIsolation&&!prefs.nodeIntegration&&prefs.sandbox,'packaged normal sandbox is active',{contextIsolation:prefs.contextIsolation,nodeIntegration:prefs.nodeIntegration,sandbox:prefs.sandbox});
+}
+async function awaitSelected(){return read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId`);}
+async function hasOutput(text){return read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes(${JSON.stringify(text)})===true`);}
+async function ordinary(id){return (await api()).items.find(x=>x.conversationId===id);}
+/* JSONL 总量只作输出规模证据（pi 按完成的条目追加，不按 chunk）。 */
+function jsonlBytes(){
+ const base=path.join(world,'agent','sessions');let total=0;
+ if(!fs.existsSync(base))return 0;
+ for(const dir of fs.readdirSync(base)){
+  let names=[];try{names=fs.readdirSync(path.join(base,dir));}catch{continue;}
+  for(const name of names)if(name.endsWith('.jsonl')){try{total+=fs.statSync(path.join(base,dir,name)).size;}catch{}}
+ }
+ return total;
+}
+/* 冒烟（UNIFIED_REAL_SHORT=1）用 1500 词让首轮在一两分钟内写完，验证
+ * keep-alive 续写机制；正式浸泡用 6000 词减少轮次与上下文重读成本。 */
+const words=process.env.UNIFIED_REAL_SHORT==='1'?'1500':'6000';
+const promptFor=label=>'Write an extremely detailed construction manual for building a backyard treehouse, at least '+words+' words, with numbered chapters, concrete measurements, tool lists and safety notes. This is document '+label+' of a series. The first line of the manual must be exactly "TREEHOUSE MANUAL '+label+'". When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
+const continueFor=label=>'Continue the manual exactly where you stopped, in the same style. Do not repeat earlier chapters. When the manual is fully complete, make the final line exactly "REAL_EOT_'+label+'".';
+async function exercise(){
+ await appReady();stage='seven-live-sessions';const sessions={};
+ for(const [i,label] of [...'ABCDEFG'].entries()){
+  const item=await newOrdinary(i===0?null:projects[i%2]);
+  sessions[label]={...item,label,owner:null,reprompts:0};
+  await sendText(promptFor(label));
+  const owner=await ready(item.conversationId);
+  sessions[label].owner=owner;
+ }
+ const all=Object.values(sessions),snap=await api();
+ requireCheck(all.length===7&&new Set(all.map(x=>x.owner.runtimeId)).size===7&&new Set(all.map(x=>x.owner.sessionId)).size===7,'seven independent ordinary runtime and native session identities');
+ requireCheck(snap.liveCount===7,'seven real-model Pi streams overlap without quota confirmation',{liveCount:snap.liveCount,totalCount:snap.totalCount});
+ requireCheck(all.every((x,i)=>path.resolve(x.workspace.cwd).toLowerCase()===path.resolve(projects[i%2]).toLowerCase()),'global and per-project create entries preserve their own project cwd');
+ const selections=await Promise.all(all.map(async entry=>(await state(entry.owner)).data));
+ requireCheck(selections.every(v=>v?.model?.provider==='magpie'&&v?.model?.id==='devin/swe-2-1'),'every session runs the authorized real model',selections.map(v=>({provider:v?.model?.provider,id:v?.model?.id})));
+ requireCheck(selections.every((v,i)=>i%2===0?v?.thinkingLevel==='low':v?.thinkingLevel==='medium'),'project preferences apply distinct thinking levels per project',selections.map(v=>v?.thinkingLevel));
+ report.facts.seven=all.map(x=>({conversationId:x.conversationId,label:x.label,workspace:x.workspace.cwd,owner:x.owner}));
+ stage='soak-ten-minutes';
+ /* 十分钟纯净并行：只采样与切换，不做停止/重启。样本判定「流式中」= 该会话
+  * 的 message_update 计数在窗口内增长；每窗口必须 ≥5 条在流。完成的会话由
+  * keep-alive 续写（上限 4 次/会话）维持并行度。 */
+ const started=Date.now(),samples=[];report.facts.soak=samples;
+ let chunkRef={},switchDone=false;
+ const initial=await counts();for(const s of all)chunkRef[s.label]=initial[s.conversationId]?.chunks||0;
+ while(Date.now()-started<soakMs&&!expired){
+  await sleep(Math.min(45000,Math.max(1000,soakMs-(Date.now()-started))));
+  const now=Date.now();let active=0,errored=0;const per={};
+  const current=await counts();
+  for(const s of all){
+   const chunks=current[s.conversationId]?.chunks||0,grew=chunks>chunkRef[s.label];chunkRef[s.label]=chunks;
+   const item=await ordinary(s.conversationId);
+   const running=item?.activity==='running';
+   if(grew)active++;per[s.label]={chunks,grew,running,activity:item?.activity};
+   if(!running&&!grew&&item){
+    if(item.lifecycle==='error'){errored++;per[s.label].error=item.error;}
+    else if(s.reprompts<4&&now-started<soakMs-90000){
+     try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;per[s.label].reprompted=true;}catch(e){per[s.label].repromptError=e.message;}
+    }
+   }
+  }
+  const page=await read('({errors:window.__unifiedErrors.length,rows:document.querySelectorAll(".pj-sess[data-conversation-id]").length})');
+  samples.push({ms:now-started,active,errored,rows:page.rows,errors:page.errors,privateKb:app.getAppMetrics().reduce((sum,entry)=>sum+(entry.memory?.privateBytes||0),0),per});
+  save();console.log('soak sample active='+active+' t='+Math.round((now-started)/1000)+'s');
+  if(!switchDone&&now-started>120000){
+   switchDone=true;stage='soak-switching-consistency';let ok=0;
+   for(const label of 'AGBECFD'){
+    const s=sessions[label];
+    const good=await (async()=>{await focus(s.conversationId);const end=Date.now()+10000;let fact;while(Date.now()<end){fact=await read(`(()=>{const root=document.querySelector('#runtimeView .runtime-conversation');const r=document.querySelector(${JSON.stringify(row(s.conversationId))});return {selected:root?.dataset.conversationId,rowSelected:r?.classList.contains('on'),title:document.querySelector('#title')?.textContent,rowTitle:r?.querySelector('.pj-sess-title')?.textContent,outLen:document.querySelector('#runtimeView .rtc-output')?.textContent.length||0};})()`);if(fact.selected===s.conversationId&&fact.rowSelected&&fact.title===fact.rowTitle&&fact.outLen>200)return true;await sleep(100);}return false;})();
+    if(good)ok++;
+   }
+   requireCheck(ok===7,'seven cross-project switches during live parallel streaming keep identity consistent',{consistent:ok});
+   stage='soak-ten-minutes';
+  }
+ }
+ requireCheck(samples.length>=Math.max(2,Math.floor(soakMs/60000)),'soak collected enough samples for its duration',{samples:samples.length});
+ requireCheck(samples.every(s=>s.active>=5),'at least five sessions stream concurrently in every soak sample',{min:Math.min(...samples.map(s=>s.active)),series:samples.map(s=>s.active)});
+ requireCheck(samples.every(s=>s.errors===0),'no renderer errors during the entire soak');
+ requireCheck(samples.every(s=>s.errored===0),'no session entered error lifecycle during the soak',{errored:samples.filter(s=>s.errored).length});
+ const firstKb=samples[0].privateKb,lastKb=samples[samples.length-1].privateKb;
+ report.facts.memory={startKb:firstKb,endKb:lastKb,growthKb:lastKb-firstKb};
+ check(lastKb-firstKb<1048576,'renderer and pi memory growth stays under 1 GiB across the soak',{growthKb:lastKb-firstKb});
+ const totalChunks=Object.values(chunkRef).reduce((a,b)=>a+b,0),totalBytes=jsonlBytes();
+ report.facts.streaming={totalChunks,jsonlBytes:totalBytes,perSessionChunks:{...chunkRef}};
+ requireCheck(totalChunks>2000&&totalBytes>100000,'real model streamed substantial output across seven sessions',{totalChunks,totalBytes});
+ const dupRows=await read(`[...document.querySelectorAll('.pj-sess[data-conversation-id]')].map(e=>e.dataset.conversationId).filter((x,i,a)=>a.indexOf(x)!==i).length`);
+ requireCheck(dupRows===0,'no duplicate sidebar rows after ten parallel minutes');
+ requireCheck(await read(`!document.querySelector('#runtimeSessionsPanel:not([hidden]),.runtime-manager:not([hidden]),.runtime-waiting:not([hidden])')`),'no legacy manager or waiting panel surfaces');
+ await shot('real-model-parallel-soak-end');
+ /* ---- 并行中的隔离矩阵。先把浸泡中写完的会话补一发续写，确保停止/重启的
+  * 对象与对照组都是真实在流 —— 矩阵断言的是隔离性，不是模型的写作耐力。 ---- */
+ stage='reprime-for-matrix';
+ for(const s of all){
+  const item=await ordinary(s.conversationId);
+  if(item?.owner&&item.activity!=='running'&&s.reprompts<6){
+   try{await focus(s.conversationId);await sendText(continueFor(s.label));s.reprompts++;}catch{}
+  }
+ }
+ await sleep(15000);
+ stage='stop-isolation';await focus(sessions.A.conversationId);
+ const refBeforeStop=await counts();
+ const aStopRef=refBeforeStop[sessions.A.conversationId]?.chunks||0;
+ const peerRef={};for(const l of ['C','E','G'])peerRef[l]=refBeforeStop[sessions[l].conversationId]?.chunks||0;
+ await click('#runtimeView .rtc-stop');
+ await until(async()=>{const x=await ordinary(sessions.A.conversationId);return x?.activity==='idle';},'A_idle',60000);
+ await sleep(5000);
+ const afterStop=await counts();
+ check((afterStop[sessions.A.conversationId]?.chunks||0)<=aStopRef+2,'stopping A halts its chunk stream within seconds',{delta:(afterStop[sessions.A.conversationId]?.chunks||0)-aStopRef});
+ const peersAdvanced=['C','E','G'].filter(l=>(afterStop[sessions[l].conversationId]?.chunks||0)>peerRef[l]);
+ requireCheck(peersAdvanced.length>=2&&((await ordinary(sessions.B.conversationId)).owner.runtimeId===sessions.B.owner.runtimeId),'Stop A leaves peer streams advancing and B owner unchanged',{peersAdvanced});
+ stage='restart-isolation';await focus(sessions.B.conversationId);
+ await menu(sessions.B.conversationId,'重启会话');
+ const ownerB=await ready(sessions.B.conversationId,sessions.B.owner);
+ requireCheck(ownerB.sessionId===sessions.B.owner.sessionId&&ownerB.runtimeId!==sessions.B.owner.runtimeId,'Restart B rotates only B runtime while retaining its native identity');
+ requireCheck((await ordinary(sessions.A.conversationId)).owner.runtimeId===sessions.A.owner.runtimeId,'Restart B leaves A owner unchanged');
+ const stale=await api({action:'events',owner:sessions.B.owner,cursor:0});
+ requireCheck(!stale.ok&&stale.code==='stale_runtime','retired B owner cannot read replacement runtime events',{ok:stale.ok,code:stale.code});
+ sessions.B.owner=ownerB;
+ stage='planner-scoped-ui';
+ await focus(sessions.E.conversationId);
+ if(!await visible('#navPlanner'))await click('#navGlobalMore');
+ await click('#navPlanner');
+ await clickText('.planner button','新建空计划');
+ const plannerHeader=id=>({'X-Pi-Gui-Planner-Conversation':id});
+ let plan;
+ await until(async()=>{const scoped=await api(null,'/api/plans',plannerHeader(sessions.E.conversationId));plan=scoped.plans?.find(row=>row.title==='手工计划');return !!plan;},'project_E_plan_is_stored');
+ const unrelated=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.C.conversationId));
+ const detail=await api(null,'/api/plans/'+plan.id,plannerHeader(sessions.E.conversationId));
+ requireCheck(detail.ok&&!unrelated.ok,'Planner creation and lookup stay scoped to selected E during real-model parallelism');
+ stage='post-matrix-state';
+ const finalSnap=await api();
+ const runningPeers=finalSnap.items.filter(x=>x.owner&&x.activity==='running').length;
+ report.facts.postMatrix={runningPeers,liveCount:finalSnap.liveCount};
+ check(runningPeers>=3,'peer sessions keep streaming through the isolation matrix',{runningPeers});
+ await shot('real-model-post-matrix');
+ await focus(sessions.D.conversationId);
+ await typeText(input,'RECOVERY_DRAFT_独立恢复');
+ /* P2 附件草稿恢复：给 D 上传一个真实图片附件但不发送。上传完成时客户端
+  * 已把元数据持久化进 localStorage；recovery 阶段（真实冷启动后的另一个
+  * 应用进程）必须按 serverId 从服务端 rehydrate 把附件摆回托盘。 */
+ const pngFile=path.join(world,'recovery-attachment.png');
+ fs.writeFileSync(pngFile,Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==','base64'));
+ const point=await read('(()=>{const r=document.querySelector("#runtimeView .rtc-composer").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()');
+ const dragData={items:[],files:[pngFile],dragOperationsMask:1};
+ for(const type of ['dragEnter','dragOver','drop'])await win.webContents.debugger.sendCommand('Input.dispatchDragEvent',{type,...point,data:dragData});
+ await until(()=>visible('#runtimeView .rtc-attachment-tray .att-media:not(.loading):not(.err)'),'recovery_attachment_uploaded',30000);
+ requireCheck(await read(`document.querySelector('#runtimeView .rtc-attachment-tray')?.textContent.includes('recovery-attachment.png')===true`),'recovery attachment uploaded and visible in tray before restart');
+ report.facts.recoveryAttachment={uploaded:true};
+ fs.writeFileSync(path.join(world,'exercise-state.json'),JSON.stringify({sessions,recovery:sessions.D.conversationId}));
+ report.facts.recoveryTarget=sessions.D.conversationId;
+}
+async function recovery(){
+ await appReady();stage='restart-dormant-history';
+ const saved=JSON.parse(fs.readFileSync(path.join(world,'exercise-state.json'))),id=saved.recovery;
+ await until(async()=>(await api()).items.some(x=>x.conversationId===id),'restored_registry');
+ const snap=await api();
+ requireCheck(snap.liveCount===0&&snap.items.filter(x=>x.kind==='project').every(x=>!x.owner),'app restart restores ordinary records dormant without automatically starting writers');
+ await focus(id);
+ await until(()=>read(`(document.querySelector('#runtimeView .rtc-output')?.textContent.length||0)>2000`),'automatic_history_on_select',60000);
+ requireCheck(await hasOutput('TREEHOUSE MANUAL D'),'dormant session renders the real-model manual history before resume');
+ const draft=await read(`document.querySelector(${JSON.stringify(input)}).value`);
+ requireCheck(draft==='RECOVERY_DRAFT_独立恢复','per-session draft survives app restart',{matches:draft==='RECOVERY_DRAFT_独立恢复'});
+ /* P2：重启前的已上传附件按 serverId 从服务端恢复。恢复是异步的（rehydrate
+  * 请求 + 图片字节重取），所以用 until 而不是一次读。持久元数据与托盘必须
+  * 一致；降级提示不得出现（服务端文件未被清理）。随后移除附件再发恢复验证
+  * 的纯文本轮 —— 发送路径的端到端语义由 synthetic 验收的图片轮覆盖，这里
+  * 避免真实模型多模态成本。 */
+ let restored=false;
+ try{await until(async()=>{restored=await read(`[...document.querySelectorAll('#runtimeView .rtc-attachment-tray .att')].some(el=>el.textContent.includes('recovery-attachment.png')&&!el.classList.contains('loading')&&!el.classList.contains('err'))`);return restored;},'attachment_rehydrated',30000);}catch{}
+ requireCheck(restored,'uploaded attachment draft restores into the tray after cold restart');
+ requireCheck(await read(`!document.querySelector('#runtimeView .rtc-notice')?.textContent.includes('无法恢复')`),'attachment restore reports no degradation when server bytes exist');
+ report.facts.recoveryAttachment={...(report.facts.recoveryAttachment||{}),restored};
+ await click('#runtimeView .rtc-attachment-tray .att-x');
+ await until(async()=>await read(`document.querySelectorAll('#runtimeView .rtc-attachment-tray .att').length===0`),'attachment_removed');
+ stage='dormant-first-send';
+ await sendText('Reply with exactly this token and nothing else: RECOVERY_DONE');
+ const owner=await ready(id);
+ await until(()=>hasOutput('RECOVERY_DONE'),'resumed_turn',180000);
+ requireCheck(owner.sessionId===saved.sessions.D.owner.sessionId&&owner.runtimeId!==saved.sessions.D.owner.runtimeId,'first dormant send resumes same native session with a new runtime identity');
+ requireCheck((await api()).items.filter(x=>x.owner?.sessionId===owner.sessionId).length===1,'first dormant send creates exactly one writer owner');
+ const resumedState=await state(owner);
+ requireCheck(resumedState.data?.model?.provider==='magpie'&&resumedState.data?.model?.id==='devin/swe-2-1','resumed session still runs the authorized real model');
+ await shot('real-model-recovery-history-and-live');
+}
+async function main(){
+ const deadline=setTimeout(()=>{expired=true;report.failure={stage,code:'total_deadline'};save();},(phase==='exercise'?1500000:780000));deadline.unref();let failed=false;
+ try{
+  await app.whenReady();await until(()=>{win=BrowserWindow.getAllWindows().find(w=>w.webContents.getURL().startsWith('http://127.0.0.1:'));return !!win;},'production_window');
+  if(win.webContents.isLoading())await new Promise(r=>win.webContents.once('did-finish-load',r));win.show();win.focus();win.webContents.debugger.attach('1.3');
+  win.webContents.session.webRequest.onBeforeRequest((d,done)=>{let ok=false;try{const u=new URL(d.url);ok=['127.0.0.1','localhost','[::1]'].includes(u.hostname)||['devtools:','data:','blob:','file:'].includes(u.protocol);}catch{}done({cancel:!ok});});
+  await observer();await read(`(()=>{window.__unifiedErrors=[];const pack=e=>({name:e?.name||'unknown',frames:String(e?.stack||'').split('\\n').filter(x=>/^\\s+at /.test(x)).slice(0,8)});window.addEventListener('error',e=>window.__unifiedErrors.push(pack(e.error)));window.addEventListener('unhandledrejection',e=>window.__unifiedErrors.push(pack(e.reason)));})()`);win.webContents.on('console-message',(_e,m)=>{if(m.level>=2)report.consoleErrors=(report.consoleErrors||[]).concat({level:m.level,line:m.lineNumber,source:m.sourceId});});report.electron=process.versions.electron;
+  if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else throw Error('unknown_phase');
+ }catch(e){failed=true;report.failure={stage,code:e.message,name:e.name};check(false,'runner completed '+stage,report.failure);try{report.facts.failureDOM=await read(`({title:document.querySelector('#title')?.textContent,selected:document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId,body:document.body.innerText.slice(0,3500),errors:window.__unifiedErrors||[]})`);await shot('failure-'+phase);}catch{}}
+ finally{
+  clearTimeout(deadline);
+  fs.writeFileSync(path.join(world,phase+'-cleanup-ready'),'yes');let observed=false;try{await until(()=>fs.existsSync(path.join(world,phase+'-observed')),'process_observation',30000);observed=true;}catch{}
+  check(observed,'parent observed the live process identities before cleanup');
+  let clean=false;try{for(const item of (await api()).items||[])if(item.owner){const r=await api({action:'close',owner:item.owner});if(!r.ok)throw Error('close_rejected');}clean=!(await api()).items.some(x=>x.owner);}catch{}
+  check(clean,'cleanup closes every owned runtime through production API');report.failed=report.checks.filter(x=>!x.pass).length;report.passed=report.checks.length-report.failed;report.completed=!failed&&!report.failed;report.endedAt=new Date().toISOString();save();
+  console.log('Unified real-model phase '+phase+': '+report.passed+'/'+report.checks.length+'; failed='+report.failed);process.exitCode=report.completed?0:1;app.quit();setTimeout(()=>app.exit(process.exitCode||0),10000).unref();
+ }
+}
+main();

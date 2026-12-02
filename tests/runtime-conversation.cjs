@@ -12,6 +12,9 @@ const { JSDOM } = require('jsdom');
   const dom = new JSDOM(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8')
     + '<div id="host"></div>', { url: 'http://127.0.0.1/', runScripts: 'outside-only' });
   global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
+  /* 浏览器模块直接 import 进 Node 时，裸 `CustomEvent` 解析到 Node 原生类，
+   * jsdom 的 dispatchEvent 拒收 —— 统一成页面 realm 的事件构造器。 */
+  global.CustomEvent = dom.window.CustomEvent;
 
   const ownedViews = new Set();
   const { stopThinkingDotsCycle } = await import('../public/thinking-dots.js');
@@ -1271,6 +1274,93 @@ const { JSDOM } = require('jsdom');
     ok('A到B再返回B的明确导航也能重试并呈现B历史',reads.get(retryB)===2&&output().textContent.includes('Recovered history '+retryB)&&!output().textContent.includes(retryA));
     ok('所有历史失败恢复都不发送prompt或resume',!mutations.some(body=>body.action==='resume'||body.action==='command'));
     retryView.dispose();
+  }
+
+  /* ---- P2：附件草稿冷启动恢复。元数据在 localStorage，正文/字节按 serverId
+   * 走服务端 rehydrate（同一条会话守卫）；失败逐条如实降级。 ---- */
+  {
+    const { TINY_PNG_BASE64 } = require('./fixtures/attachment-files.cjs');
+    const pngDataUrl = 'data:image/png;base64,' + TINY_PNG_BASE64;
+    const hex = 'a1b2c3d4e5f60718293a4b5c';
+    const attachKey = target => 'pi-gui.attach-draft.v1:runtime:pi-gui.draft.v1:runtime:project:ws-' + target + ':epoch:' + target + ':s-' + target;
+    const persist = (target, serverIds) => localStorage.setItem(attachKey(target),
+      JSON.stringify({ v: 1, items: serverIds.map(serverId => ({ serverId, name: serverId.slice(25), size: 10, mimeType: '', kind: 'binary' })) }));
+    const dormant = target => ({ conversationId: target, nativeSessionId: 's-' + target, workspace: workspace(target),
+      owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 });
+    const rehydrateCalls = [];
+    let rehydrateResponse = () => ({ ok: true, results: [] });
+    global.fetch = async (url, opts = {}) => ({ json: async () => {
+      const u = String(url);
+      if (u.includes('/api/upload/rehydrate')) {
+        const body = JSON.parse(opts.body);
+        rehydrateCalls.push({ items: body.items, scope: JSON.parse(opts.headers['X-Pi-Gui-Upload-Conversation']), legacyOwner: opts.headers['X-Pi-Gui-Owner'] });
+        return rehydrateResponse();
+      }
+      if (!opts.body) {
+        const target = new URL(u, 'http://fixture.invalid').searchParams.get('conversationId');
+        return { ok: true, sessionId: 's-' + target, locator: locator(target), messages: [{ role: 'user', text: '历史 ' + target }], truncated: false };
+      }
+      return { ok: true };
+    } });
+    const settle = async () => { for (let i = 0; i < 14; i++) await new Promise(r => setImmediate(r)); };
+    const tray = () => host.querySelector('.rtc-attachment-tray');
+    const notice = () => host.querySelector('.rtc-notice').textContent;
+    seedRuntimeSnapshot({ backendInstance: 'backend-p2', items: [dormant('RA'), dormant('RB'), dormant('RC'), dormant('RD')] });
+    const p2View = createRuntimeConversation({ host });
+
+    persist('RA', [hex + '_图纸.png', hex + '_说明.md']);
+    rehydrateResponse = () => ({ ok: true, results: [
+      { ok: true, serverId: hex + '_图纸.png', name: '图纸.png', size: 67, kind: 'image', dataUrl: pngDataUrl, path: 'C:/server/.uploads/x' },
+      { ok: true, serverId: hex + '_说明.md', name: '说明.md', size: 20, kind: 'text', text: '# 正文', chars: 4, truncated: false, path: 'C:/server/.uploads/y' },
+    ] });
+    p2View.show('RA'); await settle();
+    ok('P2 冷启动后已上传附件按 serverId 恢复进托盘', tray().querySelectorAll('.att').length === 2);
+    ok('P2 恢复请求携带全部 serverId', rehydrateCalls.length === 1 && rehydrateCalls[0].items.length === 2
+      && rehydrateCalls[0].items.every(item => typeof item.serverId === 'string'));
+    ok('P2 恢复走会话守卫而非 Classic owner 身份', rehydrateCalls[0].scope.conversationId === 'RA'
+      && rehydrateCalls[0].scope.workspaceId === 'ws-RA' && rehydrateCalls[0].scope.workspaceEpoch === 'epoch'
+      && rehydrateCalls[0].legacyOwner === undefined);
+    ok('P2 恢复的图片带 dataUrl 预览且类型正确', Boolean(tray().querySelector('[data-file-type="image"] .att-preview, [data-file-type="image"]')));
+    ok('P2 恢复完整时无降级提示', !notice().includes('无法恢复'));
+
+    persist('RB', [hex + '_存在.md', hex + '_已清理.md']);
+    rehydrateResponse = () => ({ ok: true, results: [
+      { ok: true, serverId: hex + '_存在.md', name: '存在.md', size: 9, kind: 'text', text: '在', chars: 1, truncated: false, path: 'C:/server/.uploads/z' },
+      { ok: false, serverId: hex + '_已清理.md', code: 'upload_unavailable' },
+    ] });
+    p2View.show('RB'); await settle();
+    ok('P2 部分恢复时只摆回服务端确认的条目', tray().querySelectorAll('.att').length === 1);
+    ok('P2 部分失败如实计数降级提示', notice().includes('1 个附件无法恢复'));
+
+    persist('RC', [hex + '_全丢.md']);
+    rehydrateResponse = () => ({ ok: true, results: [{ ok: false, serverId: hex + '_全丢.md', code: 'upload_unavailable' }] });
+    p2View.show('RC'); await settle();
+    ok('P2 全部失败时托盘为空且明确提示重新添加', tray().querySelectorAll('.att').length === 0 && notice().includes('已无法恢复'));
+
+    const beforeRD = rehydrateCalls.length;
+    p2View.show('RD'); await settle();
+    ok('P2 无持久元数据的会话完全不发起恢复请求', rehydrateCalls.length === beforeRD);
+
+    /* 网络层失败（根本没问到服务端）不烧掉恢复机会：下次选择同一会话会重试。
+     * 用独立会话 RE，第一次 fetch 抛错，第二次放行。 */
+    seedRuntimeSnapshot({ backendInstance: 'backend-p2', items: [dormant('RA'), dormant('RB'), dormant('RC'), dormant('RD'), dormant('RE')] });
+    persist('RE', [hex + '_重试.md']);
+    let reCalls = 0;
+    const baseRehydrate = rehydrateResponse;
+    rehydrateResponse = () => { reCalls++; return { ok: true, results: [{ ok: true, serverId: hex + '_重试.md', name: '重试.md', size: 5, kind: 'text', text: '回', chars: 1, truncated: false, path: 'C:/server/.uploads/w' }] }; };
+    const realFetch = global.fetch;
+    let failOnce = true;
+    global.fetch = async (url, opts = {}) => {
+      if (String(url).includes('/api/upload/rehydrate') && failOnce) { failOnce = false; throw new Error('socket hang up'); }
+      return realFetch(url, opts);
+    };
+    p2View.show('RE'); await settle();
+    ok('P2 网络失败首次不恢复也不误报', tray().querySelectorAll('.att').length === 0 && !notice().includes('已无法恢复'));
+    p2View.show('RA'); p2View.show('RE'); await settle();
+    ok('P2 网络恢复后重新选择会话完成恢复', reCalls >= 1 && tray().querySelectorAll('.att').length === 1 && tray().textContent.includes('重试.md'));
+    rehydrateResponse = baseRehydrate;
+    p2View.dispose();
+    for (const target of ['RA', 'RB', 'RC', 'RD', 'RE']) localStorage.removeItem(attachKey(target));
   }
 
   console.log(`Runtime conversation: ${checks}/${checks}`);

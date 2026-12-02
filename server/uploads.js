@@ -114,5 +114,64 @@ export function createUploads({ dataDir }) {
       .catch((err) => json(res, 400, { ok: false, error: String(err.message) }));
   }
 
-  return { handle, uploadDir: UPLOAD_DIR, safeName };
+  /* P2 附件草稿恢复：已上传附件的**服务端重取**。上传时文件已落盘并经过同一
+   * 会话守卫；重启后前端只持有元数据（serverId），正文/图片字节从这里按同一
+   * 授权重取 —— 不把附件字节塞进 localStorage（它有配额，也不是凭据级存储）。
+   *
+   * 安全边界与上传一致：scope 由 createUploadConversationGuard 证明；
+   * serverId 只能选 .uploads 内部本进程写出的文件名（safeName + 无分隔符），
+   * 不能穿越到任意路径。展示名从文件名后缀取回，客户端给的 name 仅用于显示。 */
+  const IMAGE_INLINE_BYTES = 8 * 1024 * 1024;
+
+  async function rehydrate(req, res, url, { current = null } = {}) {
+    let body;
+    try { body = JSON.parse(await readRawBody(req, 1024 * 1024)); } catch { return json(res, 400, { ok: false, error: '请求格式不正确' }); }
+    const items = Array.isArray(body?.items) ? body.items.slice(0, 8) : null;
+    if (!items || !items.length || items.some(item => typeof item?.serverId !== 'string'
+      || !/^[0-9a-f]{24}_[^\\/]{1,140}$/.test(item.serverId))) {
+      return json(res, 400, { ok: false, error: '附件标识不正确' });
+    }
+    const authorized = async () => {
+      if (!current) return true;
+      try { return await current() === true; } catch { return false; }
+    };
+    if (!await authorized()) return json(res, 409, { ok: false, code: 'stale_workspace', error: '附件所属会话已变化，请重新添加。' });
+    const results = [];
+    for (const item of items) {
+      const filePath = path.join(UPLOAD_DIR, item.serverId);
+      const entry = { serverId: item.serverId, ok: false };
+      try {
+        if (path.dirname(filePath) !== UPLOAD_DIR || !fs.existsSync(filePath)) { entry.code = 'upload_unavailable'; results.push(entry); continue; }
+        const name = safeName(item.serverId.slice(25));
+        const result = await extract(filePath, name);
+        const payload = {
+          ok: true, id: item.serverId, name,
+          size: fs.statSync(filePath).size,
+          path: filePath, kind: result.kind,
+          pages: result.pages ?? null, note: result.note || '',
+        };
+        if (result.kind === 'text') {
+          const { text, truncated } = clampInline(result.text);
+          payload.chars = result.text.length;
+          payload.truncated = truncated;
+          payload.text = text;
+          payload.preview = result.text.slice(0, 160).replace(/\s+/g, ' ');
+        } else if (result.kind === 'image' && payload.size <= IMAGE_INLINE_BYTES) {
+          /* 图片需要恢复成原生 ImageContent 才能保持「已作为图像提供」的语义。
+           * 字节本就由本进程在授权后写出，按扩展名白名单回 MIME。 */
+          const mimeByExt = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp', '.bmp': 'image/bmp' };
+          const mime = mimeByExt[path.extname(name).toLowerCase()];
+          if (mime) payload.dataUrl = `data:${mime};base64,` + fs.readFileSync(filePath).toString('base64');
+        }
+        Object.assign(entry, payload);
+      } catch (err) {
+        entry.code = 'rehydrate_failed';
+        entry.error = String(err?.message || err);
+      }
+      results.push(entry);
+    }
+    return json(res, 200, { ok: true, results });
+  }
+
+  return { handle, rehydrate, uploadDir: UPLOAD_DIR, safeName };
 }

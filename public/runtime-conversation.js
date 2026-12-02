@@ -44,7 +44,7 @@ import { createSubagentTasks } from './subagent-tasks.js';
  * 工具原始 args/result、环境变量与凭据不进入历史。旧响应没有 `execution` 时
  * 退回原来的「只含正文」路径，状态行如实说明缺了什么。
  */
-import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover, uploadFile } from './api.js';
+import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover, uploadFile, rehydrateUploads } from './api.js';
 import { attachmentImages, buildMessage, discardAttachment, intakeAttachments, releaseAttachment } from './attachments.js';
 import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js';
 import { prepareAttachmentPreview } from './attachment-preview.js';
@@ -97,6 +97,11 @@ import {
   createRuntimeDraftCoordinator,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
+import {
+  saveAttachmentDraft,
+  readAttachmentDraft,
+  attachmentFromRehydrated,
+} from './runtime-attachment-draft.js';
 
 const VIZ_BLOCK_RE = /(?:^|\n)```pi-gui-viz\r?\n([\s\S]*?)\r?\n```(?=\n|$)/g;
 
@@ -278,10 +283,12 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
-  if (channel) models = null;
+  // Restricted children never arm model failover: their execution profile owns
+  // a fixed task selection, and failover must never rewrite it.
+  if (channel) { models = null; fallback = null; }
   const channelCurrent = () => !channel || channel.isCurrent() === true;
   const channelState = () => channel?.getState() || {};
   const scrollTops = new Map();       // conversationId -> display bookmark (ID + offset)
@@ -572,13 +579,73 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   };
   let attachmentPageActive = true, attachmentPageEpoch = 0;
   const ownsUpload = (target, scope) => alive && attachmentPageActive && same(scope, uploadScope(target));
+  /* P2：附件草稿的元数据跟随每一次列表变化持久化。key 复用文本草稿的稳定
+   * locator —— 新会话没绑 native 身份前 key 是 null，本来就不可能有重启后
+   * 还能对上的身份，与文本草稿的边界完全一致。 */
+  function persistAttachmentDraft(target, view) {
+    const r = store.get(target);
+    if (!r) return;
+    saveAttachmentDraft(runtimeDraftKey(extractStableLocator(r.item, r.owner)), view.attachments);
+  }
   function attachmentsChanged(target, view) {
     view.attachmentRevision++;
+    persistAttachmentDraft(target, view);
     if (alive && active && target === id) draw();
   }
   function discardDraftAttachments(view) {
     for (const a of [...view.attachments]) discardAttachment(view.attachments, a.id);
     view.attachmentRevision++;
+  }
+  /* P2：冷启动后恢复**已上传**附件草稿。正文/图片字节不从 localStorage 来 ——
+   * 按服务端上传时的同一会话守卫重新 rehydrate；服务端文件被清理的条目如实
+   * 计数降级，不假装附件还在。
+   * 时序纪律与文本草稿一致：每个 (会话, locator) 只尝试一次（locatorChanged
+   * 会重置 attachmentsRestored）；尝试期间用户动过列表（revision 变化）就
+   * 整体放弃，不覆盖用户现场。 */
+  function maybeRestoreAttachments(targetId) {
+    if (!targetId) return;
+    const view = viewOf(targetId);
+    if (view.attachmentsRestored) return;
+    if (view.attachments.length) { view.attachmentsRestored = true; return; }
+    const r = store.get(targetId);
+    if (!r) { view.attachmentsRestored = true; return; }
+    const key = runtimeDraftKey(extractStableLocator(r.item, r.owner));
+    const items = readAttachmentDraft(key);
+    if (!items.length) { view.attachmentsRestored = true; return; }
+    const scope = uploadScope(targetId);
+    if (!scope) return; // 身份暂不齐：不烧掉这次机会，下次 draw 再试
+    view.attachmentsRestored = true;
+    const revisionAtStart = view.attachmentRevision;
+    void rehydrateUploads(items.map(item => ({ serverId: item.serverId })), scope).then(result => {
+      if (!alive || view.attachmentRevision !== revisionAtStart) return;
+      if (result?.network === true) {
+        /* 根本没问到服务端（sendJSON 不抛异常，网络失败结构化返回）：服务端
+         * 既没确认也没否认任何附件 —— 不能写「已无法恢复」这种假话。静默留给
+         * 下次进入会话时的重试（draw 的 entered 分支会重新武装），而不是每次
+         * draw 都重发请求形成锤击。 */
+        return;
+      }
+      /* 409（stale_workspace）等服务端明确拒绝：作用域对不上就是恢复不了，
+       * 不属于可重试的传输故障，按正常失败走完降级流程。 */
+      const results = Array.isArray(result?.results) ? result.results : [];
+      const restored = [];
+      let failed = 0;
+      for (const entry of results) {
+        const attachment = attachmentFromRehydrated(entry);
+        if (attachment) restored.push(attachment); else failed++;
+      }
+      if (restored.length) {
+        view.uploadScope = scope;
+        view.attachments.push(...restored);
+        if (failed) view.notice = `有 ${failed} 个附件无法恢复，请重新添加。`;
+        attachmentsChanged(targetId, view);
+      } else {
+        /* 全部条目失败或服务端明确拒绝（409 stale_workspace 等）：如实告知，
+         * 不留一个空托盘假装没有附件存在过。 */
+        view.notice = '重启前的附件已无法恢复，请重新添加。';
+        if (alive && active && targetId === id) draw();
+      }
+    });
   }
   function addDraftFiles(files, target, scope) {
     if (!files?.length || !ownsUpload(target, scope)) return;
@@ -659,7 +726,27 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     window.addEventListener('pageshow', attachmentPageShow);
   }
   composerActions.append(stop, send); composerBar.append(modelRow, composerActions);
-  composer.append(input, composerBar, modelNotice, draftNotice, composerNote); root.append(composer);
+  /* P1 自动备用的按会话状态：与 Classic 的 fallbackStatus 同一个交互形状
+   * （details/summary + 转移明细），但数据源是逐会话协调器的快照。 */
+  const fallbackStatus = el('details', 'rtc-fallback fallback-status'); fallbackStatus.hidden = true;
+  composer.append(input, composerBar, modelNotice, fallbackStatus, draftNotice, composerNote); root.append(composer);
+  function drawFallbackStatus() {
+    if (!fallback) { fallbackStatus.hidden = true; fallbackStatus.replaceChildren(); return; }
+    const state = id ? fallback.snapshot(id) : null;
+    fallbackStatus.hidden = !state;
+    fallbackStatus.replaceChildren();
+    if (!state) return;
+    const summary = document.createElement('summary');
+    const labels = { running: '自动备用已启用，正在等待 Pi 结果', switching: '正在切换备用模型', completed: '请求已完成', stopped: '自动备用已停止', exhausted: '备用模型已耗尽', cancelled: '自动备用已取消' };
+    summary.textContent = labels[state.phase] || '自动备用';
+    fallbackStatus.appendChild(summary);
+    const results = { switching: '切换中', running: '生成中', failed: '失败', completed: '已完成', cancelled: '已取消', exhausted: '已耗尽', stopped: '已停止' };
+    for (const h of state.history) {
+      const row = document.createElement('div');
+      row.textContent = `${h.from.providerId}/${h.from.modelId} → ${h.to.providerId}/${h.to.modelId} · ${h.reason} · ${results[h.result] || '已结束'}${h.unconfirmed.length ? ' · 输入能力未确认' : ''}`;
+      fallbackStatus.appendChild(row);
+    }
+  }
   /* 只绑 .rtc-output。按钮放在 composer 内（绝对定位到它上方），因此不会
    * 挡住发送键，也不会因为输出区滚动而移动。 */
   /* 运行态回调必须和 draw 共用同一个判据。只靠 draw 里显式 setRunning 不够：
@@ -794,12 +881,33 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '当前模型不支持图片，请移除图片或切换模型。';
         return;
       }
-      const command = { type: 'prompt', message: buildMessage(text, attachments), ...(images.length ? { images } : {}) };
+      let command = { type: 'prompt', message: buildMessage(text, attachments), ...(images.length ? { images } : {}) };
+      /* P1 自动备用：发送前装配逐会话故障转移。装配内部会按会话守卫读项目
+       * 配置，可能改变命令（绑上客户端生成的 requestId）；装配失败一律返回
+       * null —— 这里继续走普通发送，用户输入绝不因备用配置问题丢失。
+       * await 之后 owner 可能已变化：重新证明后才发送（arm 内部也有判据，
+       * 但发送判据属于这里）。 */
+      if (fallback) {
+        try {
+          const armed = await fallback.arm(target, command);
+          if (armed) command = armed;
+        } catch { /* 自动备用是增强：装配异常不阻断普通发送 */ }
+        if (!alive) return;
+        const afterArm = store.get(target);
+        if (!same(afterArm?.owner, owner) || !same(owner, afterArm?.owner)
+          || afterArm.item.lifecycle !== 'ready' || afterArm.item.activity !== 'idle') {
+          view.notice = '会话身份已变化，草稿已保留。';
+          return;
+        }
+      }
       const result = await runtimeSessionAction({ action: 'command', owner, command });
       if (result.ok) {
         clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         for (const a of attachments) discardAttachment(view.attachments, a.id);
         view.attachmentRevision++;
+        /* 发送成功绕过了 attachmentsChanged（没有 redraw 必要），但持久副本
+         * 必须同步清掉 —— 否则重启后会把**已发出**的附件又摆回托盘。 */
+        persistAttachmentDraft(target, view);
       } else view.notice = runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
     } catch {
       view.notice = '发送未获确认，草稿已保留。';
@@ -889,6 +997,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   /** 只读历史不启动运行。请求归属、缓存键、结果归属都用 captured target。 */
+  /* 历史读取这条路径自己会写的全部提示 —— 成功读取只允许清掉它们，
+   * 不许碰别的功能（附件恢复、发送纪律）写下的 notice。 */
+  const HISTORY_READ_NOTICES = [
+    '暂时无法读取子会话历史，请刷新记录重试。',
+    '这条会话没有可读的历史（原生记录已失效），只能新建会话。',
+    '读取历史失败。',
+    '会话历史身份已变化，请重新搜索。',
+  ];
+
   async function loadHistory(expectedLocator = null, match = null, { ordinary = false } = {}) {
     const target = id;
     if (!target || !channelCurrent()) return;
@@ -921,7 +1038,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       view.history = payload;
       succeeded = true;
-      view.notice = '';
+      /* 成功的历史读取只清**历史读取自己**的失败提示。历史上这里是无条件清空，
+       * 会把同时异步完成的附件草稿恢复降级提示（P2）一起吃掉 —— 用户因此以为
+       * 丢掉的附件从未存在过。 */
+      if (HISTORY_READ_NOTICES.includes(view.notice)) view.notice = '';
       view.historyPosition = null;
       if (!channel && expectedLocator && !record?.owner) {
         // A successful explicit search read is the same proven dormant cache;
@@ -2299,6 +2419,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (entered && !channel) {
       closeUsagePopover();
       try { closeMessageEditor({ restore: true, focus: false }); } catch { /* editor may be detached */ }
+      /* 重新**进入**这条会话是一次新的用户动作：上一次附件恢复若是网络层失败
+       * （根本没问到服务端），现在值得再问一次。会话内的流式 draw 不重发。 */
+      view.attachmentsRestored = false;
     }
     // Capture intent before text/thinking/tool changes can increase scrollHeight.
     const wasNearBottom = !entered && !view.history && shouldFollow(output);
@@ -2449,11 +2572,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
     if (locatorChanged) {
       view.draftRestored = false;
+      view.attachmentsRestored = false;
     }
 
     if (!view.draftRestored) {
       maybeRestoreDraft(id);
     }
+    if (!channel) maybeRestoreAttachments(id);
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
       input.value = r?.draft || '';
@@ -2482,6 +2607,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       attach.title = blocked ? '添加文件：当前模型不支持图片，普通文件仍可用' : '添加文件：图片 / PDF / Word / 文本';
       attach.setAttribute('aria-label', attach.title);
       drawAttachments(id, view, blocked);
+      drawFallbackStatus();
       stop.hidden = !live || r?.item?.activity === 'idle';
       send.setAttribute('aria-busy', String(busy));
     }

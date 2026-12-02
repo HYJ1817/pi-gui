@@ -21,9 +21,20 @@ async function until(fn,name,timeout=60000){const end=Date.now()+timeout;while(D
 async function read(source){let timer;try{const value=await Promise.race([win.webContents.executeJavaScript(`(async()=>{try{return {value:await (${source})};}catch(e){return {failure:{name:e?.name||'Error',code:['missing_target','target_hidden','missing_project_target','project_target_hidden'].includes(e?.message)?e.message:'renderer_evaluation_failed'}};}})()`,true),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('renderer_read_deadline')),20000);timer.unref();})]);if(value?.failure){report.evalErrors=(report.evalErrors||[]).concat({stage,...value.failure});save();throw Error(value.failure.code);}return value.value;}finally{clearTimeout(timer);}}
 async function recordFact(){return read(`(async()=>{const {runtimeStore}=await import('./runtime-state.js');const id=document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId;const r=runtimeStore.get(id);return r?{conversationId:id,needsNativeHistory:r.needsNativeHistory,cursor:r.cursor,revision:r.item.revision,branchEpoch:r.item.execution?.branchEpoch,settled:r.settled,approvals:r.approvals.length,lifecycle:r.item.lifecycle,activity:r.item.activity,hasOwner:!!r.owner}:null;})()`);}
 async function traceHistory(){
- report.historyTrace=[];const pending=new Map();await win.webContents.debugger.sendCommand('Network.enable');
+ report.historyTrace=[];report.uploadTrace=[];const pending=new Map();const uploads=new Map();await win.webContents.debugger.sendCommand('Network.enable');
  win.webContents.debugger.on('message',async(_event,method,p)=>{try{
-  if(method==='Network.requestWillBeSent'&&new URL(p.request.url).pathname==='/api/runtime-sessions'&&p.request.method==='POST'){
+  const pathname=(()=>{try{return new URL(p.request.url).pathname;}catch{return '';}})();
+  if(method==='Network.requestWillBeSent'&&pathname==='/api/upload'){
+   /* P0 诊断：附件上传的服务端耗时（含会话守卫的工作区解析循环）。
+    * 只记录时序与结果码，不记录文件名或内容。 */
+   uploads.set(p.requestId,{at:Date.now()});
+  }else if(method==='Network.loadingFinished'&&uploads.has(p.requestId)){
+   const u=uploads.get(p.requestId);uploads.delete(p.requestId);u.finishedAt=Date.now();u.durationMs=u.finishedAt-u.at;
+   try{const raw=await win.webContents.debugger.sendCommand('Network.getResponseBody',{requestId:p.requestId});const b=JSON.parse(raw.base64Encoded?Buffer.from(raw.body,'base64').toString():raw.body);u.ok=b.ok===true;u.code=typeof b.code==='string'?b.code:null;u.kind=typeof b.kind==='string'?b.kind:null;}catch(e){u.readError=e.name;}
+   report.uploadTrace.push(u);save();
+  }else if(method==='Network.loadingFailed'&&uploads.has(p.requestId)){
+   const u=uploads.get(p.requestId);uploads.delete(p.requestId);u.finishedAt=Date.now();u.durationMs=u.finishedAt-u.at;u.failed=p.errorText||'loading_failed';report.uploadTrace.push(u);save();
+  }else if(method==='Network.requestWillBeSent'&&pathname==='/api/runtime-sessions'&&p.request.method==='POST'){
    let b;try{b=JSON.parse(p.request.postData||'{}');}catch{return;}
    if(!['events','execution-history','read','resume','branch'].includes(b.action))return;
    const fact={at:Date.now(),action:b.action,command:b.command?.type||null,requestCursor:b.cursor??null,before:await recordFact()};pending.set(p.requestId,fact);report.historyTrace.push(fact);
@@ -100,8 +111,26 @@ async function addRecoveryAttachment() {
  const cdp=win.webContents.debugger;
  const point=await read('(()=>{const r=document.querySelector("#runtimeView .rtc-composer").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()');
  const data={items:[],files:[path.join(world,'recovery-attachment.png')],dragOperationsMask:1};
+ report.facts.attachmentDropAt=Date.now();
  for(const type of ['dragEnter','dragOver','drop'])await cdp.sendCommand('Input.dispatchDragEvent',{type,...point,data});
- await until(()=>visible('#runtimeView .rtc-attachment-tray .att-media:not(.loading):not(.err)'),'image_attachment_ready',10000);
+ /* P0 诊断：每秒记录托盘实际 DOM 状态。附件芯片出现但 loading 不清时，
+  * 这份采样能区分「上传没回来」「回来了但渲染没跟上」「err 状态」。 */
+ const traySamples=[];report.facts.attachmentTraySamples=traySamples;
+ const sampler=setInterval(async()=>{
+  try{
+   const s=await read(`(()=>{const tray=document.querySelector('#runtimeView .rtc-attachment-tray');return tray?[...tray.querySelectorAll('.att')].map(el=>({cls:el.className,state:el.dataset.state||null})):null;})()`);
+   traySamples.push({ms:Date.now()-report.facts.attachmentDropAt,items:s});
+   save();
+  }catch{}
+ },1000);
+ sampler.unref();
+ try{
+  await until(()=>visible('#runtimeView .rtc-attachment-tray .att-media:not(.loading):not(.err)'),'image_attachment_ready',20000);
+ }finally{clearInterval(sampler);if(traySamples.length)save();}
+ /* P0：就绪时间随上传耗时记入证据 —— 上传守卫的工作区解析成本在负载机上
+  * 是秒级（原 10s 预算在边缘抖动）。20s 预算只放宽等待上限，不断言速度；
+  * 速度本身由这份证据呈现。 */
+ report.facts.attachmentReadyMs=Date.now()-report.facts.attachmentDropAt;
 }
 async function ordinary(id){return (await api()).items.find(x=>x.conversationId===id);}
 async function rename(id,title){stage='rename-open-menu';await menu(id,'重命名');stage='rename-type-title';await typeText(row(id)+' .pj-sess-input',title);stage='rename-commit-title';key('Enter');await until(()=>read(`document.querySelector(${JSON.stringify(row(id)+' .pj-sess-title')})?.textContent===${JSON.stringify(title)}`),'renamed');report.facts.renameTrace||=[];report.facts.renameTrace.push({id,titleLength:title.length,confirmed:true});save();}
