@@ -2563,7 +2563,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
-    if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: !r?.owner });
+    if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
 
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
     const curLocKey = runtimeDraftKey(curLoc);
