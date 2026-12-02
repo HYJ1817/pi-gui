@@ -374,6 +374,39 @@ async function main() {
         assert.equal(requests, 0); assert.equal(created.length, urls);
       } finally { w.fetch = fetch; }
     });
+    await check('explicit draft message and ImageContent assembly never borrow Classic or another draft', async () => {
+      const classic = { id: 'classic-only', name: 'classic.png', mimeType: 'image/png', kind: 'image', dataUrl: 'data:image/png;base64,' + TINY_PNG_BASE64 };
+      w.S.attachments = [classic];
+      const a = [], b = [];
+      const intake = draft => ({ attachments: draft, owned: () => true, redraw: () => {}, imageBlocked: () => false,
+        remove: id => w.discardAttachment(draft, id), previewScope: draft,
+        uploadFileForDraft: async () => ({ ok: true, kind: 'image', id: 'scoped-image', path: 'C:/temp/scoped-image' }) });
+      await w.intakeAttachments([file('A.png', 'image/png', tinyPng())], intake(a));
+      await w.intakeAttachments([file('B.png', 'image/png', tinyPng())], intake(b));
+      try {
+        assert.equal(w.attachmentImages(a).length, 1); assert.equal(w.attachmentImages(b).length, 1);
+        assert.ok(w.buildMessage('', a).includes('A.png')); assert.ok(!w.buildMessage('', a).includes('B.png'));
+        assert.ok(!w.buildMessage('', a).includes('classic.png'));
+        assert.ok(w.buildMessage('', b).includes('B.png')); assert.ok(!w.buildMessage('', b).includes('A.png'));
+        assert.equal(w.S.attachments.length, 1); assert.equal(w.S.attachments[0], classic);
+        assert.equal(w.attachmentImages([]).length, 0); assert.equal(w.buildMessage('plain', []), 'plain');
+        a[0].loading = true; assert.equal(w.attachmentImages(a).length, 0);
+      } finally { for (const draft of [a, b]) for (const item of [...draft]) w.discardAttachment(draft, item.id); }
+    });
+    await check('Classic preview reconciliation cannot revoke another draft; discard releases only its own URL', async () => {
+      const a = [], b = [];
+      const intake = draft => ({ attachments: draft, owned: () => true, redraw: () => {}, imageBlocked: () => false,
+        remove: id => w.discardAttachment(draft, id), previewScope: draft,
+        uploadFileForDraft: async () => ({ ok: true, kind: 'image', id: 'scoped-preview' }) });
+      await w.intakeAttachments([file('preview-A.png', 'image/png', tinyPng())], intake(a));
+      await w.intakeAttachments([file('preview-B.png', 'image/png', tinyPng())], intake(b));
+      const urlA = w.localPreviewSource(a[0]), urlB = w.localPreviewSource(b[0]);
+      assert.ok(urlA.startsWith('blob:')); assert.notEqual(urlA, urlB);
+      w.S.attachments = []; w.renderAttachments();
+      assert.ok(!revoked.includes(urlA)); assert.ok(!revoked.includes(urlB));
+      w.discardAttachment(a, a[0].id); assert.ok(revoked.includes(urlA)); assert.ok(!revoked.includes(urlB));
+      w.discardAttachment(b, b[0].id); assert.ok(revoked.includes(urlB));
+    });
   } finally { dom.window.close(); }
 
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-attachment-http-'));
@@ -405,6 +438,96 @@ async function main() {
       assert.deepEqual(fs.readFileSync(result.path), body);
     });
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(world, { recursive: true, force: true }); }
+  await scopedUploads();
   console.log(`Attachments: ${passed}/${passed + failed}; failed=${failed}; skipped=0`); process.exitCode = failed ? 1 : 0;
+}
+async function scopedUploads() {
+  const { createUploads, createUploadConversationGuard } = await import('../server/uploads.js');
+  const { createRouter } = await import('../server/router.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-draft-upload-'));
+  const uploads = createUploads({ dataDir: root });
+  const scope = { conversationId: 'dormant-A', workspaceId: 'workspace-A', workspaceEpoch: 'epoch-1' };
+  const classic = { backendInstance: 'classic-B' };
+  let identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch }, leaseCalls = 0, onLease = null, beforeLease = null;
+  const guard = createUploadConversationGuard({
+    registry: { workspaceIdentityOf: id => id === scope.conversationId ? identity : null },
+    withWorkspace: async (expected, action) => {
+      leaseCalls++; onLease?.(); beforeLease?.();
+      assert.deepEqual(expected, { id: scope.workspaceId, epoch: scope.workspaceEpoch });
+      if (!identity) throw Error('stale_workspace');
+      return action({ cwd: root });
+    },
+  });
+  const route = createRouter({ uploads, currentUploadConversation: guard,
+    auth: { denyRequest: req => req.headers['x-test-auth'] === 'fixture-only' ? null : { code: 403, error: 'Forbidden' } },
+    requireLegacyScope: () => true, legacyScope: () => classic });
+  const server = http.createServer(route);
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const endpoint = `http://127.0.0.1:${server.address().port}/api/upload?name=draft.md`;
+  const count = () => fs.existsSync(uploads.uploadDir) ? fs.readdirSync(uploads.uploadDir).length : 0;
+  const post = (value, extra = {}) => fetch(endpoint, { method: 'POST', body: 'draft fixture bytes',
+    headers: { 'x-test-auth': 'fixture-only', 'X-Pi-Gui-Upload-Conversation': typeof value === 'string' ? value : JSON.stringify(value), ...extra } });
+  try {
+    await check('dormant draft upload uses only registry workspace identity and preserves bytes', async () => {
+      const response = await post(scope), result = await response.json();
+      assert.equal(response.status, 200); assert.equal(result.ok, true); assert.equal(leaseCalls, 2);
+      assert.deepEqual(fs.readFileSync(result.path), Buffer.from('draft fixture bytes'));
+      assert.ok(result.path.startsWith(root + path.sep)); assert.equal(count(), 1);
+    });
+    await check('invalid/stale draft headers never fall back to a valid Classic owner or write bytes', async () => {
+      const before = count();
+      for (const invalid of ['{', 'null', '[]', '{}', { ...scope, conversationId: 'unknown' },
+        { ...scope, workspaceId: 'other' }, { ...scope, workspaceEpoch: 'epoch-old' },
+        { ...scope, conversationId: '' }, { ...scope, workspaceEpoch: 1 }, { ...scope, cwd: root }]) {
+        const response = await post(invalid, { 'X-Pi-Gui-Owner': JSON.stringify(classic) });
+        assert.equal(response.status, 409); assert.equal((await response.json()).code, 'stale_workspace');
+        assert.equal(count(), before);
+      }
+    });
+    await check('upload authentication runs before workspace resolution', async () => {
+      const before = leaseCalls, files = count();
+      const response = await post(scope, { 'x-test-auth': 'denied' });
+      assert.equal(response.status, 403); await response.arrayBuffer();
+      assert.equal(leaseCalls, before); assert.equal(count(), files);
+    });
+    await check('workspace replacement while acquiring authority refuses draft upload', async () => {
+      const before = count(); beforeLease = () => { identity = { ...identity, epoch: 'epoch-2' }; };
+      try { const response = await post(scope); assert.equal(response.status, 409); await response.arrayBuffer(); assert.equal(count(), before); }
+      finally { beforeLease = null; identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch }; }
+    });
+    await check('epoch invalidation during streamed body refuses storage after intake', async () => {
+      const before = count(); let admitted;
+      const ready = new Promise(resolve => { admitted = resolve; }); onLease = admitted;
+      const request = http.request(endpoint, { method: 'POST', headers: {
+        'x-test-auth': 'fixture-only', 'X-Pi-Gui-Upload-Conversation': JSON.stringify(scope), 'Content-Length': '13' } });
+      const received = new Promise((resolve, reject) => {
+        request.on('error', reject); request.on('response', response => { const chunks = [];
+          response.on('data', chunk => chunks.push(chunk)); response.on('error', reject);
+          response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks)) })); });
+      });
+      request.write('draft-');
+      try {
+        await ready; identity = null; onLease = null; request.end('fixture');
+        const response = await received; assert.equal(response.status, 409); assert.equal(response.body.code, 'stale_workspace');
+        assert.equal(count(), before);
+      } finally { request.destroy(); onLease = null; identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch }; }
+    });
+    await check('missing draft resolver refuses upload rather than falling back to Classic', async () => {
+      const unavailable = createRouter({ uploads, auth: { denyRequest: () => null } });
+      const { Readable } = require('node:stream');
+      const req = Readable.from([Buffer.from('unused')]); Object.assign(req, { method: 'POST', url: '/api/upload',
+        headers: { 'x-pi-gui-upload-conversation': JSON.stringify(scope), 'x-pi-gui-owner': JSON.stringify(classic) } });
+      let code, body;
+      await unavailable(req, { writeHead: status => { code = status; }, end: value => { body = JSON.parse(value); } });
+      assert.equal(code, 503); assert.equal(body.code, 'uploads_unavailable');
+    });
+    await check('draft guard handles deleted workspaces, invalid header types and authority errors fail closed', async () => {
+      identity = null; assert.equal(await guard(JSON.stringify(scope)), false);
+      for (const value of [null, [], {}, 1, true]) assert.equal(await guard(value), false);
+      identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch };
+      beforeLease = () => { throw Error('private fixture path'); };
+      try { assert.equal(await guard(JSON.stringify(scope)), false); } finally { beforeLease = null; }
+    });
+  } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(root, { recursive: true, force: true }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

@@ -61,23 +61,34 @@ function gitEnv(cwd, ambient = process.env) {
 const git = (cwd, ...args) => execFileSync('git', ['-c', 'core.hooksPath=NUL', '-c', 'commit.gpgSign=false',
   '-c', 'tag.gpgSign=false', '-c', 'core.fsmonitor=false', '-c', 'protocol.allow=never', ...args], { cwd, windowsHide: true,
   env: gitEnv(cwd), encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const sandboxCheck = Object.freeze({
+  normal: 'production main uses normal sandbox, context isolation and no nodeIntegration',
+  'source-no-sandbox': 'explicit source no-sandbox launch retains context isolation and no nodeIntegration',
+});
 const requiredChecks = {
-  common: ['production main uses normal sandbox, context isolation and no nodeIntegration', 'production preload is active',
+  common: ['production preload is active',
     'cleanup public runtime closes are confirmed', 'parent observed this live process family before cleanup'],
-  exercise: ['production resource snapshot counts classic without a product admission cap',
+  exercise: ['ordinary startup has no live ordinary session and no product admission cap',
+    'A starts with an independent native identity and no confirmation or replacement',
+    'B starts with an independent native identity and no confirmation or replacement',
     'C starts with an independent native identity and no confirmation or replacement',
     'D starts with an independent native identity and no confirmation or replacement',
     'E starts with an independent native identity and no confirmation or replacement',
     'A/B/C/D/E occupy exactly five counted resources with independent owners',
     'five real model tasks overlap while A and C tool shells are still running', 'SSE records genuine agent_start for A/B/C/D/E',
     'D/E actual write tools wait behind their own shared-root writers, not a runtime admission cap',
+    'three A/B/C/D/E navigation rounds preserve all real tasks and native owners',
+    'all five ordinary native sessions have exactly one sidebar row',
+    'ordinary draft stays with B through cross-project switches', 'ordinary draft stays with C through cross-project switches',
+    'background title envelope binds B and keeps C selected', 'ordinary title appears in the selected conversation',
     'stopping A leaves B/C/D/E streaming and same native identities',
-    'real B tool_wait_state proves intentional same-root write coordination', 'real Electron reload recovers B/C/D/E owners without abort or auto-respawn',
+    'real B tool_wait_state proves intentional same-root write coordination',
+    'real Electron reload recovers B/C/D/E owners without abort or auto-respawn', 'real Electron reload restores B draft and title',
     'B/C/D/E completed real native write/read tasks with exact isolated outputs', 'B real native write/read/bash tool invocation',
     'C real native write/read/bash tool invocation', 'D real native write/read/bash tool invocation', 'E real native write/read/bash tool invocation',
     'B complete model/tool evidence stays on its exact native owner', 'C complete model/tool evidence stays on its exact native owner',
     'D complete model/tool evidence stays on its exact native owner', 'E complete model/tool evidence stays on its exact native owner',
-    'public runtime store text never mixes A/B/C/D/E completion markers', 'explicit runtime restart accepted',
+    'public runtime store text never mixes A/B/C/D/E completion markers', 'ordinary row restart replaces B process while keeping its native session',
     'restart preserves native session and rotates runtimeId/generation', 'old owner cannot read or replay after real runtime restart',
     'B production read-only history binds exact native session and tool result', 'C production read-only history binds exact native session and tool result',
     'D production read-only history binds exact native session and tool result', 'E production read-only history binds exact native session and tool result',
@@ -91,11 +102,13 @@ const requiredChecks = {
     'D persisted history survives actual Electron/backend restart', 'E persisted history survives actual Electron/backend restart',
     'B prior backend owner is rejected after restart', 'C prior backend owner is rejected after restart',
     'D prior backend owner is rejected after restart', 'E prior backend owner is rejected after restart',
-    'recovery restores multiple persisted native children beyond the former three-resource cap without replay',
+    'opening dormant native history keeps the ordinary composer and consumes no runtime slot',
+    'dormant B restores its title and unsent draft after process restart',
+    'recovery history view has zero agent_start', 'ordinary recovery menus never replay a model task',
+    'first ordinary send resumes B with its native session and a new runtime identity',
+    'recovery restores four ordinary native owners without replay or quota confirmation',
     'recovery restart leaves other restored native owners intact', 'parallel recovery closes return all other slots without disturbing the current owner',
-    'explicit non-classic native resume after backend restart is admitted within budget',
-    'resume binds persisted native session with new backend/runtime identity', 'recovery does not generate a model task',
-    'recovery before explicit resume has zero agent_start', 'recovery resumed Pi confirms the explicitly selected existing model',
+    'recovery resumed Pi confirms the explicitly selected existing model',
     'recovery result file does not predate the authorized model turn',
     'recovery resumed native write/read turn has genuine start, exact output, settled and idle',
     'recovery invokes successful native write and read tools', 'recovery file has exact expected bytes and digest',
@@ -104,25 +117,28 @@ const requiredChecks = {
     'recovery restart retains real post-recovery native history', 'recovery old owner read and event replay are rejected',
     'recovery production projection keeps only current owner after restart', 'recovery actual post-restart event window preserves current owner projection',
     'recovery restart does not automatically generate another model task',
-    'explicit close returns resumed slot while preserving classic'],
-  'owner-probe': ['classic-held native session resume is rejected without spawning', 'classic holds the original real persisted B native session',
-    'model-free probe resumes materialized ordinary project native session', 'ordinary project restart accepted in model-free probe',
+    'ordinary row close retires only the selected peer', 'ordinary history remains after the last process closes'],
+  'owner-probe': ['probe starts with dormant C and no hidden Pi owner', 'probe native history opens without starting Pi',
+    'two resume requests cannot duplicate the persisted native owner', 'ordinary project restart accepted in model-free probe',
     'model-free restart preserves native session and rotates runtime owner', 'model-free restart rejects prior owner reads and event replay',
     'model-free resumed C history is from the original real persisted model task', 'entire resume and restart probe performs zero model generations'],
 };
 function phaseValid(report, phase) {
-  return Boolean(requiredChecks[phase]) && report?.phase === phase && report.completed === true && report.failed === 0 && typeof report.endedAt === 'string'
+  const sandbox = sandboxCheck[report?.sandboxMode];
+  return Boolean(requiredChecks[phase]) && typeof sandbox === 'string' && report?.phase === phase && report.completed === true && report.failed === 0 && typeof report.endedAt === 'string'
     && Number.isFinite(Date.parse(report.endedAt)) && report.exit?.code === 0 && report.exit.signal === null
     && report.cleanup?.confirmed === true && report.processCleanup?.confirmed === true
     && Array.isArray(report.checks) && report.checks.every(check => check.pass === true)
-    && [...requiredChecks.common, ...requiredChecks[phase]].every(name => report.checks.some(check => check.name === name && check.pass === true));
+    && [sandbox, ...requiredChecks.common, ...requiredChecks[phase]].every(name => report.checks.some(check => check.name === name && check.pass === true));
 }
 function acceptanceComplete(phases, expected, privacyVerified) { return privacyVerified === true && phases.length === expected.length
   && phases.every((report, index) => phaseValid(report, expected[index])); }
 function qualification(phases, expected, privacyVerified) {
   const completed = acceptanceComplete(phases, expected, privacyVerified);
+  const full = completed && expected.length === 2 && expected[0] === 'exercise' && expected[1] === 'recovery';
   return { completed, preflightComplete: completed && expected.length === 1 && expected[0] === 'preflight',
-    fullLiveAcceptance: completed && expected.length === 2 && expected[0] === 'exercise' && expected[1] === 'recovery' };
+    fullLiveAcceptance: full && phases.every(report => report.sandboxMode === 'normal'),
+    fullSourceNoSandboxAcceptance: full && phases.every(report => report.sandboxMode === 'source-no-sandbox') };
 }
 function sameProcess(a, b) { return Boolean(a && b && a.pid === b.pid && a.birth === b.birth
   && a.exeSha256 === b.exeSha256 && a.commandSha256 === b.commandSha256); }
@@ -179,6 +195,9 @@ async function run() {
   const probePhase = process.env.PI_GUI_PARALLEL_PROBE_PHASE || 'owner-probe';
   const requestedPhase = process.env.PI_GUI_PARALLEL_PHASE || 'full';
   const preflight = !probe && requestedPhase === 'preflight';
+  const noSandbox = process.env.PI_GUI_PARALLEL_NO_SANDBOX === '1';
+  if (noSandbox && process.env.PI_GUI_PARALLEL_PACKAGED === '1') throw Error('invalid_live_launch_mode');
+  const sandboxMode = noSandbox ? 'source-no-sandbox' : 'normal';
   if (!['full', 'preflight'].includes(requestedPhase)) throw Error('invalid_live_phase');
   const turnTimeout = Number(process.env.PI_GUI_PARALLEL_PREFLIGHT_TURN_TIMEOUT_MS || 180000);
   if (!Number.isSafeInteger(turnTimeout) || turnTimeout < 30000 || turnTimeout > 300000) throw Error('invalid_preflight_timeout');
@@ -261,11 +280,12 @@ async function run() {
   if (!probe) fs.writeFileSync(path.join(data, 'projects.json'), JSON.stringify({ active: projects[0], items: projects.map((cwd, index) => ({ path: cwd, name: 'Fixture Project ' + (index + 1) })) }));
   fs.writeFileSync(path.join(data, 'session-title-settings.json'), JSON.stringify({ version: 1, autoEnabled: false, enabledAt: new Date().toISOString(), revision: 1 }));
   const files = ['server/pi-probes.js', 'server/session-tool-bridge.js', 'server/session-runtime.js', 'server/runtime-registry.js',
-    'extensions/pi-gui-tool-guard/index.js', 'electron/main.cjs', 'public/runtime-store.js', 'public/runtime-conversation.js'];
+    'extensions/pi-gui-tool-guard/index.js', 'electron/main.cjs', 'public/app.js', 'public/sessions.js',
+    'public/runtime-nav.js', 'public/runtime-store.js', 'public/runtime-conversation.js'];
   const identity = { head: git(ROOT, 'rev-parse', 'HEAD'), branch: git(ROOT, 'branch', '--show-current'),
     sourceDigests: Object.fromEntries(files.map(file => [file, digest(path.join(ROOT, file))])),
     pi: entry.version, provider: 'selected-existing-provider (redacted)', model: modelId, node: process.version, platform: process.platform,
-    qualification: 'production-source-main-backend-normal-sandbox', optIn: true,
+    qualification: 'production-source-main-backend-' + (noSandbox ? 'explicit-no-sandbox' : 'normal-sandbox'), sandboxMode, optIn: true,
     mode: probe ? 'model-free-restart-probe' : preflight ? 'real-model-preflight' : 'full-live-exercise',
     modelResolution: { sdkModelFound: true, fixtureModelMatches: true, fixtureCredentialMatches: true,
       keyTransport: 'child-env-only; dollar environment reference; SDK in-memory equality checked',
@@ -293,7 +313,7 @@ async function run() {
     identity.packaged = { version: manifest.version, executable: digest(executable), backend: digest(path.join(appRoot, 'server.cjs')),
       main: digest(main), manifestBootstrapOverride: true,
       mainMatchesSource: digest(main) === digest(path.join(ROOT, 'electron/main.cjs')),
-      publicMatchesSource: ['app.js', 'runtime-store.js', 'runtime-conversation.js'].every(file => digest(path.join(appRoot, 'public', file)) === digest(path.join(ROOT, 'public', file))) };
+      publicMatchesSource: ['app.js', 'sessions.js', 'runtime-nav.js', 'runtime-store.js', 'runtime-conversation.js'].every(file => digest(path.join(appRoot, 'public', file)) === digest(path.join(ROOT, 'public', file))) };
   }
   fs.writeFileSync(path.join(out, probe ? 'owner-probe-identity.json' : 'identity.json'), JSON.stringify(identity, null, 2));
   const env = { ...gitEnv(world), PARALLEL_WORLD: world, PARALLEL_PROJECTS: JSON.stringify(projects), PARALLEL_APP_MAIN: main,
@@ -301,7 +321,7 @@ async function run() {
     HOME: path.join(world, 'home'), USERPROFILE: path.join(world, 'home'), APPDATA: path.join(world, 'appdata'), LOCALAPPDATA: path.join(world, 'localappdata'),
     TEMP: path.join(world, 'tmp'), TMP: path.join(world, 'tmp'), TMPDIR: path.join(world, 'tmp'),
     PI_GUI_DATA: data, PI_GUI_RUNTIME_DIR: path.join(world, 'runtime'), PI_GUI_LOG_DIR: path.join(world, 'logs'),
-    // Classic Windows RPC launches the same PATH shim as the real app; a bare
+    // The Windows RPC launcher accepts the same PATH shim as the real app; a bare
     // .js CLI entry is only valid when explicitly passed as a Node argument.
     PI_CWD: projects[0], PI_BIN: launch.identity().bin, PI_PROVIDER: provider, PI_MODEL: modelId, PI_THINKING: 'off',
     PI_GUI_OPEN: '0', PI_OFFLINE: '1', PI_GUI_OFFLINE: '1', GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(world, 'no-global-config') };
@@ -310,8 +330,10 @@ async function run() {
   for (const phase of probe ? [probePhase] : preflight ? ['preflight'] : ['exercise', 'recovery']) {
     if (phase === 'recovery' && !fs.existsSync(path.join(out, 'recovery-input.json'))) break;
     const port = await freePort();
-    child = spawn(executable, [...launchArgs, '--user-data-dir=' + path.join(world, 'profile'), '--disable-background-networking'], {
-      cwd: world, env: { ...env, PARALLEL_PHASE: phase, PORT: String(port) }, windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'],
+    const launchFlags = ['--user-data-dir=' + path.join(world, 'profile'), '--disable-background-networking'];
+    if (noSandbox) launchFlags.push('--no-sandbox');
+    child = spawn(executable, [...launchArgs, ...launchFlags], {
+      cwd: world, env: { ...env, PARALLEL_PHASE: phase, PARALLEL_SANDBOX_MODE: sandboxMode, PORT: String(port) }, windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stdoutBytes = 0, stderrBytes = 0, phaseExit = null, spawnError = false;
     child.stdout.on('data', chunk => { stdoutBytes += chunk.length; for (const line of String(chunk).split(/\r?\n/)) if (/^(PASS|FAIL|STAGE|Parallel Electron)/.test(line)) console.log(line); });
@@ -319,7 +341,14 @@ async function run() {
     child.once('error', () => { spawnError = true; });
     child.once('exit', (code, signal) => { phaseExit = { code, signal }; });
     childIdentity = processTable(world).find(item => item.pid === child.pid && item.marker);
-    if (!childIdentity) throw Error('process_identity_unavailable');
+    if (!childIdentity) {
+      await sleep(100);
+      const exit = phaseExit || { code: child.exitCode, signal: child.signalCode };
+      fs.writeFileSync(path.join(out, phase + '.json'), JSON.stringify({ phase, sandboxMode,
+        completed: false, failed: 1, checks: [], exit, stdoutBytes, stderrBytes,
+        failure: { stage: 'initial_process_identity', code: spawnError ? 'electron_spawn_failed' : 'process_identity_unavailable' } }, null, 2));
+      throw Error(spawnError ? 'electron_spawn_failed' : 'process_identity_unavailable');
+    }
     let observed = [], observedAt = null;
     const readyFile = path.join(world, phase + '-ready-for-cleanup');
     const deadline = Date.now() + (phase === 'preflight' ? turnTimeout * 2 + 130000 : 940000);
@@ -341,7 +370,7 @@ async function run() {
     }
     const resultFile = path.join(out, phase + '.json');
     const report = fs.existsSync(resultFile) ? JSON.parse(fs.readFileSync(resultFile, 'utf8')) : { checks: [], failed: 1, failure: { stage: 'before_report' } };
-    Object.assign(report, { exit, stdoutBytes, stderrBytes, processCleanup: { observedAt, observed: observed.length,
+    Object.assign(report, { sandboxMode, exit, stdoutBytes, stderrBytes, processCleanup: { observedAt, observed: observed.length,
       identities: observed, residual: residual.length, confirmed: observed.length >= 2 && residual.length === 0 } });
     fs.writeFileSync(resultFile, JSON.stringify(report, null, 2));
     phases.push(report);
@@ -379,7 +408,8 @@ async function run() {
 run().catch(error => {
   const safe = new Set(['windows_required', 'fixture_inside_repository', 'pi_entry_unavailable', 'pi_public_sdk_unavailable', 'oauth_requires_fixture_credentials', 'model_unavailable',
     'fixture_key_unavailable', 'custom_auth_headers_unsupported', 'fixture_model_resolution_mismatch', 'endpoint_contains_private_fields',
-    'port_unavailable', 'packaged_build_missing', 'electron_timeout', 'evidence_secret_leak', 'invalid_probe_fixture', 'invalid_live_phase', 'invalid_preflight_timeout']);
+    'port_unavailable', 'packaged_build_missing', 'electron_timeout', 'evidence_secret_leak', 'invalid_probe_fixture', 'invalid_live_phase', 'invalid_preflight_timeout', 'invalid_live_launch_mode',
+    'process_identity_unavailable', 'electron_spawn_failed']);
   console.error('Parallel live failed: ' + (safe.has(error.message) ? error.message : error.name));
   if (world) console.error('Evidence fixture: ' + world);
   process.exitCode = 1;

@@ -30,7 +30,7 @@ async function fixture({ kind = 'classic', count = 1, active = true } = {}) {
     type: 'message', message: { role: i % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: `Record ${i}` }] } });
   const roots = [{ rootJobId, parentAnchor: anchor, tasks }], cancelled = [];
   const options = { store: { listRoots: () => structuredClone(roots) },
-    resolveParent: async () => ({ sessionId, entries, leafId: entries.at(-1)?.id ?? null, isCurrent: () => current }),
+    resolveParent: async () => ({ sessionId, entries, leafId: entries.at(-1)?.id ?? null, canControl: true, isCurrent: () => current }),
     resolveChild: async () => ({ entries: childEntries, leafId: childEntries.at(-1).id, identity: 'fixture-file-identity', isCurrent: () => sourceCurrent }),
     canCancelTask: () => active,
     cancelTasks: async (proven, ids) => {
@@ -40,6 +40,37 @@ async function fixture({ kind = 'classic', count = 1, active = true } = {}) {
   return { routes: createSubagentRoutes(options), options, parent, anchor, tasks, entries, childEntries, roots, cancelled,
     stale: () => { current = false; }, staleChild: () => { sourceCurrent = false; },
     build: changes => createSubagentRoutes({ ...options, ...changes }) };
+}
+
+function conversationProbe() {
+  const calls = { query: [], send: [], stop: [] };
+  let attemptId = null;
+  const status = task => ({ ok: true, version: 1, taskId: task.taskId, conversationId: task.childConversationId,
+    state: attemptId ? 'running' : 'idle', canSend: !attemptId, canStop: Boolean(attemptId), attemptId });
+  return { calls, startAttempt() { attemptId = randomUUID(); return attemptId; }, conversations: {
+    query: async task => { calls.query.push(task.taskId); return status(task); },
+    send: async (task, body, current) => {
+      assert.equal(current(), true); calls.send.push({ taskId: task.taskId, requestId: body.requestId, message: body.message });
+      attemptId = body.requestId;
+      return { ...status(task), accepted: true, requestId: body.requestId };
+    },
+    stop: async (task, expected) => { calls.stop.push({ taskId: task.taskId, attemptId: expected }); attemptId = null; return status(task); },
+  } };
+}
+
+async function assertReadOnlyTask(routes, parent, task, probe, cancelled) {
+  const page = await routes.query({ parent });
+  assert.equal(page.tasks.length, 1); assert.equal(page.tasks[0].taskId, task.taskId);
+  assert.equal(page.tasks[0].canCancel, false); assert.equal(page.tasks[0].capabilities.cancel, false);
+  await assert.rejects(routes.cancel({ parent, taskIds: [task.taskId] }), { code: 'stale_parent_scope' });
+  const idle = await routes.conversation({ parent, taskId: task.taskId });
+  assert.equal(idle.ok, true); assert.equal(idle.canSend, false); assert.equal(idle.canStop, false);
+  await assert.rejects(routes.conversationSend({ parent, taskId: task.taskId, requestId: randomUUID(), message: 'Must not dispatch' }), { code: 'stale_parent_scope' });
+  const attemptId = probe.startAttempt();
+  const active = await routes.conversation({ parent, taskId: task.taskId });
+  assert.equal(active.canSend, false); assert.equal(active.canStop, false);
+  await assert.rejects(routes.conversationStop({ parent, taskId: task.taskId, attemptId }), { code: 'stale_parent_scope' });
+  assert.deepEqual(probe.calls.send, []); assert.deepEqual(probe.calls.stop, []); assert.equal(cancelled.length, 0);
 }
 
 test('Classic and Runtime task queries require a proved native tool anchor', async () => {
@@ -61,6 +92,65 @@ test('parent selection is a closed reference, never a caller supplied path/owner
     await assert.rejects(f.routes.query({ parent }), { code: 'invalid_request' });
   }
   await assert.rejects(f.routes.query({ parent: f.parent, scope: {} }), { code: 'invalid_request' });
+});
+
+test('opening a verified ordinary native branch retains Classic child history with no Classic control', async () => {
+  const f = await fixture();
+  const parent = { kind: 'runtime', conversationId: randomUUID() };
+  const promoted = f.build({
+    resolveParent: async () => ({ ...await f.options.resolveParent(), legacyClassicHistory: true }),
+  });
+  const page = await promoted.query({ parent });
+  assert.equal(page.tasks[0].taskId, f.tasks[0].taskId);
+  assert.equal(page.tasks[0].canCancel, false);
+  await assert.rejects(promoted.cancel({ parent, taskIds: [f.tasks[0].taskId] }), { code: 'stale_parent_scope' });
+  assert.equal(f.cancelled.length, 0);
+  f.entries[1].id = 'changed-branch';
+  assert.deepEqual((await promoted.query({ parent })).tasks, []);
+});
+
+test('Classic control requires affirmative boolean proof, not missing or truthy canControl metadata', async () => {
+  for (const canControl of [undefined, null, false, 0, 1, 'true', {}]) {
+    const f = await fixture(), probe = conversationProbe();
+    const routes = f.build({ conversations: probe.conversations, resolveParent: async request => {
+      const source = await f.options.resolveParent(request);
+      delete source.canControl;
+      return canControl === undefined ? source : { ...source, canControl };
+    } });
+    await assertReadOnlyTask(routes, f.parent, f.tasks[0], probe, f.cancelled);
+    const history = await routes.history({ parent: f.parent, taskId: f.tasks[0].taskId, limit: 1 });
+    assert.equal(history.entries[0].text, 'Record 0'); assert.equal(f.tasks[0].state, 'running');
+  }
+});
+
+test('affirmative Classic control reaches mutations only for its matching anchor kind', async () => {
+  const f = await fixture(), probe = conversationProbe();
+  const routes = f.build({ conversations: probe.conversations });
+  const query = await routes.query({ parent: f.parent });
+  assert.equal(query.tasks[0].canCancel, true); assert.equal(query.tasks[0].capabilities.cancel, true);
+  assert.equal((await routes.conversation({ parent: f.parent, taskId: f.tasks[0].taskId })).canSend, true);
+  const requestId = randomUUID();
+  const sent = await routes.conversationSend({ parent: f.parent, taskId: f.tasks[0].taskId, requestId, message: 'Explicit follow-up' });
+  assert.equal(sent.accepted, true); assert.equal(sent.requestId, requestId);
+  assert.equal((await routes.conversation({ parent: f.parent, taskId: f.tasks[0].taskId })).canStop, true);
+  await routes.conversationStop({ parent: f.parent, taskId: f.tasks[0].taskId, attemptId: requestId });
+  assert.deepEqual(probe.calls.send, [{ taskId: f.tasks[0].taskId, requestId, message: 'Explicit follow-up' }]);
+  assert.deepEqual(probe.calls.stop, [{ taskId: f.tasks[0].taskId, attemptId: requestId }]);
+  await routes.cancel({ parent: f.parent, taskIds: [f.tasks[0].taskId] });
+  assert.equal(f.cancelled.length, 1); assert.deepEqual(f.cancelled[0].proven, f.anchor);
+
+  const old = await fixture(), deniedProbe = conversationProbe();
+  const runtimeParent = { kind: 'runtime', conversationId: randomUUID() };
+  const promoted = old.build({ conversations: deniedProbe.conversations,
+    resolveParent: async request => ({ ...await old.options.resolveParent(request), canControl: true, legacyClassicHistory: true }) });
+  await assertReadOnlyTask(promoted, runtimeParent, old.tasks[0], deniedProbe, old.cancelled);
+  assert.equal((await promoted.history({ parent: runtimeParent, taskId: old.tasks[0].taskId, limit: 1 })).entries[0].text, 'Record 0');
+  old.anchor.kind = 'runtime'; old.anchor.conversationId = randomUUID();
+  assert.deepEqual((await promoted.query({ parent: old.parent })).tasks, [], 'Classic cannot inherit a Runtime anchor despite canControl:true');
+  await assert.rejects(promoted.cancel({ parent: old.parent, taskIds: [old.tasks[0].taskId] }), { code: 'task_not_found' });
+  await assert.rejects(promoted.conversationSend({ parent: old.parent, taskId: old.tasks[0].taskId, requestId: randomUUID(), message: 'Wrong anchor kind' }), { code: 'task_not_found' });
+  await assert.rejects(promoted.conversationStop({ parent: old.parent, taskId: old.tasks[0].taskId, attemptId: randomUUID() }), { code: 'task_not_found' });
+  assert.equal(old.cancelled.length, 0); assert.deepEqual(deniedProbe.calls.send, []); assert.deepEqual(deniedProbe.calls.stop, []);
 });
 
 test('task listing pages beyond the old 24-row display window without truncating inventory', async () => {
@@ -223,6 +313,92 @@ test('display sources resolve dormant history without launching Pi and bind chil
   assert.equal(runtime.entries.length, 1); assert.equal(runtime.isCurrent(), true);
   wrongRequest = true; assert.equal(runtime.isCurrent(), false);
   await assert.rejects(sources.resolveChild({ childConversationId: conversationId, taskId }), { code: 'history_unavailable' });
+});
+
+test('only a current live Classic branch grants affirmative display-source control', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+  const f = await fixture(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-classic-proof-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'parent.jsonl'), timestamp = new Date().toISOString();
+  fs.writeFileSync(file, [{ type: 'session', version: 3, id: f.parent.nativeSessionId, cwd: dir, timestamp },
+    ...f.entries.map(entry => ({ ...entry, timestamp }))].map(row => JSON.stringify(row) + '\n').join(''));
+  const target = { file, cwd: dir, sessionId: f.parent.nativeSessionId };
+  let generation = 1, liveCurrent = true, liveEnabled = true;
+  const sources = createSubagentDisplaySources({ getRegistry: () => assert.fail('Classic proof cannot borrow Runtime authority'), classic: {
+    resolveSession: id => id === target.sessionId ? target : null,
+    capture: () => generation, isCurrent: witness => witness === generation,
+    readLive: async () => liveEnabled ? { entries: f.entries, leafId: f.entries.at(-1).id, isCurrent: () => liveCurrent } : null,
+  } });
+  const live = await sources.resolveParent(f.parent);
+  assert.equal(live.canControl, true); assert.equal(live.isCurrent(), true);
+  const routes = f.build({ resolveParent: sources.resolveParent });
+  assert.equal((await routes.query({ parent: f.parent })).tasks[0].canCancel, true);
+  liveCurrent = false;
+  assert.equal(live.isCurrent(), false);
+  await assert.rejects(sources.resolveParent(f.parent), { code: 'history_unavailable' });
+  liveCurrent = true; generation++;
+  assert.equal(live.isCurrent(), false, 'a current live branch cannot revive its captured stale Classic workspace witness');
+  liveEnabled = false;
+  const disk = await sources.resolveParent(f.parent);
+  assert.notEqual(disk.canControl, true); assert.equal(disk.entries.length, 2);
+  assert.equal((await routes.query({ parent: f.parent })).tasks[0].canCancel, false);
+});
+
+test('Classic disk history stays readable through both parent entries when Runtime owns the same native session, never controllable', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+  const { createSubagentRoutes } = await import('../server/subagents/routes.js');
+  const f = await fixture(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-promoted-parent-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const parentConversationId = randomUUID(), childSessionId = randomUUID(), timestamp = new Date().toISOString();
+  function nativeFile(name, sessionId, entries) {
+    const file = path.join(dir, name);
+    fs.writeFileSync(file, [{ type: 'session', version: 3, id: sessionId, cwd: dir, timestamp },
+      ...entries.map(entry => ({ ...entry, timestamp }))].map(row => JSON.stringify(row) + '\n').join(''));
+    const stat = fs.statSync(file);
+    return { file, sessionLocator: file, cwd: dir, sessionId,
+      sessionIdentity: { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs } };
+  }
+  const parentTarget = { ...nativeFile('parent.jsonl', f.parent.nativeSessionId, f.entries),
+    locator: { conversationId: parentConversationId, workspaceId: 'project-promoted-fixture' } };
+  const childTarget = nativeFile('child.jsonl', childSessionId, f.childEntries);
+  const owner = { backendInstance: randomUUID(), projectId: 'project-promoted-fixture', repoId: null,
+    workspaceId: 'project-promoted-fixture', workspaceEpoch: randomUUID(),
+    conversationId: parentConversationId, sessionId: f.parent.nativeSessionId,
+    runtimeId: randomUUID(), runtimeGeneration: randomUUID() };
+  let branchReads = 0, classicLiveReads = 0;
+  const registry = {
+    historyTarget: id => id === parentConversationId ? parentTarget : id === f.tasks[0].childConversationId ? childTarget : null,
+    getOwner: id => id === parentConversationId ? owner : null,
+    findByRequestId: id => id === f.tasks[0].taskId ? { conversationId: f.tasks[0].childConversationId } : null,
+    executionBranch: async (expected, _detail, receive) => {
+      assert.deepEqual(expected, owner); branchReads++;
+      receive(structuredClone(f.entries), { leafId: f.entries.at(-1).id });
+      return { leafId: f.entries.at(-1).id };
+    },
+    start: () => assert.fail('viewing history cannot start Pi'), resume: () => assert.fail('viewing history cannot resume Pi'),
+  };
+  const sources = createSubagentDisplaySources({ getRegistry: () => registry, classic: {
+    resolveSession: id => id === f.parent.nativeSessionId ? parentTarget : null,
+    capture: () => 'classic-b-workspace', isCurrent: witness => witness === 'classic-b-workspace',
+    readLive: async id => { assert.equal(id, f.parent.nativeSessionId); classicLiveReads++; return null; },
+  } });
+  assert.equal(registry.getOwner(parentConversationId).sessionId, f.parent.nativeSessionId);
+  const disk = await sources.resolveParent(f.parent);
+  assert.equal(disk.entries[1].message.content[0].name, 'gui_subagent_spawn'); assert.notEqual(disk.canControl, true);
+  for (const parent of [f.parent, { kind: 'runtime', conversationId: parentConversationId }]) {
+    const probe = conversationProbe();
+    const routes = createSubagentRoutes({ ...f.options, ...sources, conversations: probe.conversations });
+    await assertReadOnlyTask(routes, parent, f.tasks[0], probe, f.cancelled);
+    const history = await routes.history({ parent, taskId: f.tasks[0].taskId, limit: 100 });
+    assert.equal(history.entries.length, 63); assert.equal(history.entries[0].text, 'Record 0');
+    assert.equal(history.entries.at(-1).text, 'Record 62'); assert.equal(history.cursor, null);
+    assert.deepEqual(history.execution.timeline, history.entries); assert.equal(f.tasks[0].state, 'running');
+  }
+  assert.ok(branchReads > 0, 'Runtime parent uses its live private branch proof');
+  assert.ok(classicLiveReads > 0, 'Classic parent explicitly failed to prove a current live Classic branch');
+  assert.equal(f.cancelled.length, 0);
 });
 
 test('live Runtime display uses private branch proof, never a public get_entries or unproved disk fallback', async () => {

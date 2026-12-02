@@ -135,13 +135,16 @@ function transformOf(decl) {
     url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
   });
   const w = dom.window, d = w.document;
+  let view;
+  try {
   global.window = w; global.document = d; global.localStorage = w.localStorage;
   global.HTMLElement = w.HTMLElement; global.Event = w.Event;
   w.HTMLElement.prototype.scrollIntoView = () => {};
   const fetchStub = async (url, opts = {}) => ({ status: 200, json: async () => {
     const u = String(url);
     if (!opts.body) return u.includes('conversationId=')
-      ? { ok: true, sessionId: 's-D', messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }], truncated: false }
+      ? { ok: true, sessionId: 's-D', locator: { conversationId: 'D', nativeSessionId: 's-D', projectId: 'project', workspaceId: 'ws-D', workspaceEpoch: 'epoch' },
+        messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }], truncated: false }
       : { ok: true, backendInstance: 'backend', items: [] };
     return { ok: true };
   } });
@@ -319,20 +322,21 @@ function transformOf(decl) {
     item('A', { activity: 'running' }),
     item('B', { activity: 'idle' }),
     item('C', { lifecycle: 'error', activity: 'idle', error: 'spawn_failed' }),
-    item('D', { owner: null, lifecycle: 'dormant', activity: 'idle' }),
+    item('D', { owner: null, nativeSessionId: 's-D', lifecycle: 'dormant', activity: 'idle',
+      workspace: { branch: 'branch-D', projectId: 'project', workspaceId: 'ws-D', workspaceEpoch: 'epoch' } }),
     item('F', { activity: 'running' }),
     item('G', { activity: 'running' }),
   ] });
   const host = d.createElement('div'); host.id = 'dots-runtime-host'; d.body.appendChild(host);
-  const view = createRuntimeConversation({ host });
+  view = createRuntimeConversation({ host });
   const stateLine = () => host.querySelector('.rtc-state');
   const stateDots = () => stateLine().querySelector('.thinking-dots');
   const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const show = id => view.show(id);
 
   show('A');
-  ok('运行中显示动画，状态文案不变，开场为三点', stateDots().hidden === false
-    && stateDots().dataset.phase === 'triangle' && stateLine().textContent === '就绪 · 运行中');
+  ok('运行中显示动画，不重复普通状态文案，开场为三点', stateDots().hidden === false
+    && stateDots().dataset.phase === 'triangle' && stateLine().textContent === '' && !stateLine().hidden);
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 1,
     event: { type: 'tool_execution_start', toolCallId: 't1', toolName: 'read' } });
   ok('工具调用期间动画保持，形态不被工具打断', stateDots().hidden === false
@@ -354,9 +358,9 @@ function transformOf(decl) {
   ok('切回 A：同样从开场形态重新开始', stateDots().hidden === false && stateDots().dataset.phase === 'triangle');
 
   show('B');
-  ok('切到空闲会话：隐藏动画，文案是 B 自己的', stateDots().hidden === true && stateLine().textContent === '就绪 · 空闲');
+  ok('切到空闲会话：隐藏动画和重复状态文案', stateDots().hidden === true && stateLine().textContent === '' && stateLine().hidden);
   show('A');
-  ok('切回运行中的 A：动画恢复，A 的状态未被 B 覆盖', stateDots().hidden === false && stateLine().textContent === '就绪 · 运行中');
+  ok('切回运行中的 A：动画恢复，A 的状态未被 B 覆盖', stateDots().hidden === false && stateLine().textContent === '' && !stateLine().hidden);
   show('C');
   ok('报错会话不显示动画', stateDots().hidden === true && stateLine().textContent.includes('运行异常'));
 
@@ -366,20 +370,22 @@ function transformOf(decl) {
   ok('待审批时停下（Agent 在等人，不在执行）', stateDots().hidden === true);
 
   show('D');
+  ok('已关闭会话读取历史时不显示动画', stateDots().hidden === true && stateLine().textContent.includes('读取会话记录'));
   await tick();
-  ok('已关闭会话不显示动画', stateDots().hidden === true && stateLine().textContent.includes('已关闭'));
-  const historyBtn = [...host.querySelectorAll('button')].find(b => b.textContent === '打开历史');
-  ok('dormant 会话提供打开历史入口', Boolean(historyBtn));
-  historyBtn.click();
-  await tick();
-  ok('历史视图不显示执行动画', stateDots().hidden === true && stateLine().textContent.includes('未被启动'));
+  ok('dormant 会话默认呈现历史而不恢复旧手动按钮', ![...host.querySelectorAll('button')].some(b => b.textContent === '打开历史') && host.querySelector('.rtc-output').textContent.includes('历史问题'));
+  ok('历史视图不显示执行动画', stateDots().hidden === true && host.querySelector('.rtc-output').getAttribute('aria-description').includes('未被启动'));
 
   show('A');
   const completed = JSON.parse(JSON.stringify(runtimeStore.get('A').item));
   completed.activity = 'idle'; completed.revision = 2;
   seedRuntimeSnapshot({ backendInstance: 'backend', items: [completed] });
-  ok('会话完成（running -> idle）：动画停下', stateDots().hidden === true && stateLine().textContent === '就绪 · 空闲');
+  ok('会话完成（running -> idle）：动画停下', stateDots().hidden === true && stateLine().textContent === '' && stateLine().hidden);
   ok('状态行里的点组是稳定子节点（流式重画不会重建动画）', stateLine().querySelector('.thinking-dots') === stateDots());
 
   console.log(`Thinking dots: ${checks}/${checks}`);
+  } finally {
+    const { stopThinkingDotsCycle } = await import(pathToFileURL(path.join(PUB, 'thinking-dots.js')).href);
+    d.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle);
+    view?.dispose(); dom.window.close();
+  }
 })().catch(error => { console.error(error); process.exit(1); });

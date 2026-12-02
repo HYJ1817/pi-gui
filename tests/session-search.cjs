@@ -8,9 +8,11 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 
 let pass = 0;
 let fail = 0;
+let skipped = 0;
 function check(name, cond, extra) {
   const ok = typeof cond === 'function' ? cond() : cond;
   if (ok === true) {
@@ -24,7 +26,7 @@ function check(name, cond, extra) {
 function section(t) {
   console.log('\n--- ' + t + ' ---');
 }
-const skip = (why) => console.log('  --   跳过：' + why);
+const skip = (why) => { skipped++; console.log('  --   跳过：' + why); };
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-session-search-'));
 function cleanup() {
@@ -41,32 +43,34 @@ const T1 = '2026-09-26T10:00:00.000Z';
 const T2 = '2026-09-26T11:00:00.000Z';
 const T3 = '2026-09-26T12:00:00.000Z';
 
-const user = (text, id, ts = T1) => ({
+// SessionManager.appendMessage uses the current leaf; explicit parentId below
+// is reserved for a deliberate branch, not the default for every message.
+const user = (text, id, ts = T1, parentId) => ({
   type: 'message',
   id,
-  parentId: null,
+  ...(parentId !== undefined ? { parentId } : {}),
   timestamp: ts,
   message: { role: 'user', content: [{ type: 'text', text }] },
 });
-const assistantText = (text, id, ts = T1) => ({
+const assistantText = (text, id, ts = T1, parentId) => ({
   type: 'message',
   id,
-  parentId: null,
+  ...(parentId !== undefined ? { parentId } : {}),
   timestamp: ts,
   message: { role: 'assistant', content: [{ type: 'text', text }] },
 });
 /** assistant 消息：content 由调用方给（可以是 thinking / toolCall / image 混合）。 */
-const assistantRaw = (content, id, ts = T1) => ({
+const assistantRaw = (content, id, ts = T1, parentId) => ({
   type: 'message',
   id,
-  parentId: null,
+  ...(parentId !== undefined ? { parentId } : {}),
   timestamp: ts,
   message: { role: 'assistant', content },
 });
-const toolResult = (text, id, ts = T1) => ({
+const toolResult = (text, id, ts = T1, parentId) => ({
   type: 'message',
   id,
-  parentId: null,
+  ...(parentId !== undefined ? { parentId } : {}),
   timestamp: ts,
   message: { role: 'toolResult', toolCallId: 'c1', toolName: 'bash', content: [{ type: 'text', text }], isError: false },
 });
@@ -75,8 +79,12 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
   fs.mkdirSync(dir, { recursive: true });
   const out = [JSON.stringify({ type: 'session', version: 3, id, timestamp: ts, cwd })];
   if (raw !== null) out.push(raw);
-  for (const e of entries) out.push(JSON.stringify(e));
-  if (name) out.push(JSON.stringify({ type: 'session_info', id: 'si', parentId: null, timestamp: ts, name }));
+  let leaf = null;
+  for (const e of entries) {
+    out.push(JSON.stringify({ parentId: leaf, ...e }));
+    leaf = e.id;
+  }
+  if (name) out.push(JSON.stringify({ type: 'session_info', id: 'si', parentId: leaf, timestamp: ts, name }));
   const file = path.join(dir, `${ts.replace(/[:.]/g, '-')}_${id}.jsonl`);
   fs.writeFileSync(file, out.join('\n') + '\n', 'utf8');
   return file;
@@ -84,7 +92,7 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
 
 (async () => {
   const { createSessions } = await import('../server/sessions.js');
-  const { createSessionSearch, LIMITS } = await import('../server/session-search.js');
+  const { createSessionSearch, createRuntimeSearchCandidates, LIMITS } = await import('../server/session-search.js');
 
   const AGENT = path.join(TMP, 'agent');
   const PROJ_A = path.join(TMP, 'projA');
@@ -298,7 +306,7 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
       outside,
       JSON.stringify({ type: 'session', version: 3, id: 'evil', timestamp: T1, cwd: PROJ_A }) +
         '\n' +
-        JSON.stringify(user('外部文件被链接进来了 SYMLINKMARK', 's0', T1)) +
+        JSON.stringify(user('外部文件被链接进来了 SYMLINKMARK', 's0', T1, null)) +
         '\n',
       'utf8'
     );
@@ -379,13 +387,19 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
       [
         JSON.stringify({ type: 'session', version: 3, id: 'mixed', timestamp: T1, cwd: PROJ_A }),
         '{ 半行坏 JSON',
-        JSON.stringify(user('坏文件里也有 GOODLINE', 'x0', T1)),
+        JSON.stringify({ ...user('坏文件里也有 GOODLINE', 'x0', T1), parentId: null }),
       ].join('\n') + '\n',
       'utf8'
     );
 
+    const healthy = mkSession(dirA, { id: 'healthy-mixed-neighbor', cwd: PROJ_A,
+      entries: [user('正常会话 GOODLINE', 'healthy-user')] });
     const r = await search.search('GOODLINE');
-    check('7a. 同目录有坏文件时，正常会话照样能搜到', () => r.ok === true && r.results.length === 1 || JSON.stringify(r));
+    check('7a. 同目录有坏文件时，正常会话照样能搜到', () => r.ok === true && r.results.length === 1
+      && r.results.some(s => s.id === I.sessionId(healthy)) || JSON.stringify(r));
+    check('7d. 畸形 v3 记录不猜当前分支或返回正文定位', () =>
+      !r.results.some(s => s.id === I.sessionId(mixed)) || JSON.stringify(r));
+    fs.rmSync(healthy, { force: true });
     const r2 = await search.search('登录');
     check('7b. 坏文件不会让整次搜索报错', () => r2.ok === true || JSON.stringify(r2));
     check('7c. 读不出来的文件被计入 skipped（可见，不是静默）', () => r2.scanned.skipped >= 2 || JSON.stringify(r2.scanned));
@@ -445,7 +459,7 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     files.cache = mkSession(dirA, { id: 'cache', cwd: PROJ_A, ts: T3, entries: [user('缓存测试 CACHEONE', 'c0', T3)] });
     const first = await search.search('CACHEONE');
     check('10a. 首次搜到', () => first.results.length === 1 || JSON.stringify(first.results));
-    fs.appendFileSync(files.cache, JSON.stringify(user('缓存测试 CACHETWO', 'c1', T3)) + '\n', 'utf8');
+    fs.appendFileSync(files.cache, JSON.stringify(user('缓存测试 CACHETWO', 'c1', T3, 'c0')) + '\n', 'utf8');
     const second = await search.search('CACHETWO');
     check('10b. 文件追加内容后（mtime+size 变了）能搜到新内容', () => second.results.length === 1 || JSON.stringify(second.results));
     const again = await search.search('CACHEONE');
@@ -627,9 +641,287 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     check('12h. 清空缓存后重新读取全部会话', () => parseReads === firstReads + N || `累计解析读取 ${parseReads}`);
   }
 
+  /* ================= 13. 原生当前分支与 ordinal ================= */
+  section('13. 原生当前分支与 ordinal');
+  {
+    // Static upstream evidence: SessionManager._buildIndex selects the last
+    // appended entry, getBranch walks parentId, appendMessage nests message.
+    // No upstream imports or Pi dependency at test runtime.
+    const { readSessionMessages } = await import('../server/session-history.js');
+    const branch = mkSession(dirA, { id: 'native-branch', cwd: PROJ_A, name: 'branch fixture', entries: [
+      user('共同根问题', 'root', T1, null),
+      assistantText('共同回答', 'shared', T1),
+      user('重复问题 REPEATEDPROMPT', 'abandoned-u1', T1),
+      assistantText('ABANDONEDSIBLING', 'abandoned-a1', T1),
+      user('重复问题 REPEATEDPROMPT', 'abandoned-u2', T1),
+      assistantText('abandoned second answer', 'abandoned-a2', T1),
+      { type: 'model_change', id: 'model', parentId: 'shared', timestamp: T2, provider: 'fixture', modelId: 'fixture' },
+      user('重复问题 REPEATEDPROMPT', 'active-u1', T2),
+      assistantText('ACTIVEANSWER first', 'active-a1', T2),
+      user('重复问题 REPEATEDPROMPT', 'active-u2', T3),
+      assistantText('ACTIVEANSWER second', 'active-a2', T3),
+    ] });
+    const before = fs.readFileSync(branch);
+    const history = readSessionMessages(branch, { nativeBranch: true });
+    const repeated = (await search.search('REPEATEDPROMPT')).results.find(s => s.id === I.sessionId(branch));
+    check('13a. 废弃兄弟分支不进入搜索命中', (await search.search('ABANDONEDSIBLING')).results.length === 0);
+    check('13b. 重复提示词只匹配当前分支原生消息 ID 与 ordinal', () =>
+      JSON.stringify(repeated?.matches.map(m => [m.messageId, m.userIndex])) === JSON.stringify([['active-u1', 1], ['active-u2', 2]])
+      || JSON.stringify(repeated));
+    check('13c. 搜索命中与实际分支历史的 userIndex 一致', () => repeated?.matches.every(m =>
+      history.messages.some(body => body.messageId === m.messageId && body.userIndex === m.userIndex)) === true || JSON.stringify(repeated));
+    const answers = (await search.search('ACTIVEANSWER')).results.find(s => s.id === I.sessionId(branch));
+    check('13d. 当前分支 assistant 归属它前面的提问而非物理行计数', () =>
+      JSON.stringify(answers?.matches.map(m => m.userIndex)) === '[1,2]' || JSON.stringify(answers));
+    fs.appendFileSync(branch, JSON.stringify(user('NEWBRANCHMARK', 'replacement-u', T3, 'shared')) + '\n');
+    const switched = (await search.search('NEWBRANCHMARK')).results.find(s => s.id === I.sessionId(branch));
+    check('13e. 追加新分支后缓存失效并重新编号', () => switched?.matches.some(m =>
+      m.messageId === 'replacement-u' && m.userIndex === 1) === true || JSON.stringify(switched));
+    check('13f. 新 leaf 不再继承旧活动分支正文', (await search.search('ACTIVEANSWER')).results.length === 0);
+    const appended = fs.readFileSync(branch);
+    await search.search('NEWBRANCHMARK'); readSessionMessages(branch, { nativeBranch: true });
+    check('13g. 历史与搜索均不写原生文件', fs.readFileSync(branch).equals(appended) && appended.subarray(0, before.length).equals(before));
+    fs.rmSync(branch, { force: true });
+  }
+  {
+    const cappedFile = mkSession(dirA, { id: 'native-prefix', cwd: PROJ_A, name: 'CAPTITLEMARK', entries: [
+      user('prefix root', 'prefix-root', T1, null),
+      user('TRUNCATEDSIBLING', 'prefix-old', T1),
+      assistantText('X'.repeat(5000), 'prefix-large', T1),
+      user('actual selected branch', 'prefix-current', T2, 'prefix-root'),
+    ] });
+    const lines = fs.readFileSync(cappedFile, 'utf8').split('\n');
+    const maxSessionBytes = Buffer.byteLength(lines.slice(0, 3).join('\n') + '\n');
+    const bounded = createSessionSearch({ runtime, sessions, limits: { maxSessionBytes } });
+    const absent = await bounded.search('TRUNCATEDSIBLING');
+    check('13h. 截断前缀不把废弃分支当作已证明的当前正文', absent.results.length === 0 && absent.scanned.truncated);
+    const title = (await bounded.search('CAPTITLEMARK')).results.find(s => s.id === I.sessionId(cappedFile));
+    check('13i. 截断仍可匹配独立标题但不编造消息 ordinal', () => title?.matches.length === 1
+      && title.matches[0].type === 'title' && title.matches[0].userIndex === null || JSON.stringify(title));
+    fs.rmSync(cappedFile, { force: true });
+  }
+  {
+    const invalid = [
+      ['bad JSON', '{"broken":'],
+      ['duplicate ID', { ...user('duplicate', 'unsafe-root'), parentId: null }],
+      ['missing parent', user('orphan', 'orphan', T1, 'absent')],
+      ['forward parent', user('forward', 'forward', T1, 'unsafe-tip')],
+      ['self parent', user('self', 'self', T1, 'self')],
+      ['missing entry type', { id: 'unknown-type', parentId: 'unsafe-root' }],
+      ['second session header', { type: 'session', version: 3, id: 'foreign', parentId: 'unsafe-root', cwd: PROJ_A }],
+    ];
+    for (const [reason, bad] of invalid) {
+      const unsafe = mkSession(dirA, { id: 'unsafe-branch', cwd: PROJ_A, name: 'UNSAFETITLE', entries: [
+        user('unsafe root', 'unsafe-root', T1, null),
+        ...(typeof bad === 'string' ? [] : [bad]),
+        user('MALFORMEDNEEDLE', 'unsafe-tip', T1, 'unsafe-root'),
+      ] });
+      if (typeof bad === 'string') fs.appendFileSync(unsafe, bad + '\n');
+      const r = await search.search('MALFORMEDNEEDLE');
+      check('13j. 不可信原生结构拒绝正文定位：' + reason, !r.results.some(s => s.id === I.sessionId(unsafe)) && r.scanned.skipped > 0);
+      check('13k. 不可信原生结构不能借标题复活：' + reason, !(await search.search('UNSAFETITLE')).results.some(s => s.id === I.sessionId(unsafe)));
+      fs.rmSync(unsafe, { force: true });
+    }
+  }
+
+  /* ================= 14. 普通 Registry 会话的权威标题 ================= */
+  section('14. 普通 Registry 登记、Runtime 改名与原生搜索合并');
+  {
+    const { randomUUID } = require('node:crypto');
+    const { createOrdinarySessions } = await import('../server/ordinary-sessions.js');
+    const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+    const { createSessionTitleStore } = await import('../server/session-title-store.js');
+    const { createSessionTitles } = await import('../server/session-titles.js');
+    const { readSessionText } = await import('../server/session-history.js');
+    const home = path.join(TMP, 'registry-title'), project = path.join(home, 'project'), other = path.join(home, 'other');
+    for (const dir of [project, other]) fs.mkdirSync(dir, { recursive: true });
+    const git = (cwd, ...args) => execFileSync('git', args, { cwd, windowsHide: true, encoding: 'utf8',
+      env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(home, 'empty-config') }, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+    git(project, 'init', '-b', 'main'); git(project, 'config', 'user.name', 'Fixture'); git(project, 'config', 'user.email', 'fixture@example.invalid');
+    fs.writeFileSync(path.join(project, 'base'), 'fixture'); git(project, 'add', '.'); git(project, 'commit', '-m', 'fixture');
+    const realAgent = path.join(home, 'agent-real'), aliasAgent = path.join(home, 'agent');
+    fs.mkdirSync(realAgent, { recursive: true });
+    let junctionReady = false;
+    try { fs.symlinkSync(realAgent, aliasAgent, 'junction'); junctionReady = true; }
+    catch { skip('本机不能创建目录 junction，R3 实物路径用例未验'); }
+    const projects = [{ path: project }, { path: other }], nativeId = randomUUID();
+    const nativeRuntime = { getCurrentCwd: () => project };
+    const store = createSessionTitleStore({ dataDir: path.join(home, 'titles') });
+    const nativeSessions = createSessions({ runtime: nativeRuntime, titles: store, getProjects: () => projects,
+      env: { HOME: home, PI_CODING_AGENT_DIR: junctionReady ? aliasAgent : realAgent }, dataDir: path.join(home, 'sessions') });
+    const worktrees = (await import('../server/worktrees.js')).createWorktrees({ dataDir: path.join(home, 'worktrees'),
+      getProjects: () => projects, getContext: () => ({ cwd: project, generation: 1 }) });
+    const dir = path.join(nativeSessions.root, nativeSessions._internals.dirNameFor(project));
+    const file = mkSession(dir, { id: nativeId, cwd: project, entries: [
+      user('ordinary original title', 'ordinary-root'), assistantText('common answer', 'ordinary-shared'),
+      user('REGISTRYABANDONED', 'ordinary-abandoned'),
+      user('active REGISTRYBODY', 'ordinary-active', T2, 'ordinary-shared'),
+      assistantText('current REGISTRYANSWER', 'ordinary-answer', T2),
+    ] });
+    const stableId = nativeSessions._internals.sessionId(file), beforeBytes = fs.readFileSync(file);
+    let registry, parseReads = 0;
+    const ordinary = createOrdinarySessions({ getProjects: () => projects, sessions: nativeSessions,
+      getRegistry: () => registry });
+    const worktree = (await worktrees.create({ nonce: (await worktrees.prepare({ project, branch: 'fixture/search-title' })).nonce })).workspace;
+    const titles = createSessionTitles({ store, readSessionText, resolveRuntime: id => registry.historyTarget(id),
+      sdk: { generate: async () => { throw Error('search must not call a model'); } } });
+    let parallelFile = null, parallelNativeId = null;
+    registry = createRuntimeRegistry({ dataDir: path.join(home, 'registry'),
+      admission: (args, action) => worktrees.withWorkspace(args, action),
+      resolveWorkspace: args => worktrees.withWorkspace(args, workspace => workspace),
+      validateWorkspace: w => w.workspaceId.startsWith('project-') ? ordinary.validate(w)
+        : worktrees.withWorkspace({ id: w.workspaceId, epoch: w.workspaceEpoch }, () => {}),
+      factory: async (context, emit) => {
+        parallelNativeId = randomUUID();
+        parallelFile = mkSession(path.join(nativeSessions.root, nativeSessions._internals.dirNameFor(context.cwd)),
+          { id: parallelNativeId, cwd: context.cwd, entries: [user('worktree-only WORKTREECANDIDATE', 'worktree-root')] });
+        return { start: () => emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }),
+          request: async () => ({ sessionId: parallelNativeId, sessionName: 'worktree title' }),
+          sessionLocator: () => fs.realpathSync(parallelFile), getState: () => ({}), send() {},
+          dispose: async () => {}, cleanupConfirmed: () => true };
+      },
+      sessionTitle: { resolve: (record, options) => titles.resolveRuntimeRecord(record, options) } });
+    const proofReads = [];
+    const candidates = createRuntimeSearchCandidates({ worktrees, ordinarySessions: ordinary, getRegistry: () => registry });
+    let ordinaryGetterCalls = 0;
+    const lazyCandidates = createRuntimeSearchCandidates({ worktrees, getOrdinarySessions: () => { ordinaryGetterCalls++; return ordinary; },
+      getRegistry: () => registry });
+    check('14a-1. 生产 resolver 创建时不提前解引用后初始化的 ordinarySessions', ordinaryGetterCalls === 0);
+    const readCandidate = (target, maxBytes) => {
+      proofReads.push(maxBytes);
+      return readSessionText(target.sessionLocator, { expected: target, maxBytes });
+    };
+    const searchOptions = { runtime: nativeRuntime, sessions: { ...nativeSessions, forSearch: { ...nativeSessions.forSearch,
+      readCapped(...args) { parseReads++; return nativeSessions.forSearch.readCapped(...args); },
+    } }, runtimeCandidates: candidates, readRuntimeCandidate: readCandidate };
+    const merged = createSessionSearch(searchOptions);
+    try {
+      const registered = await ordinary.open({ project, session: stableId, readOnly: true });
+      const parallel = await registry.start({ id: worktree.id, epoch: worktree.epoch });
+      await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve));
+      const ordinaryWorkspace = await ordinary.workspaceFor(project), worktreeListing = await worktrees.list({ project });
+      const productionGitCandidates = await candidates(project);
+      check('14a0. 普通 Git projectId 与 worktrees projectId 不同，生产 resolver 仍找到普通候选',
+        ordinaryWorkspace.projectId !== worktreeListing.projectId
+        && productionGitCandidates.some(target => target.locator.conversationId === registered.conversationId));
+      check('14a1. 生产 resolver 同时保留 worktree Registry 候选且按 conversation 去重',
+        productionGitCandidates.some(target => target.locator.conversationId === parallel.conversationId)
+        && new Set(productionGitCandidates.map(target => target.locator.conversationId)).size === productionGitCandidates.length);
+      const lazyGitCandidates = await lazyCandidates(project);
+      check('14a-2. resolver 首次调用时才读取 ordinarySessions 并返回 Git 项目候选', ordinaryGetterCalls === 1
+        && lazyGitCandidates.some(target => target.locator.conversationId === registered.conversationId));
+      if (junctionReady) {
+        const target = registry.historyTarget(registered.conversationId);
+        check('14a2. Junction fixture 的 scanner alias 与 Registry realpath 是同一物理文件',
+          nativeSessions.forSearch.normCwd(file) !== nativeSessions.forSearch.normCwd(target.sessionLocator)
+          && fs.realpathSync(file) === target.sessionLocator);
+        const ordinaryCandidates = async cwd => registry.searchTargets((await ordinary.workspaceFor(cwd)).projectId);
+        const junctionSearch = createSessionSearch({ ...searchOptions, runtimeCandidates: ordinaryCandidates });
+        const junctionBody = await junctionSearch.search('REGISTRYBODY');
+        check('14a3. Junction 下 Runtime/原生同文件只返回 scanner 一条且不重复预算',
+          junctionBody.results.length === 1 && junctionBody.results[0].id === stableId
+          && junctionBody.scanned.sessions === 1 && junctionBody.scanned.bytes === beforeBytes.length || JSON.stringify(junctionBody));
+      }
+      const renamed = await titles.renameRuntime(registered.conversationId, 'Runtime 新标题 REGISTRYRENAMED', registered.item.titleRevision);
+      check('14a. 真实 ordinary resolver/Registry/title service 完成 runtime scope 改名', renamed.ok === true
+        && store.entry('runtime:' + registered.conversationId)?.manual?.title === renamed.title
+        && !store.entry('classic:' + nativeId)?.manual && registry.snapshot().liveCount === 1);
+      const scanner = nativeSessions.forSearch.ownedSessions(project).items[0];
+      check('14b. 原生 scanner 仍读 classic 兜底，回归不是把 fixture 标题直接改掉', scanner.title === 'ordinary original title');
+      const byTitle = await merged.search('REGISTRYRENAMED');
+      check('14c. Runtime 新标题立即命中恰好一条原生会话', () => byTitle.results.length === 1
+        && byTitle.results[0].id === stableId && byTitle.results[0].title === renamed.title
+        && byTitle.results[0].matches[0]?.type === 'title' || JSON.stringify(byTitle));
+      const firstReads = parseReads;
+      const byBody = await merged.search('REGISTRYBODY');
+      const expectedBytes = beforeBytes.length + fs.statSync(parallelFile).size;
+      check('14d. 正文命中显示同一权威标题且未重复计入原生候选或读取预算', () => byBody.results.length === 1
+        && byBody.results[0].title === renamed.title && byBody.scanned.sessions === 2
+        && byBody.scanned.bytes === expectedBytes || JSON.stringify(byBody));
+      const hit = byBody.results[0];
+      check('14e. 元数据合并保留 scanner 的稳定 ID、时间、计数和原生导航资格', () => hit?.id === stableId
+        && hit.sessionId === nativeId && !hit.locator && !hit.archived && hit.createdAt === scanner.createdAt
+        && hit.updatedAt === scanner.updatedAt && hit.messageCount === scanner.messageCount || JSON.stringify(hit));
+      check('14f. 合并标题后正文仍走当前原生 leaf 与 user ordinal', hit?.matches.some(m => m.messageId === 'ordinary-active' && m.userIndex === 1) === true
+        && (await merged.search('REGISTRYABANDONED')).results.length === 0);
+      check('14g. Registry 元数据校验不使原生解析缓存失效', firstReads > 0 && parseReads === firstReads);
+      const latest = await titles.renameRuntime(registered.conversationId, 'Runtime 最新标题 REGISTRYLATEST', renamed.revision);
+      const refreshed = await merged.search('REGISTRYLATEST'), stale = await merged.search('REGISTRYRENAMED');
+      check('14h. 仅标题存储变化也更新暖缓存结果，旧标题不再命中', () => latest.ok && refreshed.results.length === 1
+        && refreshed.results[0].title === latest.title && stale.results.length === 0 && parseReads === firstReads || JSON.stringify(refreshed));
+      check('14i. 标题证明复用受信零正文读取且预算只统计实际 Runtime 正文', proofReads.includes(0)
+        && proofReads.filter(maxBytes => maxBytes === 0).length > 0 && byBody.scanned.bytes === expectedBytes);
+
+      const archived = await nativeSessions.setArchived(stableId, true), beforeActiveProofs = proofReads.length;
+      const active = await merged.search('REGISTRYBODY');
+      check('14j. Registry 不会把已归档的普通会话复活进 active', archived.ok && active.results.length === 0
+        && active.scanned.sessions === 1 && proofReads.slice(beforeActiveProofs).every(maxBytes => maxBytes !== 0));
+      const archivedTitle = await merged.search('REGISTRYLATEST', 'archived'), allTitle = await merged.search('REGISTRYLATEST', 'all');
+      check('14k. archived 新标题仍命中且保留 scanner 的归档状态与稳定 locator', () => archivedTitle.results.length === 1
+        && archivedTitle.results[0].id === stableId && archivedTitle.results[0].archived === true
+        && !archivedTitle.results[0].locator && archivedTitle.results[0].title === latest.title || JSON.stringify(archivedTitle));
+      check('14l. all 仍只含一条，归档数据不被 Registry 的默认 false 覆盖', allTitle.results.length === 1 && allTitle.results[0].archived === true);
+      await nativeSessions.setArchived(stableId, false);
+
+      const prefixLimit = Buffer.byteLength(beforeBytes.toString('utf8').split('\n').slice(0, 3).join('\n') + '\n');
+      const bounded = createSessionSearch({ ...searchOptions, limits: { maxSessionBytes: prefixLimit } });
+      const prefixBody = await bounded.search('REGISTRYBODY'), prefixTitle = await bounded.search('REGISTRYLATEST');
+      check('14m. 合并标题不放宽截断前缀的正文资格', prefixBody.results.length === 0 && prefixBody.scanned.truncated);
+      check('14n. 截断仍可命中权威标题，但不编造正文 ordinal', () => prefixTitle.results.length === 1
+        && prefixTitle.results[0].matches.length === 1 && prefixTitle.results[0].matches[0].userIndex === null || JSON.stringify(prefixTitle));
+      const readsBeforeBudget = proofReads.length;
+      const noBudget = await createSessionSearch({ ...searchOptions, limits: { maxTotalBytes: 0 } }).search('REGISTRYLATEST');
+      const noResults = await createSessionSearch({ ...searchOptions, limits: { maxResults: 0 } }).search('REGISTRYLATEST');
+      check('14o. 总预算/结果预算耗尽前不提前读取 Registry 证明', noBudget.results.length === 0 && noBudget.scanned.bytes === 0
+        && noBudget.scanned.truncated && noResults.results.length === 0 && proofReads.length === readsBeforeBudget);
+
+      const denied = createSessionSearch({ ...searchOptions, readRuntimeCandidate: () => ({ ok: false, code: 'stale_runtime' }) });
+      const deniedTitle = await denied.search('REGISTRYLATEST'), deniedBody = await denied.search('REGISTRYBODY');
+      check('14p. 陈旧/被拒绝 Registry 证明不能覆盖已授权原生标题', deniedTitle.results.length === 0
+        && deniedBody.results.length === 1 && deniedBody.results[0].title === scanner.title && !deniedBody.results[0].locator);
+      const target = registry.historyTarget(registered.conversationId);
+      fs.renameSync(file, file + '.original'); fs.writeFileSync(file, beforeBytes);
+      const replacedTitle = await merged.search('REGISTRYLATEST'), replacedBody = await merged.search('REGISTRYBODY');
+      check('14q. 同路径同 header 的新文件不能继承旧 Registry 文件身份与标题', replacedTitle.results.length === 0
+        && replacedBody.results.length === 1 && replacedBody.results[0].title === scanner.title);
+      fs.rmSync(file); fs.renameSync(file + '.original', file);
+
+      const duplicate = mkSession(dir, { id: nativeId, cwd: project, ts: T2, entries: [user('same UUID other file', 'duplicate-root')] });
+      const duplicateId = nativeSessions._internals.sessionId(duplicate);
+      const duplicateHit = (await merged.search('same UUID')).results.find(s => s.id === duplicateId);
+      check('14r. 同 UUID 不同文件不继承另一原生会话的 Runtime 标题', duplicateHit?.title === 'same UUID other file'
+        && !duplicateHit.locator && (await merged.search('REGISTRYLATEST')).results.length === 1);
+      const otherDir = path.join(nativeSessions.root, nativeSessions._internals.dirNameFor(other));
+      const otherFile = mkSession(otherDir, { id: nativeId, cwd: other, entries: [user('other project REGISTRYBODY', 'other-root')] });
+      const otherRegistered = await ordinary.open({ project: other, session: nativeSessions._internals.sessionId(otherFile), readOnly: true });
+      const otherRenamed = await titles.renameRuntime(otherRegistered.conversationId, '其他项目 REGISTRYOTHERPROJECT', otherRegistered.item.titleRevision);
+      const explicitOther = await merged.search('REGISTRYOTHERPROJECT', 'active', other);
+      const nonGitCandidates = await candidates(other);
+      let nonGitWorktreeList = null;
+      try { nonGitWorktreeList = await worktrees.list({ project: other }); } catch { /* expected for non-Git project */ }
+      check('14s0. 非 Git worktrees.list 失败不吞掉普通项目 Runtime 候选', !nonGitWorktreeList
+        && nonGitCandidates.some(target => target.locator.conversationId === otherRegistered.conversationId));
+      check('14s. 不同项目同 UUID 的标题按真实项目与文件分别合并', otherRenamed.ok && explicitOther.results.length === 1
+        && explicitOther.results[0].id === nativeSessions._internals.sessionId(otherFile) && explicitOther.results[0].title === otherRenamed.title
+        && (await merged.search('REGISTRYOTHERPROJECT')).results.length === 0 && (await merged.search('REGISTRYLATEST', 'active', other)).results.length === 0);
+      check('14t. 显式项目查询不改变当前项目，响应不泄露私有文件证明', nativeRuntime.getCurrentCwd() === project
+        && !JSON.stringify(explicitOther).includes(home) && !JSON.stringify(explicitOther).includes('sessionIdentity'));
+      const wrongCwd = createSessionSearch({ ...searchOptions, runtimeCandidates: async () => [{ ...target, cwd: other, title: 'WRONGCWDSECRET' }] });
+      check('14u. 同 UUID/同路径但错误 cwd 的候选不能合并或放宽读取资格', (await wrongCwd.search('WRONGCWDSECRET')).results.length === 0);
+      const throwProof = createSessionSearch({ ...searchOptions, readRuntimeCandidate: () => { throw Error('proof revoked'); } });
+      check('14v. 标题证明异常不吞掉独立授权的原生正文结果', (await throwProof.search('REGISTRYBODY')).results[0]?.title === scanner.title);
+
+      check('14w. 登记、改名、归档与所有搜索均未写入原生日志', fs.readFileSync(file).equals(beforeBytes));
+      fs.appendFileSync(file, '{broken JSON\n');
+      const corruptTitle = await merged.search('REGISTRYLATEST'), corruptBody = await merged.search('REGISTRYBODY');
+      check('14x. 损坏分支不能借权威 Runtime 标题恢复搜索资格', corruptTitle.results.length === 0
+        && corruptBody.results.length === 0 && corruptTitle.scanned.skipped > 0 && corruptBody.scanned.skipped > 0);
+    } finally { titles.dispose(); await registry.dispose(); }
+  }
+
   cleanup();
   console.log('');
-  console.log(`${pass}/${pass + fail} 通过`);
+  console.log(`${pass}/${pass + fail} 通过; skipped=${skipped}`);
   process.exitCode = fail ? 1 : 0;
   setTimeout(() => process.exit(process.exitCode), 500);
 })().catch((e) => {

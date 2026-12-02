@@ -129,14 +129,25 @@ function docx(xml) {
     });
     w.resetDraftState(); classic.window.close();
 
-    const dom = new JSDOM('<div id="host"></div><div id="modal" hidden><div id="modalCard"></div></div><div id="confirmLayer" hidden><div id="confirmCard"></div></div><div id="toasts"></div>', { url: 'http://fixture.invalid/' });
+    const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8')
+      + '<div id="host"></div>', { url: 'http://fixture.invalid/', runScripts: 'outside-only' });
+    try {
     global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
     const { runtimeStore: store, seedRuntimeSnapshot, observeRuntimeFrame, respondToRuntimeApproval } = await import('../public/runtime-state.js');
     const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
     const { openRuntimeSessions } = await import('../public/runtime-sessions.js');
     const { closeModal } = await import('../public/ui/modal.js');
     const owner = gen => ({ backendInstance: 'fixture', projectId: 'p', repoId: 'r', workspaceId: 'w', workspaceEpoch: 'e', conversationId: 'A', runtimeId: 'rt', runtimeGeneration: gen, sessionId: 's' });
-    const item = (gen = null, revision = 1) => ({ conversationId: 'A', owner: gen ? owner(gen) : null, workspace: { branch: 'A', projectId: 'p' }, lifecycle: gen ? 'ready' : 'dormant', activity: 'idle', revision });
+    const locator = { conversationId: 'A', nativeSessionId: 's', projectId: 'p', workspaceId: 'w', workspaceEpoch: 'e' };
+    const item = (gen = null, revision = 1) => ({ conversationId: 'A', nativeSessionId: 's', owner: gen ? owner(gen) : null,
+      workspace: { branch: 'A', projectId: 'p', workspaceId: 'w', workspaceEpoch: 'e' }, lifecycle: gen ? 'ready' : 'dormant', activity: 'idle', revision });
+    const sidebar = await import('../public/sessions.js');
+    const menuAction = label => {
+      const row = sidebar.createSidebarPreviewRow({ conversationId: 'A', sessionId: 's', title: 'A' }, () => {}, '/fixture');
+      document.body.append(row); row.querySelector('.pj-sess-menu-trigger').click();
+      const button = [...document.querySelectorAll('#actionMenu button')].find(b => b.textContent === label);
+      assert.ok(button, 'production sidebar menu exposes ' + label); button.click(); row.remove();
+    };
     const reset = records => { store.seed({ backendInstance: 'reset-' + Math.random(), items: [] }); seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: records }); };
     const btn = (host, text) => [...host.querySelectorAll('button')].find(b => b.textContent === text);
     await check('approval native-owner enrichment during submission releases only the old pending marker', async () => {
@@ -149,16 +160,25 @@ function docx(xml) {
       assert.equal(store.get('A').approvals.length, 1, 'old owner success cannot consume current owner request');
       assert.notEqual(approval.submitting, true, 'owner binding must not leave controls permanently pending');
     });
-    await check('history reload after resume/new messages/close never reuses stale body', async () => {
-      reset([item()]); let reads = 0;
-      global.fetch = async (url, opts = {}) => ({ json: async () => opts.body ? { ok: true } : String(url).includes('conversationId=') ? { ok: true, messages: [{ role: 'user', text: 'history-' + (++reads) }] } : { ok: true, backendInstance: 'fixture', items: [store.get('A').item] } });
+    await check('history reload after sidebar resume/new messages/close never reuses stale body', async () => {
+      let records = [item()], reads = 0; reset(records);
+      global.fetch = async (url, opts = {}) => ({ json: async () => {
+        if (opts.body) {
+          const body = JSON.parse(opts.body);
+          if (body.action === 'resume') records = [item('one', 2)];
+          if (body.action === 'close') records = [item(null, 3)];
+          return { ok: true };
+        }
+        return String(url).includes('conversationId=') ? { ok: true, locator, messages: [{ role: 'user', text: 'history-' + (++reads) }] }
+          : { ok: true, backendInstance: 'fixture', items: records };
+      } });
       const host = document.getElementById('host'), view = createRuntimeConversation({ host });
       try {
-        view.show('A'); btn(host, '打开历史').click(); await tick(); assert.ok(host.textContent.includes('history-1'));
-        seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: [item('one', 2)] });
+        view.show('A'); await tick(); assert.ok(host.textContent.includes('history-1'));
+        menuAction('恢复会话'); await tick(); assert.equal(store.get('A').owner.runtimeGeneration, 'one');
         observeRuntimeFrame({ type: 'runtime_event', owner: owner('one'), eventSequence: 1, event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'new body' } } });
-        seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: [item(null, 3)] });
-        btn(host, '打开历史').click(); await tick(); assert.equal(reads, 2); assert.ok(host.textContent.includes('history-2')); assert.ok(!host.textContent.includes('history-1'));
+        menuAction('关闭会话'); await tick(); assert.equal(store.get('A').item.lifecycle, 'dormant');
+        assert.equal(reads, 2); assert.ok(host.textContent.includes('history-2')); assert.ok(!host.textContent.includes('history-1'));
       } finally { view.dispose(); }
     });
     await check('late history response cannot reopen old history after runtime identity changes', async () => {
@@ -166,20 +186,24 @@ function docx(xml) {
       global.fetch = async () => ({ json: () => new Promise(r => { resolve = r; }) });
       const host = document.getElementById('host'), view = createRuntimeConversation({ host });
       try {
-        view.show('A'); btn(host, '打开历史').click(); await tick();
+        view.show('A'); await tick();
         seedRuntimeSnapshot({ ok: true, backendInstance: 'fixture', items: [item('two', 2)] });
-        resolve({ ok: true, messages: [{ role: 'user', text: 'stale history' }] }); await tick();
+        resolve({ ok: true, locator, messages: [{ role: 'user', text: 'stale history' }] }); await tick();
         assert.ok(!host.textContent.includes('stale history')); assert.equal(host.querySelector('textarea').disabled, false);
       } finally { view.dispose(); }
     });
-    await check('resume acknowledgement invalidates in-flight history before lifecycle SSE arrives', async () => {
-      reset([item()]); let resolve;
-      global.fetch = async (url, opts = {}) => ({ json: async () => opts.body ? { ok: true } : String(url).includes('conversationId=')
-        ? new Promise(r => { resolve = r; }) : { ok: true, backendInstance: 'fixture', items: [item()] } });
+    await check('sidebar resume readback invalidates in-flight history before lifecycle SSE arrives', async () => {
+      let records = [item()], resolve; reset(records);
+      global.fetch = async (url, opts = {}) => ({ json: async () => {
+        if (opts.body) { records = [item('resumed', 2)]; return { ok: true, owner: owner('resumed') }; }
+        return String(url).includes('conversationId=') ? new Promise(r => { resolve = r; })
+          : { ok: true, backendInstance: 'fixture', items: records };
+      } });
       const host = document.getElementById('host'), view = createRuntimeConversation({ host });
       try {
-        view.show('A'); btn(host, '打开历史').click(); await tick(); btn(host, '恢复会话').click(); await tick();
-        resolve({ ok: true, messages: [{ role: 'user', text: 'before resume' }] }); await tick();
+        view.show('A'); await tick(); menuAction('恢复会话'); await tick();
+        assert.equal(store.get('A').owner.runtimeGeneration, 'resumed', 'the accepted action is reconciled without SSE');
+        resolve({ ok: true, locator, messages: [{ role: 'user', text: 'before resume' }] }); await tick();
         assert.ok(!host.textContent.includes('before resume'));
       } finally { view.dispose(); }
     });
@@ -274,7 +298,7 @@ function docx(xml) {
         assert.equal(calls.filter(c => c.command?.type === 'extension_ui_response' && c.owner.sessionId === 's').length, 1);
       } finally { if (view) view.dispose(); else closeModal(); await tick(); }
     });
-    dom.window.close();
+    } finally { dom.window.close(); }
   } finally { fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
   console.log(`Review regressions: ${passed}/${passed + failed}; failed=${failed}; skipped=0`); process.exitCode = failed ? 1 : 0;
 })().catch(e => { console.error(e); process.exitCode = 1; });

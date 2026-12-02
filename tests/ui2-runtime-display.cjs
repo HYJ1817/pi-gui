@@ -15,12 +15,16 @@ const { JSDOM } = require('jsdom');
   let checks = 0;
   const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
 
-  const dom = new JSDOM('<div id="host"></div><div id="modal" hidden><div id="modalCard"></div></div>'
-    + '<div id="confirmLayer" hidden><div id="confirmCard"></div></div><div id="toasts"></div>', { url: 'http://127.0.0.1/' });
+  const dom = new JSDOM(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8')
+    + '<div id="host"></div>', { url: 'http://127.0.0.1/', runScripts: 'outside-only' });
   global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
 
   const { runtimeStore, observeRuntimeFrame } = await import('../public/runtime-state.js');
-  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+  const ownedViews = new Set();
+  const { stopThinkingDotsCycle } = await import('../public/thinking-dots.js');
+  try {
+  const { createRuntimeConversation: createView } = await import('../public/runtime-conversation.js');
+  const createRuntimeConversation = options => { const view = createView(options); ownedViews.add(view); return view; };
   const { createRuntimeDisplay, usageText, readUsage, thinkingText } = await import('../public/runtime-display.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
 
@@ -69,7 +73,7 @@ const { JSDOM } = require('jsdom');
   ok('集成：真实零Token和非负小数成本仍保留', readUsage({ input: 0, cost: { total: 0.0123 } }).costTotal === 0.0123);
 
   runtimeStore.seed({ backendInstance: 'backend', items: [item('A'), item('B', { activity: 'idle' })] });
-  const view = createRuntimeConversation({ host });
+  let view = createRuntimeConversation({ host });
   const output = () => host.querySelector('.rtc-output');
   const stateLine = () => host.querySelector('.rtc-state').textContent;
   const thinkingBlock = () => host.querySelector('.ui2-runtime-thinking');
@@ -110,7 +114,7 @@ const { JSDOM } = require('jsdom');
   ok('A 显示自己的工具与运行状态', toolRows().length === 1 && toolRows()[0].dataset.state === 'running'
     && toolRows()[0].dataset.toolName === 'bash' && toolText(toolRows()[0], '.tl-label') === '执行命令'
     && toolText(toolRows()[0], '.tl-status') === '运行中');
-  ok('A 的状态行是自己的生命周期', stateLine().includes('就绪') && stateLine().includes('运行中'));
+  ok('A 的执行指示来自自己的运行态且不重复生命周期文案', !host.querySelector('.rtc-state .thinking-dots').hidden && stateLine() === '');
   ok('工具项之间只有空白文本节点（换成 flex+gap 时不会留下分隔符）', (() => {
     const rows = toolRows();
     return rows.length === 1 || rows.every((row, i) => i === 0
@@ -122,7 +126,7 @@ const { JSDOM } = require('jsdom');
     && toolRows()[0].dataset.toolName === 'read' && toolText(toolRows()[0], '.tl-label') === '读取文件'
     && toolText(toolRows()[0], '.tl-status') === '成功');
   ok('B 的思考是自己的，不与 A 混', thinkingBlock().querySelector('.ui2-runtime-thinking-body').textContent === 'B-在思考');
-  ok('B 的状态行反映空闲（两会话状态确实不同）', stateLine().includes('空闲') && !stateLine().includes('运行中'));
+  ok('B 的空闲态不继承 A 的执行动画或重复文案', host.querySelector('.rtc-state .thinking-dots').hidden && host.querySelector('.rtc-state').hidden && stateLine() === '');
 
   /* ================= 3. A→B→A：迟到流式事件 ================= */
 
@@ -192,7 +196,7 @@ const { JSDOM } = require('jsdom');
   for (let i = 2; i < 320; i++) delta('C', i, 'x'.repeat(4096));
   await tick();
   ok('正文超过 1MiB 上限后 store 标记截断', runtimeStore.get('C').truncated === true);
-  ok('正文截断时状态行说明「仅显示最近输出」', boundedHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
+  ok('正文截断时状态行说明「仅显示最近的会话记录」', boundedHost.querySelector('.rtc-state').textContent.includes('仅显示最近的会话记录'));
   ok('正文展示同样有界（不绕过 store 的 1MiB 上限）', Buffer.byteLength(runtimeStore.get('C').text, 'utf8') <= 1024 * 1024);
   boundedView.dispose(); boundedHost.remove();
 
@@ -206,8 +210,13 @@ const { JSDOM } = require('jsdom');
   const closedItem = { ...item('A'), owner: null, lifecycle: 'dormant', activity: 'idle' };
   observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'backend', owner: owner('A'), conversationId: 'A', item: closedItem });
   await tick();
-  ok('关闭后回到已关闭并给出恢复入口', stateLine().includes('已关闭') && !btn('恢复会话').disabled && btn('发送').disabled);
-  ok('关闭后控件按休眠态禁用', btn('发送').disabled && btn('停止').disabled && btn('重启').disabled);
+  const { createSidebarPreviewRow } = await import('../public/sessions.js');
+  const dormantRow = createSidebarPreviewRow({ conversationId: 'A', title: 'A', sessionId: 's-A' }, () => view.show('A'), '/fixture');
+  document.body.append(dormantRow); dormantRow.querySelector('.pj-sess-menu-trigger').click();
+  const resumeControl = [...document.querySelectorAll('#actionMenu button')].find(b => b.textContent === '恢复会话');
+  ok('关闭后侧栏提供显式恢复入口而不重复中央管理栏', Boolean(resumeControl) && !resumeControl.disabled && !host.querySelector('.rtc-head,.rtc-controls'));
+  ok('关闭后停止不可用且正文不提供失去 owner 的管理动作', btn('停止').disabled && btn('停止').hidden && !btn('重启') && !btn('关闭会话'));
+  document.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); dormantRow.remove();
   /* 关闭后**保留**上一次观察到的展示内容：与 runtime-store 对 timeline/tools 的处理
    * 一致（它关掉时只清 approvals，正文和工具留着）。视图正文取最后一条 assistant
    * block，工具数直接对齐 store —— 两边仍是同一份记录。 */
@@ -233,20 +242,22 @@ const { JSDOM } = require('jsdom');
 
   /* ================= 8. 历史：缺字段就省略，不造假的展开 ================= */
 
-  runtimeStore.seed({ backendInstance: 'backend', items: [item('A', { owner: null, lifecycle: 'dormant', activity: 'idle' })] });
-  historyResult = { ok: true, messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }], truncated: false };
-  view.show('A'); await tick();
-  btn('打开历史').click(); await tick(12);
+  const historyLocator = { conversationId: 'A', nativeSessionId: 's-A', projectId: 'project', workspaceId: 'ws-A', workspaceEpoch: 'epoch' };
+  historyResult = { ok: true, locator: historyLocator, messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }], truncated: false };
+  runtimeStore.seed({ backendInstance: 'backend', items: [item('A', { owner: null, lifecycle: 'dormant', activity: 'idle',
+    nativeSessionId: 's-A', workspace: { projectId: 'project', workspaceId: 'ws-A', workspaceEpoch: 'epoch' } })] });
+  view.show('A'); await tick(12);
   ok('历史显示正文', output().textContent.includes('历史问题') && output().textContent.includes('历史回答'));
   ok('历史里没有 thinking（接口不提供，就不显示）', thinkingBlock() === null);
   ok('历史里没有 usage（接口不提供，就不显示）', !usageButton());
   ok('历史里没有工具块（接口不提供，就不显示）', toolRows().length === 0);
-  ok('历史状态行说明「只含正文」，用户知道为什么没有', stateLine().includes('只含正文'));
-  ok('历史视图禁止发送', btn('发送').disabled && host.querySelector('textarea').disabled);
+  ok('历史证据说明「只含正文」，用户知道为什么没有', output().getAttribute('aria-description').includes('只含正文'));
+  ok('普通历史不禁用当前会话继续输入，也不恢复旧管理按钮', !btn('发送').disabled && !host.querySelector('textarea').disabled && !btn('恢复会话') && !btn('打开历史'));
 
   /* 历史缺字段（没有 role / 没有 text）时不伪造、不崩。 */
-  historyResult = { ok: true, messages: [{ role: 'user' }, { role: 'assistant', text: '' }, {}], truncated: false };
-  view.show('B'); await tick(); view.show('A'); await tick();
+  historyResult = { ok: true, locator: historyLocator, messages: [{ role: 'user' }, { role: 'assistant', text: '' }, {}], truncated: false };
+  view.dispose(); view = createRuntimeConversation({ host });
+  view.show('A'); await tick();
   ok('历史消息缺字段时按空正文处理，不崩、不造内容',
     typeof output().textContent === 'string' && !output().textContent.includes('undefined'));
 
@@ -428,4 +439,8 @@ const { JSDOM } = require('jsdom');
 
   view.dispose(); dom.window.close();
   console.log(`Runtime display projection: ${checks}/${checks}`);
+  } finally {
+    for (const view of ownedViews) { view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle); view.dispose(); }
+    dom.window.close();
+  }
 })().catch(e => { console.error(e); process.exitCode = 1; });

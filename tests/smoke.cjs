@@ -644,7 +644,7 @@ let stubPlanDetail = stubPlan;
 const stubRelations = {
   ok: true,
   hasProject: true,
-  sessionId: '01a0d999-1111-2222-3333',
+  sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
   truncated: false,
   matches: [
     { planId: 'plan-1', planTitle: '修复 SSE 重连问题', planStatus: 'paused', taskId: 'backend', taskTitle: '修改后端', taskStatus: 'failed', agent: 'pi', attempt: 2, startedAt: 5, endedAt: 6, success: false, filesChanged: ['server/rpc-bridge.js'] },
@@ -703,13 +703,48 @@ const stubSessions = {
   currentId: 'aaaaaaaaaaaaaaaa',
   diagnostics: [],
   sessions: [
-    { id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能', sessionId: '01a0d257-4f74-71fc-8f53', createdAt: '2026-09-24T07:35:32.469Z', lastMessageAt: '2026-09-25T10:22:03.235Z', updatedAt: 1758800000000, messageCount: 14, current: false, pending: false, archived: false, truncated: false },
-    { id: 'cccccccccccccccc', title: '上周的排查记录', sessionId: '01a0d111-2222-3333-4444', createdAt: '2026-09-20T07:35:32.469Z', lastMessageAt: '2026-09-20T08:00:00.000Z', updatedAt: 1758300000000, messageCount: 5, current: false, pending: false, archived: true, truncated: false },
-    { id: 'aaaaaaaaaaaaaaaa', title: '你好', sessionId: '01a0d999-1111-2222-3333', createdAt: '2026-09-25T09:00:00.000Z', lastMessageAt: '2026-09-25T10:00:00.000Z', updatedAt: 1758790000000, messageCount: 2, current: true, pending: false, archived: false, truncated: false },
+    { id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能', sessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb', createdAt: '2026-09-24T07:35:32.469Z', lastMessageAt: '2026-09-25T10:22:03.235Z', updatedAt: 1758800000000, messageCount: 14, current: false, pending: false, archived: false, truncated: false },
+    { id: 'cccccccccccccccc', title: '上周的排查记录', sessionId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc', createdAt: '2026-09-20T07:35:32.469Z', lastMessageAt: '2026-09-20T08:00:00.000Z', updatedAt: 1758300000000, messageCount: 5, current: false, pending: false, archived: true, truncated: false },
+    { id: 'aaaaaaaaaaaaaaaa', title: '你好', sessionId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', createdAt: '2026-09-25T09:00:00.000Z', lastMessageAt: '2026-09-25T10:00:00.000Z', updatedAt: 1758790000000, messageCount: 2, current: true, pending: false, archived: false, truncated: false },
   ],
 };
 let stubSwitch = { ok: true, id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能' };
 const sessionCalls = [];
+// 普通会话通过生产 open-session → Registry readback → selection 链打开。
+// 默认不注册，避免把下方专门验证 Classic 的用例偷偷切到另一套视图。
+let ordinaryFixtureEnabled = false;
+const ordinaryCalls = [];
+const ordinaryItems = new Map();
+const ordinaryHistory = new Map();
+const ordinaryId = id => `${id.slice(0, 8)}-${id.slice(0, 4)}-4${id.slice(0, 3)}-8${id.slice(0, 3)}-${id.slice(0, 12)}`;
+function ordinarySnapshot() {
+  return { ok: true, backendInstance: ordinaryFixtureEnabled ? 'smoke-ordinary' : 'smoke-inactive',
+    items: ordinaryFixtureEnabled ? [...ordinaryItems.values()] : [], liveCount: 0, totalCount: 0 };
+}
+function ordinaryItem(session, project) {
+  const conversationId = ordinaryId(session.id);
+  let item = ordinaryItems.get(conversationId);
+  if (!item) {
+    item = { conversationId, kind: 'project', title: session.title, titleSource: 'first-message', titleRevision: 0,
+      nativeSessionId: session.sessionId, hasHistory: true, revision: 1, lifecycle: 'dormant', activity: 'idle', owner: null,
+      createdAt: session.createdAt, workspace: { projectId: 'smoke-project:' + project, repoId: 'smoke-repo:' + project,
+        workspaceId: 'smoke-workspace:' + project, workspaceEpoch: 'smoke-epoch', cwd: project, root: project } };
+    ordinaryItems.set(conversationId, item);
+  }
+  return item;
+}
+async function settleSmokeUI() {
+  // Flush actual promise/event work, not an arbitrary sleep that may hide races.
+  for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve));
+}
+function leaveOrdinaryFixture() {
+  window.showChat();
+  window.setConversationProject(null);
+  ordinaryFixtureEnabled = false;
+  ordinaryItems.clear();
+  ordinaryHistory.clear();
+  window.seedRuntimeSnapshot(ordinarySnapshot());
+}
 /* 任意会话改名现在走后端统一服务 /api/session-titles/rename
  * （不激活会话、不接受 Renderer 文件路径）。单独记一份，避免与 /api/sessions 混在一起。 */
 const titleRenameCalls = [];
@@ -724,7 +759,7 @@ const titleRenameCalls = [];
  * updatedAt 用「相对现在」算，这样 fmtTime 的输出稳定可断言。 */
 const SEARCH_ARCHIVED_HIT = {
   id: 'cccccccccccccccc',
-  sessionId: '01a0d111-2222-3333-4444',
+  sessionId: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
   title: '上周的排查记录',
   archived: true,
   createdAt: '2026-09-20T07:35:32.469Z',
@@ -735,7 +770,7 @@ const SEARCH_ARCHIVED_HIT = {
 };
 const SEARCH_ACTIVE_HIT = {
   id: 'bbbbbbbbbbbbbbbb',
-  sessionId: '01a0d257-4f74-71fc-8f53',
+  sessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
   title: '修复 SSE 重连',
   archived: false,
   createdAt: '2026-09-24T07:35:32.469Z',
@@ -951,6 +986,28 @@ window.fetch = async (url, opts) => {
     }
     return { json: async () => ({ ...base, id: 'u-bin', size: 2000, kind: 'binary', pages: null }) };
   }
+  if (u.startsWith('/api/runtime-sessions')) {
+    const parsed = new URL(u, 'http://x');
+    const body = opts?.body ? JSON.parse(opts.body) : null;
+    ordinaryCalls.push({ method: opts?.method || 'GET', url: u, body });
+    if (!body && parsed.searchParams.has('conversationId')) {
+      const item = ordinaryItems.get(parsed.searchParams.get('conversationId'));
+      if (!item) return { json: async () => ({ ok: false, code: 'history_unavailable' }) };
+      const { projectId, workspaceId, workspaceEpoch } = item.workspace;
+      return { json: async () => ({ ok: true, sessionId: item.nativeSessionId,
+        locator: { conversationId: item.conversationId, projectId, workspaceId, workspaceEpoch, nativeSessionId: item.nativeSessionId },
+        messages: ordinaryHistory.get(item.conversationId) || [], truncated: false }) };
+    }
+    if (!body) return { json: async () => ordinarySnapshot() };
+    if (body.action === 'open-session') {
+      if (!ordinaryFixtureEnabled || stubSwitch.ok === false) return { json: async () => ({ ok: false, code: 'session_unavailable', error: stubSwitch.error }) };
+      const session = stubSessions.sessions.find(entry => entry.id === body.args?.session);
+      if (!session) return { json: async () => ({ ok: false, code: 'session_unavailable' }) };
+      const item = ordinaryItem(session, body.args.project);
+      return { json: async () => ({ ok: true, conversationId: item.conversationId, item, owner: null }) };
+    }
+    return { json: async () => ({ ok: true }) };
+  }
   if (u.includes('/api/status')) {
     return {
       json: async () => ({
@@ -1066,6 +1123,15 @@ window.fetch = async (url, opts) => {
     }
     sessionCalls.push({ method, url: u, body });
     if (u.includes('/switch')) return { json: async () => stubSwitch };
+    if (ordinaryFixtureEnabled && /\/sessions\/(?:project-)?archive$/.test(u)) {
+      const target = stubSessions.sessions.find(session => session.id === body?.id);
+      if (target) target.archived = body.archived;
+      return { json: async () => ({ ok: true, id: body?.id, archived: body?.archived }) };
+    }
+    if (ordinaryFixtureEnabled && /\/sessions\/(?:project-)?delete$/.test(u)) {
+      stubSessions.sessions = stubSessions.sessions.filter(session => session.id !== body?.id);
+      return { json: async () => ({ ok: true, id: body?.id }) };
+    }
     if (u.includes('/name')) return { json: async () => ({ ok: true, name: (body && body.name) || '' }) };
     return { json: async () => stubSessions };
   }
@@ -1499,7 +1565,15 @@ staticCheck();
   check('右下角没有重复的供应商按钮', () => $('btnCornerProviders') === null);
 
   // --- pi 就绪 → boot() ---
-  es.emit({ type: 'bridge_status', state: 'ready' });
+  // Classic 兼容能力仍使用生产 bridge 的完整 owner，不能用无身份的 ready
+  // 让项目设置、导出等受 scope 保护的入口退化成仅检查全局 cwd。
+  es.emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1,
+    bridgeInstance: 'smoke-classic-runtime', legacyOwner: {
+      backendInstance: 'smoke-backend', projectId: 'smoke-project', repoId: 'smoke-repo',
+      workspaceId: 'smoke-workspace', workspaceEpoch: 'smoke-epoch',
+      runtimeId: 'smoke-classic-runtime', runtimeGeneration: 1,
+      sessionId: '11111111-1111-4111-8111-111111111111',
+    } });
   await new Promise((r) => setTimeout(r, 10));
   const cmds = commands.map((c) => c.type);
   check('boot 请求 get_state', () => cmds.includes('get_state'));
@@ -5391,9 +5465,12 @@ staticCheck();
   /* ---------- P7：项目级任务工作流（任务 ↔ 会话 / 任务 ↔ 文件） ---------- */
   async function p7Section() {
     /* 1) 会话标题旁的「关联任务」窄条（§8）。
-     * 它由 sessions.js 在会话列表刷新时驱动，所以先重渲染项目列表。 */
+     * 通过当前项目的真实普通会话行触发，用 nativeSessionId 关联既有 Planner。 */
+    ordinaryFixtureEnabled = true;
     window.renderProjects();
-    await new Promise((r) => setTimeout(r, 90));
+    await settleSmokeUI();
+    $('projects').querySelector('[data-session-id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] .pj-sess-primary').click();
+    await settleSmokeUI();
     const hint = $('sessionPlans');
 
     check('P7. 会话头部有关联容器（没有关联时整块 hidden，不占位）', () => Boolean(hint));
@@ -5521,10 +5598,17 @@ staticCheck();
     /* §21：换项目 / 没有会话时窄条必须被清空。
      * 关联数据在后端是按项目过滤的，但**已经画出来的 DOM 不会自己消失** ——
      * 所以清空这一步是显式动作（sessions.js 换项目时调它）。 */
-    window.clearSessionPlans();
+    const savedCurrentId = stubSessions.currentId;
+    const savedSessions = stubSessions.sessions;
+    stubSessions.currentId = null;
+    stubSessions.sessions = savedSessions.map(session => ({ ...session, current: false }));
+    leaveOrdinaryFixture();
+    await settleSmokeUI();
     check('P7. 换项目/无会话时窄条被清空并隐藏（不残留上一个项目的关联）', () =>
       ($('sessionPlans').hidden === true && $('sessionPlans').childElementCount === 0) ||
       `hidden=${$('sessionPlans').hidden} children=${$('sessionPlans').childElementCount}`);
+    stubSessions.currentId = savedCurrentId;
+    stubSessions.sessions = savedSessions;
   }
 
   /* ================= P8-C：Attempt 人工审阅 ================= */
@@ -6339,12 +6423,18 @@ staticCheck();
     return rowMenuEl();
   }
 
-  async function sessionSection() {    sessionCalls.length = 0;
+  async function sessionSection() {
+    sessionCalls.length = 0;
+    ordinaryCalls.length = 0;
+    ordinaryFixtureEnabled = true;
+    const originalSessions = structuredClone(stubSessions.sessions);
     $('toasts').innerHTML = '';
 
-    // 重渲染项目列表 —— 会话是挂在「当前项目」那一行下面的
+    // 用真实侧栏入口选择 aaaa；current 不再由 Classic scanner 的标记决定。
     window.renderProjects();
-    await new Promise((r) => setTimeout(r, 60));
+    await settleSmokeUI();
+    $('projects').querySelector('[data-session-id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] .pj-sess-primary').click();
+    await settleSmokeUI();
 
     const proj = $('projects');
     const active = proj.querySelector('.project.active');
@@ -6364,9 +6454,13 @@ staticCheck();
       const titles = [...proj.querySelectorAll('.pj-sess-title')].map((t) => t.textContent);
       return (titles.includes('帮我写个登录功能') && titles.includes('你好')) || JSON.stringify(titles);
     });
-    check('会话：当前会话高亮，且不给点', () => {
+    check('会话：当前会话高亮，重复选择不重新注册或启动', () => {
       const cur = proj.querySelector('.pj-sess.on');
-      return Boolean(cur && !cur.onclick) || (cur ? '当前项仍可点' : '没有当前项');
+      const before = ordinaryCalls.filter(call => call.body?.action === 'open-session').length;
+      cur?.querySelector('.pj-sess-primary').click();
+      return Boolean(cur && cur.dataset.conversationId === ordinaryId('aaaaaaaaaaaaaaaa')
+        && ordinaryCalls.filter(call => call.body?.action === 'open-session').length === before)
+        || (cur ? '重复选择创建了新运行时' : '没有当前项');
     });
     check('会话：显示相对时间', () => {
       const t = proj.querySelector('.pj-sess-time');
@@ -6375,49 +6469,36 @@ staticCheck();
     check('会话：侧栏里没有任何绝对路径', () =>
       !/[A-Za-z]:\\|[A-Za-z]:\//.test(box ? box.textContent : '') || '出现了疑似路径');
 
-    // 点另一条 → 切过去
+    // 普通历史只读注册，不再通过 Classic switch_session 交接执行线。
     {
-      const savedSwitch = stubSwitch;
-      /* switch 应答故意不带 title：历史会话的标题要能从侧栏列表补上。 */
-      stubSwitch = { ok: true, id: 'bbbbbbbbbbbbbbbb' };
-      const other = [...proj.querySelectorAll('.pj-sess')].find((r) => !r.classList.contains('on'));
+      const other = proj.querySelector('[data-session-id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"]');
       other.querySelector('.pj-sess-primary').click();
-      await new Promise((r) => setTimeout(r, 80));
-      const hit = sessionCalls.find((c) => /\/switch/.test(c.url));
-      check('会话：点一条会调 /api/sessions/switch，且传的是 ID 不是路径', () =>
-        Boolean(hit && hit.body && hit.body.id === 'bbbbbbbbbbbbbbbb') || JSON.stringify(sessionCalls.map((c) => c.url)));
+      await settleSmokeUI();
+      const hit = ordinaryCalls.find(call => call.body?.action === 'open-session' && call.body.args?.session === 'bbbbbbbbbbbbbbbb');
+      check('会话：点历史通过 Registry 只读注册，传稳定 ID 而不是路径', () =>
+        Boolean(hit && hit.body.args.project === 'C:\\pi-GUI' && hit.body.args.readOnly === true
+          && !('path' in hit.body.args) && !('file' in hit.body.args)
+          && !sessionCalls.some(call => /\/switch/.test(call.url))) || JSON.stringify(hit?.body));
       check('会话：历史切换后顶栏立即显示列表里的历史标题', () =>
         $('title').textContent === '帮我写个登录功能' || $('title').textContent);
 
-      /* 连续切换：第二次必须覆盖第一次，不能停在 bbbb。
-       * 先把夹具的 current 改成 bbbb，让 aaaa 变成可点的历史会话。 */
-      const savedCurrentId = stubSessions.currentId;
-      const savedCurrent = stubSessions.sessions.map((s) => s.current);
-      stubSessions.currentId = 'bbbbbbbbbbbbbbbb';
-      stubSessions.sessions.forEach((s) => { s.current = s.id === 'bbbbbbbbbbbbbbbb'; });
-      window.renderProjects();
-      await new Promise((r) => setTimeout(r, 80));
-      stubSwitch = { ok: true, id: 'aaaaaaaaaaaaaaaa', title: '你好' };
-      const back = [...$('projects').querySelectorAll('.pj-sess')].find((r) => !r.classList.contains('on'));
-      back?.querySelector('.pj-sess-primary').click();
-      await new Promise((r) => setTimeout(r, 80));
+      const before = ordinaryCalls.filter(call => call.body?.action === 'open-session').length;
+      proj.querySelector('[data-conversation-id="' + ordinaryId('aaaaaaaaaaaaaaaa') + '"] .pj-sess-primary').click();
+      await settleSmokeUI();
       check('会话：连续切换后顶栏显示第二条（不残留上一条）', () =>
         $('title').textContent === '你好' || $('title').textContent);
-
-      /* 恢复夹具：后续用例仍以 aaaa 为当前会话。 */
-      stubSessions.currentId = savedCurrentId;
-      stubSessions.sessions.forEach((s, i) => { s.current = savedCurrent[i]; });
-      stubSwitch = savedSwitch;
-      window.renderProjects();
-      await new Promise((r) => setTimeout(r, 80));
+      check('会话：已注册历史再次选择只改 selection，不重新注册、不恢复执行', () =>
+        ordinaryCalls.filter(call => call.body?.action === 'open-session').length === before
+        && !ordinaryCalls.some(call => ['resume', 'restart', 'prompt'].includes(call.body?.action)));
     }
 
     /* P1 回归：用户确认 / 改过的标题是权威。随后到达的旧 get_state.sessionName
      * 只能在没有权威快照时占位，不能把确认标题顶回原生名；它触发的列表刷新
      * 也必须按修订号保留新标题（桩列表仍是旧标题、修订 0）。 */
     {
-      const curSessionId = '01a0d999-1111-2222-3333';
-      es.emit({ type: 'session_title', scope: 'classic', sessionId: curSessionId, title: '确认后的标题', source: 'manual', revision: 1 });
+      const curSessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+      es.emit({ type: 'session_title', scope: 'runtime', conversationId: ordinaryId('aaaaaaaaaaaaaaaa'),
+        sessionId: curSessionId, title: '确认后的标题', source: 'manual', revision: 1 });
       check('标题事件立即更新当前行与顶部', () =>
         $('title').textContent === '确认后的标题'
         && [...$('projects').querySelectorAll('.pj-sess-title')].some((t) => t.textContent === '确认后的标题')
@@ -6447,7 +6528,7 @@ staticCheck();
       await openRowMenu(cur.querySelector('.pj-sess-menu-trigger'));
       check('会话：当前会话也显示完整菜单项（含 AI 生成标题）', () => {
         const labels = rowMenuLabels();
-        return labels.join(',') === 'AI 生成标题,重命名,归档,删除会话' || JSON.stringify(labels);
+        return labels.join(',') === '恢复会话,AI 生成标题,重命名,归档,删除会话' || JSON.stringify(labels);
       });
       check('会话：当前会话的归档与删除禁用，说明需先切换', () =>
         rowMenuItem('归档').disabled && rowMenuItem('删除会话').disabled && /先切换/.test(rowMenuEl().textContent));
@@ -6472,9 +6553,9 @@ staticCheck();
         await new Promise((r) => setTimeout(r, 60));
         const hit = titleRenameCalls.find((c) => /\/api\/session-titles\/rename/.test(c.url));
         check('会话：回车保存 → 走统一改名服务（稳定 id + 项目，不带文件路径）', () =>
-          Boolean(hit && hit.body.scope === 'classic' && hit.body.title === '我的登录功能开发'
-            && hit.body.id === 'aaaaaaaaaaaaaaaa' && hit.body.project === 'C:\\pi-GUI'
-            && !('file' in hit.body) && !('path' in hit.body))
+          Boolean(hit && hit.body.scope === 'runtime' && hit.body.title === '我的登录功能开发'
+            && hit.body.conversationId === ordinaryId('aaaaaaaaaaaaaaaa')
+            && !('project' in hit.body) && !('file' in hit.body) && !('path' in hit.body))
           || JSON.stringify(titleRenameCalls.map((c) => c.body)));
         check('会话：行内重命名同时更新顶栏标题', () =>
           $('title').textContent === '我的登录功能开发' || $('title').textContent);
@@ -6492,7 +6573,7 @@ staticCheck();
       await openRowMenu(row.querySelector('.pj-sess-menu-trigger'));
       check('会话：非当前会话也显示完整菜单项（含 AI 生成标题）', () => {
         const labels = rowMenuLabels();
-        return labels.join(',') === 'AI 生成标题,重命名,归档,删除会话' || JSON.stringify(labels);
+        return labels.join(',') === '恢复会话,AI 生成标题,重命名,归档,删除会话' || JSON.stringify(labels);
       });
       const beforeDisabledRename = sessionCalls.length;
       const beforeTitleCalls = titleRenameCalls.length;
@@ -6528,9 +6609,10 @@ staticCheck();
       sessionCalls.length = 0;
       rowMenuItem('归档').click();
       await new Promise((r) => setTimeout(r, 80));
-      const arch = sessionCalls.find((c) => /\/archive/.test(c.url));
-      check('会话：点归档 → POST /api/sessions/archive（带 id 与 archived:true）', () =>
-        Boolean(arch && arch.body.id === 'bbbbbbbbbbbbbbbb' && arch.body.archived === true) ||
+      const arch = sessionCalls.find((c) => /\/project-archive$/.test(c.url));
+      check('会话：点归档 → 项目作用域归档（稳定 id + native sessionId + project）', () =>
+        Boolean(arch && arch.method === 'POST' && arch.body.id === 'bbbbbbbbbbbbbbbb' && arch.body.archived === true
+          && arch.body.sessionId === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' && arch.body.project === 'C:\\pi-GUI') ||
         JSON.stringify(sessionCalls.map((c) => c.method + ' ' + c.url)));
 
       // 已归档那一组默认收起
@@ -6540,7 +6622,8 @@ staticCheck();
       const toggle = proj3.querySelector('.pj-sess-arch-toggle');
       check('会话：已归档的收进折叠组（默认不列出来）', () => {
         const titles = [...proj3.querySelectorAll('.pj-sess-title')].map((t) => t.textContent);
-        return (toggle && toggle.textContent.includes('已归档 1 条') && !titles.includes('上周的排查记录')) || JSON.stringify(titles);
+        return (toggle && toggle.textContent.includes('已归档 2 条') && !titles.includes('上周的排查记录')
+          && !titles.includes('帮我写个登录功能')) || JSON.stringify(titles);
       });
       check('会话：折叠组的标题里没有绝对路径', () =>
         !/[A-Za-z]:\\|[A-Za-z]:\//.test(toggle ? toggle.textContent : '') || '出现了疑似路径');
@@ -6574,15 +6657,19 @@ staticCheck();
       check('会话：删除确认文案说明文件没被抹掉', () =>
         /回收站/.test($('confirmCard').textContent) || $('confirmCard').textContent);
       check('会话：未确认时不发删除请求', () =>
-        !sessionCalls.some((c) => /\/delete/.test(c.url)) || '未确认就发了请求');
+        !sessionCalls.some((c) => /\/(?:project-)?delete$/.test(c.url)) || '未确认就发了请求');
       $('confirmCard').querySelector('.btn.danger').onclick();
       await new Promise((r) => setTimeout(r, 80));
-      const del = sessionCalls.find((c) => /\/delete/.test(c.url));
-      check('会话：确认后 → POST /api/sessions/delete（传 ID）', () =>
-        Boolean(del && del.body.id === 'bbbbbbbbbbbbbbbb') ||
+      const del = sessionCalls.find((c) => /\/project-delete$/.test(c.url));
+      check('会话：确认后 → 项目作用域删除（稳定 id + native sessionId + project）', () =>
+        Boolean(del && del.method === 'POST' && del.body.id === 'bbbbbbbbbbbbbbbb'
+          && del.body.sessionId === 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb' && del.body.project === 'C:\\pi-GUI') ||
         JSON.stringify(sessionCalls.map((c) => c.method + ' ' + c.url)));
       check('会话：删除后确认框关掉了', () => $('confirmLayer').hidden === true || '确认框还开着');
     }
+    stubSessions.sessions = originalSessions;
+    leaveOrdinaryFixture();
+    await settleSmokeUI();
   }
 
 
@@ -6850,34 +6937,39 @@ staticCheck();
       searchPlan = [];
       await typeIn('bridge', 420);
       sessionCalls.length = 0;
+      ordinaryCalls.length = 0;
+      ordinaryFixtureEnabled = true;
+      const targetId = ordinaryId(SEARCH_ACTIVE_HIT.id);
+      ordinaryHistory.set(targetId, [1, 2, 3].map(i => ({
+        role: 'user', text: `第 ${i} 次提问`, userIndex: i - 1,
+      })));
       /* 用「你问的」那一条命中（桩里 userIndex=1）—— 定位要用的是**提问序号**，
        * 不是消息 ID（前端 nav id 是渲染时现发的计数器，跨重建不稳定）。 */
       const userHit = [...area().querySelectorAll('.pj-sr-hit')].find((h) => h.dataset.matchType === 'user');
       check('搜索：结果里有可点的「你问的」命中行', () => Boolean(userHit) || '没找到');
       if (userHit) userHit.onclick({ stopPropagation() {} });
       await new Promise((r) => setTimeout(r, 300));
-      const hit = sessionCalls.find((c) => /\/switch/.test(c.url));
+      const hit = ordinaryCalls.find(c => c.body?.action === 'open-session');
       check('搜索：点结果会切到那个会话，传的是稳定 ID 而不是路径', () =>
-        Boolean(hit && hit.body && /^[0-9a-f]{16}$/.test(hit.body.id)) ||
-        JSON.stringify(sessionCalls.map((c) => c.url)));
+        (hit?.body?.args?.session === SEARCH_ACTIVE_HIT.id && !Object.hasOwn(hit.body.args, 'sessionPath')
+          && !sessionCalls.some(call => /\/switch/.test(call.url))) ||
+        JSON.stringify({ ordinary: ordinaryCalls.map(c => c.body?.action), classic: sessionCalls.map(c => c.url) }));
 
-      // 历史回来了 → 应当定位到第 2 条用户消息（userIndex = 1）
-      const msgs = [1, 2, 3].map((i) => ({ role: 'user', content: [{ type: 'text', text: `第 ${i} 次提问` }] }));
-      emitBootRead('get_messages', { bridgeRun: window.S.bridgeRun, _seq: 20001, data: { messages: msgs } });
-      emitBootRead('get_state', { bridgeRun: window.S.bridgeRun, _seq: 20002,
-        data: { sessionId: SEARCH_ACTIVE_HIT.sessionId } });
-      await new Promise((r) => setTimeout(r, 140));
-      const users = [...$('stream').querySelectorAll('.msg.user')];
+      const output = $('runtimeView').querySelector('.rtc-output');
+      const users = [...(output?.querySelectorAll('[data-history-user-index]') || [])];
       check('搜索：历史渲染完成后定位到命中那次提问（第 2 条，不是最底）', () =>
-        (users.length === 3 && window.currentNavIndex() === 1) ||
-        JSON.stringify({ users: users.length, current: window.currentNavIndex() }));
-      check('搜索：这次定位同样只写 #stream（全程没有 scrollIntoView）', () =>
+        (users.length === 3 && output.dataset.historyMatch === JSON.stringify([null, 1])
+          && output.dataset.historyMatchState === 'found') ||
+        JSON.stringify({ users: users.length, match: output?.dataset.historyMatch, state: output?.dataset.historyMatchState }));
+      check('搜索：这次定位只滚动当前普通会话（全程没有 scrollIntoView）', () =>
         sivCalls === 0 || `scrollIntoView 被调用了 ${sivCalls} 次`);
 
       proto.scrollIntoView = origScroll;
     }
 
     await typeIn('', 140); // 收尾：别把搜索状态留给后面的用例
+    leaveOrdinaryFixture();
+    await settleSmokeUI();
   }
 
   /* --- 上游新增未知事件必须安全忽略 ---
@@ -6946,11 +7038,14 @@ staticCheck();
   {
     const proj = () => $('projects');
 
-    // ① 没有兼容摘要（老后端 / 状态还没回来）→ 一切照旧
+    // ① 普通会话按真实侧栏选中；兼容摘要未知不等于禁止元数据操作。
+    ordinaryFixtureEnabled = true;
     stubCompat = null;
     await window.loadStatus();
     window.renderProjects();
-    await new Promise((r) => setTimeout(r, 80));
+    await settleSmokeUI();
+    proj().querySelector('[data-session-id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] .pj-sess-primary').click();
+    await settleSmokeUI();
     check('降级：没有兼容摘要时改名入口照常出现（未验证 ≠ 不支持）', () => {
       const cur = proj().querySelector('.pj-sess.on');
       return Boolean(cur && cur.querySelector('.pj-sess-menu-trigger')) || '改名入口不见了';
@@ -6972,9 +7067,11 @@ staticCheck();
       /* AI 生成标题不依赖 sessionNaming：它只读会话文件、复用模型调用，
        * 所以不能因为「Pi 不能原生改名」就一起禁掉（那是两件事）。
        * 重命名走 pi-GUI 元数据服务，同样不依赖 sessionNaming。 */
-      const usable = menu && items.length === 4
+      const usable = menu
         && Boolean(byLabel('AI 生成标题'))
         && Boolean(byLabel('重命名')) && !byLabel('重命名').disabled
+        && Boolean(byLabel('归档')) && Boolean(byLabel('删除会话'))
+        && Boolean(byLabel('恢复会话'))
         && !/Pi 不支持会话重命名/.test(menu.textContent);
       window.closeActionMenu();
       /* 非当前会话不受影响：它还有归档 / 删除，所以三点照常。 */
@@ -6982,20 +7079,24 @@ staticCheck();
       return Boolean(usable && otherRow && otherRow.querySelector('.pj-sess-menu-trigger')) || '禁用说明或菜单入口缺失';
     });
 
-    // ③ switchSession 被证实不可用 → 不给点，并说明原因
+    // ③ Classic switchSession 缺失不会禁用 Registry 普通历史入口。
     stubCompat = { status: 'partial', missing: ['switchSession'] };
     await window.loadStatus();
     window.renderProjects();
     await new Promise((r) => setTimeout(r, 80));
     const other = () => [...proj().querySelectorAll('.pj-sess')].find((r) => !r.classList.contains('on') && !r.classList.contains('pending'));
-    check('降级：switchSession 不可用 → 会话行不给点', () => {
-      const o = other();
-      return (Boolean(o) && !o.onclick) || (o ? '仍可点' : '没有可切的会话行');
-    });
-    check('降级：禁用的会话行带 off 类并写明原因', () => {
-      const off = proj().querySelector('.pj-sess.pj-sess-off');
-      return Boolean(off && /没有提供/.test(off.title)) || (off ? off.title : '没有 off 类');
-    });
+    const available = other();
+    const nav = available?.querySelector('.pj-sess-primary');
+    check('降级：Classic switchSession 不可用时普通会话仍有真实点击入口', () =>
+      Boolean(nav && !nav.disabled && !available.classList.contains('pj-sess-off')) || '普通会话被旧能力禁用');
+    const ordinaryStart = ordinaryCalls.length, classicStart = sessionCalls.length;
+    nav?.click();
+    await settleSmokeUI();
+    check('降级：普通历史通过 Registry 打开，未走缺失的 Classic switchSession', () =>
+      (ordinaryCalls.slice(ordinaryStart).some(call => call.body?.action === 'open-session' && call.body.args.session)
+        && !sessionCalls.slice(classicStart).some(call => /\/switch/.test(call.url))) || '历史没有走 Registry 入口');
+    leaveOrdinaryFixture();
+    await settleSmokeUI();
 
     // ④ 核心能力不可用 → **一次性**明显提示（不做常驻横幅）
     $('toasts').innerHTML = '';
@@ -7034,13 +7135,17 @@ staticCheck();
 
     // 收尾：恢复成「没有兼容摘要」的常态
     stubCompat = null;
+    ordinaryFixtureEnabled = true;
     await window.loadStatus();
     window.renderProjects();
-    await new Promise((r) => setTimeout(r, 80));
+    await settleSmokeUI();
+    proj().querySelector('[data-session-id="aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"] .pj-sess-primary')?.click();
+    await settleSmokeUI();
     check('降级：恢复后改名入口回来了', () => {
       const cur = proj().querySelector('.pj-sess.on');
       return Boolean(cur && cur.querySelector('.pj-sess-menu-trigger')) || '改名入口没回来';
     });
+    leaveOrdinaryFixture();
   }
 
   /* ================= 侧栏：项目行紧凑 + 会话列表可折叠（本轮 UX 修复） =================
@@ -7209,6 +7314,7 @@ staticCheck();
        * 的两项目夹具，专门测作用域 —— 测完再换回去。 */
       const twoProjects = { ok: true, active: 'C:\\scope-a', items: [
         { path: 'C:\\scope-a', name: 'A' }, { path: 'C:\\scope-b', name: 'B' }] };
+      leaveOrdinaryFixture();
       window.fetch = async (url, opts) => {
         const u = String(url);
         if (u.includes('/api/projects/activate')) scopeCalls.activate++;
@@ -8097,13 +8203,22 @@ staticCheck();
   await searchSection();
   await sidebarCollapseSection();
   {
-    console.log('\n--- 跨项目会话：等待 Pi 就绪与过期动作防护 ---');
+    console.log('\n--- 跨项目会话：普通历史独立打开与过期动作防护 ---');
     const originalFetch = window.fetch;
     const saved = { cwd: window.S.cwd, desiredCwd: window.S.desiredCwd, switching: window.S.switching, syncPending: window.S.syncPending, bridgeState: window.S.bridgeState, state: window.S.state, models: window.S.models, stats: window.S.stats };
     let active = 'C:\\preview-a';
     let activations = 0;
+    const previewSession = { id: 'eeeeeeeeeeeeeeee', sessionId: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee',
+      title: '预览会话', current: false, archived: false, messageCount: 2, updatedAt: Date.now() };
+    ordinaryFixtureEnabled = true;
     window.fetch = async (url, opts) => {
       const u = String(url);
+      const body = u === '/api/runtime-sessions' && opts?.body ? JSON.parse(opts.body) : null;
+      if (body?.action === 'open-session' && body.args.session === previewSession.id) {
+        ordinaryCalls.push({ method: 'POST', url: u, body });
+        const item = ordinaryItem(previewSession, body.args.project);
+        return { json: async () => ({ ok: true, item, conversationId: item.conversationId, owner: null }) };
+      }
       if (u.includes('/api/projects/activate')) {
         active = JSON.parse(opts.body).path;
         activations++;
@@ -8111,7 +8226,7 @@ staticCheck();
       }
       if (u.includes('/api/projects')) return { json: async () => ({ ok: true, active, items: [{ path: 'C:\\preview-a', name: 'A' }, { path: 'C:\\preview-b', name: 'B' }] }) };
       if (u.includes('/api/status')) return { json: async () => ({ ok: true, cwd: active, hasProject: true }) };
-      if (u.includes('/api/sessions?project=')) return { json: async () => ({ ok: true, sessions: [{ id: 'eeeeeeeeeeeeeeee', title: '预览会话', current: false, archived: false, messageCount: 2, updatedAt: Date.now() }] }) };
+      if (u.includes('/api/sessions?project=')) return { json: async () => ({ ok: true, sessions: [previewSession] }) };
       return originalFetch(url, opts);
     };
     window.S.streaming = false;
@@ -8121,17 +8236,18 @@ staticCheck();
     await settle(40);
     const switchCount = () => sessionCalls.filter(c => c.url.includes('/switch')).length;
     const before = switchCount();
+    const openStart = ordinaryCalls.length;
     inactive.nextElementSibling.querySelector('.pj-sess-primary').click();
     await settle(80);
-    check('跨项目会话：先激活项目，Pi 尚未就绪时不发送 switch_session', () => activations === 1 && window.S.switching && switchCount() === before);
-    window.S.switching = false;
-    window.S.syncPending = null;
-    window.S.bridgeState = 'ready';
+    const opens = () => ordinaryCalls.slice(openStart).filter(call => call.body?.action === 'open-session');
+    check('跨项目会话：打开普通历史不激活 Classic 项目或发送 switch_session', () =>
+      activations === 0 && window.S.cwd === saved.cwd && switchCount() === before);
+    check('跨项目会话：只读打开所选项目和稳定 ID', () =>
+      opens().length === 1 && opens()[0].body.args.session === previewSession.id
+      && opens()[0].body.args.project === 'C:\\preview-b' && opens()[0].body.args.readOnly
+      && $('runtimeView').querySelector('.runtime-conversation')?.dataset.conversationId === ordinaryId(previewSession.id));
     window.flushProjectSessionAction();
-    await settle(40);
-    check('跨项目会话：就绪后只打开所选稳定 ID', () => switchCount() === before + 1 && sessionCalls.filter(c => c.url.includes('/switch')).at(-1).body.id === 'eeeeeeeeeeeeeeee');
-    window.flushProjectSessionAction();
-    check('跨项目会话：同一就绪动作只执行一次', () => switchCount() === before + 1);
+    check('跨项目会话：Classic 就绪不会重复打开普通历史', () => opens().length === 1 && switchCount() === before);
     await settle(300);
     inactive = $('projects').querySelector('.project:not(.active)');
     const newCount = commands.filter(c => c.type === 'new_session').length;
@@ -8143,6 +8259,7 @@ staticCheck();
     window.S.bridgeState = 'ready';
     window.flushProjectSessionAction();
     check('跨项目动作：后续切换取消旧项目待办', () => commands.filter(c => c.type === 'new_session').length === newCount);
+    leaveOrdinaryFixture();
     window.fetch = originalFetch;
     Object.assign(window.S, saved);
     window.applyProjectState();
@@ -8511,11 +8628,13 @@ staticCheck();
     $('input').disabled = false;
 
     window.rebuildFromMessages([{ role: 'user', content: '旧会话正文' }]);
+    ordinaryFixtureEnabled = true;
     window.renderProjects();
     await new Promise((resolve) => setTimeout(resolve, 80));
     $('navPlanner').click();
     const switchSurface = $('workSurface').firstElementChild;
-    const switchButton = $('projects').querySelector('.pj-sess-primary[aria-label^="切换会话"]');
+    const switchButton = $('projects').querySelector(
+      '.pj-sess[data-session-id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"] .pj-sess-primary');
     stubSwitch = { ok: false, error: '夹具拒绝切换' };
     switchButton?.focus();
     check('P14-E 失败切换前焦点在历史会话按钮', () => window.document.activeElement === switchButton);
@@ -8527,32 +8646,36 @@ staticCheck();
     check('P14-E 失败切换保持旧会话按钮焦点', () => window.document.activeElement === switchButton && switchButton.isConnected);
 
     stubSwitch = { ok: true, id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能' };
-    const beforeSwitch = sessionCalls.length;
-    const beforeBoot = commands.length;
+    const beforeSwitch = ordinaryCalls.length;
+    const targetConversation = ordinaryId('bbbbbbbbbbbbbbbb');
+    ordinaryHistory.set(targetConversation, [{ role: 'user', text: '新会话历史正文', userIndex: 0 }]);
     switchButton?.focus();
     check('P14-E 成功切换前焦点在历史会话按钮', () => window.document.activeElement === switchButton);
     switchButton?.click();
     await new Promise((resolve) => setTimeout(resolve, 80));
-    check('P14-D 收口：侧栏旧会话成功切到 Chat 且只激活 Home', () =>
-      sessionCalls.slice(beforeSwitch).some((c) => /\/switch$/.test(c.url) && c.body?.id === 'bbbbbbbbbbbbbbbb') &&
-      $('workspace').dataset.workspaceView === 'chat' && $('navHome').getAttribute('aria-current') === 'page' &&
+    check('P14-D 收口：侧栏旧会话成功切到普通会话且只激活 Home', () =>
+      (ordinaryCalls.slice(beforeSwitch).some(c => c.body?.action === 'open-session' && c.body.args.session === 'bbbbbbbbbbbbbbbb') &&
+      $('workspace').dataset.workspaceView === 'runtime' && $('navHome').getAttribute('aria-current') === 'page' &&
       $('projectSidebar').querySelectorAll('[aria-current="page"]').length === 1 &&
-      !$('chatView').hidden && !$('chatComposer').hidden && $('workSurface').hidden &&
-      $('workSurface').childElementCount === 0 && !$('stream').textContent.includes('旧会话正文'));
+      !$('runtimeView').hidden && $('workSurface').hidden &&
+      !$('runtimeView').textContent.includes('旧会话正文')) ||
+      JSON.stringify({ view: $('workspace').dataset.workspaceView, home: $('navHome').getAttribute('aria-current'),
+        ordinary: ordinaryCalls.slice(beforeSwitch).filter(c => c.body?.action === 'open-session').map(c => c.body.args) }));
     for (let i = 0; i < 40 && switchButton?.isConnected; i++) {
       await new Promise((resolve) => setTimeout(resolve, 10));
     }
     check('P14-E 历史会话刷新确实移除原焦点按钮', () => switchButton && !switchButton.isConnected);
-    check('P14-E 历史会话刷新后焦点仍在 Composer', () =>
-      window.document.activeElement !== window.document.body && window.document.activeElement === $('input'));
+    check('P14-E 历史会话刷新后焦点保留在对应会话的操作入口', () =>
+      (window.document.activeElement === $('runtimeView').querySelector('textarea')
+      || window.document.activeElement === $('projects').querySelector('.pj-sess.on .pj-sess-primary'))
+      || JSON.stringify({ tag: window.document.activeElement?.tagName, id: window.document.activeElement?.id }));
     await new Promise((resolve) => setTimeout(resolve, 280));
-    check('P14-D 收口：侧栏成功切换走现有 boot 历史重建链路', () =>
-      commands.slice(beforeBoot).some((c) => c.type === 'get_messages'));
-    emitBootRead('get_state', { data: { sessionId: 'fixture-classic-history' } });
-    emitBootRead('get_messages', { data: { messages: [{ role: 'user', content: '新会话历史正文' }] } });
-    check('P14-D 收口：新会话历史在 Chat 中可见', () =>
-      $('workspace').dataset.workspaceView === 'chat' && $('stream').textContent.includes('新会话历史正文'));
+    check('P14-D 收口：侧栏成功切换走 Registry 历史读取链路', () =>
+      ordinaryCalls.slice(beforeSwitch).some(c => !c.body && new URL(c.url, 'http://fixture').searchParams.get('conversationId') === targetConversation));
+    check('P14-D 收口：所选会话历史在普通会话视图可见', () =>
+      $('workspace').dataset.workspaceView === 'runtime' && $('runtimeView').textContent.includes('新会话历史正文'));
     stubSwitch = { ok: true, id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能' };
+    leaveOrdinaryFixture();
 
     $('navPlanner').click();
     const oldSurface = $('workSurface').querySelector('.planner-pane');

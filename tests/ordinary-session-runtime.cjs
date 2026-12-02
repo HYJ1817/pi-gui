@@ -50,6 +50,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
    },sharedAdmission:async()=>{if(!guard)throw Object.assign(Error('tool_guard_unavailable'),{code:'tool_guard_unavailable'});if(takeover)primary='native-resume';return ()=>guard;},
    factory:async(context,emit)=>{let disposed=false;const child={context,start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},
     request:async()=>({sessionId:context.sessionId||'native-resume',sessionName:''}),getState:()=>({state:'ready'}),send(){},
+    sessionLocator:async()=>context.sessionLocator,
     dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};spawned.push(child);return child;}};
   resuming=createRuntimeRegistry(resumeOptions);
   try{
@@ -109,6 +110,119 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(resuming.getOwner(opened.conversationId).sessionId,previous.sessionId);assert.equal(spawned.length,5);
    });
   }finally{await resuming.dispose();}
+  let enterShared, releaseShared;
+  const entered = new Promise(resolve => { enterShared = resolve; });
+  const sharedGate = new Promise(resolve => { releaseShared = resolve; });
+  const isolatedRoot=path.join(world,'unrelated');fs.mkdirSync(isolatedRoot);
+  const unrelated={...workspace,workspaceId:'project-unrelated',cwd:isolatedRoot,root:isolatedRoot};
+  let holdShared=false;
+  const isolated=createRuntimeRegistry({...resumeOptions,dataDir:path.join(world,'selection-data'),
+   admission:(_args,action,target)=>action(target.workspace),
+   validateWorkspace:async()=>{},
+   sharedAdmission:async w=>{if(holdShared&&w===workspace){enterShared();await sharedGate;}return ()=>true;}});
+  try{
+   await check('history-only registration persists a reusable record without spawning or taking a lease',async()=>{
+    const count=spawned.length;
+    const sessionLocator=path.join(world,'retained.jsonl');
+    fs.writeFileSync(sessionLocator,JSON.stringify({type:'session',version:3,id:'native-retained',cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n');
+    const st=fs.statSync(sessionLocator);
+    const args={workspace,sessionId:'native-retained',sessionLocator,sessionIdentity:{dev:st.dev,ino:st.ino,birthtimeMs:st.birthtimeMs},readOnly:true};
+    const registered=await isolated.openProjectSession(args);
+    const again=await isolated.openProjectSession(args);
+    assert.equal(registered.conversationId,again.conversationId);
+    assert.equal(registered.item.lifecycle,'dormant');
+    assert.equal(registered.owner,null);
+    assert.equal(isolated.historyTarget(registered.conversationId).sessionLocator,sessionLocator);
+    const disk=JSON.parse(fs.readFileSync(path.join(world,'selection-data','conversations.json'),'utf8'));
+    assert.equal(disk.items[0].conversationId,registered.conversationId);
+    assert.equal(spawned.length,count);
+    assert.equal(isolated.inUse(world),false);
+    assert.equal(isolated.ownsNativeSession(args.sessionId),false);
+   });
+   await check('shared proof for a pending resume keeps unrelated focus available and coalesces repeated resume',async()=>{
+    const other=await isolated.openProjectSession({workspace:unrelated,sessionId:'native-unrelated'});await tick();
+    const dormant=isolated.snapshot().items.find(item=>item.nativeSessionId==='native-retained');
+    holdShared=true;
+    const count=spawned.length;
+    const first=isolated.resume(dormant.conversationId), second=isolated.resume(dormant.conversationId);
+    try {
+     await entered;
+     assert.equal(isolated.ownsNativeSession(dormant.nativeSessionId),true,'startup must reserve its native UUID');
+     const focus=isolated.focus(isolated.getOwner(other.conversationId));
+     const completion=await Promise.race([focus,new Promise(resolve=>setTimeout(()=>resolve(null),1000))]);
+     assert.equal(completion?.ok,true,'unrelated focus waited for the shared proof');
+     assert.equal(spawned.length,count);
+    } finally { releaseShared(); await Promise.allSettled([first,second]); }
+    const [a,b]=await Promise.all([first,second]);await tick();
+    assert.equal(a.owner.runtimeId,b.owner.runtimeId);
+    assert.equal(spawned.length,count+1);
+    const copy=await isolated.openProjectSession({workspace:unrelated,sessionId:dormant.nativeSessionId,readOnly:true});
+    await assert.rejects(()=>isolated.resume(copy.conversationId),e=>e.code==='session_in_use');
+    assert.equal(spawned.length,count+1);
+   });
+   await check('replacing a pinned native file leaves its dormant identity untouched and starts no adapter',async()=>{
+    const file=path.join(world,'replaced.jsonl'), sessionId='native-replaced';
+    const header=JSON.stringify({type:'session',version:3,id:sessionId,cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n';
+    fs.writeFileSync(file,header);
+    const stat=fs.statSync(file), sessionIdentity={dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs};
+    const opened=await isolated.openProjectSession({workspace,sessionId,sessionLocator:file,sessionIdentity,readOnly:true});
+    fs.renameSync(file,file+'.original'); fs.writeFileSync(file,header,{flag:'wx'});
+    const count=spawned.length;
+    await assert.rejects(()=>isolated.resume(opened.conversationId),e=>e.code==='session_unavailable');
+    assert.equal(spawned.length,count);
+    assert.deepEqual(isolated.historyTarget(opened.conversationId).sessionIdentity,sessionIdentity);
+    assert.equal(isolated.getOwner(opened.conversationId),null);
+   });
+  }finally{releaseShared();await isolated.dispose();}
+  let nativeHistory = null;
+  let nativeTitle = '';
+  let emitTitleSession;
+  const titles = createRuntimeRegistry({
+   dataDir:path.join(world,'title-data'),sharedAdmission:async()=>()=>true,
+   sessionTitle:{readHistoryTitle:target=>{
+    assert.equal(target.sessionLocator,nativeHistory);
+    assert.equal(target.sessionId,'native-title');
+    assert.ok(target.sessionIdentity.ino);
+    return fs.readFileSync(target.sessionLocator,'utf8');
+   }},
+   factory:async(_context,emit)=>{
+    emitTitleSession=emit;
+    let disposed=false;
+    return {start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},getState:()=>({state:'ready'}),
+     request:async()=>({sessionId:'native-title',sessionName:nativeTitle}),sessionLocator:async()=>nativeHistory,
+     dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};
+   },
+  });
+  try {
+   await check('first verified native history supplies a durable fallback below native naming',async()=>{
+    const args={workspace,requestId:require('node:crypto').randomUUID(),readOnly:true};
+    const opened=await titles.openProjectSession(args);
+    assert.equal((await titles.openProjectSession(args)).conversationId,opened.conversationId);
+    assert.equal(opened.owner,null);
+    assert.equal(opened.item.lifecycle,'dormant');
+    assert.equal(opened.item.nativeSessionId,null);
+    assert.equal(titles.liveCount(),0);
+    await titles.resume(opened.conversationId);await tick();
+    assert.equal(titles.snapshot().items.length,1);
+    assert.equal(titles.snapshot().items[0].hasHistory,false);
+    nativeHistory=path.join(world,'recorded-title.jsonl');
+    fs.writeFileSync(nativeHistory,'My first question');
+    emitTitleSession({type:'agent_settled',bridgeRun:1});await tick();
+    let item=titles.snapshot().items[0];
+    assert.equal(item.hasHistory,true);
+    assert.equal(item.title,'My first question');
+    assert.equal(item.titleSource,'fallback');
+    assert.equal(titles.historyTarget(opened.conversationId).title,item.title);
+    const disk=JSON.parse(fs.readFileSync(path.join(world,'title-data','conversations.json'),'utf8'));
+    assert.equal(disk.items[0].sessionName,item.title);
+    assert.equal(disk.items[0].nameSource,'seed');
+    assert.equal(Object.hasOwn(disk.items[0],'fallbackTitle'),false);
+    nativeTitle='Explicit native title';
+    await titles.read(item.owner,{type:'get_state'});
+    item=titles.snapshot().items[0];
+    assert.equal(item.title,nativeTitle);
+   });
+  } finally { await titles.dispose(); }
   console.log(`Ordinary session runtime: ${passed}/${passed}`);
  }finally{await registry.dispose();fs.rmSync(world,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -57,7 +57,7 @@
     "test:app-update:installed-auto": "node tests/app-update-installed.cjs --auto",
     "test:app-update:helper-startup": "node tests/app-update-helper-startup.cjs",
     "test:app-update:installed-failure": "node tests/app-update-installed-failure.cjs",
-    "test:session-concurrency": "node tests/session-tool-scheduler.cjs && node tests/session-tool-bridge.cjs && node tests/ordinary-session-resolver.cjs && node tests/ordinary-session-runtime.cjs && node tests/parallel-runtime-integration.cjs && node tests/fixtures/parallel-runtime-electron.cjs --check-driver && node tests/fixtures/parallel-runtime-electron.cjs --check-safety",
+    "test:session-concurrency": "node tests/session-tool-scheduler.cjs && node tests/session-tool-bridge.cjs && node tests/ordinary-session-resolver.cjs && node tests/ordinary-session-runtime.cjs && node --test tests/session-selection.cjs && node tests/session-actions.cjs && node tests/session-runtime-actions.cjs && node tests/session-scoped-mutations.cjs && node tests/session-tree-scope.cjs && node tests/project-config-scope.cjs && node tests/parallel-runtime-integration.cjs && node tests/fixtures/parallel-runtime-electron.cjs --check-driver && node tests/fixtures/parallel-runtime-electron.cjs --check-safety && node tests/unified-session-runtime-electron.cjs --check-driver && node tests/unified-session-runtime-electron.cjs --check-safety",
     "test:parallel-live": "node tests/parallel-runtime-live.cjs",
     "test:session-sdk": "node tests/ordinary-session-sdk.cjs",
     "test:revert-metadata-research": "node tests/session-revert-metadata-research.cjs",

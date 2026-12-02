@@ -364,6 +364,34 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
     if (other.ok) await locked.setArchived(a2.id, false);
   }
 
+  /* A provider read can finish after another Runtime reserves the target. */
+  {
+    let reserved = false;
+    const runtimeSessions = createSessions({
+      runtime: { getCurrentCwd: () => PROJ_A },
+      rpc: { request: async () => { reserved = true; return {}; } },
+      env: { HOME: TMP, PI_CODING_AGENT_DIR: AGENT },
+      dataDir: path.join(TMP, 'data'),
+      getProjects: () => [{ path: PROJ_A }],
+      runtimeMutationBlocked: nativeId => reserved && nativeId === 'a1',
+    });
+    const id = runtimeSessions._internals.sessionId(files.a1);
+    const archived = await runtimeSessions.setArchived(id, true);
+    check('4k. 拒绝归档 RPC 查询期间刚被独立会话占用的目标', () =>
+      (!archived.ok && archived.code === 'session_running') || JSON.stringify(archived));
+    if (archived.ok) await runtimeSessions.setArchived(id, false);
+    const removed = await runtimeSessions.remove(id);
+    check('4l. 拒绝删除独立会话占用的原生文件', () =>
+      (!removed.ok && removed.code === 'session_running' && fs.existsSync(files.a1)) || JSON.stringify(removed));
+    if (removed.ok) {
+      fs.renameSync(path.join(TMP, 'data', 'trash-sessions', 'a1.jsonl'), files.a1);
+      const flagFile = path.join(TMP, 'data', 'session-flags.json');
+      const flags = JSON.parse(fs.readFileSync(flagFile, 'utf8'));
+      flags.deleted = flags.deleted.filter(row => row.sessionId !== 'a1');
+      fs.writeFileSync(flagFile, JSON.stringify(flags));
+    }
+  }
+
   /* ================= 5. switch / rename 的降级 ================= */
   section('5. 切换与改名的降级');
 

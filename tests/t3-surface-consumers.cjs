@@ -49,7 +49,7 @@ test('settings and conversation rows distinguish hover, pressed and selected wit
 
 test('sidebar control text uses its own ink without recoloring navigation, icons or typed text', () => {
   const metadata = 'var(--ds-text-sidebar-control-metadata)';
-  for (const selector of ['.group-add', '.pj-search-input::placeholder', '.settings-menu .rail-badge', '.settings-menu .rp-count', '.pj-runtime-results-hint']) {
+  for (const selector of ['.group-add', '.pj-search-input::placeholder', '.settings-menu .rail-badge', '.settings-menu .rp-count']) {
     assert.equal(style(base, selector)('color'), metadata, selector);
   }
   // Settings search supplies the local secondary ink to the shared placeholder rule.

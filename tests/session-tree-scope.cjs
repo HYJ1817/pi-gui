@@ -1,0 +1,259 @@
+'use strict';
+// Real app/index + production branch Surface controls. No Pi/model/network.
+// Native contract read from Pi 1.7.0 (not imported/executed by this suite):
+// dist/modes/rpc/rpc-mode.js:498-528; dist/core/session-manager.js:1140-1175.
+// get_tree is {tree:[{entry:{type:'message',message:{role,content}},children,label}],leafId}.
+const { test, after } = require('node:test');
+const strict = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const { bundle } = require('./esm-bundle.cjs');
+let assertions = 0;
+const assert = new Proxy(strict, { get(target, key) {
+  return typeof target[key] === 'function' ? (...args) => { assertions++; return target[key](...args); } : target[key];
+} });
+after(() => console.log(`Session tree scope: ${assertions} assertions; jsdom is not pixel acceptance`));
+const root = path.resolve(__dirname, '..');
+const app = bundle(path.join(root, 'public/app.js')).code;
+const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
+const ids = { A: '11111111-1111-4111-8111-111111111111', B: '22222222-2222-4222-8222-222222222222',
+  C: '33333333-3333-4333-8333-333333333333' };
+const native = { A: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa', B: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+  C: 'cccccccc-cccc-4ccc-8ccc-cccccccccccc' };
+const owner = id => ({ backendInstance: 'fixture-backend', projectId: 'project-' + id, repoId: null,
+  workspaceId: 'project-fixture-' + id, workspaceEpoch: 'epoch-' + id, conversationId: ids[id],
+  runtimeId: 'runtime-' + id, runtimeGeneration: 'generation-1', sessionId: native[id] });
+const item = id => ({ conversationId: ids[id], kind: 'project', title: 'Title ' + id, titleRevision: 1,
+  nativeSessionId: native[id], hasHistory: false, revision: 1, lifecycle: 'ready', activity: 'idle', owner: owner(id),
+  workspace: { projectId: 'project-' + id, repoId: null, workspaceId: 'project-fixture-' + id,
+    workspaceEpoch: 'epoch-' + id, cwd: '/fixture/' + id } });
+const tree = (text = 'Runtime B message') => ({ leafId: 'assistant-1', tree: [{ entry: {
+  type: 'message', id: 'user-1', parentId: null, timestamp: '2026-12-02T00:00:00.000Z',
+  message: { role: 'user', content: [{ type: 'text', text }] },
+}, label: '问题', children: [{ entry: { type: 'model_change', id: 'model-1', parentId: 'user-1',
+  provider: 'fixture', modelId: 'fixture' }, children: [{ entry: { type: 'message', id: 'assistant-1', parentId: 'model-1',
+  message: { role: 'assistant', content: [{ type: 'text', text: text + ' answer' }] } }, children: [] }] }] }] });
+const tick = async () => { for (let i = 0; i < 12; i++) await new Promise(resolve => setImmediate(resolve)); };
+async function fixture(t) {
+  const calls = [], errors = [], pending = [];
+  let items = [item('A'), item('B')], delayed = false, failure = false, malformed = false;
+  const vc = new VirtualConsole(); vc.on('jsdomError', error => errors.push(error.message));
+  const dom = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: vc });
+  const w = dom.window, d = w.document;
+  w.addEventListener('error', event => errors.push(event.error?.stack || event.message));
+  w.matchMedia = query => ({ matches: false, media: query, addEventListener() {}, removeEventListener() {} });
+  w.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+  w.EventSource = class { addEventListener() {} removeEventListener() {} close() {} };
+  w.HTMLElement.prototype.scrollTo = function ({ top = 0 } = {}) { this.scrollTop = top; };
+  const json = data => ({ ok: true, status: 200, json: async () => data });
+  w.fetch = async (input, options = {}) => {
+    const url = new URL(input, w.location.href), body = options.body ? JSON.parse(options.body) : null;
+    const call = { path: url.pathname, method: options.method || 'GET', body, headers: options.headers || {} }; calls.push(call);
+    if (url.pathname === '/api/status') return json({ ok: true, cwd: '', hasProject: false });
+    if (url.pathname === '/api/projects') return json({ ok: true, active: '', items: [] });
+    if (url.pathname === '/api/runtime-sessions') {
+      if (!body) return json({ ok: true, backendInstance: 'fixture-backend', items });
+      if (body.command?.type === 'get_tree') {
+        const value = failure ? { ok: false, code: 'pi_request_failed' } : { ok: true,
+          data: malformed ? {} : tree(body.owner.conversationId === ids.A ? 'Runtime A message' : 'Runtime B message') };
+        if (delayed) return new Promise(resolve => pending.push({ call, resolve: result => resolve(json(result || value)) }));
+        return json(value);
+      }
+      if (body.action === 'read') return json({ ok: true, data: body.command?.type === 'get_state'
+        ? { sessionId: body.owner.sessionId, model: { provider: 'fixture', id: 'fixture', input: ['text'] } }
+        : body.command?.type === 'get_messages' ? { messages: [] } : { models: [] } });
+      return json({ ok: true });
+    }
+    if (url.pathname === '/api/session-titles') return json({ ok: true, settings: { enabled: false }, capability: { supported: false } });
+    return json({ ok: true, items: [], sessions: [], files: [], providers: [], models: [], isRepo: false, capabilities: {} });
+  };
+  t.after(() => { dom.window.close(); assert.deepEqual(errors, [], 'no unhandled app errors'); });
+  w.eval(app); await tick();
+  w.S.cwd = '/fixture/classic'; w.S.hasProject = true; w.S.legacyOwner = {
+    bridgeInstance: 'classic-fixture', bridgeRun: 1, sessionId: native.C, cwd: '/fixture/classic', workspaceGeneration: w.S.workspaceGeneration,
+  };
+  w.applyTree(tree('CLASSIC A PRIVATE MESSAGE'));
+  const seed = () => w.seedRuntimeSnapshot({ backendInstance: 'fixture-backend', items }); seed();
+  return { w, d, calls, pending, select: id => w.focusRuntimeById(ids[id]), open: () => w.openSecondaryTool('tree'),
+    surface: () => d.querySelector('#rightPane .tree-surface'),
+    button: text => [...d.querySelectorAll('#rightPane .tree-surface button')].find(button => button.textContent === text),
+    treeCalls: () => calls.filter(call => ['get_tree', 'clone', 'fork'].includes(call.body?.command?.type || call.body?.type)),
+    delay(value = true) { delayed = value; }, fail(value = true) { failure = value; }, malformed(value = true) { malformed = value; },
+    update(id, patch) { items = items.map(entry => entry.conversationId === ids[id] ? { ...entry, ...patch, revision: entry.revision + 1 } : entry); seed(); },
+  };
+}
+
+test('app tree launcher reads selected B with full Runtime owner, never Classic cache or command', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+  assert.ok(f.surface().textContent.includes('Runtime B message'));
+  assert.ok(!f.surface().textContent.includes('CLASSIC A PRIVATE MESSAGE'));
+  const reads = f.treeCalls(); assert.equal(reads.length, 1); assert.equal(reads[0].path, '/api/runtime-sessions');
+  assert.equal(reads[0].body.action, 'read'); assert.deepEqual(reads[0].body.owner, owner('B'));
+  assert.equal(reads[0].headers['X-Pi-Gui-Owner'], undefined);
+  assert.equal(f.surface().querySelectorAll('.tree-node').length, 2, 'Pi parent structure retains children through hidden model nodes');
+});
+
+test('actual Refresh uses B and Classic get_tree events cannot overwrite the Runtime surface', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+  f.w.applyTree(tree('LATE CLASSIC RESPONSE')); f.button('刷新').click(); await tick();
+  assert.ok(f.surface().textContent.includes('Runtime B message'));
+  assert.ok(!f.surface().textContent.includes('LATE CLASSIC RESPONSE'));
+  assert.equal(f.treeCalls().length, 2);
+  for (const call of f.treeCalls()) assert.deepEqual(call.body.owner, owner('B'));
+});
+
+test('Runtime clone and node fork remain explicitly unavailable instead of mutating Classic', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+  const clone = f.button('复制当前分支'); assert.equal(clone.disabled, true);
+  assert.match(f.surface().textContent, /分叉.*复制|复制.*分叉/); assert.match(f.surface().textContent, /身份|接管/);
+  const node = f.surface().querySelector('.tree-node'); assert.equal(node.getAttribute('aria-disabled'), 'true');
+  clone.click(); node.click(); if (clone.onclick) clone.onclick(); if (node.onclick) node.onclick(); await tick();
+  assert.equal(f.treeCalls().filter(call => ['fork', 'clone'].includes(call.body?.type || call.body?.command?.type)).length, 0);
+  assert.ok(f.surface().isConnected);
+});
+
+test('late B read cannot replace A tree or revive its retired Surface', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.delay(); f.open(); await tick();
+  const old = f.surface(); f.select('A'); await tick(); f.open(); await tick();
+  const a = f.pending.find(read => read.call.body.owner.conversationId === ids.A);
+  const b = f.pending.find(read => read.call.body.owner.conversationId === ids.B);
+  assert.ok(a && b); a.resolve(); await tick(); b.resolve(); await tick();
+  assert.ok(f.surface().textContent.includes('Runtime A message')); assert.ok(!f.surface().textContent.includes('Runtime B message'));
+  assert.equal(old.isConnected, false);
+});
+
+test('refresh is single-flight and exposes Loading without duplicate reads', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.delay(); f.open(); await tick();
+  assert.equal(f.pending.length, 1); const refresh = f.button('刷新'); assert.equal(refresh.disabled, true);
+  assert.equal(refresh.getAttribute('aria-busy'), 'true'); refresh.click(); refresh.onclick(); await tick();
+  assert.equal(f.pending.length, 1); f.pending[0].resolve(); await tick();
+  assert.equal(refresh.disabled, false); assert.equal(refresh.getAttribute('aria-busy'), 'false');
+});
+
+test('old-generation buttons and read results never control or populate a replacement owner', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.delay(); f.open(); await tick();
+  const oldSurface = f.surface(), refresh = f.button('刷新'), clone = f.button('复制当前分支');
+  f.update('B', { owner: { ...owner('B'), runtimeGeneration: 'generation-2' } }); await tick();
+  f.pending[0].resolve(); await tick(); refresh.onclick(); if (clone.onclick) clone.onclick(); await tick();
+  assert.ok(!oldSurface.textContent.includes('Runtime B message')); assert.equal(f.treeCalls().length, 1);
+  f.delay(false); f.open(); await tick();
+  assert.equal(f.treeCalls().at(-1).body.owner.runtimeGeneration, 'generation-2');
+  assert.ok(f.surface().textContent.includes('Runtime B message'));
+});
+
+test('all complete-owner identity fields are checked before refresh, not just conversationId', async t => {
+  const f = await fixture(t); f.select('B'); await tick();
+  for (const key of Object.keys(owner('B')).filter(key => key !== 'conversationId')) {
+    f.update('B', { owner: owner('B') }); f.open(); await tick(); const refresh = f.button('刷新');
+    const count = f.treeCalls().length;
+    f.update('B', { owner: { ...owner('B'), [key]: key === 'repoId' ? 'different-repo' : 'different-' + key } });
+    refresh.onclick(); await tick(); assert.equal(f.treeCalls().length, count, 'stale ' + key);
+  }
+});
+
+test('dormant history has no read/control grant and does not implicitly resume or fall back', async t => {
+  const f = await fixture(t); f.update('B', { owner: null, lifecycle: 'dormant', hasHistory: true }); f.select('B'); await tick();
+  const before = f.calls.length; f.open(); await tick();
+  assert.ok(f.surface()); assert.match(f.surface().textContent, /恢复/);
+  assert.equal(f.button('刷新').disabled, true); assert.equal(f.button('复制当前分支').disabled, true);
+  assert.equal(f.surface().querySelectorAll('.tree-node').length, 0);
+  assert.equal(f.treeCalls().length, 0);
+  assert.ok(!f.calls.slice(before).some(call => ['resume', 'command', 'read'].includes(call.body?.action)));
+});
+
+test('starting and incomplete owners cannot acquire tree reads or controls', async t => {
+  const f = await fixture(t); f.update('B', { lifecycle: 'starting' }); f.select('B'); await tick(); f.open(); await tick();
+  assert.equal(f.treeCalls().length, 0); assert.equal(f.button('刷新').disabled, true);
+  f.update('B', { lifecycle: 'ready', owner: { ...owner('B'), sessionId: null } }); f.open(); await tick();
+  assert.equal(f.treeCalls().length, 0); assert.ok(!f.surface().textContent.includes('CLASSIC A PRIVATE MESSAGE'));
+});
+
+test('tree read failure and malformed success remain Error with a working retry, not Empty', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.fail(); f.open(); await tick();
+  assert.match(f.surface().textContent, /失败|未能/); assert.equal(f.button('刷新').disabled, false);
+  assert.ok(!f.surface().textContent.includes('还没有可回溯'));
+  f.fail(false); f.malformed(); f.button('刷新').click(); await tick();
+  assert.match(f.surface().textContent, /失败|未能/);
+  f.malformed(false); f.button('刷新').click(); await tick(); assert.ok(f.surface().textContent.includes('Runtime B message'));
+});
+
+test('closing a tree disposes the pending read and detached buttons cannot send again', async t => {
+  const f = await fixture(t); f.select('B'); await tick(); f.delay(); f.open(); await tick(); const refresh = f.button('刷新');
+  f.d.querySelector('.work-surface-tab[data-surface="tree"] .work-surface-tab-close').click();
+  f.pending[0].resolve(); await tick(); refresh.onclick(); await tick();
+  assert.equal(f.surface(), null); assert.equal(f.treeCalls().length, 1);
+});
+
+test('Classic cache, Refresh, clone and node fork retain the existing Classic owner route', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  assert.ok(f.surface().textContent.includes('CLASSIC A PRIVATE MESSAGE'));
+  f.button('刷新').click(); await tick(); f.button('复制当前分支').click(); await tick();
+  assert.equal(f.treeCalls().filter(call => call.body?.type === 'clone').length, 1);
+  f.open(); await tick(); f.surface().querySelector('.tree-node').click(); await tick();
+  assert.equal(f.treeCalls().filter(call => call.body?.type === 'get_tree').length, 3);
+  assert.equal(f.treeCalls().filter(call => call.body?.type === 'fork').length, 1, JSON.stringify(f.calls.map(call => [call.path, call.body])));
+  for (const call of f.treeCalls()) {
+    assert.equal(call.path, '/api/command'); assert.deepEqual(JSON.parse(call.headers['X-Pi-Gui-Owner']), JSON.parse(JSON.stringify(f.w.S.legacyOwner)));
+  }
+});
+
+test('retired Classic node and clone cannot operate on A once B is selected', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  const node = f.surface().querySelector('.tree-node'), clone = f.button('复制当前分支');
+  f.select('B'); await tick(); f.open(); await tick(); const count = f.treeCalls().length;
+  node.click(); clone.onclick(); await tick(); assert.equal(f.treeCalls().length, count);
+  assert.ok(f.surface().textContent.includes('Runtime B message'));
+});
+
+test('Runtime native tree projection retains bounded display text/labels but no raw tool payload or signatures', async () => {
+  const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  const data = tree('display text');
+  const message = data.tree[0].children[0].children[0].entry.message;
+  message.content.push({ type: 'thinking', thinking: 'private thinking', signature: 'SECRET_SIGNATURE' },
+    { type: 'toolCall', id: 'tool-1', name: 'read', arguments: { secret: 'SECRET_ARGUMENT' } },
+    { type: 'image', mimeType: 'image/png', data: 'SECRET_IMAGE' });
+  data.tree[0].children.push({ entry: { type: 'message', id: 'tool-result', parentId: 'user-1',
+    message: { role: 'toolResult', toolCallId: 'tool-1', toolName: 'read', content: [{ type: 'text', text: 'SECRET_RESULT' }] } }, children: [] });
+  const out = projectRuntimeEvent({ type: 'response', command: 'get_tree', success: true, data }).data;
+  assert.equal(out.leafId, 'assistant-1'); assert.equal(out.tree[0].label, '问题');
+  assert.equal(out.tree[0].entry.message.content[0].text, 'display text');
+  assert.ok(JSON.stringify(out).includes('display text answer'));
+  assert.ok(!JSON.stringify(out).includes('SECRET_')); assert.ok(!JSON.stringify(out).includes('private thinking'));
+  assert.equal(out.tree[0].children[0].children[0].entry.message.content.find(part => part.type === 'toolCall').name, 'read');
+  const entries = projectRuntimeEvent({ type: 'response', command: 'get_entries', success: true,
+    data: { entries: [data.tree[0].entry], leafId: 'user-1' } }).data;
+  assert.equal(entries.entries[0].message.content, undefined, 'execution entry witnesses remain structural, not a new raw data reader');
+});
+
+test('Registry read admits only get_tree and checks full owners before/after awaiting; clone/fork stay denied', async t => {
+  const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
+  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-session-tree-scope-'));
+  const requests = []; let delayed = false, resolveRead;
+  const workspace = { projectId: 'project', repoId: null, workspaceId: 'project-tree-fixture', workspaceEpoch: 'epoch', cwd: world, root: world, branch: '' };
+  const registry = createRuntimeRegistry({ dataDir: path.join(world, 'data'), validateWorkspace: async () => {},
+    sharedAdmission: async () => () => true,
+    factory: async (context, emit) => { let disposed = false; return {
+      start() { emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); }, getState: () => ({ state: 'ready' }),
+      request: async cmd => {
+        if (cmd.type === 'get_state') return { sessionId: context.sessionId, sessionName: '' };
+        requests.push(cmd);
+        if (delayed) return new Promise(resolve => { resolveRead = () => resolve(tree('server fixture')); });
+        return tree('server fixture');
+      }, dispose: async () => { disposed = true; }, cleanupConfirmed: () => disposed,
+    }; },
+  });
+  t.after(async () => { await registry.dispose(); fs.rmSync(world, { recursive: true, force: true }); });
+  const opened = await registry.openProjectSession({ workspace, sessionId: native.B }); await tick();
+  const current = registry.getOwner(opened.conversationId);
+  const data = await registry.read(current, { type: 'get_tree' }); assert.equal(data.tree[0].entry.message.content[0].text, 'server fixture');
+  for (const type of ['clone', 'fork', 'arbitrary_rpc']) {
+    await assert.rejects(() => registry.read(current, { type, entryId: 'user-1' }), error => error.code === 'invalid_command');
+    await assert.rejects(() => registry.command(current, { type, entryId: 'user-1' }), error => error.code === 'invalid_command');
+  }
+  await assert.rejects(() => registry.read({ ...current, runtimeGeneration: 'old-generation' }, { type: 'get_tree' }), error => error.code === 'stale_runtime');
+  assert.equal(requests.length, 1);
+  delayed = true; const reading = registry.read(current, { type: 'get_tree' }); await tick(); assert.equal(typeof resolveRead, 'function');
+  await registry.close(current); resolveRead(); await assert.rejects(() => reading, error => error.code === 'stale_runtime');
+});

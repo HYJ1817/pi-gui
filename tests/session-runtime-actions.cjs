@@ -1,0 +1,329 @@
+/* Real unified-sidebar lifecycle menus with held HTTP outcomes. All state is
+ * in memory; no Pi, model, network, user-data writes or new dependencies. */
+'use strict';
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { test, after } = require('node:test');
+const { JSDOM, VirtualConsole } = require('jsdom');
+const { bundle } = require('./esm-bundle.cjs');
+const root = path.resolve(__dirname, '..');
+const html = fs.readFileSync(path.join(root, 'public/index.html'), 'utf8');
+const code = bundle(path.join(root, 'public/sessions.js')).code;
+const backendInstance = 'menu-fixture';
+const A = '00000000-0000-4000-8000-00000000000a';
+const B = '00000000-0000-4000-8000-00000000000b';
+const project = { path: '/fixture/project', name: 'Fixture' };
+const workspace = { projectId: 'project', repoId: null, workspaceId: 'ordinary-project', workspaceEpoch: 'epoch', cwd: project.path };
+const owner = (conversationId, generation = 'one') => ({ backendInstance, projectId: workspace.projectId,
+  repoId: null, workspaceId: workspace.workspaceId, workspaceEpoch: workspace.workspaceEpoch,
+  conversationId, runtimeId: 'runtime-' + conversationId, runtimeGeneration: generation, sessionId: 'native-' + conversationId });
+const item = (id, live = false) => ({ kind: 'project', conversationId: id, nativeSessionId: 'native-' + id,
+  hasHistory: true, title: 'Title ' + id, titleRevision: 0, workspace, revision: 1,
+  createdAt: '2026-01-01T00:00:00.000Z', owner: live ? owner(id) : null,
+  lifecycle: live ? 'ready' : 'dormant', activity: 'idle', error: null });
+const tick = () => new Promise(resolve => setImmediate(resolve));
+async function until(predicate, label) {
+  for (let i = 0; i < 80; i++) { if (predicate()) return; await tick(); }
+  throw Error('fixture wait timed out: ' + label);
+}
+let assertions = 0;
+function ok(value, label) { assert.ok(value, label); assertions++; }
+function equal(actual, expected, label) { assert.deepEqual(actual, expected, label); assertions++; }
+function deferred() { let resolve, reject; const promise = new Promise((a, b) => { resolve = a; reject = b; }); return { promise, resolve, reject }; }
+
+async function fixture(liveA = false, liveB = true) {
+  const errors = [], requests = [], reads = [], posted = [], heldReads = [], shown = [];
+  const console = new VirtualConsole(); console.on('jsdomError', error => errors.push(error.message));
+  const dom = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true, virtualConsole: console });
+  const w = dom.window, d = w.document;
+  let items = [item(A, liveA), item(B, liveB)], holdReads = false, failRead = false;
+  const snapshot = () => ({ ok: true, backendInstance, items: structuredClone(items),
+    // Deliberately larger than the visible list: never infer a running count.
+    totalCount: 100 + items.filter(entry => entry.owner).length,
+    liveCount: 100 + items.filter(entry => entry.owner).length });
+  const json = data => ({ status: 200, json: async () => data });
+  w.fetch = async (input, options = {}) => {
+    const url = new URL(input, w.location.href);
+    if (url.pathname === '/api/runtime-sessions') {
+      if (options.body) {
+        const body = JSON.parse(options.body), gate = deferred(); requests.push(body); posted.push(gate);
+        return gate.promise;
+      }
+      reads.push(url.pathname);
+      if (failRead) { failRead = false; throw Error('fixture_read_failed'); }
+      if (holdReads) { const gate = deferred(); gate.snapshot = snapshot(); heldReads.push(gate); return gate.promise; }
+      return json(snapshot());
+    }
+    if (url.pathname === '/api/sessions') return json({ ok: true, sessions: items.map(entry => ({
+      id: 'listed-' + entry.conversationId, sessionId: entry.nativeSessionId, title: entry.title,
+      titleRevision: 0, createdAt: entry.createdAt, updatedAt: Date.parse(entry.createdAt), messageCount: 2,
+    })) });
+    throw Error('unexpected fixture route: ' + url.pathname);
+  };
+  w.eval(code);
+  w.S.hasProject = true;
+  const { createSessionSelection } = await import('../public/session-selection.js');
+  const selection = createSessionSelection({
+    lookup: id => w.runtimeStore.get(id),
+    register: () => { throw Error('lifecycle menus must not register another session'); },
+    present: target => { shown.push(target.id); w.setSelectedSession(target.id); },
+  });
+  w.setSessionOpenHandler(session => selection.select(session.conversationId));
+  w.seedRuntimeSnapshot(snapshot()); selection.select(A);
+  const host = d.createElement('div'), projectRow = d.createElement('div'); host.append(projectRow); d.body.append(host);
+  await w.renderSidebarSessions(projectRow, project, { ordinary: true });
+  const row = id => d.querySelector(`.pj-sess[data-conversation-id="${id}"]`);
+  const menuItem = (menu, label) => [...menu.querySelectorAll('[role="menuitem"]')]
+    .find(node => node.querySelector('.action-menu-label')?.textContent === label);
+  const open = id => {
+    w.closeActionMenu();
+    const trigger = row(id)?.querySelector('.pj-sess-menu-trigger');
+    assert.ok(trigger, 'fixture has the real projected row and menu trigger'); trigger.click();
+    return d.getElementById('actionMenu');
+  };
+  const patch = (id, changes) => {
+    items = items.map(entry => entry.conversationId === id ? { ...entry, ...changes, revision: entry.revision + 1 } : entry);
+  };
+  return {
+    w, d, errors, requests, reads, shown, selection, row, open, menuItem, patch,
+    record: id => w.runtimeStore.get(id),
+    seed: () => w.seedRuntimeSnapshot(snapshot()),
+    async respond(index, result = { ok: true }) { await until(() => posted[index], 'captured POST starts'); posted[index].resolve(json(result)); },
+    async reject(index) { await until(() => posted[index], 'captured POST starts'); posted[index].reject(Error('fixture_network_failed')); },
+    hold() { holdReads = true; },
+    async releaseRead(index = 0) {
+      await until(() => heldReads[index], 'readback starts'); holdReads = false; heldReads[index].resolve(json(heldReads[index].snapshot));
+      await tick(); await tick();
+    },
+    async rejectRead(index = 0) {
+      await until(() => heldReads[index], 'held read starts'); holdReads = false; heldReads[index].reject(Error('fixture_old_read_failed'));
+      await tick(); await tick();
+    },
+    failNextRead() { failRead = true; },
+    async settle() { for (let i = 0; i < 8; i++) await tick(); },
+    async close() {
+      holdReads = false;
+      for (const gate of posted) gate.resolve(json({ ok: false, code: 'fixture_disposed' }));
+      for (const gate of heldReads) gate.resolve(json(snapshot()));
+      for (let i = 0; i < 8; i++) await tick();
+      dom.window.close();
+    },
+  };
+}
+
+async function run(liveA, liveB, body) {
+  const f = await fixture(liveA, liveB);
+  try { await body(f); equal(f.errors, [], 'no jsdom or unhandled UI errors'); }
+  finally { await f.close(); }
+}
+
+test('resume is single-flight across retained buttons, reopened menus and readback', () => run(false, true, async f => {
+  f.record(A).draft = 'draft A';
+  f.hold();
+  const resume = f.menuItem(f.open(A), '恢复会话'); resume.click(); resume.click(); await f.settle();
+  equal(f.requests, [{ action: 'resume', conversationId: A }], 'one stable target, no admission or owner guesses');
+  ok(f.menuItem(f.open(A), '恢复会话').disabled, 'reopened menu is disabled while POST is pending');
+  f.patch(A, { owner: owner(A, 'two'), lifecycle: 'ready' });
+  await f.respond(0, { ok: true, conversationId: A, owner: owner(A, 'two') });
+  await until(() => f.reads.length === 1, 'resume outcome readback');
+  ok(f.menuItem(f.open(A), '恢复会话').disabled, 'resume stays locked until readback settles');
+  await f.releaseRead();
+  equal(f.record(A).owner.runtimeGeneration, 'two', 'authoritative owner is read back');
+  equal(f.record(A).draft, 'draft A', 'same native session retains its draft');
+  ok(!f.menuItem(f.open(A), '重启会话').disabled, 'new live menu is usable after readback');
+  equal(f.w.runtimeStore.resources().totalCount, 102, 'running count comes from the full snapshot, not rows');
+  equal(f.requests.length, 1, 'readback does not launch, focus, retry or confirm');
+  ok(f.d.getElementById('confirmLayer').hidden, 'more than 100 sessions needs no quota confirmation');
+}));
+
+test('restart locks close too, captures the full owner and waits for authoritative replacement', () => run(true, true, async f => {
+  const menu = f.open(A), restart = f.menuItem(menu, '重启会话'), close = f.menuItem(menu, '关闭会话');
+  f.hold(); restart.click(); close.click(); restart.click(); await f.settle();
+  equal(f.requests, [{ action: 'restart', owner: owner(A) }], 'all lifecycle actions share the same conversation lock');
+  const busyMenu = f.open(A);
+  ok(['重启会话', '关闭会话'].every(label => f.menuItem(busyMenu, label).disabled), 'both reopened live controls are disabled');
+  f.patch(A, { owner: owner(A, 'two') }); await f.respond(0, { ok: true, owner: owner(A, 'two') });
+  await until(() => f.reads.length > 0, 'restart reads resources');
+  ok(f.menuItem(f.open(A), '关闭会话').disabled, 'lock includes pending GET');
+  await f.releaseRead();
+  equal(f.record(A).owner.runtimeGeneration, 'two', 'restart uses snapshot owner, not the captured old generation');
+  f.menuItem(f.open(A), '关闭会话').click(); await f.settle();
+  equal(f.requests[1], { action: 'close', owner: owner(A, 'two') }, 'the next action captures the replacement owner');
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(1); await f.settle();
+  ok(!f.menuItem(f.open(A), '恢复会话').disabled, 'close readback exposes dormant recovery');
+  equal(f.reads.length, 2, 'restart and close each read back once');
+}));
+
+test('locks are per conversation and closing A never blocks or retargets B', () => run(true, false, async f => {
+  const close = f.menuItem(f.open(A), '关闭会话'); close.click(); close.click();
+  f.selection.select(B);
+  const resume = f.menuItem(f.open(B), '恢复会话'); ok(!resume.disabled, 'unrelated B remains available'); resume.click(); await f.settle();
+  equal(f.requests, [{ action: 'close', owner: owner(A) }, { action: 'resume', conversationId: B }], 'independent actions run concurrently');
+  f.patch(B, { owner: owner(B), lifecycle: 'ready' }); await f.respond(1, { ok: true, conversationId: B, owner: owner(B) }); await f.settle();
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
+  equal(f.record(A).owner, null, 'A is closed only by its actual readback');
+  equal(f.record(B).owner.conversationId, B, 'B remains live');
+  equal(f.selection.selected, B, 'late close does not replace the selection');
+  equal(f.reads.length, 2, 'each completed operation reconciles resources');
+}));
+
+test('resume rejection restores retry without clearing drafts or retrying implicitly', () => run(false, true, async f => {
+  f.record(A).draft = 'keep this input';
+  f.menuItem(f.open(A), '恢复会话').click();
+  await f.respond(0, { ok: false, code: 'spawn_failed', error: 'fixture launch failed' }); await f.settle();
+  equal(f.requests.length, 1, 'actual backend rejection is never retried automatically');
+  equal(f.record(A).draft, 'keep this input', 'failed resume preserves the draft');
+  ok(f.d.getElementById('toasts').textContent.includes('fixture launch failed'), 'failure is visible in the initiating selection');
+  const retry = f.menuItem(f.open(A), '恢复会话'); ok(!retry.disabled, 'failed resume releases the lock'); retry.click();
+  f.patch(A, { owner: owner(A), lifecycle: 'ready' }); await f.respond(1, { ok: true, conversationId: A, owner: owner(A) }); await f.settle();
+  equal(f.requests.length, 2, 'only a new explicit click retries');
+  equal(f.reads.length, 2, 'both outcomes read back exactly once');
+}));
+
+test('partial restart failure reads the actual dormant state and preserves its draft', () => run(true, true, async f => {
+  f.record(A).draft = 'restart draft';
+  f.menuItem(f.open(A), '重启会话').click();
+  f.patch(A, { owner: null, lifecycle: 'dormant', error: 'spawn_failed' });
+  await f.respond(0, { ok: false, code: 'spawn_failed', error: 'fixture restart failed' }); await f.settle();
+  equal(f.reads.length, 1, 'failed restart still reconciles possible partial closure');
+  equal(f.record(A).owner, null, 'failed restart cannot leave a guessed live owner');
+  equal(f.record(A).draft, 'restart draft', 'partial closure does not erase the native-session draft');
+  ok(!f.menuItem(f.open(A), '恢复会话').disabled, 'the next explicit action reflects actual resources');
+  ok(f.d.getElementById('toasts').textContent.includes('fixture restart failed'), 'readback does not hide the original error');
+}));
+
+test('cleanup failure releases its lock and retry uses the actual cleanup owner', () => run(true, true, async f => {
+  f.menuItem(f.open(A), '关闭会话').click();
+  f.patch(A, { owner: owner(A, 'retired'), lifecycle: 'error', error: 'cleanup_pending' });
+  await f.respond(0, { ok: false, code: 'cleanup_pending' }); await f.settle();
+  ok(f.d.getElementById('toasts').textContent.includes('清理未完成'), 'known cleanup error keeps its real semantics');
+  equal(f.w.runtimeStore.resources().totalCount, 102, 'unconfirmed cleanup does not lower occupancy');
+  const retry = f.menuItem(f.open(A), '关闭会话'); ok(!retry.disabled, 'failed close can be explicitly retried'); retry.click(); await f.settle();
+  equal(f.requests[1], { action: 'close', owner: owner(A, 'retired') }, 'retry captures the reconciled full owner');
+  f.patch(A, { owner: null, lifecycle: 'dormant', error: null }); await f.respond(1); await f.settle();
+  equal(f.reads.length, 2, 'cleanup failure and retry both reconcile');
+}));
+
+test('network failure is recoverable and never falls back to Classic commands', () => run(true, true, async f => {
+  f.menuItem(f.open(A), '关闭会话').click(); await f.reject(0); await f.settle();
+  equal(f.reads.length, 1, 'network failure still checks actual resources');
+  ok(f.d.getElementById('toasts').textContent.includes('fixture_network_failed'), 'network outcome is reported');
+  const retry = f.menuItem(f.open(A), '关闭会话'); ok(!retry.disabled, 'network failure releases the lock'); retry.click(); await f.settle();
+  equal(f.requests, [{ action: 'close', owner: owner(A) }, { action: 'close', owner: owner(A) }], 'retry remains on the same captured Runtime owner');
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(1); await f.settle();
+}));
+
+test('readback failure cannot hide an accepted restart or strand its action lock', () => run(true, true, async f => {
+  f.failNextRead(); f.menuItem(f.open(A), '重启会话').click();
+  f.patch(A, { owner: owner(A, 'two') }); await f.respond(0, { ok: true, owner: owner(A, 'two') }); await f.settle();
+  equal(f.reads.length, 1, 'one best-effort outcome read was attempted');
+  equal(f.requests.length, 1, 'readback failure never repeats restart');
+  ok(!f.d.getElementById('toasts').textContent, 'accepted operation is not relabelled as failed');
+  f.seed();
+  ok(!f.menuItem(f.open(A), '重启会话').disabled, 'later lifecycle snapshot can recover without a stuck lock');
+  equal(f.record(A).owner.runtimeGeneration, 'two', 'only authoritative state supplies the replacement owner');
+}));
+
+test('a retained menu cannot mutate an owner that changed before activation', () => run(true, true, async f => {
+  const close = f.menuItem(f.open(A), '关闭会话');
+  f.patch(A, { owner: owner(A, 'two') }); f.seed(); close.click(); await f.settle();
+  equal(f.requests, [], 'stale full-owner menu is rejected before sending');
+  const current = f.menuItem(f.open(A), '关闭会话'); current.click(); await f.settle();
+  equal(f.requests[0], { action: 'close', owner: owner(A, 'two') }, 'reopening obtains the new actual owner');
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
+}));
+
+test('a retained resume menu never resumes a conversation that became live', () => run(false, true, async f => {
+  const resume = f.menuItem(f.open(A), '恢复会话');
+  f.patch(A, { owner: owner(A), lifecycle: 'ready' }); f.seed(); resume.click(); await f.settle();
+  equal(f.requests, [], 'old dormant menu cannot submit after owner replacement');
+  ok(!f.menuItem(f.open(A), '关闭会话').disabled, 'the live owner remains available through a new menu');
+}));
+
+test('late success for A reconciles A but cannot select, clear or notify in B', () => run(true, true, async f => {
+  f.record(A).draft = 'draft A';
+  const b = f.record(B); b.draft = 'new draft B'; b.timeline.push({ kind: 'assistant', text: 'message B' });
+  f.menuItem(f.open(A), '重启会话').click(); f.selection.select(B);
+  const bState = JSON.stringify({ owner: b.owner, draft: b.draft, timeline: b.timeline });
+  f.patch(A, { owner: owner(A, 'two'), focused: true });
+  await f.respond(0, { ok: true, conversationId: A, owner: owner(A, 'two') }); await f.settle();
+  equal(f.record(A).owner.runtimeGeneration, 'two', 'A still receives its resource reconciliation');
+  equal(f.selection.selected, B, 'operation receipts never become selection intents');
+  equal(f.shown, [A, B], 'completion presents no extra view');
+  equal(JSON.stringify({ owner: f.record(B).owner, draft: f.record(B).draft, timeline: f.record(B).timeline }), bState, 'B data is unchanged');
+  ok(f.row(B).matches('.on[aria-current="true"]') && !f.row(A).matches('.on'), 'only B stays selected in the real sidebar');
+  ok(!f.d.getElementById('toasts').textContent, 'late A success creates no feedback in B');
+  equal(f.requests.length, 1, 'no late focus, close or Classic operation is sent');
+}));
+
+test('late failure for A does not post an A error into the newly selected B', () => run(true, true, async f => {
+  f.menuItem(f.open(A), '关闭会话').click(); f.selection.select(B);
+  await f.respond(0, { ok: false, code: 'runtime_busy', error: 'fixture A only' }); await f.settle();
+  equal(f.selection.selected, B, 'late failure preserves B selection');
+  equal(f.reads.length, 1, 'late failure still reconciles authoritative resources');
+  ok(!f.d.getElementById('toasts').textContent, 'A failure is not misattributed to B');
+  ok(!f.menuItem(f.open(A), '关闭会话').disabled, 'A is recoverable on another explicit menu action');
+}));
+
+test('restart during an older resource GET requires a post-mutation trailing read', () => run(true, true, async f => {
+  f.hold(); const oldRead = f.w.refreshRuntimeResources();
+  await until(() => f.reads.length === 1, 'pre-mutation snapshot starts');
+  f.menuItem(f.open(A), '重启会话').click();
+  f.patch(A, { owner: owner(A, 'two') }); await f.respond(0, { ok: true, owner: owner(A, 'two') }); await f.settle();
+  ok(f.menuItem(f.open(A), '关闭会话').disabled, 'existing GET does not prematurely release the mutation lock');
+  await f.releaseRead(); await oldRead; await f.settle();
+  equal(f.reads.length, 2, 'one new read starts after the older GET finishes');
+  equal(f.record(A).owner.runtimeGeneration, 'two', 'old response cannot stand in for the new owner');
+  ok(!f.menuItem(f.open(A), '关闭会话').disabled, 'lock releases after the trailing read');
+  equal(f.requests.length, 1, 'trailing reconciliation does not repeat the mutation');
+}));
+
+test('failed older GET still leaves one post-mutation readback opportunity', () => run(true, true, async f => {
+  f.hold(); const oldRead = f.w.refreshRuntimeResources();
+  await until(() => f.reads.length === 1, 'pre-mutation snapshot starts');
+  f.menuItem(f.open(A), '关闭会话').click();
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
+  await f.rejectRead(); await oldRead; await f.settle();
+  equal(f.reads.length, 2, 'the old failure does not consume the mutation readback');
+  equal(f.record(A).owner, null, 'the trailing read confirms actual closure');
+  ok(!f.menuItem(f.open(A), '恢复会话').disabled, 'the reconciled dormant control is restored');
+  equal(f.requests.length, 1, 'failure does not repeat close');
+}));
+
+test('old GET and trailing read failure are bounded and do not misreport an accepted close', () => run(true, true, async f => {
+  f.hold(); const oldRead = f.w.refreshRuntimeResources();
+  await until(() => f.reads.length === 1, 'pre-mutation snapshot starts');
+  f.menuItem(f.open(A), '关闭会话').click();
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
+  f.failNextRead(); await f.rejectRead(); await oldRead; await f.settle();
+  equal(f.reads.length, 2, 'the trailing failure does not start an unbounded retry loop');
+  equal(f.requests.length, 1, 'neither GET failure repeats close');
+  ok(!f.d.getElementById('toasts').textContent, 'accepted close is not relabelled as a failure');
+  f.seed();
+  ok(!f.menuItem(f.open(A), '恢复会话').disabled, 'subsequent authoritative state is not blocked by a stuck lock');
+}));
+
+test('owner changes during the shared-flight microtask cannot reach the POST', () => run(true, true, async f => {
+  f.menuItem(f.open(A), '关闭会话').click();
+  ok(f.w.runtimeLifecyclePending(A), 'the shared lock is acquired synchronously before callback execution');
+  f.patch(A, { owner: owner(A, 'two') }); f.seed();
+  await f.settle();
+  equal(f.requests, [], 'owner is revalidated after the microtask handoff');
+  ok(!f.w.runtimeLifecyclePending(A), 'rejecting a stale handoff releases the shared lock');
+  const close = f.menuItem(f.open(A), '关闭会话'); ok(!close.disabled, 'fresh menu remains available');
+  close.click(); await f.settle();
+  equal(f.requests[0], { action: 'close', owner: owner(A, 'two') }, 'only the fresh owner can reach the backend');
+  f.patch(A, { owner: null, lifecycle: 'dormant' }); await f.respond(0); await f.settle();
+}));
+
+test('workspace replacement also suppresses late errors even if selection ID is unchanged', () => run(true, true, async f => {
+  f.menuItem(f.open(A), '关闭会话').click(); await f.settle();
+  f.w.S.workspaceGeneration++;
+  await f.respond(0, { ok: false, code: 'cleanup_pending' }); await f.settle();
+  equal(f.reads.length, 1, 'workspace replacement does not skip authoritative resource reconciliation');
+  ok(!f.d.getElementById('toasts').textContent, 'previous-workspace error is not shown in the replacement context');
+  ok(!f.w.runtimeLifecyclePending(A), 'workspace replacement cannot strand the previous flight');
+}));
+
+after(() => console.log(`Session runtime actions: ${assertions} assertions passed; skipped=0; jsdom is not pixel acceptance`));

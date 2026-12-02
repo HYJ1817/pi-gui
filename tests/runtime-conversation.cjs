@@ -9,22 +9,39 @@ const { JSDOM } = require('jsdom');
   let checks = 0;
   const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
 
-  const dom = new JSDOM('<div id="host"></div><div id="modal" hidden><div id="modalCard"></div></div>'
-    + '<div id="confirmLayer" hidden><div id="confirmCard"></div></div><div id="toasts"></div>', { url: 'http://127.0.0.1/' });
+  const dom = new JSDOM(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8')
+    + '<div id="host"></div>', { url: 'http://127.0.0.1/', runScripts: 'outside-only' });
   global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
 
-  const { runtimeStore, observeRuntimeFrame, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
-  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+  const ownedViews = new Set();
+  const { stopThinkingDotsCycle } = await import('../public/thinking-dots.js');
+  try {
+  const { runtimeStore, observeRuntimeFrame, seedRuntimeSnapshot, onRuntimeChange, refreshRuntimeViews } = await import('../public/runtime-state.js');
+  const { createRuntimeConversation: createView } = await import('../public/runtime-conversation.js');
+  const createRuntimeConversation = options => { const view = createView(options); ownedViews.add(view); return view; };
+  const sidebar = await import('../public/sessions.js');
+  const { createSessionSelection, createSessionFocus } = await import('../public/session-selection.js');
+  const { runtimeSessionAction } = await import('../public/api.js');
 
   const owner = (id, gen = 'one') => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'ws-' + id,
     workspaceEpoch: 'epoch', conversationId: id, runtimeId: 'rt-' + id, runtimeGeneration: gen, sessionId: 's-' + id });
 
+  const locator = id => ({ conversationId: id, nativeSessionId: 's-' + id, projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'epoch' });
+  const workspace = id => ({ branch: 'branch-' + id, projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'epoch' });
+  let sidebarRow;
+  const sidebarMenu = (target, label) => {
+    sidebarRow?.remove();
+    sidebarRow = sidebar.createSidebarPreviewRow({ conversationId: target, sessionId: 's-' + target, title: target }, () => {}, '/fixture');
+    document.body.append(sidebarRow); sidebarRow.querySelector('.pj-sess-menu-trigger').click();
+    return [...document.querySelectorAll('#actionMenu button')].find(button => button.textContent === label);
+  };
   const requests = [];
   let historyResult = { ok: true, messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }] };
   global.fetch = async (url, opts = {}) => ({ json: async () => {
     const u = String(url);
     if (!opts.body) return u.includes('conversationId=')
-      ? { ok: true, sessionId: 's-A', messages: historyResult.messages, truncated: false }
+      ? { ok: true, sessionId: 's-' + new URL(u, 'http://fixture.invalid').searchParams.get('conversationId'),
+        locator: locator(new URL(u, 'http://fixture.invalid').searchParams.get('conversationId')), messages: historyResult.messages, truncated: false }
       : { ok: true, backendInstance: 'backend', items: [] };
     const body = JSON.parse(opts.body); requests.push(body);
     if (body.command?.type === 'abort') return new Promise(resolve => { global.__stopResolve = resolve; });
@@ -37,6 +54,7 @@ const { JSDOM } = require('jsdom');
   const input = () => host.querySelector('textarea');
   const btn = text => [...host.querySelectorAll('button')].find(b => b.textContent === text);
   const stateLine = () => host.querySelector('.rtc-state').textContent;
+  const historyDescription = () => output().getAttribute('aria-description') || '';
   const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const frame = (id, seq, text, gen = 'one') => observeRuntimeFrame({ type: 'runtime_event', owner: owner(id, gen), eventSequence: seq,
     event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } } });
@@ -44,8 +62,8 @@ const { JSDOM } = require('jsdom');
   runtimeStore.seed({ backendInstance: 'backend', items: [
     { conversationId: 'A', createdAt: '2026-01-01T00:00:00.000Z', workspace: { branch: 'branch-A', projectId: 'project' }, owner: owner('A'), lifecycle: 'ready', activity: 'running', attention: false, error: null, stop: null },
     { conversationId: 'B', createdAt: '2026-01-02T00:00:00.000Z', workspace: { branch: 'branch-B', projectId: 'project' }, owner: owner('B'), lifecycle: 'ready', activity: 'running', attention: false, error: null, stop: null },
-    { conversationId: 'D', createdAt: '2026-01-03T00:00:00.000Z', workspace: { branch: 'branch-D', projectId: 'project' }, owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
-    { conversationId: 'E', createdAt: '2026-01-04T00:00:00.000Z', workspace: { branch: 'branch-E', projectId: 'project' }, owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
+    { conversationId: 'D', nativeSessionId: 's-D', createdAt: '2026-01-03T00:00:00.000Z', workspace: workspace('D'), owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
+    { conversationId: 'E', nativeSessionId: 's-E', createdAt: '2026-01-04T00:00:00.000Z', workspace: workspace('E'), owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
   ] });
 
   frame('A', 1, 'A-output'); frame('B', 1, 'B-output');
@@ -103,27 +121,26 @@ const { JSDOM } = require('jsdom');
     answered.length === 1 && answered[0].owner.conversationId === 'A' && answered[0].command.id === 'shared-approval');
   ok('A 的审批应答不清掉 B 自己的审批', host.textContent.includes('Approve B'));
 
-  /* ---- 14/15：dormant 打开历史不 spawn；只有显式恢复才 spawn ---- */
+  /* ---- 14/15：dormant 自动只读历史不 spawn；恢复只在显式侧栏操作或发送后发生 ---- */
   requests.length = 0;
   view.show('D'); await tick();
-  ok('切到 dormant 只显示已关闭，不自动 spawn、不自动读历史', stateLine().includes('已关闭') && requests.length === 0);
-  ok('dormant 时不显示发送，显示「恢复会话」与「打开历史」', btn('发送').disabled && !btn('恢复会话').disabled && !btn('打开历史').disabled);
-  btn('打开历史').click(); await tick();
-  ok('打开历史只发只读请求，不 spawn', requests.length === 0 && output().textContent.includes('历史问题') && output().textContent.includes('历史回答'));
-  ok('历史视图明确标注未启动且不含名额文案', stateLine().includes('未被启动') && !stateLine().includes('名额'));
-  ok('历史视图禁止发送', btn('发送').disabled && input().disabled);
+  ok('切到 dormant 自动呈现自己的历史而不 spawn', historyDescription().includes('未被启动') && requests.length === 0);
+  ok('普通会话不重复中央管理栏，侧栏仍有显式恢复入口', !host.querySelector('.rtc-head,.rtc-controls') && !btn('恢复会话') && !btn('打开历史') && !sidebarMenu('D', '恢复会话').disabled);
+  ok('自动历史只发只读请求，不 spawn', requests.length === 0 && output().textContent.includes('历史问题') && output().textContent.includes('历史回答'));
+  ok('历史证据明确标注未启动且不含名额文案', historyDescription().includes('未被启动') && !historyDescription().includes('名额'));
+  ok('历史正文只读但保留继续任务的输入能力', !btn('发送').disabled && !input().disabled && !output().querySelector('[contenteditable="true"]'));
   requests.length = 0;
-  btn('恢复会话').click(); await tick();
-  ok('只有显式「恢复会话」才发 resume', requests.length === 1 && requests[0].action === 'resume' && requests[0].conversationId === 'D');
+  sidebarMenu('D', '恢复会话').click(); await tick();
+  ok('只有显式侧栏「恢复会话」才发 resume', requests.length === 1 && requests[0].action === 'resume' && requests[0].conversationId === 'D');
 
   /* ---- 16/17：close → dormant；restart → 新 runtime identity 且旧 owner 不再命中 ---- */
   requests.length = 0;
-  view.show('A'); btn('关闭会话').click(); await tick();
+  view.show('A'); sidebarMenu('A', '关闭会话').click(); await tick();
   ok('关闭会话带 A 的 captured owner', requests[0]?.action === 'close' && requests[0].owner.conversationId === 'A' && requests[0].owner.runtimeGeneration === 'one');
   observeRuntimeFrame({ type: 'runtime_state', owner: owner('A'), item: { conversationId: 'A', createdAt: '2026-01-01T00:00:00.000Z',
     workspace: { branch: 'branch-A', projectId: 'project' }, owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, focused: false, error: null, stop: null } });
   await tick();
-  ok('关闭后视图回到已关闭、并给出恢复入口', stateLine().includes('已关闭') && !btn('恢复会话').disabled);
+  ok('关闭后保留会话与侧栏恢复入口，不遗留旧中央管理栏', runtimeStore.get('A').item.lifecycle === 'dormant' && !sidebarMenu('A', '恢复会话').disabled && !host.querySelector('.rtc-controls'));
 
   /* ---- 11：stale（旧 generation）事件不作用于重启后的 A ---- */
   const restarted = { ...owner('A', 'two') };
@@ -167,13 +184,14 @@ const { JSDOM } = require('jsdom');
   const state2 = () => host.querySelector('.rtc-state').textContent;
 
   /* 1–4：dormant D 的历史延迟返回，中途切到 dormant E */
-  view2.show('D'); btn2('打开历史').click(); await tick();
-  ok('dormant D 发出历史请求', calls.some(c => c.history === 'D'));
+  view2.show('D'); await tick(); view2.show('D'); await tick();
+  ok('dormant D 重复选择复用一个自动历史请求', calls.filter(c => c.history === 'D').length === 1);
   view2.show('E'); await tick();
-  gate('history:D').open({ ok: true, messages: [{ role: 'user', text: 'D-历史' }], truncated: false });
+  const pendingEState = state2();
+  gate('history:D').open({ ok: true, locator: locator('D'), messages: [{ role: 'user', text: 'D-历史' }], truncated: false });
   await tick(4);
   ok('D 的历史返回后，当前会话 E 不显示 D 的历史', !out2().textContent.includes('D-历史'));
-  ok('D 的历史返回不改 E 的状态行', state2().includes('已关闭'));
+  ok('D 的历史返回不改 E 自己的读取状态', state2() === pendingEState && state2().includes('读取会话记录'));
   ok('D 的历史返回不改 E 的 notice', notice2() === '');
   view2.show('D'); await tick();
   ok('切回 D 能看到自己的历史', out2().textContent.includes('D-历史'));
@@ -183,11 +201,12 @@ const { JSDOM } = require('jsdom');
   const view3 = createRuntimeConversation({ host });
   const out3 = () => host.querySelector('.rtc-output');
   const btn3 = text => [...host.querySelectorAll('button')].find(b => b.textContent === text);
-  view3.show('D'); btn3('打开历史').click(); await tick();
-  view3.show('E'); btn3('打开历史').click(); await tick();
-  gate('history:E').open({ ok: true, messages: [{ role: 'user', text: 'E-历史' }], truncated: false });
+  gates.clear();
+  view3.show('D'); await tick();
+  view3.show('E'); await tick();
+  gate('history:E').open({ ok: true, locator: locator('E'), messages: [{ role: 'user', text: 'E-历史' }], truncated: false });
   await tick();
-  gate('history:D').open({ ok: true, messages: [{ role: 'user', text: 'D-历史' }], truncated: false });
+  gate('history:D').open({ ok: true, locator: locator('D'), messages: [{ role: 'user', text: 'D-历史' }], truncated: false });
   await tick(4);
   ok('后回的 D 历史不覆盖当前 E 的历史', out3().textContent.includes('E-历史') && !out3().textContent.includes('D-历史'));
   view3.show('D'); await tick();
@@ -205,7 +224,7 @@ const { JSDOM } = require('jsdom');
   btn3('停止').click(); await tick(2);
   ok('A 的 Stop 已发出且仍未完成', calls.some(c => c.body?.command?.type === 'abort' && c.body.owner.conversationId === 'A'));
   view3.show('B'); await tick();
-  ok('A pending 时切到 B，B 的控件不被 A 的 busy 禁用', !btn3('停止').disabled && !btn3('重启').disabled && !btn3('关闭会话').disabled);
+  ok('A pending 时切到 B，B 的停止与侧栏管理控件不被 A 禁用', !btn3('停止').disabled && !sidebarMenu('B', '重启会话').disabled && !sidebarMenu('B', '关闭会话').disabled);
   input2().value = 'draft-B3'; input2().dispatchEvent(new dom.window.Event('input'));
   const bNotice = notice2();
   const bBefore = { notice: bNotice, draft: 'draft-B3', output: out3().textContent, state: state2() };
@@ -229,17 +248,30 @@ const { JSDOM } = require('jsdom');
     return body.action === 'resume' ? { ok: true, owner: owner(body.conversationId, 'resumed') } : { ok: true };
   } });
   const view4 = createRuntimeConversation({ host });
-  view4.show('D'); [...host.querySelectorAll('button')].find(b => b.textContent === '恢复会话').click(); await tick();
+  let selectedView = view4, runtimeViewActive = true;
+  // Use the same selection/focus owners and workspace-view gate as app.js.
+  // Menu resume is not navigation; leaving Runtime does not forget the selected id.
+  const syncFocus = createSessionFocus({ focus: owner => runtimeSessionAction({ action: 'focus', owner }), blur: owner => runtimeSessionAction({ action: 'blur', owner }) });
+  const syncSelected = () => { const current = runtimeViewActive ? runtimeStore.get(selection.selected)?.owner : null; return syncFocus(current?.sessionId ? current : null); };
+  const selection = createSessionSelection({ lookup: id => runtimeStore.get(id), register: async () => { throw Error('unexpected registration'); },
+    present: target => { runtimeViewActive = Boolean(target); if (target) selectedView.show(target.id); else selectedView.leave(); syncSelected(); } });
+  const pick = target => {
+    const row = sidebar.createSidebarPreviewRow({ conversationId: target, title: target }, () => selection.select(target), '/fixture');
+    document.body.append(row); row.querySelector('.pj-sess-primary').click(); row.remove();
+  };
+  const stopFocusSubscription = onRuntimeChange(syncSelected);
+  try {
+  pick('D'); sidebarMenu('D', '恢复会话').click(); await tick();
   ok('恢复请求接收确认时还不 focus 未就绪的 owner', !focusCalls.some(c => c.action === 'focus'));
   const unboundD = { ...owner('D', 'resumed'), sessionId: null };
   observeRuntimeFrame({ type: 'runtime_state', owner: unboundD, item: { conversationId: 'D', revision: 99, owner: unboundD, lifecycle: 'ready', activity: 'idle' } }); await tick();
   ok('ready 尚未绑定原生 sessionId 时不消耗 focus 意图', !focusCalls.some(c => c.action === 'focus'));
   observeRuntimeFrame({ type: 'runtime_state', owner: owner('D', 'resumed'), item: { conversationId: 'D', revision: 100, owner: owner('D', 'resumed'), lifecycle: 'ready', activity: 'idle' } }); await tick();
-  ok('当前历史会话恢复就绪后 focus 完整 ready owner', focusCalls.some(c => c.action === 'focus' && c.owner.conversationId === 'D' && c.owner.runtimeGeneration === 'resumed'));
-  view4.show('E'); [...host.querySelectorAll('button')].find(b => b.textContent === '恢复会话').click(); await tick();
-  view4.show('B');
+  ok('当前历史会话恢复就绪后由统一 selection focus 完整 owner', focusCalls.some(c => c.action === 'focus' && c.owner.conversationId === 'D' && c.owner.runtimeGeneration === 'resumed'));
+  pick('E'); sidebarMenu('E', '恢复会话').click(); await tick();
+  pick('B');
   observeRuntimeFrame({ type: 'runtime_state', owner: owner('E', 'resumed'), item: { conversationId: 'E', revision: 101, owner: owner('E', 'resumed'), lifecycle: 'ready', activity: 'idle' } }); await tick();
-  ok('切走后的恢复就绪不会抢走 B 焦点', !focusCalls.some(c => c.action === 'focus' && c.owner.conversationId === 'E'));
+  ok('切走后的恢复就绪不会抢走 B 焦点', !focusCalls.some(c => c.action === 'focus' && c.owner.conversationId === 'E') && selection.selected === 'B');
   view4.dispose();
   for (const [target, leave] of [['F', false], ['G', true]]) {
     runtimeStore.seed({ backendInstance: 'backend', items: [{ conversationId: target, owner: null, lifecycle: 'dormant', revision: 1 }] });
@@ -250,15 +282,97 @@ const { JSDOM } = require('jsdom');
       if (body.action === 'resume') return new Promise(resolve => { finishResume = resolve; });
       return { ok: true };
     } });
-    const returningView = createRuntimeConversation({ host }); returningView.show(target);
-    [...host.querySelectorAll('button')].find(b => b.textContent === '恢复会话').click(); await tick();
-    if (leave) returningView.leave(); else returningView.show('B');
-    returningView.show(target);
+    const returningView = createRuntimeConversation({ host }); selectedView = returningView; pick(target);
+    sidebarMenu(target, '恢复会话').click(); await tick();
+    if (leave) {
+      selection.cancelPending(); runtimeViewActive = false; returningView.leave(); syncSelected();
+    } else pick('B');
     finishResume({ ok: true, owner: owner(target, 'resumed') }); await tick();
     observeRuntimeFrame({ type: 'runtime_state', owner: owner(target, 'resumed'), item: { conversationId: target, revision: 100, owner: owner(target, 'resumed'), lifecycle: 'ready', activity: 'idle' } }); await tick();
-    ok(leave ? '离开经典视图再返回不恢复迟到 focus 意图' : '切走再切回不重新创建迟到 focus 意图', !focusCalls.some(c => c.action === 'focus' && c.owner.conversationId === target));
+    ok(leave ? '离开 Runtime 保留选中 id 时迟到恢复仍不重建 focus' : '切走后迟到恢复不重新选择旧目标', !focusCalls.some(c => c.action === 'focus' && c.owner.conversationId === target)
+      && selection.selected === (leave ? target : 'B'));
+    if (leave) {
+      pick(target); await tick();
+      ok('用户显式返回 Runtime 后统一 selection 只 focus 当前完整 owner', focusCalls.filter(c => c.action === 'focus' && c.owner.conversationId === target).length === 1
+        && focusCalls.find(c => c.action === 'focus' && c.owner.conversationId === target).owner.runtimeGeneration === 'resumed');
+    }
     returningView.dispose();
   }
+  } finally { stopFocusSubscription(); }
+
+  /* 普通历史的输入没有被禁用，不等于提前发给未就绪 owner。
+   * 用生产 recovery 回读原生消息，验证首次显式 Send 的完整冷恢复边界。 */
+  const coldId = 'COLD', coldOwner = owner(coldId, 'cold'), reservedColdOwner = { ...coldOwner, sessionId: null };
+  const coldLocator = locator(coldId);
+  let coldItem = { conversationId: coldId, nativeSessionId: 's-' + coldId, workspace: workspace(coldId), hasHistory: true,
+    owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 };
+  const coldCalls = [];
+  let releaseColdHistory;
+  global.fetch = async (url, opts = {}) => ({ json: async () => {
+    if (!opts.body) return String(url).includes('conversationId=') ? new Promise(resolve => { releaseColdHistory = resolve; })
+      : { ok: true, backendInstance: 'backend', items: [coldItem] };
+    const body = JSON.parse(opts.body); coldCalls.push(body);
+    if (body.action === 'resume') {
+      coldItem = { ...coldItem, owner: reservedColdOwner, lifecycle: 'starting', revision: 2 };
+      return { ok: true, conversationId: coldId, owner: reservedColdOwner };
+    }
+    if (body.action === 'events') return { ok: true, owner: coldOwner, cursor: 0, approvals: [], events: [], item: coldItem };
+    if (body.action === 'read') return { ok: true, data: { messages: [
+      { role: 'user', content: [{ type: 'text', text: '冷恢复前的原生问题' }] },
+      { role: 'assistant', content: [{ type: 'text', text: '冷恢复前的原生回答' }], stopReason: 'stop' },
+    ] } };
+    return { ok: true };
+  } });
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items: [coldItem] });
+  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+  let coldView;
+  const coldRecovery = createRuntimeRecovery({ store: runtimeStore, read: runtimeSessionAction,
+    readSnapshot: async () => ({ ok: true, backendInstance: 'backend', items: [coldItem] }),
+    seed: seedRuntimeSnapshot, observe: observeRuntimeFrame, changed: refreshRuntimeViews });
+  coldView = createRuntimeConversation({ host, hydrate: coldRecovery.one });
+  coldView.show(coldId);
+  input().value = '显式继续冷会话'; input().dispatchEvent(new dom.window.Event('input'));
+  btn('发送').click(); btn('发送').click(); await tick();
+  ok('冷历史读取期间 Send 保留草稿且不提前恢复或提交', coldCalls.length === 0 && input().value === '显式继续冷会话');
+  releaseColdHistory({ ok: true, locator: coldLocator, messages: [{ role: 'user', text: '冷恢复前的原生问题' }] });
+  await tick();
+  ok('冷会话双击 Send 只显式恢复一次且使用原 conversationId', coldCalls.filter(c => c.action === 'resume').length === 1 && coldCalls.find(c => c.action === 'resume').conversationId === coldId);
+  ok('启动收据与未绑定的 owner 不能作为 prompt 目标', !coldCalls.some(c => c.command?.type === 'prompt') && input().value === '显式继续冷会话');
+  coldItem = { ...coldItem, owner: coldOwner, lifecycle: 'ready', revision: 3 };
+  observeRuntimeFrame({ type: 'runtime_state', owner: coldOwner, item: coldItem }); await tick();
+  const coldPrompts = coldCalls.filter(c => c.command?.type === 'prompt');
+  ok('完整 native owner 就绪后才恰好提交一次原草稿', coldPrompts.length === 1 && JSON.stringify(coldPrompts[0].owner) === JSON.stringify(coldOwner) && coldPrompts[0].command.message === '显式继续冷会话');
+  ok('冷恢复复用生产只读回读而不是猜测历史已同步', coldCalls.filter(c => c.action === 'read' && c.command?.type === 'get_messages').length === 1 && !runtimeStore.get(coldId).needsNativeHistory);
+  ok('回读后的历史正文不因 dormant 前缀再次拼接而重复', output().textContent.split('冷恢复前的原生问题').length === 2 && output().textContent.includes('冷恢复前的原生回答'));
+  ok('冷恢复 prompt ACK 才清除原草稿且不重发 resume', input().value === '' && coldCalls.filter(c => c.action === 'resume').length === 1);
+  coldView.dispose();
+
+  // Pi can report its bridge ready before the registry binds the native session.
+  const freshId = 'FRESH-BIND', freshOwner = owner(freshId);
+  const unboundOwner = { ...freshOwner, sessionId: null };
+  const freshItem = { conversationId: freshId, workspace: workspace(freshId),
+    owner: unboundOwner, lifecycle: 'ready', activity: 'idle', revision: 1 };
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items: [freshItem] });
+  const freshView = createRuntimeConversation({ host });
+  freshView.show(freshId);
+  input().value = '新会话正在绑定时输入的草稿';
+  input().dispatchEvent(new dom.window.Event('input'));
+  const firstSend = btn('发送');
+  const freshCallStart = coldCalls.length;
+  firstSend.click();
+  await tick();
+  ok('桥已就绪但原生身份未绑定时保留草稿并禁用发送', firstSend.disabled
+    && coldCalls.length === freshCallStart && input().value === '新会话正在绑定时输入的草稿');
+  observeRuntimeFrame({ type: 'runtime_state', owner: freshOwner,
+    item: { ...freshItem, owner: freshOwner, nativeSessionId: freshOwner.sessionId, revision: 2 } });
+  ok('原生身份绑定后保留草稿并启用显式发送', !firstSend.disabled && input().value === '新会话正在绑定时输入的草稿');
+  firstSend.click();
+  await tick();
+  const freshCalls = coldCalls.slice(freshCallStart);
+  ok('绑定后只向完整 owner 发送一次并在 ACK 后清理草稿', freshCalls.length === 1
+    && freshCalls[0].action === 'command' && freshCalls[0].command.type === 'prompt'
+    && JSON.stringify(freshCalls[0].owner) === JSON.stringify(freshOwner) && input().value === '');
+  freshView.dispose();
 
   /* ---- R1: 输入法及 Enter 发送保护 ---- */
   const imeView = createRuntimeConversation({ host });
@@ -624,7 +738,13 @@ const { JSDOM } = require('jsdom');
   /* ========================================================================
    * ---- Z5-3B: 历史工具摘要 UI 集成与回归测试 ----
    * ======================================================================== */
-  const z53bView = createRuntimeConversation({ host });
+  let z53bView = createRuntimeConversation({ host });
+  const reopenZHistory = async target => {
+    z53bView.dispose(); z53bView = createRuntimeConversation({ host });
+    const row = sidebar.createSidebarPreviewRow({ conversationId: target, title: target }, () => z53bView.show(target), '/fixture');
+    document.body.append(row); row.querySelector('.pj-sess-primary').click(); row.remove();
+    await tick();
+  };
   const z53bOwner = id => ({
     backendInstance: 'backend-z53b', projectId: 'p-z53b', repoId: 'r-z53b',
     workspaceId: 'ws-' + id, workspaceEpoch: 'epoch-1', conversationId: id,
@@ -684,7 +804,6 @@ const { JSDOM } = require('jsdom');
     }
   };
   z53bView.show('Z-1');
-  btn('打开历史').click();
   await tick();
 
   const toolRows = () => [...host.querySelectorAll('.rtc-history-tool')];
@@ -694,8 +813,8 @@ const { JSDOM } = require('jsdom');
     toolRows()[0].textContent === 'read · 已记录完成' && toolRows()[0].dataset.status === 'completed' &&
     toolRows()[1].textContent === 'bash · 结果报错' && toolRows()[1].dataset.status === 'error' &&
     toolRows()[2].textContent === 'write · 状态未知' && toolRows()[2].dataset.status === 'unknown');
-  ok('5. 新版 API 状态行包含只读工具摘要说明及不完整提示',
-    stateLine().includes('历史正文与只读工具摘要；不含思考及用量') && stateLine().includes('状态证据不完整'));
+  ok('5. 新版 API 的历史无障碍说明包含只读工具摘要及不完整提示',
+    historyDescription().includes('历史正文与只读工具摘要；不含思考及用量') && historyDescription().includes('状态证据不完整'));
 
   // 2. 多个工具共享一个位置，严格保持后端顺序
   const outputChildren = [...output().children];
@@ -785,7 +904,7 @@ const { JSDOM } = require('jsdom');
   await tick();
 
   ok('8. 旧 API 不含 toolSummary 时保持正文-only 兼容提示且无工具行',
-    stateLine().includes('历史只含正文（无工具、思考、用量）') && toolRows().length === 0);
+    historyDescription().includes('历史只含正文（无工具、思考、用量）') && toolRows().length === 0);
 
   // 9. 空摘要不产生多余元素
   zHistoryMock = {
@@ -801,9 +920,9 @@ const { JSDOM } = require('jsdom');
   await z53bView.openHistory({ conversationId: 'Z-1', nativeSessionId: 'native-Z-1', projectId: 'p-z53b', workspaceId: 'ws-Z-1', workspaceEpoch: 'epoch-1' });
   await tick();
 
-  ok('9. 空摘要不产生多余元素，状态行正常',
+  ok('9. 空摘要不产生多余元素，历史证据说明正常',
     toolRows().length === 0 && !host.querySelector('.rtc-history-unconfirmed') &&
-    stateLine().includes('历史正文与只读工具摘要；不含思考及用量') && !stateLine().includes('无法解析'));
+    historyDescription().includes('历史正文与只读工具摘要；不含思考及用量') && !historyDescription().includes('无法解析'));
 
   // 10. 100项摘要容量边界
   const hundredItems = Array.from({ length: 100 }, (_, i) => ({
@@ -849,7 +968,7 @@ const { JSDOM } = require('jsdom');
 
   ok('11. 正文800项截断与摘要100项截断并存时提示清晰且未确认区域正常隔离',
     msgRows().length === 800 && toolRows().length === 100 &&
-    stateLine().includes('800 条（仅显示最近部分）') && stateLine().includes('仅显示部分工具') &&
+    historyDescription().includes('800 条（仅显示最近部分）') && historyDescription().includes('仅显示部分工具') &&
     Boolean(host.querySelector('.rtc-history-unconfirmed')));
 
   // 12 & 13. 历史搜索按 messageId 与 userIndex 精确定位，不受插入的工具行干扰（P2-C：限定在 rtc-output 内滚动，不使用 scrollIntoView）
@@ -927,7 +1046,10 @@ const { JSDOM } = require('jsdom');
   ok('14. A 请求迟到不覆盖当前会话 B 的工具摘要与正文',
     toolRows().length === 1 && toolRows()[0].dataset.toolName === 'find' && output().textContent.includes('B正文'));
 
-  // 15. 同一会话较旧响应不能覆盖新响应（代次保护）
+  // 15. 显式搜索的旧响应不能覆盖新响应（代次保护）。
+  // Start with a fresh search surface: automatic ordinary history intentionally
+  // singleflights reads of the same native cut and is covered separately above.
+  z53bView.dispose(); z53bView = createRuntimeConversation({ host });
   let finishOld, finishNew;
   const pOld = new Promise(r => { finishOld = r; });
   const pNew = new Promise(r => { finishNew = r; });
@@ -936,7 +1058,7 @@ const { JSDOM } = require('jsdom');
     reqCount++;
     return reqCount === 1 ? pOld : pNew;
   };
-  z53bView.show('Z-1');
+  z53bView.show('Z-1', { automaticHistory: false });
   const call1 = z53bView.openHistory({ conversationId: 'Z-1', nativeSessionId: 'native-Z-1', projectId: 'p-z53b', workspaceId: 'ws-Z-1', workspaceEpoch: 'epoch-1' });
   await tick();
 
@@ -995,12 +1117,13 @@ const { JSDOM } = require('jsdom');
   await z53bView.openHistory(zLocator('Z-LIVE'));
   await tick();
   ok('LIVE 会话已显示历史工具行', toolRows().length === 1);
-  btn('返回实时会话').click();
+  observeRuntimeFrame({ type: 'runtime_event', owner: z53bOwner('Z-LIVE'), eventSequence: 1,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '原生实时正文' } } });
   await tick();
-  ok('17. 返回实时会话后历史工具行与未确认区域完全清除',
-    toolRows().length === 0 && !host.querySelector('.rtc-history-unconfirmed') && output().textContent === '等待任务');
+  ok('17. 原生实时帧到达后历史工具行与未确认区域完全清除，不显示旧等待占位',
+    toolRows().length === 0 && !host.querySelector('.rtc-history-unconfirmed') && output().textContent === '原生实时正文' && !btn('返回实时会话'));
 
-  // 18. 显式恢复后不继承陈旧的历史摘要
+  // 18. 显式恢复不把收据冒充运行证据，权威 owner 切换后不继承旧摘要
   z53bView.show('Z-1');
   zHistoryMock = {
     ok: true, sessionId: 'native-Z-1',
@@ -1008,14 +1131,16 @@ const { JSDOM } = require('jsdom');
     truncated: false,
     toolSummary: { items: [{ toolName: 'read', status: 'completed', messagePosition: 0 }], returned: 1, limit: 100, truncated: false, historyTruncated: false, unavailableReason: null, uncertain: false }
   };
-  btn('打开历史').click();
-  await tick();
+  await reopenZHistory('Z-1');
   ok('恢复前历史工具已呈现', toolRows().length === 1);
   requests.length = 0;
-  btn('恢复会话').click();
+  sidebarMenu('Z-1', '恢复会话').click();
   await tick();
-  ok('18. 显式恢复会话发起了 resume 且历史摘要被清空',
-    requests.length === 1 && requests[0].action === 'resume' && toolRows().length === 0);
+  ok('18. 显式侧栏恢复只发 resume，启动收据不冒充新的历史证据',
+    requests.length === 1 && requests[0].action === 'resume' && toolRows().length === 1 && output().textContent.includes('待恢复历史'));
+  const resumedZItem = { ...runtimeStore.get('Z-1').item, owner: z53bOwner('Z-1'), lifecycle: 'ready', revision: 3 };
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend-z53b', items: [resumedZItem] }); await tick();
+  ok('18b. 权威 ready owner 回读后不继承陈旧历史摘要或虚构等待任务', toolRows().length === 0 && !output().textContent.includes('待恢复历史') && !output().textContent.includes('等待任务'));
 
   // 19. 恶意工具名称或状态无法注入 HTML
   z53bView.show('Z-2');
@@ -1030,15 +1155,14 @@ const { JSDOM } = require('jsdom');
       returned: 1, limit: 100, truncated: false, historyTruncated: false, unavailableReason: null, uncertain: false
     }
   };
-  btn('打开历史').click();
-  await tick();
+  await reopenZHistory('Z-2');
   ok('19. 恶意工具名称及状态转义为纯文本，无 HTML 标签注入',
     host.querySelector('img, script') === null && toolRows().length === 1 &&
     toolRows()[0].textContent.includes('<img src=x onerror=alert(1)>'));
 
   // 20. 只读历史操作绝不调用工具、审批或 prompt
   requests.length = 0;
-  ok('只读历史下发送按钮与输入框禁用', btn('发送').disabled && input().disabled);
+  ok('只读历史不会编辑原记录，继续任务输入仍可用', !btn('发送').disabled && !input().disabled && !output().querySelector('[contenteditable="true"]'));
   toolRows()[0]?.click();
   await tick();
   ok('20. 只读历史界面交互绝不产生工具、审批或 prompt 动作', requests.length === 0);
@@ -1116,5 +1240,42 @@ const { JSDOM } = require('jsdom');
   ok('Runtime Markdown keeps raw HTML inert and rejects unsafe links', !output().querySelector('img,script,a[href^="javascript:"]') && output().textContent.includes('<img src=x onerror=alert(1)>'));
   markdownView.dispose();
 
+  /* A failed automatic read is not a successful cache. Only a new explicit
+   * selection may retry it; background state notifications must never spin. */
+  {
+    const retryA='33333333-3333-4333-8333-333333333333',retryB='44444444-4444-4444-8444-444444444444';
+    const retryItem=target=>({conversationId:target,nativeSessionId:'s-'+target,workspace:workspace(target),owner:null,lifecycle:'dormant',activity:'idle',revision:1});
+    const reads=new Map(),mutations=[];let available=false;
+    global.fetch=async(url,opts={})=>({json:async()=>{
+      if(opts.body){mutations.push(JSON.parse(opts.body));return {ok:true,items:[]};}
+      const target=new URL(String(url),'http://fixture.invalid').searchParams.get('conversationId');
+      if(!target)return {ok:true,items:[]};
+      const count=(reads.get(target)||0)+1;reads.set(target,count);
+      if(!available||target===retryB&&count===1)return {ok:false,code:'temporary_history_failure'};
+      return {ok:true,sessionId:'s-'+target,locator:locator(target),messages:[{role:'user',text:'Recovered history '+target}]};
+    }});
+    seedRuntimeSnapshot({backendInstance:'backend-retry',items:[retryItem(retryA),retryItem(retryB)]});
+    const retryView=createRuntimeConversation({host});retryView.show(retryA);await tick();
+    input().value='keep retry draft';input().dispatchEvent(new dom.window.Event('input'));
+    ok('自动历史首次失败明确提示且只读一次',reads.get(retryA)===1&&host.querySelector('.rtc-notice').textContent.includes('读取历史失败'));
+    available=true;for(let i=0;i<12;i++)refreshRuntimeViews();await tick();
+    ok('历史失败后后台重画不形成自动请求忙循环',reads.get(retryA)===1);
+    retryView.show(retryA);await tick();
+    ok('服务恢复后显式重新选择同一会话会只读重试',reads.get(retryA)===2&&output().textContent.includes('Recovered history '+retryA));
+    ok('历史重试成功后保留该会话草稿',input().value==='keep retry draft'&&runtimeStore.get(retryA).draft==='keep retry draft');
+    retryView.show(retryA);for(let i=0;i<8;i++)refreshRuntimeViews();await tick();
+    ok('成功历史继续复用缓存，不因重复选择或后台帧重读',reads.get(retryA)===2);
+    retryView.show(retryB);await tick();
+    ok('另一会话的首次历史失败不会继承A的成功缓存',reads.get(retryB)===1&&host.querySelector('.rtc-notice').textContent.includes('读取历史失败'));
+    retryView.show(retryA);retryView.show(retryB);await tick();
+    ok('A到B再返回B的明确导航也能重试并呈现B历史',reads.get(retryB)===2&&output().textContent.includes('Recovered history '+retryB)&&!output().textContent.includes(retryA));
+    ok('所有历史失败恢复都不发送prompt或resume',!mutations.some(body=>body.action==='resume'||body.action==='command'));
+    retryView.dispose();
+  }
+
   console.log(`Runtime conversation: ${checks}/${checks}`);
+  } finally {
+    for (const view of ownedViews) { view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle); view.dispose(); }
+    dom.window.close();
+  }
 })().catch(e => { console.error(e); process.exitCode = 1; });

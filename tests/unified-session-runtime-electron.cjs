@@ -1,0 +1,111 @@
+/* Optional real Electron/Pi acceptance with a loopback model protocol fixture.
+ * Not external-model evidence. --preflight probes the real production entry.
+ * --no-sandbox is an explicit diagnostic, never normal sandbox qualification.
+ * --check-driver / --check-safety do not import Electron or Pi. */
+'use strict';
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path'),http=require('node:http');
+const {spawn,execFileSync}=require('node:child_process'),{createHash,randomUUID,randomInt}=require('node:crypto');
+const {pathToFileURL}=require('node:url');
+const ROOT=path.resolve(__dirname,'..'),FIXTURE=path.join(__dirname,'fixtures/unified-session-runtime-observer.cjs');
+const sha=x=>createHash('sha256').update(x).digest('hex'),digest=f=>sha(fs.readFileSync(f));
+const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const {createTracker,windowsSnapshot,stopObserved,waitForExit}=require('./fixtures/native-subagent-live-process.cjs');
+const inside=(root,file)=>{const r=path.relative(root,file);return !!r&&!r.startsWith('..')&&!path.isAbsolute(r);};
+function environment(world){
+ const env={};for(const k of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','ProgramFiles','ProgramFiles(x86)'])if(process.env[k])env[k]=process.env[k];
+ return {...env,HOME:path.join(world,'home'),USERPROFILE:path.join(world,'home'),APPDATA:path.join(world,'appdata'),LOCALAPPDATA:path.join(world,'localappdata'),TEMP:path.join(world,'tmp'),TMP:path.join(world,'tmp'),TMPDIR:path.join(world,'tmp'),PI_GUI_DATA:path.join(world,'data'),PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_GUI_RUNTIME_DIR:path.join(world,'runtime'),PI_GUI_LOG_DIR:path.join(world,'logs'),PI_GUI_OPEN:'0',PI_OFFLINE:'1',PI_GUI_OFFLINE:'1',PI_TELEMETRY:'0',PI_THINKING:'off',Z4_NETWORK_ROLE:'backend',Z4_NETWORK_TRACE:path.join(world,'tmp/network/trace.jsonl'),NODE_OPTIONS:'--require="'+path.join(ROOT,'tests/fixtures/z4-offline-network.cjs').replaceAll('\\','/')+'"',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(world,'no-global'),GIT_TERMINAL_PROMPT:'0'};
+}
+function syntax(){for(const f of [__filename,FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 2/2');}
+if(process.argv.includes('--check-driver')){syntax();process.exit(0);}
+if(process.argv.includes('--check-safety')){
+ const a=require('node:assert/strict'),w=path.join(os.tmpdir(),'pi-unified-safety'),e=environment(w);
+ a.equal(e.PI_GUI_TOKEN,undefined);a.ok(e.NODE_OPTIONS.includes('z4-offline-network.cjs'));a.equal(e.PI_GUI_PARALLEL_KEY,undefined);
+ a.ok(['HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','PI_GUI_DATA','PI_CODING_AGENT_DIR'].every(k=>inside(w,e[k])));
+ a.equal(inside(w,ROOT),false);a.equal(inside(w,path.join(w,'data')),true);syntax();console.log('Unified driver safety: 6/6');process.exit(0);
+}
+async function freePort(){for(let i=0;i<20;i++){const s=http.createServer();try{await new Promise((r,j)=>{s.once('error',j);s.listen(randomInt(16000,40000),'127.0.0.1',r);});const p=s.address().port;await new Promise(r=>s.close(r));return p;}catch(e){if(!['EACCES','EADDRINUSE'].includes(e.code))throw e;}}throw Error('port_unavailable');}
+async function main(){
+ if(process.platform!=='win32')throw Error('windows_required');
+ const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-unified-runtime-')),out=path.join(world,'evidence');
+ const summary={startedAt:new Date().toISOString(),world,kind:'real-Pi-production-source-loopback-model-protocol-fixture',externalModel:false,authRead:false,phases:[],requests:[],unverified:['external model inference','full canonical','normal sandbox unless a normal run completes']};
+ let modelServer,child,tracker;const controls=new Map();let requestNo=0;
+ const save=()=>fs.writeFileSync(path.join(out,'summary.json'),JSON.stringify(summary,null,2));
+ try{
+  for(const d of ['home','appdata','localappdata','tmp','tmp/network','agent','data','runtime','logs','profile','evidence','project-one','project-two'])fs.mkdirSync(path.join(world,d),{recursive:true});
+  console.log('Unified evidence: '+out);
+  const {createPiLaunch}=await import(pathToFileURL(path.join(ROOT,'server/pi-launch.js')).href),launch=createPiLaunch({getCwd:()=>ROOT}),entry=launch.cliEntry();
+  if(!entry.ok)throw Error('pi_entry_unavailable');
+  const projects=['project-one','project-two'].map(n=>path.join(world,n));
+  const env=environment(world);Object.assign(env,{UNIFIED_WORLD:world,UNIFIED_ROOT:ROOT,UNIFIED_PROJECTS:JSON.stringify(projects),UNIFIED_APP_MAIN:path.join(ROOT,'electron/main.cjs'),PI_CWD:projects[0],PI_BIN:launch.identity().bin,PI_PROVIDER:'unified-local-fixture',PI_MODEL:'fixture',UNIFIED_SANDBOX:process.argv.includes('--no-sandbox')?'explicit-no-sandbox':'normal'});
+  for(const cwd of projects){fs.writeFileSync(path.join(cwd,'seed.txt'),'SYNTHETIC_UNIFIED_INPUT\n');execFileSync('git',['init','-b','main'],{cwd,env,stdio:'ignore',windowsHide:true});}
+  fs.writeFileSync(path.join(world,'data/projects.json'),JSON.stringify({active:projects[0],items:projects.map((p,i)=>({path:p,name:i?'项目二 Long English project label for navigation isolation':'项目一 Unified session acceptance'}))}));
+  fs.writeFileSync(path.join(world,'data/session-title-settings.json'),JSON.stringify({version:1,autoEnabled:false,revision:1,enabledAt:new Date().toISOString()}));
+  modelServer=http.createServer(async(req,res)=>{
+   if(req.method==='GET'&&req.url==='/control/status'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,requests:summary.requests}));return;}
+   if(req.method==='POST'&&req.url?.startsWith('/control/release/')){controls.get(decodeURIComponent(req.url.slice(17)))?.();res.end('{"ok":true}');return;}
+   let raw='';for await(const b of req){raw+=b;if(raw.length>2000000){res.writeHead(413).end();return;}}
+   let body;try{body=JSON.parse(raw);}catch{res.writeHead(400).end();return;}
+   const text=c=>typeof c==='string'?c:Array.isArray(c)?c.filter(x=>x.type==='text').map(x=>x.text).join(''):'';
+   const messages=body.messages||[],last=messages.filter(m=>m.role==='user').at(-1),prompt=text(last?.content),label=/UNIFIED_(?:HOLD|TOOLS|SUBAGENT|CHILD|ONCE)_([A-Z0-9]+)/.exec(prompt)?.[1]||'ACK';
+   const kind=/UNIFIED_(HOLD|TOOLS|SUBAGENT|CHILD|ONCE)_/.exec(prompt)?.[1]||'ONCE';
+   const fact={number:++requestNo,label,kind,startedAt:Date.now(),finishedAt:null,aborted:false,tools:Array.isArray(body.tools)?body.tools.map(t=>t.function?.name).filter(Boolean):[]};summary.requests.push(fact);save();
+   req.on('error',()=>{});res.on('close',()=>{if(!fact.finishedAt){fact.aborted=true;fact.finishedAt=Date.now();}controls.delete(label);save();});
+   res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
+   const chunk=(delta,finish=null)=>res.write('data: '+JSON.stringify({id:'fixture-'+fact.number,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
+   chunk({role:'assistant'});
+   const finish=()=>{if(res.destroyed||fact.finishedAt)return;chunk({content:label+'_DONE'});chunk({},'stop');fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();};
+   const tail=messages.slice(messages.lastIndexOf(last)+1),called=name=>tail.some(m=>m.role==='assistant'&&m.tool_calls?.some(t=>t.function?.name===name));
+   const call=(name,args)=>{fact.called=name;chunk({tool_calls:[{index:0,id:name+'-'+fact.number,type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();};
+   if(kind==='TOOLS'&&!called('write'))call('write',{path:'native-'+label+'.txt',content:label+'_NATIVE_WRITE'});
+   else if((kind==='TOOLS'||kind==='CHILD')&&!called('read'))call('read',{path:kind==='TOOLS'?'native-'+label+'.txt':'seed.txt'});
+   else if(kind==='SUBAGENT'&&!called('gui_subagent_spawn'))call('gui_subagent_spawn',{tasks:[{key:'child-'+label,name:'Offline child '+label,access:'read',workspace:'shared',task:'Authorized TEMP protocol-fixture task. Read seed.txt with the native read tool. Do not write, run a shell, or delegate. UNIFIED_CHILD_'+label}]});
+   else if(kind==='HOLD'||kind==='CHILD'){chunk({content:label+'_STREAM '});controls.set(label,finish);let tick=0;const interval=setInterval(()=>{if(!res.destroyed&&!fact.finishedAt)chunk({content:label+'_T'+(++tick)+' '});},2000);interval.unref();const timer=setTimeout(finish,450000);timer.unref();res.on('close',()=>{clearTimeout(timer);clearInterval(interval);});}
+   else finish();
+  });
+  await new Promise(r=>modelServer.listen(0,'127.0.0.1',r));env.UNIFIED_MODEL_ORIGIN='http://127.0.0.1:'+modelServer.address().port;
+  fs.writeFileSync(path.join(world,'agent/models.json'),JSON.stringify({providers:{'unified-local-fixture':{baseUrl:env.UNIFIED_MODEL_ORIGIN+'/v1',api:'openai-completions',apiKey:'synthetic-unused',models:[{id:'fixture',name:'Local protocol fixture (not external AI)',api:'openai-completions',reasoning:false,input:['text'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow:128000,maxTokens:4096,compat:{supportsDeveloperRole:false,supportsStore:false}}]}}}));
+  fs.writeFileSync(path.join(world,'agent/settings.json'),JSON.stringify({defaultProvider:env.PI_PROVIDER,defaultModel:env.PI_MODEL,defaultThinkingLevel:'off',packages:[],extensions:[],skills:[],promptTemplates:[],themes:[],retry:{enabled:false},quietStartup:true}));
+  const installedExe=require('electron'),dist=process.env.UNIFIED_ELECTRON_DIST||path.dirname(installedExe),copy=path.join(world,'electron');
+  fs.cpSync(dist,copy,{recursive:true,filter:source=>!inside(path.join(dist,'resources'),source)&&source!==path.join(dist,'resources')});
+  const exe=[path.join(copy,'Pi GUI.exe'),path.join(copy,'electron.exe')].find(f=>fs.existsSync(f));if(!exe)throw Error('existing_electron_distribution_missing');
+  // Source-entry launch needs Electron's default_app, not a removed packaged app.
+  if(digest(exe)!==digest(installedExe))throw Error('runtime_executable_digest_mismatch');
+  fs.mkdirSync(path.join(copy,'resources'));fs.copyFileSync(path.join(path.dirname(installedExe),'resources/default_app.asar'),path.join(copy,'resources/default_app.asar'));
+  // Create an existing native log using the public upstream SessionManager. This
+  // is synthetic history, not a copied real session, and only the TEMP is written.
+  const {SessionManager}=await import(pathToFileURL(path.join(entry.packageDir,'dist/index.js')).href);
+  const folder=path.join(world,'agent/sessions','--'+projects[0].replace(/^[\\/]/,'').replace(/[\\/:]/g,'-')+'--');
+  fs.mkdirSync(folder,{recursive:true});
+  const native=SessionManager.create(projects[0],folder);
+  native.appendMessage({role:'user',content:[{type:'text',text:'Seeded synthetic prior conversation'}],timestamp:Date.now()});
+  native.appendMessage({role:'assistant',content:[{type:'text',text:'SEEDED_NATIVE_HISTORY_ONLY'}],api:'openai-completions',provider:env.PI_PROVIDER,model:env.PI_MODEL,stopReason:'stop',timestamp:Date.now(),usage:{input:1,output:1,cacheRead:0,cacheWrite:0,totalTokens:2,cost:{input:0,output:0,cacheRead:0,cacheWrite:0,total:0}}});
+  native.appendSessionInfo('原有历史 Existing native session');
+  fs.writeFileSync(path.join(world,'seed.json'),JSON.stringify({sessionId:native.getSessionId(),file:native.getSessionFile()}));
+  summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
+  const phases=process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
+  // localStorage is origin-scoped. Reusing one port keeps the selected ordinary
+  // session and per-session drafts available to the restart phase; a fresh port
+  // per phase would silently replace the restart premise with a fresh origin.
+  const port=phases.length>1?await freePort():null;
+  for(const phase of phases){
+   const flags=[FIXTURE,'--user-data-dir='+path.join(world,'profile'),'--disable-background-networking'];if(env.UNIFIED_SANDBOX!=='normal')flags.push('--no-sandbox');
+   child=spawn(exe,flags,{cwd:world,env:{...env,UNIFIED_PHASE:phase,PORT:String(port??await freePort())},stdio:['ignore','pipe','pipe'],windowsHide:false});
+   let exit=null,spawnError=null,stdoutBytes=0,stderrBytes=0;child.stdout.on('data',c=>{stdoutBytes+=c.length;process.stdout.write(c);});child.stderr.on('data',c=>{stderrBytes+=c.length;process.stderr.write(c);});child.on('error',e=>{spawnError=e.code;});child.on('exit',(code,signal)=>{exit={code,signal};});
+   tracker=createTracker({pid:child.pid,marker:world});try{tracker.capture();}catch{summary.identityObservation='unavailable';}
+   const end=Date.now()+(phase==='preflight'?150000:540000);let observed=false;
+   while(!exit&&!spawnError&&Date.now()<end){if(!observed&&fs.existsSync(path.join(world,phase+'-cleanup-ready'))){tracker.capture();fs.writeFileSync(path.join(world,phase+'-observed'),'yes');observed=true;}await sleep(100);}
+   if(!exit)throw Error(spawnError||'total_deadline');
+   const file=path.join(out,phase+'.json'),report=fs.existsSync(file)?JSON.parse(fs.readFileSync(file)): {checks:[],failed:1,failure:'before_report'};
+   Object.assign(report,{exit,stdoutBytes,stderrBytes,sandbox:env.UNIFIED_SANDBOX,processCleanup:tracker.observed.length?await waitForExit(tracker.observed):{confirmed:exit.code!==0,residual:0,unobserved:true}});
+   fs.writeFileSync(file,JSON.stringify(report,null,2));summary.phases.push(report);save();
+   if(exit.code!==0||report.failed||!report.processCleanup.confirmed){process.exitCode=1;break;}
+  }
+ }catch(e){summary.failure={code:e.safeCode||e.message,name:e.name};process.exitCode=1;console.error('Unified runner failed: '+e.message);}
+ finally{
+  if(child&&child.exitCode===null&&tracker?.observed.length){summary.fallback=await stopObserved(tracker.observed);process.exitCode=1;}
+  if(modelServer){modelServer.closeAllConnections();await new Promise(r=>modelServer.close(r));}
+  summary.endedAt=new Date().toISOString();summary.passed=summary.phases.reduce((n,p)=>n+(p.checks||[]).filter(c=>c.pass).length,0);summary.failed=summary.phases.reduce((n,p)=>n+(p.failed||0),0)+(summary.failure?1:0);summary.completed=!process.exitCode&&summary.phases.length>0;save();
+  console.log('Unified Electron: '+summary.passed+' passed; '+summary.failed+' failed; evidence='+out);
+ }
+}
+main().catch(e=>{console.error(e.message);process.exitCode=1;});
