@@ -718,7 +718,42 @@ model-fallback 75/75（Classic 无回归）；runtime-models 52/52；smoke 1341/
 scoped 请求的 cwd/RPC/trust 全部解析到目标会话工作区；unscoped CLI 管理在
 有存活 runtime 会话时被拒绝（`liveCount` 守卫）。扩展/能力安装的
 `pauseForMaintenance` 只暂停 Classic bridge。
-独立复审（WorkBuddy deepseek-v4.1-flash，只读）：**进行中，结论待登记**。
+
+独立复审（WorkBuddy deepseek，只读，复核范围为 server.js scoped 链、
+mcp-config/mcp-native/mcp-manager、ALS 并发、扩展安装维护路径）：复核验证
+TOCTOU 写（fileFor 与 writeAtomic 之间无 await）、scope 逃逸 fail-closed、
+ALS 互不干扰、扩展安装双重门（先 closeAll 后 pause + liveCount 拒绝）均成立；
+六项发现逐项处置：
+
+- **F1（阻断，已修复）**：scoped 身份此前能为 login/logout 开口 —— 这两个
+  动作不带 `-l`，写的是所有 pi 进程共享的 agent 目录 `mcp-auth.json`（非原子写），
+  运行中会话的 token 刷新可能被覆盖。现在只要有独立会话存活，login/logout 在
+  spawn 之前拒绝；带 `-l` 的项目级 add/remove 不受影响（收窄按作用面精确分层）。
+  回归证据：mcp-scoped-runtime 31/31 中的实测链 —— live 会话期间 scoped
+  login/logout 在 spawn 前被拒（零 argv 痕迹）、带 `-l` 的 remove 放行、
+  会话关闭后 logout 重新放行。
+- **F2（阻断，已闭环）**：整条 scoped MCP 链在 tests/ 下零命中。新增
+  `tests/mcp-scoped-runtime.cjs`（31/31，已加入 test:mcp 链）：真实 server.js +
+  隔离假 pi 包驱动真实 Runtime 会话，覆盖畸形头 fail-closed、未注册项目、
+  未知会话、写读落点、跨项目隔离、并发 ALS 不串台、无头写入拒绝、F1 收窄回归。
+  **套件实测暴露并驱动修复了一个真缺陷**：畸形编码头（`%%%not-json`）的
+  URIError 会漏进 F6 的 500 分支误报服务器故障 —— 已归并为 invalid_scope（409）。
+- **F3（已修复）**：归属作用域还在但 store 里会话已消失时，MCP 管理页不再
+  静默退回 Classic 项目；明确提示并拒绝打开。
+- **F4（接受为文档约束）**：worktree 项目级 MCP 写落在 GUI 数据目录是既有
+  设计（项目 mcp.json 由 cwd 决定），不改行为。
+- **F5（已修复）**：projectGate 是写路径唯一 await，epoch 恰在此期间失效时
+  TypeError 曾被折成误导性 write-failed —— 四个写入口如实报告 stale-workspace。
+- **F6（已修复）**：scoped 链 catch 分流：作用域失败 409 workspace-stale，
+  真内部异常 500 mcp_internal_error。
+
+回归证据：mcp-config 44/44、mcp-manager 24/24、mcp-market 与 mcp-market-network、
+mcp-import、mcp-management-ui 41/41、mcp-native 203/203（Pi 契约基线 1.0.0）、
+mcp-scoped-runtime 31/31 —— test:mcp 链整链 exit 0。
+
+「正在执行任务时管理其他项目的 MCP 配置是否影响后台会话」的复核结论：
+scoped 写只落目标项目的 `.pi/mcp.json`，pi 只在启动时读它 —— 存活会话不受影响；
+login/logout 是唯一的共享凭据写面，已被 F1 守卫在 spawn 前拦截。
 
 ### 真实模型验收
 
