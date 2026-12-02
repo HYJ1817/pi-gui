@@ -1,0 +1,548 @@
+# 统一普通会话运行时：目标与验收材料
+
+记录日期：2026-12-02。**状态：证据恢复与验收清单；不是“代码验收通过”报告。**
+源码来源、实际读到的函数/数据流及禁止照搬项见
+[源码对照](unified-session-runtime-reference.md)。本文件遵循
+[REVIEW.md](../REVIEW.md)、[开发验收材料](acceptance.md)和
+[测试执行政策](testing.md#测试执行政策)，不另设合并门槛。
+
+## 1. 交付身份与本次文档范围
+
+| 项目 | 实际状态 |
+| --- | --- |
+| before HEAD | `0fe1a2fc4c31900025f3272b46c9e7e71745d5ac` |
+| 分支 | `fix/unified-session-runtime` |
+| 当前行为代码身份 | 上述 HEAD + 多人协作的未提交 diff；不是不可变交付树 |
+| 最终行为 SHA / 最终报告 SHA | 待主线程冻结与提交后记录；本次文档作者没有提交 |
+| 本次允许修改 | 仅 `docs/unified-session-runtime-reference.md`、本文件 |
+| 本次没有修改 | 产品源码、测试、测试入口、依赖、导航文档、构建/发布配置及参考程序 |
+| 本次执行范围 | 本机源码/历史记录只读研究、两份 Markdown 编写与离线文档校验；没有网络/模型调用 |
+
+本次文档无产品行为变化。产品实现由主线程与其他协作者收敛；本文不能替其宣布开发完成、
+最终集成成功或用户已接受。后续归档需补最终 diff/提交身份，以及每项证据实际覆盖的树；
+不能因 HEAD 未变，就把不同未提交 diff 的测试视为同一代码状态。
+
+## 2. 目标与当前架构根因
+
+### 2.1 产品目标
+
+- 普通“新对话”天然独立运行；同项目及跨项目 **5 个以上普通会话**可同时执行，不另开
+  “并行会话”产品入口、专用页面或第二份会话管理体系，不施加旧 2/3 会话的人为门槛。
+- 侧栏选中、顶栏标题、消息区域、输入框和右侧关联能力指向同一会话。切换只改变展示，
+  不停止后台执行；输出、工具、审批、完成/失败标记仍归属原会话。
+- 草稿、附件、滚动、模型和思考等级逐会话保持；迟到响应不能改选中或串改新目标状态。
+- Stop、恢复/重试、restart、close 只作用于目标 owner；进程异常和应用重启不能伪装成
+  仍在运行，也不能自动重发外部副作用。
+- 两个主会话同时使用原生子代理时，parent/branch/task/child 归属、取消和结果隔离；
+  child 不混入普通会话注册。历史只读兼容不得升级成执行权限。
+- 不改思考动画，不重设计无关页面；保留工具折叠、文件链接、右侧预览、导出、统计、
+  历史搜索、标题和附件等已有能力。
+- Runtime 隔离不代表文件系统隔离；同 workspace/Git 的写入仍共享，需保留既有协调边界。
+
+### 2.2 根因与正在复用的抽象
+
+以下是当前 diff 的架构调查，不是对最终行为的通过判定。
+
+| 根因/失配 | 具体边界 | 当前收敛方向与验收重点 |
+| --- | --- | --- |
+| 普通会话与旧 Runtime 管理双轨 | `app.js` 的普通入口、旧 `runtime-nav.js` 独立导航、Classic 兼容 consumer | 普通入口复用 Registry 和公共 conversation；当前 diff 已大幅删除旧导航逻辑，但仍需确认没有残余 UI/事件处理器或绕回 Classic 的普通动作 |
+| 选中与后端 focus 曾可成为两个“当前会话” | 侧栏高亮、异步 focus HTTP、顶栏/右栏 consumer | `createSessionSelection` 管导航意图，`createSessionFocus` 只同步资源；用户切换后旧应答不得反向选中 |
+| 全局上下文被异步操作晚读 | 模型、统计、导出、Git/预览、重命名、附件回调 | 动作开始捕获目标/owner；await 后核身份；结果仅写原目标。不能只修中央聊天而遗漏菜单与旁路 |
+| 发送/清草稿把“收到 ACK”当成“仍是这份草稿” | dormant 首次发送、ready/session ID 绑定、编辑中的草稿及上传 | `submitOrdinary` / `clearSubmittedDraft` 以 owner、stable locator、draft revision、正文和附件 revision 证明；失败保留原草稿，不清后来编辑 |
+| 持久记录、live 进程与展示混在一起 | 打开历史、重启、关闭、资源退役、cold startup | Registry records/lives 分离；历史 readOnly 不启动 Pi；清理未确认保留 `cleanup_pending`，不得提前复用 native session 或写租约 |
+| 历史/搜索把物理追加顺序误当有效分支 | JSONL v2/v3 parent tree、搜索 ordinal、truncated tail | 复用 `nativeHistoryLines` 的 persisted-leaf 父链；畸形完整 tree 拒绝，截断不伪造 userIndex；不能把 abandoned sibling 算作当前分支 |
+| 子代理查看与控制能力被隐式“当前父会话”污染 | parent source、native anchor、task mapping、旧 Classic 历史 | 复用 display source 与 routes 的 parent/native branch/owner witness；可读历史与可发言/取消独立证明 |
+
+可复用的已有能力包括 Runtime Registry、session runtime factory、每连接 RPC pending、原生
+JSONL、工具 guard/调度、标题服务、附件管线、子代理 display source 和公共 UI tokens。
+不需要新数据库、新 SDK runtime 或自造 Pi session schema。
+
+## 3. 最终目标矩阵（全部须绑定最终代码状态）
+
+状态用语：“静态接线已读”只说明找到实现；“历史专项报告”只说明收到旧报告；缺少本轮
+最终证据仍统一标为 **待验证**。fixture 必须按上游真实 schema 构造；会写盘的用例只用
+`os.tmpdir()` 中的隔离数据，不能拿用户真实会话/项目验证写操作。
+
+| ID | 场景与操作 | 必须观察到的结果/故障注入 | 当前证据与状态 |
+| --- | --- | --- | --- |
+| M01 | 同一项目创建并同时发送至少 5 个普通会话，扩至 5+ | 普通入口相同；有独立 execution owner、输出/工具/审批；无旧数量准入门槛。资源失败有明确错误而非串用进程 | Registry/入口静态接线已读；最终自动与真实运行待验证 |
+| M02 | 至少两个项目交错开会话；含无关离线项目 | cwd、项目身份和侧栏归属正确；离线无关项目不阻断目标；切换不把配置/工具结果带到另一项目 | `ordinary-sessions` 目标解析已读；最终集成待验证 |
+| M03 | 后台持续输出时高频 A→B→C 切换 | 侧栏、顶栏、消息、composer、右栏一致；后台继续；滚动恢复，不把 A 的完成误显示为 C 的完成 | selection/focus/store 静态接线已读；Electron 待验证 |
+| M04 | open/latest/focus/history/model 请求人为延迟并倒序完成 | 最新导航意图保留；旧 owner/旧 generation 应答不改选中、不覆盖新历史/模型；关闭页后应答不复活视图 | intent/token/owner 实现已读；最终故障注入待验证 |
+| M05 | 每会话独立草稿；发送中继续编辑并切走/切回 | ACK 只清发送时同 owner/revision/正文的草稿；后来编辑和别的会话草稿保留；请求失败也保留 | 历史 composer 报告见第 4 节；最终状态待验证 |
+| M06 | dormant 首次发送，延迟 resume/ready/native history，再切换或 restart | ready/session 绑定前不向错误目标发送；晚到启动不清新 draft；只发一次，不把只读历史打开变成隐式 prompt | `waitForReadyOwner` / `submitOrdinary` 已读；真实 Pi 分层待验证 |
+| M07 | 每会话不同模型与思考等级，后台运行时反复切换 | UI/RPC 状态归属目标；设置失败不伪报成功；旧配置读取不覆盖新 owner；不回读 Classic 全局值 | runtime-models per-owner 缓存已读；最终自动/真实模型待验证 |
+| M08 | A/B 同时生成，Stop A；注入迟到 abort 与 abort failure | B 不受影响；请求接受、abort ACK、settled、进程清理分开记录；失败不报告“已停止/已释放” | Registry 退役链已读；故障注入与真实 Pi 待验证 |
+| M09 | 仅对 A 执行 restart/close/resume，重复点按并延迟清理 | 动作防重、generation 作废；侧栏/历史刷新；旧响应拒绝；cleanup pending 时不启动冲突替代 runtime；其他会话继续 | 侧栏 lifecycle 迁移曾有历史待办；当前最终修复与重跑待验证 |
+| M10 | 一个 Pi 进程崩溃、EOF、启动失败、transport timeout | 只终结所属 pending/事件资源；草稿/历史可读；其他会话不掉线；进程身份按命令/见证而非单看 PID | 最终故障注入与进程树证据待验证 |
+| M11 | 应用/后端重启，恢复多个历史及原 live 记录 | 恢复 dormant/不可继续的显式状态；不显示虚假 running，不自动模型续跑；backendInstance 变化拒绝旧动作 | 持久/live 抽象已读；cold-start Electron/Pi 待验证 |
+| M12 | 分支、重复 prompt、畸形 header/entry、缺父及截断历史 | 历史与搜索同一有效 parent 链；不命中 abandoned sibling；ordinal 正确，截断 userIndex 为 null；畸形不线性降级 | 历史专项有报告；最终集成待验证 |
+| M13 | A、B 主会话同时 spawn 子代理；交错读取、send、cancel | child/task/native branch 只属其 parent；A cancel 不碰 B；旧 anchor/readOnly 不获得执行权限；child 不进普通列表 | display/routes 已读；历史权限专项有报告；真实两主运行待验证 |
+| M14 | 子会话切换/关闭/restart 后，旧审批与历史请求迟到 | 只更新原记录或拒绝；不能授予新 generation 权限，不能把查看历史当执行控制 | source fingerprint/owner witness 已读；最终权限复审待验证 |
+| M15 | 多会话附件选择、上传、拖放、删除、pagehide/pageshow | 目标 scope 与 page epoch 固定；晚上传不串入另一 draft；发送/失败/释放 preview 不污染其他会话 | 历史附件专项有报告；Electron 附件与最终集成待验证 |
+| M16 | 纯附件/图像开场、后续改标题/自动标题与切换 | 标题素材排除运输包装，标题 revision 不倒退；侧栏/顶栏一致；不泄露附件正文到诊断 | title context/UI 静态读取及历史报告；最终渲染待验证 |
+| M17 | A/B 不同会话下执行导出、统计、rename、命令、右侧预览/Git | 每次捕获目标；统计不混 Classic context/token/quota；导出不导错会话；迟到结果不写当前目标 | 历史导出报告与菜单/统计待办；最终全链路待验证 |
+| M18 | 核对普通入口及 UI 回归，覆盖长标题/长工具链/暗浅主题/窄窗口 | 无独立“新建并行会话”或旧管理页残留；保留思考动画、工具折叠、文件链接、预览与键盘路径 | 当前 diff 已删旧导航主体；真实截图及行为对比待验证 |
+| M19 | 同 workspace/Git 同时工具操作、审批中关闭与清理失败 | 既有 guard/租约准入有效；不声称任意 shell 已事务化；未确认清理不释放共享写入保护 | 安全边界调查完成，专项故障注入/安全复审待验证 |
+| M20 | 重新构建并运行实际用户产物 | 构建对应最终源码；产物与源码一致，实际多会话可用；明确正常沙箱与任何 workaround 的证据差别 | 本次文档作者未构建/未运行；待主线程交付 |
+
+上述矩阵是目标/验收责任，不是另一份 `npm test` 套件清单。最终 canonical 入口仍唯一为
+`package.json` 的 `npm test` 链；新增套件是否接入也须按最终 package.json 核对。
+
+## 4. 已恢复的历史测试报告：不继承为最终通过
+
+来源：[统一多会话并行架构与状态隔离](t3-thread://v2/54c2be41-16aa-490a-8cc2-bfd447f6c2a5/f9bbdddf-3ef5-4140-9701-e5cfc0a7c97f)。
+本轮实际读取该线程消息，并将“报告文字”“原始工具结果”和“本轮运行”区分。
+这些报告均覆盖当时 `0fe1a2fc… + 未提交 diff`，**没有各自的最终 tree digest**；本轮没有
+重新运行。除特别注明的 cases/assertions 外，不将原报告未细分的计数擅自改称 case 数。
+
+| 历史来源 | 命令/覆盖线索 | 原报告实际数字 | 证据边界 |
+| --- | --- | --- | --- |
+| position 1026，`2026-12-02T04:48:09.792Z` 汇总 | Composer；具体命令、完整 stdout/退出码待原运行者补齐 | `263/263`，skip `0` | 当时专项报告；不是最终集成、canonical 或渲染证据 |
+| 同上 | 附件；命令待补齐 | `62/62`，skip `0` | 同上 |
+| 同上 | 标题；命令与 skip 待补齐 | `72/72` | 同上 |
+| 同上转述独立测试任务 | 导出；命令、退出码、skip 待补齐 | `45/45` | 独立专项转述；不能推出菜单最终接线通过 |
+| 同上转述子会话权限任务 | 子会话权限；命令待补齐 | `21/21 cases`，`471 assertions`，skip `0` | 不证明两个真实主会话/模型并行 |
+| position 1037，`2026-12-02T05:02:04.539Z` 历史/搜索子任务最终报告 | `node tests/runtime-history-search.cjs` | `43/43`；基线 `37/37` | 当时该子任务所见代码状态；本轮未重跑 |
+| 同上 | `node tests/history-tool-summary.cjs` | `42/42 cases`、`194/194 assertions`；基线 `38/38 cases`、`168/168 assertions` | 计数增加来自新增分支/畸形与摘要回归；不替代最终总链 |
+| 同上 | `node tests/session-search.cjs` | `96/96`；基线 `72/72`；symlink skip `1`（与基线相同） | skip 单列，不算分子分母；不能据跨机器不同计数判定删测 |
+| 同上，相邻回归 | modules、stable-session-order | `122/122`、`41/41` | 相邻专项，不是完整 canonical |
+| 同上，性能样本 | 200 个 fixture 会话搜索 | `105 ms`，最大 event loop `59 ms`，冷读 `423 KiB`，热跑 `53 ms` | 仅该 fixture/环境样本，不作为生产容量保证 |
+
+该历史/搜索任务还报告五个相关文件 `node --check` 及工作区 `git diff --check` exit 0，
+并只读本机 Pi 1.7.0 的 session-manager 构造 fixture；其上游文件摘要为
+`bd7a15cc87b3e0ee99c9093fcd4b66694eb6fb6a0db9a809fe03d4fa80242e1f`。
+本轮没有重验这个上游文件，不能称为本轮 Pi 实测或用它断言未来上游兼容性。
+
+### 基线 CI 与当前 diff CI 不是同一证据
+
+旧线程 position 12 的工具结果记录 run `46736426625`：workflow `CI`，event `push`，
+head SHA `0fe1a2fc4c31900025f3272b46c9e7e71745d5ac`，conclusion `success`；后续汇总称
+`8/8 jobs`。链接：<https://github.com/HYJ1817/pi-gui/actions/runs/46736426625>。
+主线程已在 2026-12-02 只读复核：attempt `1`，8/8 jobs（含完整五组测试、打包与最终
+CI gate）成功。该结果仍只证明准确 main 基线，不证明当前未提交行为 diff 或未来 PR。
+当前 diff 的完整 canonical/CI：**未运行，不作通过声明**。2026-12-02 用户明确表示
+“npm test不必做”，本次不再以本地全量 `npm test` 作为交付等待项；这不等于当前 PR CI
+已通过，也不是合并、发版或高风险人工审批授权。保留定向验证与实际运行证据。
+
+## 5. 历史失败、取消与待收敛事项
+
+以下是恢复线索，不将旧失败无条件判定为当前仍有同一 bug，也不在没有重跑时标“已修复”。
+最终报告需写处置、修复 diff、命令/退出码与覆盖树。
+
+1. **菜单装配**：旧线程顶部菜单集成曾因 `ReferenceError: openBrowser is not defined`
+   失败。需在最终 app 装配状态重跑，不能仅凭某函数单测成功关闭此项。
+2. **统计目标**：旧线程指出 Runtime 统计可能混读 Classic 上下文、思考 token、provider
+   quota；当时修复调用未成功执行。最终 selected-owner 统计及迟到响应回归待确认。
+3. **侧栏 lifecycle**：旧管理动作迁移时曾报告 pending 去重、close/restart 后刷新未齐；
+   后续实现可能已变化，最终只对最新 diff 检查并复测，不重复假定旧问题存在。
+4. **历史/搜索**：曾按物理追加并集计数，产生 abandoned sibling 命中和错误 ordinal。
+   历史子任务报告已改为 persisted-leaf 父链并通过其专项，仍欠最终集成证明。
+5. **夹具形状**：history summary 初版 assistant `content` 用字符串导致假红，修成合法
+   数组后才验证无 `type`/重复 session header 问题。后续不得靠放松 fixture 掩盖产品缺陷。
+6. **Artifact 集成失败**：旧完整链中出现实际 `html_artifact_storage_busy`、预期
+   `html_artifact_storage_release_failed` 的失败。干净基线单跑 `35/35 cases`、
+   `274 assertions` 不能解释集成环境的失败原因；完整链不得标为通过，需最终定位或重跑证据。
+
+本轮文档研究未运行产品测试，因此无本轮产品测试失败/取消或减少断言的结论。最终运行若
+比基线少断言，必须列出少了哪些与原因；不能用 skip、提前返回或缩小入口换取“全绿”。
+
+## 6. 证据分层与尚未运行项
+
+| 证据层 | 本次文档作者实际执行/状态 | 最终还需提供 |
+| --- | --- | --- |
+| 静态研究 | 只读当前 pi-GUI 实现、固定 T3 源码、PI-Desktop 安装 JavaScript及旧线程；范围见源码对照 | 最终 diff 身份；协作完成后的引用与接线复核 |
+| 文档校验 | 仅两份 Markdown 的离线相对链接/格式与范围检查；具体结果由交付消息报告 | 后续改文档后按实际内容重验 |
+| 本地定向产品测试 | **未运行**；这是文档窄范围任务，旧数字不算本轮运行 | 最终 owner/selection、菜单动作、draft/附件/模型、历史/搜索、子代理与资源专项的命令、退出码、数字和日志 |
+| 完整 canonical | **未运行；用户于 2026-12-02 明确本次不必做 `npm test`**，不列为本次交付等待项 | 不冒充全量通过；保留定向测试与真实运行证据，CI 与人工审批另行记录 |
+| 当前 PR CI / main CI | 本轮未查询或创建 PR，未触发 CI；旧 main push 记录见第 4 节 | 各自 URL、event、attempt、head/merge SHA、实际范围与 gate，分别记录 |
+| 独立功能/安全审查 | 本轮没有再委派、没有执行完整 diff 审查；源码研究不等于独立通过意见 | 按高风险边界提供独立功能及安全/故障注入审查，逐项处置发现 |
+| 真实 Electron / 视觉 | **未运行**；没有本轮截图、窗口尺寸或交互录屏 | 最终源码/产物入口、Electron 版本、fixture、窗口尺寸、沙箱模式、M01–M18 的代表性截图/操作证据；jsdom 不证明布局 |
+| 真实 Pi（可不调用模型） | **未运行** | 在临时 fixture 中证明启动、身份/版本、cwd、独立连接、恢复、abort/退出/清理；测试默认仍不依赖本机真 Pi |
+| 外部模型 | **未运行、未调用** | 另获明确授权后记录供应商/模型、会话归属、调用数与脱敏结果；真实模型证据不替代离线 canonical |
+| 构建产物 | **未构建/未验证**；本次只写文档 | 行为作者修改了 public/server，交付前须 `npm run build:exe` 或 `npm run build:app -- --rebuild`，记录源身份/产物摘要并实际运行；否则明确仅源码版可见 |
+| 正常沙箱 | **未运行** | 正常模式证据独立记录；若仅 `--no-sandbox` 可启动，不能称生产沙箱通过，需记录平台与限制 |
+| 安装/原位置升级 | **未运行** | 若纳入本次交付范围，须另有隔离升级/恢复证明；源码或新装 CI 不自动证明旧安装升级 |
+
+所有真实程序/模型测试都必须保留授权与 fixture 边界；不启动参考项目，不读取实际 auth
+值，不把用户正文、附件正文、原始 RPC payload 或供应商密钥归档到日志/诊断报告。
+截图也应使用合成内容并清理凭据/真实路径等敏感信息。
+
+## 7. 风险、回滚与人工决策
+
+### 风险分级
+
+- 本次**两份文档**为低风险、无运行行为变化。
+- 整体**普通多会话整改**按高风险处理：涉及进程执行、会话恢复、owner/capability、
+  多项目路径、共享 workspace 写入/工具调度、权限审批和资源清理。常规 UI 单测通过不能
+  降低这些边界所需的故障注入、安全审查与用户明确审批。
+- 未确认风险包括旧 owner 串流/误杀、清新 draft、隐式模型续跑、旧审批能力复活、提前
+  释放写租约、输出/历史丢失以及打包版仍旧。它们是待验收边界，不是在无复现时新增的
+  已确认缺陷数量。本文不虚报 `Blocker 0` 或“独立复审通过”。
+
+### 回滚边界（准备方案，不执行回滚）
+
+1. 两份新文档可作为独立文档提交回退；未提交时仅移除/还原这两份由本任务创建的文件，
+   先确认无后续协作者修改。不得为回滚本文而恢复整个工作区。
+2. 行为实现需按可回滚边界提交并记录最终 SHA；回滚用对应行为提交的 revert/已验证修复，
+   保留其他未提交工作，不使用整体 `reset --hard` 或通配恢复。
+3. 行为回退不能删除原生 JSONL、用户项目或会话元数据。先在临时 fixture 验证旧/新版本
+   对持久 records 的兼容；若不兼容，明确迁移/备份恢复方案并取得人工批准，不猜测可逆。
+4. 先协调停止需退役的 runtime、确认 cleanup/lease 状态，再切换构建；未确认清理时保留
+   `cleanup_pending`，不能借回滚绕过保护。回退不自动撤销共享文件系统上的工具副作用。
+5. 产物回退使用可定位的前一已验证构建，保留其版本/摘要；发布、替换安装、tag、远端操作
+   均不包含在本文权限内，不能拿“回滚方案”当执行授权。
+
+### 待人工决定与最终结论
+
+- 最终源码与高风险边界是否验收，须在目标矩阵、canonical、独立审查及必要真实证据齐备后
+  由用户决定；缺失项须作为残余风险明确呈现，不能用研究文档替代审批。
+- 如需模型调用、额外网络、扩大测试/安装数据范围或依赖引入，另行明确授权；本任务没有
+  获得这些权限，也没有执行。
+- 推送、PR、合并、tag 和发版分别遵守任务授权与 AGENTS.md；本次文档作者均未执行。
+
+| 结论 | 本文件记录的状态 |
+| --- | --- |
+| 两份文档交付 | 源码依据、目标矩阵、历史证据与缺口已组织；离线校验结果见交付消息 |
+| 产品开发完成 | 由主线程确认；本文不宣告 |
+| 代码验收通过 | **待验证** |
+| 允许合并 | **本文不授予，须用户明确批准当前范围** |
+| 允许发布 | **本文不授予，须另行明确授权并走发布流程** |
+
+## 8. 主线程集成增量（2026-12-02，进行中）
+
+第 1–7 节中“文档作者未运行”的表述保留原研究任务范围；以下是后续主线程实际执行的
+增量证据，不把研究者的窄范围交付冒充产品验收。当前仍为基线 HEAD 加未提交 diff；
+完整 canonical、真实窗口与独立复审未全部收敛，**整体仍待验证**。
+
+### 当前已确认的修复与回归
+
+- Runtime 统计曾实际混读 Classic provider quota。现仅渲染捕获 owner 的统计；没有可归属
+  的上下文数据时显示 `—`，不借用 Classic context、reasoning tokens 或 quota。
+- 侧栏与命令入口共用逐 conversation 生命周期 single-flight；执行前重验完整 owner。
+  restart/close 的资源读回若遇到 mutation 之前的 GET，必须串行追加一次 mutation 后读回；
+  失败有界，不因读回失败重发已接受的操作，也不把 A 的迟到通知投到 B。
+- 独立后端审查确认已注册 `PI_CWD` 启动时 Classic `--continue` 可占住普通历史 writer。
+  已用 `resolveCompatibilityRpcEnv` 保持兼容桥 fresh；未放宽单 native writer 保护。
+  未登记的显式 cwd 保留 Classic continuation 兼容。修复后的独立复审/真实首次发送仍待验。
+- session-actions 初次 rename 失败属于非法 A/B UUID 夹具，已改合法 UUID；没有放宽生产
+  ID 校验。修正夹具后暴露的统计串读才是上述实际产品缺陷。
+
+主线程实际执行 `npm run test:session-concurrency`，退出码 `0`（后续新增叶子后按套件复跑）：
+
+| 叶命令/套件 | 实测结果 | 证据范围 |
+| --- | --- | --- |
+| `tests/session-tool-scheduler.cjs` | 9/9 | TEMP/离线调度 |
+| `tests/session-tool-bridge.cjs` | 52/52 | 私有能力、native hello 与写入租约 |
+| `tests/ordinary-session-resolver.cjs` | 21/21（原 10 项保留，逐步新增至 21） | 注册、路径、启动 env 策略、撤销登记竞态 |
+| `tests/ordinary-session-runtime.cjs` | 22/22 | 普通恢复、writer、dormant 与跨项目 |
+| `tests/session-selection.cjs` | 5/5，fail 0、skip 0 | 导航意图与资源 focus |
+| `tests/session-actions.cjs` | 8/8，fail 0、skip 0 | 真实 app 装配的菜单/命令，jsdom 非布局证明 |
+| `tests/session-runtime-actions.cjs` | 17/17 cases、100 assertions，fail 0、skip 0 | 真实侧栏菜单、防重、旧 owner 与有界尾读 |
+| `tests/session-scoped-mutations.cjs` | 70/70 cases、582 assertions，fail 0、skip 0 | 跨项目归档/删除目标与写入前复核，jsdom 非布局证明 |
+| `tests/session-tree-scope.cjs` | 15/15 cases、107 assertions，fail 0、skip 0 | Runtime 分支树只读作用域；clone/fork 明确禁用 |
+| `tests/project-config-scope.cjs` | 14/14 cases、91 assertions，fail 0、skip 0 | 普通会话项目设置目标、并发失效与 Classic 兼容 |
+| `tests/parallel-runtime-integration.cjs` | 48/48 | 十个真实 guardian/RPC 子进程、假 Pi 原生契约，不是真 Pi/模型 |
+| `tests/fixtures/parallel-runtime-electron.cjs --check-driver` | 50/50，25 templates | renderer 模板语法，不启动 Electron/Pi/模型 |
+| 同一驱动 `--check-safety` | 39/39 | TEMP、合成进程身份与失败关闭，不启动 Electron/Pi/模型 |
+| `tests/unified-session-runtime-electron.cjs --check-driver` | 2/2 | 真实 Electron 驱动模板/结构检查，不启动 Electron/Pi/模型 |
+| 同一驱动 `--check-safety` | 6/6 | TEMP、环境白名单、进程身份与失败关闭 |
+
+新增套件均已接入原 `test:session-concurrency`，`tests/ci-test-plan.cjs` 实测
+`397 leaves across 5 groups; coverage exact`，不维护第二份 canonical 清单。
+该 alias 的专项成功不等于完整 `npm test` 成功；用户已明确本次不要求全量。
+
+### 构建准备与未完成边界
+
+已读本机安装与锁文件，Electron 为 `44.4.3`。可信既有缓存 zip 实测 `158247567 bytes`，
+SHA-256 `790a355b684d5c7cc8dc3cdd8c4cca7c4b2d054685427c7554a956879a82e70b`，
+与本机 Electron npm 包内 `checksums.json` 一致。随后执行既有脚本：
+`node scripts/build-app.mjs --rebuild --output-root <全新系统 TEMP>`，并设置现有
+`PI_GUI_ELECTRON_ZIP_DIR` 离线入口；没有下载或覆盖用户正在使用的构建。
+
+- 构建根：`C:/Users/21022/AppData/Local/Temp/pi-unified-runtime-build-btem3H`。
+  `2026-12-02T06:17:02.991Z` 至 `06:17:24.794Z`，退出码 `0`；907 assets，
+  SEA `136.2 MB`，桌面整包 `370.1 MB`（构建脚本口径）。
+- 构建前后 680 个生产构建输入 digest 均为
+  `a516f27d4e9fdf85b488a59edd097a0f9cc38f035aeca96e3a41223fffe58e74`，未被构建脚本改写。
+- `node tests/review-packaged.cjs <上述构建根>`：`4/4`，fail `0`、skip `0`。
+  实际启动 App 内嵌 Node 与 SEA 后端，验证鉴权、TEMP DOCX 上传/解析及九个静态模块摘要；
+  不启动项目或 Pi，不等同桌面窗口多会话验收。
+- 另对本次 20 个修改/新增 public 文件逐一核对源码与随包文件，`20/20` 字节摘要一致。
+  staging 与随包后端 bundle 一致，SHA-256
+  `c57a33fbb5967040eae0cdbfab11a41769d5a45dc0e0de48657ffa767661feeb`。
+- 保留构建原告警：PDF.js Liberation 字体来源对应关系仍需许可审阅；SEA 注入有原签名
+  warning。这次只做本地重建和验证，不构成签名、再分发许可或正式发布。
+
+搜索修复已由实现者交还并纳入上述构建：新增 24 条回归先出现 `111/120`（9 条失败），
+修复后 `120/120`；原 Windows 文件 symlink skip `1` 保留，未删既有断言。
+
+后续又完成两轮全新输出根重建，均未覆盖用户现有构建：
+
+- `pi-unified-runtime-final-H05I7Y`：668 个生产构建输入，前后 digest
+  `e7f0c591cbd637a249e39474ee4298cc5b4a9931f2bb21c709d77a92b5163ccb` 一致；
+  `review-packaged` `4/4`；22 个修改/新增 public 文件与随包摘要 `22/22` 一致。
+- `pi-unified-runtime-final-xVjHhO`：`08:57:57Z` 至 `08:58:27Z`，668 个输入，digest
+  `cf72a4e0a337b80f75b53f74a56e4886df0934dff6c66608b28bfa1884a59df7` 前后一致；
+  `review-packaged` `4/4`；25 个修改/新增 public 文件与随包摘要 `25/25` 一致，
+  staging 与随包后端 bundle 一致（`6da72a4bab4e642c80f2fb8a4f7e5af4c994d4467f41b60033935056ea2988da`）。
+- 构建源码快照已被本轮后续修复（登记撤销竞态、历史恢复等）改变，两个构建只作为
+  中间检查点，最终交付前须再次全新重建并重验。构建原告警与未签名状态不作任何放宽。
+
+### 删除旧控件后的等价回归迁移
+
+测试协作者完成同轮离线复跑并交还九个文件写所有权：
+
+| 套件 | 实测结果 | 耗时 |
+| --- | --- | --- |
+| `runtime-conversation.cjs` | 132/132 | 2388 ms |
+| `runtime-resources.cjs` | 68/68 | 8023 ms |
+| `thinking-dots.cjs` | 90/90 | 790 ms |
+| `runtime-finish-ui.cjs` | 49/49 | 784 ms |
+| `ui2-runtime-display.cjs` | 83/83 | 1352 ms |
+| `session-ux-phase3.cjs` | 212/212，failed 0 | 1222 ms |
+| `review-regressions.cjs` | 32/32 scenarios，failed 0、skipped 0 | 2468 ms |
+| `conversation-flow.cjs` | 23/23 tests，fail/cancelled/skipped 均 0 | 2188 ms |
+| `file-links-runtime.cjs` | 8 checks passed | 639 ms |
+
+其余计数型套件无新增 skip 路径；九套均退出 `0`。没有删既有断言，原
+runtime-conversation `123` 增至 `132`：七条实际 Send 冷恢复边界、一条权威 ready 后
+清旧摘要、一条显式返回 Runtime 后正确 focus。普通动作经生产侧栏菜单，普通历史自动
+读取；未恢复旧管理栏、未虚造 channel、未直接调用 API 冒充 UI。思考动画原有 CSS、
+时序、phase、reduced-motion 断言保留；以 finally 清理测试资源而非延长超时。
+这些仍是 jsdom/离线证明，不是像素验收。
+
+### Artifact 旧失败的本轮预检
+
+主线程实际执行 `npm run test:html-artifacts`，退出 `0`。其中维护套件
+`35/35 scenarios、274 assertions、skip 0`，锁套件 `42/42 scenarios、327 assertions、skip 0`；
+原 store 为 `135/135 scenarios、542 assertions、skip 3`，skip 单列，不计入分子分母。
+本轮该 alias 未复现旧 `storage_busy` / `storage_release_failed` 失败；没有改 Artifact
+实现，也没有由此宣称定位或修复了旧集成失败根因。完整 canonical 仍须独立完成。
+
+### 独立审查发现与后续修复（未整体关闭）
+
+- 前端首轮完整复审：Blocker 0、Important 4，结论**不通过**。分别为跨项目历史归档/删除
+  仍走 Classic cwd、分支树误读/操作 Classic、项目设置误读写 Classic，以及自动历史失败
+  被永久缓存。前三项正按捕获目标与可信 workspace scope 修复，尚待最终集成与独立复审。
+- 自动历史缓存缺陷已有正式首红：新增回归在“服务恢复后显式重新选择同一会话会只读
+  重试”失败。修复后 `node tests/runtime-conversation.cjs` 在主线程最新源码上实测
+  `143/143`（原 132 项全保留，后续回归补至 143），并复跑 `thinking-dots.cjs` `90/90`、
+  `runtime-finish-ui.cjs` `49/49`。
+  失败只允许新一次明确选择重试，后台重画不自动循环，不补发 resume/prompt，草稿保留。
+  独立复审尚未关闭此项。相邻历史回归还复现了显式搜索成功后返回会话行被自动读取
+  抹掉旧位置，现成功的显式 dormant 历史也复用同一可信缓存；原搜索定位断言全部保留。
+- 原生历史冷恢复新增离线首红：仅标题确认造成 revision 更新时，旧 cut 被正确拒绝，
+  但首次发送前的历史同步不再获取新 cut。现保持全部 commit guard，只在同 record、完整
+  owner、cursor、branch、ready/idle、无审批/编辑且仍需原生历史时，允许至多一次新的只读
+  cut 获取。覆盖连续 revision 变化无循环、两调用 single-flight，以及 cursor/branch/
+  owner/approval/edit/running 变化不重试。`session-ux-p5-runtime-recovery.cjs` 实测 `4/4`，
+  fail/skip/cancelled 均 0（原 3 cases 保留、新增 1 case 含 8 种竞态）；
+  `session-background-recovery.cjs` `6/6`、store `43/43`、resources `68/68`、
+  history/search `43/43`。旧历史测试的 request.resolve 改为等待真实请求开始的微任务，
+  未延长计时器、未删断言。真实 Pi 回归与独立审查尚待完成。
+- 前端第二轮增量复审：Blocker 0、Important 1，结论**不通过**。发现异步验证期间撤销
+  项目登记后，进行中的 scoped 项目设置保存仍会落盘（TEMP 故障注入 6/6：登记删除返回
+  200 后保存仍写 `WRITE-AFTER-REMOVAL`，随后读取 409）。按用户决定以较高严重性计为
+  Blocker 1，详见下文“B1 修复与重建”；修复后独立定向安全复审已通过。主线程又在最新
+  源码上补一条“异步解析期间撤销登记不能授权待执行动作”回归，`ordinary-session-resolver.cjs`
+  实测 `21/21`（B1 时 20/20，再增 1 条），同步复核未取代原有 owner/epoch/native 校验。
+- 后端第二轮增量复审：Blocker 0、Important 3，结论**不通过**。分别为兼容桥恢复策略
+  对空白 `PI_CWD` / 动态注册及 pinned restart 覆盖不全，生产搜索候选项目身份装配不符，
+  以及 Windows directory junction 别名导致重复搜索/归档边界失效。
+- 启动策略已补动态 `allowSessionRestore`，在每次实际启动时重新判定登记状态和 cwd；
+  策略异常保持 fresh，未登记显式 cwd 的 Classic pinned restart 兼容保留。新增测试经历
+  两次首红后 `ordinary-session-resolver.cjs` 实测 `17/17`（原 14 项保留、新增 3 项），
+  同轮 `ordinary-session-runtime.cjs` `22/22`、旧 `project-config.cjs` `115/115`。
+  后端第三轮独立增量复审仍在进行。搜索 R2/R3 修复已由实现者冻结：生产装配共用
+  `createRuntimeSearchCandidates` 分别查询普通项目与 worktree，互不吞错并按 conversation
+  去重；junction 别名按 realpath 配合同一物理文件证明，仍保留受信读取与 scanner 的稳定
+  ID、归档状态、搜索权限。主线程实测 `session-search.cjs` `127/127`，`skipped=1` 为原有
+  Windows symlink 分支保留；`server.js` 候选装配改为惰性 `getOrdinarySessions`，修复了
+  真实后端启动的 `ordinarySessions` 初始化顺序错误（纯 TEMP 无项目启动可复现），
+  `dev-server.cjs` `43/43`。
+- 同一工作区资格解析还复现了：列表前方任一无关离线项目 ENOENT 会阻断有效目标的
+  `withWorkspace`，包括新 scoped settings。现不可用候选不参与授权，目标仍须 id/epoch
+  精确匹配；未知目标与旧 epoch 继续拒绝。新增正式首红后 resolver `18/18`、ordinary
+  runtime `22/22`，原 17 项保留、新增 1 项。未对离线目标授予写入权限。
+- 三套新增 scoped mutations / tree / project config 回归，以及真实 Electron 驱动的
+  `--check-driver` / `--check-safety` 已接入原 `test:session-concurrency`。此处仅记录 canonical
+  注册完成，不表示这些正在修改的套件或该 alias 已在新状态整体通过。真实 Pi/Electron
+  运行不进入默认测试依赖。
+
+### 实际 Electron/Pi：正常沙箱首发已运行，原生历史首发仍待验证
+
+早期正常/显式 no-sandbox 启动在 observer 前退出，原因是驱动拿 packaged Electron 按开发
+入口启动；这些首次失败保留，不冒称产品回归或 STATUS_BREAKPOINT。改用既有同版本完整
+开发 Electron 的 TEMP 副本后，正常 sandbox 首个新会话 preflight 实测 `7/7`、退出 `0`：
+真实 Pi `1.7.0`、生产 main/backend/preload/renderer，loopback 模型协议 fixture，无外部推理。
+证据位于 `C:/Users/21022/AppData/Local/Temp/pi-unified-runtime-K1SaV8/evidence/`；主线程
+已实际查看 `preflight-production-entry.png`，不是空白窗口，不存在旧中央管理栏。
+
+随后用上游公开 SessionManager 在 TEMP 创建真实 schema 原生历史，自动只读打开成功且
+普通 writer 数为 0；首次发送则等待历史同步超时。该次 preflight 为 `7/8`、
+`completed=false`，证据位于 `C:/Users/21022/AppData/Local/Temp/pi-unified-runtime-aBDHLF/evidence/`。
+observer 清理退出码为 0 **不等于**验收成功：report.failed 为 1。当前捕获到恢复 owner 与
+原 native session 一致，但 `needsNativeHistory` 未解除。结构诊断发现驱动的 get_state
+轮询可能与 hydrate 并行改变 revision，正在移除该额外轮询作控制试验；不能据此直接
+断言产品根因，亦不得降低历史同步 guard 或用额外 prompt 掩盖失败。
+
+上述 btem3H 构建是**中间检查点**：后续生产修复已改变源码，不能当作最终产物。待源码
+冻结后须全新输出根重建并重验。七会话矩阵、双主子代理、四组实际截图、完整 canonical
+与独立复审仍未全部完成。2026-12-02 用户随后明确“npm test不必做”，本次停止等待本地
+全量 canonical，仍保留上述定向验证、真实应用复验和重建要求。一次全量启动包装命令在
+创建 TEMP 日志目录时因 shell 转义语法错误退出 `1`，重定向未建立，**npm test 本身没有
+开始执行**；不重试，也不存在该次 npm 子进程遗留。未调用外部模型；未提交、推送、创建
+PR、合并、打 tag 或发布。
+
+## 9. 接手后的回归与实际应用验证（2026-12-02）
+
+当前工作树为 `fix/unified-session-runtime`，基线 `0fe1a2fc4c31900025f3272b46c9e7e71745d5ac`
+加未提交协作改动。以下 TEMP 目录名对应本机系统临时目录。完整 `npm test` 按用户要求未运行，
+未调用外部模型。
+
+| 证据 | 命令与结果 | 证据位置 |
+| --- | --- | --- |
+| 多会话离线集成 | `npm run test:session-concurrency` 退出 0。实际进程的集成 48/48，项目归档/删除 70/70（582 断言），分支树 15/15（107 断言），项目设置 14/14（89 断言），各套件无失败或跳过 | 运行记录 |
+| 历史、权限与资源 | 12 个定向套件全部退出 0，包括 sessions 101/101、session-search 127/127（原文件 symlink skip 1）、runtime-history-search 43/43、runtime-resources 68/68、native-subagent-routes 21/21（471 断言）、runtime-registry 55/55 | `pi-unified-targeted-Zi4dET/summary.json` 及各套件日志 |
+| 源码 Electron 原生历史首发 | Electron 44.4.3、Pi 1.7.0、正常沙箱、loopback 模型协议夹具。9/9、退出 0，进程清理确认且无残留。注册项目的原生历史先只读显示，首次发送复用既有原生会话及唯一 writer | `pi-unified-runtime-00m4CX/evidence/preflight.json` 与 `preflight-production-entry.png`（1320×820 CSS px，DPR 1.5，深色） |
+
+### 新会话发送竞态
+
+七会话实测首轮停在 `stream_started_A`，测试退出 1，loopback 服务收到 0 个模型请求，
+草稿保留，进程清理确认且无残留。见 `pi-unified-runtime-5qVyqi/evidence/summary.json`。
+进一步使用同一入口短测 5 个新会话，其中 4 个在发送时收到 `stale_runtime`，见
+`pi-unified-runtime-DVcgnT/evidence/preflight.json`。Registry 的 bridge ready 可以先于原生 ID
+绑定，原 composer 在这段时间已启用发送，完整 owner 刚绑定后会拒绝仍携带空 ID 的请求。
+
+现有活动会话的 composer 等待原生 ID 绑定再启用发送，发送前再次核对完整 owner。复用原草稿，
+仍由用户显式发送。新增 3 条断言，首条在修复前失败，修复后 `runtime-conversation` 143/143。
+相邻 `thinking-dots` 90/90、`runtime-finish-ui` 49/49。
+
+同一五会话短测重跑，5/5 首次发送均获得 ACK 并收到对应流。随后进程观察返回
+`process_identity_unknown`，运行整体退出 1。兜底清理报告已确认已知进程退出，
+独立进程列表未见该 TEMP 标记的残留。该轮只记录发送结论，清理资格仍由完整验收判定。
+见 `pi-unified-runtime-doAj4G/evidence/` 中的 `preflight.json` 与 `summary.json`。
+
+### 会话关联任务
+
+Smoke 迁移发现普通会话的关联任务窄条缺少入口。现由选中会话提供原生 ID，在其工作目录与
+Classic Planner 当前项目一致时复用现有反查。切换会话会清除旧结果，迟到响应不能画到另一项目。
+跨项目的 Planner 查询及任务导航仍受原有 Classic 工作区边界约束。
+`node tests/session-actions.cjs` 新增装配回归起初未收到查询，修复后 8/8。
+既有 Planner 关联套件 `node tests/workflow-relations.cjs` 71 通过、0 失败。
+
+正常沙箱源码 Electron 实测 14/14、退出 0，完成真实点击并定位到 Planner 对应任务。
+1320×820 和 700×600 CSS px 均各测深、浅主题，DPR 1.5。宽屏窄条显示双语夹具，
+窄窗按现有断点隐藏，四种条件均无横向溢出。见
+`pi-unified-runtime-HgA0f5/evidence/preflight.json` 和四张 `planner-relation-*.png`。
+前两轮驱动先因 Windows 管道损坏中文期望值、后因读取任务标题输入框的 `textContent` 误报。
+最终验证生产 Planner 的目标任务确实获得定位，清理确认且无进程残留。
+
+### 本地重建与独立复审
+
+- 离线重建 `node scripts/build-app.mjs --rebuild --output-root <TEMP>` 退出 0。
+  构建前后 668 个生产输入一致，SHA-256 为
+  `f312d7e8d139b0a8bd51bb839bf1d19c4b965102a49ef351bda1296dfb9b492d`。
+  23/23 个改动的渲染端文件与随包文件逐字节一致，staging 后端与随包后端一致，SHA-256 为
+  `40c1fe306a86ce94a9637bcceaa4434002520ac645023be298b3e311abffb5f0`。
+  见 `pi-unified-runtime-final-Wn9PGx/build-proof.json` 及 `source-packaged-verification.json`。
+- 对该构建的 `node tests/review-packaged.cjs <TEMP>` 退出 0，4/4，覆盖 Electron 随包后端及
+  SEA 后端的 DOCX 解析和 9 个相关渲染模块摘要。见 `pi-review-packaged-9XJXA8/`。
+- 后端第三轮及前端第二轮独立复审均判定不通过。两者确认同一未解决的安全问题：
+  普通会话项目配置保存链路在异步工作区验证完成后，仍需重新证明登记与实际目录身份。
+  以较高严重性计为 **Blocker 1**。旧项目恢复与搜索的 R1–R3 修复、归档/删除定向回归
+  已由后端复审验证。前端复审后的新会话发送及关联任务增量有定向回归，独立复审尚未完成。
+  主线程依收敛规则暂停修补，随后用户明确选择保留功能并授权修复与定向安全复审。
+
+### B1 修复与重建
+
+普通项目的解析器先取得已登记目录身份。异步解析根目录后，在调用工作区动作的同步路径上
+重新读取登记，核对物理路径和目录身份派生的 epoch。失去证明时不会调用动作。Scoped
+配置仍复核 Registry 的 owner，随后同步读取、合并并原子保存设置。
+
+新增两条 resolver 回归，首红命中权限校验缺失，修复后 resolver 20/20。
+普通运行时 22/22、项目设置 scoped 14/14（89 断言）、Classic 配置 115/115、
+生产装配 dev-server 43/43、会话搜索 127/127（保留文件 symlink skip 1）。
+完整 `test:session-concurrency` 专项复跑退出 0，实际子进程集成仍为 48/48。
+专项日志为 `pi-unified-concurrency-bcd70847732f48a09f5f04ff44115e03.log`。
+
+修复后的本地重建目录为 `pi-unified-runtime-final-nO9oJL`，退出 0。构建前后
+668 个生产输入 SHA-256 一致，值为
+`f3282e83f89cd91623690b4c30a4d0de5108aca18f242fe45c2394a9eb37c214`。
+23/23 个修改的 renderer 文件与源码一致，随包后端及 staging SHA-256 为
+`6da72a4bab4e642c80f2fb8a4f7e5af4c994d4467f41b60033935056ea2988da`。
+该产物的 `review-packaged.cjs` 4/4、退出 0，证据位于 `pi-review-packaged-YYeAxR`。
+Pi 星驰 GPT-6.1 Sol `max` 独立定向安全复审通过，B1 关闭，新增 Blocker 0、Important 0。
+独立复跑 resolver 20/20、scoped settings 14/14（89 断言）、ordinary runtime 22/22。
+Worktree 分流通过静态核对。范围与限制见
+[复审项目设置写入前的身份校验](t3-thread://v2/54c2be41-16aa-490a-8cc2-bfd447f6c2a5/thread:delegated-task:command%3Amcp%3A8b59c536-ef95-442d-af84-0af24034e5c0%3Adelegate-task%3A0e6b8163-e054-424d-9068-c6df6d556d45)。
+
+### 项目设置可见目标与打包版
+
+正常沙箱源码 Electron 首次检查发现设置描述用了会话标题。装配测试将项目名称与会话标题
+分开构造，两个检查首红。现在打开弹窗时以所选工作目录取得并捕获项目显示名，复用应用
+顶栏原有显示规则。定向复跑 14/14、91 断言。真实窗体验收 9/9、退出 0，证明标签为第二
+项目，保存写入该临时项目且未写 Classic 项目，仍保留当前普通会话。报告与截图位于
+`pi-unified-runtime-8J4Uy2/evidence`。
+
+Pi 独立打包测试对 `nO9oJL` 和 `Wn9PGx` 各 19/19，覆盖直接启动打包 exe、4 个普通
+会话的真实 Pi 循环协议夹具、20 次一致性切换与 20 次快速跨项目切换、草稿、Stop 和四组
+渲染。两个构建分别获进程清理确认。独立报告为
+`pi-unified-packaged-independent-20261202-1602/REPORT.md`。运行使用 CDP 和主进程观察，
+生产文件未改，网络隔离未作为该运行的通过结论。
+
+包含项目显示名修复的构建为 `pi-unified-runtime-final-KpSuR6`，重建退出 0。
+668 个生产输入 SHA-256 为 `1d34db1889cb5d28b17db1650cbea1c54b429395b3bd3ee28f2da3a89644bfa6`，
+25/25 个变更的渲染文件与源码一致，随包后端摘要与 `nO9oJL` 相同。
+`review-packaged.cjs` 对该构建 4/4，证据位于 `pi-review-packaged-Mz7Wr5`。
+
+### 星驰真实模型长时并行
+
+用户另行授权星驰真实模型实测，要求至少 5 个普通会话并行超过 10 分钟。该授权用于
+本节专项。实际配置为 `magpie/xingchiapi/gpt-6.1-sol`，运行时回读档位为 `max`。
+模型凭据仅由子进程环境提供，所有可写路径为 TEMP。正式打包 main、前端和后端按原字节
+运行，TEMP 副本通过观察入口驱动可信点击。
+
+首轮 5 个普通任务启动，只有 4 个在窗口内取得首个真实回复并进入检查点。有一轮构造
+普通会话时误把启动期休眠记录当作新会话，未发出真模型请求。保留两轮失败与清理证据。
+使用 `KpSuR6` 的一次完整长测 9/9、退出 0。候选 7 个会话，6 个进入计时并完成。
+6 个任务的连续重叠为 679,815 ms，原生 JSONL 首末模型消息交集为 661,927 ms。
+每会话 10 条真实星驰回复、9 个成功检查点及匹配的独立最终输出。共 60 条模型回复、
+54 个检查点，已核对实际模型 ID、正输出用量及检查点顺序。38 个已观测进程无残留。
+证据见 `pi-parallel-live-7ZQWde/evidence/summary.json`、
+`exercise.json` 和 `sustained-native-verification.json`。计时包含原生工具等待与多轮
+真实推理，单个模型 HTTP 流未被用作连续时长判据。
+
+这轮进行时 Smoke 迁移确认一个键盘焦点回归，选中普通历史后重画移除原按钮，焦点落到
+页面主体。现仅在原焦点按钮被移除且没有其他焦点承接时，将焦点移到所选会话输入框。
+含该修改的产物 `pi-unified-runtime-final-guf69A` 离线重建退出 0。构建前后 668 个生产输入
+SHA-256 相同，均为 `76b508fe4e4ec7b6f8cd11a38e4b7808d6a19d8db376cbf05aac87137a34ee14`。
+25/25 个变更渲染文件与源码一致，后端摘要仍为 `6da72a4bab4e642c80f2fb8a4f7e5af4c994d4467f41b60033935056ea2988da`。
+在最终 Windows 产物上另跑同一星驰长测，证据目录 `pi-parallel-live-OoSw2A/evidence`。
+
+### 正常沙箱全流程与冷恢复复跑
+
+2026-12-02 复跑 `node tests/unified-session-runtime-electron.cjs`（正常 sandbox、
+loopback 模型协议夹具，TEMP 世界 `pi-unified-runtime-4zxavx`），两阶段均退出 0：
+练习 40/40、恢复 11/11，合计 51/51；21 个模型夹具请求、598 个 SSE 事件；
+16/16 次侧栏切换一致；停止/重启/关闭、真实 native write+read、双父原生子代理、
+四组布局矩阵全部通过。两阶段进程清理 confirmed、residual=0。
+共 6 张截图：1320×820 与 700×600（dpr 1.5）明暗各两张、双父原生子代理一张、
+重启后历史与实时回合一张；逐张查看确认无横向溢出、菜单在视口内、长标题省略、
+草稿、子代理行与恢复后的历史/发送结果均正确。证据位于
+`pi-unified-runtime-4zxavx/evidence`。
+
+该轮之前的 `OcRwDu` 练习阶段为 40/40，恢复阶段停在 `production_app_ready` 60 秒
+超时（3/4）。核对结论：运行器为每个阶段重新分配随机端口，而 localStorage 按
+origin（含端口）隔离，重启阶段读不到上一阶段的已选会话和草稿；不是产品缺陷。
+使用同一 TEMP profile 与同一端口定向复现后，启动即恢复 `view=runtime`、选中目标
+会话、composer 可见且草稿存在。修复只改测试驱动：多阶段运行复用同一个空闲端口。
+失败证据保留在 `pi-unified-runtime-OcRwDu/evidence/recovery.json`。失败帧停留在
+Classic 时另见原生子代理面板的一次读取失败提示；该面板不在普通会话路径内，本轮
+未修改，未据此下产品结论。
+
+构建新鲜度：按 `xVjHhO` 的 668 个生产输入重算，
+`cf72a4e0a337b80f75b53f74a56e4886df0934dff6c66608b28bfa1884a59df7` 与
+`build-proof.json` 的 after 一致；本轮只改测试与文档，生产源未变，无需重建。
+
