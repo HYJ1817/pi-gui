@@ -884,3 +884,40 @@ login/logout 是唯一的共享凭据写面，已被 F1 守卫在 spawn 前拦�
 承担，不在本真实模型驱动的断言范围内，不以此轮作为替代证据。
 证据目录：`%TEMP%\pi-unified-runtime-8vgQyr\evidence`（exercise.json /
 recovery.json / 截图，含逐样本 per-session chunk 明细）。
+
+## PR CI 闭环（2026-12-03，`a6288b76` 全绿）
+
+推送 `b9933300` 后的 PR CI（core 组首次越过早前 native-subagent-ui 阻塞点）
+暴露两处真实缺陷，均已修复并随 `a6288b76` 验证：
+
+1. **Planner 审阅写入归属重查漏传 cwd（潜伏产品回归）**：`be951559` 把
+   `ownedByCurrentProject` 从自解析 cwd 改造为显式参数后，`writeAttemptReview`
+   的归属重查未跟着传 —— cwd 落 undefined 恒 false，同项目写审阅也一律
+   403。reviews.cjs C17-F35 共 28 条断言成片失败。**这不是测试夹具问题，
+   是统一运行时上线后人工审阅（工作流门控）完全写不进去的真实功能缺陷。**
+   修复 `a6288b76`（writeAttemptReview 接收并按路由入口的 cwd 重查）；同
+   commit 其余签名转换的调用点逐一核对无同类遗漏。reviews.cjs 修复后
+   133/133。
+2. **终端身份探测冷启动超预算（打包验收 flake，机制级产品可靠性）**：
+   `[kill]` 轨迹显示连续两次 spawn 抓取均 query_failed 约 2.5s（探针超时
+   被杀），杀门按设计 fail-closed，终端卡 closing。根因是探测成本大头在
+   PowerShell 自身冷启动（按机器缓存），干净 runner 上超 2.5s 抓取预算，
+   首次输出重试仍在同一冷窗口内。修复 `01680264`：server 与 Electron main
+   启动各发一次抛弃式预热（失败静默、每进程一次、不放宽任何判定）。
+   本地无法证明冷启动假设（本机缓存常热），CI 冷 runner 是唯一复现环境；
+   本轮 Electron build check 全绿与该假设一致，单次通过不构成根除证明，
+   失败形状与残余风险已登记于 terminal-p3 设计文档。
+
+**本地预冲刷**：CI 从未执行的 core 组尾部 72 个叶子（reviews.cjs 之后全部，
+含 mcp-scoped-runtime / session-runtime / runtime-* / message-edit 系列）
+本地按 CI 端口环境串行跑完：**72/72 通过（5.0 分钟）**，无更多潜伏回归。
+
+**最终 CI（`a6288b76`）：8/8 全绿** —— Validate complete test plan、
+Tests (core/ui/security/native/faults)、Electron build check、CI gate。
+这是本分支 canonical 全量证明首次完整执行（此前 core 组从未跑完）。
+
+**验收证据有效性复核**：两个修复均不触碰真实模型验收 46/46 的覆盖路径 ——
+预热只影响终端拆卸时序（验收不使用终端面板），Planner 修复只影响人工审阅
+**写入**（验收探针为只读作用域验证，双向均通过）。46/46 证据保持有效，
+无需重跑。dist-app 产物已按最终 HEAD 重打包（server.cjs 与 build 字节一致，
+修复在包内验证通过），供用户验收。
