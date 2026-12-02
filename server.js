@@ -2439,6 +2439,10 @@ server.on('error', async (err) => {
 
 worktrees.monitor();
 worktrees.validateCurrent().then(() => rpc.start(), () => { runtime.setCurrentCwd(null); rpc.start(); });
+/* Windows 终端拆卸的身份探测走 PowerShell；它的冷启动在干净 runner 上会
+ * 超过 2.5s 抓取预算（CI 实测连续两次超时、终端停在 closing）。启动时
+ * 预热一次探针路径，失败静默 —— 探测语义不变，只是让它来得及成功。 */
+try { require('./lib/process-identity.cjs').warmIdentityProbeCache(); } catch { /* 预热失败不影响任何判定 */ }
 /* 显式绑定回环地址。
  *
  * 不要依赖 Node 的默认行为，也不要写 '0.0.0.0' —— 这个服务能驱动 pi 执行
