@@ -546,3 +546,88 @@ Classic 时另见原生子代理面板的一次读取失败提示；该面板不
 `cf72a4e0a337b80f75b53f74a56e4886df0934dff6c66608b28bfa1884a59df7` 与
 `build-proof.json` 的 after 一致；本轮只改测试与文档，生产源未变，无需重建。
 
+## 10. PR #126 最终整改复核
+
+工作树位于 `fix/unified-session-runtime`，远端起点为
+`ad5be3e8874cefb33f31dd300ea59404a336b6d0`。
+[PR CI 46856314022](https://github.com/HYJ1817/pi-gui/actions/runs/46856314022)
+第 1 次运行以 PR 合成提交 `6a53477f339b3f8e7cfc7e95f746737049254a1e`
+执行，core、ui、faults 和 CI gate 均失败。下述改动在本地工作树。
+
+### 功能与调用链
+
+| 功能 | 普通会话入口与归属 | 验证范围与剩余问题 |
+| --- | --- | --- |
+| 新建、打开、关闭、停止、恢复、重启 | `public/session-selection.js` 捕获导航意图，`server/ordinary-sessions.js` 证明登记项目与文件，Registry 持有运行生命周期 | 定向生命周期及 Windows 协议夹具。应用重启按原生身份恢复，首次发送再接管 writer |
+| 历史、搜索、标题 | `runtimeStore`、历史 API 和 scoped 搜索使用 conversation、workspace、native ID。手动和 AI 标题服务各自回读目标 | 源码和已有定向测试。付费 AI 标题生成本轮未实测 |
+| 归档、删除 | 项目列表和其它项目展开列表复用现有菜单、登记项目 mutation API 和后台 writer 保护 | `session-scoped-mutations`。过期菜单响应不会刷新新项目，删除走回收站 |
+| 分叉、复制、历史编辑 | 原分支树发起 scoped branch，历史编辑事务仍走 Runtime edit API | 复制和首节点分叉在真实 Pi 上通过。源会话的 Pi 实例会在原 native ID 下重建。首节点无历史时沿用原生新 UUID 启动 |
+| 模型、思考、用量 | 新会话在 ready 之前调用目标 Pi 私有 RPC，历史恢复识别保存的分支偏好。侧栏与统计面板读所选 owner 的统计，切换清除旧投影 | 两个项目的实际选择和统计读回。自动模型故障转移仍依赖 Classic 的 `public/fallback.js` |
+| 附件、引用与预览 | `runtime-conversation` 捕获上传身份，`server/uploads.js` 校验 workspace；预览使用所选会话作用域 | 定向文件与附件套件。未发送的附件只保存在当前页面，冷启动草稿仅恢复文本 |
+| 浏览器、终端和开发进程 | `runtime-secondary`、Runtime 浏览器网关和 Electron scoped host，资源由 workspace 或 owner 持有 | 源码和既有隔离验证。完整打包长时交互矩阵待验证 |
+| 审批、MCP、Skill、扩展 | 普通 Runtime 审批事件带完整 owner。Skills 页面以所选登记项目为初始目标。Pi 按目标 cwd 加载能力 | MCP 管理页面仍调用 Classic 项目切换和 CLI 管理，扩展管理的项目级状态仍需复核 |
+| 原生子代理及续聊 | Registry 和原生任务 ledger 按父 conversation 及 task ID 定位 | 两个普通父会话并行子代理、仅取消目标已实测。子代理续聊待完整打包交互复跑 |
+| Planner、Git、Worktree | Planner 捕获 conversation，由 Registry 解析 project/workspace。Git、Files、Terminal 使用现有 secondary scope | 独立项目的查询、创建与误投拒绝。Planner 同根执行仍保留既有写入协调边界，跨项目执行和任务导航全矩阵待验证 |
+| 快捷键、菜单、重连与重启 | 快捷键、命令面板、侧栏、右键菜单共用正常入口。选择 token 拒绝过期切换，冷恢复依据 Registry 和 native 文件 | 16 次可信切换、四组菜单与布局。Registry 有单会话异常退出验证，完整应用重连和长期监听变化待验证 |
+
+### 分叉身份与兼容边界
+
+本机 Pi 的 `rpc-mode.js` 中 `clone` 委托给当前 leaf 的
+`fork(..., { position: "at" })`。`agent-session-runtime.js` 会替换执行
+该操作的 Pi session。分支已有对话时，`session-manager.js` 会落盘。
+Registry 锁住源归属，回读新 native ID、检查会话文件并确认原 writer 退役，
+再分别登记新历史和恢复原实例。发起时的导航意图允许成功时打开新分支，
+并让随后选择的会话保留焦点。
+
+已核对 T3 Code `ccc1feb15572c422fbdce26ba6077b91459cfd47` 的
+`packages/provider-pi/src/server/adapter.ts:2909`，跨 cwd 分支使用隔离
+Pi 连接，再核对衍生文件与连接释放。PI-Desktop 0.23.0 安装 sidecar
+字符偏移 `224051` 和 `355335` 分别展示显式 host session ID
+的扩展调用，以及按目标 ID 执行的 native fork。
+
+Classic 命令与历史展示兼容层继续服务旧入口、旧数据和显式切换旧工作区。
+它持有独立的 legacy owner 与 Stop 屏障。普通分叉专用路由验证完整 owner
+和命令形状，拒绝旧 owner、任意 RPC 和前端传入路径。Planner 历史沿用
+受控任务会话索引，按明确归属的项目读取。
+
+
+## 11. 独立复审闭环（WorkBuddy deepseek-v4.1-flash）
+
+两轮独立复审（功能 + 安全/故障注入，均为只读、离线、TEMP 夹具）之后的处置记录。
+复审原文保存在 T3 委派线程，不复述；此处只登记结论、修复位置与证据。
+
+### 已修复并回归
+
+| 编号 | 问题 | 修复位置 | 回归 |
+| --- | --- | --- | --- |
+| 功能 I1 / 安全 I-1 | 分叉收尾 `retire` 失败把 `live.branching` 永久钉死，租约不可释放 | `server/runtime-registry.js` `branch()`：retire 失败时释放标记后原样抛出 | `tests/ordinary-session-runtime.cjs` 第 23 条（故障注入：cleanup 失败后 close/restart 可完成清理、租约释放、同工作区可再开） |
+| 安全 I-2 | `unflushedBranch` 持久字段使整份 manifest 对旧版本非法 | 同文件：标记移出 manifest，改用 `branch-pending/<conversationId>` side-car；序列化时剥离，落盘身份后随 save 清理 | 同套件第 24 条（manifest 不含该键、side-car 形状受控、重载恢复内存标记、身份落盘后清除） |
+| 功能 I2 / I4 | Classic 视图下 Planner/技能/MCP 与「项目设置」入口按上一条普通会话定作用域；徽标与页面不同源 | `public/app.js`：进入 Classic 聊天才解除运行时归属（覆盖页保持作用域），同时复位 `conversationProjectPath`；三处入口统一经 `scopedRuntimeConversation()`（只认 `gitConversationScope`） | `tests/session-actions.cjs` 第 9-10 条（Classic 下 planner 不带 scoped header；runtime 覆盖页保持作用域；返回 Classic 再解除） |
+| 安全 I-3 | Planner 执行 ↔ 运行时会话的互斥从「任意存活」收窄到「路径包含」，同库 worktree 无协调 | `lib/git-common.js`（新增同步协调键探测，键未知按保守重叠）；`server/runtime-registry.js` 启动捕获 `gitCommon`，`inUseOverlapping` 增加同库判定 | `tests/runtime-registry.cjs` 第 56-59 条（同库 worktree 重叠、非 Git 不重叠、未知键保守、关闭解除）；`tests/native-subagent-coordination.cjs` 静态断言同步更新 |
+| 安全 N-1 | 只读任务历史页把路径当项目名 | `server/planner/index.js` + `server.js`：scoped 历史携带登记项目名 | `tests/planner.cjs` 124/124 |
+| 安全 N-2 | 「思考档位下次启动生效」文案与行为不符 | `public/project-config.js`：改为「仅首次启动套用，之后以会话内记录为准」 | ux-state 15/15 |
+| 安全 I-4 | branch/unflushed 无离线回归 | 见上两条新回归 | 同上 |
+| 功能 I3 | `tests/ux-state.cjs` 红 | 夹具补齐 `open-session` 的 requestId 形态与 project 查询串 | ux-state 15/15 |
+
+### 分叉真实 Pi 证据（补充 I-5）
+
+`%TEMP%\pi-unified-runtime-8bbrK6\evidence\exercise.json`：44 条检查中含 4 条
+克隆/分叉断言（克隆 native 独立、源与克隆 owner 独立且对端继续流式、首节点分叉
+在落盘前已有独立 native、首条 prompt 保持 native 身份且排除所选旧轮），均已在真实
+Pi 上执行。同轮 43/44，失败点在之后的 `native-image-attachment`（condition_timeout），
+与分叉无关。完整打包矩阵仍以最终验收为准。
+
+### 回滚说明更新
+
+`unflushedBranch` 不再进入 manifest（序列化剥离 + side-car）。回退到本 PR 之前的
+版本不需要清理或迁移 `conversations.json`；残留的 `branch-pending/` 目录被旧版本
+自然忽略。原生 JSONL、用户项目文件与回收站内容不受影响。
+
+### 复审保留的待验证/残余项
+
+- MCP/Skills workspace scope（`mcp-market.js`/`mcp-settings.js`/`server/skills.js`）在第二轮
+  复审范围之外，最终冻结后需要独立复审复核。
+- 真实 Pi 上 clone/fork 的时机只有上游源码阅读与 driver 断言；完整矩阵见最终验收。
+- 跨项目/跨 worktree 并发写入的真实故障注入未做（协调键语义已离线回归）。
+- 自动模型故障转移仍绑定 Classic（`public/fallback.js`），普通会话暂无逐会话 failover ——
+  属本次登记的残余 Classic 依赖，见 §10 功能矩阵。
