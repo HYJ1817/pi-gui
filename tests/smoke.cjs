@@ -5565,16 +5565,21 @@ staticCheck();
       return rows.length === 4 || `展开了 ${rows.length} 行`;
     });
 
-    /* 4) 点「打开会话」：只传 plan/task/attempt，不传任何路径 */
+    /* 4) 点「打开会话」：只传 plan/task/attempt，不传任何路径。
+     * 直接 await 按钮的 onclick（planner 把 doOpenSession 的 promise 原样返回）——
+     * 固定 90ms 等待在繁忙 CI 上既脆弱又掩盖「走错了 preview 分支」的回归。 */
     {
       openSessionCalls.length = 0;
       stubOpenSession = { ok: true, id: 'bbbbbbbbbbbbbbbb', title: '修复 bridgeRun stale response', sessionId: 'sess-a', taskId: 'linked', attempt: 1 };
       const it = taskEl('linked');
-      [...it.querySelectorAll('button')].find((b) => b.textContent === '打开会话').onclick();
-      await new Promise((r) => setTimeout(r, 90));
+      await [...it.querySelectorAll('button')].find((b) => b.textContent === '打开会话').onclick();
       const hit = openSessionCalls[0];
       check('P7. 点「打开会话」调 open-session，且 URL 里没有任何路径 / 会话 id', () =>
         Boolean(hit && /\/tasks\/linked\/open-session/.test(hit.url) && !/jsonl|\.\.|%3A|sess-/.test(hit.url)) || JSON.stringify(openSessionCalls.map((c) => c.url)));
+      /* preview=1 走的是只读历史路径（不收起弹层是设计行为）——URL 断言不含它，
+       * 收起断言就可能在「会话作用域被意外捕获」时给出误导性失败。分开钉死。 */
+      check('P7. 打开走的是切换路径而非 preview（归属作用域确已解除）', () =>
+        Boolean(hit && !/[?&]preview=1/.test(hit.url)) || (hit ? hit.url : '没有请求'));
       check('P7. 打开成功后收起弹层（要能看到对话区）', () => $('workSurface').childElementCount === 0 || '弹层还开着');
     }
 
