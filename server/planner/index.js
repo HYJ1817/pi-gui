@@ -283,7 +283,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
    *
    * @returns {{status:number, body:object}} 直接可 json() 的结果
    */
-  function writeAttemptReview(planId, taskId, attemptNo, body) {
+  function writeAttemptReview(planId, taskId, attemptNo, body, cwd) {
     /* 输入校验。全部稳定返回 —— 不让任何一种坏输入走到 500。 */
     if (typeof planId !== 'string' || !planId) {
       return { status: 400, body: { ok: false, error: '缺少 planId' } };
@@ -327,7 +327,11 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     const fresh = store.load(planId);
     const plan = fresh ? fresh.plan : null;
     if (!plan) return { status: 404, body: { ok: false, error: '找不到这个计划' } };
-    if (!ownedByCurrentProject(plan)) {
+    /* 归属重查必须用**进入这次请求时**解析出的 cwd（scope 优先），与路由入口
+     * 的初次检查同一把尺。be951559 把归属判定改造成显式 cwd 参数后漏传了这里，
+     * cwd 落 undefined → ownedByCurrentProject 恒 false → 所有审阅写入一律 403，
+     * 同项目也写不进（PR CI reviews.cjs 的 C17-F35 成片失败暴露了它）。 */
+    if (!ownedByCurrentProject(plan, cwd)) {
       return { status: 403, body: { ok: false, error: '这个计划属于另一个项目，切回那个项目才能操作' } };
     }
 
@@ -810,7 +814,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         } catch {
           return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
         }
-        const r = writeAttemptReview(plan.id, parts[2], Number(parts[4]), body);
+        const r = writeAttemptReview(plan.id, parts[2], Number(parts[4]), body, cwd);
         return json(res, r.status, r.body);
       }
 
