@@ -25,7 +25,7 @@ import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
-import { sendCommand, runtimeSessionAction, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover } from './api.js';
+import { sendCommand, runtimeSessionAction, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover, fetchProjectConfig } from './api.js';
 import { installRendererLogging, logRendererEvent } from './log-client.js';
 import { configureRuntimeSessions } from './runtime-sessions.js';
 import { acknowledgeRuntimeExecutionReplay, markClassicExecutionDisconnected, observeClassicExecution,
@@ -124,6 +124,7 @@ import { setGitConversationScope, gitConversationScope } from './api.js';
 import { setRuntimeFocusHandler } from './runtime-nav.js';
 import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction } from './runtime-resources.js';
 import { createRuntimeModels } from './runtime-models.js';
+import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
@@ -185,8 +186,21 @@ setSessionsSlot(renderSidebarSessions);
 /* 侧栏和所有新建入口使用同一个会话选择。后端 focus 只同步
  * Browser/attention 等资源，不决定中央视图，也不启动或停止会话。 */
 const runtimeModels = createRuntimeModels({ onChange: conversationId => { if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw(); } });
+/* P1 自动备用：逐会话故障转移协调器。与 Classic fallback.js 同源的安全重试
+ * 条件，但身份判据是 runtime owner 全键 —— A 的切换与 B 的生成互不取消。 */
+const runtimeFallback = createRuntimeFallback({
+  store: runtimeStore,
+  subscribe: onRuntimeChange,
+  action: runtimeSessionAction,
+  models: runtimeModels,
+  config: scope => fetchProjectConfig({ kind: 'runtime', scope }),
+  notify: (text, kind) => toast(text, kind || 'info'),
+  onStatusChange: conversationId => {
+    if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw();
+  },
+});
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
-  hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation });
+  hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
 function syncClassicSubagentTasks() {
