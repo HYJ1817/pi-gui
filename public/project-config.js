@@ -27,7 +27,9 @@ import { createIcon } from './ui/icons.js';
  * 生效值只有 pi 的 get_state 说了算（不支持的档位会被 pi 自己夹到邻近档位）。
  * 这里只拿它做对比展示，绝不缓存成另一份状态。 */
 import { S, ownsWorkspace } from './state.js';
-import { fetchProjectConfig, saveProjectConfig } from './api.js';
+import { fetchProjectConfig, saveProjectConfig, gitConversationScope } from './api.js';
+import { runtimeStore } from './runtime-state.js';
+import { projectDisplayName } from './util.js';
 import { openModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { setModel } from './rpc.js';
@@ -109,6 +111,32 @@ export async function applyProjectPreferences(preloaded = null) {
 
 /* ---------- 设置界面 ---------- */
 
+const sameOwner = (a, b) => a === b || Boolean(a && b
+  && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]));
+
+function settingsTarget() {
+  const conversationId = gitConversationScope();
+  if (conversationId) {
+    const record = runtimeStore.get(conversationId), workspace = record?.item?.workspace;
+    if (!workspace?.cwd || !workspace.workspaceId || !workspace.workspaceEpoch) return null;
+    const label = projectDisplayName(workspace.cwd) || '所选项目';
+    return { kind: 'runtime', cwd: workspace.cwd, label, scope: { conversationId, workspaceId: workspace.workspaceId,
+      workspaceEpoch: workspace.workspaceEpoch, owner: record.owner ? { ...record.owner } : null } };
+  }
+  return S.hasProject && S.cwd ? { kind: 'classic', cwd: S.cwd, generation: S.workspaceGeneration,
+    owner: S.legacyOwner ? { ...S.legacyOwner } : null } : null;
+}
+
+/** Navigation intent, not the Classic bridge's retained cwd, selects settings. */
+export function hasProjectSettingsTarget() { return Boolean(settingsTarget()); }
+
+function targetCurrent(target) {
+  if (target.kind === 'classic') return ownsWorkspace(target.generation) && S.cwd === target.cwd && sameOwner(target.owner, S.legacyOwner);
+  const record = runtimeStore.get(target.scope.conversationId), workspace = record?.item?.workspace;
+  return workspace?.cwd === target.cwd && workspace.workspaceId === target.scope.workspaceId
+    && workspace.workspaceEpoch === target.scope.workspaceEpoch && sameOwner(target.scope.owner, record.owner);
+}
+
 function field(label, hint) {
   const box = document.createElement('div');
   box.className = 'field';
@@ -132,26 +160,32 @@ function note(text, kind = '') {
 }
 
 export async function openProjectSettings() {
-  if (!S.hasProject) {
-    toast('还没有选择项目：先在左侧「添加文件夹」选一个目录。', 'info');
+  const target = settingsTarget();
+  if (!target) {
+    toast('还没有选择项目：先在左侧选择项目会话，或添加文件夹。', 'info');
     return;
   }
 
-  const generation = S.workspaceGeneration;
-  const j = await loadProjectConfig(generation);
-  if (!ownsWorkspace(generation)) return;
-  if (!j || !j.hasProject || !j.config) {
-    openModal((card, close) => {
-      const title = document.createElement('h3');
-      title.textContent = '项目设置';
-      const error = note('读取项目配置失败。请检查项目目录是否仍可访问。', 'warn');
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'btn primary';
-      retry.textContent = '重试';
-      retry.onclick = () => { close(); openProjectSettings(); };
-      card.append(title, error, retry);
-    });
+  // Own the loading dialog before awaiting HTTP, so a late read cannot replace
+  // a newer modal. The target stays B when navigation moves to C meanwhile.
+  let active = true, card, close;
+  openModal((node, dismiss) => {
+    card = node; close = dismiss;
+    const title = document.createElement('h3'); title.textContent = '项目设置';
+    const loading = note('正在读取项目配置…'); loading.setAttribute('role', 'status');
+    card.append(title, loading);
+  }, () => { active = false; });
+  const j = await fetchProjectConfig(target);
+  if (!active) return;
+  card.replaceChildren();
+  if (!targetCurrent(target) || !j || j.ok === false || !j.hasProject || !j.config) {
+    const title = document.createElement('h3'); title.textContent = '项目设置';
+    const error = note('读取项目配置失败或设置已失效。请重新打开项目设置。', 'warn');
+    error.setAttribute('role', 'alert');
+    const retry = document.createElement('button');
+    retry.type = 'button'; retry.className = 'btn primary'; retry.textContent = '重试';
+    retry.onclick = () => { close(); openProjectSettings(); };
+    card.append(title, error, retry);
     return;
   }
 
@@ -191,9 +225,9 @@ export async function openProjectSettings() {
 
     const desc = document.createElement('div');
     desc.className = 'modal-desc';
-    desc.textContent =
-      '这些偏好只对当前项目生效，保存在项目内的 .pi-gui/config.json，切换项目时会自动恢复。' +
-      '不会保存任何密钥（API Key、访问令牌都不会写进去）。';
+    desc.textContent = target.kind === 'runtime'
+      ? `正在编辑「${target.label}」的项目配置，保存在项目内的 .pi-gui/config.json。普通会话的指令与思考档位在该会话下次启动或重启时生效；模型偏好已保存，现有会话仍使用当前模型。不会保存任何密钥。`
+      : '这些偏好只对当前项目生效，保存在项目内的 .pi-gui/config.json，切换项目时会自动恢复。不会保存任何密钥（API Key、访问令牌都不会写进去）。';
     card.appendChild(desc);
 
     // 配置读不出来的原因（非法 JSON、版本不认识、权限…）—— 用户必须看到，
@@ -207,7 +241,9 @@ export async function openProjectSettings() {
      * 两个来源不同、可能不一致，摊开写清楚比只显示一个更诚实：
      *   已保存 = 这个项目希望用的（本文件）
      *   生效中 = pi 现在真的在用的（get_state 回读） */
-    const cur = S.state || {};
+    // The Classic Pi state is unrelated to a selected ordinary conversation;
+    // never project its model/thinking values into another project's settings.
+    const cur = target.kind === 'runtime' ? {} : (S.state || {});
     const effModel = cur.model ? `${cur.model.provider || '?'}/${cur.model.id || cur.model.name || '?'}` : '';
     const effThink = cur.thinkingLevel || '';
     const bits = [];
@@ -216,7 +252,9 @@ export async function openProjectSettings() {
     if (bits.length) card.appendChild(note(bits.join('　·　'), 'dim'));
 
     /* ---- 默认模型 ---- */
-    const fModel = field('默认模型', '切换到这个项目时自动使用。模型失效时会沿用当前模型并提示一次，不会让项目打不开。');
+    const fModel = field('默认模型', target.kind === 'runtime'
+      ? '此偏好会保存到项目配置，但普通会话目前不会自动套用；现有会话模型保持不变，请在输入区选择模型。'
+      : '切换到这个项目时自动使用。模型失效时会沿用当前模型并提示一次，不会让项目打不开。');
     const selModel = document.createElement('select');
     /* 按 choices 的顺序渲染，`group` 相同的连续项收进同一个 <optgroup>。
      * 关键：option 的 value 是它在 choices 里的**下标**，而这里也是顺序渲染的，
@@ -401,12 +439,19 @@ export async function openProjectSettings() {
         commands,
       };
 
+      if (!targetCurrent(target)) {
+        toast('项目会话已变化，设置未保存。请重新打开项目设置。', 'warn');
+        return;
+      }
       btnSave.disabled = true;
       btnSave.textContent = '保存中…';
-      const r = await saveProjectConfig(payload);
+      const r = await saveProjectConfig(payload, target);
       btnSave.disabled = false;
       btnSave.textContent = '保存';
-      if (!ownsWorkspace(generation)) return;
+      if (!targetCurrent(target)) {
+        toast('项目会话已变化；请重新打开项目设置确认保存状态。', 'warn');
+        return;
+      }
 
       if (!r || r.ok !== true) {
         // 保存失败就把弹层留着，用户的输入不能丢
@@ -416,8 +461,14 @@ export async function openProjectSettings() {
 
       close();
       for (const w of r.warnings || []) toast(w, 'warn');
-      // 模型不需要重启 pi，保存完立刻落下去；thinking / 指令由后端重启生效
-      await applyProjectPreferences(await loadProjectConfig());
+      if (target.kind === 'runtime') {
+        toast(r.applyOnNextStart
+          ? '项目设置已保存；指令与思考档位将在此会话下次启动或重启时生效。模型偏好已保存，但现有会话不会自动切换模型。'
+          : '项目设置已保存；现有会话的模型不会自动切换。', 'info');
+        return;
+      }
+      // Classic retains the existing model-RPC and launch-restart behavior.
+      await applyProjectPreferences(await fetchProjectConfig(target));
       if (r.restartRequired) toast('pi 正在按新配置重启…', 'info');
       else toast('项目设置已保存', 'info');
     };

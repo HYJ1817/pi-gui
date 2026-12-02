@@ -579,8 +579,8 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
 
 export const forkFrom = (entryId) => sendCommand({ type: 'fork', entryId });
 
-export async function exportHtml() {
-  const result = await downloadSessionHtml();
+export async function exportHtml(owner = null) {
+  const result = await downloadSessionHtml(owner);
   toast(result.ok ? '会话 HTML 已下载' : result.error || '导出失败', result.ok ? 'info' : 'error');
   return result;
 }

@@ -53,6 +53,38 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json } from './http-utils.js';
 import { sessionMessageBody } from './pi-compat.js';
+import { nativeHistoryLines } from './session-history.js';
+
+/** Resolve both ordinary-project and managed-worktree Runtime targets.
+ * The two workspace systems have distinct project IDs and may fail independently
+ * (for example, listing worktrees for a non-Git project). Keep this composition
+ * injectable so the server and integration tests exercise the same path. */
+export function createRuntimeSearchCandidates({ worktrees, ordinarySessions, getOrdinarySessions = null, getRegistry = () => null } = {}) {
+  return async cwd => {
+    let registry = null, ordinary = ordinarySessions;
+    try { registry = getRegistry(); } catch { return []; }
+    try { if (typeof getOrdinarySessions === 'function') ordinary = getOrdinarySessions(); } catch { ordinary = null; }
+    if (typeof registry?.searchTargets !== 'function') return [];
+    const targets = [], seen = new Set();
+    const append = projectId => {
+      if (typeof projectId !== 'string' || !projectId) return;
+      try {
+        for (const target of registry.searchTargets(projectId) || []) {
+          const id = target?.locator?.conversationId;
+          if (typeof id !== 'string' || !id || seen.has(id)) continue;
+          seen.add(id);
+          targets.push(target);
+        }
+      } catch { /* An unavailable workspace source must not suppress the other one. */ }
+    };
+    try { append((await ordinary?.workspaceFor(cwd))?.projectId); } catch { /* Not an ordinary registered project. */ }
+    try {
+      const project = worktrees?.projectFor(cwd) || cwd;
+      append((await worktrees?.list({ project }))?.projectId);
+    } catch { /* Non-Git ordinary projects still retain their independent candidates. */ }
+    return targets;
+  };
+}
 
 /* 上限。存在的意义是**兜底**，不是「防恶意」—— 服务只监听回环，
  * 真正要防的是「一个异常的大会话把一次搜索拖死」。
@@ -164,7 +196,20 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     const r = verified || P.readCapped(file, maxBytes);
     if (!r) return null;
 
-    const lines = r.text.split('\n');
+    let lines = r.text.split('\n');
+    if (r.truncated) {
+      // A prefix cannot prove the persisted leaf: unread appends may select a
+      // sibling of every message in it. Keep independently resolved titles only.
+      lines = [];
+    } else {
+      let header;
+      try { header = JSON.parse(lines[0]); } catch { /* unavailable below */ }
+      if (header?.type !== 'session') lines = null;
+      else if (header.version === 2 || header.version === 3) lines = nativeHistoryLines(r.text, false);
+      // V1/legacy files remain linear; v2/v3 must never use append order.
+    }
+    // Preserve the read cost even when corrupt structure makes indexing unsafe.
+    if (!lines) return { entries: [], unavailable: true, truncated: r.truncated, size: r.size };
     const entries = [];
     let userCount = 0;
 
@@ -238,6 +283,10 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     }
   }
 
+  function physicalFileKey(file) {
+    try { return P.normCwd(fs.realpathSync(file)); } catch { return null; }
+  }
+
   /** 在某段文本里找出关键词的全部位置（区分大小写？不 —— `i` 标志，且保留原串下标）。 */
   function hits(text, re) {
     const out = [];
@@ -265,7 +314,9 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
    * @param {string} q      关键词（会被 trim / 截断）
    * @param {string} scope  active | archived | all
    */
-  async function search(q, scope = 'active') {
+  async function search(q, scope = 'active', project = null) {
+    const getCwd = () => project === null ? runtime.getCurrentCwd() : P.registeredSessionProject?.(project);
+    const requested = getCwd();
     const raw = String(q == null ? '' : q).trim();
     const query = raw.slice(0, L.maxQuery);
     const sc = scope === 'archived' || scope === 'all' ? scope : 'active';
@@ -274,23 +325,38 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       ok: true,
       query,
       scope: sc,
-      hasProject: Boolean(runtime.getCurrentCwd()),
+      hasProject: Boolean(requested),
       results: [],
       scanned: { sessions: 0, bytes: 0, skipped: 0, truncated: false },
     };
     // 空 / 过短关键词：**一次磁盘都不碰**
     if (query.length < L.minQuery) return { ...empty, tooShort: true };
 
-    const { cwd, items, skipped: unreadable } = P.ownedSessions();
+    if (project !== null && !requested) return { ...empty, ok: false, code: 'unknown_project' };
+    const { cwd, items, skipped: unreadable } = P.ownedSessions(requested);
     if (!cwd) return { ...empty, hasProject: false };
-    const candidates = readRuntimeCandidate && sc !== 'archived' ? await runtimeCandidates(cwd) : [];
-    const sameContext = () => P.normCwd(runtime.getCurrentCwd()) === P.normCwd(cwd);
+    const candidates = readRuntimeCandidate ? await runtimeCandidates(cwd) : [];
+    const sameContext = () => P.normCwd(getCwd()) === P.normCwd(cwd);
     if (!sameContext()) return { ...empty, ok: false, code: 'stale_workspace' };
-    const parallel = Array.isArray(candidates) ? candidates.map(target => ({
-      id: 'runtime-' + target.locator.conversationId, sessionId: target.sessionId, title: target.title,
-      file: target.sessionLocator, locator: target.locator, target,
-      createdAt: target.createdAt, updatedAt: statOf(target.sessionLocator).mtimeMs, archived: false,
-    })) : [];
+    const nativeByFile = new Map(items.map(item => [physicalFileKey(item.file), item]).filter(([key]) => key));
+    const titleTargets = new Map(), parallel = [];
+    for (const target of Array.isArray(candidates) ? candidates : []) {
+      if (!target?.sessionId || target.locator?.nativeSessionId !== target.sessionId) continue;
+      const physicalFile = physicalFileKey(target.sessionLocator);
+      const native = physicalFile ? nativeByFile.get(physicalFile) : null;
+      if (native && native.sessionId === target.sessionId && P.normCwd(native.cwd) === P.normCwd(target.cwd)) {
+        // Ordinary registration changes the title scope, not the scanner's
+        // archive/project/file/navigation authority. UUID alone is not identity.
+        // Multiple scopes for one file cannot establish one authoritative title.
+        titleTargets.set(native.id, titleTargets.has(native.id) ? null : target);
+        continue;
+      }
+      if (sc !== 'archived') parallel.push({
+        id: 'runtime-' + target.locator.conversationId, sessionId: target.sessionId, title: target.title,
+        file: target.sessionLocator, locator: target.locator, target,
+        createdAt: target.createdAt, updatedAt: statOf(target.sessionLocator).mtimeMs, archived: false,
+      });
+    }
     const want = [...(sc === 'all' ? items : items.filter((s) => (sc === 'archived' ? s.archived : !s.archived))), ...parallel];
     /* 最近更新的先看 —— 这样命中上限先被「用户更可能想找的」占掉；
      * 最终排序用的也是这个顺序。 */
@@ -340,12 +406,27 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       }
       bytes += Math.min(rec.size, L.maxSessionBytes);
       if (rec.truncated) truncated = true;
+      if (rec.unavailable) {
+        skipped++;
+        continue;
+      }
 
+      let title = s.title;
+      const titleTarget = titleTargets.get(s.id);
+      if (titleTarget) {
+        try {
+          // Reuse the same-fd native identity/cwd proof, but request no body:
+          // scanner parsing/cache and its one body-read budget stay unchanged.
+          // Prove only processed candidates, after root/branch/budget checks.
+          const proof = await readRuntimeCandidate(titleTarget, 0);
+          if (proof?.ok && typeof titleTarget.title === 'string' && titleTarget.title) title = titleTarget.title;
+        } catch { /* Rejected metadata cannot revoke the scanner's independent authority. */ }
+      }
       const matches = [];
-      /* 标题命中优先。标题来自 sessions.js 的 summarize —— **用户改过名就是那个名字，
-       * 否则是第一条用户消息**。规则只留那一处，这里不重算（重算就有两个真相）。 */
-      if (s.title && hits(s.title, re).length) {
-        matches.push({ type: 'title', index: 0, userIndex: 0, messageId: null, timestamp: s.lastMessageAt || null, snippet: s.title });
+      /* 标题命中优先。沿用 scanner 或受信 Registry 经标题服务裁决的显示标题，
+       * 不在搜索里重算标题优先级，也不把 Registry locator 当作原生读取权限。 */
+      if (title && hits(title, re).length) {
+        matches.push({ type: 'title', index: 0, userIndex: rec.truncated ? null : 0, messageId: null, timestamp: s.lastMessageAt || null, snippet: title });
       }
       for (let ei = 0; ei < rec.entries.length; ei++) {
         if (matches.length >= L.maxMatchesPerSession) break;
@@ -367,7 +448,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
         /* id = 我们那个稳定 ID，前端**只用它**去切会话（不传路径）。 */
         id: s.id,
         sessionId: s.sessionId,
-        title: s.title,
+        title,
         archived: Boolean(s.archived),
         createdAt: s.createdAt,
         updatedAt: s.updatedAt,
@@ -403,7 +484,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'Method not allowed' });
     const q = url.searchParams.get('q') || '';
     const scope = url.searchParams.get('scope') || 'active';
-    return search(q, scope)
+    return search(q, scope, url.searchParams.get('project'))
       .then((r) => json(res, 200, r))
       .catch(() =>
         // 搜索失败不回 500：前端只需要「失败了」，不需要分辨状态码

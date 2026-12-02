@@ -25,9 +25,9 @@ import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
-import { sendCommand, runtimeSessionAction, setRequestFailureReporter, switchSession, fetchRuntimeSessions, messageEditStatus, messageEditRecover } from './api.js';
+import { sendCommand, runtimeSessionAction, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover } from './api.js';
 import { installRendererLogging, logRendererEvent } from './log-client.js';
-import { configureRuntimeSessions, observeRuntimeEvent } from './runtime-sessions.js';
+import { configureRuntimeSessions } from './runtime-sessions.js';
 import { acknowledgeRuntimeExecutionReplay, markClassicExecutionDisconnected, observeClassicExecution,
   retireClassicExecution, runtimeExecutionCursor } from './execution-timeline-state.js';
 import { resetClassicExecutionView, scheduleClassicExecutionView } from './classic-execution-view.js';
@@ -55,7 +55,6 @@ import {
   exportHtml,
   forkFrom,
   newSession,
-  afterSessionSwitch,
   setNewSessionNavigator,
   onResponse,
   onStopState,
@@ -93,20 +92,20 @@ import {
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
 import { handleFiles, renderAttachments } from './attachments.js';
-import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction } from './projects.js';
-import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi } from './providers.js';
-import { applyProjectPreferences, openProjectSettings } from './project-config.js';
+import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
+import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
+import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
 import { openExtensions } from './extensions/page.js';
 import { loadSkillsBadge, openSkillsSettings } from './skills/page.js';
 import { openMcpSettings } from './mcp-settings.js';
 import { resetDrift } from './schema-drift.js';
 import { loadPlannerBadge, openPlanner, setTaskSessionViewer } from './planner.js';
-import { mountSessionPlans } from './session-plans.js';
-import { renderSidebarSessions, refreshSidebarSessions, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler } from './sessions.js';
-import { sessionDisplayTitle } from './session-title.js';
-import { handleSessionTitleEvent, loadSessionTitleSettings } from './session-titles.js';
+import { clearSessionPlans, mountSessionPlans, refreshSessionPlans } from './session-plans.js';
+import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession } from './sessions.js';
+import { handleSessionTitleEvent, loadSessionTitleSettings, renameSessionTitle } from './session-titles.js';
 import { createSessionNavigation } from './session-navigation.js';
+import { createSessionFocus, createSessionSelection } from './session-selection.js';
 import { initSidebarSearch, openSessionSearch as openSessionSearchEntry, toggleSessionSearch, closeSessionSearch } from './sidebar-search.js';
 import { initConversationNav } from './conversation-nav.js';
 import { createScrollButton } from './scroll-button.js';
@@ -122,8 +121,8 @@ import { openSubagentConversation, observeSubagentConversation } from './subagen
 import { nativeSubagentStore } from './subagent-model.js';
 import { createRuntimeSecondary } from './runtime-secondary.js';
 import { setGitConversationScope, gitConversationScope } from './api.js';
-import { setRuntimeFocusHandler, createParallelConversation, focusRuntimeById } from './runtime-nav.js';
-import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
+import { setRuntimeFocusHandler } from './runtime-nav.js';
+import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction } from './runtime-resources.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews } from './runtime-state.js';
@@ -183,11 +182,11 @@ setForkHandler(forkFrom);
  * projects.js 不 import sessions.js，由这里把渲染函数递进去。 */
 setSessionsSlot(renderSidebarSessions);
 
-/* P32.4-B：侧栏点一条并行会话 → 中央切到它。
- * focus 本身由 runtime-nav 发（带 captured owner），这里只负责把中央视图换过去；
- * 切回经典会话/项目时由 showChat() 换回来。 */
+/* 侧栏和所有新建入口使用同一个会话选择。后端 focus 只同步
+ * Browser/attention 等资源，不决定中央视图，也不启动或停止会话。 */
 const runtimeModels = createRuntimeModels({ onChange: conversationId => { if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw(); } });
-const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle, openBrowser: () => runtimeSecondary.openBrowser(), openProcesses: () => runtimeSecondary.openProcesses(), openSessionChanges:openSessionChangesPanel, subagentOpener: openSubagentConversation });
+const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
+  hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
 function syncClassicSubagentTasks() {
@@ -211,96 +210,139 @@ configureFeedbackContext(() => {
 });
 onRuntimeChange(refreshFeedbackContext);
 const conversationScopeActive = () => Boolean(gitConversationScope());
-const focusRuntimeConversation = conversationId => {
-  /* Bind scope before synchronous draw: historical attachment handlers capture
-   * this exact owner, not the previously focused conversation. The backend
-   * still resolves the workspace root from the registry, never this UI. */
-  setGitConversationScope(conversationId);
-  runtimeConversation.show(conversationId);
-  showRuntimeConversation();
-  runtimeSecondary.focus(conversationId);
-  void refreshGitNow();
-};
-setRuntimeFocusHandler(conversationId => {
-  focusRuntimeConversation(conversationId);
-  const item = runtimeStore.get(conversationId)?.item;
-  if (!item?.owner && item?.nativeSessionId) void runtimeConversation.openHistory({
-    conversationId, projectId: item.workspace.projectId, workspaceId: item.workspace.workspaceId,
-    workspaceEpoch: item.workspace.workspaceEpoch, nativeSessionId: item.nativeSessionId,
-  });
+const sessionSelectionKey = 'pi-gui.selected-conversation.v1';
+const syncRuntimeFocus = createSessionFocus({
+  focus: owner => runtimeSessionAction({ action: 'focus', owner }),
+  blur: owner => runtimeSessionAction({ action: 'blur', owner }),
 });
+function syncSelectedFocus() {
+  const showingRuntime = workspaceView() === 'runtime';
+  const record = showingRuntime ? runtimeStore.get(sessionSelection.selected) : null;
+  const owner = record?.owner;
+  syncRuntimeFocus(owner?.sessionId ? owner : null);
+  if (showingRuntime) {
+    // Planner queries and task navigation are bound to the Classic project.
+    const item = record?.item;
+    const sessionId = !S.switching && S.hasProject && samePath(item?.workspace?.cwd, S.cwd)
+      ? item.nativeSessionId : null;
+    void refreshSessionPlans(sessionId);
+  }
+}
+
+function runtimeLocator(item) {
+  if (!item?.nativeSessionId) return null;
+  const { projectId, workspaceId, workspaceEpoch } = item.workspace;
+  return { conversationId: item.conversationId, projectId, workspaceId, workspaceEpoch, nativeSessionId: item.nativeSessionId };
+}
+
+const sessionSelection = createSessionSelection({
+  lookup: id => runtimeStore.get(id),
+  register: args => launchRuntimeSession({ action: 'open-session', args }),
+  failed: result => toast(runtimeActionNotice(result) || result?.error || '会话未能打开，请重试。', 'warn'),
+  present(target) {
+    if (!target) {
+      setSelectedSession(null);
+      showChat({ focusComposer: true });
+      return;
+    }
+    const item = runtimeStore.get(target.id)?.item;
+    if (!item) return;
+    const focusedSession = document.activeElement?.closest('.pj-sess-primary');
+    if (item.kind === 'project') {
+      try { localStorage.setItem(sessionSelectionKey, target.id); } catch { /* preference only */ }
+    }
+    const changed = gitConversationScope() !== target.id;
+    setGitConversationScope(target.id);
+    if (workspaceView() !== 'runtime') showRuntimeConversation();
+    const project = projectForConversation(item);
+    setConversationProject(project);
+    setSelectedSession(target.id);
+    runtimeConversation.show(target.id);
+    expandConversationProject(project?.path || item.workspace?.cwd);
+    if (focusedSession && !focusedSession.isConnected && document.activeElement === document.body) {
+      runtimeViewElement().querySelector('.rtc-composer textarea:enabled')?.focus({ preventScroll: true });
+    }
+    const locator = runtimeLocator(item);
+    if (locator && Number.isInteger(target.userIndex)) void runtimeConversation.openHistory(locator, { userIndex: target.userIndex });
+    if (changed) {
+      runtimeSecondary?.focus(target.id);
+      void refreshGitNow();
+    }
+    syncSelectedFocus();
+  },
+});
+onRuntimeChange(syncSelectedFocus);
+setRuntimeFocusHandler(id => sessionSelection.select(id));
 setRuntimeHistoryHandler((locator, match) => {
-  const item = runtimeStore.get(locator.conversationId)?.item;
-  if (item?.nativeSessionId !== locator.nativeSessionId || item.workspace?.projectId !== locator.projectId
-    || item.workspace?.workspaceId !== locator.workspaceId || item.workspace?.workspaceEpoch !== locator.workspaceEpoch) {
-    toast('会话历史身份已变化，请重新搜索。', 'warn'); return;
+  const current = runtimeLocator(runtimeStore.get(locator.conversationId)?.item);
+  if (!current || Object.keys(current).some(key => current[key] !== locator[key])) {
+    toast('会话历史身份已变化，请重新搜索。', 'warn');
+    return;
   }
-  // Search navigation reads the proven native record without starting an Agent.
-  // A live conversation's existing focus remains separate from read-only intent.
-  focusRuntimeConversation(locator.conversationId);
-  if (item.owner && item.lifecycle === 'ready' && item.owner.sessionId) {
-    void runtimeSessionAction({ action: 'focus', owner: { ...item.owner } }).catch(() => {});
-  }
-  void runtimeConversation.openHistory(locator, match);
+  sessionSelection.select(locator.conversationId, match?.userIndex);
 });
 
-/* 中央离开并行会话（回到经典 chat / 工作区）时，Changes 也要跟着离开那个会话的作用域。 */
 document.addEventListener('pi-gui:workspace-view', event => {
-  if (event.detail?.view === 'runtime') return;   // 具体会话由上面的 focus handler 设定
+  if (event.detail?.view === 'runtime') return;
+  sessionSelection.cancelPending();
   if (!conversationScopeActive()) return;
   runtimeConversation.leave();
-  runtimeSecondary.leave();
+  runtimeSecondary?.leave();
+  clearSessionPlans();
   setGitConversationScope(null);
+  setSelectedSession(null);
+  syncSelectedFocus();
   void refreshGitNow();
 });
-const sessionNavigation = createSessionNavigation({
-  focusExisting: (session,project) => {
-    const record=runtimeStore.values().find(r=>r.owner&&r.item.nativeSessionId===session?.sessionId&&samePath(r.item.workspace?.cwd,project.path));
-    if (!record) return false;
-    void focusRuntimeById(record.item.conversationId); return true;
+
+const taskHistory = createSessionNavigation();
+setTaskSessionViewer(result => taskHistory.openResolvedHistory(result, { path: S.cwd }));
+
+function selectedProject() {
+  const item = runtimeStore.get(sessionSelection.selected)?.item;
+  return projectForConversation(item) || registeredProject(S.cwd);
+}
+let startedOrdinarySelection = false;
+function openProjectSession(session, project, userIndex = null) {
+  if (!registeredProject(project?.path) && !session.conversationId) return false;
+  startedOrdinarySelection = true;
+  if (session.conversationId) return sessionSelection.select(session.conversationId, userIndex);
+  void sessionSelection.open(project, session, userIndex);
+  return true;
+}
+function newOrdinarySession(project = selectedProject()) {
+  if (!project?.path) return false;
+  startedOrdinarySelection = true;
+  void sessionSelection.open(project);
+  return true;
+}
+setSessionOpenHandler(openProjectSession);
+setNewSessionNavigator(() => newOrdinarySession());
+setProjectSessionActions({ newSession, search: openSessionSearch, renderPreviewRows: renderProjectPreviewRows, previewRow: createSidebarPreviewRow, openPreviewSession: openSidebarPreviewSession,
+  openBackgroundSession: openProjectSession,
+  newBackgroundSession: newOrdinarySession,
+  browseProject: project => {
+    if (!registeredProject(project.path)) return false;
+    startedOrdinarySelection = true;
+    void openProjectConversation(project);
+    return true;
   },
-  openRuntime: async (session,project,text,intent) => {
-    intent.requestId ||= crypto.randomUUID();
-    const result=await launchRuntimeSession({action:'open-session',args:{project:project.path,...(session?{session:session.id}:{requestId:intent.requestId})}});
-    if (!result?.ok) return {...result,error:runtimeActionNotice(result)||result?.error||'会话未能打开，输入已保留。'};
-    const record=runtimeStore.get(result.conversationId);
-    const draft=intent.getDraft?.()??text;
-    if (record && draft && !record.draft) {record.draft=draft;record.draftRevision++;}
-    void refreshSidebarSessions();
-    if (intent.isCurrent()) { await focusRuntimeById(result.conversationId); }
-    return result;
-  },
-  busy: () => Boolean(S.streaming || S.submitting || S.stopping || S.fallbackActive || approvalSnapshot().pending.length),
-  continueSession: async (session, project) => {
-    if (!samePath(project.path, S.cwd)) return false;
-    const previousSessionId = classicThreadSessionId();
-    const result = await switchSession(session.id);
-    if (!result.ok) return false;
-    afterSessionSwitch(previousSessionId, {
-      title: sessionDisplayTitle({ ...session, title: result.title || session.title }),
-      sessionKey: result.id || session.id,
-    });
-    return result;
-  },
-  newSession: async (project, _draft, requestId) => {
-    if (!samePath(project.path, S.cwd)) return false;
-    return (await sendCommand({ type: 'new_session', id: requestId })).ok;
-  },
-  restoreNewDraft: text => { if (!el.input.value) { el.input.value = text; autoGrow(); updateSendState(); } },
-  createParallel: project => createParallelConversation(project),
-});
-setSessionOpenHandler((session, project, index) => sessionNavigation.open(session, project, index));
-setTaskSessionViewer(result => sessionNavigation.openResolvedHistory(result, { path: S.cwd }));
-setNewSessionNavigator(() => sessionNavigation.newDraft());
-setProjectSessionActions({ newSession, search: openSessionSearch, previewRow: createSidebarPreviewRow, openPreviewSession: openSidebarPreviewSession,
-  openBackgroundSession: (session, project) => sessionNavigation.open(session, project),
-  newBackgroundSession: project => sessionNavigation.newDraft(project),
-  browseProject: project => sessionNavigation.openProject(project),
 });
 
-/* 会话一变（新开 / 分叉 / 切换）就要重画侧栏那块列表。
- * rpc.js 不能 import sessions.js（sessions.js 已经 import 了 rpc.js，会成环），
- * 所以同样由装配层把回调递进去。 */
+async function openProjectConversation(project) {
+  const remembered = runtimeStore.get(sessionSelection.selected)?.item;
+  if (remembered?.kind === 'project' && samePath(remembered.workspace.cwd, project.path))
+    return sessionSelection.select(remembered.conversationId);
+  const blank = runtimeStore.values().find(({ item }) => item.kind === 'project' && !item.nativeSessionId
+    && item.lifecycle === 'dormant' && samePath(item.workspace.cwd, project.path));
+  if (blank) return sessionSelection.select(blank.item.conversationId);
+  return sessionSelection.openLatest(project, async () => {
+    const listing = await fetchSessions(project.path);
+    if (listing?.ok !== true) throw Error('session_unavailable');
+    return (listing.sessions || []).find(item => !item.pending && !item.archived) || null;
+  });
+}
+
 setSessionListRefresh(refreshSidebarSessions);
 
 /* 会话内提问导航：只装配一次（挂 scroll / resize / ResizeObserver）。
@@ -335,7 +377,7 @@ configureSecondaryPane(rightPane, {
 });
 const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane }) : null;
 const openProcessPanel = () => conversationScopeActive() ? runtimeSecondary?.openProcesses() : openClassicProcessPanel();
-configureRuntimeSessions({ pane: rightPane, focusView: focusRuntimeConversation, openBrowser: () => runtimeSecondary?.openBrowser() });
+configureRuntimeSessions({ pane: rightPane, focusView: id => sessionSelection.select(id), openBrowser: () => runtimeSecondary?.openBrowser() });
 const browserPane = rightPane && isBrowserAvailable() ? attachBrowserPane(rightPane, { openWorkbench: openSplitWorkbench }) : null;
 for (const tool of [
   { id: 'changes', label: '文件变更', icon: 'changes', key: 'g', shortcutId: 'work-changes', open: openChangesPanel },
@@ -345,7 +387,7 @@ for (const tool of [
   { id: 'browser', views: ['runtime-browser'], label: '浏览器', icon: 'globe', key: 'b',
     available: () => Boolean(conversationScopeActive() ? window.piGuiDesktop?.runtimeBrowser : browserPane),
     open: () => conversationScopeActive() ? runtimeSecondary?.openBrowser() : browserPane?.open() },
-  { id: 'tree', label: '分支树', icon: 'branch', key: 'r', open: openBranchPanel },
+  { id: 'tree', label: '分支树', icon: 'branch', key: 'r', open: () => openBranchPanel(selectedRuntimeActionTarget()) },
   { id: 'collab', label: '协同文档', icon: 'diagram', key: 'c', open: openCollabPanel },
   { id: 'process', label: '开发进程', icon: 'terminal', key: 'p', open: openProcessPanel },
 ]) registerSecondaryTool(tool);
@@ -501,7 +543,7 @@ function handleEvent(evt) {
   }
   if (evt.type === 'subagent_conversation') { observeSubagentConversation(evt); return; }
   if (['runtime_event', 'runtime_state', 'runtime_closed'].includes(evt.type)) {
-    observeRuntimeEvent(evt); return;
+    observeRuntimeFrame(evt); return;
   }
   /* 标题服务是**应用级**的：事件可能属于另一个项目、或侧栏里并非当前会话的
    * 那一行。它必须在「没有项目」与 bridgeRun 的过滤之前到达，否则后台会话
@@ -561,7 +603,6 @@ function handleEvent(evt) {
       return onExecutionEvent(evt);
     case 'response':
       onResponse(evt);
-      sessionNavigation.observeResponse(evt);
       if (S.syncPending && evt.success && (evt.command === 'get_state' || evt.command === 'get_messages')) {
         S.syncPending[evt.command === 'get_state' ? 'state' : 'messages'] = false;
         if (!S.syncPending.state && !S.syncPending.messages) {
@@ -671,7 +712,7 @@ let bridgeHintText = '';
  * **不自动修复任何东西**（不装、不改 PATH、不删配置）。 */
 const NOTICE_HANDLERS = {
   resync: () => loadStatus(),
-  restart: () => restartPi(),
+  restart: () => restartClassicPi(),
   diagnostics: () => openLogSettings('export'),
 };
 
@@ -1013,9 +1054,10 @@ thinkingInfo.onclick = () => {
 
 /* ---------- 会话统计 / 重命名 / 更多 ---------- */
 
-function renderStatsPanel(card, s) {
+function renderStatsPanel(card, s, { classic = true } = {}) {
   const t = s.tokens || {};
-  const ctx = contextUsage();
+  // Classic's context, reasoning and quota are not evidence for a Runtime owner.
+  const ctx = classic ? contextUsage() : { used: null };
   const rows = [
     ['用户消息', s.userMessages],
     ['助手消息', s.assistantMessages],
@@ -1029,11 +1071,11 @@ function renderStatsPanel(card, s) {
     ['累计成本', typeof s.cost === 'number' ? '$' + s.cost.toFixed(4) : '—'],
   ];
 
-  if (S.localUsage?.lastTurn?.reasoningTokens != null) {
+  if (classic && S.localUsage?.lastTurn?.reasoningTokens != null) {
     rows.push(['思考 token', S.localUsage.lastTurn.reasoningTokens]);
   }
 
-  if (S.remoteQuota) {
+  if (classic && S.remoteQuota) {
     const q = S.remoteQuota;
     rows.push(['模型供应商', q.providerId || '—']);
     if (q.status === 'ok') {
@@ -1073,7 +1115,51 @@ function renderStatsPanel(card, s) {
   }
 }
 
-function openStatsPanel() {
+function selectedRuntimeActionTarget() {
+  if (workspaceView() !== 'runtime') return null;
+  const id = sessionSelection.selected, record = runtimeStore.get(id);
+  return { id, owner: record?.owner ? { ...record.owner } : null, title: record?.item?.title || '',
+    titleRevision: record?.item?.titleRevision || 0 };
+}
+
+function currentActionOwner(target) {
+  const owner = runtimeStore.get(target.id)?.owner;
+  return target.owner && owner && secondaryOwnerFields.every(key => target.owner[key] === owner[key]);
+}
+
+async function restartSelectedRuntime(target = selectedRuntimeActionTarget()) {
+  if (!target?.owner || !currentActionOwner(target)) return toast('请先恢复这条会话，再重启。', 'warn');
+  return runRuntimeLifecycleAction(target.id, async () => {
+    if (!currentActionOwner(target)) return;
+    const result = await runtimeSessionAction({ action: 'restart', owner: target.owner });
+    try { await refreshRuntimeResources({ afterMutation: true }); }
+    catch { /* Readback must not hide an accepted restart or trigger another one. */ }
+    if (workspaceView() === 'runtime' && sessionSelection.selected === target.id) {
+      const notice = runtimeActionNotice(result);
+      if (!result?.ok) toast(notice || result?.error || '会话重启未获确认。', 'warn');
+    }
+    return result;
+  });
+}
+
+function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
+  if (!target) return type === 'abort' ? stop() : compactNow();
+  if (!currentActionOwner(target)) return toast('会话未运行或已变化。请恢复会话后重试。', 'warn');
+  return runtimeSessionAction({ action: 'command', owner: target.owner, command: { type } }).then(result => {
+    if (workspaceView() !== 'runtime' || sessionSelection.selected !== target.id || !currentActionOwner(target)) return;
+    const notice = runtimeActionNotice(result);
+    if (!result.ok) toast(notice || '会话操作未获确认。', 'warn');
+    else if (type === 'compact') toast('已请求压缩上下文', 'info');
+  });
+}
+
+function exportSelectedSession(target = selectedRuntimeActionTarget()) {
+  if (target && !currentActionOwner(target)) return toast('请恢复这条会话后再导出。', 'warn');
+  return exportHtml(target?.owner || null);
+}
+
+function openStatsPanel(target = selectedRuntimeActionTarget()) {
+  if (target && !currentActionOwner(target)) return toast('请恢复这条会话后再查看统计。', 'warn');
   let slot = null;
 
   openModal((card, close) => {
@@ -1096,15 +1182,25 @@ function openStatsPanel() {
     card.appendChild(actions);
   });
 
+  if (target) {
+    void runtimeSessionAction({ action: 'read', owner: target.owner, command: { type: 'get_session_stats' } }).then(result => {
+      if (!slot?.isConnected || workspaceView() !== 'runtime' || sessionSelection.selected !== target.id) return;
+      slot.replaceChildren();
+      if (result.ok && currentActionOwner(target)) renderStatsPanel(slot, result.data, { classic: false });
+      else slot.textContent = '会话已变化或统计读取失败。';
+    });
+    return;
+  }
   S.onStats = (d) => {
-    if (!slot) return;
+    if (!slot?.isConnected) return;
     slot.innerHTML = '';
     renderStatsPanel(slot, d);
   };
   requestSessionStats();
 }
 
-function renameSession() {
+function renameSession(target = selectedRuntimeActionTarget()) {
+  if (target && !target.id) return;
   openModal((card, close) => {
     const h = document.createElement('h3');
     h.textContent = '重命名会话';
@@ -1115,7 +1211,7 @@ function renameSession() {
     input.placeholder = '例如 my-feature-work';
     /* 预填「当前会话的权威标题」，不是 get_state.sessionName —— 顶部与
      * 侧栏必须显示同一个答案，否则确认过的 AI 标题会被原生名盖掉。 */
-    input.value = currentSessionTitle() || S.state?.sessionName || '';
+    input.value = target ? target.title : currentSessionTitle() || S.state?.sessionName || '';
     input.maxLength = 80;
     card.appendChild(input);
     setTimeout(() => input.focus(), 30);
@@ -1135,7 +1231,9 @@ function renameSession() {
       const name = input.value.trim();
       if (!name || ok.disabled) return;
       ok.disabled = true;
-      const res = await renameCurrentSession(name);
+      const res = target ? await renameSessionTitle({ scope: 'runtime', conversationId: target.id,
+        expectedRevision: target.titleRevision }, name) : await renameCurrentSession(name);
+      if (!card.isConnected) return;
       if (!res || res.ok !== true) {
         ok.disabled = false;
         toast((res && res.error) || '改名失败，已保留原标题', 'error');
@@ -1158,6 +1256,7 @@ function renameSession() {
 }
 
 function openMoreMenu() {
+  const target = selectedRuntimeActionTarget();
   openModal((card, close) => {
     const h = document.createElement('h3');
     h.textContent = '更多';
@@ -1169,13 +1268,10 @@ function openMoreMenu() {
     const entries = [
       ['本会话变更', () => openSessionChangesPanel()],
       ['开发进程', openProcessPanel],
-      ['重命名会话', renameSession],
-      ['导出会话 HTML', exportHtml],
-      ['压缩上下文', compactNow],
-      ['会话统计', () => {
-        close();
-        openStatsPanel();
-      }],
+      ['重命名会话', () => renameSession(target)],
+      ['导出会话 HTML', () => exportSelectedSession(target)],
+      ['压缩上下文', () => dispatchSessionCommand('compact', target)],
+      ['会话统计', () => openStatsPanel(target)],
     ];
 
     for (const [label, fn] of entries) {
@@ -1186,7 +1282,7 @@ function openMoreMenu() {
       item.className = 'modal-item';
       item.textContent = label;
       item.onclick = () => {
-        if (fn !== renameSession) close();
+        close();
         fn();
       };
       list.appendChild(item);
@@ -1298,7 +1394,7 @@ el.composerBox.addEventListener('drop', (e) => {
 // 粘贴图片：剪贴板里是文件才拦，纯文本照常交给 textarea
 document.addEventListener('paste', (e) => {
   const files = e.clipboardData?.files;
-  if (files && files.length) {
+  if (!e.defaultPrevented && workspaceView() === 'chat' && files?.length) {
     e.preventDefault();
     handleFiles(files);
   }
@@ -1315,8 +1411,7 @@ $('navSearch').onclick = () => toggleSessionSearch($('navSearch'));
  * 各写一份迟早会出现「从某条路回去焦点不对」。 */
 function goChat() {
   if (!$('modal').hidden) closeModal();
-  showChat();
-  el.input.focus();
+  if (!sessionSelection.selected || !sessionSelection.select(sessionSelection.selected)) showChat({ focusComposer: true });
 }
 
 $('navHome').onclick = goChat;
@@ -1351,7 +1446,7 @@ const settingsSurface = initSettingsSurface({
     const captured = identity(runtimeStore.get(id)?.item);
     return async ({ isCurrent }) => {
       if (!captured || identity(runtimeStore.get(id)?.item) !== captured) return 'missing';
-      await focusRuntimeById(id, { isCurrent });
+      if (isCurrent()) sessionSelection.select(id);
       if (workspaceView() === 'runtime' && gitConversationScope() === id) return 'restored';
       return isCurrent() ? 'failed' : 'cancelled';
     };
@@ -1485,12 +1580,14 @@ initSidebarSearch({
  * **全部复用既有 handler**：这里不实现任何「切视图」「重启」「复制」的细节，
  * 只把「动作 → 名字 → 键位 / 行内命令」接起来。加一个动作 = 加一行，不是加一套逻辑。 */
 
-export { restartPi };
+export { restartClassicPi as restartPi };
 
 /** 弹层开着时不要抢键位（弹层有自己的 Esc / Tab 处理）。 */
 const noOverlay = () => el.modal.hidden && el.confirmLayer.hidden;
 const canRun = () => noOverlay();
 const canPrompt = () => S.hasProject && !S.switching && S.bridgeState === 'ready';
+const canUseLiveSession = () => workspaceView() === 'runtime'
+  ? Boolean(selectedRuntimeActionTarget()?.owner?.sessionId) : canPrompt();
 
 /* 明确要求「打开搜索」的路径（命令 / 快捷键 / 项目菜单）只开不关，
  * 因此不会被 toggle 逻辑误关；聚焦前先把侧栏、项目分组和会话列表展开。 */
@@ -1538,16 +1635,19 @@ defineCommands([
   { id: 'view.skills', title: '技能（Skills）', group: '视图', keywords: 'skill skills 技能 SKILL.md', run: () => $('navSkills').click() },
   { id: 'view.mcp', title: 'MCP 服务器', group: '视图', keywords: 'mcp server 原生 市场 配置', run: () => openMcpPage() },
   { id: 'view.usage', title: '用量与额度', group: '视图', keywords: 'usage quota 用量 额度 token 上下文', run: () => openCtxTip() },
-  { id: 'session.new', title: '新对话', group: '会话', keywords: 'new session 新会话', when: canPrompt, run: () => newSession() },
+  { id: 'session.new', title: '新对话', group: '会话', keywords: 'new session 新会话', when: () => Boolean(selectedProject()) || canPrompt(), run: () => newSession() },
   { id: 'session.search', title: '搜索会话', group: '会话', keywords: 'search session 查找 历史', run: openSessionSearch },
-  { id: 'session.stats', title: '会话统计', group: '会话', keywords: 'stats 统计 token 成本', when: () => S.hasProject, run: () => openStatsPanel() },
-  { id: 'session.rename', title: '重命名会话', group: '会话', keywords: 'rename 改名 标题', when: () => S.hasProject, run: () => renameSession() },
-  { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: canPrompt, run: () => exportHtml() },
-  { id: 'run.stop', title: '停止生成', group: '执行', keywords: 'stop abort 中断 取消', when: () => workspaceView() === 'chat' && S.streaming, run: () => stop() },
-  { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canPrompt, run: () => compactNow() },
-  /* 重启仍然走 restartPi()（唯一入口 + 确认）—— 命令注册表不提供跳过确认的路径。 */
-  { id: 'run.restart', title: '重启 Pi', group: '执行', keywords: 'restart 重载 reload pi', when: () => S.hasProject, run: () => restartPi() },
-  { id: 'app.settings', title: '项目设置', group: '全局', keywords: 'settings 设置 配置', when: () => S.hasProject, run: () => openProjectSettings() },
+  { id: 'session.stats', title: '会话统计', group: '会话', keywords: 'stats 统计 token 成本', when: canUseLiveSession, run: () => openStatsPanel() },
+  { id: 'session.rename', title: '重命名会话', group: '会话', keywords: 'rename 改名 标题', when: () => workspaceView() === 'runtime' || S.hasProject, run: () => renameSession() },
+  { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: canUseLiveSession, run: () => exportSelectedSession() },
+  { id: 'run.stop', title: '停止生成', group: '执行', keywords: 'stop abort 中断 取消',
+    when: () => workspaceView() === 'runtime' ? runtimeStore.get(sessionSelection.selected)?.item?.activity === 'running' : workspaceView() === 'chat' && S.streaming,
+    run: () => dispatchSessionCommand('abort') },
+  { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => dispatchSessionCommand('compact') },
+  { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => workspaceView() === 'runtime' && Boolean(selectedRuntimeActionTarget()?.owner), run: () => restartSelectedRuntime() },
+  /* Classic 的 pi 重启保留既有确认流程，不作用于 Runtime 会话。 */
+  { id: 'run.restart', title: '重启 Pi', group: '执行', keywords: 'restart 重载 reload pi', when: () => workspaceView() === 'chat' && S.hasProject, run: () => restartClassicPi() },
+  { id: 'app.settings', title: '项目设置', group: '全局', keywords: 'settings 设置 配置', when: () => hasProjectSettingsTarget(), run: () => openProjectSettings() },
   { id: 'app.providers', title: '模型供应商', group: '全局', keywords: 'provider providers 供应商 模型 key authentication OAuth login 认证 账户 account subscription 订阅', run: () => $('navProviders').click() },
   // Keep the old command ID callable without offering a duplicate search row.
   { id: 'app.providerAuth', title: '模型供应商', group: '全局', when: () => false, run: () => $('navProviders').click() },
@@ -1591,7 +1691,7 @@ inlineCommandMenu.attach();
 new MutationObserver(syncWelcome).observe(el.stream, { childList: true, subtree: true });
 syncWelcome();
 
-loadProjects();
+const projectsLoaded = loadProjects();
 loadProviders();
 /* 标题设置（自动生成开关 / 能力探测）。失败不阻塞启动：缓存为 null 时
  * 设置页显示默认开启，手动入口按「未验证」照常显示。 */
@@ -1616,15 +1716,25 @@ initComposerLayout();
 el.input.focus();
 
 // 先拿到 cwd 再连事件流，保证导出提示里的路径一开始就是绝对的
-loadStatus().then(() => {
+loadStatus().then(async () => {
   /* 草稿与状态条都依赖 cwd / hasProject / compat，等状态回来再对齐一次。 */
   draftSync();
   syncNotice();
   connect();
   restoreOrdinaryPanel();
-  /* 首次启动的环境向导。它自己决定要不要出现（缺必需依赖、或上次安装被
-   * 打断）；失败只是不弹，不阻塞应用启动。 */
   void initEnvironmentSetup();
+  await projectsLoaded;
+  await recoverRuntimes();
+  if (!sessionSelection.selected && !startedOrdinarySelection) {
+    let restored = null;
+    try { restored = runtimeStore.get(localStorage.getItem(sessionSelectionKey)); } catch { /* preference only */ }
+    if (restored?.item.kind === 'project' && registeredProject(restored.item.workspace.cwd)) {
+      sessionSelection.select(restored.item.conversationId);
+    } else {
+      const project = registeredProject(S.cwd);
+      if (project && ['ready', 'starting'].includes(S.bridgeState)) void openProjectConversation(project);
+    }
+  }
 });
 
 function restoreOrdinaryPanel() {

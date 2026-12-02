@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { runtimeWitnessCurrent } from './provider-config-sync.js';
+import { readSessionText } from './session-history.js';
 import { createExecutionDetailIndex } from './execution-timeline.js';
 import { createExecutionTimelineCapture } from './execution-timeline-capture.js';
 import { projectExecutionHistory, runtimeExecutionIdentity } from './execution-timeline-history.js';
@@ -39,6 +40,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
   // In-flight request coalescing only; lives/leases remain the lifetime owners.
   const reservedLaunches = new Map();
+  const pendingNativeAdmissions = new Map();
   let revision = 0, contextRevision = 0;
   const details = executionValidation === true ? createExecutionDetailIndex({
     isCurrent: async (scope, branchEpoch) => {
@@ -96,6 +98,19 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     finally { try { fs.unlinkSync(tmp); } catch {} }
   }
   function serialize(action) { const task = queue.catch(() => {}).then(action); queue = task.catch(() => {}); return task; }
+  function withNativeAdmission(sessionId, action) {
+    if (!sessionId) return action();
+    pendingNativeAdmissions.set(sessionId, (pendingNativeAdmissions.get(sessionId) || 0) + 1);
+    return action().finally(() => {
+      const remaining = pendingNativeAdmissions.get(sessionId) - 1;
+      if (remaining) pendingNativeAdmissions.set(sessionId, remaining);
+      else pendingNativeAdmissions.delete(sessionId);
+    });
+  }
+  function conflictingNativeSession(sessionId, conversationId = null) {
+    return Boolean(sessionId) && [...lives.values()].some(live => live.record.conversationId !== conversationId
+      && (live.sessionId === sessionId || live.record.sessionId === sessionId));
+  }
   function owner(live) { return { backendInstance, ...Object.fromEntries(['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].map(k => [k, live.record.workspace[k]])),
     conversationId: live.record.conversationId, runtimeId: live.id, runtimeGeneration: live.generation, sessionId: live.sessionId }; }
   function belongs(live) { return !disposed && lives.get(live.record.conversationId) === live && !live.retired; }
@@ -212,8 +227,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (value && typeof value.title === 'string' && value.title) return value;
     } catch { /* 标题解析失败退回原始字段，不影响 registry */ }
     return {
-      title: record.sessionName || record.workspace.branch || '并行会话',
-      source: record.sessionName ? 'manual' : record.workspace.branch ? 'fallback' : 'default',
+      title: record.sessionName || record.workspace.branch || (projectWorkspace(record.workspace) ? '新会话' : '并行会话'),
+      source: record.nameSource === 'native' && record.sessionName ? 'manual' : record.sessionName || record.workspace.branch ? 'fallback' : 'default',
       revision: 0,
     };
   }
@@ -229,7 +244,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
        * 后端持久记录（record.createdAt），不能由前端按「最近活动」猜 ——
        * 那正是「点一下行就跳位置」的来源。 */
       createdAt: typeof record.createdAt === 'string' ? record.createdAt : null,
-      nativeSessionId: record.sessionId || null, sessionName: record.sessionName || null, title: title.title,
+      nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator),
+      sessionName: record.sessionName || null, title: title.title,
       titleSource: title.source,
       /* titleRevision 是**标题**的修订号（持久化，跨重启），与下面的
        * `revision`（runtime 事件序号，仅进程内）不是一个东西。 */
@@ -400,30 +416,50 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       safeLog('runtime.session_switch_failed', { phase: 'binding', code: 'session_mismatch' });
       void close(owner(live)).catch(() => {}); return;
     }
-    for (const other of lives.values()) if (other !== live && other.sessionId === state.sessionId) {
+    if (conflictingNativeSession(state.sessionId, live.record.conversationId)) {
       live.error = 'session_in_use';
       safeLog('runtime.session_switch_failed', { phase: 'binding', code: 'session_in_use' });
       void close(owner(live)).catch(() => {}); return;
     }
-    const firstBinding = live.sessionId === null;
-    live.sessionId = state.sessionId;
-    if (firstBinding) {
-      live.executionBoundAt = live.sequence;
-      changed(live);
-    }
-    if (live.activity === 'idle') void live.executionCapture?.checkpoint();
-    // The factory must prove any path against the scanner/header before persistence.
+    // Publish a bound owner only after the adapter has proved the native file.
     const locator = live.adapter.sessionLocator ? await live.adapter.sessionLocator(state) : null;
     if (!belongs(live) || generation !== live.generation) return;
-    live.record.sessionId = state.sessionId; live.record.sessionLocator = locator;
-    live.record.sessionIdentity = null;
-    if (locator) try { const st = fs.statSync(locator); live.record.sessionIdentity = { dev: st.dev, ino: st.ino, birthtimeMs: st.birthtimeMs }; } catch {}
-    live.providerSessionIdentity ??= live.record.sessionIdentity;
+    const record = live.record;
+    let identity = null;
+    if (locator) try {
+      const stat = fs.statSync(locator);
+      if (stat.isFile()) identity = { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs };
+    } catch { /* The persisted identity below fails closed if the file vanished. */ }
+    if (record.sessionIdentity && (!identity || !locator || !record.sessionLocator || rootKey(locator) !== rootKey(record.sessionLocator)
+      || Object.keys(record.sessionIdentity).some(key => record.sessionIdentity[key] !== identity[key]))) {
+      live.error = 'session_unavailable';
+      changed(live);
+      void close(owner(live)).catch(() => {});
+      return;
+    }
+    record.sessionId = state.sessionId;
+    record.sessionLocator = locator;
+    record.sessionIdentity = identity;
+    live.providerSessionIdentity ??= identity;
+    if (live.sessionId === null) live.executionBoundAt = live.sequence;
+    live.sessionId = state.sessionId;
+    if (live.activity === 'idle') void live.executionCapture?.checkpoint();
     if (typeof state.sessionName === 'string' && (state.sessionName.trim() || !projectWorkspace(live.record.workspace))) {
       /* 这条名字来自 get_state，是 Pi 的原生名；与打开会话时写入的显示种子
        * 区分开，标题裁决才知道它可以用来判定「用户是否改过名」。 */
       live.record.sessionName = state.sessionName.trim().replace(/\s+/g, ' ').slice(0, 200);
       live.record.nameSource = 'native';
+    }
+    if (projectWorkspace(record.workspace) && !isSubagentRequestId(record.requestId) && record.sessionIdentity && !record.sessionName) {
+      try {
+        const title = sessionTitle?.readHistoryTitle?.(historyTarget(record));
+        // Use the existing v1 display seed, not a new durable field or a name
+        // attributed to Pi. Older builds can still open the entire registry.
+        if (typeof title === 'string' && title.trim()) {
+          record.sessionName = title.replace(/\s+/g, ' ').trim().slice(0, 200);
+          record.nameSource = 'seed';
+        }
+      } catch { /* Title history is optional. Keep the native session bound. */ }
     }
     try { save(); } catch { live.error = 'metadata_write_failed'; }
     changed(live);
@@ -433,12 +469,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     guardStore(); const blocked = beforeStart(); if (blocked) throw fail(blocked);
     if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId); guardStore();
     if (beforeStart()) throw fail(beforeStart());
+    if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
     const key = rootKey(fs.realpathSync(record.workspace.root));
     const occupants = leases.get(key);
     const sharedPeers = projectWorkspace(record.workspace) ? [...lives.values()] : null;
     let sharedProof = null;
     const proveShared = async () => {
-      const sharedCurrent = await sharedAdmission(record.workspace, sharedPeers.map(l => ({ workspace:l.record.workspace, adapter:l.adapter })));
+      const sharedCurrent = await sharedAdmission(record.workspace, sharedPeers.map(peer => ({
+        workspace: peer.record.workspace,
+        adapter: peer.adapter,
+        ...(peer.started ? { waitForStart: () => peer.started } : {}),
+      })));
       // Startup/hello waits may outlive workspace, native-session or maintenance authority.
       await validateWorkspace(record.workspace, record.sessionId);
       guardStore();
@@ -485,8 +526,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }) : null;
       if (isSubagentRequestId(record.requestId)) executionProfile = validateSubagentExecutionProfile(executionProfile, record.requestId);
       if (!belongs(live)) throw fail('stale_runtime');
+      if (record.sessionIdentity && !readSessionText(record.sessionLocator, { maxBytes: 0, expected: {
+        sessionId: record.sessionId, cwd: record.workspace.cwd, sessionIdentity: record.sessionIdentity,
+      } }).ok) throw fail('session_unavailable');
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
-        sessionId: record.sessionId, sessionLocator: record.sessionLocator, requestId: record.requestId || null,
+        sessionId: record.sessionId, sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
+        requestId: record.requestId || null,
         executionProfile: executionProfile || null, isCurrent: () => belongs(live), getOwner: () => owner(live) }, event => emit(live, event));
     });
     changed(live);
@@ -656,41 +701,117 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     reservedLaunches.set(conversationId, { requestId, promise });
     return promise;
   }
+  function projectResult(record) {
+    const item = summary(record);
+    return { ok: true, conversationId: record.conversationId, owner: item.owner, item };
+  }
+  async function reserveProjectLaunch(record, { workspaceChecked = false, fresh = false } = {}) {
+    const { live } = await launchRecord(record, { workspaceChecked, deferFactory: true });
+    const prepared = live.adapterReady.then(() => {
+      if (!belongs(live)) throw fail('stale_runtime');
+      if (!live.launchCurrent()) throw fail('tool_guard_unavailable');
+      const blocked = beforeStart(); if (blocked) throw fail(blocked);
+    });
+    // Overlapping peers need the adapter to have begun startup before they can
+    // ask for its native tool proof. Unrelated peers never wait on this.
+    live.started = prepared.then(async () => {
+      try {
+        await live.adapter.start();
+        if (!belongs(live)) throw fail('stale_runtime');
+        return live.adapter;
+      } catch (error) {
+        if (belongs(live)) {
+          live.lifecycle = 'error'; live.error = 'runtime_start_failed';
+          safeLog('runtime.start_failed', { phase: 'start', code: error?.code || 'runtime_start_failed' });
+          changed(live);
+          void retire(live).catch(() => {});
+        }
+        throw error;
+      }
+    });
+    void live.started.catch(() => {});
+    return { live, prepared, fresh };
+  }
+  async function completeProjectLaunch(result) {
+    if (!result.prepared) return result;
+    const { live, fresh } = result;
+    try {
+      await result.prepared;
+      if (!belongs(live)) throw fail('stale_runtime');
+      return projectResult(live.record);
+    } catch (error) {
+      safeLog('runtime.start_failed', { phase: 'factory', code: error?.code || 'runtime_start_failed' });
+      await retire(live).catch(() => {});
+      if (fresh) await serialize(() => {
+        const id = live.record.conversationId;
+        if (records.get(id) === live.record && !lives.has(id)) {
+          records.delete(id);
+          try { save(); } catch { /* Later operations surface storage failure. */ }
+        }
+      });
+      throw fail(error?.code || 'runtime_start_failed');
+    }
+  }
   // Backend-only input: HTTP callers cannot provide workspace paths or native
   // locators. The ordinary-session resolver must prove them before this method.
-  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', requestId }) {
-    return serialize(async () => {
+  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false }) {
+    const reserve = () => serialize(async () => {
       guardStore();
-      if (!projectWorkspace(workspace) || isSubagentRequestId(requestId)) throw fail('invalid_request');
+      if (!projectWorkspace(workspace) || isSubagentRequestId(requestId) || readOnly && !sessionId && !requestId) throw fail('invalid_request');
       await validateWorkspace(workspace);
+      guardStore();
+      if (sessionId && [...records.values()].some(record => record.sessionId === sessionId && isSubagentRequestId(record.requestId))) {
+        throw fail('session_unavailable');
+      }
       let record = [...records.values()].find(r => r.workspace.workspaceId === workspace.workspaceId
         && r.workspace.workspaceEpoch === workspace.workspaceEpoch && (sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId));
-      if (record && lives.has(record.conversationId)) {
-        const live = lives.get(record.conversationId);
-        if (live.retired) throw fail('cleanup_pending');
-        return {ok:true,conversationId:record.conversationId,owner:owner(live),item:summary(record)};
+      if (record && sessionLocator && record.sessionLocator && rootKey(sessionLocator) !== rootKey(record.sessionLocator)) {
+        throw fail('session_unavailable');
       }
       const fresh = !record;
       if (fresh) {
-        record = {conversationId:randomUUID(),workspace,sessionId,sessionLocator,sessionIdentity,sessionName:String(sessionName).slice(0,200),nameSource:'seed',createdAt:new Date().toISOString(),...(requestId?{requestId}:{})};
-        records.set(record.conversationId,record); save();
+        record = { conversationId: randomUUID(), workspace, sessionId, sessionLocator, sessionIdentity,
+          sessionName: String(sessionName).slice(0, 200), nameSource: 'seed', createdAt: createdAt || new Date().toISOString(),
+          ...(requestId ? { requestId } : {}) };
+        records.set(record.conversationId, record);
+        try { save(); } catch (error) { records.delete(record.conversationId); throw error; }
       }
-      try { return await launchRecord(record); }
-      catch(e) { if (fresh && !lives.has(record.conversationId)) {records.delete(record.conversationId);save();} throw e; }
+      if (readOnly) return projectResult(record);
+      const live = lives.get(record.conversationId);
+      if (live?.retired) throw fail('cleanup_pending');
+      if (live) return projectResult(record);
+      try { return await reserveProjectLaunch(record, { fresh }); }
+      catch (error) {
+        if (fresh && !lives.has(record.conversationId)) { records.delete(record.conversationId); save(); }
+        throw error;
+      }
     });
+    return readOnly ? reserve() : withNativeAdmission(sessionId, () => reserve().then(completeProjectLaunch));
   }
   function resume(id) {
-    return serialize(async () => { const record = records.get(id); if (!record) throw fail('unknown_conversation');
-      if (lives.has(id)) throw fail('workspace_in_use');
+    return withNativeAdmission(records.get(id)?.sessionId, () => serialize(async () => {
+      const record = records.get(id); if (!record) throw fail('unknown_conversation');
+      const project = projectWorkspace(record.workspace);
+      const live = lives.get(id);
+      if (live) {
+        if (!project || isSubagentRequestId(record.requestId) || live.retired || !['starting', 'ready'].includes(live.lifecycle)) throw fail('workspace_in_use');
+        await validateWorkspace(record.workspace);
+        if (!belongs(live)) throw fail('stale_runtime');
+        return projectResult(record);
+      }
       return admission({ id: record.workspace.workspaceId, epoch: record.workspace.workspaceEpoch }, admitted => {
         if (admitted && ['projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'cwd', 'root', 'branch'].some(k =>
           ['cwd', 'root'].includes(k) ? rootKey(admitted[k]) !== rootKey(record.workspace[k]) : admitted[k] !== record.workspace[k])) throw fail('stale_workspace');
-        return launchRecord(record, { workspaceChecked: Boolean(admitted) });
-      }, { workspace: { ...record.workspace }, sessionId: record.sessionId }); });
+        const workspaceChecked = Boolean(admitted);
+        return project && !isSubagentRequestId(record.requestId) ? reserveProjectLaunch(record, { workspaceChecked })
+          : launchRecord(record, { workspaceChecked });
+      }, { workspace: { ...record.workspace }, sessionId: record.sessionId });
+    }).then(completeProjectLaunch));
   }
   async function command(expected, cmd) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
+    if (!live.adapter) throw fail('runtime_not_ready');
     const admissionGuard = live.adapter.captureCommandGuard?.(cmd);
     if (cmd.type !== 'abort') { await validateWorkspace(live.record.workspace); live = resolve(expected); }
     admissionGuard?.();
@@ -759,8 +880,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     changed(live); return { ok: true };
   }
   async function read(expected, cmd) {
-    if (!['get_state', 'get_messages', 'get_entries', 'get_session_stats', 'get_available_models', 'get_available_thinking_levels', 'get_commands'].includes(cmd?.type)) throw fail('invalid_command');
+    if (!['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats', 'get_available_models', 'get_available_thinking_levels', 'get_commands'].includes(cmd?.type)) throw fail('invalid_command');
     const live = resolve(expected); await validateWorkspace(live.record.workspace); resolve(expected);
+    if (!live.adapter) throw fail('runtime_not_ready');
     const result = await live.adapter.request(cmd); resolve(expected);
     if (cmd.type === 'get_state' && result?.sessionId === live.sessionId && typeof result.sessionName === 'string' && (result.sessionName.trim() || !projectWorkspace(live.record.workspace))) {
       const name = result.sessionName.trim().replace(/\s+/g, ' ').slice(0, 200);
@@ -1080,7 +1202,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     captureExecutionDetail, readExecutionDetail, snapshot, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,
-    ownsNativeSession: id => Boolean(id) && [...lives.values()].some(l => l.sessionId === id || l.record.sessionId === id),
+    ownsNativeSession: id => pendingNativeAdmissions.has(id) || conflictingNativeSession(id),
     contextRevision: () => contextRevision,
     inUse: root => leases.has(rootKey(root)), liveCount: () => lives.size, runningCount: () => [...lives.values()].filter(l => l.activity !== 'idle').length,
     busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.editing || l.editTurn || l.editUnresolved),

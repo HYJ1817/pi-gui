@@ -3,10 +3,35 @@
 export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe, executionCursor = () => null,
   executionReplay = () => {}, changed = () => {}, failed = () => {} }) {
   let pending = null;
+  const reads = new WeakMap();
   const same = (a, b) => a && b && Object.keys(a).every(key => a[key] === b[key]) && Object.keys(b).every(key => a[key] === b[key]);
-  async function restore(record) {
-    const fresh = record.cursor === 0;
-    const owner = { ...record.owner }, id = owner.conversationId;
+  function restore(record) {
+    const owner = { ...record.owner };
+    const existing = reads.get(record);
+    if (same(existing?.owner, owner)) return existing.promise;
+    const promise = Promise.resolve().then(async () => {
+      const cursor = record.cursor, revision = record.item.revision;
+      const branchEpoch = record.item.execution?.branchEpoch;
+      const nativeHistoryRequired = record.needsNativeHistory;
+      await readHistoryCut(record, owner);
+      // A concurrent get_state can confirm the native title while this cut is
+      // being read. Keep every commit guard: acquire one new authoritative cut
+      // instead of accepting the stale revision or requiring a second Send.
+      if (nativeHistoryRequired && record.needsNativeHistory && store.get(owner.conversationId) === record
+        && same(record.owner, owner) && record.cursor === cursor
+        && record.item.execution?.branchEpoch === branchEpoch && record.item.revision !== revision
+        && record.item.lifecycle === 'ready' && record.item.activity === 'idle'
+        && !record.approvals.length && !record.pendingEdit) await readHistoryCut(record, owner);
+    }).finally(() => {
+      if (reads.get(record)?.promise === promise) reads.delete(record);
+    });
+    reads.set(record, { owner, promise });
+    return promise;
+  }
+  async function readHistoryCut(record, owner) {
+    const fresh = record.cursor === 0 || record.needsNativeHistory;
+    const id = owner.conversationId;
+    if (!same(store.get(id)?.owner, owner)) return;
     const p5Cursor = executionCursor(owner);
     const result = await read({ action: 'events', owner, cursor: p5Cursor === null ? record.cursor : Math.min(record.cursor, p5Cursor) });
     if (!result?.ok || !same(store.get(id)?.owner, owner) || !same(result.owner, owner)) return;
@@ -49,7 +74,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     }
     changed();
   }
-  return () => {
+  const recover = () => {
     if (pending) return pending;
     pending = (async () => {
       const snapshot = await readSnapshot();
@@ -60,4 +85,9 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     })().catch(failed).finally(() => { pending = null; });
     return pending;
   };
+  recover.one = async (id, owner) => {
+    const record = store.get(id);
+    if (record && same(record.owner, owner)) await restore(record);
+  };
+  return recover;
 }

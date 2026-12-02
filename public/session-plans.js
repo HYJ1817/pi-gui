@@ -67,11 +67,11 @@ export function clearSessionPlans() {
 export async function refreshSessionPlans(sessionId) {
   if (!host) return;
   const id = typeof sessionId === 'string' ? sessionId : '';
+  if (id === currentSessionId) return;
   if (!id) {
     clearSessionPlans();
     return;
   }
-  if (id === currentSessionId) return; // 同一个会话不重复请求
   currentSessionId = id;
   expanded = false;
   const gen = S.workspaceGeneration;

@@ -17,7 +17,7 @@ function sizeText(a) {
   return typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0 ? fmtSize(a.size) : '';
 }
 
-function fileInfo(a, type, media) {
+function fileInfo(a, type, media, draft) {
   // Keep the compact tray geometry. Files with an original File can now open
   // the unified reader; references without local bytes remain static metadata.
   const previewable = !media && a.file && !a.loading && !a.uploadFailed;
@@ -27,7 +27,7 @@ function fileInfo(a, type, media) {
     body.type = 'button';
     body.setAttribute('aria-label', `预览附件：${a.name}`);
     body.setAttribute('aria-controls', 'rightPane');
-    body.onclick = () => openAttachmentFile(a, body.id, owner);
+    body.onclick = () => openAttachmentFile(a, body.id, owner, draft);
     body.id = `attachment-file-${String(a.id).replace(/[^a-z\d_-]/gi, '_')}`;
   }
   body.className = 'att-body' + (media ? ' att-media-info' : ' att-info') + (previewable ? ' att-open-file' : '');
@@ -45,7 +45,7 @@ function fileInfo(a, type, media) {
   return body;
 }
 
-function mediaButton(a, type) {
+function mediaButton(a, type, draft) {
   const owner = attachmentPreviewOwner();
   const button = document.createElement('button'); button.type = 'button'; button.className = 'att-thumb att-preview';
   button.dataset.attachmentId = String(a.id);
@@ -71,11 +71,11 @@ function mediaButton(a, type) {
   }
   // A missing decoder/thumbnail does not disable a file that uploaded correctly.
   button.disabled = !a.file && !source;
-  button.onclick = () => openAttachmentPreview(a, type, button.id, owner);
+  button.onclick = () => openAttachmentPreview(a, type, button.id, owner, draft);
   return button;
 }
 
-export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus }) {
+export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus, draft = null }) {
   const active = document.activeElement;
   const focused = box.contains(active) ? active.dataset.attachmentId : undefined;
   const focusRole = active?.classList.contains('att-preview') ? 'att-preview' : active?.classList.contains('att-info') ? 'att-info' : 'att-x';
@@ -102,8 +102,8 @@ export function renderAttachmentTray(box, attachments, { imageBlocked, remove, e
     item.dataset.fileType = type;
     item.dataset.state = a.loading ? 'loading' : a.error ? 'error' : blocked ? 'blocked' : a.truncated ? 'truncated' : a.kind === 'binary' ? 'reference' : 'ready';
     item.setAttribute('role', 'listitem'); item.setAttribute('aria-busy', String(Boolean(a.loading)));
-    if (media) item.appendChild(mediaButton(a, type));
-    const body = fileInfo(a, type, media);
+    if (media) item.appendChild(mediaButton(a, type, draft));
+    const body = fileInfo(a, type, media, draft);
     if (!media) body.dataset.attachmentId = String(a.id);
     item.appendChild(body);
     const meta = document.createElement('span'); meta.className = 'att-meta';

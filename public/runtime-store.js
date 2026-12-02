@@ -73,7 +73,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       item, owner: item.owner, cursor: 0, text: '', tools: [], plan: null, planCalls: new Map(),
       draft: '', draftRevision: baseRevision, approvals: [], truncated: false,
       timeline: [], timelineSeq: 0, timelineChars: 0, timelineTruncated: false,
-      userIndexSeq: 0, pendingEdit: null,
+      userIndexSeq: 0, pendingEdit: null, needsNativeHistory: item.hasHistory === true,
       executionRevision: 0, recoveredExecution: null,
       executionLive: { frame: null, input: null, echo: null, responseSequence: null },
       /* Pi 的回合边界：`agent_settled` 在整个 session 级 run 结束时发出（自动
@@ -455,7 +455,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   function beginUserEdit(id, expectedOwner, userIndex) {
     const r = records.get(id);
-    if (!r || !same(r.owner, expectedOwner) || !Number.isInteger(userIndex)) return null;
+    if (!r || r.needsNativeHistory || !same(r.owner, expectedOwner) || !Number.isInteger(userIndex)) return null;
     const target = r.timeline.find(block => block.kind === 'user' && block.userIndex === userIndex);
     if (!target) return null;
     const index = r.timeline.indexOf(target);
@@ -818,6 +818,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     r.timeline = preserveIds ? bounded : bounded.map((block, index) => ({ ...block, id: 'h' + (index + 1) }));
     r.timelineSeq = bounded.length;
+    r.needsNativeHistory = false;
     r.userIndexSeq = r.timeline.reduce((max, block) => block.kind === 'user'
       ? Math.max(max, Number.isInteger(block.userIndex) ? block.userIndex + 1 : max)
       : max, 0);

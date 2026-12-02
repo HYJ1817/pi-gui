@@ -1,11 +1,11 @@
 import { iconMarkup } from './ui/icons.js';
 import { createSubagentTasks } from './subagent-tasks.js';
-/* P32.4-B：中央的「focused conversation」承载。
+/* 普通会话的唯一呈现入口；显式 channel 可复用为受限子聊天。
  *
  * ---------- 它是什么 ----------
  *
- * P32.4-A 让侧栏能列出并行会话并改 focus；这一步把 focus 落到**中央**：点侧栏
- * 一行 → 中央切到那条会话，看到它自己的输出/工具/审批，能发送、停止、重启、关闭。
+ * 侧栏选择会话后，在中央呈现它自己的输出/工具/审批、草稿和发送/停止。
+ * 恢复、重启、关闭由普通会话侧栏/顶部入口持有，不在正文上方重复一套管理栏。
  *
  * ---------- 为什么不是第二套状态 ----------
  *
@@ -27,10 +27,10 @@ import { createSubagentTasks } from './subagent-tasks.js';
  *
  * ---------- dormant：看历史 vs 恢复 Agent ----------
  *
- * 两条路**分开**：「打开历史」只读后端已证明的 sessionLocator 解析出的正文，
- * **不 spawn**（因此不占 Runtime slot，默认只有 2 个）；「恢复会话」才真的 spawn。
+ * 选择休眠会话只读后端已证明的 sessionLocator，**不 spawn**；提交新任务才按
+ * 原生身份恢复并发送。侧栏仍能显式恢复，不设按运行数量准入的第二套会话入口。
  *
- * 本模块**不发**focus —— focus 是侧栏/组合根的职责（见 runtime-nav.js）。
+ * 本模块**不发**focus —— focus 是侧栏/组合根的职责。
  *
  * ---------- 执行时间线与只读投影 ----------
  *
@@ -44,16 +44,20 @@ import { createSubagentTasks } from './subagent-tasks.js';
  * 工具原始 args/result、环境变量与凭据不进入历史。旧响应没有 `execution` 时
  * 退回原来的「只含正文」路径，状态行如实说明缺了什么。
  */
-import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover } from './api.js';
+import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover, uploadFile } from './api.js';
+import { attachmentImages, buildMessage, discardAttachment, intakeAttachments, releaseAttachment } from './attachments.js';
+import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js';
+import { prepareAttachmentPreview } from './attachment-preview.js';
+import { renderAttachmentTray } from './attachment-view.js';
 import { runtimeStore as store, onRuntimeChange, respondToRuntimeApproval, refreshRuntimeViews } from './runtime-state.js';
-import { launchRuntimeSession, resourceText, runtimeActionNotice, refreshRuntimeResources } from './runtime-resources.js';
+import { launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
 import { createRuntimeDisplay, shouldFollow } from './runtime-display.js';
 import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { userBody } from './ui/user-message-body.js';
 import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
-import { openModal, confirmModal } from './ui/modal.js';
+import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml } from './markdown.js';
 import { createRuntimePicker } from './runtime-picker.js';
@@ -274,10 +278,10 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, openBrowser = null, openProcesses = null, openSessionChanges = null, models = null, display = null, channel = null, subagentOpener = null }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
-  if (channel) { models = null; openBrowser = openProcesses = openSessionChanges = null; }
+  if (channel) models = null;
   const channelCurrent = () => !channel || channel.isCurrent() === true;
   const channelState = () => channel?.getState() || {};
   const scrollTops = new Map();       // conversationId -> display bookmark (ID + offset)
@@ -291,7 +295,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function viewOf(conversationId) {
     let view = views.get(conversationId);
-    if (!view) { view = { ...EMPTY, timeline: EMPTY_TIMELINE_VIEW() }; views.set(conversationId, view); }
+    if (!view) {
+      view = { ...EMPTY, timeline: EMPTY_TIMELINE_VIEW(), attachments: [], attachmentRevision: 0 };
+      views.set(conversationId, view);
+    }
     return view;
   }
   /* 当前会话的视图态；没有选中会话时给一个不会被写回的占位对象。 */
@@ -310,6 +317,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!view.history && !view.pendingHistory) continue;
       const record = store.get(target);
       if (record === view.historyRecord && historyStamp(record) === view.historyStamp) continue;
+      if (!channel && view.pendingHistory && record === view.autoHistoryRecord && !record?.owner && view.historyLocator
+        && matchesLocator(record?.item, view.historyLocator)) continue;
+      if (!channel && view.history && view.history === view.nativeHistory?.payload
+        && nativeHistoryFor(record, view) && (record.owner || record === view.nativeHistory.record)) {
+        if (record.owner && !record.needsNativeHistory) view.history = null;
+        continue;
+      }
       // Child history is an explicit read-only snapshot, not an alternate
       // reducer. Live frames switch back only when a real live timeline exists.
       if (channel && matchesLocator(record?.item, view.historyLocator)) {
@@ -325,7 +339,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.history = null; view.historyPosition = null; view.pendingHistory = false; view.historyToken++;
     }
   }
-  const unsubscribe = onRuntimeChange(() => { if (alive) { invalidateHistory(); focusResumed(); ensureModels(); draw(); } });
+  const unsubscribe = onRuntimeChange(frame => {
+    if (!alive) return;
+    invalidateHistory();
+    if (!channel && frame?.type === 'runtime_event' && frame.owner?.conversationId !== id) return;
+    ensureModels(); draw();
+    if (active && !channel) loadOrdinaryHistory();
+  });
   /* 标题就地更新（AI 自动标题 / 手动生成）：store 里已经 patch 过，但
    * patchRuntimeTitle 刻意不广播（见 runtime-state.js），所以这里只改标题
    * 文本与顶部标题 —— 不触发整块 draw，更不动滚动位置、草稿和审批状态。 */
@@ -347,18 +367,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     modelOwners.set(id, key);
     void models.refresh(id);
   }
-  function focusResumed() {
-    const view = current(), record = store.get(id);
-    if (channel || !active || !view.focusOnReady || !record?.owner || record.item.lifecycle !== 'ready'
-      || typeof record.owner.sessionId !== 'string' || !record.owner.sessionId) return;
-    if (record.owner.runtimeId !== view.focusOnReady) return;
-    view.focusOnReady = null;
-    // A resumed history view has no prior live focus. Bind only the current
-    // target, with its ready owner; switching away cancels this intent.
-    void runtimeSessionAction({ action: 'focus', owner: { ...record.owner } }).catch(() => {});
-  }
-
-  const head = el('div', 'rtc-head');
+  const head = channel ? el('div', 'rtc-head') : null;
   const title = el('div', 'rtc-title');
   title.setAttribute('role', 'heading'); title.setAttribute('aria-level', '2');
   const state = el('div', 'rtc-state');
@@ -370,9 +379,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   stateDots.hidden = true;
   const stateText = document.createTextNode('');
   state.append(stateDots, stateText);
-  const resources = el('div', 'runtime-resource-count'); resources.setAttribute('role', 'status');
-  const controls = el('div', 'rtc-controls');
-  head.append(title, state, resources, controls); root.append(head);
+  const controls = channel ? el('div', 'rtc-controls') : null;
+  if (channel) { head.append(title, state, controls); root.append(head); }
+  else root.append(state);
   const modelRow = el('div', 'rtc-models'); modelRow.hidden = !models;
   const modelLabel = el('div', 'rtc-model-field');
   const modelSelect = el('select'); modelSelect.setAttribute('aria-label', '当前会话模型'); modelLabel.append(modelSelect);
@@ -495,7 +504,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   input.addEventListener('compositionend', () => { composing = false; });
   input.oninput = () => {
     const r = store.get(id);
-    if (r && (!current().history || channel)) {
+    if (r && !input.disabled) {
       r.draft = input.value;
       r.draftRevision++;
       const loc = extractStableLocator(r.item, r.owner);
@@ -531,23 +540,124 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   stop.classList.add('rtc-stop'); stop.setAttribute('aria-label', '停止当前会话'); stop.title = '停止当前会话';
   send.innerHTML = iconMarkup('paperPlane') + '<span>发送</span>';
   stop.innerHTML = iconMarkup('stop') + '<span>停止</span>';
-  const restart = el('button', 'btn ghost', '重启'); restart.type = 'button';
-  const end = el('button', 'btn ghost', '关闭会话'); end.type = 'button';
-  const resume = el('button', 'btn ghost', '恢复会话'); resume.type = 'button';
-  const historyBtn = el('button', 'btn ghost', '打开历史'); historyBtn.type = 'button';
-  const liveBtn = el('button', 'btn ghost', '返回实时会话'); liveBtn.type = 'button';
-  liveBtn.onclick = () => { if (id) { current().history = null; draw(); } };
+  const historyBtn = channel ? el('button', 'btn ghost', '刷新记录') : null;
+  const liveBtn = channel ? el('button', 'btn ghost', '返回实时会话') : null;
   if (channel) {
+    historyBtn.type = liveBtn.type = 'button';
+    historyBtn.onclick = () => {
+      const record = store.get(id);
+      void loadHistory(extractStableLocator(record?.item, record?.owner));
+    };
+    liveBtn.onclick = () => { if (id) { current().history = null; draw(); } };
     const refresh = el('button', 'btn ghost', '刷新状态'); refresh.type = 'button';
     refresh.onclick = () => { if (channelCurrent()) void channel.refresh(); };
-    historyBtn.textContent = '刷新记录';
     controls.append(refresh, historyBtn, liveBtn);
     input.setAttribute('aria-label', '给子代理发送消息');
-  } else controls.append(restart, end, resume, historyBtn, liveBtn);
+  }
   const composer = el('div', 'rtc-composer ds-composer-field');
   const composerBar = el('div', 'rtc-composer-bar');
   const composerActions = el('div', 'rtc-composer-actions');
   const composerNote = el('div', 'rtc-composer-note', 'Enter 发送 · Shift+Enter 换行');
+  const attach = el('button', 'icon-btn rtc-attach');
+  attach.type = 'button'; attach.innerHTML = iconMarkup('plus');
+  const fileInput = el('input'); fileInput.type = 'file'; fileInput.multiple = true; fileInput.hidden = true;
+  const attachmentTray = el('div', 'rtc-attachment-tray'); attachmentTray.hidden = true;
+  attachmentTray.setAttribute('role', 'list'); attachmentTray.setAttribute('aria-label', '待发送的附件');
+  let filePick = null, renderedAttachments = null, renderedAttachmentRevision = -1, renderedImageBlocked = false;
+  const imageBlocked = target => models?.get(target)?.capability?.capabilities?.imageInput === false;
+  const uploadScope = target => {
+    const item = store.get(target)?.item;
+    if (!resumeWorkspace(item)) return null;
+    return { conversationId: target, workspaceId: item.workspace.workspaceId, workspaceEpoch: item.workspace.workspaceEpoch };
+  };
+  let attachmentPageActive = true, attachmentPageEpoch = 0;
+  const ownsUpload = (target, scope) => alive && attachmentPageActive && same(scope, uploadScope(target));
+  function attachmentsChanged(target, view) {
+    view.attachmentRevision++;
+    if (alive && active && target === id) draw();
+  }
+  function discardDraftAttachments(view) {
+    for (const a of [...view.attachments]) discardAttachment(view.attachments, a.id);
+    view.attachmentRevision++;
+  }
+  function addDraftFiles(files, target, scope) {
+    if (!files?.length || !ownsUpload(target, scope)) return;
+    const view = viewOf(target);
+    if (view.pending) return;
+    if (view.attachments.length && !same(view.uploadScope, scope)) {
+      view.notice = '附件所属会话已变化，请移除后重新添加。'; draw(); return;
+    }
+    view.uploadScope = scope;
+    const redraw = () => attachmentsChanged(target, view);
+    const pageEpoch = attachmentPageEpoch;
+    void intakeAttachments(files, { attachments: view.attachments,
+      owned: () => pageEpoch === attachmentPageEpoch && ownsUpload(target, scope),
+      redraw, imageBlocked: () => imageBlocked(target), previewScope: view.attachments,
+      uploadFileForDraft: (file, name, options) => uploadFile(file, name, { ...options, conversation: scope }),
+      remove: key => { if (discardAttachment(view.attachments, key)) redraw(); },
+      notify: (...args) => { if (active && id === target) toast(...args); },
+    });
+  }
+  if (!channel) {
+    attach.onclick = () => { filePick = { target: id, scope: uploadScope(id) }; fileInput.click(); };
+    fileInput.onchange = () => {
+      if (filePick) addDraftFiles(fileInput.files, filePick.target, filePick.scope);
+      filePick = null; fileInput.value = '';
+    };
+    fileInput.oncancel = () => { filePick = null; };
+    composer.addEventListener('paste', event => {
+      if (!active || !event.clipboardData?.files?.length) return;
+      event.preventDefault(); addDraftFiles(event.clipboardData.files, id, uploadScope(id));
+    });
+    composer.addEventListener('dragover', event => {
+      if (active && [...(event.dataTransfer?.types || [])].includes('Files')) event.preventDefault();
+    });
+    composer.addEventListener('drop', event => {
+      if (!active || !event.dataTransfer?.files?.length) return;
+      event.preventDefault(); addDraftFiles(event.dataTransfer.files, id, uploadScope(id));
+    });
+    composerBar.append(attach, fileInput);
+    composer.append(attachmentTray);
+  }
+  function drawAttachments(target, view, blocked) {
+    if (view === renderedAttachments && view.attachmentRevision === renderedAttachmentRevision && blocked === renderedImageBlocked) return;
+    renderedAttachments = view; renderedAttachmentRevision = view.attachmentRevision; renderedImageBlocked = blocked;
+    const scope = view.uploadScope;
+    const ownsDraft = () => active && id === target && ownsUpload(target, scope);
+    renderAttachmentTray(attachmentTray, active && id === target ? view.attachments : [], {
+      imageBlocked: blocked, emptyFocus: attach,
+      remove: key => { if (active && id === target && discardAttachment(view.attachments, key)) attachmentsChanged(target, view); },
+      draft: { scope: view.attachments, contains: a => ownsDraft() && view.attachments.includes(a) },
+    });
+  }
+  const attachmentPageHide = () => {
+    attachmentPageActive = false; attachmentPageEpoch++;
+    for (const view of views.values()) {
+      for (const a of view.attachments) {
+        releaseAttachment(a);
+        if (a.loading) {
+          a.loading = false; a.uploadFailed = true; a.error = '页面已离开，请重新添加此附件';
+        }
+      }
+      view.attachmentRevision++;
+    }
+  };
+  const attachmentPageShow = () => {
+    attachmentPageActive = true;
+    for (const [target, view] of views) {
+      if (!ownsUpload(target, view.uploadScope)) continue;
+      for (const a of view.attachments) {
+        if (a.file && !a.uploadFailed) prepareAttachmentPreview(a, a.file, attachmentFileType(a.name, a.mimeType),
+          () => attachmentsChanged(target, view), view.attachments);
+      }
+    }
+    renderedAttachments = null;
+    if (alive && active) draw();
+  };
+  if (!channel) {
+    window.addEventListener('pagehide', attachmentPageHide);
+    window.addEventListener('pageshow', attachmentPageShow);
+  }
   composerActions.append(stop, send); composerBar.append(modelRow, composerActions);
   composer.append(input, composerBar, modelNotice, draftNotice, composerNote); root.append(composer);
   /* 只绑 .rtc-output。按钮放在 composer 内（绝对定位到它上方），因此不会
@@ -561,21 +671,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     running: () => showsWorkingDots(store.get(id)?.item, store.get(id), current()),
     label: '回到最新输出',
   });
-  const browserBtn = el('button', 'btn ghost', 'Browser'), processBtn = el('button', 'btn ghost', '开发进程');
-  browserBtn.type = processBtn.type = 'button';
-  browserBtn.hidden = !openBrowser || !window.piGuiDesktop?.runtimeBrowser;
-  processBtn.hidden = !openProcesses;
-  browserBtn.onclick = () => openBrowser?.(); processBtn.onclick = () => openProcesses?.();
-  controls.append(browserBtn, processBtn);
-  if(openSessionChanges){
-    const more=el('button','btn ghost','更多');more.type='button';more.id='runtimeSessionMore';
-    more.onclick=()=>openModal((card,close)=>{
-      card.append(el('h3','','会话操作'));
-      const entry=el('button','modal-item','本会话变更');entry.type='button';
-      entry.onclick=()=>{close();openSessionChanges();};card.append(entry);
-    });controls.append(more);
-  }
-
   async function childAction(kind, text = '') {
     const target = id, view = current(), record = store.get(target);
     if (!alive || !active || !channelCurrent() || !target || view.pending
@@ -605,6 +700,115 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     finally { view.pending = false; if (alive && target === id) draw(); }
   }
 
+  function resumeWorkspace(item) {
+    const identity = [item?.conversationId, item?.workspace?.projectId, item?.workspace?.workspaceId, item?.workspace?.workspaceEpoch];
+    return identity.every(value => typeof value === 'string' && value.length) ? JSON.stringify(identity) : null;
+  }
+
+  function waitForReadyOwner(target, expected, workspace, locator, view) {
+    if (!expected?.runtimeId || expected.conversationId !== target) return Promise.resolve(null);
+    return new Promise(resolve => {
+      let seen = false;
+      const finish = owner => {
+        clearTimeout(timer); off(); view.cancelReady = null; resolve(owner);
+      };
+      const check = () => {
+        const record = store.get(target), now = record?.owner;
+        const currentLocator = extractStableLocator(record?.item, now);
+        if (!alive || !record || resumeWorkspace(record.item) !== workspace
+          || (locator && !sameStableLocator(locator, currentLocator))) return finish(null);
+        if (!now) { if (seen || record.item.lifecycle === 'error') finish(null); return; }
+        seen = true;
+        // Startup receipts can precede native identity binding; every other
+        // owner field must match the reserved runtime throughout that transition.
+        const reserved = expected.sessionId == null ? { ...now, sessionId: expected.sessionId } : now;
+        if (!same(reserved, expected) || !same(expected, reserved)) return finish(null);
+        if (record.item.lifecycle === 'error' || record.item.lifecycle === 'disposing') return finish(null);
+        if (record.item.lifecycle === 'ready' && now.sessionId && currentLocator) finish({ ...now });
+      };
+      const off = onRuntimeChange(check);
+      const timer = setTimeout(() => finish(null), 30_000);
+      view.cancelReady = () => finish(null);
+      check();
+    });
+  }
+
+  function clearSubmittedDraft(target, owner, loc, draft, revision) {
+    const still = store.get(target);
+    const stillLoc = extractStableLocator(still?.item, still?.owner);
+    const locatorMatched = (!loc && !stillLoc) || sameStableLocator(loc, stillLoc);
+    if (!same(still?.owner, owner) || !same(owner, still?.owner) || !locatorMatched
+      || still.draftRevision !== revision || still.draft !== draft) return;
+    still.draft = ''; still.draftRevision++;
+    if (id === target && input.value === draft) {
+      input.value = '';
+      draftNotice.hidden = true;
+    }
+    const key = runtimeDraftKey(loc);
+    if (key) clearRuntimeDraft(key, draft);
+  }
+
+  async function submitOrdinary(target, record, text, attachments) {
+    const view = viewOf(target), draft = input.value, revision = record.draftRevision;
+    const locator = extractStableLocator(record.item, record.owner), selection = focusEpoch;
+    const workspace = resumeWorkspace(record.item);
+    const fromDormant = !record.owner;
+    view.pending = true; view.notice = '';
+    playSendFlight(send); draw();
+    try {
+      let owner = record.owner && { ...record.owner };
+      if (fromDormant) {
+        await view.autoHistory;
+        const dormant = store.get(target);
+        if (!alive || dormant !== record || dormant.owner || dormant.item.lifecycle !== 'dormant'
+          || resumeWorkspace(dormant.item) !== workspace
+          || (locator && !sameStableLocator(locator, extractStableLocator(dormant.item, null)))) return;
+        const result = await launchRuntimeSession({ action: 'resume', conversationId: target });
+        if (!result.ok) {
+          view.notice = runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
+          return;
+        }
+        owner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
+      }
+      if (owner && store.get(target)?.needsNativeHistory) await hydrate?.(target, owner);
+      const currentRecord = store.get(target);
+      if (!alive) return;
+      if (!owner?.sessionId || !same(currentRecord?.owner, owner) || !same(owner, currentRecord?.owner)
+        || currentRecord.item.lifecycle !== 'ready' || currentRecord.item.activity !== 'idle') {
+        view.notice = '会话尚未就绪或运行身份已变化，草稿已保留。';
+        return;
+      }
+      if (currentRecord.needsNativeHistory) {
+        view.notice = '历史尚未同步，草稿已保留。请重试发送。';
+        return;
+      }
+      if (fromDormant && active && target === id && selection === focusEpoch) onResume?.(target, owner);
+      if (view.history !== view.nativeHistory?.payload) view.history = null;
+      const submittedLocator = extractStableLocator(currentRecord.item, owner);
+      if (attachments.length && (!ownsUpload(target, view.uploadScope)
+        || attachments.some(a => !view.attachments.includes(a) || a.loading || attachmentSendBlocked(a)))) {
+        view.notice = '附件尚未就绪或已变化，草稿已保留。'; return;
+      }
+      const images = attachmentImages(attachments);
+      if (images.length && imageBlocked(target)) {
+        view.notice = '当前模型不支持图片，请移除图片或切换模型。';
+        return;
+      }
+      const command = { type: 'prompt', message: buildMessage(text, attachments), ...(images.length ? { images } : {}) };
+      const result = await runtimeSessionAction({ action: 'command', owner, command });
+      if (result.ok) {
+        clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
+        for (const a of attachments) discardAttachment(view.attachments, a.id);
+        view.attachmentRevision++;
+      } else view.notice = runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
+    } catch {
+      view.notice = '发送未获确认，草稿已保留。';
+    } finally {
+      view.pending = false;
+      if (alive && id === target) draw();
+    }
+  }
+
   send.onclick = () => {
     if (channel) {
       if (!send.disabled && input.value.trim()) { flushCurrentDraft(id); void childAction('send', input.value.trim()); }
@@ -613,56 +817,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const target = id;
     flushCurrentDraft(target);
     const r = store.get(target), text = input.value.trim();
-    if (!alive || !active || send.disabled || !target || !r?.owner || !text || current().pending || r.item.activity !== 'idle') return;
-    viewOf(target).history = null;        // 一旦真的要发，就回到实时视图
-    const owner = { ...r.owner };
-    playSendFlight(send);
-    const draft = input.value, draftRevision = r.draftRevision;
-    const loc = extractStableLocator(r.item, owner);
-    const draftKey = runtimeDraftKey(loc);
-    void action(target, { action: 'command', owner, command: { type: 'prompt', message: text } }, (result) => {
-      const still = store.get(target);
-      const stillLoc = extractStableLocator(still?.item, still?.owner);
-      const locatorMatched = (!loc && !stillLoc) || (loc && stillLoc && sameStableLocator(loc, stillLoc));
-      // An acknowledgement owns the submitted version, not later user edits.
-      if (result.ok && same(still?.owner, owner) && locatorMatched && still.draftRevision === draftRevision && still.draft === draft) {
-        still.draft = ''; still.draftRevision++;
-        if (id === target && input.value === draft) {
-          input.value = '';
-          draftNotice.hidden = true;
-        }
-        if (draftKey) clearRuntimeDraft(draftKey, draft);
-      }
-    });
+    const view = current();
+    if (alive && active && !send.disabled && target && r && !view.pending && (text || view.attachments.length)) {
+      void submitOrdinary(target, r, text, [...view.attachments]);
+    }
   };
   stop.onclick = () => channel ? (!stop.disabled && void childAction('stop')) : owned('command', { command: { type: 'abort' } });
-  restart.onclick = () => owned('restart');
-  end.onclick = () => owned('close');
-  resume.onclick = () => {
-    const target = id;
-    const selection = focusEpoch;
-    if (!target || current().pending) return;
-    void action(target, { action: 'resume', conversationId: target }, result => {
-      if (result.ok) {
-        const view = viewOf(target);
-        view.history = null; view.pendingHistory = false; view.historyToken++;
-        if (active && id === target && selection === focusEpoch) { viewOf(target).focusOnReady = result.owner?.runtimeId || null; focusResumed(); }
-      }
-    });
-  };
-  historyBtn.onclick = () => {
-    const record = store.get(id);
-    void loadHistory(channel ? extractStableLocator(record?.item, record?.owner) : null);
-  };
 
   /** 发一个动作。target 在**开始时捕获**，响应只写 target 自己的视图态。 */
-  async function action(target, payload, after) {
+  async function action(target, payload) {
     const view = viewOf(target);
-    const selection = focusEpoch;
     if (channel || view.pending || !alive) return null;
     view.pending = true; if (id === target) draw();
     try {
-      const result = await (payload.action === 'resume' ? launchRuntimeSession(payload) : runtimeSessionAction(payload));
+      const result = await runtimeSessionAction(payload);
       if (!alive) return result;
       if (payload.command?.type === 'extension_ui_response') {
         const currentOwner = store.get(target)?.owner;
@@ -671,11 +839,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       /* 迟到响应只更新 **target** 那一格：切到别的会话时既不改当前 DOM，
        * 也不改当前会话的 notice —— 切回去才看得到它自己的结果。 */
       view.notice = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || '操作未完成'}${result.code ? ' (' + result.code + ')' : ''}` : '');
-      after?.(result);
-      if (payload.action === 'restart' && result.ok && active && id === target && selection === focusEpoch) {
-        view.focusOnReady = result.owner?.runtimeId || null; focusResumed();
-      }
-      if (payload.action === 'close' || payload.action === 'restart') await refreshRuntimeResources();
       return result;
     } finally {
       view.pending = false;
@@ -686,8 +849,47 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 会把 A 的停止/重启打到 B 上。 */
   function owned(name, extra = {}) { const target = id, r = store.get(target); if (target && r?.owner) void action(target, { action: name, owner: { ...r.owner }, ...extra }); }
 
+  function nativeHistoryFor(record, view) {
+    const base = view.nativeHistory;
+    if (!base || !matchesLocator(record?.item, base.locator)) return null;
+    if (!record.owner) return record === base.record ? base : null;
+    const branchEpoch = record.item.execution?.branchEpoch;
+    if (!base.owner && record.item.lifecycle === 'ready') {
+      base.owner = record.owner;
+      base.branchEpoch = branchEpoch;
+    }
+    if (base.owner && (!same(base.owner, record.owner) || base.branchEpoch !== branchEpoch)) return null;
+    return base;
+  }
+
+  function loadOrdinaryHistory() {
+    const record = store.get(id), view = current();
+    if (!record) return;
+    if (record.owner) {
+      const owner = record.owner;
+      // Side-menu resume, restart and renderer reconnect bind the same native
+      // history cut as first-send resume; none starts another turn.
+      if (hydrate && record.needsNativeHistory && owner.sessionId && record.item.lifecycle === 'ready'
+        && record.item.activity === 'idle' && (view.hydrationRecord !== record || view.hydrationCursor !== record.cursor)) {
+        view.hydrationRecord = record;
+        view.hydrationCursor = record.cursor;
+        void hydrate(id, { ...owner }).catch(() => {});
+      }
+      return;
+    }
+    if (record.item.lifecycle !== 'dormant' || view.pendingHistory || view.autoHistoryRecord === record
+      || (view.autoHistoryAttemptRecord === record && view.autoHistoryAttemptEpoch === focusEpoch)) return;
+    const locator = extractStableLocator(record.item, null);
+    if (!locator) return;
+    // A failure may retry on explicit selection, never on background redraws.
+    view.autoHistoryAttemptRecord = record;
+    view.autoHistoryAttemptEpoch = focusEpoch;
+    view.autoHistoryRecord = record;
+    view.autoHistory = loadHistory(locator, null, { ordinary: true });
+  }
+
   /** 只读历史不启动运行。请求归属、缓存键、结果归属都用 captured target。 */
-  async function loadHistory(expectedLocator = null, match = null) {
+  async function loadHistory(expectedLocator = null, match = null, { ordinary = false } = {}) {
     const target = id;
     if (!target || !channelCurrent()) return;
     const view = viewOf(target);
@@ -698,11 +900,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     view.historyRecord = record; view.historyStamp = stamp;
     view.historyLocator = expectedLocator && { ...expectedLocator };
     const token = ++view.historyToken;
+    let succeeded = false;
     view.pendingHistory = true; if (id === target) draw();
     try {
       const result = await fetchRuntimeHistory(target);
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
-      if (!alive || !channelCurrent() || view.historyToken !== token || store.get(target) !== record || historyStamp(record) !== stamp) return;
+      if (!alive || !channelCurrent() || view.historyToken !== token || store.get(target) !== record
+        || (ordinary ? record.owner || !matchesLocator(record.item, expectedLocator) : historyStamp(record) !== stamp)) return;
       if (result?.ok === false) {
         if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
         else view.notice = result.code === 'history_unavailable' ? '这条会话没有可读的历史（原生记录已失效），只能新建会话。' : '读取历史失败。';
@@ -716,8 +920,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         toolSummary: result.toolSummary || null, execution: result.execution || null, match };
       /* 只写 **target** 的历史：中央已经切到别的会话时，B 的 DOM 一个字都不动。 */
       view.history = payload;
+      succeeded = true;
       view.notice = '';
       view.historyPosition = null;
+      if (!channel && expectedLocator && !record?.owner) {
+        // A successful explicit search read is the same proven dormant cache;
+        // returning to its row must not discard it and issue another read.
+        view.autoHistoryRecord = record;
+        const timeline = payload.execution?.timeline;
+        const blocks = Array.isArray(timeline) && timeline.length ? timeline : payload.messages
+          .filter(message => message.role === 'user' || message.role === 'assistant')
+          .map(message => ({ ...message, kind: message.role, state: 'complete' }));
+        view.nativeHistory = { record, payload, locator: expectedLocator,
+          blocks: blocks.map((block, index) => ({ ...block, id: 'native-prefix:' + index })) };
+      }
       if (channel) {
         // A native snapshot read with no writer is a proven prefix of a later
         // runtime, not a guessed overlap with its deltas. Never concatenate a
@@ -730,7 +946,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (alive && view.historyToken === token) view.notice = channel ? '暂时无法读取子会话历史，请刷新记录重试。' : '读取历史失败。';
     }
     finally {
-      if (view.historyToken === token) view.pendingHistory = false;
+      if (view.historyToken === token) {
+        view.pendingHistory = false;
+        if (ordinary && !succeeded && view.autoHistoryRecord === record) view.autoHistoryRecord = null;
+      }
       if (alive && id === target) draw();
     }
   }
@@ -748,7 +967,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 判定每次都从 store 现读当前会话，不存模块级开关 —— 切换会话时另一条会话
    * 的状态不会被覆盖，切回来时动画仍由它自己的 activity 决定。 */
   function showsWorkingDots(item, record, view) {
-    if (view.history || view.pendingHistory || !item || item.error) return false;
+    if ((!!channel && (view.history || view.pendingHistory)) || !item || item.error) return false;
     if (record?.approvals?.length) return false;
     return item.lifecycle === 'starting'
       || (item.lifecycle === 'ready' && item.activity === 'running');
@@ -757,6 +976,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function setState(text, showDots, immediate = false) {
     const wasHidden = stateDots.hidden;
     stateText.nodeValue = text;
+    if (!channel) state.hidden = !text && !showDots;
     stateDots.hidden = !showDots;
     if (!showDots) { stopThinkingDotsCycle(stateDots); return; }
     /* 切到另一条会话 / 刚从隐藏恢复：从开场形态重新开始，不接着上一条会话的
@@ -911,7 +1131,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function currentEditBlock(record, owner, block) {
-    return store.get(owner.conversationId) === record && same(owner, record.owner) && record.timeline.includes(block);
+    return store.get(owner.conversationId) === record && same(owner, record.owner)
+      && !record.needsNativeHistory && record.timeline.includes(block);
   }
 
   async function preflightRuntimeMessage(record, owner, block, kind) {
@@ -1089,7 +1310,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const missingAttachment = el('div', 'msg-att-chips', '附件暂不可恢复');
         missingAttachment.hidden = true;
         row.append(textBody, missingAttachment);
-        const editAction = channel || history || !Number.isInteger(block.userIndex)
+        const editAction = channel || history || options.readOnly || !Number.isInteger(block.userIndex)
           ? null
           : () => openRuntimeUserEdit(row, block, record, options.notify);
         const actionBar = messageActions(block.text, editAction ? { onEdit: editAction } : {});
@@ -1107,10 +1328,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           node: row,
           update(next, _, recovered) {
             contentKey = '';
-            if (history || recovered) {
+            if (history || recovered || options.nativePrefix) {
               textBody.hidden = !next.text;
               missingAttachment.hidden = next.hasImages !== true;
-              if (recovered && next.text) {
+              if ((recovered || !channel) && next.text) {
                 const body = userBody({ role: 'user', content: next.text });
                 textBody.replaceChildren(...body.childNodes);
               } else {
@@ -1120,6 +1341,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             }
           },
           updateInput(snapshot, input) {
+            if (options.nativePrefix) return;
             const ref = input?.content;
             const proof = store.executionWitness(record, block);
             const key = JSON.stringify([ref?.id, ref?.state, proof?.contentSequence, block.hasImages === true]);
@@ -1131,6 +1353,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               const body = userBody(resolved);
               textBody.replaceChildren(...body.childNodes);
               updateActions(resolved.content.filter(part => part.type === 'text').map(part => part.text).join('\n'));
+            } else if (!channel && block.text) {
+              textBody.replaceChildren(...userBody({ content: block.text }).childNodes);
+              updateActions(block.text);
             } else {
               textBody.textContent = block.text;
               updateActions(block.text);
@@ -1844,7 +2069,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     return supplemental;
   }
-  function renderTimeline(blocks, view, record, history) {
+  function renderTimeline(blocks, view, record, history, prefixBlocks = null) {
     if (!view.timeline) view.timeline = EMPTY_TIMELINE_VIEW();
     const mode = history ? 'history' : 'live';
     const ownerKey = record?.owner
@@ -1921,7 +2146,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         info = null;
       }
       if (!info) {
-        info = createTimelineBlockNode(block, view, record, history, { notify });
+        info = createTimelineBlockNode(block, view, record, history, { notify,
+          nativePrefix: Boolean(prefixBlocks && block.id.startsWith('native-prefix:')), readOnly: Boolean(prefixBlocks) });
         if (!info) continue;
         info.block = block;
         info.kind = block.kind;
@@ -1933,7 +2159,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         || block.kind === 'assistant' && workText.has(block.id);
       if (work) info.node.dataset.conversationWorkKind = block.kind;
       else delete info.node.dataset.conversationWorkKind;
-      const regenerateUserIndex = regenerateByBlock.get(block.id);
+      const regenerateUserIndex = prefixBlocks ? null : regenerateByBlock.get(block.id);
       const recoveredBlock = recovered?.members.has(block.id) === true;
       const signature = JSON.stringify(block) + (recoveredBlock ? '|recovered' : '')
         + (block.kind === 'assistant' ? '|regen:' + (regenerateUserIndex ?? '') : '')
@@ -2085,22 +2311,23 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
     drawModels(r, view);
-    resources.hidden = Boolean(channel);
-    resources.textContent = channel ? '' : resourceText();
     notice.textContent = view.notice || child.notice || '';
     composerNote.textContent = child.hint || 'Enter 发送 · Shift+Enter 换行';
     locateNotice.textContent = view.locateNotice || '';
-    if (channel) setState(child.statusText || '读取子聊天状态…', showsWorkingDots(r?.item, r, view), entered);
-    else if (view.history) setState(formatHistoryState(view.history, r?.owner), false);
-    else if (view.pendingHistory) setState('读取历史…', false);
-    else {
-      /* 正文/执行记录被截断时说出来 —— 不声不响地少显示一段，用户会以为那就是全部。 */
-      const lifecycle = statusLine(r?.item) || (r ? '' : '这条会话还没有记录');
-      const truncated = r?.truncated || r?.timelineTruncated;
-      const notice = truncated ? `${lifecycle ? ' · ' : ''}仅显示最近输出${r?.timelineTruncated ? '与执行记录' : ''}` : '';
-      setState(lifecycle + notice, showsWorkingDots(r?.item, r, view), entered);
-    }
+    if (!channel) {
+      const working = showsWorkingDots(r?.item, r, view);
+      let status = '';
+      if (r?.item?.error || r?.item?.lifecycle === 'disposing' || r?.item?.activity === 'stopping') status = statusLine(r.item);
+      else if (view.pendingHistory) status = '读取会话记录…';
+      else if (r?.item?.lifecycle === 'starting') status = '启动会话…';
+      else if (r?.truncated || r?.timelineTruncated || view.history?.truncated || view.history?.execution?.truncated) status = '仅显示最近的会话记录';
+      setState(status, working, entered);
+    } else setState(child.statusText || '读取子聊天状态…', showsWorkingDots(r?.item, r, view), entered);
 
+    // History remains a read-only native snapshot. Its evidence limits belong
+    // to the transcript's accessible description, not a second management bar.
+    if (view.history) output.setAttribute('aria-description', formatHistoryState(view.history, r?.owner));
+    else output.removeAttribute('aria-description');
     if (view.history) {
       const executionBlocks = Array.isArray(view.history.execution?.timeline) ? view.history.execution.timeline : [];
       if (executionBlocks.length) {
@@ -2165,14 +2392,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             if (message.role === 'assistant') {
               appendRuntimeContent(row, message.text, { fileLinks: fileLinksForRecord(r) });
             } else {
-              row.append(el('div', 'rtc-history-user-text', message.text));
+              const body = el('div', 'rtc-history-user-text', message.text);
+              if (!channel && message.role === 'user') body.replaceChildren(...userBody({ content: message.text }).childNodes);
+              row.append(body);
               if (message.role === 'user') row.append(messageActions(message.text));
             }
             output.append(row);
           }
         }
         if (!messages.length && !toolItems.length) {
-          output.textContent = '（没有可显示的正文）';
+          output.textContent = !channel ? '' : '（没有可显示的正文）';
         } else if (!messages.length) {
           output.append(el('span', 'rtc-history-empty', '（没有可显示的正文）'));
         }
@@ -2186,6 +2415,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       delete output.dataset.historyMatchState;
       const liveBlocks = Array.isArray(r?.timeline) ? r.timeline : [];
       const prefix = channel && view.childHistoryBase?.record !== r ? view.childHistoryBase?.blocks : null;
+      // Native history is installed at a verified cut in the runtime store.
+      // Never concatenate a separate ordinary history request with live frames.
       const blocks = prefix?.length ? [...prefix, ...liveBlocks] : liveBlocks;
       if (blocks.length) {
         delete output.dataset.renderedText;
@@ -2200,7 +2431,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (output.dataset.renderedText !== curText || renderedId !== id) {
           output.dataset.renderedText = curText;
           if (!curText) {
-            output.textContent = '等待任务';
+            output.textContent = '';
           } else {
             output.replaceChildren();
             appendRuntimeContent(output, curText, { isBlock: true, fileLinks: fileLinksForRecord(r) });
@@ -2209,7 +2440,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
-    if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
+    if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: !r?.owner });
 
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
     const curLocKey = runtimeDraftKey(curLoc);
@@ -2220,12 +2451,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.draftRestored = false;
     }
 
-    if (!view.draftRestored && (!view.history || channel)) {
+    if (!view.draftRestored) {
       maybeRestoreDraft(id);
     }
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
-      input.value = view.history && !channel ? '' : (r?.draft || '');
+      input.value = r?.draft || '';
       if (input.value.length > DRAFT_MAX_CHARS) {
         updateDraftNotice({ status: 'exceeded', notice: '草稿超过本地恢复上限，请复制保存完整文本' });
       } else if (draftNotice.textContent.includes('超过本地恢复上限')) {
@@ -2233,23 +2464,34 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
     renderedId = id;
-    input.disabled = channel ? !channelCurrent() : Boolean(view.history);
-    input.placeholder = channel ? '给子代理发送消息…' : view.history ? '查看历史时不发送；需要继续请点「恢复会话」' : '给当前会话发送任务…';
+    input.disabled = !channelCurrent();
+    input.placeholder = channel ? '给子代理发送消息…' : '给当前会话发送任务…';
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
     const live = Boolean(r?.owner), busy = view.pending;
-    send.disabled = busy || !live || r?.item?.lifecycle !== 'ready' || r?.item?.activity !== 'idle' || Boolean(view.history);
     stop.disabled = busy || !live || r?.item?.activity === 'idle';
-    restart.disabled = end.disabled = busy || !live;
-    resume.disabled = busy || live;
-    historyBtn.disabled = busy || live || view.pendingHistory;
-    liveBtn.hidden = !live || !view.history; liveBtn.disabled = busy;
+    if (!channel) {
+      const blocked = imageBlocked(id);
+      const attachmentsInvalid = view.attachments.length && (!ownsUpload(id, view.uploadScope)
+        || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || blocked && a.kind === 'image'));
+      // Bridge readiness can arrive before Pi's native session ID is bound.
+      send.disabled = busy || Boolean(attachmentsInvalid) || (live
+        ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle'
+        : r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true));
+      attach.disabled = busy || !uploadScope(id);
+      attach.title = blocked ? '添加文件：当前模型不支持图片，普通文件仍可用' : '添加文件：图片 / PDF / Word / 文本';
+      attach.setAttribute('aria-label', attach.title);
+      drawAttachments(id, view, blocked);
+      stop.hidden = !live || r?.item?.activity === 'idle';
+      send.setAttribute('aria-busy', String(busy));
+    }
     if (channel) {
       const current = channelCurrent();
       send.disabled = busy || !current || child.canSend !== true;
       stop.disabled = busy || !current || child.canStop !== true;
       stop.hidden = child.canStop !== true;
       historyBtn.disabled = busy || !current || view.pendingHistory;
+      liveBtn.hidden = !live || !view.history; liveBtn.disabled = busy;
       send.setAttribute('aria-busy', String(busy));
     }
 
@@ -2321,21 +2563,23 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   return {
     element: root,
     get conversationId() { return id; },
-    /** 切到某条会话。dormant 时只清历史缓存，**不**自动去读、更不 spawn。 */
-    show(next) {
+    /** 会话选择只影响显示。普通会话可读取已绑定的历史。 */
+    show(next, { automaticHistory = true } = {}) {
       focusEpoch++;
+      renderedAttachments = null;
       modelPicker.close(); thinkingPicker.close();
       active = true;
       composing = false;
-      if (next === id) { ensureModels(); draw(); void resumeRuntimePendingEdit(id); return; }
+      if (next === id) { ensureModels(); draw(); if (!channel && automaticHistory) loadOrdinaryHistory(); void resumeRuntimePendingEdit(id); return; }
       flushCurrentDraft(id);
       saveScroll();
-      if (id) { viewOf(id).focusOnReady = null; disposeTimelineArtifacts(viewOf(id).timeline); }
+      if (id) disposeTimelineArtifacts(viewOf(id).timeline);
       id = next || null;
       root.dataset.conversationId = id || '';
       ensureModels();
       approvalKey = ''; renderedId = null; renderedLocatorKey = null;
       draw();
+      if (!channel && automaticHistory) loadOrdinaryHistory();
       void resumeRuntimePendingEdit(id);
     },
     draw,
@@ -2349,7 +2593,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     async openHistory(locator, match = null) {
       if (!matchesLocator(store.get(locator?.conversationId)?.item, locator)) return false;
-      this.show(locator.conversationId);
+      this.show(locator.conversationId, { automaticHistory: false });
+      if (!channel) await current().autoHistory;
+      if (!alive || id !== locator.conversationId) return false;
       await loadHistory(locator, match);
       void resumeRuntimePendingEdit(locator.conversationId);
       return alive && id === locator.conversationId && Boolean(current().history);
@@ -2362,7 +2608,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       focusEpoch++;
       flushCurrentDraft(id);
       saveScroll();
-      if (id) { viewOf(id).focusOnReady = null; disposeTimelineArtifacts(viewOf(id).timeline); }
+      if (id) disposeTimelineArtifacts(viewOf(id).timeline);
     },
     dispose() {
       alive = false;
@@ -2375,7 +2621,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (typeof window !== 'undefined' && unloadHandler) {
         window.removeEventListener('beforeunload', unloadHandler);
       }
-      for (const view of views.values()) clearExecutionViews(view.timeline);
+      window.removeEventListener('pagehide', attachmentPageHide);
+      window.removeEventListener('pageshow', attachmentPageShow);
+      for (const view of views.values()) { view.cancelReady?.(); discardDraftAttachments(view); clearExecutionViews(view.timeline); }
       unsubscribe(); root.remove();
       document.removeEventListener('pi-gui:runtime-title', onTitleEvent);
       /* 只拆自己建的那一份投影；外部传进来的（`display`）归外部管。 */

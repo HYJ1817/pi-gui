@@ -19,20 +19,46 @@ export function safeName(name) {
   return cleaned.slice(0, 120) || 'file';
 }
 
+// Draft uploads need an existing workspace, not a live Pi owner. Resolve only
+// registry-held identities; client paths and Classic focus confer no authority.
+export function createUploadConversationGuard({ registry, withWorkspace }) {
+  return async raw => {
+    try {
+      if (typeof raw !== 'string') return false;
+      const scope = JSON.parse(raw);
+      if (typeof scope?.conversationId !== 'string' || !scope.conversationId
+        || typeof scope.workspaceId !== 'string' || !scope.workspaceId
+        || typeof scope.workspaceEpoch !== 'string' || !scope.workspaceEpoch
+        || Object.keys(scope).length !== 3) return false;
+      const matches = identity => identity?.id === scope.workspaceId && identity.epoch === scope.workspaceEpoch;
+      const identity = registry.workspaceIdentityOf(scope.conversationId);
+      if (!matches(identity)) return false;
+      return await withWorkspace(identity, () => matches(registry.workspaceIdentityOf(scope.conversationId))) === true;
+    } catch { return false; }
+  };
+}
+
 /**
  * @param dataDir 数据目录（projects.json 与 .uploads 都在这里）
  */
 export function createUploads({ dataDir }) {
   const UPLOAD_DIR = path.join(dataDir, '.uploads');
 
-  function handle(req, res, url) {
+  async function handle(req, res, url, { current = null } = {}) {
     const rawName = url.searchParams.get('name') || 'file';
     // URLSearchParams has already decoded the query value, including literal %.
     const name = safeName(rawName);
+    const stale = () => json(res, 409, { ok: false, code: 'stale_workspace', error: '附件所属会话已变化，请重新添加。' });
+    const authorized = async () => {
+      if (!current) return true;
+      try { return await current() === true; } catch { return false; }
+    };
+    if (!await authorized()) return stale();
 
-    readRawBody(req, maxBytes())
+    return readRawBody(req, maxBytes())
       .then(async (buf) => {
         if (!buf.length) return json(res, 400, { ok: false, error: '文件内容为空' });
+        if (!await authorized()) return stale();
 
         fs.mkdirSync(UPLOAD_DIR, { recursive: true });
         let stored, filePath;

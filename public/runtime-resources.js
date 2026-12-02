@@ -28,16 +28,44 @@ export function createResourceLauncher({ read, send, seed = () => {} }) {
   };
 }
 
+// Sidebar and command-palette lifecycle entries share one per-conversation flight.
+const lifecycleActions = new Map();
+export function runtimeLifecyclePending(conversationId) {
+  return lifecycleActions.has(conversationId);
+}
+export function runRuntimeLifecycleAction(conversationId, run) {
+  if (lifecycleActions.has(conversationId)) return lifecycleActions.get(conversationId);
+  const task = Promise.resolve().then(run).finally(() => {
+    if (lifecycleActions.get(conversationId) === task) lifecycleActions.delete(conversationId);
+  });
+  lifecycleActions.set(conversationId, task);
+  return task;
+}
+
 let pending = null, again = false;
-export function refreshRuntimeResources() {
-  if (pending) return pending;
+export function refreshRuntimeResources({ afterMutation = false } = {}) {
+  if (pending) {
+    // A read started before the mutation cannot confirm its resulting owner.
+    if (afterMutation) again = true;
+    return pending;
+  }
   pending = (async () => {
-    do {
-      again = false;
-      const snapshot = await fetchRuntimeSessions();
-      if (snapshot?.ok !== false && Array.isArray(snapshot?.items)) seedRuntimeSnapshot(snapshot);
-    } while (again);
-  })().finally(() => { pending = null; });
+    try {
+      do {
+        again = false;
+        try {
+          const snapshot = await fetchRuntimeSessions();
+          if (snapshot?.ok !== false && Array.isArray(snapshot?.items)) seedRuntimeSnapshot(snapshot);
+        } catch (error) {
+          // Preserve a queued tail read even when the older request fails.
+          if (!again) throw error;
+        }
+      } while (again);
+    } finally {
+      // Clear synchronously with the last read, not in a later promise callback.
+      pending = null;
+    }
+  })();
   return pending;
 }
 onRuntimeLifecycle(() => {

@@ -310,6 +310,45 @@ function writeFileAtomic(file, text) {
   }
 }
 
+/* ---------- 普通会话的项目资格 ---------- */
+
+const sameOwner = (a, b) => a === b || Boolean(a && b && typeof a === 'object' && !Array.isArray(a)
+  && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every(key => a[key] === b[key]));
+const scopeFailure = code => { throw Object.assign(Error(code), { code }); };
+
+/** The renderer supplies an identity, never a project path. Both live and
+ * dormant conversations retain their captured workspace and owner (or null).
+ * Focus is deliberately not authority: navigating to C must not retarget B's
+ * already-open project settings. withWorkspace re-proves registration/epoch. */
+export function createProjectConfigScope({ getRegistry, withWorkspace }) {
+  return async (req, action) => {
+    const header = req.headers?.['x-pi-gui-project-scope'];
+    let scope;
+    try { scope = typeof header === 'string' && header.length <= 8192 ? JSON.parse(header) : null; }
+    catch { scope = null; }
+    if (!scope || typeof scope !== 'object' || Array.isArray(scope)
+      || Object.keys(scope).length !== 4 || !['conversationId', 'workspaceId', 'workspaceEpoch', 'owner'].every(key => Object.hasOwn(scope, key))
+      || typeof scope.conversationId !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(scope.conversationId)
+      || !['workspaceId', 'workspaceEpoch'].every(key => typeof scope[key] === 'string' && scope[key].length > 0 && scope[key].length <= 256)) {
+      scopeFailure('stale_workspace');
+    }
+    const registry = getRegistry();
+    const current = () => {
+      const identity = registry?.workspaceIdentityOf(scope.conversationId);
+      if (!identity || identity.id !== scope.workspaceId || identity.epoch !== scope.workspaceEpoch) scopeFailure('stale_workspace');
+      if (!sameOwner(scope.owner, registry.getOwner(scope.conversationId))) scopeFailure('stale_runtime');
+      return identity;
+    };
+    return withWorkspace(current(), workspace => {
+      current(); // The owner may have changed while workspace validation awaited.
+      const stored = registry.historyTarget(scope.conversationId);
+      if (!workspace?.cwd || workspace.workspaceId !== scope.workspaceId || workspace.workspaceEpoch !== scope.workspaceEpoch
+        || !stored?.cwd || path.resolve(stored.cwd) !== path.resolve(workspace.cwd)) scopeFailure('stale_workspace');
+      return action({ cwd: workspace.cwd, scope });
+    });
+  };
+}
+
 /* ---------- 模块 ---------- */
 
 /**
@@ -318,7 +357,7 @@ function writeFileAtomic(file, text) {
  * @param env       环境变量来源，默认 process.env。用来判断哪些开关被环境变量钉住了。
  * @param restartPi 需要重启 pi 时的回调（注入而不是 import，避免与 rpc-bridge 成环）
  */
-export function createProjectConfig({ runtime, env = process.env, restartPi = null, instructionsFile = null }) {
+export function createProjectConfig({ runtime, env = process.env, restartPi = null, instructionsFile = null, withScopedProject = null }) {
   /** 环境变量钉住了哪些开关。只回布尔，绝不回值 —— 免得把模型名甚至密钥漏到前端。 */
   function envPins() {
     const has = (k) => Boolean(String(env[k] || '').trim());
@@ -614,8 +653,53 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     return json(res, 405, { ok: false, error: 'Method not allowed' });
   }
 
+  /** Separate exact route: missing/invalid Runtime identity never falls back to
+   * Classic, even if a legacy owner or __expectedCwd was sent alongside it.
+   * All awaits precede the synchronous read/merge/atomic-write transaction. The
+   * normal Runtime launch owns its private prompt carrier; saving preferences
+   * neither touches that carrier nor restarts an unrelated Classic process. */
+  async function handleScoped(req, res) {
+    if (!['GET', 'PUT'].includes(req.method)) return json(res, 405, { ok: false, error: 'Method not allowed' });
+    let payload = null;
+    if (req.method === 'PUT') {
+      let raw;
+      try { raw = await readBody(req); }
+      catch { return json(res, 400, { ok: false, error: '无法读取项目配置请求' }); }
+      try { payload = JSON.parse(raw || '{}'); }
+      catch { return json(res, 400, { ok: false, error: '请求体不是合法 JSON' }); }
+      if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+        return json(res, 400, { ok: false, error: '请求体必须是 JSON 对象' });
+      }
+    }
+    try {
+      if (!withScopedProject) scopeFailure('stale_workspace');
+      const result = await withScopedProject(req, ({ cwd, scope }) => {
+        const store = createProjectConfig({ runtime: { getCurrentCwd: () => cwd }, env });
+        const data = store.read();
+        if (req.method === 'GET') return { status: 200, body: {
+          ok: true, ...data, scope, env: envPins(), thinkingLevels: [...THINKING_LEVELS],
+          limits: { instructions: LIMITS.instructions }, defaults: defaultConfig(),
+        } };
+        const base = data.config || defaultConfig();
+        const { config, warnings } = normalizeConfig(mergePayload(base, payload));
+        let saved;
+        try { saved = store.write(config); }
+        catch { return { status: 500, body: { ok: false, code: 'save_failed', error: '保存失败，请检查项目目录是否可写后重试。' } }; }
+        const pins = envPins();
+        const applyOnNextStart = base.instructions !== saved.config.instructions || !pins.thinking && base.thinking !== saved.config.thinking;
+        return { status: 200, body: { ok: true, path: saved.path, config: saved.config, scope, env: pins,
+          warnings, restartRequired: false, restarted: false, applyOnNextStart } };
+      });
+      return json(res, result.status, result.body);
+    } catch (error) {
+      const code = error?.code === 'stale_runtime' ? 'stale_runtime' : 'stale_workspace';
+      return json(res, 409, { ok: false, code, error: '项目设置已失效或项目不可访问，请重新打开项目设置。' });
+    }
+  }
+
   return {
     handle,
+    handleScoped,
     read,
     write,
     launchArgs,

@@ -14,6 +14,7 @@ import { createProcessBridge } from './process-bridge.js';
 import { createPiActivity } from './pi-activity.js';
 import { createModelGeneration } from './model-generation.js';
 import { createSessions } from './sessions.js';
+import { readSessionText } from './session-history.js';
 import { sanitizeModelEvent } from './provider-auth-sdk.js';
 import { projectProcessEvent } from './process-activity.js';
 import { resolveExecutable } from './process-runner.js';
@@ -34,6 +35,47 @@ import { resolveExecutionProfile, createRestrictedExecutionPolicy } from './suba
 const fail = code => Object.assign(Error(code), { code });
 const TASK_READ_COMMANDS = ['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats',
   'get_available_models', 'get_available_thinking_levels', 'get_commands'];
+const TREE_DISPLAY_LIMIT = 4096;
+function safeTreeText(value, limit = 320) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, limit);
+}
+function treeText(content) {
+  if (typeof content === 'string') return safeTreeText(content);
+  if (!Array.isArray(content)) return '';
+  return safeTreeText(content.filter(part => part?.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text).join(' '));
+}
+function projectRuntimeTreeDisplay(rawTree, projectedTree) {
+  if (!Array.isArray(rawTree) || !Array.isArray(projectedTree)) return;
+  const source = new Map(), stack = [{ nodes: rawTree, depth: 0 }]; let sourceRemaining = TREE_DISPLAY_LIMIT;
+  while (stack.length && sourceRemaining > 0) {
+    const { nodes, depth } = stack.pop();
+    for (const node of nodes) {
+      if (sourceRemaining-- <= 0) break;
+      const entry = node?.entry;
+      if (validWireId(entry?.id) && entry.id.length <= 160) {
+        source.set(entry.id, { entry, label: safeTreeText(node.label, 120) });
+      }
+      if (depth < 256 && Array.isArray(node?.children)) stack.push({ nodes: node.children, depth: depth + 1 });
+    }
+  }
+  const todo = [...projectedTree]; let displayRemaining = TREE_DISPLAY_LIMIT;
+  while (todo.length && displayRemaining-- > 0) {
+    const node = todo.pop(), entry = node?.entry, detail = source.get(entry?.id);
+    if (!detail) continue;
+    if (detail.label) node.label = detail.label;
+    const raw = detail.entry;
+    if (entry.type === 'message' && ['user', 'assistant'].includes(raw.message?.role)) {
+      const text = treeText(raw.message.content);
+      if (text && entry.message) entry.message.content = [{ type: 'text', text }, ...(entry.message.content || [])];
+    } else if (entry.type === 'custom_message') {
+      const text = treeText(raw.content);
+      if (text) entry.content = text;
+    }
+    if (Array.isArray(node.children)) todo.push(...node.children);
+  }
+}
 // This narrow surface projects tool activity. Raw args/result/worker diagnostics
 // stay in Pi; message text is intentional conversation content, not diagnostics.
 const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop']);
@@ -179,8 +221,11 @@ export function projectRuntimeEvent(event, activity = null) {
   if (Array.isArray(out.messages)) out.messages = out.messages.map(projectedMessage);
   if (Array.isArray(out.toolResults)) out.toolResults = out.toolResults.map(projectedMessage);
   if (out.type === 'entry_appended') return { type: out.type, bridgeRun: out.bridgeRun, entry: projectRuntimeEntry(out.entry) };
-  if (out.type === 'response' && ['get_entries', 'get_tree'].includes(out.command)) out.data = projectRuntimeEntryRead(out.command, out.data);
-  else if (Array.isArray(out.data?.messages)) out.data = { ...out.data, messages: out.data.messages.map(projectedMessage) };
+  if (out.type === 'response' && ['get_entries', 'get_tree'].includes(out.command)) {
+    const nativeData = out.data;
+    out.data = projectRuntimeEntryRead(out.command, nativeData);
+    if (out.command === 'get_tree') projectRuntimeTreeDisplay(nativeData?.tree, out.data?.tree);
+  } else if (Array.isArray(out.data?.messages)) out.data = { ...out.data, messages: out.data.messages.map(projectedMessage) };
   return out;
 }
 
@@ -287,12 +332,16 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   // synchronize a shared project instruction file outside the tool queue.
   const sessions = createSessions({ runtime, env: runtimeEnv, dataDir, extraSessionRoots: sessionDir ? [sessionDir] : [] });
   let resumeFile = null;
+  const resumeCurrent = file => readSessionText(file, { expected: context, maxBytes: 0 }).ok;
   if (context.sessionId) {
-    const target = sessions.resolveByUuid(context.sessionId);
-    if (!target || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) {
+    try {
+      const target = sessions.resolveByUuid(context.sessionId);
+      if (!target || !resumeCurrent(target.file)
+        || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) throw fail('session_unavailable');
+      resumeFile = target.file;
+    } catch {
       await managed?.dispose?.(); await supervisor.dispose(); throw fail('session_unavailable');
     }
-    resumeFile = target.file;
   }
   // Child prompt material is always owned by this Runtime and isolated in TEMP;
   // never synchronize project instructions into the user's workspace.
@@ -473,7 +522,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     },
     providerSession: (state, identity) => runtimeSessionWitness(state, sessions.resolveByUuid, identity),
     start: async () => {
-      if (resumeFile) return rpc.restart({ sessionPath: resumeFile });
+      if (resumeFile) {
+        if (!context.isCurrent() || !resumeCurrent(resumeFile)) throw fail('session_unavailable');
+        return rpc.restart({ sessionPath: resumeFile });
+      }
       const result = await rpc.start();
       /* 新建会话的 HTTP start 等待这里；rpc.start() 对 spawn 失败给出结构化
        * 结果，不能让它继续以「已启动」返回。历史恢复仍走事件推进。 */

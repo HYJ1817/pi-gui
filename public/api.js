@@ -36,9 +36,11 @@ export const respondProviderAuth = (flowId, promptId, value) => sendJSON('/api/p
 export const cancelProviderAuth = (flowId) => sendJSON('/api/provider-auth/cancel', { body: { flowId }, applicationScoped: true });
 export const syncProviderAuth = () => sendJSON('/api/provider-auth/sync', { body: {}, applicationScoped: true });
 
-export async function downloadSessionHtml() {
+export async function downloadSessionHtml(owner = null) {
   try {
-    const response = await fetch('/api/session-export', { method: 'POST', headers: S.legacyOwner ? { 'X-Pi-Gui-Owner': JSON.stringify(S.legacyOwner) } : {} });
+    const headers = owner ? { 'X-Pi-Gui-Runtime-Owner': JSON.stringify(owner) }
+      : S.legacyOwner ? { 'X-Pi-Gui-Owner': JSON.stringify(S.legacyOwner) } : {};
+    const response = await fetch('/api/session-export', { method: 'POST', headers });
     if (!response.ok) return await response.json();
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -157,7 +159,7 @@ export const readHtmlArtifact = (id, scope, { signal } = {}) =>
 
 export const getClassicExecutionHistory = ({ owner, branchEpoch }, { signal } = {}) =>
   sendJSON('/api/execution-history', { body: { owner, branchEpoch }, applicationScoped: true, signal });
-export const runtimeSessionAction = body => sendJSON('/api/runtime-sessions', { body });
+export const runtimeSessionAction = body => sendJSON('/api/runtime-sessions', { body, applicationScoped: true });
 export const runtimeEditPreflight = (owner, edit) => runtimeSessionAction({ action: 'edit-preflight', owner, edit });
 export const runtimeEditResend = (owner, edit) => runtimeSessionAction({ action: 'edit-resend', owner, edit });
 export const runtimeEditStatus = (owner, requestId) => runtimeSessionAction({ action: 'edit-status', owner, requestId });
@@ -342,13 +344,18 @@ export const restartBackend = () => sendJSON('/api/restart');
 
 /* ---------- 当前项目的配置 ---------- */
 
-/** 当前项目的偏好设置。没有项目时后端也回 200，只是 hasProject=false、config=null ——
- *  调用方不需要为「还没选项目」写一条错误分支。 */
-export const fetchProjectConfig = () => getJSON('/api/project-config');
+/** No target retains the Classic preference-restore contract. A settings panel
+ * passes its captured target for both reads and writes; the current selection
+ * and Classic cwd/owner cannot silently replace it after an await. */
+export const fetchProjectConfig = (target = null) => target?.kind === 'runtime'
+  ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) })
+  : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined);
 
-/** 保存当前项目的偏好。只发要改的字段即可（后端做合并），
- *  但界面上是整表单提交，所以这里是全量发。 */
-export const saveProjectConfig = (config) => sendJSON('/api/project-config', { method: 'PUT', body: { ...config, __expectedCwd: S.cwd } });
+export const saveProjectConfig = (config, target = null) => target?.kind === 'runtime'
+  ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, applicationScoped: true,
+    headers: { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) } })
+  : sendJSON('/api/project-config', { method: 'PUT', body: { ...config, __expectedCwd: target ? target.cwd : S.cwd },
+    ...(target ? { applicationScoped: true, headers: target.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : {} } : {}) });
 
 /* ---------- 供应商 ---------- */
 
@@ -953,10 +960,12 @@ export const extensionMarketAction = (action) => sendJSON('/api/extensions/marke
 /* ---------- 附件上传 ---------- */
 
 /** 上传走裸二进制（文件名放 query），省掉 multipart 解析。 */
-export const uploadFile = (file, name, { signal } = {}) =>
+export const uploadFile = (file, name, { signal, conversation = null } = {}) =>
   sendJSON('/api/upload?name=' + encodeURIComponent(name), {
     body: file,
     contentType: 'application/octet-stream',
+    applicationScoped: conversation !== null,
+    headers: conversation ? { 'X-Pi-Gui-Upload-Conversation': JSON.stringify(conversation) } : undefined,
     signal,
   });
 
@@ -1082,11 +1091,16 @@ export const fetchSessionHistory = (id, project) => getJSON('/api/sessions/histo
 /** 给**当前**会话起个名字（pi 的 set_session_name 只作用于当前会话）。 */
 export const renameSession = (name) => sendJSON('/api/sessions/name', { body: { name } });
 
-/** 归档 / 取消归档。归档只影响 Pi GUI 的列表，pi 那边文件原地不动。 */
-export const archiveSession = (id, archived = true) => sendJSON('/api/sessions/archive', { body: { id, archived } });
+/** Registered-project actions do not activate or borrow the Classic owner.
+ * Omitting project preserves the old Classic API for its existing callers. */
+export const archiveSession = (id, archived = true, project = null, sessionId = null) => project === null
+  ? sendJSON('/api/sessions/archive', { body: { id, archived } })
+  : sendJSON('/api/sessions/project-archive', { body: { id, archived, project, sessionId }, applicationScoped: true });
 
 /** 删除会话（后端是软删除：文件移进 Pi GUI 的回收站目录，不是 unlink）。 */
-export const deleteSession = (id) => sendJSON('/api/sessions/delete', { body: { id } });
+export const deleteSession = (id, project = null, sessionId = null) => project === null
+  ? sendJSON('/api/sessions/delete', { body: { id } })
+  : sendJSON('/api/sessions/project-delete', { body: { id, project, sessionId }, applicationScoped: true });
 
 /* ---------- 会话标题（AI） ---------- */
 
@@ -1113,10 +1127,7 @@ export const applySessionTitle = (proposalId) =>
 export const renameSessionTitle = (target) =>
   sendJSON('/api/session-titles/rename', { body: target, applicationScoped: true });
 
-/** 在当前项目里搜会话标题与消息正文（P3）。
- *
- *  **只传关键词与范围，不传路径、不传会话 ID** —— 后端自己决定扫哪些文件，
- *  并且只回「属于当前项目」的那些。scope：active（默认）/ archived / all。
- *  软删除的会话不参与搜索（文件已被移出 sessions 目录）。 */
-export const searchSessions = (q, scope = 'active') =>
-  getJSON('/api/sessions/search?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(scope));
+/** Search the selected registered project without activating Classic. The
+ * project hint is checked against the saved project list, never a session path. */
+export const searchSessions = (q, scope = 'active', project = null) =>
+  getJSON('/api/sessions/search?' + new URLSearchParams({ q, scope, ...(project ? { project } : {}) }));

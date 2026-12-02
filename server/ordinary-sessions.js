@@ -19,8 +19,9 @@ export async function assertSharedSessionTools(workspace, others, primary = null
   const proofs = [];
   for (const other of others) if (rootsOverlap(other.workspace.root, workspace.root)) {
     if (!isProjectWorkspace(other.workspace)) fail('workspace_in_use');
-    if (!other.adapter?.assertToolGuardReady) fail('tool_guard_unavailable');
-    const proof = await other.adapter.assertToolGuardReady();
+    const adapter = other.waitForStart ? await other.waitForStart() : other.adapter;
+    if (!adapter?.assertToolGuardReady) fail('tool_guard_unavailable');
+    const proof = await adapter.assertToolGuardReady();
     if (typeof proof !== 'function') fail('tool_guard_unavailable');
     proofs.push(proof);
   }
@@ -65,14 +66,32 @@ export async function toolWorkspaceRoot(cwd) {
 // Ordinary session identity is proved from registered project + native scanner.
 // No renderer-supplied root, file path, native UUID or execution owner is used.
 export function createOrdinarySessions({ getProjects, sessions, getRegistry, currentNative = () => null, resolveRoot = toolWorkspaceRoot } = {}) {
-  async function workspaceFor(project) {
+  function projectDirectory(project) {
     if (typeof project !== 'string') fail('unknown_project');
-    const registered=getProjects().find(p=>same(p.path,project)); if(!registered)fail('unknown_project');
-    const cwd=path.resolve(registered.path),real=canonicalPath(cwd),root=await resolveRoot(cwd),st=fs.statSync(real);
-    if(!st.isDirectory())fail('workspace_unavailable');
-    const projectId=hash(normalizeForCompare(real));
-    return {projectId,repoId:hash(normalizeForCompare(root)),workspaceId:'project-'+projectId,
-      workspaceEpoch:hash(JSON.stringify([normalizeForCompare(real),st.dev,st.ino,st.birthtimeMs])),cwd,root,branch:''};
+    const registered = getProjects().find(p => same(p.path, project));
+    if (!registered) fail('unknown_project');
+    const cwd = path.resolve(registered.path);
+    const real = canonicalPath(cwd);
+    const stat = fs.statSync(real);
+    if (!stat.isDirectory()) fail('workspace_unavailable');
+    const realKey = normalizeForCompare(real);
+    const projectId = hash(realKey);
+    return { projectId, workspaceId: 'project-' + projectId,
+      workspaceEpoch: hash(JSON.stringify([realKey, stat.dev, stat.ino, stat.birthtimeMs])), cwd };
+  }
+  async function resolveWorkspace(project) {
+    const directory = projectDirectory(project);
+    const root = await resolveRoot(directory.cwd);
+    return { ...directory, repoId: hash(normalizeForCompare(root)), root, branch: '' };
+  }
+  function confirmWorkspace(workspace) {
+    const current = projectDirectory(workspace.cwd);
+    if (current.cwd !== workspace.cwd || current.workspaceId !== workspace.workspaceId
+      || current.workspaceEpoch !== workspace.workspaceEpoch) fail('stale_workspace');
+    return workspace;
+  }
+  async function workspaceFor(project) {
+    return confirmWorkspace(await resolveWorkspace(project));
   }
   async function assertNativeAvailable(sessionId) {
     if(!sessionId)return;
@@ -88,10 +107,13 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
   }
   async function withWorkspace(identity,action) {
     for(const p of getProjects()) {
-      const workspace=await workspaceFor(p.path);
+      let workspace;
+      try { workspace=await resolveWorkspace(p.path); }
+      catch { continue; } // An unrelated offline registration is not authority over this target.
       if(workspace.workspaceId===identity.id) {
         if(workspace.workspaceEpoch!==identity.epoch)fail('stale_workspace');
-        return action(workspace);
+        // Recheck on the same synchronous path as the scoped action, after Git resolution.
+        return action(confirmWorkspace(workspace));
       }
     }
     fail('unknown_workspace');
@@ -107,18 +129,20 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
       return action(await validate(target.workspace,target.sessionId));
     },
     async open(args) {
-      if(!closed(args,['project','session','requestId','allowThird']) || typeof args.project!=='string'
+      if(!closed(args,['project','session','requestId','allowThird','readOnly']) || typeof args.project!=='string'
         || (args.session!=null && (typeof args.session!=='string'||!/^[a-f0-9]{16}$/.test(args.session)))
+        || (args.readOnly!==undefined && typeof args.readOnly!=='boolean')
         || (args.requestId!==undefined && (typeof args.requestId!=='string'||!/^[a-f\d-]{36}$/.test(args.requestId))))fail('invalid_request');
       if(args.session==null&&!args.requestId)fail('invalid_request');
       const workspace=await workspaceFor(args.project);
       const target=args.session ? sessions.resolveProjectSession(args.session,args.project) : null;
       if(args.session && !target)fail('session_unavailable');
-      await assertNativeAvailable(target?.sessionId);
+      if(!args.readOnly) await assertNativeAvailable(target?.sessionId);
       let identity=null,locator=null;
       if(target) {const stat=fs.statSync(target.file);identity={dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs};locator=fs.realpathSync(target.file);}
       return getRegistry().openProjectSession({workspace,sessionId:target?.sessionId||null,sessionLocator:locator,sessionIdentity:identity,
-        sessionName:target?.title||'新会话',...(args.requestId?{requestId:args.requestId}:{})});
+        sessionName:target?.title||'',...(target?.createdAt?{createdAt:target.createdAt}:{}),
+        ...(args.requestId?{requestId:args.requestId}:{}),...(args.readOnly?{readOnly:true}:{})});
     },
   };
 }

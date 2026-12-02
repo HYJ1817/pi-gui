@@ -95,6 +95,8 @@ export function createRpcBridge({
   hasRuntimeDependencies = () => true,
   isWin,
   env = process.env,
+  // Re-evaluate at launch: ordinary registration may change while this bridge lives.
+  allowSessionRestore = () => true,
   projectLaunch = null,
   browserLaunch = null,
   processLaunch = null,
@@ -281,9 +283,12 @@ export function createRpcBridge({
   /** pi 的启动参数。extra 用来复用「spawn 前刚算好的那份」，避免算两次。 */
   function buildArgs(extra = null) {
     const args = ['--mode', 'rpc'];
-    // --continue 恢复该 cwd 下最近的会话；实测在没有历史的目录下也不会报错，会正常新建
-    if (restartSession?.cwd === runtime.getCurrentCwd()) args.push('--session', restartSession.path);
-    else if (env.PI_NO_CONTINUE !== '1') args.push('--continue');
+    // A live bridge may become a registered ordinary project before its next launch.
+    // An unavailable policy stays fresh; it cannot claim a historical writer.
+    let restore = false;
+    try { restore = allowSessionRestore() === true; } catch { /* fail closed to a fresh compatibility session */ }
+    if (restore && restartSession?.cwd === runtime.getCurrentCwd()) args.push('--session', restartSession.path);
+    else if (restore && env.PI_NO_CONTINUE !== '1') args.push('--continue');
     if (env.PI_PROVIDER) args.push('--provider', env.PI_PROVIDER);
     if (env.PI_MODEL) args.push('--model', env.PI_MODEL);
     if (env.PI_THINKING) args.push('--thinking', env.PI_THINKING);

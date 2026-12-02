@@ -9,9 +9,9 @@ import { runtimeStore } from './runtime-state.js';
 // Records also own previews without thumbnails (TXT/PDF/Office/ZIP). Draft
 // reconciliation must revoke those Files just as it revokes image object URLs.
 const previewResources = new Map();
-function previewResource(attachment) {
+function previewResource(attachment, scope = null) {
   let resource = previewResources.get(attachment);
-  if (!resource) { resource = { url: null, cancel: null }; previewResources.set(attachment, resource); }
+  if (!resource) { resource = { url: null, cancel: null, scope }; previewResources.set(attachment, resource); }
   return resource;
 }
 const IMAGE_BYTES = 8 * 1024 * 1024;
@@ -78,11 +78,11 @@ export function localPreviewSource(attachment) {
   return localImageData(attachment)?.url || '';
 }
 
-export function prepareAttachmentPreview(attachment, file, type, onChange) {
+export function prepareAttachmentPreview(attachment, file, type, onChange, scope = null) {
   if (!['image', 'video'].includes(type) || previewResources.get(attachment)?.url) return;
   let url;
   try { url = URL.createObjectURL(file); } catch { return; } // Preview is optional; upload remains independent.
-  const resource = previewResource(attachment);
+  const resource = previewResource(attachment, scope);
   resource.url = url;
   if (type !== 'video') return;
 
@@ -155,23 +155,27 @@ export function releaseAttachmentPreview(attachment) {
 
 export function reconcileAttachmentPreviews(attachments) {
   const live = new Set(attachments);
-  for (const attachment of previewResources.keys()) if (!live.has(attachment)) releaseAttachmentPreview(attachment);
+  for (const [attachment, resource] of previewResources) {
+    if (resource.scope === null && !live.has(attachment)) releaseAttachmentPreview(attachment);
+  }
 }
 
-export function openAttachmentPreview(attachment, type, triggerId = '', owner = attachmentPreviewOwner()) {
-  if (!['image', 'video'].includes(type) || !attachmentPreviewIsCurrent(owner) || !S.attachments.includes(attachment)) return null;
+const containsAttachment = (attachment, draft) => draft ? draft.contains(attachment) : S.attachments.includes(attachment);
+
+export function openAttachmentPreview(attachment, type, triggerId = '', owner = attachmentPreviewOwner(), draft = null) {
+  if (!['image', 'video'].includes(type) || !attachmentPreviewIsCurrent(owner) || !containsAttachment(attachment, draft)) return null;
   const file = attachment.file || (type === 'image' ? imagePreviewFile(localImageData(attachment), attachment.name) : null);
   if (!file) return null;
-  previewResource(attachment);
+  previewResource(attachment, draft?.scope);
   // No uploaded path or preview URL crosses this boundary. The reader receives
   // only the original File (or bounded historical ImageContent converted to it).
   return openFileReference({ source: 'attachment', file, name: file.name || attachment.name, bytes: file.size, size: file.size,
     attachmentId: String(attachment.id || ''), triggerId });
 }
 
-export function openAttachmentFile(attachment, triggerId = '', owner = attachmentPreviewOwner()) {
-  if (!attachment?.file || attachment.loading || attachment.uploadFailed || !attachmentPreviewIsCurrent(owner) || !S.attachments.includes(attachment)) return null;
-  previewResource(attachment);
+export function openAttachmentFile(attachment, triggerId = '', owner = attachmentPreviewOwner(), draft = null) {
+  if (!attachment?.file || attachment.loading || attachment.uploadFailed || !attachmentPreviewIsCurrent(owner) || !containsAttachment(attachment, draft)) return null;
+  previewResource(attachment, draft?.scope);
   return openFileReference({ source: 'attachment', file: attachment.file, name: attachment.name,
     bytes: attachment.file.size, size: attachment.file.size, attachmentId: String(attachment.id || ''), triggerId });
 }

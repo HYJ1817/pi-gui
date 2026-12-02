@@ -44,10 +44,10 @@ import { isSea } from './lib/assets.js';
 import { createAuth } from './server/auth.js';
 import { createEventBus } from './server/sse.js';
 import { createGitRoutes } from './server/git-routes.js';
-import { createProjects, resolveInitialCwd } from './server/projects.js';
-import { createWorktrees } from './server/worktrees.js';
+import { createProjects, resolveInitialCwd, resolveCompatibilityRpcEnv } from './server/projects.js';
+import { createWorktrees, worktreeProjectId } from './server/worktrees.js';
 import { samePath } from './lib/git-worktree.js';
-import { createProjectConfig } from './server/project-config.js';
+import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
 import { createExternalGrants } from './server/external-grants.js';
@@ -75,6 +75,7 @@ import { createCollabProposalSource } from './server/collab-proposal-source.js';
 import { createProposalQueue } from './server/collab-proposal-queue.js';
 import { createSessionExport } from './server/session-export.js';
 import { readSessionMessages, readSessionText } from './server/session-history.js';
+import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
 import { createProcessBridge } from './server/process-bridge.js';
@@ -147,7 +148,7 @@ import { createEnvironmentRoutes } from './server/environment-routes.js';
 import { cleanupStaleTemp } from './server/environment-download.js';
 import { createApprovalProbe } from './server/approval-probe.js';
 import { createSessions } from './server/sessions.js';
-import { createSessionSearch } from './server/session-search.js';
+import { createSessionSearch, createRuntimeSearchCandidates } from './server/session-search.js';
 import { createSessionTitleStore } from './server/session-title-store.js';
 import { createSessionTitleSdk } from './server/session-title-sdk.js';
 import { createSessionTitles } from './server/session-titles.js';
@@ -172,7 +173,7 @@ import { createPlanner } from './server/planner/index.js';
  * 所以执行能力**在这里注入**过去 —— 与 scheduler 拿 gitStatus 是同一种装配。 */
 import { runShellCommand, runCli, killTree } from './server/agents/cli.js';
 import { gitStatus, worktreeTree, treeDiff, treeNumstat } from './lib/git.js';
-import { createUploads } from './server/uploads.js';
+import { createUploads, createUploadConversationGuard } from './server/uploads.js';
 import { probeOccupiedPort } from './server/port-owner.js';
 import { json, readRawBody } from './server/http-utils.js';
 import { resolveDataDir, isSeaRuntime, isPiGuiSourceRepo, getProtectedRoots } from './server/data-dir.js';
@@ -319,11 +320,15 @@ const auth = createAuth({
   version: VERSION,
 });
 
-/* 项目配置。它的读写目标永远是 runtime 里的 cwd，不接受任何调用方传路径，
- * 所以这里不用注入「项目从哪来」—— runtime 就是唯一来源。 */
+/* Classic 配置仍由 runtime cwd 定位；普通会话只接受 Registry 与登记工作区
+ * 共同验证的 captured scope。两条入口都不接受调用方指定写盘路径。 */
 const projectConfig = createProjectConfig({
   runtime,
   env: process.env,
+  withScopedProject: createProjectConfigScope({
+    getRegistry: () => runtimeRegistryRef,
+    withWorkspace: withWorkspaceIdentity,
+  }),
   restartPi: () => {
     /* 配置保存触发的自动重启同样要服从编辑事务锁：事务的 RPC 通道被换掉
      * 之后，导航/prompt 的应答就再也无法核对。 */
@@ -697,6 +702,10 @@ const messageEditService = createMessageEditService({
 
 const rpc = createRpcBridge({
   runtime,
+  // Registration and activation can change without recreating this bridge.
+  // Ordinary native history must not be reclaimed by --continue or a pinned restart.
+  env: process.env,
+  allowSessionRestore: () => resolveCompatibilityRpcEnv(PROJECTS_FILE, process.env, runtime.getCurrentCwd()).PI_NO_CONTINUE !== '1',
   captureProviderLaunch: scope => captureProviderLaunch(scope, piLaunch, piLaunch.cliEntry()),
   providerSessionChanged: () => providerConfigSync.observe(),
   browserLaunch: guiBrowserLaunch,
@@ -801,6 +810,7 @@ const projects = createProjects({
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
       : piBusyReason(false)?.error || null,
   getWorkspaceProject: cwd => worktreesRef?.projectFor(cwd),
+  projectIdentity: worktreeProjectId,
   withActivation: (cwd, action) => worktreesRef ? worktreesRef.withActivation(cwd, action) : action(),
 });
 
@@ -1186,6 +1196,7 @@ const sessions = createSessions({
     ? 'session_running'
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? 'edit_in_progress' : false,
   mutationBlocked: sessionId => Boolean(sessionId && messageEditService.busyForSession(sessionId)),
+  runtimeMutationBlocked: sessionId => runtimeRegistryRef?.ownsNativeSession(sessionId) === true,
   titles: sessionTitleStore,
 });
 
@@ -1221,12 +1232,7 @@ const sessionTitles = sessionTitlesRef = createSessionTitles({
  * import，而搜索必须复用同一处归属判定（见 server/session-search.js 的文件头）。
  * 它只回答「关键词命中哪些会话的哪些消息」，切会话仍然走 sessions.switchTo。 */
 const sessionSearch = createSessionSearch({ runtime, sessions,
-  runtimeCandidates: async cwd => {
-    try {
-      const listing = await worktrees.list({ project: worktrees.projectFor(cwd) || cwd });
-      return listing?.projectId ? runtimeRegistryRef?.searchTargets(listing.projectId) || [] : [];
-    } catch { return []; }
-  },
+  runtimeCandidates: createRuntimeSearchCandidates({ worktrees, getOrdinarySessions: () => ordinarySessions, getRegistry: () => runtimeRegistryRef }),
   readRuntimeCandidate: (target, maxBytes) => readSessionText(target.sessionLocator, { expected: target, maxBytes }),
 });
 
@@ -1566,6 +1572,12 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   sessionTitle: {
     resolve: (record, options) => sessionTitles.resolveRuntimeRecord(record, options),
     observe: payload => sessionTitles.observeRuntimeTurn(payload),
+    readHistoryTitle: target => {
+      const legacy = sessionTitleStore.entry('classic:' + target.sessionId);
+      if (legacy?.manual?.title || legacy?.auto?.title) return legacy.manual?.title || legacy.auto.title;
+      const result = readSessionText(target.sessionLocator, { expected: target });
+      return result.ok ? parseSessionTitleContext(result.text)?.userText || '' : '';
+    },
   },
   externalCount: () => Number(Boolean(runtime.getCurrentCwd())) + cliInFlight + Number(Boolean(plannerRef?.projectSwitchBlockReason())),
   beforeStart: () => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
@@ -1647,13 +1659,13 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   },
 });
 const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
-  beforeAction:body=>{if(candidateRunsRef?.busy()&&['start','resume','open-session'].includes(body.action))throw Object.assign(Error('runtime_busy'),{code:'runtime_busy'});},
+  beforeAction:body=>{if(candidateRunsRef?.busy()&&(['start','resume'].includes(body.action)||body.action==='open-session'&&body.args?.readOnly!==true))throw Object.assign(Error('runtime_busy'),{code:'runtime_busy'});},
   openSession:args=>ordinarySessions.open(args),
   validateWorkspace: owner => withWorkspaceIdentity({ id: owner.workspaceId, epoch: owner.workspaceEpoch }, () => {}),
   /* P32.4：只读历史。目标路径来自 registry 记录（后端持有、绑定时已证明），
    * Renderer 只给 conversationId —— 不接受任何来自前端的路径。 */
   readHistory: (locator, target) => readStoredExecutionHistory(locator, target,
-    executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, { expected: target }) });
+    executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, { expected: target, nativeBranch: true }) });
 const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
   getClassicCwd: () => runtime.getCurrentCwd(), readClassicBranch: classicExecutionBranch,
@@ -2059,7 +2071,19 @@ const route = createRouter({
   providers,
   providerAuth,
   providerManagement,
-  sessionExport: createSessionExport({ rpc, runtime, resolvePackageDir: piLaunch.packageDir }),
+  currentUploadConversation: createUploadConversationGuard({ registry: runtimeRegistry, withWorkspace: withWorkspaceIdentity }),
+  sessionExport: createSessionExport({ rpc, runtime, resolvePackageDir: piLaunch.packageDir,
+    async resolveConversation(owner) {
+      const adapter = runtimeRegistry.getAdapter(owner);
+      const identity = runtimeRegistry.workspaceIdentityOf(owner.conversationId);
+      if (!identity || !owner.sessionId) return null;
+      const cwd = await withWorkspaceIdentity(identity, workspace => workspace.cwd);
+      return { cwd,
+        current: () => withWorkspaceIdentity(identity, () => runtimeRegistry.getAdapter(owner) === adapter),
+        request: outputPath => adapter.request({ type: 'export_html', outputPath }),
+      };
+    },
+  }),
   projects,
   projectConfig,
   specs,

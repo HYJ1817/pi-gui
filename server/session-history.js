@@ -84,12 +84,51 @@ function parts(content) {
   return out.join('\n');
 }
 
+/** Pick the persisted leaf, not the union of every branch ever appended. A
+ * bounded read can prove a contiguous suffix only; missing ancestors never
+ * authorize a user ordinal or a sibling's messages. */
+export function nativeHistoryLines(text, truncated) {
+  try {
+    const lines = text.split('\n');
+    let header = null;
+    if (!truncated) {
+      header = JSON.parse(lines[0]);
+      if (header.type !== 'session') return null;
+    }
+    const entries = new Map();
+    let leaf = null;
+    for (const line of lines.slice(1)) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      // Pi v1 history was linear. Never fall back to append order for v2/v3.
+      if (header?.version === 1) continue;
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)
+        || typeof entry.type !== 'string' || !entry.type || entry.type === 'session') return null;
+      if (typeof entry.id !== 'string' || !entry.id || entries.has(entry.id)
+        || entry.parentId !== null && (typeof entry.parentId !== 'string'
+          || entry.parentId === entry.id || !truncated && !entries.has(entry.parentId))) return null;
+      leaf = { entry, line, order: entries.size };
+      entries.set(entry.id, leaf);
+    }
+    if (header?.version === 1) return lines;
+    const active = [];
+    while (leaf) {
+      active.push(leaf.line);
+      const preceding = entries.get(leaf.entry.parentId);
+      if (preceding && preceding.order >= leaf.order) return null;
+      leaf = preceding;
+    }
+    return [lines[0], ...active.reverse()];
+  } catch { return null; }
+}
+
 /** 读取一条会话文件的对话正文。失败一律返回 { ok:false, code }，不抛。 */
-export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMessages = DEFAULT_MAX_MESSAGES, expected = null } = {}) {
-  const read = readSessionText(file, { maxBytes, expected, tail: true });
+export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMessages = DEFAULT_MAX_MESSAGES, expected = null, nativeBranch = false } = {}) {
+  const read = readSessionText(file, { maxBytes, expected, tail: true, stable: nativeBranch });
   if (!read.ok) return read;
   const text = read.text, truncatedBySize = read.truncated;
-  const lines = text.split('\n');
+  const lines = nativeBranch ? nativeHistoryLines(text, truncatedBySize) : text.split('\n');
+  if (!lines) return { ok: false, code: 'history_unavailable' };
   /* 第 0 行是 header（`{type:'session'}`），一律跳过；按字节预算从尾部截断时，
    * 被切掉的那一行本来就是半行，同样被这一跳丢掉 —— 两种情况下 start 都是 1。 */
   const start = 1;

@@ -118,6 +118,7 @@ export function createRouter({
   planner,
   gitRoutes,
   uploads,
+  currentUploadConversation = null,
   diagnostics,
   environment = null,
   systemStorage = null,
@@ -254,6 +255,25 @@ export function createRouter({
      *（会被会话模块整个吃掉）。GET/PUT/POST 都有，也在 405 兜底之前。 */
     if (url.pathname === '/api/session-titles' || url.pathname.startsWith('/api/session-titles/')) {
       return sessionTitles ? sessionTitles.handle(req, res, url) : json(res, 503, { ok: false, code: 'title_unavailable' });
+    }
+    // Runtime export validates the full captured owner itself. An invalid owner
+    // header cannot select the Classic handler or inherit Classic authority.
+    if (url.pathname === '/api/session-export' && Object.hasOwn(req.headers, 'x-pi-gui-runtime-owner')) {
+      return sessionExport ? sessionExport.handle(req, res) : json(res, 503, { ok: false, error: '导出模块未启用' });
+    }
+    if (url.pathname === '/api/upload' && req.method === 'POST'
+      && Object.hasOwn(req.headers, 'x-pi-gui-upload-conversation')) {
+      if (!uploads || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
+      return uploads.handle(req, res, url, { current: () => currentUploadConversation(req.headers['x-pi-gui-upload-conversation']) });
+    }
+    if (url.pathname === '/api/project-config/scoped') return projectConfig.handleScoped(req, res);
+    // Only these two registered-project mutations are independent of Classic.
+    // Sessions resolves their stable id itself; all other session POSTs retain
+    // the owner gate below, and the local Host policy is not bypassed either.
+    if (url.pathname === '/api/sessions/project-archive' || url.pathname === '/api/sessions/project-delete') {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return sessions.handle(req, res, url);
     }
     if (req.method !== 'GET' && requireLegacyScope()) {
       let expected;

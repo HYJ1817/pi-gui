@@ -46,6 +46,25 @@ export function resolveInitialCwd(projectsFile, env = process.env) {
   return null;
 }
 
+/** Evaluate the actual launch cwd each time; registration can change without recreating the bridge. */
+export function resolveCompatibilityRpcEnv(projectsFile, env = process.env, cwd = String(env.PI_CWD || '').trim()) {
+  let managed = !String(env.PI_CWD || '').trim();
+  if (!managed) {
+    const normalize = value => {
+      const resolved = path.resolve(value);
+      return process.platform === 'win32' || process.platform === 'darwin' ? resolved.toLowerCase() : resolved;
+    };
+    try {
+      const data = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
+      const actualCwd = normalize(cwd);
+      managed = Array.isArray(data?.items) && data.items.some(item => typeof item?.path === 'string' && normalize(item.path) === actualCwd);
+    } catch { /* An unregistered explicit cwd retains Classic compatibility. */ }
+  }
+  // Ordinary history owns registered projects, including explicit PI_CWD launches.
+  // Keep Classic fresh rather than weakening the single-native-writer guard.
+  return managed ? { ...env, PI_NO_CONTINUE: '1' } : env;
+}
+
 /**
  * @param projectsFile projects.json 的绝对路径
  * @param runtime      共享运行态（读 cwd、写 cwd）
@@ -58,7 +77,7 @@ export function resolveInitialCwd(projectsFile, env = process.env) {
  *                     变得说不清（见 server/planner/index.js 的说明）。
  */
 export function createProjects({ projectsFile, runtime, restartPi, isWin, beforeActivate = null,
-  getWorkspaceProject = () => null, withActivation = (_cwd, action) => action() }) {
+  getWorkspaceProject = () => null, withActivation = (_cwd, action) => action(), projectIdentity = () => null }) {
   function read() {
     try {
       const data = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
@@ -176,7 +195,9 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
 
   function handle(req, res, url) {
     if (req.method === 'GET') {
-      return json(res, 200, { ok: true, ...read(), cwd: runtime.getCurrentCwd() });
+      const listing = read();
+      return json(res, 200, { ok: true, ...listing, cwd: runtime.getCurrentCwd(),
+        items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path) })) });
     }
 
     if (req.method === 'POST' && url.pathname === '/api/projects') {

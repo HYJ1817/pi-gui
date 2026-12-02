@@ -254,12 +254,13 @@ export function createSessionTitles({
    *  store 会保守地保留 manual 覆盖，等运行时 get_state 确认后再裁决。 */
   function resolveRuntimeRecord(record, { nativeConfirmed = true } = {}) {
     if (!record || !record.conversationId) return null;
+    const seededProjectTitle = record.workspace?.workspaceId?.startsWith('project-') === true && record.nameSource === 'seed';
     return store.resolve({
       scope: SCOPE_RUNTIME,
       conversationId: record.conversationId,
-      nativeName: record.sessionName || '',
-      fallback: record.workspace?.branch || '',
-      defaultTitle: '并行会话',
+      nativeName: seededProjectTitle ? '' : record.sessionName || '',
+      fallback: (seededProjectTitle && record.sessionName) || record.workspace?.branch || '',
+      defaultTitle: '新会话',
       nativeConfirmed,
     });
   }
