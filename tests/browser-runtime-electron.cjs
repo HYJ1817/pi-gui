@@ -1,0 +1,235 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const { spawn } = require('node:child_process');
+
+async function listen(server) {
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+async function driver() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-browser-p1-'));
+  let received = 0;
+  const protectedServer = http.createServer((_request, reply) => { received++; reply.end('Private fixture'); });
+  const internal = await listen(protectedServer);
+  const fixture = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    if (url.pathname === '/redirect') { res.writeHead(302, { Location: '/main' }); res.end(); return; }
+    if (url.pathname === '/frame') { res.end('<h1>Cross-site child frame</h1><label>Frame name<input aria-label="Frame name" oninput="document.getElementById(\'value\').textContent=this.value"></label><div id="value"></div>'); return; }
+    if (url.pathname === '/value') { res.end('<h1 id="value">' + (req.headers.cookie?.includes('fixture_login=recorded') ? 'Login retained' : 'No login') + '</h1><div id="local"></div><script>document.getElementById("local").textContent=localStorage.getItem("signed-in")||"No local state";</script>'); return; }
+    if (url.pathname === '/seed') {
+      res.setHeader('Set-Cookie', 'fixture_login=recorded; Path=/; Max-Age=86400; HttpOnly; SameSite=Lax');
+      res.end('<script>localStorage.setItem("signed-in","Local state retained")</script><h1>Signed in</h1>');
+      return;
+    }
+    if (url.pathname === '/slow') { setTimeout(() => res.end('<h1>Slow document</h1>'), 1200); return; }
+    if (url.pathname === '/download') {
+      res.setHeader('Content-Type', 'application/octet-stream');
+      res.setHeader('Content-Disposition', 'attachment; filename=sample.txt');
+      res.end('authorized-download-fixture');
+      return;
+    }
+    if (url.pathname === '/status') { res.end('ok'); return; }
+    const frame = 'http://localhost:' + fixture.address().port + '/frame';
+    res.end(`<!DOCTYPE html><title>Runtime Browser P1</title>
+      <style>body{font:18px system-ui;margin:24px} header{border-bottom:1px solid #aaa} label,button,input,select{font:inherit;margin:6px} iframe{display:block;width:500px;height:220px;border:1px solid #aaa} .tail{margin-top:960px}</style>
+      <header><h1>Runtime Browser P1 fixture</h1></header>
+      <label>Nickname<input aria-label="Nickname" oninput="document.getElementById('name').textContent=this.value"></label>
+      <button type="button" onclick="document.getElementById('result').textContent='Click delivered'">Apply</button>
+      <button type="button" ondblclick="document.getElementById('result').textContent='Double click delivered'">Double click</button>
+      <label>Country<select aria-label="Country" onchange="document.getElementById('country').textContent=this.value"><option value="CN">China</option><option value="CA">Canada</option></select></label>
+      <label>Attachment<input type="file" aria-label="Attachment" onchange="document.getElementById('files').textContent=this.files.length"></label>
+      <label>Secret<input type="password" aria-label="Secret"></label>
+      <a href="/value" target="_blank">Open a new tab</a>
+      <button type="button" onclick="alert('Fixture dialog')">Show dialog</button>
+      <div id="name"></div><div id="result"></div><div id="country"></div><div id="files"></div>
+      <iframe title="Frame" src="${frame}"></iframe><p class="tail">Scroll witness</p>
+      <script>console.log('browser-fixture-console');fetch('/status?hidden=fixture');fetch('${internal}/read',{mode:'no-cors'}).catch(()=>{});</script>`);
+  });
+  const endpoint = await listen(fixture);
+  const binary = require('electron');
+  const evidence = process.env.PI_GUI_BROWSER_EVIDENCE || '';
+  try {
+    for (const stage of ['seed', 'restart']) await new Promise((resolve, reject) => {
+      const inherited = {...process.env};
+      delete inherited.ELECTRON_RUN_AS_NODE;
+      const child = spawn(binary, [__filename, '--user-data-dir=' + root, '--enable-logging=stderr', ...(inherited.PI_GUI_BROWSER_TEST_NO_SANDBOX === '1' ? ['--no-sandbox'] : [])], {
+        env: { ...inherited, PI_GUI_P1_STAGE: stage, PI_GUI_P1_ROOT: root,
+          PI_GUI_P1_FIXTURE: endpoint, PI_GUI_P1_INTERNAL: internal, PI_GUI_BROWSER_EVIDENCE: evidence },
+        stdio: 'inherit', windowsHide: true,
+      });
+      const timer = setTimeout(() => { child.kill(); reject(Error('Electron fixture timed out')); }, 65000);
+      child.on('error', error => { clearTimeout(timer); reject(error); });
+      child.on('exit', code => { clearTimeout(timer); if (code === 0) resolve(); else reject(Error('Electron stage ' + stage + ' exited ' + code)); });
+    });
+    assert.equal(received, 0, 'the protected fixture received zero browser requests');
+    console.log('Protected endpoint hit count: 0');
+  } finally {
+    fixture.close();
+    protectedServer.close();
+    try { fs.rmSync(root, {recursive:true, force:true, maxRetries:10, retryDelay:200}); } catch {}
+  }
+}
+
+async function electron() {
+  const {app, BrowserWindow, session} = require('electron');
+  const {createRuntimeBrowserHost} = require('../electron/browser-runtime-host.cjs');
+  const {createBrowserNetworkBoundary} = require('../electron/browser-network-boundary.cjs');
+  const {createBrowserProfiles} = require('../electron/browser-profiles.cjs');
+  const {createBrowserAccessStore} = require('../electron/browser-access-store.cjs');
+  const {pathToFileURL} = require('node:url');
+  const root = process.env.PI_GUI_P1_ROOT;
+  const fixture = process.env.PI_GUI_P1_FIXTURE;
+  const internal = process.env.PI_GUI_P1_INTERNAL;
+  const stage = process.env.PI_GUI_P1_STAGE;
+  const evidence = process.env.PI_GUI_BROWSER_EVIDENCE;
+  const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+  app.setPath('userData', root);
+  await app.whenReady();
+  const win = new BrowserWindow({show: true,width:1180,height:850,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false}});
+  const handlers = new Map();
+  const profiles = createBrowserProfiles({file:path.join(root,'profiles.json'),sessionForPartition:name=>session.fromPartition(name)});
+  const access = createBrowserAccessStore(path.join(root,'access.json'));
+  access.save('global',null,true);
+  const boundary = createBrowserNetworkBoundary(internal);
+  const upload = path.join(root,'upload.txt'), download = path.join(root,'download.txt');
+  fs.writeFileSync(upload,'authorized upload fixture');
+  const host = createRuntimeBrowserHost({origin:internal, getWindow:()=>win, ipcMain:{handle:(name,handler)=>handlers.set(name,handler)},
+    extensionPath:path.resolve(__dirname,'../extensions/pi-gui-browser/index.js'), profiles, access, boundary, authorize:async (_scope,_tab,action)=>
+      action === 'upload' ? {files:[upload]} : action === 'download' ? {file:download} : {},
+  });
+  const event = {sender:win.webContents,senderFrame:win.webContents.mainFrame};
+  const invoke = (action,body) => handlers.get('pi-gui:runtime-browser-'+action)(event,body);
+  let n = 0;
+  function check(value, name) { assert.ok(value,name); n++; console.log('PASS ' + name); }
+  const mod = await import(pathToFileURL(path.resolve(__dirname,'../extensions/pi-gui-browser/index.js')).href);
+  async function post(url, key, token, body) {
+    return fetch(url,{method:'POST',headers:{'Content-Type':'application/json',[key]:token},body:JSON.stringify(body)}).then(r=>r.json());
+  }
+  try {
+    await host.start();
+    const env = host.environment();
+    const gateway = body => post(env.PI_GUI_RUNTIME_BROWSER_URL + '/action','X-Pi-Runtime-Browser-Token',env.PI_GUI_RUNTIME_BROWSER_TOKEN,body);
+    async function runtime(id, isolated = false) {
+      const scope = {backendInstance:'fixture',runtimeId:id,runtimeGeneration:'runtime-'+id,projectId:'project',workspaceId:'workspace-'+id,workspaceEpoch:'epoch-'+id,conversationId:'chat-'+id};
+      const allocated = await gateway({action:'allocate',scope,isolated});
+      check(allocated.ok, 'allocation ' + id);
+      const bridge = allocated.connection;
+      const session = await post(bridge.url+'/session','X-Pi-Browser-Token',bridge.token,{requestId:'session-'+id});
+      const tools = new Map();
+      Object.assign(process.env,{PI_GUI_BROWSER_RUNTIME:'1',PI_GUI_BROWSER_URL:bridge.url,PI_GUI_BROWSER_TOKEN:session.token});
+      const hooks = new Map();
+      mod.default({registerTool:tool=>tools.set(tool.name,tool),on:(name,hook)=>hooks.set(name,hook)});
+      for (const key of ['PI_GUI_BROWSER_RUNTIME','PI_GUI_BROWSER_URL','PI_GUI_BROWSER_TOKEN']) delete process.env[key];
+      check(tools.size===18 && hooks.has('before_agent_start'), 'official extension registers runtime schemas ' + id);
+      return { scope, bridge, session, focus:()=>gateway({action:'focus',scope}), async call(action,args={},signal) {
+        return (await tools.get('gui_browser_'+action).execute('test',args,signal)).details;
+      }, async image(args) {
+        return (await tools.get('gui_browser_screenshot').execute('test',args)).content.find(item=>item.type==='image');
+      } };
+    }
+    const a = await runtime('a');
+    const first = await a.call('open',{url:fixture+(stage === 'restart' ? '/value' : '/redirect')});
+    check(first.ok, 'Agent created a detached tab and navigated: ' + (first.code || first.url));
+    const tabId = first.tabId;
+    const options = {tabId};
+    let snap = await a.call('snapshot',options);
+    check(snap.ok, 'real Chromium accessibility snapshot: ' + (snap.code || snap.title));
+    if (stage === 'restart') {
+      check(snap.text.includes('Login retained'), 'Persistent HttpOnly session cookie survived Electron restart');
+      check(snap.text.includes('Local state retained'), 'Persistent localStorage survived Electron restart');
+      console.log('Electron restart: ' + n + '/' + n);
+      return;
+    }
+    check(snap.title === 'Runtime Browser P1' && snap.text.includes('Runtime Browser P1 fixture'), 'redirect landed on requested page content');
+    check((await invoke('status',{scope:a.scope})).browserState.open, 'IPC observes the live detached tab');
+    const find = (name, snapshot = snap) => snapshot.elements?.find(item=>item.name === name)?.ref;
+    const nina = find('Nickname');
+    check(nina, 'Nickname input exposed as document reference');
+    check((await a.call('fill',{...options,ref:nina,text:'Ada'})).ok,'ordinary form input');
+    check((await a.call('click',{...options,ref:find('Apply')})).ok,'native Chromium click');
+    check((await a.call('act',{...options,operation:{name:'mouse',ref:find('Double click'),count:2}})).ok,'native Chromium double click');
+    check((await a.call('act',{...options,operation:{name:'select',ref:find('Country'),value:'CA'}})).ok,'native select change');
+    const frame = find('Frame name');
+    check(frame, 'cross-site frame accessibility locator');
+    check((await a.call('fill',{...options,ref:frame,text:'iframe input'})).ok,'input into cross-site frame');
+    check((await a.call('fill',{...options,ref:find('Secret'),text:'placeholder'})).code==='element_not_interactable','password input remains user-controlled');
+    check((await a.call('act',{...options,operation:{name:'scroll',dy:350}})).ok,'wheel scroll');
+    await delay(200);
+    snap = await a.call('snapshot',options);
+    check(snap.text.includes('Ada') && snap.text.includes('Double click delivered') && snap.text.includes('iframe input'), 'real DOM updated in page and frame');
+    check((await a.call('console',options)).records.some(r=>r.text.includes('browser-fixture-console')), 'real console diagnostics');
+    check((await a.call('network',options)).records.some(r=>r.url.endsWith('/status') && !r.url.includes('hidden')), 'real network summary redacts query');
+    check((await a.image(options)).data.startsWith('iVBOR'), 'real detached viewport PNG');
+    check((await a.call('act',{...options,operation:{name:'evaluate',expression:'1+1'}})).code==='user_confirmation_required','background elevated operation has no grant');
+    check((await a.focus()).ok,'focus first session');
+    check((await invoke('occluded',{scope:a.scope,occluded:false})).ok, 'bind existing view');
+    await invoke('bounds',{scope:a.scope,rect:{x:30,y:28,width:1090,height:740}});
+    const displayed = await invoke('capture',{scope:a.scope,tabId});
+    check(displayed.ok && displayed.data.startsWith('iVBOR'), 'same tab captured through renderer API');
+    if (evidence) { fs.mkdirSync(evidence,{recursive:true}); fs.writeFileSync(path.join(evidence,'runtime-browser-p1.png'),Buffer.from(displayed.data,'base64')); }
+    check((await a.call('act',{...options,operation:{name:'evaluate',expression:'({os:typeof process,node:typeof require,title:document.title})'}})).value?.node==='undefined','approved JS is page-scoped');
+    check((await a.call('act',{...options,operation:{name:'upload',ref:find('Attachment')}})).count===1,'native path fixture is uploaded only after file selection');
+    const downloaded = await a.call('act',{...options,operation:{name:'download',url:fixture+'/download'}});
+    check(downloaded.ok && fs.readFileSync(download,'utf8')==='authorized-download-fixture','authorized download writes selected fixture path');
+    const popupAction = await a.call('click',{...options,ref:find('Open a new tab')});
+    check(popupAction.ok,'link opens through Chromium popup');
+    for (let attempts=0; attempts < 25 && (await a.call('list_tabs')).tabs.length<2; attempts++) await delay(40);
+    check((await a.call('list_tabs')).tabs.length===2,'popup stays in owning session');
+    check((await invoke('control',{scope:a.scope,tabId,control:'user'})).ok,'user takes control');
+    check((await a.call('click',{...options,ref:find('Apply')})).code==='user_control','no Agent write after takeover');
+    check((await invoke('control',{scope:a.scope,tabId,control:'idle'})).ok,'user hands back control');
+    check((await a.call('click',{...options,ref:find('Apply')})).code==='stale_element_ref','handoff invalidates all old locators');
+    const b = await runtime('b');
+    const c = await runtime('subagent-c',true);
+    const [busy, other, child] = await Promise.all([
+      a.call('navigate',{tabId,url:fixture+'/slow'}),
+      b.call('open',{url:fixture+'/value'}),
+      c.call('open',{url:fixture+'/value'}),
+    ]);
+    check(busy.ok && other.ok && child.ok,'three distinct runtime owners run concurrently');
+    check((await c.call('snapshot',{tabId})).code==='tab_not_found','child cannot use parent tab');
+    check((await b.focus()).ok,'session switch');
+    check((await a.call('snapshot',options)).text.includes('Slow document'),'background session remains live');
+    check((await a.call('open',{...options,url:internal+'/read'})).code==='remote_origin_not_allowed','direct protected navigation denied');
+    const work = profiles.create('Separate');
+    const separate = await a.call('create_tab',{profileId:work.id,activate:false});
+    check(separate.ok,'second explicit tab with distinct profile');
+    check((await a.call('navigate',{tabId,url:fixture+'/seed'})).ok,'profile login seeded');
+    check((await a.call('navigate',{tabId:separate.tabId,url:fixture+'/value'})).ok,'isolated profile navigates');
+    check((await a.call('snapshot',{tabId:separate.tabId})).text.includes('No login'),'named profile cookie separation');
+    check((await c.call('navigate',{tabId:child.tabId,url:fixture+'/value'})).ok,'child profile navigates');
+    check((await c.call('snapshot',{tabId:child.tabId})).text.includes('No login'),'child storage is isolated');
+    const slowWait = a.call('act',{tabId,operation:{name:'wait',condition:'text',text:'not present'}});
+    await delay(100);
+    check((await invoke('enable',{scope:a.scope,enabled:false})).ok,'trusted session permission revoked');
+    check(!(await slowWait).ok,'in-flight operation cancelled on revocation');
+    check((await a.call('fill',{tabId,ref:'e1',text:'never'})).code==='agent_control_disabled','revoked agent cannot dispatch stale input');
+    if (process.env.PI_GUI_BROWSER_VERIFY_EXTERNAL === '1') {
+      const external = await b.call('open',{url:'https://example.com/'});
+      check(external.ok && (await b.call('snapshot',{tabId:external.tabId})).text.includes('Example Domain'),'public HTTPS site loaded and read in Electron');
+    }
+    console.log('Electron runtime and tool scenarios: ' + n + '/' + n);
+  } finally {
+    await host.stop();
+    win.destroy();
+  }
+}
+
+if (process.versions.electron) {
+  void electron().then(() => require('electron').app.quit(), error => {
+    console.error(error);
+    require('electron').app.exit(1);
+  });
+} else {
+  void driver().catch(error => { console.error(error); process.exitCode=1; });
+}

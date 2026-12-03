@@ -11,7 +11,7 @@ const check = (name, fn) => { fn(); count++; console.log('  ok  ' + name); };
   const model = await import('../public/tool-model.js');
   const view = await import('../public/tool-view.js');
   check('closed namespace independent of external browser', () => {
-    assert.equal(GUI_BROWSER_TOOLS.size, 12);
+    assert.equal(GUI_BROWSER_TOOLS.size, 18);
     for (const name of GUI_BROWSER_TOOLS) { assert.ok(!BROWSER_TOOLS.has(name)); assert.equal(browserActivity({ name }), null); }
     assert.equal(guiBrowserActivity({ name: 'gui_browser_eval' }), null);
     assert.equal(guiBrowserActivity({ name: 'browser_fill' }), null);

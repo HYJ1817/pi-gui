@@ -471,18 +471,22 @@ async function main() {
     /setPermissionCheckHandler\(\(\)\s*=>\s*false\)/.test(browserCode) ||
     '没有把 permission handler 设成拒绝');
 
-  check('30. window.open 不开新窗口（deny，不建 BrowserWindow）', () =>
+  check('30. window.open 使用现有 Browser Runtime 或拒绝，网页不能创建原生 BrowserWindow', () =>
     /setWindowOpenHandler\([\s\S]*?action:\s*'deny'/.test(browserCode) &&
+    /createWindow\(options\)[\s\S]{0,240}?onPopup\(source, options, disposition\)/.test(browserCode) &&
     !/new\s+BrowserWindow/.test(browserCode) ||
-    'setWindowOpenHandler 没有 deny，或 browser-view 里建了 BrowserWindow');
+    '弹窗未走可信标签页 owner，或页面直接创建 BrowserWindow');
 
   check('31. 关闭会真正销毁 webContents', () =>
-    /webContents\.close\(\)/.test(browserCode) && /removeChildView/.test(browserCode) || '关闭路径没有销毁 webContents');
+    /wc\.close\(\)/.test(browserCode) && /removeChildView/.test(browserCode) || '关闭路径没有销毁 webContents');
 
-  check('32. 导航判定与窗口 open 都过 isAllowedBrowserUrl', () => {
-    const n = (browserCode.match(/isAllowedBrowserUrl\(/g) || []).length;
-    return n >= 2 || `只出现 ${n} 次（will-navigate 与 setWindowOpenHandler 都该过一遍）`;
-  });
+  check('32. 导航判定重用统一的允许策略', () =>
+    /const allowed = .*runtime \? isRuntimeBrowserUrl\(/.test(browserCode) &&
+    /isAllowedBrowserUrl\(url, \{ origin \}\)/.test(browserCode) &&
+    /setWindowOpenHandler\([\s\S]{0,240}?allowed\(url\)/.test(browserCode) &&
+    /const guard = \(event, url\) => \{\s*if \(!allowed\(url, agentControlled\)\)/.test(browserCode) &&
+    /wc\.on\('will-navigate', guard\)/.test(browserCode) && /wc\.on\('will-redirect', guard\)/.test(browserCode)
+    || '弹窗、网页导航或重定向绕开了各自的导航策略');
   check('32a. 主进程把浏览器 webContents 从通用导航收口里排除', () =>
     /isBrowserWebContents\(wc\)\)\s*return;/.test(mainSrc) || 'hardenWebContents 没跳过内置浏览器');
 
@@ -493,7 +497,7 @@ async function main() {
     if (!/wc\.session === session\.fromPartition\(CREDENTIAL_SHEET_PARTITION\)/.test(mainSrc)) {
       return '凭据窗没有按 Session 实例比较（getPartition 不存在）';
     }
-    if (/\.getPartition\s*\??\.?/.test(mainSrc)) return 'main.cjs 仍在使用不存在的 Session.getPartition';
+    if (/\.getPartition\b\s*\??\.?/.test(mainSrc)) return 'main.cjs 仍在使用不存在的 Session.getPartition';
     const block = mainSrc.match(/if \(credentialSheet\) \{([\s\S]*?)\n  \}/);
     if (!block) return '找不到凭据窗专用收口分支';
     const body = block[1];
@@ -599,7 +603,7 @@ async function main() {
   check('38b. did-fail-load 采纳事件里的 URL 前必须先过安全校验', () =>
     /* 事件里的 URL 来自 Chromium，不能无条件当成「当前地址」；
      * 只有过了 isAllowedBrowserUrl（它同时会拒掉 Pi GUI 自己的别名）才采纳。 */
-    /isAllowedBrowserUrl\(failedUrl,\s*\{\s*origin\s*\}\)/.test(browserCode) ||
+    /allowed\(failedUrl,\s*agentControlled\)/.test(browserCode) ||
     'did-fail-load 无条件采纳了事件里的 URL'
   );
 

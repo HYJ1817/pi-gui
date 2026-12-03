@@ -32,7 +32,7 @@ function browserRequest(connection,path,body,token=connection.token){return new 
   const bindLegacyViewport=()=>legacy.setBounds({x:1000,y:100,width:400,height:600});
   const event={sender,senderFrame:sender.mainFrame};
   host=createRuntimeBrowserHost({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},extensionPath:'PRIVATE_EXTENSION_PATH',onFocus:flag=>{focused.push(flag);legacy.setOccluded(flag);},
-    createController:opts=>{const c={opts,closed:false,hidden:true,opened:false,setOccluded:v=>{c.hidden=v;},destroy:()=>{c.closed=true;},open:()=>{c.opened=true;return {ok:true};},navigate:url=>({ok:true}),command:()=>({ok:true}),setBounds(){},syncBounds(){}};controllers.push(c);return c;},
+    createController:opts=>{const c={opts,closed:false,hidden:true,opened:false,setOccluded:v=>{c.hidden=v;},destroy:()=>{c.closed=true;},open:()=>{c.opened=true;return {ok:true};},getState:()=>({open:c.opened}),getWebContents:()=>c.opened?{}:null,navigate:url=>({ok:true}),command:()=>({ok:true}),setBounds(){},syncBounds(){}};controllers.push(c);return c;},
     createAgent:({onState})=>{let enabled=false,disposed=false,invalidations=0;const a={status:()=>({available:!disposed,enabled,generation:1}),setEnabled:v=>{enabled=v&&!disposed;onState();return a.status();},invalidate:()=>{invalidations++;},execute:async request=>({ok:true,owner:agents.indexOf(a),action:request.action}),dispose:()=>{disposed=true;enabled=false;},invalidations:()=>invalidations};agents.push(a);return a;},
   });
   const scope=id=>({backendInstance:'backend',runtimeId:id,runtimeGeneration:'generation-'+id,projectId:'project',workspaceId:'workspace-'+id,workspaceEpoch:'epoch-'+id,conversationId:'conversation-'+id});
@@ -45,10 +45,10 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     ok((await request(url,token,{action:'allocate',scope:A},undefined,'http://localhost')).status===403);
     const a=await act({action:'allocate',scope:A}),b=await act({action:'allocate',scope:B});ok(a.ok&&b.ok);
     ok(a.connection.token!==b.connection.token&&a.connection.url!==b.connection.url);
-    ok(controllers[0].opts.partition!==controllers[1].opts.partition);
-    ok(!controllers[0].opts.isVisible()&&!controllers[1].opts.isVisible());
+    ok(controllers.length===0);
+    ok(host.records.size===2);
     const c=await act({action:'allocate',scope:scope('C')});ok(c.ok&&c.connection.token!==a.connection.token&&c.connection.url!==a.connection.url);
-    ok(controllers[2].opts.partition!==controllers[0].opts.partition);
+    ok(host.records.size===3&&controllers.length===0);
     // A schema-valid opaque identity is a key, never a path; there is no
     // two-scope admission cap to turn it into browser_limit.
     ok((await act({action:'allocate',scope:{...A,runtimeId:'../escape'}})).ok===true);
@@ -62,9 +62,12 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     ok((await enable({...event,senderFrame:{}},{scope:A,enabled:true})).code==='desktop_required');
     ok((await enable(event,{scope:A,enabled:true})).enabled===true);ok((await enable(event,{scope:B,enabled:true})).enabled===true);
     ok((await open(event,{scope:A})).code==='not_focused');
-    await act({action:'focus',scope:A});ok(controllers[0].opts.isVisible()&&!controllers[1].opts.isVisible()&&focused.at(-1)===true);
+    await act({action:'focus',scope:A});ok(focused.at(-1)===true);
     ok((await open(event,{scope:A})).ok===true);
-    await act({action:'focus',scope:B});ok(controllers[0].hidden===true&&controllers[1].hidden===true);
+    await act({action:'focus',scope:B});
+    ok((await open(event,{scope:B})).ok===true);
+    ok(controllers[0].hidden===true&&controllers[1].hidden===true);
+    ok(controllers[0].opts.partition!==controllers[1].opts.partition);
     ok(!controllers[0].closed&&!controllers[1].closed);
     await handlers.get('pi-gui:runtime-browser-occluded')(event,{scope:B,occluded:false});
     ok(controllers[1].hidden===false&&controllers[0].hidden===true);
@@ -74,10 +77,33 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     legacy.destroy();legacy.open();bindLegacyViewport();ok(attached.size===0&&!host.isLegacyVisible());
     legacy.setOccluded(false);legacy.syncBounds();legacy.open();ok(attached.size===0);
     ok((await open(event,{scope:A})).code==='not_focused');
-    const args={requestId:'same-id',action:'status',args:{},generation:1};
-    const ar=await browserRequest(a.connection,'/action',{...args,epoch:as.epoch},as.token),br=await browserRequest(b.connection,'/action',{...args,epoch:bs.epoch},bs.token);ok(ar.owner===0&&br.owner===1);
+    const args={requestId:'same-id',action:'status',args:{}};
+    async function state(connection, token) {
+      const {ok,status,...witness}=await browserRequest(connection,'/state',{requestId:args.requestId},token);
+      return witness;
+    }
+    const ar=await browserRequest(a.connection,'/action',{...args,...await state(a.connection,as.token)},as.token);
+    const br=await browserRequest(b.connection,'/action',{...args,...await state(b.connection,bs.token)},bs.token);
+    ok(ar.ok&&br.ok&&ar.activeTabId!==br.activeTabId&&ar.tabs.length===1&&br.tabs.length===1);
     ok((await browserRequest(b.connection,'/action',{...args,requestId:'cross',epoch:bs.epoch},as.token)).status===403);
-    await act({action:'invalidate',scope:A,disable:true,revoke:true});ok((await status(event,{scope:A})).enabled===false);
+    const actionOn = async (connection, token, requestId, action, args) => {
+      const {ok, status, ...binding} = await browserRequest(connection,'/state',
+        {requestId,...(args.tabId ? {tabId:args.tabId} : {})},token);
+      return {requestId,action,args,...binding};
+    };
+    const popup = await actionOn(a.connection,as.token,'tab-new','create_tab',{activate:false});
+    const created = await browserRequest(a.connection,'/action',popup,as.token);
+    ok(created.ok&&created.tabId!==ar.activeTabId);
+    ok((await browserRequest(a.connection,'/action',popup,as.token)).status===409);
+    const foreign = await actionOn(b.connection,bs.token,'tab-foreign','snapshot',{tabId:created.tabId});
+    ok((await browserRequest(b.connection,'/action',foreign,bs.token)).code==='tab_not_found');
+    const stable = await actionOn(a.connection,as.token,'tab-stable','snapshot',{});
+    const select = handlers.get('pi-gui:runtime-browser-select-tab');
+    await act({action:'focus',scope:A});
+    ok((await select(event,{scope:A,tabId:created.tabId})).ok);
+    ok((await browserRequest(a.connection,'/action',stable,as.token)).code==='stale_browser_generation');
+    await act({action:'focus',scope:B});
+    await browserRequest(a.connection,'/invalidate',{requestId:'invalidate',disable:true,revoke:true});ok((await status(event,{scope:A})).enabled===false);
     ok((await browserRequest(a.connection,'/state',{requestId:'old-token'},as.token)).status===403);
     ok((await status(event,{scope:B})).enabled===true);
     ok(!JSON.stringify(sent).includes(token)&&!JSON.stringify(sent).includes(a.connection.token)&&!JSON.stringify(sent).includes(as.token)&&!JSON.stringify(sent).includes('PRIVATE_EXTENSION_PATH'));
@@ -98,10 +124,7 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     await act({action:'dispose',scope:B});bindLegacyViewport();ok(host.isLegacyVisible()&&attached.size===1);
     const b2={...B,runtimeGeneration:'new-generation-B'};await act({action:'allocate',scope:b2});await act({action:'focus',scope:b2});
     ok(!host.isLegacyVisible()&&attached.size===0);
-    // Batch lifecycle control must not hit the listener's connection limit:
-    // >16 real sessions are allocated and closed at once, as closeAll()/restore
-    // would do. The host serializes internally; the gateway wrapper must not
-    // pile sockets up to maxConnections and let Node reset the excess.
+    // Distinct owners can allocate concurrently without gating other sessions.
     const {createRuntimeBrowserGateway}=await import(pathToFileURL(path.join(__dirname,'..','server','runtime-browser-launch.js')).href);
     const gateway=createRuntimeBrowserGateway({env:{PI_GUI_RUNTIME_BROWSER_URL:url,PI_GUI_RUNTIME_BROWSER_TOKEN:token}});
     const launch={packageDir:()=>path.join(os.tmpdir(),'pi-gui-browser-gateway-no-pi')};

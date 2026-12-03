@@ -100,6 +100,23 @@ async function run() {
       }
       assert.throws(()=>bound.classify(control('read',f.control)),error('tool_policy_denied'));
     });
+    await check('browser authority requires the exact attested CLI source and bundled contract', () => {
+      const entry = path.join(world, 'bundled-browser', 'index.js');
+      const schema = path.join(path.dirname(entry), 'runtime-contract.cjs');
+      fs.mkdirSync(path.dirname(entry));
+      fs.writeFileSync(entry, '// browser fixture');
+      fs.writeFileSync(schema, '// browser contract fixture');
+      const browserPolicy = createSubagentToolPolicy(profile, entry);
+      const bound = bindNativeToolPolicy(browserPolicy, f.launch);
+      assert.deepEqual(bound.classify(control('gui_browser_snapshot', entry)), {readOnly:true,kind:'browser'});
+      assert.throws(() => bound.classify(control('gui_browser_snapshot', f.control)), error('tool_policy_denied'));
+      assert.throws(() => bound.classify(control('gui_browser_arbitrary', entry)), error('tool_policy_denied'));
+      assert.throws(() => bound.classify(builtin('gui_browser_snapshot')), error('tool_policy_denied'));
+      assert.throws(() => bound.classify({...control('gui_browser_snapshot', entry), source:{...control('test',entry).source,origin:'project'}}), error('tool_policy_denied'));
+      fs.writeFileSync(schema, 'changed browser contract');
+      assert.equal(bound.current(), false);
+      assert.throws(() => bound.classify(control('gui_browser_snapshot', entry)), error('tool_policy_unavailable'));
+    });
     await check('write child remains a leaf and cannot exceed the captured parent builtin permissions',()=>{
       const bound = bindNativeToolPolicy(createSubagentToolPolicy({...profile,access:'write',builtinTools:['read','edit','bash']}),f.launch);
       assert.equal(bound.args.at(-1),'read,edit,bash');assert.deepEqual(bound.classify(builtin('edit')),{readOnly:false,kind:'native-write'});

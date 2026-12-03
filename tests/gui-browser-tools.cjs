@@ -41,7 +41,14 @@ const {EventEmitter}=require('node:events');
       const {createPiLaunch}=await import('../server/pi-launch.js');const launch=createPiLaunch({piBin:process.env.PI_BIN||'pi',env:process.env,getCwd:()=>process.cwd()});const dir=launch.packageDir();
       const loader=await import(pathToFileURL(path.join(dir,'dist/core/extensions/loader.js')).href);
       const result=await loader.loadExtensions([path.resolve('extensions/pi-gui-browser/index.js')],os.tmpdir());assert.deepEqual(result.errors,[]);assert.equal(result.extensions[0].tools.size,12);
-      console.log('official Pi loader: 2/2 assertions passed');
+      process.env.PI_GUI_BROWSER_RUNTIME='1';
+      try {
+        const runtime=await loader.loadExtensions([path.resolve('extensions/pi-gui-browser/index.js')],os.tmpdir());
+        assert.deepEqual(runtime.errors,[]);
+        assert.equal(runtime.extensions[0].tools.size,18);
+        assert.ok(runtime.extensions[0].tools.has('gui_browser_act'));
+      } finally { delete process.env.PI_GUI_BROWSER_RUNTIME; }
+      console.log('official Pi loader: 5/5 assertions passed');
     }
   }finally{if(oldUrl===undefined)delete process.env.PI_GUI_BROWSER_URL;else process.env.PI_GUI_BROWSER_URL=oldUrl;if(oldToken===undefined)delete process.env.PI_GUI_BROWSER_TOKEN;else process.env.PI_GUI_BROWSER_TOKEN=oldToken;}
 })().catch(error=>{console.error(error);process.exitCode=1;});

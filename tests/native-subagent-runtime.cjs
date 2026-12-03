@@ -190,7 +190,10 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         assert.ok(args.includes('--no-extensions')); assert.ok(args.includes('--no-mcp'));
         assert.equal(tools >= 0 ? args[tools + 1] : null, 'read,ls,find,grep');
         assert.equal(extensions.length, 1); assert.match(extensions[0], /pi-gui-tool-guard[\\/]index\.js$/);
-        assert.ok(!args.some(arg => /browser|process|change|edit|html|plan|subagent/i.test(arg)));
+        // Worktree directory names can contain feature names. Assert on launch
+        // options/assets rather than every component of an absolute fixture path.
+        const names = args.map(arg => path.isAbsolute(arg) ? path.basename(arg) : arg);
+        assert.ok(!names.some(arg => /browser|process|change|edit|html|plan|subagent/i.test(arg)));
       });
       await check('parent GUI, orchestration and model-selection environment is scrubbed from the child', () => {
         const env = child.traceRows().find(row => row.kind === 'launch').env;

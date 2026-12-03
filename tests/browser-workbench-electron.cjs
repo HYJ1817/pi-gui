@@ -196,18 +196,18 @@ async function main() {
   for (const id of ['A', 'B', 'A']) {
     await post(connection, '/action', { action: 'focus', scope: scope(id) }, 'X-Pi-Runtime-Browser-Token');
     await read(`test.setGitConversationScope('${id}');test.runtime.focus('${id}');test.runtime.openBrowserSplit()`);
-    const record = [...runtimeHost.records.values()].find(r => r.scope.conversationId === id); record.controller.navigate(page + '/' + id);
-    await until(() => win.contentView.children.some(v => v.webContents === record.controller.getWebContents()), 'runtime native ' + id);
-    await until(() => !record.controller.getState().loading, 'runtime page loaded ' + id);
-    check(`focused ${id} displays its real temporary Worktree page`, await record.controller.getWebContents().executeJavaScript(`document.body.textContent.includes('Temporary worktree ${id}')`));
-    check(`focused ${id} has only its own native view`, win.contentView.children.length === 1 && [...runtimeHost.records.values()].filter(r => r.scope.conversationId !== id).every(r => !win.contentView.children.some(v => v.webContents === r.controller.getWebContents())));
+    const record = [...runtimeHost.records.values()].find(r => r.scope.conversationId === id); record.tabs.getTab().controller.navigate(page + '/' + id);
+    await until(() => win.contentView.children.some(v => v.webContents === record.tabs.getTab()?.controller.getWebContents()), 'runtime native ' + id);
+    await until(() => !record.tabs.getTab().controller.getState().loading, 'runtime page loaded ' + id);
+    check(`focused ${id} displays its real temporary Worktree page`, await record.tabs.getTab()?.controller.getWebContents().executeJavaScript(`document.body.textContent.includes('Temporary worktree ${id}')`));
+    check(`focused ${id} has only its own native view`, win.contentView.children.length === 1 && [...runtimeHost.records.values()].filter(r => r.scope.conversationId !== id).every(r => !win.contentView.children.some(v => v.webContents === r.tabs.getTab()?.controller.getWebContents())));
     check(`focused ${id} Changes is scoped`, await read(`document.querySelector('.chg-path').textContent.startsWith('${id}-')`));
     await shot('07-focused-' + id);
   }
-  const records = [...runtimeHost.records.values()]; check('runtime A and B have distinct nondefault sessions', records[0].controller.getWebContents().session !== records[1].controller.getWebContents().session && records.every(r => r.controller.getWebContents().session !== session.defaultSession));
-  const closingPage = records[0].controller.getWebContents();
+  const records = [...runtimeHost.records.values()]; check('runtime A and B have distinct nondefault sessions', records[0].tabs.getTab()?.controller.getWebContents().session !== records[1].tabs.getTab()?.controller.getWebContents().session && records.every(r => r.tabs.getTab()?.controller.getWebContents().session !== session.defaultSession));
+  const closingPage = records[0].tabs.getTab()?.controller.getWebContents();
   await post(connection, '/action', { action: 'dispose', scope: scope('A') }, 'X-Pi-Runtime-Browser-Token');
-  check('session close destroys its native page', records[0].controller.getWebContents() === null);
+  check('session close destroys its native page', records[0].tabs.getTab()?.controller.getWebContents() == null);
   await until(() => closingPage.isDestroyed(), 'session native page destroyed');
   check('disposed session has no live hidden webContents', true);
   await read('test.pane.close()'); check('closing workbench leaves no attached native views', win.contentView.children.length === 0);

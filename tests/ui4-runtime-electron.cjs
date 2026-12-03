@@ -15,7 +15,8 @@ exports.run = async function ({ owner, api, read, until, check, shot, host, win,
   await read(`[...document.querySelectorAll('.rtc-controls button')].find(b=>b.textContent==='Browser').click()`);
   let native;
   await until(() => { native = [...host.records.values()].find(r => r.scope.runtimeId === owner.runtimeId);
-    return native && win.contentView.children.some(v => v.webContents === native.controller.getWebContents()); });
+    return native && win.contentView.children.some(v => v.webContents === native.tabs.getTab()?.controller.getWebContents()); });
+  const contents = native.tabs.getTab()?.controller.getWebContents();
   check(true, 'UI4 Runtime Browser attaches the current authoritative native owner');
   await api({ action: 'command', owner, command: { type: 'prompt', message: 'FIXTURE_UI4_APPROVAL' } });
   await until(() => read(`!!document.querySelector('.rtc-approval button')`));
@@ -29,7 +30,7 @@ exports.run = async function ({ owner, api, read, until, check, shot, host, win,
     return next?.lifecycle === 'ready' && next.owner?.runtimeGeneration !== owner.runtimeGeneration; }, 60000);
   owner = next.owner;
   await until(() => read(`!document.querySelector('.rtc-approval')`));
-  check(!win.contentView.children.some(v => v.webContents === native.controller.getWebContents()), 'UI4 old native owner detaches on Runtime restart');
+  check(!win.contentView.children.some(v => v.webContents === contents), 'UI4 old native owner detaches on Runtime restart');
   check(await read(`__ui4runtime.first.dataset.contextStale==='true'&&__ui4runtime.first.querySelector('.ui4-feedback-toast-action').disabled`), 'UI4 production feedback getter invalidates actions for the replaced actual Runtime owner');
   check(await read(`Boolean(__ui4runtime.toast.toast('UI4 Runtime context fixture failure','error'))`), 'UI4 new actual owner does not lose same-text errors to old-owner deduplication');
   await read(`__ui4runtime.held=false;__ui4runtime.release()`);
