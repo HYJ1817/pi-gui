@@ -20,15 +20,20 @@
 | `node tests/native-subagent-runtime.cjs`、`node tests/native-subagent-tool-policy.cjs` | 子代理 Runtime 23/23。策略 17/17 场景、166 断言，包含包来源、契约漂移和错误来源拒绝 |
 | `npm run test:session-concurrency` | 退出 0。真实守护进程与模拟 Pi RPC 对接并行集成 50/50，浏览器无关的隔离和 Stop 检查通过 |
 | `node scripts/run-test-group.mjs --validate` | 408 条 canonical leaf，从 `npm test` 展开。core 326、ui 28、security 28、native 4、faults 22 |
+| `node tests/browser-runtime-render.cjs` | 24/24，实际 Chrome 渲染和鼠标接管、交还。1320×820 和 700×600，DPR 1，深浅主题各一组 |
 | `npm run build:app -- --rebuild` | 使用已有 Electron 44.4.3 离线缓存完成 Windows x64 包。已核实包内 browser tool contract 可按实际文件布局加载全部 18 项 |
 
-打包入口 `dist-app/Pi GUI-win32-x64/Pi GUI.exe` 约 234.9 MB，整包约 370.3 MB。入口 SHA-256 为 `AF72F1525F37DC1D09A76834C7645A5684F6AE5937FB95991176B39D5C3ADE6D`，包内后端为 `3C16537DE657D49E6C1717AAF79BB05C3B03E803AE9BC63257985AFF453AF9C7`。源代码和包内 Runtime host、Activity 渲染及 Extension 入口逐文件 SHA-256 对照一致。以上为构建和制品核对。
+打包入口 `dist-app/Pi GUI-win32-x64/Pi GUI.exe` 约 234.9 MB，整包约 370.3 MB。入口 SHA-256 为 `AF72F1525F37DC1D09A76834C7645A5684F6AE5937FB95991176B39D5C3ADE6D`，包内后端为 `3C16537DE657D49E6C1717AAF79BB05C3B03E803AE9BC63257985AFF453AF9C7`。源代码和包内 Runtime host、工具栏、Activity 渲染及 Extension 入口逐文件 SHA-256 对照一致。以上为构建和制品核对。
+
+## 工具栏渲染
+
+夹具加载了生产工具栏、Token 和页面样式。Native IPC 由固定状态和操作回执替代，覆盖接管、交还、页面空态文案和按钮边界。中文界面保留四张截图。 [深色宽屏](evidence/browser-runtime-p1/browser-control-dark-1320.png) · [深色窄屏](evidence/browser-runtime-p1/browser-control-dark-700.png) · [浅色宽屏](evidence/browser-runtime-p1/browser-control-light-1320.png) · [浅色窄屏](evidence/browser-runtime-p1/browser-control-light-700.png)
 
 ## 桌面验收待完成
 
 `npm run test:browser-runtime-p1:electron` 使用新的 TEMP Profile，启动两个独立 Electron 进程。测试覆盖 Agent Detached 开页、页面/跨域 iframe、并发 Runtime、子代理隔离、普通表单、文件选择和下载、接管、撤权、应用端口拦截及 Cookie/localStorage 重启。可用 `PI_GUI_BROWSER_VERIFY_EXTERNAL=1` 加跑公开 HTTPS 读取，使用 `PI_GUI_BROWSER_EVIDENCE` 导出 PNG。
 
-本机正常沙箱启动退出 `2147483651 (0x80000003)`，尚未到达浏览器断言。旧 P29 Electron 入口也在启动阶段退出。诊断启动能进入主进程，但 Chromium 对 TEMP Profile 的目录操作及夹具文件写入返回 `EPERM`，本次没有桌面截图或真实页面结果。浏览器操作、平台沙箱、公开网站、Cookie 重启、弹窗登录和正常 Windows 产品启动保持待验收。禁止用上述定向断言推定这些场景通过。
+本机正常沙箱启动退出 `2147483651 (0x80000003)`，尚未到达浏览器断言。旧 P29 Electron 入口也在启动阶段退出。诊断启动能进入主进程，但 Chromium 对 TEMP Profile 的目录操作及夹具文件写入返回 `EPERM`，强制软件渲染的正常沙箱启动复现相同退出码。本次没有 Electron 原生窗口截图或真实页面结果。浏览器操作、平台沙箱、公开网站、Cookie 重启、弹窗登录和正常 Windows 产品启动保持待验收。禁止用上述定向断言推定这些场景通过。
 
 ## 完整测试
 
@@ -36,4 +41,4 @@
 
 ## 验收判断
 
-本次可复核交付为实现、定向测试、可运行的真实 Electron 夹具与 Windows 重建产物。待办包括正常沙箱和真实 Chromium 证据、UI 视觉矩阵、独立安全复审与当前提交完整 CI。P3 可以消费同一 Tab 的状态及截图帧。跨站自定义交互的业务后果、特殊网站弹窗登录和服务器浏览器模式不在本轮已验证结论内。
+本次可复核交付为实现、定向测试、可运行的真实 Electron 夹具与 Windows 重建产物。待办包括正常沙箱和真实 Chromium 证据、Electron 原生视图的视觉矩阵、独立安全复审与当前提交完整 CI。P3 可以消费同一 Tab 的状态及截图帧。跨站自定义交互的业务后果、特殊网站弹窗登录和服务器浏览器模式不在本轮已验证结论内。
