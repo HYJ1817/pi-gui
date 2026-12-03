@@ -21,9 +21,12 @@ function safeTree(tree) {
 export function createModelGeneration() {
   let owner=null,replayOwner=null,busy=false;
   function reset(){owner=null;replayOwner=null;}
+  // An interruption revokes replay admission immediately. Keep the old
+  // generation observation until Pi settles so its outcome remains attributable.
+  function revokeReplay() { replayOwner=null; if(owner) owner.replayRevoked=true; }
   function guardCommand(cmd) {
     if(!cmd?.__fallbackOwner) return;
-    if(cmd.__fallbackOwner!==replayOwner || busy || !['set_model','prompt'].includes(cmd.type)) throw new Error('自动备用请求已失效，未执行');
+    if(cmd.__fallbackOwner!==replayOwner || busy || !['set_model','prompt'].includes(cmd.type)) throw Object.assign(Error('自动备用请求已失效，未执行'), { code: 'stale_runtime' });
   }
   function noteCommandAccepted(cmd) {
     if(cmd.type==='prompt') {
@@ -63,12 +66,12 @@ export function createModelGeneration() {
       if(owner && event.command==='prompt' && event.id===owner.id) {
         if(event.success===true && event.data?.disposition==='started') owner.started=true;
         else if(event.success===false){out.generationResult={requestId:owner.id,outcome:'failed',hasVisibleOutput:owner.visible,
-          failure:classifyGenerationError({message:event.error,source:'pi-prompt-preflight'})};replayOwner=owner.id;owner=null;busy=false;}
+          failure:classifyGenerationError({message:event.error,source:'pi-prompt-preflight'})};replayOwner=owner.replayRevoked ? null : owner.id;owner=null;busy=false;}
         else {reset();if(event.data?.disposition==='handled')busy=false;}
       }
     }
     if(event.type==='agent_settled') {
-      if(owner?.started){out.generationResult={requestId:owner.id,...(owner.last||{outcome:'unknown'}),hasVisibleOutput:owner.visible};replayOwner=owner.id;}
+      if(owner?.started){out.generationResult={requestId:owner.id,...(owner.last||{outcome:'unknown'}),hasVisibleOutput:owner.visible};replayOwner=owner.replayRevoked ? null : owner.id;}
       owner=null;busy=false;
     }
     // History carries no ownership; normalize error fields there too.
@@ -79,5 +82,5 @@ export function createModelGeneration() {
     if(event.type==='response' && event.command==='get_tree' && event.success && Array.isArray(event.data?.tree))out.data={...event.data,tree:safeTree(event.data.tree)};
     return out;
   }
-  return {noteCommandAccepted,observe,guardCommand,reset};
+  return {noteCommandAccepted,observe,guardCommand,reset,revokeReplay};
 }

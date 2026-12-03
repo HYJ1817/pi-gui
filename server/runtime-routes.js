@@ -53,7 +53,9 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         case 'blur': result = await registry.blur(body.owner); break;
         case 'close': await registry.close(body.owner); result = { ok: true }; break;
         case 'restart': result = await registry.restart(body.owner); break;
-        case 'command': result = await registry.command(body.owner, body.command); break;
+        case 'command':
+          result = await registry.command(body.owner, body.command, { requestConnected: () => !req.aborted && !res.destroyed });
+          break;
         case 'read': result = { ok: true, data: await registry.read(body.owner, body.command) }; break;
         case 'branch':
           if (!closed(body, ['action', 'owner', 'command']) || !registry.branch) fail();

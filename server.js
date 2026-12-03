@@ -920,7 +920,7 @@ const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identity
 const quota = createQuotaManager({ readModelsConfig: providers.readModelsConfig, nativeAdapter: authSdk });
 const uploads = createUploads({ dataDir: DATA_DIR });
 const gitRoutes = createGitRoutes({
-  runtime, admission: externalMutationAdmission,
+  runtime, admission: externalMutationAdmission, protectedRoots: [uploads.uploadDir],
   /* P32.4-C：Changes 跟随 focused 会话。前端只给 conversationId（请求头），
    * registry 只提供 workspace identity；P32.2 在整个 Git 操作期间持锁，
    * 验证并提供 authoritative root。**不接受 Renderer 传路径**。
@@ -977,6 +977,7 @@ const externalGrants = desktopEnvironment
   : null;
 const files = createFiles({
   scopeForRequest: workspaceScopeForRequest,
+  protectedRoots: [uploads.uploadDir],
   grants: externalGrants,
   mainOwnedPersistence: Boolean(desktopEnvironment),
   publish: event => sse.publish(event),

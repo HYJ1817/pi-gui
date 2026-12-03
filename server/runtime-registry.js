@@ -917,13 +917,23 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (failure) throw fail(failure.code || 'branch_unconfirmed');
     return openProjectSession(native);
   }
-  async function command(expected, cmd) {
+  async function command(expected, cmd, { requestConnected = () => true } = {}) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
     if (!live.adapter) throw fail('runtime_not_ready');
+    // An abandoned turn or automatic switch must not become a delayed native
+    // write. Stop is still honored when its caller loses the HTTP connection.
+    const admittedConnection = TURNS.has(cmd.type) || cmd.__fallbackOwner ? requestConnected : () => true;
+    if (!admittedConnection()) throw fail('cancelled');
+    // An override can finish while an old request is awaiting workspace or
+    // tool admission. Revoke its replay proof before the first await.
+    if (!cmd.__fallbackOwner && ['prompt', 'steer', 'follow_up', 'abort', 'set_model', 'cycle_model'].includes(cmd.type)) {
+      live.adapter.revokeFallback?.();
+    }
     const admissionGuard = live.adapter.captureCommandGuard?.(cmd);
     if (cmd.type !== 'abort') { await validateWorkspace(live.record.workspace); live = resolve(expected); }
     admissionGuard?.();
+    if (!admittedConnection()) throw fail('cancelled');
     const blocked = beforeCommand(cmd, live); if (blocked && cmd.type !== 'abort') {
       safeLog('runtime.owner_rejected', { operation: 'command', reason: 'before_command' });
       throw fail(blocked);
@@ -977,7 +987,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       live.lastAssistantStop = null; live.abortRequested = false;
       live.error = null; live.activity = 'running'; changed(live);
     }
-    try { await live.adapter.send(cmd); resolve(expected); if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id); }
+    try { await live.adapter.send(cmd, { requestConnected: admittedConnection }); resolve(expected); if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id); }
     catch (error) {
       if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
         live.pendingTurns.delete(cmd.id);

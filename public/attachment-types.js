@@ -85,11 +85,14 @@ function base64Head(dataUrl) {
     return Uint8Array.from(binary, character => character.charCodeAt(0));
   } catch { return null; }
 }
-export function sniffImageMime(dataUrl) {
-  const head = base64Head(dataUrl);
+export function sniffImageBytes(head) {
   if (!head) return null;
   for (const [mimeType, matches] of IMAGE_SIGNATURES) if (matches(head)) return mimeType;
   return null;
+}
+
+export function sniffImageMime(dataUrl) {
+  return sniffImageBytes(base64Head(dataUrl));
 }
 export function attachmentFileType(name, mimeType) {
   const mime = attachmentMimeType(name, mimeType);

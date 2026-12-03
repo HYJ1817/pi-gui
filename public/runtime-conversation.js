@@ -44,8 +44,9 @@ import { createSubagentTasks } from './subagent-tasks.js';
  * 工具原始 args/result、环境变量与凭据不进入历史。旧响应没有 `execution` 时
  * 退回原来的「只含正文」路径，状态行如实说明缺了什么。
  */
-import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover, uploadFile, rehydrateUploads } from './api.js';
-import { attachmentImages, buildMessage, discardAttachment, intakeAttachments, releaseAttachment } from './attachments.js';
+import { runtimeSessionAction, fetchRuntimeHistory, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover,
+  uploadFile, rehydrateUploads, readUploadFile, retireUpload } from './api.js';
+import { buildMessage, discardAttachment, intakeAttachments, releaseAttachment, readNativeDraftImage } from './attachments.js';
 import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js';
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
@@ -349,6 +350,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
     invalidateHistory();
+    if (!channel && frame?.type !== 'runtime_event') {
+      for (const [target, view] of views) {
+        if (view.restoreFlight && !restoreOwnerIsCurrent(target, view.restoreFlight)) cancelAttachmentRestore(view);
+        if (view.submitOwner && !same(view.submitOwner, store.get(target)?.owner)) view.submitController?.abort();
+      }
+    }
     if (!channel && frame?.type === 'runtime_event' && frame.owner?.conversationId !== id) return;
     ensureModels(); draw();
     if (active && !channel) loadOrdinaryHistory();
@@ -579,13 +586,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   };
   let attachmentPageActive = true, attachmentPageEpoch = 0;
   const ownsUpload = (target, scope) => alive && attachmentPageActive && same(scope, uploadScope(target));
-  /* P2：附件草稿的元数据跟随每一次列表变化持久化。key 复用文本草稿的稳定
-   * locator —— 新会话没绑 native 身份前 key 是 null，本来就不可能有重启后
-   * 还能对上的身份，与文本草稿的边界完全一致。 */
+  const attachmentKey = target => {
+    const record = store.get(target);
+    return runtimeDraftKey(extractStableLocator(record?.item, record?.owner));
+  };
   function persistAttachmentDraft(target, view) {
-    const r = store.get(target);
-    if (!r) return;
-    saveAttachmentDraft(runtimeDraftKey(extractStableLocator(r.item, r.owner)), view.attachments);
+    const key = attachmentKey(target);
+    if (key && key === view.attachmentKey && ownsUpload(target, view.uploadScope)
+      && !saveAttachmentDraft(key, view.attachments)) {
+      view.notice = '附件草稿未能保存到本地，重启前请保留原文件。';
+    }
   }
   function attachmentsChanged(target, view) {
     view.attachmentRevision++;
@@ -593,64 +603,99 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (alive && active && target === id) draw();
   }
   function discardDraftAttachments(view) {
+    cancelAttachmentRestore(view);
     for (const a of [...view.attachments]) discardAttachment(view.attachments, a.id);
     view.attachmentRevision++;
   }
-  /* P2：冷启动后恢复**已上传**附件草稿。正文/图片字节不从 localStorage 来 ——
-   * 按服务端上传时的同一会话守卫重新 rehydrate；服务端文件被清理的条目如实
-   * 计数降级，不假装附件还在。
-   * 时序纪律与文本草稿一致：每个 (会话, locator) 只尝试一次（locatorChanged
-   * 会重置 attachmentsRestored）；尝试期间用户动过列表（revision 变化）就
-   * 整体放弃，不覆盖用户现场。 */
-  function maybeRestoreAttachments(targetId) {
-    if (!targetId) return;
-    const view = viewOf(targetId);
-    if (view.attachmentsRestored) return;
-    if (view.attachments.length) { view.attachmentsRestored = true; return; }
-    const r = store.get(targetId);
-    if (!r) { view.attachmentsRestored = true; return; }
-    const key = runtimeDraftKey(extractStableLocator(r.item, r.owner));
-    const items = readAttachmentDraft(key);
-    if (!items.length) { view.attachmentsRestored = true; return; }
-    const scope = uploadScope(targetId);
-    if (!scope) return; // 身份暂不齐：不烧掉这次机会，下次 draw 再试
-    view.attachmentsRestored = true;
-    const revisionAtStart = view.attachmentRevision;
-    void rehydrateUploads(items.map(item => ({ serverId: item.serverId })), scope).then(result => {
-      if (!alive || view.attachmentRevision !== revisionAtStart) return;
-      if (result?.network === true) {
-        /* 根本没问到服务端（sendJSON 不抛异常，网络失败结构化返回）：服务端
-         * 既没确认也没否认任何附件 —— 不能写「已无法恢复」这种假话。静默留给
-         * 下次进入会话时的重试（draw 的 entered 分支会重新武装），而不是每次
-         * draw 都重发请求形成锤击。 */
-        return;
+  function cancelAttachmentRestore(view) {
+    const flight = view.restoreFlight;
+    view.restoreFlight = null;
+    flight?.controller.abort();
+  }
+  function restoreOwnerIsCurrent(target, flight) {
+    const record = store.get(target);
+    const owner = record?.owner || null;
+    return record === flight.record && ownsUpload(target, flight.scope) && attachmentKey(target) === flight.key
+      && (owner === flight.owner || same(flight.owner, owner));
+  }
+  function syncAttachmentDraft(target, view) {
+    const key = attachmentKey(target), scope = uploadScope(target);
+    if (!key || !scope || key === view.attachmentKey) return;
+    if (view.attachmentKey || (view.uploadScope && !same(view.uploadScope, scope))) discardDraftAttachments(view);
+    view.attachmentKey = key;
+    view.uploadScope = scope;
+    const existing = new Set(view.attachments.map(a => a.serverId));
+    const stored = readAttachmentDraft(key).filter(item => !existing.has(item.serverId));
+    view.attachments.unshift(...stored.map(item => ({
+      ...item, id: 'attachment-restored-' + item.serverId, name: item.name || item.serverId.slice(25),
+      loading: true, restore: 'pending',
+    })));
+    view.attachmentRevision++;
+    if (view.attachments.length) persistAttachmentDraft(target, view);
+  }
+  function maybeRestoreAttachments(target, view) {
+    if (!active || !attachmentPageActive) return;
+    syncAttachmentDraft(target, view);
+    const scope = uploadScope(target), key = attachmentKey(target);
+    if (!key || !scope || !same(view.uploadScope, scope) || view.restoreFlight) return;
+    if (store.get(target)?.item?.lifecycle === 'disposing') return;
+    const items = view.attachments.filter(a => a.restore === 'pending');
+    if (!items.length) return;
+    const record = store.get(target);
+    const flight = { key, scope, record, owner: record?.owner || null, controller: new AbortController() };
+    view.restoreFlight = flight;
+    const current = () => view.restoreFlight === flight && restoreOwnerIsCurrent(target, flight);
+    void (async () => {
+      // Batch responses so a long list of documents cannot create a single
+      // unbounded JSON response. The tray retains its complete list and order.
+      for (let offset = 0; offset < items.length && current(); offset += 16) {
+        const batch = items.slice(offset, offset + 16).filter(a => view.attachments.includes(a));
+        if (!batch.length) continue;
+        const signal = AbortSignal.any([flight.controller.signal, AbortSignal.timeout(30_000)]);
+        const result = await rehydrateUploads(batch.map(({ serverId }) => ({ serverId })), scope, { signal });
+        if (!current()) return;
+        const byId = new Map((Array.isArray(result?.results) ? result.results : []).map(entry => [entry?.serverId, entry]));
+        for (const item of batch) {
+          const index = view.attachments.indexOf(item);
+          if (index < 0) continue; // Explicitly removed while the response was in flight.
+          const recovered = attachmentFromRehydrated(byId.get(item.serverId), item.mimeType);
+          if (recovered) view.attachments[index] = recovered;
+          else {
+            const retry = result?.network || (result?.ok && !byId.has(item.serverId));
+            Object.assign(item, { loading: false, uploadFailed: true, restore: retry ? 'retry' : 'failed',
+              error: retry ? '附件恢复未获确认，重新进入会话可重试。'
+                : result?.code === 'stale_workspace' ? '附件所属工作区已变化，请移除后重新添加。'
+                : '附件无法恢复，请移除后重新添加。' });
+          }
+        }
+        attachmentsChanged(target, view);
       }
-      /* 409（stale_workspace）等服务端明确拒绝：作用域对不上就是恢复不了，
-       * 不属于可重试的传输故障，按正常失败走完降级流程。 */
-      const results = Array.isArray(result?.results) ? result.results : [];
-      const restored = [];
-      let failed = 0;
-      for (const entry of results) {
-        const attachment = attachmentFromRehydrated(entry);
-        if (attachment) restored.push(attachment); else failed++;
-      }
-      if (restored.length) {
-        view.uploadScope = scope;
-        view.attachments.push(...restored);
-        if (failed) view.notice = `有 ${failed} 个附件无法恢复，请重新添加。`;
-        attachmentsChanged(targetId, view);
-      } else {
-        /* 全部条目失败或服务端明确拒绝（409 stale_workspace 等）：如实告知，
-         * 不留一个空托盘假装没有附件存在过。 */
-        view.notice = '重启前的附件已无法恢复，请重新添加。';
-        if (alive && active && targetId === id) draw();
-      }
+    })().finally(() => {
+      if (view.restoreFlight !== flight) return;
+      view.restoreFlight = null;
+      if (alive && active && target === id) draw();
+    });
+  }
+  function removeDraftFile(target, view, key) {
+    if (view.dispatching) return;
+    const item = view.attachments.find(a => a.id === key);
+    if (!item || !discardAttachment(view.attachments, key)) return;
+    view.submitController?.abort();
+    const scope = view.uploadScope;
+    if (!view.attachments.some(a => a.restore === 'pending')) cancelAttachmentRestore(view);
+    attachmentsChanged(target, view);
+    if (!item.serverId || !ownsUpload(target, scope)) return;
+    void retireUpload(item.serverId, scope).then(result => {
+      if (result.ok || result.code === 'upload_unavailable' || !ownsUpload(target, scope)) return;
+      view.notice = '附件已从草稿移除，服务端未确认撤销附件。';
+      if (active && target === id) draw();
     });
   }
   function addDraftFiles(files, target, scope) {
     if (!files?.length || !ownsUpload(target, scope)) return;
     const view = viewOf(target);
     if (view.pending) return;
+    syncAttachmentDraft(target, view);
     if (view.attachments.length && !same(view.uploadScope, scope)) {
       view.notice = '附件所属会话已变化，请移除后重新添加。'; draw(); return;
     }
@@ -659,9 +704,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const pageEpoch = attachmentPageEpoch;
     void intakeAttachments(files, { attachments: view.attachments,
       owned: () => pageEpoch === attachmentPageEpoch && ownsUpload(target, scope),
-      redraw, imageBlocked: () => imageBlocked(target), previewScope: view.attachments,
+      redraw, imageBlocked: () => imageBlocked(target), previewScope: view.attachments, deferImageData: true,
       uploadFileForDraft: (file, name, options) => uploadFile(file, name, { ...options, conversation: scope }),
-      remove: key => { if (discardAttachment(view.attachments, key)) redraw(); },
+      remove: key => removeDraftFile(target, view, key),
       notify: (...args) => { if (active && id === target) toast(...args); },
     });
   }
@@ -689,20 +734,40 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function drawAttachments(target, view, blocked) {
     if (view === renderedAttachments && view.attachmentRevision === renderedAttachmentRevision && blocked === renderedImageBlocked) return;
     renderedAttachments = view; renderedAttachmentRevision = view.attachmentRevision; renderedImageBlocked = blocked;
-    const scope = view.uploadScope;
-    const ownsDraft = () => active && id === target && ownsUpload(target, scope);
+    const scope = view.uploadScope, selection = focusEpoch;
+    const ownsDraft = () => active && id === target && selection === focusEpoch && ownsUpload(target, scope);
     renderAttachmentTray(attachmentTray, active && id === target ? view.attachments : [], {
       imageBlocked: blocked, emptyFocus: attach,
-      remove: key => { if (active && id === target && discardAttachment(view.attachments, key)) attachmentsChanged(target, view); },
-      draft: { scope: view.attachments, contains: a => ownsDraft() && view.attachments.includes(a) },
+      removeDisabled: view.dispatching,
+      remove: key => { if (active && id === target) removeDraftFile(target, view, key); },
+      draft: { scope: view.attachments, contains: a => ownsDraft() && view.attachments.includes(a),
+        loadFile: async a => {
+          if (!a.serverId || !ownsDraft()) return null;
+          try { return await loadDraftFile(a, scope, AbortSignal.timeout(30_000)); }
+          catch {
+            if (ownsDraft() && view.attachments.includes(a)) {
+              view.notice = '附件预览未能读取原文件，请重试。';
+              draw();
+            }
+            return null;
+          }
+        } },
     });
+  }
+  async function loadDraftFile(attachment, scope, signal) {
+    if (attachment.file) return attachment.file;
+    const result = await readUploadFile(attachment.serverId, scope, { signal });
+    if (!result.ok || result.blob?.size !== attachment.size) throw new Error('附件原文件未能读取或已变化，请重试或重新添加。');
+    return new File([result.blob], attachment.name, { type: attachment.mimeType });
   }
   const attachmentPageHide = () => {
     attachmentPageActive = false; attachmentPageEpoch++;
     for (const view of views.values()) {
+      cancelAttachmentRestore(view);
+      view.submitController?.abort();
       for (const a of view.attachments) {
         releaseAttachment(a);
-        if (a.loading) {
+        if (a.loading && !a.restore) {
           a.loading = false; a.uploadFailed = true; a.error = '页面已离开，请重新添加此附件';
         }
       }
@@ -840,7 +905,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const locator = extractStableLocator(record.item, record.owner), selection = focusEpoch;
     const workspace = resumeWorkspace(record.item);
     const fromDormant = !record.owner;
+    const scope = view.uploadScope;
+    const controller = new AbortController();
+    view.submitController = controller;
+    let armedId;
+    const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
+      && (!attachments.length || ownsUpload(target, scope)
+        && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
     view.pending = true; view.notice = '';
+    // The new user intent supersedes any previous replay before image I/O,
+    // history hydration, or even the next fallback configuration read.
+    fallback?.cancel?.(target, { dropSnapshot: true });
     playSendFlight(send); draw();
     try {
       let owner = record.owner && { ...record.owner };
@@ -869,19 +944,43 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '历史尚未同步，草稿已保留。请重试发送。';
         return;
       }
+      view.submitOwner = owner;
       if (fromDormant && active && target === id && selection === focusEpoch) onResume?.(target, owner);
       if (view.history !== view.nativeHistory?.payload) view.history = null;
       const submittedLocator = extractStableLocator(currentRecord.item, owner);
-      if (attachments.length && (!ownsUpload(target, view.uploadScope)
-        || attachments.some(a => !view.attachments.includes(a) || a.loading || attachmentSendBlocked(a)))) {
+      if (!attached()) {
         view.notice = '附件尚未就绪或已变化，草稿已保留。'; return;
       }
-      const images = attachmentImages(attachments);
-      if (images.length && imageBlocked(target)) {
+      const imageAttachments = attachments.filter(a => a.kind === 'image');
+      if (imageAttachments.length && imageBlocked(target)) {
         view.notice = '当前模型不支持图片，请移除图片或切换模型。';
         return;
       }
-      let command = { type: 'prompt', message: buildMessage(text, attachments), ...(images.length ? { images } : {}) };
+      // Pi's existing NDJSON transport has a 96 MiB frame budget. Detect
+      // oversized image combinations before materializing their Base64.
+      if (imageAttachments.reduce((bytes, a) => bytes + 4 * Math.ceil(a.size / 3), 0) >= 96 * 1024 * 1024) {
+        view.notice = '图片总大小超出发送容量，请分次发送。'; return;
+      }
+      const currentOwner = () => {
+        const current = store.get(target);
+        return alive && same(current?.owner, owner) && same(owner, current?.owner)
+          && current.item.lifecycle === 'ready' && current.item.activity === 'idle';
+      };
+      const images = [];
+      for (const image of imageAttachments) {
+        try {
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]);
+          const file = await loadDraftFile(image, scope, signal);
+          if (!currentOwner() || !attached()) return;
+          images.push(await readNativeDraftImage(image, file, signal));
+        } catch (error) {
+          if (!controller.signal.aborted && currentOwner()) view.notice = error.message || '无法读取待发送的图片，草稿已保留。';
+          return;
+        }
+        if (!currentOwner() || !attached()) return;
+      }
+      let command = { type: 'prompt', message: buildMessage(text, attachments, a => a.kind === 'image'),
+        ...(images.length ? { images } : {}) };
       /* P1 自动备用：发送前装配逐会话故障转移。装配内部会按会话守卫读项目
        * 配置，可能改变命令（绑上客户端生成的 requestId）；装配失败一律返回
        * null —— 这里继续走普通发送，用户输入绝不因备用配置问题丢失。
@@ -890,28 +989,34 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (fallback) {
         try {
           const armed = await fallback.arm(target, command);
-          if (armed) command = armed;
+          if (armed === false) return;
+          if (armed) { command = armed; armedId = command.id; }
         } catch { /* 自动备用是增强：装配异常不阻断普通发送 */ }
         if (!alive) return;
-        const afterArm = store.get(target);
-        if (!same(afterArm?.owner, owner) || !same(owner, afterArm?.owner)
-          || afterArm.item.lifecycle !== 'ready' || afterArm.item.activity !== 'idle') {
-          view.notice = '会话身份已变化，草稿已保留。';
-          return;
-        }
       }
-      const result = await runtimeSessionAction({ action: 'command', owner, command });
+      if (!currentOwner() || !attached() || (images.length && imageBlocked(target))) {
+        view.notice = '会话或附件状态已变化，草稿已保留。'; return;
+      }
+      view.dispatching = true; view.attachmentRevision++;
+      if (active && id === target) draw();
+      const result = await runtimeSessionAction({ action: 'command', owner, command }, { signal: fallback?.signal?.(target, armedId) });
+      fallback?.submissionResult?.(target, armedId, result?.ok === true);
+      armedId = undefined;
       if (result.ok) {
         clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
-        for (const a of attachments) discardAttachment(view.attachments, a.id);
-        view.attachmentRevision++;
-        /* 发送成功绕过了 attachmentsChanged（没有 redraw 必要），但持久副本
-         * 必须同步清掉 —— 否则重启后会把**已发出**的附件又摆回托盘。 */
-        persistAttachmentDraft(target, view);
+        if (attachments.every(a => view.attachments.includes(a))) {
+          for (const a of attachments) discardAttachment(view.attachments, a.id);
+          view.attachmentRevision++;
+          persistAttachmentDraft(target, view);
+        }
       } else view.notice = runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
     } catch {
       view.notice = '发送未获确认，草稿已保留。';
     } finally {
+      if (armedId) fallback?.submissionResult?.(target, armedId, false);
+      view.submitController = null;
+      view.submitOwner = null;
+      if (view.dispatching) { view.dispatching = false; view.attachmentRevision++; }
       view.pending = false;
       if (alive && id === target) draw();
     }
@@ -935,8 +1040,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   /** 发一个动作。target 在**开始时捕获**，响应只写 target 自己的视图态。 */
   async function action(target, payload) {
     const view = viewOf(target);
-    if (channel || view.pending || !alive) return null;
-    view.pending = true; if (id === target) draw();
+    const stopping = payload.command?.type === 'abort';
+    if (channel || !alive || (view.pending && !stopping) || (stopping && view.pendingStop)) return null;
+    const pendingKey = stopping ? 'pendingStop' : 'pending';
+    view[pendingKey] = true; if (id === target) draw();
     try {
       const result = await runtimeSessionAction(payload);
       if (!alive) return result;
@@ -949,7 +1056,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.notice = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || '操作未完成'}${result.code ? ' (' + result.code + ')' : ''}` : '');
       return result;
     } finally {
-      view.pending = false;
+      view[pendingKey] = false;
       if (alive && id === target) draw();
     }
   }
@@ -2419,9 +2526,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (entered && !channel) {
       closeUsagePopover();
       try { closeMessageEditor({ restore: true, focus: false }); } catch { /* editor may be detached */ }
-      /* 重新**进入**这条会话是一次新的用户动作：上一次附件恢复若是网络层失败
-       * （根本没问到服务端），现在值得再问一次。会话内的流式 draw 不重发。 */
-      view.attachmentsRestored = false;
     }
     // Capture intent before text/thinking/tool changes can increase scrollHeight.
     const wasNearBottom = !entered && !view.history && shouldFollow(output);
@@ -2572,13 +2676,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
     if (locatorChanged) {
       view.draftRestored = false;
-      view.attachmentsRestored = false;
     }
 
     if (!view.draftRestored) {
       maybeRestoreDraft(id);
     }
-    if (!channel) maybeRestoreAttachments(id);
+    if (!channel) maybeRestoreAttachments(id, view);
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
       input.value = r?.draft || '';
@@ -2593,12 +2696,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     input.placeholder = channel ? '给子代理发送消息…' : '给当前会话发送任务…';
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
-    const live = Boolean(r?.owner), busy = view.pending;
+    const live = Boolean(r?.owner), busy = view.pending || view.pendingStop;
     stop.disabled = busy || !live || r?.item?.activity === 'idle';
     if (!channel) {
       const blocked = imageBlocked(id);
       const attachmentsInvalid = view.attachments.length && (!ownsUpload(id, view.uploadScope)
         || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || blocked && a.kind === 'image'));
+      const fallbackActive = fallback?.active?.(id) === true;
       // Bridge readiness can arrive before Pi's native session ID is bound.
       send.disabled = busy || Boolean(attachmentsInvalid) || (live
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle'
@@ -2608,8 +2712,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       attach.setAttribute('aria-label', attach.title);
       drawAttachments(id, view, blocked);
       drawFallbackStatus();
-      stop.hidden = !live || r?.item?.activity === 'idle';
-      send.setAttribute('aria-busy', String(busy));
+      stop.hidden = !live || (r?.item?.activity === 'idle' && !fallbackActive);
+      stop.disabled = stop.hidden || view.pendingStop || (busy && !fallbackActive);
+      send.setAttribute('aria-busy', String(busy || view.attachments.some(a => a.restore === 'pending')));
     }
     if (channel) {
       const current = channelCurrent();
@@ -2696,6 +2801,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       modelPicker.close(); thinkingPicker.close();
       active = true;
       composing = false;
+      const nextView = next && !channel ? viewOf(next) : null;
+      for (const a of nextView?.attachments || []) {
+        if (a.restore !== 'retry') continue;
+        Object.assign(a, { restore: 'pending', loading: true, uploadFailed: false, error: '' });
+        nextView.attachmentRevision++;
+      }
       if (next === id) { ensureModels(); draw(); if (!channel && automaticHistory) loadOrdinaryHistory(); void resumeRuntimePendingEdit(id); return; }
       flushCurrentDraft(id);
       saveScroll();
@@ -2749,7 +2860,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       window.removeEventListener('pagehide', attachmentPageHide);
       window.removeEventListener('pageshow', attachmentPageShow);
-      for (const view of views.values()) { view.cancelReady?.(); discardDraftAttachments(view); clearExecutionViews(view.timeline); }
+      for (const view of views.values()) {
+        view.cancelReady?.(); view.submitController?.abort(); discardDraftAttachments(view); clearExecutionViews(view.timeline);
+      }
       unsubscribe(); root.remove();
       document.removeEventListener('pi-gui:runtime-title', onTitleEvent);
       /* 只拆自己建的那一份投影；外部传进来的（`display`）归外部管。 */

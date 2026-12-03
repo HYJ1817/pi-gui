@@ -165,17 +165,23 @@ const containsAttachment = (attachment, draft) => draft ? draft.contains(attachm
 export function openAttachmentPreview(attachment, type, triggerId = '', owner = attachmentPreviewOwner(), draft = null) {
   if (!['image', 'video'].includes(type) || !attachmentPreviewIsCurrent(owner) || !containsAttachment(attachment, draft)) return null;
   const file = attachment.file || (type === 'image' ? imagePreviewFile(localImageData(attachment), attachment.name) : null);
-  if (!file) return null;
-  previewResource(attachment, draft?.scope);
-  // No uploaded path or preview URL crosses this boundary. The reader receives
-  // only the original File (or bounded historical ImageContent converted to it).
-  return openFileReference({ source: 'attachment', file, name: file.name || attachment.name, bytes: file.size, size: file.size,
-    attachmentId: String(attachment.id || ''), triggerId });
+  return openDraftFile(attachment, file, triggerId, owner, draft);
 }
 
 export function openAttachmentFile(attachment, triggerId = '', owner = attachmentPreviewOwner(), draft = null) {
-  if (!attachment?.file || attachment.loading || attachment.uploadFailed || !attachmentPreviewIsCurrent(owner) || !containsAttachment(attachment, draft)) return null;
-  previewResource(attachment, draft?.scope);
-  return openFileReference({ source: 'attachment', file: attachment.file, name: attachment.name,
-    bytes: attachment.file.size, size: attachment.file.size, attachmentId: String(attachment.id || ''), triggerId });
+  return openDraftFile(attachment, attachment?.file, triggerId, owner, draft);
+}
+
+function openDraftFile(attachment, file, triggerId, owner, draft) {
+  const current = () => attachment && !attachment.loading && !attachment.uploadFailed
+    && attachmentPreviewIsCurrent(owner) && containsAttachment(attachment, draft);
+  if (!current()) return null;
+  const open = original => {
+    if (!original || !current()) return null;
+    previewResource(attachment, draft?.scope);
+    // Only the authorized File crosses into the reader.
+    return openFileReference({ source: 'attachment', file: original, name: original.name || attachment.name,
+      bytes: original.size, size: original.size, attachmentId: String(attachment.id || ''), triggerId });
+  };
+  return file ? open(file) : draft?.loadFile?.(attachment).then(open) ?? null;
 }

@@ -46,19 +46,19 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     if (!current(id, entry, token)) return;
     entry.value.pending = false; entry.value.notice = notice; entry.cancel = null; entry.waiter = null; notify(id);
   }
-  async function readback(id, entry, token) {
+  async function readback(id, entry, token, signal) {
     // Keep the last reliable model/value on failure, but revoke its permission
     // to write until a new state + levels pair has been confirmed.
     entry.value.readStatus = 'error';
     const owner = { ...entry.owner };
-    const read = type => request({ action: 'read', owner, command: { type } });
+    const read = type => request({ action: 'read', owner, command: { type } }, { signal });
     const state = await read('get_state');
-    if (!current(id, entry, token)) return false;
+    if (signal?.aborted || !current(id, entry, token)) return false;
     if (!state?.ok || !state.data || !Object.hasOwn(state.data, 'model')) return false;
     const model = safeModel(state.data.model);
     if (state.data.model && !model) return false;
     const [available, thinking] = await Promise.all([read('get_available_models').catch(() => null), read('get_available_thinking_levels')]);
-    if (!current(id, entry, token)) return false;
+    if (signal?.aborted || !current(id, entry, token)) return false;
     if (!thinking?.ok) return false;
     const availability = thinkingAvailability({ model, levels: thinking.data?.levels });
     if (!Array.isArray(thinking.data?.levels) || availability.state === 'invalid') {
@@ -75,12 +75,12 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       levels, readStatus: 'success' };
     return true;
   }
-  async function refresh(id) {
-    const entry = alive && entryFor(id); if (!entry) return false;
+  async function refresh(id, { signal } = {}) {
+    const entry = alive && !signal?.aborted && entryFor(id); if (!entry) return false;
     const token = begin(id, entry); let success = false;
-    try { success = await readback(id, entry, token); return success; }
+    try { success = await readback(id, entry, token, signal); return success; }
     catch { return false; }
-    finally { finish(id, entry, token, success ? '' : '未能确认当前模型，请重试。'); }
+    finally { finish(id, entry, token, success || signal?.aborted ? '' : '未能确认当前模型，请重试。'); }
   }
   async function mutate(id, command) {
     const entry = alive && entryFor(id); if (!entry) return false;

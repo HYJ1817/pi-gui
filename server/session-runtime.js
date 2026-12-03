@@ -438,6 +438,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     },
   });
   function parentStop(cmd = {}) {
+    generation.revokeReplay();
     const stopOriginal = () => rpc.abortAndWait(cmd);
     const stopParent = withParentStop || nativeParent?.stop;
     if (restricted || typeof stopParent !== 'function') return stopOriginal();
@@ -610,8 +611,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       return projectRuntimeEvent(generation.observe(sanitizeModelEvent({ type: 'response', command: cmd.type, success: true, data: result },
         ['get_state', 'get_available_models'].includes(cmd.type) ? readModelsConfig() : null))).data;
     },
-    async send(cmd) {
+    revokeFallback: generation.revokeReplay,
+    async send(cmd, { requestConnected = () => true } = {}) {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
+      if (!requestConnected()) throw fail('cancelled');
       if (cmd?.type === 'abort') return parentStop(cmd);
       assertTaskCommand(cmd);
       const admissionGuard = rpc.captureCommandGuard(cmd);
@@ -620,8 +623,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         if (!toolGuard) throw fail('tool_guard_unavailable');
         guardProof = await assertToolGuardReady();
       }
-      if (changes && cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable') return changes.disable();
-      if (['prompt', 'steer', 'follow_up'].includes(cmd.type) && !(cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable')) await changes?.assertReady();
+      if (changes && cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable') {
+        if (!requestConnected()) throw fail('cancelled');
+        return changes.disable();
+      }
+      if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) await changes?.assertReady();
       if (disposed || !context.isCurrent() || guardProof && !guardProof()) throw fail('stale_runtime');
       assertTaskCommand(cmd);
       admissionGuard?.();
@@ -630,6 +636,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         if (!approvals.has(cmd.id)) throw fail('stale_approval');
         approvals.delete(cmd.id);
       }
+      if (!requestConnected()) throw fail('cancelled');
       generation.guardCommand(cmd);
       if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) mutationAdmission?.assertAllowed(context.cwd);
       const { __fallbackOwner, ...wire } = cmd;

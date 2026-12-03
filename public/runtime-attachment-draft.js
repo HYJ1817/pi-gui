@@ -4,9 +4,8 @@
  *
  * 附件正文可能几 MB 到 32 MB，localStorage 配额不是为它准备的；而且文件字节
  * 在上传时已经由服务端在**同一会话守卫授权下**落盘（.uploads/）。所以这里
- * 只记「哪个会话的哪个已上传附件」，重启后通过 /api/upload/rehydrate 按同一
- * 授权把正文/图片字节重新取回。服务端文件被清理时如实降级（恢复不了的条目
- * 静默丢弃并计数），不假装附件还在。
+ * 只记「哪个会话的哪个已上传附件」。重启后恢复元数据及可内联的正文，
+ * 图片等原始字节按需读取。失败条目由托盘保留为待处理状态。
  *
  * ---------- 安全边界 ----------
  *
@@ -16,8 +15,9 @@
  * - 恢复只接受服务端以 ok:true 返回的条目，客户端元数据不能自证内容。
  */
 
+import { attachmentMimeType, nativeImageMime } from './attachment-types.js';
+
 const PREFIX = 'pi-gui.attach-draft.v1:runtime:';
-const MAX_ENTRIES_PER_SESSION = 8;
 
 function storage() {
   try { return window.localStorage; } catch { return null; }
@@ -27,9 +27,9 @@ export function attachmentDraftKey(draftKey) {
   return typeof draftKey === 'string' && draftKey ? PREFIX + draftKey : null;
 }
 
-/** 把一个已就绪附件压成可持久化的最小元数据；未就绪/失败的附件没有恢复价值。 */
+/** 已上传的恢复占位也要保存，直到用户主动移除。 */
 function metaOf(attachment) {
-  if (!attachment?.serverId || attachment.loading || attachment.uploadFailed) return null;
+  if (!attachment?.serverId || (!attachment.restore && (attachment.loading || attachment.uploadFailed))) return null;
   return {
     serverId: attachment.serverId,
     name: typeof attachment.name === 'string' ? attachment.name.slice(0, 140) : 'file',
@@ -46,13 +46,12 @@ export function saveAttachmentDraft(draftKey, attachments) {
   const store = storage();
   if (!store) return false;
   try {
-    const items = (attachments || []).map(metaOf).filter(Boolean).slice(0, MAX_ENTRIES_PER_SESSION);
+    const items = (attachments || []).map(metaOf).filter(Boolean);
     if (!items.length) { store.removeItem(key); return true; }
     store.setItem(key, JSON.stringify({ v: 1, items }));
     return true;
   } catch {
-    /* 配额或隐私模式下写不进：附件恢复是增强，不是承诺 —— 失败静默降级，
-     * 附件本体仍在内存里可用。 */
+    // The caller reports storage failure while the attachments remain usable.
     return false;
   }
 }
@@ -68,8 +67,12 @@ export function readAttachmentDraft(draftKey) {
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (parsed?.v !== 1 || !Array.isArray(parsed.items)) { store.removeItem(key); return []; }
-    return parsed.items.filter(item => typeof item?.serverId === 'string'
-      && /^[0-9a-f]{24}_[^\\/]{1,140}$/.test(item.serverId)).slice(0, MAX_ENTRIES_PER_SESSION);
+    const unique = new Map();
+    for (const item of parsed.items) {
+      if (typeof item?.serverId === 'string' && /^[0-9a-f]{24}_[^\\/]{1,140}$/.test(item.serverId)
+        && !unique.has(item.serverId)) unique.set(item.serverId, item);
+    }
+    return [...unique.values()];
   } catch {
     return [];
   }
@@ -84,23 +87,19 @@ export function clearAttachmentDraft(draftKey) {
   try { store.removeItem(key); return true; } catch { return false; }
 }
 
-/**
- * 用服务端 rehydrate 的结果重建附件对象。
- * 只有服务端确认存在的条目才恢复；图片字节回来时恢复成原生图像附件。
- */
-export function attachmentFromRehydrated(result) {
-  if (!result?.ok) return null;
+/** A restored image has verified media metadata. Its bytes stay on disk until needed. */
+export function attachmentFromRehydrated(result, displayMime) {
+  if (!result?.ok || (result.kind === 'image' && !nativeImageMime('', result.mimeType))) return null;
   const attachment = {
     id: 'attachment-restored-' + result.serverId,
     name: result.name,
     size: result.size,
-    mimeType: result.dataUrl ? result.dataUrl.slice(5, result.dataUrl.indexOf(';')) : '',
-    kind: result.dataUrl ? 'image' : result.kind || 'binary',
+    mimeType: attachmentMimeType(result.name, result.mimeType || displayMime),
+    kind: result.kind || 'binary',
     loading: false,
     serverId: result.serverId,
   };
-  if (result.dataUrl) attachment.dataUrl = result.dataUrl;
-  for (const key of ['path', 'text', 'chars', 'pages', 'truncated', 'note']) {
+  for (const key of ['path', 'text', 'chars', 'pages', 'truncated', 'note', 'error']) {
     if (Object.hasOwn(result, key)) attachment[key] = result[key];
   }
   return attachment;

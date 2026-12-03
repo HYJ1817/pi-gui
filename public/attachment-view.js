@@ -6,7 +6,7 @@ import { attachmentFileType, ATTACHMENT_ICONS, ATTACHMENT_LABELS } from './attac
 import { localPreviewSource, openAttachmentPreview, openAttachmentFile, attachmentPreviewOwner } from './attachment-preview.js';
 
 function statusText(a, blocked) {
-  if (a.loading) return '上传并解析中…';
+  if (a.loading) return a.restore ? '正在恢复…' : '上传并解析中…';
   if (a.error) return a.error;
   if (blocked) return '当前模型不支持图片，请移除或切换模型';
   if (a.truncated) return '内容已截断';
@@ -20,7 +20,7 @@ function sizeText(a) {
 function fileInfo(a, type, media, draft) {
   // Keep the compact tray geometry. Files with an original File can now open
   // the unified reader; references without local bytes remain static metadata.
-  const previewable = !media && a.file && !a.loading && !a.uploadFailed;
+  const previewable = !media && (a.file || draft?.loadFile) && !a.loading && !a.uploadFailed;
   const body = document.createElement(previewable ? 'button' : 'div');
   if (previewable) {
     const owner = attachmentPreviewOwner();
@@ -70,12 +70,12 @@ function mediaButton(a, type, draft) {
     play.appendChild(createIcon('play')); button.appendChild(play);
   }
   // A missing decoder/thumbnail does not disable a file that uploaded correctly.
-  button.disabled = !a.file && !source;
+  button.disabled = a.loading || a.uploadFailed || (!a.file && !source && !draft?.loadFile);
   button.onclick = () => openAttachmentPreview(a, type, button.id, owner, draft);
   return button;
 }
 
-export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus, draft = null }) {
+export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus, draft = null, removeDisabled = false }) {
   const active = document.activeElement;
   const focused = box.contains(active) ? active.dataset.attachmentId : undefined;
   const focusRole = active?.classList.contains('att-preview') ? 'att-preview' : active?.classList.contains('att-info') ? 'att-info' : 'att-x';
@@ -119,6 +119,7 @@ export function renderAttachmentTray(box, attachments, { imageBlocked, remove, e
     }
     item.appendChild(meta);
     const button = document.createElement('button'); button.type = 'button';
+    button.disabled = removeDisabled;
     button.className = 'icon-btn att-x ui3-attachment-remove'; button.dataset.attachmentId = String(a.id);
     button.title = '移除'; button.setAttribute('aria-label', `移除附件：${a.name}`);
     button.appendChild(createIcon('close')); button.onclick = event => { event.stopPropagation(); remove(a.id); };

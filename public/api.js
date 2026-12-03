@@ -159,7 +159,13 @@ export const readHtmlArtifact = (id, scope, { signal } = {}) =>
 
 export const getClassicExecutionHistory = ({ owner, branchEpoch }, { signal } = {}) =>
   sendJSON('/api/execution-history', { body: { owner, branchEpoch }, applicationScoped: true, signal });
-export const runtimeSessionAction = body => sendJSON('/api/runtime-sessions', { body, applicationScoped: true });
+let observeRuntimeOperation = () => {};
+export function setRuntimeOperationObserver(fn) { observeRuntimeOperation = fn; }
+export function runtimeSessionAction(body, { signal } = {}) {
+  if (signal?.aborted) return Promise.resolve({ ok: false, network: true, aborted: true });
+  observeRuntimeOperation(body);
+  return sendJSON('/api/runtime-sessions', { body, applicationScoped: true, signal });
+}
 export const runtimeEditPreflight = (owner, edit) => runtimeSessionAction({ action: 'edit-preflight', owner, edit });
 export const runtimeEditResend = (owner, edit) => runtimeSessionAction({ action: 'edit-resend', owner, edit });
 export const runtimeEditStatus = (owner, requestId) => runtimeSessionAction({ action: 'edit-status', owner, requestId });
@@ -347,8 +353,8 @@ export const restartBackend = () => sendJSON('/api/restart');
 /** No target retains the Classic preference-restore contract. A settings panel
  * passes its captured target for both reads and writes; the current selection
  * and Classic cwd/owner cannot silently replace it after an await. */
-export const fetchProjectConfig = (target = null) => target?.kind === 'runtime'
-  ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) })
+export const fetchProjectConfig = (target = null, { signal } = {}) => target?.kind === 'runtime'
+  ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) }, { signal })
   : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined);
 
 export const saveProjectConfig = (config, target = null) => target?.kind === 'runtime'
@@ -964,25 +970,48 @@ export const extensionMarketAction = (action) => sendJSON('/api/extensions/marke
 
 /* ---------- 附件上传 ---------- */
 
+const uploadHeaders = conversation => conversation
+  ? { 'X-Pi-Gui-Upload-Conversation': JSON.stringify(conversation) } : undefined;
+
 /** 上传走裸二进制（文件名放 query），省掉 multipart 解析。 */
 export const uploadFile = (file, name, { signal, conversation = null } = {}) =>
   sendJSON('/api/upload?name=' + encodeURIComponent(name), {
     body: file,
     contentType: 'application/octet-stream',
     applicationScoped: conversation !== null,
-    headers: conversation ? { 'X-Pi-Gui-Upload-Conversation': JSON.stringify(conversation) } : undefined,
+    headers: uploadHeaders(conversation),
     signal,
   });
 
-/** P2：按 serverId 重取已上传附件的正文/图片字节（附件草稿重启恢复）。
- * 与上传同一条会话守卫 —— 客户端只交元数据，内容以服务端落盘文件为准。 */
-export const rehydrateUploads = (items, conversation) =>
+/** 恢复已上传附件的元数据及内联正文。原始字节按需单独读取。 */
+export const rehydrateUploads = (items, conversation, { signal } = {}) =>
   sendJSON('/api/upload/rehydrate', {
     body: { items },
-    applicationScoped: conversation !== null,
-    headers: conversation ? { 'X-Pi-Gui-Upload-Conversation': JSON.stringify(conversation) } : undefined,
+    applicationScoped: true,
+    headers: uploadHeaders(conversation),
+    signal,
   });
 
+export const retireUpload = (serverId, conversation) => sendJSON(
+  '/api/upload?' + new URLSearchParams({ serverId }),
+  { method: 'DELETE', applicationScoped: true, headers: uploadHeaders(conversation) }
+);
+
+export async function readUploadFile(serverId, conversation, { signal } = {}) {
+  const url = '/api/upload/content?' + new URLSearchParams({ serverId });
+  try {
+    const response = await fetch(url, { headers: uploadHeaders(conversation), signal, cache: 'no-store' });
+    if (!response.ok) {
+      if (response.status >= 500) reportRequestFailure(url, response.status);
+      return { ok: false, ...(await response.json()) };
+    }
+    return { ok: true, blob: await response.blob() };
+  } catch (error) {
+    const aborted = error?.name === 'AbortError';
+    if (!aborted) reportRequestFailure(url, 0);
+    return { ok: false, network: true, aborted };
+  }
+}
 
 /* ---------- Planner / Agent 编排（P5） ---------- */
 

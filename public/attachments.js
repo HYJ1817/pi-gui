@@ -16,20 +16,31 @@ let intakeGeneration = 0;
 const readers = new Map();
 const uploads = new Map();
 
-function fileToDataUrl(file, attachment) {
+function fileToDataUrl(file, attachment, signal) {
+  if (signal?.aborted) return Promise.reject(new Error('已取消读取'));
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
+    const abort = () => reader.abort();
     readers.set(attachment, reader);
     const finish = (error, value) => {
       readers.delete(attachment);
+      signal?.removeEventListener('abort', abort);
       reader.onload = reader.onerror = reader.onabort = null;
       if (error) reject(error); else resolve(value);
     };
     reader.onload = () => finish(null, String(reader.result));
     reader.onerror = () => finish(new Error('图片数据读取失败'));
     reader.onabort = () => finish(new Error('已取消读取'));
+    signal?.addEventListener('abort', abort, { once: true });
     reader.readAsDataURL(file);
   });
+}
+
+export async function readNativeDraftImage(attachment, file, signal) {
+  const dataUrl = await fileToDataUrl(file, attachment, signal);
+  const mimeType = sniffImageMime(dataUrl);
+  if (!mimeType || mimeType !== attachment.mimeType) throw new Error('图片格式校验失败，请重新添加此附件。');
+  return { type: 'image', mimeType, data: dataUrl.slice(dataUrl.indexOf(',') + 1) };
 }
 
 export function releaseAttachment(attachment) {
@@ -58,7 +69,8 @@ export function handleFiles(fileList) {
 // The caller owns the draft list and its authority. Selection need not be
 // current for intake to finish, only for its projection to redraw.
 export async function intakeAttachments(fileList, { attachments, owned, contains = attachment => attachments.includes(attachment),
-  redraw, imageBlocked, remove, uploadFileForDraft = uploadFile, previewScope = null, notify = toast }) {
+  redraw, imageBlocked, remove, uploadFileForDraft = uploadFile, previewScope = null, notify = toast,
+  deferImageData = false }) {
   if (!owned()) return;
   const pending = [];
   let rejectedImages = false;
@@ -90,7 +102,7 @@ export async function intakeAttachments(fileList, { attachments, owned, contains
     prepareAttachmentPreview(attachment, file, attachmentFileType(attachment.name, attachment.mimeType), () => {
       if (current(attachment)) redraw();
     }, previewScope);
-    if (nativeImage) {
+    if (nativeImage && !deferImageData) {
       try {
         const dataUrl = await fileToDataUrl(file, attachment);
         if (!current(attachment)) continue;
@@ -128,9 +140,15 @@ export async function intakeAttachments(fileList, { attachments, owned, contains
       for (const key of ['path', 'text', 'chars', 'pages', 'truncated', 'note']) {
         if (Object.hasOwn(result, key)) attachment[key] = result[key];
       }
-      // Only a verified data URL may claim image input. A read failure or a
-      // name-only image remains a normal file reference with its stored path.
-      attachment.kind = nativeImage && attachment.dataUrl ? 'image' : result.kind === 'image' ? 'binary' : result.kind || 'binary';
+      if (deferImageData) {
+        // The server verified the saved bytes. Keep the original File and
+        // encode it only when Pi needs the Native ImageContent.
+        if (result.mimeType) attachment.mimeType = result.mimeType;
+        attachment.kind = result.kind || 'binary';
+      } else {
+        // Classic keeps its existing draft wire shape.
+        attachment.kind = nativeImage && attachment.dataUrl ? 'image' : result.kind === 'image' ? 'binary' : result.kind || 'binary';
+      }
       attachment.loading = false;
       if (result.error && !attachment.error) attachment.error = result.error;
     } catch (error) {
@@ -220,10 +238,10 @@ function fileBlock(name, meta, content) {
   return `<pi-file name="${escaped}" meta="${esc(meta)}"${escaped === name ? '' : ' esc="1"'}>\n${content}\n</pi-file>`;
 }
 
-export function buildMessage(text, draft = S.attachments) {
+export function buildMessage(text, draft = S.attachments, hasNativeImage = imageContent) {
   const attachments = draft.filter(a => !a.loading && !attachmentSendBlocked(a));
-  const images = attachments.filter(a => imageContent(a));
-  const documents = attachments.filter(a => !imageContent(a));
+  const images = attachments.filter(hasNativeImage);
+  const documents = attachments.filter(a => !hasNativeImage(a));
   const parts = text ? [text] : [];
   if (images.length) parts.push(`【附件】以下 ${images.length} 张图片已作为图像内容提供：` + images.map(a => a.name).join('、'));
   for (const a of documents) {

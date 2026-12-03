@@ -25,7 +25,7 @@ import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
-import { sendCommand, runtimeSessionAction, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover, fetchProjectConfig } from './api.js';
+import { sendCommand, runtimeSessionAction, setRuntimeOperationObserver, setRequestFailureReporter, fetchSessions, fetchRuntimeSessions, messageEditStatus, messageEditRecover, fetchProjectConfig } from './api.js';
 import { installRendererLogging, logRendererEvent } from './log-client.js';
 import { configureRuntimeSessions } from './runtime-sessions.js';
 import { acknowledgeRuntimeExecutionReplay, markClassicExecutionDisconnected, observeClassicExecution,
@@ -193,12 +193,13 @@ const runtimeFallback = createRuntimeFallback({
   subscribe: onRuntimeChange,
   action: runtimeSessionAction,
   models: runtimeModels,
-  config: scope => fetchProjectConfig({ kind: 'runtime', scope }),
+  config: (scope, options) => fetchProjectConfig({ kind: 'runtime', scope }, options),
   notify: (text, kind) => toast(text, kind || 'info'),
   onStatusChange: conversationId => {
     if (runtimeConversation.conversationId === conversationId) runtimeConversation.draw();
   },
 });
+setRuntimeOperationObserver(runtimeFallback.observeOperation);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
@@ -461,6 +462,7 @@ function connect() {
   es.onerror = () => {
     setTransportOnline(false);
     if (!sseWasDown) {
+      runtimeFallback.cancelAll();
       sseWasDown = true;
       sseDownAt = Date.now();
       try { markClassicExecutionDisconnected(); } catch { /* observation only */ }
@@ -1586,6 +1588,7 @@ const sidebarLayout = initSidebarLayout({
 window.addEventListener('pagehide', event => {
   // A bfcache return resumes this document and its existing application owners.
   if (event.persisted) return;
+  runtimeFallback.dispose();
   sidebarLayout?.dispose();
   surfacePreferencesOwner.dispose();
 });

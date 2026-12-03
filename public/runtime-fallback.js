@@ -1,219 +1,266 @@
-/* P1：Runtime 并行会话的**逐会话**模型故障转移协调器。
- *
- * 这是 Classic public/fallback.js 能力向 Runtime 世界的迁移，不是复刻：
- *
- * ---------- 与 Classic 实现的对应 ----------
- *
- * - 身份判据：Classic 用 workspaceGeneration/cwd/session/bridgeRun/instance，
- *   这里用 runtime owner 全键比较（backendInstance/projectId/repoId/
- *   workspaceId/workspaceEpoch/conversationId/runtimeId/runtimeGeneration/
- *   sessionId）。owner 任何一项变化（重启、关闭、换 native 会话）即失效，
- *   与 Classic 的 owns() 语义一一对应。
- * - 安全重试条件**原样保留**（这是本功能的实质）：
- *   outcome==='failed' 且 hasVisibleOutput===false 且 failure.retryable；
- *   auth_error / context_overflow / request_incompatible / user_cancelled /
- *   unknown 一律不重试；重试前会话必须不在 streaming（activity!=='running'）；
- *   模型切换必须由 Pi 读回确认；能力不匹配走 capability_mismatch 转移链。
- * - 服务端证据链不变：generationResult/generationRequestId 由 server 的
- *   model-generation 按 session 生成并经 runtime SSE 投影；重试命令携带
- *   __fallbackOwner，过期的重试在服务端直接被拒（guardCommand）。
- * - payload 纪律不变：消息正文与图片只活在闭包，不进 store、不进历史。
- *
- * ---------- 与 Classic 实现的不同 ----------
- *
- * - 没有全局 active 单例：coordinator 按 conversationId 分槽，A 的故障转移
- *   与 B 的生成互不取消。
- * - 不读 S.cwd/S.state/S.streaming/S.models —— 那些是 Classic 单会话全局态。
- *   候选模型的能力证据来自**该会话自己的** Pi 读回（runtime-models），
- *   项目配置走 /api/project-config/scoped 的会话守卫而不是当前项目焦点。
- * - 状态展示由 runtime-conversation 的 composer 按会话渲染，不占 Classic
- *   composer 的 fallbackStatus 盒。
- */
-
+/* Per-conversation automatic model fallback. Keep only the current request in
+ * memory. Native generation ownership and confirmed Pi model readback gate retries. */
 import { normalizeFallbackConfig, sameModel, safeFallbackFailure, safeFallbackTransition, nextFallbackCandidate, createFallbackRuntime } from './model-fallback.js';
-import { modelIdentity, modelCapability } from './model-capabilities.js';
+import { modelIdentity } from './model-capabilities.js';
 
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
 const sameOwner = (a, b) => Boolean(a && b && OWNER_KEYS.every(k => Object.hasOwn(a, k) && Object.hasOwn(b, k) && a[k] === b[k]));
+const INTERRUPTING_COMMANDS = new Set(['abort', 'prompt', 'steer', 'follow_up', 'set_model', 'cycle_model']);
+const INTERRUPTING_ACTIONS = new Set(['close', 'restart', 'branch', 'edit-resend']);
 let commandSequence = 0;
 const fallbackId = () => globalThis.crypto?.randomUUID?.() || `runtime-fallback-${Date.now()}-${++commandSequence}`;
 
-export function createRuntimeFallback({ store, subscribe, action, models, config, notify = () => {}, onStatusChange = () => {} }) {
-  /* conversationId -> 槽位。完成的快照保留到下一次 arm 或 owner 失效，
-   * 让用户切回来仍能看到「发生了什么」—— 与 Classic details 盒的语义一致。 */
+export function createRuntimeFallback({ store, subscribe, action, models, config, notify = () => {}, onStatusChange = () => {},
+  timeoutMs = 10_000, submissionTimeoutMs = 45_000 }) {
   const slots = new Map();
   let alive = true;
-
-  const recordOf = conversationId => store.get(conversationId);
-  const titleOf = conversationId => {
-    const item = recordOf(conversationId)?.item;
+  const recordOf = id => store.get(id);
+  const titleOf = id => {
+    const item = recordOf(id)?.item;
     return item?.title || item?.sessionName || item?.workspace?.branch || '并行会话';
   };
-  const ownerCurrent = slot => {
-    const owner = recordOf(slot.conversationId)?.owner;
-    return sameOwner(owner, slot.owner) && sameOwner(slot.owner, owner);
+  const publish = id => { if (alive) onStatusChange(id); };
+  const notice = (slot, message, kind = 'warn') => notify(`${titleOf(slot.conversationId)}：${message}`, kind);
+  const eligible = (id, owner) => {
+    const record = recordOf(id);
+    return sameOwner(record?.owner, owner) && record.item?.lifecycle === 'ready' && record.item?.activity !== 'stopping';
   };
-  const owns = slot => alive && slots.get(slot.conversationId) === slot && ownerCurrent(slot);
 
-  function publish(slot) {
-    if (alive) onStatusChange(slot.conversationId);
-  }
-  function finish(slot, result, { notice = '' } = {}) {
+  function finish(slot, phase, { message, drop = false } = {}) {
     if (slots.get(slot.conversationId) !== slot) return;
-    slot.runtime.finish(result);
-    slot.active = false;
-    slot.command = null; // 终态释放正文与图片缓冲，与 Classic 一致
-    publish(slot);
-    if (notice) notify(`${titleOf(slot.conversationId)}：${notice}`, result === 'completed' ? 'info' : 'warn');
-  }
-  function cancel(conversationId, { dropSnapshot = false } = {}) {
-    const slot = slots.get(conversationId);
-    if (!slot) return;
-    if (slot.active) finish(slot, 'cancelled');
-    if (dropSnapshot && slots.get(conversationId) === slot && !slot.active) slots.delete(conversationId);
+    if (slot.active) {
+      slot.active = false;
+      slot.runtime?.finish(phase);
+      clearTimeout(slot.attempt?.timer);
+      slot.attempt = slot.modelResponse = slot.command = null;
+      slot.controller.abort();
+    }
+    if (drop || !slot.runtime) slots.delete(slot.conversationId);
+    publish(slot.conversationId);
+    if (message) notice(slot, message, phase === 'completed' ? 'info' : 'warn');
   }
 
-  /* ---------- arm：发送前装配。返回要使用的（可能带 id 的）命令 ----------
-   *
-   * 与 Classic startFallbackRequest 同样的纪律：装配失败（无配置、未启用、
-   * 身份在 await 期间变化）一律回退到普通发送，绝不因为自动备用丢掉用户
-   * 的这一次输入。调用方在发送路径里必须按普通发送处理 null。 */
+  function cancel(id, { dropSnapshot = false } = {}) {
+    const slot = slots.get(id);
+    if (slot && (slot.active || dropSnapshot)) finish(slot, 'cancelled', { drop: dropSnapshot });
+  }
+
+  function cancelAll({ dropSnapshot = false } = {}) {
+    for (const id of [...slots.keys()]) cancel(id, { dropSnapshot });
+  }
+
+  function owns(slot) {
+    if (!alive || slots.get(slot.conversationId) !== slot || !slot.active) return false;
+    if (eligible(slot.conversationId, slot.owner)) return true;
+    finish(slot, 'cancelled', { drop: !sameOwner(recordOf(slot.conversationId)?.owner, slot.owner) });
+    return false;
+  }
+
+  async function bounded(slot, run, deadlineMs = timeoutMs) {
+    const { signal } = slot.controller;
+    if (signal.aborted) return null;
+    let timer, abort;
+    const unavailable = new Promise(resolve => {
+      abort = () => resolve(null);
+      signal.addEventListener('abort', abort, { once: true });
+      timer = setTimeout(abort, deadlineMs);
+    });
+    try { return await Promise.race([run(signal), unavailable]); }
+    catch { return null; }
+    finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+  }
+
+  function beginAttempt(slot) {
+    const attempt = { id: fallbackId(), accepted: false, nativeReceipt: false, timer: null, result: null, consumed: false };
+    slot.attempt = attempt;
+    attempt.timer = setTimeout(() => {
+      if (owns(slot) && slot.attempt === attempt) finish(slot, 'stopped', { message: '提交未获 Pi 确认，自动备用已停止。' });
+    }, submissionTimeoutMs);
+    return attempt;
+  }
+
+  // null leaves an ordinary send eligible. false cancels the initiating send
+  // as well as arming, including Stop/manual model changes during config I/O.
   async function arm(conversationId, command) {
-    if (!alive || !command || command.type !== 'prompt') return null;
-    if (command.message?.trimStart().startsWith('/')) return null;
+    if (!alive || command?.type !== 'prompt' || command.message?.trimStart().startsWith('/')) return null;
     const record = recordOf(conversationId);
     const owner = record?.owner ? { ...record.owner } : null;
-    if (!owner?.sessionId || record.item?.lifecycle !== 'ready') return null;
-    if (record.item?.activity === 'running') return null;
-    const workspace = record.item?.workspace;
-    if (!workspace?.workspaceId || !workspace?.workspaceEpoch) return null;
-
-    const scope = { conversationId, workspaceId: workspace.workspaceId, workspaceEpoch: workspace.workspaceEpoch, owner };
-    const conf = await config(scope);
-    /* await 之后必须重新证明： owner 变化（重启/关闭）时这次装配作废。
-     * 配置守卫在服务端已经按同一 scope 校验过；这里是客户端自己的判据。 */
-    if (!alive || !sameOwner(recordOf(conversationId)?.owner, owner)) return null;
-    if (!conf?.ok) return null;
-    const currentModel = models?.get(conversationId)?.model;
-    const original = modelIdentity(currentModel);
-    if (!original.providerId || !original.modelId) return null;
-    const fallbackConfig = normalizeFallbackConfig(conf.config?.fallback, currentModel);
-    if (!fallbackConfig.enabled) return null;
-    /* 等待期间另一轮生成开始了：不重试语义作废（与 Classic S.streaming 判据对应）。 */
-    if (recordOf(conversationId)?.item?.activity === 'running') return null;
+    const workspace = record?.item?.workspace;
+    if (!owner?.sessionId || !eligible(conversationId, owner) || record.item.activity !== 'idle'
+      || !workspace?.workspaceId || !workspace.workspaceEpoch) return null;
 
     cancel(conversationId, { dropSnapshot: true });
-    const requestId = fallbackId();
-    const slot = {
-      conversationId, owner, active: true, processing: false, requestId,
-      command: { ...command, images: command.images?.map(image => ({ ...image })) },
-      requirements: { textInput: true, imageInput: Boolean(command.images?.length) },
-      config: fallbackConfig,
-      runtime: createFallbackRuntime({ generation: requestId, originalModel: original }),
-    };
+    const slot = { conversationId, owner, active: true, controller: new AbortController(), runtime: null,
+      command: null, attempt: null, modelResponse: null };
     slots.set(conversationId, slot);
-    publish(slot);
-    return { ...command, id: requestId };
+    publish(conversationId);
+    const scope = { conversationId, workspaceId: workspace.workspaceId, workspaceEpoch: workspace.workspaceEpoch, owner };
+    const conf = await bounded(slot, signal => config(scope, { signal }));
+    if (slot.controller.signal.aborted) return false;
+    if (!owns(slot)) return null;
+    const currentModel = models?.get(conversationId)?.model;
+    const original = modelIdentity(currentModel);
+    const fallbackConfig = normalizeFallbackConfig(conf?.config?.fallback, currentModel);
+    if (!conf?.ok || !original.providerId || !original.modelId || !fallbackConfig.enabled
+      || recordOf(conversationId)?.item.activity !== 'idle') {
+      finish(slot, 'cancelled', { drop: true });
+      return null;
+    }
+
+    slot.command = command;
+    slot.requirements = { textInput: true, imageInput: Boolean(command.images?.length) };
+    slot.config = fallbackConfig;
+    const attempt = beginAttempt(slot);
+    slot.runtime = createFallbackRuntime({ generation: attempt.id, originalModel: original });
+    publish(conversationId);
+    return { ...command, id: attempt.id };
   }
 
-  /* ---------- 事件观察：订阅 runtime SSE 帧 ---------- */
+  function processAttempt(slot, attempt) {
+    if (!attempt.accepted || !attempt.result || attempt.consumed) return;
+    attempt.consumed = true;
+    queueMicrotask(() => {
+      if (owns(slot) && slot.attempt === attempt) {
+        void completeAttempt(slot, attempt.result).catch(() => {
+          if (owns(slot)) finish(slot, 'stopped', { message: '备用模型操作未获确认，已停止自动备用。' });
+        });
+      }
+    });
+  }
+
+  function submissionResult(id, requestId, accepted) {
+    const slot = slots.get(id), attempt = slot?.attempt;
+    if (!attempt || attempt.id !== requestId || !owns(slot)) return;
+    if (!accepted) {
+      finish(slot, 'stopped');
+      return;
+    }
+    attempt.accepted = true;
+    if (attempt.nativeReceipt) clearTimeout(attempt.timer);
+    processAttempt(slot, attempt);
+  }
+
   async function completeAttempt(slot, result) {
     if (!owns(slot)) return;
     if (result.outcome === 'success') {
-      return finish(slot, 'completed', {
-        notice: slot.runtime.snapshot().history.length ? '已使用备用模型完成请求，当前模型配置保持不变。' : '',
-      });
+      const message = slot.runtime.snapshot().history.length ? '已使用备用模型完成请求，当前模型配置保持不变。' : '';
+      return finish(slot, 'completed', { message });
     }
     const mismatch = result.transitionType === 'capability_mismatch' && ['textInput', 'imageInput'].includes(result.capability);
     const failure = mismatch ? safeFallbackTransition(result) : safeFallbackFailure(result.failure);
     if (!mismatch && (result.outcome !== 'failed' || result.hasVisibleOutput !== false || !failure.retryable)) {
-      return finish(slot, 'stopped', { notice: result.hasVisibleOutput ? '已有回答或工具活动，自动备用未执行。' : failure.reason });
+      return finish(slot, 'stopped', { message: result.hasVisibleOutput ? '已有回答或工具活动，自动备用未执行。' : failure.reason });
     }
+    // The terminal event is published before its updated idle snapshot.
+    // The server's generation guard proves readiness when applying the switch.
     const entry = models?.get(slot.conversationId);
-    if (!owns(slot)) return;
-    if (!entry || entry.readStatus !== 'success' || !Array.isArray(entry.models) || !entry.models.length) {
-      return finish(slot, 'stopped', { notice: '未能确认该会话的可用模型列表，自动备用未执行。' });
+    if (!entry || entry.readStatus !== 'success' || !entry.models?.length) {
+      return finish(slot, 'stopped', { message: '未能确认该会话的可用模型列表，自动备用未执行。' });
     }
     const chosen = nextFallbackCandidate({ ...slot.config, attemptedModels: slot.runtime.snapshot().attemptedModels, models: entry.models, requirements: slot.requirements });
-    if (!chosen.candidate) return finish(slot, 'exhausted', { notice: '备用模型已耗尽或不适合当前请求，已停止自动切换。' });
     const candidate = chosen.candidate;
+    if (!candidate) return finish(slot, 'exhausted', { message: '备用模型已耗尽或不适合当前请求，已停止自动切换。' });
     slot.runtime.attempt(candidate, failure, chosen.unconfirmed);
-    publish(slot);
-    notify(`${titleOf(slot.conversationId)}：${failure.reason}，正在尝试 ${candidate.providerId} / ${candidate.modelId}${chosen.unconfirmed.length ? '（输入能力未确认）' : ''}。`, 'info');
+    publish(slot.conversationId);
+    notice(slot, `${failure.reason}，正在尝试 ${candidate.providerId} / ${candidate.modelId}${chosen.unconfirmed.length ? '（输入能力未确认）' : ''}。`, 'info');
 
-    /* 模型切换必须带 __fallbackOwner：服务端只在「这次切换属于已终结的那次
-     * 生成」时放行，否则直接拒绝 —— 用户自己并行开始的另一轮不受污染。
-     * 确认判据与 Classic 相同：读回的实际模型必须与候选一致。 */
     const switched = await switchModel(slot, candidate);
     if (!owns(slot)) return;
-    if (!switched) return finish(slot, 'stopped', { notice: 'Pi 未确认备用模型，已停止自动切换。' });
+    if (!switched) return finish(slot, 'stopped', { message: 'Pi 未确认备用模型，已停止自动切换。' });
     slot.runtime.confirmed(candidate);
-    publish(slot);
-    /* 用 Pi 读回的**真实**能力而不是发现期旧列表复查输入要求。 */
+    publish(slot.conversationId);
+
     const confirmed = models?.get(slot.conversationId)?.model;
     const check = nextFallbackCandidate({ chain: [candidate], models: confirmed ? [confirmed] : [], requirements: slot.requirements });
     if (!check.candidate) {
-      slot.processing = false;
       return completeAttempt(slot, { transitionType: 'capability_mismatch', capability: check.skipped[0]?.capability });
     }
-    if (recordOf(slot.conversationId)?.item?.activity === 'running') {
-      return finish(slot, 'stopped', { notice: 'Pi 已开始另一轮工作，自动备用未执行。' });
+    if (recordOf(slot.conversationId)?.item?.activity !== 'idle') {
+      return finish(slot, 'stopped', { message: 'Pi 已开始另一轮工作，自动备用未执行。' });
     }
-    const previous = slot.requestId;
-    slot.requestId = fallbackId();
-    slot.processing = false;
-    const response = await action({ action: 'command', owner: { ...slot.owner },
-      command: { ...slot.command, id: slot.requestId, __fallbackOwner: previous } });
-    if (!owns(slot)) return;
-    if (!response?.ok) finish(slot, 'stopped');
+    const previous = slot.attempt.id;
+    const attempt = beginAttempt(slot);
+    const response = await bounded(slot, signal => action({ action: 'command', owner: { ...slot.owner },
+      command: { ...slot.command, id: attempt.id, __fallbackOwner: previous } }, { signal }), submissionTimeoutMs);
+    submissionResult(slot.conversationId, attempt.id, response?.ok === true);
   }
 
   async function switchModel(slot, candidate) {
-    const owner = { ...slot.owner };
-    const result = await action({ action: 'command', owner, command: {
-      type: 'set_model', provider: candidate.providerId, modelId: candidate.modelId,
-      id: fallbackId(), __fallbackOwner: slot.requestId,
-    } });
-    if (!owns(slot) || !result?.ok) return false;
-    /* 与 Classic 一样读回确认。runtime-models 的 mutate 也做读回，但它不携带
-     * __fallbackOwner（服务端会拒），所以这里自己发命令再触发一次刷新读回。 */
-    const refreshed = await models?.refresh(slot.conversationId);
-    if (!owns(slot) || refreshed !== true) return false;
-    const current = modelIdentity(models?.get(slot.conversationId)?.model);
-    return sameModel(current, candidate);
+    if (!owns(slot)) return false;
+    const id = fallbackId();
+    let resolveNative;
+    const native = new Promise(resolve => { resolveNative = resolve; });
+    slot.modelResponse = { id, resolve: resolveNative };
+    const confirmed = await bounded(slot, signal => {
+      // HTTP only acknowledges the write. The exact native response must agree
+      // before reading back Pi's selected model. Either rejection ends the wait.
+      const ack = action({ action: 'command', owner: { ...slot.owner }, command: {
+        type: 'set_model', provider: candidate.providerId, modelId: candidate.modelId,
+        id, __fallbackOwner: slot.attempt.id,
+      } }, { signal });
+      return Promise.all([
+        Promise.resolve(ack).then(result => { if (!result?.ok) throw Error('model_transport_unconfirmed'); }),
+        native.then(success => { if (!success) throw Error('model_native_unconfirmed'); }),
+      ]);
+    });
+    slot.modelResponse = null;
+    if (!owns(slot) || !confirmed) return false;
+    const refreshed = await bounded(slot, signal => models?.refresh(slot.conversationId, { signal }));
+    return owns(slot) && refreshed === true && sameModel(modelIdentity(models?.get(slot.conversationId)?.model), candidate);
+  }
+
+  function observeOperation(payload) {
+    const id = payload?.owner?.conversationId;
+    const slot = slots.get(id);
+    if (!slot?.active || !sameOwner(payload.owner, slot.owner)) return;
+    if (INTERRUPTING_ACTIONS.has(payload.action)) return cancel(id);
+    const cmd = payload.command;
+    if (payload.action === 'command' && INTERRUPTING_COMMANDS.has(cmd?.type)
+      && !(cmd.type === 'prompt' && cmd.id && cmd.id === slot.attempt?.id)
+      && !(cmd.type === 'set_model' && cmd.id && cmd.id === slot.modelResponse?.id)) cancel(id);
   }
 
   function observe(frame) {
-    if (!alive || frame?.type !== 'runtime_event') return;
-    const conversationId = frame.owner?.conversationId;
-    const slot = conversationId && slots.get(conversationId);
+    if (!alive) return;
+    const id = frame?.owner?.conversationId || frame?.conversationId;
+    if (!id) {
+      for (const slot of [...slots.values()]) {
+        if (!sameOwner(recordOf(slot.conversationId)?.owner, slot.owner)) cancel(slot.conversationId, { dropSnapshot: true });
+        else if (slot.active) owns(slot);
+      }
+      return;
+    }
+    const slot = slots.get(id);
     if (!slot) return;
-    /* owner 不匹配即作废 —— 重启后的新 owner 帧绝不作用于旧故障转移。 */
-    if (!sameOwner(frame.owner, slot.owner) || !ownerCurrent(slot)) {
-      cancel(conversationId, { dropSnapshot: true });
+    if (!sameOwner(recordOf(id)?.owner, slot.owner)) return cancel(id, { dropSnapshot: true });
+    if (!sameOwner(frame.owner, slot.owner)) return; // A late owner cannot cancel a newer attempt.
+    if (frame.type === 'runtime_closed') return cancel(id, { dropSnapshot: true });
+    if (!owns(slot) || frame.type !== 'runtime_event' || !frame.event) return;
+    const event = frame.event, attempt = slot.attempt;
+    if (event.type === 'agent_start' && (!attempt || event.generationRequestId !== attempt.id)) return cancel(id);
+    if (event.type === 'execution_stop' || event.type === 'agent_settled' && event.aborted === true) return cancel(id);
+    if (event.type === 'response' && event.command === 'set_model' && event.id === slot.modelResponse?.id) {
+      slot.modelResponse.resolve(event.success === true);
       return;
     }
-    if (!slot.active) return;
-    const event = frame.event;
-    if (event.type === 'agent_start' && event.generationRequestId !== slot.requestId) {
-      cancel(conversationId);
-      return;
-    }
-    if (event.type === 'agent_settled' && !event.generationResult) {
-      finish(slot, 'stopped', { notice: 'Pi 未提供可归属的生成结果，自动备用未执行。' });
-      return;
-    }
-    if (event.type === 'response' && event.command === 'prompt' && event.id === slot.requestId && event.success
-      && ['queued', 'handled'].includes(event.data?.disposition)) {
-      finish(slot, 'completed');
-      return;
+    if (!attempt || attempt.consumed) return;
+    const promptResponse = event.type === 'response' && event.command === 'prompt' && event.id === attempt.id;
+    if (event.type === 'agent_start' || promptResponse) {
+      attempt.nativeReceipt = true;
+      if (attempt.accepted) clearTimeout(attempt.timer);
     }
     const result = event.generationResult;
-    if (!result || result.requestId !== slot.requestId || slot.processing) return;
-    slot.processing = true;
-    /* 与 Classic 相同：agent_settled 的界面收尾优先，Pi 自己的重试生命周期
-     * 优先 —— 微任务之后再判定。 */
-    queueMicrotask(() => { void completeAttempt(slot, result); });
+    if (result?.requestId === attempt.id) attempt.result ||= result;
+    else if (promptResponse && event.success && ['queued', 'handled'].includes(event.data?.disposition)) {
+      attempt.result ||= { outcome: 'success' };
+    } else if (promptResponse && event.success === false || event.type === 'agent_settled' && !result) {
+      attempt.result ||= { outcome: 'unknown' };
+    }
+    if (attempt.result) {
+      attempt.nativeReceipt = true;
+      if (attempt.accepted) clearTimeout(attempt.timer);
+      processAttempt(slot, attempt);
+    }
   }
 
   const unsubscribe = subscribe(frame => {
@@ -221,21 +268,18 @@ export function createRuntimeFallback({ store, subscribe, action, models, config
   });
 
   return {
-    arm,
-    cancel,
-    /* 渲染用只读快照；没有槽位返回 null。 */
-    snapshot(conversationId) {
-      const slot = slots.get(conversationId);
-      return slot ? slot.runtime.snapshot() : null;
+    arm, cancel, cancelAll, observeOperation, submissionResult,
+    signal(id, requestId) {
+      const slot = slots.get(id);
+      if (!requestId) return undefined;
+      return slot?.attempt?.id === requestId && owns(slot) ? slot.controller.signal : AbortSignal.abort();
     },
-    active(conversationId) {
-      const slot = slots.get(conversationId);
-      return Boolean(slot?.active);
-    },
+    snapshot(id) { return slots.get(id)?.runtime?.snapshot() ?? null; },
+    active(id) { return Boolean(slots.get(id)?.active); },
     dispose() {
       alive = false;
       unsubscribe();
-      slots.clear();
+      cancelAll({ dropSnapshot: true });
     },
   };
 }

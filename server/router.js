@@ -262,15 +262,15 @@ export function createRouter({
     if (url.pathname === '/api/session-export' && Object.hasOwn(req.headers, 'x-pi-gui-runtime-owner')) {
       return sessionExport ? sessionExport.handle(req, res) : json(res, 503, { ok: false, error: '导出模块未启用' });
     }
-    if (url.pathname === '/api/upload' && req.method === 'POST'
-      && Object.hasOwn(req.headers, 'x-pi-gui-upload-conversation')) {
-      if (!uploads || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
-      return uploads.handle(req, res, url, { current: () => currentUploadConversation(req.headers['x-pi-gui-upload-conversation']) });
-    }
-    if (url.pathname === '/api/upload/rehydrate' && req.method === 'POST'
-      && Object.hasOwn(req.headers, 'x-pi-gui-upload-conversation')) {
-      if (!uploads || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
-      return uploads.rehydrate(req, res, url, { current: () => currentUploadConversation(req.headers['x-pi-gui-upload-conversation']) });
+    const uploadScope = req.headers['x-pi-gui-upload-conversation'];
+    let uploadOperation;
+    if (url.pathname === '/api/upload' && req.method === 'POST' && Object.hasOwn(req.headers, 'x-pi-gui-upload-conversation')) uploadOperation = 'handle';
+    if (url.pathname === '/api/upload/rehydrate' && req.method === 'POST') uploadOperation = 'rehydrate';
+    if (url.pathname === '/api/upload/content' && req.method === 'GET') uploadOperation = 'content';
+    if (url.pathname === '/api/upload' && req.method === 'DELETE') uploadOperation = 'remove';
+    if (uploadOperation) {
+      if (!uploads?.[uploadOperation] || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
+      return uploads[uploadOperation](req, res, url, { current: () => currentUploadConversation(uploadScope) });
     }
     if (url.pathname === '/api/project-config/scoped') return projectConfig.handleScoped(req, res);
     if (['/api/mcp', '/api/mcp/servers', '/api/mcp/status', '/api/mcp/config',
