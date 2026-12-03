@@ -1276,11 +1276,9 @@ const { JSDOM } = require('jsdom');
     retryView.dispose();
   }
 
-  /* ---- P2：附件草稿冷启动恢复。元数据在 localStorage，正文/字节按 serverId
-   * 走服务端 rehydrate（同一条会话守卫）；失败逐条如实降级。 ---- */
+  /* ---- 附件草稿冷启动恢复。托盘占位与迟到响应都归逐会话身份。 ---- */
   {
     const { TINY_PNG_BASE64 } = require('./fixtures/attachment-files.cjs');
-    const pngDataUrl = 'data:image/png;base64,' + TINY_PNG_BASE64;
     const hex = 'a1b2c3d4e5f60718293a4b5c';
     const attachKey = target => 'pi-gui.attach-draft.v1:runtime:pi-gui.draft.v1:runtime:project:ws-' + target + ':epoch:' + target + ':s-' + target;
     const persist = (target, serverIds) => localStorage.setItem(attachKey(target),
@@ -1288,29 +1286,52 @@ const { JSDOM } = require('jsdom');
     const dormant = target => ({ conversationId: target, nativeSessionId: 's-' + target, workspace: workspace(target),
       owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 });
     const rehydrateCalls = [];
+    const commands = [];
+    const deleted = [];
     let rehydrateResponse = () => ({ ok: true, results: [] });
-    global.fetch = async (url, opts = {}) => ({ json: async () => {
+    let readImage = async () => new dom.window.Blob([Buffer.from(TINY_PNG_BASE64, 'base64')], { type: 'image/png' });
+    global.File = dom.window.File;
+    global.FileReader = dom.window.FileReader;
+    global.fetch = async (url, opts = {}) => {
+      if (String(url).includes('/api/upload/content?')) return { ok: true, blob: readImage };
+      return { json: async () => {
       const u = String(url);
       if (u.includes('/api/upload/rehydrate')) {
         const body = JSON.parse(opts.body);
-        rehydrateCalls.push({ items: body.items, scope: JSON.parse(opts.headers['X-Pi-Gui-Upload-Conversation']), legacyOwner: opts.headers['X-Pi-Gui-Owner'] });
-        return rehydrateResponse();
+        const scope = JSON.parse(opts.headers['X-Pi-Gui-Upload-Conversation']);
+        rehydrateCalls.push({ items: body.items, scope, signal: opts.signal, legacyOwner: opts.headers['X-Pi-Gui-Owner'] });
+        return rehydrateResponse(body.items, scope);
+      }
+      if (u.includes('/api/upload?')) {
+        if (opts.method === 'DELETE') {
+          deleted.push(new URL(u, 'http://fixture.invalid').searchParams.get('serverId'));
+          return { ok: true };
+        }
+        return { ok: true, id: hex + '_新附件.txt', name: '新附件.txt', kind: 'text', text: '新正文',
+          chars: 3, path: 'C:/fixture/.uploads/new', size: opts.body.size };
       }
       if (!opts.body) {
         const target = new URL(u, 'http://fixture.invalid').searchParams.get('conversationId');
         return { ok: true, sessionId: 's-' + target, locator: locator(target), messages: [{ role: 'user', text: '历史 ' + target }], truncated: false };
       }
+      const payload = JSON.parse(opts.body);
+      if (payload.command?.type === 'prompt') commands.push(payload);
       return { ok: true };
-    } });
+      } };
+    };
     const settle = async () => { for (let i = 0; i < 14; i++) await new Promise(r => setImmediate(r)); };
     const tray = () => host.querySelector('.rtc-attachment-tray');
-    const notice = () => host.querySelector('.rtc-notice').textContent;
     seedRuntimeSnapshot({ backendInstance: 'backend-p2', items: [dormant('RA'), dormant('RB'), dormant('RC'), dormant('RD')] });
-    const p2View = createRuntimeConversation({ host });
+    const oldFallbacks = new Set();
+    const p2View = createRuntimeConversation({ host, fallback: {
+      active: target => oldFallbacks.has(target), snapshot: () => null,
+      arm: async () => null, cancel: target => oldFallbacks.delete(target),
+    } });
 
     persist('RA', [hex + '_图纸.png', hex + '_说明.md']);
     rehydrateResponse = () => ({ ok: true, results: [
-      { ok: true, serverId: hex + '_图纸.png', name: '图纸.png', size: 67, kind: 'image', dataUrl: pngDataUrl, path: 'C:/server/.uploads/x' },
+      { ok: true, serverId: hex + '_图纸.png', name: '图纸.png', size: Buffer.from(TINY_PNG_BASE64, 'base64').length,
+        kind: 'image', mimeType: 'image/png', path: 'C:/server/.uploads/x' },
       { ok: true, serverId: hex + '_说明.md', name: '说明.md', size: 20, kind: 'text', text: '# 正文', chars: 4, truncated: false, path: 'C:/server/.uploads/y' },
     ] });
     p2View.show('RA'); await settle();
@@ -1320,8 +1341,8 @@ const { JSDOM } = require('jsdom');
     ok('P2 恢复走会话守卫而非 Classic owner 身份', rehydrateCalls[0].scope.conversationId === 'RA'
       && rehydrateCalls[0].scope.workspaceId === 'ws-RA' && rehydrateCalls[0].scope.workspaceEpoch === 'epoch'
       && rehydrateCalls[0].legacyOwner === undefined);
-    ok('P2 恢复的图片带 dataUrl 预览且类型正确', Boolean(tray().querySelector('[data-file-type="image"] .att-preview, [data-file-type="image"]')));
-    ok('P2 恢复完整时无降级提示', !notice().includes('无法恢复'));
+    ok('恢复的图片类型正确，可按需读取预览', !tray().querySelector('[data-file-type="image"] .att-preview').disabled);
+    ok('恢复完整时无失败条目', !tray().querySelector('.att.err'));
 
     persist('RB', [hex + '_存在.md', hex + '_已清理.md']);
     rehydrateResponse = () => ({ ok: true, results: [
@@ -1329,13 +1350,14 @@ const { JSDOM } = require('jsdom');
       { ok: false, serverId: hex + '_已清理.md', code: 'upload_unavailable' },
     ] });
     p2View.show('RB'); await settle();
-    ok('P2 部分恢复时只摆回服务端确认的条目', tray().querySelectorAll('.att').length === 1);
-    ok('P2 部分失败如实计数降级提示', notice().includes('1 个附件无法恢复'));
+    ok('部分恢复保留完整顺序与失败条目', tray().querySelectorAll('.att').length === 2 && tray().querySelectorAll('.att.err').length === 1);
+    ok('部分失败有对应明确提示，并禁止发送不完整的草稿', tray().textContent.includes('附件无法恢复') && btn('发送').disabled);
 
     persist('RC', [hex + '_全丢.md']);
     rehydrateResponse = () => ({ ok: true, results: [{ ok: false, serverId: hex + '_全丢.md', code: 'upload_unavailable' }] });
     p2View.show('RC'); await settle();
-    ok('P2 全部失败时托盘为空且明确提示重新添加', tray().querySelectorAll('.att').length === 0 && notice().includes('已无法恢复'));
+    ok('全部失败时仍可明确移除失效附件，发送保持禁用', tray().querySelectorAll('.att.err').length === 1
+      && tray().textContent.includes('请移除后重新添加') && btn('发送').disabled);
 
     const beforeRD = rehydrateCalls.length;
     p2View.show('RD'); await settle();
@@ -1355,12 +1377,92 @@ const { JSDOM } = require('jsdom');
       return realFetch(url, opts);
     };
     p2View.show('RE'); await settle();
-    ok('P2 网络失败首次不恢复也不误报', tray().querySelectorAll('.att').length === 0 && !notice().includes('已无法恢复'));
+    ok('网络失败保留待重试附件并明确报告状态', tray().querySelectorAll('.att.err').length === 1
+      && tray().textContent.includes('重新进入会话可重试') && btn('发送').disabled);
     p2View.show('RA'); p2View.show('RE'); await settle();
     ok('P2 网络恢复后重新选择会话完成恢复', reCalls >= 1 && tray().querySelectorAll('.att').length === 1 && tray().textContent.includes('重试.md'));
     rehydrateResponse = baseRehydrate;
+
+    const ready = (target, generation = 'one', revision = 1) => ({
+      ...dormant(target), owner: owner(target, generation), lifecycle: 'ready', revision,
+    });
+    const target = 'RF', peer = 'RG', late = 'RH', firstBind = 'RI';
+    const unbound = { ...ready(firstBind), nativeSessionId: null, owner: { ...owner(firstBind), sessionId: null } };
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer), ready(late), unbound] });
+    const twelve = Array.from({ length: 12 }, (_, i) => hex + '_批量-' + i + '.txt');
+    const imageId = hex + '_待发.png';
+    persist(target, [...twelve, imageId]);
+    persist(late, [hex + '_迟到.txt']);
+    const fixtureResult = ids => ({ ok: true, results: ids.map(({ serverId }) => serverId === imageId
+      ? { serverId, ok: true, kind: 'image', name: '待发.png', mimeType: 'image/png',
+        size: Buffer.from(TINY_PNG_BASE64, 'base64').length, path: 'C:/fixture/.uploads/image' }
+      : { serverId, ok: true, kind: 'text', name: serverId.slice(25), text: '恢复正文',
+        chars: 4, size: 12, path: 'C:/fixture/.uploads/text' }) });
+    const deferred = [];
+    rehydrateResponse = (ids, scope) => new Promise(resolve => deferred.push({ ids, scope, resolve }));
+    const typeDraft = text => { input().value = text; input().dispatchEvent(new dom.window.Event('input')); };
+    const pressEnter = () => input().dispatchEvent(new dom.window.KeyboardEvent('keydown', {
+      key: 'Enter', keyCode: 13, bubbles: true, cancelable: true,
+    }));
+    p2View.show(target);
+    typeDraft('保留这段正文');
+    btn('发送').click(); pressEnter(); await settle();
+    ok('超过八个附件都先占位，冷恢复延迟时按钮和 Enter 都不能发出正文',
+      commands.length === 0 && btn('发送').disabled && tray().querySelectorAll('.att.loading').length === 13);
+    p2View.show(peer); typeDraft('另一会话正常发送'); pressEnter(); await settle();
+    ok('其他会话正常发送，不继承冷恢复的阻塞或附件',
+      commands.length === 1 && commands[0].owner.conversationId === peer && !commands[0].command.images);
+    p2View.show(target); p2View.show(target);
+    ok('快速切换和重复进入复用同一个正在进行的恢复请求', deferred.length === 1);
+    [...tray().querySelectorAll('.att-x')].find(button => button.dataset.attachmentId === 'attachment-restored-' + twelve[0]).click();
+    const drop = new dom.window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(drop, 'dataTransfer', { value: { files: [new dom.window.File(['新正文'], '新附件.txt', { type: 'text/plain' })] } });
+    host.querySelector('.rtc-composer').dispatchEvent(drop);
+    await settle();
+    ok('恢复中删除和追加只修改目标条目，保留未恢复的记录且仍禁止发送',
+      deleted.includes(twelve[0]) && tray().querySelectorAll('.att').length === 13
+      && tray().textContent.includes('新附件.txt') && btn('发送').disabled
+      && JSON.parse(localStorage.getItem(attachKey(target))).items.length === 13);
+    deferred[0].resolve(fixtureResult(deferred[0].ids)); await settle();
+    ok('迟到响应不会复活已经删除的条目，剩余原始附件与新增附件都能发送',
+      !btn('发送').disabled && !tray().textContent.includes('批量-0.txt') && tray().querySelectorAll('.att').length === 13);
+    oldFallbacks.add(target); oldFallbacks.add(peer);
+    const originalReadImage = readImage;
+    let finishRead;
+    readImage = () => new Promise(resolve => { finishRead = resolve; });
+    pressEnter(); await settle();
+    ok('新发送在图片读取等待前取消本会话旧备用，其他会话备用继续',
+      typeof finishRead === 'function' && !oldFallbacks.has(target) && oldFallbacks.has(peer) && commands.length === 1);
+    finishRead(await originalReadImage());
+    for (let i = 0; commands.length < 2 && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    ok('恢复后原生图片正文及全部文件一次发送，且真正成功后才清除本地草稿',
+      commands.length === 2 && commands[1].owner.conversationId === target
+      && commands[1].command.images?.[0]?.data === TINY_PNG_BASE64
+      && commands[1].command.message.includes('保留这段正文') && commands[1].command.message.includes('新正文')
+      && commands[1].command.message.includes('批量-11.txt') && localStorage.getItem(attachKey(target)) === null);
+
+    p2View.show(late); await settle();
+    const lateCall = deferred.at(-1), lateSignal = rehydrateCalls.at(-1).signal;
+    const restarted = ready(late, 'two', 2);
+    observeRuntimeFrame({ type: 'runtime_state', owner: restarted.owner, item: restarted }); await settle();
+    const replacement = deferred.at(-1);
+    ok('重启后取消旧代恢复请求，并在新 owner 下继续未完成的草稿', lateSignal.aborted && replacement !== lateCall);
+    lateCall.resolve({ ok: true, results: [{ ...fixtureResult(lateCall.ids).results[0], name: '旧代不可进入托盘' }] });
+    await settle();
+    ok('旧代完成响应仍不能解禁发送或覆盖新代占位', btn('发送').disabled && !tray().textContent.includes('旧代不可进入托盘'));
+    replacement.resolve(fixtureResult(replacement.ids)); await settle();
+    ok('新代完成后才能发送，仍保留正确附件', !btn('发送').disabled && tray().textContent.includes('迟到.txt'));
+
+    p2View.show(firstBind);
+    host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    ok('原生会话首次绑定前，成功上传的附件留在当前草稿内', tray().textContent.includes('新附件.txt')
+      && btn('发送').disabled && localStorage.getItem(attachKey(firstBind)) === null);
+    const bound = ready(firstBind, 'one', 2);
+    observeRuntimeFrame({ type: 'runtime_state', owner: bound.owner, item: bound }); await settle();
+    ok('原生身份绑定时立即保存已经上传的附件，无需再编辑草稿', !btn('发送').disabled
+      && JSON.parse(localStorage.getItem(attachKey(firstBind))).items[0]?.serverId === hex + '_新附件.txt');
     p2View.dispose();
-    for (const target of ['RA', 'RB', 'RC', 'RD', 'RE']) localStorage.removeItem(attachKey(target));
+    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind]) localStorage.removeItem(attachKey(key));
   }
 
   console.log(`Runtime conversation: ${checks}/${checks}`);

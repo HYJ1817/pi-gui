@@ -2,7 +2,9 @@
  * synthetic SSE or registry factory. Public HTTP and trusted CDP input only. */
 'use strict';
 const fs=require('node:fs'),path=require('node:path');
-const {app,BrowserWindow}=require('electron');
+const {createHash}=require('node:crypto');
+const {isDeepStrictEqual}=require('node:util');
+const {app,BrowserWindow,nativeImage}=require('electron');
 const world=process.env.UNIFIED_WORLD,ROOT=process.env.UNIFIED_ROOT,phase=process.env.UNIFIED_PHASE;
 if(!world||!path.basename(world).startsWith('pi-unified-runtime-'))process.exit(2);
 const out=path.join(world,'evidence'),projects=JSON.parse(process.env.UNIFIED_PROJECTS);
@@ -24,13 +26,17 @@ async function traceHistory(){
  report.historyTrace=[];report.uploadTrace=[];const pending=new Map();const uploads=new Map();await win.webContents.debugger.sendCommand('Network.enable');
  win.webContents.debugger.on('message',async(_event,method,p)=>{try{
   const pathname=(()=>{try{return new URL(p.request.url).pathname;}catch{return '';}})();
-  if(method==='Network.requestWillBeSent'&&pathname==='/api/upload'){
+  if(method==='Network.requestWillBeSent'&&['/api/upload','/api/upload/rehydrate','/api/upload/content'].includes(pathname)){
    /* P0 诊断：附件上传的服务端耗时（含会话守卫的工作区解析循环）。
     * 只记录时序与结果码，不记录文件名或内容。 */
-   uploads.set(p.requestId,{at:Date.now()});
+   uploads.set(p.requestId,{at:Date.now(),route:pathname});
+  }else if(method==='Network.responseReceived'&&uploads.has(p.requestId)){
+   uploads.get(p.requestId).httpStatus=p.response.status;
   }else if(method==='Network.loadingFinished'&&uploads.has(p.requestId)){
    const u=uploads.get(p.requestId);uploads.delete(p.requestId);u.finishedAt=Date.now();u.durationMs=u.finishedAt-u.at;
-   try{const raw=await win.webContents.debugger.sendCommand('Network.getResponseBody',{requestId:p.requestId});const b=JSON.parse(raw.base64Encoded?Buffer.from(raw.body,'base64').toString():raw.body);u.ok=b.ok===true;u.code=typeof b.code==='string'?b.code:null;u.kind=typeof b.kind==='string'?b.kind:null;}catch(e){u.readError=e.name;}
+   if(u.route!=='/api/upload/content'){
+    try{const raw=await win.webContents.debugger.sendCommand('Network.getResponseBody',{requestId:p.requestId});const b=JSON.parse(raw.base64Encoded?Buffer.from(raw.body,'base64').toString():raw.body);u.ok=b.ok===true;u.code=typeof b.code==='string'?b.code:null;u.kind=typeof b.kind==='string'?b.kind:null;}catch(e){u.readError=e.name;}
+   }
    report.uploadTrace.push(u);save();
   }else if(method==='Network.loadingFailed'&&uploads.has(p.requestId)){
    const u=uploads.get(p.requestId);uploads.delete(p.requestId);u.finishedAt=Date.now();u.durationMs=u.finishedAt-u.at;u.failed=p.errorText||'loading_failed';report.uploadTrace.push(u);save();
@@ -107,30 +113,67 @@ async function openTree(){
  if(!await visible('.tree-surface')){await click('#workPanelNew');await clickText('button','分支树');}
  await until(()=>visible('.tree-surface .tree-node'),'native_branch_tree');
 }
-async function addRecoveryAttachment() {
+const attachmentTray='#runtimeView .rtc-attachment-tray';
+async function trayItems(){
+ return read(`[...document.querySelectorAll(${JSON.stringify(attachmentTray+' .att')})].map(el=>({name:el.querySelector('.att-name')?.textContent,type:el.dataset.fileType,state:el.dataset.state}))`);
+}
+async function dropAttachments(names){
  const cdp=win.webContents.debugger;
- const point=await read('(()=>{const r=document.querySelector("#runtimeView .rtc-composer").getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()');
- const data={items:[],files:[path.join(world,'recovery-attachment.png')],dragOperationsMask:1};
- report.facts.attachmentDropAt=Date.now();
+ await until(()=>visible(input),'attachment_drop_target');
+ const point=await read(`(()=>{const e=document.querySelector(${JSON.stringify(input)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+ const data={items:[],files:names.map(name=>path.join(world,name)),dragOperationsMask:1};
+ const at=Date.now(),samples=[];
+ const attempt={at,count:names.length,samples};(report.facts.attachmentDrops||=[]).push(attempt);
  for(const type of ['dragEnter','dragOver','drop'])await cdp.sendCommand('Input.dispatchDragEvent',{type,...point,data});
- /* P0 诊断：每秒记录托盘实际 DOM 状态。附件芯片出现但 loading 不清时，
-  * 这份采样能区分「上传没回来」「回来了但渲染没跟上」「err 状态」。 */
- const traySamples=[];report.facts.attachmentTraySamples=traySamples;
- const sampler=setInterval(async()=>{
-  try{
-   const s=await read(`(()=>{const tray=document.querySelector('#runtimeView .rtc-attachment-tray');return tray?[...tray.querySelectorAll('.att')].map(el=>({cls:el.className,state:el.dataset.state||null})):null;})()`);
-   traySamples.push({ms:Date.now()-report.facts.attachmentDropAt,items:s});
-   save();
-  }catch{}
- },1000);
- sampler.unref();
- try{
-  await until(()=>visible('#runtimeView .rtc-attachment-tray .att-media:not(.loading):not(.err)'),'image_attachment_ready',20000);
- }finally{clearInterval(sampler);if(traySamples.length)save();}
- /* P0：就绪时间随上传耗时记入证据 —— 上传守卫的工作区解析成本在负载机上
-  * 是秒级（原 10s 预算在边缘抖动）。20s 预算只放宽等待上限，不断言速度；
-  * 速度本身由这份证据呈现。 */
- report.facts.attachmentReadyMs=Date.now()-report.facts.attachmentDropAt;
+ await until(async()=>{
+  const items=await trayItems(),ms=Date.now()-at;
+  if(!samples.length||ms-samples.at(-1).ms>=1000){samples.push({ms,states:items.map(item=>item.state)});save();}
+  return items.length===names.length&&names.every(name=>items.some(item=>item.name===name&&['ready','reference'].includes(item.state)));
+ },names.length===1?'image_attachment_ready':'attachment_draft_ready',names.length===1?20000:90000);
+ attempt.readyMs=Date.now()-at;
+}
+function imageFact(bytes,mimeType){return {bytes:bytes.length,mimeType,sha256:createHash('sha256').update(bytes).digest('hex')};}
+function observedPiTurn(owner,marker){
+ const dir=path.join(world,'agent/sessions');
+ const candidates=fs.readdirSync(dir,{recursive:true,withFileTypes:true})
+  .filter(file=>file.isFile()&&file.name.endsWith('_'+owner.sessionId+'.jsonl'));
+ if(candidates.length!==1)return null;
+ const file=candidates[0],lines=fs.readFileSync(path.join(file.parentPath,file.name),'utf8').trimEnd().split('\n');
+ let header;try{header=JSON.parse(lines[0]);}catch{return null;}
+ if(header.type!=='session'||header.id!==owner.sessionId)return null;
+ const matching=lines.slice(1).flatMap(line=>{
+  if(!line.includes(marker))return [];
+  let row;try{row=JSON.parse(line);}catch{return [];}
+  const content=row?.message?.content;
+  if(row.type!=='message'||row.message.role!=='user'||!Array.isArray(content))return [];
+  const message=content.filter(part=>part.type==='text').map(part=>part.text).join('\n');
+  if(!message.startsWith(marker))return [];
+  const images=content.filter(part=>part.type==='image').map(part=>imageFact(Buffer.from(part.data,'base64'),part.mimeType));
+  return [{message,images}];
+ });
+ return matching.length?matching:null;
+}
+async function verifyNativeImage(label,owner,expected,documentMarkers=[]){
+ const marker='UNIFIED_ONCE_'+label;
+ await until(()=>hasOutput(label+'_DONE'),'attachment_answer');
+ const requests=(await control('/control/status')).requests.filter(request=>request.label===label);
+ requireCheck(requests.length===1&&requests[0].finishedAt&&!requests[0].aborted&&requests[0].images===1&&isDeepStrictEqual(requests[0].imageFacts,[expected]),
+  'real Pi submits one native image with the original bytes to the loopback model',{expected,wire:requests.map(request=>request.imageFacts)});
+ let native;
+ await until(()=>{native=observedPiTurn(owner,marker);return native!==null;},'pi_jsonl_attachment_turn');
+ requireCheck(native.length===1&&isDeepStrictEqual(native[0].images,[expected])&&documentMarkers.every(text=>native[0].message.includes(text)),
+  'native Pi session records exactly one matching user turn and preserves attachment contents',
+  {nativeTurns:native.length,images:native.map(turn=>turn.images),documentMarkers:documentMarkers.length});
+}
+async function nativeImageAttachment(owner){
+ stage='native-image-attachment';
+ await until(async()=>(await ordinary(owner.conversationId))?.activity==='idle','before_attachment_idle');
+ const name='recovery-attachment.png',file=path.join(world,name);
+ const size=nativeImage.createFromPath(file).getSize();
+ requireCheck(size.width===1&&size.height===1,'original native-image fixture decodes as a 1×1 PNG',size);
+ await dropAttachments([name]);
+ await sendText('UNIFIED_ONCE_ATTACHMENT');stage='native-image-attachment';
+ await verifyNativeImage('ATTACHMENT',owner,imageFact(fs.readFileSync(file),'image/png'));
 }
 async function ordinary(id){return (await api()).items.find(x=>x.conversationId===id);}
 async function rename(id,title){stage='rename-open-menu';await menu(id,'重命名');stage='rename-type-title';await typeText(row(id)+' .pj-sess-input',title);stage='rename-commit-title';key('Enter');await until(()=>read(`document.querySelector(${JSON.stringify(row(id)+' .pj-sess-title')})?.textContent===${JSON.stringify(title)}`),'renamed');report.facts.renameTrace||=[];report.facts.renameTrace.push({id,titleLength:title.length,confirmed:true});save();}
@@ -247,11 +290,7 @@ async function exercise(){
  sessions.B.owner=explicitOwner;
  stage='close-isolation';await menu(sessions.C.conversationId,'关闭会话');await until(async()=>{const x=await ordinary(sessions.C.conversationId);return !x.owner&&x.lifecycle==='dormant';},'C_closed');requireCheck((await ordinary(sessions.B.conversationId)).owner.runtimeId===explicitOwner.runtimeId&&(await control('/control/status')).requests.some(x=>x.label==='E'&&!x.finishedAt),'Close C preserves B identity and E stream');
  stage='native-write-read';await focus(sessions.D.conversationId);await sendText('UNIFIED_TOOLS_TOOLS');await until(()=>hasOutput('TOOLS_DONE'),'native_tools_complete');const bytes=fs.readFileSync(path.join(sessions.D.workspace.cwd,'native-TOOLS.txt'));requireCheck(bytes.toString()==='TOOLS_NATIVE_WRITE','real Pi native write creates exact TEMP bytes',{bytes:bytes.length,sha256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')});const ev=await read('window.__unifiedEvents');requireCheck(['write','read'].every(tool=>ev.some(x=>x.owner?.conversationId===sessions.D.conversationId&&x.type==='tool_execution_end'&&x.tool===tool&&!x.isError)),'real Pi native write and subsequent native read both finish without tool errors');
- stage='native-image-attachment';
- await until(async()=>(await ordinary(sessions.D.conversationId))?.activity==='idle','before_attachment_idle');
- await addRecoveryAttachment();
- await sendText('UNIFIED_ONCE_ATTACHMENT');await until(()=>hasOutput('ATTACHMENT_DONE'),'attachment_answer');
- requireCheck((await control('/control/status')).requests.some(request=>request.label==='ATTACHMENT'&&request.images===1),'sent image reaches only its owned native turn');
+ await nativeImageAttachment(sessions.D.owner);
  stage='two-native-parent-sessions';for(const [label,child] of [['A','UA'],['B','UB']]){await focus(sessions[label].conversationId);await sendText('UNIFIED_SUBAGENT_'+child);await until(()=>hasOutput(child+'_DONE'),'parent_spawn_complete_'+label);}
  const query=id=>api({parent:{kind:'runtime',conversationId:id},limit:100},'/api/subagents/query');let qa,qb;await until(async()=>{qa=await query(sessions.A.conversationId);qb=await query(sessions.B.conversationId);return qa.tasks?.some(t=>t.state==='running')&&qb.tasks?.some(t=>t.state==='running');},'two_children_running',90000);
  const ta=qa.tasks[0],tb=qb.tasks[0];report.facts.nativeTasks={A:ta,B:tb};requireCheck(ta.taskId!==tb.taskId&&!qa.tasks.some(t=>t.taskId===tb.taskId)&&!qb.tasks.some(t=>t.taskId===ta.taskId),'two normal parent sessions expose disjoint native child task ledgers');
@@ -269,6 +308,85 @@ async function recovery(){
  requireCheck(await hasOutput('ATTACHMENT_DONE'),'cold history restores the sent image and its assistant reply before resume');
  stage='dormant-first-send';await sendText('UNIFIED_ONCE_RECOVERY');const owner=await ready(id);await until(()=>hasOutput('RECOVERY_DONE'),'resumed_turn');requireCheck(owner.sessionId===saved.sessions.D.owner.sessionId&&owner.runtimeId!==saved.sessions.D.owner.runtimeId,'first dormant send resumes same native session with a new runtime identity');requireCheck((await api()).items.filter(x=>x.owner?.sessionId===owner.sessionId).length===1,'first dormant send creates exactly one writer owner');await shot('recovery-history-and-live');
 }
+const attachmentPlan=()=>JSON.parse(fs.readFileSync(path.join(world,'attachment-plan.json'),'utf8'));
+const draftMarker='UNIFIED_ONCE_COLDIMAGE';
+async function prepareColdAttachments(){
+ await appReady();
+ const peer=await awaitSelected(),item=await newOrdinary(projects[0]);
+ await sendText('UNIFIED_ONCE_ATTACHPREP');
+ const owner=await ready(item.conversationId);
+ await until(()=>hasOutput('ATTACHPREP_DONE'),'attachment_fixture_warmup');
+ await nativeImageAttachment(owner);
+ stage='prepare-cold-attachment-draft';
+ const {names,image}=attachmentPlan();
+ const imageSize=nativeImage.createFromPath(path.join(world,names[0])).getSize();
+ requireCheck(image.bytes>8*1024*1024&&image.bytes<=32*1024*1024&&imageSize.width===2048&&imageSize.height===1536,
+  'large upload fixture is a decodable PNG above 8 MiB and within the 32 MiB limit',{...image,...imageSize});
+ await typeText(input,draftMarker);stage='prepare-cold-attachment-draft';
+ await dropAttachments(names);
+ await until(()=>visible(send+':enabled'),'warm_attachment_draft_sendable');
+ const items=await trayItems();
+ requireCheck(items.length===names.length&&items.length>8,'warm draft uploads every selected attachment',{items});
+ requireCheck(!(await control('/control/status')).requests.some(request=>request.label==='COLDIMAGE'),'large image remains an unsent draft before restart');
+ await shot('attachment-before-cold-restart');
+ fs.writeFileSync(path.join(world,'attachment-prepare-state.json'),JSON.stringify({owner,items,electronPid:process.pid}));
+ // Leave the draft in the background so recovery can reopen it after the next
+ // Electron process starts and the CDP observer can pause its real request.
+ requireCheck(peer!==item.conversationId,'attachment draft belongs to its own ordinary session');
+ await focus(peer);
+}
+async function recoverColdAttachments(){
+ await appReady();stage='cold-attachment-dormant';
+ const saved=JSON.parse(fs.readFileSync(path.join(world,'attachment-prepare-state.json'),'utf8'));
+ const id=saved.owner.conversationId,dormant=await ordinary(id);
+ requireCheck(process.pid!==saved.electronPid&&dormant?.lifecycle==='dormant'&&!dormant.owner
+   &&dormant.nativeSessionId===saved.owner.sessionId,'cold Electron launch finds the same ordinary native session dormant');
+
+ const cdp=win.webContents.debugger;
+ const paused=new Set();
+ const pauseRequest=(_event,method,p)=>{if(method==='Fetch.requestPaused')paused.add(p.requestId);};
+ cdp.on('message',pauseRequest);
+ await cdp.sendCommand('Fetch.enable',{patterns:[{urlPattern:'*/api/upload/rehydrate',requestStage:'Request'}]});
+ try{
+  stage='cold-attachment-pending';
+  await focus(id);
+  await until(()=>paused.size>0,'rehydrate_http_request_paused');
+  const restoredText=await read(`document.querySelector(${JSON.stringify(input)}).value`);
+  const disabled=await read(`document.querySelector(${JSON.stringify(send)}).disabled`);
+  requireCheck(restoredText===draftMarker&&disabled,'saved text draft stays visible while attachment restore blocks sending',{requestsPaused:paused.size});
+  await click(input);key('Enter');
+  const afterEnter=await read(`document.querySelector(${JSON.stringify(input)}).value`);
+  const status=await control('/control/status');
+  requireCheck(afterEnter===draftMarker&&!status.requests.some(request=>request.label==='COLDIMAGE'),
+   'trusted Enter cannot send text by itself or clear the pending draft');
+  await shot('attachment-cold-restore-pending');
+ }finally{
+  for(const requestId of paused)await cdp.sendCommand('Fetch.continueRequest',{requestId});
+  cdp.removeListener('message',pauseRequest);
+  await cdp.sendCommand('Fetch.disable');
+ }
+
+ stage='cold-attachment-restore';
+ const {image}=attachmentPlan();
+ let items;
+ await until(async()=>{items=await trayItems();return isDeepStrictEqual(items,saved.items)&&await visible(send+':enabled');},
+  'the_complete_uploaded_tray_is_restored_and_sendable');
+ requireCheck(items.length>8,'cold restore preserves all attachment names, types and ready states',{items});
+ await shot('attachment-cold-restore-ready');
+ await shot('attachment-cold-restore-ready-light',1320,820,'light');
+ stage='cold-attachment-native-send';
+ // Use the existing restored text and the production Send control. Replacing
+ // the draft or removing its image would invalidate this test.
+ await click(send);
+ const owner=await ready(id,saved.owner);
+ requireCheck(owner.sessionId===saved.owner.sessionId&&owner.backendInstance!==saved.owner.backendInstance,
+  'restored attachments send from the same native session under a new backend and runtime');
+ await verifyNativeImage('COLDIMAGE',owner,image,[...Array.from({length:7},(_,i)=>`COLD_ATTACHMENT_MARKER_${i+1}`),
+  '备忘录 & notes','Attachment fixture: keep the original file.','cold-binary.bin']);
+ await until(async()=>!(await trayItems()).length,'attachment_draft_clears_after_successful_send');
+ requireCheck(!(await trayItems()).length,'the accepted native image submission clears its restored attachment draft');
+ await shot('attachment-cold-native-send');
+}
 async function main(){
  const deadline=setTimeout(()=>{expired=true;report.failure={stage,code:'total_deadline'};save();},480000+soakMs);deadline.unref();let failed=false;
  try{
@@ -277,7 +395,8 @@ async function main(){
   // Network policy is test-only and does not replace production APIs.
   win.webContents.session.webRequest.onBeforeRequest((d,done)=>{let ok=false;try{const u=new URL(d.url);ok=['127.0.0.1','localhost','[::1]'].includes(u.hostname)||['devtools:','data:','blob:','file:'].includes(u.protocol);}catch{}done({cancel:!ok});});
   await traceHistory();await observer();await read(`(()=>{window.__unifiedErrors=[];const pack=e=>({name:e?.name||'unknown',frames:String(e?.stack||'').split('\\n').filter(x=>/^\\s+at /.test(x)).slice(0,8)});window.addEventListener('error',e=>window.__unifiedErrors.push(pack(e.error)));window.addEventListener('unhandledrejection',e=>window.__unifiedErrors.push(pack(e.reason)));})()`);win.webContents.on('console-message',(_e,m)=>{if(m.level>=2)report.consoleErrors=(report.consoleErrors||[]).concat({level:m.level,line:m.lineNumber,source:m.sourceId});});report.electron=process.versions.electron;
-  if(phase==='preflight')await preflight();else if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else if(phase==='rename-probe')await renameProbe();else throw Error('unknown_phase');
+  if(phase==='preflight')await preflight();else if(phase==='exercise')await exercise();else if(phase==='recovery')await recovery();else if(phase==='rename-probe')await renameProbe();
+  else if(phase==='attachment-prepare')await prepareColdAttachments();else if(phase==='attachment-recover')await recoverColdAttachments();else throw Error('unknown_phase');
  }catch(e){failed=true;report.failure={stage,code:e.message,name:e.name};check(false,'runner completed '+stage,report.failure);try{report.facts.failureDOM=await read(`({title:document.querySelector('#title')?.textContent,selected:document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId,body:document.body.innerText.slice(0,3500),errors:window.__unifiedErrors||[]})`);await shot('failure-'+phase);}catch{}}
  finally{
   clearTimeout(deadline);try{report.events=await read('window.__unifiedEvents||[]');}catch{}

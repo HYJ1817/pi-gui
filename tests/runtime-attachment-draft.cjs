@@ -75,10 +75,16 @@ const { JSDOM } = require('jsdom');
   const filtered = readAttachmentDraft(KEY);
   ok('非法 serverId（穿越/非 hex/分隔符/非字符串）全部过滤', filtered.length === 1 && filtered[0].serverId === 'a1b2c3d4e5f60718293a4b5c_ok.md');
 
-  /* ---- 5. 每会话条目上限 ---- */
+  /* ---- 5. 草稿完整保存 ---- */
   const many = Array.from({ length: 12 }, (_, i) => ready({ serverId: 'a1b2c3d4e5f60718293a4b5c_f' + i + '.md' }));
   saveAttachmentDraft(KEY, many);
-  ok('持久副本最多 8 条', readAttachmentDraft(KEY).length === 8);
+  ok('持久副本完整保留超过 8 条的内容与顺序',
+    readAttachmentDraft(KEY).map(item => item.serverId).join() === many.map(item => item.serverId).join());
+  saveAttachmentDraft(KEY, [
+    ready({ loading: true, restore: 'pending' }),
+    many[0], ready({ ...many[1], uploadFailed: true, restore: 'failed' }),
+  ]);
+  ok('恢复中及失败条目保留，直到用户主动移除', readAttachmentDraft(KEY).length === 3);
 
   /* ---- 6. clearAttachmentDraft ---- */
   saveAttachmentDraft(KEY, [ready()]);
@@ -89,11 +95,12 @@ const { JSDOM } = require('jsdom');
   /* ---- 7. attachmentFromRehydrated 重建形状 ---- */
   const imageResult = {
     ok: true, serverId: 'a1b2c3d4e5f60718293a4b5c_pic.png', name: 'pic.png', size: 67,
-    kind: 'image', dataUrl: 'data:image/png;base64,iVBORw0KGgo=', path: 'C:/server/.uploads/pic.png',
+    kind: 'image', mimeType: 'image/png', path: 'C:/server/.uploads/pic.png',
   };
   const rebuiltImage = attachmentFromRehydrated(imageResult);
-  ok('图片条目恢复为 image kind 且带 dataUrl', rebuiltImage && rebuiltImage.kind === 'image'
-    && rebuiltImage.dataUrl === imageResult.dataUrl && rebuiltImage.mimeType === 'image/png');
+  ok('图片条目保留服务端验证的原生类型且不预取 dataUrl', rebuiltImage && rebuiltImage.kind === 'image'
+    && !Object.hasOwn(rebuiltImage, 'dataUrl') && rebuiltImage.mimeType === 'image/png');
+  ok('只有扩展名的图片元数据不可恢复为原生图片', attachmentFromRehydrated({ ...imageResult, mimeType: '' }) === null);
   ok('恢复条目不处于 loading 且无失败标记', rebuiltImage.loading === false && !rebuiltImage.uploadFailed);
   ok('恢复条目保留服务端 path', rebuiltImage.path === imageResult.path);
   const textResult = {
@@ -104,7 +111,11 @@ const { JSDOM } = require('jsdom');
   ok('文本条目恢复正文/字数/截断标记', rebuiltText && rebuiltText.kind === 'text' && rebuiltText.text === '# 正文'
     && rebuiltText.chars === 4 && rebuiltText.truncated === false);
   const binaryResult = { ok: true, serverId: 'a1b2c3d4e5f60718293a4b5c_bin.zip', name: 'bin.zip', size: 9, kind: 'binary', path: 'C:/x' };
-  ok('二进制条目不带 dataUrl 时 mimeType 为空', attachmentFromRehydrated(binaryResult).mimeType === '');
+  ok('二进制条目保留普通文件引用与推导展示类型', attachmentFromRehydrated(binaryResult).mimeType === 'application/zip'
+    && attachmentFromRehydrated(binaryResult).path === binaryResult.path);
+  ok('无扩展名视频保留展示类型，仍以普通文件引用发送',
+    attachmentFromRehydrated({ ...binaryResult, name: 'recording' }, 'video/mp4')?.mimeType === 'video/mp4'
+    && attachmentFromRehydrated({ ...binaryResult, name: 'recording' }, 'video/mp4')?.kind === 'binary');
   ok('失败条目不重建', attachmentFromRehydrated({ ok: false, serverId: 'x' }) === null
     && attachmentFromRehydrated(null) === null);
   ok('恢复条目 id 派生自 serverId 且唯一稳定', rebuiltImage.id === 'attachment-restored-' + imageResult.serverId);

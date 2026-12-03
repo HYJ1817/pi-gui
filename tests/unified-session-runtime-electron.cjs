@@ -10,6 +10,7 @@ const ROOT=path.resolve(__dirname,'..'),FIXTURE=path.join(__dirname,'fixtures/un
 const REAL_FIXTURE=path.join(__dirname,'fixtures/unified-real-model-observer.cjs');
 const sha=x=>createHash('sha256').update(x).digest('hex'),digest=f=>sha(fs.readFileSync(f));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
+const ATTACHMENT_RESTART='--attachment-restart';
 const {createTracker,windowsSnapshot,stopObserved,waitForExit}=require('./fixtures/native-subagent-live-process.cjs');
 const inside=(root,file)=>{const r=path.relative(root,file);return !!r&&!r.startsWith('..')&&!path.isAbsolute(r);};
 function environment(world){
@@ -17,6 +18,38 @@ function environment(world){
  return {...env,HOME:path.join(world,'home'),USERPROFILE:path.join(world,'home'),APPDATA:path.join(world,'appdata'),LOCALAPPDATA:path.join(world,'localappdata'),TEMP:path.join(world,'tmp'),TMP:path.join(world,'tmp'),TMPDIR:path.join(world,'tmp'),PI_GUI_DATA:path.join(world,'data'),PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_GUI_RUNTIME_DIR:path.join(world,'runtime'),PI_GUI_LOG_DIR:path.join(world,'logs'),PI_GUI_OPEN:'0',PI_OFFLINE:'1',PI_GUI_OFFLINE:'1',PI_TELEMETRY:'0',PI_THINKING:'off',Z4_NETWORK_ROLE:'backend',Z4_NETWORK_TRACE:path.join(world,'tmp/network/trace.jsonl'),NODE_OPTIONS:'--require="'+path.join(ROOT,'tests/fixtures/z4-offline-network.cjs').replaceAll('\\','/')+'"',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(world,'no-global'),GIT_TERMINAL_PROMPT:'0'};
 }
 function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 3/3');}
+function largePng(){
+ const {crc32,deflateSync}=require('node:zlib');
+ const width=2048,height=1536,stride=1+3*width,header=Buffer.alloc(13),pixels=Buffer.alloc(stride*height);
+ header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=2;
+ for(let y=0;y<height;y++)pixels.fill(y&255,y*stride+1,(y+1)*stride);
+ const chunk=(type,data)=>{
+  const bytes=Buffer.alloc(12+data.length);bytes.writeUInt32BE(data.length);bytes.write(type,4,'ascii');data.copy(bytes,8);
+  bytes.writeUInt32BE(crc32(bytes.subarray(4,-4)),bytes.length-4);return bytes;
+ };
+ return Buffer.concat([
+  Buffer.from('89504e470d0a1a0a','hex'),chunk('IHDR',header),chunk('IDAT',deflateSync(pixels,{level:0})),chunk('IEND',Buffer.alloc(0)),
+ ]);
+}
+function seedAttachmentDraft(world){
+ const image=largePng();
+ if(image.length<=8*1024*1024||image.length>32*1024*1024)throw Error('large_image_fixture_outside_upload_range');
+ const docs=require('./fixtures/attachment-files.cjs').documentFiles().slice(0,2);
+ const files=[{name:'cold-recovery.png',body:image},...docs,
+  ...Array.from({length:7},(_,i)=>({name:`cold-note-${i+1}.txt`,body:Buffer.from(`COLD_ATTACHMENT_MARKER_${i+1}`)})),
+  {name:'cold-binary.bin',body:Buffer.from([0,255,127,0,1,2,3])}];
+ for(const {name,body} of files)fs.writeFileSync(path.join(world,name),body,{flag:'wx'});
+ fs.writeFileSync(path.join(world,'attachment-plan.json'),JSON.stringify({names:files.map(({name})=>name),image:{bytes:image.length,sha256:sha(image),mimeType:'image/png'}}));
+}
+function wireImageFacts(content){
+ return content.filter(part=>part.type==='image_url').map(part=>{
+  const url=part.image_url?.url,comma=typeof url==='string'?url.indexOf(','):-1;
+  const mimeType=comma>0?/^data:(image\/[a-z0-9.+-]+);base64$/i.exec(url.slice(0,comma))?.[1]:null;
+  if(!mimeType)return {mimeType:null,bytes:0,sha256:null};
+  const bytes=Buffer.from(url.slice(comma+1),'base64');
+  return {mimeType,bytes:bytes.length,sha256:sha(bytes)};
+ });
+}
 if(process.argv.includes('--check-driver')){syntax();process.exit(0);}
 if(process.argv.includes('--check-safety')){
  const a=require('node:assert/strict'),w=path.join(os.tmpdir(),'pi-unified-safety'),e=environment(w);
@@ -34,8 +67,10 @@ async function main(){
   * 127.0.0.1:3425 转发）。请求面仍是 loopback，z4-offline-network 夹具保持生效；
   * 与合成协议夹具互斥 —— 真实模式不启动本地模型服务器、不发协议提示。 */
  const realModel=process.argv.includes('--real-model');
+ const attachmentRestart=process.argv.includes(ATTACHMENT_RESTART);
  if(packaged&&noSandbox)throw Error('packaged_acceptance_requires_normal_sandbox');
  if(realModel&&!packaged)throw Error('real_model_acceptance_requires_packaged');
+ if(attachmentRestart&&(realModel||soak||['--preflight','--exercise','--rename-probe'].some(flag=>process.argv.includes(flag))))throw Error('choose_one_acceptance_mode');
  const fixtureFile=realModel?REAL_FIXTURE:FIXTURE;
  const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-unified-runtime-')),out=path.join(world,'evidence');
  const summary={startedAt:new Date().toISOString(),world,kind:realModel?'real-Pi-production-package-real-model-acceptance':packaged?'real-Pi-production-package-loopback-model-protocol-fixture':'real-Pi-production-source-loopback-model-protocol-fixture',externalModel:realModel,externalModelProvider:realModel?'magpie/devin-swe-2-1 via loopback gateway 127.0.0.1:3425':null,authRead:false,phases:[],requests:[],unverified:realModel?['full canonical']:['external model inference','full canonical','normal sandbox unless a normal run completes']};
@@ -50,18 +85,24 @@ async function main(){
   const env=environment(world);Object.assign(env,{UNIFIED_WORLD:world,UNIFIED_ROOT:ROOT,UNIFIED_PROJECTS:JSON.stringify(projects),UNIFIED_APP_MAIN:path.join(ROOT,'electron/main.cjs'),PI_CWD:projects[0],PI_BIN:launch.identity().bin,PI_PROVIDER:realModel?'magpie':'unified-local-fixture',PI_MODEL:realModel?'devin/swe-2-1':'fixture',UNIFIED_SANDBOX:noSandbox?'explicit-no-sandbox':'normal',UNIFIED_SOAK_MS:process.env.UNIFIED_SOAK_MS||(soak?'600000':'0')});
   for(const cwd of projects){fs.writeFileSync(path.join(cwd,'seed.txt'),'SYNTHETIC_UNIFIED_INPUT\n');execFileSync('git',['init','-b','main'],{cwd,env,stdio:'ignore',windowsHide:true});}
   fs.writeFileSync(path.join(world,'recovery-attachment.png'),require('./fixtures/attachment-files.cjs').tinyPng());
+  if(attachmentRestart)seedAttachmentDraft(world);
   fs.writeFileSync(path.join(world,'data/projects.json'),JSON.stringify({active:projects[0],items:projects.map((p,i)=>({path:p,name:i?'项目二 Long English project label for navigation isolation':'项目一 Unified session acceptance'}))}));
   fs.writeFileSync(path.join(world,'data/session-title-settings.json'),JSON.stringify({version:1,autoEnabled:false,revision:1,enabledAt:new Date().toISOString()}));
   modelServer=http.createServer(async(req,res)=>{
    if(req.method==='GET'&&req.url==='/control/status'){res.setHeader('content-type','application/json');res.end(JSON.stringify({ok:true,requests:summary.requests}));return;}
    if(req.method==='POST'&&req.url?.startsWith('/control/release/')){controls.get(decodeURIComponent(req.url.slice(17)))?.();res.end('{"ok":true}');return;}
-   let raw='';for await(const b of req){raw+=b;if(raw.length>2000000){res.writeHead(413).end();return;}}
-   let body;try{body=JSON.parse(raw);}catch{res.writeHead(400).end();return;}
+   const chunks=[];let bytes=0;
+   for await(const b of req){
+    bytes+=b.length;
+    if(bytes>(attachmentRestart?48*1024*1024:2000000)){res.writeHead(413).end();return;}
+    chunks.push(b);
+   }
+   let body;try{body=JSON.parse(Buffer.concat(chunks,bytes).toString('utf8'));}catch{res.writeHead(400).end();return;}
    const text=c=>typeof c==='string'?c:Array.isArray(c)?c.filter(x=>x.type==='text').map(x=>x.text).join(''):'';
    const messages=body.messages||[],last=messages.filter(m=>m.role==='user').at(-1),prompt=text(last?.content),label=/UNIFIED_(?:HOLD|TOOLS|SUBAGENT|CHILD|ONCE)_([A-Z0-9]+)/.exec(prompt)?.[1]||'ACK';
    const kind=/UNIFIED_(HOLD|TOOLS|SUBAGENT|CHILD|ONCE)_/.exec(prompt)?.[1]||'ONCE';
-   const images=Array.isArray(last?.content)?last.content.filter(part=>part.type==='image_url').length:0;
-   const fact={number:++requestNo,label,kind,startedAt:Date.now(),finishedAt:null,aborted:false,images,tools:Array.isArray(body.tools)?body.tools.map(t=>t.function?.name).filter(Boolean):[]};summary.requests.push(fact);save();
+   const images=Array.isArray(last?.content)?wireImageFacts(last.content):[];
+   const fact={number:++requestNo,label,kind,startedAt:Date.now(),finishedAt:null,aborted:false,images:images.length,imageFacts:images,tools:Array.isArray(body.tools)?body.tools.map(t=>t.function?.name).filter(Boolean):[]};summary.requests.push(fact);save();
    req.on('error',()=>{});res.on('close',()=>{if(!fact.finishedAt){fact.aborted=true;fact.finishedAt=Date.now();}controls.delete(label);save();});
    res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});
    const chunk=(delta,finish=null)=>res.write('data: '+JSON.stringify({id:'fixture-'+fact.number,object:'chat.completion.chunk',created:1,model:'fixture',choices:[{index:0,delta,finish_reason:finish}]})+'\n\n');
@@ -108,7 +149,11 @@ async function main(){
   fs.mkdirSync(path.join(projects[1],'.pi-gui'));
   fs.writeFileSync(path.join(projects[1],'.pi-gui/config.json'),JSON.stringify({version:1,
     model:{provider:'unified-local-fixture-alt',id:'fixture-alt'},thinking:'medium'}));
-  fs.writeFileSync(path.join(world,'agent/settings.json'),JSON.stringify({defaultProvider:env.PI_PROVIDER,defaultModel:env.PI_MODEL,defaultThinkingLevel:'off',packages:[],extensions:[],skills:[],promptTemplates:[],themes:[],retry:{enabled:false},quietStartup:true}));
+  // Native Pi normally resizes images wider than 2000 px before recording and
+  // sending them. Disable that transform only in the isolated byte-witness
+  // profile so the JSONL and the provider request can both prove the input.
+  fs.writeFileSync(path.join(world,'agent/settings.json'),JSON.stringify({defaultProvider:env.PI_PROVIDER,defaultModel:env.PI_MODEL,defaultThinkingLevel:'off',packages:[],extensions:[],skills:[],promptTemplates:[],themes:[],retry:{enabled:false},quietStartup:true,
+    ...(attachmentRestart?{images:{autoResize:false}}:{})}));
   }
   const installedExe=require('electron');
   const dist=process.env.UNIFIED_ELECTRON_DIST||(packaged?path.join(ROOT,'dist-app/Pi GUI-win32-x64'):path.dirname(installedExe));
@@ -157,7 +202,7 @@ async function main(){
   fs.writeFileSync(path.join(world,'seed.json'),JSON.stringify({sessionId:native.getSessionId(),file:native.getSessionFile()}));
   for(const key of ['PI_PROVIDER','PI_MODEL','PI_THINKING'])delete env[key];
   summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),...(packageIdentity?{package:packageIdentity}:{}),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
-  const phases=process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
+  const phases=attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
   // localStorage is origin-scoped. Reusing one port keeps the selected ordinary
   // session and per-session drafts available to the restart phase; a fresh port
   // per phase would silently replace the restart premise with a fresh origin.
