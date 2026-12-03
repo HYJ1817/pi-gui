@@ -392,19 +392,22 @@ function section(title) {
   });
   check('D6. 会话菜单复用既有 startRename / doArchive / doDelete（没有第二套实现）', () => {
     const ok = /startRename\(row, titleEl, s, project\)/.test(sessionsCode)
-      && /doArchive\(s, false\)/.test(sessionsCode)
-      && /doArchive\(s, true\)/.test(sessionsCode)
-      && /doDelete\(s\)/.test(sessionsCode);
+      && /doArchive\(mutationTarget, false, capturedProject, mutationView\)/.test(sessionsCode)
+      && /doArchive\(mutationTarget, true, capturedProject, mutationView\)/.test(sessionsCode)
+      && /doDelete\(mutationTarget, capturedProject, mutationView\)/.test(sessionsCode);
     /* 重命名仍然只有那一个行内编辑器：没有第二个 input 工厂。
      * （类名还会出现在「已有输入框就不要再开一个」的守卫里，所以数工厂调用而不是字符串。） */
     const inputs = [...sessionsCode.matchAll(/el\('input', 'pj-sess-input'\)/g)].length;
     return (ok && inputs === 1) || `复用=${ok} inputs=${inputs}`;
   });
-  check('D7. 会话菜单统一三个动作，受限动作禁用；pending 没有菜单', () => {
-    const ok = /if \(s\.pending\) return \[\];/.test(sessionsCode)
-      && /disabledReason/.test(sessionsCode)
-      && /disabled:.*s\.current/.test(sessionsCode)
-      && /if \(!items\.length\) return null;/.test(sessionsCode);
+  check('D7. 保留重命名、归档与删除；受限动作禁用，pending 没有菜单', () => {
+    const baseMenu = sessionsCode.slice(sessionsCode.indexOf('function sessionMenuItems('), sessionsCode.indexOf('function runtimeStatus('));
+    const ok = /if \(s\.pending\) return \[\];/.test(baseMenu)
+      && /label: '重命名'.*disabled: renameUnavailable/.test(baseMenu)
+      && ['取消归档', '归档', '删除会话'].every(label =>
+        new RegExp(`label: '${label}'.*disabled: s\\.current \\|\\| previewBlocked \\|\\| Boolean\\(s\\.runtimeOwner\\)`).test(baseMenu))
+      && /disabledReason/.test(baseMenu)
+      && /if \(!sessionMenuItems\(s, row, titleEl, project, preview, refresh\)\.length\) return null;/.test(sessionsCode);
     return ok || '会话菜单的能力边界被改了';
   });
   check('D8. 两个 trigger 都自己拦掉冒泡（点三点绝不切换项目 / 会话）', () => {
@@ -413,8 +416,8 @@ function section(title) {
     return (project && session) || JSON.stringify({ project, session });
   });
   check('D9. 菜单项只放真实已有功能（没有 Codex 的置顶 / 分区 / 分支 / 资源管理器）', () => {
-    const forbidden = ['置顶', 'pin', '分区', '分支', '打开资源管理器', 'reveal'];
-    const hit = forbidden.filter((t) => projectsCode.includes(t) || sessionsCode.includes(t));
+    const forbidden = /label:\s*['"`][^'"`\n]*(?:置顶|分区|分支|打开资源管理器|\bpin\b|\breveal\b)/gi;
+    const hit = [...(projectsCode + '\n' + sessionsCode).matchAll(forbidden)].map(match => match[0]);
     return hit.length === 0 || hit.join(',');
   });
   check('D10. trigger 默认透明，hover / focus-within / 打开时可见', () => {

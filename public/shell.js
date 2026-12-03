@@ -7,7 +7,7 @@
 import { $, el, S, ownsWorkspace } from './state.js';
 import { fetchStatus } from './api.js';
 import { maintenanceCopy } from './status-copy.js';
-import { samePath } from './util.js';
+import { projectDisplayName } from './util.js';
 import { updateSendState, renderModelControls } from './composer.js';
 import { toast } from './ui/toast.js';
 import { setApplicationNotice } from './ui/application-notices.js';
@@ -66,9 +66,7 @@ export function syncTitleProject() {
   if (!context || !label) return;
   const runtime = $('workspace')?.dataset.workspaceView === 'runtime';
   const path = runtime ? runtimeProjectPath : S.hasProject ? S.cwd : '';
-  const row = [...document.querySelectorAll('#projects .project')]
-    .find(node => samePath(node.dataset.projectPath, path));
-  label.textContent = path ? row?.querySelector('.pj-name')?.textContent || path.split(/[\\/]/).filter(Boolean).pop() || path : '';
+  label.textContent = path ? projectDisplayName(path) || path : '';
   context.hidden = !path;
   context.title = path;
   if (el.title) el.title.title = el.title.textContent;

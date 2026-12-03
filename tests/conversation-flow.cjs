@@ -594,9 +594,10 @@ test('Runtime session switches never borrow timing from the conversation left be
 
 test('Runtime read-only native history restores duration from its own trusted timestamps', async t => {
   const historyOwner = { backendInstance: 'fixture', projectId: 'project', repoId: 'repo', workspaceId: 'workspace-h',
-    workspaceEpoch: 1, conversationId: 'history-only', runtimeId: '', runtimeGeneration: 1, sessionId: 'history-session' };
+    workspaceEpoch: 'epoch-h', conversationId: 'history-only', runtimeId: '', runtimeGeneration: 1, sessionId: 'history-session' };
   const history = {
     ok: true, conversationId: 'history-only', sessionId: 'history-session', truncated: false,
+    locator: { conversationId: 'history-only', nativeSessionId: 'history-session', projectId: 'project', workspaceId: 'workspace-h', workspaceEpoch: 'epoch-h' },
     messages: [{ role: 'user', text: 'old question' }, { role: 'assistant', text: 'old answer' }],
     execution: { truncated: false, planBoundary: null, timeline: [
       { id: 'h-user', kind: 'user', text: 'old question', userIndex: 0, at: 1000 },
@@ -607,13 +608,12 @@ test('Runtime read-only native history restores duration from its own trusted ti
       { id: 'h-answer', kind: 'assistant', text: 'old answer', state: 'complete', at: 5000 },
     ] },
   };
-  const { view, d, output } = await runtimeSurface(t, { fetchHistory: history, extraItems: [{
+  const { view, output } = await runtimeSurface(t, { fetchHistory: history, extraItems: [{
     conversationId: historyOwner.conversationId, owner: null, nativeSessionId: 'history-session',
-    workspace: { projectId: 'project', workspaceId: 'workspace-h', workspaceEpoch: 1 },
+    workspace: { projectId: 'project', workspaceId: 'workspace-h', workspaceEpoch: 'epoch-h' },
     lifecycle: 'dormant', activity: 'idle',
   }] });
   view.show(historyOwner.conversationId);
-  [...d.querySelectorAll('button')].find(button => button.textContent === '打开历史').click();
   await wait(30);
   const log = output.querySelector('.conversation-work-log');
   assert.ok(log, 'history still uses its native work fold');

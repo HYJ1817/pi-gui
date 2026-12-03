@@ -296,6 +296,68 @@ const path = require('node:path');
         assert.deepEqual(readSessionMessages(file, { expected: expectedProof }), { ok: false, code: 'history_unavailable' });
       }
     });
+    check('native branch projection isolates sibling tools and repeated user ordinals', () => {
+      const entries = [
+        entry('root', null, { role: 'user', content: 'root' }),
+        entry('old-u', 'root', { role: 'user', content: 'same prompt' }),
+        call('reused-call', 'write', 'old-call', 'old-u'),
+        result('reused-call', false, 'old-result', 'old-call', 'write'),
+        { type: 'model_change', id: 'selected-model', parentId: 'root', timestamp: '2026-10-27T00:00:00Z', provider: 'fixture', modelId: 'fixture' },
+        entry('active-u', 'selected-model', { role: 'user', content: 'same prompt' }),
+        call('reused-call', 'read', 'active-call', 'active-u'),
+        result('reused-call', false, 'active-result', 'active-call'),
+        entry('active-answer', 'active-result', { role: 'assistant', content: [{ type: 'text', text: 'active answer' }] }),
+        { type: 'session_info', id: 'name', parentId: 'active-answer', timestamp: '2026-10-27T00:00:00Z', name: 'fixture' },
+      ];
+      const value = read(entries, { nativeBranch: true });
+      assert.equal(value.ok, true);
+      assert.deepEqual(value.messages.map(m => [m.messageId, m.userIndex]), [['root', 0], ['active-u', 1], ['active-answer', 1]]);
+      assert.deepEqual(value.toolSummary.items, [expected('read', 'completed', 2)]);
+      assert.equal(value.toolSummary.uncertain, false);
+      assert.equal(JSON.stringify(value.execution).includes('"write"'), false);
+      const capped = read(entries, { nativeBranch: true, maxMessages: 1 });
+      assert.deepEqual(capped.messages.map(m => [m.messageId, m.userIndex]), [['active-answer', 1]]);
+      assert.equal(capped.truncated, true);
+      assert.equal(capped.toolSummary.items[0].messagePosition, null);
+    });
+    check('native tail branch keeps only a contiguous suffix without claiming a user ordinal', () => {
+      const entries = [entry('large-root', null, { role: 'user', content: 'X'.repeat(5000) }),
+        entry('old-u', 'large-root', { role: 'user', content: 'ABANDONED_SUFFIX' }),
+        entry('old-a', 'old-u', { role: 'assistant', content: [{ type: 'text', text: 'ABANDONED_ANSWER' }] }),
+        entry('active-u', 'large-root', { role: 'user', content: 'active suffix' }),
+        call('suffix-call', 'read', 'active-call', 'active-u'),
+        result('suffix-call', false, 'active-result', 'active-call'),
+        entry('active-a', 'active-result', { role: 'assistant', content: [{ type: 'text', text: 'active suffix answer' }] })];
+      const maxBytes = Buffer.byteLength(entries.slice(1).map(e => JSON.stringify(e)).join('\n') + '\n') + 16;
+      const value = read(entries, { nativeBranch: true, maxBytes });
+      assert.equal(value.ok, true); assert.equal(value.truncated, true);
+      assert.deepEqual(value.messages.map(m => [m.messageId, m.userIndex]), [['active-u', null], ['active-a', null]]);
+      assert.deepEqual(value.toolSummary.items, [expected('read', 'completed', 1)]);
+      assert.equal(value.toolSummary.historyTruncated, true); assert.equal(value.toolSummary.uncertain, true);
+      assert.equal(JSON.stringify(value).includes('ABANDONED'), false);
+    });
+    check('native branch rejects malformed identity and foreign headers instead of falling back to append order', () => {
+      for (const records of [
+        [user, '{"broken":'],
+        [user, entry('u', null, { role: 'user', content: 'duplicate' })],
+        [user, entry('orphan', 'absent', { role: 'user', content: 'orphan' })],
+        [user, entry('forward', 'later', { role: 'user', content: 'forward' }), entry('later', 'u', { role: 'user', content: 'later' })],
+        [user, entry('self', 'self', { role: 'user', content: 'self' })],
+        [user, { id: 'no-type', parentId: 'u' }],
+        [user, { type: 'session', version: 3, id: 'foreign', parentId: 'u', cwd: root }],
+      ]) assert.deepEqual(read(records, { nativeBranch: true }), { ok: false, code: 'history_unavailable' });
+    });
+    check('native v1 linear and v2 tree histories keep their respective ordinal rules', () => {
+      for (const version of [1, 2]) {
+        write([user, answer]);
+        let source = fs.readFileSync(file, 'utf8').replace('"version":3', '"version":' + version);
+        if (version === 1) source = source.replace(/,"parentId":(?:null|"u")/g, '');
+        fs.writeFileSync(file, source);
+        const value = readSessionMessages(file, { nativeBranch: true });
+        assert.equal(value.ok, true);
+        assert.deepEqual(value.messages.map(m => [m.text, m.userIndex]), [['question', 0], ['answer', 0]]);
+      }
+    });
     check('repeated dormant reads never change native bytes or start a process', () => {
       write([call(), result()]); const before = fs.readFileSync(file);
       const cp = require('node:child_process'), original = cp.spawn;

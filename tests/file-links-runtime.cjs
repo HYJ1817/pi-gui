@@ -18,6 +18,7 @@ const { JSDOM } = require('jsdom');
   const B_CWD = 'C:/work/project-b';
   const D_CWD = 'C:/work/project-d';
 
+  const locator = id => ({ conversationId: id, nativeSessionId: 's-' + id, projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'epoch' });
   const history = {
     D: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史里改了 `src/app.js:12`' }],
   };
@@ -27,7 +28,7 @@ const { JSDOM } = require('jsdom');
       const match = /conversationId=([^&]+)/.exec(u);
       if (match) {
         const id = decodeURIComponent(match[1]);
-        return { ok: true, sessionId: 's-' + id, messages: history[id] || [], truncated: false };
+        return { ok: true, sessionId: 's-' + id, locator: locator(id), messages: history[id] || [], truncated: false };
       }
       return { ok: true, backendInstance: 'backend', items: [] };
     }
@@ -47,7 +48,8 @@ const { JSDOM } = require('jsdom');
   runtimeStore.seed({ backendInstance: 'backend', items: [
     item('A', A_CWD),
     item('B', B_CWD),
-    { conversationId: 'D', createdAt: '2026-01-02T00:00:00.000Z', workspace: { projectId: 'project', cwd: D_CWD },
+    { conversationId: 'D', nativeSessionId: 's-D', createdAt: '2026-01-02T00:00:00.000Z',
+      workspace: { projectId: 'project', workspaceId: 'ws-D', workspaceEpoch: 'epoch', cwd: D_CWD },
       owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
     { conversationId: 'E', createdAt: '2026-01-03T00:00:00.000Z', workspace: { projectId: 'project' },
       owner: owner('E'), lifecycle: 'ready', activity: 'running', attention: false, error: null, stop: null },
@@ -55,6 +57,7 @@ const { JSDOM } = require('jsdom');
 
   const host = document.querySelector('#host');
   const view = createRuntimeConversation({ host });
+  try {
   const output = () => host.querySelector('.rtc-output');
   const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const chips = () => [...output().querySelectorAll('a.md-file-link')];
@@ -75,8 +78,7 @@ const { JSDOM } = require('jsdom');
     && bChip.dataset.fileConversation === 'B');
   ok('渲染 B 时没有把 A 的链接带过来', !output().textContent.includes('实时改动'));
 
-  view.show('D');
-  [...host.querySelectorAll('button')].find(b => b.textContent === '打开历史').click();
+  view.show('D'); // Ordinary selection automatically reads its proven native history; no launch.
   await tick(12);
   const dChip = chips()[0];
   ok('历史消息渲染出文件链接', Boolean(dChip) && dChip.dataset.filePath === 'src/app.js');
@@ -88,8 +90,12 @@ const { JSDOM } = require('jsdom');
   await tick();
   ok('记录缺少 cwd 时不把普通文本变成文件链接', chips().length === 0 && output().textContent.includes('src/app.js'));
 
-  view.dispose();
   console.log(`file-links-runtime: ${checks} checks passed`);
+  } finally {
+    const { stopThinkingDotsCycle } = await import('../public/thinking-dots.js');
+    view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle);
+    view.dispose(); dom.window.close();
+  }
 })().catch((error) => {
   console.error(error);
   process.exitCode = 1;

@@ -230,12 +230,20 @@ export function createFiles({
    * 移除运行期副本，重启后主进程会把它恢复。显式拒绝，避免“撤销了但重启又回来”。 */
   mainOwnedPersistence = false,
   limits = FILE_LIMITS,
+  protectedRoots = [],
   grants = null,
   publish = () => {},
 } = {}) {
   if (typeof scopeForRequest !== 'function') throw new TypeError('scopeForRequest must be a function');
   const findCache = new Map();
   const resolveScope = (req) => scopeForRequest(requestForFileScope(req));
+  // An app data directory can be nested inside a registered workspace.
+  // Upload originals and receipts are only accessible through the upload API.
+  const protectedPath = candidate => protectedRoots.some(root => isInside(root, candidate));
+  function resolveVisiblePath(root, requested) {
+    const guard = resolveProjectPath(root, requested);
+    return guard.ok && protectedPath(guard.abs) ? { ok: false, code: 'unsafe_path' } : guard;
+  }
 
   function workspaceError(res, error) {
     const code = error?.code || 'files_unavailable';
@@ -266,7 +274,7 @@ export function createFiles({
     if (dir.length > limits.maxPathChars || dir.includes('\0')) {
       return json(res, 400, { ok: false, code: 'invalid_request', error: '目录路径不合法。' });
     }
-    const guard = resolveProjectPath(workspace.root, dir || '.');
+    const guard = resolveVisiblePath(workspace.root, dir || '.');
     if (!guard.ok) {
       const status = guard.code === 'empty' ? 400 : guard.code === 'no-root' ? 503 : 403;
       return json(res, status, { ok: false, code: 'unsafe_path', error: '目录不在当前项目内。' });
@@ -304,6 +312,7 @@ export function createFiles({
       }
       if (entry.isSymbolicLink()) continue;
       const full = path.join(real, entry.name);
+      if (protectedPath(full)) continue;
       let childStat;
       try {
         childStat = fs.lstatSync(full);
@@ -356,7 +365,7 @@ export function createFiles({
       return json(res, 428, { ok: false, code: 'file_identity_required', error: '缺少文件身份，请先读取文件信息。' });
     }
 
-    const guard = resolveProjectPath(workspace.root, requested);
+    const guard = resolveVisiblePath(workspace.root, requested);
     if (!guard.ok) return json(res, 403, { ok: false, code: 'unsafe_path', error: '文件不在当前项目内。' });
     const stat = statNoFollow(guard.abs);
     if (!stat || stat.isSymbolicLink() || !stat.isFile()) {
@@ -402,7 +411,7 @@ export function createFiles({
       return { code: 'invalid_request' };
     }
     assertExpectedRoot(workspace, expectedRoot);
-    const guard = resolveProjectPath(workspace.root, requested);
+    const guard = resolveVisiblePath(workspace.root, requested);
     if (!guard.ok) return { code: 'unsafe_path' };
     const stat = statNoFollow(guard.abs);
     if (!stat || stat.isSymbolicLink() || !stat.isFile()) return { code: 'file_missing' };
@@ -542,7 +551,7 @@ export function createFiles({
       return json(res, 200, { ok: true, name, ...cached.value });
     }
 
-    const queue = [{ abs: workspace.root, rel: '', depth: 0 }];
+    const queue = protectedPath(workspace.root) ? [] : [{ abs: workspace.root, rel: '', depth: 0 }];
     const matches = [];
     let visited = 0;
     let truncated = false;
@@ -703,7 +712,7 @@ export function createFiles({
       if (!query || query.length > 200 || /[\u0000-\u001f\u007f]/.test(query)) throw fail('invalid_request');
       const workspace = workspaceFor(await resolveScope(req));
       previewWorkspaceBinding(workspace, url);
-      const result = await searchPreviewFiles({ root: workspace.root, query,
+      const result = await searchPreviewFiles({ root: workspace.root, query, excluded: protectedPath,
         hidden: url.searchParams.get('hidden') === '1',
         maxEntries: Math.min(limits.maxFindEntries, 4000), maxDepth: Math.min(limits.maxFindDepth, 8), maxResults: 100,
         assertAccess: async () => {

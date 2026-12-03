@@ -451,7 +451,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .model-thinking-thumb,
-  #chatComposer .model-chip-chevron { transition: none; }
+  .model-chip-chevron { transition: none; }
 }
 
 @media (max-width: 760px) {

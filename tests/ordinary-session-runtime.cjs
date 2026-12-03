@@ -50,6 +50,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
    },sharedAdmission:async()=>{if(!guard)throw Object.assign(Error('tool_guard_unavailable'),{code:'tool_guard_unavailable'});if(takeover)primary='native-resume';return ()=>guard;},
    factory:async(context,emit)=>{let disposed=false;const child={context,start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},
     request:async()=>({sessionId:context.sessionId||'native-resume',sessionName:''}),getState:()=>({state:'ready'}),send(){},
+    sessionLocator:async()=>context.sessionLocator,
     dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};spawned.push(child);return child;}};
   resuming=createRuntimeRegistry(resumeOptions);
   try{
@@ -109,6 +110,295 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(resuming.getOwner(opened.conversationId).sessionId,previous.sessionId);assert.equal(spawned.length,5);
    });
   }finally{await resuming.dispose();}
+  let enterShared, releaseShared;
+  const entered = new Promise(resolve => { enterShared = resolve; });
+  const sharedGate = new Promise(resolve => { releaseShared = resolve; });
+  const isolatedRoot=path.join(world,'unrelated');fs.mkdirSync(isolatedRoot);
+  const unrelated={...workspace,workspaceId:'project-unrelated',cwd:isolatedRoot,root:isolatedRoot};
+  let holdShared=false;
+  const isolated=createRuntimeRegistry({...resumeOptions,dataDir:path.join(world,'selection-data'),
+   admission:(_args,action,target)=>action(target.workspace),
+   validateWorkspace:async()=>{},
+   sharedAdmission:async w=>{if(holdShared&&w===workspace){enterShared();await sharedGate;}return ()=>true;}});
+  try{
+   await check('history-only registration persists a reusable record without spawning or taking a lease',async()=>{
+    const count=spawned.length;
+    const sessionLocator=path.join(world,'retained.jsonl');
+    fs.writeFileSync(sessionLocator,JSON.stringify({type:'session',version:3,id:'native-retained',cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n');
+    const st=fs.statSync(sessionLocator);
+    const args={workspace,sessionId:'native-retained',sessionLocator,sessionIdentity:{dev:st.dev,ino:st.ino,birthtimeMs:st.birthtimeMs},readOnly:true};
+    const registered=await isolated.openProjectSession(args);
+    const again=await isolated.openProjectSession(args);
+    assert.equal(registered.conversationId,again.conversationId);
+    assert.equal(registered.item.lifecycle,'dormant');
+    assert.equal(registered.owner,null);
+    assert.equal(isolated.historyTarget(registered.conversationId).sessionLocator,sessionLocator);
+    const disk=JSON.parse(fs.readFileSync(path.join(world,'selection-data','conversations.json'),'utf8'));
+    assert.equal(disk.items[0].conversationId,registered.conversationId);
+    assert.equal(spawned.length,count);
+    assert.equal(isolated.inUse(world),false);
+    assert.equal(isolated.ownsNativeSession(args.sessionId),false);
+   });
+   await check('shared proof for a pending resume keeps unrelated focus available and coalesces repeated resume',async()=>{
+    const other=await isolated.openProjectSession({workspace:unrelated,sessionId:'native-unrelated'});await tick();
+    const dormant=isolated.snapshot().items.find(item=>item.nativeSessionId==='native-retained');
+    holdShared=true;
+    const count=spawned.length;
+    const first=isolated.resume(dormant.conversationId), second=isolated.resume(dormant.conversationId);
+    try {
+     await entered;
+     assert.equal(isolated.ownsNativeSession(dormant.nativeSessionId),true,'startup must reserve its native UUID');
+     const focus=isolated.focus(isolated.getOwner(other.conversationId));
+     const completion=await Promise.race([focus,new Promise(resolve=>setTimeout(()=>resolve(null),1000))]);
+     assert.equal(completion?.ok,true,'unrelated focus waited for the shared proof');
+     assert.equal(spawned.length,count);
+    } finally { releaseShared(); await Promise.allSettled([first,second]); }
+    const [a,b]=await Promise.all([first,second]);await tick();
+    assert.equal(a.owner.runtimeId,b.owner.runtimeId);
+    assert.equal(spawned.length,count+1);
+    const copy=await isolated.openProjectSession({workspace:unrelated,sessionId:dormant.nativeSessionId,readOnly:true});
+    await assert.rejects(()=>isolated.resume(copy.conversationId),e=>e.code==='session_in_use');
+    assert.equal(spawned.length,count+1);
+   });
+   await check('replacing a pinned native file leaves its dormant identity untouched and starts no adapter',async()=>{
+    const file=path.join(world,'replaced.jsonl'), sessionId='native-replaced';
+    const header=JSON.stringify({type:'session',version:3,id:sessionId,cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n';
+    fs.writeFileSync(file,header);
+    const stat=fs.statSync(file), sessionIdentity={dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs};
+    const opened=await isolated.openProjectSession({workspace,sessionId,sessionLocator:file,sessionIdentity,readOnly:true});
+    fs.renameSync(file,file+'.original'); fs.writeFileSync(file,header,{flag:'wx'});
+    const count=spawned.length;
+    await assert.rejects(()=>isolated.resume(opened.conversationId),e=>e.code==='session_unavailable');
+    assert.equal(spawned.length,count);
+    assert.deepEqual(isolated.historyTarget(opened.conversationId).sessionIdentity,sessionIdentity);
+    assert.equal(isolated.getOwner(opened.conversationId),null);
+   });
+  }finally{releaseShared();await isolated.dispose();}
+  let nativeHistory = null;
+  let nativeTitle = '';
+  let emitTitleSession;
+  const titles = createRuntimeRegistry({
+   dataDir:path.join(world,'title-data'),sharedAdmission:async()=>()=>true,
+   sessionTitle:{readHistoryTitle:target=>{
+    assert.equal(target.sessionLocator,nativeHistory);
+    assert.equal(target.sessionId,'native-title');
+    assert.ok(target.sessionIdentity.ino);
+    return fs.readFileSync(target.sessionLocator,'utf8');
+   }},
+   factory:async(_context,emit)=>{
+    emitTitleSession=emit;
+    let disposed=false;
+    return {start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},getState:()=>({state:'ready'}),
+     request:async()=>({sessionId:'native-title',sessionName:nativeTitle}),sessionLocator:async()=>nativeHistory,
+     dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};
+   },
+  });
+  try {
+   await check('first verified native history supplies a durable fallback below native naming',async()=>{
+    const args={workspace,requestId:require('node:crypto').randomUUID(),readOnly:true};
+    const opened=await titles.openProjectSession(args);
+    assert.equal((await titles.openProjectSession(args)).conversationId,opened.conversationId);
+    assert.equal(opened.owner,null);
+    assert.equal(opened.item.lifecycle,'dormant');
+    assert.equal(opened.item.nativeSessionId,null);
+    assert.equal(titles.liveCount(),0);
+    await titles.resume(opened.conversationId);await tick();
+    assert.equal(titles.snapshot().items.length,1);
+    assert.equal(titles.snapshot().items[0].hasHistory,false);
+    nativeHistory=path.join(world,'recorded-title.jsonl');
+    fs.writeFileSync(nativeHistory,'My first question');
+    emitTitleSession({type:'agent_settled',bridgeRun:1});await tick();
+    let item=titles.snapshot().items[0];
+    assert.equal(item.hasHistory,true);
+    assert.equal(item.title,'My first question');
+    assert.equal(item.titleSource,'fallback');
+    assert.equal(titles.historyTarget(opened.conversationId).title,item.title);
+    const disk=JSON.parse(fs.readFileSync(path.join(world,'title-data','conversations.json'),'utf8'));
+    assert.equal(disk.items[0].sessionName,item.title);
+    assert.equal(disk.items[0].nameSource,'seed');
+    assert.equal(Object.hasOwn(disk.items[0],'fallbackTitle'),false);
+    nativeTitle='Explicit native title';
+    await titles.read(item.owner,{type:'get_state'});
+    item=titles.snapshot().items[0];
+    assert.equal(item.title,nativeTitle);
+   });
+  } finally { await titles.dispose(); }
+  /* 分叉收尾回归：分支 RPC 成功后 retire 失败（cleanup 未确认）不得把
+   * live.branching 留在 true —— 否则 close/restart 被 resolve 的 runtime_busy
+   * 挡死，租约永久占用，同工作区新建会话全部 session_in_use。 */
+  let cleanupConfirmed = false;
+  let emitBranchSession;
+  const branchLocatorFile=path.join(world,'source.jsonl');
+  const branchCopyFile=path.join(world,'copy.jsonl');
+  const branchLocators={'native-branch-source':branchLocatorFile,'native-branch-copy':branchCopyFile};
+  const branched = createRuntimeRegistry({
+   dataDir:path.join(world,'branch-data'),sharedAdmission:async()=>()=>true,
+   factory:async(context,emit)=>{
+    emitBranchSession=emit;
+    return {start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},getState:()=>({state:'ready'}),
+     request:async()=>({sessionId:context.sessionId||'native-branch-source',sessionName:''}),
+     sessionLocator:async state=>branchLocators[state?.sessionId]||null,
+     branchNative:async()=>({state:{sessionId:'native-branch-copy',sessionFile:branchCopyFile,sessionName:''}}),
+     dispose:async()=>{},cleanupConfirmed:()=>cleanupConfirmed};
+   },
+  });
+  try {
+   await check('branch cleanup failure releases the branch marker so close/restart can finish cleanup',async()=>{
+    const locator=branchLocatorFile;
+    fs.writeFileSync(locator,JSON.stringify({type:'session',version:3,id:'native-branch-source',cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n');
+    fs.writeFileSync(branchCopyFile,JSON.stringify({type:'session',version:3,id:'native-branch-copy',cwd:workspace.cwd,timestamp:new Date().toISOString()})+'\n');
+    const st=fs.statSync(locator);
+    const opened=await branched.openProjectSession({workspace,sessionId:'native-branch-source',sessionLocator:locator,
+     sessionIdentity:{dev:st.dev,ino:st.ino,birthtimeMs:st.birthtimeMs},sessionName:'source'});await tick();
+    const owner=branched.getOwner(opened.conversationId);
+    assert.ok(owner,'source must reach ready with a bound owner before branching');
+    await assert.rejects(()=>branched.branch(owner,{type:'clone'}),e=>e.code==='cleanup_pending');
+    const fresh=branched.getOwner(opened.conversationId);
+    assert.ok(fresh,'cleanup failure must keep the conversation listed with a fresh owner');
+    assert.equal(fresh.sessionId,'native-branch-source');
+    await assert.rejects(()=>branched.resume(opened.conversationId),e=>e.code==='workspace_in_use');
+    cleanupConfirmed=true;
+    await branched.close(fresh);
+    assert.equal(branched.inUse(world),false);
+    assert.equal(branched.liveCount(),0);
+    const reopened=await branched.openProjectSession({workspace,sessionId:'native-branch-source',sessionLocator:locator,
+     sessionIdentity:{dev:st.dev,ino:st.ino,birthtimeMs:st.birthtimeMs},sessionName:'source'});
+    assert.equal(reopened.conversationId,opened.conversationId);
+    assert.ok(reopened.owner,'a failed branch cleanup must not wedge the workspace lease');
+   });
+   await check('unflushed branch proof lives in a side-car, keeping the manifest shape rollback-compatible',async()=>{
+    cleanupConfirmed=true;
+    const uuid='123e4567-e89b-42d3-a456-426614174000';
+    const data=path.join(world,'branch-data');
+    /* 直接登记一条带 side-car 的待落盘分支记录，验证三件事：
+     * 1. manifest 不含 unflushedBranch（旧版本白名单不破坏）
+     * 2. side-car 文件存在且形状受控
+     * 3. 重新构造 registry 时 side-car 恢复内存标记、刷新后随身份落盘清除 */
+    const opened=await branched.openProjectSession({workspace,sessionId:uuid,sessionLocator:null,sessionIdentity:null,
+     sessionName:'copy',readOnly:true,unflushedBranch:true});
+    const manifestText=fs.readFileSync(path.join(data,'conversations.json'),'utf8');
+    assert.equal(manifestText.includes('unflushedBranch'),false,'manifest must keep the rollback-compatible shape');
+    const sidecar=path.join(data,'branch-pending',opened.conversationId);
+    assert.equal(fs.existsSync(sidecar),true,'branch proof must be durable outside the manifest');
+    assert.equal(fs.lstatSync(sidecar).isSymbolicLink(),false);
+    const {createRuntimeRegistry:recreate}=await import('../server/runtime-registry.js');
+    const reloaded=recreate({dataDir:data,sharedAdmission:async()=>()=>true,
+     factory:async(_context,emit)=>({start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},getState:()=>({state:'ready'}),
+      request:async()=>({sessionId:uuid,sessionName:''}),sessionLocator:async()=>branchCopyFile,
+      dispose:async()=>{},cleanupConfirmed:()=>true})});
+    try {
+     const item=reloaded.snapshot().items.find(entry=>entry.conversationId===opened.conversationId);
+     assert.ok(item,'reloaded registry must list the side-car backed record');
+     const resumed=await reloaded.resume(opened.conversationId);await tick();
+     assert.equal(resumed.ok,true);
+     await tick();await tick();
+     const itemAfter=reloaded.snapshot().items.find(entry=>entry.conversationId===opened.conversationId);
+     assert.equal(itemAfter?.nativeSessionId,uuid);
+     assert.equal(fs.existsSync(sidecar),false,'identity landing must clear the side-car proof');
+     const manifestAfter=fs.readFileSync(path.join(data,'conversations.json'),'utf8');
+     assert.equal(manifestAfter.includes('unflushedBranch'),false);
+    } finally { await reloaded.dispose().catch(()=>{}); }
+   });
+  } finally { await branched.dispose().catch(()=>{}); }
+  const draftData=path.join(world,'draft-data'),draftChildren=[];
+  let rejectDraft=false,disconnectDraft=false,interruptDraft=false,connected=true,metadataDuringSend=null;
+  const draftOptions={dataDir:draftData,validateWorkspace:async()=>{},sharedAdmission:async()=>()=>true,
+   beforeCommand:()=>rejectDraft?'maintenance':null,
+   factory:async(context,emit)=>{
+    let disposed=false;
+    const child={context,emit,commands:[],start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},
+     request:async()=>({sessionId:context.sessionId||'native-'+context.owner.conversationId,sessionName:''}),
+     getState:()=>({state:'ready'}),sessionLocator:async()=>null,
+     async send(command,{beforeSend}={}){
+      if(disconnectDraft)throw Object.assign(Error('fixture preflight rejection'),{code:'tool_guard_unavailable'});
+      if(interruptDraft)connected=false;
+      beforeSend?.();
+      metadataDuringSend=JSON.parse(fs.readFileSync(path.join(draftData,'conversations.json'),'utf8'));
+      child.commands.push(command);
+     },dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};
+    draftChildren.push(child);return child;
+   }};
+  let drafts=createRuntimeRegistry(draftOptions);
+  try{
+   const args={workspace,requestId:require('node:crypto').randomUUID(),readOnly:true};
+   const fresh=await drafts.openProjectSession(args);
+   const disk=()=>JSON.parse(fs.readFileSync(path.join(draftData,'conversations.json'),'utf8')).items;
+   await check('a new unsent ordinary session is an in-memory draft, not permanent history',()=>{
+    assert.equal(fresh.item.provisional,true);
+    assert.equal(disk().some(item=>item.conversationId===fresh.conversationId),false);
+    assert.equal(drafts.snapshot().items.length,1);
+   });
+   await check('repeated draft registration is idempotent without merging independent drafts',async()=>{
+    const again=await drafts.openProjectSession(args);
+    const another=await drafts.openProjectSession({...args,requestId:require('node:crypto').randomUUID()});
+    assert.equal(again.conversationId,fresh.conversationId);
+    assert.notEqual(another.conversationId,fresh.conversationId);
+    assert.equal(drafts.snapshot().items.length,2);
+    assert.equal(disk().length,0);
+   });
+   await drafts.resume(fresh.conversationId);await tick();
+   const owner=drafts.getOwner(fresh.conversationId);
+   await check('startup native identity binding and read-only commands do not persist the draft',async()=>{
+    await drafts.read(owner,{type:'get_state'});
+    assert.ok(owner.sessionId);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,true);
+    assert.equal(disk().length,0);
+   });
+   await check('rejected and disconnected sends leave the unsent draft transient',async()=>{
+    rejectDraft=true;
+    await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'blocked'}),error=>error.code==='maintenance');
+    rejectDraft=false;disconnectDraft=true;
+    try{await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'not admitted'}),error=>error.code==='tool_guard_unavailable');}
+    finally{disconnectDraft=false;}
+    await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'  '}),error=>error.code==='empty_message');
+    assert.equal(disk().length,0);
+    assert.equal(draftChildren[0].commands.length,0);
+   });
+   await check('a connection lost during adapter admission cannot promote or send the draft',async()=>{
+    interruptDraft=true;
+    try{await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'lost connection'},
+     {requestConnected:()=>connected}),error=>error.code==='cancelled');}
+    finally{interruptDraft=false;connected=true;}
+    assert.equal(disk().length,0);
+    assert.equal(draftChildren[0].commands.length,0);
+   });
+   await check('metadata write failure restores provisional state and prevents transport',async()=>{
+    const manifest=path.join(draftData,'conversations.json'),backup=manifest+'.fixture-backup';
+    fs.renameSync(manifest,backup);fs.mkdirSync(manifest);
+    try{await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'must not send without durable identity'}),error=>error.code==='metadata_write_failed');}
+    finally{fs.rmdirSync(manifest);fs.renameSync(backup,manifest);}
+    assert.equal(disk().length,0);
+    assert.equal(draftChildren[0].commands.length,0);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,true);
+   });
+   await check('the local capture command does not turn the draft into conversation history',async()=>{
+    await drafts.command(owner,{type:'prompt',message:'/gui-capture disable'});
+    assert.equal(disk().length,0);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,true);
+   });
+   await check('first admitted content is persisted before transport and remains after a model failure',async()=>{
+    await drafts.command(owner,{type:'prompt',id:'first-draft-send',message:'first real content'});
+    assert.equal(metadataDuringSend.items.some(item=>item.conversationId===fresh.conversationId),true);
+    assert.equal(disk().length,1);
+    assert.equal(Object.hasOwn(disk()[0],'provisional'),false,'manifest shape must stay rollback-compatible');
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,false);
+    draftChildren[0].emit({type:'response',command:'prompt',id:'first-draft-send',success:false});
+    assert.equal(disk().length,1,'a sent but failed attempt must retain its identity');
+   });
+   const legacy=await drafts.openProjectSession({workspace,sessionId:'legacy-native-without-file',readOnly:true});
+   await check('existing native identities with unavailable history stay durable instead of being guessed empty',()=>{
+    assert.equal(legacy.item.provisional,false);
+    assert.equal(disk().some(item=>item.conversationId===legacy.conversationId),true);
+   });
+   await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+   await check('backend restart restores sent history and drops only newly-created unsent drafts',()=>{
+    const items=drafts.snapshot().items;
+    assert.equal(items.length,2);
+    assert.equal(items.some(item=>item.conversationId===fresh.conversationId),true);
+    assert.equal(items.some(item=>item.conversationId===legacy.conversationId),true);
+    assert.equal(items.every(item=>item.provisional===false),true);
+   });
+  }finally{await drafts.dispose();}
   console.log(`Ordinary session runtime: ${passed}/${passed}`);
  }finally{await registry.dispose();fs.rmSync(world,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

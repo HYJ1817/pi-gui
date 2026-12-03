@@ -220,16 +220,8 @@ button.pj-sess-primary { cursor: pointer; }
 .project-sidebar:has(.rail-nav > .nav-item[aria-current="page"]) .pj-sess.on:hover { color: var(--ds-text-sidebar); background: var(--ds-bg-sidebar-hover); }
 .project-sidebar .pj-sess:has(> button.pj-sess-primary:active) { background: var(--ds-bg-sidebar-active); }
 .project-sidebar .pj-sess-time { display: none; }
-.project-sidebar .pj-sess[data-activity="running"] .pj-sess-dot,
-.project-sidebar .pj-runtime-dot.running,
-.project-sidebar .pj-runtime-dot.stopping { border: 0; background: var(--ds-warning); opacity: 1; }
-.project-sidebar .pj-runtime-dot.ready { border: 0; background: transparent; }
+.project-sidebar .pj-sess[data-activity="running"] .pj-sess-dot { border: 0; background: var(--ds-warning); opacity: 1; }
 .project-sidebar .pj-sess[data-activity="running"] .pj-sess-time { display: inline; color: var(--ds-text-sidebar-metadata); font-size: var(--text-xs); }
-.project-sidebar .pj-runtime-status { font-size: var(--text-xs); color: var(--ds-text-sidebar-metadata); }
-.project-sidebar .pj-runtime-status.outcome-completed { color: var(--ds-text-sidebar-muted); }
-.project-sidebar .pj-runtime-status.outcome-failed { color: var(--ds-text-danger); }
-.project-sidebar .pj-runtime-status.outcome-interrupted { color: var(--ds-text-warning); }
-.project-sidebar .pj-runtime-status.outcome-unknown { color: var(--ds-text-sidebar-metadata); }
 .pj-sess-more { display: block; width: 100%; border: 0; background: transparent; text-align: left; font: inherit; }
 .pj-sess-retry { display: inline-block; width: auto; margin: 2px 7px 4px; color: var(--ds-text-sidebar); text-decoration: underline; text-underline-offset: 2px; }
 .pj-sr-head,.pj-sr-hit { width: 100%; border: 0; background: transparent; color: inherit; text-align: left; font: inherit; cursor: pointer; }

@@ -31,7 +31,7 @@ import path from 'node:path';
 import { isSafeSessionId } from '../lib/session-id.js';
 import { json, readBody } from './http-utils.js';
 import { piState, sessionMessageBody } from './pi-compat.js';
-import { parseLatestNativeName } from './session-title-context.js';
+import { extractSessionTitleText, parseLatestNativeName } from './session-title-context.js';
 
 const MAX_READ_BYTES = 4 * 1024 * 1024;
 /* 头部读满 4MB 仍被截断时，从文件尾部再读一段确认「最后一次改名」。
@@ -134,7 +134,7 @@ function compareCreation(a, b) {
 export function createSessions({
   runtime, rpc = null, env = process.env, homeDir = null, dataDir = null, compat = null,
   extraSessionRoots = [], getProjects = () => [], readHistory = null,
-  switchBlocked = () => false, mutationBlocked = () => false, titles = null,
+  switchBlocked = () => false, mutationBlocked = () => false, runtimeMutationBlocked = () => false, titles = null,
 } = {}) {
   const HOME = homeDir || env.HOME || os.homedir();
   const configuredAgentDir = env.PI_CODING_AGENT_DIR;
@@ -234,7 +234,7 @@ export function createSessions({
       const body = sessionMessageBody(e);
       // 标题退路取**第一条用户消息** —— 那是人一眼能认出「这是哪次对话」的东西
       if (!firstUserText && body && body.role === 'user') {
-        firstUserText = textOf(body.content).replace(/\s+/g, ' ').slice(0, MAX_TITLE);
+        firstUserText = extractSessionTitleText(body.content).replace(/\s+/g, ' ').slice(0, MAX_TITLE);
       }
     }
 
@@ -389,11 +389,17 @@ export function createSessions({
    * @returns {{ok:boolean, hasProject:boolean, sessions:Array, currentId:string|null, diagnostics:Array}}
    *   **不回绝对路径**（见下面的说明）。
    */
+  function registeredSessionProject(project) {
+    if (typeof project !== 'string' || !project.trim()) return null;
+    const key = normCwd(project);
+    return getProjects().find(item => typeof item.path === 'string' && normCwd(item.path) === key)?.path || null;
+  }
   async function list(project = null) {
-    if (project !== null && (typeof project !== 'string' || !project.trim() || !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project)))) {
+    const registered = project === null ? null : registeredSessionProject(project);
+    if (project !== null && !registered) {
       return { ok: false, error: '项目不在已添加的列表中', hasProject: false, sessions: [] };
     }
-    const target = project === null ? runtime.getCurrentCwd() : project;
+    const target = project === null ? runtime.getCurrentCwd() : registered;
     const { cwd, items, skipped } = ownedSessions(target);
     const diagnostics = [];
     if (!cwd) return { ok: true, hasProject: false, sessions: [], currentId: null, diagnostics };
@@ -559,11 +565,10 @@ export function createSessions({
    *
    * @returns {Map<string, object>} id → summarize() 结果（找不到的 id 不在 Map 里）
    */
-  function resolveManyByUuid(uuids) {
+  function resolveManyByUuid(uuids, cwd = runtime.getCurrentCwd()) {
     const want = new Set((Array.isArray(uuids) ? uuids : []).filter((u) => isSafeSessionId(u)));
     const out = new Map();
     if (!want.size) return out;
-    const cwd = runtime.getCurrentCwd();
     if (!cwd) return out;
     for (const root of [ROOT, ...EXTRA_ROOTS]) {
       for (const f of filesInRoot(root)) {
@@ -586,9 +591,9 @@ export function createSessions({
   }
 
   /** 按 pi 的会话 id 找会话（单条 = 批量版的封装，保证两者判据永远一致）。 */
-  function resolveByUuid(uuid) {
+  function resolveByUuid(uuid, cwd = runtime.getCurrentCwd()) {
     if (!isSafeSessionId(uuid)) return null; // 前端传进来的，先挡住路径类输入
-    return resolveManyByUuid([uuid]).get(uuid) || null;
+    return resolveManyByUuid([uuid], cwd).get(uuid) || null;
   }
 
   /* ---------- 归档 / 删除（Pi GUI 自己的状态，不碰 pi） ---------- */
@@ -636,21 +641,94 @@ export function createSessions({
     return st.ok ? sessionId(st.sessionFile) : null;
   }
 
+  function runtimeMutationFailure(target) {
+    return target.sessionId && runtimeMutationBlocked(target.sessionId)
+      ? { ok: false, code: 'session_running', error: '此会话仍在运行或正在启动，请先关闭会话。' } : null;
+  }
+
+  /* Project mutations do not inherit Classic's cwd/owner. The registered
+   * project authorizes lookup, never a renderer-supplied native file path.
+   * Keep the witness local to this operation, including in-place file changes. */
+  function mutationIdentity(location, directory = false) {
+    try {
+      const stat = directory ? fs.statSync(location) : fs.lstatSync(location);
+      if (directory ? !stat.isDirectory() : !stat.isFile()) return null;
+      const real = fs.realpathSync.native ? fs.realpathSync.native(location) : fs.realpathSync(location);
+      return [normCwd(real), stat.dev, stat.ino, stat.birthtimeMs,
+        ...(directory ? [] : [stat.size, stat.mtimeMs, stat.ctimeMs])];
+    } catch { return null; }
+  }
+  const mutationUnavailable = (code = 'session_unavailable') => ({ ok: false, code, error: '项目或会话已变化，请刷新后重试。' });
+  function projectMutationTarget(id, project, expectedSessionId) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !isSafeSessionId(expectedSessionId)) return mutationUnavailable('invalid_request');
+    const registered = registeredSessionProject(project);
+    if (!registered) return mutationUnavailable('unknown_project');
+    const workspace = mutationIdentity(registered, true);
+    if (!workspace) return mutationUnavailable('stale_workspace');
+    const target = resolveId(id, registered);
+    if (!target || !isSafeSessionId(target.sessionId) || target.sessionId !== expectedSessionId
+      || readFlags().deleted.some(item => item.sessionId === flagKey(target))) return mutationUnavailable();
+    const native = mutationIdentity(target.file), bucket = mutationIdentity(path.dirname(target.file), true);
+    if (!native || !bucket) return mutationUnavailable();
+    return { ok: true, target, project: registered, workspace, native, bucket };
+  }
+  function projectMutationFailure(target) {
+    if (mutationBlocked(target.sessionId)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
+    return runtimeMutationFailure(target);
+  }
+  function classicMutationWitness() {
+    return [runtime.getCurrentCwd(), runtime.getWorkspaceGeneration?.(),
+      rpc?.providerSessionEpoch?.(), rpc?.getState?.().bridgeRun];
+  }
+  async function mutateProject(id, project, expectedSessionId, action) {
+    const captured = projectMutationTarget(id, project, expectedSessionId);
+    if (!captured.ok) return captured;
+    if (!rpc || typeof rpc.request !== 'function') return mutationUnavailable('rpc_unavailable');
+    const blocked = projectMutationFailure(captured.target);
+    if (blocked) return blocked;
+    const classic = classicMutationWitness();
+    if (rpc?.providerSessionChanging?.()) return mutationUnavailable('session_in_use');
+    let current;
+    try { current = await currentSessionId(); }
+    catch { return mutationUnavailable(); }
+    const fresh = projectMutationTarget(id, captured.project, expectedSessionId);
+    if (!fresh.ok) return fresh;
+    if (JSON.stringify(fresh.workspace) !== JSON.stringify(captured.workspace)) return mutationUnavailable('stale_workspace');
+    if (fresh.target.sessionId !== captured.target.sessionId
+      || ['native', 'bucket'].some(key => JSON.stringify(fresh[key]) !== JSON.stringify(captured[key]))) return mutationUnavailable();
+    if (JSON.stringify(classicMutationWitness()) !== JSON.stringify(classic)
+      || rpc?.providerSessionChanging?.() || !current && rpc?.getState?.().piRunning) return mutationUnavailable('session_in_use');
+    const live = projectMutationFailure(fresh.target);
+    if (live) return live;
+    if (current === id) return { ok: false, code: 'session_in_use', error: '当前会话正在使用，请先切换到其它会话再归档或删除。' };
+    // No await after the final authority/writer checks: the synchronous mutation
+    // completes before a new registry admission or edit transaction can begin.
+    return action(fresh.target);
+  }
+
   /**
    * 归档 / 取消归档。
    * 归档只影响**我们的列表**：文件原地不动，pi 也照旧看得见它。
    * 这样「归档」是可逆的纯组织动作，不会让 pi 的 --continue 行为变得不可预测。
    */
-  async function setArchived(id, archived) {
+  async function setArchived(id, archived, project = null, expectedSessionId = null) {
+    if (project !== null) return mutateProject(id, project, expectedSessionId, target => archiveTarget(id, archived, target, true));
     const target = resolveId(id);
     if (!target) return { ok: false, error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
     if (mutationBlocked(target.sessionId)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
     if (archived) {
+      const blocked = runtimeMutationFailure(target);
+      if (blocked) return blocked;
       const cur = await currentSessionId();
+      const live = runtimeMutationFailure(target);
+      if (live) return live;
       if (cur && cur === sessionId(target.file)) {
         return { ok: false, error: '不能归档正在进行的会话 —— 先切到别的会话再归档' };
       }
     }
+    return archiveTarget(id, archived, target);
+  }
+  function archiveTarget(id, archived, target, projectScoped = false) {
     const key = flagKey(target);
     const flags = readFlags();
     const set = new Set(flags.archived);
@@ -660,7 +738,8 @@ export function createSessions({
     try {
       writeFlags(flags);
     } catch (err) {
-      return { ok: false, error: '写不进归档记录：' + String(err.message || err) };
+      return projectScoped ? { ok: false, code: 'archive_write_failed', error: '写不进归档记录，请稍后重试。' }
+        : { ok: false, error: '写不进归档记录：' + String(err.message || err) };
     }
     return { ok: true, id, archived: Boolean(archived), title: target.title };
   }
@@ -674,15 +753,22 @@ export function createSessions({
    *
    * 当前会话拒绝删除：pi 正开着那个文件往里追加，删掉它等于把正在写的会话弄坏。
    */
-  async function remove(id) {
+  async function remove(id, project = null, expectedSessionId = null) {
+    if (project !== null) return mutateProject(id, project, expectedSessionId, target => removeTarget(id, target, true));
     const target = resolveId(id);
     if (!target) return { ok: false, error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
     if (mutationBlocked(target.sessionId)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
+    const blocked = runtimeMutationFailure(target);
+    if (blocked) return blocked;
     const cur = await currentSessionId();
+    const live = runtimeMutationFailure(target);
+    if (live) return live;
     if (cur && cur === sessionId(target.file)) {
       return { ok: false, error: '不能删除正在进行的会话 —— 先切到别的会话再删' };
     }
-
+    return removeTarget(id, target);
+  }
+  function removeTarget(id, target, projectScoped = false) {
     const key = flagKey(target);
     const name = `${key}.jsonl`;
     const dest = path.join(TRASH, name);
@@ -700,7 +786,8 @@ export function createSessions({
         }
       }
     } catch (err) {
-      return { ok: false, error: '删除失败：' + String(err.message || err) };
+      return projectScoped ? { ok: false, code: 'delete_failed', error: '删除失败，请稍后重试。' }
+        : { ok: false, error: '删除失败：' + String(err.message || err) };
     }
 
     /* 会话文件已经进了回收站，Pi GUI 自己的标题元数据也一并清掉，
@@ -815,6 +902,21 @@ export function createSessions({
 
   async function handle(req, res, url) {
     const p = url.pathname;
+    if (p === '/api/sessions/project-archive' || p === '/api/sessions/project-delete') {
+      if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
+      let body;
+      try { body = JSON.parse(await readBody(req)); }
+      catch { return json(res, 400, mutationUnavailable('invalid_request')); }
+      const archive = p === '/api/sessions/project-archive';
+      const keys = archive ? ['id', 'project', 'sessionId', 'archived'] : ['id', 'project', 'sessionId'];
+      if (!body || typeof body !== 'object' || Array.isArray(body)
+        || Object.keys(body).some(key => !keys.includes(key))
+        || typeof body.project !== 'string' || !body.project.trim()
+        || typeof body.id !== 'string' || !/^[a-f0-9]{16}$/.test(body.id)
+        || !isSafeSessionId(body.sessionId) || archive && typeof body.archived !== 'boolean') return json(res, 400, mutationUnavailable('invalid_request'));
+      return json(res, 200, archive ? await setArchived(body.id, body.archived, body.project, body.sessionId)
+        : await remove(body.id, body.project, body.sessionId));
+    }
     if (p === '/api/sessions/history') {
       if (req.method !== 'GET') return json(res, 405, { ok: false, code: 'invalid_request' });
       const result = await history(url.searchParams.get('id'), url.searchParams.get('project'));
@@ -891,7 +993,7 @@ export function createSessions({
      * 是唯一的依赖方向，`tests/modules.cjs` 有 DFS 找环守卫）。
      * 归属判定只有 ownedSessions 一处，搜索不许自己再实现一遍：
      * 两份判定迟早会漂，漂掉的那份就是跨项目读取的口子。 */
-    forSearch: { ownedSessions, readCapped, normCwd, maxReadBytes: MAX_READ_BYTES },
+    forSearch: { ownedSessions, registeredSessionProject, readCapped, normCwd, maxReadBytes: MAX_READ_BYTES },
     root: ROOT,
     extraRoots: EXTRA_ROOTS.slice(),
     agentDir: AGENT_DIR,

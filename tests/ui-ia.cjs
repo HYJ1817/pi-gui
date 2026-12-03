@@ -12,7 +12,8 @@ const tick = () => new Promise(r => setTimeout(r, 40));
   const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { url: 'http://localhost:7788', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window, d = w.document, $ = id => d.getElementById(id);
   const activateTool = id => {
-    const existing = d.querySelector(`.work-surface-tab[data-surface="${id}"] .work-surface-tab-select`);
+    const surface = id === 'browser' && w.gitConversationScope?.() ? 'runtime-browser' : id;
+    const existing = d.querySelector(`.work-surface-tab[data-surface="${surface}"] .work-surface-tab-select`);
     if (existing) { if ($('rightPane').hidden) $('btnWorkPanel').click(); existing.click(); return; }
     if ($('rightPane').hidden) $('btnWorkPanel').click(); else $('workPanelNew').click();
     const row = d.querySelector(`.work-panel-launcher-row[data-tool="${id}"]`);
@@ -39,9 +40,26 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     } };
   };
   let nativeCloses = 0;
+  const nativeBrowserCalls = [], openedBrowsers = new Set();
   w.piGuiDesktop = { browser: { open: async () => ({ ok: true }), close: () => nativeCloses++,
     back() {}, forward() {}, stop() {}, reload() {}, openExternal() {}, setBounds() {}, setOccluded() {},
-    onState: () => () => {}, onNotice: () => () => {} } };
+    onState: () => () => {}, onNotice: () => () => {} },
+    // Match electron/preload.cjs: ordinary sessions use the full scoped bridge,
+    // while the Classic bridge above remains available to the initial shell.
+    runtimeBrowser: {
+      status: async scope => ({ ok: true, opened: openedBrowsers.has(scope.conversationId),
+        browserState: { url: 'http://localhost/' + scope.conversationId }, available: false }),
+      open: async scope => { nativeBrowserCalls.push({ action: 'open', scope: { ...scope } }); openedBrowsers.add(scope.conversationId); return { ok: true }; },
+      command: async (scope, action) => {
+        nativeBrowserCalls.push({ action, scope: { ...scope } });
+        if (action === 'close') { nativeCloses++; openedBrowsers.delete(scope.conversationId); }
+        return { ok: true };
+      },
+      navigate: async () => ({ ok: true }), enable: async () => ({ ok: true }), bounds: async () => ({ ok: true }),
+      occluded: async (scope, value) => { nativeBrowserCalls.push({ action: 'occluded', scope: { ...scope }, value }); return { ok: true }; },
+      onOpen: () => () => {}, onState: () => () => {}, onAgentState: () => () => {},
+    },
+  };
   w.eval(bundle(path.join(pub, 'app.js')).code); await tick();
   w.S.hasProject = true; w.S.bridgeState = 'ready'; w.S.restoring = false; w.applyProjectState();
   await check('work tools are absent from legacy navigation and exposed through the shared panel trigger', () => {
@@ -348,44 +366,86 @@ const tick = () => new Promise(r => setTimeout(r, 40));
   });
   await check('Settings return restores Runtime scope and draft through the composition owner', async () => {
     const owner = { backendInstance: 'fixture', projectId: 'p', repoId: 'repo', workspaceId: 'ws', workspaceEpoch: 'one', conversationId: 'A', runtimeId: 'rt', runtimeGeneration: 'one', sessionId: 'native-A' };
-    w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: 'A', createdAt: '2026-01-01T00:00:00.000Z', nativeSessionId: 'native-A', owner, workspace: { projectId: 'p', workspaceId: 'ws', workspaceEpoch: 'one', cwd: 'C:\\fixture' }, lifecycle: 'ready', activity: 'idle' }] });
+    w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: 'A', kind: 'project', createdAt: '2026-01-01T00:00:00.000Z', nativeSessionId: 'native-A', hasHistory: false, owner, workspace: { projectId: 'p', repoId: 'repo', workspaceId: 'ws', workspaceEpoch: 'one', cwd: 'C:\\fixture' }, lifecycle: 'ready', activity: 'idle' }] });
     await w.focusRuntimeById('A'); await tick();
     const input = d.querySelector('#runtimeView textarea[aria-label="给当前会话的任务"]');
     input.value = 'Runtime draft'; input.dispatchEvent(new w.Event('input', { bubbles: true }));
     const fetchBefore = w.fetch; const actions = [];
-    w.fetch = (url, options) => { if (options?.body) actions.push(JSON.parse(options.body)); return fetchBefore(url, options); };
-    $('navGlobalMore').click(); assert.equal(w.gitConversationScope(), null);
-    $('settingsReturn').click(); await tick();
-    assert.equal($('workspace').dataset.workspaceView, 'runtime');
-    assert.equal(w.gitConversationScope(), 'A');
-    assert.ok(actions.some(action => action.action === 'blur' && action.owner.sessionId === 'native-A'));
-    assert.ok(actions.some(action => action.action === 'focus' && action.owner.sessionId === 'native-A'));
-    assert.equal(input.value, 'Runtime draft'); assert.equal(d.activeElement, input);
-    w.fetch = fetchBefore; $('navHome').click();
+    try {
+      w.fetch = (url, options) => { if (String(url) === '/api/runtime-sessions' && options?.body) actions.push(JSON.parse(options.body)); return fetchBefore(url, options); };
+      /* 归属作用域在覆盖页存活（会话作用域契约），但资源焦点随离开 runtime
+       * 视图解除 —— blur/focus 仍各发生一次。 */
+      $('navGlobalMore').click(); assert.equal(w.gitConversationScope(), 'A');
+      // Resource focus is serial and may coalesce rapid navigation. Let this
+      // actual departure settle before testing the separate return intent.
+      await tick();
+      $('settingsReturn').click(); await tick();
+      assert.equal($('workspace').dataset.workspaceView, 'runtime');
+      assert.equal(w.gitConversationScope(), 'A');
+      assert.deepEqual(actions.filter(action => ['blur', 'focus'].includes(action.action)).map(action => action.action), ['blur', 'focus']);
+      assert.deepEqual(actions.find(action => action.action === 'blur').owner, owner);
+      assert.deepEqual(actions.find(action => action.action === 'focus').owner, owner);
+      assert.equal(d.querySelector('#runtimeView textarea[aria-label="给当前会话的任务"]'), input);
+      assert.equal(input.value, 'Runtime draft'); assert.equal(d.activeElement, input);
+    } finally { w.fetch = fetchBefore; $('navHome').click(); }
   });
-  await check('Rejected Runtime focus keeps Settings visible and offers retry', async () => {
-    await w.focusRuntimeById('A'); $('navGlobalMore').click();
+  await check('Rejected resource focus preserves the selected Runtime and retries on a new intent', async () => {
+    await w.focusRuntimeById('A'); await tick();
+    const input = d.querySelector('#runtimeView textarea[aria-label="给当前会话的任务"]');
+    const owner = { ...w.runtimeStore.get('A').owner }, focuses = [];
+    $('navGlobalMore').click(); await tick();
     const fetchBefore = w.fetch;
     try {
-      w.fetch = (url, options) => options?.body && JSON.parse(options.body).action === 'focus'
-        ? Promise.resolve({ ok: true, json: async () => ({ ok: false }) }) : fetchBefore(url, options);
+      w.fetch = (url, options) => {
+        const action = String(url) === '/api/runtime-sessions' && options?.body ? JSON.parse(options.body) : null;
+        if (action?.action !== 'focus') return fetchBefore(url, options);
+        focuses.push(action);
+        return Promise.resolve({ ok: true, json: async () => focuses.length === 1
+          ? { ok: false, code: 'fixture_focus_rejected' } : { ok: true } });
+      };
+      $('settingsReturn').click();
+      assert.equal($('workspace').dataset.workspaceView, 'runtime', 'selection does not wait for resource focus');
+      assert.equal(w.gitConversationScope(), 'A');
+      await tick();
+      assert.equal(focuses.length, 1, 'the rejected focus must actually run');
+      assert.deepEqual(focuses[0].owner, owner);
+      assert.equal(d.querySelector('.settings-return-status').hidden, true);
+      assert.equal(d.querySelector('#runtimeView textarea[aria-label="给当前会话的任务"]'), input);
+      assert.equal(input.value, 'Runtime draft'); assert.equal(d.activeElement, input);
+      $('navGlobalMore').click(); await tick();
       $('settingsReturn').click(); await tick();
-      assert.equal($('workspace').dataset.workspaceView, 'settings');
-      assert.equal(d.querySelector('.settings-return-status').hidden, false);
-      assert.equal(w.gitConversationScope(), null);
+      assert.equal(focuses.length, 2, 'a new return intent retries resource focus');
+      assert.deepEqual(focuses[1].owner, owner);
+      assert.equal($('workspace').dataset.workspaceView, 'runtime');
+      assert.equal(w.gitConversationScope(), 'A');
+      assert.equal(d.querySelector('.settings-return-status').hidden, true);
+      assert.equal(input.value, 'Runtime draft'); assert.equal(d.activeElement, input);
     } finally { w.fetch = fetchBefore; $('navHome').click(); }
   });
-  await check('Late Runtime return cannot replace a newer navigation intent', async () => {
-    await w.focusRuntimeById('A'); $('navGlobalMore').click();
-    const fetchBefore = w.fetch; let release;
+  await check('Late Runtime resource focus cannot replace a newer navigation intent', async () => {
+    await w.focusRuntimeById('A'); await tick();
+    $('navGlobalMore').click(); await tick();
+    const fetchBefore = w.fetch; const actions = []; let release;
     try {
-      w.fetch = (url, options) => options?.body && JSON.parse(options.body).action === 'focus'
-        ? new Promise(resolve => { release = () => resolve({ ok: true, json: async () => ({ ok: true }) }); }) : fetchBefore(url, options);
-      $('settingsReturn').click(); $('navPlanner').click();
+      w.fetch = (url, options) => {
+        const action = String(url) === '/api/runtime-sessions' && options?.body ? JSON.parse(options.body) : null;
+        if (action) actions.push(action);
+        return action?.action === 'focus'
+          ? new Promise(resolve => { release = () => resolve({ ok: true, json: async () => ({ ok: true }) }); }) : fetchBefore(url, options);
+      };
+      $('settingsReturn').click(); await tick();
+      assert.equal(typeof release, 'function', 'the delayed focus must be in flight');
+      assert.equal($('workspace').dataset.workspaceView, 'runtime'); assert.equal(w.gitConversationScope(), 'A');
+      $('navPlanner').click();
+      /* planner 是该会话的覆盖页：切换表面只换视图，不解除归属作用域。 */
+      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), 'A');
       release(); await tick();
-      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), null);
+      /* 迟到聚焦完成时视图与 scope 都仍是 planner 的状态：planner 作为覆盖页
+       * 保留归属作用域，迟到的 focus 不得把它拉回 runtime。 */
+      assert.equal($('workspace').dataset.workspaceView, 'planner'); assert.equal(w.gitConversationScope(), 'A');
       assert.equal(d.querySelector('.settings-return-status').hidden, true);
-    } finally { w.fetch = fetchBefore; $('navHome').click(); }
+      assert.deepEqual(actions.filter(action => ['focus', 'blur'].includes(action.action)).map(action => [action.action, action.owner.sessionId]), [['focus', 'native-A'], ['blur', 'native-A']]);
+    } finally { release?.(); w.fetch = fetchBefore; $('navHome').click(); }
   });
   for (const method of ['click', 'Enter']) await check('Inline command settings hands off menu and focus via ' + method, async () => {
     $('input').focus();
@@ -397,15 +457,29 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });
   await check('Changes preserves mounted conversation, scroll and draft', async () => {
-    $('input').value = 'draft'; $('stream').scrollTop = 71;
+    await w.focusRuntimeById('A'); await tick();
+    const conversation = d.querySelector('#runtimeView .runtime-conversation');
+    const input = conversation.querySelector('textarea[aria-label="给当前会话的任务"]');
+    const output = conversation.querySelector('.rtc-output'), composer = conversation.querySelector('.rtc-composer');
+    Object.defineProperty(output, 'scrollHeight', { value: 1200, configurable: true });
+    Object.defineProperty(output, 'clientHeight', { value: 400, configurable: true });
+    input.value = 'draft'; input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    output.scrollTop = 71; output.dispatchEvent(new w.Event('scroll'));
     activateTool('changes'); await tick();
-    assert.equal($('workspace').dataset.workspaceView, 'chat');
-    assert.equal($('chatView').hidden, false); assert.equal($('chatComposer').hidden, false);
+    assert.equal($('workspace').dataset.workspaceView, 'runtime');
+    assert.equal(w.gitConversationScope(), 'A');
+    assert.equal($('runtimeView').hidden, false); assert.equal(composer.hidden, false);
+    assert.equal(d.querySelector('#runtimeView .runtime-conversation'), conversation);
+    assert.equal(conversation.dataset.conversationId, 'A');
+    assert.equal(conversation.querySelector('.rtc-output'), output);
+    assert.equal(conversation.querySelector('textarea[aria-label="给当前会话的任务"]'), input);
     assert.equal($('rightPane').hidden, false); assert.equal($('rightPane').dataset.surface, 'changes');
-    assert.equal($('input').value, 'draft'); assert.equal($('stream').scrollTop, 71);
+    assert.equal(input.value, 'draft'); assert.equal(output.scrollTop, 71);
+    assert.equal(w.runtimeStore.get('A').draft, 'draft');
     assert.equal(d.querySelectorAll('#rightPane .chg-row').length, 1);
     d.querySelector('#rightPane .chg-main').click(); await tick();
     assert.equal(d.querySelector('#rightPane .chg-diff').hidden, false);
+    assert.equal(input.value, 'draft'); assert.equal(output.scrollTop, 71);
   });
   await check('closing the last Changes tab keeps the pane on the tabless Launcher and moves focus into it', async () => {
     const close = d.querySelector('.work-surface-tab[data-surface="changes"] .work-surface-tab-close');
@@ -419,17 +493,25 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     assert.equal(d.activeElement, launcher.querySelector('button:not([hidden]):not(:disabled)'), 'focus lands on the surviving Launcher');
   });
   await check('Browser and Changes remain live as independent tabs; explicit Browser close releases native view', async () => {
+    const { repoId, ...scope } = w.runtimeStore.get('A').owner;
+    assert.equal(w.gitConversationScope(), 'A');
     activateTool('browser'); await tick(); assert.ok(d.querySelector('#browserViewport'));
-    const closesBefore = nativeCloses;
+    assert.deepEqual(nativeBrowserCalls.find(call => call.action === 'open').scope, scope);
+    assert.equal(openedBrowsers.has('A'), true);
+    const viewport = d.querySelector('#browserViewport'), closesBefore = nativeCloses;
     activateTool('changes'); await tick();
-    const browserTab = d.querySelector('.work-surface-tab[data-surface="browser"]');
-    assert.ok(browserTab); assert.ok(d.querySelector('#browserViewport'), 'switching tabs must retain Browser DOM');
-    assert.equal(d.querySelector('#browserViewport').closest('[role="tabpanel"]').hidden, true);
+    const browserTab = d.querySelector('.work-surface-tab[data-surface="runtime-browser"]');
+    assert.ok(browserTab); assert.equal(d.querySelector('#browserViewport'), viewport, 'switching tabs must retain Browser DOM');
+    assert.equal(viewport.closest('[role="tabpanel"]').hidden, true);
     assert.equal(nativeCloses, closesBefore, 'background tab switch is not explicit close');
+    assert.equal(openedBrowsers.has('A'), true);
+    assert.ok(nativeBrowserCalls.some(call => call.action === 'occluded' && call.scope.conversationId === 'A' && call.value === true));
     browserTab.querySelector('.work-surface-tab-select').click();
-    assert.equal(d.querySelector('#browserViewport').closest('[role="tabpanel"]').hidden, false);
+    assert.equal(viewport.closest('[role="tabpanel"]').hidden, false);
     browserTab.querySelector('.work-surface-tab-close').click(); await tick();
-    assert.equal(d.querySelector('#browserViewport'), null); assert.ok(nativeCloses > closesBefore);
+    assert.equal(d.querySelector('#browserViewport'), null); assert.equal(nativeCloses, closesBefore + 1);
+    assert.deepEqual(nativeBrowserCalls.find(call => call.action === 'close').scope, scope);
+    assert.equal(openedBrowsers.has('A'), false);
     assert.ok(d.querySelector('.work-surface-tab[data-surface="changes"] .work-surface-tab-select[aria-selected="true"]'));
   });
   await check('Changes remains mounted and refreshes while Browser is selected', async () => {
@@ -437,9 +519,17 @@ const tick = () => new Promise(r => setTimeout(r, 40));
     const changesTab = d.querySelector('.work-surface-tab[data-surface="changes"] .work-surface-tab-select');
     const changesHost = d.getElementById(changesTab?.getAttribute('aria-controls'));
     assert.ok(changesHost?.hidden); assert.equal(changesHost.querySelectorAll('.chg-row').length, 1);
-    await w.refreshGitNow();
-    assert.equal(changesHost.querySelectorAll('.chg-row').length, 1);
-    assert.ok(d.querySelector('#browserViewport'));
+    const fetchBefore = w.fetch, requests = [];
+    try {
+      w.fetch = (url, options) => { if (String(url) === '/api/git/status') requests.push(options?.headers?.['X-Pi-Gui-Conversation']); return fetchBefore(url, options); };
+      await w.refreshGitNow();
+      assert.deepEqual(requests, ['A'], 'background Changes refresh retains its conversation scope');
+      assert.equal(d.getElementById(changesTab.getAttribute('aria-controls')), changesHost);
+      assert.equal(changesHost.hidden, true);
+      assert.equal(changesHost.querySelectorAll('.chg-row').length, 1);
+      assert.ok(d.querySelector('#browserViewport'));
+      assert.ok(d.querySelector('.work-surface-tab[data-surface="runtime-browser"] .work-surface-tab-select[aria-selected="true"]'));
+    } finally { w.fetch = fetchBefore; }
   });
   await check('Every project row has its own New action', async () => {
     await w.loadProjects();

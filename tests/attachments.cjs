@@ -6,6 +6,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
+const { createHash } = require('node:crypto');
+const { crc32 } = require('../lib/zip.cjs');
 const { JSDOM } = require('jsdom');
 const { bundle } = require('./esm-bundle.cjs');
 const { documentFiles, audioFiles, archiveFiles, tinyPng, tinyBmp, TINY_PNG_BASE64 } = require('./fixtures/attachment-files.cjs');
@@ -15,6 +17,20 @@ async function check(name, run) {
   catch (error) { failed++; console.error('FAIL ' + name + ': ' + error.stack); }
 }
 const tick = async () => { for (let i = 0; i < 10; i++) await new Promise(resolve => setImmediate(resolve)); };
+
+function largePng() {
+  // Add a valid private ancillary chunk before IEND. This grows a valid PNG
+  // without allocating a large decoded image in this HTTP-only regression.
+  const original = tinyPng();
+  const payloadSize = 9 * 1024 * 1024;
+  const ancillary = Buffer.alloc(payloadSize + 12);
+  ancillary.writeUInt32BE(payloadSize);
+  ancillary.write('piGu', 4, 'ascii');
+  ancillary.writeUInt32BE(crc32(ancillary.subarray(4, -4)), ancillary.length - 4);
+  return Buffer.concat([original.subarray(0, -12), ancillary, original.subarray(-12)]);
+}
+
+const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function main() {
   const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), { url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true });
@@ -374,6 +390,39 @@ async function main() {
         assert.equal(requests, 0); assert.equal(created.length, urls);
       } finally { w.fetch = fetch; }
     });
+    await check('explicit draft message and ImageContent assembly never borrow Classic or another draft', async () => {
+      const classic = { id: 'classic-only', name: 'classic.png', mimeType: 'image/png', kind: 'image', dataUrl: 'data:image/png;base64,' + TINY_PNG_BASE64 };
+      w.S.attachments = [classic];
+      const a = [], b = [];
+      const intake = draft => ({ attachments: draft, owned: () => true, redraw: () => {}, imageBlocked: () => false,
+        remove: id => w.discardAttachment(draft, id), previewScope: draft,
+        uploadFileForDraft: async () => ({ ok: true, kind: 'image', id: 'scoped-image', path: 'C:/temp/scoped-image' }) });
+      await w.intakeAttachments([file('A.png', 'image/png', tinyPng())], intake(a));
+      await w.intakeAttachments([file('B.png', 'image/png', tinyPng())], intake(b));
+      try {
+        assert.equal(w.attachmentImages(a).length, 1); assert.equal(w.attachmentImages(b).length, 1);
+        assert.ok(w.buildMessage('', a).includes('A.png')); assert.ok(!w.buildMessage('', a).includes('B.png'));
+        assert.ok(!w.buildMessage('', a).includes('classic.png'));
+        assert.ok(w.buildMessage('', b).includes('B.png')); assert.ok(!w.buildMessage('', b).includes('A.png'));
+        assert.equal(w.S.attachments.length, 1); assert.equal(w.S.attachments[0], classic);
+        assert.equal(w.attachmentImages([]).length, 0); assert.equal(w.buildMessage('plain', []), 'plain');
+        a[0].loading = true; assert.equal(w.attachmentImages(a).length, 0);
+      } finally { for (const draft of [a, b]) for (const item of [...draft]) w.discardAttachment(draft, item.id); }
+    });
+    await check('Classic preview reconciliation cannot revoke another draft; discard releases only its own URL', async () => {
+      const a = [], b = [];
+      const intake = draft => ({ attachments: draft, owned: () => true, redraw: () => {}, imageBlocked: () => false,
+        remove: id => w.discardAttachment(draft, id), previewScope: draft,
+        uploadFileForDraft: async () => ({ ok: true, kind: 'image', id: 'scoped-preview' }) });
+      await w.intakeAttachments([file('preview-A.png', 'image/png', tinyPng())], intake(a));
+      await w.intakeAttachments([file('preview-B.png', 'image/png', tinyPng())], intake(b));
+      const urlA = w.localPreviewSource(a[0]), urlB = w.localPreviewSource(b[0]);
+      assert.ok(urlA.startsWith('blob:')); assert.notEqual(urlA, urlB);
+      w.S.attachments = []; w.renderAttachments();
+      assert.ok(!revoked.includes(urlA)); assert.ok(!revoked.includes(urlB));
+      w.discardAttachment(a, a[0].id); assert.ok(revoked.includes(urlA)); assert.ok(!revoked.includes(urlB));
+      w.discardAttachment(b, b[0].id); assert.ok(revoked.includes(urlB));
+    });
   } finally { dom.window.close(); }
 
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-attachment-http-'));
@@ -405,6 +454,317 @@ async function main() {
       assert.deepEqual(fs.readFileSync(result.path), body);
     });
   } finally { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); fs.rmSync(world, { recursive: true, force: true }); }
+  await scopedUploads();
   console.log(`Attachments: ${passed}/${passed + failed}; failed=${failed}; skipped=0`); process.exitCode = failed ? 1 : 0;
+}
+async function scopedUploads() {
+  const { createUploads, createUploadConversationGuard } = await import('../server/uploads.js');
+  const { createRouter } = await import('../server/router.js');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-draft-upload-'));
+  const scope = { conversationId: 'dormant-A', workspaceId: 'workspace-A', workspaceEpoch: 'epoch-1' };
+  const otherScope = { ...scope, conversationId: 'same-workspace-B' };
+  const classic = { backendInstance: 'classic-B' };
+  const workspace = { id: scope.workspaceId, epoch: scope.workspaceEpoch };
+  let identity = workspace, leaseCalls = 0, onLease = null, beforeLease = null;
+  const guard = createUploadConversationGuard({
+    registry: { workspaceIdentityOf: id => id === scope.conversationId ? identity : id === otherScope.conversationId ? workspace : null },
+    withWorkspace: async (expected, action) => {
+      leaseCalls++; onLease?.(); beforeLease?.();
+      assert.deepEqual(expected, workspace);
+      return action({ cwd: root });
+    },
+  });
+  let uploads, server;
+  const start = async () => {
+    uploads = createUploads({ dataDir: root });
+    const route = createRouter({ uploads, currentUploadConversation: guard,
+      auth: { denyRequest: req => req.headers['x-test-auth'] === 'fixture-only' ? null : { code: 403, error: 'Forbidden' } },
+      requireLegacyScope: () => true, legacyScope: () => classic });
+    server = http.createServer(route);
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  };
+  const stop = async () => {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  };
+  await start();
+  const url = (pathname, query = {}) => `http://127.0.0.1:${server.address().port}${pathname}?${new URLSearchParams(query)}`;
+  const endpoint = () => url('/api/upload', { name: 'draft.md' });
+  const headers = (value, extra = {}) => ({ 'x-test-auth': 'fixture-only',
+    'X-Pi-Gui-Upload-Conversation': typeof value === 'string' ? value : JSON.stringify(value), ...extra });
+  const count = () => fs.existsSync(uploads.uploadDir) ? fs.readdirSync(uploads.uploadDir).length : 0;
+  const post = (value, extra = {}) => fetch(endpoint(), { method: 'POST', body: 'draft fixture bytes', headers: headers(value, extra) });
+  const upload = async ({ name, body }, value = scope) => {
+    const response = await fetch(url('/api/upload', { name }), { method: 'POST', body, headers: headers(value) });
+    assert.equal(response.status, 200);
+    const entry = await response.json();
+    assert.equal(entry.ok, true);
+    return entry;
+  };
+  const getContent = (serverId, value = scope, extra = {}) => fetch(url('/api/upload/content', { serverId }), { headers: headers(value, extra) });
+  const retire = (serverId, value = scope, extra = {}) => fetch(url('/api/upload', { serverId }), { method: 'DELETE', headers: headers(value, extra) });
+  try {
+    await check('dormant draft upload uses only registry workspace identity and preserves bytes', async () => {
+      const response = await post(scope), result = await response.json();
+      assert.equal(response.status, 200); assert.equal(result.ok, true); assert.equal(leaseCalls, 3);
+      assert.deepEqual(fs.readFileSync(result.path), Buffer.from('draft fixture bytes'));
+      assert.ok(result.path.startsWith(root + path.sep)); assert.equal(count(), 2);
+    });
+    await check('invalid/stale draft headers never fall back to a valid Classic owner or write bytes', async () => {
+      const before = count();
+      for (const invalid of ['{', 'null', '[]', '{}', { ...scope, conversationId: 'unknown' },
+        { ...scope, workspaceId: 'other' }, { ...scope, workspaceEpoch: 'epoch-old' },
+        { ...scope, conversationId: '' }, { ...scope, workspaceEpoch: 1 }, { ...scope, cwd: root }]) {
+        const response = await post(invalid, { 'X-Pi-Gui-Owner': JSON.stringify(classic) });
+        assert.equal(response.status, 409); assert.equal((await response.json()).code, 'stale_workspace');
+        assert.equal(count(), before);
+      }
+    });
+    await check('upload authentication runs before workspace resolution', async () => {
+      const before = leaseCalls, files = count();
+      const response = await post(scope, { 'x-test-auth': 'denied' });
+      assert.equal(response.status, 403); await response.arrayBuffer();
+      assert.equal(leaseCalls, before); assert.equal(count(), files);
+    });
+    await check('workspace replacement while acquiring authority refuses draft upload', async () => {
+      const before = count(); beforeLease = () => { identity = { ...identity, epoch: 'epoch-2' }; };
+      try { const response = await post(scope); assert.equal(response.status, 409); await response.arrayBuffer(); assert.equal(count(), before); }
+      finally { beforeLease = null; identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch }; }
+    });
+    await check('epoch invalidation during streamed body refuses storage after intake', async () => {
+      const before = count(); let admitted;
+      const ready = new Promise(resolve => { admitted = resolve; }); onLease = admitted;
+      const request = http.request(endpoint(), { method: 'POST', headers: {
+        'x-test-auth': 'fixture-only', 'X-Pi-Gui-Upload-Conversation': JSON.stringify(scope), 'Content-Length': '13' } });
+      const received = new Promise((resolve, reject) => {
+        request.on('error', reject); request.on('response', response => { const chunks = [];
+          response.on('data', chunk => chunks.push(chunk)); response.on('error', reject);
+          response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(Buffer.concat(chunks)) })); });
+      });
+      request.write('draft-');
+      try {
+        await ready; identity = null; onLease = null; request.end('fixture');
+        const response = await received; assert.equal(response.status, 409); assert.equal(response.body.code, 'stale_workspace');
+        assert.equal(count(), before);
+      } finally { request.destroy(); onLease = null; identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch }; }
+    });
+    await check('workspace loss before ownership commit removes provisional upload', async () => {
+      const before = count(), finalLease = leaseCalls + 3;
+      beforeLease = () => { if (leaseCalls === finalLease) identity = null; };
+      try {
+        const response = await post(scope);
+        assert.equal(response.status, 409);
+        assert.equal((await response.json()).code, 'stale_workspace');
+        assert.equal(leaseCalls, finalLease);
+        assert.equal(count(), before);
+      } finally { beforeLease = null; identity = workspace; }
+    });
+    await check('missing draft resolver refuses upload rather than falling back to Classic', async () => {
+      const unavailable = createRouter({ uploads, auth: { denyRequest: () => null } });
+      const { Readable } = require('node:stream');
+      const req = Readable.from([Buffer.from('unused')]); Object.assign(req, { method: 'POST', url: '/api/upload',
+        headers: { 'x-pi-gui-upload-conversation': JSON.stringify(scope), 'x-pi-gui-owner': JSON.stringify(classic) } });
+      let code, body;
+      await unavailable(req, { writeHead: status => { code = status; }, end: value => { body = JSON.parse(value); } });
+      assert.equal(code, 503); assert.equal(body.code, 'uploads_unavailable');
+    });
+    await check('draft guard handles deleted workspaces, invalid header types and authority errors fail closed', async () => {
+      identity = null; assert.equal(await guard(JSON.stringify(scope)), false);
+      for (const value of [null, [], {}, 1, true]) assert.equal(await guard(value), false);
+      identity = { id: scope.workspaceId, epoch: scope.workspaceEpoch };
+      beforeLease = () => { throw Error('private fixture path'); };
+      try { assert.equal(await guard(JSON.stringify(scope)), false); } finally { beforeLease = null; }
+    });
+    /* P2 附件草稿恢复：rehydrate 走与上传完全相同的会话守卫，服务端文件缺失时
+     * 逐条如实降级（ok:false + code），不让客户端把不存在的附件摆回托盘。 */
+    const postRehydrate = (items, value = scope, extra = {}) => fetch(url('/api/upload/rehydrate'), { method: 'POST',
+      body: JSON.stringify({ items }), headers: headers(value, { 'Content-Type': 'application/json', ...extra }) });
+    await check('rehydrate returns native image metadata and separate exact bytes under the original conversation', async () => {
+      const uploaded = await upload({ name: 'picture.png', body: tinyPng() });
+      assert.equal(uploaded.kind, 'image');
+      const response = await postRehydrate([{ serverId: uploaded.id }]);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.ok, true); assert.equal(result.results.length, 1);
+      const entry = result.results[0];
+      assert.equal(entry.ok, true); assert.equal(entry.kind, 'image'); assert.equal(entry.name, 'picture.png');
+      assert.equal(entry.size, tinyPng().length);
+      assert.equal(entry.mimeType, 'image/png');
+      assert.equal('dataUrl' in entry, false);
+      const original = await getContent(uploaded.id);
+      assert.equal(original.status, 200);
+      assert.equal(original.headers.get('content-type'), 'image/png');
+      assert.equal(original.headers.get('cache-control'), 'no-store');
+      assert.deepEqual(Buffer.from(await original.arrayBuffer()), tinyPng());
+    });
+    await check('rehydrate returns text extraction for text-like uploads', async () => {
+      const uploaded = await upload({ name: 'note.md', body: '# 标题\n正文内容' });
+      assert.equal(uploaded.kind, 'text');
+      const result = await (await postRehydrate([{ serverId: uploaded.id }])).json();
+      const entry = result.results[0];
+      assert.equal(entry.ok, true); assert.equal(entry.kind, 'text');
+      assert.ok(entry.text.includes('正文内容')); assert.ok(entry.chars > 0); assert.equal(entry.truncated, false);
+    });
+    await check('rehydrate reports missing server files per item without failing the batch', async () => {
+      const missing = await upload({ name: 'gone.md', body: 'removed fixture bytes' });
+      fs.unlinkSync(missing.path);
+      const uploaded = await upload({ name: 'keep.md', body: 'still here' });
+      const response = await postRehydrate([{ serverId: missing.id }, { serverId: uploaded.id }]);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.results.length, 2);
+      assert.equal(result.results[0].ok, false); assert.equal(result.results[0].code, 'upload_unavailable');
+      assert.equal(result.results[1].ok, true);
+    });
+    await check('rehydrate rejects malformed serverIds and empty batches before any authorization', async () => {
+      const before = leaseCalls;
+      for (const items of [null, [], 'garbage', [{ serverId: '../escape' }], [{ serverId: 'nothex_x.md' }],
+        [{ serverId: 'a1b2c3d4e5f60718293a4b5c_反斜\\杠.md' }], [{}], [{ serverId: '' }]]) {
+        const response = await postRehydrate(items);
+        assert.equal(response.status, 400, JSON.stringify(items)); await response.arrayBuffer();
+      }
+      assert.equal(leaseCalls, before);
+    });
+    await check('rehydrate refuses stale or foreign scopes without reading bytes', async () => {
+      for (const bad of [{ ...scope, workspaceEpoch: 'epoch-old' }, { ...scope, conversationId: 'unknown' }, '{']) {
+        const response = await postRehydrate([{ serverId: 'a1b2c3d4e5f60718293a4b5c_x.md' }], bad);
+        assert.equal(response.status, 409); assert.equal((await response.json()).code, 'stale_workspace');
+      }
+    });
+    await check('rehydrate authentication runs before workspace resolution', async () => {
+      const before = leaseCalls;
+      const response = await postRehydrate([{ serverId: 'a1b2c3d4e5f60718293a4b5c_x.md' }], scope, { 'x-test-auth': 'denied' });
+      assert.equal(response.status, 403); await response.arrayBuffer();
+      assert.equal(leaseCalls, before);
+    });
+    await check('rehydrate stays inside the upload directory even for crafted names', async () => {
+      const response = await postRehydrate([{ serverId: 'a1b2c3d4e5f60718293a4b5c_....md' }]);
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(result.results[0].ok, false);
+    });
+    await check('two valid conversations in a shared workspace can only restore, read or retire their own drafts', async () => {
+      assert.deepEqual(await guard(JSON.stringify(scope)), scope);
+      assert.deepEqual(await guard(JSON.stringify(otherScope)), otherScope);
+      const draftA = await upload({ name: 'owner-a.md', body: 'first conversation fixture' });
+      const draftB = await upload({ name: 'owner-b.md', body: 'second conversation fixture' }, otherScope);
+      for (const [owner, own, foreign] of [[scope, draftA, draftB], [otherScope, draftB, draftA]]) {
+        const response = await postRehydrate([{ serverId: foreign.id }, { serverId: own.id }], owner);
+        assert.equal(response.status, 200);
+        const { results } = await response.json();
+        assert.deepEqual(results[0], { ok: false, serverId: foreign.id, code: 'upload_unavailable' });
+        assert.equal(results[1].text, own.text);
+        for (const operation of [getContent, retire]) {
+          const denied = await operation(foreign.id, owner);
+          assert.equal(denied.status, 404);
+          const result = await denied.json();
+          assert.equal(result.code, 'upload_unavailable');
+          assert.deepEqual(Object.keys(result).sort(), ['code', 'error', 'ok']);
+        }
+        const admitted = await getContent(own.id, owner);
+        assert.equal(admitted.status, 200);
+        assert.equal(await admitted.text(), own.text);
+      }
+      for (const operation of [getContent, retire]) {
+        const denied = await operation(draftA.id, scope, { 'x-test-auth': 'denied' });
+        assert.equal(denied.status, 403);
+        await denied.arrayBuffer();
+      }
+      const removed = await retire(draftA.id);
+      assert.equal(removed.status, 200);
+      assert.equal((await removed.json()).ok, true);
+      assert.equal(fs.readFileSync(draftA.path, 'utf8'), draftA.text);
+      const afterRetire = await postRehydrate([{ serverId: draftA.id }]);
+      assert.deepEqual((await afterRetire.json()).results, [
+        { ok: false, serverId: draftA.id, code: 'upload_unavailable' },
+      ]);
+      const byteAccess = await getContent(draftA.id);
+      assert.equal(byteAccess.status, 404);
+      await byteAccess.arrayBuffer();
+      const unaffected = await getContent(draftB.id, otherScope);
+      assert.equal(unaffected.status, 200);
+      assert.equal(await unaffected.text(), draftB.text);
+    });
+    await check('legacy history paths keep original bytes without granting draft access', async () => {
+      const body = 'legacy original fixture bytes';
+      const response = await fetch(url('/api/upload', { name: 'legacy.txt' }), {
+        method: 'POST', body, headers: { 'x-test-auth': 'fixture-only', 'X-Pi-Gui-Owner': JSON.stringify(classic) },
+      });
+      assert.equal(response.status, 200);
+      const historical = await response.json();
+      assert.equal(historical.ok, true);
+      for (const owner of [scope, otherScope]) {
+        const result = await postRehydrate([{ serverId: historical.id }], owner);
+        assert.equal(result.status, 200);
+        assert.deepEqual((await result.json()).results, [
+          { ok: false, serverId: historical.id, code: 'upload_unavailable' },
+        ]);
+        for (const operation of [getContent, retire]) {
+          const denied = await operation(historical.id, owner);
+          assert.equal(denied.status, 404);
+          assert.equal((await denied.json()).code, 'upload_unavailable');
+        }
+      }
+      assert.equal(fs.readFileSync(historical.path, 'utf8'), body);
+    });
+    await check('rehydrate rejects duplicate identifiers without repeating extraction', async () => {
+      const entry = await upload({ name: 'unique.txt', body: 'one attachment' });
+      const response = await postRehydrate([{ serverId: entry.id }, { serverId: entry.id }]);
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).code, 'duplicate_upload');
+    });
+    await check('server recreation restores every mixed attachment in order, including a signed image above 8 MiB', async () => {
+      const image = largePng();
+      assert.ok(image.length > 8 * 1024 * 1024 && image.length <= 32 * 1024 * 1024);
+      const video = Buffer.from('00000018667479706d703432000000006d70343269736f6d000000086d646174', 'hex');
+      const fixtures = [
+        { name: 'large.png', body: image, kind: 'image', mime: 'image/png' },
+        ...documentFiles().slice(0, 2).map(fixture => ({ ...fixture, kind: 'text' })),
+        { name: 'video.mp4', body: video, kind: 'binary' },
+        { name: 'raw.bin', body: Buffer.from([0, 1, 127, 255]), kind: 'binary' },
+        { name: 'renamed.png', body: Buffer.from('ordinary bytes, not an image'), kind: 'binary', signatureMismatch: true },
+        ...Array.from({ length: 5 }, (_, i) => ({ name: `note-${i}.txt`, body: Buffer.from(`attachment ${i}`), kind: 'text' })),
+      ];
+      const uploaded = [];
+      for (const fixture of fixtures) {
+        const entry = await upload(fixture);
+        assert.equal(entry.kind, fixture.kind);
+        if (fixture.signatureMismatch) assert.ok(entry.error);
+        uploaded.push(entry);
+      }
+      const prior = uploads;
+      await stop();
+      await start();
+      assert.notEqual(uploads, prior);
+      const response = await postRehydrate(uploaded.map(({ id }) => ({ serverId: id })));
+      assert.equal(response.status, 200);
+      const { results } = await response.json();
+      assert.equal(results.length, fixtures.length);
+      assert.deepEqual(results.map(result => result.serverId), uploaded.map(result => result.id));
+      for (const [i, result] of results.entries()) {
+        const fixture = fixtures[i];
+        const { id, ...saved } = uploaded[i];
+        assert.deepEqual(result, { ...saved, id, serverId: id });
+        assert.equal('dataUrl' in result, false);
+        const original = await getContent(id);
+        assert.equal(original.status, 200);
+        assert.equal(original.headers.get('content-type'), fixture.mime || 'application/octet-stream');
+        assert.equal(Number(original.headers.get('content-length')), fixture.body.length);
+        assert.equal(sha256(Buffer.from(await original.arrayBuffer())), sha256(fixture.body));
+      }
+    });
+    await check('rehydrate suppresses a completed text result when workspace identity changes before the response', async () => {
+      const uploaded = await upload({ name: 'lease-at-rehydrate.md', body: 'fixture metadata extraction' });
+      const finalLease = leaseCalls + 2;
+      beforeLease = () => { if (leaseCalls === finalLease) identity = null; };
+      try {
+        const response = await postRehydrate([{ serverId: uploaded.id }]);
+        assert.equal(response.status, 409);
+        const result = await response.json();
+        assert.equal(result.code, 'stale_workspace');
+        assert.equal('results' in result, false);
+      } finally { beforeLease = null; identity = workspace; }
+    });
+  } finally { await stop(); fs.rmSync(root, { recursive: true, force: true }); }
 }
 main().catch(error => { console.error(error); process.exitCode = 1; });

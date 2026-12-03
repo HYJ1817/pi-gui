@@ -39,15 +39,16 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { isSea } from './lib/assets.js';
 import { createAuth } from './server/auth.js';
 import { createEventBus } from './server/sse.js';
 import { createGitRoutes } from './server/git-routes.js';
-import { createProjects, resolveInitialCwd } from './server/projects.js';
-import { createWorktrees } from './server/worktrees.js';
+import { createProjects, resolveInitialCwd, resolveCompatibilityRpcEnv } from './server/projects.js';
+import { createWorktrees, worktreeProjectId } from './server/worktrees.js';
 import { samePath } from './lib/git-worktree.js';
-import { createProjectConfig } from './server/project-config.js';
+import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
 import { createExternalGrants } from './server/external-grants.js';
@@ -75,6 +76,7 @@ import { createCollabProposalSource } from './server/collab-proposal-source.js';
 import { createProposalQueue } from './server/collab-proposal-queue.js';
 import { createSessionExport } from './server/session-export.js';
 import { readSessionMessages, readSessionText } from './server/session-history.js';
+import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
 import { createProcessBridge } from './server/process-bridge.js';
@@ -88,7 +90,7 @@ import { createPlanBridge } from './server/plan-bridge.js';
 import { createMessageEditLaunch } from './server/message-edit-launch.js';
 import { createMessageEditService } from './server/message-edit.js';
 import { createMessageEditRoutes } from './server/message-edit-routes.js';
-import { createOrdinarySessions, isProjectWorkspace, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
+import { createOrdinarySessions, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
 import { createSessionRevertAuthority, createSessionRevertMutationAuthority } from './server/session-revert-authority.js';
 import { createSessionRevertAdmission } from './server/session-revert-admission.js';
 import { inspectFileMetadata } from './server/session-revert-metadata.js';
@@ -147,7 +149,7 @@ import { createEnvironmentRoutes } from './server/environment-routes.js';
 import { cleanupStaleTemp } from './server/environment-download.js';
 import { createApprovalProbe } from './server/approval-probe.js';
 import { createSessions } from './server/sessions.js';
-import { createSessionSearch } from './server/session-search.js';
+import { createSessionSearch, createRuntimeSearchCandidates } from './server/session-search.js';
 import { createSessionTitleStore } from './server/session-title-store.js';
 import { createSessionTitleSdk } from './server/session-title-sdk.js';
 import { createSessionTitles } from './server/session-titles.js';
@@ -172,7 +174,7 @@ import { createPlanner } from './server/planner/index.js';
  * 所以执行能力**在这里注入**过去 —— 与 scheduler 拿 gitStatus 是同一种装配。 */
 import { runShellCommand, runCli, killTree } from './server/agents/cli.js';
 import { gitStatus, worktreeTree, treeDiff, treeNumstat } from './lib/git.js';
-import { createUploads } from './server/uploads.js';
+import { createUploads, createUploadConversationGuard } from './server/uploads.js';
 import { probeOccupiedPort } from './server/port-owner.js';
 import { json, readRawBody } from './server/http-utils.js';
 import { resolveDataDir, isSeaRuntime, isPiGuiSourceRepo, getProtectedRoots } from './server/data-dir.js';
@@ -319,11 +321,15 @@ const auth = createAuth({
   version: VERSION,
 });
 
-/* 项目配置。它的读写目标永远是 runtime 里的 cwd，不接受任何调用方传路径，
- * 所以这里不用注入「项目从哪来」—— runtime 就是唯一来源。 */
+/* Classic 配置仍由 runtime cwd 定位；普通会话只接受 Registry 与登记工作区
+ * 共同验证的 captured scope。两条入口都不接受调用方指定写盘路径。 */
 const projectConfig = createProjectConfig({
   runtime,
   env: process.env,
+  withScopedProject: createProjectConfigScope({
+    getRegistry: () => runtimeRegistryRef,
+    withWorkspace: withWorkspaceIdentity,
+  }),
   restartPi: () => {
     /* 配置保存触发的自动重启同样要服从编辑事务锁：事务的 RPC 通道被换掉
      * 之后，导航/prompt 的应答就再也无法核对。 */
@@ -697,6 +703,10 @@ const messageEditService = createMessageEditService({
 
 const rpc = createRpcBridge({
   runtime,
+  // Registration and activation can change without recreating this bridge.
+  // Ordinary native history must not be reclaimed by --continue or a pinned restart.
+  env: process.env,
+  allowSessionRestore: () => resolveCompatibilityRpcEnv(PROJECTS_FILE, process.env, runtime.getCurrentCwd()).PI_NO_CONTINUE !== '1',
   captureProviderLaunch: scope => captureProviderLaunch(scope, piLaunch, piLaunch.cliEntry()),
   providerSessionChanged: () => providerConfigSync.observe(),
   browserLaunch: guiBrowserLaunch,
@@ -801,6 +811,7 @@ const projects = createProjects({
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
       : piBusyReason(false)?.error || null,
   getWorkspaceProject: cwd => worktreesRef?.projectFor(cwd),
+  projectIdentity: worktreeProjectId,
   withActivation: (cwd, action) => worktreesRef ? worktreesRef.withActivation(cwd, action) : action(),
 });
 
@@ -909,7 +920,7 @@ const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identity
 const quota = createQuotaManager({ readModelsConfig: providers.readModelsConfig, nativeAdapter: authSdk });
 const uploads = createUploads({ dataDir: DATA_DIR });
 const gitRoutes = createGitRoutes({
-  runtime, admission: externalMutationAdmission,
+  runtime, admission: externalMutationAdmission, protectedRoots: [uploads.uploadDir],
   /* P32.4-C：Changes 跟随 focused 会话。前端只给 conversationId（请求头），
    * registry 只提供 workspace identity；P32.2 在整个 Git 操作期间持锁，
    * 验证并提供 authoritative root。**不接受 Renderer 传路径**。
@@ -966,6 +977,7 @@ const externalGrants = desktopEnvironment
   : null;
 const files = createFiles({
   scopeForRequest: workspaceScopeForRequest,
+  protectedRoots: [uploads.uploadDir],
   grants: externalGrants,
   mainOwnedPersistence: Boolean(desktopEnvironment),
   publish: event => sse.publish(event),
@@ -1017,6 +1029,35 @@ const skills = createSkills({
   dataDir: DATA_DIR,
   getProjects: () => projects.read().items,
 });
+const mcpWorkspace = new AsyncLocalStorage();
+const mcpRuntime = {
+  getCurrentCwd() {
+    const scope = mcpWorkspace.getStore();
+    return scope ? (scope.current() ? scope.cwd : null) : runtime.getCurrentCwd();
+  },
+  getWorkspaceGeneration() {
+    return mcpWorkspace.getStore()?.epoch || runtime.getWorkspaceGeneration();
+  },
+};
+const mcpRpc = {
+  request(command) {
+    const scope = mcpWorkspace.getStore();
+    if (!scope) return rpc.request(command);
+    return scope.owner && scope.current() ? runtimeRegistryRef.read(scope.owner, command).catch(() => null) : null;
+  },
+  getState() {
+    const scope = mcpWorkspace.getStore();
+    if (!scope) return rpc.getState();
+    try {
+      const state = scope.owner && scope.current() && runtimeRegistryRef.getAdapter(scope.owner)?.getState();
+      return state ? { ...state, bridgeState: state.state, bridgeRun: scope.owner.runtimeId } : {};
+    } catch { return {}; }
+  },
+};
+function mcpTrust() {
+  const scope = mcpWorkspace.getStore();
+  return scope ? skills.readProjectTrust(mcpRuntime.getCurrentCwd()) : skills.readIndex().then(result => result.trust);
+}
 /* P20.6 Native MCP 状态与受控动作。
  *
  * 状态真相只有两条官方路：`pi mcp list --json`（显式刷新才跑，会启动用户
@@ -1025,7 +1066,7 @@ const skills = createSkills({
  * 的 runCli（shell:false + args 数组）—— 与 planner 注入 runShellCommand
  * 同一种装配，不新增 spawn 出口。 */
 const mcpNative = createMcpNative({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
   resolvePackageDir: piLaunch.packageDir,
   /* P20.6-Fix：runtime / replaced 缓存的第二个分键维度。
@@ -1033,13 +1074,22 @@ const mcpNative = createMcpNative({
    * **当前 workspace + 当前这份 pi** 的事实 —— 换项目或换 pi 实例后必须失效。
    * identityKey 是不透明哈希（不含路径原文），只参与内部比较，永不进响应。 */
   resolveLaunchIdentity: piLaunch.identityKey,
-  readTrust: async () => (await skills.readIndex()).trust,
-  rpc,
+  readTrust: mcpTrust,
+  rpc: mcpRpc,
   runCli: async (entry, args, opts) => {
     if (toolScheduler.coordinating()) return {ok:false,spawnFailed:true,error:'子任务仍在使用工作区，请先停止并确认清理。'};
-    if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd());
+    const scoped = mcpWorkspace.getStore();
+    if (scoped && !scoped.current()) return { ok: false, spawnFailed: true, error: '项目工作区已变化。' };
+    if (mcpRuntime.getCurrentCwd()) mutationAdmission.assertAllowed(mcpRuntime.getCurrentCwd());
     if (providerManagement.nativeInFlight()) return { ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' };
-    if (runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
+    /* 守卫按动作的**作用面**分两层：login/logout 不带 `-l`，写的是所有 pi
+     * 进程共享的 agent 目录 mcp-auth.json —— 只要有任何独立会话存活就必须
+     * 拒绝，scoped 身份不能为它开口（两个 pi 对同一 JSON 是非原子写，运行中
+     * 会话的 token 刷新可能被覆盖）。工作区级 add/remove（带 `-l`）只写目标
+     * 项目的 mcp.json，pi 只在启动时读它，scoped 时可以放行。 */
+    const globalAuthAction = Array.isArray(args) && args[0] === 'mcp' && ['login', 'logout'].includes(args[1]);
+    if (globalAuthAction && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '有独立会话正在运行；登录/退出登录会改写共享凭据，请先关闭这些会话。' };
+    if (!scoped && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
     /* 记在飞的 CLI 动作数：Pi 更新前要确认没有别的 pi 进程正在跑
      * （MCP login/logout 这类动作与替换 runtime 文件互斥）。 */
     cliInFlight += 1;
@@ -1062,7 +1112,7 @@ const mcpNative = createMcpNative({
   onDrift: (source, field, value) => piCompat.observeUnknownEnum(source, field, value),
 });
 const mcp = createMcp({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
   piBin: PI_BIN,
   /* 包目录与版本都来自同一个 launch identity —— `/api/mcp` 说的「这个 pi」
@@ -1080,9 +1130,9 @@ const mcp = createMcp({
  * `mcp.json`（原子写 + 备份 + 信任闸门），不建立第二套 runtime。
  * 项目信任源与 Skills / extension-registry 完全相同，避免三个地方各判一次。 */
 const mcpConfigStore = createMcpConfigStore({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
-  readTrust: async () => (await skills.readIndex()).trust,
+  readTrust: mcpTrust,
   networkPolicy: endpointNetworkPolicy,
 });
 /* 只有 Electron 直属子进程才有这条 IPC 通道；网页版 / SEA 独立运行时为 null，
@@ -1115,19 +1165,67 @@ if (process.env.PI_GUI_PREFETCH_REGISTRY === '1') {
   mcpMarket.warmRegistryCatalog();
 }
 const mcpImporter = createMcpImporter({
-  runtime,
+  runtime: mcpRuntime,
   env: process.env,
   configStore: mcpConfigStore,
   listServers: async () => (await mcpNative.summary()).servers,
-  readTrust: async () => (await skills.readIndex()).trust,
+  readTrust: mcpTrust,
 });
 const mcpManager = createMcpManager({
-  runtime,
+  runtime: mcpRuntime,
   mcpNative,
   configStore: mcpConfigStore,
   market: mcpMarket,
   importer: mcpImporter,
 });
+async function handleScopedMcp(req, res, url) {
+  try {
+    const header = req.headers['x-pi-gui-mcp-workspace'];
+    if (typeof header !== 'string' || header.length > 4096) throw Error('invalid_scope');
+    /* 畸形编码 / 非 JSON 都是客户端输入失败（invalid_scope），不能让
+     * decodeURIComponent 的 URIError 漏到 F6 的内部错误分支 —— 那会把一个
+     * 可重试的作用域问题误报成 500 服务器故障。 */
+    let target = null;
+    try { target = JSON.parse(decodeURIComponent(header)); } catch { throw Error('invalid_scope'); }
+    if (!target || typeof target !== 'object' || Array.isArray(target) || Object.keys(target).length !== 1)
+      throw Error('invalid_scope');
+    const id = typeof target.conversationId === 'string' && /^[a-f\d-]{36}$/i.test(target.conversationId) ? target.conversationId : null;
+    const registered = typeof target.project === 'string' && target.project
+      ? await ordinarySessions.workspaceFor(target.project) : null;
+    const identity = id ? runtimeRegistryRef.workspaceIdentityOf(id)
+      : registered ? { id: registered.workspaceId, epoch: registered.workspaceEpoch } : null;
+    if (!identity) throw Error('stale_workspace');
+    return await withWorkspaceIdentity(identity, workspace => {
+      const real = fs.realpathSync(workspace.cwd), stat = fs.statSync(real);
+      const current = () => {
+        try {
+          const currentIdentity = id ? runtimeRegistryRef.workspaceIdentityOf(id) : identity;
+          const now = fs.statSync(workspace.cwd);
+          return currentIdentity?.id === identity.id && currentIdentity?.epoch === identity.epoch
+            && (id || projects.read().items.some(item => path.resolve(item.path) === workspace.cwd))
+            && fs.realpathSync(workspace.cwd) === real && now.dev === stat.dev && now.ino === stat.ino && now.birthtimeMs === stat.birthtimeMs;
+        } catch { return false; }
+      };
+      if (!current()) throw Error('stale_workspace');
+      const scope = { cwd: workspace.cwd, epoch: workspace.workspaceEpoch, owner: id ? runtimeRegistryRef.getOwner(id) : null, current };
+      return mcpWorkspace.run(scope, () => {
+        if (url.pathname === '/api/mcp') return mcp.handle(req, res, url);
+        if (url.pathname === '/api/mcp/servers') return mcpNative.handleServers(req, res);
+        if (url.pathname === '/api/mcp/status') return mcpNative.handleStatus(req, res);
+        return mcpManager.handle(req, res, url);
+      });
+    });
+  } catch (error) {
+    /* F6：作用域证明与工作区身份链的失败是 409；真正的内部异常不能也报成
+     * 「工作区不可用」—— 那会把真实故障掩盖成误导性的重试提示。 */
+    if (res.headersSent) return;
+    const scopeFailures = ['invalid_scope', 'stale_workspace', 'unknown_workspace', 'unknown_project', 'workspace_unavailable', 'workspace_in_use'];
+    if (scopeFailures.includes(error?.code) || scopeFailures.includes(error?.message)) {
+      return json(res, 409, { ok: false, code: 'workspace-stale', error: 'MCP 工作区不可用。' });
+    }
+    json(res, 500, { ok: false, code: 'mcp_internal_error', error: 'MCP 管理操作遇到内部错误。' });
+  }
+}
 /* P19：approval 能力报告（只读本机 pi 包，不执行它的代码）。 */
 const approvalProbe = createApprovalProbe({ env: process.env, piBin: PI_BIN, resolvePackageDir: piLaunch.packageDir });
 const extensions = createExtensionRegistry({
@@ -1186,6 +1284,7 @@ const sessions = createSessions({
     ? 'session_running'
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? 'edit_in_progress' : false,
   mutationBlocked: sessionId => Boolean(sessionId && messageEditService.busyForSession(sessionId)),
+  runtimeMutationBlocked: sessionId => runtimeRegistryRef?.ownsNativeSession(sessionId) === true,
   titles: sessionTitleStore,
 });
 
@@ -1221,12 +1320,7 @@ const sessionTitles = sessionTitlesRef = createSessionTitles({
  * import，而搜索必须复用同一处归属判定（见 server/session-search.js 的文件头）。
  * 它只回答「关键词命中哪些会话的哪些消息」，切会话仍然走 sessions.switchTo。 */
 const sessionSearch = createSessionSearch({ runtime, sessions,
-  runtimeCandidates: async cwd => {
-    try {
-      const listing = await worktrees.list({ project: worktrees.projectFor(cwd) || cwd });
-      return listing?.projectId ? runtimeRegistryRef?.searchTargets(listing.projectId) || [] : [];
-    } catch { return []; }
-  },
+  runtimeCandidates: createRuntimeSearchCandidates({ worktrees, getOrdinarySessions: () => ordinarySessions, getRegistry: () => runtimeRegistryRef }),
   readRuntimeCandidate: (target, maxBytes) => readSessionText(target.sessionLocator, { expected: target, maxBytes }),
 });
 
@@ -1292,9 +1386,26 @@ verifierRef = verifier;
  * P9：planner 再拿到 verifier —— 验证的路由挂在 Planner 的接口下，
  * 但「能不能跑、跑什么」的判断全在 Verifier 里。 */
 const planner = createPlanner({
-  executionBlocked: () => {
-    if (toolScheduler.coordinating() || (runtimeRegistryRef?.liveCount() || 0) > 0) return true;
-    try { if (runtime.getCurrentCwd()) mutationAdmission.assertAllowed(runtime.getCurrentCwd()); } catch { return true; }
+  withConversation: (conversationId, action) => {
+    const identity = runtimeRegistryRef.workspaceIdentityOf(conversationId);
+    if (!identity) throw Error('stale_workspace');
+    return withWorkspaceIdentity(identity, workspace => {
+      const target = runtimeRegistryRef.historyTarget(conversationId);
+      if (!target || target.locator.workspaceId !== identity.id || target.locator.workspaceEpoch !== identity.epoch)
+        throw Error('stale_workspace');
+      const projectName = projects.read().items.find(item => samePath(item.path, workspace.cwd))?.name || null;
+      return action({ cwd: workspace.cwd, sessionId: target.sessionId, ...(projectName ? { projectName } : {}) });
+    });
+  },
+  executionBlocked: cwd => {
+    if (toolScheduler.coordinating()) return true;
+    try {
+      if (cwd) {
+        const root = fs.realpathSync(cwd);
+        if (runtimeRegistryRef?.inUseOverlapping(root)) return true;
+        mutationAdmission.assertAllowed(root);
+      }
+    } catch { return true; }
     return false;
   },
   runtime,
@@ -1566,10 +1677,17 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   sessionTitle: {
     resolve: (record, options) => sessionTitles.resolveRuntimeRecord(record, options),
     observe: payload => sessionTitles.observeRuntimeTurn(payload),
+    readHistoryTitle: target => {
+      const legacy = sessionTitleStore.entry('classic:' + target.sessionId);
+      if (legacy?.manual?.title || legacy?.auto?.title) return legacy.manual?.title || legacy.auto.title;
+      const result = readSessionText(target.sessionLocator, { expected: target });
+      return result.ok ? parseSessionTitleContext(result.text)?.userText || '' : '';
+    },
   },
   externalCount: () => Number(Boolean(runtime.getCurrentCwd())) + cliInFlight + Number(Boolean(plannerRef?.projectSwitchBlockReason())),
-  beforeStart: () => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
-    || rpc.maintenanceState() || plannerRef?.projectSwitchBlockReason() || cliInFlight ? 'maintenance' : null,
+  beforeStart: workspace => runtime.isShuttingDown() || providerAuth.inFlight() || piUpdate.isRunning() || capabilityInstall.isRunning()
+    || rpc.maintenanceState() || plannerRef?.activeWorkspaceRoots().some(cwd => rootsOverlap(workspace.root, cwd))
+    || cliInFlight ? 'maintenance' : null,
   beforeCommand: (cmd,live) => nativeConversationsRef?.beforeCommand(cmd,live.record)
     || (['prompt','steer','follow_up'].includes(cmd.type) && candidateRunsRef?.busy() && !candidateRunsRef.owns(runtimeRegistryRef.getOwner(live.record.conversationId)) ? 'runtime_busy' : null),
   admission: (args, action, target) => target && isProjectWorkspace(target.workspace)
@@ -1647,13 +1765,13 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
   },
 });
 const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
-  beforeAction:body=>{if(candidateRunsRef?.busy()&&['start','resume','open-session'].includes(body.action))throw Object.assign(Error('runtime_busy'),{code:'runtime_busy'});},
+  beforeAction:body=>{if(candidateRunsRef?.busy()&&(['start','resume'].includes(body.action)||body.action==='open-session'&&body.args?.readOnly!==true))throw Object.assign(Error('runtime_busy'),{code:'runtime_busy'});},
   openSession:args=>ordinarySessions.open(args),
   validateWorkspace: owner => withWorkspaceIdentity({ id: owner.workspaceId, epoch: owner.workspaceEpoch }, () => {}),
   /* P32.4：只读历史。目标路径来自 registry 记录（后端持有、绑定时已证明），
    * Renderer 只给 conversationId —— 不接受任何来自前端的路径。 */
   readHistory: (locator, target) => readStoredExecutionHistory(locator, target,
-    executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, { expected: target }) });
+    executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, { expected: target, nativeBranch: true }) });
 const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
   getClassicCwd: () => runtime.getCurrentCwd(), readClassicBranch: classicExecutionBranch,
@@ -2059,7 +2177,19 @@ const route = createRouter({
   providers,
   providerAuth,
   providerManagement,
-  sessionExport: createSessionExport({ rpc, runtime, resolvePackageDir: piLaunch.packageDir }),
+  currentUploadConversation: createUploadConversationGuard({ registry: runtimeRegistry, withWorkspace: withWorkspaceIdentity }),
+  sessionExport: createSessionExport({ rpc, runtime, resolvePackageDir: piLaunch.packageDir,
+    async resolveConversation(owner) {
+      const adapter = runtimeRegistry.getAdapter(owner);
+      const identity = runtimeRegistry.workspaceIdentityOf(owner.conversationId);
+      if (!identity || !owner.sessionId) return null;
+      const cwd = await withWorkspaceIdentity(identity, workspace => workspace.cwd);
+      return { cwd,
+        current: () => withWorkspaceIdentity(identity, () => runtimeRegistry.getAdapter(owner) === adapter),
+        request: outputPath => adapter.request({ type: 'export_html', outputPath }),
+      };
+    },
+  }),
   projects,
   projectConfig,
   specs,
@@ -2069,6 +2199,7 @@ const route = createRouter({
   mcp,
   mcpNative,
   mcpManager,
+  scopedMcp: (...args) => handleScopedMcp(...args),
   approvalProbe,
   extensions,
   sessions,
@@ -2309,6 +2440,10 @@ server.on('error', async (err) => {
 
 worktrees.monitor();
 worktrees.validateCurrent().then(() => rpc.start(), () => { runtime.setCurrentCwd(null); rpc.start(); });
+/* Windows 终端拆卸的身份探测走 PowerShell；它的冷启动在干净 runner 上会
+ * 超过 2.5s 抓取预算（CI 实测连续两次超时、终端停在 closing）。启动时
+ * 预热一次探针路径，失败静默 —— 探测语义不变，只是让它来得及成功。 */
+try { require('./lib/process-identity.cjs').warmIdentityProbeCache(); } catch { /* 预热失败不影响任何判定 */ }
 /* 显式绑定回环地址。
  *
  * 不要依赖 Node 的默认行为，也不要写 '0.0.0.0' —— 这个服务能驱动 pi 执行

@@ -16,6 +16,9 @@ const { PassThrough } = require('node:stream');
   git(repo, 'init', '-b', 'main'); git(repo, 'config', 'core.autocrlf', 'false');
   git(repo, 'config', 'user.name', 'Fixture'); git(repo, 'config', 'user.email', 'fixture@example.invalid');
   fs.writeFileSync(path.join(repo, 'a.txt'), 'base-a\n'); fs.writeFileSync(path.join(repo, 'b.txt'), 'base-b\n');
+  const original = 'app-data/.uploads/owned-fixture.txt';
+  fs.mkdirSync(path.dirname(path.join(repo, original)), { recursive: true });
+  fs.writeFileSync(path.join(repo, original), 'private-base\n');
   git(repo, 'add', '.'); git(repo, 'commit', '-m', 'base');
   const worktrees = createWorktrees({ dataDir: data, getProjects: () => [{ path: repo }], getContext: () => ({ cwd: repo, generation: 1 }) });
   const options = { dataDir: path.join(root, 'registry'),
@@ -23,7 +26,8 @@ const { PassThrough } = require('node:stream');
     factory: async (_context, emit) => ({ start() { emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); },
       request: async () => null, dispose: async () => {}, getState: () => ({}), cleanupConfirmed: () => true }) };
   let registry = createRuntimeRegistry(options), classicReads = 0;
-  const routes = createGitRoutes({ runtime: { getCurrentCwd() { classicReads++; return repo; } },
+  const protectedRoots = [];
+  const routes = createGitRoutes({ protectedRoots, runtime: { getCurrentCwd() { classicReads++; return repo; } },
     withScopedWorkspace: (req, action) => {
       const id = req.headers?.['x-pi-gui-conversation'];
       if (id === undefined) return action(null);
@@ -74,6 +78,38 @@ const { PassThrough } = require('node:stream');
     check('restore-all A succeeds', (await request(a.id, 'restore-all')).body.ok);
     check('restore-all affects only A', git(a.workspace.path, 'status', '--porcelain') === ''
       && fs.readFileSync(path.join(b.workspace.path, 'b.txt'), 'utf8') === 'changed-B\n' && fs.readFileSync(path.join(repo, 'a.txt'), 'utf8') === 'classic\n');
+    const aRoot = a.workspace.path;
+    const privateRoot = path.join(aRoot, 'app-data', '.uploads');
+    const untrackedRoot = path.join(aRoot, 'portable-profile', '.uploads');
+    fs.mkdirSync(privateRoot, { recursive: true }); fs.mkdirSync(untrackedRoot, { recursive: true });
+    protectedRoots.push(privateRoot, untrackedRoot);
+    fs.writeFileSync(path.join(aRoot, original), 'private-index\n'); git(aRoot, 'add', '--', original);
+    fs.writeFileSync(path.join(aRoot, original), 'private-worktree\n');
+    fs.writeFileSync(path.join(untrackedRoot, 'new-fixture.txt'), 'private-untracked\n');
+    fs.writeFileSync(path.join(aRoot, 'a.txt'), 'public-worktree\n');
+    fs.symlinkSync(privateRoot, path.join(aRoot, 'from-link'), 'junction');
+    check('Changes omits tracked uploads, canonical aliases, and untracked upload ancestors',
+      names(await request(a.id)) === 'a.txt');
+    for (const operation of ['diff', 'open', 'restore']) {
+      for (const target of [original, 'app-data', 'portable-profile', 'from-link/owned-fixture.txt']) {
+        const result = await request(a.id, operation, { path: target, unstage: true, deleteUntracked: true });
+        check('protected attachment path excluded from ' + operation + ': ' + target,
+          result.code === 403 && result.body.code === 'protected_path' && !result.body.abs && !result.body.working);
+      }
+    }
+    const protectedPlan = await request(a.id, 'restore-all', {});
+    check('bulk restore plan omits private paths', protectedPlan.body.needsPlan && protectedPlan.body.total === 1
+      && protectedPlan.body.plan.plain.join(',') === 'a.txt');
+    const protectedBulk = await request(a.id, 'restore-all', { planned: true, unstage: true, deleteUntracked: true });
+    check('bulk restore keeps protected worktree and index bytes while restoring a public file',
+      protectedBulk.body.ok && protectedBulk.body.total === 1 && protectedBulk.body.restored[0].path === 'a.txt'
+      && fs.readFileSync(path.join(aRoot, 'a.txt'), 'utf8') === 'base-a\n'
+      && fs.readFileSync(path.join(aRoot, original), 'utf8') === 'private-worktree\n'
+      && git(aRoot, 'show', ':' + original) === 'private-index'
+      && fs.readFileSync(path.join(untrackedRoot, 'new-fixture.txt'), 'utf8') === 'private-untracked\n');
+    fs.unlinkSync(path.join(aRoot, 'from-link'));
+    fs.unlinkSync(path.join(untrackedRoot, 'new-fixture.txt'));
+    fs.writeFileSync(path.join(aRoot, original), 'private-base\n'); git(aRoot, 'add', '--', original);
     await denied('00000000-0000-4000-8000-000000000000', 'unknown_conversation', 'unknown conversation');
     await denied('', 'unknown_conversation', 'empty scoped identity');
     await worktrees.archive({ id: a.workspace.id, epoch: a.workspace.epoch, archived: true });

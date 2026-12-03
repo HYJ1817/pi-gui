@@ -36,9 +36,11 @@ export const respondProviderAuth = (flowId, promptId, value) => sendJSON('/api/p
 export const cancelProviderAuth = (flowId) => sendJSON('/api/provider-auth/cancel', { body: { flowId }, applicationScoped: true });
 export const syncProviderAuth = () => sendJSON('/api/provider-auth/sync', { body: {}, applicationScoped: true });
 
-export async function downloadSessionHtml() {
+export async function downloadSessionHtml(owner = null) {
   try {
-    const response = await fetch('/api/session-export', { method: 'POST', headers: S.legacyOwner ? { 'X-Pi-Gui-Owner': JSON.stringify(S.legacyOwner) } : {} });
+    const headers = owner ? { 'X-Pi-Gui-Runtime-Owner': JSON.stringify(owner) }
+      : S.legacyOwner ? { 'X-Pi-Gui-Owner': JSON.stringify(S.legacyOwner) } : {};
+    const response = await fetch('/api/session-export', { method: 'POST', headers });
     if (!response.ok) return await response.json();
     const blob = await response.blob();
     const url = URL.createObjectURL(blob);
@@ -157,7 +159,13 @@ export const readHtmlArtifact = (id, scope, { signal } = {}) =>
 
 export const getClassicExecutionHistory = ({ owner, branchEpoch }, { signal } = {}) =>
   sendJSON('/api/execution-history', { body: { owner, branchEpoch }, applicationScoped: true, signal });
-export const runtimeSessionAction = body => sendJSON('/api/runtime-sessions', { body });
+let observeRuntimeOperation = () => {};
+export function setRuntimeOperationObserver(fn) { observeRuntimeOperation = fn; }
+export function runtimeSessionAction(body, { signal } = {}) {
+  if (signal?.aborted) return Promise.resolve({ ok: false, network: true, aborted: true });
+  observeRuntimeOperation(body);
+  return sendJSON('/api/runtime-sessions', { body, applicationScoped: true, signal });
+}
 export const runtimeEditPreflight = (owner, edit) => runtimeSessionAction({ action: 'edit-preflight', owner, edit });
 export const runtimeEditResend = (owner, edit) => runtimeSessionAction({ action: 'edit-resend', owner, edit });
 export const runtimeEditStatus = (owner, requestId) => runtimeSessionAction({ action: 'edit-status', owner, requestId });
@@ -342,13 +350,18 @@ export const restartBackend = () => sendJSON('/api/restart');
 
 /* ---------- 当前项目的配置 ---------- */
 
-/** 当前项目的偏好设置。没有项目时后端也回 200，只是 hasProject=false、config=null ——
- *  调用方不需要为「还没选项目」写一条错误分支。 */
-export const fetchProjectConfig = () => getJSON('/api/project-config');
+/** No target retains the Classic preference-restore contract. A settings panel
+ * passes its captured target for both reads and writes; the current selection
+ * and Classic cwd/owner cannot silently replace it after an await. */
+export const fetchProjectConfig = (target = null, { signal } = {}) => target?.kind === 'runtime'
+  ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) }, { signal })
+  : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined);
 
-/** 保存当前项目的偏好。只发要改的字段即可（后端做合并），
- *  但界面上是整表单提交，所以这里是全量发。 */
-export const saveProjectConfig = (config) => sendJSON('/api/project-config', { method: 'PUT', body: { ...config, __expectedCwd: S.cwd } });
+export const saveProjectConfig = (config, target = null) => target?.kind === 'runtime'
+  ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, applicationScoped: true,
+    headers: { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) } })
+  : sendJSON('/api/project-config', { method: 'PUT', body: { ...config, __expectedCwd: target ? target.cwd : S.cwd },
+    ...(target ? { applicationScoped: true, headers: target.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : {} } : {}) });
 
 /* ---------- 供应商 ---------- */
 
@@ -887,30 +900,35 @@ export const installSkillMarketEntry = (project, body) => sendJSON(skillsUrl('/a
 /** MCP 原生能力摘要由服务端诊断保留；MCP 管理页不再渲染能力报告。 */
 /* P20.6 原生 MCP：Server 明细（GET，轻量摘要 + 上次运行时状态）与
  * 显式状态刷新（POST，会启动用户的 stdio servers，只在用户手势时调用）。 */
-export const fetchMcpServers = () => getJSON('/api/mcp/servers');
-export const refreshMcpStatus = () => sendJSON('/api/mcp/status', { body: { __expectedCwd: S.cwd } });
+function mcpHeaders(workspace) {
+  if (!workspace) return undefined;
+  const target = workspace.conversationId ? { conversationId: workspace.conversationId } : { project: workspace.projectPath };
+  return { 'X-Pi-Gui-Mcp-Workspace': encodeURIComponent(JSON.stringify(target)) };
+}
+const mcpGet = (url, workspace) => getJSON(url, mcpHeaders(workspace));
+const mcpSend = (url, body, workspace) => sendJSON(url, {
+  body: { ...body, __expectedCwd: workspace ? workspace.projectPath : S.cwd },
+  ...(workspace ? { headers: mcpHeaders(workspace), applicationScoped: true } : {}),
+});
+export const fetchMcpServers = workspace => mcpGet('/api/mcp/servers', workspace);
+export const refreshMcpStatus = workspace => mcpSend('/api/mcp/status', {}, workspace);
 /** 受控动作：add / remove / login / logout（enable 等走 /mcp TUI，不在此）。 */
-export const mcpServerAction = (payload) =>
-  sendJSON('/api/mcp/servers', { body: { ...payload, __expectedCwd: S.cwd } });
+export const mcpServerAction = (payload, workspace) => mcpSend('/api/mcp/servers', payload, workspace);
 
 /* P20.7 MCP 管理：配置编辑 / 启停 / 测试 / 市场 / 外部导入。
  *
  * 这些接口**不传凭据值以外的东西**给 renderer：读取详情时 env/header 的
  * 敏感字面值只回 `secret:true`，UI 用 `keep` 语义保留；市场安装只传
  * catalogId，command / url 由服务端目录模板决定。 */
-export const fetchMcpConfig = () => getJSON('/api/mcp/config');
-export const fetchMcpConfigDetail = (scope, name) =>
-  getJSON('/api/mcp/config?' + new URLSearchParams({ scope, name }));
-export const mcpConfigAction = (payload) =>
-  sendJSON('/api/mcp/config', { body: { ...payload, __expectedCwd: S.cwd } });
-export const fetchMcpMarket = (params = {}) =>
-  getJSON('/api/mcp/market?' + new URLSearchParams(params));
-export const fetchMcpMarketSources = () => getJSON('/api/mcp/market/sources');
-export const mcpMarketAction = (payload) =>
-  sendJSON('/api/mcp/market', { body: { ...payload, __expectedCwd: S.cwd } });
-export const fetchMcpImport = () => getJSON('/api/mcp/import');
-export const mcpImportApply = (payload) =>
-  sendJSON('/api/mcp/import', { body: { ...payload, __expectedCwd: S.cwd } });
+export const fetchMcpConfig = workspace => mcpGet('/api/mcp/config', workspace);
+export const fetchMcpConfigDetail = (scope, name, workspace) =>
+  mcpGet('/api/mcp/config?' + new URLSearchParams({ scope, name }), workspace);
+export const mcpConfigAction = (payload, workspace) => mcpSend('/api/mcp/config', payload, workspace);
+export const fetchMcpMarket = (params = {}, workspace) => mcpGet('/api/mcp/market?' + new URLSearchParams(params), workspace);
+export const fetchMcpMarketSources = workspace => mcpGet('/api/mcp/market/sources', workspace);
+export const mcpMarketAction = (payload, workspace) => mcpSend('/api/mcp/market', payload, workspace);
+export const fetchMcpImport = workspace => mcpGet('/api/mcp/import', workspace);
+export const mcpImportApply = (payload, workspace) => mcpSend('/api/mcp/import', payload, workspace);
 /* P19 的只读协议探测仍由服务端与文档保留；扩展页不再读取它。 */
 export const fetchExtensions = () => getJSON('/api/extensions');
 
@@ -952,43 +970,82 @@ export const extensionMarketAction = (action) => sendJSON('/api/extensions/marke
 
 /* ---------- 附件上传 ---------- */
 
+const uploadHeaders = conversation => conversation
+  ? { 'X-Pi-Gui-Upload-Conversation': JSON.stringify(conversation) } : undefined;
+
 /** 上传走裸二进制（文件名放 query），省掉 multipart 解析。 */
-export const uploadFile = (file, name, { signal } = {}) =>
+export const uploadFile = (file, name, { signal, conversation = null } = {}) =>
   sendJSON('/api/upload?name=' + encodeURIComponent(name), {
     body: file,
     contentType: 'application/octet-stream',
+    applicationScoped: conversation !== null,
+    headers: uploadHeaders(conversation),
     signal,
   });
 
+/** 恢复已上传附件的元数据及内联正文。原始字节按需单独读取。 */
+export const rehydrateUploads = (items, conversation, { signal } = {}) =>
+  sendJSON('/api/upload/rehydrate', {
+    body: { items },
+    applicationScoped: true,
+    headers: uploadHeaders(conversation),
+    signal,
+  });
+
+export const retireUpload = (serverId, conversation) => sendJSON(
+  '/api/upload?' + new URLSearchParams({ serverId }),
+  { method: 'DELETE', applicationScoped: true, headers: uploadHeaders(conversation) }
+);
+
+export async function readUploadFile(serverId, conversation, { signal } = {}) {
+  const url = '/api/upload/content?' + new URLSearchParams({ serverId });
+  try {
+    const response = await fetch(url, { headers: uploadHeaders(conversation), signal, cache: 'no-store' });
+    if (!response.ok) {
+      if (response.status >= 500) reportRequestFailure(url, response.status);
+      return { ok: false, ...(await response.json()) };
+    }
+    return { ok: true, blob: await response.blob() };
+  } catch (error) {
+    const aborted = error?.name === 'AbortError';
+    if (!aborted) reportRequestFailure(url, 0);
+    return { ok: false, network: true, aborted };
+  }
+}
 
 /* ---------- Planner / Agent 编排（P5） ---------- */
 
 /** 本机检测到哪些 Agent、各自能力。前端只消费统一 capability，不写 if codex / if claude。 */
-export const fetchAgents = () => getJSON('/api/agents');
+const plannerHeaders = conversationId => conversationId ? { 'X-Pi-Gui-Planner-Conversation': conversationId } : undefined;
+const plannerGet = (url, conversationId) => getJSON(url, plannerHeaders(conversationId));
+const plannerSend = (url, options, conversationId) => sendJSON(url, {
+  ...options, ...(conversationId ? { applicationScoped: true, headers: plannerHeaders(conversationId) } : {}),
+});
+export const fetchAgents = conversationId => plannerGet('/api/agents', conversationId);
 
 /** 当前项目的计划列表（摘要）。 */
-export const fetchPlans = () => getJSON('/api/plans');
+export const fetchPlans = conversationId => plannerGet('/api/plans', conversationId);
 
-export const fetchPlan = (id) => getJSON('/api/plans/' + encodeURIComponent(id));
+export const fetchPlan = (id, conversationId) => plannerGet('/api/plans/' + encodeURIComponent(id), conversationId);
 
 /** 手工新建（空计划或带 tasks）。Planner 不是唯一入口 —— AI 不可用时执行器照样能用。 */
-export const createPlan = (body) => sendJSON('/api/plans', { body });
+export const createPlan = (body, conversationId) => plannerSend('/api/plans', { body }, conversationId);
 
 /** 让 Planner 生成计划。失败时返回 ok:false + 原因 + 原始输出（诊断区用），不是 500。 */
-export const generatePlan = (body) => sendJSON('/api/plans/generate', { body });
+export const generatePlan = (body, conversationId) => plannerSend('/api/plans/generate', { body }, conversationId);
 
-export const updatePlan = (id, body) => sendJSON('/api/plans/' + encodeURIComponent(id), { method: 'PUT', body });
-export const deletePlan = (id) => sendJSON('/api/plans/' + encodeURIComponent(id), { method: 'DELETE' });
+export const updatePlan = (id, body, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id), { method: 'PUT', body }, conversationId);
+export const deletePlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id), { method: 'DELETE' }, conversationId);
 
-export const startPlan = (id) => sendJSON('/api/plans/' + encodeURIComponent(id) + '/start', {});
-export const stopPlan = (id) => sendJSON('/api/plans/' + encodeURIComponent(id) + '/stop', {});
+export const startPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/start', {}, conversationId);
+export const stopPlan = (id, conversationId) => plannerSend('/api/plans/' + encodeURIComponent(id) + '/stop', {}, conversationId);
 
 /** 单个任务的三个操作。cancelled 与 failed 分开，前端也按不同颜色呈现。 */
 const taskUrl = (id, taskId, action) =>
   '/api/plans/' + encodeURIComponent(id) + '/tasks/' + encodeURIComponent(taskId) + '/' + action;
-export const retryPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'retry'), {});
-export const cancelPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'cancel'), {});
-export const skipPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'skip'), {});
+export const retryPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'retry'), {}, conversationId);
+export const cancelPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'cancel'), {}, conversationId);
+export const skipPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'skip'), {}, conversationId);
 
 /* ---------- 人工审阅（P8-C） ---------- */
 
@@ -1008,8 +1065,8 @@ export const skipPlanTask = (id, taskId) => sendJSON(taskUrl(id, taskId, 'skip')
  *  后端在这些情形回的是**同一个 200**（都属于「业务上不允许」，不是协议错误）：
  *  目标状态与执行结论不符（例如给失败的执行标「已接受」）、note 超长、
  *  attempt 还在执行还没有记录。所以调用方要**一律先看 `r.ok`，再看 `r.code`**。 */
-export const updateAttemptReview = (planId, taskId, attempt, body) =>
-  sendJSON(
+export const updateAttemptReview = (planId, taskId, attempt, body, conversationId) =>
+  plannerSend(
     '/api/plans/' +
       encodeURIComponent(planId) +
       '/tasks/' +
@@ -1017,7 +1074,7 @@ export const updateAttemptReview = (planId, taskId, attempt, body) =>
       '/attempts/' +
       encodeURIComponent(attempt) +
       '/review',
-    { method: 'PUT', body }
+    { method: 'PUT', body }, conversationId
   );
 
 /* ---------- 独立验证（P9） ---------- */
@@ -1042,12 +1099,12 @@ const verifyUrl = (planId, taskId, attempt) =>
   encodeURIComponent(attempt) +
   '/verify';
 
-export const verifyPlanAttempt = (planId, taskId, attempt) => sendJSON(verifyUrl(planId, taskId, attempt), {});
+export const verifyPlanAttempt = (planId, taskId, attempt, conversationId) => plannerSend(verifyUrl(planId, taskId, attempt), {}, conversationId);
 
 /** 停止正在跑的那一次验证。
  *  取消之后后端会把它收成 `interrupted`（不是 failed —— 你没跑完，不是它错了）。 */
-export const stopPlanAttemptVerification = (planId, taskId, attempt) =>
-  sendJSON(verifyUrl(planId, taskId, attempt) + '/stop', {});
+export const stopPlanAttemptVerification = (planId, taskId, attempt, conversationId) =>
+  plannerSend(verifyUrl(planId, taskId, attempt) + '/stop', {}, conversationId);
 
 /* ---------- 任务 ↔ 会话 / 任务 ↔ 文件（P7） ---------- */
 
@@ -1057,16 +1114,16 @@ export const stopPlanAttemptVerification = (planId, taskId, attempt) =>
  *  到底在哪个文件，并核对它确实属于当前项目。真正的切换复用现有的
  *  `switch_session` 链路，前端不需要（也不应该）另写一套加载。
  *  失败一律是 200 + ok:false（「这次执行没有关联会话」是正常结果，不是错误）。 */
-export const openPlanTaskSession = (planId, taskId, attempt, preview = false) =>
-  sendJSON(
+export const openPlanTaskSession = (planId, taskId, attempt, preview = false, conversationId) =>
+  plannerSend(
     taskUrl(planId, taskId, 'open-session') + (attempt ? '?attempt=' + encodeURIComponent(attempt) : '') + (preview ? (attempt ? '&' : '?') + 'preview=1' : ''),
-    {}
+    {}, conversationId
   );
 
 /** 反向查询：这个会话被哪些计划的哪些任务用过（会话头部那条「关联任务」用）。
  *  `sessionId` 是 pi 的会话 id（列表接口已经给了），不是路径。 */
-export const fetchSessionPlans = (sessionId) =>
-  getJSON('/api/plans/relations?sessionId=' + encodeURIComponent(sessionId));
+export const fetchSessionPlans = (sessionId, conversationId) =>
+  plannerGet('/api/plans/relations?sessionId=' + encodeURIComponent(sessionId), conversationId);
 
 /* ---------- 会话列表与切换 ---------- */
 
@@ -1082,11 +1139,16 @@ export const fetchSessionHistory = (id, project) => getJSON('/api/sessions/histo
 /** 给**当前**会话起个名字（pi 的 set_session_name 只作用于当前会话）。 */
 export const renameSession = (name) => sendJSON('/api/sessions/name', { body: { name } });
 
-/** 归档 / 取消归档。归档只影响 Pi GUI 的列表，pi 那边文件原地不动。 */
-export const archiveSession = (id, archived = true) => sendJSON('/api/sessions/archive', { body: { id, archived } });
+/** Registered-project actions do not activate or borrow the Classic owner.
+ * Omitting project preserves the old Classic API for its existing callers. */
+export const archiveSession = (id, archived = true, project = null, sessionId = null) => project === null
+  ? sendJSON('/api/sessions/archive', { body: { id, archived } })
+  : sendJSON('/api/sessions/project-archive', { body: { id, archived, project, sessionId }, applicationScoped: true });
 
 /** 删除会话（后端是软删除：文件移进 Pi GUI 的回收站目录，不是 unlink）。 */
-export const deleteSession = (id) => sendJSON('/api/sessions/delete', { body: { id } });
+export const deleteSession = (id, project = null, sessionId = null) => project === null
+  ? sendJSON('/api/sessions/delete', { body: { id } })
+  : sendJSON('/api/sessions/project-delete', { body: { id, project, sessionId }, applicationScoped: true });
 
 /* ---------- 会话标题（AI） ---------- */
 
@@ -1113,10 +1175,7 @@ export const applySessionTitle = (proposalId) =>
 export const renameSessionTitle = (target) =>
   sendJSON('/api/session-titles/rename', { body: target, applicationScoped: true });
 
-/** 在当前项目里搜会话标题与消息正文（P3）。
- *
- *  **只传关键词与范围，不传路径、不传会话 ID** —— 后端自己决定扫哪些文件，
- *  并且只回「属于当前项目」的那些。scope：active（默认）/ archived / all。
- *  软删除的会话不参与搜索（文件已被移出 sessions 目录）。 */
-export const searchSessions = (q, scope = 'active') =>
-  getJSON('/api/sessions/search?q=' + encodeURIComponent(q) + '&scope=' + encodeURIComponent(scope));
+/** Search the selected registered project without activating Classic. The
+ * project hint is checked against the saved project list, never a session path. */
+export const searchSessions = (q, scope = 'active', project = null) =>
+  getJSON('/api/sessions/search?' + new URLSearchParams({ q, scope, ...(project ? { project } : {}) }));

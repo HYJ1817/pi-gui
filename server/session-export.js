@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { json } from './http-utils.js';
 
-export function createSessionExport({ rpc, runtime, resolvePackageDir }) {
+export function createSessionExport({ rpc, runtime, resolvePackageDir, resolveConversation = null }) {
   async function supportsOutputPath() {
     try {
       const dir = resolvePackageDir();
@@ -18,8 +18,18 @@ export function createSessionExport({ rpc, runtime, resolvePackageDir }) {
 
   async function handle(req, res) {
     if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'Method not allowed' });
-    const cwd = runtime.getCurrentCwd();
-    const run = rpc.getState().bridgeRun;
+    const ownerHeader = req.headers['x-pi-gui-runtime-owner'];
+    let context;
+    if (ownerHeader !== undefined) {
+      try { context = await resolveConversation?.(JSON.parse(ownerHeader)); }
+      catch { /* A stale or invalid owner cannot export via the Classic bridge. */ }
+      if (!context) return json(res, 409, { ok: false, error: '会话已变化，请重试。' });
+    } else {
+      const cwd = runtime.getCurrentCwd(), run = rpc.getState().bridgeRun;
+      context = { cwd, current: () => runtime.getCurrentCwd() === cwd && rpc.getState().bridgeRun === run,
+        request: outputPath => rpc.request({ type: 'export_html', outputPath, __bridgeRun: run }, { timeoutMs: 30_000 }) };
+    }
+    const { cwd } = context;
     if (!cwd) return json(res, 409, { ok: false, error: '请先选择项目' });
     const relativeTemp = path.relative(cwd, os.tmpdir());
     if (!relativeTemp || (!relativeTemp.startsWith('..' + path.sep) && relativeTemp !== '..' && !path.isAbsolute(relativeTemp))) {
@@ -31,13 +41,14 @@ export function createSessionExport({ rpc, runtime, resolvePackageDir }) {
       // Never accept an output path from the Web renderer.
       dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pi-gui-export-'));
       const outputPath = path.join(dir, 'session.html');
-      if (runtime.getCurrentCwd() !== cwd || rpc.getState().bridgeRun !== run) throw new Error('stale');
-      const result = await rpc.request({ type: 'export_html', outputPath, __bridgeRun: run }, { timeoutMs: 30_000 });
+      if (!await context.current()) throw new Error('stale');
+      const result = await context.request(outputPath);
       if (!result || result.__error || typeof result.path !== 'string' || path.resolve(result.path) !== outputPath) throw new Error('export-failed');
-      if (runtime.getCurrentCwd() !== cwd || rpc.getState().bridgeRun !== run) throw new Error('stale');
+      if (!await context.current()) throw new Error('stale');
       const stat = await fs.lstat(outputPath);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 32 * 1024 * 1024) throw new Error('invalid-file');
       const html = await fs.readFile(outputPath);
+      if (html.length > 32 * 1024 * 1024 || !await context.current()) throw new Error('stale');
       res.writeHead(200, {
         'Content-Type': 'text/html; charset=utf-8',
         'Content-Disposition': 'attachment; filename="pi-session.html"',

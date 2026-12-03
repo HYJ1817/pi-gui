@@ -63,7 +63,10 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const RT = await import(url('runtime-timeline.js'));
   const RD = await import(url('runtime-display.js'));
   const RS = await import(url('runtime-state.js'));
-  const RTC = await import(url('runtime-conversation.js'));
+  const runtimeViews = new Set();
+  const runtimeModule = await import(url('runtime-conversation.js'));
+  const RTC = { createRuntimeConversation: options => { const view = runtimeModule.createRuntimeConversation(options); runtimeViews.add(view); return view; } };
+  try {
   const UA = await import(url('ui/usage-action.js'));
   const UP = await import(url('ui/usage-popover.js'));
   const V = await import(url('tool-view.js'));
@@ -313,16 +316,23 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
         { id: 'h-thinking-0', kind: 'thinking', text: 'history think', state: 'complete', usage: { input: 1, output: 2, totalTokens: 3 } },
         { id: 'h-assistant-0', kind: 'assistant', text: 'history a', state: 'complete', usage: { ...usage, costTotal: 0.0123 } },
       ] } };
-    global.fetch = async () => ({ json: async () => historyPayload });
+    const historyLocator = { conversationId: 'HIST', nativeSessionId: 'native-HIST', projectId: 'project', workspaceId: 'ws-HIST', workspaceEpoch: 'epoch' };
+    global.fetch = async () => ({ json: async () => ({ ...historyPayload, conversationId: historyLocator.conversationId,
+      sessionId: historyLocator.nativeSessionId, locator: historyLocator }) });
     runtimeStore.seed({ backendInstance: 'backend', items: [
       { conversationId: 'R', createdAt: '2026-01-01T00:00:00.000Z', workspace: { branch: 'r', projectId: 'project' },
         owner: owner('R'), lifecycle: 'ready', activity: 'running', attention: false },
-      { conversationId: 'HIST', createdAt: '2026-01-01T00:00:00.000Z', workspace: { branch: 'h', projectId: 'project' },
+      { conversationId: 'HIST', createdAt: '2026-01-01T00:00:00.000Z', workspace: { branch: 'h', projectId: 'project', workspaceId: 'ws-HIST', workspaceEpoch: 'epoch' },
         owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, nativeSessionId: 'native-HIST' },
     ] });
     const host = d.createElement('div');
     d.body.append(host);
-    const view = RTC.createRuntimeConversation({ host });
+    let view = RTC.createRuntimeConversation({ host });
+    // Each fixture models reopening the ordinary session, not a removed manual reload control.
+    const reopenHistory = async () => {
+      view.dispose(); view = RTC.createRuntimeConversation({ host });
+      view.show('HIST'); await tick();
+    };
     view.show('R');
     const usageButtonIn = root => root?.querySelector('.message-usage') || null;
     const openUsage = button => {
@@ -506,8 +516,6 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
 
     view.show('HIST');
     await tick();
-    [...host.querySelectorAll('button')].find(button => button.textContent === '打开历史').click();
-    await tick();
     const historyButton = usageButtonIn(host.querySelector('.rtc-output .rtc-timeline-message[data-role="assistant"]'));
     ok('历史 assistant 消息显示真实 usage', Boolean(historyButton));
     equal(host.querySelectorAll('.rtc-output .message-usage').length, 1,
@@ -521,7 +529,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     equal(historyPop?.querySelectorAll('.usage-pop-response, .usage-pop-model').length, 0,
       '历史回合只显示累计值，不按响应或模型增高');
     closeUsage();
-    ok('历史提示说明用量可用', host.querySelector('.rtc-state').textContent.includes('正文与用量'));
+    ok('历史提示说明用量可用', host.querySelector('.rtc-output').getAttribute('aria-description').includes('正文与用量'));
 
     historyPayload = { ok: true, conversationId: 'R', sessionId: 's-R',
       messages: [{ role: 'user', text: 'history q' }], truncated: false,
@@ -529,9 +537,8 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
         { id: 'h-user-1', kind: 'user', text: 'history q', userIndex: 0 },
         { id: 'h-thinking-1', kind: 'thinking', text: '只思考', state: 'complete', usage: { input: 1, output: 2, totalTokens: 3 } },
       ] } };
-    [...host.querySelectorAll('button')].find(button => button.textContent === '打开历史').click();
-    await tick();
-    ok('只有 Thinking 用量时提示仍与实际字段相符', host.querySelector('.rtc-state').textContent.includes('正文与用量'));
+    await reopenHistory();
+    ok('只有 Thinking 用量时提示仍与实际字段相符', host.querySelector('.rtc-output').getAttribute('aria-description').includes('正文与用量'));
     equal(host.querySelectorAll('.rtc-output .rtc-timeline-message[data-role="assistant"]').length, 0,
       'Thinking-only 历史不伪造空的助手正文');
     const thinkingBar = host.querySelector('.rtc-output .conversation-work-log > .message-actions-usage-only');
@@ -552,8 +559,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
             tasks: [{ id: 'p', title: '历史计划', status: 'in_progress' }],
             explanation: '历史计划说明', revision: 1, turnId: 'run-plan' }) },
       ] } };
-    [...host.querySelectorAll('button')].find(button => button.textContent === '打开历史').click();
-    await tick();
+    await reopenHistory();
     const planHost = host.querySelector('.rtc-output .ui2-runtime-plan');
     const planBar = planHost?.querySelector(':scope > .message-actions-usage-only');
     const planButton = usageButtonIn(planBar);
@@ -601,8 +607,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     historyPayload = { ok: true, conversationId: 'R', sessionId: 's-R',
       messages: [{ role: 'user', text: '任务' }, { role: 'user', text: '补充指令' }], truncated: false,
       execution: { truncated: false, planBoundary: 'verified', timeline: steerProjection.blocks } };
-    [...host.querySelectorAll('button')].find(button => button.textContent === '打开历史').click();
-    await tick();
+    await reopenHistory();
     const steerPlanHosts = host.querySelectorAll('.rtc-output .ui2-runtime-plan');
     equal(steerPlanHosts.length, 1, '同一 turnId 的两条 plan-only 消息仍只有一张计划卡');
     const steerButton = usageButtonIn(steerPlanHosts[0]);
@@ -621,7 +626,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     closeUsage();
     equal(host.querySelectorAll('.rtc-output .rtc-timeline-message[data-role="assistant"]').length, 0,
       '同一 turnId 的 plan-only 历史仍不伪造正文');
-    ok('多条用量时历史提示说明用量可用', host.querySelector('.rtc-state').textContent.includes('正文与用量'));
+    ok('多条用量时历史提示说明用量可用', host.querySelector('.rtc-output').getAttribute('aria-description').includes('正文与用量'));
     const steerHead = steerPlanHosts[0].querySelector('.plan-head');
     const steerList = steerPlanHosts[0].querySelector('.plan-list');
     steerHead.click();
@@ -773,4 +778,9 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const total = passed + failed;
   console.log(`\nSession UX Phase 3: ${passed}/${total}; failed=${failed}; jsdom 行为契约，不含像素验收`);
   process.exitCode = failed ? 1 : 0;
-})();
+  } finally {
+    const { stopThinkingDotsCycle } = await import(url('thinking-dots.js'));
+    for (const view of runtimeViews) { view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle); view.dispose(); }
+    dom.window.close();
+  }
+})().catch(error => { console.error(error); process.exitCode = 1; });

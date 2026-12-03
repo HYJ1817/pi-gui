@@ -74,6 +74,7 @@ async function main() {
   const { createSubagentConversations } = await import('../server/subagents/conversation.js');
   const { createSubagentConversationStore } = await import('../server/subagents/conversation-store.js');
   const { createSubagentRoutes } = await import('../server/subagents/routes.js');
+  const { createUploadConversationGuard } = await import('../server/uploads.js');
   let ack, entered, stopped = false, writeError = null, lastSendResult, parentStopCalls = 0;
   let abortReply = true;
   const writes = [], guarded = [], modelAccepted = [], activityAccepted = [];
@@ -138,6 +139,7 @@ async function main() {
     createCollabStore, createCollabAuthority, createCollabService, createCollabRoutes,
     createCollabProposalSource, createProposalQueue,
     createEnvironmentRoutes,
+    createUploadConversationGuard,
     /* 装配片段现在也构造历史消息编辑路由与 collab 的编辑闸门。本 fixture
      * 不进入编辑或 collab 生成，但用真实服务与真实路由工厂保持生产形状，
      * 不用隐式全局或空对象掩盖装配引用漂移。 */

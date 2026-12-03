@@ -60,6 +60,9 @@ const processIdentityPath = [
   path.join(__dirname, '..', 'lib', 'process-identity.cjs'),
 ].find((file) => fs.existsSync(file));
 const processIdentity = require(processIdentityPath);
+/* 后端杀链的身份探测同样走 PowerShell —— 冷机器上第一次探测会超时，
+ * 后端进程就杀不动。与 server 启动同款预热，失败静默。 */
+try { processIdentity.warmIdentityProbeCache?.(); } catch { /* 预热失败不影响任何判定 */ }
 
 /* 右栏内置浏览器的宿主（WebContentsView）。
  * 它有一套**自己的、更严的**导航策略（远程只准 https、http 只准回环、

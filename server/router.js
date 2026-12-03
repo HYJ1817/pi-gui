@@ -108,6 +108,7 @@ export function createRouter({
   mcp,
   mcpNative = null,
   mcpManager = null,
+  scopedMcp = null,
   approvalProbe,
   extensions,
   extensionPackages = null,
@@ -118,6 +119,7 @@ export function createRouter({
   planner,
   gitRoutes,
   uploads,
+  currentUploadConversation = null,
   diagnostics,
   environment = null,
   systemStorage = null,
@@ -254,6 +256,44 @@ export function createRouter({
      *（会被会话模块整个吃掉）。GET/PUT/POST 都有，也在 405 兜底之前。 */
     if (url.pathname === '/api/session-titles' || url.pathname.startsWith('/api/session-titles/')) {
       return sessionTitles ? sessionTitles.handle(req, res, url) : json(res, 503, { ok: false, code: 'title_unavailable' });
+    }
+    // Runtime export validates the full captured owner itself. An invalid owner
+    // header cannot select the Classic handler or inherit Classic authority.
+    if (url.pathname === '/api/session-export' && Object.hasOwn(req.headers, 'x-pi-gui-runtime-owner')) {
+      return sessionExport ? sessionExport.handle(req, res) : json(res, 503, { ok: false, error: '导出模块未启用' });
+    }
+    const uploadScope = req.headers['x-pi-gui-upload-conversation'];
+    let uploadOperation;
+    if (url.pathname === '/api/upload' && req.method === 'POST' && Object.hasOwn(req.headers, 'x-pi-gui-upload-conversation')) uploadOperation = 'handle';
+    if (url.pathname === '/api/upload/rehydrate' && req.method === 'POST') uploadOperation = 'rehydrate';
+    if (url.pathname === '/api/upload/content' && req.method === 'GET') uploadOperation = 'content';
+    if (url.pathname === '/api/upload' && req.method === 'DELETE') uploadOperation = 'remove';
+    if (uploadOperation) {
+      if (!uploads?.[uploadOperation] || !currentUploadConversation) return json(res, 503, { ok: false, code: 'uploads_unavailable' });
+      return uploads[uploadOperation](req, res, url, { current: () => currentUploadConversation(uploadScope) });
+    }
+    if (url.pathname === '/api/project-config/scoped') return projectConfig.handleScoped(req, res);
+    if (['/api/mcp', '/api/mcp/servers', '/api/mcp/status', '/api/mcp/config',
+      '/api/mcp/market', '/api/mcp/market/sources', '/api/mcp/import'].includes(url.pathname)
+      && Object.hasOwn(req.headers, 'x-pi-gui-mcp-workspace')) {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return scopedMcp ? scopedMcp(req, res, url)
+        : json(res, 409, { ok: false, code: 'workspace-stale' });
+    }
+    if ((url.pathname === '/api/agents' || url.pathname === '/api/plans' || url.pathname.startsWith('/api/plans/'))
+      && Object.hasOwn(req.headers, 'x-pi-gui-planner-conversation')) {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return planner.handleScoped(req, res, url);
+    }
+    // Only these two registered-project mutations are independent of Classic.
+    // Sessions resolves their stable id itself; all other session POSTs retain
+    // the owner gate below, and the local Host policy is not bypassed either.
+    if (url.pathname === '/api/sessions/project-archive' || url.pathname === '/api/sessions/project-delete') {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return sessions.handle(req, res, url);
     }
     if (req.method !== 'GET' && requireLegacyScope()) {
       let expected;

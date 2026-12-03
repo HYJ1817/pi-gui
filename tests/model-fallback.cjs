@@ -75,6 +75,20 @@ async function backendChecks(){
   for(const type of ['steer','follow_up','abort','new_session','fork','set_model'])await check(type+' cancels generation ownership',()=>{const o=start();o.noteCommandAccepted({type});assert.equal(o.observe({type:'agent_settled'}).generationResult,undefined);});
   await check('bridge reset cancels ownership',()=>{const o=start();o.observe({type:'bridge_status',state:'restarting'});assert.equal(o.observe({type:'agent_settled'}).generationResult,undefined);});
   await check('backend owner token refuses late automatic commands after manual override',()=>{const o=start();o.observe({type:'agent_settled'});o.guardCommand({type:'set_model',__fallbackOwner:'owned'});o.noteCommandAccepted({type:'set_model'});assert.throws(()=>o.guardCommand({type:'prompt',__fallbackOwner:'owned'}));});
+  await check('revoking fallback on Stop preserves terminal attribution but denies replay',()=>{
+    const o=start(); o.revokeReplay();
+    const done=o.observe({type:'agent_settled'}).generationResult;
+    assert.equal(done.requestId,'owned');
+    assert.throws(()=>o.guardCommand({type:'set_model',__fallbackOwner:'owned'}), {code:'stale_runtime'});
+  });
+  await check('revoking a completed turn invalidates both replay command types',()=>{
+    const o=start(); o.observe({type:'agent_settled'});
+    o.guardCommand({type:'set_model',__fallbackOwner:'owned'});
+    o.revokeReplay();
+    for(const type of ['set_model','prompt']) {
+      assert.throws(()=>o.guardCommand({type,__fallbackOwner:'owned'}), {code:'stale_runtime'});
+    }
+  });
   await check('new unowned agent invalidates backend replay token',()=>{const o=start();o.observe({type:'agent_settled'});o.observe({type:'agent_start'});o.observe({type:'agent_settled'});assert.throws(()=>o.guardCommand({type:'prompt',__fallbackOwner:'owned'}));});
   await check('unowned error never acquires fallback ownership',()=>{const o=create();o.observe({type:'message_end',message:{role:'assistant',stopReason:'error',errorMessage:'429 x'}});assert.equal(o.observe({type:'agent_settled'}).generationResult,undefined);});
 }

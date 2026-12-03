@@ -21,6 +21,7 @@ import { logRendererEvent } from './log-client.js';
 import { setTitleText } from './shell.js';
 import { titleKey, titleSnapshot } from './title-revision.js';
 import { requestSessionStats } from './session-stats.js';
+import { getJSON, runtimeSessionAction } from './api.js';
 import {
   beginThroughputTurn,
   noteAssistantStart,
@@ -132,6 +133,13 @@ export function contextUsage() {
 
   const percent = used != null && limit != null ? (used / limit) * 100 : null;
   return { used, limit, percent, pending, source };
+}
+
+export function nativeContextUsage(stats) {
+  const context = stats?.contextUsage;
+  const used = Number.isFinite(context?.tokens) && context.tokens >= 0 ? context.tokens : null;
+  const limit = positiveNumber(context?.contextWindow);
+  return { used, limit, percent: used != null && limit != null ? used / limit * 100 : null, pending: false };
 }
 
 /* ---------- 辅助工具 ---------- */
@@ -259,12 +267,12 @@ export async function syncRemoteQuota(providerId, { force = false } = {}) {
 export function renderRemoteQuota() {
   if (!el.uQuota) return;
 
-  if (S.quotaLoading) {
+  if (runtimeUsage ? runtimeUsage.quotaLoading : S.quotaLoading) {
     el.uQuota.textContent = '查询中…';
     return;
   }
 
-  const q = S.remoteQuota;
+  const q = runtimeUsage ? runtimeUsage.quota : S.remoteQuota;
   if (!q) {
     el.uQuota.textContent = '—';
     return;
@@ -461,10 +469,55 @@ export function applyState(d) {
  * 这样「state → DOM」只有一份实现 —— 不会出现两套各自漏一格的 reset 逻辑。
  * 缺失一律显示「—」，**0 只可能来自真实数字 0**。
  */
+let runtimeUsage = null;
+const sameUsageOwner = (a, b) => a === b || Boolean(a && b && Object.keys(a).every(key => a[key] === b[key]));
+
+export function setRuntimeUsageScope(owner, refresh = false) {
+  // undefined leaves Runtime; null is an ordinary conversation without a live owner.
+  if (owner === undefined) {
+    if (runtimeUsage) { runtimeUsage = null; renderUsageState(); }
+    return;
+  }
+  const changed = !runtimeUsage || !sameUsageOwner(runtimeUsage.owner, owner);
+  if (changed) {
+    runtimeUsage = { owner, stats: null, quota: null, quotaLoading: false, statsRequest: 0 };
+    paintUsageTotals(nativeContextUsage(null), null);
+    renderRemoteQuota();
+  }
+  const scope = runtimeUsage;
+  if (!owner || !changed && !refresh) return;
+  const revision = ++scope.statsRequest;
+  void runtimeSessionAction({ action: 'read', owner, command: { type: 'get_session_stats' } }).then(result => {
+    if (runtimeUsage !== scope || scope.statsRequest !== revision || !result.ok
+      || result.data?.sessionId !== owner.sessionId) return;
+    scope.stats = result.data;
+    paintUsageTotals(nativeContextUsage(scope.stats), scope.stats);
+  });
+  if (changed && document.getElementById('usageDetails')?.open) void loadRuntimeQuota();
+}
+
+async function loadRuntimeQuota() {
+  const scope = runtimeUsage;
+  if (!scope?.owner || scope.quotaLoading) return;
+  scope.quotaLoading = true;
+  renderRemoteQuota();
+  try {
+    const state = await runtimeSessionAction({ action: 'read', owner: scope.owner, command: { type: 'get_state' } });
+    const provider = state.ok ? modelIdentity(state.data?.model).providerId : null;
+    if (!provider || scope !== runtimeUsage || state.data?.sessionId !== scope.owner.sessionId) return;
+    const result = await getJSON('/api/quota/' + encodeURIComponent(provider));
+    if (runtimeUsage === scope) scope.quota = result.ok ? result.quota : { status: 'error' };
+  } finally {
+    scope.quotaLoading = false;
+    if (runtimeUsage === scope) renderRemoteQuota();
+  }
+}
+document.getElementById('usageDetails')?.addEventListener('toggle', event => {
+  if (event.currentTarget.open && runtimeUsage) void loadRuntimeQuota();
+});
+
 export function renderUsageState() {
-  const t = S.stats?.tokens || null;
   const view = contextUsage();
-  const pct = view.percent;
 
   /* LocalUsage 的上下文字段也跟同一份投影走。没有统计时保持 null，
    * 不把「当前模型容量」冒充成「已经用掉的会话数据」。 */
@@ -474,6 +527,14 @@ export function renderUsageState() {
     S.localUsage.contextPercent = view.percent;
   }
 
+  if (!runtimeUsage) paintUsageTotals(view, S.stats);
+  renderCtxChip();
+  renderRemoteQuota();
+  if (!runtimeUsage && pop && pop.querySelector('.tip-quota-section')) openCtxTip();
+}
+
+function paintUsageTotals(view, stats) {
+  const pct = view.percent, t = stats?.tokens;
   if (el.uPct) el.uPct.textContent = pct == null ? '—' : Math.round(pct) + '%';
   if (el.uCtxBar) {
     const clamped = pct == null ? 0 : Math.max(0, Math.min(100, pct));
@@ -493,12 +554,7 @@ export function renderUsageState() {
       : '—';
   }
   if (el.uCache) el.uCache.textContent = t ? fmtMaybeNumber(t.cacheRead) : '—';
-  if (el.uCost) el.uCost.textContent = S.stats && typeof S.stats.cost === 'number' ? '$' + S.stats.cost.toFixed(4) : '—';
-
-  renderCtxChip();
-  renderRemoteQuota();
-  /* 明细浮层若正开着，内容也必须跟同一份投影一起刷新。 */
-  if (pop && pop.querySelector('.tip-quota-section')) openCtxTip();
+  if (el.uCost) el.uCost.textContent = typeof stats?.cost === 'number' ? '$' + stats.cost.toFixed(4) : '—';
 }
 
 export function applyStats(d, meta = null) {

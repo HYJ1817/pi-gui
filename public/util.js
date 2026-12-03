@@ -69,6 +69,13 @@ export function samePath(a, b) {
   return norm(a) === norm(b);
 }
 
+export function projectDisplayName(path) {
+  if (!path) return '';
+  const row = [...document.querySelectorAll('#projects .project')]
+    .find(node => samePath(node.dataset.projectPath, path));
+  return row?.querySelector('.pj-name')?.textContent || path.split(/[\\/]/).filter(Boolean).pop() || '';
+}
+
 /* pi 的 export_html 不传 outputPath 时会返回相对文件名（落在 pi 的 cwd 下），
  * 这里补成绝对路径，免得用户找不到文件。 */
 export function absPath(p) {

@@ -52,6 +52,8 @@ export const SCOPES = [
 
 let query = '';
 let scope = 'active';
+let project = null;
+export function setSearchProject(path) { project = path || null; }
 /** idle | loading | ready | error */
 let status = 'idle';
 let results = [];
@@ -264,19 +266,19 @@ function run(delayMs) {
 
   const myId = ++requestId;
   /* 记下发请求时的工作区代号 —— 切项目之后它会对不上，结果直接丢。 */
-  const gen = S.workspaceGeneration;
+  const gen = S.workspaceGeneration, target = project, requestedScope = scope;
   status = 'loading';
   errorText = '';
   notify();
 
   const fire = () => {
     Promise.resolve()
-      .then(() => searchSessions(q, scope))
+      .then(() => searchSessions(q, requestedScope, target))
       .catch((err) => ({ ok: false, error: String(err && err.message ? err.message : err), network: true }))
       .then((res) => {
         /* ---- 两次校验，两类竞态 ---- */
         if (myId !== requestId) return; // abc / abcd：旧的那次回来晚了
-        if (!ownsWorkspace(gen)) return; // 已经切走了项目
+        if (target !== project || !target && !ownsWorkspace(gen)) return; // 已经切走了项目
         if (res && res.ok === true) {
           status = 'ready';
           results = Array.isArray(res.results) ? res.results : [];

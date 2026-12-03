@@ -874,22 +874,22 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     && !boundedHistory.blocks.some(block => block.text === 'block-0'));
 
   /* 历史接口的 execution 走同一条投影；截断时必须明确说明，不能静默少显示。 */
-  runtimeStore.seed({ backendInstance: 'backend', items: [
-    item('H', { owner: null, lifecycle: 'dormant', activity: 'idle' }),
-    item('K', { owner: null, lifecycle: 'dormant', activity: 'idle' }),
-  ] });
+  const historyLocator = key => ({ conversationId: key, projectId: 'project', workspaceId: 'ws-' + key,
+    workspaceEpoch: 'epoch', nativeSessionId: 's-' + key });
+  const historicalItem = key => item(key, { owner: null, lifecycle: 'dormant', activity: 'idle',
+    nativeSessionId: 's-' + key, workspace: { projectId: 'project', workspaceId: 'ws-' + key, workspaceEpoch: 'epoch' } });
+  runtimeStore.seed({ backendInstance: 'backend', items: [historicalItem('H'), historicalItem('K')] });
   global.fetch = async (requestUrl) => ({ ok: true, json: async () => {
     const isK = String(requestUrl).includes('conversationId=K');
     return isK
-      ? { ok: true, messages: [{ role: 'user', text: 'K 的历史' }], truncated: false,
+      ? { ok: true, locator: historyLocator('K'), messages: [{ role: 'user', text: 'K 的历史' }], truncated: false,
         execution: { timeline: [{ id: 'k1', kind: 'user', text: 'K 的历史', truncated: false }], truncated: false } }
-      : { ok: true, messages: [{ role: 'user', text: '检查并修复' }, { role: 'assistant', text: '最终回答' }], truncated: true,
+      : { ok: true, locator: historyLocator('H'), messages: [{ role: 'user', text: '检查并修复' }, { role: 'assistant', text: '最终回答' }], truncated: true,
         execution: { timeline: recovered.blocks, truncated: true, planBoundary: 'unknown' } };
   } });
   const historyHost = d.createElement('div'); d.body.appendChild(historyHost);
   const historyView = createRuntimeConversation({ host: historyHost });
   historyView.show('H'); await tick();
-  [...historyHost.querySelectorAll('button')].find(button => button.textContent === '打开历史')?.click();
   await tick(20);
   const historyKinds = nativeConversationChildren(historyHost.querySelector('.rtc-output')).filter(node => node.nodeType === 1).map(node => node.dataset?.role
     || (node.classList.contains('ui2-runtime-thinking') ? 'thinking'
@@ -902,18 +902,187 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   ok('历史恢复 Thinking 可见内容', historyHost.querySelector('.ui2-runtime-thinking-body')?.textContent === '先看代码');
   ok('历史恢复工具名/状态摘要', [...historyHost.querySelectorAll('.ui2-runtime-tool')].map(node => node.dataset.toolName).join(',') === 'read,bash');
   ok('历史恢复计划与最终回答', historyHost.textContent.includes('修复') && historyHost.textContent.includes('最终回答'));
-  ok('历史缺少运行边界时明确说明计划归属不确定', historyHost.querySelector('.rtc-state').textContent.includes('归属不确定'));
-  ok('历史记录截断时明确说明', historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近部分')
-    && historyHost.querySelector('.rtc-state').textContent.includes('更早的执行记录已截断'));
+  const historyDescription = historyHost.querySelector('.rtc-output').getAttribute('aria-description');
+  ok('历史缺少运行边界时明确说明计划归属不确定', historyDescription.includes('归属不确定'));
+  ok('历史记录截断时沿用既有提示且明确说明执行记录截断', historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出与执行记录')
+    && historyDescription.includes('仅显示最近部分') && historyDescription.includes('更早的执行记录已截断'));
   ok('历史视图不展示工具原始输出或参数', !historyHost.textContent.includes('SECRET'));
 
   historyView.show('K'); await tick(20);
-  [...historyHost.querySelectorAll('button')].find(button => button.textContent === '打开历史')?.click();
   await tick(20);
   ok('切换会话后只显示 K 自己的历史，不串 H 的内容', historyHost.textContent.includes('K 的历史')
     && !historyHost.textContent.includes('最终回答') && !historyHost.textContent.includes('先看代码'));
   historyView.dispose();
   global.fetch = w.fetch;
+
+  console.log('统一会话视图');
+  const dormantItem = key => item(key, { owner: null, lifecycle: 'dormant', nativeSessionId: 's-' + key, hasHistory: true,
+    workspace: { projectId: 'project', workspaceId: 'ws-' + key, workspaceEpoch: 'epoch' } });
+  const readyItem = (key, gen = 'one', over = {}) => item(key, { ...dormantItem(key), owner: owner(key, gen), lifecycle: 'ready', revision: 3, ...over });
+  const locatorFor = key => ({ conversationId: key, projectId: 'project', workspaceId: 'ws-' + key,
+    workspaceEpoch: 'epoch', nativeSessionId: 's-' + key });
+  const A = dormantItem('UA'), B = readyItem('UB', 'one', { hasHistory: false }), C = dormantItem('UC');
+  const blank = { ...dormantItem('UD'), nativeSessionId: null, hasHistory: false };
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [A, B, C, blank] });
+  const commands = [], hydration = [], resumed = [], uploadReleases = [];
+  let items = [A, B, C, blank], releasePrompt, releaseUpload, titleDraws = 0;
+  global.fetch = async (requestUrl, options) => {
+    const target = new URL(requestUrl, 'http://127.0.0.1').searchParams.get('conversationId');
+    if (String(requestUrl).startsWith('/api/upload?')) return new Promise(resolve => {
+      const finish = () => resolve({ ok: true, json: async () => ({ ok: true, id: 'uploaded', kind: 'text', chars: 7, text: '附件真实内容' }) });
+      uploadReleases.push({ name: new URL(requestUrl, 'http://127.0.0.1').searchParams.get('name'), finish,
+        conversation: JSON.parse(options.headers['X-Pi-Gui-Upload-Conversation']) });
+      releaseUpload = finish;
+    });
+    const request = options?.body ? JSON.parse(options.body) : null;
+    if (!request && target) return { ok: true, json: async () => ({ ok: true, locator: locatorFor(target), sessionId: 's-' + target,
+      messages: [{ role: 'user', text: '归档任务 ' + target }], execution: { timeline: [
+        { id: 'h1', kind: 'user', text: '归档任务 ' + target },
+        { id: 'h2', kind: 'assistant', text: '归档答复 ' + target, state: 'complete' }
+      ] } }) };
+    if (request) commands.push(request);
+    if (request?.action === 'resume') {
+      const prior = items.find(entry => entry.conversationId === request.conversationId);
+      const starting = { ...prior, lifecycle: 'starting', revision: 2, owner: { ...owner(prior.conversationId), sessionId: null } };
+      items = items.map(entry => entry === prior ? starting : entry);
+      return { ok: true, json: async () => ({ ok: true, owner: starting.owner, item: starting }) };
+    }
+    if (request?.command?.type === 'prompt') return new Promise(resolve => { releasePrompt = () => resolve({ ok: true, json: async () => ({ ok: true }) }); });
+    return { ok: true, json: async () => ({ ok: true, backendInstance: 'backend', items }) };
+  };
+  const unifiedHost = d.createElement('div'); d.body.appendChild(unifiedHost);
+  const unifiedView = createRuntimeConversation({ host: unifiedHost, onTitle: () => { titleDraws++; },
+    hydrate: async (id, expected) => {
+      const record = runtimeStore.get(id);
+      if (!record.needsNativeHistory) return;
+      hydration.push(id);
+      runtimeStore.history(id, [
+        { role: 'user', content: [text('归档任务 ' + id)] },
+        { role: 'assistant', content: [text('归档答复 ' + id)] },
+      ], expected, record.cursor);
+    }, onResume: (id, currentOwner) => resumed.push([id, currentOwner]) });
+  unifiedView.show('UA'); await tick(20);
+  const unifiedInput = unifiedHost.querySelector('.rtc-composer > textarea');
+  const unifiedSend = unifiedHost.querySelector('.rtc-send');
+  const unifiedOutput = unifiedHost.querySelector('.rtc-output');
+  const typeUnified = value => { unifiedInput.value = value; unifiedInput.dispatchEvent(new w.Event('input')); };
+  ok('普通会话不再重复显示并行操作栏、会话名或计数', !unifiedHost.querySelector('.rtc-head, .rtc-title, .rtc-controls, .runtime-resource-count'));
+  ok('打开休眠会话直接显示归档且不启动 Pi', unifiedOutput.textContent.includes('归档答复 UA') && !commands.length);
+  ok('休眠会话允许填写草稿', !unifiedInput.disabled);
+  unifiedInput.focus(); typeUnified('历史会话的本地草稿');
+  unifiedInput.blur(); unifiedView.show('UA'); await tick();
+  equal(unifiedInput.value, '历史会话的本地草稿', '失焦并重选同一历史会话时未发送草稿不变');
+  equal(runtimeStore.get('UA').draft, unifiedInput.value, '历史会话草稿写回自己的 store 记录');
+  typeUnified('休眠会话新任务'); unifiedSend.click(); unifiedSend.click(); await tick(20);
+  deep(commands.map(command => command.action), ['resume'], '重复点击只恢复一次，尚未就绪时不提交任务');
+  unifiedView.show('UB'); await tick();
+  ok('切到空会话没有等待占位文案', !unifiedOutput.textContent.includes('等待任务'));
+  typeUnified('B 独立草稿');
+  items = [readyItem('UA'), B, C, blank]; seedRuntimeSnapshot({ backendInstance: 'backend', items }); await tick(20);
+  equal(commands.filter(command => command.command?.type === 'prompt').length, 1, '等待精确所有者就绪后只发送一次');
+  deep(commands.find(command => command.command?.type === 'prompt')?.owner, owner('UA'), '切到 B 后发送仍使用 A 的已绑定所有者');
+  deep(hydration, ['UA'], '发送前先读取 A 的已验证恢复记录');
+  deep(resumed, [], '切到 B 后 A 的就绪结果不更改前台');
+  equal(unifiedInput.value, 'B 独立草稿', '后台发送操作不覆盖 B 的草稿');
+  releasePrompt?.(); await tick(20);
+  const drawsBeforeBackgroundEvent = titleDraws;
+  frame('UA', 1, { type: 'message_start', message: { role: 'user', content: [text('休眠会话新任务')] } });
+  equal(titleDraws, drawsBeforeBackgroundEvent, '后台输出不重画无关会话');
+  unifiedView.show('UA'); await tick(20);
+  ok('回到 A 看到归档前缀和一次实时消息', unifiedOutput.textContent.includes('归档答复 UA')
+    && unifiedOutput.textContent.split('休眠会话新任务').length === 2 && !unifiedOutput.textContent.includes('归档答复 UC'));
+  equal(unifiedInput.value, '', '确认发送后只清空 A 提交的草稿版本');
+  unifiedView.show('UC'); await tick(20);
+  typeUnified('不能发给替代进程'); unifiedSend.click(); await tick(20);
+  items = [readyItem('UA'), B, readyItem('UC', 'replacement'), blank]; seedRuntimeSnapshot({ backendInstance: 'backend', items }); await tick(20);
+  equal(commands.filter(command => command.command?.type === 'prompt').length, 1, '替代代次不能收到旧提交');
+  equal(unifiedInput.value, '不能发给替代进程', '替代代次到达时保留未确认草稿');
+  unifiedView.show('UD'); await tick(20);
+  typeUnified('空白会话首条消息'); unifiedSend.click(); await tick(20);
+  equal(commands.at(-1)?.conversationId, 'UD', '没有原生 ID 的空白会话可以启动');
+  items = [readyItem('UA'), B, readyItem('UC', 'replacement'), readyItem('UD', 'one', { hasHistory: false })]; seedRuntimeSnapshot({ backendInstance: 'backend', items }); await tick(20);
+  equal(commands.at(-1)?.command?.message, '空白会话首条消息', '初次绑定原生 ID 后发送一次');
+  deep(resumed, [['UD', owner('UD')]], '当前空白会话就绪后只绑定自己的已确认所有者');
+  releasePrompt?.(); await tick(20);
+  equal(unifiedInput.value, '', '空白会话首次发送确认后清理草稿');
+  const file = new w.File(['fixture'], '证据.txt', { type: 'text/plain' });
+  const paste = new w.Event('paste', { bubbles: true, cancelable: true });
+  Object.defineProperty(paste, 'clipboardData', { value: { files: [file] } });
+  unifiedInput.dispatchEvent(paste); await tick(20);
+  ok('普通会话复用文件上传入口且加载时禁用发送', Boolean(releaseUpload) && unifiedSend.disabled && paste.defaultPrevented);
+  unifiedView.show('UB'); releaseUpload?.(); await tick(20);
+  ok('A 的延迟上传不会出现于 B 的附件托盘', !unifiedHost.textContent.includes('证据.txt'));
+  unifiedView.show('UD'); await tick(20);
+  ok('切回 A 恢复上传成功的待发送附件', unifiedHost.querySelector('.ui3-attachment-card')?.textContent.includes('证据.txt'));
+  unifiedSend.click(); await tick(20);
+  ok('仅发送附件时复用原生文本文件格式和精确运行所有者', commands.at(-1)?.owner?.conversationId === 'UD'
+    && commands.at(-1)?.command?.message?.includes('<pi-file name="证据.txt"') && commands.at(-1)?.command?.message?.includes('附件真实内容'));
+  releasePrompt?.(); await tick(20);
+  ok('确认后只移除已提交附件', !unifiedHost.querySelector('.ui3-attachment-card'));
+
+  unifiedView.show('UA'); await tick(20);
+  const attachButton = unifiedHost.querySelector('.rtc-attach');
+  const pasteFile = name => {
+    const event = new w.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(event, 'clipboardData', { value: { files: [new w.File(['fixture'], name, { type: 'text/markdown' })] } });
+    unifiedInput.dispatchEvent(event); return event;
+  };
+  pasteFile('A-owned.md'); await tick(20);
+  unifiedView.show('UB'); await tick(20);
+  pasteFile('B-owned.md'); await tick(20);
+  const aUpload = uploadReleases.find(upload => upload.name === 'A-owned.md');
+  const bUpload = uploadReleases.find(upload => upload.name === 'B-owned.md');
+  const finishBUpload = bUpload?.finish;
+  ok('普通会话拥有既有附件按钮，且两个会话的上传可并行等待', Boolean(attachButton) && uploadReleases.length === 3
+    && aUpload?.conversation.conversationId === 'UA' && bUpload?.conversation.conversationId === 'UB' && Boolean(finishBUpload));
+  aUpload?.finish(); await tick(20);
+  ok('切走期间 A 上传完成不会画到 B 的附件托盘', () => {
+    const pendingBCards = [...unifiedHost.querySelectorAll('.rtc-attachment-tray .ui3-attachment-card')];
+    assert.equal(pendingBCards.length, 1, 'B 的托盘只保留自己的一张卡');
+    assert.ok(pendingBCards[0].textContent.includes('B-owned.md'), 'B 的卡仍归 B');
+    assert.deepEqual({ state: pendingBCards[0].dataset.state, busy: pendingBCards[0].getAttribute('aria-busy'),
+      loadingClass: pendingBCards[0].classList.contains('loading'), meta: pendingBCards[0].querySelector('.att-meta')?.textContent,
+      sendDisabled: unifiedSend.disabled },
+    { state: 'loading', busy: 'true', loadingClass: true, meta: '上传并解析中…', sendDisabled: true });
+    assert.equal(pendingBCards[0].getAttribute('aria-busy'), 'true');
+    assert.equal(unifiedSend.disabled, true, 'B 不能在附件未完成时发送');
+    assert.ok(!unifiedHost.textContent.includes('A-owned.md'), 'A 的文件名不出现在 B');
+  });
+  unifiedView.show('UA'); await tick(20);
+  ok('切回 A 可见 A 的独立附件', unifiedHost.querySelector('.ui3-attachment-card')?.textContent.includes('A-owned.md'));
+  unifiedView.show('UB'); await tick(20);
+  finishBUpload?.(); await tick(20);
+  ok('B 上传独立完成后只显示 B 的附件', unifiedHost.querySelector('.ui3-attachment-card')?.textContent.includes('B-owned.md')
+    && !unifiedHost.textContent.includes('A-owned.md'));
+  unifiedView.show('UA'); await tick(20);
+  unifiedInput.focus(); typeUnified('A 的任务'); unifiedSend.click(); await tick(20);
+  const finishAPrompt = releasePrompt;
+  unifiedView.show('UB'); await tick(20);
+  ok('A 提交期间切到 B 后仍能独立操作 B', !unifiedSend.disabled);
+  typeUnified('B 暂存任务'); unifiedSend.click(); await tick(20);
+  const finishBPrompt = releasePrompt;
+  ok('A/B 提交携带各自捕获的 Runtime owner 与附件内容', commands.filter(command => command.command?.type === 'prompt').slice(-2).every(command =>
+    command.owner?.conversationId === (command.command.message.includes('A-owned.md') ? 'UA' : 'UB'))
+    && commands.find(command => command.command?.message?.includes('A-owned.md'))?.command.message.includes('附件真实内容')
+    && commands.find(command => command.command?.message?.includes('B-owned.md'))?.command.message.includes('附件真实内容'));
+  finishAPrompt?.(); await tick(20);
+  ok('A 的迟到确认不清除 B 的草稿或附件', unifiedInput.value === 'B 暂存任务'
+    && unifiedHost.querySelector('.ui3-attachment-card')?.textContent.includes('B-owned.md'));
+  finishBPrompt?.(); await tick(20);
+  ok('B 自己确认后才清除 B 的草稿和附件', unifiedInput.value === '' && !unifiedHost.querySelector('.ui3-attachment-card'));
+  pasteFile('before-pagehide.md'); await tick(20);
+  const abandonedUpload = uploadReleases.find(upload => upload.name === 'before-pagehide.md');
+  w.dispatchEvent(new w.Event('pagehide')); w.dispatchEvent(new w.Event('pageshow'));
+  abandonedUpload?.finish(); await tick(20);
+  ok('页面恢复后迟到上传不能复活已取消附件或解除发送屏障', () => {
+    const card = unifiedHost.querySelector('.rtc-attachment-tray .ui3-attachment-card');
+    assert.ok(abandonedUpload); assert.equal(card?.dataset.state, 'error');
+    assert.ok(card.textContent.includes('页面已离开')); assert.equal(unifiedSend.disabled, true);
+    card.querySelector('.att-x').click();
+    assert.equal(unifiedHost.querySelector('.rtc-attachment-tray .ui3-attachment-card'), null);
+    assert.equal(unifiedSend.disabled, false);
+  });
+  unifiedView.dispose(); global.fetch = w.fetch;
 
   /* 运行态按钮不能只在 draw 里点亮一次：MutationObserver / resize 触发的 sync()
    * 会再次问 running()。Runtime 必须把「当前会话是否在运行」作为回调传进去，

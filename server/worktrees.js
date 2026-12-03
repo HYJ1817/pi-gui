@@ -8,6 +8,9 @@ import { withTaskGrant, proveTaskSource, markTaskCreationSettled } from './workt
 
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
 const hash = value => createHash('sha256').update(value).digest('hex').slice(0, 24);
+export function worktreeProjectId(projectPath) {
+  try { return hash(fs.realpathSync(projectPath)); } catch { return null; }
+}
 const closed = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(k => keys.includes(k));
 const MESSAGES = {
   unknown_project: '项目不在登记列表中，请重新选择项目。', not_git: '此项目不是 Git 仓库；请选择 Git 项目，或继续顺序对话。',
@@ -88,7 +91,7 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
     const item = getProjects().find(p => samePath(p.path, project));
     if (!item) throw failure('unknown_project');
     const repo = await repository(item.path);
-    return { ...repo, project: item.path, name: item.name || path.basename(item.path), repoId: hash(repo.common), projectId: hash(fs.realpathSync(item.path)) };
+    return { ...repo, project: item.path, name: item.name || path.basename(item.path), repoId: hash(repo.common), projectId: worktreeProjectId(item.path) };
   }
   function lookup(args) {
     if (!closed(args, ['id', 'epoch', 'archived']) || typeof args.id !== 'string') throw failure('invalid_request');

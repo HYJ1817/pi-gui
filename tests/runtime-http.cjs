@@ -49,6 +49,17 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
     await check('经典 owner不能发独立会话命令', async () => assert.equal((await post({ action: 'command', owner: legacy, command: { type: 'prompt', message: 'x' } })).body.code, 'stale_runtime'));
     await check('scoped命令接受且仅写目标', async () => { assert.equal((await post({ action: 'command', owner, command: { type: 'prompt', message: 'owned' } })).body.ok, true); assert.equal(wire.at(-1).message, 'owned'); });
     await check('只读回读不成为prompt旁路', async () => assert.equal((await post({ action: 'read', owner, command: { type: 'prompt', message: 'escape' } })).body.code, 'invalid_command'));
+    await check('分叉专用入口校验完整 owner 和命令形状，不允许任意 RPC 或路径', async () => {
+      const before = wire.length;
+      const request = { action: 'branch', owner, command: { type: 'fork', entryId: 'fixture-user-entry' } };
+      assert.equal((await post({ ...request, owner: legacy })).body.code, 'stale_runtime');
+      assert.equal((await post({ ...request, args: { sessionPath: cwd } })).body.code, 'invalid_request');
+      assert.equal((await post({ ...request, command: { ...request.command, sessionPath: cwd } })).body.code, 'invalid_command');
+      assert.equal((await post({ ...request, command: { type: 'prompt', message: 'escape' } })).body.code, 'invalid_command');
+      assert.equal((await post({ ...request, command: { type: 'fork', entryId: '../other.jsonl' } })).body.code, 'invalid_command');
+      assert.equal((await post({ ...request, action: 'command' })).body.code, 'invalid_command');
+      assert.equal(wire.length, before);
+    });
     await check('客户端未知控制字段拒绝', async () => assert.equal((await post({ action: 'command', owner, command: { type: 'prompt' }, pid: 1 })).body.ok, false));
     await check('经典scope正确仍可独立发命令', async () => { assert.equal((await post({ type: 'get_state' }, { 'X-Pi-Gui-Owner': JSON.stringify(legacy) }, '/api/command')).body.ok, true); assert.equal(wire.at(-1).legacy, true); });
     pendingHealth = new Promise(r => resolveHealth = r);

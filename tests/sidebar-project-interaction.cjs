@@ -5,8 +5,11 @@
  *      不切项目、不碰对话、不影响正在跑的任务；空项目、读取失败、迟到响应都有路。
  *   2. 搜索图标是 toggle：第一次打开并聚焦，第二次真正关闭（清关键词、
  *      取消 debounce、作废在途请求、恢复列表、焦点还给入口），再开是干净的。
- *   3. 每个项目都有加号；加号 / 三点与折叠互不影响；非当前项目的加号
- *      只在它自己成为工作区之后创建会话。
+ *   3. 每个项目都有加号；加号 / 三点与折叠互不影响。统一运行时合同：
+ *      加号只在 /api/runtime-sessions 上发 open-session（独立 Runtime 会话，
+ *      不发 Classic new_session）；非当前项目的加号同样直接开会话，
+ *      **不切换工作区** —— Runtime 会话不与 Classic cwd 绑定，激活会把
+ *      当前聊天清掉。
  *
  * 全部 fixture 都是假的路径与假的会话，不读真实项目、不碰真实 Pi。
  */
@@ -71,6 +74,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let active = A;
   const activations = [];
   const commands = [];
+  const runtimePosts = [];
   const searchCalls = [];
   let failPreviewOnce = false;
   let holdPreviewPath = null;
@@ -120,7 +124,14 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
         results: [{ id: 'b1', title: 'B 的会话', updatedAt: 1, matchCount: 1, messageCount: 2, matches: [{ type: 'title', snippet: 'B 的会话' }] }],
       });
     }
-    if (u.pathname === '/api/runtime-sessions') return json({ ok: true, items: [], liveCount: 0, totalCount: 0 });
+    if (u.pathname === '/api/runtime-sessions') {
+      if (opts.body) {
+        const post = JSON.parse(opts.body);
+        runtimePosts.push(post);
+        return json({ ok: true, conversationId: 'fixture-conv-' + runtimePosts.length });
+      }
+      return json({ ok: true, backendInstance: 'fixture-backend', items: [], liveCount: 0, totalCount: 0 });
+    }
     if (u.pathname === '/api/command') {
       commands.push(JSON.parse(opts.body));
       return json({ ok: true });
@@ -313,14 +324,23 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.match(boxOf(D).textContent, /D 的会话/);
   });
 
-  await check('加号不触发折叠；当前项目的加号发出 new_session', async () => {
+  await check('加号不触发折叠；当前项目的加号打开独立 Runtime 会话（open-session，不走 Classic new_session）', async () => {
     const before = activeBox().hidden;
-    const count = commands.length;
+    const commandCount = commands.length;
+    const postCount = runtimePosts.length;
     click(plusOf(A));
     await tick(40);
     assert.equal(activeBox().hidden, before);
-    assert.equal(commands.length, count + 1);
-    assert.equal(commands.at(-1).type, 'new_session');
+    /* 统一运行时：普通新对话是独立 Runtime 会话，只在 /api/runtime-sessions
+     * 上发 open-session（project 路径 + requestId），绝不向 Classic 桥发
+     * new_session —— 那会把新会话绑死在唯一的 Classic 工作区上。 */
+    assert.equal(runtimePosts.length, postCount + 1);
+    const post = runtimePosts.at(-1);
+    assert.equal(post.action, 'open-session');
+    assert.equal(post.args?.project, A);
+    assert.equal(typeof post.args?.requestId, 'string');
+    assert.equal(post.args?.session, undefined);
+    assert.equal(commands.length, commandCount, 'plus leaked a Classic new_session');
   });
 
   await check('三点只开菜单，不折叠、不切项目、不发命令', async () => {
@@ -345,25 +365,26 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.equal(d.querySelectorAll('#projects .pj-header-action').length, 5);
   });
 
-  await check('非当前项目的加号：先在它自己成为工作区，随后才创建会话', async () => {
+  await check('非当前项目的加号：直接在该项目开独立会话，不切换工作区、不重启桥', async () => {
+    /* 统一运行时的工作区纪律与普通会话的独立性是同一件事的两面：
+     * Runtime 会话不与 Classic cwd 绑定，所以点 B 的加号**绝不能**激活 B
+     * （激活 = Classic 桥重启、当前聊天被清掉）。会话直接在 B 的目录里
+     * 独立起来，当前项目与正在跑的工作完全不受影响。 */
     const beforeActivations = activations.length;
     const beforeCommands = commands.length;
+    const beforePosts = runtimePosts.length;
     const boxBefore = boxOf(B).hidden;
     click(plusOf(B));
     await tick(160);
     assert.equal(boxOf(B).hidden, boxBefore, 'plus must not toggle the project group');
-    assert.equal(activations.length, beforeActivations + 1);
-    assert.equal(activations.at(-1), B);
-    assert.equal(active, B);
-    assert.equal(commands.length, beforeCommands, 'new_session was sent before the workspace became ready');
-    w.S.switching = false;
-    w.S.bridgeState = 'ready';
-    w.flushProjectSessionAction();
-    await tick(80);
-    assert.equal(commands.length, beforeCommands + 1);
-    assert.equal(commands.at(-1).type, 'new_session');
-    await tick(120);
-    assert.equal(rowOf(B)?.classList.contains('active'), true, 'B did not become the active row');
+    assert.equal(activations.length, beforeActivations, 'plus must not activate the other project');
+    assert.equal(active, A, 'active project moved');
+    assert.equal(commands.length, beforeCommands, 'plus leaked a Classic command');
+    assert.equal(runtimePosts.length, beforePosts + 1);
+    const post = runtimePosts.at(-1);
+    assert.equal(post.action, 'open-session');
+    assert.equal(post.args?.project, B, 'session must be created in the clicked project, not the active one');
+    assert.equal(rowOf(A)?.classList.contains('active'), true, 'A lost its active row');
   });
 
   await check('加号 / 三点位于行尾，长项目名有截断容器', () => {

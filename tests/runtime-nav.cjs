@@ -1,321 +1,213 @@
-/* P32.4-A：项目会话区里的并行会话导航。
- *
- * 只测**归属 / 排序 / focus / attention / 不 spawn** 这几条契约 —— 中央会话渲染
- * 属于 P32.4-B，不在这里假造。所有数据都是 fixture：不发真实网络、不启 Pi。 */
+/* Unified sidebar and candidate navigation. No real Pi, network or persisted data. */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
 const { JSDOM } = require('jsdom');
 
 (async () => {
   let checks = 0;
   const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
-
-  const dom = new JSDOM('<div id="list"></div><div id="modal" hidden><div id="modalCard"></div></div>'
-    + '<div id="confirmLayer" hidden><div id="confirmCard"></div></div><div id="toasts"></div>', { url: 'http://127.0.0.1/' });
-  global.window = dom.window; global.document = dom.window.document; global.localStorage = dom.window.localStorage;
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const until = async (fn, label) => {
+    for (let n = 0; n < 50; n++) { if (fn()) return; await tick(); }
+    throw Error('等待超时：' + label);
+  };
+  const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), { url: 'http://127.0.0.1/' });
+  const projectRow = dom.window.document.createElement('div');
+  dom.window.document.querySelector('#projects').append(projectRow);
+  global.window = dom.window; global.document = dom.window.document;
+  global.localStorage = dom.window.localStorage; global.CustomEvent = dom.window.CustomEvent;
 
   const nav = await import('../public/runtime-nav.js');
-  const { observeRuntimeEvent } = await import('../public/runtime-sessions.js');
-
-  const owner = id => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'ws-' + id,
-    workspaceEpoch: 'epoch', conversationId: id, runtimeId: 'rt-' + id, runtimeGeneration: 'one', sessionId: 's-' + id });
-  /* B 先创建、A 后创建：故意让「创建顺序」与「字母顺序」相反，
-   * 否则「按 createdAt 排」和「按 id 排」区分不出来。 */
-  const record = (id, createdAt, over = {}) => ({ conversationId: id, createdAt, revision: 1,
-    nativeSessionId: 'native-' + id,
-    workspace: { branch: 'branch-' + id, projectId: 'project' }, owner: null, lifecycle: 'dormant', activity: 'idle',
-    attention: false, focused: false, error: null, stop: null, ...over });
-
-  let items = [record('B', '2026-01-02T00:00:00.000Z'), record('A', '2026-01-01T00:00:00.000Z')];
-  const requests = [];
+  const sessions = await import('../public/sessions.js');
+  const { S } = await import('../public/state.js');
+  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { runtimeSessionAction } = await import('../public/api.js');
+  const { refreshRuntimeResources } = await import('../public/runtime-resources.js');
+  const { createSessionFocus, createSessionSelection } = await import('../public/session-selection.js');
+  const [A, B, C, foreign] = ['a', 'b', 'c', 'd'].map(last => '00000000-0000-4000-8000-00000000000' + last);
+  const project = { path: '/fixture', name: 'Fixture' };
+  const owner = conversationId => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'main',
+    workspaceEpoch: 'epoch', conversationId, runtimeId: 'rt-' + conversationId, runtimeGeneration: 'one', sessionId: 'native-' + conversationId });
+  const record = (id, day, label, ops = {}) => ({
+    kind: 'project', conversationId: id, createdAt: `2026-01-0${day}T00:00:00.000Z`, revision: 1,
+    nativeSessionId: owner(id).sessionId, hasHistory: true, title: label, titleRevision: 0,
+    workspace: { cwd: project.path, root: project.path, branch: 'main', projectId: 'project', repoId: 'repo', workspaceId: 'main', workspaceEpoch: 'epoch' },
+    owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, focused: false, error: null, ...ops,
+  });
+  const a = record(A, 1, '会话 A'), b = record(B, 2, '会话 B');
+  let items = [a, b, record(foreign, 3, '另一个工作区', {
+    kind: 'worktree', hasHistory: false, workspace: { ...a.workspace, cwd: '/controlled/leaf', root: '/controlled/leaf', workspaceId: 'leaf' },
+  })];
+  const native = (item, id) => ({ id, sessionId: item.nativeSessionId, title: item.title, createdAt: item.createdAt,
+    updatedAt: Date.parse(item.createdAt), messageCount: 2, archived: false });
+  const nativeRows = [{ ...native(a, 'file-a'), updatedAt: Date.parse('2026-01-05') }, native(b, 'file-b')];
+  const requests = [], reads = [], shown = [];
+  let focusResponses = null;
   global.fetch = async (url, opts = {}) => ({ json: async () => {
-    if (String(url).startsWith('/api/worktrees')) return { ok: true, projectId: 'project', contextGeneration: 1, items: [] };
-    if (!opts.body) return { ok: true, backendInstance: 'backend', items };
-    const body = JSON.parse(opts.body); requests.push(body);
-    if (String(url).includes('/api/session-titles/rename')) {
-      return { ok: true, applied: true, title: body.title, source: 'manual', revision: 2, conversationId: body.conversationId };
+    if (!opts.body) {
+      reads.push(url);
+      if (url === '/api/sessions') return { ok: true, sessions: nativeRows };
+      if (url === '/api/runtime-sessions') return { ok: true, backendInstance: 'backend', items: structuredClone(items) };
+      return { ok: false, error: 'unexpected fixture read' };
     }
-    if (body.action === 'focus') { items = items.map(i => ({ ...i, focused: i.conversationId === body.owner.conversationId })); return { ok: true }; }
+    const body = JSON.parse(opts.body); requests.push(body);
+    if (url === '/api/session-titles/rename') {
+      return { ok: true, title: body.title, source: 'manual', revision: body.expectedRevision + 2 };
+    }
+    if (body.action === 'focus' && focusResponses) return new Promise(resolve => focusResponses.set(body.owner.conversationId, resolve));
     return { ok: true };
   } });
 
-  const list = document.querySelector('#list');
-  nav.setRuntimeNavParent(list);
-  await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
+  let focusSettled;
+  const syncFocus = createSessionFocus({
+    focus: owner => runtimeSessionAction({ action: 'focus', owner }),
+    blur: owner => runtimeSessionAction({ action: 'blur', owner }),
+  });
+  const syncSelected = () => { focusSettled = syncFocus(runtimeStore.get(selection.selected)?.owner ?? null); };
+  const selection = createSessionSelection({
+    lookup: id => runtimeStore.get(id),
+    register: () => { throw Error('opening a known session must not register or start it'); },
+    present: ({ id }) => {
+      shown.push(id);
+      sessions.setSelectedSession(id);
+      syncSelected();
+    },
+  });
+  onRuntimeChange(syncSelected);
+  sessions.setSessionOpenHandler(session => selection.select(session.conversationId));
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items });
+  S.hasProject = true;
+  await sessions.renderSidebarSessions(projectRow, project);
+  const list = document.querySelector('#pjSessionsBox .pj-sess-list');
+  const rows = () => [...list.querySelectorAll('.pj-sess[data-conversation-id]')];
+  const ids = () => rows().map(row => row.dataset.conversationId);
+  const row = id => rows().find(node => node.dataset.conversationId === id);
+  const primary = id => row(id).querySelector('.pj-sess-primary');
+  const title = id => row(id).querySelector('.pj-sess-title').textContent;
+  const projected = id => sessions.projectSessionRows(nativeRows, project.path).find(item => item.conversationId === id);
+  const onlyCurrent = id => rows().filter(row => row.matches('.on,[aria-current]')).length === 1
+    && row(id).matches('.on[aria-current="true"]');
+  const state = (id, over) => {
+    const previous = runtimeStore.get(id).item;
+    const item = { ...previous, ...over, revision: previous.revision + 1 };
+    items = items.map(entry => entry.conversationId === id ? item : entry);
+    observeRuntimeFrame({ type: 'runtime_state', owner: owner(id), item });
+  };
 
-  const rows = () => [...list.querySelectorAll('[data-conversation-id]')];
-  const ids = () => rows().map(r => r.dataset.conversationId);
-  const order = () => ids().join(',');
-  /* 后端用 runtime_state 广播状态；前端只按它画（不自己推算）。 */
-  const state = (id, over) => observeRuntimeEvent({ type: 'runtime_state', owner: owner(id), item: { ...record(id, '2026-01-01T00:00:00.000Z'), ...over } });
+  ok('两条会话各显示一次，不混入另一个工作区', ids().length === 2 && ids().includes(A) && ids().includes(B));
+  ok('统一列表按创建时间降序，不是 id、插入或最近活动顺序', ids().join(',') === [B, A].join(','));
+  ok('已落盘的 dormant 会话保留为可打开的行', [A, B].every(id => projected(id).lifecycle === 'dormant' && primary(id).matches('button:not([disabled])')));
+  ok('打开列表只读一次会话列表，不查 Worktree、不发 runtime 动作', reads.length === 1 && reads[0] === '/api/sessions' && requests.length === 0);
+  ok('统一列表不重复绘制专用创建、聚合或计数块', !document.querySelector('#pjRuntimeList,.pj-runtime-new,.pj-runtime-results,#pjSessionsBox .runtime-resource-count'));
+  const preview = document.createElement('div'); document.body.append(preview);
+  const nonGit = { ...nativeRows[0], id: 'not-git', sessionId: 'not-git' };
+  sessions.renderProjectPreviewRows(preview, [nonGit], '/not-a-repo', () => {});
+  ok('非 Git 项目能列普通历史且不会继承其它项目的会话或旧入口', preview.querySelectorAll('.pj-sess').length === 1
+    && preview.querySelector('.pj-sess').dataset.sessionId === nonGit.sessionId && !preview.querySelector('[data-conversation-id],.pj-runtime-new'));
 
-  ok('A/B 两条并行会话都显示', ids().length === 2 && ids().includes('A') && ids().includes('B'));
-  ok('排序按后端 createdAt，不是字母序', order() === 'A,B');
-  ok('dormant 会话也列出（不因休眠而隐藏）', rows().every(r => r.textContent.includes('已关闭')));
-  ok('列表读取不 spawn Runtime', !requests.some(r => r.action === 'start'));
-  ok('提供「新建并行会话」入口', !!list.querySelector('.pj-runtime-new'));
-
-  /* Runtime 行也必须能手动生成标题（与经典会话共用同一服务）。 */
-  const titleTrigger = rows().find(r => r.dataset.conversationId === 'A').querySelector('.pj-sess-menu-trigger');
-  ok('Runtime 行提供三点操作入口', Boolean(titleTrigger) && Boolean(titleTrigger.querySelector('svg')));
-  titleTrigger.click();
-  const titleMenu = document.querySelector('#actionMenu');
-  ok('Runtime 行菜单复用「AI 生成标题」与「重命名」', Boolean(titleMenu)
-    && titleMenu.textContent.includes('AI 生成标题')
-    && titleMenu.textContent.includes('重命名')
-    && titleMenu.querySelectorAll('[role="menuitem"]').length === 2
-    && [...titleMenu.querySelectorAll('[role="menuitem"]')].every((n) => !n.disabled));
+  const openMenu = id => { row(id).querySelector('.pj-sess-menu-trigger').click(); return document.querySelector('#actionMenu'); };
+  const menuItem = (menu, text) => [...menu.querySelectorAll('[role="menuitem"]')].find(node => node.querySelector('.action-menu-label')?.textContent === text);
+  ok('统一 Runtime 行提供带图标的三点入口', !!row(A).querySelector('.pj-sess-menu-trigger svg'));
+  const menu = openMenu(A);
+  ok('统一菜单中的 AI 生成标题和重命名都可用', ['AI 生成标题', '重命名'].every(text => menuItem(menu, text)?.disabled === false));
   document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   ok('Escape 关闭 Runtime 标题菜单', !document.querySelector('#actionMenu'));
+  const beginRename = () => {
+    menuItem(openMenu(A), '重命名').click();
+    return row(A).querySelector('.pj-sess-input');
+  };
+  const rename = async (input, value) => {
+    input.value = value;
+    input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await until(() => !row(A).querySelector('.pj-sess-input'), '改名完成');
+  };
+  const input = beginRename();
+  ok('Runtime 行内改名聚焦、保留当前标题并全选', input?.value === a.title && document.activeElement === input
+    && input.selectionStart === 0 && input.selectionEnd === input.value.length);
+  await rename(input, '并行会话新标题');
+  const renamed = requests[0];
+  ok('Runtime 改名走统一服务、带会话 ID 和修订，不传路径', renamed?.scope === 'runtime' && renamed.conversationId === A
+    && renamed.title === '并行会话新标题' && renamed.expectedRevision === 0 && !('file' in renamed) && !('path' in renamed) && !('project' in renamed));
+  ok('Runtime 改名只发一个写请求，不导航、启动或重排', requests.length === 1 && !renamed.action && !renamed.command
+    && shown.length === 0 && ids().join(',') === [B, A].join(','));
+  ok('Runtime 改名更新对应行，不改另一行', title(A) === '并行会话新标题' && title(B) === b.title);
+  await rename(beginRename(), '并行会话二次改名');
+  ok('连续第二次改名使用第一次返回的新修订', requests[1]?.conversationId === A && requests[1].expectedRevision === 2
+    && requests[1].title === '并行会话二次改名' && title(A) === requests[1].title);
 
-  /* Runtime 行直接改名：只写 pi-GUI 元数据，不 focus、不 spawn、不打断。 */
   requests.length = 0;
-  const runtimeRow = rows().find(r => r.dataset.conversationId === 'A');
-  runtimeRow.querySelector('.pj-sess-menu-trigger').click();
-  const renameMenu = document.querySelector('#actionMenu');
-  [...renameMenu.querySelectorAll('[role="menuitem"]')]
-    .find(b => b.querySelector('.action-menu-label').textContent === '重命名').click();
-  const renameInput = runtimeRow.querySelector('.pj-sess-input');
-  ok('Runtime 行重命名进入行内编辑（当前标题、选中全部）', Boolean(renameInput)
-    && document.activeElement === renameInput
-    && renameInput.selectionStart === 0 && renameInput.selectionEnd === renameInput.value.length);
-  renameInput.value = '并行会话新标题';
-  renameInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  for (let n = 0; n < 20 && !requests.length; n++) await new Promise(r => setImmediate(r));
-  const renameReq = requests.find(r => r.scope === 'runtime');
-  ok('Runtime 改名只发统一服务请求（带 conversationId / 修订，不带路径）', Boolean(renameReq
-    && renameReq.conversationId === 'A' && renameReq.title === '并行会话新标题'
-    && renameReq.expectedRevision === 0 && !('file' in renameReq) && !('path' in renameReq)));
-  ok('Runtime 改名不 focus / start / prompt，也不改排序', !requests.some(r => r.action === 'focus' || r.action === 'start' || r.command)
-    && order() === 'A,B');
-  ok('Runtime 改名就地更新该行标题', runtimeRow.querySelector('.pj-sess-title')?.textContent === '并行会话新标题');
+  primary(A).click(); await tick();
+  ok('dormant 行点击可导航，不发 focus、不 spawn', selection.selected === A && requests.length === 0 && onlyCurrent(A));
+  state(B, { owner: owner(B), lifecycle: 'ready', focused: true });
+  ok('后台 focused 状态不能替代用户选中', onlyCurrent(A) && requests.length === 0);
 
-  /* 行元素手里的 item 是渲染时快照；连续第二次改名必须用 store 里的新修订，
-   * 否则会一直拿旧 expectedRevision 撞 conflict。 */
-  requests.length = 0;
-  runtimeRow.querySelector('.pj-sess-menu-trigger').click();
-  [...document.querySelector('#actionMenu').querySelectorAll('[role="menuitem"]')]
-    .find(b => b.querySelector('.action-menu-label').textContent === '重命名').click();
-  const renameInput2 = runtimeRow.querySelector('.pj-sess-input');
-  renameInput2.value = '并行会话再改一次';
-  renameInput2.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  for (let n = 0; n < 20 && !requests.length; n++) await new Promise(r => setImmediate(r));
-  const renameReq2 = requests.find(r => r.scope === 'runtime');
-  ok('Runtime 连续第二次改名使用新修订（不被旧 item 卡住）', Boolean(renameReq2
-    && renameReq2.expectedRevision === 2 && renameReq2.title === '并行会话再改一次'));
+  primary(B).click(); await focusSettled;
+  ok('切换后只有 B 选中，行位置不变', onlyCurrent(B) && ids().join(',') === [B, A].join(','));
+  ok('已选 live 会话由组合根发送一次 focus，带后端完整 owner', requests.length === 1
+    && requests[0].action === 'focus' && JSON.stringify(requests[0].owner) === JSON.stringify(owner(B)));
+  state(A, { owner: owner(A), lifecycle: 'ready', focused: false, attention: true });
+  ok('归并行投影保留完整就绪生命周期', [A, B].every(id => projected(id)?.lifecycle === 'ready'));
+  ok('后台完成的未读状态保留且不抢选中项', projected(A).attention === true && onlyCurrent(B) && requests.length === 1);
+  primary(A).click(); await focusSettled;
+  state(A, { focused: true, attention: false });
+  ok('点击正确会话，再由后端回帧清除该会话未读', requests.at(-1).owner.conversationId === A && projected(A).attention === false && onlyCurrent(A));
+  state(B, { activity: 'running' });
+  ok('运行中的统一行显示运行态', row(B).dataset.activity === 'running' && row(B).textContent.includes('运行中'));
+  state(B, { lifecycle: 'error', activity: 'idle' });
+  ok('错误状态仍由真实统一行及可访问名称区分', row(B).textContent.includes('错误') && primary(B).getAttribute('aria-label').includes('错误'));
 
-  /* dormant 行点了**不能**发 focus（没有 live owner 可校验），更不能 spawn。 */
-  requests.length = 0;
-  rows().find(r => r.dataset.conversationId === 'A').querySelector('button').click();
-  await new Promise(r => setImmediate(r));
-  ok('dormant 行点击不发 focus、不 spawn', !requests.some(r => r.action === 'focus' || r.action === 'start'));
-
-  /* 让 A/B 变成 live（有 owner），再验证 focus 语义。 */
-  state('A', { owner: owner('A'), lifecycle: 'ready', focused: false });
-  state('B', { owner: owner('B'), lifecycle: 'ready', focused: false });
-  ok('live 会话显示就绪态', rows().every(r => r.textContent.includes('就绪')));
-
-  /* 点 A → 只发一条带**完整 owner** 的 focus；行位置不动。 */
-  const before = order();
-  requests.length = 0;
-  rows().find(r => r.dataset.conversationId === 'A').querySelector('button').click();
-  for (let n = 0; n < 50 && !requests.some(r => r.action === 'focus'); n++) await new Promise(r => setImmediate(r));
-  const focus = requests.find(r => r.action === 'focus');
-  ok('点击只发 focus，且 owner 完整（不是当前 UI 推断）', focus
-    && ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId']
-      .every(k => typeof focus.owner[k] === 'string'));
-  ok('点击不改变排序', order() === before);
-  ok('点击不发 prompt / abort / start', !requests.some(r => ['prompt', 'abort'].includes(r.command?.type) || r.action === 'start'));
-
-  /* focused 只有一个：后端用 runtime_state 广播，前端只按它画。 */
-  state('A', { owner: owner('A'), focused: true, lifecycle: 'ready' });
-  ok('focused 行只有一个', rows().filter(r => r.classList.contains('on')).length === 1
-    && rows().find(r => r.classList.contains('on')).dataset.conversationId === 'A');
-  /* 换焦点时后端会**两条都广播**（旧的置 false、新的置 true，见 runtime-registry
-   * 的 focus）；这里照它广播的形状喂帧。 */
-  state('A', { owner: owner('A'), focused: false, lifecycle: 'ready' });
-  state('B', { owner: owner('B'), focused: true, lifecycle: 'ready' });
-  ok('focus 换到 B 之后仍只有一个 focused', rows().filter(r => r.classList.contains('on')).length === 1
-    && rows().find(r => r.classList.contains('on')).dataset.conversationId === 'B');
-
-  /* 后台完成 → attention；点它清 attention（后端 focus 会把 attention 置回 false）。 */
-  state('A', { owner: owner('A'), focused: false, lifecycle: 'ready', activity: 'idle', attention: true });
-  const rowA = () => rows().find(r => r.dataset.conversationId === 'A');
-  ok('后台完成给出 attention 提示', !!rowA().querySelector('.pj-runtime-attention'));
-  ok('attention 不抢 focus（focused 仍是 B）', rows().find(r => r.classList.contains('on')).dataset.conversationId === 'B');
-  requests.length = 0;
-  rowA().querySelector('button').click();
-  for (let n = 0; n < 50 && !requests.some(r => r.action === 'focus'); n++) await new Promise(r => setImmediate(r));
-  state('A', { owner: owner('A'), focused: true, lifecycle: 'ready', activity: 'idle', attention: false });
-  ok('点击该会话后 attention 清除', !rowA().querySelector('.pj-runtime-attention'));
-
-  /* 运行中 / 错误 的状态文案 */
-  state('B', { owner: owner('B'), focused: false, lifecycle: 'ready', activity: 'running' });
-  ok('运行中显示运行态', rows().find(r => r.dataset.conversationId === 'B').textContent.includes('运行中'));
-  state('B', { owner: owner('B'), focused: false, lifecycle: 'error', activity: 'idle' });
-  ok('错误显示错误态', rows().find(r => r.dataset.conversationId === 'B').textContent.includes('错误'));
-
-  /* 非 Git 项目：worktrees 拿不到 projectId → 整块不显示，也不留一个必然失败的入口。 */
-  global.fetch = async (url, opts = {}) => ({ json: async () => {
-    if (String(url).startsWith('/api/worktrees')) return { ok: false, error: 'not_git' };
-    if (!opts.body) return { ok: true, backendInstance: 'backend', items };
-    return { ok: true };
-  } });
-  await nav.loadRuntimeNav({ path: '/not-a-repo' }, { parent: list });
-  ok('非 Git 项目不显示并行会话块', list.querySelector('#pjRuntimeList').hidden === true && rows().length === 0);
-
-  /* ---------- 「新建并行会话」的创建闭环 ----------
-   *
-   * 这一节存在的理由：`askBranchName()` 曾经在「创建并启动」里写成 `finish(null)`，
-   * 于是**任何合法分支名都被当成取消**，按钮看着能点、实际什么都不发生。
-   * 「按钮存在」这种断言抓不到它 —— 必须真的点下去并检查后续动作序列。 */
-  const card = () => document.querySelector('#modalCard');
-  const btn = text => [...card().querySelectorAll('button')].find(b => b.textContent === text);
-  const branchInput = () => card().querySelector('input');
-
-  function mockApi({ prepare, create, start, totalCount = 0, legacyLimits = false } = {}) {
-    const calls = [];
-    global.fetch = async (url, opts = {}) => ({ json: async () => {
-      const u = String(url);
-      if (u.startsWith('/api/worktrees') && !opts.body) return { ok: true, projectId: 'project', contextGeneration: 7, items: [] };
-      if (u.startsWith('/api/runtime-sessions') && !opts.body) return { ok: true, backendInstance: 'backend', items, liveCount: totalCount, totalCount, ...(legacyLimits ? { limit: 2, hardLimit: 3 } : {}) };
-      const body = JSON.parse(opts.body); calls.push({ url: u, body });
-      if (u.startsWith('/api/worktrees')) {
-        if (body.action === 'prepare') return prepare ? prepare(body) : { ok: true, nonce: 'nonce-1' };
-        if (body.action === 'create') return create ? create(body) : { ok: true, workspace: { id: 'ws-new', epoch: 'epoch-new', branch: body.branch } };
-        return { ok: true };
-      }
-      if (body.action === 'start') return start ? start(body) : { ok: true };
-      return { ok: true };
-    } });
-    return calls;
-  }
-
-  async function openCreateDialog() {
-    document.querySelector('.pj-runtime-new').click();
-    for (let n = 0; n < 80 && !btn('创建并启动'); n++) await new Promise(r => setImmediate(r));
-    return Boolean(btn('创建并启动'));
-  }
-
-  /* 上一节把 worktrees mock 成 not_git 并隐藏了整块；先恢复成 Git 项目再重载。 */
-  let calls = mockApi();
-  await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
-  ok('点击「新建并行会话」打开输入分支名的对话框', await openCreateDialog());
-  ok('对话框给出可编辑的分支名默认值', typeof branchInput().value === 'string' && branchInput().value.length > 0);
-
-  branchInput().value = 'pi-gui/p32/regression';
-  btn('创建并启动').click();
-  for (let n = 0; n < 80 && !calls.some(c => c.body.action === 'start'); n++) await new Promise(r => setImmediate(r));
-  const seq = calls.map(c => c.body.action).filter(Boolean);
-  ok('创建按 prepare → create → start 依次发生', JSON.stringify(seq) === JSON.stringify(['prepare', 'create', 'start']));
-  ok('prepare 带上真实分支名', calls[0].body.branch === 'pi-gui/p32/regression');
-  const startCall = calls.find(c => c.body.action === 'start');
-  ok('start 用 create 返回的 workspace.id + epoch', startCall.body.args.id === 'ws-new' && startCall.body.args.epoch === 'epoch-new');
-  ok('start 不是用 UI 里猜的 id', startCall.body.args.id !== 'main-project' && typeof startCall.body.args.id === 'string');
-  ok('创建后对话框关闭', card().children.length === 0);
-
-  /* Cancel 不得创建 */
-  calls = mockApi();
-  await openCreateDialog();
-  btn('取消').click();
-  await new Promise(r => setImmediate(r));
-  ok('点「取消」不创建任何东西', calls.length === 0);
-
-  /* Escape 不得创建 */
-  calls = mockApi();
-  await openCreateDialog();
-  branchInput().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-  await new Promise(r => setImmediate(r));
-  ok('Escape 不创建任何东西', calls.length === 0);
-
-  /* Enter 与点击一致 */
-  calls = mockApi();
-  await openCreateDialog();
-  branchInput().value = 'pi-gui/p32/enter';
-  branchInput().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
-  for (let n = 0; n < 80 && !calls.some(c => c.body.action === 'start'); n++) await new Promise(r => setImmediate(r));
-  ok('Enter 与点击行为一致（同样走完 prepare→create→start）',
-    JSON.stringify(calls.map(c => c.body.action).filter(Boolean)) === JSON.stringify(['prepare', 'create', 'start'])
-    && calls[0].body.branch === 'pi-gui/p32/enter');
-
-  /* 失败短路：任一步失败，后续步骤不得继续 */
-  calls = mockApi({ prepare: () => ({ ok: false, error: 'branch_conflict' }) });
-  await openCreateDialog();
-  btn('创建并启动').click();
-  for (let n = 0; n < 40; n++) await new Promise(r => setImmediate(r));
-  ok('prepare 失败后不 create、不 start', calls.map(c => c.body.action).join(',') === 'prepare');
-
-  calls = mockApi({ create: () => ({ ok: false, error: 'partial_creation' }) });
-  await openCreateDialog();
-  btn('创建并启动').click();
-  for (let n = 0; n < 40; n++) await new Promise(r => setImmediate(r));
-  ok('create 失败后不 start', calls.map(c => c.body.action).join(',') === 'prepare,create');
-
-  calls = mockApi({ totalCount: 100, start: () => ({ ok: false, error: 'fixture spawn failed', code: 'spawn_failed' }) });
-  await openCreateDialog();
-  btn('创建并启动').click();
-  for (let n = 0; n < 80 && !calls.some(c => c.body.action === 'start'); n++) await new Promise(r => setImmediate(r));
-  ok('start 失败时如实提示真实错误及「工作区已创建」，不谎报成功',
-    document.querySelector('#toasts').textContent.includes('工作区已创建')
-    && document.querySelector('#toasts').textContent.includes('fixture spawn failed')
-    && calls.filter(c => c.body.action === 'start').length === 1);
-
-  for (const count of [2, 3, 4, 100]) {
-    calls = mockApi({ totalCount: count, legacyLimits: true });
-    await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
-    ok(`${count} 个运行时新建入口不按数量禁用，旧 limit 不参与计数`, !list.querySelector('.pj-runtime-new').disabled
-      && list.querySelector('.runtime-resource-count').textContent === `${count} 个会话正在运行`);
-    await openCreateDialog();
-    btn('创建并启动').click();
-    for (let n = 0; n < 80 && !calls.some(c => c.body.action === 'start'); n++) await new Promise(r => setImmediate(r));
-    const launches = calls.filter(c => c.body.action === 'start');
-    ok(`${count + 1} 个会话直接创建启动一次，不弹确认、不加准入字段`, launches.length === 1
-      && calls.map(c => c.body.action).join(',') === 'prepare,create,start'
-      && JSON.stringify(launches[0].body.args) === '{"id":"ws-new","epoch":"epoch-new"}'
-      && document.querySelector('#confirmLayer').hidden);
-  }
-
-  // 某条快照先发现新会话、归属列表尚在读取时，持续 SSE 不得不断废弃前一个读取。
-  const { runtimeStore } = await import('../public/runtime-state.js');
-  let listReads = 0, snapshotReads = 0, releaseList;
-  let discoveryItems = [record('A', '2026-01-01', { owner: owner('A'), lifecycle: 'ready' })];
-  global.fetch = async url => ({ json: async () => String(url).startsWith('/api/worktrees')
-    ? { ok: true, projectId: 'project' }
-    : { ok: true, backendInstance: 'backend', items: discoveryItems } });
-  await nav.loadRuntimeNav({ path: '/fixture' });
-  discoveryItems = [...discoveryItems, record('C', '2026-01-03', { owner: owner('C'), lifecycle: 'ready' })];
-  runtimeStore.seed({ ok: true, backendInstance: 'backend', items: discoveryItems });
-  global.fetch = async url => ({ json: async () => {
-    if (String(url).startsWith('/api/worktrees')) { listReads++; return new Promise(resolve => { releaseList = resolve; }); }
-    snapshotReads++; return { ok: true, backendInstance: 'backend', items: discoveryItems };
-  } });
-  for (let n = 0; n < 50; n++) observeRuntimeEvent({ type: 'runtime_event', owner: owner('A'), eventSequence: 1000 + n,
+  // Drain the lifecycle count refresh before measuring discovery and text SSE.
+  // Neither should read a second sidebar membership list.
+  await refreshRuntimeResources();
+  const readsBefore = reads.length, requestsBefore = requests.length;
+  const c = record(C, 3, '新会话 C', { hasHistory: false, provisional: true, owner: owner(C), lifecycle: 'ready' });
+  ok('注册前没有虚构的新会话行', !row(C));
+  items.push(c);
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items });
+  ok('共享快照里的新会话立即出现在统一列表', ids().join(',') === [C, B, A].join(','));
+  ok('临时草稿可返回且明确尚未发送', primary(C).matches('button:not([disabled])')
+    && row(C).textContent.includes('未发送') && row(C).title.includes('首次发送'));
+  const delta = eventSequence => observeRuntimeFrame({ type: 'runtime_event', owner: owner(A), eventSequence,
     event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '.' } } });
-  await new Promise(r => setImmediate(r));
-  ok('50 个 SSE 只发一次尚未完成的归属读取', listReads === 1 && snapshotReads === 1);
-  releaseList({ ok: true, projectId: 'project' }); await new Promise(r => setImmediate(r));
-  ok('归属读取完成后新会话正常出现', order() === 'A,C');
-  const primary = id => document.querySelector(`[data-conversation-id="${id}"] .pj-sess-primary`);
-  primary('A').focus();
-  primary('A').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-  ok('ArrowDown 将键盘焦点移到下一条而不改变排序', document.activeElement === primary('C') && order() === 'A,C');
-  primary('C').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
-  ok('Home 返回第一条键盘焦点', document.activeElement === primary('A'));
-  observeRuntimeEvent({ type: 'runtime_event', owner: owner('A'), eventSequence: 2000,
-    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '.' } } });
-  ok('后台 SSE 重画保留当前侧栏键盘焦点', document.activeElement === primary('A'));
-  const outside = document.createElement('input'); document.body.append(outside); outside.focus();
-  observeRuntimeEvent({ type: 'runtime_event', owner: owner('A'), eventSequence: 2001,
-    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '.' } } });
-  ok('后台 SSE 不从输入框抢焦点', document.activeElement === outside);
-  const focusResponses = new Map(), selected = [];
-  nav.setRuntimeFocusHandler(id => selected.push(id));
-  global.fetch = async (_url, opts) => ({ json: async () => new Promise(resolve => {
-    focusResponses.set(JSON.parse(opts.body).owner.conversationId, resolve);
-  }) });
-  primary('A').click(); await new Promise(resolve => setImmediate(resolve));
-  primary('C').click(); await new Promise(resolve => setImmediate(resolve));
-  focusResponses.get('C')({ ok: true }); await new Promise(resolve => setImmediate(resolve));
-  focusResponses.get('A')({ ok: true }); await new Promise(resolve => setImmediate(resolve));
-  ok('乱序 focus 应答只打开用户最后选择的会话', selected.join(',') === 'C');
+  primary(A).focus();
+  for (let n = 1; n <= 50; n++) delta(n);
+  await tick();
+  ok('50 次文本 SSE 不创建重复归属读取或资源动作', reads.length === readsBefore && requests.length === requestsBefore);
+  ok('文本 SSE 不替换当前焦点按钮', document.activeElement === primary(A));
+  state(A, { activity: 'running' });
+  ok('影响侧栏的后台状态重画后保留同行键盘焦点', document.activeElement === primary(A));
+  const outside = document.querySelector('#input'); outside.focus();
+  delta(51);
+  state(A, { activity: 'idle' });
+  ok('后台状态和文本 SSE 都不从输入框抢焦点', document.activeElement === outside);
+
+  // Only the composition root may select a candidate or synchronize resource focus.
+  requests.length = 0;
+  await nav.focusRuntimeById(B);
+  ok('未装配桥接不激活会话或后台资源', onlyCurrent(A) && requests.length === 0);
+  const candidates = [];
+  nav.setRuntimeFocusHandler(id => { candidates.push(id); return selection.select(id); });
+  await nav.focusRuntimeById(B, { isCurrent: () => false });
+  ok('陈旧候选入口不调用选择器，也不发送后台 focus', candidates.length === 0 && onlyCurrent(A) && requests.length === 0);
+
+  focusResponses = new Map();
+  primary(B).click();
+  await until(() => focusResponses.has(B), 'B 的资源焦点请求');
+  const pending = focusSettled;
+  const openedCandidate = nav.focusRuntimeById(C);
+  ok('有效候选立即导航，不等待旧资源焦点回执', candidates.join(',') === C && onlyCurrent(C) && requests.length === 1);
+  assert.equal(await openedCandidate, true);
+  focusResponses.get(B)({ ok: false, code: 'stale_runtime' });
+  await until(() => focusResponses.has(C), 'C 的资源焦点请求');
+  focusResponses.get(C)({ ok: true });
+  await pending;
+  ok('迟到的旧 focus 拒绝不改变选中，资源侧按完整 owner 收敛到最新会话', onlyCurrent(C)
+    && requests.length === 2 && requests.every(req => req.action === 'focus')
+    && JSON.stringify(requests[1].owner) === JSON.stringify(owner(C)));
+  ok('普通行与候选导航都没有隐式 prompt、abort 或 start', requests.every(req => req.action === 'focus' && !req.command));
+  state(C, { provisional: false });
+  ok('首次发送提升后原行移除临时草稿提示且保持选中', !row(C).textContent.includes('未发送') && onlyCurrent(C));
   console.log(`Runtime nav: ${checks}/${checks}`);
+  dom.window.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

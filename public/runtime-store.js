@@ -73,7 +73,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       item, owner: item.owner, cursor: 0, text: '', tools: [], plan: null, planCalls: new Map(),
       draft: '', draftRevision: baseRevision, approvals: [], truncated: false,
       timeline: [], timelineSeq: 0, timelineChars: 0, timelineTruncated: false,
-      userIndexSeq: 0, pendingEdit: null,
+      userIndexSeq: 0, pendingEdit: null, needsNativeHistory: item.hasHistory === true,
       executionRevision: 0, recoveredExecution: null,
       executionLive: { frame: null, input: null, echo: null, responseSequence: null },
       /* Pi 的回合边界：`agent_settled` 在整个 session 级 run 结束时发出（自动
@@ -455,7 +455,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   function beginUserEdit(id, expectedOwner, userIndex) {
     const r = records.get(id);
-    if (!r || !same(r.owner, expectedOwner) || !Number.isInteger(userIndex)) return null;
+    if (!r || r.needsNativeHistory || !same(r.owner, expectedOwner) || !Number.isInteger(userIndex)) return null;
     const target = r.timeline.find(block => block.kind === 'user' && block.userIndex === userIndex);
     if (!target) return null;
     const index = r.timeline.indexOf(target);
@@ -818,6 +818,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     r.timeline = preserveIds ? bounded : bounded.map((block, index) => ({ ...block, id: 'h' + (index + 1) }));
     r.timelineSeq = bounded.length;
+    r.needsNativeHistory = false;
     r.userIndexSeq = r.timeline.reduce((max, block) => block.kind === 'user'
       ? Math.max(max, Number.isInteger(block.userIndex) ? block.userIndex + 1 : max)
       : max, 0);
@@ -903,11 +904,14 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   function loadHistory(id, messages, expectedOwner, expectedCursor, execution = null) {
     const r = records.get(id);
-    if (!r || !same(r.owner, expectedOwner) || r.cursor !== expectedCursor) return false;
-    const list = Array.isArray(messages) ? messages : [];
+    if (!r || !same(r.owner, expectedOwner) || r.cursor !== expectedCursor || !Array.isArray(messages)) return false;
+    const list = messages;
     const text = list.filter(m => ['user', 'assistant'].includes(m.role)).map(m => contentText(m.content)).join('\n\n');
     r.text = bound(text);
-    if (r.text !== text) r.truncated = true;
+    // This owner/cursor-matched read replaces the missing live cut, including
+    // a genuinely empty new session. A prior event gap is no longer evidence
+    // of missing body; a bounded native read still reports real truncation.
+    r.truncated = r.text !== text;
     const projected = execution?.timeline;
     if (Array.isArray(projected)) {
       setHistoryTimeline(r, projected, execution.truncated === true);

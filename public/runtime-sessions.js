@@ -99,7 +99,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       focusView?.(id);
       if (r.text && (!r.truncated || r.item.activity !== 'idle')) return;
       const cursor = r.cursor, result = await runtimeSessionAction({ action: 'read', owner, command: { type: 'get_messages' } });
-      if (alive && result.ok) { store.history(id, result.data?.messages || [], owner, cursor); draw(); }
+      if (alive && result.ok && store.history(id, result.data?.messages, owner, cursor)) draw();
     }
     async function showProcesses() {
       const r = store.get(selected); if (!r?.owner) return;

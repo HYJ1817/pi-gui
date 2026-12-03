@@ -1638,6 +1638,59 @@ const noSweep = (limits) => ({ ...limits, scopeSweepMs: 0 });
         'the synchronous Electron quit probe can block for too long'
       );
     });
+    await check('the identity probe warm-up spawns one silent PowerShell and never re-arms', () => {
+      /* Cold CI runners pushed a single probe past the 2.5 s capture budget:
+       * PowerShell's own cold start dominated, twice in a row, and the terminal
+       * wedged in `closing` while the gate correctly refused to kill. The
+       * mitigation is a throwaway `exit 0` PowerShell at boot — it only warms
+       * the per-machine loader caches; it must never re-arm (a warm-up storm
+       * is its own load spike), never block, and never leak output. */
+      if (process.platform !== 'win32') {
+        assert.equal(identity.warmIdentityProbeCache(), false, 'warm-up fired off Windows');
+        return;
+      }
+      const spawns = [];
+      const fakeExecFile = (file, args, opts) => {
+        spawns.push({ file, args, opts });
+        return { unref() { spawns[spawns.length - 1].unrefed = true; } };
+      };
+      const first = identity.warmIdentityProbeCache({
+        env: { SystemRoot: 'C:\\Windows' },
+        execFile: fakeExecFile,
+      });
+      assert.equal(first, true, 'first warm-up call did not fire');
+      assert.equal(spawns.length, 1);
+      const spawn = spawns[0];
+      assert.equal(
+        spawn.file,
+        path.win32.join('C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        'warm-up did not use the absolute PowerShell path'
+      );
+      assert.ok(spawn.args.includes('-NoProfile'), 'warm-up loads the user profile');
+      assert.ok(spawn.args.includes('-NonInteractive'), 'warm-up can block on input');
+      assert.equal(spawn.args[spawn.args.length - 1], 'exit 0', 'warm-up does real work beyond starting');
+      assert.equal(spawn.opts.stdio, 'ignore', 'warm-up output can leak');
+      assert.equal(spawn.opts.windowsHide, true, 'warm-up shows a console window');
+      assert.equal(spawn.unrefed, true, 'warm-up can keep the host process alive');
+      assert.equal(identity.warmIdentityProbeCache(), false, 'warm-up re-armed on a second call');
+    });
+    await check('a throwing warm-up spawn stays silent and keeps the boot alive', () => {
+      /* execFile can throw synchronously on invalid input. The warm-up is a
+       * best-effort optimization: it must swallow that, never propagate. The
+       * module-level flag is single-shot, so this path is exercised in a
+       * child process. */
+      if (process.platform !== 'win32') {
+        assert.ok(true, 'vacuous off Windows');
+        return;
+      }
+      const { spawnSync } = require('node:child_process');
+      const script = `const pi = require(${JSON.stringify(require.resolve('../lib/process-identity.cjs'))});` +
+        'const r = pi.warmIdentityProbeCache({ execFile: () => { throw new Error("bad spawn input"); } });' +
+        'if (r !== false) process.exit(1); console.log("child survived");';
+      const result = spawnSync(process.execPath, ['-e', script], { encoding: 'utf8' });
+      assert.equal(result.status, 0, `child exited ${result.status}: ${result.stderr}`);
+      assert.match(result.stdout, /child survived/);
+    });
     await check('defaultKillPty refuses an unverified Windows pty but keeps POSIX pty.kill()', async () => {
       const { defaultKillPty } = await import('../server/terminal.js');
       const pty = { pid: 4321, kills: 0, kill() { this.kills += 1; } };
@@ -2292,6 +2345,18 @@ const noSweep = (limits) => ({ ...limits, scopeSweepMs: 0 });
 
     const contract = require('../lib/log-contract.cjs');
     assert.ok(contract.EVENT_CATALOG['electron.backend_kill_skipped'], 'skip event is not declared in the log contract');
+
+    /* The probe warm-up only helps if it actually runs at boot. Both the
+     * standalone server and the Electron main process must fire it once —
+     * the backend probes in the server process, the quit-time probe in the
+     * main process, and neither can warm the other. Failure must be silent:
+     * a missing or broken PowerShell is already `unknown` at probe time. */
+    const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
+    assert.match(serverSrc, /warmIdentityProbeCache\(\)/, 'server boot never warms the probe cache');
+    assert.match(serverSrc, /try \{ require\('\.\/lib\/process-identity\.cjs'\)\.warmIdentityProbeCache\(\); \} catch/,
+      'server warm-up is not failure-silent');
+    assert.match(mainSrc, /processIdentity\.warmIdentityProbeCache\?\.\(\)/, 'electron main never warms the probe cache');
+    assert.match(mainSrc, /try \{ processIdentity\.warmIdentityProbeCache/, 'electron warm-up is not failure-silent');
   });
 
   await check('node-pty is loaded only from app/source directories, never cwd', () => {

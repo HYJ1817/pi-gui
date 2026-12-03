@@ -145,7 +145,7 @@ function previewText(item, values) {
 }
 
 function openInstallModal(item, {
-  state, trust, projectPath, projectName, revisionFor, defaultScope = 'user',
+  state, trust, projectPath, projectName, revisionFor, defaultScope = 'user', workspace,
 }) {
   let disposed = false;
   let success = null;
@@ -470,7 +470,7 @@ function openInstallModal(item, {
       };
       const rev = revisionFor(scope);
       if (typeof rev === 'string') payload.expectedRevision = rev;
-      let result = await mcpMarketAction(payload);
+      let result = await mcpMarketAction(payload, workspace);
       if (disposed) return;
       /* 以服务端的 canReplace / canOverride 为准：不是所有 name-conflict
        * 都允许覆盖，盲目重试只会把用户困在同一个错误里。 */
@@ -490,7 +490,7 @@ function openInstallModal(item, {
         if (!go || disposed) return;
         busy = true;
         render();
-        result = await mcpMarketAction({ ...payload, allowReplace: true, confirmOverride: canOverride });
+        result = await mcpMarketAction({ ...payload, allowReplace: true, confirmOverride: canOverride }, workspace);
         if (disposed) return;
       }
       busy = false;
@@ -517,7 +517,7 @@ function openInstallModal(item, {
   }, () => { disposed = true; });
 }
 
-function openSourceManager(state, { onChange } = {}) {
+function openSourceManager(state, { onChange, workspace } = {}) {
   let disposed = false;
   let busy = false;
   let error = '';
@@ -573,7 +573,7 @@ function openSourceManager(state, { onChange } = {}) {
           });
           if (!go || disposed) return;
           busy = true;
-          const result = await mcpMarketAction({ action: 'remove-source', id: source.id });
+          const result = await mcpMarketAction({ action: 'remove-source', id: source.id }, workspace);
           busy = false;
           if (disposed) return;
           if (!result || result.ok !== true) {
@@ -615,7 +615,7 @@ function openSourceManager(state, { onChange } = {}) {
         const trimmed = String(url || '').trim();
         if (!/^https:\/\//i.test(trimmed)) { error = '来源 URL 必须使用 HTTPS。'; render('source-url'); return; }
         busy = true; render();
-        const result = await mcpMarketAction({ action: 'add-source', url: trimmed });
+        const result = await mcpMarketAction({ action: 'add-source', url: trimmed }, workspace);
         busy = false;
         if (disposed) return;
         if (!result || result.ok !== true) {
@@ -653,7 +653,7 @@ function openSourceManager(state, { onChange } = {}) {
     };
 
     const refreshSources = async () => {
-      const sources = await fetchMcpMarketSources();
+      const sources = await fetchMcpMarketSources(workspace);
       if (disposed) return false;
       if (sources && sources.ok === true) {
         state.sources = sources;
@@ -669,7 +669,7 @@ function openSourceManager(state, { onChange } = {}) {
 
 export function openMcpMarket({
   present, onBack, projectPath = '', projectName = '', trust = null,
-  configuredNames = [], revisionFor = () => undefined, onRevisions = null, defaultScope = 'user',
+  configuredNames = [], revisionFor = () => undefined, onRevisions = null, defaultScope = 'user', workspace,
 } = {}) {
   if (typeof present !== 'function') return null;
   let active = null;
@@ -677,7 +677,7 @@ export function openMcpMarket({
   const build = (card, close) => {
     card.classList.add('mcp-market-page');
     active = createMarketPage(card, {
-      onBack, projectPath, projectName, trust, configuredNames, revisionFor, onRevisions, defaultScope,
+      onBack, projectPath, projectName, trust, configuredNames, revisionFor, onRevisions, defaultScope, workspace,
       onDispose: () => { active = null; },
     });
   };
@@ -691,7 +691,7 @@ export function openMcpMarket({
 
 function createMarketPage(card, {
   onBack, projectPath, projectName, trust, configuredNames = [], revisionFor = () => undefined,
-  onRevisions = null, defaultScope = 'user', onDispose,
+  onRevisions = null, defaultScope = 'user', onDispose, workspace,
 }) {
   const state = {
     source: 'builtin',
@@ -823,6 +823,7 @@ function createMarketPage(card, {
     manage.dataset.focusKey = 'manage-sources';
     manage.onclick = () => {
       openSourceManager(state, {
+        workspace,
         onChange: () => { loadSources(); loadListNow(); },
       });
     };
@@ -952,7 +953,7 @@ function createMarketPage(card, {
       page: state.page,
       pageSize: state.pageSize,
       partial: 1,
-    });
+    }, workspace);
     if (disposed || my !== loadToken || state.source !== 'registry') return;
     if (!result || result.ok !== true) {
       state.partial = false;
@@ -999,7 +1000,7 @@ function createMarketPage(card, {
       category: state.category,
       page: state.page,
       pageSize: state.pageSize,
-    });
+    }, workspace);
     if (disposed || my !== loadToken || state.source !== 'registry') return;
     if (!result || result.ok !== true) {
       /* 轮询请求本身失败：保留已有列表，只把横幅改成失败提示。服务端在
@@ -1313,7 +1314,7 @@ function createMarketPage(card, {
       action.title = '配置里已经有同名 server；在“我的服务”里查看或编辑';
     }
     action.onclick = () => openInstallModal(item, {
-      state, trust, projectPath, projectName, revisionFor, defaultScope,
+      state, trust, projectPath, projectName, revisionFor, defaultScope, workspace,
     });
     foot.appendChild(action);
     cardEl.appendChild(foot);
@@ -1321,7 +1322,7 @@ function createMarketPage(card, {
   }
 
   async function loadSources() {
-    const result = await fetchMcpMarketSources();
+    const result = await fetchMcpMarketSources(workspace);
     if (disposed) return;
     if (result && result.ok === true) {
       state.sources = result;
@@ -1440,7 +1441,7 @@ function createMarketPage(card, {
       if (!reset) params.offset = state.items.length;
       retryPage = null;
     }
-    const result = await fetchMcpMarket(params);
+    const result = await fetchMcpMarket(params, workspace);
     if (disposed || my !== loadToken) return;
     state.loading = false;
     if (!result || result.ok !== true) {

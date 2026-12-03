@@ -1,0 +1,88 @@
+﻿/** A view selection is a renderer intent. An HTTP startup/focus receipt never
+ * becomes a second selected session or changes the target of an earlier send. */
+export function createSessionSelection({ lookup, register, present, failed = () => {}, requestId = () => crypto.randomUUID() }) {
+  let intent = 0;
+  let selected = null;
+
+  function show(id, userIndex = null) {
+    selected = id;
+    present({ id, userIndex });
+    return true;
+  }
+
+  async function open(project, session, userIndex, token, readOnly = false) {
+    const args = session ? { project: project.path, session: session.id, readOnly: true }
+      : { project: project.path, requestId: requestId(), ...(readOnly ? { readOnly: true } : {}) };
+    let result;
+    try { result = await register(args); }
+    catch { result = { ok: false, code: 'session_unavailable' }; }
+    if (token !== intent) return false;
+    if (result?.ok === true && lookup(result.conversationId)) return show(result.conversationId, userIndex);
+    failed(result);
+    return false;
+  }
+
+  return {
+    get selected() { return selected; },
+    captureIntent() {
+      const token = intent;
+      return () => token === intent;
+    },
+    cancelPending() { ++intent; },
+    select(id, userIndex = null) {
+      ++intent;
+      return lookup(id) ? show(id, userIndex) : false;
+    },
+    clear() {
+      ++intent;
+      selected = null;
+      present(null);
+    },
+    open(project, session = null, userIndex = null) {
+      return open(project, session, userIndex, ++intent);
+    },
+    async openLatest(project, readLatest) {
+      const token = ++intent;
+      let latest;
+      try { latest = await readLatest(); }
+      catch {
+        if (token === intent) failed({ ok: false, code: 'session_unavailable' });
+        return false;
+      }
+      return token === intent && open(project, latest, null, token, true);
+    },
+  };
+}
+
+const sameOwner = (a, b) => a === b || Boolean(a && b
+  && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]));
+
+/** Resource focus is advisory and serial: an old HTTP reply cannot re-select
+ * a view. Coalesce rapid navigation and compare owner values, not store objects. */
+export function createSessionFocus({ focus, blur }) {
+  let wanted = null, attempted = null, pending = null, dirty = false;
+  return owner => {
+    wanted = owner;
+    if (!pending && (dirty || !sameOwner(wanted, attempted))) {
+      pending = Promise.resolve().then(async () => {
+        try {
+          while (dirty || !sameOwner(wanted, attempted)) {
+            const target = wanted, previous = attempted;
+            attempted = target;
+            let result;
+            try { result = target ? await focus(target) : previous ? await blur(previous) : { ok: true }; }
+            catch { /* A subsequent owner change or view intent can retry. */ }
+            if (!target && previous && result?.ok !== true && result?.code !== 'stale_runtime') attempted = previous;
+            dirty = result?.ok !== true && (target !== null || attempted !== null);
+            if (dirty && sameOwner(wanted, target)) return;
+          }
+        } finally {
+          // Release inside the drain: an intent queued after it exits must be
+          // able to start another drain, before the returned promise settles.
+          pending = null;
+        }
+      });
+    }
+    return pending;
+  };
+}

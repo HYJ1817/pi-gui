@@ -49,8 +49,10 @@ function verifiedParent(value, request) {
 }
 
 function ownsAnchor(parent, anchor) {
-  if (anchor?.kind !== parent.request.kind || anchor.nativeSessionId !== parent.sessionId
-    || anchor.kind === 'runtime' && anchor.conversationId !== parent.request.conversationId) return false;
+  if (!anchor || anchor.nativeSessionId !== parent.sessionId) return false;
+  const legacy = parent.request.kind === 'runtime' && parent.legacyClassicHistory === true && anchor.kind === 'classic';
+  if (!legacy && (anchor.kind !== parent.request.kind
+    || anchor.kind === 'runtime' && anchor.conversationId !== parent.request.conversationId)) return false;
   const index = parent.path.findIndex(entry => entry.id === anchor.branchId && entry.type === 'message'
     && entry.message?.role === 'assistant' && Array.isArray(entry.message.content)
     && entry.message.content.some(part => part?.type === 'toolCall' && /^gui_subagent_(spawn|status|wait|cancel)$/.test(part.name)));
@@ -78,17 +80,19 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const rows = [];
     for (const root of store.listRoots()) {
       if (!ownsAnchor(parent, root.parentAnchor)) continue;
-      for (const task of root.tasks) rows.push({ task, anchor: root.parentAnchor });
+      const readOnly = request.kind !== root.parentAnchor.kind
+        || request.kind === 'classic' && parent.canControl !== true;
+      for (const task of root.tasks) rows.push({ task, anchor: root.parentAnchor, readOnly });
     }
     if (!parent.isCurrent()) fail('stale_parent_scope');
     rows.sort((a, b) => String(a.task.createdAt).localeCompare(String(b.task.createdAt)) || a.task.taskId.localeCompare(b.task.taskId));
     return { parent, rows };
   }
-  function view(task) {
+  function view(task, readOnly = false) {
     const projected = projectTask(task);
     // A dormant/recovered nonterminal record is not proof of a live process.
     // Preserve its durable state, but make interrupted recovery explicit.
-    const canCancel = needsTaskStop(task) && canCancelTask(task) === true;
+    const canCancel = !readOnly && needsTaskStop(task) && canCancelTask(task) === true;
     const recoveryRequired = !TERMINAL_TASK_STATES.includes(task.state) && !canCancel;
     return { ...projected, ...(recoveryRequired ? { state: 'interrupted', recoveryRequired: true } : {}),
       canCancel, canViewDetails: Boolean(projected.childConversationId),
@@ -109,7 +113,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       if (!offset) fail('invalid_task_cursor');
     }
     const page = rows.slice(offset, offset + limit);
-    return { ok: true, version: 1, tasks: page.map(row => view(row.task)),
+    return { ok: true, version: 1, tasks: page.map(row => view(row.task, row.readOnly)),
       cursor: offset + page.length < rows.length ? encode({ scope, after: page.at(-1).task.taskId }) : null };
   }
   async function cancel(body) {
@@ -121,7 +125,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const { parent, rows } = await inventory(request);
     const selected = taskIds.map(taskId => rows.find(row => row.task.taskId === taskId));
     if (selected.some(row => !row)) fail('task_not_found');
-    if (selected.some(row => needsTaskStop(row.task) && !canCancelTask(row.task))) fail('stale_parent_scope');
+    if (selected.some(row => row.readOnly || needsTaskStop(row.task) && !canCancelTask(row.task))) fail('stale_parent_scope');
     const groups = new Map();
     for (const row of selected) {
       if (!needsTaskStop(row.task)) continue;
@@ -190,13 +194,16 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const { parent, rows } = await inventory(parentInput(body.parent));
     const row = rows.find(value => value.task.taskId === body.taskId);
     if (!row?.task.childConversationId) fail('task_not_found');
+    if (row.readOnly && operation !== 'query') fail('stale_parent_scope');
     if (operation === 'send') {
       const child = await resolveChild(row.task);
       if (!parent.isCurrent() || !child?.isCurrent?.() || !activePath(child.entries,child.leafId)) fail('history_unavailable');
       return conversations.send(row.task, body, () => parent.isCurrent());
     }
     if (!parent.isCurrent()) fail('stale_parent_scope');
-    return operation === 'stop' ? conversations.stop(row.task, body.attemptId) : conversations.query(row.task);
+    if (operation === 'stop') return conversations.stop(row.task, body.attemptId);
+    const status = await conversations.query(row.task);
+    return row.readOnly ? { ...status, canSend: false, canStop: false } : status;
   }
   const conversation = body => conversationOperation(body,'query');
   const conversationSend = body => conversationOperation(body,'send');

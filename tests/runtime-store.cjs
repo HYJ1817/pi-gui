@@ -244,5 +244,26 @@ const assert = require('node:assert/strict');
   counts.seed({ backendInstance: 'replacement', items: [] });
   assert.equal(counts.resources(), null); checks++;
 
+  const startup = createRuntimeStore(), startupOwner = owner('startup');
+  startup.seed({ backendInstance: 'backend', items: [{ conversationId: 'startup', owner: startupOwner }] });
+  startup.apply(event(startupOwner, 3, { type: 'bridge_status', state: 'ready' }));
+  assert.equal(startup.get('startup').truncated, true); checks++;
+  assert.equal(startup.history('startup', [], startupOwner, 2), false);
+  assert.equal(startup.get('startup').truncated, true); checks++;
+  assert.equal(startup.history('startup', [], { ...startupOwner, runtimeGeneration: 'stale' }, 3), false);
+  assert.equal(startup.get('startup').truncated, true); checks++;
+  assert.equal(startup.history('startup', undefined, startupOwner, 3), false);
+  assert.equal(startup.get('startup').truncated, true, 'missing messages are not a verified empty history'); checks++;
+  assert.equal(startup.history('startup', [], startupOwner, 3), true);
+  assert.equal(startup.get('startup').text, '');
+  assert.equal(startup.get('startup').timeline.length, 0);
+  assert.equal(startup.get('startup').truncated, false, 'authoritative empty history clears a startup event gap'); checks++;
+  startup.apply(event(startupOwner, 5, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'tail' } }));
+  assert.equal(startup.get('startup').truncated, true); checks++;
+  assert.equal(startup.history('startup', messages('complete recovered answer'), startupOwner, 5), true);
+  assert.equal(startup.get('startup').truncated, false);
+  assert.equal(startup.get('startup').text, 'complete recovered answer'); checks++;
+  assert.equal(boundedHistory.get('history').truncated, true, 'real bounded history retains its truncation warning'); checks++;
+
   console.log(`Runtime conversation store: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

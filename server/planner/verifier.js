@@ -171,14 +171,13 @@ export function createVerifier({
    *   `not-found` / `workspace-stale` / `no-project` / `plan-active` /
    *   `attempt-not-found` / `already-running` / `no-command` / `invalid-cwd`
    */
-  function start({ planId, taskId, attempt }) {
+  function start({ planId, taskId, attempt }, cwd = runtime.getCurrentCwd()) {
     const fresh = store.load(planId);
     const plan = fresh ? fresh.plan : null;
     if (!plan) return { ok: false, code: 'not-found', error: '找不到这个计划' };
 
     /* 归属：这个计划必须属于**当前**项目。切走之后旧面板不该还能对着旧项目跑命令
      *（前端也有 workspaceGeneration 守卫，这里是后端那一半）。 */
-    const cwd = runtime.getCurrentCwd();
     if (!cwd) return { ok: false, code: 'no-project', error: '还没有选择项目' };
     const norm = (p) => (process.platform === 'win32' ? String(p || '').toLowerCase() : String(p || ''));
     if (norm(plan.projectRoot) !== norm(cwd)) {

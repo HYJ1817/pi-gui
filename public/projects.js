@@ -34,6 +34,30 @@ let activationQueue = Promise.resolve();
 let projectLoadState = 'loading';
 let projectLoadOrder = 0;
 let pendingProjectAction = null;
+let conversationProjectPath = '';
+const previewPainters = new Set();
+document.addEventListener('pi-gui:session-rows', () => {
+  for (const paint of previewPainters) paint();
+});
+
+export function registeredProject(path) {
+  return projectData.items.find(project => samePath(project.path, path)) || null;
+}
+
+export function projectForConversation(item) {
+  if (item?.kind === 'worktree') {
+    const id = item.workspace?.projectId;
+    return id ? projectData.items.find(project => project.worktreeProjectId === id) || null : null;
+  }
+  return registeredProject(item?.workspace?.cwd);
+}
+
+export function setConversationProject(project) {
+  const next = project?.path || '';
+  if (samePath(next, conversationProjectPath) || next === conversationProjectPath) return;
+  conversationProjectPath = next;
+  renderProjects();
+}
 
 export function flushProjectSessionAction() {
   const pending = pendingProjectAction;
@@ -58,6 +82,12 @@ async function activateForSessionAction(project, run) {
   } catch {
     if (ownsWorkspace(generation)) toast('切换项目失败，请重试', 'warn');
   }
+}
+
+export function expandConversationProject(path) {
+  const item = [...el.projects.querySelectorAll('.project')]
+    .find(row => samePath(row.dataset.projectPath, path));
+  if (item?.querySelector('.pj-select')?.getAttribute('aria-expanded') === 'false') item.__pjToggle?.();
 }
 
 const SVG_FOLDER =
@@ -95,6 +125,7 @@ function attachPreview(item, p, index) {
   let request = 0;
   let loading = false;
   let loaded = false;
+  let sessions = [];
   const trigger = item.querySelector('.pj-select');
   paintProjectDisclosure(box, trigger, projectExpanded(p.path));
   function status(text) {
@@ -115,6 +146,21 @@ function attachPreview(item, p, index) {
     };
     return retry;
   }
+  const pick = async selected => {
+    if (sessionActions.openBackgroundSession?.(selected, p)) return;
+    await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
+  };
+  function draw() {
+    if (!loaded || !box.isConnected) return;
+    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load);
+    else {
+      const rows = sessions.filter(session => !session.archived);
+      box.replaceChildren(...(rows.length
+        ? rows.map(session => sessionActions.previewRow(session, pick, p.path))
+        : [status('还没有会话')]));
+    }
+  }
+  previewPainters.add(draw);
   async function load() {
     const token = ++request;
     loading = true;
@@ -125,14 +171,9 @@ function attachPreview(item, p, index) {
        * 不再连接时，一律丢弃 —— 否则 A 的列表会盖到 B 的预览上。 */
       if (!box.isConnected || token !== request) return;
       if (!result || result.ok !== true) throw new Error();
-      box.replaceChildren();
-      const rows = (result.sessions || []).filter(s => !s.archived);
-      for (const s of rows) box.append(sessionActions.previewRow(s, async selected => {
-        if (sessionActions.openBackgroundSession?.(selected, p)) return;
-        await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
-      }, p.path));
-      if (!rows.length) box.append(status('还没有会话'));
+      sessions = result.sessions || [];
       loaded = true;
+      draw();
     } catch {
       if (!box.isConnected || token !== request) return;
       box.replaceChildren(status('读取会话失败。'), retryButton());
@@ -184,6 +225,7 @@ export async function loadProjects(generation = S.workspaceGeneration) {
 }
 
 export function renderProjects() {
+  previewPainters.clear();
   el.projects.innerHTML = '';
   pruneProjectExpansion(projectData.items.map(p => p.path));
 
@@ -218,12 +260,13 @@ export function renderProjects() {
 
   for (const p of projectData.items) {
     const isActive = samePath(p.path, projectData.active);
+    const showsList = samePath(p.path, conversationProjectPath || projectData.active);
     const label = p.name || p.path;
     const index = el.projects.querySelectorAll('.project').length;
-    const controls = isActive ? 'pjSessionsBox' : `pjPreview-${index}`;
+    const controls = showsList ? 'pjSessionsBox' : `pjPreview-${index}`;
 
     const item = document.createElement('div');
-    item.className = 'project' + (isActive ? ' active' : '');
+    item.className = 'project' + (showsList ? ' active' : '');
     item.dataset.projectPath = p.path;
     /* 绝对路径挂在这里（以及下面 select 的 aria-label 上）。
      * 以前它还常驻一行 .pj-path 副标题，把项目行撑成会话行的近两倍高；
@@ -243,7 +286,7 @@ export function renderProjects() {
     select.setAttribute('aria-label', `${isActive ? '当前项目' : '项目'}：${label}${ariaPath}，展开或收起会话`);
     select.setAttribute('aria-controls', controls);
     select.setAttribute('aria-expanded', String(projectExpanded(p.path, isActive)));
-    if (isActive) select.setAttribute('aria-current', 'true');
+    if (showsList) select.setAttribute('aria-current', 'true');
     select.onclick = e => {
       e.preventDefault();
       e.stopPropagation();
@@ -298,7 +341,7 @@ export function renderProjects() {
         { label: '工作区管理', icon: MENU_ICONS.archive, onClick: () => openWorktreeManager(p, {
           activateWorkspace: (workspace, run) => activateProject(workspace.cwd, `${label} · ${workspace.branch || '主工作区'}`, run),
         }) },
-        ...(isActive
+        ...(showsList
           ? [
               { label: '项目设置', icon: MENU_ICONS.pencil, onClick: () => openProjectSettings() },
               { separator: true },
@@ -339,8 +382,8 @@ export function renderProjects() {
      * item.__pjToggle；非当前项目由 attachPreview() 做同样的事。
      * 两种情况的展开状态都写 sidebar-expansion 的路径 Map，因此可以同时
      * 展开多个项目，刷新后也保留。 */
-    if (isActive && sessionsSlot) sessionsSlot(item, p);
-    if (!isActive) attachPreview(item, p, index);
+    if (showsList && sessionsSlot) sessionsSlot(item, p, { ordinary: Boolean(conversationProjectPath) });
+    else attachPreview(item, p, index);
   }
   syncTitleProject();
 }
@@ -418,7 +461,7 @@ export async function removeProject(target) {
 }
 
 export function activateProject(target, label, activate = apiActivateProject) {
-  if (sessionActions.browseProject?.({ path: target, name: label || target })) return Promise.resolve(false);
+  if (activate === apiActivateProject && sessionActions.browseProject?.({ path: target, name: label || target })) return Promise.resolve(false);
   saveClassicReadingPosition(classicThreadSessionId());
   pendingProjectAction = null;
   showChat();

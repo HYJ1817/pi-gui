@@ -95,6 +95,10 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   });
   ui.setParent(parent);
   check('query is parent-scoped and paginated', () => assert.deepEqual(requests[0], { parent, limit: 25 }));
+  check('initial task inventory loads without adding a panel to an untouched conversation', () => {
+    assert.equal(host.contains(ui.node), false);
+    assert.equal(ui.node.hidden, true);
+  });
   resolveQuery({ version: 1, tasks: Array.from({ length: 25 }, (_, i) => task(i + 1)), cursor: 'page2' }); await tick();
   check('25th task is not dropped at legacy limit', () => assert.equal(host.querySelectorAll('.tl-native-subagent').length, 25));
   check('native state visible in each row', () => assert.equal(host.querySelector('.tl-status').textContent, '运行中'));
@@ -179,7 +183,8 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   const app = fs.readFileSync(path.join(__dirname, '../public/app.js'), 'utf8');
   const runtime = fs.readFileSync(path.join(__dirname, '../public/runtime-conversation.js'), 'utf8');
   check('Classic has reconnect refresh', () => assert.match(app, /classicSubagentTasks\.refresh\(\)/));
-  check('Runtime has shared native view', () => assert.match(runtime, /subagentTasks\.setParent\(\{ kind: 'runtime'/));
+  check('Runtime has shared native view for established sessions and skips provisional drafts', () =>
+    assert.match(runtime, /subagentTasks\.setParent\(r\?\.item\?\.provisional \? null : \{ kind: 'runtime'/));
   check('Runtime history disables native control', () => assert.match(runtime, /readOnly: Boolean\(view.history\) \|\| !r\?\.owner/));
   check('app native authority only observes explicit channel', () => assert.match(app, /evt\.type === 'subagent_task'/));
   check('nested runtime payload cannot grant native task authority', () => assert.doesNotMatch(app, /evt\.event\?\.type === 'subagent_task'/));

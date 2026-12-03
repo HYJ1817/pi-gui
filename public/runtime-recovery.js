@@ -3,10 +3,35 @@
 export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe, executionCursor = () => null,
   executionReplay = () => {}, changed = () => {}, failed = () => {} }) {
   let pending = null;
+  const reads = new WeakMap();
   const same = (a, b) => a && b && Object.keys(a).every(key => a[key] === b[key]) && Object.keys(b).every(key => a[key] === b[key]);
-  async function restore(record) {
-    const fresh = record.cursor === 0;
-    const owner = { ...record.owner }, id = owner.conversationId;
+  function restore(record) {
+    const owner = { ...record.owner };
+    const existing = reads.get(record);
+    if (same(existing?.owner, owner)) return existing.promise;
+    const promise = Promise.resolve().then(async () => {
+      const cursor = record.cursor, revision = record.item.revision;
+      const branchEpoch = record.item.execution?.branchEpoch;
+      const requiresHistory = () => record.needsNativeHistory || (record.item.provisional === true && record.truncated);
+      const wasMissingHistory = requiresHistory();
+      await readHistoryCut(record, owner);
+      // Focus and native title confirmation can advance the item revision while
+      // an idle history cut is in flight. Acquire one fresh cut with all guards.
+      if (wasMissingHistory && requiresHistory() && store.get(owner.conversationId) === record
+        && same(record.owner, owner) && record.cursor === cursor
+        && record.item.execution?.branchEpoch === branchEpoch && record.item.revision !== revision
+        && record.item.lifecycle === 'ready' && record.item.activity === 'idle'
+        && !record.approvals.length && !record.pendingEdit) await readHistoryCut(record, owner);
+    }).finally(() => {
+      if (reads.get(record)?.promise === promise) reads.delete(record);
+    });
+    reads.set(record, { owner, promise });
+    return promise;
+  }
+  async function readHistoryCut(record, owner) {
+    const fresh = record.cursor === 0 || record.needsNativeHistory;
+    const id = owner.conversationId;
+    if (!same(store.get(id)?.owner, owner)) return;
     const p5Cursor = executionCursor(owner);
     const result = await read({ action: 'events', owner, cursor: p5Cursor === null ? record.cursor : Math.min(record.cursor, p5Cursor) });
     if (!result?.ok || !same(store.get(id)?.owner, owner) || !same(result.owner, owner)) return;
@@ -29,7 +54,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
           const history = await read({ action: 'execution-history', owner });
           if (!store.recoverExecutionHistory(current, expected, history) && store.canRecoverExecutionHistory(current, expected)) {
             const legacy = await read({ action: 'read', owner, command: { type: 'get_messages' } });
-            if (legacy?.ok && store.canRecoverExecutionHistory(current, expected)) {
+            if (legacy?.ok && Array.isArray(legacy.data?.messages) && store.canRecoverExecutionHistory(current, expected)) {
               // get_messages has no cursor of its own. Recheck the authoritative
               // cut before using the legacy body so in-flight work cannot be replaced.
               const confirmed = await read({ action: 'events', owner, cursor: serverCursor });
@@ -37,19 +62,19 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
                   && confirmed.item?.execution?.branchEpoch === branchEpoch
                   && confirmed.item.lifecycle === 'ready' && confirmed.item.activity === 'idle'
                   && Array.isArray(confirmed.approvals) && !confirmed.approvals.length) {
-                store.recoverLegacyExecutionHistory(current, { ...expected, idleItem: confirmed.item }, legacy.data?.messages || []);
+                store.recoverLegacyExecutionHistory(current, { ...expected, idleItem: confirmed.item }, legacy.data.messages);
               }
             }
           }
         }
       } else {
         const history = await read({ action: 'read', owner, command: { type: 'get_messages' } });
-        if (history?.ok) store.history(id, history.data?.messages || [], owner, cursor);
+        if (history?.ok && Array.isArray(history.data?.messages)) store.history(id, history.data.messages, owner, cursor);
       }
     }
     changed();
   }
-  return () => {
+  const recover = () => {
     if (pending) return pending;
     pending = (async () => {
       const snapshot = await readSnapshot();
@@ -60,4 +85,9 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     })().catch(failed).finally(() => { pending = null; });
     return pending;
   };
+  recover.one = async (id, owner) => {
+    const record = store.get(id);
+    if (record && same(record.owner, owner)) await restore(record);
+  };
+  return recover;
 }

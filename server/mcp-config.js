@@ -873,6 +873,10 @@ export function createMcpConfigStore({
     }
 
     const file = fileFor(scope);
+    /* F5：projectGate 是这些写路径里唯一的 await —— epoch 若恰在此期间失效，
+     * cwd() 变 null，fileFor 返回 null，后面的 TypeError 会被折成误导性的
+     * write-failed。如实报告工作区失效（写未发生，重开页面即可重试）。 */
+    if (scope === 'project' && !file) return resultError('stale-workspace', '项目工作区已失效，本次写入未执行');
     const state = readFileState(file);
     if (state.corrupt) {
       return resultError('config-corrupt', `${scope === 'project' ? '项目' : '用户'}级 mcp.json 无法解析（${state.error}），为避免覆盖现有内容已拒绝写入。`);
@@ -1043,6 +1047,10 @@ export function createMcpConfigStore({
       if (gate.error) return gate.error;
     }
     const file = fileFor(scope);
+    /* F5：projectGate 是这些写路径里唯一的 await —— epoch 若恰在此期间失效，
+     * cwd() 变 null，fileFor 返回 null，后面的 TypeError 会被折成误导性的
+     * write-failed。如实报告工作区失效（写未发生，重开页面即可重试）。 */
+    if (scope === 'project' && !file) return resultError('stale-workspace', '项目工作区已失效，本次写入未执行');
     const state = readFileState(file);
     if (state.corrupt) return resultError('config-corrupt', 'mcp.json 无法解析，已拒绝写入');
     const revError = checkRevision(state, expectedRevision);
@@ -1080,6 +1088,10 @@ export function createMcpConfigStore({
       if (gate.error) return gate.error;
     }
     const file = fileFor(scope);
+    /* F5：projectGate 是这些写路径里唯一的 await —— epoch 若恰在此期间失效，
+     * cwd() 变 null，fileFor 返回 null，后面的 TypeError 会被折成误导性的
+     * write-failed。如实报告工作区失效（写未发生，重开页面即可重试）。 */
+    if (scope === 'project' && !file) return resultError('stale-workspace', '项目工作区已失效，本次写入未执行');
     const state = readFileState(file);
     if (state.corrupt) return resultError('config-corrupt', 'mcp.json 无法解析，已拒绝写入');
     const revError = checkRevision(state, expectedRevision);
@@ -1147,6 +1159,10 @@ export function createMcpConfigStore({
       if (gate.error) return gate.error;
     }
     const file = fileFor(scope);
+    /* F5：projectGate 是这些写路径里唯一的 await —— epoch 若恰在此期间失效，
+     * cwd() 变 null，fileFor 返回 null，后面的 TypeError 会被折成误导性的
+     * write-failed。如实报告工作区失效（写未发生，重开页面即可重试）。 */
+    if (scope === 'project' && !file) return resultError('stale-workspace', '项目工作区已失效，本次写入未执行');
     const state = readFileState(file);
     if (state.corrupt) return resultError('config-corrupt', 'mcp.json 无法解析，已拒绝写入');
     const revError = checkRevision(state, expectedRevision);

@@ -1,7 +1,10 @@
 const assert = require('node:assert/strict');
 const { JSDOM } = require('jsdom');
 (async () => {
-  const dom = new JSDOM('<div id="list"></div><div id="central"></div><div id="toasts"></div><div id="modal" hidden><div id="modalCard"></div></div><div id="confirmLayer" hidden><div id="confirmCard"></div></div>', { url: 'http://127.0.0.1' });
+  const dom = new JSDOM(require('node:fs').readFileSync(require('node:path').join(__dirname, '../public/index.html'), 'utf8')
+    + '<div id="central"></div>', { url: 'http://127.0.0.1', runScripts: 'outside-only' });
+  const ownedViews = new Set();
+  try {
   global.window = dom.window; global.document = dom.window.document;
   const { createResourceLauncher, resourceText, runtimeActionNotice } = await import('../public/runtime-resources.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
@@ -58,21 +61,37 @@ const { JSDOM } = require('jsdom');
 
   // Exercise the real view handlers; no count may open the confirmation layer.
   const state = await import('../public/runtime-state.js');
-  const nav = await import('../public/runtime-nav.js');
-  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+  const { createRuntimeConversation: createView } = await import('../public/runtime-conversation.js');
+  const createRuntimeConversation = options => { const view = createView(options); ownedViews.add(view); return view; };
+  const { openWorktreeManager } = await import('../public/worktrees.js');
   const sessions = await import('../public/runtime-sessions.js');
+  const project = { path: '/fixture', name: 'Fixture' };
+  const main = { id: 'main', kind: 'main', cwd: project.path, health: 'healthy', current: true };
+  const created = { id: 'created', epoch: 'e', projectId: 'project', kind: 'managed', cwd: '/controlled/created',
+    branch: 'pi-gui/explicit-fixture', health: 'healthy', current: false, archived: false };
+  const workspaces = [main];
+  let worktreeError = null, includeLegacyLimits = false;
   const owner = id => ({ backendInstance: 'ui', projectId: 'project', repoId: 'repo', workspaceId: 'ws-' + id, workspaceEpoch: 'e', conversationId: id, runtimeId: 'rt-' + id, runtimeGeneration: 'g', sessionId: 's-' + id });
   let revision = 1;
-  const item = (id, live = false) => ({ conversationId: id, createdAt: '2026-01-01', revision, workspace: { branch: 'branch-' + id, projectId: 'project' }, owner: live ? owner(id) : null, lifecycle: live ? 'ready' : 'dormant', activity: 'idle', error: null });
+  const locator = id => ({ conversationId: id, nativeSessionId: 's-' + id, projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'e' });
+  const item = (id, live = false) => ({ conversationId: id, nativeSessionId: 's-' + id, createdAt: '2026-01-01', revision,
+    workspace: { branch: 'branch-' + id, projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'e' },
+    owner: live ? owner(id) : null, lifecycle: live ? 'ready' : 'dormant', activity: 'idle', error: null });
   let items = [item('history')], total = 2, posts = [], gets = 0, historyReads = 0, launchError = null;
-  const uiSnapshot = () => ({ ...snapshot(total, total - 1), backendInstance: 'ui', items: structuredClone(items) });
+  const uiSnapshot = () => ({ ...snapshot(total, total - 1), backendInstance: 'ui', items: structuredClone(items),
+    ...(includeLegacyLimits ? { limit: 2, hardLimit: 3 } : {}) });
   global.fetch = async (url, options = {}) => ({ json: async () => {
-    if (String(url).startsWith('/api/worktrees') && !options.body) return { ok: true, projectId: 'project', contextGeneration: 1 };
-    if (String(url).includes('/api/runtime-sessions?')) { historyReads++; return { ok: true, messages: [{ role: 'user', text: 'safe historical fixture' }] }; }
+    if (String(url).startsWith('/api/worktrees') && !options.body) return { ok: true, projectId: 'project', contextGeneration: 1, items: workspaces };
+    if (String(url).includes('/api/runtime-sessions?')) { historyReads++; return { ok: true, locator: locator('history'), messages: [{ role: 'user', text: 'safe historical fixture' }] }; }
     if (!options.body) { gets++; return uiSnapshot(); }
     const p = JSON.parse(options.body); posts.push(p);
-    if (p.action === 'prepare') return { ok: true, nonce: 'fixture-nonce' };
-    if (p.action === 'create') return { ok: true, workspace: { id: 'created', epoch: 'e', projectId: 'project' } };
+    if (p.action === 'prepare') return worktreeError?.action === 'prepare' ? worktreeError.result
+      : { ok: true, nonce: 'fixture-nonce', plan: { branch: p.branch || 'generated-branch', sourceHash: 'e'.repeat(40), mainDirty: false } };
+    if (p.action === 'create') {
+      if (worktreeError?.action === 'create') return worktreeError.result;
+      workspaces.push(created);
+      return { ok: true, workspace: created };
+    }
     if (p.action === 'close') { total--; revision++; items = items.map(i => i.conversationId === p.owner.conversationId ? { ...i, owner: null, lifecycle: 'dormant', revision } : i); return { ok: true }; }
     if (['start', 'resume'].includes(p.action)) {
       if (launchError) return launchError;
@@ -85,35 +104,104 @@ const { JSDOM } = require('jsdom');
   const btn = (host, text) => [...host.querySelectorAll('button')].find(b => b.textContent === text);
   const centralHost = document.querySelector('#central'), layer = document.querySelector('#confirmLayer');
   const central = createRuntimeConversation({ host: centralHost });
-  state.seedRuntimeSnapshot(uiSnapshot()); central.show('history');
+  const sidebar = await import('../public/sessions.js');
+  let row;
+  const menu = label => {
+    row?.remove();
+    row = sidebar.createSidebarPreviewRow({ conversationId: 'history', sessionId: 's-history', title: 'History' }, () => central.show('history'), project.path);
+    document.body.append(row); row.querySelector('.pj-sess-menu-trigger').click();
+    return btn(document.querySelector('#actionMenu'), label);
+  };
+  const settled = async label => { await until(() => Boolean(menu(label)) && !btn(document.querySelector('#actionMenu'), label).disabled); };
+  state.seedRuntimeSnapshot(uiSnapshot()); sidebar.setSelectedSession('history'); central.show('history');
   ok('dormant on restart never auto-spawns', posts.length === 0);
-  btn(centralHost, '打开历史').click(); await until(() => centralHost.textContent.includes('safe historical fixture'));
-  ok('history works at any count without launch or quota wording', historyReads === 1 && !posts.some(p => ['start', 'resume'].includes(p.action)) && !centralHost.textContent.includes('名额'));
-  const thirdResume = btn(centralHost, '恢复会话'); thirdResume.click(); thirdResume.click();
-  await until(() => btn(centralHost, '关闭会话') && !btn(centralHost, '关闭会话').disabled);
-  ok('central third resume sends once without confirmation and suppresses duplicate clicks', posts.filter(p => p.action === 'resume').length === 1 && layer.hidden);
-  ok('central resume sends only its captured conversation', JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
-  ok('third indicator renders authoritative count', centralHost.querySelector('.runtime-resource-count').textContent === '3 个会话正在运行');
-  btn(centralHost, '关闭会话').click(); await until(() => btn(centralHost, '恢复会话') && !btn(centralHost, '恢复会话').disabled);
+  await until(() => centralHost.textContent.includes('safe historical fixture'));
+  ok('automatic history works at any count without launch or quota wording', historyReads === 1 && !posts.some(p => ['start', 'resume'].includes(p.action)) && !centralHost.textContent.includes('名额'));
+  const thirdResume = menu('恢复会话'); thirdResume.click(); thirdResume.click();
+  await settled('关闭会话');
+  ok('sidebar third resume sends once without confirmation and suppresses duplicate clicks', posts.filter(p => p.action === 'resume').length === 1 && layer.hidden);
+  ok('sidebar resume sends only its captured conversation', JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
+  ok('third readback updates the authoritative count without a duplicate central counter', state.runtimeStore.resources().totalCount === 3 && !centralHost.querySelector('.runtime-resource-count'));
+  menu('关闭会话').click(); await settled('恢复会话');
   ok('close preserves dormant conversation and reads back actual count', state.runtimeStore.get('history').item.lifecycle === 'dormant' && state.runtimeStore.resources().totalCount === 2);
-  total = 3; state.seedRuntimeSnapshot(uiSnapshot()); btn(centralHost, '恢复会话').click();
-  await until(() => centralHost.querySelector('.runtime-resource-count').textContent === '4 个会话正在运行' && !btn(centralHost, '关闭会话').disabled);
-  ok('central fourth succeeds once and retains live controls', posts.filter(p => p.action === 'resume').length === 2 && !btn(centralHost, '发送').disabled && layer.hidden);
-  btn(centralHost, '关闭会话').click(); await until(() => btn(centralHost, '恢复会话') && !btn(centralHost, '恢复会话').disabled);
+  total = 3; state.seedRuntimeSnapshot(uiSnapshot()); menu('恢复会话').click();
+  await settled('关闭会话');
+  ok('sidebar fourth succeeds once and retains live composer', state.runtimeStore.resources().totalCount === 4 && posts.filter(p => p.action === 'resume').length === 2 && !btn(centralHost, '发送').disabled && layer.hidden);
+  menu('关闭会话').click(); await settled('恢复会话');
   launchError = { ok: false, error: 'fixture launch failed', code: 'spawn_failed' };
-  btn(centralHost, '恢复会话').click(); await until(() => centralHost.querySelector('.rtc-notice').textContent.includes('fixture launch failed') && !btn(centralHost, '恢复会话').disabled);
-  ok('central displays actual launch failure without retry or disabling history', posts.filter(p => p.action === 'resume').length === 3 && !btn(centralHost, '打开历史').disabled && layer.hidden);
-  launchError = null;
-  const list = document.querySelector('#list'); await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
-  total = 4; posts = []; list.querySelector('.pj-runtime-new').click();
-  btn(document.querySelector('#modalCard'), '创建并启动').click();
-  await until(() => posts.some(p => p.action === 'start'));
-  await until(() => list.querySelector('.runtime-resource-count').textContent === '5 个会话正在运行');
-  ok('sidebar subsequent create goes prepare create start once without confirmation', posts.filter(p => p.action !== 'focus').map(p => p.action).join(',') === 'prepare,create,start' && layer.hidden);
-  ok('sidebar start has only the created workspace identity', JSON.stringify(posts.find(p => p.action === 'start').args) === '{"id":"created","epoch":"e"}');
+  menu('恢复会话').click(); await settled('恢复会话');
+  await until(() => document.querySelector('#toasts').textContent.includes('fixture launch failed'));
+  ok('sidebar displays actual launch failure without retry or hiding history', posts.filter(p => p.action === 'resume').length === 3 && centralHost.textContent.includes('safe historical fixture') && layer.hidden);
+  row.remove(); launchError = null;
+
+  // Provisioning a Worktree and starting its session now require two distinct user actions.
+  const modal = document.querySelector('#modalCard'), confirm = document.querySelector('#confirmCard');
+  const actions = () => posts.map(p => p.action).join(',');
+  const create = () => btn(modal, '创建工作区');
+  const branch = () => modal.querySelector('.wt-form label:last-of-type input');
+  const notice = () => modal.querySelector('.wt-notice').textContent;
+  const requestCreate = branchName => { branch().value = branchName; create().click(); };
+  const propose = async branchName => { requestCreate(branchName); await until(() => !layer.hidden); };
+  total = 4; posts = [];
+  openWorktreeManager(project);
+  await until(() => modal.querySelector('[data-workspace-id="main"]'));
+  ok('explicit manager opens an editable optional branch field without provisioning', branch().value === '' && !branch().disabled && posts.length === 0);
+  await propose('fixture/cancel');
+  btn(confirm, '取消').click(); await until(() => layer.hidden && !create().disabled);
+  ok('cancel confirmation allows only preflight, no create or start', actions() === 'prepare');
+  posts = [];
+  await propose('fixture/escape');
+  document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await until(() => layer.hidden && !create().disabled);
+  ok('Escape cancels confirmation without creating or starting', actions() === 'prepare');
+  posts = []; worktreeError = { action: 'prepare', result: { ok: false, error: 'branch_conflict' } };
+  requestCreate('fixture/conflict'); await until(() => notice() === 'branch_conflict' && !create().disabled);
+  ok('failed preflight is surfaced and never proceeds to confirmation, create or start', actions() === 'prepare' && layer.hidden);
+  posts = []; worktreeError = { action: 'create', result: { ok: false, error: 'partial_creation' } };
+  await propose('fixture/partial');
+  btn(confirm, '创建工作区').click(); await until(() => notice() === 'partial_creation' && !create().disabled);
+  ok('failed create is surfaced and cannot start a session', actions() === 'prepare,create' && !modal.querySelector('[data-workspace-id="created"]'));
+  posts = []; worktreeError = null;
+  branch().value = created.branch;
+  modal.querySelector('.wt-form').dispatchEvent(new window.Event('submit', { bubbles: true, cancelable: true }));
+  await until(() => !layer.hidden);
+  ok('explicit form submit preflights the actual entered branch and project context, then waits for confirmation',
+    actions() === 'prepare' && JSON.stringify(posts[0]) === JSON.stringify({ action: 'prepare', project: project.path, source: 'HEAD', branch: created.branch, contextGeneration: 1 })
+    && confirm.textContent.includes(created.branch));
+  btn(confirm, '创建工作区').click();
+  await until(() => modal.querySelector('[data-workspace-id="created"]') && !create().disabled);
+  ok('confirmed create sends only the nonce and context, shows the created workspace, never auto-starts', layer.hidden
+    && actions() === 'prepare,create' && JSON.stringify(posts[1]) === '{"action":"create","nonce":"fixture-nonce","contextGeneration":1}'
+    && modal.querySelector('[data-workspace-id="created"]').textContent.includes(created.branch));
+
   sessions.configureRuntimeSessions({ focusView: () => {} });
-  posts = []; sessions.openRuntimeSessions({ path: '/fixture' }, { id: 'legacy', epoch: 'e', projectId: 'project' });
-  const modal = document.querySelector('#modalCard'); await until(() => modal.querySelector('[data-conversation-id]'));
+  const openCreatedSession = async () => {
+    modal.querySelector('[data-workspace-id="created"] .row-action-trigger').click();
+    btn(document.querySelector('#actionMenu'), '独立会话').click();
+    await until(() => modal.querySelector('.runtime-list [data-conversation-id]'));
+  };
+  await openCreatedSession();
+  ok('explicit session controls do not start a created workspace on open', actions() === 'prepare,create');
+  launchError = { ok: false, error: 'fixture start failed', code: 'spawn_failed' };
+  btn(modal, '启动此工作区').click(); await until(() => notice().includes('fixture start failed'));
+  await new Promise(resolve => setImmediate(resolve));
+  ok('explicit start failure shows the backend error once without reporting a running session',
+    actions() === 'prepare,create,start' && layer.hidden && total === 4);
+  btn(modal, '关闭').click();
+  openWorktreeManager(project);
+  await until(() => modal.querySelector('[data-workspace-id="created"]'));
+  await openCreatedSession();
+  ok('the created workspace stays reachable in the manager and retry remains explicit',
+    actions() === 'prepare,create,start' && !btn(modal, '启动此工作区').disabled);
+  launchError = null; posts = [];
+  btn(modal, '启动此工作区').click();
+  await until(() => modal.querySelector('.runtime-resource-count').textContent === '5 个会话正在运行' && !btn(modal, '关闭会话').disabled);
+  ok('subsequent explicit start succeeds once, with no runtime count confirmation', actions() === 'start' && layer.hidden);
+  ok('start only sends the created workspace identity, not guessed identifiers', JSON.stringify(posts[0].args) === '{"id":"created","epoch":"e"}');
+  btn(modal, '关闭').click();
+
+  posts = []; sessions.openRuntimeSessions(project, { id: 'legacy', epoch: 'e', projectId: 'project' });
+  await until(() => modal.querySelector('[data-conversation-id]'));
   btn(modal, '启动此工作区').click();
   await until(() => modal.querySelector('.runtime-resource-count').textContent === '6 个会话正在运行' && !btn(modal, '关闭会话').disabled);
   ok('legacy workspace starts subsequent session once without confirmation', posts.filter(p => p.action === 'start').length === 1 && layer.hidden);
@@ -127,7 +215,7 @@ const { JSDOM } = require('jsdom');
   revision++; items = items.map(i => i.conversationId === 'history' ? { ...i, revision, error: 'cleanup_pending' } : i);
   state.seedRuntimeSnapshot(uiSnapshot()); central.show('history');
   modal.querySelector('[data-conversation-id="history"]').click();
-  ok('central and legacy cleanup states retain failure semantics without quota wording', centralHost.querySelector('.rtc-state').textContent === '清理未完成' && [...modal.querySelectorAll('.modal-desc')].some(n => n.textContent === '清理未完成') && !modal.textContent.includes('名额'));
+  ok('ordinary and explicit workspace cleanup states retain failure semantics without quota wording', centralHost.querySelector('.rtc-state').textContent === '清理未完成' && [...modal.querySelectorAll('.modal-desc')].some(n => n.textContent === '清理未完成') && !modal.textContent.includes('名额'));
   btn(modal, '关闭').click(); central.dispose();
 
   // Text deltas never ask for snapshots. Lifecycle transitions use one in-flight
@@ -159,5 +247,23 @@ const { JSDOM } = require('jsdom');
   ok('late older snapshot cannot roll resource count back', state.runtimeStore.resources().totalCount === 100);
   state.seedRuntimeSnapshot(null); state.seedRuntimeSnapshot({ ok: true });
   ok('malformed snapshot preserves confirmed running count', state.runtimeStore.resources().totalCount === 100);
+
+  global.fetch = baseFetch;
+  includeLegacyLimits = true;
+  for (const count of [2, 3, 4, 100]) {
+    const workspace = { ...created, id: `explicit-${count}`, epoch: `epoch-${count}`, branch: `fixture/${count}` };
+    total = count; posts = [];
+    sessions.openRuntimeSessions(project, workspace);
+    await until(() => modal.querySelector('.runtime-resource-count').textContent === `${count} 个会话正在运行`);
+    const startButton = btn(modal, '启动此工作区');
+    ok(`${count} running: explicit start stays enabled and displays no legacy limits`, !startButton.disabled
+      && modal.querySelector('.runtime-resource-count').textContent === `${count} 个会话正在运行`);
+    startButton.click(); startButton.click();
+    await until(() => modal.querySelector('.runtime-resource-count').textContent === `${count + 1} 个会话正在运行` && !btn(modal, '关闭会话').disabled);
+    ok(`${count + 1} running: explicit start sends only workspace id and epoch once without a quota prompt`, layer.hidden
+      && JSON.stringify(posts) === JSON.stringify([{ action: 'start', args: { id: workspace.id, epoch: workspace.epoch } }]));
+    btn(modal, '关闭').click();
+  }
   console.log(`\n${checks}/${checks} runtime-resources assertions passed`);
+  } finally { for (const view of ownedViews) view.dispose(); dom.window.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

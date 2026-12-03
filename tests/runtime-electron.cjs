@@ -556,7 +556,7 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     const modelId = async () => JSON.parse((await modelValue()) || '{}').modelId;
     const chooseModel = value => read(`(()=>{const s=document.querySelector(${JSON.stringify(modelSel)});s.value=JSON.stringify({providerId:'fixture',modelId:${JSON.stringify(value)}});s.dispatchEvent(new Event('change'))})()`);
     await until(async () => (await modelId()) === 'text-b' && await read(`!document.querySelector(${JSON.stringify(modelSel)}).disabled`));
-    check(await read(`document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&document.querySelector('.rtc-model-notice').textContent.includes('不支持推理')`), 'P32.4-E B false capability disables native thinking choices');
+    check(await read(`document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&document.querySelector(${JSON.stringify(thinkingSel)}).title.includes('不支持推理')`), 'P32.4-E B false capability disables native thinking choices');
     await shot('e-model-b-text', OUT4);
     await clickRow(idA); await until(async () => (await modelId()) === 'reason-a');
     check(await read(`!document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&[...document.querySelector(${JSON.stringify(thinkingSel)}).options].map(o=>o.value).join(',')===',off,low,high'`), 'P32.4-E A thinking choices come from native Pi levels');
@@ -573,14 +573,15 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     await clickRow(idA); await until(() => read(`document.querySelector('.rtc-model-notice').textContent.includes('未能确认')`));
     check((await modelId()) === 'delayed', 'P32.4-E native setter rejection preserves last confirmed A model');
     await chooseModel('unknown'); await until(async () => (await modelId()) === 'unknown');
-    check(await read(`document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&document.querySelector('.rtc-model-notice').textContent.includes('未知')`), 'P32.4-E unknown reasoning capability stays unknown without guessed levels');
+    check(await read(`document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&document.querySelector(${JSON.stringify(thinkingSel)}).title.includes('未知')`), 'P32.4-E unknown reasoning capability stays unknown without guessed levels');
     await chooseModel('reason-a'); await until(async () => (await modelId()) === 'reason-a' && await read(`!document.querySelector(${JSON.stringify(thinkingSel)}).disabled`));
     await read(`(()=>{const s=document.querySelector(${JSON.stringify(thinkingSel)});s.value='high';s.dispatchEvent(new Event('change'))})()`);
     await until(() => read(`!document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&document.querySelector(${JSON.stringify(thinkingSel)}).value==='high'`));
     check(true, 'P32.4-E A thinking setter confirmed by native readback');
-    await click('#runtimeView .rtc-thinking-trigger'); key('Up'); key('Enter');
+    await click('#runtimeView .rtc-model-trigger');
+    await read(`document.querySelector('#composerPopover .model-thinking-range').focus()`); key('Left');
     await until(() => read(`!document.querySelector(${JSON.stringify(thinkingSel)}).disabled&&document.querySelector(${JSON.stringify(thinkingSel)}).value==='low'`));
-    check(true, 'P32.4-E physical Arrow and Enter navigation selects a native allowed thinking level');
+    check(true, 'P32.4-E physical Arrow navigation commits a native allowed thinking level through the shared slider');
     await clickRow(idB); await until(async () => (await modelId()) === 'text-b');
     check(await read(`document.querySelector(${JSON.stringify(thinkingSel)}).disabled`), 'P32.4-E A thinking change leaves B unsupported capability intact');
 

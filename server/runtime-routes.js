@@ -10,7 +10,7 @@ const CODES = new Set(['stale_runtime', 'stale_workspace', 'unknown_workspace', 
   'attachments_unsupported', 'empty_message', 'message_too_large', 'prompt_rejected', 'prompt_handled', 'pi_request_failed',
   'pi_timeout', 'stale_session', 'session_streaming', 'session_compacting', 'session_queued', 'model_unavailable',
   'missing_target_identity', 'prompt_unconfirmed', 'acceptance_unknown', 'recovery_pending', 'recovery_required',
-  'invalid_user_index', 'unavailable']);
+  'invalid_user_index', 'unavailable', 'branch_unconfirmed', 'branch_unavailable']);
 const closed = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 const fail = () => { throw Object.assign(Error('invalid_request'), { code: 'invalid_request' }); };
 export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, openSession = null, beforeAction = () => {} } = {}) {
@@ -53,8 +53,14 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         case 'blur': result = await registry.blur(body.owner); break;
         case 'close': await registry.close(body.owner); result = { ok: true }; break;
         case 'restart': result = await registry.restart(body.owner); break;
-        case 'command': result = await registry.command(body.owner, body.command); break;
+        case 'command':
+          result = await registry.command(body.owner, body.command, { requestConnected: () => !req.aborted && !res.destroyed });
+          break;
         case 'read': result = { ok: true, data: await registry.read(body.owner, body.command) }; break;
+        case 'branch':
+          if (!closed(body, ['action', 'owner', 'command']) || !registry.branch) fail();
+          result = await registry.branch(body.owner, body.command);
+          break;
         case 'execution-history':
           if (!closed(body, ['action', 'owner']) || !registry.executionHistory) fail();
           result = await registry.executionHistory(body.owner);

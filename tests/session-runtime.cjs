@@ -38,7 +38,19 @@ rl.on('line',line=>{const c=JSON.parse(line);
   try {
     a.start(); b.start(); await until(() => a.getState().state === 'ready' && b.getState().state === 'ready');
     await check('真实 guardian 两颗 RPC child 独立 ready/sessionId', async () => { assert.equal((await a.request({ type: 'get_state' })).sessionId, 'A'); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
-    await a.send({ type: 'prompt', id: 'same', message: 'A' }); await b.send({ type: 'prompt', id: 'same', message: 'B' }); await until(() => aEvents.some(e => e.type === 'agent_start') && bEvents.some(e => e.type === 'agent_start'));
+    await check('同步发送前持久化失败会阻止 Pi 收到首条消息',async()=>{
+      await assert.rejects(()=>a.send({type:'prompt',id:'metadata-blocked',message:'MUST_NOT_SEND'},
+        {beforeSend:()=>{throw Object.assign(Error('fixture metadata failure'),{code:'metadata_write_failed'});}}),error=>error.code==='metadata_write_failed');
+      assert.deepEqual((await a.request({type:'get_messages'})).messages,[]);
+      assert.equal(aEvents.some(event=>event.type==='execution_submission'&&event.id==='metadata-blocked'),false);
+    });
+    let beforeSendCalls=0;
+    await a.send({ type: 'prompt', id: 'same', message: 'A' },{beforeSend:()=>{
+      beforeSendCalls++;
+      assert.equal(fs.readFileSync(path.join(aDir,'fixture-session.jsonl'),'utf8').includes('"type":"message"'),false);
+    }});
+    await check('真实 RPC 写入之前恰好执行一次同步持久化钩子',()=>assert.equal(beforeSendCalls,1));
+    await b.send({ type: 'prompt', id: 'same', message: 'B' }); await until(() => aEvents.some(e => e.type === 'agent_start') && bEvents.some(e => e.type === 'agent_start'));
     await check('同 id 事件仍在独立发布闭包', () => { assert.equal(aEvents.filter(e => e.type === 'response' && e.id === 'same').length, 1); assert.equal(bEvents.filter(e => e.type === 'response' && e.id === 'same').length, 1); });
     await until(() => aEvents.some(e => e.type === 'extension_ui_request') && bEvents.some(e => e.type === 'extension_ui_request'));
     await check('真实 RPC 两条输出、Token 与相同 tool/request ID 不串线', () => {
@@ -82,8 +94,8 @@ rl.on('line',line=>{const c=JSON.parse(line);
       const {createSessionToolScheduler}=await import('../server/session-tool-scheduler.js');const scheduler=createSessionToolScheduler(),cwd=path.join(dir,'P');fs.mkdirSync(cwd);
       const owner={backendInstance:'fixture',projectId:'P',repoId:'P',workspaceId:'project-P',workspaceEpoch:'epoch',conversationId:'P',runtimeId:'P',runtimeGeneration:'one',sessionId:'P'};
       const p=await createSessionRuntime({...options,toolScheduler:scheduler,context:{cwd,workspace:{workspaceId:'project-P',root:cwd},getOwner:()=>({...owner}),isCurrent:()=>true},emit:()=>{}});
-      try{p.start();await until(()=>p.getState().state==='ready');const input={type:'prompt',id:'not-submitted',message:'KEEP_DRAFT'},copy={...input};
-        await assert.rejects(()=>p.send(input),error=>error.code==='tool_guard_unavailable');assert.deepEqual(input,copy);assert.equal(p.toolGuard.status().installed,false);
+      try{p.start();await until(()=>p.getState().state==='ready');const input={type:'prompt',id:'not-submitted',message:'KEEP_DRAFT'},copy={...input};let admitted=0;
+        await assert.rejects(()=>p.send(input,{beforeSend:()=>{admitted++;}}),error=>error.code==='tool_guard_unavailable');assert.deepEqual(input,copy);assert.equal(p.toolGuard.status().installed,false);assert.equal(admitted,0);
         assert.deepEqual((await p.request({type:'get_messages'})).messages,[]);assert.equal((await b.request({type:'get_state'})).sessionId,'B');
       }finally{await p.dispose();scheduler.dispose();}
     });

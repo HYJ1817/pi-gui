@@ -30,7 +30,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   function draw(changed) {
     if (!alive || !parent) { node.hidden = true; node.remove(); return; }
     const record = store.get(parent);
-    const host = node.parentNode || record?.tasks.size || record?.error || record?.pending ? getHost?.() : null;
+    const host = node.parentNode || record?.tasks.size || record?.error ? getHost?.() : null;
     const scroller = findScrollContainer(host);
     const height = scroller?.scrollHeight;
     const reading = scroller?.clientHeight > 0
@@ -44,9 +44,10 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   }
   function drawContent(host, changed) {
     const record = store.get(parent);
-    // Initial loading occupies the same feedback region as a later error.
-    // Do not append that region after the parent's initial follow has settled.
-    node.hidden = !record?.tasks.size && !record?.error && !record?.pending;
+    // An initial inventory read is not evidence that this conversation used
+    // subagents. Keep it in the background; existing rows and read errors still
+    // retain their own loading/retry feedback.
+    node.hidden = !record?.tasks.size && !record?.error;
     if (node.hidden) { node.remove(); return; }
     if (host && node.parentNode !== host) host.append(node);
     toggle.textContent = record.pending && !record.tasks.size ? '原生子代理'

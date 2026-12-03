@@ -61,7 +61,7 @@ function sparse(root, rel, size, header) {
   };
   const grants = createExternalGrants();
   let onResolve = null;
-  const files = createFiles({ grants, scopeForRequest: async req => {
+  const files = createFiles({ grants, protectedRoots: [path.join(rootA, '.uploads')], scopeForRequest: async req => {
     if (onResolve) await onResolve(req);
     return scopes[req.headers?.['x-pi-gui-conversation'] ?? 'classic'] || null;
   } });
@@ -536,6 +536,21 @@ function sparse(root, rel, size, header) {
         eq(result.status, 409); eq(result.body.code, 'workspace_changed');
         ok(!result.bytes.includes(Buffer.from('Needle.txt')));
       } finally { onResolve = null; scopes[A] = { ...scopes[A], root: rootA }; }
+    });
+    await check('project Files cannot expose the app upload store nested in its workspace', async () => {
+      const original = '.uploads/owned-attachment.txt';
+      const image = '.uploads/owned-image.png';
+      write(rootA, original, 'fixture upload body');
+      write(rootA, image, PNG);
+      const tree = await request('/api/files?hidden=1', { conversation: C });
+      const token = { workspace: tree.body.workspace.id, generation: tree.body.workspace.generation };
+      ok(!tree.body.entries.some(item => item.name === '.uploads'));
+      eq((await request('/api/files?dir=.uploads&hidden=1', { conversation: C })).status, 403);
+      eq((await metadata(original, { conversation: C })).status, 403);
+      eq((await request(urlFor('/api/files/document', { path: original, ...token }), { conversation: C })).status, 403);
+      eq((await request(urlFor('/api/files/asset', { path: image, ...token }), { conversation: C })).status, 403);
+      eq((await request(contentUrl(original, 'untrusted-id'), { conversation: C })).status, 403);
+      eq((await request(searchUrl('owned-attachment', { hidden: '1' }), { conversation: C })).body.matches, []);
     });
     await check('old document and asset behavior remains usable without new content-only ids', async () => {
       const tree = await request('/api/files');

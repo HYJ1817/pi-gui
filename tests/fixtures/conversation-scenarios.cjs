@@ -84,8 +84,8 @@ module.exports = async function ({ read, click, key, shot, paint, check, win, wa
   })()`);await paint();
   check('D Runtime uses the same composer surface and action scale', await read(`(()=>{const e=document.querySelector('#phaseDRuntime .rtc-composer'),c=getComputedStyle(e),s=document.querySelector('#phaseDRuntime .rtc-send').getBoundingClientRect();return c.borderRadius==='20px'&&c.borderTopWidth==='0px'&&s.width===28&&s.height===28})()`));
   await shot('d13-runtime-running-dark');
-  await click('#phaseDRuntime .rtc-model-trigger');await waitFor(`!!document.querySelector('.rtc-picker-menu:not([hidden])')`);
-  check('D Runtime picker uses reference radius with keyboard search', await read(`getComputedStyle(document.querySelector('.rtc-picker-menu:not([hidden])')).borderRadius==='20px'&&document.activeElement.matches('.rtc-picker-search')`));
+  await click('#phaseDRuntime .rtc-model-trigger');await waitFor(`!!document.querySelector('#composerPopover.model-menu:not([hidden])')`);
+  check('D Runtime reuses the unified menu radius, model focus and keyboard search', await read(`getComputedStyle(document.querySelector('#composerPopover.model-menu')).borderRadius==='20px'&&document.activeElement.matches('.ui3-model-item')&&!!document.querySelector('#composerPopover .ui3-model-search')`));
   await shot('d14-runtime-model-dark');await key('ESC');
   await read(`TH.setThemePreference('light')`);await shot('d15-runtime-light');
   win.setContentSize(700,600);await paint();

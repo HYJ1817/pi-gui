@@ -35,6 +35,7 @@ import {
   updateAttemptReview,
   verifyPlanAttempt,
   stopPlanAttemptVerification,
+  gitConversationScope,
 } from './api.js';
 import { openModal, confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
@@ -409,16 +410,19 @@ export function onExecutionEvent(evt) {
 
 /* ---------- 侧栏计数 ---------- */
 
-export async function loadPlannerBadge() {
+let badgeRequest = 0;
+export async function loadPlannerBadge(conversationId = gitConversationScope()) {
   const node = document.getElementById('planCount');
   if (!node) return;
+  const request = ++badgeRequest;
   try {
-    const r = await fetchPlans();
+    const r = await fetchPlans(conversationId);
+    if (request !== badgeRequest) return;
     const n = (r.plans || []).length;
     node.textContent = n ? String(n) : '';
     node.title = r.activePlanId ? `有 1 个计划正在执行，共 ${n} 个` : `共 ${n} 个计划`;
   } catch {
-    node.textContent = '';
+    if (request === badgeRequest) node.textContent = '';
   }
 }
 
@@ -431,6 +435,7 @@ export async function loadPlannerBadge() {
  *              会直接把那个计划选中并滚到对应任务（P7 §8 的「查看任务」）。
  */
 export function openPlanner(focus = null) {
+  const conversationId = focus?.conversationId || gitConversationScope();
   let plans = [];
   let agents = [];
   let current = null; // 当前选中的 plan（完整对象）
@@ -484,7 +489,7 @@ export function openPlanner(focus = null) {
      * 旧面板手上的 plan / attempt / 草稿全属于旧 workspace —— 切走之后它们
      * 既不该再显示、也不该再发请求。
      */
-    const plannerAlive = () => ownsWorkspace(openedGeneration) && instance.isCurrent();
+    const plannerAlive = () => (conversationId || ownsWorkspace(openedGeneration)) && instance.isCurrent();
 
     /**
      * 丢弃这个面板实例攒下的全部临时 UI 状态。
@@ -594,7 +599,7 @@ export function openPlanner(focus = null) {
       genBtn.disabled = true;
       genBtn.textContent = '生成中…';
       try {
-        const r = await generatePlan({ goal });
+        const r = await generatePlan({ goal }, conversationId);
         if (!r.ok) {
           // 生成失败不是崩溃：把原因和**原始输出**都摆出来（规格 §33）
           showDiagnostics(r.error, r.errors || [], r.raw);
@@ -616,7 +621,7 @@ export function openPlanner(focus = null) {
 
     async function doCreateEmpty() {
       try {
-        const r = await createPlan({ title: '手工计划', goal: goalInput.value.trim(), tasks: [{ id: 'task-1', title: '第一个任务', agent: 'auto', workingDirectory: '.', dependsOn: [] }] });
+        const r = await createPlan({ title: '手工计划', goal: goalInput.value.trim(), tasks: [{ id: 'task-1', title: '第一个任务', agent: 'auto', workingDirectory: '.', dependsOn: [] }] }, conversationId);
         if (!r.ok) {
           toast(r.error || '新建失败', 'error');
           return;
@@ -708,7 +713,7 @@ export function openPlanner(focus = null) {
             renderStalePlanner();
             return;
           }
-          const r = await fetchPlan(p.id);
+          const r = await fetchPlan(p.id, conversationId);
           if (!plannerAlive()) return;
           if (r.ok) {
             current = r.plan;
@@ -1045,7 +1050,7 @@ export function openPlanner(focus = null) {
 
       let r;
       try {
-        r = await updateAttemptReview(planId, taskId, attempt, { status, note, expectedRevision: revision });
+        r = await updateAttemptReview(planId, taskId, attempt, { status, note, expectedRevision: revision }, conversationId);
       } catch (err) {
         r = { ok: false, error: err.message || '网络错误' };
       }
@@ -1304,7 +1309,7 @@ export function openPlanner(focus = null) {
         return;
       }
       try {
-        const r = await verifyPlanAttempt(planId, taskId, attempt);
+        const r = await verifyPlanAttempt(planId, taskId, attempt, conversationId);
         /* 响应回来先确认上下文没变 —— 切了项目就一个字都不写。 */
         if (!plannerAlive()) {
           renderStalePlanner();
@@ -1330,7 +1335,7 @@ export function openPlanner(focus = null) {
         return;
       }
       try {
-        const r = await stopPlanAttemptVerification(planId, taskId, attempt);
+        const r = await stopPlanAttemptVerification(planId, taskId, attempt, conversationId);
         if (!plannerAlive()) {
           renderStalePlanner();
           return;
@@ -1784,10 +1789,11 @@ export function openPlanner(focus = null) {
      * 不这么做就会出现「会话切了但界面还挂着上一个会话的消息」。
      */
     async function doOpenSession(planId, taskId, attempt) {
-      const preview = Boolean(S.streaming || S.submitting || S.stopping || S.fallbackActive);
-      const previousSessionId = classicThreadSessionId();
+      const preview = Boolean(conversationId || S.streaming || S.submitting || S.stopping || S.fallbackActive);
+      const previousSessionId = preview ? null : classicThreadSessionId();
       try {
-        const r = await openPlanTaskSession(planId, taskId, attempt, preview);
+        const r = await openPlanTaskSession(planId, taskId, attempt, preview, conversationId);
+        if (!plannerAlive()) return;
         if (!r.ok) {
           // 「没有可关联的会话」「会话已删除」都是正常结果，用 warn 不用 error
           toast(r.error || '打开会话失败', 'warn');
@@ -2110,7 +2116,7 @@ export function openPlanner(focus = null) {
         if (!s) return;
       }
       try {
-        const r = await startPlan(current.id);
+        const r = await startPlan(current.id, conversationId);
         if (!r.ok) {
           if (r.problems && r.problems.length) {
             const lines = r.problems.map((p) => `· ${p.taskId}：${p.detail || p.reason}`).join('\n');
@@ -2137,7 +2143,7 @@ export function openPlanner(focus = null) {
       });
       if (!ok) return;
       try {
-        const r = await stopPlan(current.id);
+        const r = await stopPlan(current.id, conversationId);
         if (!r.ok) toast(r.error || '停止失败', 'warn');
         await refreshCurrent();
       } catch (err) {
@@ -2147,7 +2153,7 @@ export function openPlanner(focus = null) {
 
     async function doSave() {
       try {
-        const r = await updatePlan(current.id, { title: current.title, goal: current.goal, tasks: current.tasks });
+        const r = await updatePlan(current.id, { title: current.title, goal: current.goal, tasks: current.tasks }, conversationId);
         if (!r.ok) {
           const msg = (r.errors && r.errors.length ? r.errors.join('\n') : r.error) || '保存失败';
           toast(msg, 'error');
@@ -2167,7 +2173,7 @@ export function openPlanner(focus = null) {
       const ok = await confirmModal({ title: '删除这个计划？', message: '只删执行记录，不动项目里的任何文件。', okText: '删除', danger: true });
       if (!ok) return;
       try {
-        await deletePlan(current.id);
+        await deletePlan(current.id, conversationId);
         current = null;
         await reload();
       } catch (err) {
@@ -2178,7 +2184,7 @@ export function openPlanner(focus = null) {
     async function doTaskAction(action, taskId) {
       try {
         const fn = action === 'retry' ? retryPlanTask : action === 'cancel' ? cancelPlanTask : skipPlanTask;
-        const r = await fn(current.id, taskId);
+        const r = await fn(current.id, taskId, conversationId);
         if (!r.ok) {
           toast(r.error || '操作失败', 'warn');
           return;
@@ -2201,13 +2207,13 @@ export function openPlanner(focus = null) {
         return;
       }
       try {
-        const r = await fetchPlans();
+        const r = await fetchPlans(conversationId);
         if (!plannerAlive()) return; // 请求飞在路上时切了项目
         plans = r.plans || [];
         renderList();
         if (current && !plans.some((p) => p.id === current.id)) current = null;
         renderDetail();
-        loadPlannerBadge();
+        loadPlannerBadge(conversationId);
       } catch (err) {
         if (!plannerAlive()) return;
         listWrap.replaceChildren(el('div', 'ext-empty', '读取计划失败：' + err.message));
@@ -2222,7 +2228,7 @@ export function openPlanner(focus = null) {
         return;
       }
       try {
-        const r = await fetchPlan(current.id);
+        const r = await fetchPlan(current.id, conversationId);
         if (!plannerAlive()) return; // response 回来时又切走了
         if (r.ok) {
           current = r.plan;
@@ -2318,7 +2324,7 @@ export function openPlanner(focus = null) {
 
     async function loadAgents() {
       try {
-        const r = await fetchAgents();
+        const r = await fetchAgents(conversationId);
         agents = r.agents || [];
         const okCount = agents.filter((a) => a.available).length;
         agentsPane.replaceChildren();
@@ -2349,7 +2355,7 @@ export function openPlanner(focus = null) {
     /* ================= SSE 联动 ================= */
 
     setExecutionHandler((evt) => {
-      if (!current || evt.planId !== current.id) return;
+      if (!plannerAlive() || !current || evt.planId !== current.id) return;
 
       /* P9：独立验证的开始 / 结束。
        *
@@ -2412,7 +2418,7 @@ export function openPlanner(focus = null) {
     loadAgents();
     reload().then(async () => {
       if (!focus || !focus.planId) return;
-      const r = await fetchPlan(focus.planId);
+      const r = await fetchPlan(focus.planId, conversationId);
       if (!r.ok) return;
       current = r.plan;
       dirty = false;

@@ -6,7 +6,7 @@ import { attachmentFileType, ATTACHMENT_ICONS, ATTACHMENT_LABELS } from './attac
 import { localPreviewSource, openAttachmentPreview, openAttachmentFile, attachmentPreviewOwner } from './attachment-preview.js';
 
 function statusText(a, blocked) {
-  if (a.loading) return '上传并解析中…';
+  if (a.loading) return a.restore ? '正在恢复…' : '上传并解析中…';
   if (a.error) return a.error;
   if (blocked) return '当前模型不支持图片，请移除或切换模型';
   if (a.truncated) return '内容已截断';
@@ -17,17 +17,17 @@ function sizeText(a) {
   return typeof a.size === 'number' && Number.isFinite(a.size) && a.size >= 0 ? fmtSize(a.size) : '';
 }
 
-function fileInfo(a, type, media) {
+function fileInfo(a, type, media, draft) {
   // Keep the compact tray geometry. Files with an original File can now open
   // the unified reader; references without local bytes remain static metadata.
-  const previewable = !media && a.file && !a.loading && !a.uploadFailed;
+  const previewable = !media && (a.file || draft?.loadFile) && !a.loading && !a.uploadFailed;
   const body = document.createElement(previewable ? 'button' : 'div');
   if (previewable) {
     const owner = attachmentPreviewOwner();
     body.type = 'button';
     body.setAttribute('aria-label', `预览附件：${a.name}`);
     body.setAttribute('aria-controls', 'rightPane');
-    body.onclick = () => openAttachmentFile(a, body.id, owner);
+    body.onclick = () => openAttachmentFile(a, body.id, owner, draft);
     body.id = `attachment-file-${String(a.id).replace(/[^a-z\d_-]/gi, '_')}`;
   }
   body.className = 'att-body' + (media ? ' att-media-info' : ' att-info') + (previewable ? ' att-open-file' : '');
@@ -45,7 +45,7 @@ function fileInfo(a, type, media) {
   return body;
 }
 
-function mediaButton(a, type) {
+function mediaButton(a, type, draft) {
   const owner = attachmentPreviewOwner();
   const button = document.createElement('button'); button.type = 'button'; button.className = 'att-thumb att-preview';
   button.dataset.attachmentId = String(a.id);
@@ -70,12 +70,12 @@ function mediaButton(a, type) {
     play.appendChild(createIcon('play')); button.appendChild(play);
   }
   // A missing decoder/thumbnail does not disable a file that uploaded correctly.
-  button.disabled = !a.file && !source;
-  button.onclick = () => openAttachmentPreview(a, type, button.id, owner);
+  button.disabled = a.loading || a.uploadFailed || (!a.file && !source && !draft?.loadFile);
+  button.onclick = () => openAttachmentPreview(a, type, button.id, owner, draft);
   return button;
 }
 
-export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus }) {
+export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus, draft = null, removeDisabled = false }) {
   const active = document.activeElement;
   const focused = box.contains(active) ? active.dataset.attachmentId : undefined;
   const focusRole = active?.classList.contains('att-preview') ? 'att-preview' : active?.classList.contains('att-info') ? 'att-info' : 'att-x';
@@ -102,8 +102,8 @@ export function renderAttachmentTray(box, attachments, { imageBlocked, remove, e
     item.dataset.fileType = type;
     item.dataset.state = a.loading ? 'loading' : a.error ? 'error' : blocked ? 'blocked' : a.truncated ? 'truncated' : a.kind === 'binary' ? 'reference' : 'ready';
     item.setAttribute('role', 'listitem'); item.setAttribute('aria-busy', String(Boolean(a.loading)));
-    if (media) item.appendChild(mediaButton(a, type));
-    const body = fileInfo(a, type, media);
+    if (media) item.appendChild(mediaButton(a, type, draft));
+    const body = fileInfo(a, type, media, draft);
     if (!media) body.dataset.attachmentId = String(a.id);
     item.appendChild(body);
     const meta = document.createElement('span'); meta.className = 'att-meta';
@@ -119,6 +119,7 @@ export function renderAttachmentTray(box, attachments, { imageBlocked, remove, e
     }
     item.appendChild(meta);
     const button = document.createElement('button'); button.type = 'button';
+    button.disabled = removeDisabled;
     button.className = 'icon-btn att-x ui3-attachment-remove'; button.dataset.attachmentId = String(a.id);
     button.title = '移除'; button.setAttribute('aria-label', `移除附件：${a.name}`);
     button.appendChild(createIcon('close')); button.onclick = event => { event.stopPropagation(); remove(a.id); };

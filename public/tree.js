@@ -8,13 +8,20 @@
  * 否则会形成 rpc → tree（applyTree）与 tree → rpc（forkFrom）的循环依赖。 */
 
 import { panels, S } from './state.js';
-import { sendCommand } from './api.js';
+import { sendCommand, runtimeSessionAction, gitConversationScope } from './api.js';
+import { runtimeStore, onRuntimeChange } from './runtime-state.js';
+import { launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
 import { closeModal } from './ui/modal.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { createPaneHeader } from './right-pane.js';
 import { toast } from './ui/toast.js';
 
 const CLIP = 56;
+const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
+const sameOwner = (a, b) => Boolean(a && b && OWNER_KEYS.every(key => Object.hasOwn(a, key) && Object.hasOwn(b, key) && a[key] === b[key]));
+const completeOwner = owner => owner && OWNER_KEYS.every(key => Object.hasOwn(owner, key)
+  && (key === 'repoId' && owner[key] === null || typeof owner[key] === 'string' && owner[key].length > 0));
+let classicPanel = null;
 
 function clip(s, max = CLIP) {
   return String(s == null ? '' : s).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -144,18 +151,23 @@ export function applyTree(data) {
   const nodes = toVisibleForest(raw);
   S.treeData = nodes;
 
-  if (panels.tree) renderTree(nodes, panels.tree);
+  // Classic SSE is not evidence for a Runtime owner, even while its tree tab is open.
+  if (classicPanel?.isCurrent() && panels.tree === classicPanel.box) classicPanel.render(nodes);
 }
 
 /* 分叉回调。由 app.js 在装配阶段注入 —— 见文件头的说明。
  * 用注册而不是 import：applyTree 会在弹层开着时被 rpc.js 重新触发，
  * 需要拿到同一个回调，传参反而绕。 */
 let onFork = () => {};
+let onRuntimeFork = () => null;
 export function setForkHandler(fn) {
   onFork = fn;
 }
+export function setRuntimeForkHandler(fn) {
+  onRuntimeFork = fn;
+}
 
-export function renderTree(nodes, box) {
+export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id); }, canFork = () => true, disabledReason = '' } = {}) {
   box.innerHTML = '';
 
   if (!nodes.length) {
@@ -196,17 +208,17 @@ export function renderTree(nodes, box) {
       }
 
       const id = n.entry?.id;
-      if (id) {
+      if (id && fork && canFork(n.entry)) {
         /* 节点文本截到 56 字，两条开头相似的消息会看不出区别 ——
          * 悬停给出完整那行，再补上可点击的说明。 */
         div.title = full === short ? '点击从此节点分叉' : `${full}\n点击从此节点分叉`;
-        div.onclick = () => {
-          closeModal();
-          onFork(id);
-        };
+        div.onclick = () => fork(id);
       } else {
         div.classList.add('static');
-        if (full !== short) div.title = full;
+        if (id && disabledReason) {
+          div.setAttribute('aria-disabled', 'true');
+          div.title = `${full}\n${disabledReason}`;
+        } else if (full !== short) div.title = full;
       }
       box.appendChild(div);
       if (branches) walk(n.children);
@@ -215,24 +227,106 @@ export function renderTree(nodes, box) {
   walk(nodes);
 }
 
-export function openBranchPanel() {
+export function openBranchPanel(target = null) {
+  // A missing/dormant Runtime owner is not permission to fall back to Classic.
+  const id = target?.id || gitConversationScope();
+  const runtime = Boolean(id);
+  const captured = runtime ? { id, owner: target ? target.owner && { ...target.owner }
+    : runtimeStore.get(id)?.owner && { ...runtimeStore.get(id).owner } } : null;
+  const legacy = { ...S.legacyOwner }, cwd = S.cwd;
   return openSecondarySurface('tree', (host, view) => {
     host.classList.add('tree-surface');
+    let pending = false, token = 0;
+    const current = () => view.isCurrent() && (runtime ? gitConversationScope() === captured.id
+      : !gitConversationScope() && S.cwd === cwd && Object.keys(legacy).length === Object.keys(S.legacyOwner || {}).length
+        && Object.entries(legacy).every(([key, value]) => S.legacyOwner?.[key] === value));
+    const readable = () => current() && completeOwner(captured?.owner) && captured.owner.conversationId === captured.id
+      && sameOwner(captured.owner, runtimeStore.get(captured.id)?.owner)
+      && runtimeStore.get(captured.id)?.item.lifecycle === 'ready';
     const refresh = document.createElement('button');
     refresh.type = 'button'; refresh.className = 'btn tiny ghost'; refresh.textContent = '刷新';
-    refresh.onclick = () => sendCommand({ type: 'get_tree' });
     const clone = document.createElement('button');
     clone.type = 'button'; clone.className = 'btn tiny ghost'; clone.textContent = '复制当前分支';
-    clone.onclick = () => {
-      if (!view.isCurrent()) return;
-      sendCommand({ type: 'clone' }); view.close(); toast('已复制当前分支', 'info');
-    };
+    if (runtime) clone.disabled = !readable();
     const header = createPaneHeader({ title: '分支树', actions: [refresh, clone] });
     const box = document.createElement('div'); box.className = 'tree rp-scroll';
-    host.append(header.el, box);
+    host.append(header.el);
+    host.append(box);
+    const status = text => {
+      const hint = document.createElement('div'); hint.className = 'hint-empty'; hint.setAttribute('role', 'status');
+      hint.textContent = text; box.replaceChildren(hint);
+    };
+    const render = nodes => renderTree(nodes, box, runtime ? {
+      fork: entryId => void branch({ type: 'fork', entryId }),
+      canFork: entry => (entry.message?.role || entry.role) === 'user',
+    }
+      : { fork: entryId => { if (current()) { closeModal(); onFork(entryId); } } });
+    const busy = value => {
+      pending = value; refresh.disabled = value || runtime && !readable();
+      if (runtime) clone.disabled = value || !readable();
+      refresh.setAttribute('aria-busy', String(value)); box.setAttribute('aria-busy', String(value));
+    };
+    async function read() {
+      if (!current() || pending) return;
+      if (runtime && !readable()) {
+        busy(false); status('请先恢复这条会话，再重新打开分支树。'); return;
+      }
+      const request = ++token;
+      busy(true);
+      if (!box.children.length) status('正在读取分支树…');
+      const result = runtime ? await runtimeSessionAction({ action: 'read', owner: captured.owner, command: { type: 'get_tree' } })
+        : await sendCommand({ type: 'get_tree' }, { notify: false });
+      if (request !== token || !current() || runtime && !readable()) return;
+      busy(false);
+      if (!result?.ok || runtime && !Array.isArray(result.data?.tree)) {
+        status('分支树读取失败，请点击刷新重试。'); return;
+      }
+      if (runtime) render(toVisibleForest(result.data.tree));
+    }
+    let branching = false;
+    async function branch(command) {
+      if (!readable() || pending || branching) return;
+      const selectBranch = onRuntimeFork(captured.id);
+      branching = true;
+      busy(true);
+      try {
+        const result = await launchRuntimeSession({ action: 'branch', owner: captured.owner, command });
+        if (result?.ok && result.conversationId) {
+          if (current()) view.close();
+          selectBranch?.(result.conversationId);
+          return;
+        }
+        if (current() && result?.code !== 'cancelled') toast(runtimeActionNotice(result) || '分叉或复制未获确认，请重试。', 'warn');
+      } finally {
+        branching = false;
+        if (current()) busy(false);
+      }
+    }
+    refresh.onclick = read;
+    clone.onclick = async () => {
+      if (runtime) return branch({ type: 'clone' });
+      if (!current() || pending || clone.disabled) return;
+      clone.disabled = true;
+      const result = await sendCommand({ type: 'clone' }, { notify: false });
+      if (!current()) return;
+      clone.disabled = false;
+      if (!result?.ok) { status('复制请求未获确认，请重试。'); return; }
+      view.close(); toast('已请求复制当前分支', 'info');
+    };
     panels.tree = box;
-    renderTree(S.treeData, box);
-    view.onDispose(() => { if (panels.tree === box) panels.tree = null; });
-    sendCommand({ type: 'get_tree' });
+    const panel = { box, isCurrent: current, render };
+    classicPanel = runtime ? null : panel;
+    if (!runtime) render(S.treeData);
+    const unsubscribe = runtime ? onRuntimeChange(() => {
+      if (branching || readable()) return;
+      token++; busy(false); refresh.disabled = true;
+      if (current()) status('会话已变化，请恢复会话后重新打开分支树。');
+    }) : null;
+    view.onDispose(() => {
+      token++; unsubscribe?.();
+      if (panels.tree === box) panels.tree = null;
+      if (classicPanel === panel) classicPanel = null;
+    });
+    void read();
   }, { label: '分支树' });
 }

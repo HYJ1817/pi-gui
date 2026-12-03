@@ -117,7 +117,13 @@ test('production root wires every mutation path without creating another admissi
   assert.match(source,/const processAdmission = \(\) => !toolScheduler\.coordinating\(\)/);
   assert.match(source,/runCli: async[^]*?toolScheduler\.coordinating\(\)/);
   assert.match(source,/function runPiCliCommand[^]*?toolScheduler\.coordinating\(\)/);
-  assert.match(source,/executionBlocked: \(\) => \{\s*if \(toolScheduler\.coordinating\(\)/);
+  assert.match(source,/executionBlocked: cwd => \{\s*if \(toolScheduler\.coordinating\(\)/);
+  /* I-3：执行闸门必须按 git common-dir 协调，不能只做路径包含 —— 本应用自建的
+   * worktree 在项目根之外，同库跨 worktree 的并发没有路径重叠却共享 refs/objects。 */
+  assert.match(source,/inUseOverlapping\(root\)/);
+  const registry=fs.readFileSync(path.join(__dirname,'../server/runtime-registry.js'),'utf8');
+  assert.match(registry,/syncGitCommonKey/);
+  assert.match(registry,/gitCoordinationUnknown\(key\) \|\| gitCoordinationUnknown\(live\.gitCommon\)/);
   assert.equal((source.match(/createSessionRevertAdmission\(\)/g)||[]).length,1);
   assert.match(source,/nativeWorkspaceRef\.dispose\(\)/);
 });

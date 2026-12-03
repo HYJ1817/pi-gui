@@ -335,7 +335,7 @@ function aaMatrix({ stress = false } = {}) {
     const contracts = [
       ['styles.css', '.modal-card'], ['styles.css', '.pop'], ['styles.css', '.action-menu'],
       ['styles.css', '.ui-tooltip'], ['styles.css', '.ui-usage-pop'],
-      ['runtime-conversation.css', '.rtc-composer'], ['runtime-conversation.css', '.rtc-picker-menu'],
+      ['runtime-conversation.css', '.rtc-composer'], ['styles.css', '.pop'],
       ['ui3-composer.css', '#chatComposer .composer-box'], ['ui3-inline-commands.css', '.ui3-inline-menu'],
       ['environment-setup.css', '.modal-card.environment-wizard'],
       ['provider-management.css', '#modal .modal-card.pm-dialog-card'], ['provider-management.css', '#modal .modal-card.pm-account-dialog']
@@ -367,9 +367,10 @@ function aaMatrix({ stress = false } = {}) {
     assert.match(cssRule(read('styles.css'), '.action-menu-item:focus-visible'), /outline:\s*2px solid var\(--ds-focus\)/);
   });
   check('all independent common floating owners opt into material explicitly', () => {
-    for (const file of ['ui/action-menu.js', 'ui/anchored-menu.js', 'ui/popover.js', 'ui/modal.js', 'ui/inline-command-menu.js', 'runtime-picker.js', 'ui/tooltip.js', 'ui/usage-popover.js']) {
+    for (const file of ['ui/action-menu.js', 'ui/anchored-menu.js', 'ui/popover.js', 'ui/modal.js', 'ui/inline-command-menu.js', 'ui/tooltip.js', 'ui/usage-popover.js']) {
       assert.match(read(file), /dataset\.material\s*=\s*['"]glass['"]/, file);
     }
+    assert.match(read('runtime-picker.js'), /import \{ renderModelPicker,.*\} from '.\/ui3-model-picker.js'/, 'Runtime delegates to the shared material owner');
   });
   {
     const f = dom('ui/action-menu.js'); const w = f.window;
@@ -406,19 +407,25 @@ function aaMatrix({ stress = false } = {}) {
   }
   {
     const f = dom('runtime-picker.js'); const w = f.window;
-    check('Runtime picker material does not replace the select-owned change boundary', () => {
-      const select = w.document.createElement('select'); select.innerHTML = '<option value="a">A</option><option value="b">B</option>'; w.document.body.append(select);
-      let changes = 0; select.addEventListener('change', () => { changes++; });
-      const picker = w.createRuntimePicker({ select, label: '模型', className: 'fixture', scope: () => 'owner-a' });
+    check('Runtime reuses the shared composer material without replacing owner-scoped model callbacks', () => {
+      const models = [{ providerId: 'fixture', modelId: 'a', name: 'A' }, { providerId: 'fixture', modelId: 'b', name: 'B' }];
+      let changes = 0, selected;
+      const picker = w.createRuntimeModelPicker({
+        getState: () => ({ models, current: models[0], levels: [], pending: false, available: true }),
+        scope: () => 'owner-a', onSelect: choice => { changes++; selected = choice; }, onSelectThinking: () => {},
+      });
       w.document.body.append(picker.button); picker.sync(); picker.button.click();
-      const panel = w.document.querySelector('.rtc-picker-menu');
+      const panel = w.document.getElementById('composerPopover');
       assert.equal(panel.dataset.material, 'glass');
-      panel.querySelector('[data-picker-value="b"]').click();
-      assert.equal(select.value, 'b');
+      assert.equal(panel.dataset.materialKind, 'composer');
+      panel.querySelector('[data-section="provider:fixture"]').click();
+      panel.querySelector('[data-model-id="b"]').click();
+      assert.equal(selected.modelId, 'b');
       assert.equal(changes, 1);
-      assert.equal(panel.hidden, true);
+      assert.equal(panel.hidden, false);
       picker.dispose();
-      assert.equal(panel.isConnected, false);
+      assert.equal(panel.hidden, true);
+      assert.equal(panel.isConnected, true, 'shared shell survives adapter disposal');
     });
     f.window.close();
   }

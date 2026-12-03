@@ -154,7 +154,9 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   };
 
   const readingA = view.openHistory(locator(a), { messageId: 'A-progress' });
+  await Promise.resolve(); // Let the owner-scoped read begin before the next explicit navigation.
   const readingB = view.openHistory(locator(b), { messageId: 'B-answer' });
+  await Promise.resolve(); // openHistory first awaits any captured automatic read.
   requests.get('B').resolve(nativePacket(projectExecutionHistory, b));
   assert.equal(await readingB, true);
   const bTurn = output.querySelector('.execution-turn');
@@ -180,6 +182,7 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   assert.equal(bUsagePop.querySelector('.usage-pop-total'), null,
     'neither response reported totalTokens, so history does not invent a hero');
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  await Promise.resolve(); // openHistory first awaits any captured automatic read.
   requests.get('A').resolve(packet(a));
   assert.equal(await readingA, false);
   assert.equal(output.querySelector('.execution-turn'), bTurn, 'late A history cannot write into B');
@@ -205,6 +208,7 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   view.show(a.conversationId);
   assert.equal(output.scrollTop, 610, 'returning to the same read-only history preserves the resulting reading position');
   const reopeningA = view.openHistory(locator(a), { messageId: 'A-answer' });
+  await Promise.resolve(); // openHistory first awaits any captured automatic read.
   requests.get('A').resolve(packet(a));
   assert.equal(await reopeningA, true);
   const rebuiltA = output.querySelector('.execution-turn');
@@ -219,6 +223,7 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
 
   const readingC = view.openHistory(locator(c), { messageId: 'C-progress' });
+  await Promise.resolve(); // openHistory first awaits any captured automatic read.
   requests.get('C').resolve(packet(c, { malformed: true }));
   assert.equal(await readingC, true);
   assert.equal(output.querySelector('.execution-turn'), null);
@@ -303,6 +308,7 @@ test('restored tool order is adopted only when it matches the native tool sequen
   };
 
   const readingWrong = view.openHistory(locator(wrong));
+  await Promise.resolve(); // openHistory first awaits any captured automatic read.
   requests.get('D').resolve(twoToolPacket(projectExecutionHistory, wrong, { reversed: true }));
   assert.equal(await readingWrong, true);
   assert.equal(output.querySelector('.execution-turn'), null,
@@ -310,6 +316,7 @@ test('restored tool order is adopted only when it matches the native tool sequen
   assert.match(output.textContent, /D task/, 'authorized history still renders through the legacy reader');
 
   const readingRight = view.openHistory(locator(right));
+  await Promise.resolve(); // openHistory first awaits any captured automatic read.
   requests.get('E').resolve(twoToolPacket(projectExecutionHistory, right));
   assert.equal(await readingRight, true);
   const turn = output.querySelector('.execution-turn');
@@ -320,6 +327,68 @@ test('restored tool order is adopted only when it matches the native tool sequen
   assert.match(activities[0].textContent, /读取文件/);
   assert.match(activities[1].textContent, /搜索内容/);
   assert.match(turn.textContent, /E answer/);
+});
+
+test('native history retries one fresh cut after metadata-only revision changes, never across execution identity', async () => {
+  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+  const { createRuntimeStore } = await import('../public/runtime-store.js');
+  for (const race of ['title', 'continuous-title', 'draft-focus', 'draft-cursor', 'cursor', 'branch', 'owner', 'approval', 'edit', 'running']) {
+    const draft = race.startsWith('draft-');
+    const current = owner('native-first-send-' + race), store = createRuntimeStore();
+    let item = { ...liveItem(current), hasHistory: !draft, provisional: draft };
+    store.seed({ backendInstance: current.backendInstance, items: [item] });
+    const record = store.get(current.conversationId), requests = [];
+    if (draft) {
+      store.apply(frame(current, 2, { type: 'bridge_status', status: 'ready' }));
+      assert.equal(record.truncated, true, 'draft starts with an event gap and no native history');
+    }
+    const seedItem = next => {
+      item = next;
+      store.seed({ backendInstance: current.backendInstance, items: [item] });
+    };
+    let historyReads = 0;
+    const recover = createRuntimeRecovery({ store, seed: value => store.seed(value), observe: f => store.apply(f),
+      readSnapshot: async () => ({ ok: true, backendInstance: current.backendInstance, items: [item] }),
+      read: async args => {
+        requests.push(args);
+        if (args.action === 'events') return { ok: true, owner: current, cursor: record.cursor,
+          events: [], approvals: record.approvals, item, historyRequired: true };
+        if (args.action === 'execution-history') {
+          historyReads++;
+          if (historyReads === 1 || race === 'continuous-title') {
+            seedItem({ ...item, revision: item.revision + 1, title: 'Native confirmed title' });
+            if (race.endsWith('cursor')) store.apply(frame(current, record.cursor + 1, { type: 'message_update',
+              assistantMessageEvent: { type: 'text_delta', delta: 'new live body' } }));
+            if (race === 'branch') seedItem({ ...item, execution: { ...item.execution, branchEpoch: 2 } });
+            if (race === 'owner') seedItem({ ...item, owner: { ...current, runtimeGeneration: 'replacement' } });
+            if (race === 'approval') store.reconcileApprovals(current, [{ id: 'approval', method: 'confirm', title: 'pending' }], record.cursor);
+            if (race === 'edit') record.pendingEdit = { fixture: true };
+            if (race === 'running') seedItem({ ...item, activity: 'running' });
+          }
+          return { ok: false, code: 'history_unavailable' }; // Native seed has no GUI execution ledger.
+        }
+        assert.equal(args.action, 'read');
+        assert.equal(args.command.type, 'get_messages');
+        return { ok: true, data: { messages: draft ? [] : [{ role: 'user', content: 'restored native input' }] } };
+      } });
+    await Promise.all([recover.one(current.conversationId, current), recover.one(current.conversationId, current)]);
+    assert.ok(requests.every(args => JSON.stringify(args.owner) === JSON.stringify(current)), race + ': captured owner only');
+    if (race === 'title' || race === 'draft-focus') {
+      assert.equal(record.needsNativeHistory, false, 'native first-send synchronizes despite a concurrent title-only readback');
+      assert.equal(record.text, draft ? '' : 'restored native input');
+      assert.equal(record.truncated, false);
+      assert.equal(historyReads, 2, 'one bounded fresh-cut retry shared by concurrent hydration callers');
+      assert.equal(requests.filter(args => args.action === 'events').length, 3, 'retry and legacy body are revalidated against authoritative cuts');
+      assert.equal(requests.filter(args => args.action === 'read').length, 1);
+    } else {
+      assert.equal(historyReads, race === 'continuous-title' ? 2 : 1, race + ': no retry loop or cross-execution retry');
+      assert.equal(requests.filter(args => args.action === 'read').length, 0, race + ': stale cut never reads legacy body');
+      assert.equal(draft ? record.truncated : store.get(current.conversationId)?.needsNativeHistory, true, race + ': no invented synchronized history');
+      if (race.endsWith('cursor')) assert.equal(record.text, 'new live body');
+      if (race === 'approval') assert.equal(record.approvals[0]?.id, 'approval');
+      if (race === 'edit') assert.equal(record.pendingEdit?.fixture, true);
+    }
+  }
 });
 
 test('reconnect settles only the captured idle generation, cursor and branch', async () => {

@@ -44,6 +44,14 @@ function textOf(content) {
   return parts.join('\n');
 }
 
+/** Remove the GUI's attachment transport before deriving a title. */
+export function extractSessionTitleText(content) {
+  return textOf(content)
+    .replace(/(?:^|\r?\n)<pi-file name="[^"\r\n]*" meta="[^"\r\n]*"(?: esc="1")?>[\s\S]*?<\/pi-file>(?=\r?\n|$)/g, '\n')
+    .replace(/(?:^|\r?\n)【附件】以下 \d+ 张图片已作为图像内容提供：[^\r\n]*/g, '\n')
+    .trim();
+}
+
 function cleanOutputText(value) {
   return String(value == null ? '' : value).replace(CONTROL_RE, ' ').replace(/[ \t]+/g, ' ').trim();
 }
@@ -166,7 +174,7 @@ export function parseSessionTitleContext(text) {
     if (entry?.type !== 'message') continue;
     const body = sessionMessageBody(entry);
     if (!body || !['user', 'assistant'].includes(body.role)) continue;
-    const value = textOf(body.content).trim();
+    const value = body.role === 'user' ? extractSessionTitleText(body.content) : textOf(body.content).trim();
     if (body.role === 'user') {
       if (!value) continue;
       userCount++;

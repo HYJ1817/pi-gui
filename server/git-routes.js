@@ -26,7 +26,7 @@ import { json, readBody } from './http-utils.js';
 function gitStatusOf(result) {
   if (result.ok) return 200;
   if (result.code === 'empty') return 400;
-  if (result.code === 'absolute' || result.code === 'escape' || result.code === 'symlink' || result.code === 'illegal') {
+  if (result.code === 'absolute' || result.code === 'escape' || result.code === 'symlink' || result.code === 'illegal' || result.code === 'protected_path') {
     return 403;
   }
   return 200;
@@ -37,7 +37,7 @@ function gitStatusOf(result) {
  * @param withScopedWorkspace 可选的会话 authority wrapper。必须在整个 action
  *        完成后才释放 P32.2 lifecycle lock；action(null) 仅用于经典请求。
  */
-export function createGitRoutes({ runtime, withScopedWorkspace = null, admission = null }) {
+export function createGitRoutes({ runtime, withScopedWorkspace = null, admission = null, protectedRoots = [] }) {
   async function admitted(req, res, url, cwd) {
     const writing = req.method === 'POST' && ['restore', 'restore-all'].includes(url.pathname.slice('/api/git/'.length));
     const release = writing && cwd ? admission?.enterWriter(cwd) : null;
@@ -56,7 +56,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
     const sub = url.pathname.slice('/api/git/'.length);
 
     if (sub === 'status' && req.method === 'GET') {
-      return gitStatus(cwd)
+      return gitStatus(cwd, { protectedRoots })
         .then((r) => json(res, 200, r))
         .catch((err) => json(res, 200, { ok: false, isRepo: false, files: [], error: String(err.message) }));
     }
@@ -84,6 +84,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
             deleteUntracked: payload.deleteUntracked === true,
             unstage: payload.unstage === true,
             planned: payload.planned === true,
+            protectedRoots,
           });
           return json(res, gitStatusOf(r), r);
         }
@@ -92,7 +93,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
         if (!rel.trim()) return json(res, 400, { ok: false, error: '缺少 path' });
 
         if (sub === 'diff') {
-          const r = await gitDiff(cwd, rel, { context: payload.context });
+          const r = await gitDiff(cwd, rel, { context: payload.context, protectedRoots });
           return json(res, gitStatusOf(r), r);
         }
 
@@ -100,6 +101,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
           const r = await gitRestore(cwd, rel, {
             deleteUntracked: payload.deleteUntracked === true,
             unstage: payload.unstage === true,
+            protectedRoots,
           });
           return json(res, gitStatusOf(r), r);
         }
@@ -109,7 +111,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
            * 浏览器模式下后端没有「用系统默认程序打开」的能力，桌面版则由 Electron
            * 主进程拿着这个绝对路径去 shell.openPath。好处是「什么算项目内的文件」
            * 只有这一处答案，Electron 那边不必再实现一遍同样的判断。 */
-          const r = resolveOpenTarget(cwd, rel);
+          const r = resolveOpenTarget(cwd, rel, { protectedRoots });
           return json(res, gitStatusOf(r), r);
         }
 

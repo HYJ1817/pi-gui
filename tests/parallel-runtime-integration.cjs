@@ -46,7 +46,8 @@ const cwd=process.cwd(),resumed=arg('--session'),native=resumed?JSON.parse(fs.re
 const sessionDir=arg('--session-dir')||cwd;fs.mkdirSync(sessionDir,{recursive:true});
 const file=resumed||path.join(sessionDir,new Date().toISOString().replace(/[:.]/g,'-')+'_'+native+'.jsonl'),hooks=new Map();
 const ctx={cwd,sessionManager:{getSessionId:()=>native}},send=value=>console.log(JSON.stringify(value));
-let streaming=false,current=null,helloAttempts=0,prompts=0,delayedStartup=null,firstState=true,helloBeforeStartup=false;
+const models=['primary','backup'].map(id=>({provider:'fixture',id,name:id,input:['text','image']}));
+let model=models[0],streaming=false,current=null,helloAttempts=0,prompts=0,delayedStartup=null,firstState=true,helloBeforeStartup=false;
 const failFirst=process.argv.includes('--fixture-first-hello-fails'),failAll=process.argv.includes('--fixture-hello-always-fails'),delayStartup=process.argv.includes('--fixture-delay-startup-state');
 const append=message=>fs.appendFileSync(file,JSON.stringify({type:'message',id:randomUUID(),message})+'\n');
 if(!resumed)fs.writeFileSync(file,JSON.stringify({type:'session',version:3,id:native,cwd,timestamp:new Date().toISOString()})+'\n');
@@ -87,7 +88,22 @@ async function run(c){
 rl.on('line',async line=>{
   await ready;const c=JSON.parse(line);
   if(c.type==='prompt'&&c.message==='CRASH_FIXTURE_A'){send({type:'agent_start'});response(c,{disposition:'started'});setImmediate(()=>process.exit(23));return;}
+  if(c.type==='prompt'&&c.message==='FALLBACK_FIXTURE'){
+    prompts++;streaming=true;send({type:'agent_start'});response(c,{disposition:'started'});
+    const message=model.id==='primary'
+      ? {role:'assistant',content:[],stopReason:'error',errorMessage:'429 rate limit exceeded'}
+      : {role:'assistant',content:[{type:'text',text:'fixture backup'}],stopReason:'stop'};
+    send({type:'message_end',message});streaming=false;
+    await hooks.get('agent_settled')({},ctx);send({type:'agent_settled',aborted:false});return;
+  }
   if(c.type==='prompt'){prompts++;void run(c);return;}
+  if(c.type==='get_available_models'){response(c,{models});return;}
+  if(c.type==='get_available_thinking_levels'){response(c,{levels:['off']});return;}
+  if(c.type==='set_model'){
+    const next=models.find(m=>m.provider===c.provider&&m.id===c.modelId);
+    if(!next){send({type:'response',id:c.id,command:c.type,success:false,error:'fixture model unavailable'});return;}
+    model=next;response(c,model);return;
+  }
   if(c.type==='fixture_error'){
     const extensionPath=c.kind==='unrelated'?path.join(__dirname,'foreign-index.js'):c.kind==='guard'?require('node:url').fileURLToPath(guardUrl):undefined;
     send({type:'extension_error',extensionPath,event:'agent_start',error:'fixture-private-error-never-published'});response(c);return;
@@ -102,7 +118,7 @@ rl.on('line',async line=>{
   // success while silently keeping the old native/extension session unchanged.
   if(c.type==='new_session'){send({type:'response',id:c.id,command:c.type,success:false,error:'fixture mutation rejected'});return;}
   if(c.type==='get_state'){
-    const reply=()=>response(c,{sessionId:native,sessionFile:file,isStreaming:streaming,isCompacting:false});
+    const reply=()=>response(c,{sessionId:native,sessionFile:file,model,thinkingLevel:'off',isStreaming:streaming,isCompacting:false});
     if(delayStartup&&firstState){firstState=false;delayedStartup=reply;}else reply();return;
   }
   if(c.type==='get_messages'){response(c,{messages:fs.readFileSync(file,'utf8').trim().split('\n').slice(1).map(line=>JSON.parse(line).message)});return;}
@@ -211,7 +227,14 @@ rl.on('line',async line=>{
       assert.deepEqual(ids.map(owner), owners); assert.equal(children.length, labels.length);
     });
     await check('actual child startup failure is isolated while ten existing tasks keep their native owners', async () => {
-      failNextStartup = true; const failed = await open(other, 'other');
+      // This failed startup is retained history. A never-sent fresh draft is
+      // transient and intentionally would not be among cold-recovery records.
+      const sessionId=require('node:crypto').randomUUID(),sessionLocator=path.join(world,'sessions',new Date().toISOString().replace(/[:.]/g,'-')+'_'+sessionId+'.jsonl');
+      fs.writeFileSync(sessionLocator,JSON.stringify({type:'session',version:3,id:sessionId,cwd:other,timestamp:new Date().toISOString()})+'\n');
+      const stat=fs.statSync(sessionLocator);
+      failNextStartup = true;
+      const failed = await registry.openProjectSession({workspace:workspace(other,'other'),sessionId,sessionLocator,
+        sessionIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs}});
       await until(() => registry.snapshot().items.find(item => item.conversationId === failed.conversationId)?.lifecycle === 'error');
       const states = await Promise.all(owners.map(value => registry.read(value, { type: 'get_state' })));
       assert.ok(states.every((state, index) => state.isStreaming && state.sessionId === owners[index].sessionId));
@@ -495,14 +518,16 @@ rl.on('line',async line=>{
         assert.equal((await child.abortAndWait({ type: 'abort' })).ok, true);
       }, [], { createChanges: () => changes });
     });
-    async function group(label,run){
+    async function group(label,run,{createChanges}={}){
       const root=path.join(world,label),independent=path.join(world,label+'-other');fs.mkdirSync(root);fs.mkdirSync(independent);
-      const adapters=[],groupFrames=[];
-      const local=createRuntimeRegistry({...options,dataDir:path.join(world,label+'-data'),publish:frame=>groupFrames.push(frame),
-        factory:async(context,emit)=>{const child=await createSessionRuntime({context,emit,piBin:cli,dataDir:path.join(world,label+'-data'),toolScheduler:scheduler,env:{...process.env,PI_CODING_AGENT_DIR:path.join(world,'agent')}});adapters.push(child);return child;}});
+      const adapters=[],groupFrames=[],listeners=new Set();
+      const local=createRuntimeRegistry({...options,dataDir:path.join(world,label+'-data'),publish:frame=>{
+        groupFrames.push(frame);for(const listener of listeners)listener(frame);
+      },
+        factory:async(context,emit)=>{const child=await createSessionRuntime({context,emit,piBin:cli,dataDir:path.join(world,label+'-data'),toolScheduler:scheduler,createChanges,env:{...process.env,PI_CODING_AGENT_DIR:path.join(world,'agent')}});adapters.push(child);return child;}});
       try{const records=[await local.openProjectSession({workspace:workspace(root,label)}),await local.openProjectSession({workspace:workspace(root,label)}),await local.openProjectSession({workspace:workspace(independent,label+'-other')})];
         await until(()=>local.snapshot().items.every(item=>item.lifecycle==='ready'));await Promise.all(adapters.map(child=>child.assertToolGuardReady()));
-        const owners=records.map(record=>local.getOwner(record.conversationId));await run({local,adapters,owners,groupFrames,root,independent});
+        const owners=records.map(record=>local.getOwner(record.conversationId));await run({local,adapters,owners,groupFrames,root,independent,listeners});
       }finally{await local.dispose();}
     }
     for(const kind of ['guard','unknown'])await check('A '+kind+' fault retains its writer while B/C remain independently controllable',()=>group('isolated-'+kind,async({local,adapters,owners,root,independent})=>{
@@ -524,6 +549,126 @@ rl.on('line',async line=>{
       assert.equal((await local.command(owners[0],{type:'abort'})).ok,true);await until(()=>fs.existsSync(path.join(root,'EXPLICIT_B.txt'))&&fs.existsSync(path.join(independent,'CONTINUE_C.txt')));
       assert.equal(fs.existsSync(path.join(root,'CANCEL_B.txt')),false);const state=await readFixture(adapters[1]);assert.equal(state.fixturePrompts,2);assert.equal(state.sessionId,owners[1].sessionId);assert.equal((await adapters[2].request({type:'get_state'})).isStreaming,true);
     }));
+    await check('concurrent native fallback: Stop invalidates the queued A switch while B replays exactly once', () =>
+      group('fallback-parallel', async ({ local, adapters, owners, listeners, groupFrames }) => {
+        const { JSDOM } = require('jsdom');
+        const dom = new JSDOM('<div id="toasts"></div>', { url: 'http://127.0.0.1/' });
+        global.document = dom.window.document;
+        global.window = dom.window;
+        const { createRuntimeStore } = await import('../public/runtime-store.js');
+        const { createRuntimeModels } = await import('../public/runtime-models.js');
+        const { createRuntimeFallback } = await import('../public/runtime-fallback.js');
+        const [a,b] = owners;
+        const store = createRuntimeStore();
+        store.seed(local.snapshot());
+        const observed = new Set();
+        const subscribe = fn => { observed.add(fn); return () => observed.delete(fn); };
+        listeners.add(frame => { if (store.apply(frame)) for (const listener of observed) listener(frame); });
+        const send = adapters[0].send.bind(adapters[0]);
+        let enteredSwitch, releaseSwitch, settledSwitch;
+        adapters[0].send = async (cmd, options) => {
+          if (cmd.type !== 'set_model' || !cmd.__fallbackOwner) return send(cmd, options);
+          await new Promise(resolve => { enteredSwitch = true; releaseSwitch = resolve; });
+          try { return await send(cmd, options); }
+          catch (error) { settledSwitch = error.code; throw error; }
+        };
+        let fallback;
+        const action = async payload => {
+          fallback?.observeOperation(payload);
+          if (payload.action === 'read') return { ok: true, data: await local.read(payload.owner, payload.command) };
+          // This fixture deliberately allows a cancelled HTTP write to proceed to
+          // adapter admission. The independent server replay proof must reject it.
+          return local.command(payload.owner, payload.command);
+        };
+        const models = createRuntimeModels({ store, subscribe, request: action });
+        fallback = createRuntimeFallback({ store, subscribe, action, models,
+          config: async () => ({ ok:true, config:{ fallback:{ enabled:true, chain:[{provider:'fixture',id:'backup'}] } } }),
+        });
+        try {
+          assert.deepEqual(await Promise.all([models.refresh(a.conversationId), models.refresh(b.conversationId)]), [true,true]);
+          await Promise.all([a,b].map(async owner => {
+            const command = await fallback.arm(owner.conversationId, { type:'prompt', message:'FALLBACK_FIXTURE' });
+            assert.ok(command?.id);
+            const ack = await action({ action:'command', owner, command });
+            fallback.submissionResult(owner.conversationId, command.id, ack.ok);
+          }));
+          await until(() => enteredSwitch);
+          const cancelled = await action({ action:'command', owner:a, command:{ type:'abort' } });
+          assert.equal(cancelled.ok,true);
+          assert.equal(fallback.active(a.conversationId),false);
+          releaseSwitch();
+          await until(() => settledSwitch && fallback.snapshot(b.conversationId)?.phase === 'completed');
+          assert.equal(settledSwitch,'stale_runtime');
+          assert.deepEqual((await Promise.all(adapters.slice(0,2).map(readFixture))).map(state =>
+            [state.model.id,state.fixturePrompts]), [['primary',1],['backup',2]]);
+          const bTerminals = groupFrames.filter(f=>f.owner?.conversationId===b.conversationId && f.event?.generationResult);
+          assert.deepEqual(bTerminals.map(f=>f.event.generationResult.outcome),['failed','success']);
+          assert.notEqual(bTerminals[0].event.generationResult.requestId,bTerminals[1].event.generationResult.requestId);
+        } finally {
+          releaseSwitch?.(); fallback.dispose(); models.dispose(); dom.window.close();
+          delete global.window;
+          delete global.document;
+        }
+      }));
+    await check('disconnect during the first prompt preflight never writes that prompt to Pi', async () => {
+      const { createServer } = require('node:http');
+      const { once } = require('node:events');
+      const { createRuntimeRoutes } = await import('../server/runtime-routes.js');
+      let release, held = false;
+      const gate = new Promise(resolve => { release = resolve; });
+      const changes = { available: () => false, invalidate: async () => {}, observe() {},
+        dispose: async () => {}, confirmWritersStopped() {},
+        assertReady: async () => {
+          if (held) return;
+          held = true;
+          await gate;
+        },
+      };
+      await group('disconnected-first-prompt', async ({ local, adapters, owners, groupFrames }) => {
+        const routes = createRuntimeRoutes({ registry: local });
+        let clientClosed = false, handlerFinished = false, rejectedCode;
+        const server = createServer((req, res) => {
+          res.once('close', () => { clientClosed = true; });
+          void routes.handle(req, res).finally(() => { handlerFinished = true; });
+        });
+        const send = adapters[0].send.bind(adapters[0]);
+        adapters[0].send = async (...args) => {
+          try { return await send(...args); }
+          catch (error) { rejectedCode = error.code; throw error; }
+        };
+        server.listen(0, '127.0.0.1');
+        await once(server, 'listening');
+        const owner = owners[0];
+        const ctrl = new AbortController();
+        const post = (id, signal) => fetch(`http://127.0.0.1:${server.address().port}/api/runtime-sessions`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
+          body: JSON.stringify({ action: 'command', owner, command: { type: 'prompt', id, message: 'FALLBACK_FIXTURE' } }),
+        });
+        try {
+          const cancelled = post('first-prompt', ctrl.signal).catch(err => err.name);
+          await until(() => held);
+          ctrl.abort();
+          assert.equal(await cancelled, 'AbortError');
+          await until(() => clientClosed);
+          release();
+          await until(() => handlerFinished);
+          assert.equal(rejectedCode, 'cancelled');
+          assert.equal(local.snapshot().items.find(item => item.conversationId === owner.conversationId).activity, 'idle');
+          assert.equal((await readFixture(adapters[0])).fixturePrompts, 0);
+
+          const next = await post('explicit-next-prompt').then(res => res.json());
+          assert.equal(next.ok, true);
+          await until(() => groupFrames.some(frame =>
+            frame.owner?.conversationId === owner.conversationId && frame.event?.generationResult?.requestId === 'explicit-next-prompt'));
+          assert.equal((await readFixture(adapters[0])).fixturePrompts, 1);
+        } finally {
+          ctrl.abort();
+          release();
+          server.closeAllConnections();
+          await new Promise(resolve => server.close(resolve));
+        }
+      }, { createChanges: () => changes });
+    });
     console.log(`Parallel runtime integration: ${passed}/${passed}`);
   } finally {
     releaseFirstPrepare();

@@ -14,6 +14,7 @@ import { createProcessBridge } from './process-bridge.js';
 import { createPiActivity } from './pi-activity.js';
 import { createModelGeneration } from './model-generation.js';
 import { createSessions } from './sessions.js';
+import { nativeHistoryLines, readSessionText } from './session-history.js';
 import { sanitizeModelEvent } from './provider-auth-sdk.js';
 import { projectProcessEvent } from './process-activity.js';
 import { resolveExecutable } from './process-runner.js';
@@ -34,9 +35,70 @@ import { resolveExecutionProfile, createRestrictedExecutionPolicy } from './suba
 const fail = code => Object.assign(Error(code), { code });
 const TASK_READ_COMMANDS = ['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats',
   'get_available_models', 'get_available_thinking_levels', 'get_commands'];
+const TREE_DISPLAY_LIMIT = 4096;
+function safeTreeText(value, limit = 320) {
+  if (typeof value !== 'string') return '';
+  return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, limit);
+}
+function treeText(content) {
+  if (typeof content === 'string') return safeTreeText(content);
+  if (!Array.isArray(content)) return '';
+  return safeTreeText(content.filter(part => part?.type === 'text' && typeof part.text === 'string')
+    .map(part => part.text).join(' '));
+}
+function projectRuntimeTreeDisplay(rawTree, projectedTree) {
+  if (!Array.isArray(rawTree) || !Array.isArray(projectedTree)) return;
+  const source = new Map(), stack = [{ nodes: rawTree, depth: 0 }]; let sourceRemaining = TREE_DISPLAY_LIMIT;
+  while (stack.length && sourceRemaining > 0) {
+    const { nodes, depth } = stack.pop();
+    for (const node of nodes) {
+      if (sourceRemaining-- <= 0) break;
+      const entry = node?.entry;
+      if (validWireId(entry?.id) && entry.id.length <= 160) {
+        source.set(entry.id, { entry, label: safeTreeText(node.label, 120) });
+      }
+      if (depth < 256 && Array.isArray(node?.children)) stack.push({ nodes: node.children, depth: depth + 1 });
+    }
+  }
+  const todo = [...projectedTree]; let displayRemaining = TREE_DISPLAY_LIMIT;
+  while (todo.length && displayRemaining-- > 0) {
+    const node = todo.pop(), entry = node?.entry, detail = source.get(entry?.id);
+    if (!detail) continue;
+    if (detail.label) node.label = detail.label;
+    const raw = detail.entry;
+    if (entry.type === 'message' && ['user', 'assistant'].includes(raw.message?.role)) {
+      const text = treeText(raw.message.content);
+      if (text && entry.message) entry.message.content = [{ type: 'text', text }, ...(entry.message.content || [])];
+    } else if (entry.type === 'custom_message') {
+      const text = treeText(raw.content);
+      if (text) entry.content = text;
+    }
+    if (Array.isArray(node.children)) todo.push(...node.children);
+  }
+}
 // This narrow surface projects tool activity. Raw args/result/worker diagnostics
 // stay in Pi; message text is intentional conversation content, not diagnostics.
 const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop']);
+
+function existingPreferences(file, expected) {
+  if (!file) return { model: false, thinking: false };
+  const source = readSessionText(file, { expected });
+  const lines = source.ok && !source.truncated ? nativeHistoryLines(source.text, false) : null;
+  // Missing ancestors or a malformed history cannot prove absence of a selection.
+  if (!lines) return { model: true, thinking: true };
+  let model = false, thinking = false;
+  try {
+    for (const line of lines.slice(1)) {
+      if (!line.trim()) continue;
+      const entry = JSON.parse(line);
+      const message = entry.type === 'message' ? entry.message : null;
+      model ||= entry.type === 'model_change' || Boolean(message?.role === 'assistant' && message.provider && message.model);
+      thinking ||= entry.type === 'thinking_level_change';
+      if (model && thinking) break;
+    }
+  } catch { return { model: true, thinking: true }; }
+  return { model, thinking };
+}
 const REPORTED_TEXT_PARTS = new Set(['text', 'thinking']);
 const MESSAGE_ROLES = new Set(['assistant', 'user', 'toolResult', 'system', 'custom', 'bashExecution', 'compactionSummary', 'branchSummary']);
 const ID = /^[A-Za-z0-9_.:/#-]{1,160}$/;
@@ -179,8 +241,11 @@ export function projectRuntimeEvent(event, activity = null) {
   if (Array.isArray(out.messages)) out.messages = out.messages.map(projectedMessage);
   if (Array.isArray(out.toolResults)) out.toolResults = out.toolResults.map(projectedMessage);
   if (out.type === 'entry_appended') return { type: out.type, bridgeRun: out.bridgeRun, entry: projectRuntimeEntry(out.entry) };
-  if (out.type === 'response' && ['get_entries', 'get_tree'].includes(out.command)) out.data = projectRuntimeEntryRead(out.command, out.data);
-  else if (Array.isArray(out.data?.messages)) out.data = { ...out.data, messages: out.data.messages.map(projectedMessage) };
+  if (out.type === 'response' && ['get_entries', 'get_tree'].includes(out.command)) {
+    const nativeData = out.data;
+    out.data = projectRuntimeEntryRead(out.command, nativeData);
+    if (out.command === 'get_tree') projectRuntimeTreeDisplay(nativeData?.tree, out.data?.tree);
+  } else if (Array.isArray(out.data?.messages)) out.data = { ...out.data, messages: out.data.messages.map(projectedMessage) };
   return out;
 }
 
@@ -287,21 +352,60 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   // synchronize a shared project instruction file outside the tool queue.
   const sessions = createSessions({ runtime, env: runtimeEnv, dataDir, extraSessionRoots: sessionDir ? [sessionDir] : [] });
   let resumeFile = null;
+  let unflushedSessionId = null;
+  const resumeCurrent = file => readSessionText(file, { expected: context, maxBytes: 0 }).ok;
   if (context.sessionId) {
-    const target = sessions.resolveByUuid(context.sessionId);
-    if (!target || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) {
+    try {
+      const target = sessions.resolveByUuid(context.sessionId);
+      if (!target && context.unflushedBranch && !context.sessionLocator && !context.sessionIdentity
+        && context.workspace?.workspaceId?.startsWith('project-')
+        && /^[a-f\d-]{36}$/i.test(context.sessionId)) {
+        unflushedSessionId = context.sessionId;
+      } else {
+        if (!target || !resumeCurrent(target.file)
+          || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) throw fail('session_unavailable');
+        resumeFile = target.file;
+      }
+    } catch {
       await managed?.dispose?.(); await supervisor.dispose(); throw fail('session_unavailable');
     }
-    resumeFile = target.file;
   }
   // Child prompt material is always owned by this Runtime and isolated in TEMP;
   // never synchronize project instructions into the user's workspace.
   const promptDir = restricted || context.workspace?.workspaceId?.startsWith('project-') || candidateAudit ? fs.mkdtempSync(path.join(os.tmpdir(),'pi-gui-runtime-prompt-')) : null;
   const promptFile = promptDir ? path.join(promptDir,'instructions.md') : null;
   const config = createProjectConfig({ runtime, env: runtimeEnv, restartPi: () => rpc.restart(), instructionsFile:promptFile });
-  const childExtraArgs = restricted ? [] : extraArgs;
-  const launchOptions = { ...config, launchArgs() { const value = config.launchArgs(); return { ...value, args: [...value.args, ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
-    prepareLaunch() { const value = config.prepareLaunch(); return { ...value, args: [...value.args, ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; } };
+  const ordinary = !restricted && context.workspace?.workspaceId?.startsWith('project-');
+  const projectPreferences = ordinary ? config.read().config : null;
+  const saved = projectPreferences?.model || projectPreferences?.thinking ? existingPreferences(resumeFile, context) : null;
+  const preferredModel = !saved?.model && !runtimeEnv.PI_MODEL && !runtimeEnv.PI_PROVIDER ? projectPreferences?.model : null;
+  const preferredThinking = !saved?.thinking && !runtimeEnv.PI_THINKING ? projectPreferences?.thinking : null;
+  const projectArgs = value => {
+    if (!ordinary) return value.args;
+    const index = value.args.indexOf('--thinking');
+    return index < 0 ? value.args : value.args.toSpliced(index, 2);
+  };
+  const childExtraArgs = restricted ? [] : [...extraArgs, ...(unflushedSessionId ? ['--session-id', unflushedSessionId] : [])];
+  const launchOptions = { ...config, launchArgs() { const value = config.launchArgs(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
+    prepareLaunch() { const value = config.prepareLaunch(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; } };
+  async function publishReadyAfterPreferences(event) {
+    const current = () => !disposed && context.isCurrent() && rpc.getState().state === 'ready'
+      && rpc.getState().bridgeRun === event.bridgeRun;
+    const request = command => rpc.request(command, { timeoutMs: 3000, strict: true });
+    // RPC selection is per session. A stale project model is rejected by Pi
+    // without making startup diagnostics fatal or changing global defaults.
+    try {
+      if (preferredModel && current()) {
+        const state = await request({ type: 'get_state' });
+        if (state && current() && (state.model?.provider !== preferredModel.provider || state.model?.id !== preferredModel.id)) {
+          await request({ type: 'set_model', provider: preferredModel.provider, modelId: preferredModel.id });
+        }
+      }
+      if (preferredThinking && current()) await request({ type: 'set_thinking_level', level: preferredThinking });
+    } finally {
+      if (current()) emit(projectRuntimeEvent(event));
+    }
+  }
   rpc = createRpcBridge({ runtime, launch: { ...launch, bin: node }, piBin: node, isWin: false,
     autoRestart: false,
     env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1' }, projectLaunch: launchOptions,
@@ -325,11 +429,16 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       // Ownership fields are generated on this side of the child protocol.
       const projected = projectProcessEvent(event);
       const { generationRequestId: _request, generationResult: _result, ...native } = projected;
+      if (event.type === 'bridge_status' && event.state === 'ready' && (preferredModel || preferredThinking)) {
+        void publishReadyAfterPreferences(native).catch(() => {});
+        return;
+      }
       emit(projectRuntimeEvent(generation.observe(sanitizeModelEvent(native,
         event.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? readModelsConfig() : null)), executionTools.observe(event)));
     },
   });
   function parentStop(cmd = {}) {
+    generation.revokeReplay();
     const stopOriginal = () => rpc.abortAndWait(cmd);
     const stopParent = withParentStop || nativeParent?.stop;
     if (restricted || typeof stopParent !== 'function') return stopOriginal();
@@ -473,7 +582,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     },
     providerSession: (state, identity) => runtimeSessionWitness(state, sessions.resolveByUuid, identity),
     start: async () => {
-      if (resumeFile) return rpc.restart({ sessionPath: resumeFile });
+      if (resumeFile) {
+        if (!context.isCurrent() || !resumeCurrent(resumeFile)) throw fail('session_unavailable');
+        return rpc.restart({ sessionPath: resumeFile });
+      }
       const result = await rpc.start();
       /* 新建会话的 HTTP start 等待这里；rpc.start() 对 spawn 失败给出结构化
        * 结果，不能让它继续以「已启动」返回。历史恢复仍走事件推进。 */
@@ -499,8 +611,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       return projectRuntimeEvent(generation.observe(sanitizeModelEvent({ type: 'response', command: cmd.type, success: true, data: result },
         ['get_state', 'get_available_models'].includes(cmd.type) ? readModelsConfig() : null))).data;
     },
-    async send(cmd) {
+    revokeFallback: generation.revokeReplay,
+    async send(cmd, { requestConnected = () => true, beforeSend = () => {} } = {}) {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
+      if (!requestConnected()) throw fail('cancelled');
       if (cmd?.type === 'abort') return parentStop(cmd);
       assertTaskCommand(cmd);
       const admissionGuard = rpc.captureCommandGuard(cmd);
@@ -509,8 +623,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         if (!toolGuard) throw fail('tool_guard_unavailable');
         guardProof = await assertToolGuardReady();
       }
-      if (changes && cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable') return changes.disable();
-      if (['prompt', 'steer', 'follow_up'].includes(cmd.type) && !(cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable')) await changes?.assertReady();
+      if (changes && cmd.type === 'prompt' && cmd.message?.trim() === '/gui-capture disable') {
+        if (!requestConnected()) throw fail('cancelled');
+        return changes.disable();
+      }
+      if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) await changes?.assertReady();
       if (disposed || !context.isCurrent() || guardProof && !guardProof()) throw fail('stale_runtime');
       assertTaskCommand(cmd);
       admissionGuard?.();
@@ -519,9 +636,13 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         if (!approvals.has(cmd.id)) throw fail('stale_approval');
         approvals.delete(cmd.id);
       }
+      if (!requestConnected()) throw fail('cancelled');
       generation.guardCommand(cmd);
       if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) mutationAdmission?.assertAllowed(context.cwd);
       const { __fallbackOwner, ...wire } = cmd;
+      // The Registry promotes an unsent draft only after all asynchronous
+      // admission finished. Keep this synchronous and adjacent to the write.
+      beforeSend();
       const result = rpc.send(wire); generation.noteCommandAccepted(cmd); activity.noteCommandAccepted(cmd);
       const submission = executionSubmission(cmd);
       if (submission) emit({ ...submission, bridgeRun: rpc.getState().bridgeRun });
@@ -577,6 +698,26 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     async sessionLocator(state) {
       const target = sessions.resolveByUuid(state.sessionId);
       return target && (!state.sessionFile || path.resolve(target.file) === path.resolve(state.sessionFile)) ? fs.realpathSync(target.file) : null;
+    },
+    async branchNative(command, source) {
+      if (restricted || !context.isBranchCurrent?.() || rpc.updateBusy()) return { unchanged: true, code: 'runtime_busy' };
+      const request = cmd => rpc.request(cmd, { timeoutMs: 8000 });
+      const before = await request({ type: 'get_state' });
+      if (!context.isBranchCurrent() || before?.sessionId !== source.sessionId
+        || !before.sessionFile || path.resolve(before.sessionFile) !== source.sessionLocator
+        || before.isStreaming || before.isCompacting || before.pendingMessageCount > 0) return { unchanged: true, code: 'stale_session' };
+      const result = await request(command);
+      const after = await request({ type: 'get_state' });
+      if (!context.isBranchCurrent() || !after?.sessionId || !after.sessionFile) throw fail('branch_unconfirmed');
+      if (after.sessionId === before.sessionId && after.sessionFile === before.sessionFile) {
+        if (result?.cancelled === true) return { unchanged: true, code: 'cancelled' };
+        if (result?.__error) return { unchanged: true, code: 'pi_request_failed' };
+      }
+      if (!result || result.__error || result.cancelled
+        || !/^[a-f\d-]{36}$/i.test(after.sessionId)
+        || after.sessionId === before.sessionId || after.sessionFile === before.sessionFile
+        || path.dirname(after.sessionFile) !== path.dirname(before.sessionFile)) throw fail('branch_unconfirmed');
+      return { state: after };
     },
     cleanupConfirmed: () => cleanup,
     updateBusy: () => rpc.updateBusy(),

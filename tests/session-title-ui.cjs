@@ -639,12 +639,14 @@ async function makeSidebarWorld(handler = null) {
       const route = body.indexOf("evt.type === 'session_title'");
       return route > 0 && body.indexOf('!S.hasProject') > route && body.indexOf('acceptSubagentEvent') > route;
     });
-    check('D2. 启动时加载标题设置，失败不阻塞', () =>
-      /void loadSessionTitleSettings\(\);/.test(appSrc)
-      && /import \{ handleSessionTitleEvent, loadSessionTitleSettings \}/.test(appSrc));
+    check('D2. 启动时加载标题设置，失败不阻塞', () => {
+      const titleImports = /import \{([^}]+)\} from '\.\/session-titles\.js';/.exec(appSrc)?.[1].split(',').map(name => name.trim()) || [];
+      return /void loadSessionTitleSettings\(\);/.test(appSrc)
+        && ['handleSessionTitleEvent', 'loadSessionTitleSettings', 'renameSessionTitle'].every(name => titleImports.includes(name));
+    });
     check('D3. 会话菜单复用 generateAiTitle，能力为否时整项隐藏', () =>
       /function aiTitleMenuItems\(s, project\)[\s\S]{0,200}titleCapability\(\)\.supported === false\) return \[\]/.test(sessionsSrc)
-      && /generateAiTitle\(\{ scope: 'classic'/.test(sessionsSrc));
+      && /generateAiTitle\(s\.conversationId\s*\?\s*\{ scope: 'runtime', conversationId: s\.conversationId \}\s*:\s*\{ scope: 'classic', id: s\.id, sessionId: s\.sessionId, project \}\)/.test(sessionsSrc));
     check('D4. 生成中禁用入口（防重复点击）', () =>
       /isTitleGenerating\(key\)/.test(sessionsSrc)
       && /disabled: busy \|\| noId/.test(sessionsSrc));

@@ -18,8 +18,8 @@ const { execFileSync } = require('node:child_process');
   let cwd = repo, children = 0, registry;
   const worktrees = createWorktrees({ dataDir: path.join(root, 'wt'), getProjects: () => [{ path: repo }, { path: other }], getContext: () => ({ cwd, generation: 1 }) });
   const nativeRoot = path.join(agent, 'sessions', 'fixture'); fs.mkdirSync(nativeRoot, { recursive: true });
-  const user = text => ({ type: 'message', id: 'user', timestamp: '2026-10-07T00:00:00Z', message: { role: 'user', content: [{ type: 'text', text }] } });
-  const write = (file, id, dir, text) => fs.writeFileSync(file, [JSON.stringify({ type: 'session', version: 3, id, cwd: dir, timestamp: '2026-10-07T00:00:00Z' }), JSON.stringify(user(text)), JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'SECRET_THINK' }, { type: 'toolCall', name: 'bash', arguments: { secret: 'SECRET_TOOL' } }, { type: 'text', text: 'answer needle' }] } })].join('\n') + '\n');
+  const user = (text, id = 'user', parentId = null) => ({ type: 'message', id, parentId, timestamp: '2026-10-07T00:00:00Z', message: { role: 'user', content: [{ type: 'text', text }] } });
+  const write = (file, id, dir, text) => fs.writeFileSync(file, [JSON.stringify({ type: 'session', version: 3, id, cwd: dir, timestamp: '2026-10-07T00:00:00Z' }), JSON.stringify(user(text)), JSON.stringify({ type: 'message', id: 'answer', parentId: 'user', timestamp: '2026-10-07T00:00:01Z', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'SECRET_THINK' }, { type: 'toolCall', id: 'call', name: 'bash', arguments: { secret: 'SECRET_TOOL' } }, { type: 'text', text: 'answer needle' }] } })].join('\n') + '\n');
   const names = new Map(), files = new Map();
   const options = { dataDir: path.join(root, 'registry'), admission: (args, action) => worktrees.withWorkspace(args, action),
     factory: async (context, emit) => { children++; const id = 'native-' + context.workspace.workspaceId, file = path.join(nativeRoot, id + '.jsonl'); files.set(context.workspace.workspaceId, file);
@@ -35,7 +35,7 @@ const { execFileSync } = require('node:child_process');
   const sessions = createSessions({ runtime, env: { ...process.env, PI_CODING_AGENT_DIR: agent }, dataDir: path.join(root, 'classic-data') });
   const candidates = async dir => { const project = await worktrees.list({ project: worktrees.projectFor(dir) || dir }); return registry.searchTargets(project.projectId); };
   const search = createSessionSearch({ runtime, sessions, runtimeCandidates: candidates, readRuntimeCandidate: (target, maxBytes) => readSessionText(target.sessionLocator, { expected: target, maxBytes }) });
-  const read = id => { const target = registry.historyTarget(id); return readSessionMessages(target.sessionLocator, { expected: target }); };
+  const read = id => { const target = registry.historyTarget(id); return readSessionMessages(target.sessionLocator, { expected: target, nativeBranch: true }); };
   try {
     const a = await make(repo, 'fixture/a'), b = await make(other, 'fixture/b');
     const ai = registry.snapshot().items.find(i => i.conversationId === a.id), target = registry.historyTarget(a.id);
@@ -74,6 +74,32 @@ const { execFileSync } = require('node:child_process');
     check('tool insertion metadata does not create another searchable body message',
       historyWithTools.messages.length === 2 && historyWithTools.messages[1].text === 'answer needle'
       && !JSON.stringify(historyWithTools.toolSummary).includes('SECRET'));
+    const initialNative = fs.readFileSync(target.sessionLocator, 'utf8');
+    const branchEntries = [
+      user('shared root', 'branch-root'),
+      user('repeat RUNTIMEDUPLICATE', 'abandoned-user', 'branch-root'),
+      { type: 'message', id: 'abandoned-answer', parentId: 'abandoned-user', timestamp: '2026-10-07T00:00:01Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'RUNTIMEABANDONED' }] } },
+      { type: 'thinking_level_change', id: 'level', parentId: 'branch-root', timestamp: '2026-10-07T00:00:02Z', thinkingLevel: 'low' },
+      user('repeat RUNTIMEDUPLICATE', 'active-user', 'level'),
+      user('repeat RUNTIMEDUPLICATE', 'active-user-2', 'active-user'),
+      { type: 'message', id: 'active-answer', parentId: 'active-user-2', timestamp: '2026-10-07T00:00:03Z',
+        message: { role: 'assistant', content: [{ type: 'text', text: 'RUNTIMEACTIVEANSWER' }] } },
+    ];
+    fs.writeFileSync(target.sessionLocator, [initialNative.split('\n')[0], ...branchEntries.map(e => JSON.stringify(e)), ''].join('\n'));
+    const branched = read(a.id), branchBytes = fs.readFileSync(target.sessionLocator);
+    check('validated runtime history selects only the persisted native branch', branched.ok
+      && branched.messages.map(m => m.messageId).join(',') === 'branch-root,active-user,active-user-2,active-answer');
+    check('abandoned runtime sibling is not searchable', !(await search.search('RUNTIMEABANDONED')).results.some(r => r.locator?.conversationId === a.id));
+    const repeated = (await search.search('RUNTIMEDUPLICATE')).results.find(r => r.locator?.conversationId === a.id);
+    check('runtime repeated prompts keep current-branch identity and ordinal', JSON.stringify(repeated?.matches.map(m => [m.messageId, m.userIndex]))
+      === JSON.stringify([['active-user', 1], ['active-user-2', 2]]));
+    check('runtime search ordinal agrees with the validated history branch', repeated?.matches.every(m =>
+      branched.messages.some(body => body.messageId === m.messageId && body.userIndex === m.userIndex)));
+    const branchAnswer = (await search.search('RUNTIMEACTIVEANSWER')).results.find(r => r.locator?.conversationId === a.id);
+    check('runtime assistant hit belongs to its native branch user turn', branchAnswer?.matches[0]?.userIndex === 2);
+    check('runtime branch history and search never rewrite native bytes', fs.readFileSync(target.sessionLocator).equals(branchBytes));
+    fs.writeFileSync(target.sessionLocator, initialNative);
     check('classic archived scope remains separate', !(await search.search('needle', 'archived')).results.some(r => r.locator));
     await registry.close(registry.getOwner(a.id)); const before = children;
     check('dormant history consumes no child', read(a.id).ok && children === before && !registry.getOwner(a.id));
@@ -139,7 +165,7 @@ const { execFileSync } = require('node:child_process');
     const raced = atBodyRead(() => fs.writeFileSync(raceFile, raceReplacement));
     check('same-inode native rewrite between proof and body fails closed', !raced.ok && raced.code === 'history_unavailable' && !raced.messages);
     fs.writeFileSync(raceFile, raceOriginal);
-    const appended = atBodyRead(() => fs.appendFileSync(raceFile, JSON.stringify(user('APPENDED_NATIVE_A')) + '\n'));
+    const appended = atBodyRead(() => fs.appendFileSync(raceFile, JSON.stringify(user('APPENDED_NATIVE_A', 'appended', 'answer')) + '\n'));
     check('legitimate native append during body read remains valid', appended.ok && appended.messages.some(m => m.text === 'AAA'));
     check('next bounded read includes legitimate appended message', readSessionMessages(raceFile, { expected: raceExpected }).messages.some(m => m.text === 'APPENDED_NATIVE_A'));
     console.log(`Runtime history/search: ${checks}/${checks}`);

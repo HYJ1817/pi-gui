@@ -324,7 +324,7 @@ function buildSavePayload(draft, revision) {
 
 function openServerForm({
   mode, server = null, detail = null, defaultScope = 'user', trust = null,
-  projectPath = '', projectName = '', revisionFor = () => undefined, onSaved,
+  projectPath = '', projectName = '', revisionFor = () => undefined, onSaved, workspace,
 }) {
   let token = 0;
   let draft = null;
@@ -378,7 +378,7 @@ function openServerForm({
     const bootstrap = async () => {
       if (mode === 'edit' && !detail) {
         renderLoading('正在读取配置详情…');
-        const d = await fetchMcpConfigDetail(server.scope, server.name);
+        const d = await fetchMcpConfigDetail(server.scope, server.name, workspace);
         if (!isCurrent()) return;
         if (!d || d.ok !== true) { fetchError = errorText(d); renderFailure(fetchError); return; }
         detail = d;
@@ -441,7 +441,7 @@ function openServerForm({
         save.disabled = true;
         const old = save.textContent;
         save.textContent = '正在保存…';
-        let result = await mcpConfigAction(built.payload);
+        let result = await mcpConfigAction(built.payload, workspace);
         if (!isCurrent()) return;
         if (result?.needsEndpointAuthorization === true) {
           const authorization = result.endpointChallenge;
@@ -451,7 +451,7 @@ function openServerForm({
             okText: '授权并保存' });
           if (!isCurrent()) return;
           if (!go) { save.disabled = false; save.textContent = old; return; }
-          result = await mcpConfigAction({ ...built.payload, endpointAuthorization: authorization });
+          result = await mcpConfigAction({ ...built.payload, endpointAuthorization: authorization }, workspace);
           if (!isCurrent()) return;
         }
         /* 只有服务端明确说“可以覆盖”（canReplace）或“需要确认跨 scope
@@ -478,7 +478,7 @@ function openServerForm({
             ...built.payload,
             allowReplace: true,
             confirmOverride: canOverride,
-          });
+          }, workspace);
           if (!isCurrent()) return;
         }
         if (!result || result.ok !== true) {
@@ -765,7 +765,7 @@ function openServerForm({
 /* ---------- 导入其他工具 ---------- */
 
 function openImportModal({
-  revisions, revisionsKnown, trust, projectPath, projectName, defaultScope = 'user', onImported,
+  revisions, revisionsKnown, trust, projectPath, projectName, defaultScope = 'user', onImported, workspace,
 }) {
   let disposed = false;
   openModal((card, close) => {
@@ -974,7 +974,7 @@ function openImportModal({
     const load = async () => {
       if (busy) return;
       busy = true; error = ''; scan = null; selected.clear(); render();
-      const result = await fetchMcpImport();
+      const result = await fetchMcpImport(workspace);
       busy = false;
       if (disposed) return;
       scan = result;
@@ -1013,7 +1013,7 @@ function openImportModal({
         allowReplace,
       };
       if (revisionsKnown) payload.expectedRevision = revisions[scope];
-      let result = await mcpImportApply(payload);
+      let result = await mcpImportApply(payload, workspace);
       if (disposed) return;
       if (result && result.ok !== true && result.code === 'name-conflict' && !allowReplace) {
         busy = false; render();
@@ -1025,7 +1025,7 @@ function openImportModal({
         });
         if (!go || disposed) return;
         busy = true; render();
-        result = await mcpImportApply({ ...payload, allowReplace: true });
+        result = await mcpImportApply({ ...payload, allowReplace: true }, workspace);
         if (disposed) return;
       }
       if (result && result.ok !== true && result.code === 'scope-conflict') {
@@ -1038,7 +1038,7 @@ function openImportModal({
         });
         if (!go || disposed) return;
         busy = true; render();
-        result = await mcpImportApply({ ...payload, allowReplace: true, confirmOverride: true });
+        result = await mcpImportApply({ ...payload, allowReplace: true, confirmOverride: true }, workspace);
         if (disposed) return;
       }
       busy = false;
@@ -1058,13 +1058,14 @@ function openImportModal({
 
 /* ---------- 入口 ---------- */
 
-export function openMcpSettings({ present } = {}) {
+export function openMcpSettings({ present, workspace = null, restart = restartPi } = {}) {
   if (typeof present !== 'function') return null;
   let activePage = null;
 
   const build = (card) => {
     card.classList.add('mcp-page');
-    activePage = createPage(card, { reopen, present });
+    activePage = createPage(card, { reopen, present, restart,
+      getWorkspace: () => workspace, setWorkspace: value => { workspace = value; } });
   };
   /* settings surface 在“关闭到设置总览”或“被下一个页面替换”时都会调到这里。
    * 页面必须停止所有异步写入，否则迟到的 list 响应会写进已经清空的卡片。 */
@@ -1077,7 +1078,7 @@ export function openMcpSettings({ present } = {}) {
   return present(build, onClose, {});
 }
 
-function createPage(card, { reopen, present }) {
+function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace }) {
   const state = {
     loading: true,
     error: '',
@@ -1085,7 +1086,7 @@ function createPage(card, { reopen, present }) {
     revisions: { user: '', project: '' },
     revisionsKnown: false,
     projects: [],
-    projectPath: '',
+    projectPath: getWorkspace()?.projectPath || '',
     projectName: '',
     projectData: null,
     filter: 'all',
@@ -1099,6 +1100,7 @@ function createPage(card, { reopen, present }) {
   };
   let disposed = false;
   let loadToken = 0;
+  const isCurrentWorkspace = workspace => !disposed && workspace === getWorkspace();
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
    * 浮层还挂在 body 上，而锚点已经随着旧工具栏被移除。 */
   let toolbarPicker = null;
@@ -1138,9 +1140,10 @@ function createPage(card, { reopen, present }) {
     const my = ++loadToken;
     if (!silent) { state.loading = true; state.error = ''; render(); }
     state.runtimeError = '';
+    const workspace = getWorkspace();
     const [serversResult, configResult, projectsResult] = await Promise.all([
-      fetchMcpServers().catch((err) => ({ ok: false, network: true, error: String(err?.message || err) })),
-      fetchMcpConfig().catch(() => null),
+      fetchMcpServers(workspace).catch((err) => ({ ok: false, network: true, error: String(err?.message || err) })),
+      fetchMcpConfig(workspace).catch(() => null),
       fetchProjects().catch(() => null),
     ]);
     if (disposed || my !== loadToken) return;
@@ -1161,7 +1164,7 @@ function createPage(card, { reopen, present }) {
     }
     if (projectsResult && projectsResult.ok !== false) {
       state.projects = Array.isArray(projectsResult.items) ? projectsResult.items : [];
-      state.projectPath = projectsResult.active || state.projectPath || S.cwd || '';
+      state.projectPath = workspace?.projectPath || projectsResult.active || state.projectPath || S.cwd || '';
       const active = state.projects.find((p) => p.path === state.projectPath);
       state.projectName = active?.name || basename(state.projectPath) || '当前项目';
     } else {
@@ -1329,7 +1332,7 @@ function createPage(card, { reopen, present }) {
     };
     if (state.reloadNotice) {
       const restart = button('btn tiny ghost', '重启 Pi…');
-      restart.onclick = () => { restartPi().catch(() => {}); };
+      restart.onclick = () => { restartRuntime().catch(() => {}); };
       add('info', state.reloadNotice, [restart]);
     }
     if (state.runtimeError) add('warn', `运行时状态刷新失败：${state.runtimeError}`);
@@ -1363,6 +1366,12 @@ function createPage(card, { reopen, present }) {
       add('err', `配置文件读不出来（按空处理，且 GUI 不会覆盖它）：${[cfgErr.user, cfgErr.project].filter(Boolean).join(' / ')}`);
     }
     return wrap;
+  }
+  async function restartRuntime() {
+    const workspace = getWorkspace();
+    const result = await restart(workspace);
+    if (!isCurrentWorkspace(workspace)) return;
+    if (result?.ok === false && !disposed) toast(result.error || '会话重启未获确认。', 'warn');
   }
 
   function renderToolbar() {
@@ -1568,6 +1577,7 @@ function createPage(card, { reopen, present }) {
         title: canWriteProject ? '启用 / 停用（写入 Pi 的 mcp.json）' : '项目未信任，不能写项目配置' });
     sw.dataset.focusKey = `toggle:${server.scope}:${server.name}`;
     sw.onclick = async () => {
+      const workspace = getWorkspace();
       if (sw.disabled) return;
       const next = !(server.enabled !== false);
       const key = `toggle:${server.scope}:${server.name}`;
@@ -1576,8 +1586,8 @@ function createPage(card, { reopen, present }) {
       const result = await mcpConfigAction({
         action: 'set-enabled', scope: server.scope, name: server.name, enabled: next,
         ...(revisionFor(server.scope) !== undefined ? { expectedRevision: revisionFor(server.scope) } : {}),
-      });
-      if (disposed) return;
+      }, workspace);
+      if (!isCurrentWorkspace(workspace)) return;
       state.busyKeys.delete(key);
       if (!result || result.ok !== true) {
         toast(errorText(result), 'error');
@@ -1603,13 +1613,14 @@ function createPage(card, { reopen, present }) {
     test.dataset.focusKey = `test:${server.scope}:${server.name}`;
     test.disabled = state.busyKeys.has(`test:${server.scope}:${server.name}`);
     test.onclick = async () => {
+      const workspace = getWorkspace();
       const key = `test:${server.scope}:${server.name}`;
       state.busyKeys.add(key);
       test.disabled = true;
       test.classList.add('is-busy');
       statusText.textContent = '正在测试连接…';
-      const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope });
-      if (disposed) return;
+      const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace);
+      if (!isCurrentWorkspace(workspace)) return;
       state.busyKeys.delete(key);
       if (result && result.revisions) {
         state.revisions = {
@@ -1672,10 +1683,11 @@ function createPage(card, { reopen, present }) {
   /* ---------- 动作 ---------- */
 
   async function refreshRuntime() {
+    const workspace = getWorkspace();
     const btn = card.querySelector('[data-focus-key="refresh"]');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
-    const result = await refreshMcpStatus();
-    if (disposed) return;
+    const result = await refreshMcpStatus(workspace);
+    if (!isCurrentWorkspace(workspace)) return;
     if (!result || result.ok !== true) {
       toast(`刷新失败：${errorText(result)}`, 'error');
     } else {
@@ -1690,6 +1702,7 @@ function createPage(card, { reopen, present }) {
       // 市场页复用同一个设置入口：左侧仍停在 MCP，返回时重新挂载管理页。
       present,
       onBack: () => reopen(),
+      workspace: getWorkspace(),
       projectPath: state.projectPath,
       projectName: state.projectName,
       trust: trust(),
@@ -1712,7 +1725,9 @@ function createPage(card, { reopen, present }) {
   }
 
   function openScan() {
+    const workspace = getWorkspace();
     openImportModal({
+      workspace,
       revisions: state.revisions,
       revisionsKnown: state.revisionsKnown,
       trust: trust(),
@@ -1720,6 +1735,7 @@ function createPage(card, { reopen, present }) {
       projectName: state.projectName,
       defaultScope: state.filter === 'project' ? 'project' : 'user',
       onImported: async (result) => {
+        if (!isCurrentWorkspace(workspace)) return;
         state.reloadNotice = `已导入 ${result.imported?.length || 0} 条配置。它们尚未测试连接；运行中的 Agent 会话需要 /reload 或重启 Pi 后才会加载。`;
         await load({ silent: true });
       },
@@ -1727,11 +1743,14 @@ function createPage(card, { reopen, present }) {
   }
 
   function openForm(mode, server, detail = null, defaultScope = 'user') {
+    const workspace = getWorkspace();
     openServerForm({
+      workspace,
       mode, server, detail, defaultScope, trust: trust(),
       projectPath: state.projectPath, projectName: state.projectName,
       revisionFor,
       onSaved: async (result) => {
+        if (!isCurrentWorkspace(workspace)) return;
         const target = serverFilenamePath(state.data, result.scope || (server ? server.scope : defaultScope));
         state.reloadNotice = `配置已保存到 ${target || 'mcp.json'}。它还没有做连接测试；运行中的 Agent 会话需要 /reload 或重启 Pi 后才会加载。`;
         await load({ silent: true });
@@ -1740,6 +1759,7 @@ function createPage(card, { reopen, present }) {
   }
 
   async function openDetail(server) {
+    const workspace = getWorkspace();
     let disposedModal = false;
     openModal((modal, close) => {
       modal.classList.add('mcp-detail-modal');
@@ -1858,7 +1878,7 @@ function createPage(card, { reopen, present }) {
         test.onclick = async () => {
           test.disabled = true;
           status.textContent = '正在运行 pi mcp list --json…';
-          const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope });
+          const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace);
           if (disposedModal) return;
           test.disabled = false;
           if (result && result.revisions) {
@@ -1894,7 +1914,7 @@ function createPage(card, { reopen, present }) {
         acts.insertBefore(del, closeBtn);
       };
 
-      fetchMcpConfigDetail(server.scope, server.name).then((detail) => {
+      fetchMcpConfigDetail(server.scope, server.name, workspace).then((detail) => {
         if (disposedModal) return;
         if (!detail || detail.ok !== true) {
           body.replaceChildren();
@@ -1909,6 +1929,7 @@ function createPage(card, { reopen, present }) {
   }
 
   async function openAuth(server) {
+    const workspace = getWorkspace();
     const rt = runtimeServerFor(state.data?.runtime || null, server.name, server.scope);
     const loggedIn = rt && rt.state !== 'needs-auth';
     const go = await confirmModal({
@@ -1919,9 +1940,9 @@ function createPage(card, { reopen, present }) {
       okText: loggedIn ? '退出登录' : '登录',
       danger: Boolean(loggedIn),
     });
-    if (!go || disposed) return;
-    const result = await mcpServerAction({ action: loggedIn ? 'logout' : 'login', name: server.name });
-    if (disposed) return;
+    if (!go || disposed || workspace !== getWorkspace()) return;
+    const result = await mcpServerAction({ action: loggedIn ? 'logout' : 'login', name: server.name }, workspace);
+    if (!isCurrentWorkspace(workspace)) return;
     if (!result || result.ok !== true) {
       toast(`授权操作失败：${errorText(result)}`, 'error');
       return;
@@ -1934,6 +1955,7 @@ function createPage(card, { reopen, present }) {
   }
 
   async function removeServer(server) {
+    const workspace = getWorkspace();
     const scopeText = server.scope === 'project' ? '项目级 mcp.json' : '全局 mcp.json';
     const go = await confirmModal({
       title: `删除 ${server.name}？`,
@@ -1943,12 +1965,12 @@ function createPage(card, { reopen, present }) {
       okText: '删除',
       danger: true,
     });
-    if (!go || disposed) return;
+    if (!go || disposed || workspace !== getWorkspace()) return;
     const result = await mcpConfigAction({
       action: 'delete', scope: server.scope, name: server.name,
       ...(revisionFor(server.scope) !== undefined ? { expectedRevision: revisionFor(server.scope) } : {}),
-    });
-    if (disposed) return;
+    }, workspace);
+    if (!isCurrentWorkspace(workspace)) return;
     if (!result || result.ok !== true) {
       toast(`删除失败：${errorText(result)}`, 'error');
       if (result && result.code === 'stale-config') await load({ silent: true });
@@ -1962,6 +1984,18 @@ function createPage(card, { reopen, present }) {
   async function switchProject(path) {
     if (!path || path === state.projectPath || state.switching) return;
     const project = state.projects.find((p) => p.path === path);
+    if (getWorkspace()) {
+      if (!project) return;
+      setWorkspace({ projectPath: project.path });
+      state.projectPath = project.path;
+      state.statusNote = '';
+      state.reloadNotice = '';
+      state.revisionsKnown = false;
+      state.busyKeys.clear();
+      state.data = null;
+      await load();
+      return;
+    }
     state.switching = true;
     render();
     const result = await activateProject(project?.path || path, project?.name || basename(path));

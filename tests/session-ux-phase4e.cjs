@@ -3,7 +3,7 @@
  * 这里钉住两件事：
  *   1. 终态只来自真实生命周期证据（generationResult / assistant stopReason /
  *      bridge 在一次运行中退出 / 用户 Stop 成功），并且每轮只记一次；
- *   2. 侧栏只增加**一条**聚合提示，后台更新不切会话、不抢焦点，点击才定位。
+ *   2. 统一侧栏按会话区分终态，后台更新不切会话、不抢焦点，点击才定位。
  *
  * 全部使用 fixture：不启 Pi、不发真实网络、不写用户数据。
  */
@@ -253,154 +253,173 @@ const { JSDOM } = require('jsdom');
     try { fs.rmSync(dir, { recursive: true, force: true }); } catch {}
   }
 
-  /* ---------- 前端：聚合提示、状态区分与点击定位 ---------- */
-  const dom = new JSDOM('<div id="list"></div><div id="modal" hidden><div id="modalCard"></div></div>'
-    + '<div id="confirmLayer" hidden><div id="confirmCard"></div></div><div id="toasts"></div>', { url: 'http://127.0.0.1/' });
+  /* ---------- 前端：实际统一侧栏、独立会话面板、状态与点击定位 ---------- */
+  const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), { url: 'http://127.0.0.1/' });
   global.window = dom.window;
   global.document = dom.window.document;
   global.localStorage = dom.window.localStorage;
+  global.CustomEvent = dom.window.CustomEvent;
 
-  const nav = await import('../public/runtime-nav.js');
-  const { observeRuntimeEvent, configureRuntimeSessions } = await import('../public/runtime-sessions.js');
-
-  const owner = id => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'ws-' + id,
+  const sessions = await import('../public/sessions.js');
+  const { configureRuntimeSessions, openRuntimeSessions } = await import('../public/runtime-sessions.js');
+  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { runtimeSessionAction } = await import('../public/api.js');
+  const { createSessionFocus, createSessionSelection } = await import('../public/session-selection.js');
+  const { S } = await import('../public/state.js');
+  const project = { path: '/fixture' };
+  const workspaceAt = { cwd: project.path, root: project.path, branch: 'main', projectId: 'project', repoId: 'repo', workspaceId: 'main', workspaceEpoch: 'epoch' };
+  const owner = id => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'main',
     workspaceEpoch: 'epoch', conversationId: id, runtimeId: 'rt-' + id, runtimeGeneration: 'one', sessionId: 's-' + id });
-  const record = (id, createdAt, over = {}) => ({ conversationId: id, createdAt, revision: 1,
-    workspace: { branch: 'branch-' + id, projectId: 'project' }, owner: null, lifecycle: 'dormant', activity: 'idle',
+  const record = (id, createdAt, over = {}) => ({ kind: 'project', conversationId: id, createdAt, revision: 1, title: `会话 ${id}`,
+    workspace: workspaceAt, owner: null, nativeSessionId: over.owner?.sessionId ?? null,
+    lifecycle: 'dormant', activity: 'idle', hasHistory: false,
     attention: false, focused: false, error: null, stop: null, outcome: null, ...over });
   const outcome = (kind, sequence) => ({ kind, reason: kind === 'completed' ? 'generation_completed'
     : kind === 'failed' ? 'generation_failed' : kind === 'interrupted' ? 'user_cancelled' : 'unconfirmed', sequence });
 
   let items = [
     record('A', '2026-01-01T00:00:01.000Z', { owner: owner('A'), lifecycle: 'ready', attention: true, outcome: outcome('completed', 1), revision: 10 }),
-    record('B', '2026-01-01T00:00:02.000Z', { owner: owner('B'), lifecycle: 'ready', attention: true, outcome: outcome('failed', 1), revision: 11 }),
+    record('B', '2026-01-01T00:00:02.000Z', { owner: owner('B'), lifecycle: 'ready', attention: true, error: 'generation_failed', outcome: outcome('failed', 1), revision: 11 }),
     record('C', '2026-01-01T00:00:03.000Z', { owner: owner('C'), lifecycle: 'ready', attention: true, outcome: outcome('interrupted', 1), revision: 12 }),
     record('D', '2026-01-01T00:00:04.000Z'),
   ];
-  const requests = [];
-  const switches = [];
-  nav.setRuntimeFocusHandler(conversationId => switches.push(conversationId));
-  configureRuntimeSessions({ focusView: conversationId => switches.push(conversationId) });
+  const snapshot = () => ({ ok: true, backendInstance: 'backend', items: structuredClone(items) });
+  const requests = [], switches = [], legacySwitches = [];
+  const syncFocus = createSessionFocus({
+    focus: owner => runtimeSessionAction({ action: 'focus', owner }),
+    blur: owner => runtimeSessionAction({ action: 'blur', owner }),
+  });
+  const syncSelected = () => syncFocus(runtimeStore.get(selection.selected)?.owner ?? null);
+  const selection = createSessionSelection({
+    lookup: id => runtimeStore.get(id),
+    present: ({ id }) => {
+      switches.push(id);
+      sessions.setSelectedSession(id);
+      syncSelected();
+    },
+  });
+  onRuntimeChange(syncSelected);
+  sessions.setSessionOpenHandler(session => selection.select(session.conversationId));
+  configureRuntimeSessions({ focusView: id => legacySwitches.push(id) });
   global.fetch = async (url, options = {}) => ({ json: async () => {
-    if (String(url).startsWith('/api/worktrees')) return { ok: true, projectId: 'project', contextGeneration: 1, items: [] };
-    if (!options.body) return { ok: true, backendInstance: 'backend', items };
+    if (!options.body) return url === '/api/sessions' ? { ok: true, sessions: [] } : snapshot();
     const body = JSON.parse(options.body);
     requests.push(body);
     if (body.action === 'focus') {
       const target = body.owner.conversationId;
-      items = items.map(entry => entry.conversationId === target
+      const row = items.find(entry => entry.conversationId === target);
+      if (!row?.owner || JSON.stringify(row.owner) !== JSON.stringify(body.owner)) return { ok: false, code: 'stale_runtime' };
+      items = items.map(entry => entry === row
         ? { ...entry, focused: true, attention: false, outcome: null, revision: entry.revision + 1 }
         : { ...entry, focused: false });
       const updated = items.find(entry => entry.conversationId === target);
-      /* 真实后端 focus 成功后会用 SSE 广播新的 runtime_state；这里照同一形状补一帧。 */
-      setImmediate(() => observeRuntimeEvent({ type: 'runtime_state', owner: body.owner, item: updated }));
+      /* 用实际后端帧的形状验证：请求回执不是读取终态的来源。 */
+      setImmediate(() => observeRuntimeFrame({ type: 'runtime_state', owner: body.owner, item: updated }));
       return { ok: true, item: updated };
     }
-    return { ok: true };
+    return { ok: true, data: { messages: [] } };
   } });
 
-  const list = document.querySelector('#list');
-  nav.setRuntimeNavParent(list);
-  await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
-  const rows = () => [...list.querySelectorAll('.pj-runtime[data-conversation-id]')];
+  const projectRow = document.createElement('div');
+  document.querySelector('#projects').append(projectRow);
+  const outside = document.createElement('input'); document.body.append(outside); outside.focus();
+  S.hasProject = true;
+  seedRuntimeSnapshot(snapshot());
+  await sessions.renderSidebarSessions(projectRow, project);
+  const list = document.querySelector('#pjSessionsBox .pj-sess-list');
+  const rows = () => [...list.querySelectorAll('.pj-sess[data-conversation-id]')];
   const row = id => rows().find(entry => entry.dataset.conversationId === id);
-  const status = id => row(id)?.querySelector('.pj-runtime-status')?.textContent || '';
-  const resultButton = () => list.querySelector('.pj-runtime-results');
-
-  ok('完成/失败/中断/休眠四条会话都保持原行数', rows().length === 4);
-  ok('已完成使用安静文案', status('A') === '已完成' && row('A').dataset.outcome === 'completed');
-  ok('失败与中断分别展示', status('B') === '失败' && status('C') === '已中断'
-    && row('B').dataset.outcome === 'failed' && row('C').dataset.outcome === 'interrupted');
-  ok('语义点与文字类名严格跟随终态', row('A').querySelector('.pj-runtime-dot').classList.contains('outcome-completed')
-    && row('B').querySelector('.pj-runtime-dot').classList.contains('outcome-failed')
-    && row('C').querySelector('.pj-runtime-dot').classList.contains('outcome-interrupted')
-    && row('B').querySelector('.pj-runtime-status').classList.contains('outcome-failed'));
-  ok('dormant 行不冒充终态', !row('D').dataset.outcome && status('D') === '已关闭');
-  ok('项目内只有一条聚合提示', list.querySelectorAll('.pj-runtime-results').length === 1
-    && resultButton().textContent.includes('3 个后台会话有结果'));
-  ok('聚合提示带可读的终态构成', resultButton().getAttribute('aria-label').includes('已完成 1')
-    && resultButton().getAttribute('aria-label').includes('失败 1')
-    && resultButton().getAttribute('aria-label').includes('已中断 1'));
-  ok('载入/后台状态本身不切会话、不抢焦点', switches.length === 0
-    && !rows().some(entry => entry.classList.contains('on'))
-    && !requests.some(request => request.action === 'focus'));
-
-  /* 后台更新重画：焦点留在用户当前所在的聚合按钮上，不跳到任何会话。 */
-  resultButton().focus();
-  const beforeUpdateRequests = requests.length;
-  const liveD = record('D', '2026-01-01T00:00:04.000Z', {
-    owner: owner('D'), lifecycle: 'ready', activity: 'idle', attention: true, outcome: outcome('unknown', 1), revision: 13,
-  });
-  observeRuntimeEvent({ type: 'runtime_state', owner: owner('D'), item: liveD });
-  /* 后续快照读回同一状态；真实后端也会带着相同 revision/owner。 */
-  items = items.map(entry => entry.conversationId === 'D' ? liveD : entry);
-  ok('未知终态与其它状态区分', status('D') === '已结束' && row('D').dataset.outcome === 'unknown'
-    && row('D').querySelector('.pj-runtime-dot').classList.contains('outcome-unknown'));
-  ok('后台更新后聚合计入新结果', resultButton().textContent.includes('4 个后台会话有结果'));
-  ok('后台重画保留聚合按钮焦点，不抢输入/不切会话', document.activeElement === resultButton()
-    && switches.length === 0 && requests.length === beforeUpdateRequests);
-
-  /* 多条结果：打开既有 Runtime 列表，只预选，不自动 focus。 */
+  const primary = id => row(id).querySelector('.pj-sess-primary');
+  const hasStatus = (id, kind, text) => row(id).dataset.outcome === kind
+    && row(id).querySelector('.pj-sess-time').textContent === text && primary(id).getAttribute('aria-label').endsWith('，' + text);
   const modal = document.querySelector('#modal');
-  resultButton().click();
-  await waitFor(() => modal.querySelector('.runtime-list [data-conversation-id]'), '打开 Runtime 列表');
-  ok('多条结果打开既有 Runtime 列表', modal.hidden === false && !!modal.querySelector('.runtime-list'));
-  ok('打开聚合列表不发送 focus、不切换中央会话', !requests.some(request => request.action === 'focus') && switches.length === 0);
   const modalRow = id => modal.querySelector(`.runtime-list [data-conversation-id="${id}"]`);
-  ok('列表预选最近变化的那条结果', modalRow('D')?.getAttribute('aria-pressed') === 'true');
-  ok('列表行区分失败与未确认', modalRow('B').textContent.includes('失败')
-    && modalRow('D').textContent.includes('已结束')
+  const modalButton = text => [...modal.querySelectorAll('button')].find(entry => entry.textContent === text);
+
+  ok('完成/失败/中断/休眠各占统一列表一行', rows().length === 4);
+  ok('完成终态有独立文案和可访问名称', hasStatus('A', 'completed', '已完成'));
+  ok('失败与中断分别由统一行状态和可访问名称表达', hasStatus('B', 'failed', '失败') && hasStatus('C', 'interrupted', '已中断'));
+  ok('dormant 行不冒充终态且仍能打开', !row('D').dataset.outcome && primary('D').matches('button:not([disabled])'));
+  ok('载入不抢焦点、不选中会话、不发送资源 focus', document.activeElement === outside
+    && !rows().some(entry => entry.classList.contains('on')) && switches.length === 0 && requests.length === 0);
+
+  /* 这些仍是显式独立会话列表的行为，不再由聚合入口打开。 */
+  primary('D').focus();
+  openRuntimeSessions(project);
+  await waitFor(() => modalRow('D'), '显式打开独立会话列表');
+  ok('独立会话列表仅在显式打开后显示，不导航、不发 focus', !modal.hidden && requests.length === 0 && legacySwitches.length === 0);
+  ok('独立会话列表显示尚未启动的已关闭会话', modalRow('D').textContent.includes('已关闭') && !modalRow('D').dataset.outcome);
+  modalButton('关闭').click();
+  ok('关闭独立列表后回到原侧栏焦点', modal.hidden && document.activeElement === primary('D'));
+
+  const liveD = record('D', '2026-01-01T00:00:04.000Z', {
+    owner: owner('D'), lifecycle: 'ready', attention: true, outcome: outcome('unknown', 1), revision: 13,
+  });
+  items = items.map(entry => entry.conversationId === 'D' ? liveD : entry);
+  observeRuntimeFrame({ type: 'runtime_state', owner: owner('D'), item: liveD });
+  ok('未知终态与其它状态区分', hasStatus('D', 'unknown', '已结束'));
+  ok('后台更新不加聚合行、不弹窗，保留用户焦点和导航目标', rows().length === 4
+    && !list.querySelector('.pj-runtime-results') && modal.hidden && document.activeElement === primary('D')
+    && switches.length === 0 && requests.length === 0);
+
+  openRuntimeSessions(project);
+  await waitFor(() => modalRow('D'), '显示更新后的终态');
+  ok('显式 Runtime 列表行区分失败与未确认并保留未读提示', modalRow('B').textContent.includes('失败 · 未读')
+    && modalRow('D').textContent.includes('已结束 · 未读')
     && modalRow('B').dataset.outcome === 'failed' && modalRow('D').dataset.outcome === 'unknown');
-  ok('详情行同样给出终态而不是把中断说成生成失败', modal.querySelector('.runtime-body .modal-desc').textContent.includes('已结束'));
-
-  const focusBeforeChoose = requests.filter(request => request.action === 'focus').length;
-  modalRow('B').click();
-  await waitFor(() => switches.includes('B'), '点击列表行后切到 B');
-  ok('点击具体结果才发送 focus 并切到正确会话', requests.filter(request => request.action === 'focus').length === focusBeforeChoose + 1
-    && requests.find(request => request.action === 'focus' && request.owner.conversationId === 'B')
-    && switches.includes('B'));
-  await waitFor(() => !resultButton().textContent.includes('4 个后台会话有结果'), 'B 的终态被读掉');
-  ok('读掉一条后聚合数下降，已读结果不再提示', resultButton().textContent.includes('3 个后台会话有结果')
-    && status('B') === '就绪');
-  ok('点击结果不发 prompt / abort / start', !requests.some(request => ['prompt', 'abort'].includes(request.command?.type) || request.action === 'start'));
-
-  /* 列表 refresh（重启等动作后）不能把用户改选的会话拽回预选项。 */
-  const restart = [...modal.querySelectorAll('button')].find(entry => entry.textContent === '重启');
+  modalRow('C').click();
+  const details = () => modal.querySelector('.runtime-body .modal-desc').textContent;
+  ok('显式选择的详情把中断与生成失败区分开', details().includes('已中断') && !details().includes('生成失败'));
+  await waitFor(() => legacySwitches.includes('C') && !modalRow('C')?.dataset.outcome, '显式列表打开 C');
+  ok('点击独立列表具体结果才发一次 focus 给正确的 owner，并清除未读', requests.filter(request => request.action === 'focus').length === 1
+    && requests[0].owner.conversationId === 'C' && !modalRow('C').textContent.includes('未读') && details().includes('就绪'));
+  const restart = modalButton('重启');
   restart.click();
-  await waitFor(() => modalRow('B')?.getAttribute('aria-pressed') === 'true' && !restart.disabled, 'refresh 后保留用户选择');
-  ok('列表刷新后仍保留用户改选，不回到预选结果', modalRow('B')?.getAttribute('aria-pressed') === 'true'
-    && modalRow('D')?.getAttribute('aria-pressed') === 'false');
+  await waitFor(() => requests.some(request => request.action === 'restart') && !restart.disabled, '显式列表刷新');
+  ok('独立列表刷新仍保留用户选中的会话', modalRow('C').getAttribute('aria-pressed') === 'true'
+    && modalRow('D').getAttribute('aria-pressed') === 'false');
+  modalButton('关闭').click();
+  ok('关闭既有列表后仍返回侧栏', modal.hidden && document.activeElement === primary('D'));
 
-  [...modal.querySelectorAll('button')].find(entry => entry.textContent === '关闭')?.click();
-  await tick();
-  ok('关闭既有列表后回到侧栏', modal.hidden === true);
-
-  /* 单条结果：直接定位该会话，不再经过列表。 */
-  items = items.map(entry => entry.conversationId === 'D' || entry.conversationId === 'C' || entry.conversationId === 'B'
-    ? { ...entry, outcome: null, attention: false, revision: entry.revision + 1 } : entry);
-  await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
-  ok('只剩一条结果时聚合提示仍只出现一次', resultButton().textContent.includes('1 个后台会话有结果'));
+  // A clicked result always uses its real row, regardless of how many results are currently unread.
   requests.length = 0;
-  switches.length = 0;
-  resultButton().focus();
-  resultButton().click();
-  await waitFor(() => requests.some(request => request.action === 'focus'), '单条结果直接 focus');
-  ok('单条结果点击直接定位会话', requests.find(request => request.action === 'focus')?.owner.conversationId === 'A'
-    && switches.length === 1 && switches[0] === 'A');
-  ok('单条结果不打开列表、不自动改其它会话', modal.hidden === true);
-  await waitFor(() => document.activeElement?.closest?.('[data-conversation-id]')?.dataset.conversationId === 'A',
-    '单条结果激活后焦点落到会话行');
-  ok('单条结果激活后键盘焦点落到对应会话行，不掉到 body',
-    document.activeElement?.closest?.('[data-conversation-id]')?.dataset.conversationId === 'A');
+  primary('B').focus(); primary('B').click();
+  ok('有多条终态时，点 B 仍直接选中 B 而不是打开聚合列表', switches.join(',') === 'B'
+    && row('B').matches('.on[aria-current="true"]') && modal.hidden);
+  await waitFor(() => !row('B').dataset.outcome, 'B 终态被实际回执帧读掉');
+  ok('焦点请求只发给 B；读掉 B 不清除其它会话的终态', requests.length === 1 && requests[0].action === 'focus'
+    && requests[0].owner.conversationId === 'B' && runtimeStore.get('B').item.attention === false
+    && hasStatus('A', 'completed', '已完成') && hasStatus('D', 'unknown', '已结束'));
+  ok('B 行状态更新后仍保留键盘焦点', document.activeElement === primary('B'));
 
-  /* 终态与当前 runtime 错误同时存在：两者都要可见，不能用旧结果盖掉错误。 */
-  items = [...items, record('E', '2026-01-01T00:00:05.000Z', {
+  items = items.map(entry => entry.conversationId === 'D'
+    ? { ...entry, outcome: null, attention: false, revision: entry.revision + 1 } : entry);
+  seedRuntimeSnapshot(snapshot());
+  ok('只剩一条结果时仍只保留普通会话行，没有聚合副本', rows().length === 4
+    && rows().filter(entry => entry.dataset.outcome).length === 1 && hasStatus('A', 'completed', '已完成'));
+  requests.length = 0;
+  primary('A').focus(); primary('A').click();
+  await waitFor(() => !row('A').dataset.outcome, 'A 终态被读掉');
+  ok('单条结果也直接导航，不弹窗、不改变其它行的状态', switches.join(',') === 'B,A' && modal.hidden
+    && row('A').matches('.on[aria-current="true"]') && !row('B').dataset.outcome && !row('D').dataset.outcome);
+  ok('点击该结果只向 A 发 focus，不发 prompt / abort / start', requests.length === 1
+    && requests[0].action === 'focus' && requests[0].owner.conversationId === 'A' && !requests[0].command);
+  ok('A 行的终态消失后仍保留同行键盘焦点，不掉到 body', document.activeElement === primary('A'));
+
+  items.push(record('E', '2026-01-01T00:00:05.000Z', {
     owner: owner('E'), lifecycle: 'error', error: 'runtime_unavailable',
     attention: true, outcome: outcome('completed', 1), revision: 20,
-  })];
-  await nav.loadRuntimeNav({ path: '/fixture' }, { parent: list });
-  ok('后台终态不会盖掉当前 runtime 错误', status('E') === '已完成 · 错误'
-    && row('E').querySelector('.pj-runtime-status').classList.contains('outcome-completed'));
+  }));
+  seedRuntimeSnapshot(snapshot());
+  ok('统一行保留正确终态，且可访问名称不隐藏当前错误', row('E').dataset.outcome === 'completed'
+    && primary('E').getAttribute('aria-label').includes('错误') && runtimeStore.get('E').item.error === 'runtime_unavailable');
+  openRuntimeSessions(project);
+  await waitFor(() => modalRow('E'), '已完成但当前出错的独立会话');
+  modalRow('E').click();
+  ok('独立会话详情同时显示上一轮完成和当前运行异常', details().includes('已完成') && details().includes('运行异常'));
+  await waitFor(() => legacySwitches.includes('E') && !modalRow('E').dataset.outcome, 'E 的结果被读掉');
+  modalButton('关闭').click();
 
   console.log(`\nSession UX P4-E: ${checks}/${checks}`);
+  dom.window.close();
 })().catch(error => { console.error(error); process.exitCode = 1; });

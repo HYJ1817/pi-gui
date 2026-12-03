@@ -53,6 +53,16 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
   check('1c. 首轮回复的 provider / model', () => ctx.providerId === 'anthropic' && ctx.modelId === 'claude-sonnet-5-5');
   check('1d. 没有原生名时 nativeName 为空', () => ctx.nativeName === '' && ctx.nativeNameAt === null);
   check('1e. 正常会话不算「回复在提问之前」', () => ctx.assistantBeforeFirstUser === false);
+  const attached = header()
+    + msg('user', text('Summarize the report\n\n【附件】以下 1 张图片已作为图像内容提供：private.png\n\n<pi-file name="private.pdf" meta="3 页">\nsecret attachment body\n</pi-file>'))
+    + msg('assistant', text('The report describes the timeline.'));
+  check('标题素材保留问题并移除附件文件名、属性和正文', () =>
+    parseSessionTitleContext(attached).userText === 'Summarize the report');
+  check('只有附件的消息不给标题素材，后续文字仍可用于标题', () => {
+    const data = header() + msg('user', text('<pi-file name="raw.txt" meta="2 字">\nsecret\n</pi-file>'))
+      + msg('user', text('Review the timeline'));
+    return parseSessionTitleContext(data).userText === 'Review the timeline';
+  });
 
   const named = header()
     + msg('user', text('第一问'))

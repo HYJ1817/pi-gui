@@ -662,6 +662,20 @@ PID 可以作为内存字段用于 `OpenProcess`，但不进日志/诊断报告�
 > `gone` / `mismatch` / `missing` 不重试）；canonical 测试窗口延长到 30 s，断言仍是
 > 真实 `exited`；`PI_GUI_KILL_DEBUG=1` 时输出不含 PID/路径的结构化 `[kill]` 轨迹，
 > 供 CI 失败时定位。
+>
+> 2026-12-03 PR #126 的打包验收 CI 再次出现同样的失败形状：`[kill]` 轨迹里连续
+> 两次抓取都是 `query_failed` 且各约 2.5 s（即超时被杀），终端停在 `closing`、
+> shell 与其子进程都存活。这次重试也救不回来——重试发生在 PTY 首次输出后，
+> 但仍落在同一台冷 runner 的冷启动窗口内。探测的成本大头是 PowerShell 自身
+> 的冷启动（.NET 程序集与模块加载，Windows 按机器缓存），单次探测无法通过
+> 改写查询消除。新增的缓解是**启动时预热**：`server.js` 与 `electron/main.cjs`
+> 在启动时各发一次抛弃式 `powershell -Command exit 0`（detached/unref、输出
+> 丢弃、失败静默），把按机器缓存的加载代价提前付掉；`lib/process-identity.cjs`
+> 的 `warmIdentityProbeCache` 每进程只发一次，不随探测重复，也不放宽任何身份
+> 判定——探测语义、预算与 fail-closed 全部不变，预热只是让探测来得及在预算内
+> 成功。效果无法在本地开发机上证明（本机缓存常年是热的），冷 runner 是唯一
+> 复现环境；若预热后 CI 仍复现，则问题不在冷启动，需要转向串行化探测队列或
+> 预算结构本身。
 
 与设计的偏差：
 

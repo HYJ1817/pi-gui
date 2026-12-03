@@ -14,6 +14,7 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
     const registry = getRegistry();
     const target = registry.historyTarget(conversationId);
     if (!target?.sessionId) fail();
+    const legacyClassicHistory = !taskId && target.locator?.workspaceId?.startsWith('project-') === true;
     if (taskId && registry.findByRequestId(taskId)?.conversationId !== conversationId) fail();
     const identity = targetIdentity(target), owner = registry.getOwner(conversationId);
     const isCurrent = () => {
@@ -30,11 +31,11 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
         native = { entries: structuredClone(entries), leafId: witness.leafId };
       });
       if (!branch || !native || !isCurrent()) fail();
-      return { ...native, sessionId: target.sessionId, identity, isCurrent };
+      return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory };
     }
     const native = readSubagentNativeHistory(target.sessionLocator, target);
     if (!isCurrent()) fail();
-    return { ...native, sessionId: target.sessionId, isCurrent };
+    return { ...native, sessionId: target.sessionId, identity, isCurrent, legacyClassicHistory };
   }
   async function classicSource(nativeSessionId) {
     const witness = classic.capture();
@@ -54,7 +55,7 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
       const live = await classic.readLive(nativeSessionId);
       if (live) {
         if (!isCurrent() || typeof live.isCurrent !== 'function' || !live.isCurrent()) fail();
-        return { ...live, sessionId: nativeSessionId, identity,
+        return { ...live, sessionId: nativeSessionId, identity, canControl: true,
           isCurrent: () => isCurrent() && live.isCurrent() };
       }
     }

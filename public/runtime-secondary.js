@@ -119,8 +119,7 @@ export function createRuntimeSecondary({ pane }) {
     focus(next) { id = next; owner = store.get(id)?.owner ? { ...store.get(id).owner } : null; syncSecondaryScope(); refreshSecondaryTools(); },
     openBrowser: () => openBrowser(true, false), openBrowserSplit: () => { openBrowser(true, true); }, openProcesses,
     leave() {
-      const old = owner; id = null; owner = null; serial++;
-      if (old) void runtimeSessionAction({ action: 'blur', owner: old });
+      id = null; owner = null; serial++;
     },
     dispose() { alive = false; serial++; browserPanel?.close(); unsubscribe(); offOpen?.(); },
   };
