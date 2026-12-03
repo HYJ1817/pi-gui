@@ -84,6 +84,9 @@ const systemNetworkPolicy = require([path.join(__dirname, 'system-network-policy
   path.join(__dirname, '../lib/system-network-policy.cjs')].find(file => fs.existsSync(file)));
 const { PARTITION: BROWSER_PARTITION } = require('./browser-policy.cjs');
 const { createRuntimeBrowserHost } = require('./browser-runtime-host.cjs');
+const { createBrowserNetworkBoundary } = require('./browser-network-boundary.cjs');
+const { createBrowserProfiles } = require('./browser-profiles.cjs');
+const { createBrowserAccessStore } = require('./browser-access-store.cjs');
 const { createMainLogging, defaultMainLogDir } = require('./logging.cjs');
 const { installEnvironmentSetup } = require('./environment-setup.cjs');
 const { installExternalFiles } = require('./external-files.cjs');
@@ -142,6 +145,7 @@ let marketNetwork = null;
 let browser = null;
 let browserAgent = null;
 let runtimeBrowserHost = null;
+let browserProfiles = null;
 let quitting = false;
 let environmentInstallQuit = null;
 let mainLog = null;
@@ -1089,7 +1093,7 @@ if (!app.requestSingleInstanceLock()) {
       fs.mkdirSync(app.getPath('userData'), { recursive: true });
       systemNetwork = await createSystemNetwork({ directory: app.getPath('userData'),
         getSessions: () => [session.defaultSession, session.fromPartition(BROWSER_PARTITION),
-          ...[...(runtimeBrowserHost?.records.values() || [])].map(record => session.fromPartition(record.partition))],
+          ...(runtimeBrowserHost?.partitions() || []).map(partition => session.fromPartition(partition))],
         testConnection: createSystemConnectionTest({ createSession: partition => session.fromPartition(partition) }),
         onEndpointPolicy: relaxed => updateEndpointPolicy(server, relaxed) });
       if (!['default', 'saved'].includes(systemNetwork.snapshot().persistence)) throw Error('network_preferences_unconfirmed');
@@ -1146,7 +1150,7 @@ if (!app.requestSingleInstanceLock()) {
       // update redirects, host allowlists, size and SHA checks remain its owner.
       fetchImpl:createSessionFetch({ session: backendNetworkSession }),
       inspectDesktop:desktopResources.inspect=()=>{
-        const states=[browserAgent?.agent.status(),...[...(runtimeBrowserHost?.records.values()||[])].map(r=>r.agent.status())].filter(Boolean);
+        const states=[browserAgent?.agent.status(),...(runtimeBrowserHost?.statuses() || [])].filter(Boolean);
         return states.some(s=>s.busy||s.loading)?{ok:false,code:'busy-browser',error:'浏览器仍在执行操作或加载页面，请等待完成后重试。'}
           :{ok:true,browsers:states.filter(s=>s.open).length};
       },
@@ -1181,7 +1185,13 @@ if (!app.requestSingleInstanceLock()) {
     /* 右栏内置浏览器。与上面两个 handler 同一时机 —— 必须在 createWindow()
      * 之前注册，否则页面首帧调用会拿到 "No handler registered"。
      * WebContentsView 本身是惰性创建的：页面加载时不建，用户真打开右栏才建。 */
-    browser = createBrowserController({ origin: ORIGIN, getWindow: () => win,
+    const boundary = createBrowserNetworkBoundary(ORIGIN);
+    browserProfiles = createBrowserProfiles({
+      file: path.join(resolvedDataDirectory, 'browser-profiles.json'),
+      sessionForPartition: partition => session.fromPartition(partition),
+    });
+    const browserAccess = createBrowserAccessStore(path.join(resolvedDataDirectory, 'browser-access.json'));
+    browser = createBrowserController({ boundary, origin: ORIGIN, getWindow: () => win,
       ipcMain: { handle: (channel, handler) => ipcMain.handle(channel, htmlArtifactSecurity.guardHandler(handler)) },
       isVisible: () => !runtimeBrowserHost || runtimeBrowserHost.isLegacyVisible(),
       logEvent: (event, details) => mlog('electron', event, details) });
@@ -1190,7 +1200,27 @@ if (!app.requestSingleInstanceLock()) {
       extensionPath: path.join(fs.existsSync(path.join(__dirname, 'server.cjs')) ? __dirname : ROOT,
         'extensions', 'pi-gui-browser', 'index.js') });
     await browserAgent.start();
+    boundary.reserve(browserAgent.bridge.connection().url);
     runtimeBrowserHost = createRuntimeBrowserHost({ origin: ORIGIN, getWindow: () => win, ipcMain,
+      profiles: browserProfiles, access: browserAccess, boundary, strictSender: true,
+      async authorize(_scope, _tabId, action, details, signal) {
+        if (!win || win.isDestroyed() || !win.isVisible() || signal?.aborted) return null;
+        const originLabel = details?.origin || '';
+        if (action === 'upload') {
+          const selected = await dialog.showOpenDialog(win, { title: `选择要上传到 ${originLabel} 的文件`, properties: ['openFile'] });
+          return selected.canceled || signal?.aborted ? null : { files: selected.filePaths };
+        }
+        if (action === 'download') {
+          const selected = await dialog.showSaveDialog(win, { title: `允许从 ${originLabel} 下载` });
+          return selected.canceled || signal?.aborted ? null : { file: selected.filePath };
+        }
+        const result = await dialog.showMessageBox(win, {
+          type: 'warning', buttons: ['取消', '允许这次操作'], defaultId: 0, cancelId: 0,
+          title: 'Agent 浏览器授权', message: action === 'evaluate' ? '允许 Agent 在网页中运行 JavaScript？' : '允许 Agent 提交网页内容？',
+          detail: originLabel, noLink: true, signal,
+        });
+        return !signal?.aborted && result.response === 1 ? {} : null;
+      },
       prepareSession: async partition => {
         const selected = session.fromPartition(partition);
         await systemNetwork.registerSession(selected);
@@ -1266,7 +1296,7 @@ if (!app.requestSingleInstanceLock()) {
         directory: app.getPath('userData'), network: systemNetwork, storage: systemStorageDesktop,
         session: session.fromPartition(BROWSER_PARTITION), browserDirectory: session.defaultSession.getStoragePath(),
         cacheProviders: { defaultSession: session.defaultSession, codeCache: true,
-          getBuckets: () => [...(runtimeBrowserHost?.records.values() || [])].map(record => session.fromPartition(record.partition)) },
+          getBuckets: () => [...new Set([...(browserProfiles?.getPartitions() || []), ...(runtimeBrowserHost?.partitions() || [])])].map(partition => session.fromPartition(partition)) },
         powerSaveBlocker, Tray, Menu, icon: applicationIcon(), quit: () => app.quit() });
       systemSettings.register();
       createWindow();

@@ -1,113 +1,313 @@
 'use strict';
-const http=require('node:http');
-const {randomUUID,timingSafeEqual}=require('node:crypto');
-const {createBrowserAgent}=require('./browser-agent.cjs');
-const {createBrowserAgentBridge}=require('./browser-agent-bridge.cjs');
-const FIELDS=['backendInstance','runtimeId','runtimeGeneration','projectId','workspaceId','workspaceEpoch','conversationId'];
-const OPTIONAL=['sessionId'];
-const same=(a,b)=>typeof a==='string'&&typeof b==='string'&&Buffer.byteLength(a)===Buffer.byteLength(b)&&timingSafeEqual(Buffer.from(a),Buffer.from(b));
-function scopeKey(scope){
-  if(!scope||Array.isArray(scope)||typeof scope!=='object'||Object.keys(scope).some(k=>!FIELDS.includes(k)&&!OPTIONAL.includes(k)))throw Error('invalid_scope');
-  if(FIELDS.some(k=>typeof scope[k]!=='string'||scope[k].length<1||scope[k].length>128))throw Error('invalid_scope');
-  if(scope.sessionId!=null&&(typeof scope.sessionId!=='string'||scope.sessionId.length>128))throw Error('invalid_scope');
-  return JSON.stringify(FIELDS.map(k=>scope[k]));
+
+const http = require('node:http');
+const { randomUUID, timingSafeEqual } = require('node:crypto');
+const { createBrowserAgent } = require('./browser-agent.cjs');
+const { createBrowserAgentBridge } = require('./browser-agent-bridge.cjs');
+const { createRuntimeBrowserTabs } = require('./browser-runtime-tabs.cjs');
+
+const FIELDS = ['backendInstance','runtimeId','runtimeGeneration','projectId','workspaceId','workspaceEpoch','conversationId'];
+const OPTIONAL = ['sessionId'];
+function equal(a, b) {
+  return typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b)
+    && timingSafeEqual(Buffer.from(a), Buffer.from(b));
 }
-/** Private backend lifecycle gateway. Each owner gets its own existing Browser bridge. */
-function createRuntimeBrowserHost({origin,getWindow,ipcMain,extensionPath,
-  createController=options=>require('./browser-view.cjs').createBrowserController(options),
-  createAgent=createBrowserAgent,createBridge=createBrowserAgentBridge,onFocus=()=>{},logEvent=null,
-  prepareSession=async()=>null}){
-  const safeLog=(event,details)=>{try{logEvent?.(event,details);}catch{}};
-  const token=randomUUID(),records=new Map(),retired=new Set();let focused=null,server=null,url='',disposed=false,chain=Promise.resolve(),stopPromise=null;
-  const send=(channel,value)=>{const w=getWindow();if(w&&!w.isDestroyed())try{w.webContents.send(channel,value);}catch{}};
-  const project=r=>({...r.agent.status(),available:r.agent.status().available===true&&r.bridge.isSessionActive()});
-  const allowed=e=>{const w=getWindow();return Boolean(w&&!w.isDestroyed()&&e.sender===w.webContents&&e.senderFrame===w.webContents.mainFrame);};
-  const lookup=scope=>{const key=scopeKey(scope),r=records.get(key);if(!r)throw Error('stale_runtime');return r;};
-  function focus(scope){
-    const next=scope==null?null:lookup(scope).key;
-    // 同一 owner 的重复 focus（如关闭覆盖层时迟到的 focus 回应）不撤掉已绑定视图。
-    if(next!==null&&next===focused)return {ok:true};
-    focused=next;
-    // Focus never exposes an old rectangle before the renderer binds its pane.
-    for(const r of records.values())r.controller.setOccluded(true);
-    onFocus(next!==null);
-    return {ok:true};
+function scopeKey(scope) {
+  if (!scope || Array.isArray(scope) || typeof scope !== 'object'
+    || Object.keys(scope).some(key => !FIELDS.includes(key) && !OPTIONAL.includes(key))) throw Error('invalid_scope');
+  if (FIELDS.some(key => typeof scope[key] !== 'string' || scope[key].length < 1 || scope[key].length > 128)) throw Error('invalid_scope');
+  if (scope.sessionId != null && (typeof scope.sessionId !== 'string' || scope.sessionId.length > 128)) throw Error('invalid_scope');
+  return JSON.stringify(FIELDS.map(key => scope[key]));
+}
+
+function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
+  createController = options => require('./browser-view.cjs').createBrowserController(options),
+  createAgent = createBrowserAgent, createBridge = createBrowserAgentBridge, onFocus = () => {}, logEvent,
+  prepareSession = async () => {}, access, profiles, boundary, authorize, strictSender = false }) {
+  const token = randomUUID();
+  const records = new Map();
+  const retired = new Set();
+  const sessions = new Map();
+  const lanes = new Map();
+  let focused = null, server = null, url = '', disposed = false, stopPromise, releaseGateway;
+
+  const warn = (operation, code) => { try { logEvent?.('runtime.browser_failed', { operation, code }); } catch {} };
+  function send(channel, value) {
+    const window = getWindow();
+    if (window && !window.isDestroyed()) {
+      try { window.webContents.send(`pi-gui:runtime-browser-${channel}`, value); } catch {}
+    }
   }
-  async function allocate(scope){
-    /* 没有数量上限：每个会话的合法 Runtime 都可以有自己的 Browser scope。
-     * 浏览器控制器与其它 Runtime 资源一样按真实 OS/Electron 能力伸缩，失败只
-     * 归属本次 allocate；不能用「最多两个」把第三条会话挡在启动之外。tombstone
-     * 不设数量阈值，否则长生命周期应用会在若干轮打开/关闭后永久拒绝新 scope。 */
-    const key=scopeKey(scope);if(retired.has(key))throw Error('stale_runtime');if(records.has(key)){const r=records.get(key);return {ok:true,connection:r.bridge.connection(),extensionPath};}
-    const owner=Object.freeze({...scope}),r={key,scope:owner,partition:`pi-gui-runtime-${randomUUID()}`};
-    // Set proxy policy before a renderer or Browser bridge can start requests.
-    // This main-only callback never accepts a partition from the renderer.
-    r.releaseSession=await prepareSession(r.partition);
+  function allowed(event) {
+    const window = getWindow();
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return false;
+    if (!strictSender) return true;
+    try { return new URL(event.senderFrame.url).origin === origin; } catch { return false; }
+  }
+  function lookup(scope) {
+    const record = records.get(scopeKey(scope));
+    if (!record) throw Error('stale_runtime');
+    return record;
+  }
+  const project = r => {
+    const state = r.tabs.status();
+    return { ...state, available: state.available && r.bridge.isSessionActive() };
+  };
+  const accessState = r => ({ ...access?.read(r.scope.projectId), session: r.override ?? null, effective: effective(r) });
+  const effective = r => r.override ?? access?.enabled(r.scope.projectId) ?? false;
+
+  function focus(scope) {
+    const next = scope == null ? null : lookup(scope).key;
+    if (next === focused) return { ok: true };
+    const previous = focused;
+    focused = next;
+    records.get(previous)?.tabs.setOccluded(true);
+    records.get(next)?.tabs.setOccluded(true);
+    onFocus(next !== null);
+    return { ok: true };
+  }
+
+  async function allocate(scope, isolated) {
+    const key = scopeKey(scope);
+    if (retired.has(key)) throw Error('stale_runtime');
+    if (records.has(key)) return connection(records.get(key));
+    const r = { key, scope: Object.freeze({ ...scope }), override: null };
+    const acquireProfile = async (id, options) => {
+      if (isolated && id !== undefined && id !== 'incognito') throw Object.assign(Error(), { code: 'profile_not_allowed' });
+      const lease = profiles?.acquire(id ?? (isolated ? 'incognito' : undefined), options)
+        ?? { id: 'temporary', partition: `pi-gui-runtime-${randomUUID()}`, release() {} };
+      let sessionLease = sessions.get(lease.partition);
+      if (!sessionLease) {
+        sessionLease = { count: 0, ready: Promise.resolve().then(() => prepareSession(lease.partition)) };
+        sessions.set(lease.partition, sessionLease);
+      }
+      function keep(profileLease) {
+        sessionLease.count++;
+        let released = false;
+        return { ...profileLease, release() {
+          if (released) return;
+          released = true;
+          profileLease.release();
+          if (--sessionLease.count === 0) {
+            sessions.delete(profileLease.partition);
+            void sessionLease.ready.then(dispose => dispose?.(), () => {});
+          }
+        }, fork() {
+          if (released) throw Error('stale_runtime');
+          const next = profiles?.acquire(profileLease.id, {reusePartition:profileLease.partition})
+            ?? { id:profileLease.id,partition:profileLease.partition,release() {} };
+          return keep(next);
+        } };
+      }
+      const selected = keep(lease);
+      try { await sessionLease.ready; }
+      catch { selected.release(); throw Error('browser_unavailable'); }
+      return selected;
+    };
+    r.tabs = createRuntimeBrowserTabs({ acquireProfile,
+      listProfiles: isolated ? () => ({defaultProfileId:'incognito',profiles:[{id:'incognito',name:'Incognito',temporary:true}]})
+        : () => profiles?.list(),
+      visible: () => focused === key,
+      createController: options => createController({ origin, getWindow, ipcMain, runtime: true, boundary, ...options }),
+      createAgent: options => createAgent({ origin, runtime: true, boundary, ...options }),
+      authorize: (...args) => !isolated && focused === key && r.tabs.getTab()?.id === args[0] ? authorize?.(r.scope, ...args) : null,
+      onState: (state, tabs, notice) => {
+        if (notice) return send('notice', { scope: r.scope, state: notice });
+        if (!r.bridge) return;
+        send('state', { scope: r.scope, state });
+        send('tabs', { scope: r.scope, state: tabs });
+        send('agent-state', { scope: r.scope, state: project(r) });
+      },
+    });
+    r.bridge = createBridge({ agent: r.tabs, runtime: true, onAvailability: () => {
+      if (r.bridge.isSessionActive()) r.tabs.setEnabled(effective(r));
+      send('agent-state', { scope: r.scope, state: project(r) });
+    } });
     try {
-    r.controller=createController({origin,getWindow,ipcMain,partition:r.partition,isVisible:()=>focused===key,
-      send:(channel,state)=>send(channel==='pi-gui:browser-notice'?'pi-gui:runtime-browser-notice':'pi-gui:runtime-browser-state',{scope:owner,state})});
-    r.agent=createAgent({browser:r.controller,origin,onState:()=>{if(r.bridge)send('pi-gui:runtime-browser-agent-state',{scope:owner,state:project(r)});}});
-    const executor={status:()=>r.agent.status(),invalidate:(...args)=>r.agent.invalidate(...args),setEnabled:v=>r.agent.setEnabled(v),
-      async execute(request,options){
-        if(request.action==='open'&&r.agent.status().enabled&&focused===key)send('pi-gui:runtime-browser-open',{scope:owner});
-        return r.agent.execute(request,options);
-      }};
-    r.bridge=createBridge({agent:executor,onAvailability:()=>send('pi-gui:runtime-browser-agent-state',{scope:owner,state:project(r)})});
-    records.set(key,r);
-    await r.bridge.start();
-    }catch{safeLog('runtime.browser_failed',{operation:'allocate',code:'browser_unavailable'});records.delete(key);r.agent?.dispose();r.controller?.destroy();r.releaseSession?.();throw Error('browser_unavailable');}
-    return {ok:true,connection:r.bridge.connection(),extensionPath};
+      await r.bridge.start();
+      r.releaseEndpoint = boundary?.reserve(r.bridge.connection().url);
+      if (disposed) throw Error('browser_unavailable');
+      records.set(key, r);
+      return connection(r);
+    } catch {
+      await r.bridge.stop().catch(() => {});
+      await r.tabs.dispose();
+      r.releaseEndpoint?.();
+      warn('allocate', 'browser_unavailable');
+      throw Error('browser_unavailable');
+    }
   }
-  async function disposeScope(scope){
-    try{const r=lookup(scope);await r.bridge.stop();r.agent.dispose();r.controller.destroy();r.releaseSession?.();records.delete(r.key);retired.add(r.key);
-      if(focused===r.key){focused=null;onFocus(false);}return {ok:true};}
-    catch(error){safeLog('runtime.browser_failed',{operation:'dispose',code:'cleanup_failed'});throw error;}
+  const connection = r => ({ ok: true, connection: r.bridge.connection(), extensionPath });
+
+  async function disposeScope(scope) {
+    const r = lookup(scope);
+    records.delete(r.key);
+    retired.add(r.key);
+    if (focused === r.key) {
+      focused = null;
+      onFocus(false);
+    }
+    try { await r.bridge.stop(); }
+    finally { await r.tabs.dispose(); r.releaseEndpoint?.(); }
+    return { ok: true };
   }
-  function invalidateScope(r,body){
-    const connection=r.bridge.connection();
-    return new Promise((resolve,reject)=>{
-      const req=http.request(new URL('/invalidate',connection.url),{method:'POST',headers:{'Content-Type':'application/json','X-Pi-Browser-Token':connection.token}},res=>{
-        let text='';res.on('data',c=>{text+=c;if(text.length>4096)req.destroy();});res.on('end',()=>{try{const result=JSON.parse(text);result.ok?resolve({ok:true}):reject(Error('browser_unavailable'));}catch{reject(Error('browser_unavailable'));}});
-      });req.on('error',()=>reject(Error('browser_unavailable')));req.setTimeout(3000,()=>req.destroy());req.end(JSON.stringify({requestId:randomUUID(),disable:body.disable===true,revoke:body.revoke===true}));
+  function inLane(key, run) {
+    const task = (lanes.get(key) || Promise.resolve()).then(run);
+    const settled = task.catch(() => {});
+    lanes.set(key, settled);
+    void settled.then(() => { if (lanes.get(key) === settled) lanes.delete(key); });
+    return task;
+  }
+  const reply = (res, status, data) => {
+    if (!res.destroyed && !res.writableEnded) {
+      res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify(data));
+    }
+  };
+  async function route(req, res) {
+    if (req.method !== 'POST' || req.url !== '/action' || req.headers.origin
+      || !equal(req.headers['x-pi-runtime-browser-token'], token)) return reply(res, 403, { ok:false, code:'unauthorized' });
+    let body;
+    try {
+      let bytes = 0;
+      const chunks = [];
+      for await (const chunk of req) {
+        bytes += chunk.length;
+        if (bytes > 16384) throw Error('invalid_request');
+        chunks.push(chunk);
+      }
+      body = JSON.parse(Buffer.concat(chunks));
+    } catch { return reply(res, 400, { ok:false, code:'invalid_request' }); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)
+      || Object.keys(body).some(k => !['action','scope','requestId','isolated'].includes(k))
+      || !['allocate','focus','dispose'].includes(body.action)) return reply(res, 400, { ok:false, code:'invalid_request' });
+    try {
+      if (disposed) throw Error('browser_unavailable');
+      if (body.action === 'focus') return reply(res, 200, focus(body.scope));
+      const result = await inLane(scopeKey(body.scope), () => body.action === 'allocate'
+        ? allocate(body.scope, body.isolated === true) : disposeScope(body.scope));
+      return reply(res, 200, result);
+    } catch (err) {
+      return reply(res, 409, { ok: false, code: ['invalid_scope','stale_runtime'].includes(err.message) ? err.message : 'browser_unavailable' });
+    }
+  }
+
+  async function browserAction(action, r, body) {
+    const tabs = r.tabs;
+    const current = tabs.getTab(body?.tabId);
+    if (action === 'status') return { ok: true, ...project(r), ...tabs.snapshot(), access: accessState(r),
+      opened: Boolean(current?.controller.getWebContents?.()), browserState: tabs.viewState() };
+    if (action === 'access') return { ok: true, ...accessState(r) };
+    if (action === 'enable' || action === 'set-access') {
+      const level = action === 'enable' ? 'session' : body.level;
+      if (body.enabled !== true && body.enabled !== false && (action === 'enable' || body.enabled !== null)) return { ok: false, code: 'invalid_request' };
+      if (level === 'session') {
+        if (body.enabled && !project(r).available) return { ok:false, code:'cdp_unavailable' };
+        r.override = body.enabled;
+        tabs.setEnabled(effective(r));
+        if (action === 'enable' && body.enabled === true && current?.control === 'user') tabs.setControl(current.id, 'idle');
+      } else {
+        const saved = access?.save(level, r.scope.projectId, body.enabled);
+        if (!saved?.ok) return saved || { ok: false, code: 'settings_unavailable' };
+        // Persisted denies revoke any existing per-session grants in the affected
+        // scope. A future temporary grant is a new user-controlled decision.
+        for (const target of records.values()) {
+          if (level !== 'global' && r.scope.projectId !== target.scope.projectId) continue;
+          if (body.enabled === false) target.override = null;
+          target.tabs.setEnabled(effective(target));
+        }
+      }
+      return { ok: true, ...project(r), access: accessState(r) };
+    }
+    if (action === 'recording-frame') {
+      const frame = Number.isInteger(body.index) && current?.agent.recordingFrame?.(body.index);
+      return frame ? { ok: true, tabId: current.id, mimeType: 'image/jpeg', ...frame } : { ok: false, code: 'frame_not_found' };
+    }
+    if (action === 'capture') {
+      const wc = current?.controller.getWebContents?.();
+      if (!wc || wc.isDestroyed?.()) return { ok: false, code: 'tab_not_found' };
+      const generation = current.controller.getDocumentGeneration?.();
+      const png = (await wc.capturePage(undefined, {stayHidden:true,stayAwake:true})).toPNG();
+      if (tabs.getTab(current.id) !== current || generation !== current.controller.getDocumentGeneration?.()) return { ok: false, code: 'stale_browser_generation' };
+      if (!png.length || png.length > 4 * 1024 * 1024) return { ok: false, code: 'screenshot_too_large' };
+      return { ok: true, tabId: current.id, mimeType: 'image/png', data: png.toString('base64') };
+    }
+    if (action === 'control') {
+      if (body.control !== 'user' && body.control !== 'idle') return { ok: false, code: 'invalid_request' };
+      return tabs.setControl(body.tabId, body.control);
+    }
+    if (action === 'create-tab') return tabs.create({ profileId: body.profileId, activate: body.activate !== false });
+    if (action === 'select-tab') return tabs.select(body.tabId);
+    if (action === 'close-tab') return tabs.close(body.tabId);
+    if (action === 'open') return current ? current.controller.open() : tabs.create();
+    if (action === 'navigate') return current ? current.controller.navigate(body.url) : { ok: false, code: 'tab_not_found' };
+    if (action === 'command') {
+      if (body.command === 'close') return current ? tabs.close(current.id) : { ok: true };
+      if (!['back','forward','reload','stop'].includes(body.command)) return { ok: false, code: 'invalid_request' };
+      return current ? current.controller.command(body.command) : { ok: false, code: 'tab_not_found' };
+    }
+    if (action === 'bounds') tabs.setBounds(body.rect);
+    if (action === 'occluded') tabs.setOccluded(body.occluded === true);
+    return { ok: true };
+  }
+  const focusedOnly = new Set(['open','navigate','command','bounds','occluded','create-tab','select-tab','close-tab','control']);
+  for (const action of ['status','enable','open','navigate','command','bounds','occluded','access','set-access','create-tab','select-tab','close-tab','control','capture','recording-frame']) {
+    ipcMain.handle(`pi-gui:runtime-browser-${action}`, async (event, body) => {
+      if (!allowed(event)) return { ok: false, code: 'desktop_required' };
+      if (disposed) return { ok: false, code: 'stale_runtime' };
+      try {
+        const r = lookup(body?.scope);
+        if (focusedOnly.has(action) && r.key !== focused) return { ok: false, code: 'not_focused' };
+        return await browserAction(action, r, body);
+      } catch {
+        warn(action, 'ipc_failed');
+        return { ok: false, code: 'stale_runtime' };
+      }
     });
   }
-  const reply=(res,status,value)=>{if(!res.writableEnded&&!res.destroyed){res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(value));}};
-  async function route(req,res){
-    if(req.method!=='POST'||req.url!=='/action'||req.headers.origin||!same(req.headers['x-pi-runtime-browser-token'],token))return reply(res,403,{ok:false,code:'unauthorized'});
-    let body;try{let bytes=0,chunks=[];for await(const chunk of req){bytes+=chunk.length;if(bytes>16384)throw Error('invalid_request');chunks.push(chunk);}body=JSON.parse(Buffer.concat(chunks).toString('utf8'));}catch{return reply(res,400,{ok:false,code:'invalid_request'});}
-    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).some(k=>!['action','scope','disable','revoke','requestId'].includes(k))||!['allocate','invalidate','focus','dispose'].includes(body.action))return reply(res,400,{ok:false,code:'invalid_request'});
-    const task=chain.catch(()=>{}).then(async()=>{
-      if(disposed)throw Error('browser_unavailable');
-      if(body.action==='allocate')return allocate(body.scope);
-      if(body.action==='focus')return focus(body.scope);
-      if(body.action==='dispose')return disposeScope(body.scope);
-      const r=lookup(body.scope);return invalidateScope(r,body);
-    });chain=task.catch(()=>{});
-    try{return reply(res,200,await task);}catch(e){return reply(res,409,{ok:false,code:['invalid_scope','stale_runtime'].includes(e.message)?e.message:'browser_unavailable'});}
-  }
-  function handler(action,needsFocus=false){return async(event,body)=>{
-    if(!allowed(event))return {ok:false,code:'desktop_required'};
-    if(disposed)return {ok:false,code:'stale_runtime'};
-    try{const r=lookup(body?.scope);if(needsFocus&&r.key!==focused)return {ok:false,code:'not_focused'};
-      if(action==='status')return {ok:true,...project(r),opened:Boolean(r.controller.getWebContents?.()),browserState:r.controller.getState?.()};
-      if(action==='enable'){if(typeof body.enabled!=='boolean')throw Error('invalid_request');if(body.enabled&&!project(r).available)return {ok:false,code:'cdp_unavailable'};return {ok:true,...await r.agent.setEnabled(body.enabled)};}
-      if(action==='open')return r.controller.open();
-      if(action==='navigate')return r.controller.navigate(body.url);
-      if(action==='command'){if(!['back','forward','reload','stop','close'].includes(body.command))throw Error('invalid_request');if(body.command==='close'){r.controller.destroy();return {ok:true};}return r.controller.command(body.command);}
-      if(action==='bounds'){r.controller.setBounds(body.rect);return {ok:true};}
-      if(action==='occluded'){r.controller.setOccluded(body.occluded===true);return {ok:true};}
-    }catch{safeLog('runtime.browser_failed',{operation:action,code:'ipc_failed'});return {ok:false,code:'stale_runtime'};}
-  };}
-  for(const action of ['status','enable','open','navigate','command','bounds','occluded'])ipcMain.handle(`pi-gui:runtime-browser-${action}`,handler(action,!['status','enable'].includes(action)));
+  const profileActions = new Set(['list','create','rename','selectDefault','clear','remove']);
+  ipcMain.handle('pi-gui:runtime-browser-profile', async (event, body) => {
+    if (!allowed(event) || disposed) return { ok: false, code: 'desktop_required' };
+    if (!profiles || !profileActions.has(body?.action)) return { ok: false, code: 'invalid_request' };
+    try {
+      const { action, id, name, temporary } = body;
+      const value = action === 'list' ? profiles.list() : action === 'create' ? profiles.create(name, { temporary })
+        : action === 'rename' ? profiles.rename(id, name) : await profiles[action](id);
+      return { ok: true, value };
+    } catch (err) { return { ok: false, code: err.code || 'profile_unavailable' }; }
+  });
+
   return {
-    async start(){if(server)return;server=http.createServer((req,res)=>{route(req,res).catch(()=>reply(res,500,{ok:false,code:'browser_unavailable'}));});server.requestTimeout=5000;server.headersTimeout=5000;server.maxConnections=16;await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});url=`http://127.0.0.1:${server.address().port}`;},
-    environment:()=>({PI_GUI_RUNTIME_BROWSER_URL:url,PI_GUI_RUNTIME_BROWSER_TOKEN:token}),
-    isLegacyVisible:()=>focused===null&&!disposed,
-    async prepareUpdate(){await chain;await Promise.all([...records.values()].map(r=>r.bridge.invalidate(true)));},
-    stop(){if(stopPromise)return stopPromise;disposed=true;stopPromise=(async()=>{await chain.catch(()=>{});const results=await Promise.allSettled([...records.values()].map(r=>disposeScope(r.scope)));if(server){server.closeAllConnections();await new Promise(resolve=>server.close(resolve));server=null;}url='';if(results.some(r=>r.status==='rejected'))throw Error('browser_cleanup_failed');})();return stopPromise;},
-    syncBounds(){for(const r of records.values())r.controller.syncBounds();},
-    // Main-process fixture inspection only; never exported by preload.
+    async start() {
+      if (server) return;
+      server = http.createServer((req, res) => { route(req, res).catch(() => reply(res, 500, { ok: false, code: 'browser_unavailable' })); });
+      server.requestTimeout = 5000;
+      server.headersTimeout = 5000;
+      await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+      url = `http://127.0.0.1:${server.address().port}`;
+      releaseGateway = boundary?.reserve(url);
+    },
+    environment: () => ({ PI_GUI_RUNTIME_BROWSER_URL: url, PI_GUI_RUNTIME_BROWSER_TOKEN: token }),
+    isLegacyVisible: () => focused === null && !disposed,
+    async prepareUpdate() { await Promise.all([...records.values()].map(r => r.bridge.invalidate(true))); },
+    stop() {
+      if (stopPromise) return stopPromise;
+      disposed = true;
+      stopPromise = (async () => {
+        await Promise.all(lanes.values());
+        const results = await Promise.allSettled([...records.values()].map(r => disposeScope(r.scope)));
+        if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); server = null; }
+        releaseGateway?.();
+        url = '';
+        if (results.some(r => r.status === 'rejected')) throw Error('browser_cleanup_failed');
+      })();
+      return stopPromise;
+    },
+    syncBounds() { records.get(focused)?.tabs.syncBounds(); },
+    partitions: () => [...sessions.keys()],
+    statuses: () => [...records.values()].map(r => r.tabs.status()),
     records,
   };
 }
-module.exports={createRuntimeBrowserHost,scopeKey};
+
+module.exports = { createRuntimeBrowserHost, scopeKey };

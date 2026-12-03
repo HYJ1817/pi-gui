@@ -142,6 +142,17 @@ function isAllowedBrowserUrl(rawUrl, { origin } = {}) {
   return false;
 }
 
+/** Runtime pages may use HTTP and HTTPS. Internal service ports are guarded
+ * independently in the browser partition, including all network subrequests. */
+function isRuntimeBrowserUrl(rawUrl, origin, boundary) {
+  if (typeof rawUrl !== 'string' || !rawUrl || rawUrl.length > 8192 || /[\s\x00-\x1f\x7f]/.test(rawUrl)) return false;
+  try {
+    const url = new URL(rawUrl);
+    return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password
+      && !isSelfEndpoint(url, origin) && !boundary?.blocked(rawUrl);
+  } catch { return false; }
+}
+
 /** 把渲染进程量出来的矩形收敛到窗口客户区里。
  *
  * WebContentsView 的几何来自 renderer 的 getBoundingClientRect()，
@@ -175,5 +186,6 @@ module.exports = {
   isSelfEndpoint,
   normalizeAddressInput,
   isAllowedBrowserUrl,
+  isRuntimeBrowserUrl,
   clampBounds,
 };

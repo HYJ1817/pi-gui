@@ -149,9 +149,14 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     ui.agent.hidden = !hasAgent;
     ui.agentStatus.hidden = !hasAgent;
     ui.agent.disabled = agentRequest || (!agentState.available && !agentState.enabled);
-    ui.agent.setAttribute('aria-pressed', String(agentState.enabled === true));
+    const userControl = agentState.runtime && agentState.control === 'user';
+    ui.agent.setAttribute('aria-pressed', String(agentState.enabled === true && !userControl));
+    ui.agent.title = userControl && agentState.enabled ? '交还 Agent 控制'
+      : agentState.control === 'agent' ? '接管此标签页' : 'Agent 控制';
+    ui.agent.setAttribute('aria-label', ui.agent.title);
     ui.agentStatus.textContent = agentState.enabled
-      ? agentState.busy ? 'Agent 正在操作浏览器' : 'Agent 控制中 · 仅 localhost'
+      ? agentState.busy ? 'Agent 正在操作浏览器' : userControl ? '你正在控制此标签页'
+        : agentState.runtime ? 'Agent 可操作浏览器' : 'Agent 控制中 · 仅 localhost'
       : agentState.available ? 'Agent 控制已关闭' : 'Agent 控制不可用';
     ui.back.disabled = !state.canGoBack;
     ui.forward.disabled = !state.canGoForward;
@@ -189,7 +194,9 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
         agentRequest = true;
         render();
         try {
-          await bridge.setAgentControl(!agentState.enabled);
+          if (agentState.enabled && agentState.control === 'user' && bridge.returnAgentControl) await bridge.returnAgentControl();
+          else if (agentState.control === 'agent' && bridge.takeAgentControl) await bridge.takeAgentControl();
+          else await bridge.setAgentControl(!agentState.enabled);
           if (disposed) return;
           const revision = agentRevision;
           const next = await bridge.agentStatus();

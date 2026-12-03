@@ -3,11 +3,16 @@
  * an in-flight protocol command cannot be undone; releasing early would race it. */
 'use strict';
 const {allowedAgentUrl,safeUrl,validateRequest,KEYS} = require('./browser-agent-policy.cjs');
+const { isRuntimeBrowserUrl } = require('./browser-policy.cjs');
+const { createRuntimeBrowserActions } = require('./browser-agent-actions.cjs');
+const { validRuntimeAction } = require('./browser-tool-contract.cjs');
+let nextRuntimeRef = 0;
 const MAX_IMAGE = 4 * 1024 * 1024;
 const FILL = `function(text) {
   if (!this.isConnected || this.disabled || this.readOnly) return false;
   const tag = this.tagName;
   if (tag === 'INPUT' && ['password','file','hidden'].includes(this.type)) return false;
+  if ((this.autocomplete || '').toLowerCase().split(/ +/).some(h => h.includes('password') || h === 'one-time-code' || h.startsWith('cc-'))) return false;
   if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !this.isContentEditable) return false;
   this.focus();
   if (this.isContentEditable) this.textContent = text;
@@ -21,13 +26,20 @@ const FILL = `function(text) {
 }`;
 const fault = code => Object.assign(new Error(code), {code});
 const cut = (v,n=1000) => String(v ?? '').slice(0,n);
-function createBrowserAgent({browser,origin,onState=()=>{}}) {
+function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundary,authorize}) {
+  const allowed = url => runtime ? isRuntimeBrowserUrl(url, origin, boundary) : allowedAgentUrl(url, origin);
+  const frameTargets = new Map();
+
+  let clip = null;
+  let lastClip = null;
+  let pageDialog = null;
+  const dialogWaiters = new Set();
   let enabled=false, disposed=false, unavailable=false, attachedWc=null, queue=Promise.resolve(), pending=0, epoch=0, document=0, nextRef=0;
   let busy=false, refs=new Map(), consoleRecords=[], networkRecords=new Map();
   let mainFrameId=null; const executionContexts=new Map(); const remoteFrames=new Set();
   function status() {
     const s=browser.getState(); const wc=browser.getWebContents();
-    return {available:!disposed && !unavailable,enabled,open:s.open===true,attached:Boolean(attachedWc && attachedWc.debugger.isAttached()),generation:browser.getGeneration(),urlOrigin:safeUrl(s.url).split('/').slice(0,3).join('/'),loading:s.loading===true,busy,runtimeObserved:null};
+    return {available:!disposed && !unavailable,enabled,open:s.open===true,attached:Boolean(attachedWc && attachedWc.debugger.isAttached()),generation:browser.getGeneration(),urlOrigin:safeUrl(s.url).split('/').slice(0,3).join('/'),loading:s.loading===true,busy,runtimeObserved:null,...(runtime ? {dialog:pageDialog} : {})};
   }
   const emit=()=>{try{onState(status());}catch{}};
   async function bounded(work){
@@ -38,6 +50,10 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
   }
   function clearDocument(){document++;refs.clear();}
   function detach(){
+    frameTargets.clear();
+
+    clip = null;
+    pageDialog = null;
     const wc=attachedWc; attachedWc=null;
     if(wc){wc.debugger.removeListener('message',message);wc.debugger.removeListener('detach',lost);try{if(wc.debugger.isAttached())wc.debugger.detach();}catch{}}
   }
@@ -46,37 +62,78 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
     if(old){old.debugger.removeListener('message',message);old.debugger.removeListener('detach',lost);}
     unavailable=true;epoch++;clearDocument();executionContexts.clear();remoteFrames.clear();emit();
   }
-  function message(_event,method,p) {
-    if(method==='Runtime.executionContextCreated'){
-      const c=p.context||{};executionContexts.set(c.id,{frameId:c.auxData?.frameId,default:c.auxData?.isDefault===true,local:allowedAgentUrl(c.origin,origin)});return;
+  function message(_event,method,p,sessionId) {
+    if (runtime && method === 'Target.attachedToTarget') {
+      const id = p.sessionId;
+      const wc = attachedWc;
+      if (p.targetInfo?.type !== 'iframe' || !wc) return;
+      frameTargets.set(id, { frameId: p.targetInfo.targetId, parent: sessionId });
+      for (const [command, options] of [
+        ['Page.enable', {}], ['Runtime.enable', {}], ['Accessibility.enable', {}],
+        ['Target.setAutoAttach', { autoAttach: true, flatten: true, waitForDebuggerOnStart: false }],
+      ]) void wc.debugger.sendCommand(command, options, id).catch(() => {});
+      return;
     }
-    if(method==='Runtime.executionContextDestroyed'){executionContexts.delete(p.executionContextId);return;}
+    if (runtime && method === 'Target.detachedFromTarget') {
+      frameTargets.delete(p.sessionId);
+      clearDocument();
+      return;
+    }
+    if (runtime && method === 'Page.javascriptDialogOpening') {
+      pageDialog = { type: cut(p.type, 20), message: cut(p.message, 500) };
+      for (const waiting of dialogWaiters) waiting({});
+      emit();
+      return;
+    }
+    if (runtime && method === 'Page.javascriptDialogClosed') { pageDialog = null; emit(); return; }
+    if (runtime && method === 'Page.screencastFrame') {
+      const wc = attachedWc;
+      if (wc) void wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
+      const timestamp = Date.now();
+      if (clip && timestamp - clip.last >= 250 && typeof p.data === 'string' && p.data.length < 262144) {
+        clip.frames.push({ offsetMs: timestamp - clip.started, data: p.data });
+        if (clip.frames.length > 120) {
+          clip.frames.shift();
+          clip.truncated = true;
+        }
+        clip.last = timestamp;
+      }
+      return;
+    }
+    if(method==='Runtime.executionContextCreated'){
+      const c=p.context||{};executionContexts.set(runtime ? (sessionId || '') + ':' + c.id : c.id,{frameId:c.auxData?.frameId,default:c.auxData?.isDefault===true,local:allowed(c.origin)});return;
+    }
+    if(method==='Runtime.executionContextDestroyed'){executionContexts.delete(runtime ? (sessionId || '') + ':' + p.executionContextId : p.executionContextId);return;}
     if(method==='Runtime.executionContextsCleared'){executionContexts.clear();return;}
-    if(method==='Page.frameDetached'){remoteFrames.delete(p.frameId);return;}
+    if(method==='Page.frameDetached'){remoteFrames.delete(p.frameId);if(runtime)clearDocument();return;}
     if(method==='Page.frameNavigated'){
       const f=p.frame||{};
-      if(!f.parentId){mainFrameId=f.id;remoteFrames.clear();clearDocument();}
-      else if(!allowedAgentUrl(f.url,origin)&&!['about:blank','about:srcdoc'].includes(f.url))remoteFrames.add(f.id);
+      if (runtime) {
+        if (!f.parentId && !sessionId) mainFrameId = f.id;
+
+        clearDocument();
+      } else if(!f.parentId){mainFrameId=f.id;remoteFrames.clear();clearDocument();}
+      else if(!allowed(f.url)&&!['about:blank','about:srcdoc'].includes(f.url))remoteFrames.add(f.id);
       else remoteFrames.delete(f.id);
       return;
     }
     // Chromium events can arrive after manual remote navigation. Do not collect there.
-    const currentLocal=allowedAgentUrl(browser.getWebContents()?.getURL?.(),origin);
-    const pendingLocalRequest=method==='Network.requestWillBeSent' && browser.getState().loading && allowedAgentUrl(browser.getState().url,origin) && allowedAgentUrl(p.request?.url,origin);
+    const currentLocal=allowed(browser.getWebContents()?.getURL?.());
+    const pendingLocalRequest=method==='Network.requestWillBeSent' && browser.getState().loading && allowed(browser.getState().url) && allowed(p.request?.url);
     if(!enabled || (!currentLocal && !pendingLocalRequest)) return;
     if(remoteFrames.size)return;
     if(method==='Runtime.consoleAPICalled') {
-      const c=executionContexts.get(p.executionContextId);
-      if(!c || !c.default || !c.local || c.frameId!==mainFrameId)return;
+      const c=executionContexts.get(runtime ? (sessionId || '') + ':' + p.executionContextId : p.executionContextId);
+      if(!c || !c.default || !c.local || (!runtime && c.frameId!==mainFrameId))return;
       const text=(p.args||[]).map(a=>typeof a.value==='string'||typeof a.value==='number'||typeof a.value==='boolean'?String(a.value):cut(a.description,200)).join(' ');
       consoleRecords.push({level:cut(p.type,30),text:cut(text),source:'console'});
     } else if(method==='Log.entryAdded') {
       // Log domain lacks execution-context provenance. Only local source URLs
       // are usable; unknown/remote sources are omitted conservatively.
-      if(!allowedAgentUrl(p.entry?.url,origin))return;
+      if(!allowed(p.entry?.url))return;
       consoleRecords.push({level:cut(p.entry?.level,30),text:cut(p.entry?.text),source:cut(p.entry?.source,30),...(Number.isInteger(p.entry?.lineNumber)?{line:p.entry.lineNumber}: {})});
     } else if(method==='Network.requestWillBeSent') {
-      if(p.frameId && p.frameId!==mainFrameId)return;
+      if(!runtime && p.frameId && p.frameId!==mainFrameId)return;
       const r=p.request||{};
       networkRecords.set(p.requestId,{method:/^[A-Z]{1,16}$/.test(r.method)?r.method:'OTHER',url:cut(safeUrl(r.url),2048),status:null,resourceType:cut(p.type,30),failed:false});
       if(networkRecords.size>100)networkRecords.delete(networkRecords.keys().next().value);
@@ -90,11 +147,18 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
   const unsubscribe=browser.subscribeLifecycle(({type})=>{
     if(type==='document')clearDocument();
     if(type==='manual'){invalidate();}
-    if(type==='created'){clearDocument();consoleRecords=[];networkRecords.clear();executionContexts.clear();remoteFrames.clear();mainFrameId=null;unavailable=false;}
-    if(type==='closed'||type==='unavailable'){enabled=false;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();detach();unavailable=type==='unavailable';}
+    if(type==='created'){clearDocument();lastClip=null;consoleRecords=[];networkRecords.clear();executionContexts.clear();remoteFrames.clear();mainFrameId=null;unavailable=false;}
+    if(type==='closed'||type==='unavailable'){lastClip=null;enabled=false;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();detach();unavailable=type==='unavailable';}
     emit();
   });
-  function invalidate(){epoch++;clearDocument();consoleRecords=[];networkRecords.clear();emit();}
+  function invalidate(){
+    epoch++;clearDocument();consoleRecords=[];networkRecords.clear();
+    if (runtime && attachedWc && clip) {
+      clip = null;
+      void attachedWc.debugger.sendCommand('Page.stopScreencast').catch(() => {});
+    }
+    emit();
+  }
   function setEnabled(value){
     const next=value===true && !disposed;
     if(enabled===next && !unavailable)return status();
@@ -111,11 +175,25 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
       if(epoch!==captured.epoch || browser.getGeneration()!==captured.generation)throw fault('stale_browser_generation');
       if(!enabled)throw fault('agent_control_disabled');
       if(local && !browser.getState().open)throw fault('browser_closed');
-      if(local && !allowedAgentUrl(getUrl(),origin))throw fault('remote_origin_not_allowed');
-      if(local && browser.getState().loading && !allowedAgentUrl(browser.getState().url,origin))throw fault('remote_origin_not_allowed');
+      if(local && !allowed(getUrl()))throw fault('remote_origin_not_allowed');
+      if(local && browser.getState().loading && !allowed(browser.getState().url))throw fault('remote_origin_not_allowed');
       if(wc && (wc!==browser.getWebContents() || wc.isDestroyed?.()))throw fault('stale_browser_generation');
     }
-    async function cdp(method,params={}){check();const out=await bounded(wc.debugger.sendCommand(method,params));check();return out;}
+    async function frameCdp(sessionId, method, params = {}) {
+      check();
+      if (runtime && pageDialog && method.startsWith('Input.')) throw fault('dialog_pending');
+      let waiter;
+      const work = sessionId ? wc.debugger.sendCommand(method, params, sessionId) : wc.debugger.sendCommand(method, params);
+      try {
+        const result = runtime && method.startsWith('Input.')
+          ? Promise.race([work, new Promise(resolve => { waiter = resolve; dialogWaiters.add(waiter); })])
+          : work;
+        const out = await bounded(result);
+        check();
+        return out;
+      } finally { if (waiter) dialogWaiters.delete(waiter); }
+    }
+    const cdp = (method, params) => frameCdp(undefined, method, params);
     async function ensureAttached({beforeNavigation=false}={}){
       wc=browser.getWebContents();if(!wc||wc.isDestroyed?.())throw fault('browser_unavailable');
       if(unavailable)throw fault('browser_unavailable');
@@ -127,6 +205,10 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
           check(!beforeNavigation);await bounded(wc.debugger.sendCommand(domain+'.enable'));check(!beforeNavigation);
         }
         check(!beforeNavigation);await bounded(wc.debugger.sendCommand('Page.setInterceptFileChooserDialog',{enabled:true}));check(!beforeNavigation);
+        if (runtime) {
+          await bounded(wc.debugger.sendCommand('Target.setAutoAttach', {autoAttach:true, flatten:true, waitForDebuggerOnStart:false}));
+          check(!beforeNavigation);
+        }
       }catch(e){detach();if(e.code)throw e;throw fault('cdp_attach_failed');}
       emit();
     }
@@ -141,11 +223,12 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
     }
     function page(){const s=browser.getState();return {url:safeUrl(getUrl()),title:cut(s.title,300),loading:s.loading===true,generation:browser.getGeneration()};}
     if(request.action==='status')return {ok:true,...status()};
+    if (runtime && captured.documentGeneration !== browser.getDocumentGeneration?.()) throw fault('stale_browser_generation');
     check(request.action!=='open');
     busy=true;emit();
     try {
       if(request.action==='open'){
-        if(!allowedAgentUrl(args.url,origin))throw fault('remote_origin_not_allowed');
+        if(!allowed(args.url))throw fault('remote_origin_not_allowed');
         check(false);const before=browser.getGeneration();const opened=browser.open();if(!opened.ok)throw fault('browser_unavailable');
         // Opening is the sole permitted creation transition for this request.
         if(browser.getGeneration()!==before)captured.generation=browser.getGeneration();
@@ -156,6 +239,19 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
       }
       await ensureAttached();
       browser.setAgentControlled?.(true);
+      if (runtime && pageDialog && request.action === 'act' && args.operation.name === 'dialog') {
+        const dialogDocument = document;
+        if (args.operation.accept && pageDialog.type !== 'alert') {
+          const permission = await authorize?.('submit', {origin:new URL(getUrl()).origin}, signal);
+          check();
+          if (!permission) throw fault('user_confirmation_required');
+          if (dialogDocument !== document || !pageDialog) throw fault('stale_browser_generation');
+        }
+        await cdp('Page.handleJavaScriptDialog', {accept:args.operation.accept,
+          ...(args.operation.text && args.operation.accept ? {promptText:args.operation.text} : {})});
+        return {ok:true,...page()};
+      }
+      if (runtime && pageDialog && !['console','network'].includes(request.action)) throw fault('dialog_pending');
       const frameTree=await cdp('Page.getFrameTree');
       mainFrameId=frameTree.frameTree?.frame?.id||mainFrameId;
       const visitFrame=(tree)=>{
@@ -163,10 +259,85 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
         const url=tree.frame?.url;
         // about:blank/srcdoc inherit the checked parent origin. Remote frames
         // are rejected before snapshot, screenshot, keyboard or pointer work.
-        if(url && !['about:blank','about:srcdoc'].includes(url) && !allowedAgentUrl(url,origin))throw fault('remote_origin_not_allowed');
+        if(url && !['about:blank','about:srcdoc'].includes(url) && !allowed(url))throw fault('remote_origin_not_allowed');
         for(const child of tree.childFrames||[])visitFrame(child);
       };
-      visitFrame(frameTree.frameTree);
+      if (!runtime) visitFrame(frameTree.frameTree);
+      function getNode(ref) {
+        const node = refs.get(ref);
+        if (!node || node.document !== document || node.generation !== captured.generation) throw fault('stale_element_ref');
+        return node;
+      }
+      function checkNode(node) {
+        check();
+        if (node.document !== undefined && node.document !== document) throw fault('stale_element_ref');
+      }
+      async function withObject(node, run) {
+        checkNode(node);
+        const {object} = await frameCdp(node.sessionId, 'DOM.resolveNode', {backendNodeId:node.backendNodeId});
+        checkNode(node);
+        if (!object?.objectId) throw fault('element_not_interactable');
+        try { return await run(object.objectId); }
+        finally {
+          if (attachedWc === wc && !wc.isDestroyed?.()) {
+            void wc.debugger.sendCommand('Runtime.releaseObject', { objectId: object.objectId }, node.sessionId).catch(() => {});
+          }
+        }
+      }
+      const pointFrom = quad => {
+        if (!Array.isArray(quad) || quad.length !== 8 || !quad.every(Number.isFinite)) throw fault('element_not_interactable');
+        return {x:(quad[0]+quad[2]+quad[4]+quad[6])/4, y:(quad[1]+quad[3]+quad[5]+quad[7])/4};
+      };
+      async function getPoint(node) {
+        checkNode(node);
+        const { backendNodeId } = node;
+        await frameCdp(node.sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId });
+        const {model} = await frameCdp(node.sessionId, 'DOM.getBoxModel', { backendNodeId });
+        const point = pointFrom(model?.content);
+        let sessionId = node.sessionId;
+        while (sessionId) {
+          const frame = frameTargets.get(sessionId);
+          if (!frame) throw fault('stale_element_ref');
+          const owner = await frameCdp(frame.parent,'DOM.getFrameOwner',{frameId:frame.frameId});
+          await frameCdp(frame.parent,'DOM.scrollIntoViewIfNeeded',{backendNodeId:owner.backendNodeId});
+          const rect = await frameCdp(frame.parent,'DOM.getBoxModel',{backendNodeId:owner.backendNodeId});
+          if (!Array.isArray(rect.model?.content)) throw fault('element_not_interactable');
+          point.x += rect.model.content[0];
+          point.y += rect.model.content[1];
+          sessionId = frame.parent;
+        }
+        checkNode(node);
+        return point;
+      }
+      async function record(state) {
+        if (state === 'start') {
+          if (clip) throw fault('recording_active');
+          clip = { id: 'capture-' + Date.now(), frames: [], last: 0, started: Date.now(), truncated: false };
+          try { await cdp('Page.startScreencast', {format:'jpeg',quality:65,maxWidth:960,maxHeight:640,everyNthFrame:2}); }
+          catch (err) { clip = null; throw err; }
+          return {ok:true, recording:true, id:clip.id};
+        }
+        if (!clip) throw fault('recording_not_active');
+        await cdp('Page.stopScreencast');
+        const saved = clip;
+        clip = null;
+        lastClip = saved;
+        return {ok:true, recording:false, id:saved.id, frames:saved.frames.length, truncated:saved.truncated};
+      }
+      const runAction = runtime ? createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObject,
+        authorize: async (...params) => {
+          const before = document;
+          const result = await authorize?.(...params);
+          check();
+          if (before !== document) throw fault('stale_browser_generation');
+          return result;
+        },
+        check, fault, signal, browser, frameId: mainFrameId, allowedUrl: allowed, recording: record }) : null;
+      if (runtime && request.action === 'act') return {...await runAction(args.operation), ...page()};
+      if (runtime && request.action === 'press') {
+        const key = args.key === 'Ctrl+Enter' ? {key:'Enter',modifiers:['Control']} : {key:args.key};
+        return {...await runAction({name:'key',...key}), ...page()};
+      }
       if(['back','forward','reload'].includes(request.action)){
         check();clearDocument();
         if(request.action==='reload') {
@@ -174,25 +345,60 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
         } else {
           const h=await cdp('Page.getNavigationHistory');
           const entry=h.entries?.[h.currentIndex+(request.action==='back'?-1:1)];
-          if(entry){if(!allowedAgentUrl(entry.url,origin))throw fault('remote_origin_not_allowed');await cdp('Page.navigateToHistoryEntry',{entryId:entry.id});}
+          if(entry){if(!allowed(entry.url))throw fault('remote_origin_not_allowed');await cdp('Page.navigateToHistoryEntry',{entryId:entry.id});}
         }
         await waitLoading();return {ok:true,...page()};
       }
       if(request.action==='snapshot'){
-        const doc=document;const {nodes=[]}=await cdp('Accessibility.getFullAXTree');
+        const doc=document;
+        const root = await cdp('Accessibility.getFullAXTree');
+        const sources = [{ nodes: root.nodes || [], frameId: mainFrameId, sessionId: undefined }];
+        if (runtime) {
+          const addInlineFrames = async (tree, sessionId) => {
+            for (const child of tree?.childFrames || []) {
+              if (!allowed(child.frame?.url) && !['about:blank','about:srcdoc'].includes(child.frame?.url)) continue;
+              const result = await frameCdp(sessionId, 'Accessibility.getFullAXTree', {frameId:child.frame.id});
+              sources.push({ nodes: result.nodes || [], frameId: child.frame.id, sessionId });
+              await addInlineFrames(child, sessionId);
+            }
+          };
+          await addInlineFrames(frameTree.frameTree, undefined);
+          for (const [sessionId, {frameId}] of frameTargets) {
+            const remote = await frameCdp(sessionId, 'Page.getFrameTree');
+            if (!allowed(remote.frameTree?.frame?.url)) continue;
+            const result = await frameCdp(sessionId, 'Accessibility.getFullAXTree');
+            sources.push({ nodes: result.nodes || [], frameId, sessionId });
+            await addInlineFrames(remote.frameTree, sessionId);
+          }
+        }
         const metrics=await cdp('Page.getLayoutMetrics');if(doc!==document)throw fault('stale_element_ref');
-        refs.clear();const elements=[];const texts=[];
-        for(const node of nodes.slice(0,5000)){
+        refs.clear();const elements=[];const texts=[];const accessibility=[];
+        for (const source of sources) for (const node of source.nodes.slice(0,5000)){
           if(node.ignored)continue;
           const role=cut(node.role?.value,50),name=cut(node.name?.value,300);
           // AX values are intentionally omitted, including password/input values.
           if(role==='StaticText' && name && texts.join('\n').length<16000)texts.push(name);
+          if (runtime && accessibility.length < 300 && name) accessibility.push({role,name,id:node.nodeId,children:node.childIds?.slice(0,50),frame:source.frameId});
           if(node.backendDOMNodeId && !['StaticText','InlineTextBox','generic','none'].includes(role) && elements.length<300){
-            const ref='e'+(++nextRef);refs.set(ref,{backendNodeId:node.backendDOMNodeId,document,generation:captured.generation});elements.push({ref,role,name});
+            const ref='e'+(runtime ? ++nextRuntimeRef : ++nextRef);refs.set(ref,{backendNodeId:node.backendDOMNodeId,document,generation:captured.generation,sessionId:source.sessionId});
+            elements.push({ref,role,name,...(runtime ? {frame:source.frameId} : {})});
           }
         }
         const v=metrics.cssLayoutViewport||metrics.layoutViewport||{};
-        return {ok:true,...page(),viewport:{width:v.clientWidth||0,height:v.clientHeight||0},text:texts.join('\n').slice(0,16000),elements,count:elements.length};
+        return {ok:true,...page(),viewport:{width:v.clientWidth||0,height:v.clientHeight||0},text:texts.join('\n').slice(0,16000),elements,count:elements.length,...(runtime ? {accessibility,dialog:pageDialog} : {})};
+      }
+      if (runtime && request.action === 'click') {
+        const result = await runAction({name:'mouse',ref:args.ref});
+        await waitLoading();
+        return {...result,ref:args.ref,generation:captured.generation};
+      }
+      if (runtime && request.action === 'fill') {
+        const node = getNode(args.ref);
+        const response = await withObject(node, objectId => frameCdp(node.sessionId, 'Runtime.callFunctionOn', {
+          objectId, functionDeclaration:FILL, arguments:[{value:args.text}], returnByValue:true,
+        }));
+        if (!response.result?.value) throw fault('element_not_interactable');
+        return {ok:true,ref:args.ref,generation:captured.generation};
       }
       if(['click','fill'].includes(request.action)){
         const ref=refs.get(args.ref);if(!ref || ref.document!==document || ref.generation!==captured.generation)throw fault('stale_element_ref');
@@ -234,14 +440,19 @@ function createBrowserAgent({browser,origin,onState=()=>{}}) {
       throw fault('unknown_action');
     }finally{busy=false;emit();}
   }
-  function execute(request,{signal}={}) {
-    const code=validateRequest(request);if(code)return Promise.resolve({ok:false,code});
+  function execute(request,{signal,documentGeneration = browser.getDocumentGeneration?.()}={}) {
+    const code=runtime ? (!validRuntimeAction(request.action,request.args) ? 'invalid_arguments' : null) : validateRequest(request);if(code)return Promise.resolve({ok:false,code});
     if(pending>=64)return Promise.resolve({ok:false,code:'busy'});
-    const captured={epoch,generation:browser.getGeneration()};pending++;
+    const captured={epoch,generation:browser.getGeneration(),documentGeneration};pending++;
     const work=queue.then(()=>perform(request,signal,captured)).catch(e=>({ok:false,code:e.code||'cdp_error'})).finally(()=>{pending--;});
     queue=work.then(()=>{});return work;
   }
   function dispose(){disposed=true;enabled=false;invalidate();detach();unsubscribe();}
-  emit();return {execute,setEnabled,status,invalidate,dispose};
+  emit();return {execute,setEnabled,status,invalidate,dispose,
+    recordingFrame(index) {
+      const frame = lastClip?.frames[index];
+      return frame ? { id:lastClip.id, count:lastClip.frames.length, ...frame } : null;
+    },
+  };
 }
 module.exports={createBrowserAgent};

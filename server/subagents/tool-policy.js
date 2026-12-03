@@ -2,12 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import browserContract from '../../extensions/pi-gui-browser/runtime-contract.cjs';
 import { materializeDir } from '../../lib/assets.js';
 
 const policies = new WeakMap();
 const READ = ['read','ls','find','grep'];
 const BUILTINS = [...READ,'edit','write','bash'];
 const CONTROL = ['gui_subagent_spawn','gui_subagent_status','gui_subagent_wait','gui_subagent_cancel'];
+const BROWSER = new Set(browserContract.RUNTIME_ACTIONS.map(action => 'gui_browser_' + action));
 const SOURCE_KEYS = ['source','path','scope','origin','baseDir','changelogPath'];
 const fail = code => { throw Object.assign(Error('Native task tool policy unavailable.'), {code}); };
 const closed = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).every(k => keys.includes(k));
@@ -32,20 +34,20 @@ function file(value) {
 // Private backend capability, never reconstructed from JSON or tool arguments.
 // parentBuiltins is the backend's captured parent permission ceiling, not the
 // model's requested loadout. P2 children are always leaves, including write ones.
-export function createNativeToolPolicy({role = 'child',access = 'read',parentBuiltins = [],assets = materializeDir} = {}) {
+export function createNativeToolPolicy({role = 'child',access = 'read',parentBuiltins = [],assets = materializeDir,browserExtension = null} = {}) {
   if (!['parent','child','session'].includes(role) || !['read','write'].includes(access)
     || !Array.isArray(parentBuiltins) || parentBuiltins.some(name => !BUILTINS.includes(name))) fail('tool_policy_unproven');
   const allowed = role === 'child' ? (access === 'read' ? READ : BUILTINS).filter(name => parentBuiltins.includes(name)) : [];
   if (role === 'child' && !allowed.length) fail('tool_policy_unproven');
   const policy = Object.freeze({});
-  policies.set(policy,{role,access,allowed,assets}); return policy;
+  policies.set(policy,{role,access,allowed,assets,browserExtension}); return policy;
 }
 
-export function createSubagentToolPolicy(profile) {
+export function createSubagentToolPolicy(profile, browserExtension) {
   if (!closed(profile,['kind','taskId','access','builtinTools','leaf']) || profile.kind !== 'subagent' || profile.leaf !== true
     || typeof profile.taskId !== 'string' || !profile.taskId || profile.taskId.length > 256
     || !['read','write'].includes(profile.access)) fail('tool_policy_unproven');
-  return createNativeToolPolicy({role:'child',access:profile.access,parentBuiltins:profile.builtinTools});
+  return createNativeToolPolicy({role:'child',access:profile.access,parentBuiltins:profile.builtinTools,browserExtension});
 }
 
 // Source-only capability proof for the actual launch package; no import, runtime
@@ -64,7 +66,7 @@ export function bindNativeToolPolicy(policy, launch) {
     ['dist/core/extensions/loader.js', /registerTool\(tool\)[\s\S]*?sourceInfo:\s*extension.sourceInfo/],
     ['dist/core/resource-loader.js', /for\s*\(const tool of extension.tools.values\(\)\)\s*\{\s*tool.sourceInfo\s*=\s*extension.sourceInfo/],
   ];
-  if (config.role === 'parent') requirements.push(
+  if (config.role === 'parent' || config.browserExtension) requirements.push(
     ['dist/core/source-info.js', /createSourceInfo\(path,\s*metadata\)[\s\S]*?return\s*\{\s*path,\s*source:\s*metadata.source,\s*scope:\s*metadata.scope,\s*origin:\s*metadata.origin/],
     ['dist/core/resource-loader.js',
       /for\s*\(const r of cliExtensionPaths.extensions\)\s*\{\s*if\s*\(!metadataByPath.has\(r.path\)\)\s*\{\s*metadataByPath.set\(r.path,\s*\{\s*source:\s*["']cli["'],\s*scope:\s*["']temporary["'],\s*origin:\s*["']top-level["']\s*\}\)/,
@@ -92,18 +94,26 @@ export function bindNativeToolPolicy(policy, launch) {
       absolute(controlPath); stamps.push([controlPath,file(controlPath).stamp]);
     } catch { fail('tool_policy_unavailable'); }
   }
+  let browserKey = null;
+  if (config.browserExtension) {
+    try {
+      browserKey = absolute(config.browserExtension);
+      const schema = path.join(path.dirname(config.browserExtension), 'runtime-contract.cjs');
+      stamps.push([config.browserExtension, file(config.browserExtension).stamp], [schema, file(schema).stamp]);
+    } catch { fail('tool_policy_unavailable'); }
+  }
   const controlKey = controlPath ? absolute(controlPath) : null;
   const current = () => {
     try { return stamps.every(([target,stamp]) => file(target).stamp === stamp); } catch { return false; }
   };
   const builtin = (name,source) => source.source === 'builtin' && source.path === 'builtin:'+name
     && source.scope === 'temporary' && source.origin === 'top-level' && source.baseDir == null && source.changelogPath == null;
-  const control = source => {
+  const cliExtension = (expected, source) => {
     try {
       // Explicit --extension files use CLI metadata, not package metadata. The
       // exact backend-installed path and launch-bound source proof are required;
       // a control name or another CLI extension never grants this capability.
-      return controlKey && absolute(source.path) === controlKey && source.source === 'cli'
+      return expected && absolute(source.path) === expected && source.source === 'cli'
         && source.scope === 'temporary' && source.origin === 'top-level'
         && source.baseDir == null && source.changelogPath == null;
     } catch { return false; }
@@ -127,8 +137,13 @@ export function bindNativeToolPolicy(policy, launch) {
         || !closed(evidence.source,SOURCE_KEYS) || SOURCE_KEYS.some(k => evidence.source[k] != null && (typeof evidence.source[k] !== 'string' || evidence.source[k].length > 2048))) fail('tool_policy_denied');
       const {name,source} = evidence, native = builtin(name,source);
       if (CONTROL.includes(name)) {
-        if (config.role !== 'parent' || !control(source)) fail('tool_policy_denied');
+        if (config.role !== 'parent' || !cliExtension(controlKey, source)) fail('tool_policy_denied');
         return {readOnly:true,kind:'control'};
+      }
+      if (config.role === 'child' && BROWSER.has(name) && cliExtension(browserKey, source)) {
+        // Browser page state is isolated from the worktree's mutation scheduler.
+        // Only this launch-bound packaged source receives the browser capability.
+        return {readOnly:true,kind:'browser'};
       }
       if (config.role === 'child' && (!config.allowed.includes(name) || !native)) fail('tool_policy_denied');
       if (READ.includes(name) && native) return {readOnly:true,kind:'read'};

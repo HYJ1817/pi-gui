@@ -1722,7 +1722,8 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     // first prove its policy. Restricted children cannot prompt before readiness.
     if (!context.executionProfile && toolScheduler.coordinating()) bindRuntimeToolPolicy(nativeParentPolicy,launch);
     if (context.executionProfile) nativeRuntimeConversations.add(context.owner.conversationId);
-    const browser = context.executionProfile ? null : await runtimeBrowser.allocate(launch, context.owner);
+    const browser = await runtimeBrowser.allocate(launch, context.owner, { isolated: Boolean(context.executionProfile) })
+      .catch(() => null);
     let adapter;
     try { adapter = await createSessionRuntime({ context, emit, piBin: effectivePiBin, env: process.env, dataDir: DATA_DIR,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,

@@ -39,9 +39,11 @@
 'use strict';
 
 const { WebContentsView, session, shell } = require('electron');
-const { normalizeAddressInput, isAllowedBrowserUrl, clampBounds, PARTITION } = require('./browser-policy.cjs');
+const { normalizeAddressInput, isAllowedBrowserUrl, isRuntimeBrowserUrl, clampBounds, PARTITION } = require('./browser-policy.cjs');
 const { allowedAgentUrl } = require('./browser-agent-policy.cjs');
 const scopedSessions = new WeakSet();
+const configuredSessions = new WeakSet();
+const downloadPolicies = new WeakMap();
 
 /** 这个 webContents 是不是内置浏览器的。
  *
@@ -90,18 +92,23 @@ const ERR_ABORTED = -3;
  * @param {(url:string)=>Promise<void>} [o.openExternal]  注入点，测试用
  */
 function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u) => shell.openExternal(u),
-  partition = PARTITION, send = null, isVisible = () => true, logEvent = null }) {
+  partition = PARTITION, send = null, isVisible = () => true, logEvent = null,
+  runtime = false, boundary, onPopup, onDownload }) {
   const safeLog = (event, details) => { try { logEvent?.(event, details); } catch { /* observation only */ } };
+  const allowed = (url, agent = false) => runtime ? isRuntimeBrowserUrl(url, origin, boundary)
+    : agent ? allowedAgentUrl(url, origin) : isAllowedBrowserUrl(url, { origin });
+  let documentGeneration = 0;
   let view = null; // WebContentsView | null
   let generation = 0;
   let ready = Promise.resolve();
   let agentControlled = false;
   const lifecycle = new Set();
-  const notify = (type) => { for (const fn of lifecycle) { try { fn({ type, generation }); } catch {} } };
+  const notify = (type) => { if (['document', 'closed', 'unavailable', 'manual'].includes(type)) documentGeneration++; for (const fn of lifecycle) { try { fn({ type, generation }); } catch {} } };
   let occluded = false; // 有 modal / palette 盖在上面时挂起
   let lastRect = null; // CSS coordinates from the current visible viewport binding.
   let attached = false;
   let sessionReady = false;
+  let pendingDownload = null;
   let state = { open: false, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null };
 
   const win = () => {
@@ -122,11 +129,15 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     sessionReady = true;
     const s = session.fromPartition(partition);
     if (partition !== PARTITION) scopedSessions.add(s);
+    boundary?.install(s);
+    if (configuredSessions.has(s)) return;
+    configuredSessions.add(s);
     s.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
     s.setPermissionCheckHandler(() => false);
-    s.on('will-download', (event) => {
+    s.on('will-download', (event, item, wc) => {
+      const policy = downloadPolicies.get(wc);
+      if (policy?.(item)) return;
       event.preventDefault();
-      setError('下载', '内置浏览器暂不支持下载，请用「在系统浏览器中打开」');
     });
   }
 
@@ -227,13 +238,15 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
   }
 
   /** 建 WebContentsView 并挂事件。**只在打开时调用**（惰性创建）。 */
-  function create() {
+  function create({ popup = null } = {}) {
     ensureSession();
     const w = win();
-    if (!w) return false;
+    if (!w && !runtime) return false;
 
     try {
+      if (popup?.webContents && popup.webContents.session !== session.fromPartition(partition)) throw Error('invalid_popup_partition');
       view = new WebContentsView({
+        ...(popup?.webContents ? {webContents:popup.webContents} : {}),
         webPreferences: {
           partition, // ← 每 runtime 独立 session，见文件头
           nodeIntegration: false,
@@ -242,6 +255,8 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
           webSecurity: true,
           allowRunningInsecureContent: false,
           spellcheck: false,
+          backgroundThrottling: !runtime,
+          ...(popup?.webPreferences?.openerSandboxFlags ? {openerSandboxFlags: popup.webPreferences.openerSandboxFlags} : {}),
           /* **刻意不挂 preload**：远程页面不该拿到任何桥。
            * 主窗口那个 preload.cjs 绝不能复用到这里 —— 那等于把 openPath /
            * openExternal 的转发能力交给任意网站。 */
@@ -255,29 +270,74 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     generation++;
 
     const wc = view.webContents;
+    if (runtime) view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    downloadPolicies.set(wc, item => {
+      if (pendingDownload?.url === item.getURL() && !pendingDownload.signal?.aborted) {
+        const request = pendingDownload;
+        request.item = item;
+        item.setSavePath(request.file);
+        item.once('done', (_event, status) => request.finish(status === 'completed' ? { ok:true }
+          : { ok:false, code:'download_failed' }));
+        return true;
+      }
+      if (runtime && onDownload?.(item, wc)) return true;
+      setError('下载', '此下载未获得授权');
+      return false;
+    });
+    if (runtime) {
+      const takeOver = () => {
+        if (agentControlled && attached) {
+          agentControlled = false;
+          notify('manual');
+        }
+      };
+      // Focus transfer comes from the native view. CDP input dispatch may also
+      // produce key/mouse hooks, so these hooks cannot establish user identity.
+      wc.on('focus', takeOver);
+    }
     // A new WebContents has no renderer document. Establish a trusted empty
     // document before the agent enables Runtime/Accessibility on its debugger.
-    ready = wc.loadURL('about:blank').catch(() => {});
+    ready = popup ? Promise.resolve() : wc.loadURL('about:blank').catch(() => {});
 
     /* 远程页面不许开 Electron 窗口。
      * 安全的地址（按内置浏览器同一套策略判）交给系统浏览器，其余一律丢。 */
-    wc.setWindowOpenHandler(({ url }) => {
-      if (!agentControlled && isAllowedBrowserUrl(url, { origin })) {
-        Promise.resolve(openExternal(url)).catch(() => {});
+    wc.setWindowOpenHandler(({ url, disposition, postBody, referrer }) => {
+      if (runtime && onPopup && (url === 'about:blank' || allowed(url))) {
+        const source = agentControlled ? 'agent' : 'user';
+        return { action:'allow', createWindow(options) {
+          const child = onPopup(source, options, disposition);
+          if (!child) {
+            options.webContents?.close();
+            throw Error('browser_popup_unavailable');
+          }
+          // Electron preserves the native opener and navigation for an existing
+          // guest. Its custom creation branch delegates no-guest loads to us.
+          if (!options.webContents && url !== 'about:blank') {
+            const navigation = { httpReferrer:referrer };
+            if (postBody) {
+              navigation.postData = postBody.data;
+              const suffix = postBody.boundary ? '; boundary=' + postBody.boundary : '';
+              navigation.extraHeaders = 'Content-Type: ' + postBody.contentType + suffix;
+            }
+            void child.loadURL(url, navigation).catch(() => {});
+          }
+          return child;
+        } };
       }
+      if (!runtime && !agentControlled && allowed(url)) Promise.resolve(openExternal(url)).catch(() => {});
       return { action: 'deny' };
     });
 
     const guard = (event, url) => {
-      if (!(agentControlled ? allowedAgentUrl(url, origin) : isAllowedBrowserUrl(url, { origin }))) {
+      if (!allowed(url, agentControlled)) {
         event.preventDefault();
-        setError('blocked', '已拒绝导航到该地址（内置浏览器只允许 HTTPS 与本机地址）');
+        setError('blocked', '已拒绝导航到该地址（请检查网页地址和浏览器访问权限）');
       }
     };
     wc.on('will-navigate', guard);
     wc.on('will-redirect', guard);
     wc.on('will-frame-navigate', (details) => {
-      if (agentControlled && !allowedAgentUrl(details.url, origin)) details.preventDefault();
+      if (!runtime && agentControlled && !allowedAgentUrl(details.url, origin)) details.preventDefault();
     });
 
     wc.on('did-start-loading', () => {
@@ -285,7 +345,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       emit();
     });
     wc.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
-      if (isMainFrame && !isInPlace) notify('document');
+      if (runtime || (isMainFrame && !isInPlace)) notify('document');
     });
     wc.on('did-stop-loading', () => {
       /* loading 必须在这里**显式**归位。
@@ -322,12 +382,12 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
        * 平时 navigate() 已经先把目标写进 state.url，这里兜的是
        * 「页面内点击触发的失败」那种我们没经手的情况。 */
       const adopted =
-        typeof failedUrl === 'string' && isAllowedBrowserUrl(failedUrl, { origin }) ? failedUrl : state.url;
+        typeof failedUrl === 'string' && allowed(failedUrl, agentControlled) ? failedUrl : state.url;
       setError('load-failed', `无法打开页面（${desc || 'ERR_FAILED'} ${code}）`, adopted);
     });
     wc.on('render-process-gone', () => setError('crashed', '页面进程异常退出'));
     wc.on('render-process-gone', () => notify('unavailable'));
-    wc.on('destroyed', () => notify('unavailable'));
+    wc.on('destroyed', () => notify(runtime ? 'destroyed' : 'unavailable'));
 
     state = {
       open: true,
@@ -344,8 +404,35 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     return true;
   }
 
+  function download(url, file, signal) {
+    if (!view || !runtime || !allowed(url) || !file || signal?.aborted || pendingDownload) {
+      return Promise.resolve({ok:false,code:'download_unavailable'});
+    }
+    return new Promise(resolve => {
+      const request = { url: new URL(url).href, file, signal, item: null };
+      const abort = () => {
+        try { request.item?.cancel(); } catch {}
+        request.finish({ok:false,code:'cancelled'});
+      };
+      const timer = setTimeout(abort, 13500);
+      request.finish = result => {
+        if (pendingDownload !== request) return;
+        pendingDownload = null;
+        clearTimeout(timer);
+        signal?.removeEventListener('abort', abort);
+        resolve(result);
+      };
+      request.abort = abort;
+      pendingDownload = request;
+      signal?.addEventListener('abort', abort, { once:true });
+      try { view.webContents.downloadURL(url); }
+      catch { request.finish({ok:false,code:'download_failed'}); }
+    });
+  }
+
   /** 关掉并彻底销毁。反复开 / 关不能留下 webContents 或监听器。 */
   function destroy() {
+    pendingDownload?.abort();
     notify('closed');
     agentControlled = false;
     const dying = view;
@@ -362,6 +449,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       canGoForward: false,
       error: null,
     };
+    let closed;
     if (dying) {
       try {
         const w = win();
@@ -375,12 +463,29 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
         /* noop */
       }
       try {
-        dying.webContents.close();
+        const wc = dying.webContents;
+        if (runtime && typeof wc.isDestroyed === 'function' && !wc.isDestroyed()) {
+          closed = new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+              wc.removeListener('destroyed', done);
+              reject(Error('browser_close_unconfirmed'));
+            }, 3000);
+            const done = () => { clearTimeout(timer); resolve(); };
+            wc.once('destroyed', done);
+            try { wc.close(); }
+            catch {
+              wc.removeListener('destroyed', done);
+              clearTimeout(timer);
+              reject(Error('browser_close_unconfirmed'));
+            }
+          });
+        } else wc.close();
       } catch {
         /* 已经销毁 */
       }
     }
     emit();
+    return closed;
   }
 
   /** 地址栏回车 / open() 之后带 URL 进来。返回给 renderer 的结果只说明「接不接受」。 */
@@ -388,9 +493,9 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     if (!view) return { ok: false, error: '内置浏览器未打开' };
     const norm = normalizeAddressInput(input);
     if (!norm.ok) return { ok: false, error: norm.reason };
-    if (!(agent ? allowedAgentUrl(norm.url, origin) : isAllowedBrowserUrl(norm.url, { origin }))) {
+    if (!allowed(norm.url, agent)) {
       /* 不回显被拒的地址 —— 没必要让它再出现在界面或日志里 */
-      return { ok: false, error: '已拒绝该地址（只允许 HTTPS 与本机地址）' };
+      return { ok: false, error: '已拒绝该地址（请检查网页地址和浏览器访问权限）' };
     }
     try {
       agentControlled = agent;
@@ -511,6 +616,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     getWebContents: () => view?.webContents || null,
     ready: () => ready,
     getGeneration: () => generation,
+    getDocumentGeneration: () => documentGeneration,
     subscribeLifecycle: (fn) => { lifecycle.add(fn); return () => lifecycle.delete(fn); },
     setAgentControlled: (flag) => { agentControlled = flag === true; },
     setBounds,
@@ -524,13 +630,18 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
      * 它**不是**给页面用的接口 —— preload 暴露的仍然只是那组白名单动作，
      * renderer 拿不到这个对象，也拿不到窗口。 */
     navigate,
+    download,
+    cancelAgentNavigation() {
+      if (agentControlled && state.loading) view?.webContents.stop();
+      pendingDownload?.abort();
+    },
     setOccluded,
     /** 窗口尺寸变了由 main 调一次：先按新的客户区再夹一遍已有的矩形，
      *  这样在 renderer 的 ResizeObserver 追上之前 view 也不会溢出窗口。 */
     syncBounds: applyBounds,
     destroy,
-    open: () => {
-      if (!view) create();
+    open: options => {
+      if (!view) create(options);
       else applyBounds();
       return { ok: Boolean(view) };
     },
