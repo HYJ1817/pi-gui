@@ -23,7 +23,7 @@ async function until(fn, timeout = 20000) {
     read.on('line',line=>{const m=JSON.parse(line);
       if(m.type==='tree')spawn(process.execPath,['-e',"const fs=require('fs');setInterval(()=>fs.appendFileSync(process.argv[1],'x'),25)",m.file],{stdio:'ignore'});
       const leak=Object.keys(process.env).filter(k=>k.startsWith('PI_GUI_SUPERVISOR'));
-      const wire=Buffer.from(JSON.stringify({id:m.id,unicode:'中文🙂',leak,...(m.type==='large'?{bytes:Buffer.byteLength(line),digest:require('node:crypto').createHash('sha256').update(line).digest('hex')}: {})})+'\\n');
+      const wire=Buffer.from(JSON.stringify({id:m.id,unicode:'中文🙂',leak,...(m.type==='large'?{bytes:Buffer.byteLength(line),digest:require('node:crypto').createHash('sha256').update(line).digest('hex')}: {}),...(m.type==='echo'?{message:m.message}:{})})+'\\n');
       if(m.type==='split'){const p=wire.indexOf(Buffer.from('🙂'))+1;process.stdout.write(wire.subarray(0,p));setTimeout(()=>process.stdout.write(wire.subarray(p)),10);}
       else process.stdout.write(wire);
     });setInterval(()=>{},1000);`);
@@ -53,6 +53,18 @@ async function until(fn, timeout = 20000) {
     queued.on('error',()=>{});const queuedWrite=new Promise((resolve,reject)=>queued.stdin.write(largeLine+'\n',e=>e?reject(e):resolve()));
     await queuedWrite;await until(()=>queuedOut.includes('large-input'));
     ok(JSON.parse(queuedOut.trim()).digest===expectedDigest);await supervisor.killProcessTree(queued);
+    // Real Pi echoes native user-image content on stdout before persistence. A
+    // large input digest alone cannot prove this opposite transport direction.
+    const echo=supervisor.spawnProcess(process.execPath,[script],opts),echoErrors=[];
+    let echoOut='';echo.stdout.on('data',c=>{echoOut+=c.toString();});echo.on('error',e=>echoErrors.push(e.code));
+    const echoMessage='中🙂'+Buffer.alloc(9440223,42).toString('base64');
+    await new Promise((resolve,reject)=>echo.stdin.write(JSON.stringify({id:'large-output',type:'echo',message:echoMessage})+'\n',e=>e?reject(e):resolve()));
+    await until(()=>echoOut.endsWith('\n')||echo.exitCode!==null);
+    assert.equal(echo.exitCode,null,'large native-image echo must not close the guardian channel');checks++;
+    ok(echoErrors.length===0);
+    const echoed=JSON.parse(echoOut.trim());ok(echoed.id==='large-output'&&echoed.message.length===echoMessage.length);
+    ok(createHash('sha256').update(echoed.message).digest('hex')===createHash('sha256').update(echoMessage).digest('hex'));
+    await supervisor.killProcessTree(echo);
     ok(!launches.some(v=>Object.keys(v.env).some(k=>k==='PI_GUI_TOKEN')));
     for(const token of ['wrong-token',launches[0].env.PI_GUI_SUPERVISOR_TOKEN]){
       const socket=net.connect({host:'127.0.0.1',port:Number(launches[0].env.PI_GUI_SUPERVISOR_PORT)});
