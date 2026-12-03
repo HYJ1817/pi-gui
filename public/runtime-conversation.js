@@ -1279,9 +1279,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const disabled = !record?.owner || record.item.lifecycle !== 'ready' || view.pending || data?.pending || Boolean(view.history);
     modelSelect.disabled = disabled || !options.length;
     thinkingSelect.disabled = disabled || availability.state !== 'ready';
-    // Availability explanations live in the existing unified menu, not as
-    // permanent extra composer copy. Preserve actionable operation failures.
-    modelNotice.textContent = data?.notice || '';
+    // Keep native availability explanations visible beside the selector;
+    // actionable operation failures are additive when both are present.
+    modelNotice.textContent = [data?.notice, availability.detail].filter(Boolean).join(' ');
     modelPicker.sync();
   }
 
