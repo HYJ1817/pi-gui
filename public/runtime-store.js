@@ -904,11 +904,14 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   function loadHistory(id, messages, expectedOwner, expectedCursor, execution = null) {
     const r = records.get(id);
-    if (!r || !same(r.owner, expectedOwner) || r.cursor !== expectedCursor) return false;
-    const list = Array.isArray(messages) ? messages : [];
+    if (!r || !same(r.owner, expectedOwner) || r.cursor !== expectedCursor || !Array.isArray(messages)) return false;
+    const list = messages;
     const text = list.filter(m => ['user', 'assistant'].includes(m.role)).map(m => contentText(m.content)).join('\n\n');
     r.text = bound(text);
-    if (r.text !== text) r.truncated = true;
+    // This owner/cursor-matched read replaces the missing live cut, including
+    // a genuinely empty new session. A prior event gap is no longer evidence
+    // of missing body; a bounded native read still reports real truncation.
+    r.truncated = r.text !== text;
     const projected = execution?.timeline;
     if (Array.isArray(projected)) {
       setHistoryTimeline(r, projected, execution.truncated === true);

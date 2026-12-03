@@ -12,12 +12,12 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     const promise = Promise.resolve().then(async () => {
       const cursor = record.cursor, revision = record.item.revision;
       const branchEpoch = record.item.execution?.branchEpoch;
-      const nativeHistoryRequired = record.needsNativeHistory;
+      const requiresHistory = () => record.needsNativeHistory || (record.item.provisional === true && record.truncated);
+      const wasMissingHistory = requiresHistory();
       await readHistoryCut(record, owner);
-      // A concurrent get_state can confirm the native title while this cut is
-      // being read. Keep every commit guard: acquire one new authoritative cut
-      // instead of accepting the stale revision or requiring a second Send.
-      if (nativeHistoryRequired && record.needsNativeHistory && store.get(owner.conversationId) === record
+      // Focus and native title confirmation can advance the item revision while
+      // an idle history cut is in flight. Acquire one fresh cut with all guards.
+      if (wasMissingHistory && requiresHistory() && store.get(owner.conversationId) === record
         && same(record.owner, owner) && record.cursor === cursor
         && record.item.execution?.branchEpoch === branchEpoch && record.item.revision !== revision
         && record.item.lifecycle === 'ready' && record.item.activity === 'idle'
@@ -54,7 +54,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
           const history = await read({ action: 'execution-history', owner });
           if (!store.recoverExecutionHistory(current, expected, history) && store.canRecoverExecutionHistory(current, expected)) {
             const legacy = await read({ action: 'read', owner, command: { type: 'get_messages' } });
-            if (legacy?.ok && store.canRecoverExecutionHistory(current, expected)) {
+            if (legacy?.ok && Array.isArray(legacy.data?.messages) && store.canRecoverExecutionHistory(current, expected)) {
               // get_messages has no cursor of its own. Recheck the authoritative
               // cut before using the legacy body so in-flight work cannot be replaced.
               const confirmed = await read({ action: 'events', owner, cursor: serverCursor });
@@ -62,14 +62,14 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
                   && confirmed.item?.execution?.branchEpoch === branchEpoch
                   && confirmed.item.lifecycle === 'ready' && confirmed.item.activity === 'idle'
                   && Array.isArray(confirmed.approvals) && !confirmed.approvals.length) {
-                store.recoverLegacyExecutionHistory(current, { ...expected, idleItem: confirmed.item }, legacy.data?.messages || []);
+                store.recoverLegacyExecutionHistory(current, { ...expected, idleItem: confirmed.item }, legacy.data.messages);
               }
             }
           }
         }
       } else {
         const history = await read({ action: 'read', owner, command: { type: 'get_messages' } });
-        if (history?.ok) store.history(id, history.data?.messages || [], owner, cursor);
+        if (history?.ok && Array.isArray(history.data?.messages)) store.history(id, history.data.messages, owner, cursor);
       }
     }
     changed();

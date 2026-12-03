@@ -388,6 +388,8 @@ function beginThinkingBusy(level) {
  * @param {Function} [o.capabilitySummary]
  * @param {string}   [o.title]
  * @param {boolean}  [o.preserve]       回读刷新用；不要由打开入口传 true
+ * @param {HTMLElement} [o.anchor]     显式锚点；不传时保留 Classic 入口
+ * @param {Function} [o.isCurrent]      调用方的会话/owner 生命周期守卫
  */
 export function renderModelPicker({
   models = [],
@@ -404,15 +406,19 @@ export function renderModelPicker({
   onRefresh = null,
   capabilitySummary = modelCapabilitySummary,
   title = '模型与思考',
+  anchor = null,
+  isCurrent = () => true,
   preserve = false,
   /* 只由本模块点击档位后的那次自绘传入：提交已发出、回读未到，短锁要继续；
    * 任何外部刷新（回读/失败纠正）都应立即解锁，不能让失败把滑杆锁 2.6 秒。 */
   keepBusy = false,
 } = {}) {
+  if (!isCurrent()) return;
+  const targetAnchor = anchor || anchorFor('model');
   activeExpanded = expanded;
   activeOptions = { model: true };
 
-  const wasOpen = Boolean(preserve && !pop.hidden && pop.classList.contains('model-menu'));
+  const wasOpen = Boolean(preserve && currentAnchor() === targetAnchor && !pop.hidden && pop.classList.contains('model-menu'));
   /* 菜单关闭后重开是新的会话，别把上一次待恢复的滑杆焦点带过来。 */
   if (!wasOpen) focusThinkingSliderOnNextReady = false;
   const previousFocus = wasOpen ? focusKeyOf(document.activeElement) : null;
@@ -429,7 +435,7 @@ export function renderModelPicker({
   activeMenuOptions = {
     models, current, pending, levels, currentLevel, readStatus,
     onSelect, onSelectThinking, onClose, onOpenSettings, onRefresh,
-    capabilitySummary, title,
+    capabilitySummary, title, anchor: targetAnchor, isCurrent,
   };
 
   const list = Array.isArray(models) ? models.filter((model) => modelIdentity(model).modelId) : [];
@@ -462,6 +468,10 @@ export function renderModelPicker({
   /* ---------- 顶部：搜索 + 设置 ---------- */
   const searchRow = document.createElement('div');
   searchRow.className = 'model-menu-search';
+  // Shared shell, but each render owns its own callbacks. Detached nodes must
+  // not redraw a later Classic/Runtime menu or write through a replaced owner.
+  const menuCurrent = () => isCurrent() && !pop.hidden && currentAnchor() === targetAnchor
+    && searchRow.isConnected && pop.contains(searchRow);
   searchRow.append(createIcon('search', { className: 'model-menu-search-ic' }));
 
   const search = document.createElement('input');
@@ -482,6 +492,7 @@ export function renderModelPicker({
   clear.appendChild(createIcon('close', { size: 12, className: 'model-search-clear-ic' }));
   markFocusable(clear, 'clear');
   clear.onclick = () => {
+    if (!menuCurrent()) return;
     /* 重绘从输入框读原样查询，所以清空也要写回 DOM，不能只改 menuState。 */
     search.value = '';
     menuState = { ...menuState, query: '', caret: 0 };
@@ -498,15 +509,18 @@ export function renderModelPicker({
   gear.appendChild(createIcon('settings', { size: 14, className: 'model-menu-settings-ic' }));
   markFocusable(gear, 'settings');
   gear.onclick = () => {
+    if (!menuCurrent()) return;
     closePop();
     onOpenSettings?.();
   };
   searchRow.appendChild(gear);
   search.addEventListener('input', () => {
+    if (!menuCurrent()) return;
     menuState = { ...menuState, query: search.value, caret: search.selectionStart };
     renderModelPicker({ ...activeMenuOptions, preserve: true });
   });
   search.addEventListener('keydown', (event) => {
+    if (!menuCurrent()) return;
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
@@ -576,6 +590,7 @@ export function renderModelPicker({
     item.append(name, count);
 
     item.onclick = () => {
+      if (!menuCurrent()) return;
       const nextQuery = entry.section === 'search' ? menuState.query : '';
       menuState = { section: entry.section, query: nextQuery };
       renderModelPicker({ ...activeMenuOptions, preserve: true });
@@ -630,7 +645,7 @@ export function renderModelPicker({
         /* pending 时仍允许点下一个：setModel 自己维护 queuedModelSwitch，
          * 这是既有行为，选择器不额外把连点变成静默丢弃。
          * 最近使用不在这里写：调用方要等 Pi 回读确认身份一致后才记录。 */
-        if (on) return;
+        if (on || !menuCurrent()) return;
         onSelect(provider, id);
       },
     });
@@ -772,7 +787,7 @@ export function renderModelPicker({
     markFocusable(range, 'slider');
     rangeEl = range;
 
-    const menuLive = () => !pop.hidden && pop.classList.contains('model-menu')
+    const menuLive = () => menuCurrent() && pop.classList.contains('model-menu')
       && range.isConnected && pop.contains(range);
 
     /* 拖动中的预览只改视觉：同一份 Range 节点、同一份 tick 节点，不重绘菜单。
@@ -822,7 +837,8 @@ export function renderModelPicker({
       }
       beginThinkingBusy(level);
       onSelectThinking(level);
-      renderModelPicker({ ...activeMenuOptions, preserve: true, keepBusy: true });
+      // A synchronous native-state notification may already redraw or close it.
+      if (menuCurrent()) renderModelPicker({ ...activeMenuOptions, preserve: true, keepBusy: true });
       return true;
     };
 
@@ -899,7 +915,7 @@ export function renderModelPicker({
 
   pop.appendChild(thinkSection);
 
-  openPop(anchorFor('model'), { model: true });
+  openPop(targetAnchor, { model: true });
   pop.setAttribute('aria-label', title);
   syncRoving();
 

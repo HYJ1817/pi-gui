@@ -322,7 +322,7 @@ function runtimeStatus(s) {
   if (s.activity === 'running') return '运行中';
   const outcome = ({ completed: '已完成', failed: '失败', interrupted: '已中断', unknown: '已结束' })[s.outcome] || '';
   const lifecycle = ({ error: '错误', starting: '启动中', disposing: '清理中' })[s.lifecycle];
-  return outcome && lifecycle ? `${outcome} · ${lifecycle}` : outcome || lifecycle || (s.error ? '错误' : '');
+  return outcome && lifecycle ? `${outcome} · ${lifecycle}` : outcome || lifecycle || (s.error ? '错误' : s.provisional ? '未发送' : '');
 }
 
 // Menus are disposable, but lifecycle requests share the resource owner's
@@ -713,7 +713,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
     const item = record.item;
     return { ...native,
       id: native?.id || item.conversationId, conversationId: item.conversationId, sessionId: item.nativeSessionId,
-      pending: false, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
+      pending: false, provisional: item.provisional === true, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
       title: item.title, titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
       attention: item.attention, outcome: item.outcome?.kind, approval: record.approvals.length > 0, error: item.error,
       runtimeOwner: item.owner, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
@@ -785,7 +785,7 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
   if (s.conversationId) row.dataset.conversationId = s.conversationId;
   if (s.activity) row.dataset.activity = s.activity;
   if (s.outcome) row.dataset.outcome = s.outcome;
-  row.title = s.pending
+  row.title = s.provisional ? '未发送草稿：首次发送后保存为会话历史' : s.pending
     ? '新会话：还没有消息，pi 还没把它写到磁盘上'
     : `${s.messageCount} 条消息 · ${fmtTime(s.updatedAt)}${s.createdAt ? ' · 创建于 ' + fmtTime(Date.parse(s.createdAt)) : ''}`;
 

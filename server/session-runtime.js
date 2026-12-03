@@ -612,7 +612,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         ['get_state', 'get_available_models'].includes(cmd.type) ? readModelsConfig() : null))).data;
     },
     revokeFallback: generation.revokeReplay,
-    async send(cmd, { requestConnected = () => true } = {}) {
+    async send(cmd, { requestConnected = () => true, beforeSend = () => {} } = {}) {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (!requestConnected()) throw fail('cancelled');
       if (cmd?.type === 'abort') return parentStop(cmd);
@@ -640,6 +640,9 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       generation.guardCommand(cmd);
       if (['prompt', 'steer', 'follow_up'].includes(cmd.type)) mutationAdmission?.assertAllowed(context.cwd);
       const { __fallbackOwner, ...wire } = cmd;
+      // The Registry promotes an unsent draft only after all asynchronous
+      // admission finished. Keep this synchronous and adjacent to the write.
+      beforeSend();
       const result = rpc.send(wire); generation.noteCommandAccepted(cmd); activity.noteCommandAccepted(cmd);
       const submission = executionSubmission(cmd);
       if (submission) emit({ ...submission, bridgeRun: rpc.getState().bridgeRun });

@@ -61,7 +61,7 @@ import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEdi
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml } from './markdown.js';
-import { createRuntimePicker } from './runtime-picker.js';
+import { createRuntimeModelPicker } from './runtime-picker.js';
 import { bindComposerPointerFocus, playSendFlight } from './composer.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
@@ -284,7 +284,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onModelSettings = null }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -397,20 +397,45 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   if (channel) { head.append(title, state, controls); root.append(head); }
   else root.append(state);
   const modelRow = el('div', 'rtc-models'); modelRow.hidden = !models;
-  const modelLabel = el('div', 'rtc-model-field');
-  const modelSelect = el('select'); modelSelect.setAttribute('aria-label', '当前会话模型'); modelLabel.append(modelSelect);
-  const thinkingLabel = el('div', 'rtc-model-field');
-  const thinkingSelect = el('select'); thinkingSelect.setAttribute('aria-label', '当前会话推理强度'); thinkingLabel.append(thinkingSelect);
-  const modelRefresh = el('button', 'btn ghost', '刷新模型'); modelRefresh.type = 'button';
+  // Keep non-focusable native mirrors for diagnostics; the shared chip is the
+  // only visible control. Neither mirror owns another copy of model state.
+  const modelSelect = el('select'); modelSelect.setAttribute('aria-label', '当前会话模型');
+  const thinkingSelect = el('select'); thinkingSelect.setAttribute('aria-label', '当前会话推理强度');
+  for (const select of [modelSelect, thinkingSelect]) {
+    select.hidden = true; select.tabIndex = -1; select.setAttribute('aria-hidden', 'true');
+  }
   const modelNotice = el('span', 'rtc-model-notice'); modelNotice.setAttribute('role', 'status');
-  modelRow.append(modelLabel, thinkingLabel, modelRefresh, modelNotice); root.append(modelRow);
-  modelSelect.onchange = () => { const target = id, choice = modelSelect.value; draw(); if (target && choice) void models?.setModel(target, JSON.parse(choice)); };
-  thinkingSelect.onchange = () => { const target = id, level = thinkingSelect.value; draw(); if (target && level) void models?.setThinking(target, level); };
-  modelRefresh.onclick = () => { if (id) void models?.refresh(id); };
+  modelSelect.onchange = () => {
+    const target = id, choice = modelSelect.value;
+    if (!active || modelSelect.disabled || !choice) return;
+    draw(); void models?.setModel(target, JSON.parse(choice));
+  };
+  thinkingSelect.onchange = () => {
+    const target = id, level = thinkingSelect.value;
+    if (!active || thinkingSelect.disabled || !level) return;
+    draw(); void models?.setThinking(target, level);
+  };
   const pickerScope = () => JSON.stringify([active, id, focusEpoch, store.get(id)?.owner]);
-  const modelPicker = createRuntimePicker({ select: modelSelect, label: '当前会话模型', className: 'rtc-model-trigger', searchable: true, materialKind: 'composer', scope: pickerScope, onOpen: () => thinkingPicker.close() });
-  const thinkingPicker = createRuntimePicker({ select: thinkingSelect, label: '当前会话推理强度', className: 'rtc-thinking-trigger', scope: pickerScope, onOpen: () => modelPicker.close() });
-  modelLabel.append(modelPicker.button); thinkingLabel.append(thinkingPicker.button);
+  const modelPicker = createRuntimeModelPicker({
+    scope: pickerScope,
+    getState: () => {
+      const record = store.get(id), data = models?.get(id), view = views.get(id);
+      const options = [...(data?.models || [])];
+      if (data?.model && !options.some(model => (model.providerId || model.provider) === data.model.providerId
+        && (model.modelId || model.id) === data.model.modelId)) options.unshift(data.model);
+      return { models: options, current: data?.model || null, levels: data?.levels || [],
+        currentLevel: data?.thinkingLevel || null, readStatus: data?.readStatus || 'success', pending: Boolean(data?.pending),
+        available: Boolean(alive && active && models && record?.owner && record.item.lifecycle === 'ready' && !view?.pending && !view?.history) };
+    },
+    onSelect: choice => models?.setModel(id, choice),
+    onSelectThinking: level => models?.setThinking(id, level),
+    onOpen: () => {
+      const data = models?.get(id);
+      if (!data?.pending && (!data?.models?.length || data?.readStatus && data.readStatus !== 'success')) void models?.refresh(id);
+    },
+    onOpenSettings: onModelSettings,
+  });
+  modelRow.append(modelSelect, thinkingSelect, modelPicker.button); root.append(modelRow);
 
   const notice = el('p', 'rtc-notice'); notice.setAttribute('role', 'status');
   /* 历史搜索定位的独立状态行：与读取/身份错误分开，避免一次定位失败
@@ -1084,7 +1109,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const owner = record.owner;
       // Side-menu resume, restart and renderer reconnect bind the same native
       // history cut as first-send resume; none starts another turn.
-      if (hydrate && record.needsNativeHistory && owner.sessionId && record.item.lifecycle === 'ready'
+      // Recover startup gaps in new drafts without re-reading capped transcripts.
+      const draftGap = record.item.provisional === true && record.truncated;
+      if (hydrate && (record.needsNativeHistory || draftGap) && owner.sessionId && record.item.lifecycle === 'ready'
         && record.item.activity === 'idle' && (view.hydrationRecord !== record || view.hydrationCursor !== record.cursor)) {
         view.hydrationRecord = record;
         view.hydrationCursor = record.cursor;
@@ -1252,9 +1279,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const disabled = !record?.owner || record.item.lifecycle !== 'ready' || view.pending || data?.pending || Boolean(view.history);
     modelSelect.disabled = disabled || !options.length;
     thinkingSelect.disabled = disabled || availability.state !== 'ready';
-    modelRefresh.disabled = disabled;
-    modelNotice.textContent = [data?.notice, availability.detail].filter(Boolean).join(' ');
-    modelPicker.sync(); thinkingPicker.sync();
+    // Availability explanations live in the existing unified menu, not as
+    // permanent extra composer copy. Preserve actionable operation failures.
+    modelNotice.textContent = data?.notice || '';
+    modelPicker.sync();
   }
 
   /* ---------- 执行时间线渲染 ----------
@@ -2668,7 +2696,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
-    if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
+    if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
 
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
     const curLocKey = runtimeDraftKey(curLoc);
@@ -2799,7 +2827,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     show(next, { automaticHistory = true } = {}) {
       focusEpoch++;
       renderedAttachments = null;
-      modelPicker.close(); thinkingPicker.close();
+      modelPicker.close();
       active = true;
       composing = false;
       const nextView = next && !channel ? viewOf(next) : null;
@@ -2841,7 +2869,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /** 离开中央视图时记下滚动位置。 */
     leave() {
       active = false;
-      modelPicker.close(); thinkingPicker.close();
+      modelPicker.close();
       composing = false;
       focusEpoch++;
       flushCurrentDraft(id);
@@ -2850,7 +2878,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     dispose() {
       alive = false;
-      modelPicker.dispose(); thinkingPicker.dispose();
+      modelPicker.dispose();
       composing = false;
       flushCurrentDraft(id);
       draftCoordinator.dispose();

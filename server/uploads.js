@@ -5,7 +5,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { extract, clampInline, maxBytes } from '../lib/extract.js';
 import { canonicalPath, normalizeForCompare, realPathOrNull } from '../lib/safe-path.js';
-import { nativeImageMime, sniffImageBytes } from '../public/attachment-types.js';
+import { nativeImageMime, sniffImageBytes } from '../lib/attachment-types.js';
 import { json, readRawBody } from './http-utils.js';
 
 export function safeName(name) {

@@ -96,7 +96,7 @@ export function openPop(target, { tip = false, model = false, help = false, alig
   let left = align === 'left' ? a.left : a.right - r.width;
   left = Math.max(8, Math.min(left, edge - r.width - 8));
 
-  const composer = target.closest('.composer');
+  const composer = target.closest('.composer, .rtc-composer');
   if (model || (composer && !tip)) {
     const available = (composer ? composer.getBoundingClientRect().top : a.top) - 16;
     pop.style.maxHeight = Math.max(32, Math.min(window.innerHeight - 16, available)) + 'px';

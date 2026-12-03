@@ -40,6 +40,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
+  // Only new ordinary drafts are transient. Existing manifest rows and native
+  // branches keep their durable identity, even when no message is readable.
+  const provisional = new Set();
   // In-flight request coalescing only; lives/leases remain the lifetime owners.
   const reservedLaunches = new Map();
   const pendingNativeAdmissions = new Map();
@@ -132,7 +135,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     try {
       for (const name of fs.readdirSync(branchPendingDir)) if (!flagged.has(name)) dropBranchPending(name);
     } catch { /* 目录不存在即没有可清理项 */ }
-    const items = [...records.values()].map(({ unflushedBranch: _pending, ...rest }) => rest);
+    const items = [...records.values()].filter(record => !provisional.has(record.conversationId))
+      .map(({ unflushedBranch: _pending, ...rest }) => rest);
     const tmp = path.join(dataRoot, `.conversations-${randomUUID()}.tmp`);
     try { fs.writeFileSync(tmp, JSON.stringify({ version: 1, items }), { flag: 'wx', mode: 0o600 }); fs.renameSync(tmp, manifest); }
     catch { throw fail('metadata_write_failed'); }
@@ -286,7 +290,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
        * 后端持久记录（record.createdAt），不能由前端按「最近活动」猜 ——
        * 那正是「点一下行就跳位置」的来源。 */
       createdAt: typeof record.createdAt === 'string' ? record.createdAt : null,
-      nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator),
+      nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator), provisional: provisional.has(record.conversationId),
       sessionName: record.sessionName || null, title: title.title,
       titleSource: title.source,
       /* titleRevision 是**标题**的修订号（持久化，跨重启），与下面的
@@ -483,6 +487,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     record.sessionId = state.sessionId;
     record.sessionLocator = locator;
     record.sessionIdentity = identity;
+    if (identity) provisional.delete(record.conversationId);
     if (identity) delete record.unflushedBranch;
     live.providerSessionIdentity ??= identity;
     if (live.sessionId === null) live.executionBoundAt = live.sequence;
@@ -796,6 +801,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         const id = live.record.conversationId;
         if (records.get(id) === live.record && !lives.has(id)) {
           records.delete(id);
+          provisional.delete(id);
           try { save(); } catch { /* Later operations surface storage failure. */ }
         }
       });
@@ -825,7 +831,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
           sessionName: String(sessionName).slice(0, 200), nameSource: 'seed', createdAt: createdAt || new Date().toISOString(),
           ...(requestId ? { requestId } : {}), ...(unflushedBranch ? { unflushedBranch: true } : {}) };
         records.set(record.conversationId, record);
-        try { save(); } catch (error) { records.delete(record.conversationId); throw error; }
+        if (!sessionId && !sessionLocator && !unflushedBranch) provisional.add(record.conversationId);
+        try { save(); } catch (error) { records.delete(record.conversationId); provisional.delete(record.conversationId); throw error; }
       }
       if (readOnly) return projectResult(record);
       const live = lives.get(record.conversationId);
@@ -833,7 +840,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (live) return projectResult(record);
       try { return await reserveProjectLaunch(record, { fresh }); }
       catch (error) {
-        if (fresh && !lives.has(record.conversationId)) { records.delete(record.conversationId); save(); }
+        if (fresh && !lives.has(record.conversationId)) { records.delete(record.conversationId); provisional.delete(record.conversationId); save(); }
         throw error;
       }
     });
@@ -987,7 +994,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       live.lastAssistantStop = null; live.abortRequested = false;
       live.error = null; live.activity = 'running'; changed(live);
     }
-    try { await live.adapter.send(cmd, { requestConnected: admittedConnection }); resolve(expected); if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id); }
+    const beforeSend = () => {
+      live = resolve(expected);
+      if (!admittedConnection()) throw fail('cancelled');
+      if (!provisional.has(live.record.conversationId) || !TURNS.has(cmd.type) || isLocalCommand(cmd)) return;
+      if (!(typeof cmd.message === 'string' && cmd.message.trim()) && !(Array.isArray(cmd.images) && cmd.images.length)) throw fail('empty_message');
+      provisional.delete(live.record.conversationId);
+      try { save(); }
+      catch (error) { provisional.add(live.record.conversationId); throw error; }
+      changed(live);
+    };
+    try { await live.adapter.send(cmd, { requestConnected: admittedConnection, beforeSend }); resolve(expected); if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id); }
     catch (error) {
       if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
         live.pendingTurns.delete(cmd.id);
