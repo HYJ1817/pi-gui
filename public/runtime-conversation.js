@@ -2219,7 +2219,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.timeline.outcomeNodes.clear();
         view.timeline.settledTurns.clear();
         const curText = r?.text || '';
-        const emptyState = curText ? '' : view.notice ? 'notice' : live ? 'live' : 'closed';
+        const emptyState = curText ? '' : view.notice ? (live ? 'notice-live' : 'notice-closed') : live ? 'live' : 'closed';
         if (output.dataset.renderedText !== curText || output.dataset.renderedEmptyState !== emptyState || renderedId !== id) {
           output.dataset.renderedText = curText;
           output.dataset.renderedEmptyState = emptyState;

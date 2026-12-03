@@ -997,6 +997,20 @@ const { JSDOM } = require('jsdom');
   ok('live 历史身份变化时错误提示不会同时显示等待任务',
     host.querySelector('.rtc-notice').textContent.includes('会话历史身份已变化') &&
     !output().textContent.includes('等待任务'));
+  seedRuntimeSnapshot({ backendInstance: 'backend-z53b', items: [
+    { conversationId: 'Z-1', nativeSessionId: 'native-Z-1', workspace: { projectId: 'p-z53b', workspaceId: 'ws-Z-1', workspaceEpoch: 'epoch-1' }, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 2 },
+    { conversationId: 'Z-2', nativeSessionId: 'native-Z-2', workspace: { projectId: 'p-z53b', workspaceId: 'ws-Z-2', workspaceEpoch: 'epoch-1' }, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 },
+    { conversationId: 'Z-LIVE', nativeSessionId: 'native-Z-LIVE', workspace: { projectId: 'p-z53b', workspaceId: 'ws-Z-LIVE', workspaceEpoch: 'epoch-1' }, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 2 }
+  ] });
+  await tick();
+  ok('同一 notice 下 live 变为 dormant 时更新为空闲关闭态',
+    output().textContent === '没有可显示的历史内容。');
+  seedRuntimeSnapshot({ backendInstance: 'backend-z53b', items: [
+    { conversationId: 'Z-1', nativeSessionId: 'native-Z-1', workspace: { projectId: 'p-z53b', workspaceId: 'ws-Z-1', workspaceEpoch: 'epoch-1' }, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 2 },
+    { conversationId: 'Z-2', nativeSessionId: 'native-Z-2', workspace: { projectId: 'p-z53b', workspaceId: 'ws-Z-2', workspaceEpoch: 'epoch-1' }, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1 },
+    { conversationId: 'Z-LIVE', nativeSessionId: 'native-Z-LIVE', workspace: { projectId: 'p-z53b', workspaceId: 'ws-Z-LIVE', workspaceEpoch: 'epoch-1' }, owner: z53bOwner('Z-LIVE'), lifecycle: 'ready', activity: 'idle', revision: 3 }
+  ] });
+  await tick();
   zHistoryMock = {
     ok: true, sessionId: 'native-Z-LIVE',
     messages: [{ role: 'user', text: 'LIVE历史' }],
