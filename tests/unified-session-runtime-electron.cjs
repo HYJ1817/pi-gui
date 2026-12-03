@@ -8,6 +8,7 @@ const {spawn,execFileSync}=require('node:child_process'),{createHash,randomUUID,
 const {pathToFileURL}=require('node:url');
 const ROOT=path.resolve(__dirname,'..'),FIXTURE=path.join(__dirname,'fixtures/unified-session-runtime-observer.cjs');
 const REAL_FIXTURE=path.join(__dirname,'fixtures/unified-real-model-observer.cjs');
+const PICKER_FIXTURE=path.join(__dirname,'fixtures/unified-model-picker-scenarios.cjs');
 const sha=x=>createHash('sha256').update(x).digest('hex'),digest=f=>sha(fs.readFileSync(f));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const ATTACHMENT_RESTART='--attachment-restart';
@@ -17,7 +18,7 @@ function environment(world){
  const env={};for(const k of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','ProgramFiles','ProgramFiles(x86)'])if(process.env[k])env[k]=process.env[k];
  return {...env,HOME:path.join(world,'home'),USERPROFILE:path.join(world,'home'),APPDATA:path.join(world,'appdata'),LOCALAPPDATA:path.join(world,'localappdata'),TEMP:path.join(world,'tmp'),TMP:path.join(world,'tmp'),TMPDIR:path.join(world,'tmp'),PI_GUI_DATA:path.join(world,'data'),PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_GUI_RUNTIME_DIR:path.join(world,'runtime'),PI_GUI_LOG_DIR:path.join(world,'logs'),PI_GUI_OPEN:'0',PI_OFFLINE:'1',PI_GUI_OFFLINE:'1',PI_TELEMETRY:'0',PI_THINKING:'off',Z4_NETWORK_ROLE:'backend',Z4_NETWORK_TRACE:path.join(world,'tmp/network/trace.jsonl'),NODE_OPTIONS:'--require="'+path.join(ROOT,'tests/fixtures/z4-offline-network.cjs').replaceAll('\\','/')+'"',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(world,'no-global'),GIT_TERMINAL_PROMPT:'0'};
 }
-function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 3/3');}
+function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE,PICKER_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 4/4');}
 function largePng(){
  const {crc32,deflateSync}=require('node:zlib');
  const width=2048,height=1536,stride=1+3*width,header=Buffer.alloc(13),pixels=Buffer.alloc(stride*height);
@@ -68,6 +69,8 @@ async function main(){
   * 与合成协议夹具互斥 —— 真实模式不启动本地模型服务器、不发协议提示。 */
  const realModel=process.argv.includes('--real-model');
  const attachmentRestart=process.argv.includes(ATTACHMENT_RESTART);
+ const modelPicker=process.argv.includes('--model-picker');
+ if(modelPicker&&(attachmentRestart||realModel||soak||['--preflight','--exercise','--rename-probe'].some(f=>process.argv.includes(f))))throw Error('choose_one_acceptance_mode');
  if(packaged&&noSandbox)throw Error('packaged_acceptance_requires_normal_sandbox');
  if(realModel&&!packaged)throw Error('real_model_acceptance_requires_packaged');
  if(attachmentRestart&&(realModel||soak||['--preflight','--exercise','--rename-probe'].some(flag=>process.argv.includes(flag))))throw Error('choose_one_acceptance_mode');
@@ -140,7 +143,7 @@ async function main(){
     fs.writeFileSync(path.join(world,'agent/settings.json'),JSON.stringify({defaultProvider:env.PI_PROVIDER,defaultModel:env.PI_MODEL,defaultThinkingLevel:'low',packages:[],extensions:[],skills:[],promptTemplates:[],themes:[],retry:{enabled:true},quietStartup:true}));
   }else{
   const provider=(id,reasoning,contextWindow)=>({baseUrl:env.UNIFIED_MODEL_ORIGIN+'/v1',api:'openai-completions',apiKey:'synthetic-unused',
-    models:[{id,name:id,api:'openai-completions',reasoning,input:['text','image'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow,maxTokens:4096,
+    models:[{id,name:modelPicker?(reasoning?'超长中文推理模型 English reasoning model name for bounded chip and menu layout':'English plain model 超长模型名称用于窄窗省略和完整提示'):id,api:'openai-completions',reasoning,input:['text','image'],cost:{input:0,output:0,cacheRead:0,cacheWrite:0},contextWindow,maxTokens:4096,
       compat:{supportsDeveloperRole:false,supportsStore:false}}]});
   fs.writeFileSync(path.join(world,'agent/models.json'),JSON.stringify({providers:{
     'unified-local-fixture':provider('fixture',false,128000),
@@ -202,7 +205,7 @@ async function main(){
   fs.writeFileSync(path.join(world,'seed.json'),JSON.stringify({sessionId:native.getSessionId(),file:native.getSessionFile()}));
   for(const key of ['PI_PROVIDER','PI_MODEL','PI_THINKING'])delete env[key];
   summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),...(packageIdentity?{package:packageIdentity}:{}),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
-  const phases=attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
+  const phases=modelPicker?['model-picker']:attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
   // localStorage is origin-scoped. Reusing one port keeps the selected ordinary
   // session and per-session drafts available to the restart phase; a fresh port
   // per phase would silently replace the restart premise with a fresh origin.

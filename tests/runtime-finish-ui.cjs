@@ -49,8 +49,10 @@ const { JSDOM } = require('jsdom');
   ok('reasoning uses only provided native levels', [...thinking().options].slice(1).map(o => o.value).join(',') === 'off,low,high');
   ok('A thinking readback selected', thinking().value === 'low' && !thinking().disabled);
   const modelTrigger = () => host.querySelector('.rtc-model-trigger');
-  const thinkingTrigger = () => host.querySelector('.rtc-thinking-trigger');
-  const picker = () => document.querySelector('.rtc-picker-menu:not([hidden])');
+  const thinkingTrigger = () => host.querySelector('.model-chip-badge');
+  const picker = () => document.querySelector('#composerPopover.model-menu:not([hidden])');
+  ok('ordinary Runtime restores the shared single model-and-thinking chip instead of split controls',
+    modelTrigger().matches('.chip.model-chip') && !host.querySelector('.rtc-thinking-trigger') && !button('刷新模型'));
   ok('Runtime composer groups the stable textarea, model controls and send action',
     input().closest('.rtc-composer') && host.querySelector('.rtc-composer .rtc-models') && button('发送').closest('.rtc-composer'));
   ok('native implementation controls are hidden and excluded from keyboard navigation',
@@ -58,68 +60,77 @@ const { JSDOM } = require('jsdom');
   ok('Runtime chips show confirmed native model and thinking values',
     modelTrigger().textContent.includes('Reasoning') && thinkingTrigger().textContent.includes('low'));
   modelTrigger().click();
-  ok('Runtime model picker is an accessible local dialog', picker()?.getAttribute('role') === 'dialog' && modelTrigger().getAttribute('aria-expanded') === 'true');
-  ok('Runtime model uses composer glass; the standalone thinking picker keeps dropdown glass', picker().matches('[data-material="glass"][data-material-kind="composer"]') && document.getElementById(thinkingTrigger().getAttribute('aria-controls')).matches('[data-material="glass"]:not([data-material-kind])'));
+  ok('Runtime model picker reuses the accessible shared dialog', picker()?.getAttribute('role') === 'dialog' && modelTrigger().getAttribute('aria-expanded') === 'true');
+  ok('one composer-glass menu contains providers, models and native thinking slider', picker().matches('[data-material="glass"][data-material-kind="composer"]') && picker().querySelector('.model-rail') && picker().querySelector('.model-thinking-range'));
   const search = picker().querySelector('input[type="search"]');
   search.value = 'plain'; search.dispatchEvent(new dom.window.Event('input'));
-  ok('Runtime picker filters its actual owner model catalogue', picker().querySelectorAll('[data-picker-value]').length === 1 && picker().textContent.includes('Plain'));
-  search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
-  ok('Runtime picker arrow key reaches the filtered native candidate', document.activeElement.dataset.pickerValue?.includes('plain'));
+  ok('Runtime picker filters its actual owner model catalogue without losing its anchor', picker().querySelectorAll('.ui3-model-item').length === 1 && picker().textContent.includes('Plain') && modelTrigger().getAttribute('aria-expanded') === 'true');
+  picker().querySelector('input[type="search"]').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+  ok('Runtime picker arrow key reaches the filtered native candidate', document.activeElement.dataset.modelId === 'plain');
+  picker().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  ok('first Escape clears the original shared-menu search', picker() && picker().querySelector('input[type="search"]').value === '');
   picker().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   ok('Escape closes Runtime picker and restores chip focus', !picker() && document.activeElement === modelTrigger());
-  thinkingTrigger().click();
-  ok('Runtime thinking menu exposes exactly the Pi levels with current value marked',
-    [...picker().querySelectorAll('[data-picker-value]')].map(node => node.dataset.pickerValue).join(',') === 'off,low,high' && picker().querySelector('[aria-current="true"]').dataset.pickerValue === 'low');
-  const retainedLevel = picker().querySelector('[data-picker-value="high"]');
+  modelTrigger().click();
+  ok('Runtime thinking slider exposes exactly the Pi levels with current value marked',
+    [...picker().querySelectorAll('[data-level]')].map(node => node.dataset.level).join(',') === 'off,low,high' && picker().querySelector('[data-level][aria-checked="true"]').dataset.level === 'low');
+  picker().querySelector('[data-section="provider:fixture"]').click();
+  const retainedLevel = picker().querySelector('[data-level="high"]');
+  const retainedModel = picker().querySelector('[data-model-id="plain"]');
+  const retainedSearch = picker().querySelector('input[type="search"]');
   const modelCallsBeforeSwitch = modelCalls.length;
-  view.show('B'); retainedLevel.click();
-  ok('switching conversations invalidates a retained Runtime menu action', !picker() && modelCalls.length === modelCallsBeforeSwitch + 1 && !modelCalls.some(call => call.level === 'high'));
+  view.show('B'); retainedLevel.click(); retainedModel.click();
+  retainedSearch.dispatchEvent(new dom.window.Event('input'));
+  ok('switching conversations invalidates retained model, thinking and search actions', !picker() && modelCalls.length === modelCallsBeforeSwitch + 1 && !modelCalls.some(call => call.level === 'high'));
   view.show('A');
 
   modelTrigger().click();
-  picker().querySelector('[data-picker-value*="plain"]').click(); view.draw();
+  picker().querySelector('[data-section="provider:fixture"]').click();
+  picker().querySelector('[data-model-id="plain"]').click(); view.draw();
   ok('Runtime model chip submits its captured owner choice but displays native readback until confirmation',
     modelCalls.some(call => call.id === 'A' && call.selected?.modelId === 'plain') && modelTrigger().disabled && modelTrigger().textContent.includes('Reasoning'));
   values.get('A').pending = false; view.draw();
-  thinkingTrigger().click(); picker().querySelector('[data-picker-value="high"]').click(); view.draw();
-  ok('Runtime thinking chip submits only a native level while retaining the confirmed value',
-    modelCalls.some(call => call.id === 'A' && call.level === 'high') && thinkingTrigger().disabled && thinkingTrigger().textContent.includes('low'));
+  picker().querySelector('[data-level="high"]').click(); view.draw();
+  ok('Runtime thinking slider submits only a native level while chip retains confirmed value',
+    modelCalls.some(call => call.id === 'A' && call.level === 'high') && modelTrigger().disabled && thinking().value === 'low' && thinkingTrigger().hidden);
   values.get('A').pending = false; view.draw();
-  thinkingTrigger().click();
-  const keyboardChoice = picker().querySelector('[data-picker-value="off"]');
-  keyboardChoice.focus();
+  const range = picker().querySelector('input[type="range"]');
+  range.focus();
   const beforeKeyboardChoice = modelCalls.length;
-  keyboardChoice.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
-  ok('Runtime menu Enter activates its focused native candidate exactly once', modelCalls.length === beforeKeyboardChoice + 1 && modelCalls.at(-1).level === 'off' && !picker());
+  range.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Home', bubbles: true }));
+  range.value = '0'; range.dispatchEvent(new dom.window.Event('change'));
+  ok('Runtime native slider commits a keyboard change once without closing the unified menu', modelCalls.length === beforeKeyboardChoice + 1 && modelCalls.at(-1).level === 'off' && picker());
   values.get('A').pending = false; view.draw();
-  thinkingTrigger().click();
-  const oldOwnerChoice = picker().querySelector('[data-picker-value="off"]');
+  const oldOwnerChoice = picker().querySelector('[data-level="off"]');
+  const oldOwnerModel = picker().querySelector('[data-model-id="plain"]');
   const priorOwner = runtimeStore.get('A').owner, beforeOwnerChange = modelCalls.length;
   runtimeStore.get('A').owner = { ...priorOwner, runtimeGeneration: 'replacement' };
-  oldOwnerChoice.click();
-  ok('an owner replacement invalidates a retained Runtime choice even before a redraw', modelCalls.length === beforeOwnerChange);
-  runtimeStore.get('A').owner = priorOwner; thinkingTrigger().click();
+  oldOwnerChoice.click(); oldOwnerModel.click();
+  ok('an owner replacement invalidates model and thinking choices even before a redraw', modelCalls.length === beforeOwnerChange);
+  view.draw();
+  ok('redrawing a replaced owner closes its stale shared menu', !picker());
+  runtimeStore.get('A').owner = priorOwner; view.draw();
   select().value = JSON.stringify({ providerId: 'fixture', modelId: 'plain' }); select().dispatchEvent(new dom.window.Event('change')); view.draw();
   ok('selection dispatch captures A identity', modelCalls.some(call => call.id === 'A' && call.selected.modelId === 'plain'));
   ok('pending setter retains old confirmed selection', JSON.parse(select().value).modelId === 'reasoning' && select().disabled);
   view.show('B');
   ok('A pending never disables B model', !select().disabled && JSON.parse(select().value).modelId === 'plain');
-  ok('explicit unsupported reasoning disabled', thinking().disabled && host.querySelector('.rtc-model-notice').textContent.includes('不支持'));
+  ok('explicit unsupported reasoning disabled', thinking().disabled && thinking().title.includes('不支持'));
   values.get('B').reasoning = null; view.draw();
-  ok('unknown reasoning is not guessed', thinking().disabled && thinking().options.length === 1 && host.querySelector('.rtc-model-notice').textContent.includes('未知'));
+  ok('unknown reasoning is not guessed', thinking().disabled && thinking().options.length === 1 && thinking().title.includes('未知'));
   for (const reasoning of [false, null]) {
     Object.assign(values.get('B'), { reasoning, levels: ['off', 'low', 'high'] }); view.draw();
-    ok('native levels enable Runtime UI despite static ' + reasoning, !thinking().disabled && [...thinking().options].slice(1).map(o => o.value).join(',') === 'off,low,high' && !host.querySelector('.rtc-model-notice').textContent);
+    ok('native levels enable Runtime UI despite static ' + reasoning, !thinking().disabled && [...thinking().options].slice(1).map(o => o.value).join(',') === 'off,low,high' && !thinking().title);
   }
   values.get('B').levels = ['off']; view.draw();
-  ok('off-only UI is disabled with specific native reason', thinking().disabled && host.querySelector('.rtc-model-notice').textContent.includes('仅提供 off'));
+  ok('off-only UI is disabled with specific native reason', thinking().disabled && thinking().title.includes('仅提供 off'));
   Object.assign(values.get('B'), { levels: ['off', 'low'], readStatus: 'error' }); view.draw();
-  ok('failed read cannot enable stale options and explains retry', thinking().disabled && thinking().options.length === 1 && host.querySelector('.rtc-model-notice').textContent.includes('未能读取'));
+  ok('failed read cannot enable stale options and explains retry', thinking().disabled && thinking().options.length === 1 && thinking().title.includes('未能读取'));
   ok('failed read selects its reason instead of an absent old value', thinking().selectedIndex === 0 && thinking().selectedOptions[0].textContent.includes('读取失败'));
   Object.assign(values.get('B'), { readStatus: 'success', pending: true }); view.draw();
-  ok('native read pending is explicit in Runtime UI', thinking().disabled && host.querySelector('.rtc-model-notice').textContent.includes('正在读取'));
+  ok('native read pending is explicit in Runtime UI', thinking().disabled && thinking().title.includes('正在读取'));
   Object.assign(values.get('B'), { pending: false, model: null }); view.draw();
-  ok('no-model UI discards even valid levels', thinking().disabled && thinking().options.length === 1 && host.querySelector('.rtc-model-notice').textContent.includes('当前模型'));
+  ok('no-model UI discards even valid levels', thinking().disabled && thinking().options.length === 1 && thinking().title.includes('当前模型'));
   Object.assign(values.get('B'), { model: catalogue[1], levels: null });
   values.get('A').pending = false; values.get('A').model = catalogue[1];
   view.draw(); ok('A confirmation cannot change visible B selector', JSON.parse(select().value).modelId === 'plain');

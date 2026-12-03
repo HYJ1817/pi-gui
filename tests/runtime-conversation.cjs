@@ -1465,6 +1465,32 @@ const { JSDOM } = require('jsdom');
     for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind]) localStorage.removeItem(attachKey(key));
   }
 
+  const pristineId = '00000000-0000-4000-8000-000000000099';
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ conversationId: pristineId, owner: owner(pristineId),
+    workspace: workspace(pristineId), lifecycle: 'ready', activity: 'idle', provisional: true, hasHistory: false }] });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner(pristineId), eventSequence: 3,
+    event: { type: 'bridge_status', state: 'ready' } });
+  const pristineHost = document.createElement('div'); document.body.append(pristineHost);
+  let draftHydrations = 0;
+  const pristineView = createRuntimeConversation({ host: pristineHost, hydrate: async (target, expectedOwner) => {
+    draftHydrations++;
+    runtimeStore.history(target, [], expectedOwner, runtimeStore.get(target).cursor);
+    refreshRuntimeViews();
+  } });
+  requests.length = 0; pristineView.show(pristineId); await tick();
+  ok('未发送普通草稿不查询尚不存在的子任务分支', !requests.some(request => request.parent?.conversationId === pristineId));
+  ok('未发送普通草稿没有子任务加载或读取错误面板', !pristineHost.querySelector('.native-subagent-tasks'));
+  ok('就绪空草稿的事件缺口触发受守卫回读而非永久截断提示', draftHydrations === 1
+    && runtimeStore.get(pristineId).truncated === false && !pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
+  const longId = '00000000-0000-4000-8000-000000000100';
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ conversationId: longId, owner: owner(longId),
+    workspace: workspace(longId), lifecycle: 'ready', activity: 'idle', provisional: false }] });
+  runtimeStore.history(longId, [{ role: 'assistant', content: 'a'.repeat(1024 * 1024 + 1) }], owner(longId), 0);
+  pristineView.show(longId); await tick();
+  ok('已发送的长会话继续提示真实截断，切入时不重复回读', draftHydrations === 1
+    && runtimeStore.get(longId).truncated && pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
+  pristineView.dispose(); pristineHost.remove();
+
   console.log(`Runtime conversation: ${checks}/${checks}`);
   } finally {
     for (const view of ownedViews) { view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle); view.dispose(); }

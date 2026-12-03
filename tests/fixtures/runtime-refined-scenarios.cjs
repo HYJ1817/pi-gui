@@ -5,8 +5,9 @@ const path = require('node:path');
 module.exports = async ({ win, read, api, until, check, click, key, shot, owners, OUT }) => {
   const [A, B] = owners.map(owner => owner.conversationId);
   const input = '#runtimeView .rtc-composer>textarea';
-  const menu = '.rtc-picker-menu:not([hidden])';
-  const model = '#runtimeView .rtc-model-trigger', thinking = '#runtimeView .rtc-thinking-trigger';
+  const menu = '#composerPopover.model-menu:not([hidden])';
+  const model = '#runtimeView .rtc-model-trigger', thinking = '#runtimeView .model-chip-badge';
+  const nativeThinking = '#runtimeView select[aria-label="当前会话推理强度"]';
   const focus = async id => {
     await click(`#pjRuntimeList [data-conversation-id="${id}"] .pj-sess-primary`);
     await until(() => read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId===${JSON.stringify(id)}&&document.querySelector('#workspace').dataset.workspaceView==='runtime'`));
@@ -32,9 +33,9 @@ module.exports = async ({ win, read, api, until, check, click, key, shot, owners
     await until(() => read("!document.querySelector('#runtimeView .rtc-composer-actions button:last-child').disabled"));
     await press('Enter');
   };
-  const choose = async (trigger, value) => {
-    await click(trigger);
-    await click(`${menu} [data-picker-value=${JSON.stringify(value)}]`);
+  const choose = async (_trigger, value) => {
+    if (!await read(`!!document.querySelector('${menu}')`)) await click(model);
+    await click(`${menu} [data-level=${JSON.stringify(value)}]`);
   };
   const geometry = [];
   async function inspect(name) {
@@ -42,7 +43,7 @@ module.exports = async ({ win, read, api, until, check, click, key, shot, owners
     geometry.push({ name, ...box });
     check(name + ' composer and reading axis share bounded content width', Math.abs(box.composer.x - box.output.x) < 1 && Math.abs(box.composer.width - box.output.width) < 1 && box.composer.width <= 760 && box.composer.right <= box.viewport.width && box.composer.bottom <= box.viewport.height);
     check(name + ' consumes Refined prose and radius tokens', box.prose === '15px' && box.radius === '18px');
-    if (box.menu) check(name + ' menu fits viewport below modal layer', box.menu.x >= 0 && box.menu.right <= box.viewport.width && box.menu.y >= 0 && box.menu.bottom <= box.viewport.height && box.menuZ < 60);
+    if (box.menu) check(name + ' menu fits viewport below modal layer', box.menu.x >= 0 && box.menu.right <= box.viewport.width && box.menu.y >= 0 && box.menu.bottom <= box.viewport.height && box.menuZ === 70);
     if (box.menu) check(name + ' menu leaves the whole composer visible', box.menu.bottom <= box.composer.top);
     await shot(name, OUT); return box;
   }
@@ -52,12 +53,12 @@ module.exports = async ({ win, read, api, until, check, click, key, shot, owners
   await focus(A); await until(() => read(`!document.querySelector('${model}').disabled`));
   check('visible Runtime chips show A native readback', (await text(model)).includes('Reason A') && (await text(thinking)).includes('low'));
   check('native select implementations are hidden from layout and focus', await read("[...document.querySelectorAll('#runtimeView .rtc-models select')].every(s=>s.hidden&&s.tabIndex===-1&&s.getBoundingClientRect().width===0)"));
-  await click(model); await click(`${menu} .rtc-picker-search`); await win.webContents.insertText('delayed');
-  check('visible model search filters native owner catalogue', await read(`document.querySelectorAll('${menu} [data-picker-value]').length===1&&document.querySelector('${menu} [data-picker-value]').textContent.includes('Delayed')`));
-  await click(`${menu} [data-picker-value]`);
+  await click(model); await click(`${menu} .ui3-model-search`); await win.webContents.insertText('delayed');
+  check('visible model search filters native owner catalogue', await read(`document.querySelectorAll('${menu} .ui3-model-item').length===1&&document.querySelector('${menu} .ui3-model-item').textContent.includes('Delayed')`));
+  await click(`${menu} .ui3-model-item`);
   check('model chip keeps confirmed A value while native setter is pending', (await text(model)).includes('Reason A'));
   await focus(B); await until(() => read(`!document.querySelector('${model}').disabled`));
-  check('A pending model does not disable or replace B', (await text(model)).includes('Text B') && await read(`document.querySelector('${thinking}').disabled`));
+  check('A pending model does not disable or replace B', (await text(model)).includes('Text B') && await read(`document.querySelector(${JSON.stringify(nativeThinking)}).disabled`));
   await until(async () => {
     const state = await api(); return state.items.find(item => item.conversationId === A)?.activity === 'idle';
   });
@@ -65,25 +66,24 @@ module.exports = async ({ win, read, api, until, check, click, key, shot, owners
   check('return to A shows confirmed native model readback', true);
   check('confirmed native model selection reports no failure', (await text('#runtimeView .rtc-model-notice')) === '');
   await choose(thinking, 'high');
-  check('thinking chip keeps native low value until confirmation', (await text(thinking)).includes('low'));
-  try { await until(async () => (await text(thinking)).includes('high') && await read(`!document.querySelector('${thinking}').disabled`)); }
-  catch (error) {
-    console.error('Refined fixture thinking state: ' + JSON.stringify(await read("({thinking:document.querySelector('#runtimeView select[aria-label=\"当前会话推理强度\"]').value,disabled:document.querySelector('#runtimeView .rtc-thinking-trigger').disabled,notice:document.querySelector('#runtimeView .rtc-model-notice').textContent,menu:!!document.querySelector('.rtc-picker-menu:not([hidden])'),focused:document.activeElement.className})")));
-    await shot('failure-thinking-choice', OUT); throw error;
-  }
+  check('thinking keeps native low value until confirmation', await read(`document.querySelector(${JSON.stringify(nativeThinking)}).value==='low'`));
+  await until(async () => (await text(thinking)).includes('high') && await read(`!document.querySelector('${model}').disabled`));
   check('confirmed high thinking selection reports no failure', (await text('#runtimeView .rtc-model-notice')) === '');
-  await click(thinking);
-  await until(() => read("document.activeElement?.dataset.pickerValue==='high'"));
-  await press('Up'); await until(() => read("document.activeElement?.dataset.pickerValue==='low'")); await press('Enter');
-  await until(async () => (await text(thinking)).includes('low') && await read(`!document.querySelector('${thinking}').disabled`));
-  check('physical Arrow and Enter select native thinking level through visible menu', true);
+  await click(`${menu} .model-thinking-range`);
+  await read(`document.querySelector('${menu} .model-thinking-range').focus()`);
+  await press('Home');
+  await until(() => read(`!document.querySelector('${model}').disabled`));
+  await press('Right');
+  await until(async () => (await text(thinking)).includes('low') && await read(`!document.querySelector('${model}').disabled`));
+  check('physical Home and Arrow select native thinking level through the shared slider', true);
   check('confirmed keyboard thinking selection reports no failure', (await text('#runtimeView .rtc-model-notice')) === '');
   await click(model); await press('Escape');
   await until(() => read(`!document.querySelector('${menu}')`));
   check('physical Escape closes menu and restores model chip focus', await read(`!document.querySelector('${menu}')&&document.activeElement===document.querySelector('${model}')`));
-  await click(model); await press('Tab');
-  await until(() => read("Boolean(document.activeElement?.dataset.pickerValue)"));
-  await press('Tab'); await until(() => read(`!document.querySelector('${menu}')`));
+  await click(model);
+  await until(() => read("document.activeElement?.matches('.ui3-model-item,.model-rail-item')"));
+  for (let n = 0; n < 8 && await read(`!!document.querySelector('${menu}')`); n++) await press('Tab');
+  await until(() => read(`!document.querySelector('${menu}')`));
   check('physical Tab moving focus outside closes the Runtime menu', await read(`!document.querySelector('${menu}')`));
   check('leaving the model picker does not start an unintended model operation', (await text('#runtimeView .rtc-model-notice')) === '' && await read(`!document.querySelector('${model}').disabled`));
 
@@ -120,10 +120,10 @@ module.exports = async ({ win, read, api, until, check, click, key, shot, owners
       win.setContentSize(width, height);
       await until(() => read(`innerWidth===${width}&&innerHeight===${height}`));
       const base = await inspect(`${theme}-${width}-conversation`);
-      await click(model); await click(`${menu} .rtc-picker-search`); await win.webContents.insertText('fixture');
+      await click(model); await click(`${menu} .ui3-model-search`); await win.webContents.insertText('fixture');
       const modelBox = await inspect(`${theme}-${width}-model`);
       check(`${theme}-${width} opening model menu keeps composer stable`, Math.abs(base.composer.y - modelBox.composer.y) < 1);
-      await press('Escape'); await click(thinking);
+      await press('Escape'); await press('Escape'); await click(model);
       const thinkingBox = await inspect(`${theme}-${width}-thinking`);
       check(`${theme}-${width} opening thinking menu keeps composer stable`, Math.abs(base.composer.y - thinkingBox.composer.y) < 1);
       await press('Escape');

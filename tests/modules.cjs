@@ -756,12 +756,11 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   const LIB_DIR = path.join(ROOT, 'lib') + path.sep;
   const HTTP_UTILS = path.resolve(path.join(SERVER_DIR, 'http-utils.js'));
   const SERVER_JS = path.resolve(path.join(ROOT, 'server.js'));
-  /* 允许 server 直接 import 的五个 public/ 纯模块（理由见下方依赖规则）。 */
+  /* 允许 server 直接 import 的四个 public/ 纯模块（理由见下方依赖规则）。 */
   const SHARED_PROVIDER_CONTRACT = path.resolve(path.join(ROOT, 'public', 'provider-management', 'contract.js'));
   const SHARED_RUNTIME_TIMELINE = path.resolve(path.join(ROOT, 'public', 'runtime-timeline.js'));
   const SHARED_HTML_ARTIFACT_MODEL = path.resolve(path.join(ROOT, 'public', 'html-artifact-model.js'));
   const SHARED_HTML_PREVIEW_MODEL = path.resolve(path.join(ROOT, 'public', 'html-preview-model.js'));
-  const SHARED_ATTACHMENT_TYPES = path.resolve(path.join(ROOT, 'public', 'attachment-types.js'));
 
   const rawImports = new Map();
   const deps = new Map();
@@ -800,9 +799,6 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
      *     前者是不可变 Artifact 引用合同；后者是预览状态的闭合纯投影，剔除图片、HTML
      *     与原始诊断后才能进入公开时间线。server 与 renderer 必须共用同一份合同，
      *     不允许借此引入 DOM、I/O 或其它 renderer 依赖。
-     *   - public/attachment-types.js → **精确放行**：仅包含 MIME/扩展名归类和图片签名
-     *     识别的纯函数与常量，由上传服务与 renderer 共用，避免后端把不匹配签名的内容
-     *     当作 ImageContent；不得加入 DOM、I/O 或其他 renderer 依赖。
      *   - 其它跨目录 import → 不允许。跨子系统协作一律走 server.js 装配 + 依赖注入。 */
     const bad = [];
     for (const f of files) {
@@ -833,7 +829,7 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
           continue;
         }
         if (!abs.startsWith(LIB_DIR) && abs !== SHARED_PROVIDER_CONTRACT && abs !== SHARED_RUNTIME_TIMELINE
-          && abs !== SHARED_HTML_ARTIFACT_MODEL && abs !== SHARED_HTML_PREVIEW_MODEL && abs !== SHARED_ATTACHMENT_TYPES) bad.push(`${rel} → ${spec}`);
+          && abs !== SHARED_HTML_ARTIFACT_MODEL && abs !== SHARED_HTML_PREVIEW_MODEL) bad.push(`${rel} → ${spec}`);
       }
     }
     return bad.length === 0 || bad.join(', ');
@@ -854,14 +850,6 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     const src = fs.readFileSync(SHARED_HTML_PREVIEW_MODEL, 'utf8');
     const imports = /\bimport\s*(?:[({*'"`]|[\w$]+\s)/.test(src);
     const io = /\b(document|window|localStorage|fetch|XMLHttpRequest|WebSocket|process)\b|node:/.test(src);
-    return (!imports && !io) || `imports=${imports} io=${io}`;
-  });
-
-  check('共享给 server 的 attachment-types 保持浏览器/后端纯合同（无 DOM/IO/依赖）', () => {
-    const src = fs.readFileSync(SHARED_ATTACHMENT_TYPES, 'utf8');
-    const imports = /\bimport\s*(?:[({*'"`]|[\w$]+\s)/.test(src);
-    const code = src.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*|(['"])(?:\\.|(?!\1)[^\\])*\1/g, ' ');
-    const io = /\b(document|window|localStorage|fetch|XMLHttpRequest|WebSocket|process)\b|node:/.test(code);
     return (!imports && !io) || `imports=${imports} io=${io}`;
   });
 

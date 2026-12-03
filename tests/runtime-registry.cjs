@@ -472,7 +472,8 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           for (let i = 0; i < 270; i++) {
             w.cwd = w.root = path.join(capacityDir, 'workspace-' + i); fs.mkdirSync(w.root);
             const result = i % 2 === 0 ? await many.start({ id: 'A', epoch: 'epoch-A' })
-              : await many.openProjectSession({ workspace: { ...w, workspaceId: 'project-mock' }, requestId: require('node:crypto').randomUUID() });
+              : await many.openProjectSession({ workspace: { ...w, workspaceId: 'project-mock' }, sessionId: 'native-capacity-' + i,
+                requestId: require('node:crypto').randomUUID() }); // Retained identities, not unsent drafts.
             await tick(); ids.push(result.conversationId); await many.close(many.getOwner(result.conversationId));
           }
           assert.equal(many.snapshot().items.length, 270); assert.equal(many.liveCount(), 0);

@@ -227,7 +227,14 @@ rl.on('line',async line=>{
       assert.deepEqual(ids.map(owner), owners); assert.equal(children.length, labels.length);
     });
     await check('actual child startup failure is isolated while ten existing tasks keep their native owners', async () => {
-      failNextStartup = true; const failed = await open(other, 'other');
+      // This failed startup is retained history. A never-sent fresh draft is
+      // transient and intentionally would not be among cold-recovery records.
+      const sessionId=require('node:crypto').randomUUID(),sessionLocator=path.join(world,'sessions',new Date().toISOString().replace(/[:.]/g,'-')+'_'+sessionId+'.jsonl');
+      fs.writeFileSync(sessionLocator,JSON.stringify({type:'session',version:3,id:sessionId,cwd:other,timestamp:new Date().toISOString()})+'\n');
+      const stat=fs.statSync(sessionLocator);
+      failNextStartup = true;
+      const failed = await registry.openProjectSession({workspace:workspace(other,'other'),sessionId,sessionLocator,
+        sessionIdentity:{dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs}});
       await until(() => registry.snapshot().items.find(item => item.conversationId === failed.conversationId)?.lifecycle === 'error');
       const states = await Promise.all(owners.map(value => registry.read(value, { type: 'get_state' })));
       assert.ok(states.every((state, index) => state.isStreaming && state.sessionId === owners[index].sessionId));

@@ -496,7 +496,9 @@ async function within(promise) {
     await check('普通 v4 项目会话在缺 resolver 时仍可打开、冷恢复且不强塞 child profile', async () => {
       const ordinary = fixture('ordinary-compatible', { resolveExecutionProfile: null });
       const requestId = randomUUID();
-      const opened = await ordinary.registry.openProjectSession({ workspace: ordinary.workspace('project-A'), requestId });
+      // Cold recovery concerns a retained native identity; an unsent new draft
+      // deliberately has no permanent Registry row after backend restart.
+      const opened = await ordinary.registry.openProjectSession({ workspace: ordinary.workspace('project-A'), requestId, sessionId: 'native-ordinary-compatible' });
       await tick();
       await ordinary.registry.dispose();
       ordinary.reopen();

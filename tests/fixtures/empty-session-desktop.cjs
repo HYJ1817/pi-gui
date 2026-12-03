@@ -1,0 +1,122 @@
+/* TEMP-only dual entry: fake Pi RPC, or an observer around production main. */
+'use strict';
+const fs = require('node:fs'), path = require('node:path'), crypto = require('node:crypto');
+if (process.argv.includes('--version')) { console.log('1.7.0'); process.exit(0); }
+if (process.argv.includes('--mode')) void fakePi().catch(() => process.exit(31));
+else void desktop().catch(error => { console.error(error.message); process.exitCode = 1; });
+
+async function fakePi() {
+  const arg = name => { const index = process.argv.indexOf(name); return index < 0 ? null : process.argv[index + 1]; };
+  const cwd = process.cwd(), resumed = arg('--session'), directory = arg('--session-dir') || path.join(process.env.PI_CODING_AGENT_DIR, 'sessions', '--' + cwd.replace(/[\\/:]/g, '-') + '--'); fs.mkdirSync(directory, { recursive: true });
+  const native = resumed ? JSON.parse(fs.readFileSync(resumed, 'utf8').split('\n')[0]).id : crypto.randomUUID();
+  const file = resumed || path.join(directory, new Date().toISOString().replace(/[:.]/g, '-') + '_' + native + '.jsonl');
+  const entries = resumed ? fs.readFileSync(file, 'utf8').trim().split('\n').slice(1).map(line => JSON.parse(line)) : [];
+  let leafId = entries.at(-1)?.id || null, streaming = false, turn = 0;
+  const hooks = new Map(), tools = new Map(), ctx = { cwd, sessionManager: { getSessionId: () => native, getLeafId: () => leafId, getBranch: () => entries } };
+  const send = value => process.stdout.write(JSON.stringify(value) + '\n');
+  const response = (command, data = {}) => send({ type: 'response', id: command.id, command: command.type, success: true, data });
+  const api = { on(name, handler) { const list = hooks.get(name) || []; list.push(handler); hooks.set(name, list); }, registerTool(tool) { tools.set(tool.name, tool); }, getAllTools: () => [] };
+  const notify = async (name, event = {}) => { for (const fn of hooks.get(name) || []) await fn(event, ctx); };
+  for (let index = 0; index < process.argv.length - 1; index++) {
+    if (process.argv[index] !== '--extension' || !/pi-gui-tool-guard[\\/]/.test(process.argv[index + 1])) continue;
+    const extension = await import(require('node:url').pathToFileURL(process.argv[++index]).href); extension.default(api);
+  }
+  await notify('session_start');
+  const append = message => {
+    if (!fs.existsSync(file)) fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id: native, cwd, timestamp: new Date().toISOString() }) + '\n');
+    const entry = { type: 'message', id: crypto.randomUUID(), parentId: leafId, timestamp: new Date().toISOString(), message }; entries.push(entry); leafId = entry.id; fs.appendFileSync(file, JSON.stringify(entry) + '\n');
+  };
+  const model = { provider: 'fixture', id: 'empty-session-fixture', name: 'Offline fixture', reasoning: false, input: ['text'], contextWindow: 128000, maxTokens: 4096 };
+  require('node:readline').createInterface({ input: process.stdin }).on('line', line => { void (async () => {
+    const command = JSON.parse(line);
+    if (['prompt', 'steer', 'follow_up'].includes(command.type)) {
+      const current = ++turn; streaming = true;
+      const user = { role: 'user', content: [{ type: 'text', text: command.message }], timestamp: Date.now() };
+      append(user); response(command, { disposition: 'started' }); send({ type: 'agent_start' }); send({ type: 'message_start', message: user }); send({ type: 'message_end', message: user });
+      await new Promise(resolve => setTimeout(resolve, 60)); if (current !== turn) return;
+      const assistant = { role: 'assistant', content: [{ type: 'text', text: 'EMPTY_SESSION_REPLY ' + command.message }], timestamp: Date.now(), api: 'openai-completions', provider: model.provider, model: model.id, stopReason: 'stop', usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } } };
+      send({ type: 'message_start', message: { ...assistant, content: [] } }); send({ type: 'message_update', message: assistant, assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: assistant.content[0].text, partial: assistant } }); append(assistant);
+      send({ type: 'message_end', message: assistant }); streaming = false; send({ type: 'agent_end', messages: [assistant] }); await notify('agent_settled'); send({ type: 'agent_settled', generationResult: { outcome: 'success', hasVisibleOutput: true } }); return;
+    }
+    if (command.type === 'get_state') return response(command, { sessionId: native, sessionFile: file, isStreaming: streaming, isCompacting: false, messageCount: entries.filter(entry => entry.type === 'message').length, pendingMessageCount: 0, model, thinkingLevel: 'off' });
+    if (command.type === 'get_entries') return response(command, { entries, leafId });
+    if (command.type === 'get_messages') return response(command, { messages: entries.filter(entry => entry.type === 'message').map(entry => entry.message) });
+    if (command.type === 'get_available_models') return response(command, { models: [model] });
+    if (command.type === 'get_available_thinking_levels') return response(command, { levels: [] });
+    if (command.type === 'get_commands') return response(command, { commands: [] });
+    if (command.type === 'abort') { ++turn; streaming = false; send({ type: 'agent_settled', aborted: true }); }
+    response(command);
+  })().catch(() => process.exit(32)); });
+}
+
+async function desktop() {
+  const { app, BrowserWindow } = require('electron');
+  const world = process.env.EMPTY_SESSION_WORLD, ROOT = process.env.EMPTY_SESSION_ROOT, phase = process.env.EMPTY_SESSION_PHASE;
+  if (!world || !path.basename(world).startsWith('pi-empty-session-') || !['prepare', 'restart'].includes(phase)) throw Error('invalid_fixture_world');
+  const out = path.join(world, 'evidence'); app.setPath('userData', path.join(world, 'profile')); app.setPath('logs', path.join(world, 'logs'));
+  require(path.join(ROOT, 'tests/fixtures/z4-offline-network.cjs')); require('node:module').syncBuiltinESMExports(); require(process.env.EMPTY_SESSION_APP_MAIN);
+  const report = { phase, checks: [], shots: [], completed: false, layer: 'production Electron main/backend/preload/renderer plus fake Pi' };
+  const save = () => fs.writeFileSync(path.join(out, phase + '.json'), JSON.stringify(report, null, 2));
+  const check = (pass, name, details) => { report.checks.push({ name, pass: !!pass, ...(details === undefined ? {} : { details }) }); save(); console.log((pass ? 'PASS ' : 'FAIL ') + name); if (!pass) throw Error('check_failed:' + name); };
+  const sleep = ms => new Promise(resolve => setTimeout(resolve, ms)); let win, stage = 'startup';
+  const until = async (fn, label, timeout = 30000) => { const end = Date.now() + timeout; while (Date.now() < end) { if (await fn()) return; await sleep(75); } throw Error('timeout:' + label); };
+  const read = source => win.webContents.executeJavaScript(source, true);
+  const api = body => read(`fetch('/api/runtime-sessions',${JSON.stringify(body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {})}).then(r=>r.json())`);
+  const selected = () => read(`document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId||null`);
+  const visible = selector => read(`!!document.querySelector(${JSON.stringify(selector)})?.getClientRects().length`);
+  const click = async selector => {
+    await until(() => visible(selector), 'target:' + selector);
+    const point = await read(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2};})()`); win.focus(); win.webContents.focus();
+    for (const type of ['mousePressed', 'mouseReleased']) await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 });
+  };
+  const focus = async id => { await click('.pj-sess[data-conversation-id=' + JSON.stringify(id) + '] .pj-sess-primary'); await until(async () => await selected() === id, 'selected'); };
+  const type = async text => { await click('#runtimeView .rtc-composer textarea'); for (const event of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type: event, keyCode: 'A', modifiers: ['control'] }); await win.webContents.debugger.sendCommand('Input.insertText', { text }); };
+  const manifest = () => { const file = path.join(world, 'data/conversations.json'); return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).items : []; };
+  const emptyUI = async label => {
+    let facts;
+    const quiet = await until(async () => {
+      facts = await read(`(()=>{const root=document.querySelector('#runtimeView');return {subagentPanelVisible:[...root.querySelectorAll('.native-subagent-tasks')].some(e=>e.getClientRects().length),truncatedBannerVisible:[...root.querySelectorAll('.rtc-state')].some(e=>e.getClientRects().length&&/仅显示最近输出/.test(e.textContent))};})()`);
+      return !facts.subagentPanelVisible && !facts.truncatedBannerVisible;
+    }, 'empty_history_readback', 4000).then(() => true, () => false);
+    check(quiet, label, facts);
+  };
+  const shot = async (name, width, theme) => { win.setContentSize(width, 820); await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`); await sleep(200); const file = phase + '-' + name + '.png', image = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, file), image.toPNG()); report.shots.push({ file, width, theme, pixels: image.getSize() }); save(); };
+  const newSession = async () => {
+    const before = new Set((await api()).items.map(item => item.conversationId)); await click('#navNew'); let id;
+    await until(async () => { id = await selected(); return id && !before.has(id); }, 'new_session_selected');
+    await until(async () => { const item = (await api()).items.find(row => row.conversationId === id); return item?.lifecycle === 'ready' && !!item.owner?.sessionId; }, 'new_session_native_owner_ready');
+    await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'ready_composer');
+    await sleep(150); return id;
+  };
+  const deadline = setTimeout(() => { report.failure = { stage, code: 'overall_deadline' }; report.failed = 1; save(); app.exit(1); }, 150000); deadline.unref();
+  try {
+    await app.whenReady(); await until(() => { win = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith('http://127.0.0.1:')); return !!win; }, 'production_window', 60000);
+    if (win.webContents.isLoading()) await new Promise(resolve => win.webContents.once('did-finish-load', resolve)); win.show(); win.focus(); win.webContents.debugger.attach('1.3');
+    win.webContents.session.webRequest.onBeforeRequest((details, done) => { let allowed = false; try { const url = new URL(details.url); allowed = ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) || ['devtools:', 'data:', 'blob:', 'file:'].includes(url.protocol); } catch {} done({ cancel: !allowed }); });
+    const preferences = win.webContents.getLastWebPreferences(); check(!app.commandLine.hasSwitch('no-sandbox') && preferences.sandbox && preferences.contextIsolation && !preferences.nodeIntegration, 'normal sandbox and isolated production renderer');
+    await until(() => visible('#navNew'), 'sidebar_ready'); await until(() => selected(), 'initial_history_selected', 60000);
+    if (phase === 'prepare') {
+      stage = 'seeded-history'; await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_SEEDED_HISTORY')`), 'preserved_native_history', 60000);
+      const initial = await selected(); check(!!initial, 'existing native history is selectable');
+      stage = 'first-empty'; const first = await newSession(); await sleep(350); await emptyUI('new empty conversation has no subagent loading or truncated output banner'); check(!manifest().some(row => row.conversationId === first), 'opening without sending does not persist a conversation');
+      await type('UNSENT_DRAFT_MARKER'); await focus(initial); await focus(first); check(await read(`document.querySelector('#runtimeView .rtc-composer textarea').value==='UNSENT_DRAFT_MARKER'`), 'unsent draft survives A to history to A navigation');
+      await shot('empty-wide-dark', 1320, 'dark'); await shot('empty-narrow-light', 760, 'light'); win.setContentSize(1320, 820);
+      stage = 'second-empty'; const second = await newSession(); await emptyUI('second new empty conversation remains quiet'); check(!manifest().some(row => row.conversationId === second), 'second unsent conversation is also absent from manifest');
+      await type('EMPTY_SESSION_FIRST_MESSAGE'); await click('#runtimeView .rtc-send:enabled'); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_REPLY EMPTY_SESSION_FIRST_MESSAGE')`), 'first_message_reply', 60000);
+      await until(() => manifest().some(row => row.conversationId === second && row.sessionLocator), 'first_message_persisted'); check(manifest().filter(row => row.conversationId === second).length === 1, 'first valid send persists exactly one conversation'); check(!manifest().some(row => row.conversationId === first), 'another unsent draft remains ephemeral after a sibling sends');
+      await focus(initial); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_SEEDED_HISTORY')`), 'old_history_after_send'); check(true, 'existing history remains readable after first send'); await focus(second);
+      await shot('sent-wide-light', 1320, 'light'); await shot('sent-narrow-dark', 760, 'dark'); fs.writeFileSync(path.join(world, 'acceptance-state.json'), JSON.stringify({ initial, unsent: first, sent: second }));
+    } else {
+      stage = 'restart'; const saved = JSON.parse(fs.readFileSync(path.join(world, 'acceptance-state.json'))), snapshot = await api(); check(!snapshot.items.some(item => item.conversationId === saved.unsent), 'restart does not restore the unsent temporary conversation'); check(snapshot.items.some(item => item.conversationId === saved.sent), 'restart restores the sent conversation');
+      await focus(saved.sent); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_REPLY EMPTY_SESSION_FIRST_MESSAGE')`), 'sent_history_recovered'); check(true, 'sent user and assistant history remains readable after restart');
+      await focus(saved.initial); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_SEEDED_HISTORY')`), 'original_history_recovered'); check(true, 'original native history survives the full restart'); await shot('restored-history-wide-dark', 1320, 'dark');
+      const empty = await newSession(); await sleep(300); await emptyUI('new empty conversation after restart remains quiet'); check(!manifest().some(row => row.conversationId === empty), 'post-restart opening still does not persist'); await shot('restored-empty-narrow-light', 760, 'light');
+    }
+    report.completed = true;
+  } catch (error) { report.failure = { stage, code: error.message, name: error.name }; console.error('Empty-session fixture failed: ' + error.message); if (win) try { await shot('failure', 1320, 'dark'); } catch {} }
+  finally {
+    clearTimeout(deadline); fs.writeFileSync(path.join(world, phase + '-cleanup-ready'), 'yes'); try { await until(() => fs.existsSync(path.join(world, phase + '-observed')), 'parent_process_observation', 15000); } catch { report.completed = false; }
+    try { for (const item of (await api()).items || []) if (item.owner) check((await api({ action: 'close', owner: item.owner })).ok === true, 'owned runtime closes through production API'); } catch { report.completed = false; }
+    report.failed = report.checks.filter(row => !row.pass).length || (report.failure ? 1 : 0); save(); console.log('Empty-session phase ' + phase + ': ' + report.checks.filter(row => row.pass).length + ' passed; ' + report.failed + ' failed'); app.quit(); setTimeout(() => app.exit(report.completed ? 0 : 1), 5000).unref();
+  }
+}

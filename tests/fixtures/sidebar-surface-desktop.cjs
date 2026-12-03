@@ -24,7 +24,7 @@ const SELECTORS = Object.freeze({ sidebar: '#projectSidebar', handle: '#sidebarR
   modelRail: '.model-rail', thinking: '.model-thinking-slider', dialog: '#modal:not([hidden]) #modalCard',
   confirm: '#confirmLayer:not([hidden]) #confirmCard', settings: '.appearance-body',
   provider: '.prov-settings-page', search: '.pj-search-input', glass: '.appearance-surface-row input[type="range"]',
-  help: '#surfaceFixtureHelp', runtimeA: '#surfaceRuntimeA', runtimeComposer: '#surfaceRuntimeA .rtc-composer', runtimePicker: '.rtc-picker-menu:not([hidden])' });
+  help: '#surfaceFixtureHelp', runtimeA: '#surfaceRuntimeA', runtimeComposer: '#surfaceRuntimeA .rtc-composer', runtimePicker: '#composerPopover.model-menu:not([hidden])' });
 let win, theme, fontIpc;
 const save = () => h.saveJson(file, report);
 const read = source => win.webContents.executeJavaScript(source, true);
@@ -555,7 +555,7 @@ async function runtimeMatrix() {
   const metric=packet=>Object.fromEntries(packet.metrics.map(row=>[row.name,row.value]));const first=metric(cpuBefore),last=metric(cpuAfter);
   perf.chromium=Object.fromEntries(['LayoutCount','RecalcStyleCount','LayoutDuration','RecalcStyleDuration','TaskDuration','JSHeapUsedSize','Nodes'].map(name=>[name,{before:first[name],after:last[name],delta:last[name]-first[name]}]));
   report.observations.push({id:'runtime-resize-performance',...perf});
-  await click('#surfaceRuntimeA .rtc-model-trigger');await until("!!document.querySelector('.rtc-picker-menu:not([hidden])')",'runtime-model-picker');await shot('runtime-stream-picker');await esc();
+  await click('#surfaceRuntimeA .rtc-model-trigger');await until("!!document.querySelector('#composerPopover.model-menu:not([hidden])')",'runtime-model-picker');await shot('runtime-stream-picker');await esc();
   await call(renderer.makeHelpModal);await click('#surfaceFixtureHelp');await shot('runtime-stream-modal-help');await esc();await esc();
   const after=await call(renderer.runtimeState);check('runtime-dom-draft-owner-continuity',after.every((r,i)=>r.rootSame&&r.inputSame&&r.outputSame&&r.recordSame&&r.ownerSame&&r.draft===before[i].draft&&r.storeDraft===before[i].storeDraft)&&after[0].cursor>before[0].cursor,{before,after,perf});
   check('runtime-long-thread-remains-in-reading-mode',before[0].scrollTop>0&&after[0].scrollTop>0&&!after[0].reading.isPinned,{before:before[0].reading,after:after[0].reading});

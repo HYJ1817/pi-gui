@@ -332,11 +332,16 @@ test('restored tool order is adopted only when it matches the native tool sequen
 test('native history retries one fresh cut after metadata-only revision changes, never across execution identity', async () => {
   const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
-  for (const race of ['title', 'continuous-title', 'cursor', 'branch', 'owner', 'approval', 'edit', 'running']) {
+  for (const race of ['title', 'continuous-title', 'draft-focus', 'draft-cursor', 'cursor', 'branch', 'owner', 'approval', 'edit', 'running']) {
+    const draft = race.startsWith('draft-');
     const current = owner('native-first-send-' + race), store = createRuntimeStore();
-    let item = { ...liveItem(current), hasHistory: true };
+    let item = { ...liveItem(current), hasHistory: !draft, provisional: draft };
     store.seed({ backendInstance: current.backendInstance, items: [item] });
     const record = store.get(current.conversationId), requests = [];
+    if (draft) {
+      store.apply(frame(current, 2, { type: 'bridge_status', status: 'ready' }));
+      assert.equal(record.truncated, true, 'draft starts with an event gap and no native history');
+    }
     const seedItem = next => {
       item = next;
       store.seed({ backendInstance: current.backendInstance, items: [item] });
@@ -352,7 +357,7 @@ test('native history retries one fresh cut after metadata-only revision changes,
           historyReads++;
           if (historyReads === 1 || race === 'continuous-title') {
             seedItem({ ...item, revision: item.revision + 1, title: 'Native confirmed title' });
-            if (race === 'cursor') store.apply(frame(current, 1, { type: 'message_update',
+            if (race.endsWith('cursor')) store.apply(frame(current, record.cursor + 1, { type: 'message_update',
               assistantMessageEvent: { type: 'text_delta', delta: 'new live body' } }));
             if (race === 'branch') seedItem({ ...item, execution: { ...item.execution, branchEpoch: 2 } });
             if (race === 'owner') seedItem({ ...item, owner: { ...current, runtimeGeneration: 'replacement' } });
@@ -364,21 +369,22 @@ test('native history retries one fresh cut after metadata-only revision changes,
         }
         assert.equal(args.action, 'read');
         assert.equal(args.command.type, 'get_messages');
-        return { ok: true, data: { messages: [{ role: 'user', content: 'restored native input' }] } };
+        return { ok: true, data: { messages: draft ? [] : [{ role: 'user', content: 'restored native input' }] } };
       } });
     await Promise.all([recover.one(current.conversationId, current), recover.one(current.conversationId, current)]);
     assert.ok(requests.every(args => JSON.stringify(args.owner) === JSON.stringify(current)), race + ': captured owner only');
-    if (race === 'title') {
+    if (race === 'title' || race === 'draft-focus') {
       assert.equal(record.needsNativeHistory, false, 'native first-send synchronizes despite a concurrent title-only readback');
-      assert.equal(record.text, 'restored native input');
+      assert.equal(record.text, draft ? '' : 'restored native input');
+      assert.equal(record.truncated, false);
       assert.equal(historyReads, 2, 'one bounded fresh-cut retry shared by concurrent hydration callers');
       assert.equal(requests.filter(args => args.action === 'events').length, 3, 'retry and legacy body are revalidated against authoritative cuts');
       assert.equal(requests.filter(args => args.action === 'read').length, 1);
     } else {
       assert.equal(historyReads, race === 'continuous-title' ? 2 : 1, race + ': no retry loop or cross-execution retry');
       assert.equal(requests.filter(args => args.action === 'read').length, 0, race + ': stale cut never reads legacy body');
-      assert.notEqual(store.get(current.conversationId)?.needsNativeHistory, false, race + ': no invented synchronized history');
-      if (race === 'cursor') assert.equal(record.text, 'new live body');
+      assert.equal(draft ? record.truncated : store.get(current.conversationId)?.needsNativeHistory, true, race + ': no invented synchronized history');
+      if (race.endsWith('cursor')) assert.equal(record.text, 'new live body');
       if (race === 'approval') assert.equal(record.approvals[0]?.id, 'approval');
       if (race === 'edit') assert.equal(record.pendingEdit?.fixture, true);
     }

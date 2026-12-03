@@ -161,11 +161,13 @@ const { JSDOM } = require('jsdom');
   // Neither should read a second sidebar membership list.
   await refreshRuntimeResources();
   const readsBefore = reads.length, requestsBefore = requests.length;
-  const c = record(C, 3, '新会话 C', { hasHistory: false, owner: owner(C), lifecycle: 'ready' });
+  const c = record(C, 3, '新会话 C', { hasHistory: false, provisional: true, owner: owner(C), lifecycle: 'ready' });
   ok('注册前没有虚构的新会话行', !row(C));
   items.push(c);
   seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items });
   ok('共享快照里的新会话立即出现在统一列表', ids().join(',') === [C, B, A].join(','));
+  ok('临时草稿可返回且明确尚未发送', primary(C).matches('button:not([disabled])')
+    && row(C).textContent.includes('未发送') && row(C).title.includes('首次发送'));
   const delta = eventSequence => observeRuntimeFrame({ type: 'runtime_event', owner: owner(A), eventSequence,
     event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '.' } } });
   primary(A).focus();
@@ -204,6 +206,8 @@ const { JSDOM } = require('jsdom');
     && requests.length === 2 && requests.every(req => req.action === 'focus')
     && JSON.stringify(requests[1].owner) === JSON.stringify(owner(C)));
   ok('普通行与候选导航都没有隐式 prompt、abort 或 start', requests.every(req => req.action === 'focus' && !req.command));
+  state(C, { provisional: false });
+  ok('首次发送提升后原行移除临时草稿提示且保持选中', !row(C).textContent.includes('未发送') && onlyCurrent(C));
   console.log(`Runtime nav: ${checks}/${checks}`);
   dom.window.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

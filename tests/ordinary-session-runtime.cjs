@@ -300,6 +300,105 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     } finally { await reloaded.dispose().catch(()=>{}); }
    });
   } finally { await branched.dispose().catch(()=>{}); }
+  const draftData=path.join(world,'draft-data'),draftChildren=[];
+  let rejectDraft=false,disconnectDraft=false,interruptDraft=false,connected=true,metadataDuringSend=null;
+  const draftOptions={dataDir:draftData,validateWorkspace:async()=>{},sharedAdmission:async()=>()=>true,
+   beforeCommand:()=>rejectDraft?'maintenance':null,
+   factory:async(context,emit)=>{
+    let disposed=false;
+    const child={context,emit,commands:[],start(){emit({type:'bridge_status',state:'ready',bridgeRun:1});},
+     request:async()=>({sessionId:context.sessionId||'native-'+context.owner.conversationId,sessionName:''}),
+     getState:()=>({state:'ready'}),sessionLocator:async()=>null,
+     async send(command,{beforeSend}={}){
+      if(disconnectDraft)throw Object.assign(Error('fixture preflight rejection'),{code:'tool_guard_unavailable'});
+      if(interruptDraft)connected=false;
+      beforeSend?.();
+      metadataDuringSend=JSON.parse(fs.readFileSync(path.join(draftData,'conversations.json'),'utf8'));
+      child.commands.push(command);
+     },dispose:async()=>{disposed=true;},cleanupConfirmed:()=>disposed};
+    draftChildren.push(child);return child;
+   }};
+  let drafts=createRuntimeRegistry(draftOptions);
+  try{
+   const args={workspace,requestId:require('node:crypto').randomUUID(),readOnly:true};
+   const fresh=await drafts.openProjectSession(args);
+   const disk=()=>JSON.parse(fs.readFileSync(path.join(draftData,'conversations.json'),'utf8')).items;
+   await check('a new unsent ordinary session is an in-memory draft, not permanent history',()=>{
+    assert.equal(fresh.item.provisional,true);
+    assert.equal(disk().some(item=>item.conversationId===fresh.conversationId),false);
+    assert.equal(drafts.snapshot().items.length,1);
+   });
+   await check('repeated draft registration is idempotent without merging independent drafts',async()=>{
+    const again=await drafts.openProjectSession(args);
+    const another=await drafts.openProjectSession({...args,requestId:require('node:crypto').randomUUID()});
+    assert.equal(again.conversationId,fresh.conversationId);
+    assert.notEqual(another.conversationId,fresh.conversationId);
+    assert.equal(drafts.snapshot().items.length,2);
+    assert.equal(disk().length,0);
+   });
+   await drafts.resume(fresh.conversationId);await tick();
+   const owner=drafts.getOwner(fresh.conversationId);
+   await check('startup native identity binding and read-only commands do not persist the draft',async()=>{
+    await drafts.read(owner,{type:'get_state'});
+    assert.ok(owner.sessionId);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,true);
+    assert.equal(disk().length,0);
+   });
+   await check('rejected and disconnected sends leave the unsent draft transient',async()=>{
+    rejectDraft=true;
+    await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'blocked'}),error=>error.code==='maintenance');
+    rejectDraft=false;disconnectDraft=true;
+    try{await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'not admitted'}),error=>error.code==='tool_guard_unavailable');}
+    finally{disconnectDraft=false;}
+    await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'  '}),error=>error.code==='empty_message');
+    assert.equal(disk().length,0);
+    assert.equal(draftChildren[0].commands.length,0);
+   });
+   await check('a connection lost during adapter admission cannot promote or send the draft',async()=>{
+    interruptDraft=true;
+    try{await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'lost connection'},
+     {requestConnected:()=>connected}),error=>error.code==='cancelled');}
+    finally{interruptDraft=false;connected=true;}
+    assert.equal(disk().length,0);
+    assert.equal(draftChildren[0].commands.length,0);
+   });
+   await check('metadata write failure restores provisional state and prevents transport',async()=>{
+    const manifest=path.join(draftData,'conversations.json'),backup=manifest+'.fixture-backup';
+    fs.renameSync(manifest,backup);fs.mkdirSync(manifest);
+    try{await assert.rejects(()=>drafts.command(owner,{type:'prompt',message:'must not send without durable identity'}),error=>error.code==='metadata_write_failed');}
+    finally{fs.rmdirSync(manifest);fs.renameSync(backup,manifest);}
+    assert.equal(disk().length,0);
+    assert.equal(draftChildren[0].commands.length,0);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,true);
+   });
+   await check('the local capture command does not turn the draft into conversation history',async()=>{
+    await drafts.command(owner,{type:'prompt',message:'/gui-capture disable'});
+    assert.equal(disk().length,0);
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,true);
+   });
+   await check('first admitted content is persisted before transport and remains after a model failure',async()=>{
+    await drafts.command(owner,{type:'prompt',id:'first-draft-send',message:'first real content'});
+    assert.equal(metadataDuringSend.items.some(item=>item.conversationId===fresh.conversationId),true);
+    assert.equal(disk().length,1);
+    assert.equal(Object.hasOwn(disk()[0],'provisional'),false,'manifest shape must stay rollback-compatible');
+    assert.equal(drafts.snapshot().items.find(item=>item.conversationId===fresh.conversationId).provisional,false);
+    draftChildren[0].emit({type:'response',command:'prompt',id:'first-draft-send',success:false});
+    assert.equal(disk().length,1,'a sent but failed attempt must retain its identity');
+   });
+   const legacy=await drafts.openProjectSession({workspace,sessionId:'legacy-native-without-file',readOnly:true});
+   await check('existing native identities with unavailable history stay durable instead of being guessed empty',()=>{
+    assert.equal(legacy.item.provisional,false);
+    assert.equal(disk().some(item=>item.conversationId===legacy.conversationId),true);
+   });
+   await drafts.dispose();drafts=createRuntimeRegistry(draftOptions);
+   await check('backend restart restores sent history and drops only newly-created unsent drafts',()=>{
+    const items=drafts.snapshot().items;
+    assert.equal(items.length,2);
+    assert.equal(items.some(item=>item.conversationId===fresh.conversationId),true);
+    assert.equal(items.some(item=>item.conversationId===legacy.conversationId),true);
+    assert.equal(items.every(item=>item.provisional===false),true);
+   });
+  }finally{await drafts.dispose();}
   console.log(`Ordinary session runtime: ${passed}/${passed}`);
  }finally{await registry.dispose();fs.rmSync(world,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});
