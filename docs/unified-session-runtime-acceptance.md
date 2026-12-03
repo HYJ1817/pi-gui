@@ -970,7 +970,7 @@ Tests (core/ui/security/native/faults)、Electron build check、CI gate。
 
 第一次同样的打包场景实测为 27/28，失败 `cold-attachment-native-send`；初始 1×1 图像对照通过，说明错误不在恢复占位，而在较大 RPC 输出。新增的 TEMP supervisor 回归先在修复前红，随后分帧修复并由打包场景闭环通过。历史 `§12` 的 46/46 在重启后主动移除了图片才发正文，仍只作为当时覆盖面的历史证据；**不把它追认成冷恢复图片发送证明**。
 
-真实窗口 screenshot（1320×820 CSS px、DPR 1.5）已实看：`attachment-before-cold-restart.png`、`attachment-cold-restore-pending.png`、`attachment-cold-restore-ready.png`、`attachment-cold-restore-ready-light.png`、`attachment-cold-native-send.png`，证据目录 `%TEMP%\pi-unified-runtime-j9yJbE\evidence\`。各次布局测量 `scrollWidth=1320`，暗/浅主题均无横向溢出；代码未改 CSS、思考动画或无关 UI。
+真实窗口 screenshot（1320×820 CSS px、DPR 1.5）已实看：`attachment-before-cold-restart.png`、`attachment-cold-restore-pending.png`、`attachment-cold-restore-ready.png`、`attachment-cold-restore-ready-light.png`、`attachment-cold-native-send.png`，最新产物证据目录 `%TEMP%\pi-unified-runtime-d9W1eK\evidence\`。各次布局测量 `scrollWidth=1320`，暗/浅主题均无横向溢出；未改 CSS 或思考动画。截断提示文案恢复为 PR 基线既有的“仅显示最近输出 / 仅显示最近输出与执行记录”；Runtime 模型选择器样式在 PR 基线中已存在，普通会话统一到 Runtime 后展示其会话级选择器，本轮没有重设计该样式。
 
 ### 打包来源一致性
 
@@ -984,3 +984,37 @@ Tests (core/ui/security/native/faults)、Electron build check、CI gate。
 - 实际模型、其他操作系统与 Windows 以外 DPI 未在此验收；附件安全复审未单独重跑所有 HTTP/文件系统套件，仍由对应主线程离线测试和 CI 补证。
 - 退回旧版会重新引入附件归属绕过及 >1 MiB guardian 输出关闭问题，且旧版不能消费新 receipt；不要把回滚当作无风险数据迁移。用户附件和 Pi session 文件均不由本轮清理。
 - 按回滚边界分别撤销行为修复与测试/文档提交，并对退回版本重建 `dist-app`。无新增依赖、无真实项目写入、无合并、tag 或发布；代码最终验收及合并许可仍由用户决定。
+
+## 14. 空会话与状态提示验收（2026-12-03）
+
+点击新建时只建立当前应用内的草稿。切换会话保留各自的输入，通过首次发送准入后保存历史。原有空记录、已发送历史、已存在的原生会话和分支保留。空草稿跳过无父会话的子任务读取。启动事件缺口由受身份、游标和分支保护的只读回读修复，焦点更新改变修订号时最多重新读取一次。超过显示长度的老会话继续显示截断提示。
+
+| 验证 | 实测结果 |
+| --- | --- |
+| 会话持久化、发送边界 | `ordinary-session-runtime` 34/34，`session-runtime` 12/12，`runtime-registry` 59/59，`runtime-http` 17/17 |
+| 前端与恢复 | `runtime-conversation` 170/170，`runtime-store` 51/51，`runtime-nav` 36/36，`runtime-ui` 16/16，`native-subagent-ui` 91/91，P5 恢复 4/4，后台恢复 6/6 |
+| 并行和子任务 | `parallel-runtime-integration` 50/50，`npm run test:runtime` 和 `npm run test:native-subagents` 退出 0。新的桌面驱动语法 2/2、安全 15/15 |
+| 独立复核 | 发送持久化有独立功能与安全复核，最后的回读增量复审无阻断项。复审发现的长会话反复回读已通过定向回归闭环 |
+| 正常沙箱 Electron，隔离 Pi fixture | 源码和最终打包各 20/20，每组 6 张截图。各组验证空草稿、切换、首发、重启及老历史。宽窄窗口与深浅主题均有实渲染证据 |
+
+实际 Windows 用户窗口使用原 exe 路径和 `C:\新建文件夹 (2)` 项目。Computer Use 插件重连后仍报 Windows 原生管道不可用，现场改用 Windows 鼠标和键盘操作实际窗口。连续新建两个草稿后，项目持久记录仍为 14 条，切回草稿 A 恢复输入。默认 OpenCode Go 首次发送已存为第 15 条，原生模型返回额度或限流类生成错误。另开一条草稿用 WorkBuddy 发送，首条消息和 `空会话验收-6392：391` 各出现一次，原生停止原因为 `stop`，没有工具调用，项目持久记录为 16 条。正常重启后，未发送草稿退出列表，两个已发送的验收会话和原有历史仍可读。
+
+最终包在独立目录离线重建。exe 和后端 bundle 的 SHA-256 分别为 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`、`d278522ea33df0f75f03865e2713931483c31477389bfcb95ae4eeba11de8aaf`，与真实 WorkBuddy 测试所用包一致。后续收窄前端自动回读范围，并校验消息数组。换上最终包后再次确认可读 WorkBuddy 结果，空草稿面板干净，项目持久记录仍为 16 条。当前 exe 位于工作树 `dist-app/Pi GUI-win32-x64/`，原包保留在同级 `Pi GUI-win32-x64.before-empty-session/`，最终替换前的中间包保留在同级 `Pi GUI-win32-x64.before-review-delta/`。需回退时先正常退出，再恢复备份目录名。
+
+现场证据位于 `%TEMP%\pi-empty-session-fix-82SDs2`，其中 `actual-final-empty.png` 和 `actual-final-restored.png` 是正常用户窗口截图，`final-artifact-identity.json` 记录字节核对。最终隔离截图与报告分别位于 `%TEMP%\pi-empty-session-58HJUO\evidence` 和 `%TEMP%\pi-empty-session-jYCh6K\evidence`。两次启动空会话截断失败保留在 `%TEMP%\pi-empty-session-JQY6zY\evidence` 和 `%TEMP%\pi-empty-session-YKQSdw\evidence`。
+
+首轮完整 `npm test` 揭示并行 fixture 无原生历史，第 11 条原本应保留的会话已补真实形状的身份，保留 11 条恢复断言。次轮在 Classic P4-D 第 13 条失败，独立复跑同一套件 14/14。用户随后明确说明全量无需运行，最终重跑已主动停止，现场无该次测试的残余进程。日志 `canonical-review-final.log` 和中断退出码供复查，本次没有最终全量通过结论。
+
+## 15. PR #126 模块边界收尾（2026-12-03）
+
+CI Run `47032332934` 在 `tests/modules.cjs` 发现 `server/uploads.js` 直接跨目录导入 `public/attachment-types.js`。先撤回测试中的 public 模块白名单，复现为 `121/122`，唯一失败明确指向 `server/uploads.js → ../public/attachment-types.js`；没有删除、跳过或放宽断言。
+
+修复沿用 `lib/model-capabilities.js → public/model-capabilities.js` 的共享入口模式：新增 `lib/attachment-types.js` 后端入口，重新导出浏览器仍在使用的同一份纯实现；`server/uploads.js` 只导入 lib 入口。MIME 归类和图片签名校验仍只有一份实现。
+
+| 验证 | 实测结果 |
+| --- | --- |
+| 模块与附件定向 | `modules` 122/122，`attachments` 75/75，`runtime-attachment-draft` 27/27，`runtime-conversation` 170/170 |
+| Electron 打包 | `npm run build:app -- --rebuild` 退出 0；重建后 `app-check` 27/27 |
+| 单文件 EXE | 同次重建生成 `build/Pi GUI.exe`；`exe-check` 57/57，确认后端模块与图片识别可加载 |
+
+重建后的 Electron 入口 SHA-256 为 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`，Electron 与 SEA 的 `server.cjs` 同为 4,373,224 字节、SHA-256 `d278522ea33df0f75f03865e2713931483c31477389bfcb95ae4eeba11de8aaf`；单文件入口为 142,983,680 字节、SHA-256 `6d0549d6dcdb96715cd9a1946b824cc96931b6dff008690e9d28a3f41b00581c`。按用户要求未在本地运行完整 `npm test`，也未重复真实模型压力测试；canonical 完整证明以这次推送后的 exact-head CI 为准。
