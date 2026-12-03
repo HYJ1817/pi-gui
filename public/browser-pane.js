@@ -36,7 +36,7 @@ const ICON_CLOSE = iconMarkup('close');
 
 /** 建工具栏。用 DOM API 而不是 innerHTML —— 和其它面板一致，
  *  也免得把一个巨大的 HTML 字面量塞进 JS。 */
-function buildToolbar(host) {
+function buildToolbar(host, runtime) {
   const bar = document.createElement('div');
   bar.className = 'rp-toolbar';
   bar.id = 'browserToolbar';
@@ -92,7 +92,7 @@ function buildToolbar(host) {
   const emptyTitle = document.createElement('strong');
   emptyTitle.textContent = '预览网页';
   const emptyHint = document.createElement('p');
-  emptyHint.textContent = '在上方输入地址，打开 HTTPS 网站或本机开发服务。';
+  emptyHint.textContent = runtime ? '在上方输入网站或开发服务的地址。' : '在上方输入地址，打开 HTTPS 网站或本机开发服务。';
   empty.append(emptyTitle, emptyHint);
   viewport.appendChild(empty);
 
@@ -119,7 +119,7 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
   surfaceName = 'browser', onAgentState = acceptGuiBrowserState, onRequestSplit = null, target = null, instance = null }) {
   const host = document.createElement('div');
   host.className = 'rp-surface rp-surface-browser';
-  const ui = buildToolbar(host);
+  const ui = buildToolbar(host, surfaceName === 'runtime-browser');
   ui.split.hidden = !onRequestSplit;
   ui.split.onclick = () => onRequestSplit?.();
 
@@ -154,6 +154,8 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     ui.agent.title = userControl && agentState.enabled ? '交还 Agent 控制'
       : agentState.control === 'agent' ? '接管此标签页' : 'Agent 控制';
     ui.agent.setAttribute('aria-label', ui.agent.title);
+    if (agentState.runtime) ui.agent.textContent = userControl && agentState.enabled ? '交还控制'
+      : agentState.control === 'agent' ? '接管标签页' : 'Agent 控制';
     ui.agentStatus.textContent = agentState.enabled
       ? agentState.busy ? 'Agent 正在操作浏览器' : userControl ? '你正在控制此标签页'
         : agentState.runtime ? 'Agent 可操作浏览器' : 'Agent 控制中 · 仅 localhost'
