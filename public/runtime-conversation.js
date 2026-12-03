@@ -2547,7 +2547,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (r?.item?.error || r?.item?.lifecycle === 'disposing' || r?.item?.activity === 'stopping') status = statusLine(r.item);
       else if (view.pendingHistory) status = '读取会话记录…';
       else if (r?.item?.lifecycle === 'starting') status = '启动会话…';
-      else if (r?.truncated || r?.timelineTruncated || view.history?.truncated || view.history?.execution?.truncated) status = '仅显示最近的会话记录';
+      else if (r?.timelineTruncated || view.history?.execution?.truncated) status = '仅显示最近输出与执行记录';
+      else if (r?.truncated || view.history?.truncated) status = '仅显示最近输出';
       setState(status, working, entered);
     } else setState(child.statusText || '读取子聊天状态…', showsWorkingDots(r?.item, r, view), entered);
 

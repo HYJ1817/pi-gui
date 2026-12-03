@@ -904,7 +904,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   ok('历史恢复计划与最终回答', historyHost.textContent.includes('修复') && historyHost.textContent.includes('最终回答'));
   const historyDescription = historyHost.querySelector('.rtc-output').getAttribute('aria-description');
   ok('历史缺少运行边界时明确说明计划归属不确定', historyDescription.includes('归属不确定'));
-  ok('历史记录截断时明确说明', historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近的会话记录')
+  ok('历史记录截断时沿用既有提示且明确说明执行记录截断', historyHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出与执行记录')
     && historyDescription.includes('仅显示最近部分') && historyDescription.includes('更早的执行记录已截断'));
   ok('历史视图不展示工具原始输出或参数', !historyHost.textContent.includes('SECRET'));
 

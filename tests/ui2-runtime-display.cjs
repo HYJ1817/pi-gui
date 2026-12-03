@@ -196,7 +196,7 @@ const { JSDOM } = require('jsdom');
   for (let i = 2; i < 320; i++) delta('C', i, 'x'.repeat(4096));
   await tick();
   ok('正文超过 1MiB 上限后 store 标记截断', runtimeStore.get('C').truncated === true);
-  ok('正文截断时状态行说明「仅显示最近的会话记录」', boundedHost.querySelector('.rtc-state').textContent.includes('仅显示最近的会话记录'));
+  ok('正文截断时沿用既有状态行提示「仅显示最近输出」', boundedHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
   ok('正文展示同样有界（不绕过 store 的 1MiB 上限）', Buffer.byteLength(runtimeStore.get('C').text, 'utf8') <= 1024 * 1024);
   boundedView.dispose(); boundedHost.remove();
 
