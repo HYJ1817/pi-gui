@@ -1017,6 +1017,6 @@ CI Run `47032332934` 在 `tests/modules.cjs` 发现 `server/uploads.js` 直接�
 | Electron 打包 | `npm run build:app -- --rebuild` 退出 0；重建后 `app-check` 27/27 |
 | 单文件 EXE | 同次重建生成 `build/Pi GUI.exe`；`exe-check` 57/57，确认后端模块与图片识别可加载 |
 
-最终重建后的 Electron 入口 SHA-256 为 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`，Electron 与 SEA 的 `server.cjs` 同为 4,373,224 字节、SHA-256 `d278522ea33df0f75f03865e2713931483c31477389bfcb95ae4eeba11de8aaf`；单文件入口为 142,983,680 字节、SHA-256 `4f7530a1777e6bf3af5e3b1058d63dea76c31f78bca65dec3be6464e71674171`。按用户要求未在本地运行完整 `npm test`，也未重复真实模型压力测试；canonical 完整证明以最终推送后的 exact-head CI 为准。
+最终重建后的 Electron 入口 SHA-256 为 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`，Electron 与 SEA 的 `server.cjs` 同为 4,373,224 字节、SHA-256 `d278522ea33df0f75f03865e2713931483c31477389bfcb95ae4eeba11de8aaf`；单文件入口为 142,983,680 字节、SHA-256 `933d262b8ba5f1a3e529ec495f7f5ccdaaed75693f5e17c2834837463307751f`。按用户要求未在本地运行完整 `npm test`，也未重复真实模型压力测试；canonical 完整证明以最终推送后的 exact-head CI 为准。
 
 首次推送后的 CI Run `47133632183` 继续暴露了具体 UI 回归：`ui2-runtime-display.cjs` 第 316 条仍要求思考能力未知时在可见状态区写明原因，但统一模型芯片临时删掉了 `availability.detail`。本地先复现同一断言失败，恢复可见说明后 `ui2-runtime-display` 83/83；思考是否可用、禁用逻辑和动画均未改变。
