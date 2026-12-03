@@ -5,8 +5,8 @@
  *      不切项目、不碰对话、不影响正在跑的任务；空项目、读取失败、迟到响应都有路。
  *   2. 搜索图标是 toggle：第一次打开并聚焦，第二次真正关闭（清关键词、
  *      取消 debounce、作废在途请求、恢复列表、焦点还给入口），再开是干净的。
- *   3. 每个项目都有加号；加号 / 三点与折叠互不影响；非当前项目的加号
- *      只在它自己成为工作区之后创建会话。
+ *   3. 每个项目都有加号；加号 / 三点与折叠互不影响；加号打开项目隔离的
+ *      本地草稿，只有缺少草稿入口时才回退到旧的激活 / new_session 路径。
  *
  * 全部 fixture 都是假的路径与假的会话，不读真实项目、不碰真实 Pi。
  */
@@ -72,6 +72,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   const activations = [];
   const commands = [];
   const searchCalls = [];
+  const sessionReads = [];
   let failPreviewOnce = false;
   let holdPreviewPath = null;
   let heldPreview = null;
@@ -94,6 +95,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     }
     if (u.pathname === '/api/sessions') {
       const project = u.searchParams.get('project') || active;
+      sessionReads.push(project);
       if (project === holdPreviewPath) {
         holdPreviewPath = null;
         return new Promise((resolve) => { heldPreview = () => resolve(json({ ok: true, hasProject: true, sessions: fixtureSessions[project] })); });
@@ -249,6 +251,86 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.equal(activeBox().hidden, false, 'current project list moved');
   });
 
+  const previewOwner = { backendInstance: 'preview-backend', projectId: 'preview-project', repoId: 'preview-repo',
+    workspaceId: 'preview-workspace', workspaceEpoch: 'preview-epoch', conversationId: 'preview-B',
+    runtimeId: 'preview-runtime', runtimeGeneration: 'preview-generation', sessionId: 'sid-b1' };
+  let previewRevision = 0;
+  const previewState = (over = {}) => w.seedRuntimeSnapshot({ ok: true, backendInstance: 'preview-backend', items: [{
+    conversationId: 'preview-B', kind: 'project', nativeSessionId: 'sid-b1', title: 'B 的会话', titleRevision: 0,
+    createdAt: '2026-01-01', revision: ++previewRevision, owner: previewOwner,
+    workspace: { projectId: previewOwner.projectId, repoId: previewOwner.repoId, workspaceId: previewOwner.workspaceId,
+      workspaceEpoch: previewOwner.workspaceEpoch, cwd: B }, lifecycle: 'ready', activity: 'running',
+    attention: false, focused: false, error: null, ...over,
+  }] });
+  const runtimeRow = () => boxOf(B).querySelector('[data-conversation-id="preview-B"]');
+  await check('Runtime 接管同一原生会话时把焦点迁到对应 Runtime 行', () => {
+    const nativeRow = boxOf(B).querySelector('[data-session-id="sid-b1"]');
+    const nativePrimary = nativeRow.querySelector('.pj-sess-primary');
+    assert.ok(nativeRow && nativePrimary);
+    nativePrimary.focus();
+    previewState();
+    const target = runtimeRow().querySelector('.pj-sess-primary');
+    assert.equal(nativeRow.hidden, true);
+    assert.equal(d.activeElement, target, 'focus fell back to body while the native row became hidden');
+  });
+  await check('非当前项目缓存预览随运行完成、提醒与停止更新，且不读取网络', async () => {
+    previewState();
+    w.refreshProjectSessionPreview(B);
+    await tick(60);
+    const row = runtimeRow(), primary = row.querySelector('.pj-sess-primary');
+    assert.match(row.textContent, /运行中/);
+    primary.focus();
+    const reads = sessionReads.length;
+    previewState({ activity: 'idle', attention: true, outcome: { kind: 'completed', reason: 'agent_settled', sequence: 5 } });
+    assert.match(runtimeRow().querySelector('.pj-runtime-status').textContent, /已完成/);
+    assert.ok(runtimeRow().querySelector('.pj-runtime-attention'));
+    assert.equal(runtimeRow(), row, 'a status change replaced the Runtime row');
+    assert.equal(d.activeElement, primary, 'status update lost keyboard focus');
+    previewState({ activity: 'stopping' });
+    assert.equal(runtimeRow().querySelector('.pj-runtime-status').textContent, '正在停止');
+    previewState({ activity: 'idle', outcome: { kind: 'interrupted', reason: 'user_cancelled', sequence: 6 } });
+    assert.equal(runtimeRow().querySelector('.pj-runtime-status').textContent, '已中断');
+    assert.equal(runtimeRow().querySelector('.pj-runtime-attention'), null);
+    assert.equal(sessionReads.length, reads, 'Runtime updates reread native sessions');
+  });
+
+  await check('流式通知保留预览 DOM，状态变化也不打断行内重命名', async () => {
+    const row = runtimeRow(), primary = row.querySelector('.pj-sess-primary');
+    const mutations = [];
+    const observer = new w.MutationObserver(records => mutations.push(...records));
+    observer.observe(row, { attributes: true, childList: true, subtree: true, characterData: true });
+    for (let i = 0; i < 30; i++) w.refreshRuntimeViews();
+    await tick(0);
+    observer.disconnect();
+    assert.equal(mutations.length, 0, 'unchanged token notifications mutated the preview');
+    assert.equal(runtimeRow(), row);
+    click(row.querySelector('.pj-sess-menu-trigger'));
+    const rename = [...d.querySelectorAll('#actionMenu button')].find(button => button.textContent.includes('重命名'));
+    assert.ok(rename); click(rename);
+    const input = row.querySelector('.pj-sess-input');
+    assert.ok(input); input.value = 'typing a new title';
+    previewState({ activity: 'running', attention: false });
+    previewState({ activity: 'idle', attention: true, outcome: { kind: 'completed', reason: 'agent_settled', sequence: 7 } });
+    assert.equal(runtimeRow(), row);
+    assert.equal(row.querySelector('.pj-sess-input'), input);
+    assert.equal(d.activeElement, input);
+    assert.equal(input.value, 'typing a new title');
+    assert.equal(row.querySelector('.pj-runtime-status').textContent, '已完成');
+    input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    primary.focus();
+  });
+
+  await check('折叠预览重新展开采用最新 Runtime 状态而不重读缓存', async () => {
+    const reads = sessionReads.length;
+    click(selectOf(B));
+    assert.equal(boxOf(B).hidden, true);
+    previewState({ activity: 'stopping', attention: false });
+    click(selectOf(B));
+    assert.equal(boxOf(B).hidden, false);
+    assert.equal(runtimeRow().querySelector('.pj-runtime-status').textContent, '正在停止');
+    assert.equal(sessionReads.length, reads);
+    w.seedRuntimeSnapshot({ ok: true, backendInstance: 'preview-backend', items: [] });
+  });
   await check('多个项目可以同时展开，当前项目标记与展开状态互相独立', async () => {
     click(selectOf(C));
     await tick(60);
@@ -313,14 +395,18 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.match(boxOf(D).textContent, /D 的会话/);
   });
 
-  await check('加号不触发折叠；当前项目的加号发出 new_session', async () => {
+  await check('当前项目的加号不触发折叠，直接打开本地草稿且不启动会话', async () => {
     const before = activeBox().hidden;
     const count = commands.length;
     click(plusOf(A));
     await tick(40);
     assert.equal(activeBox().hidden, before);
-    assert.equal(commands.length, count + 1);
-    assert.equal(commands.at(-1).type, 'new_session');
+    assert.equal(commands.length, count);
+    assert.equal(w.workspaceView(), 'draft');
+    const input = d.querySelector('#workSurface textarea');
+    assert.ok(input);
+    assert.equal(input.placeholder, '输入第一条消息…');
+    assert.equal(d.activeElement, input);
   });
 
   await check('三点只开菜单，不折叠、不切项目、不发命令', async () => {
@@ -345,25 +431,19 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.equal(d.querySelectorAll('#projects .pj-header-action').length, 5);
   });
 
-  await check('非当前项目的加号：先在它自己成为工作区，随后才创建会话', async () => {
+  await check('非当前项目的加号只打开该项目的草稿，不切工作区', async () => {
     const beforeActivations = activations.length;
     const beforeCommands = commands.length;
+    const beforeCwd = w.S.cwd;
     const boxBefore = boxOf(B).hidden;
     click(plusOf(B));
-    await tick(160);
+    await tick(40);
     assert.equal(boxOf(B).hidden, boxBefore, 'plus must not toggle the project group');
-    assert.equal(activations.length, beforeActivations + 1);
-    assert.equal(activations.at(-1), B);
-    assert.equal(active, B);
-    assert.equal(commands.length, beforeCommands, 'new_session was sent before the workspace became ready');
-    w.S.switching = false;
-    w.S.bridgeState = 'ready';
-    w.flushProjectSessionAction();
-    await tick(80);
-    assert.equal(commands.length, beforeCommands + 1);
-    assert.equal(commands.at(-1).type, 'new_session');
-    await tick(120);
-    assert.equal(rowOf(B)?.classList.contains('active'), true, 'B did not become the active row');
+    assert.equal(activations.length, beforeActivations, 'opening a draft activated the project');
+    assert.equal(w.S.cwd, beforeCwd);
+    assert.equal(commands.length, beforeCommands, 'opening a draft started a runtime or classic session');
+    assert.equal(w.workspaceView(), 'draft');
+    assert.equal(d.querySelector('.new-session-project').textContent, '项目 B');
   });
 
   await check('加号 / 三点位于行尾，长项目名有截断容器', () => {
@@ -647,6 +727,28 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.equal(searchCalls.length, before, 'one-character query was sent');
     click($('navSearch'));
     await tick(40);
+  });
+
+  await check('缺少草稿入口时，加号仍按旧路径激活项目且只创建一个会话', async () => {
+    const beforeActivations = activations.length;
+    const sessions = [];
+    const previous = w.setProjectSessionActions({
+      newSession: () => sessions.push('new_session'),
+    });
+    try {
+      click(plusOf(B));
+      await tick(160);
+      assert.equal(activations.length, beforeActivations + 1);
+      assert.equal(activations.at(-1), B);
+      assert.equal(active, B);
+      assert.deepEqual(sessions, [], 'the fallback ran before the workspace became ready');
+      w.S.switching = false;
+      w.S.bridgeState = 'ready';
+      w.flushProjectSessionAction();
+      assert.deepEqual(sessions, ['new_session']);
+    } finally {
+      w.setProjectSessionActions(previous);
+    }
   });
 
   console.log(`\nSidebar project interaction: ${passed}/${passed + failed}; failed=${failed}`);

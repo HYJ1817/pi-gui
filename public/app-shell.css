@@ -317,7 +317,7 @@ button.pj-sess-primary { cursor: pointer; }
 .head-right { flex: 0 0 auto; gap: 4px; }
 .conversation-actions { display: flex; align-items: center; gap: 0; padding: 2px; border-radius: var(--radius-md); background: var(--ds-tile); }
 .stage[data-workspace-view]:not([data-workspace-view="chat"]):not([data-workspace-view="runtime"]) .conversation-heading,
-.stage[data-workspace-view]:not([data-workspace-view="chat"]):not([data-workspace-view="runtime"]) .conversation-actions { display: none; }
+.stage[data-workspace-view]:not([data-workspace-view="chat"]):not([data-workspace-view="runtime"]):not([data-workspace-view="draft"]) .conversation-actions { display: none; }
 .global-rail button:focus-visible,.project-sidebar button:focus-visible,.stage-head button:focus-visible { outline: 2px solid var(--ds-focus); outline-offset: 1px; }
 @media (max-width: 900px) {
   .project-sidebar { --ds-settings-nav-width: 240px; width: 240px; flex-basis: 240px; }

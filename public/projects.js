@@ -28,12 +28,18 @@ import { clearSessionPlans } from './session-plans.js';
 import { renderAttachments } from './attachments.js';
 import { draftSync } from './draft.js';
 import { openWorktreeManager } from './worktrees.js';
+import { runtimeProjectPreview } from './runtime-nav.js';
+import { onRuntimeChange } from './runtime-state.js';
 
 let projectData = { active: '', items: [] };
 let activationQueue = Promise.resolve();
 let projectLoadState = 'loading';
 let projectLoadOrder = 0;
 let pendingProjectAction = null;
+
+onRuntimeChange(() => {
+  for (const item of el.projects.querySelectorAll('.project')) item.__refreshRuntimePreview?.();
+});
 
 export function flushProjectSessionAction() {
   const pending = pendingProjectAction;
@@ -78,7 +84,9 @@ export function setSessionsSlot(fn) {
 
 let sessionActions = {};
 export function setProjectSessionActions(actions) {
+  const previous = sessionActions;
   sessionActions = actions;
+  return previous;
 }
 
 const HEADER_ICONS = {
@@ -95,6 +103,9 @@ function attachPreview(item, p, index) {
   let request = 0;
   let loading = false;
   let loaded = false;
+  let sessions = [];
+  const runtimeRows = new Map(), nativeRows = new Map();
+  let emptyState = null;
   const trigger = item.querySelector('.pj-select');
   paintProjectDisclosure(box, trigger, projectExpanded(p.path));
   function status(text) {
@@ -115,6 +126,77 @@ function attachPreview(item, p, index) {
     };
     return retry;
   }
+  // Keep controls and inline rename inputs mounted while updating shared runtime state.
+  function copyAttributes(target, source) {
+    for (const attribute of [...target.attributes]) if (!source.hasAttribute(attribute.name)) target.removeAttribute(attribute.name);
+    for (const attribute of source.attributes) if (target.getAttribute(attribute.name) !== attribute.value) target.setAttribute(attribute.name, attribute.value);
+  }
+  function updateRuntimeRow(target, source) {
+    copyAttributes(target, source);
+    copyAttributes(target.querySelector('.pj-sess-primary'), source.querySelector('.pj-sess-primary'));
+    for (const selector of ['.pj-sess-dot', '.pj-sess-title', '.pj-runtime-status']) {
+      const before = target.querySelector(selector), after = source.querySelector(selector);
+      // The rename owner temporarily replaces its original title span with an input.
+      if (!before || !after) continue;
+      copyAttributes(before, after);
+      if (before.textContent !== after.textContent) before.textContent = after.textContent;
+    }
+    const trigger = target.querySelector('.pj-sess-menu-trigger'), nextTrigger = source.querySelector('.pj-sess-menu-trigger');
+    if (trigger && nextTrigger && trigger.getAttribute('aria-label') !== nextTrigger.getAttribute('aria-label')) {
+      trigger.setAttribute('aria-label', nextTrigger.getAttribute('aria-label'));
+    }
+    const attention = target.querySelector('.pj-runtime-attention'), nextAttention = source.querySelector('.pj-runtime-attention');
+    if (!attention && nextAttention) target.append(nextAttention);
+    else if (attention && !nextAttention) attention.remove();
+  }
+  function runtimeEntries() {
+    return runtimeProjectPreview(p.path, sessions).map(entry => ({
+      ...entry,
+      conversationId: entry.element.dataset.conversationId,
+    }));
+  }
+  function updateEmptyState() {
+    const hasVisibleNative = [...nativeRows.values()].some(entry => !entry.element.hidden);
+    const hasRuntime = [...runtimeRows.values()].some(entry => entry.isConnected);
+    if (hasVisibleNative || hasRuntime) {
+      emptyState?.remove();
+      return;
+    }
+    if (!emptyState) emptyState = status('还没有会话');
+    if (!emptyState.isConnected) box.append(emptyState);
+  }
+  function syncRuntimeRows() {
+    if (!loaded) return;
+    const entries = runtimeEntries();
+    const desiredIds = new Set(entries.map(entry => entry.conversationId));
+    for (const entry of entries) {
+      const existing = runtimeRows.get(entry.conversationId);
+      if (existing) updateRuntimeRow(existing, entry.element);
+      else runtimeRows.set(entry.conversationId, entry.element);
+    }
+    for (const [conversationId, element] of runtimeRows) {
+      if (desiredIds.has(conversationId)) continue;
+      if (element.contains(document.activeElement)) trigger.focus({ preventScroll: true });
+      element.remove();
+      runtimeRows.delete(conversationId);
+    }
+
+    const desired = entries.map(entry => runtimeRows.get(entry.conversationId));
+    const current = [...box.children].filter(element => element.matches('.pj-runtime[data-conversation-id]'));
+    if (current.length !== desired.length || current.some((element, index) => element !== desired[index])) {
+      const anchor = [...box.children].find(element => element.matches('.pj-sess:not(.pj-runtime)') || element === emptyState) || null;
+      for (const element of desired) box.insertBefore(element, anchor);
+    }
+
+    const owned = new Set(entries.map(entry => entry.nativeSessionId).filter(Boolean));
+    const active = document.activeElement;
+    const focusedNative = [...nativeRows.values()].find(entry => entry.element.contains(active));
+    const focusTarget = focusedNative?.sessionId && entries.find(entry => entry.nativeSessionId === focusedNative.sessionId)
+      ?.element.querySelector(active.matches('.pj-sess-menu-trigger') ? '.pj-sess-menu-trigger' : '.pj-sess-primary');
+    for (const entry of nativeRows.values()) entry.element.hidden = Boolean(entry.sessionId && owned.has(entry.sessionId));
+    focusTarget?.focus({ preventScroll: true });
+    updateEmptyState();
+  }
   async function load() {
     const token = ++request;
     loading = true;
@@ -126,13 +208,22 @@ function attachPreview(item, p, index) {
       if (!box.isConnected || token !== request) return;
       if (!result || result.ok !== true) throw new Error();
       box.replaceChildren();
-      const rows = (result.sessions || []).filter(s => !s.archived);
-      for (const s of rows) box.append(sessionActions.previewRow(s, async selected => {
-        if (sessionActions.openBackgroundSession?.(selected, p)) return;
-        await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
-      }, p.path));
-      if (!rows.length) box.append(status('还没有会话'));
+      sessions = Array.isArray(result.sessions) ? result.sessions : [];
+      runtimeRows.clear();
+      nativeRows.clear();
+      emptyState = status('还没有会话');
+      const runtime = runtimeEntries();
+      for (const entry of runtime) runtimeRows.set(entry.conversationId, entry.element);
+      for (const s of sessions.filter(candidate => !candidate.archived)) {
+        const element = sessionActions.previewRow(s, async selected => {
+          if (sessionActions.openBackgroundSession?.(selected, p)) return;
+          await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
+        }, p.path);
+        nativeRows.set(s.sessionId || s.id || `session-${nativeRows.size}`, { element, sessionId: s.sessionId });
+        box.append(element);
+      }
       loaded = true;
+      syncRuntimeRows();
     } catch {
       if (!box.isConnected || token !== request) return;
       box.replaceChildren(status('读取会话失败。'), retryButton());
@@ -149,7 +240,19 @@ function attachPreview(item, p, index) {
   /* 项目行上唯一的折叠触发器（.pj-select）把点击交给这里。
    * 非当前项目只读写自己的预览，不碰当前工作区。 */
   item.__pjToggle = () => setExpanded(box.hidden);
+  item.__refreshRuntimePreview = () => {
+    if (!loaded) {
+      if (!box.hidden && !loading) void load();
+      return;
+    }
+    syncRuntimeRows();
+  };
+  item.__refreshPreview = item.__refreshRuntimePreview;
   if (!box.hidden) void load();
+}
+
+export function refreshProjectSessionPreview(path) {
+  Array.from(el.projects.querySelectorAll('.project')).find(item => samePath(item.dataset.projectPath, path))?.__refreshPreview?.();
 }
 
 function headerAction(action, label, onClick = null) {
@@ -318,10 +421,7 @@ export function renderProjects() {
 
     select.append(chev, icon, body);
     item.append(select);
-    /* 每个项目（含当前项目）都有自己的新增对话入口。当前项目直接走既有
-     * newSession()（它内部已有「后台草稿 / 新会话」分支）；非当前项目先尝试
-     * 后台草稿，否则按既有会话动作路径激活该项目后再发 new_session。
-     * 加号是标题触发按钮的兄弟节点，不参与折叠。 */
+    /* 加号直接打开该项目的草稿。旧组合根未注册草稿入口时才走会话切换。 */
     item.append(headerAction('newSession', `在「${label}」中新对话`, async () => {
       if (sessionActions.newBackgroundSession?.(p)) return;
       if (isActive) {

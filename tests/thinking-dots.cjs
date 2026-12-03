@@ -331,8 +331,8 @@ function transformOf(decl) {
   const show = id => view.show(id);
 
   show('A');
-  ok('运行中显示动画，状态文案不变，开场为三点', stateDots().hidden === false
-    && stateDots().dataset.phase === 'triangle' && stateLine().textContent === '就绪 · 运行中');
+  ok('运行中显示动画和简短状态，开场为三点', stateDots().hidden === false
+    && stateDots().dataset.phase === 'triangle' && stateLine().textContent === '运行中');
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 1,
     event: { type: 'tool_execution_start', toolCallId: 't1', toolName: 'read' } });
   ok('工具调用期间动画保持，形态不被工具打断', stateDots().hidden === false
@@ -354,9 +354,9 @@ function transformOf(decl) {
   ok('切回 A：同样从开场形态重新开始', stateDots().hidden === false && stateDots().dataset.phase === 'triangle');
 
   show('B');
-  ok('切到空闲会话：隐藏动画，文案是 B 自己的', stateDots().hidden === true && stateLine().textContent === '就绪 · 空闲');
+  ok('切到空闲会话：状态行与动画都隐藏', stateDots().hidden && stateLine().hidden && stateLine().textContent === '');
   show('A');
-  ok('切回运行中的 A：动画恢复，A 的状态未被 B 覆盖', stateDots().hidden === false && stateLine().textContent === '就绪 · 运行中');
+  ok('切回运行中的 A：动画恢复，A 的状态未被 B 覆盖', stateDots().hidden === false && stateLine().textContent === '运行中');
   show('C');
   ok('报错会话不显示动画', stateDots().hidden === true && stateLine().textContent.includes('运行异常'));
 
@@ -378,7 +378,7 @@ function transformOf(decl) {
   const completed = JSON.parse(JSON.stringify(runtimeStore.get('A').item));
   completed.activity = 'idle'; completed.revision = 2;
   seedRuntimeSnapshot({ backendInstance: 'backend', items: [completed] });
-  ok('会话完成（running -> idle）：动画停下', stateDots().hidden === true && stateLine().textContent === '就绪 · 空闲');
+  ok('会话完成（running -> idle）：收起状态行和动画', stateDots().hidden && stateLine().hidden && stateLine().textContent === '');
   ok('状态行里的点组是稳定子节点（流式重画不会重建动画）', stateLine().querySelector('.thinking-dots') === stateDots());
 
   console.log(`Thinking dots: ${checks}/${checks}`);

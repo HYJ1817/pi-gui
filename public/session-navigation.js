@@ -5,21 +5,155 @@ import { S } from './state.js';
 import { fetchSessionHistory, fetchSessions } from './api.js';
 import { runtimeStore } from './runtime-state.js';
 import { openWorkSurface, showChat } from './ui/workspace-surface.js';
+import { iconMarkup } from './ui/icons.js';
 import { samePath } from './util.js';
 import { draftKey, hashKey, readDraftText, writeDraftText, removeDraft, DRAFT_MAX_CHARS } from './draft.js';
 
 const node = (tag, cls, text) => { const element = document.createElement(tag); if (cls) element.className = cls; if (text != null) element.textContent = text; return element; };
 const primaryBusy = () => Boolean(S.streaming || S.submitting || S.stopping || S.fallbackActive);
 
-export function createSessionNavigation({ continueSession, newSession, createParallel, openRuntime = null, focusExisting = null, restoreNewDraft = () => {},
+export function createSessionNavigation({ continueSession, newSession, createParallel, openRuntime = null, sendNewDraft = null,
+  configureNewDraft = null, reviewNewDraft = null, focusExisting = null, restoreNewDraft = () => {},
   readHistory = fetchSessionHistory, readSessions = fetchSessions,
   busy = primaryBusy, background = null } = {}) {
   const hasBackground = background || (() => busy() || runtimeStore.values().some(record => record.owner));
   const drafts = new Map();
+  const newDrafts = new Map();
   let viewed = null;
+  let draftView = null;
   let pendingNewDraft = null, requestSequence = 0;
-  const projectOf = project => ({ path: project?.path || S.cwd, name: project?.name || project?.path || S.cwd });
+  const projectOf = project => {
+    const path = project?.path || S.cwd;
+    return { path, name: project?.name || path?.split(/[\\/]/).filter(Boolean).at(-1) || path };
+  };
   const button = (text, run) => { const element = node('button', 'btn', text); element.type = 'button'; element.onclick = run; return element; };
+
+  function showNewDraft(project) {
+    const path = project.path;
+    if (draftView?.project.path === path) { draftView.input.focus(); return; }
+    let draft = newDrafts.get(path);
+    if (!draft) {
+      draft = { text: '', pending: false, error: '', key: null, review: '', recover: false, edited: false, hydrated: false,
+        intent: { isCurrent: () => draftView?.draft === draft } };
+      newDrafts.set(path, draft);
+      // Keep paths out of storage keys and isolate drafts even when two project paths collide under FNV.
+      const digest = globalThis.crypto?.subtle?.digest('SHA-256', new TextEncoder().encode(path));
+      void Promise.resolve(digest).then(bytes => {
+        if (!bytes || newDrafts.get(path) !== draft) return;
+        const hash = Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, '0')).join('');
+        draft.key = draftKey(hash, 'new-project');
+        draft.reviewKey = draftKey(hash, 'new-project-review');
+        draft.requestKey = draftKey(hash, 'new-project-request');
+        if (draft.edited) saveNewDraft();
+        else draft.text = readDraftText(draft.key);
+        if (draft.review) writeDraftText(draft.reviewKey, draft.review);
+        else draft.review = readDraftText(draft.reviewKey);
+        const requestId = readDraftText(draft.requestKey);
+        if (requestId) { draft.intent.requestId = requestId; draft.recover = true; }
+      }).catch(() => {}).finally(() => {
+        draft.hydrated = true;
+        if (draft.intent.isCurrent()) draftView.render();
+      });
+    }
+    function saveNewDraft() {
+      if (draft.text.trim()) writeDraftText(draft.key, draft.text);
+      else removeDraft(draft.key);
+    }
+    viewed = { project, session: null };
+    openWorkSurface('draft', (card, instance) => {
+      card.classList.add('new-session-surface');
+      const body = node('div', 'runtime-conversation new-session-body');
+      const title = node('h2', 'new-session-project', project.name);
+      title.title = project.name;
+      const form = node('form', 'rtc-composer ds-composer-field');
+      form.dataset.material = 'glass'; form.dataset.materialKind = 'composer';
+      const input = node('textarea'); input.placeholder = '输入第一条消息…'; input.maxLength = DRAFT_MAX_CHARS;
+      input.setAttribute('aria-label', '新对话消息');
+      const status = node('p', 'rtc-notice new-session-status'); status.setAttribute('role', 'status');
+      const actions = node('div', 'rtc-composer-actions');
+      const send = node('button', 'btn primary rtc-send'); send.type = 'submit';
+      send.setAttribute('aria-label', '发送'); send.title = '发送';
+      send.innerHTML = iconMarkup('paperPlane') + '<span>发送</span>';
+      const configure = configureNewDraft && button('选择模型…', () => submit('configure'));
+      const review = reviewNewDraft && button('查看会话', () => submit('review'));
+      for (const action of [configure, review]) if (action) { action.classList.add('ghost', 'tiny'); actions.append(action); }
+      actions.append(send);
+      const bar = node('div', 'rtc-composer-bar'); bar.append(actions);
+      form.append(input, bar, node('div', 'rtc-composer-note', 'Enter 发送 · Shift+Enter 换行'));
+      body.append(title, status, form); card.append(body);
+      const render = () => {
+        const needsReview = Boolean(draft.review || draft.recover);
+        if (input.value !== draft.text) input.value = draft.text;
+        input.readOnly = !draft.hydrated || draft.pending || needsReview;
+        send.disabled = input.readOnly || !draft.text.trim();
+        if (configure) { configure.hidden = needsReview; configure.disabled = !draft.hydrated || draft.pending; }
+        if (review) { review.hidden = !needsReview; review.disabled = draft.pending; }
+        send.setAttribute('aria-busy', String(draft.pending));
+        status.textContent = draft.pending ? '正在打开会话…' : draft.error || (needsReview ? '发送结果待确认，请打开会话检查。' : '');
+        status.classList.toggle('is-error', Boolean(!draft.pending && (needsReview || draft.error)));
+      };
+      draftView = { project, draft, input, render };
+      instance.onDispose(() => { draftView = null; });
+      input.oninput = () => {
+        if (input.readOnly) return;
+        draft.text = input.value;
+        draft.edited = true;
+        draft.error = '';
+        saveNewDraft();
+        render();
+      };
+      input.onkeydown = event => {
+        if (event.key !== 'Enter' || event.shiftKey || event.isComposing || event.keyCode === 229) return;
+        event.preventDefault();
+        if (!send.disabled) form.requestSubmit();
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        void submit('send');
+      };
+      async function submit(kind) {
+        const needsReview = Boolean(draft.review || draft.recover);
+        if (!instance.isCurrent() || !draft.hydrated || draft.pending || (kind === 'review' ? !needsReview : needsReview)
+          || (kind === 'send' && !draft.text.trim())) return;
+        draft.pending = true; draft.error = ''; render();
+        try {
+          if (kind !== 'review') {
+            draft.intent.requestId ||= crypto.randomUUID();
+            // Persist before any backend action: a reload must inspect this request,
+            // never create another runtime and repeat a possibly accepted first prompt.
+            if (!writeDraftText(draft.requestKey, draft.intent.requestId)) {
+              draft.error = '无法保存发送状态，请恢复本地存储后重试。';
+              return;
+            }
+          }
+          const result = kind === 'review' ? draft.review
+            ? await reviewNewDraft(project, draft.review, draft.text, draft.intent)
+            : await configureNewDraft(project, draft.text, draft.intent)
+            : kind === 'configure' ? await configureNewDraft(project, draft.text, draft.intent)
+              : await sendNewDraft(project, draft.text.trim(), draft.intent);
+          if (result?.ok === true) {
+            draft.text = '';
+            draft.review = '';
+            draft.recover = false;
+            draft.edited = true;
+            removeDraft(draft.key); removeDraft(draft.reviewKey); removeDraft(draft.requestKey);
+            delete draft.intent.requestId;
+            if (!draft.intent.isCurrent()) newDrafts.delete(path);
+          } else if (result?.unconfirmed && result.conversationId) {
+            draft.review = result.conversationId;
+            writeDraftText(draft.reviewKey, draft.review);
+          } else if (!result?.cancelled) draft.error = result?.error || '消息未获确认，草稿已保留。';
+        } catch { draft.error = '消息未获确认，草稿已保留。'; }
+        finally {
+          draft.pending = false;
+          if (draft.intent.isCurrent()) { draftView.render(); draftView.input.focus(); }
+        }
+      }
+      render();
+    });
+    // The work surface restores navigation focus when it replaces an existing form.
+    draftView?.input.focus();
+  }
 
   function open(session, project, locateUserIndex = null) {
     project = projectOf(project);
@@ -108,7 +242,7 @@ export function createSessionNavigation({ continueSession, newSession, createPar
     project = projectOf(project); viewed = { project, session: null };
     openWorkSurface('history', (card, instance) => {
       card.append(node('h3', '', project.name), node('p', 'cfg-note', '查看项目不会改变后台任务的工作目录。'),
-        (()=>{const b=button('返回主会话', () => showChat());b.classList.add('ghost');return b;})(), button('新会话草稿', () => showHistory(null, project)),
+        (()=>{const b=button('返回主会话', () => showChat());b.classList.add('ghost');return b;})(), button('新会话草稿', () => newDraft(project)),
         button('在独立工作区新建并行会话', () => createParallel?.(project)));
       const list = node('div', 'ext-list'); list.textContent = '正在读取会话…'; card.append(list);
       void readSessions(project.path).then(result => {
@@ -127,7 +261,16 @@ export function createSessionNavigation({ continueSession, newSession, createPar
     return true;
   }
 
-  return { open, openProject,
+  function newDraft(project = null) {
+    if (!sendNewDraft && !hasBackground()) return false;
+    const target = projectOf(project || draftView?.project || (!sendNewDraft ? viewed?.project : null));
+    if (!target.path) return false;
+    if (sendNewDraft) showNewDraft(target);
+    else showHistory(null, target);
+    return true;
+  }
+
+  return { open, openProject, newDraft,
     openResolvedHistory(result, project) { showHistory({ id: result.id, sessionId: result.sessionId, title: result.title, readOnly: true }, projectOf(project), null, result); },
     observeResponse(event) {
       const transfer = pendingNewDraft;
@@ -146,6 +289,5 @@ export function createSessionNavigation({ continueSession, newSession, createPar
       if (drafts.get(key) === transfer.text) drafts.delete(key);
       restoreNewDraft(transfer.text);
     },
-    newDraft(project = null) { if (!hasBackground()) return false; showHistory(null, projectOf(project || viewed?.project)); return true; },
     get viewed() { return viewed; } };
 }

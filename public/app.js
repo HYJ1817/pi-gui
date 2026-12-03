@@ -23,6 +23,7 @@ import { $, el, S, invalidateStop } from './state.js';
 import { fmt } from './util.js';
 import { renderModelPicker, rememberRecentModel } from './ui3-model-picker.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
+import { modelIdentity } from './model-capabilities.js';
 import { observeFallbackEvent, cancelFallback } from './fallback.js';
 import { recoveryForFailure } from './error-recovery.js';
 import { sendCommand, runtimeSessionAction, setRequestFailureReporter, switchSession, fetchRuntimeSessions, messageEditStatus, messageEditRecover } from './api.js';
@@ -93,7 +94,7 @@ import {
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
 import { handleFiles, renderAttachments } from './attachments.js';
-import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction } from './projects.js';
+import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, refreshProjectSessionPreview } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings } from './project-config.js';
 import { loadGitStatus, openChangesPanel, refreshGitNow } from './git.js';
@@ -123,7 +124,8 @@ import { nativeSubagentStore } from './subagent-model.js';
 import { createRuntimeSecondary } from './runtime-secondary.js';
 import { setGitConversationScope, gitConversationScope } from './api.js';
 import { setRuntimeFocusHandler, createParallelConversation, focusRuntimeById } from './runtime-nav.js';
-import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
+import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, prepareRuntimeDraft, sendFirstRuntimeMessage } from './runtime-resources.js';
+import { extractStableLocator, runtimeDraftKey, saveRuntimeDraft } from './runtime-draft.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
 import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews } from './runtime-state.js';
@@ -253,6 +255,7 @@ document.addEventListener('pi-gui:workspace-view', event => {
   setGitConversationScope(null);
   void refreshGitNow();
 });
+const classicSessionBusy = () => Boolean(S.streaming || S.submitting || S.stopping || S.fallbackActive || approvalSnapshot().pending.length);
 const sessionNavigation = createSessionNavigation({
   focusExisting: (session,project) => {
     const record=runtimeStore.values().find(r=>r.owner&&r.item.nativeSessionId===session?.sessionId&&samePath(r.item.workspace?.cwd,project.path));
@@ -267,10 +270,42 @@ const sessionNavigation = createSessionNavigation({
     const draft=intent.getDraft?.()??text;
     if (record && draft && !record.draft) {record.draft=draft;record.draftRevision++;}
     void refreshSidebarSessions();
-    if (intent.isCurrent()) { await focusRuntimeById(result.conversationId); }
+    if (intent.isCurrent()) { await focusRuntimeById(result.conversationId, { isCurrent: intent.isCurrent }); }
     return result;
   },
-  busy: () => Boolean(S.streaming || S.submitting || S.stopping || S.fallbackActive || approvalSnapshot().pending.length),
+  sendNewDraft: async (project, message, intent) => {
+    intent.requestId ||= crypto.randomUUID();
+    const current = samePath(project.path, S.cwd) ? modelIdentity(S.state?.model) : null;
+    const effort = current ? S.state?.thinkingLevel : null;
+    const result = await sendFirstRuntimeMessage(project.path, message, intent.requestId, async owner => {
+      if (!current?.providerId || !current.modelId) return true;
+      const id = owner.conversationId;
+      const stillOwned = () => {
+        const actualOwner = runtimeStore.get(id)?.owner;
+        return Object.entries(owner).every(([key, value]) => actualOwner?.[key] === value);
+      };
+      if (!stillOwned() || !await runtimeModels.refresh(id) || !stillOwned()) return false;
+      const actual = runtimeModels.get(id)?.model;
+      if ((actual?.providerId !== current.providerId || actual?.modelId !== current.modelId)
+        && !await runtimeModels.setModel(id, current)) return false;
+      if (!stillOwned()) return false;
+      const settings = runtimeModels.get(id);
+      return !effort || settings?.thinkingLevel === effort || (effort === 'off' && !settings?.levels?.length)
+        || await runtimeModels.setThinking(id, effort);
+    });
+    if (result?.ok) {
+      refreshDraftProject(project.path);
+      if (intent.isCurrent()) await focusRuntimeById(result.conversationId, { isCurrent: intent.isCurrent });
+    }
+    return result;
+  },
+  configureNewDraft: async (project, text, intent) => {
+    intent.requestId ||= crypto.randomUUID();
+    const result = await prepareRuntimeDraft(project.path, intent.requestId);
+    return result.ok ? transferProjectDraft(project, result.conversationId, text, intent) : result;
+  },
+  reviewNewDraft: transferProjectDraft,
+  busy: classicSessionBusy,
   continueSession: async (session, project) => {
     if (!samePath(project.path, S.cwd)) return false;
     const previousSessionId = classicThreadSessionId();
@@ -289,12 +324,55 @@ const sessionNavigation = createSessionNavigation({
   restoreNewDraft: text => { if (!el.input.value) { el.input.value = text; autoGrow(); updateSendState(); } },
   createParallel: project => createParallelConversation(project),
 });
+async function transferProjectDraft(project, conversationId, text, intent) {
+  const record = runtimeStore.get(conversationId);
+  if (record?.item.kind !== 'project' || !samePath(project.path, record.item.workspace?.cwd)) {
+    return { ok: false, error: '暂时无法打开该项目的会话，草稿已保留。' };
+  }
+  const key = runtimeDraftKey(extractStableLocator(record.item, record.owner));
+  if (text && record.draft && record.draft !== text) {
+    return { ok: false, error: '会话已有另一份草稿，请先从侧栏检查该会话。两份草稿均已保留。' };
+  }
+  if (text && !record.draft) {
+    record.draft = text; record.draftRevision++;
+    if (key) saveRuntimeDraft(key, text);
+  }
+  refreshDraftProject(record.item.workspace?.cwd);
+  if (!intent.isCurrent()) return { ok: false, cancelled: true };
+  return { ok: await focusRuntimeById(conversationId, { isCurrent: intent.isCurrent }) };
+}
+function refreshDraftProject(path) {
+  if (samePath(path, S.cwd)) void refreshSidebarSessions();
+  else if (path) refreshProjectSessionPreview(path);
+}
 setSessionOpenHandler((session, project, index) => sessionNavigation.open(session, project, index));
 setTaskSessionViewer(result => sessionNavigation.openResolvedHistory(result, { path: S.cwd }));
-setNewSessionNavigator(() => sessionNavigation.newDraft());
+let classicNewRequest = null;
+function openNewChat(project = null) {
+  const item = workspaceView() === 'runtime' ? runtimeStore.get(runtimeConversation.conversationId)?.item : null;
+  const target = project || (item?.kind === 'project' ? { path: item.workspace.cwd } : null);
+  if (S.cwd && (!target || samePath(target.path, S.cwd)) && workspaceView() !== 'draft'
+    && !S.switching && S.bridgeState === 'ready' && !classicSessionBusy() && !runtimeStore.values().some(record => record.owner)) {
+    // Classic does not write a new native session until it has a message. Reuse its
+    // blank composer, including attachments and model controls, while it is the only editor.
+    if (!S.thread?.querySelector('.msg.user, .msg.assistant')) {
+      showChat({ focusComposer: true });
+    } else if (!classicNewRequest || performance.now() - classicNewRequest.at >= 10_000) {
+      const request = { id: crypto.randomUUID(), at: performance.now() };
+      classicNewRequest = request;
+      void sendCommand({ type: 'new_session', id: request.id }).then(result => {
+        if (!result?.ok && classicNewRequest === request) classicNewRequest = null;
+      });
+    }
+    return true;
+  }
+  if (!sessionNavigation.newDraft(target)) showChat({ focusComposer: true });
+  return true;
+}
+setNewSessionNavigator(openNewChat);
 setProjectSessionActions({ newSession, search: openSessionSearch, previewRow: createSidebarPreviewRow, openPreviewSession: openSidebarPreviewSession,
   openBackgroundSession: (session, project) => sessionNavigation.open(session, project),
-  newBackgroundSession: project => sessionNavigation.newDraft(project),
+  newBackgroundSession: openNewChat,
   browseProject: project => sessionNavigation.openProject(project),
 });
 
@@ -561,6 +639,7 @@ function handleEvent(evt) {
       return onExecutionEvent(evt);
     case 'response':
       onResponse(evt);
+      if (!evt._replay && evt.command === 'new_session' && evt.id === classicNewRequest?.id) classicNewRequest = null;
       sessionNavigation.observeResponse(evt);
       if (S.syncPending && evt.success && (evt.command === 'get_state' || evt.command === 'get_messages')) {
         S.syncPending[evt.command === 'get_state' ? 'state' : 'messages'] = false;

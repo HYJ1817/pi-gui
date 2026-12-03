@@ -317,5 +317,16 @@ const { JSDOM } = require('jsdom');
   focusResponses.get('C')({ ok: true }); await new Promise(resolve => setImmediate(resolve));
   focusResponses.get('A')({ ok: true }); await new Promise(resolve => setImmediate(resolve));
   ok('乱序 focus 应答只打开用户最后选择的会话', selected.join(',') === 'C');
+  const { seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const base = { kind: 'project', workspace: { projectId: 'project', workspaceId: 'project-other', workspaceEpoch: 'epoch', cwd: '/other' } };
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [
+    record('old-empty', '2026-01-03', { ...base, unstartedProjectSession: true }),
+    record('old-file', '2026-01-04', { ...base, unstartedProjectSession: true }),
+    record('other-live', '2026-01-05', { ...base, owner: { ...owner('other-live'), workspaceId: base.workspace.workspaceId }, lifecycle: 'ready' }),
+  ] });
+  const preview = nav.runtimeProjectPreview('/other', [{ sessionId: 'native-old-file', pending: false }]);
+  ok('inactive project preview shows its runtime, retaining a dormant record if native history exists',
+    preview.map(entry => entry.element.dataset.conversationId).join(',') === 'old-file,other-live');
+  ok('inactive project runtime rows do not leak into another project', nav.runtimeProjectPreview('/different', []).length === 0);
   console.log(`Runtime nav: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

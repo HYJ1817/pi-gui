@@ -110,7 +110,7 @@ const { JSDOM } = require('jsdom');
   ok('A 显示自己的工具与运行状态', toolRows().length === 1 && toolRows()[0].dataset.state === 'running'
     && toolRows()[0].dataset.toolName === 'bash' && toolText(toolRows()[0], '.tl-label') === '执行命令'
     && toolText(toolRows()[0], '.tl-status') === '运行中');
-  ok('A 的状态行是自己的生命周期', stateLine().includes('就绪') && stateLine().includes('运行中'));
+  ok('A 的状态行只显示自己的运行状态', stateLine().includes('运行中') && !stateLine().includes('就绪') && !host.querySelector('.rtc-state').hidden);
   ok('工具项之间只有空白文本节点（换成 flex+gap 时不会留下分隔符）', (() => {
     const rows = toolRows();
     return rows.length === 1 || rows.every((row, i) => i === 0
@@ -122,7 +122,7 @@ const { JSDOM } = require('jsdom');
     && toolRows()[0].dataset.toolName === 'read' && toolText(toolRows()[0], '.tl-label') === '读取文件'
     && toolText(toolRows()[0], '.tl-status') === '成功');
   ok('B 的思考是自己的，不与 A 混', thinkingBlock().querySelector('.ui2-runtime-thinking-body').textContent === 'B-在思考');
-  ok('B 的状态行反映空闲（两会话状态确实不同）', stateLine().includes('空闲') && !stateLine().includes('运行中'));
+  ok('B 空闲时不显示冗余状态行（两会话状态确实不同）', stateLine() === '' && host.querySelector('.rtc-state').hidden);
 
   /* ================= 3. A→B→A：迟到流式事件 ================= */
 

@@ -20,6 +20,8 @@ import { iconMarkup } from './ui/icons.js';
 import { openModal } from './ui/modal.js';
 import { feedbackContext, toast } from './ui/toast.js';
 import { samePath } from './util.js';
+import { extractStableLocator, runtimeDraftKey } from './runtime-draft.js';
+import { readDraftText } from './draft.js';
 
 /* 侧栏自己订阅 store 的变化 —— 不依赖任何视图模块替它接线。 */
 onRuntimeChange(() => repaintRuntimeNav());
@@ -148,6 +150,7 @@ let loading = null;
 let focusHandler = null;
 let createHandler = null;
 let focusIntent = 0;
+let nativeSessions = new Set();
 
 /** 中央视图切换由组合根注入（P32.4-B 的落点）；A 阶段没注入时点击只改 focus 状态。 */
 export function setRuntimeFocusHandler(fn) { focusHandler = fn || null; }
@@ -156,7 +159,17 @@ export function setRuntimeFocusHandler(fn) { focusHandler = fn || null; }
  *  默认实现是 P32.2 create + P32.3 start 的编排，不自己拼第二条创建路径。 */
 export function setRuntimeCreateHandler(fn) { createHandler = fn || null; }
 
-export function runtimeNavCount() { return members.length; }
+export function isRuntimeNavVisible(record, knownNative = nativeSessions) {
+  if (record?.item?.unstartedProjectSession !== true || record.owner || record.draft?.trim()) return true;
+  if (knownNative.has(record.item.nativeSessionId)) return true;
+  return Boolean(readDraftText(runtimeDraftKey(extractStableLocator(record.item, null))).trim());
+}
+
+export function setRuntimeNavNativeSessions(sessions) {
+  nativeSessions = new Set(sessions.filter(session => !session.pending && session.sessionId).map(session => session.sessionId));
+}
+
+export function runtimeNavCount() { return members.filter(member => isRuntimeNavVisible(store.get(member.conversationId))).length; }
 
 /** 侧栏要用的会话视图（归属 + store 里的实时 item）。 */
 export function runtimeNavItems() {
@@ -216,7 +229,7 @@ export function repaintRuntimeNav() {
   paint();
 }
 
-export function clearRuntimeNav() { members = []; projectId = ''; token++; focusIntent++; host = null; loading = null; }
+export function clearRuntimeNav() { members = []; projectId = ''; token++; focusIntent++; host = null; loading = null; nativeSessions.clear(); }
 
 function label(item) {
   if (item?.title) return item.title;
@@ -256,24 +269,25 @@ function stateClass(item) {
 
 async function focusConversation(conversationId, { isCurrent = () => true } = {}) {
   const intent = ++focusIntent;
-  const project = projectId;
   const record = store.get(conversationId);
   if (!record?.owner) {
     /* dormant：没有 live runtime，**不能**发 focus（后端也没有 owner 可校验），
      * 更不能顺手 spawn 一个。只把意图交给中央视图（P32.4-B 的「打开历史」），
      * 需要继续执行时由用户显式恢复。 */
-    if (isCurrent()) focusHandler?.(conversationId);
-    return;
+    if (!isCurrent() || !record) return false;
+    focusHandler?.(conversationId);
+    return true;
   }
   /* captured owner：动作触发时取一次，迟到响应不改别的会话。 */
   const owner = { ...record.owner };
   try {
     const result = await runtimeSessionAction({ action: 'focus', owner });
-    if (result?.ok === false) return;
-  } catch { return; }
-  if (!isCurrent() || intent !== focusIntent || project !== projectId || !store.get(conversationId)?.owner
-    || Object.keys(owner).some(key => store.get(conversationId).owner[key] !== owner[key])) return;
+    if (result?.ok === false) return false;
+  } catch { return false; }
+  if (!isCurrent() || intent !== focusIntent || !store.get(conversationId)?.owner
+    || Object.keys(owner).some(key => store.get(conversationId).owner[key] !== owner[key])) return false;
   focusHandler?.(conversationId);
+  return true;
 }
 export const focusRuntimeById = (conversationId, options) => focusConversation(conversationId, options);
 
@@ -299,7 +313,9 @@ function row(member) {
   primary.onclick = () => { void focusConversation(member.conversationId); };
   primary.onkeydown = event => {
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-    const buttons = [...host.querySelectorAll('.pj-sess-primary')];
+    const scope = rowEl.closest('.pj-sessions') || rowEl.parentElement;
+    const buttons = [...(scope?.querySelectorAll('.pj-sess-primary') || [])]
+      .filter(button => !button.closest('[hidden]'));
     const position = buttons.indexOf(primary);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1
       : Math.max(0, Math.min(buttons.length - 1, position + (event.key === 'ArrowDown' ? 1 : -1)));
@@ -320,7 +336,8 @@ function row(member) {
     trigger.onclick = (event) => {
       event.preventDefault();
       event.stopPropagation();
-      openActionMenu(trigger, titleItems);
+      const current = store.get(member.conversationId)?.item || item;
+      openActionMenu(trigger, runtimeTitleItems(member.conversationId, current, rowEl, title));
     };
     acts.append(trigger);
     rowEl.append(acts);
@@ -334,6 +351,14 @@ function row(member) {
     rowEl.append(attention);
   }
   return rowEl;
+}
+
+export function runtimeProjectPreview(project, sessions) {
+  const knownNative = new Set(sessions.filter(session => !session.pending && session.sessionId).map(session => session.sessionId));
+  return store.values()
+    .filter(record => record.item.kind === 'project' && samePath(project, record.item.workspace?.cwd) && isRuntimeNavVisible(record, knownNative))
+    .sort((a, b) => String(a.item.createdAt || '').localeCompare(String(b.item.createdAt || '')))
+    .map(({ item }) => ({ element: row(item), nativeSessionId: item.nativeSessionId }));
 }
 
 function resultMembers() {
@@ -468,7 +493,9 @@ function paint() {
   host.append(resources);
   const results = resultMembers();
   if (results.length) host.append(resultsRow(results));
-  for (const member of members) host.append(row(member));
+  for (const member of members) {
+    if (isRuntimeNavVisible(store.get(member.conversationId))) host.append(row(member));
+  }
   host.append(newConversationRow());
   if (resultsFocused) {
     const aggregate = host.querySelector('.pj-runtime-results');

@@ -224,6 +224,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   function summary(record) {
     const live = lives.get(record.conversationId);
     const title = titleFor(record);
+    // Earlier New Chat clicks reserved ordinary sessions before any native file existed.
+    // Keep named, live and proven histories visible. This metadata only affects the sidebar.
+    const unstartedProjectSession = !live && projectWorkspace(record.workspace) && record.requestId
+      && !isSubagentRequestId(record.requestId) && !record.sessionLocator && record.nameSource === 'seed'
+      && (!record.sessionName || record.sessionName === '新会话') && title.revision === 0;
     return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind: projectWorkspace(record.workspace) ? 'project' : 'worktree',
       /* P32.4：侧栏要按**创建时间**排会话，且点击不得让行换位。排序键必须来自
        * 后端持久记录（record.createdAt），不能由前端按「最近活动」猜 ——
@@ -239,6 +244,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       attention: live?.attention === true, focused: focused === record.conversationId, historyRequired: live?.historyRequired === true,
       outcome: live?.outcome ? { kind: live.outcome.kind, reason: live.outcome.reason, sequence: live.outcome.sequence } : null,
       error: live?.error || null, stop: live?.adapter?.getState().stop || null,
+      ...(unstartedProjectSession ? { unstartedProjectSession: true } : {}),
       ...(live ? { execution: executionMetadata(live) } : {}) };
   }
   function snapshot() { return { ok: !invalid, backendInstance, focusedConversationId: focused, liveCount: lives.size,

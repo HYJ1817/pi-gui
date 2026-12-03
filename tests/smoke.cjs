@@ -8492,9 +8492,11 @@ staticCheck();
     check('P14-E 新对话点击前焦点在侧栏按钮', () => window.document.activeElement === $('navNew'));
     const beforeNew = commands.length;
     $('navNew').click();
-    check('P14-D 收口：新对话确实发出 RPC 且应答前不切视图', () =>
-      commands.slice(beforeNew).some((c) => c.type === 'new_session') && $('workspace').dataset.workspaceView === 'planner');
-    es.emit({ type: 'response', command: 'new_session', success: true, data: {} });
+    $('navNew').click();
+    const newRequests = commands.slice(beforeNew).filter(c => c.type === 'new_session');
+    check('P14-D 收口：重复点击只发一次新对话 RPC，且应答前不切视图', () =>
+      newRequests.length === 1 && $('workspace').dataset.workspaceView === 'planner');
+    es.emit({ type: 'response', command: 'new_session', id: newRequests[0]?.id, success: true, data: {} });
     check('P14-D 收口：新对话成功后 Chat 唯一激活且 Surface 卸载', () =>
       $('workspace').dataset.workspaceView === 'chat' && $('navHome').getAttribute('aria-current') === 'page' &&
       !$('navPlanner').classList.contains('is-active') && !$('chatView').hidden && !$('chatComposer').hidden &&

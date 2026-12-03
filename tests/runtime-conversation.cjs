@@ -988,6 +988,17 @@ const { JSDOM } = require('jsdom');
   z53bView.show('Z-LIVE');
   zHistoryMock = {
     ok: true, sessionId: 'native-Z-LIVE',
+    locator: { ...zLocator('Z-LIVE'), workspaceEpoch: 'epoch-DIFF' },
+    messages: [{ role: 'user', text: '陈旧实时历史' }],
+    truncated: false,
+  };
+  await z53bView.openHistory(zLocator('Z-LIVE'));
+  await tick();
+  ok('live 历史身份变化时错误提示不会同时显示等待任务',
+    host.querySelector('.rtc-notice').textContent.includes('会话历史身份已变化') &&
+    !output().textContent.includes('等待任务'));
+  zHistoryMock = {
+    ok: true, sessionId: 'native-Z-LIVE',
     messages: [{ role: 'user', text: 'LIVE历史' }],
     truncated: false,
     toolSummary: { items: [{ toolName: 'bash', status: 'completed', messagePosition: 0 }], returned: 1, limit: 100, truncated: false, historyTruncated: false, unavailableReason: null, uncertain: false }
@@ -995,6 +1006,8 @@ const { JSDOM } = require('jsdom');
   await z53bView.openHistory(zLocator('Z-LIVE'));
   await tick();
   ok('LIVE 会话已显示历史工具行', toolRows().length === 1);
+  ok('LIVE 会话的只读历史输入框不显示继续操作提示',
+    input().disabled && input().placeholder === '');
   btn('返回实时会话').click();
   await tick();
   ok('17. 返回实时会话后历史工具行与未确认区域完全清除',
@@ -1115,6 +1128,93 @@ const { JSDOM } = require('jsdom');
     output().tagName === 'DIV' && output().querySelector('h4')?.textContent === 'Native output' && output().querySelector('strong')?.textContent === 'Confirmed' && output().querySelectorAll('li').length === 2 && output().querySelector('pre.code code')?.textContent.includes('const value = 1;') && !output().querySelector('.rtc-history-message'));
   ok('Runtime Markdown keeps raw HTML inert and rejects unsafe links', !output().querySelector('img,script,a[href^="javascript:"]') && output().textContent.includes('<img src=x onerror=alert(1)>'));
   markdownView.dispose();
+
+  /* 已关闭会话只提供历史或恢复入口，不展示 live 会话才会产生的模型控件。
+   * 之前的实现只禁用了发送，仍渲染“模型暂不可用 / 还没有读到当前模型”，
+   * 让一张只读历史页同时像是模型故障页；空 dormant 记录还会显示“等待任务”。 */
+  const closedHost = document.createElement('div');
+  document.body.append(closedHost);
+  const closedLocator = {
+    conversationId: 'CLOSED-HISTORY', projectId: 'project', workspaceId: 'ws-closed',
+    workspaceEpoch: 'epoch', nativeSessionId: 'native-closed',
+  };
+  const closedOwner = owner('LIVE');
+  const closedModels = {
+    get(id) {
+      if (id !== 'LIVE') {
+        return {
+          model: null, models: [], thinkingLevel: null, levels: [], pending: false, notice: '',
+          availability: { state: 'no-model', levels: [], label: '思考不可用', detail: '还没有读到当前模型' },
+        };
+      }
+      return {
+        model: { providerId: 'provider', modelId: 'model', name: 'Model' },
+        models: [{ providerId: 'provider', modelId: 'model', name: 'Model' }],
+        thinkingLevel: 'high', levels: ['high'], pending: false, notice: '',
+        availability: { state: 'ready', levels: ['high'], label: '', detail: '' },
+      };
+    },
+    refresh: async () => true,
+    setModel: async () => true,
+    setThinking: async () => true,
+  };
+  runtimeStore.seed({ backendInstance: 'backend', items: [
+    { ...closedLocator, createdAt: '2026-01-05T00:00:00.000Z', lifecycle: 'dormant', activity: 'idle',
+      owner: null, attention: false, error: null, stop: null,
+      workspace: { branch: 'closed', projectId: closedLocator.projectId,
+        workspaceId: closedLocator.workspaceId, workspaceEpoch: closedLocator.workspaceEpoch } },
+    { conversationId: 'CLOSED-EMPTY', createdAt: '2026-01-06T00:00:00.000Z', lifecycle: 'dormant', activity: 'idle',
+      owner: null, attention: false, error: null, stop: null, workspace: { branch: 'empty', projectId: 'project' } },
+    { conversationId: 'LIVE', createdAt: '2026-01-07T00:00:00.000Z', lifecycle: 'ready', activity: 'idle',
+      owner: closedOwner, attention: false, error: null, stop: null, workspace: { branch: 'live', projectId: 'project' } },
+  ] });
+  global.fetch = async (url, opts = {}) => ({ json: async () => {
+    if (!opts.body && String(url).includes('conversationId=CLOSED-HISTORY')) {
+      return { ok: true, sessionId: closedLocator.nativeSessionId, locator: { ...closedLocator },
+        messages: [{ role: 'user', text: '历史问题' }, { role: 'assistant', text: '历史回答' }], truncated: false };
+    }
+    return { ok: true };
+  } });
+
+  const closedView = createRuntimeConversation({ host: closedHost, models: closedModels });
+  const closedInput = () => closedHost.querySelector('textarea');
+  const closedNote = () => closedHost.querySelector('.rtc-composer-note');
+  const closedModelRow = () => closedHost.querySelector('.rtc-models');
+  const closedComposerBar = () => closedHost.querySelector('.rtc-composer-bar');
+  const closedState = () => closedHost.querySelector('.rtc-state');
+  const closedOutput = () => closedHost.querySelector('.rtc-output');
+
+  closedView.show('CLOSED-HISTORY'); await tick();
+  ok('dormant 会话不渲染 live 模型控件，也不再显示假的模型读取失败',
+    closedModelRow().hidden && closedComposerBar().hidden &&
+    !closedHost.textContent.includes('模型暂不可用') &&
+    !closedHost.textContent.includes('还没有读到当前模型'));
+  ok('dormant 会话禁用输入且不显示继续操作提示',
+    closedInput().disabled && closedInput().placeholder === '' &&
+    !closedHost.textContent.includes('Enter 发送'));
+  ok('dormant 空记录不再显示会让人误以为可发送的「等待任务」',
+    closedOutput().textContent.includes('没有正在运行的会话'));
+
+  await closedView.openHistory(closedLocator); await tick();
+  ok('只读历史仍明确标注只读与未启动，但继续隐藏 live 模型控件',
+    closedState().textContent.includes('只读历史') && closedState().textContent.includes('未被启动') &&
+    closedModelRow().hidden && closedComposerBar().hidden &&
+    !closedHost.textContent.includes('还没有读到当前模型'));
+  ok('只读历史禁用输入且不显示继续操作提示',
+    closedInput().disabled && closedInput().placeholder === '' &&
+    !closedHost.textContent.includes('Enter 发送'));
+
+  closedView.show('CLOSED-EMPTY'); await tick();
+  ok('无原生历史的 dormant 记录同样使用关闭态而不是等待任务的 live 空态',
+    closedOutput().textContent.includes('没有正在运行的会话') &&
+    closedInput().disabled && closedModelRow().hidden);
+
+  closedView.show('LIVE'); await tick();
+  ok('切回 live 会话后模型控件、可编辑输入与发送提示恢复',
+    !closedModelRow().hidden && !closedComposerBar().hidden && !closedInput().disabled &&
+    closedNote().textContent.includes('Enter 发送') && !closedNote().hidden);
+  closedView.dispose();
+  closedHost.remove();
 
   console.log(`Runtime conversation: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

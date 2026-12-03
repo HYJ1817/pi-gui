@@ -156,7 +156,7 @@ function appendRuntimeContent(container, text, { isBlock = false, fileLinks = nu
 }
 
 const LIFECYCLE = { dormant: '已关闭', starting: '启动中', ready: '就绪', error: '错误', disposing: '清理中' };
-const ACTIVITY = { idle: '空闲', running: '运行中', stopping: '正在停止' };
+const ACTIVITY = { running: '运行中', stopping: '正在停止' };
 /* 历史状态提示与文案映射 */
 const HISTORY_NOTE_LEGACY = '历史只含正文（无工具、思考、用量）';
 const HISTORY_NOTE_WITH_TOOLS = '历史正文与只读工具摘要；不含思考及用量';
@@ -548,8 +548,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const composerBar = el('div', 'rtc-composer-bar');
   const composerActions = el('div', 'rtc-composer-actions');
   const composerNote = el('div', 'rtc-composer-note', 'Enter 发送 · Shift+Enter 换行');
+  const generationNotice = el('p', 'rtc-model-notice rtc-generation-notice');
+  generationNotice.setAttribute('role', 'status');
   composerActions.append(stop, send); composerBar.append(modelRow, composerActions);
-  composer.append(input, composerBar, modelNotice, draftNotice, composerNote); root.append(composer);
+  composer.append(input, composerBar, modelNotice, generationNotice, draftNotice, composerNote); root.append(composer);
   /* 只绑 .rtc-output。按钮放在 composer 内（绝对定位到它上方），因此不会
    * 挡住发送键，也不会因为输出区滚动而移动。 */
   /* 运行态回调必须和 draw 共用同一个判据。只靠 draw 里显式 setRunning 不够：
@@ -737,11 +739,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function statusLine(item) {
     if (!item) return '';
-    const life = LIFECYCLE[item.lifecycle] || item.lifecycle;
-    const act = item.lifecycle === 'ready' ? (ACTIVITY[item.activity] || item.activity) : '';
-    const reason = item.error === 'generation_failed' ? ' · 生成失败，请重试或检查模型' : item.error ? ' · 运行异常' : '';
     if (item.error === 'cleanup_pending') return '清理未完成';
-    return `${life}${act ? ' · ' + act : ''}${reason}`;
+    if (item.error && item.error !== 'generation_failed') return '运行异常';
+    if (item.lifecycle === 'ready') return ACTIVITY[item.activity] || '';
+    return LIFECYCLE[item.lifecycle] || '';
   }
 
   /* 只有「真的在执行」才让四点动：空闲、正在停止、报错、待审批、历史视图都停。
@@ -757,6 +758,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function setState(text, showDots, immediate = false) {
     const wasHidden = stateDots.hidden;
     stateText.nodeValue = text;
+    state.hidden = !text && !showDots;
     stateDots.hidden = !showDots;
     if (!showDots) { stopThinkingDotsCycle(stateDots); return; }
     /* 切到另一条会话 / 刚从隐藏恢复：从开场形态重新开始，不接着上一条会话的
@@ -780,7 +782,23 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && ['projectId', 'workspaceId', 'workspaceEpoch'].every(key => item.workspace?.[key] === locator[key]);
   }
   function drawModels(record, view) {
-    if (!models) return;
+    if (!models) {
+      modelRow.hidden = true;
+      modelNotice.textContent = '';
+      return;
+    }
+    /* Closed sessions have no live Pi state to read. Read-only history uses a
+     * native snapshot, not a runtime model. Keeping the picker visible in those
+     * modes turned "no owner" into a misleading model failure on every dormant
+     * conversation. */
+    const applicable = Boolean(record?.owner) && !view.history;
+    modelRow.hidden = !applicable;
+    if (!applicable) {
+      modelSelect.disabled = thinkingSelect.disabled = modelRefresh.disabled = true;
+      modelNotice.textContent = '';
+      modelPicker.sync(); thinkingPicker.sync();
+      return;
+    }
     const data = models.get(id), identity = model => JSON.stringify({ providerId: model.providerId || model.provider, modelId: model.modelId || model.id });
     const selected = data?.model ? identity(data.model) : '';
     const options = [...(data?.models || [])];
@@ -2081,6 +2099,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
     if (!id) { subagentTasks?.setParent(null); return; }
+    const live = Boolean(r?.owner);
     title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
@@ -2088,7 +2107,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     resources.hidden = Boolean(channel);
     resources.textContent = channel ? '' : resourceText();
     notice.textContent = view.notice || child.notice || '';
-    composerNote.textContent = child.hint || 'Enter 发送 · Shift+Enter 换行';
+    composerNote.textContent = channel ? (child.hint || 'Enter 发送 · Shift+Enter 换行')
+      : live && !view.history ? 'Enter 发送 · Shift+Enter 换行' : '';
+    composerNote.hidden = !channel && (!live || Boolean(view.history));
+    composerBar.hidden = !channel && (!live || Boolean(view.history));
     locateNotice.textContent = view.locateNotice || '';
     if (channel) setState(child.statusText || '读取子聊天状态…', showsWorkingDots(r?.item, r, view), entered);
     else if (view.history) setState(formatHistoryState(view.history, r?.owner), false);
@@ -2197,10 +2219,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.timeline.outcomeNodes.clear();
         view.timeline.settledTurns.clear();
         const curText = r?.text || '';
-        if (output.dataset.renderedText !== curText || renderedId !== id) {
+        const emptyState = curText ? '' : view.notice ? 'notice' : live ? 'live' : 'closed';
+        if (output.dataset.renderedText !== curText || output.dataset.renderedEmptyState !== emptyState || renderedId !== id) {
           output.dataset.renderedText = curText;
+          output.dataset.renderedEmptyState = emptyState;
           if (!curText) {
-            output.textContent = '等待任务';
+            output.textContent = live
+              ? view.notice ? '' : '等待任务'
+              : view.notice ? '没有可显示的历史内容。' : '没有正在运行的会话。';
           } else {
             output.replaceChildren();
             appendRuntimeContent(output, curText, { isBlock: true, fileLinks: fileLinksForRecord(r) });
@@ -2209,6 +2235,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
+    if (!channel && !view.history && !view.pendingHistory && r?.item?.error === 'generation_failed') {
+      const outcome = Array.from(output.querySelectorAll('.turn-outcome, [data-role="user"]')).at(-1);
+      generationNotice.textContent = outcome?.dataset.state === 'failed' ? '' : '生成失败，请重试或检查模型。';
+    } else generationNotice.textContent = '';
     if (subagentTasks) subagentTasks.setParent({ kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
 
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
@@ -2233,11 +2263,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
     renderedId = id;
-    input.disabled = channel ? !channelCurrent() : Boolean(view.history);
-    input.placeholder = channel ? '给子代理发送消息…' : view.history ? '查看历史时不发送；需要继续请点「恢复会话」' : '给当前会话发送任务…';
+    input.disabled = channel ? !channelCurrent() : Boolean(view.history) || !live;
+    input.placeholder = channel ? '给子代理发送消息…'
+      : view.history || !live ? '' : '给当前会话发送任务…';
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
-    const live = Boolean(r?.owner), busy = view.pending;
+    const busy = view.pending;
     send.disabled = busy || !live || r?.item?.lifecycle !== 'ready' || r?.item?.activity !== 'idle' || Boolean(view.history);
     stop.disabled = busy || !live || r?.item?.activity === 'idle';
     restart.disabled = end.disabled = busy || !live;

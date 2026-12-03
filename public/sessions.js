@@ -68,7 +68,7 @@ import {
   setSearchChangeHandler,
 } from './session-search.js';
 import { forgetTitleSnapshot, titleKey } from './title-revision.js';
-import { clearRuntimeNav, loadRuntimeNav, repaintRuntimeNav, runtimeNavCount, setRuntimeNavParent } from './runtime-nav.js';
+import { clearRuntimeNav, isRuntimeNavVisible, loadRuntimeNav, repaintRuntimeNav, runtimeNavCount, setRuntimeNavParent, setRuntimeNavNativeSessions } from './runtime-nav.js';
 
 /* P32.4：并行会话与经典会话共用同一块列表区，两边都要能独立决定这块存不存在。
  * runtime 状态变化由 runtime-nav 自己订阅（它不该依赖本模块替它接线）。 */
@@ -593,9 +593,10 @@ function paintList() {
    * 经典会话走 pi 的 session id，两者不合并成一个字段。
    * 容器由 runtime-nav 自己在 area 里 prepend，重画时会被 replaceChildren 清掉再建。 */
   setRuntimeNavParent(area);
+  setRuntimeNavNativeSessions(data.sessions || []);
   repaintRuntimeNav();
 
-  const owned = new Set(runtimeStore.values().filter(r=>r.item.kind==='project').map(r=>r.item.nativeSessionId).filter(Boolean));
+  const owned = new Set(runtimeStore.values().filter(r=>r.item.kind==='project' && isRuntimeNavVisible(r)).map(r=>r.item.nativeSessionId).filter(Boolean));
   const all = (data.sessions || []).filter(s=>!s.sessionId||!owned.has(s.sessionId));
   const live = all.filter((s) => !s.archived);
   const arch = all.filter((s) => s.archived);

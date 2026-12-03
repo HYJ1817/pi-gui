@@ -5,8 +5,16 @@ const ROOT = path.resolve(__dirname, '..');
 if (!process.versions.electron) {
   // Disposable project/profile writes must stay outside the real checkout.
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-session-background-'));
-  const env = { ...process.env, BACKGROUND_WORLD: world }; delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(require('electron'), [__filename, '--no-sandbox'], { env, stdio: 'inherit', windowsHide: true });
+  const out = process.env.BACKGROUND_OUT || path.join(world, 'evidence');
+  fs.mkdirSync(out, { recursive: true });
+  const env = { ...process.env, BACKGROUND_WORLD: world, BACKGROUND_OUT: out }; delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(require('electron'), [__filename, '--no-sandbox'], { env, stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true });
+  // The Node parent owns fixture files on Windows hosts where Electron may create a window but cannot write to TEMP.
+  require('node:readline').createInterface({ input: child.stdout }).on('line', line => {
+    const file = /^EVIDENCE ([\w-]+\.(?:json|png)) (\S+)$/.exec(line);
+    if (file) fs.writeFileSync(path.join(out, file[1]), Buffer.from(file[2], 'base64'));
+    else console.log(line);
+  });
   child.on('exit', code => { process.exitCode = code === 0 ? 0 : 1; });
   child.on('error', error => { console.error(error); process.exitCode = 1; });
 } else run().catch(error => { console.error(error); require('electron').app.exit(1); });
@@ -20,7 +28,13 @@ async function run() {
   const read = source => win.webContents.executeJavaScript(source, true);
   function check(pass, name, detail) { checks.push({ pass: !!pass, name, detail }); console.log((pass ? 'PASS ' : 'FAIL ') + name + (pass ? '' : ' ' + JSON.stringify(detail))); }
   async function waitFor(test) { for (let i = 0; i < 80; i++) { if (await read(test)) return; await sleep(50); } throw Error('condition timed out: ' + test); }
-  async function shot(name) { const file = path.join(out, name + '.png'); fs.writeFileSync(file, (await win.webContents.capturePage()).toPNG()); shots.push(file); }
+  function writeEvidence(name, bytes) {
+    return new Promise((resolve, reject) => process.stdout.write(`EVIDENCE ${name} ${Buffer.from(bytes).toString('base64')}\n`, err => err ? reject(err) : resolve()));
+  }
+  async function shot(name) {
+    await writeEvidence(name + '.png', (await win.webContents.capturePage()).toPNG());
+    shots.push(path.join(out, name + '.png'));
+  }
   async function click(selector) {
     const point = await read(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('missing '+${JSON.stringify(selector)});e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`);
     win.webContents.sendInputEvent({ type: 'mouseDown', ...point, button: 'left', clickCount: 1 });
@@ -32,7 +46,7 @@ async function run() {
   }
   const timeout = setTimeout(() => { console.error('background window timeout'); app.exit(1); }, 180000);
   try {
-    fs.mkdirSync(out, { recursive: true }); await app.whenReady();
+    await app.whenReady();
     harness = spawn(process.execPath, [path.join(ROOT, 'tests/visual-harness.cjs')], {
       cwd: world, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', HARNESS_PORT: '0', VISUAL_PUBLIC_ROOT: process.env.VISUAL_ASSETS_ROOT || path.join(ROOT, 'public'), VISUAL_UPLOAD_DIR: path.join(world, 'uploads') },
       stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true,
@@ -51,9 +65,13 @@ async function run() {
     await read(`(async()=>{
       window.ST=await import('/state.js');window.M=await import('/messages.js');window.P=await import('/projects.js');window.SESS=await import('/sessions.js');
       window.AP=await import('/approval.js');window.WS=await import('/ui/workspace-surface.js');window.RS=await import('/runtime-state.js');window.NAV=await import('/runtime-nav.js');
-      window.commands=[];window.runtimeActions=[];window.otherWrites=[];window.snapshot={ok:true,backendInstance:'fixture-backend',liveCount:0,totalCount:1,limit:2,hardLimit:3,items:[]};
+      window.commands=[];window.runtimeActions=[];window.otherWrites=[];window.snapshot={ok:true,backendInstance:'fixture-backend',liveCount:0,totalCount:1,limit:2,hardLimit:3,items:[
+        {conversationId:'old-empty',kind:'project',title:'新会话',unstartedProjectSession:true,owner:null,revision:1,lifecycle:'dormant',activity:'idle',createdAt:'0',workspace:{projectId:'project',workspaceId:'project-project',workspaceEpoch:'epoch',cwd:'C:/fixture/project-A'}}
+      ]};
       window.fixtureCwd='C:/fixture/project-A';window.fixtureOther='C:/fixture/project-B';
-      Object.assign(ST.S,{cwd:fixtureCwd,hasProject:true,bridgeState:'ready',switching:false,submitting:false,stopping:false,fallbackActive:false,modelSwitchPending:false,state:{sessionId:'native-A',model:{id:'fixture'}}});
+      window.fixtureModel={provider:'fixture-provider',id:'fixture-model',name:'Fixture Model',reasoning:true};
+      Object.assign(ST.S,{cwd:fixtureCwd,hasProject:true,bridgeState:'ready',switching:false,submitting:false,stopping:false,fallbackActive:false,modelSwitchPending:false,
+        state:{sessionId:'native-A',model:fixtureModel,thinkingLevel:'low'}});
       ST.el.input.disabled=false;ST.el.composerBox.classList.remove('is-locked');
       const original=window.fetch.bind(window);window.fetch=async(url,opt={})=>{
         const u=new URL(String(url),location.href),body=opt.body?JSON.parse(opt.body):null;let value;
@@ -68,13 +86,18 @@ async function run() {
             const existing=body.args?.session==='bbbbbbbbbbbbbbbb',conversationId=existing?'B-runtime':'R-new';
             let item=snapshot.items.find(i=>i.conversationId===conversationId);
             if(!item){
-              const nativeSessionId=existing?'native-B':'native-new';
+              const nativeSessionId=existing?'native-B':null;
               const owner={backendInstance:'fixture-backend',projectId:'project',repoId:'repo',workspaceId:'project-project',workspaceEpoch:'epoch',conversationId,runtimeId:'runtime-'+conversationId,runtimeGeneration:'generation',sessionId:nativeSessionId};
-              item={conversationId,kind:'project',title:existing?'B saved conversation':'新会话',sessionName:existing?'B saved conversation':'新会话',nativeSessionId,owner,revision:1,lifecycle:'ready',activity:'idle',createdAt:String(snapshot.items.length),workspace:{projectId:'project',repoId:'repo',workspaceId:'project-project',workspaceEpoch:'epoch',cwd:fixtureCwd,branch:''}};
+              item={conversationId,kind:'project',title:existing?'B saved conversation':'新会话',sessionName:existing?'B saved conversation':'新会话',nativeSessionId,owner,revision:1,lifecycle:existing?'ready':'starting',activity:'idle',createdAt:String(snapshot.items.length),workspace:{projectId:'project',repoId:'repo',workspaceId:'project-project',workspaceEpoch:'epoch',cwd:body.args.project,branch:''}};
               snapshot={...snapshot,items:[...snapshot.items,item],liveCount:snapshot.liveCount+1,totalCount:snapshot.totalCount+1};
             }
             value={ok:true,conversationId,owner:item.owner,item};
-          }else value={ok:true,owner:body.owner,data:{models:[],messages:[]}};
+          }else {
+            let data={models:[fixtureModel],messages:[]};
+            if(body.command?.type==='get_state') data={model:fixtureModel,thinkingLevel:'low'};
+            if(body.command?.type==='get_available_thinking_levels') data={levels:['off','low','high']};
+            value={ok:true,owner:body.owner,data};
+          }
         }
         else if(u.pathname==='/api/command'){commands.push(body);value={ok:true};}
         else if(opt.method&&opt.method!=='GET'&&u.pathname!=='/api/logs/events'){otherWrites.push(u.pathname);return original(url,opt);}
@@ -102,15 +125,67 @@ async function run() {
     }
     check(await read(`WS.workspaceView()==='chat'&&ST.S.thread===originalThread&&ST.S.streaming&&ST.S.state.sessionId==='native-A'&&commands.length===0`), 'six rapid A/B round trips preserve task identity and mounted messages');
     await click('#navNew');
-    // A is the classic external runtime and B occupies the second regular
-    // slot. Starting C is the documented third-slot confirmation path.
-    await waitFor(`!document.querySelector('#confirmLayer')?.hidden&&document.querySelector('#confirmCard').textContent.includes('启动第三个会话')`);
-    check(await read(`!commands.some(c=>c.type==='new_session')&&ST.S.streaming&&ST.S.thread===originalThread`), 'third-session confirmation does not touch A before approval');
-    await read(`[...document.querySelectorAll('#confirmCard button')].find(b=>b.textContent==='继续启动')?.click()`);
+    await waitFor(`!!document.querySelector('.new-session-surface textarea')`);
+    for (let i=0;i<5;i++) { await click('#navNew'); await click('#btnTopbarNew'); }
+    const empty = await read(`({focused:document.activeElement===document.querySelector('.new-session-surface textarea'),
+      disabled:document.querySelector('.new-session-surface button[type="submit"]').disabled,
+      openCount:runtimeActions.filter(c=>c.action==='open-session').length,oldEmpty:!!document.querySelector('[data-conversation-id="old-empty"]'),
+      classicNew:commands.some(c=>c.type==='new_session'),streaming:ST.S.streaming,sameThread:ST.S.thread===originalThread})`);
+    check(empty.focused&&empty.disabled&&empty.openCount===1&&!empty.oldEmpty&&!empty.classicNew&&empty.streaming&&empty.sameThread,
+      'ten New Chat clicks reuse one empty draft with no launch or empty sidebar history', empty);
+    const setDraft = text => read(`(()=>{const input=document.querySelector('.new-session-surface textarea');input.value=${JSON.stringify(text)};input.dispatchEvent(new Event('input'));})()`);
+    await setDraft('比较 Parser、Renderer 和 Storage 的耗时。');
+    const otherPlus = 'button[aria-label="在「Fixture Project B」中新对话"]';
+    const currentPlus = 'button[aria-label="在「Fixture Project A」中新对话"]';
+    await click(otherPlus);
+    check(await read(`document.querySelector('.new-session-project').textContent==='Fixture Project B'
+      &&document.querySelector('.new-session-surface textarea').value===''&&ST.S.cwd===fixtureCwd&&!otherWrites.includes('/api/projects/activate')`),
+      'other project opens its own draft without switching the active workspace');
+    await setDraft('A separate English draft for the second project');
+    await click(currentPlus);
+    check(await read(`document.querySelector('.new-session-surface textarea').value.startsWith('比较 Parser')`), 'project plus restores only the requested draft');
+    for (const [width,height] of [[1320,820],[700,600]]) {
+      win.setContentSize(width,height);
+      for (const theme of ['dark','light']) {
+        await read(`(async()=>{await (await import('/theme.js')).setThemePreference('${theme}')})()`);
+        await sleep(160);
+        const layout = await read(`(()=>{const input=document.querySelector('.new-session-surface textarea');const rect=input.getBoundingClientRect();return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,theme:document.documentElement.dataset.theme,fits:rect.width>0&&rect.left>=0&&rect.right<=innerWidth&&rect.bottom<=innerHeight}})()`);
+        check(layout.width===width&&layout.height===height&&layout.theme===theme&&layout.fits, 'draft composer fits '+width+' '+theme, layout);
+        await shot(`new-draft-${width}-${theme}`);
+      }
+    }
+    win.setContentSize(1280,950);
+    await keyEnter(); await keyEnter();
+    await waitFor(`RS.runtimeStore.get('R-new')?.item.lifecycle==='starting'`);
+    check(await read(`runtimeActions.filter(c=>c.action==='open-session'&&c.args.requestId).length===1
+      &&!runtimeActions.some(c=>c.command?.type==='prompt')&&document.querySelector('.new-session-surface textarea').readOnly`),
+      'one explicit send launches once and waits for the native session identity');
+    await read(`(()=>{const starting=snapshot.items.find(i=>i.conversationId==='R-new');const owner={...starting.owner,sessionId:'native-new'};
+      const ready={...starting,owner,nativeSessionId:'native-new',revision:2,lifecycle:'ready'};
+      snapshot={...snapshot,items:snapshot.items.map(i=>i===starting?ready:i)};RS.seedRuntimeSnapshot(snapshot);})()`);
     await waitFor(`WS.workspaceView()==='runtime'&&document.querySelector('.rtc-title').textContent.includes('新会话')`);
-    const newDraft = await read(`({view:WS.workspaceView(),textarea:!!document.querySelector('#runtimeView textarea'),commands:[...commands],streaming:ST.S.streaming,owner:RS.runtimeStore.get('R-new')?.owner})`);
-    check(newDraft.view==='runtime'&&newDraft.textarea&&newDraft.owner?.sessionId==='native-new'&&!newDraft.commands.some(c=>c.type==='new_session')&&newDraft.streaming,
-      'new-session action opens an isolated runtime without interrupting A', newDraft);
+    check(await read(`(()=>{const prompts=runtimeActions.filter(c=>c.command?.type==='prompt');return prompts.length===1&&prompts[0].owner.sessionId==='native-new'
+      &&prompts[0].command.message.startsWith('比较 Parser')&&ST.S.streaming&&ST.S.thread===originalThread&&document.querySelector('.rtc-state').hidden})()`),
+      'first message reaches exactly the ready owner and ready idle text is hidden');
+    check(await read(`(()=>{const prompt=runtimeActions.findIndex(c=>c.command?.type==='prompt');return prompt>0
+      &&runtimeActions.slice(0,prompt).some(c=>c.owner?.sessionId==='native-new'&&c.command?.type==='get_state')
+      &&runtimeActions.slice(0,prompt).some(c=>c.owner?.sessionId==='native-new'&&c.command?.type==='get_available_thinking_levels')})()`),
+      'the first message follows owner-bound readback of the active project model and reasoning');
+    await read(`(()=>{const record=RS.runtimeStore.get('R-new');const owner=record.owner;
+      RS.observeRuntimeFrame({type:'runtime_event',owner,eventSequence:1,event:{type:'message_start',message:{role:'user',content:'比较 Parser、Renderer 和 Storage 的耗时。'}}});
+      RS.observeRuntimeFrame({type:'runtime_state',owner,item:{...record.item,revision:3,error:'generation_failed'}});})()`);
+    await waitFor(`!!document.querySelector('.rtc-output .turn-outcome[data-state="failed"]')`);
+    for (const [width,height] of [[1320,820],[700,600]]) {
+      win.setContentSize(width,height);
+      for (const theme of ['dark','light']) {
+        await read(`(async()=>{await (await import('/theme.js')).setThemePreference('${theme}')})()`);
+        await sleep(160);
+        check(await read(`document.querySelector('.rtc-state').hidden&&document.querySelector('.rtc-generation-notice').textContent===''
+          &&document.querySelectorAll('.rtc-output .turn-outcome[data-state="failed"]').length===1`), 'one inline failure and no header warning '+width+' '+theme);
+        await shot(`failed-turn-${width}-${theme}`);
+      }
+    }
+    win.setContentSize(1280,950);
     await click(primary);
     await read(`AP.observeApprovalEvent({type:'extension_ui_request',id:'classic-approval-A',method:'confirm',title:'A fixture approval',message:'Only A may decide'},ST.S)`);
     await waitFor(`!![...document.querySelectorAll('#confirmCard button')].find(b=>b.textContent==='稍后处理')`);
@@ -176,7 +251,7 @@ async function run() {
   } catch (error) { check(false, 'runner completed', error.stack); }
   finally {
     clearTimeout(timeout); const failed = checks.filter(c => !c.pass).length;
-    fs.mkdirSync(out, { recursive: true }); fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({ passed: checks.length - failed, failed, checks, shots, errors }, null, 2));
+    await writeEvidence('report.json', JSON.stringify({ passed: checks.length - failed, failed, checks, shots, errors }, null, 2));
     console.log(`Session background Electron: ${checks.length - failed}/${checks.length}; failed=${failed}; evidence=${out}`);
     win?.destroy(); harness?.kill(); app.exit(failed ? 1 : 0);
   }

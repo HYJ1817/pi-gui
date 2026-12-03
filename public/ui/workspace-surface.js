@@ -1,8 +1,8 @@
 /* 一级工作区只管理承载和生命周期；业务模块各自渲染唯一的一份内容。 */
 import { $ } from '../state.js';
 
-const rail = { chat: 'navHome', settings: 'navGlobalMore', planner: 'navPlanner', extensions: 'navExtensions', runtime: 'navHome', history: 'navHome' };
-const titles = { settings: '设置', planner: '任务与审阅', extensions: '扩展', history: '会话' };
+const rail = { chat: 'navHome', settings: 'navGlobalMore', planner: 'navPlanner', extensions: 'navExtensions', runtime: 'navHome', history: 'navHome', draft: 'navHome' };
+const titles = { settings: '设置', planner: '任务与审阅', extensions: '扩展', history: '会话', draft: '新对话' };
 let current = { view: 'chat', token: 0, dispose: null };
 let chatScroll = { top: 0, atBottom: true };
 
