@@ -177,7 +177,9 @@ sidecar session runtime Map → 带 session/turn 的异步 event → 当前视�
 | 后端稳定定位 | `server/ordinary-sessions.js` 的 `workspaceFor`、`open`、`withResume`、`assertNativeAvailable` | 从已登记项目及真实路径推导 workspace；renderer 不提供 session 路径或自造 native UUID。仅验证目标项目，不因无关离线项目阻断 |
 | 持久会话与 live 资源 | `server/runtime-registry.js` 的 `openProjectSession`、`resume`、`command`、`retire`、`restart` | records/lives 分离；历史 readOnly 注册不启动 Pi。完整 owner 含 backend、project/repo/workspace/epoch、conversation/runtime/generation/session；await 后再验 |
 | 统一显示投影 | `public/runtime-store.js` 的 `stableIdentity`、`fresh`；`public/sessions.js` 的 `projectSessionRows` | native session 合并磁盘/managed 行；高亮来自 renderer selected conversation，不用 focused 偷换。不能把 DOM、工具数量或 stdout 当执行事实 |
-| 草稿、附件与发送 | `public/runtime-conversation.js` 的 `waitForReadyOwner`、`submitOrdinary`、`clearSubmittedDraft`、`intakeAttachments` | 捕获目标与 revision；完整 owner、stable locator、正文/revision 匹配 ACK 才清原草稿。附件再验 page epoch、scope、membership 与上传状态 |
+| 草稿、附件与发送 | `public/runtime-conversation.js` 的 `waitForReadyOwner`、`submitOrdinary`、`clearSubmittedDraft`；`public/runtime-attachment-draft.js`、`server/uploads.js` | 目标及 revision 固定。发送成功且 owner、稳定 locator、正文与 revision 匹配后清除原正文草稿。附件逐会话恢复，原始附件按服务端持久归属授权，原生图片字节在发送或预览时按需读取 |
+| 复制与分叉 | `public/tree.js`、`server/runtime-routes.js` 的 branch 动作和 `server/runtime-registry.js` 的 `branch` | 完整 owner 发起复制或节点分叉，按原生 Pi 结果确认独立历史及运行身份。历史可保留已有文件引用和图像，草稿归属仍属于源会话 |
+| 默认模型与自动备用 | `server/session-runtime.js` 的 `publishReadyAfterPreferences`、`public/runtime-fallback.js` 和 `server/model-generation.js` | 项目默认模型在具备条件时通过目标会话的 Pi RPC 应用。备用重试需要服务端生成归属及同一 owner，经原生模型切换确认后才可重发 |
 | 每会话模型/思考等级 | `public/runtime-models.js` 的 per-conversation entries、`current`、读写 RPC | entry 绑定 owner/token；命令后读权威状态确认，不以 Classic 的全局配置代替普通 Runtime |
 | 原生历史/搜索 | `server/session-history.js` 的 `nativeHistoryLines`、`readSessionMessages`；`server/session-search.js` | 共用 persisted leaf 的 parent 链，消息从 `entry.message` 读取。畸形完整 tree 不降级为物理追加并集；截断不伪造 userIndex |
 | 迟到恢复 | `public/runtime-recovery.js` 的 owner-bound `restore` / `one` | history/events 读取前后核 owner；允许按确切目标 hydrate，不让旧 generation 覆盖新 view |

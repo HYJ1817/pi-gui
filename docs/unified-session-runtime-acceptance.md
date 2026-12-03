@@ -1,6 +1,6 @@
 # 统一普通会话运行时：目标与验收材料
 
-记录日期：2026-12-02。**状态：证据恢复与验收清单；不是“代码验收通过”报告。**
+初始记录日期为 2026-12-02。当前交付状态见[最终整改证据](#13-最终整改证据)。前面的记录对应各自阶段和提交。
 源码来源、实际读到的函数/数据流及禁止照搬项见
 [源码对照](unified-session-runtime-reference.md)。本文件遵循
 [REVIEW.md](../REVIEW.md)、[开发验收材料](acceptance.md)和
@@ -240,7 +240,7 @@ CI gate）成功。该结果仍只证明准确 main 基线，不证明当前未�
 | `tests/session-actions.cjs` | 8/8，fail 0、skip 0 | 真实 app 装配的菜单/命令，jsdom 非布局证明 |
 | `tests/session-runtime-actions.cjs` | 17/17 cases、100 assertions，fail 0、skip 0 | 真实侧栏菜单、防重、旧 owner 与有界尾读 |
 | `tests/session-scoped-mutations.cjs` | 70/70 cases、582 assertions，fail 0、skip 0 | 跨项目归档/删除目标与写入前复核，jsdom 非布局证明 |
-| `tests/session-tree-scope.cjs` | 15/15 cases、107 assertions，fail 0、skip 0 | Runtime 分支树只读作用域；clone/fork 明确禁用 |
+| `tests/session-tree-scope.cjs` | 15/15 cases、107 assertions，fail 0、skip 0 | 当时的 Runtime 分支树读取作用域。当前复制与分叉走专用 branch 动作，实测见 §11 |
 | `tests/project-config-scope.cjs` | 14/14 cases、91 assertions，fail 0、skip 0 | 普通会话项目设置目标、并发失效与 Classic 兼容 |
 | `tests/parallel-runtime-integration.cjs` | 48/48 | 十个真实 guardian/RPC 子进程、假 Pi 原生契约，不是真 Pi/模型 |
 | `tests/fixtures/parallel-runtime-electron.cjs --check-driver` | 50/50，25 templates | renderer 模板语法，不启动 Electron/Pi/模型 |
@@ -571,8 +571,8 @@ Planner 按合同捕获会话作用域，第 4 步「打开会话」因此走 pr
 | 历史、搜索、标题 | `runtimeStore`、历史 API 和 scoped 搜索使用 conversation、workspace、native ID。手动和 AI 标题服务各自回读目标 | 源码和已有定向测试。付费 AI 标题生成本轮未实测 |
 | 归档、删除 | 项目列表和其它项目展开列表复用现有菜单、登记项目 mutation API 和后台 writer 保护 | `session-scoped-mutations`。过期菜单响应不会刷新新项目，删除走回收站 |
 | 分叉、复制、历史编辑 | 原分支树发起 scoped branch，历史编辑事务仍走 Runtime edit API | 复制和首节点分叉在真实 Pi 上通过。源会话的 Pi 实例会在原 native ID 下重建。首节点无历史时沿用原生新 UUID 启动 |
-| 模型、思考、用量 | 新会话在 ready 之前调用目标 Pi 私有 RPC，历史恢复识别保存的分支偏好。侧栏与统计面板读所选 owner 的统计，切换清除旧投影 | 两个项目的实际选择和统计读回。自动模型故障转移仍依赖 Classic 的 `public/fallback.js` |
-| 附件、引用与预览 | `runtime-conversation` 捕获上传身份，`server/uploads.js` 校验 workspace；预览使用所选会话作用域 | 定向文件与附件套件。未发送的附件只保存在当前页面，冷启动草稿仅恢复文本 |
+| 模型、思考、用量 | 普通会话无已保存的模型选择、也未显式指定模型或供应商时，ready 前调用目标 Pi RPC 应用项目默认模型。恢复采用会话已保存的选择。侧栏与统计面板读取所选 owner | 两个项目的实际模型与思考偏好读回，逐会话自动备用的证据见 §12–13 |
+| 附件、引用与预览 | `runtime-conversation` 捕获上传身份，`server/uploads.js` 持久保存附件归属并授权恢复及读取 | 附件冷恢复与原生图片发送见 §13。已发送历史中的引用沿用原文件路径 |
 | 浏览器、终端和开发进程 | `runtime-secondary`、Runtime 浏览器网关和 Electron scoped host，资源由 workspace 或 owner 持有 | 源码和既有隔离验证。完整打包长时交互矩阵待验证 |
 | 审批、MCP、Skill、扩展 | 普通 Runtime 审批事件带完整 owner。Skills 页面以所选登记项目为初始目标。Pi 按目标 cwd 加载能力 | MCP 管理页面仍调用 Classic 项目切换和 CLI 管理，扩展管理的项目级状态仍需复核 |
 | 原生子代理及续聊 | Registry 和原生任务 ledger 按父 conversation 及 task ID 定位 | 两个普通父会话并行子代理、仅取消目标已实测。子代理续聊待完整打包交互复跑 |
@@ -636,17 +636,15 @@ Pi 上执行。同轮 43/44，失败点在之后的 `native-image-attachment`（
 
 - MCP/Skills workspace scope（`mcp-market.js`/`mcp-settings.js`/`server/skills.js`）在第二轮
   复审范围之外，最终冻结后需要独立复审复核。
-- 真实 Pi 上 clone/fork 的时机只有上游源码阅读与 driver 断言；完整矩阵见最终验收。
+- 真实 Pi 的复制和分叉结果见本节专项记录，包含首节点落盘前身份及首轮发送。该轮图片步骤的失败单列。
 - 跨项目/跨 worktree 并发写入的真实故障注入未做（协调键语义已离线回归）。
-- 自动模型故障转移仍绑定 Classic（`public/fallback.js`），普通会话暂无逐会话 failover ——
-  属本次登记的残余 Classic 依赖，见 §10 功能矩阵。
 
 ## 12. 最终整改（P0/P1/P2）
 
 用户验收提出的四项整改及处置。提交按回滚边界拆分：`a78cba59`（P0/P2）、
 `1a5fccb7`（P1 故障转移）。
 
-### P0：附件超时定位与处置（已闭环）
+### P0：历史附件超时与托盘就绪验证
 
 现象：`native-image-attachment` 在部分运行中 condition_timeout（43/44），但
 分叉/复制相关断言全部通过。定位结论：**产品功能正确，成本真实**。失败运行与
@@ -666,9 +664,9 @@ drop 后约 4.5s 完成（总预算 10s 边缘抖动），而插桩通过的复�
 
 复现验证：修复后定向复跑 49/49，`uploadTrace` 单条 596ms，托盘 1s 内就绪。
 
-### P2：附件草稿重启恢复（已实现）
+### P2：早期附件草稿重启恢复（历史记录）
 
-之前：冷启动只恢复文本草稿，未发送附件只活在当前页面。现在：
+本阶段首次让已上传附件进入冷恢复。下列机制与测试数字对应 `a78cba59`，当前行为见 §13。
 
 - 服务端新增 `POST /api/upload/rehydrate`：按 serverId 在**与上传完全相同的
   会话守卫**授权下重取正文/图片字节；逐条降级（服务端文件被清理的条目
@@ -691,7 +689,7 @@ attachments 69/69（新增 7 条 rehydrate：图片字节回取、文本抽取�
 runtime-conversation 154/154（新增 10 条 P2 集成：冷启动恢复、会话守卫头、
 部分/全部失败降级、无元数据零请求、网络失败重入重试）。
 
-### P1：逐会话模型故障转移（已实现）
+### P1：早期逐会话模型故障转移（历史记录）
 
 之前：`public/fallback.js` 持有全局 active 状态，依赖 S.cwd/S.state/S.streaming
 与 Classic 事件 —— 普通会话统一到 Runtime 后自动备用模型实际不可用。现在：
@@ -877,11 +875,9 @@ login/logout 是唯一的共享凭据写面，已被 F1 守卫在 spawn 前拦�
   - 选择漂移诊断探针全程记录（after-type/after-drop/after-upload），
     无漂移 —— 第四轮的「回跳」假象正式归档为覆盖面机制误解。
 
-**真实模型验收结论**：统一运行时的并行、隔离、崩溃免疫、Planner 作用域
-与附件/草稿冷恢复（P0/P2 整改的运行时端到端面）以真实模型、真实打包产物、
-真实并行负载验证关闭。P1 故障转移与 MCP 收敛的证据链见上文各自小节
-（runtime-fallback 31/31、test:mcp 整链与 scoped 复审）——它们由定向套件
-承担，不在本真实模型驱动的断言范围内，不以此轮作为替代证据。
+**本轮真实模型证据**覆盖普通会话并行、隔离、渲染稳定性、Planner 作用域、附件托盘和草稿冷恢复。
+该轮在重启后移除图片才发送正文，因此恢复图片的原生发送由 §13 继续验证。自动备用和 MCP 的
+定向验证见上文各自小节（runtime-fallback 31/31、test:mcp 整链与 scoped 复审）。
 证据目录：`%TEMP%\pi-unified-runtime-8vgQyr\evidence`（exercise.json /
 recovery.json / 截图，含逐样本 per-session chunk 明细）。
 
@@ -912,7 +908,7 @@ recovery.json / 截图，含逐样本 per-session chunk 明细）。
 含 mcp-scoped-runtime / session-runtime / runtime-* / message-edit 系列）
 本地按 CI 端口环境串行跑完：**72/72 通过（5.0 分钟）**，无更多潜伏回归。
 
-**最终 CI（`a6288b76`）：8/8 全绿** —— Validate complete test plan、
+**该阶段 CI（`a6288b76`）：8/8 全绿** —— Validate complete test plan、
 Tests (core/ui/security/native/faults)、Electron build check、CI gate。
 这是本分支 canonical 全量证明首次完整执行（此前 core 组从未跑完）。
 
@@ -921,3 +917,70 @@ Tests (core/ui/security/native/faults)、Electron build check、CI gate。
 **写入**（验收探针为只读作用域验证，双向均通过）。46/46 证据保持有效，
 无需重跑。dist-app 产物已按最终 HEAD 重打包（server.cjs 与 build 字节一致，
 修复在包内验证通过），供用户验收。
+
+## 13. 最终整改证据（2026-12-03）
+
+本轮从 PR #126 的 `207cd587939f366ed0837f5feabc89c25a045292` 继续。基线
+[PR CI 46974720506](https://github.com/HYJ1817/pi-gui/actions/runs/46974720506)
+是 `pull_request` 第 1 次运行，8/8 jobs 与 CI gate 通过；它只证明基线，不证明本轮改动。基线完整测试链为
+401 canonical leaves。最终行为提交为 `c08b2b718ae3a72ea43bd2ee856786ab45c1eff7`；验收文档提交随后登记。
+
+| 问题 | 根因与本轮修复 | 本轮证据 |
+| --- | --- | --- |
+| P0 附件归属与 Files/Git Changes 旁路 | `server/uploads.js` 持久保存由 Registry 授权的 `conversationId / workspaceId / workspaceEpoch` 归属，恢复、原始读取和撤销逐条校验；Files 与 Git 路径/祖先/别名检查排除上传存储，同时保留已发送历史引用 | 附件安全增量复审：Blocker 0 / Important 0；实际会话 guard TEMP 探针 22/22，8 个实现/测试文件 `node --check` 8/8。动态 HTTP/文件系统完整套件未由该复审重跑，主线程相关定向套件见下 |
+| P1 冷恢复完整性 | 删除八条人为上限；正文与原始图片不进入 localStorage，恢复时按需读取并校验真实图片签名；保留逐项失败状态，不静默丢弃或降级 | `attachments.cjs` 75/75（失败 0、skip 0）；`runtime-attachment-draft.cjs` 27/27；实际打包冷恢复 11/11 条目（9 ready、二进制为 reference），其中 PNG 9,440,223 bytes |
+| P1 冷恢复与发送竞态 | `public/runtime-conversation.js` 在异步请求前装载逐项占位，恢复完成前阻止发送；身份、revision、记录实例及 owner 仍匹配时才接纳迟到结果 | `runtime-conversation.cjs` 166/166；真实打包驱动暂停 rehydrate，验证草稿保留、Send disabled、可信 Enter 无法提交，再恢复后发送 |
+| P1 自动备用生命周期 | `public/runtime-fallback.js`、`server/model-generation.js`、Runtime 路由/Registry/RPC 按 owner、生成证据及连接状态收口；关闭、Stop、新发送、取消、拒绝、超时/网络故障后不能旧请求复活 | `runtime-fallback.cjs` 69/69、`model-fallback.cjs` 77/77、`runtime-models.cjs` 52/52、`parallel-runtime-integration.cjs` 50/50；独立功能复审 0 发现，另有 TEMP 故障探针 12/12 |
+| 新发现：大图响应断开 Pi 通道 | 打包冷恢复第一次通过托盘/身份检查后，Pi 输出包含大图内容的 RPC JSONL；guardian 曾把 stdout/stderr 整块 Base64 放进单帧，超过 1 MiB 即关闭 socket。`runtime-child.cjs` 现按 64 KiB 有界分片、逐流暂停并等待 socket 写回调；子进程退出帧等待在途输出完成 | 故障首红：新加 `large-output` 回显回归在修复前因 guardian 已退出而失败；修复后 `pi-supervisor.cjs` 28/28。独立故障复审 0 发现，边界 fixture 21/21，含双路各 14,000,014 字节摘要、UTF-8 分割、500 ms socket 停顿、停止隔离与退出顺序 |
+
+### 附件归属与兼容
+
+草稿归属绑定 Registry 确认的 conversationId、workspaceId 与 workspaceEpoch，不依赖易变的 runtime generation；暂停、重启和同会话恢复继续有效，工作区身份变化则拒绝。复制与分叉保持 Pi 原生历史语义：已存在于派生历史的内容仍可由历史引用读取，未发送草稿归源会话，派生会话使用自己的上传。撤销删除草稿授权 receipt 但保留原文件，以免破坏既有历史路径引用；GUI 上传/预览入口仍按 receipt 进行授权，原生工具遵循既有文件权限。
+
+旧版本未保存服务端归属的未发送附件，其原文件不会被删除，但仅凭本地 serverId 无法安全证明原会话，因此恢复提示重新添加。已发送消息与 Pi 原生历史不被撤销；既有历史图像在当前 timeline 投影仍可能显示“附件暂不可恢复”占位（本轮不改变历史图像预览功能），这与本次草稿托盘冷恢复无关。失败草稿条目留在托盘。每批恢复控制请求规模，但应用层没有附件总数上限；仍受已有上传大小、传输及模型能力约束。
+
+### 定向测试
+
+本地未运行完整 `npm test`（依用户预先选择，由当前 PR CI 提供完整 canonical 证明）。以下为实际运行数字；基线 401 leaves 不作为本轮通过数：
+
+| 命令/套件 | 结果 |
+| --- | --- |
+| `tests/smoke.cjs` | 1342/1342 |
+| `tests/attachments.cjs` | 75/75，failed 0、skipped 0 |
+| `runtime-attachment-draft.cjs` / `runtime-conversation.cjs` | 27/27；166/166 |
+| `runtime-fallback.cjs` / `model-fallback.cjs` / `runtime-models.cjs` | 69/69；77/77；52/52 |
+| `parallel-runtime-integration.cjs` / `runtime-changes.cjs` | 50/50；75/75 |
+| `tests/git.cjs` | 161/161 |
+| `file-preview-backend.cjs` | 32 checks / 277 assertions，10,396 ms |
+| `server-security.cjs` / `runtime-http.cjs` / `session-runtime.cjs` / `runtime-events.cjs` | 44/44；17/17；10/10；14/14 |
+| `thinking-dots.cjs` | 90/90；动画样式、节奏与交互未改 |
+| Electron driver `--check-driver` / `--check-safety` | 3/3；6/6 |
+| `scripts/run-test-group.mjs --validate` | 测试计划结构验证成功：401 canonical leaves；不是本地运行 401 项 |
+| `git diff --check` | 退出码 0 |
+
+功能/故障增量复审范围 `207cd587..6c78f55a`：附件/文件安全复审 Blocker 0、Important 0；恢复/备用复审 Blocker 0、Important 0、Nit 0。安全复审的限制是未重跑完整 HTTP/文件系统套件；动态边界由上述主线程回归和历史测试断言补足。大图 guardian 增量复审范围是 `6c78f55a` 上的两个文件，Blocker 0、Important 0；其独立 TEMP 故障 fixture 21/21。三项复审均不是 PR CI 或用户审批。
+
+### 打包 Electron + 实际 Pi 冷恢复与原生图片发送
+
+命令：`node tests/unified-session-runtime-electron.cjs --packaged --attachment-restart`，退出码 0；实际运行 Windows Electron 44.4.3、Pi 1.7.0、正常 sandbox（`sandbox=true`、`contextIsolation=true`、`nodeIntegration=false`），生产 Pi RPC / Registry / UI。模型端点是隔离的 loopback 协议 fixture，未调用外部模型、未读取用户 auth；因此这是**真实 Pi 原生消息与字节验收**，不是外部模型质量证明。
+
+两段真实应用进程共 **30/30 checks、failed 0**：prepare 13/13，recover 17/17。第一个进程上传 11 项后正常关闭；第二次冷启动将同一个原生 session 发现为 dormant。驱动暂停 `/api/upload/rehydrate`，实际确认保存的正文可见、发送按钮禁用且可信 Enter 不清空草稿；释放后 11 项完整恢复：PNG、PDF、Word、7 个文本文件均 ready，普通二进制为既有 reference 形态。随后不移除图片、不替换附件，直接用生产 Send 在同一原生 session、不同 backend/runtime generation 下发送。
+
+冷恢复 PNG 为 2048×1536、9,440,223 bytes（大于 8 MiB、小于 32 MiB），SHA-256 `df0fb831617ee107fc0d464f2561922abc00a577af542ae1cdfa6495f43e21a3`。Pi 原生 session JSONL 记录恰好一条匹配的 user turn，其中一个 native `ImageContent` 的 MIME、长度与 SHA 完全一致；loopback provider 收到的图像摘要也完全一致，正文/文档 marker 共 10 项；发送成功后恢复草稿清空。进程清理 `residual=0 / unknown=0`。
+
+第一次同样的打包场景实测为 27/28，失败 `cold-attachment-native-send`；初始 1×1 图像对照通过，说明错误不在恢复占位，而在较大 RPC 输出。新增的 TEMP supervisor 回归先在修复前红，随后分帧修复并由打包场景闭环通过。历史 `§12` 的 46/46 在重启后主动移除了图片才发正文，仍只作为当时覆盖面的历史证据；**不把它追认成冷恢复图片发送证明**。
+
+真实窗口 screenshot（1320×820 CSS px、DPR 1.5）已实看：`attachment-before-cold-restart.png`、`attachment-cold-restore-pending.png`、`attachment-cold-restore-ready.png`、`attachment-cold-restore-ready-light.png`、`attachment-cold-native-send.png`，证据目录 `%TEMP%\pi-unified-runtime-j9yJbE\evidence\`。各次布局测量 `scrollWidth=1320`，暗/浅主题均无横向溢出；代码未改 CSS、思考动画或无关 UI。
+
+### 打包来源一致性
+
+在行为提交 `c08b2b718ae3a72ea43bd2ee856786ab45c1eff7` 后执行 `npm.cmd run build:app -- --rebuild`，退出码 0。构建日志保留 Liberation 字体源许可对应关系未解决的既有法律审查警告；本构建不是签名或发布批准。
+
+修复文件 `extensions/pi-gui-process/runtime-child.cjs` 源码、Electron staging 和 `dist-app/Pi GUI-win32-x64/resources/app/` 三者逐字节一致：3,351 bytes，SHA-256 `8337623df944a86a91d4b8b115927c8470e27c7e3c81910b0ecfff8d61bbb601`。打包 Electron 可执行文件 246,324,736 bytes，SHA-256 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`；打包验收的 source/package identity guard 通过。
+
+### 当前状态、风险与回滚
+
+- 当前 PR 分支完整 canonical **待验证**：需将本轮提交推送后由当前 PR CI 对最终 HEAD 执行完整 test chain、打包检查及 gate。基线 CI 不可替代；本地没有运行全量 `npm test`。
+- 实际模型、其他操作系统与 Windows 以外 DPI 未在此验收；附件安全复审未单独重跑所有 HTTP/文件系统套件，仍由对应主线程离线测试和 CI 补证。
+- 退回旧版会重新引入附件归属绕过及 >1 MiB guardian 输出关闭问题，且旧版不能消费新 receipt；不要把回滚当作无风险数据迁移。用户附件和 Pi session 文件均不由本轮清理。
+- 按回滚边界分别撤销行为修复与测试/文档提交，并对退回版本重建 `dist-app`。无新增依赖、无真实项目写入、无合并、tag 或发布；代码最终验收及合并许可仍由用户决定。
