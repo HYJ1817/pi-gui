@@ -1,0 +1,243 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "scope": "Two separate normal-sandbox production Electron processes, same TEMP settings/profile, real backend/renderer, fake Pi official browser extension, no real model.",
+  "pairPath": "C:/Users/21022/AppData/Local/Temp/pi-gui-browser-p3-1P3Dsx/settings-restart-pair.json",
+  "pairSha256": "276a8af1bc47b18ed50f1be41fe454ec53fc6e415a3589ccfa6f0f9632366f20",
+  "first": {
+    "binary": "C:\\Program Files\\nodejs\\node.exe",
+    "args": [
+      "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\tests\\browser-live-electron.cjs",
+      "--production-app"
+    ],
+    "code": 0,
+    "report": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-1P3Dsx\\evidence\\report.json",
+    "reportSha256": "2faf92e816e7915a1cbd050b3c8e79a394698c4381655fbd0e6c49bbac730435",
+    "checks": 9,
+    "failed": 0,
+    "identityStable": true
+  },
+  "restart": {
+    "binary": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-1P3Dsx\\electron-runtime\\electron.exe",
+    "args": [
+      "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\tests\\browser-live-electron.cjs",
+      "--user-data-dir=C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-1P3Dsx\\profile"
+    ],
+    "code": 0,
+    "report": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-1P3Dsx\\evidence-restart\\report.json",
+    "reportSha256": "977ec99a8c453744a6442cb3fc55a6e50a86c15df8d614d410277a54e388682f",
+    "checks": 8,
+    "failed": 0
+  },
+  "identityStable": true,
+  "sourceHashes": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+    "public/session-selection.js": "a5bdca37fe31acb38e85f23e419aa94f44498600d032413d36a6a2823221a6c1",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "composition": {
+    "paths": {
+      "electron/main.cjs": "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\electron\\main.cjs",
+      "server.js": "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\server.js",
+      "server/runtime-registry.js": "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\server\\runtime-registry.js",
+      "server/session-runtime.js": "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\server\\session-runtime.js"
+    },
+    "files": {
+      "electron/main.cjs": "f37bd4222f3aeb931dc5a348912410eb616578821aefaa42d64487f12fbe7136",
+      "server.js": "a5c1dfd96ebc23b482c84cad4f2ff58599d14d96455414b9f783d298d7d464f3",
+      "server/runtime-registry.js": "e3ad748c9a455d92222b89dcc175e3ecdafa53886d5d17b2e6e7c1ac688f896b",
+      "server/session-runtime.js": "4cc03228187de64b6f6ca03571ae4cd50d4c2b1c2879d984b941f8b44bdbfbb9"
+    }
+  },
+  "testHashes": {
+    "tests/browser-live-electron.cjs": "7dd2817b80335c6130c7d81dd7d91561e49d20efc2550b62a948077c7e470146",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "1889162ed9c1ac074c04e9dd9532c29e520d97417b433b7cf59dbe03ef52ad82",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1",
+    "tests/fixtures/browser-live-production-app.cjs": "6e59cdcb4c5996f4050738c9a2e7db30e51219949983328ae5ece163e5301ad3",
+    "tests/fixtures/browser-live-pi.cjs": "93916cb610cc04be7c407db77911b96a56ab2a8078bdceff57480dbe72d941e0"
+  },
+  "fileCount": 26,
+  "filesBefore": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+    "public/session-selection.js": "a5bdca37fe31acb38e85f23e419aa94f44498600d032413d36a6a2823221a6c1",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a",
+    "electron/main.cjs": "f37bd4222f3aeb931dc5a348912410eb616578821aefaa42d64487f12fbe7136",
+    "server.js": "a5c1dfd96ebc23b482c84cad4f2ff58599d14d96455414b9f783d298d7d464f3",
+    "server/runtime-registry.js": "e3ad748c9a455d92222b89dcc175e3ecdafa53886d5d17b2e6e7c1ac688f896b",
+    "server/session-runtime.js": "4cc03228187de64b6f6ca03571ae4cd50d4c2b1c2879d984b941f8b44bdbfbb9",
+    "tests/browser-live-electron.cjs": "7dd2817b80335c6130c7d81dd7d91561e49d20efc2550b62a948077c7e470146",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "1889162ed9c1ac074c04e9dd9532c29e520d97417b433b7cf59dbe03ef52ad82",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1",
+    "tests/fixtures/browser-live-production-app.cjs": "6e59cdcb4c5996f4050738c9a2e7db30e51219949983328ae5ece163e5301ad3",
+    "tests/fixtures/browser-live-pi.cjs": "93916cb610cc04be7c407db77911b96a56ab2a8078bdceff57480dbe72d941e0"
+  },
+  "filesAfter": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+    "public/session-selection.js": "a5bdca37fe31acb38e85f23e419aa94f44498600d032413d36a6a2823221a6c1",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a",
+    "electron/main.cjs": "f37bd4222f3aeb931dc5a348912410eb616578821aefaa42d64487f12fbe7136",
+    "server.js": "a5c1dfd96ebc23b482c84cad4f2ff58599d14d96455414b9f783d298d7d464f3",
+    "server/runtime-registry.js": "e3ad748c9a455d92222b89dcc175e3ecdafa53886d5d17b2e6e7c1ac688f896b",
+    "server/session-runtime.js": "4cc03228187de64b6f6ca03571ae4cd50d4c2b1c2879d984b941f8b44bdbfbb9",
+    "tests/browser-live-electron.cjs": "7dd2817b80335c6130c7d81dd7d91561e49d20efc2550b62a948077c7e470146",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "1889162ed9c1ac074c04e9dd9532c29e520d97417b433b7cf59dbe03ef52ad82",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1",
+    "tests/fixtures/browser-live-production-app.cjs": "6e59cdcb4c5996f4050738c9a2e7db30e51219949983328ae5ece163e5301ad3",
+    "tests/fixtures/browser-live-pi.cjs": "93916cb610cc04be7c407db77911b96a56ab2a8078bdceff57480dbe72d941e0"
+  },
+  "checks": {
+    "first": [
+      "actual main retains normal sandbox and context isolation",
+      "production preload is active",
+      "production Registry opens TEMP Runtime A",
+      "real official browser extension delivers preview A",
+      "save real production preference livePreviewAutoShow",
+      "save real production preference livePreviewDefaultExpanded",
+      "save real production preference livePreviewSize",
+      "save real production preference livePreviewRetainLastFrame",
+      "save real production preference livePreviewReopen"
+    ],
+    "restart": [
+      "actual main retains normal sandbox and context isolation",
+      "production preload is active",
+      "actual restarted Electron restores all five saved preview preferences",
+      "production Registry opens TEMP Runtime A",
+      "saved auto=false suppresses preview after real restart",
+      "enable preview in real restarted application",
+      "restarted consumer applies saved large size and collapsed default",
+      "restarted collapsed card is actually visible for screenshot"
+    ]
+  },
+  "savedPreferences": {
+    "ok": true,
+    "linkTarget": "system",
+    "autoShowAgent": false,
+    "livePreviewAutoShow": false,
+    "livePreviewDefaultExpanded": false,
+    "livePreviewSize": "large",
+    "livePreviewRetainLastFrame": false,
+    "livePreviewReopen": "never"
+  },
+  "environments": {
+    "first": {
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "node": "24.21.0",
+      "sandbox": true,
+      "contextIsolation": true,
+      "noSandboxSwitch": false,
+      "packagedHost": false
+    },
+    "restart": {
+      "electron": "44.4.3",
+      "chrome": "152.0.7977.130",
+      "node": "24.21.0",
+      "sandbox": true,
+      "contextIsolation": true,
+      "noSandboxSwitch": false,
+      "packagedHost": false
+    }
+  },
+  "cleanup": {
+    "first": [
+      {
+        "label": "A",
+        "ok": true
+      }
+    ],
+    "restart": [
+      {
+        "label": "A",
+        "ok": true
+      }
+    ]
+  },
+  "unverified": [
+    "Real Pi/model, installer, other platforms; retain-last-frame and reopen behaviors have targeted module coverage, not an end-to-end task settlement in this restart pair."
+  ],
+  "cardBeforeScroll": {
+    "rect": {
+      "x": 450.5,
+      "y": 130,
+      "width": 440,
+      "height": 73.33333587646484,
+      "top": 130,
+      "right": 890.5,
+      "bottom": 203.33333587646484,
+      "left": 450.5
+    },
+    "connected": true,
+    "display": "block",
+    "visibility": "visible"
+  },
+  "visibleCollapsedCard": {
+    "rect": {
+      "x": 450.5,
+      "y": 130,
+      "width": 440,
+      "height": 73.33333587646484,
+      "top": 130,
+      "right": 890.5,
+      "bottom": 203.33333587646484,
+      "left": 450.5
+    },
+    "connected": true,
+    "display": "block",
+    "visibility": "visible",
+    "opacity": "1",
+    "collapsed": "true",
+    "size": "large",
+    "inViewport": true,
+    "hitInside": true
+  },
+  "priorRun": {
+    "pairPath": "C:/Users/21022/AppData/Local/Temp/pi-gui-browser-p3-qaD7Un/settings-restart-pair.json",
+    "pairSha256": "400734da7b026bc947bb3dd78cc91e827fe7b5221c747d38d120ba2b647f0dca",
+    "result": "9/9 + 7/7 passed, but screenshot captured no card and cannot prove visible consumer. Final test-only increment waits for paint and asserts real visibility.",
+    "reportHashes": [
+      "2c00d6b940e80756f6d6653adab8620bbda87f5b08a01d64aec8317ea1dd9a7f",
+      "be6b360d29df790432c9baf780c5770e68f54f83d47700618d1b685fa6fa1ff4"
+    ]
+  }
+}

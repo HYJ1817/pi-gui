@@ -93,6 +93,7 @@ module.exports = async function browserSettingsScenarios({
       win.setContentSize(width,height);
       for (const theme of ['light','dark']) {
         await read(`document.documentElement.dataset.theme='${theme}';document.documentElement.style.colorScheme='${theme}'`);
+        if (view === 'settings-preview') await read("document.getElementById('browserSettingsLivePreviewAutoShow').closest('.ds-settings-card').scrollIntoView({block:'center'})");
         await new Promise(resolve=>setTimeout(resolve,160));
         const measured = await read(`({width:innerWidth,height:innerHeight,dpr:devicePixelRatio,scroll:document.documentElement.scrollWidth,
           tabWidth:document.querySelector('.runtime-browser-tablist')?.clientWidth||0,
@@ -154,6 +155,38 @@ module.exports = async function browserSettingsScenarios({
     await click('[aria-label="Agent 打开网页时自动展示"]');
     await until(() => createBrowserAccessStore(accessFile).preferences().autoShowAgent, 'Agent preference saved');
     await screenshots('settings');
+    check('all five preview defaults reach the real settings page', await read(`(()=>{
+      const by=s=>document.getElementById('browserSettingsLivePreview'+s);
+      return by('AutoShow').getAttribute('aria-checked')==='true' && by('DefaultExpanded').value==='expanded' &&
+        by('Size').value==='medium' && by('RetainLastFrame').getAttribute('aria-checked')==='true' && by('Reopen').value==='next-task';
+    })()`));
+    await read('window.previewSettingsChanges=[];window.previewSettingsOff=piGuiDesktop.runtimeBrowser.onPreferences(value=>previewSettingsChanges.push(value));void 0');
+    await read("document.getElementById('browserSettingsLivePreviewAutoShow').focus()");
+    win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
+    win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
+    await until(() => !createBrowserAccessStore(accessFile).preferences().livePreviewAutoShow,'keyboard saves preview auto-show');
+    await change('#browserSettingsLivePreviewDefaultExpanded','collapsed');
+    await until(() => !createBrowserAccessStore(accessFile).preferences().livePreviewDefaultExpanded,'collapsed preview default saved');
+    await change('#browserSettingsLivePreviewSize','large');
+    await until(() => createBrowserAccessStore(accessFile).preferences().livePreviewSize==='large','large preview size saved');
+    await click('#browserSettingsLivePreviewRetainLastFrame');
+    await until(() => !createBrowserAccessStore(accessFile).preferences().livePreviewRetainLastFrame,'preview retention saved');
+    await change('#browserSettingsLivePreviewReopen','never');
+    await until(() => createBrowserAccessStore(accessFile).preferences().livePreviewReopen==='never','preview reopen choice saved');
+    check('real preload broadcasts exactly five complete committed preference changes', await read(
+      "previewSettingsChanges.length===5 && previewSettingsChanges.every(value=>value.ok && value.autoShowAgent===true && Object.keys(value).length===8)"));
+    await read('void previewSettingsOff()');
+    await read("piGuiDesktop.runtimeBrowser.preferences({key:'livePreviewSize',value:'small'})");
+    await until(() => read("document.getElementById('browserSettingsLivePreviewSize').value==='small'"),'settings adopts external preference');
+    check('preload preference unsubscribe removes the isolated listener', await read('previewSettingsChanges.length===5'));
+    await settings();
+    check('reopened settings restores all five committed choices independently of workbench auto-show', await read(`(()=>{
+      const by=s=>document.getElementById('browserSettingsLivePreview'+s);
+      return by('AutoShow').getAttribute('aria-checked')==='false' && by('DefaultExpanded').value==='collapsed' &&
+        by('Size').value==='small' && by('RetainLastFrame').getAttribute('aria-checked')==='false' &&
+        by('Reopen').value==='never' && document.querySelector('[aria-label="Agent 打开网页时自动展示"]').getAttribute('aria-checked')==='true';
+    })()`));
+    await screenshots('settings-preview');
     await focus(a);
     const agentOpen = await call('open',{url:page+'/login'});
     check('after restart the Pi child can actually browse', agentOpen.ok);

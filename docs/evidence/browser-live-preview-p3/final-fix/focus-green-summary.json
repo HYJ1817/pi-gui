@@ -1,0 +1,20 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "command": "node tests/browser-live-electron.cjs --focus-regression",
+  "scope": "Focus fix green run, before later settings and test-only harness completion. Final current-product coverage additionally recorded in packaged-renderer-summary.json.",
+  "result": {
+    "passed": 29,
+    "failed": 0,
+    "exitCode": 0
+  },
+  "identityStable": true,
+  "reportPath": "C:/Users/21022/AppData/Local/Temp/pi-gui-browser-p3-EYNXSe/evidence/report.json",
+  "reportSha256": "0b21557b25affe8c2fa712e8144800f1ba3f5eb5772487974192018f1b0c37dc",
+  "focusChecks": [
+    "production selection presents before host focus response-before-event",
+    "focus race recovers without tool or user retry response-before-event",
+    "production selection presents before host focus event-before-response",
+    "focus race recovers without tool or user retry event-before-response"
+  ],
+  "previewSha256": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8"
+}

@@ -6,7 +6,7 @@ const Module = require('node:module');
 const { test } = require('node:test');
 
 // Exercise the product controller; only Electron's native boundary is mocked.
-function fixture(t) {
+function fixture(t, { runtime = false } = {}) {
   const children = new Set(), views = [], events = [], handlers = new Map();
   let zoom = 1, visible = true, content = { width: 1000, height: 800 };
   const sessions = new Map();
@@ -40,6 +40,8 @@ function fixture(t) {
         };
         wc.reload = () => { wc.reloads = (wc.reloads || 0) + 1; };
         wc.stop = () => {};
+        wc.throttlingChanges = [];
+        wc.setBackgroundThrottling = value => { wc.throttlingChanges.push(value); };
         views.push(this);
       }
       setBackgroundColor() {}
@@ -71,7 +73,7 @@ function fixture(t) {
   const controller = createBrowserController({
     origin: 'http://127.0.0.1:7788', getWindow: () => win,
     ipcMain: { handle: (name, fn) => handlers.set(name, fn) },
-    isVisible: () => visible,
+    isVisible: () => visible, runtime,
   });
   controller.register();
   t.after(() => controller.destroy());
@@ -282,4 +284,65 @@ test('geometry does not change navigation, session isolation or lifecycle semant
   f.controller.setBounds(rect); f.controller.setOccluded(false);
   f.controller.close();
   assert.deepEqual(lifecycle, ['created', 'manual', 'manual', 'closed']);
+});
+
+test('four parked Runtime pages restore native rendering when each document becomes ready', t => {
+  const fixtures = Array.from({ length: 4 }, () => fixture(t, { runtime: true }));
+  for (const f of fixtures) { f.controller.setOccluded(true); f.controller.open(); }
+  const originalViews = fixtures.map(f => f.view());
+  for (let document = 0; document < 3; document++) {
+    for (const [index, f] of fixtures.entries()) {
+      const view = f.view(), wc = view.webContents;
+      wc.emit('did-start-loading');
+      const geometryEvents = f.events.length;
+      wc.emit('dom-ready');
+      assert.equal(wc.throttlingChanges.length, document + 1);
+      assert.equal(wc.throttlingChanges.at(-1), false);
+      assert.equal(view.options.webPreferences.backgroundThrottling, false);
+      assert.equal(f.controller.getState().loading, true, 'slow subresources cannot delay painting');
+      wc.emit('did-stop-loading');
+      assert.equal(f.controller.getState().loading, false);
+      assert.equal(wc.throttlingChanges.length, document + 1);
+      assert.equal(f.view(), originalViews[index]);
+      assert.equal(f.children.size, 1);
+      assert.equal(f.events.length, geometryEvents, 'rendering state cannot claim geometry ownership');
+      assert.deepEqual(view.bounds, { x: 0, y: 0, width: 1280, height: 800 });
+    }
+  }
+});
+
+test('visible Runtime loads retain the current view and geometry while restoring rendering', t => {
+  const f = fixture(t, { runtime: true });
+  f.controller.open(); f.controller.setBounds(rect);
+  const view = f.view(), geometryEvents = f.events.length;
+  view.webContents.emit('dom-ready');
+  assert.deepEqual(view.webContents.throttlingChanges, [false]);
+  assert.equal(f.views.length, 1);
+  assert.equal(f.events.length, geometryEvents);
+  assert.deepEqual(view.bounds, rect);
+});
+
+test('Classic load completion preserves its configured background throttling', t => {
+  const f = fixture(t);
+  f.controller.open();
+  const wc = f.view().webContents;
+  wc.emit('did-start-loading'); wc.emit('dom-ready'); wc.emit('did-stop-loading');
+  assert.equal(f.view().options.webPreferences.backgroundThrottling, true);
+  assert.deepEqual(wc.throttlingChanges, []);
+  assert.equal(f.controller.getState().loading, false);
+});
+
+test('closing and reopening a Runtime restores rendering only for the replacement contents', async t => {
+  const f = fixture(t, { runtime: true });
+  f.controller.open();
+  const old = f.view().webContents;
+  old.emit('dom-ready');
+  await f.controller.close();
+  f.controller.open();
+  const replacement = f.view().webContents;
+  replacement.emit('dom-ready'); old.emit('dom-ready');
+  assert.notEqual(replacement, old);
+  assert.deepEqual(old.throttlingChanges, [false]);
+  assert.deepEqual(replacement.throttlingChanges, [false]);
+  assert.equal(f.children.size, 1);
 });

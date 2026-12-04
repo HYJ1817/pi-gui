@@ -9,6 +9,7 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
   const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), { url: 'http://127.0.0.1/' });
   Object.assign(global, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
     MutationObserver: dom.window.MutationObserver, CustomEvent: dom.window.CustomEvent,
+    Option: dom.window.Option,
     requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout });
   const { S } = await import('../public/state.js');
   S.workspaceGeneration = 1; S.switching = false;
@@ -83,6 +84,91 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
     assert.equal(pane.isOpen(), false); assert.equal(browser.surface(), retained); assert.equal(listeners.size, 1); assert.equal(occluded(), true);
     browser.close(); assert.equal(browser.surface(), null); assert.equal(listeners.size, 0); assert.ok(events.includes('close'));
   });
+  const { openBrowserSettings } = await import('../public/browser-settings.js');
+  const defaults = {linkTarget:'system',autoShowAgent:false,livePreviewAutoShow:true,livePreviewDefaultExpanded:true,
+    livePreviewSize:'medium',livePreviewRetainLastFrame:true,livePreviewReopen:'next-task'};
+  let stored = {...defaults}, initial, failSave = false, closeSettings;
+  const preferenceListeners = new Set(), patches = [];
+  const emitPreferences = value => { for (const fn of preferenceListeners) fn(value); };
+  const settingsApi = {
+    preferences: async patch => {
+      if (!patch) return initial ? new Promise(resolve => { initial = resolve; }) : {ok:true,...stored};
+      patches.push(patch);
+      if (failSave) return {ok:false,code:'settings_save_failed'};
+      stored = {...stored,[patch.key]:patch.value};
+      const result = {ok:true,...stored};
+      emitPreferences(result);
+      return result;
+    },
+    onPreferences: fn => { preferenceListeners.add(fn); return () => preferenceListeners.delete(fn); },
+    access: async () => ({ok:true,available:true,global:false,project:null}),
+    profile: async () => ({ok:true,value:{available:true,profiles:[]}}),
+    onProfiles: () => () => {},
+  };
+  function showSettings() {
+    const card = document.createElement('section');
+    card.className = 'browser-settings-card'; document.body.append(card);
+    openBrowserSettings({api:settingsApi,getProjects:async()=>({items:[]}),present(build,cleanup) {
+      build(card); closeSettings = () => { cleanup(); card.remove(); };
+    }});
+    return card;
+  }
+  const by = suffix => document.getElementById('browserSettingsLivePreview' + suffix);
+  const change = async (suffix,value) => {
+    const control = by(suffix); control.focus(); control.value = value;
+    control.dispatchEvent(new window.Event('change',{bubbles:true})); await tick();
+  };
+  initial = true;
+  let settingsCard = showSettings();
+  check('preview settings are disabled until a trusted preference snapshot arrives', () => {
+    for (const suffix of ['AutoShow','DefaultExpanded','Size','RetainLastFrame','Reopen']) assert.equal(by(suffix)?.disabled,true);
+  });
+  stored = {...defaults,livePreviewSize:'large',livePreviewAutoShow:false};
+  emitPreferences({ok:true,...stored});
+  initial({ok:true,...defaults}); initial = null; await tick();
+  check('a late preference read cannot overwrite a newer change event', () => {
+    assert.equal(by('Size').value,'large'); assert.equal(by('AutoShow').getAttribute('aria-checked'),'false');
+    assert.equal(by('DefaultExpanded').value,'expanded'); assert.equal(by('Reopen').value,'next-task');
+  });
+  check('preview preferences use five existing flat settings rows', () => {
+    const section = by('Size').closest('.ds-settings-card');
+    assert.equal(section.querySelectorAll('.ds-settings-row-flat').length,5);
+    assert.equal(section.querySelectorAll('h3').length,1);
+    assert.equal(section.querySelector('h3').textContent,'实时小窗');
+  });
+  await change('Size','small');
+  await change('DefaultExpanded','collapsed');
+  await change('Reopen','never');
+  by('AutoShow').click(); await tick();
+  by('RetainLastFrame').click(); await tick();
+  check('all five preview settings save immediately through the original preference API', () => {
+    assert.deepEqual(patches,[{key:'livePreviewSize',value:'small'},{key:'livePreviewDefaultExpanded',value:false},
+      {key:'livePreviewReopen',value:'never'},{key:'livePreviewAutoShow',value:true},{key:'livePreviewRetainLastFrame',value:false}]);
+    assert.equal(stored.autoShowAgent,false);
+    assert.equal(by('RetainLastFrame').getAttribute('aria-checked'),'false');
+  });
+  failSave = true;
+  await change('Size','large');
+  check('a rejected preview preference restores its committed value and shows an error', () => {
+    assert.equal(by('Size').value,'small'); assert.equal(by('Size').disabled,false);
+    assert.match(settingsCard.querySelector('.browser-settings-feedback.is-error').textContent,/无法保存浏览偏好/);
+  });
+  failSave = false;
+  emitPreferences({ok:false,livePreviewSize:'large'});
+  check('failed preference events do not replace a usable snapshot', () => assert.equal(by('Size').value,'small'));
+  closeSettings();
+  check('closing browser settings releases its preference listener', () => assert.equal(preferenceListeners.size,0));
+  settingsCard = showSettings(); await tick();
+  check('reopening settings reads the persisted preference choices', () => {
+    assert.equal(by('Size').value,'small'); assert.equal(by('DefaultExpanded').value,'collapsed');
+    assert.equal(by('Reopen').value,'never'); assert.equal(by('RetainLastFrame').getAttribute('aria-checked'),'false');
+  });
+  stored = {...stored,livePreviewSize:'medium',livePreviewAutoShow:false};
+  emitPreferences({ok:true,...stored});
+  check('an open settings page adopts externally saved preview choices immediately', () => {
+    assert.equal(by('Size').value,'medium'); assert.equal(by('AutoShow').getAttribute('aria-checked'),'false');
+  });
+  closeSettings();
   dom.window.close();
   console.log(`Browser workbench UI: ${count}/${count}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

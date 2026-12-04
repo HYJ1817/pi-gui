@@ -49,6 +49,8 @@ Chromium 默认 TLS 验证、Sandbox、Context Isolation、Node Isolation 和 We
 
 ## P2/P3 IPC 接口
 
+P3 在这些 P1 接口之上追加连续帧订阅与会话小窗，见 [会话内实时浏览预览](browser-live-preview-p3.md)。下方记录 P1 阶段提供的接口，单次 `capture` 不作为 P3 连续画面传输方式。
+
 入口为可信 preload 的 `window.piGuiDesktop.runtimeBrowser`，会话级接口携带 Registry 的 scope。IPC 由主窗口精确主 frame 和应用 origin 双重校验。
 
 - P2 配置接口为 `access(scope)` 和 `setAccess(scope, level, enabled)`，其中 `level` 为 `global / project / session`，覆盖项可用 `null` 继承。全局和项目开关保存到 `browser-access.json`。

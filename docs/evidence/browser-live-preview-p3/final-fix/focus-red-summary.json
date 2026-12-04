@@ -1,0 +1,48 @@
+{
+  "baseline": "6e4029a7",
+  "command": "node tests/browser-live-electron.cjs --focus-regression",
+  "result": {
+    "passed": 26,
+    "failed": 1,
+    "exitCode": 1
+  },
+  "failure": {
+    "message": "Timed out: focus race recovers without new tool response-before-event",
+    "stack": "Error: Timed out: focus race recovers without new tool response-before-event\n    at until (C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\tests\\browser-live-electron.cjs:25:9)\n    at async electron (C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\tests\\browser-live-electron.cjs:296:9)"
+  },
+  "passedChecks": [
+    "allocate A",
+    "lifecycle activates private bridge A",
+    "official extension has 18 production tools A",
+    "allocate B",
+    "lifecycle activates private bridge B",
+    "official extension has 18 production tools B",
+    "allocate C",
+    "lifecycle activates private bridge C",
+    "official extension has 18 production tools C",
+    "allocate D",
+    "lifecycle activates private bridge D",
+    "official extension has 18 production tools D",
+    "ordinary running conversation has no browser card",
+    "four independent Runtime tabs created concurrently",
+    "native navigation before any Agent tool initializes idle Tab",
+    "idle Tab preview initializes CDP and delivers real first JPEG",
+    "return manually navigated idle Tab for Agent task",
+    "four Runtime browsing tasks execute concurrently",
+    "normal page sandbox/context isolation A",
+    "normal page sandbox/context isolation B",
+    "normal page sandbox/context isolation C",
+    "normal page sandbox/context isolation D",
+    "four independent Profile sessions",
+    "normal shell sandbox and TLS settings",
+    "preview displays exact Agent Tab",
+    "production selection presents before host focus response-before-event"
+  ],
+  "reportSha256": "36ab7c55e2246c54c8a2b5f4833f71beac01c88cbf322149eb8742a6d448a7ce",
+  "reportPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-xQPSKb\\evidence\\report.json",
+  "unitRegression": {
+    "command": "node tests/browser-live-preview.cjs",
+    "failure": "focus event after refusal: matching confirmation renews subscription",
+    "log": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-final\\preview-red.log"
+  }
+}

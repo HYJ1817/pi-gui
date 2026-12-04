@@ -1,0 +1,48 @@
+.browser-live-preview {
+  width: min(340px, 100%);
+  max-width: 100%;
+  margin-block: var(--ui-space-3);
+  overflow: hidden;
+  border: 1px solid var(--ds-border-default);
+  border-radius: var(--radius-md);
+  background: var(--ds-surface-card);
+  color: var(--ds-text-primary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-caption);
+  line-height: var(--leading-caption);
+}
+.browser-live-preview[hidden], .browser-live-preview [hidden] { display: none; }
+.browser-live-preview[data-size="small"] { width: min(260px, 100%); }
+.browser-live-preview[data-size="large"] { width: min(440px, 100%); }
+.browser-live-preview-head, .browser-live-preview-footer {
+  display: flex;
+  align-items: center;
+  gap: var(--ui-space-2);
+  padding: var(--ui-space-2);
+}
+.browser-live-preview-icon { display: flex; color: var(--ds-text-secondary); }
+.browser-live-preview-icon svg, .browser-live-preview-head .btn svg { width: 16px; height: 16px; }
+.browser-live-preview-details { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.browser-live-preview-title, .browser-live-preview-site {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.browser-live-preview-title { font-weight: var(--font-weight-medium); }
+.browser-live-preview-site { color: var(--ds-text-secondary); font-size: var(--text-xs); line-height: var(--leading-status); }
+.browser-live-preview-viewport {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16 / 10;
+  background: var(--ds-bg-secondary);
+}
+.browser-live-preview-frame { position: absolute; inset: 0; display: block; width: 100%; height: 100%; object-fit: contain; }
+.browser-live-preview-placeholder { padding: var(--ui-space-4); color: var(--ds-text-secondary); text-align: center; }
+.browser-live-preview-footer { justify-content: space-between; min-height: var(--ds-control-size); }
+.browser-live-preview-status { min-width: 0; color: var(--ds-text-secondary); overflow-wrap: anywhere; }
+.browser-live-preview[data-state="error"] .browser-live-preview-status { color: var(--ds-text-danger); }
+.browser-live-preview[data-collapsed="true"] .browser-live-preview-details { flex-direction: row; gap: var(--ui-space-2); align-items: baseline; }
+.browser-live-preview[data-collapsed="true"] .browser-live-preview-site { flex-shrink: 0; max-width: 42%; }
+.browser-live-preview[data-collapsed="true"] .browser-live-preview-footer { padding-top: 0; }

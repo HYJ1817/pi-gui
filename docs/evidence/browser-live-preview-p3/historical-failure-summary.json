@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Preserved red evidence before compact preview stream limits.",
+  "testedImplementationHead": "afe42d228f469e7a9700450225825c3c330c1650",
+  "identityStable": true,
+  "result": {
+    "checks": 93,
+    "failed": 1,
+    "failedChecks": [
+      "soak memory samples remain bounded"
+    ]
+  },
+  "reportSha256": "2cf0a37c51ef18387a6706727238788f7102d5bdf1d49688438311a6340e0b24",
+  "memory": {
+    "samples": 120,
+    "firstStableKiB": 1294114,
+    "lastStableKiB": 1615601.2,
+    "peakKiB": 1737068,
+    "growthKiB": 321487.19999999995
+  },
+  "recovery": {
+    "samples": 31,
+    "workingSetKiB": {
+      "firstStable": 1530787.6,
+      "lastStable": 1278174.8,
+      "growth": -252612.80000000005,
+      "peak": 1578692,
+      "last30s": {
+        "n": 30,
+        "min": 1228520,
+        "max": 1575916,
+        "slopePerMinute": -822169.1137100689
+      }
+    },
+    "gpuWorkingSetKiB": {
+      "firstStable": 607374.8,
+      "lastStable": 356547.6,
+      "growth": -250827.20000000007,
+      "peak": 637504,
+      "last30s": {
+        "n": 30,
+        "min": 307236,
+        "max": 637244,
+        "slopePerMinute": -793420.9013167626
+      }
+    }
+  },
+  "thresholdKiB": 163840,
+  "interpretation": "Preview activation correlated with GPU working-set growth; collapse released roughly the same allocation. Infinite leak was not established."
+}

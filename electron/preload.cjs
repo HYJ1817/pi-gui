@@ -192,6 +192,7 @@ try {
       access: (scope, projectId) => ipcRenderer.invoke('pi-gui:runtime-browser-access', { scope, projectId }),
       setAccess: (scope, level, enabled, projectId) => ipcRenderer.invoke('pi-gui:runtime-browser-set-access', { scope, level, enabled, projectId }),
       preferences: patch => ipcRenderer.invoke('pi-gui:runtime-browser-preferences', patch),
+      onPreferences: cb => subscribe('pi-gui:runtime-browser-preferences', cb),
       profile: request => ipcRenderer.invoke('pi-gui:runtime-browser-profile', request),
       onProfiles: cb => subscribe('pi-gui:runtime-browser-profiles', cb),
       onNotice: cb => subscribe('pi-gui:runtime-browser-notice', cb),
@@ -202,6 +203,15 @@ try {
       control: (scope, tabId, control) => ipcRenderer.invoke('pi-gui:runtime-browser-control', { scope, tabId, control }),
       recordingFrame: (scope, tabId, index) => ipcRenderer.invoke('pi-gui:runtime-browser-recording-frame', { scope, tabId, index }),
       capture: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-capture', { scope, tabId }),
+      subscribePreview: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-subscribe-preview', { scope, tabId }),
+      unsubscribePreview: (scope, subscriptionId) => ipcRenderer.invoke('pi-gui:runtime-browser-unsubscribe-preview', { scope, subscriptionId }),
+      ackPreview: (scope, subscriptionId, sequence) => ipcRenderer.invoke('pi-gui:runtime-browser-ack-preview', { scope, subscriptionId, sequence }),
+      onPreviewFrame: (cb) => {
+        if (typeof cb !== 'function') return () => {};
+        const listener = (_event, frame) => cb(frame);
+        ipcRenderer.on('pi-gui:runtime-browser-preview-frame', listener);
+        return () => ipcRenderer.removeListener('pi-gui:runtime-browser-preview-frame', listener);
+      },
       status: scope => ipcRenderer.invoke('pi-gui:runtime-browser-status', { scope }),
       enable: (scope, enabled) => ipcRenderer.invoke('pi-gui:runtime-browser-enable', { scope, enabled }),
       open: scope => ipcRenderer.invoke('pi-gui:runtime-browser-open', { scope }),

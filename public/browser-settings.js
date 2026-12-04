@@ -50,7 +50,7 @@ export function openBrowserSettings({ present, project: initialProject, session,
       return;
     }
     let profileData, preferences, access, sessionAccess, connected = false, projectId = initialProject || '';
-    let saving = false, accessRevision = 0, profileRevision = 0;
+    let saving = false, accessRevision = 0, profileRevision = 0, preferenceRevision = 0;
     const feedback = text('p', '', 'browser-settings-feedback');
     feedback.setAttribute('role', 'status');
     const sessionDetail = text('span', session ? '正在读取…' : '打开会话后可授权');
@@ -68,6 +68,16 @@ export function openBrowserSettings({ present, project: initialProject, session,
       value => { void savePreference('linkTarget', value); }, 'browserSettingsLinkTarget');
     const reveal = createSettingsToggle({ ariaLabel: 'Agent 打开网页时自动展示', disabled: true,
       onChange: value => { void savePreference('autoShowAgent', value); } });
+    const previewAutoShow = createSettingsToggle({ ariaLabel: '自动显示实时小窗', disabled: true,
+      id: 'browserSettingsLivePreviewAutoShow', onChange: value => { void savePreference('livePreviewAutoShow', value); } });
+    const previewExpanded = select('实时小窗默认状态', [['expanded', '展开'], ['collapsed', '收起']],
+      value => { void savePreference('livePreviewDefaultExpanded', value === 'expanded'); }, 'browserSettingsLivePreviewDefaultExpanded');
+    const previewSize = select('实时小窗尺寸', [['small', '小'], ['medium', '中'], ['large', '大']],
+      value => { void savePreference('livePreviewSize', value); }, 'browserSettingsLivePreviewSize');
+    const previewRetain = createSettingsToggle({ ariaLabel: '任务结束保留画面', disabled: true,
+      id: 'browserSettingsLivePreviewRetainLastFrame', onChange: value => { void savePreference('livePreviewRetainLastFrame', value); } });
+    const previewReopen = select('收起后自动恢复', [['next-task', '下一任务'], ['never', '不自动恢复']],
+      value => { void savePreference('livePreviewReopen', value); }, 'browserSettingsLivePreviewReopen');
     const profileRows = document.createElement('div');
     const profileStatus = text('p', '正在读取…', 'browser-settings-feedback');
     profileStatus.setAttribute('role', 'status');
@@ -84,6 +94,8 @@ export function openBrowserSettings({ present, project: initialProject, session,
       ] }),
       createSettingsCard({ title: 'Profile', action: create, children: [profileRows, profileStatus] }),
       createSettingsCard({ title: '浏览行为', children: [row('会话网页链接', linkTarget), row('Agent 打开网页时自动展示', reveal)] }),
+      createSettingsCard({ title: '实时小窗', children: [row('自动显示', previewAutoShow), row('默认状态', previewExpanded),
+        row('尺寸', previewSize), row('任务结束保留画面', previewRetain), row('收起后自动恢复', previewReopen)] }),
       feedback,
     );
 
@@ -142,6 +154,16 @@ export function openBrowserSettings({ present, project: initialProject, session,
       if (preferences) linkTarget.value = preferences.linkTarget;
       reveal.setChecked(preferences?.autoShowAgent === true);
       reveal.setDisabled(saving || !preferences);
+      previewAutoShow.setChecked(preferences?.livePreviewAutoShow === true);
+      previewAutoShow.setDisabled(saving || !preferences);
+      previewRetain.setChecked(preferences?.livePreviewRetainLastFrame === true);
+      previewRetain.setDisabled(saving || !preferences);
+      for (const field of [previewExpanded, previewSize, previewReopen]) field.disabled = saving || !preferences;
+      if (preferences) {
+        previewExpanded.value = preferences.livePreviewDefaultExpanded ? 'expanded' : 'collapsed';
+        previewSize.value = preferences.livePreviewSize;
+        previewReopen.value = preferences.livePreviewReopen;
+      }
     }
     async function savePreference(key, value) {
       if (saving) return;
@@ -150,9 +172,10 @@ export function openBrowserSettings({ present, project: initialProject, session,
       show('');
       paintPreferences();
       paintAccess();
+      const revision = preferenceRevision;
       const result = await call('preferences', { key, value });
       if (!active) return;
-      if (result?.ok) preferences = result;
+      if (result?.ok) { if (revision === preferenceRevision) preferences = result; }
       else show('无法保存浏览偏好。', true);
       saving = false;
       paintPreferences();
@@ -275,8 +298,15 @@ export function openBrowserSettings({ present, project: initialProject, session,
     void call('profile', { action: 'list' }).then(result => {
       if (active && revision === profileRevision) paintProfiles(result?.ok ? result.value : null);
     });
+    if (typeof api.onPreferences === 'function') off.push(api.onPreferences(result => {
+      if (!active || !result?.ok) return;
+      preferenceRevision++;
+      preferences = result;
+      paintPreferences();
+    }));
+    const initialPreferenceRevision = preferenceRevision;
     void call('preferences').then(result => {
-      if (!active) return;
+      if (!active || initialPreferenceRevision !== preferenceRevision) return;
       if (result?.ok) preferences = result;
       else show('无法读取浏览偏好。', true);
       paintPreferences();

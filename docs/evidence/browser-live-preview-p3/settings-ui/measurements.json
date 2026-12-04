@@ -1,0 +1,122 @@
+[
+  {
+    "view": "settings",
+    "width": 1320,
+    "height": 820,
+    "dpr": 1.5,
+    "scroll": 1320,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "light"
+  },
+  {
+    "view": "settings",
+    "width": 1320,
+    "height": 820,
+    "dpr": 1.5,
+    "scroll": 1320,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "dark"
+  },
+  {
+    "view": "settings",
+    "width": 700,
+    "height": 600,
+    "dpr": 1.5,
+    "scroll": 700,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "light"
+  },
+  {
+    "view": "settings",
+    "width": 700,
+    "height": 600,
+    "dpr": 1.5,
+    "scroll": 700,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "dark"
+  },
+  {
+    "view": "settings-preview",
+    "width": 1320,
+    "height": 820,
+    "dpr": 1.5,
+    "scroll": 1320,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "light"
+  },
+  {
+    "view": "settings-preview",
+    "width": 1320,
+    "height": 820,
+    "dpr": 1.5,
+    "scroll": 1320,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "dark"
+  },
+  {
+    "view": "settings-preview",
+    "width": 700,
+    "height": 600,
+    "dpr": 1.5,
+    "scroll": 700,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "light"
+  },
+  {
+    "view": "settings-preview",
+    "width": 700,
+    "height": 600,
+    "dpr": 1.5,
+    "scroll": 700,
+    "tabWidth": 0,
+    "tabScroll": 0,
+    "theme": "dark"
+  },
+  {
+    "view": "workbench",
+    "width": 1320,
+    "height": 820,
+    "dpr": 1.5,
+    "scroll": 1320,
+    "tabWidth": 286,
+    "tabScroll": 981,
+    "theme": "light"
+  },
+  {
+    "view": "workbench",
+    "width": 1320,
+    "height": 820,
+    "dpr": 1.5,
+    "scroll": 1320,
+    "tabWidth": 286,
+    "tabScroll": 981,
+    "theme": "dark"
+  },
+  {
+    "view": "workbench",
+    "width": 700,
+    "height": 600,
+    "dpr": 1.5,
+    "scroll": 700,
+    "tabWidth": 214,
+    "tabScroll": 959,
+    "theme": "light"
+  },
+  {
+    "view": "workbench",
+    "width": 700,
+    "height": 600,
+    "dpr": 1.5,
+    "scroll": 700,
+    "tabWidth": 214,
+    "tabScroll": 959,
+    "theme": "dark"
+  }
+]

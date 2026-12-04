@@ -1,0 +1,127 @@
+<!doctype html>
+<html data-theme="dark" lang="zh-CN"><head><meta charset="utf-8">
+<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/ui/surface-materials.css">
+<link rel="stylesheet" href="/ui/primitives.css"><link rel="stylesheet" href="/styles.css">
+<link rel="stylesheet" href="/runtime-conversation.css"><link rel="stylesheet" href="/browser-live-preview.css">
+<style>
+body{margin:0;background:var(--ds-bg-primary);color:var(--ds-text-primary)}
+main{max-width:760px;margin:20px auto;padding:16px;box-sizing:border-box}
+#conversation{min-height:380px}.fixture-caption{font-size:var(--text-sm);color:var(--ds-text-secondary)}
+.app{display:flex;height:100vh;width:100vw}#workspace{flex:1;min-width:0}
+</style></head><body><div class="app"><main id="workspace" data-workspace-view="runtime">
+<p class="fixture-caption">会话浏览 / Live browser acceptance fixture</p>
+<section id="conversation"><p id="ordinary">普通对话正文 / Ordinary conversation remains available</p>
+<div data-conversation-work id="fixture-work">Existing tool output · fixture</div></section>
+</main><aside class="right-pane" id="rightPane" aria-label="右侧工作区" hidden>
+<div class="rp-resizer" id="rightPaneResizer" role="separator" aria-orientation="vertical" aria-label="调整右栏宽度" tabindex="0"></div>
+<nav id="workPanelNav" class="rp-titlebar work-panel-nav" aria-label="工作面板"><div class="work-panel-tab-scroll"><div id="workPanelTabs" class="work-panel-tabs" role="tablist" aria-label="已打开的工具"></div><button type="button" class="icon-btn" id="workPanelNew" aria-label="新建工具标签页">+</button></div><button type="button" class="icon-btn" id="workPanelMaximize" aria-label="最大化工作面板">↗</button><button type="button" class="icon-btn" id="workPanelClose" aria-label="隐藏工作面板">×</button></nav><div class="rp-body"></div></aside></div>
+<script type="module">
+import {createBrowserLivePreview} from '/browser-live-preview.js';
+import {runtimeStore,seedRuntimeSnapshot,refreshRuntimeViews} from '/runtime-state.js';
+import {initRightPane} from '/right-pane.js';
+import {configureSecondaryPane} from '/ui/secondary-surface.js';
+import {createRuntimeSecondary} from '/runtime-secondary.js';
+import {S} from '/state.js';
+import {createSessionSelection,createSessionFocus} from '/session-selection.js';
+const raw=window.piGuiDesktop.runtimeBrowser;
+const stats={received:0,byScope:{},frames:[],last:null,errors:[],calls:[],latency:[],decoded:[],activeDecodes:0,maxDecodes:0,subscriptions:0};
+const progress=new Map();
+let lastEvidenceAt=0;
+const decodeDiagnostics=[];
+const inputEvents=[];
+for(const type of ['keydown','keyup','click'])document.addEventListener(type,event=>{
+ const item={type,key:event.key,target:event.target.getAttribute?.('aria-label')||event.target.id||event.target.tagName,trusted:event.isTrusted,at:Date.now()};
+ queueMicrotask(()=>{item.prevented=event.defaultPrevented;inputEvents.push(item);if(inputEvents.length>80)inputEvents.shift();});
+},true);
+const sources=new Map();
+let current=null, holdNext=false, releaseHeld=null, heldStarted=false;
+let focusRace=null;
+async function gateFocusResult(scope,result){if(focusRace&&scope.conversationId===focusRace.id&&result.code==='not_focused'){focusRace.captured=true;if(focusRace.order==='event-before-response')await new Promise(resolve=>focusRace.release=resolve);focusRace.returned=true;}return result;}
+// Observe the production decoder's real Blob/Image lifecycle. No replacement
+// decoder, frame bytes, completion or image source is supplied to the view.
+const createUrl=URL.createObjectURL.bind(URL),revokeUrl=URL.revokeObjectURL.bind(URL),NativeImage=window.Image;
+URL.createObjectURL=blob=>{const src=createUrl(blob);if(blob.type==='image/jpeg'&&stats.last)sources.set(src,{...stats.last,scope:stats.last.scope.conversationId});return src;};
+URL.revokeObjectURL=src=>{sources.delete(src);return revokeUrl(src);};
+window.Image=function(...args){
+ const image=new NativeImage(...args),decode=image.decode.bind(image);
+ const diagnostic={createdAt:Date.now()};decodeDiagnostics.push(diagnostic);if(decodeDiagnostics.length>80)decodeDiagnostics.shift();
+ const nativeState=()=>({complete:image.complete,naturalWidth:image.naturalWidth,naturalHeight:image.naturalHeight,visibility:document.visibilityState,hasFocus:document.hasFocus(),sourcePresent:Boolean(image.getAttribute('src'))});
+ image.addEventListener('load',()=>{diagnostic.loadAt=Date.now();diagnostic.load=nativeState();});
+ image.addEventListener('error',()=>{diagnostic.errorAt=Date.now();diagnostic.error=nativeState();});
+ image.decode=async()=>{
+  const frame=sources.get(image.src),started=Date.now();
+  Object.assign(diagnostic,{subscriptionId:frame?.subscriptionId,sequence:frame?.sequence,startedAt:started,stage:'native-decode',before:nativeState()});
+  stats.activeDecodes++;stats.maxDecodes=Math.max(stats.maxDecodes,stats.activeDecodes);
+  try{
+   await decode();
+   diagnostic.nativeDecodedAt=Date.now();diagnostic.after=nativeState();diagnostic.stage='native-decoded';
+   if(holdNext){holdNext=false;heldStarted=true;diagnostic.stage='fixture-held';await new Promise(resolve=>{releaseHeld=resolve;});}
+   if(frame&&stats.decoded.length<4096)stats.decoded.push({scope:frame.scope,tabId:frame.tabId,subscriptionId:frame.subscriptionId,sequence:frame.sequence,elapsedMs:Date.now()-started,at:Date.now()});
+   diagnostic.stage='returned';
+  }catch(error){diagnostic.stage='rejected';diagnostic.reason=error.name;throw error;}finally{stats.activeDecodes--;diagnostic.finishedAt=Date.now();}
+ };
+ return image;
+};
+window.Image.prototype=NativeImage.prototype;
+S.workspaceGeneration=1;S.switching=false;S.bridgeState='ready';
+const pane=initRightPane();configureSecondaryPane(pane,{getScope:()=>current||'fixture'});
+const secondary=createRuntimeSecondary({pane});
+const api={...raw,
+ status:async(...args)=>{const result=await raw.status(...args);stats.calls.push({name:'status',scope:args[0],ok:result.ok,code:result.code,at:Date.now()});return result;},
+ onFocus:callback=>raw.onFocus(frame=>{stats.calls.push({name:'focus-event',scope:frame.scope,at:Date.now()});if(focusRace&&frame.scope.conversationId===focusRace.id)focusRace.event=true;callback(frame);}),
+ subscribePreview:async(...args)=>{const result=await raw.subscribePreview(...args);stats.calls.push({name:'subscribe',scope:args[0],subscriptionId:result.subscriptionId,ok:result.ok,code:result.code,at:Date.now()});if(result.ok)stats.subscriptions++;return gateFocusResult(args[0],result);},
+ unsubscribePreview:async(...args)=>{const result=await raw.unsubscribePreview(...args);stats.calls.push({name:'unsubscribe',scope:args[0],subscriptionId:args[1],ok:result.ok,at:Date.now()});return result;},
+ ackPreview:async(...args)=>raw.ackPreview(...args),
+ onPreviewFrame:callback=>raw.onPreviewFrame(frame=>{
+  if(frame.code){stats.errors.push({code:frame.code,at:Date.now()});callback(frame);return;}
+  stats.received++;stats.byScope[frame.scope.conversationId]=(stats.byScope[frame.scope.conversationId]||0)+1;
+  stats.last={scope:frame.scope,tabId:frame.tabId,subscriptionId:frame.subscriptionId,sequence:frame.sequence,timestamp:frame.timestamp,receivedAt:Date.now()};
+  const prior=progress.get(frame.subscriptionId),contiguous=prior&&frame.sequence===prior.sequence+1&&frame.data!==prior.lastData;
+  const run=contiguous?prior.run+1:1;
+  progress.set(frame.subscriptionId,{...stats.last,frames:(prior?.frames||0)+1,run,maxRun:Math.max(prior?.maxRun||0,run),firstAt:prior?.firstAt||Date.now(),lastData:frame.data});
+  if(stats.latency.length<4096)stats.latency.push(Math.max(0,Date.now()-frame.timestamp));
+  const pinned=(prior?.frames||0)<4||stats.received<100;
+  if(pinned||(prior?.frames||0)<12||Date.now()-lastEvidenceAt>=1000){
+   if(stats.frames.length>=280){const removable=stats.frames.findIndex(item=>!item.pinned);if(removable>=0)stats.frames.splice(removable,1);}
+   if(stats.frames.length<280){stats.frames.push({...stats.last,pinned,data:frame.data});lastEvidenceAt=Date.now();}
+  }
+  callback(frame);
+ })};
+const preview=createBrowserLivePreview({getHost:()=>document.querySelector('#conversation'),api,
+ onExpand:async target=>{
+  window.fixtureExpand={target,started:Date.now()};
+  const result=await secondary.openBrowserPreview(target);
+  window.fixtureExpand.result=result;return result;
+ }});
+const syncFocus=createSessionFocus({focus:owner=>fetch('/fixture/focus',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner})}).then(response=>response.json()),blur:()=>Promise.resolve({ok:true})});
+const selection=createSessionSelection({lookup:id=>runtimeStore.get(id),register:()=>Promise.resolve({ok:false}),present:target=>{current=target.id;secondary.focus(target.id);preview.show(target.id);void syncFocus(runtimeStore.get(target.id).owner);}});
+// Listen even on the old implementation, so the oracle observes native events
+// independently of whether the production preview has a focus listener.
+raw.onFocus(frame=>{if(focusRace&&frame.scope.conversationId===focusRace.id)focusRace.event=true;});
+window.fixture={preview,stats,
+ armFocusRace(id,order){focusRace={id,order,captured:false,returned:false,event:false};},
+ race(){if(!focusRace)return null;const {release,...state}=focusRace;return state;},
+ releaseStatus(){focusRace?.release?.();},select(id){return selection.select(id);},
+ async idleProbe(scope,tabId){
+  let subscription=null,off=null,timer=null;
+  return new Promise(async resolve=>{
+   const finish=async result=>{clearTimeout(timer);off?.();if(subscription)await raw.unsubscribePreview(scope,subscription);resolve(result);};
+   off=raw.onPreviewFrame(async frame=>{if(frame.tabId!==tabId||frame.code)return;if(frame.sequence){await raw.ackPreview(scope,frame.subscriptionId,frame.sequence);await finish({ok:true,mimeType:frame.mimeType,bytes:frame.data.length});}});
+   timer=setTimeout(()=>finish({ok:false,code:'idle_first_frame_timeout'}),12000);
+   const result=await raw.subscribePreview(scope,tabId);subscription=result.subscriptionId;
+   if(!result.ok)await finish(result);
+  });
+ },
+ seed(items){seedRuntimeSnapshot({backendInstance:'p3-fixture',items});},
+ show(id,options){current=id;secondary.focus(id);preview.show(id,options);},leave(){preview.leave();secondary.leave();},
+ finish(id){const record=runtimeStore.get(id);runtimeStore.apply({type:'runtime_event',owner:record.owner,eventSequence:record.cursor+1,event:{type:'agent_settled'}});refreshRuntimeViews();},
+ holdDecode(){holdNext=true;heldStarted=false;},held(){return heldStarted;},release(){releaseHeld?.();releaseHeld=null;},
+ image(){const image=preview.element.querySelector('img');return image&&{width:image.naturalWidth,height:image.naturalHeight,hidden:image.hidden,rect:image.getBoundingClientRect().toJSON(),source:image.currentSrc||image.src,...sources.get(image.currentSrc||image.src)};},
+ state(){return {received:stats.received,byScope:stats.byScope,last:stats.last,errors:stats.errors,image:this.image(),text:preview.element.textContent,hidden:preview.element.hidden,current,collapsed:preview.element.dataset.collapsed,subscriptions:stats.subscriptions,activeDecodes:stats.activeDecodes,maxDecodes:stats.maxDecodes,holdNext,heldStarted,visibility:document.visibilityState,hasFocus:document.hasFocus(),decodeDiagnostics:decodeDiagnostics.slice(-8),ordinary:document.querySelector('#ordinary').textContent,tool:document.querySelector('#fixture-work').textContent};},
+ layout(){const matched=b=>[...document.styleSheets].flatMap(sheet=>{try{return [...sheet.cssRules].filter(rule=>rule.selectorText&&rule.style?.color&&b.matches(rule.selectorText)).map(rule=>({sheet:sheet.href,selector:rule.selectorText,color:rule.style.color}));}catch{return [];}});return {viewport:[innerWidth,innerHeight],dpr:devicePixelRatio,theme:document.documentElement.dataset.theme,lang:document.documentElement.lang,card:preview.element.getBoundingClientRect().toJSON(),buttons:[...preview.element.querySelectorAll('button')].filter(b=>!b.hidden).map(b=>({name:b.getAttribute('aria-label')||b.textContent,disabled:b.disabled,rect:b.getBoundingClientRect().toJSON(),color:getComputedStyle(b).color,token:getComputedStyle(b).getPropertyValue('--ds-button-ghost-ink'),background:getComputedStyle(b).backgroundColor,outline:getComputedStyle(b).outlineStyle,rules:matched(b)}))};},
+ frames(){return stats.frames;},metrics(){return {latency:stats.latency,decoded:stats.decoded,calls:stats.calls,maxDecodes:stats.maxDecodes,inputEvents,decodeDiagnostics};},
+ continuity(){return [...progress.values()].map(({lastData,...item})=>item);},
+ footprint(){return {retainedJpegBytes:stats.frames.reduce((sum,frame)=>sum+Math.floor(frame.data.length*.75),0),retainedFrames:stats.frames.length,decodedSources:sources.size,heapBytes:performance.memory?.usedJSHeapSize,totalHeapBytes:performance.memory?.totalJSHeapSize};},
+ async closeWorkbench(scope){pane.close();return raw.occluded(scope,true);},dispose(){preview.dispose();secondary.dispose();}
+};
+</script></body></html>
