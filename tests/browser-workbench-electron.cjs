@@ -4,8 +4,9 @@ const fs = require('node:fs'), path = require('node:path'), os = require('node:o
 const { spawnSync, execFileSync } = require('node:child_process');
 if (!process.versions.electron) {
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-t2b-native-'));
-  const env = { ...process.env, T2B_WORLD: world }; delete env.ELECTRON_RUN_AS_NODE;
+  const env = { ...process.env, T2B_WORLD: world, T2B_NODE: process.execPath }; delete env.ELECTRON_RUN_AS_NODE;
   const args = [__filename];
+  if (process.argv.includes('--p2')) args.push('--p2');
   if (env.T2B_TEST_NO_SANDBOX === '1') args.push('--no-sandbox');
   const result = spawnSync(require('electron'), args, { env, stdio: 'inherit', windowsHide: true, timeout: 240000 });
   try { fs.rmSync(world, { recursive: true, force: true, maxRetries: 5 }); } catch {}
@@ -16,8 +17,13 @@ const http = require('node:http'), assert = require('node:assert/strict');
 const { createBrowserController, isBrowserWebContents } = require('../electron/browser-view.cjs');
 const { createBrowserAgentHost } = require('../electron/browser-agent-host.cjs');
 const { createRuntimeBrowserHost } = require('../electron/browser-runtime-host.cjs');
+const { createBrowserProfiles } = require('../electron/browser-profiles.cjs');
+const { createBrowserAccessStore } = require('../electron/browser-access-store.cjs');
+const { createBrowserNetworkBoundary } = require('../electron/browser-network-boundary.cjs');
 const ROOT = path.resolve(__dirname, '..');
-const OUT = path.resolve(process.env.T2B_EVIDENCE_DIR || path.join(ROOT, 'docs/evidence/t2-b-browser-workbench'));
+const p2 = process.argv.includes('--p2');
+const OUT = path.resolve(process.env.T2B_EVIDENCE_DIR || path.join(p2 ? process.env.T2B_WORLD : ROOT,
+  p2 ? 'p2-evidence' : 'docs/evidence/t2-b-browser-workbench'));
 let win, server, pageServer, browser, agent, runtimeHost, checks = 0;
 const rows = [], shots = [], sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (name, value) => { assert.ok(value, name); checks++; rows.push(name); console.log('PASS ' + name); };
@@ -26,19 +32,37 @@ const scope = id => ({ backendInstance: 'fixture', runtimeId: id, runtimeGenerat
 const fixtureModule = `
 import {S} from '/state.js';
 import {initRightPane} from '/right-pane.js';
-import {configureSecondaryPane} from '/ui/secondary-surface.js';
+import {configureSecondaryPane,registerSecondaryTool} from '/ui/secondary-surface.js';
 import {attachBrowserPane} from '/browser-pane.js';
 import {openSplitWorkbench} from '/ui/split-workbench.js';
 import {createRuntimeSecondary} from '/runtime-secondary.js';
-import {runtimeStore} from '/runtime-state.js';
-import {setGitConversationScope} from '/api.js';
+import {runtimeStore,seedRuntimeSnapshot} from '/runtime-state.js';
+import {setGitConversationScope,gitConversationScope} from '/api.js';
+import {openBrowserSettings} from '/browser-settings.js';
+import {initSettingsSurface} from '/ui/settings-surface.js';
+import {showRuntimeConversation} from '/ui/workspace-surface.js';
+import {hydrateIcons} from '/ui/icons.js';
 S.workspaceGeneration=1;S.switching=false;S.bridgeState='ready';
 document.getElementById('projectSidebar').hidden=true;
-const pane=initRightPane();configureSecondaryPane(pane);
+const pane=initRightPane();
+configureSecondaryPane(pane,{
+  getScope:()=>gitConversationScope()||'classic',
+  getIdentity:()=>JSON.stringify(runtimeStore.get(gitConversationScope())?.owner||null),
+});
 const browser=attachBrowserPane(pane,{openWorkbench:openSplitWorkbench});
 const runtime=createRuntimeSecondary({pane});
+registerSecondaryTool({id:'browser',views:['runtime-browser'],label:'浏览器',open:()=>runtime.openBrowser()});
+hydrateIcons(document);
+const settings=initSettingsSurface();
+const settingsScope=id=>{const {repoId,...scope}=runtimeStore.get(id)?.owner || {};return id ? scope : null};
+document.getElementById('navBrowser').onclick=()=>openBrowserSettings({
+  present:(...args)=>settings.presentDetail('navBrowser',...args),
+  project:'project',session:settingsScope(window.test.selected),
+  getProjects:async()=>({items:[{worktreeProjectId:'project',name:'Fixture project'}]}),
+});
 const spec={transport:{index:async()=>({ok:true,workspace:{id:'fixture',generation:'1'},documents:[{id:'1'.repeat(32),path:'SPEC.md',bytes:10}]}),document:async()=>({ok:true,document:{id:'1'.repeat(32),path:'SPEC.md',content:'# Fixture specs'}})}};
-window.test={pane,browser,runtime,store:runtimeStore,setGitConversationScope,specs:()=>openSplitWorkbench({specsOptions:spec})};
+window.test={pane,browser,runtime,store:runtimeStore,seedRuntimeSnapshot,setGitConversationScope,specs:()=>openSplitWorkbench({specsOptions:spec}),
+  focus(id){this.selected=id;setGitConversationScope(id);showRuntimeConversation();runtime.focus(id)}};
 window.fixtureReady=true;
 `;
 async function post(connection, route, body, header = 'X-Pi-Browser-Token') {
@@ -56,9 +80,15 @@ async function main() {
   const worktreeB = path.join(world, 'worktree-b'); git('worktree', 'add', '-b', 'fixture/b', worktreeB);
   fs.writeFileSync(path.join(project, 'workspace.txt'), 'A'); fs.writeFileSync(path.join(worktreeB, 'workspace.txt'), 'B');
   pageServer = http.createServer((req, res) => {
+    if (req.url === '/icon.png') {
+      res.setHeader('Content-Type', 'image/png');
+      return res.end(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2WsAAAAASUVORK5CYII=', 'base64'));
+    }
+    if (req.url === '/slow') { setTimeout(() => res.end('<h1>Slow page</h1>'), 1800); return; }
+    if (req.url === '/login') res.setHeader('Set-Cookie', 'fixture_login=active; HttpOnly; Path=/; Max-Age=3600');
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     const workspace = req.url === '/B' ? fs.readFileSync(path.join(worktreeB, 'workspace.txt'), 'utf8') : fs.readFileSync(path.join(project, 'workspace.txt'), 'utf8');
-    res.end(`<!doctype html><style>body{font:16px sans-serif;padding:16px;background:#eef2ef;color:#24342a}input,button{font:inherit;max-width:90%}article{height:600px}</style><h1>Local preview ${req.url === '/two' ? 'Two' : 'One'}</h1><p>Temporary worktree ${workspace}</p><input id="draft" aria-label="Preview draft"><button id="save" onclick="this.textContent='Saved'">Save</button><p><a href="/two">Second page</a></p><article>Browser content scrolls independently.</article>`);
+    res.end(`<!doctype html><title>${req.url === '/two' ? 'Deployment notes and release status' : 'Local preview'}</title><link rel="icon" href="/icon.png"><style>body{font:16px sans-serif;padding:16px;background:#eef2ef;color:#24342a}input,button{font:inherit;max-width:90%}article{height:600px}</style><h1>Local preview ${req.url === '/two' ? 'Two' : 'One'}</h1><p>Temporary worktree ${workspace}</p><p>${req.headers.cookie?.includes('fixture_login=active') ? 'Login retained' : 'Signed out'}</p><input id="draft" aria-label="Preview draft"><button id="save" onclick="this.textContent='Saved'">Save</button><p><a href="/two">Second page</a></p><article>Browser content scrolls independently.</article>`);
   });
   await new Promise(r => pageServer.listen(0, '127.0.0.1', r));
   server = http.createServer((req, res) => {
@@ -73,19 +103,41 @@ async function main() {
     if (route === '/fixture.js') { res.setHeader('Content-Type', 'text/javascript'); return res.end(fixtureModule); }
     const file = path.resolve(ROOT, 'public', route === '/' ? 'index.html' : '.' + route);
     if (!file.startsWith(path.join(ROOT, 'public') + path.sep) || !fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404); return res.end(); }
-    res.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
+    res.setHeader('Content-Type', file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript'
+      : file.endsWith('.woff2') ? 'font/woff2' : 'text/html; charset=utf-8');
     let data = fs.readFileSync(file); if (route === '/') data = data.toString().replace('src="/app.js"', 'src="/fixture.js"'); res.end(data);
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`, page = `http://127.0.0.1:${pageServer.address().port}`;
   win = new BrowserWindow({ title: 'T2-B native verification', width: 1200, height: 850, useContentSize: true, show: true,
     webPreferences: { preload: path.join(ROOT, 'electron/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
+  const applicationView = win.contentView;
   browser = createBrowserController({ origin, getWindow: () => win, ipcMain, isVisible: () => !runtimeHost || runtimeHost.isLegacyVisible() }); browser.register();
   agent = createBrowserAgentHost({ browser, origin, getWindow: () => win, ipcMain, extensionPath: path.join(ROOT, 'extensions/pi-gui-browser/index.js') }); await agent.start();
-  runtimeHost = createRuntimeBrowserHost({ origin, getWindow: () => win, ipcMain, onFocus: flag => browser.setOccluded(flag) }); await runtimeHost.start();
+  const accessFile = path.join(world, 'browser-access.json');
+  const profilesFile = path.join(world, 'browser-profiles.json');
+  const profileStore = p2 ? createBrowserProfiles({file:profilesFile,sessionForPartition:id=>session.fromPartition(id)}) : null;
+  const external = [];
+  const boundary = p2 ? createBrowserNetworkBoundary(origin) : null;
+  runtimeHost = createRuntimeBrowserHost({ origin, getWindow: () => win, ipcMain, onFocus: flag => browser.setOccluded(flag),
+    access: p2 ? createBrowserAccessStore(accessFile) : undefined, profiles: profileStore, boundary, strictSender: p2,
+    extensionPath: path.join(ROOT,'extensions/pi-gui-browser/index.js'),
+    createController: options => createBrowserController({...options, openExternal: async url => {external.push(url);}}),
+  }); await runtimeHost.start();
   await win.loadURL(origin); const read = code => win.webContents.executeJavaScript(code, true);
   await until(() => read('window.fixtureReady===true'), 'renderer ready');
+  if (p2) {
+    await require('./fixtures/browser-settings-electron-scenarios.cjs')({
+      world, win, read, until, check, host:runtimeHost, scope, page, accessFile, profilesFile, profileStore, external, out:OUT,
+    });
+    console.log(`Browser settings P2 Electron: ${checks}/${checks}; ${OUT}`);
+    return;
+  }
   const native = () => win.contentView.children.find(v => v.webContents === browser.getWebContents());
+  const visibleBrowsers = () => {
+    const children = win.contentView.children;
+    return children.slice(children.indexOf(applicationView) + 1).filter(view => isBrowserWebContents(view.webContents));
+  };
   const boundsMatch = async () => {
     const r = await read(`(()=>{const r=document.getElementById('browserViewport')?.getBoundingClientRect();return r&&{x:r.x,y:r.y,width:r.width,height:r.height}})()`), v = native();
     if (!r || !v) return false; const b = v.getBounds(), z = win.webContents.getZoomFactor();
@@ -95,7 +147,7 @@ async function main() {
     await sleep(180);
     // Keep actual renderer and native-page captures separate; never composite them.
     fs.writeFileSync(path.join(OUT, name + '.png'), (await win.capturePage()).toPNG()); shots.push(name + '.png');
-    const child = win.contentView.children.find(v => v.webContents);
+    const child = visibleBrowsers()[0];
     if (child) { fs.writeFileSync(path.join(OUT, name + '-native-page.png'), (await child.webContents.capturePage()).toPNG()); shots.push(name + '-native-page.png'); }
   };
   await read('test.browser.open()'); await until(() => browser.getWebContents(), 'native creation');
@@ -157,7 +209,7 @@ async function main() {
     win.webContents.sendInputEvent({ type: 'mouseUp', x: point.x, y: point.y + (i % 2 ? -35 : 35), button: 'left', clickCount: 1 });
     await until(boundsMatch, 'repeated drag');
   }
-  check('repeated actual drags keep one correctly bounded native view', win.contentView.children.length === 1);
+  check('repeated actual drags keep one correctly bounded native view', visibleBrowsers().length === 1);
   await read("document.querySelector('.workbench-splitter').focus()");
   const keyboardBefore = native().getBounds().height;
   win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Down' }); win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Down' });
@@ -177,17 +229,18 @@ async function main() {
   browser.command('reload'); await until(() => !browser.getState().loading, 'reload'); check('back forward and reload retain same native page', browser.getWebContents().id === identity);
   check('preview session is not GUI default session', wc.session !== session.defaultSession);
   for (let i = 0; i < 20; i++) { await read("document.getElementById('browserSplit').click()"); await read('test.browser.openSplit()'); }
-  await until(boundsMatch, 'twenty transitions'); check('twenty layout switches retain exactly one native view', win.contentView.children.length === 1 && browser.getWebContents().id === identity);
-  await read('void test.specs()'); await until(() => !browser.getWebContents(), 'Specs transition closes classic Browser');
-  check('Specs workbench remains functional and native Browser removed', await read("!!document.querySelector('#workbenchSpecsPane')"));
+  await until(boundsMatch, 'twenty transitions'); check('twenty layout switches retain exactly one native view', visibleBrowsers().length === 1 && browser.getWebContents().id === identity);
+  await read('void test.specs()');
+  await until(() => !native() && read("!!document.querySelector('#workbenchSpecsPane')"), 'Specs replaces the visible Browser surface');
+  check('Specs opens while the inactive Browser keeps its native page', browser.getWebContents()?.id === identity);
   for (let i = 0; i < 20; i++) {
     await read('test.browser.openSplit()'); await until(()=>browser.getWebContents(),'reopen creates a view');
     await browser.navigate(page); await until(boundsMatch, 'reopen cycle');
-    check(`native reopen cycle ${i + 1} has one view`, win.contentView.children.length === 1);
+    check(`native reopen cycle ${i + 1} has one view`, visibleBrowsers().length === 1);
     await read("document.getElementById('browserClose').click()");
-    await until(() => browser.getWebContents() === null && win.contentView.children.length === 0, 'native close cycle');
+    await until(() => browser.getWebContents() === null && visibleBrowsers().length === 0, 'native close cycle');
   }
-  check('twenty real reopen and close cycles leave no native view', win.contentView.children.length === 0);
+  check('twenty real reopen and close cycles leave no native view', visibleBrowsers().length === 0);
   await until(() => webContents.getAllWebContents().every(wc => !isBrowserWebContents(wc)), 'closed native webContents released');
   check('twenty native close cycles leave no hidden browser webContents', true);
   const env = runtimeHost.environment(), connection = { url: env.PI_GUI_RUNTIME_BROWSER_URL, token: env.PI_GUI_RUNTIME_BROWSER_TOKEN };
@@ -196,11 +249,14 @@ async function main() {
   for (const id of ['A', 'B', 'A']) {
     await post(connection, '/action', { action: 'focus', scope: scope(id) }, 'X-Pi-Runtime-Browser-Token');
     await read(`test.setGitConversationScope('${id}');test.runtime.focus('${id}');test.runtime.openBrowserSplit()`);
-    const record = [...runtimeHost.records.values()].find(r => r.scope.conversationId === id); record.tabs.getTab().controller.navigate(page + '/' + id);
-    await until(() => win.contentView.children.some(v => v.webContents === record.tabs.getTab()?.controller.getWebContents()), 'runtime native ' + id);
+    const record = [...runtimeHost.records.values()].find(r => r.scope.conversationId === id);
+    await until(() => record.tabs.getTab(), 'runtime tab ' + id);
+    record.tabs.getTab().controller.navigate(page + '/' + id);
+    await until(() => visibleBrowsers().some(v => v.webContents === record.tabs.getTab()?.controller.getWebContents()), 'runtime native ' + id);
     await until(() => !record.tabs.getTab().controller.getState().loading, 'runtime page loaded ' + id);
     check(`focused ${id} displays its real temporary Worktree page`, await record.tabs.getTab()?.controller.getWebContents().executeJavaScript(`document.body.textContent.includes('Temporary worktree ${id}')`));
-    check(`focused ${id} has only its own native view`, win.contentView.children.length === 1 && [...runtimeHost.records.values()].filter(r => r.scope.conversationId !== id).every(r => !win.contentView.children.some(v => v.webContents === r.tabs.getTab()?.controller.getWebContents())));
+    check(`focused ${id} has only its own native view`, visibleBrowsers().length === 1 &&
+      visibleBrowsers()[0].webContents === record.tabs.getTab()?.controller.getWebContents());
     check(`focused ${id} Changes is scoped`, await read(`document.querySelector('.chg-path').textContent.startsWith('${id}-')`));
     await shot('07-focused-' + id);
   }
@@ -210,7 +266,8 @@ async function main() {
   check('session close destroys its native page', records[0].tabs.getTab()?.controller.getWebContents() == null);
   await until(() => closingPage.isDestroyed(), 'session native page destroyed');
   check('disposed session has no live hidden webContents', true);
-  await read('test.pane.close()'); check('closing workbench leaves no attached native views', win.contentView.children.length === 0);
+  await read('test.pane.close()'); await until(() => visibleBrowsers().length === 0, 'workbench detach');
+  check('closing workbench leaves no displayed native views', visibleBrowsers().length === 0);
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify({ checks, failed: 0, rows, shots, electron: process.versions.electron,
     sandboxQualification: process.env.T2B_TEST_NO_SANDBOX === '1' ? 'not verified: isolated fixture uses --no-sandbox' : 'normal startup',
     fixture: 'production modules/CSS/preload/native controllers; temporary Git fixture, HTTP status adapter, two real runtime Browser scopes; no real Pi or model' }, null, 2));

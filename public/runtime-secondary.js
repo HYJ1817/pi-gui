@@ -3,7 +3,9 @@ import { runtimeSessionAction } from './api.js';
 import { createBrowserSurface } from './browser-pane.js';
 import { createPaneHeader } from './right-pane.js';
 import { openProcessPanel } from './process-panel.js';
-import { openSecondarySurface, activateSecondarySurface, closeSecondarySurface, borrowSecondarySurface, syncSecondaryScope, refreshSecondaryTools } from './ui/secondary-surface.js';
+import { openSecondarySurface, activateSecondarySurface, closeSecondarySurface, borrowSecondarySurface, syncSecondaryScope, refreshSecondaryTools, secondaryTabs } from './ui/secondary-surface.js';
+import { workspaceView } from './ui/workspace-surface.js';
+import { toast } from './ui/toast.js';
 import { openSplitWorkbench } from './ui/split-workbench.js';
 
 const same = (a, b) => Boolean(a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]));
@@ -30,68 +32,127 @@ export function createRuntimeSecondary({ pane }) {
       refresh: () => pane.refresh?.(),
     } });
   }
-  function showMessage(host, text, action) {
+  function showMessage(host, text, action, actionLabel = '打开浏览器') {
     host.replaceChildren(createPaneHeader({ title: '浏览器' }).el);
     const note = document.createElement('p'); note.className = 'process-message'; note.setAttribute('role', 'status'); note.textContent = text; host.append(note);
     if (action) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.textContent = '打开浏览器'; button.onclick = action; host.append(button);
+      const button = document.createElement('button'); button.type = 'button'; button.className = 'btn'; button.textContent = actionLabel; button.onclick = action; host.append(button);
     }
   }
-  async function bindBrowser(host, instance, create) {
+  async function bindBrowser(host, instance, create, url) {
     const captured = owner ? { ...owner } : null, token = ++serial, api = desktop();
     const valid = () => instance.isCurrent() && token === serial && captured && current(captured);
     if (!captured) { showMessage(host, '会话已关闭；恢复会话后可以使用浏览器。'); return; }
     if (!api) { showMessage(host, '浏览器仅在桌面版可用。'); return; }
     const scope = scopeOf(captured);
+    const matches = frame => valid() && same(scope, { ...frame.scope, sessionId: captured.sessionId });
+    let focusCommitted = false, waitingForFocus = false;
+    const retry = () => {
+      offFocus();
+      if (valid()) void bindBrowser(host, instance, create, url);
+    };
+    const offFocus = api.onFocus?.(frame => {
+      if (!matches(frame)) return;
+      focusCommitted = true;
+      if (waitingForFocus) retry();
+    }) || (() => {});
+    instance.onDispose(offFocus);
     showMessage(host, '正在读取浏览器…');
     let status;
     try { status = await api.status(scope); } catch { status = { ok: false }; }
     if (!valid()) return;
-    if (!status?.ok) { showMessage(host, '此会话的浏览器当前不可用。'); return; }
-    if (!create && !status.opened) { showMessage(host, '此会话尚未打开浏览器。', () => { if (valid()) void bindBrowser(host, instance, true); }); return; }
-    const matches = frame => valid() && same(scope, { ...frame.scope, sessionId: captured.sessionId });
+    if (!status?.ok) {
+      if (focusCommitted) return retry();
+      waitingForFocus = true;
+      showMessage(host, '此会话的浏览器当前不可用。', retry, '重试');
+      return;
+    }
+    offFocus();
+    if (!create && !status.opened && !api.onTabs) { showMessage(host, '此会话尚未打开浏览器。', () => { if (valid()) void bindBrowser(host, instance, true); }); return; }
     const guard = fn => (...args) => valid() ? fn(...args) : Promise.resolve({ ok: false, code: 'stale_runtime' });
     const bridge = {
-      open: guard(() => api.open(scope)), navigate: guard(url => api.navigate(scope, url)),
-      back: guard(() => api.command(scope, 'back')), forward: guard(() => api.command(scope, 'forward')),
-      reload: guard(() => api.command(scope, 'reload')), stop: guard(() => api.command(scope, 'stop')),
+      open: guard(() => api.open(scope)), navigate: guard(async (address, tabId) => {
+        if (!tabId && api.onTabs) {
+          const result = await api.createTab(scope);
+          if (!result?.ok || !valid()) return { ok: false };
+          tabId = result.tabId;
+        }
+        return api.navigate(scope, address, tabId);
+      }),
+      back: guard(tabId => api.command(scope, 'back', tabId)), forward: guard(tabId => api.command(scope, 'forward', tabId)),
+      reload: guard(tabId => api.command(scope, 'reload', tabId)), stop: guard(tabId => api.command(scope, 'stop', tabId)),
       setBounds: guard(rect => api.bounds(scope, rect)), setOccluded: guard(flag => api.occluded(scope, flag)),
       setAgentControl: guard(value => api.enable(scope, value)),
-      returnAgentControl: api.control ? guard(() => api.control(scope, undefined, 'idle')) : null,
-      takeAgentControl: api.control ? guard(() => api.control(scope, undefined, 'user')) : null, agentStatus: guard(() => api.status(scope)),
+      returnAgentControl: api.control ? guard(tabId => api.control(scope, tabId, 'idle')) : null,
+      takeAgentControl: api.control ? guard(tabId => api.control(scope, tabId, 'user')) : null, agentStatus: guard(() => api.status(scope)),
       onState: cb => {
         const off = api.onState(frame => { if (matches(frame)) cb(frame.state); });
         queueMicrotask(() => { if (valid() && status.browserState) cb(status.browserState); }); return off;
       },
       onAgentState: cb => api.onAgentState(frame => { if (matches(frame)) cb(frame.state); }),
-      onNotice: () => () => {}, openExternal: () => Promise.resolve({ ok: false }),
+      onFocus: cb => api.onFocus?.(frame => { if (matches(frame)) cb(); }) || (() => {}),
+      onNotice: cb => api.onNotice?.(frame => { if (matches(frame)) cb(frame.state); }) || (() => {}),
+      openExternal: guard(tabId => api.openExternal(scope, tabId)),
     };
+    if (api.onTabs) Object.assign(bridge, {
+      createTab: guard(profileId => api.createTab(scope, { profileId })),
+      selectTab: guard(tabId => api.selectTab(scope, tabId)),
+      closeTab: guard(tabId => api.closeTab(scope, tabId)),
+      onTabs: cb => {
+        let received = false;
+        const off = api.onTabs(frame => {
+          if (matches(frame)) { received = true; cb(frame.state); }
+        });
+        queueMicrotask(() => { if (valid() && !received) cb(status); });
+        return off;
+      },
+      onProfiles: cb => {
+        let received = false;
+        const off = api.onProfiles(data => { if (valid()) { received = true; cb(data); } });
+        void api.profile({ action: 'list' }).then(result => { if (valid() && !received && result?.ok) cb(result.value); }).catch(() => {});
+        return off;
+      },
+    });
     host.replaceChildren();
     const surface = createBrowserSurface({ pane, bridge, target: host, instance, surfaceName: 'runtime-browser', onAgentState: () => {},
-      onRequestSplit: () => placeBrowser(pane.surface() !== 'browser-changes-split'), onRequestClose: () => instance.close() });
-    surface.ui.external.hidden = true;
+      onRequestSplit: () => placeBrowser(pane.surface() !== 'browser-changes-split'), onRequestClose: () => api.onTabs ? pane.close() : instance.close() });
+    surface.ui.external.hidden = !api.openExternal;
     browser = surface;
     instance.onDispose(() => {
       // Captured scope, not currently focused scope. Guarded UI callbacks have
       // already become invalid; cleanup must still detach this old native view.
       void api.occluded(scope, true);
       surface.close();
-      if (instance.disposeReason === 'close') void api.command(scope, 'close');
+      if (!api.onTabs && instance.disposeReason === 'close') void api.command(scope, 'close');
       if (browser === surface) browser = null;
     });
-    if (create) await surface.open();
+    if (url) {
+      surface.openFromAgent();
+      await openLinkInTab(scope, url, valid);
+    } else if (create && (!api.onTabs || !status.opened)) await surface.open();
     else surface.openFromAgent();
   }
-  function openBrowser(create = true, split = false) {
+  async function openLinkInTab(scope, url, valid) {
+    try {
+      const created = await desktop().createTab(scope);
+      if (!valid()) return;
+      if (!created?.ok || !(await desktop().navigate(scope, url, created.tabId))?.ok) throw Error();
+    } catch { if (valid()) toast('无法在工作台打开链接', 'warn'); }
+  }
+  function openBrowser(create = true, split = false, url = null) {
     if (browserPanel?.isCurrent()) {
       activateSecondarySurface('runtime-browser');
       if (split) placeBrowser(true);
+      if (url && owner) {
+        const captured = owner, instance = browserPanel;
+        void openLinkInTab(scopeOf(captured), url, () => instance.isCurrent() && current(captured));
+      }
       return browserPanel;
     }
     browserPanel = openSecondarySurface('runtime-browser', (host, instance) => {
       host.classList.add('browser-surface');
       instance.onDispose(() => { if (browserPanel === instance) { browserPanel = null; serial++; } });
-      void bindBrowser(host, instance, create);
+      void bindBrowser(host, instance, create, url);
     }, { label: '浏览器' });
     if (split) placeBrowser(true);
     return browserPanel;
@@ -107,22 +168,55 @@ export function createRuntimeSecondary({ pane }) {
       logs: (generation, processId, revision, cursor) => call({ action: 'logs', generation, id: processId, revision, cursor }),
     }, isOwnerCurrent: () => current(captured) });
   }
+  function syncBrowserScope() {
+    syncSecondaryScope();
+    refreshSecondaryTools();
+    if (desktop()?.onTabs && owner && pane.isOpen() &&
+      secondaryTabs().some(tab => tab.active && ['browser', 'runtime-browser'].includes(tab.view))) openBrowser(false);
+  }
   const unsubscribe = onRuntimeChange(() => {
     if (!id) return;
     const next = store.get(id)?.owner || null;
     if (same(owner, next) || !owner && !next) return;
-    serial++; owner = next ? { ...next } : null; syncSecondaryScope(); refreshSecondaryTools();
+    serial++; owner = next ? { ...next } : null; syncBrowserScope();
   });
-  const offOpen = desktop()?.onOpen?.(frame => {
-    if (!owner || !same(scopeOf(owner), { ...frame.scope, sessionId: owner.sessionId }) || browserPanel?.isCurrent()) return;
-    if (pane.isOpen() && ['runtime-browser', 'browser-changes-split'].includes(pane.surface())) openBrowser(false);
+  const offOpen = desktop()?.onOpen?.(async frame => {
+    const captured = owner;
+    if (!captured || !same(scopeOf(captured), { ...frame.scope, sessionId: captured.sessionId }) || browserPanel?.isCurrent()) return;
+    try {
+      const settings = await desktop().preferences();
+      if (settings?.autoShowAgent && current(captured) && workspaceView() === 'runtime' && !browserPanel?.isCurrent()) openBrowser(false);
+    } catch { /* Background browsing keeps running. */ }
   });
+  async function onLink(event) {
+    const api = desktop(), captured = owner;
+    if (!api?.preferences || !captured || workspaceView() !== 'runtime' || event.defaultPrevented ||
+      event.button !== 0 || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+    const link = event.target?.closest?.('.rtc-markdown a[target="_blank"]');
+    if (!link || !['http:', 'https:'].includes(link.protocol)) return;
+    event.preventDefault();
+    const url = link.href;
+    try {
+      const settings = await api.preferences();
+      if (settings?.linkTarget === 'workbench' && current(captured) && workspaceView() === 'runtime') {
+        openBrowser(false, false, url);
+        return;
+      }
+    } catch { /* Use the existing external-link path. */ }
+    try {
+      if (!(await window.piGuiDesktop.openWebUrl(url))?.ok) throw Error();
+    } catch { toast('无法在系统浏览器打开链接', 'warn'); }
+  }
+  document.addEventListener('click', onLink);
   return {
-    focus(next) { id = next; owner = store.get(id)?.owner ? { ...store.get(id).owner } : null; syncSecondaryScope(); refreshSecondaryTools(); },
+    focus(next) {
+      id = next; owner = store.get(id)?.owner ? { ...store.get(id).owner } : null;
+      syncBrowserScope();
+    },
     openBrowser: () => openBrowser(true, false), openBrowserSplit: () => { openBrowser(true, true); }, openProcesses,
     leave() {
       id = null; owner = null; serial++;
     },
-    dispose() { alive = false; serial++; browserPanel?.close(); unsubscribe(); offOpen?.(); },
+    dispose() { alive = false; serial++; browserPanel?.close(); unsubscribe(); offOpen?.(); document.removeEventListener('click', onLink); },
   };
 }

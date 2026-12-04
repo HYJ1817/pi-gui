@@ -120,6 +120,7 @@ import { createSubagentTasks } from './subagent-tasks.js';
 import { openSubagentConversation, observeSubagentConversation } from './subagent-conversation.js';
 import { nativeSubagentStore } from './subagent-model.js';
 import { createRuntimeSecondary } from './runtime-secondary.js';
+import { openBrowserSettings } from './browser-settings.js';
 import { setGitConversationScope, gitConversationScope } from './api.js';
 import { setRuntimeFocusHandler } from './runtime-nav.js';
 import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction } from './runtime-resources.js';
@@ -1545,6 +1546,12 @@ $('navSkills').onclick = () => {
       return restartSelectedRuntime({ id, owner: { ...owner } });
     } : undefined,
   });
+};
+$('navBrowser').onclick = () => {
+  const record = runtimeStore.get(scopedRuntimeConversation());
+  const { repoId, ...session } = record?.owner || {};
+  const project = record?.item?.workspace?.projectId || registeredProject(S.cwd)?.worktreeProjectId;
+  openBrowserSettings({ present: presentSettingsDetail('navBrowser'), project, session: record?.owner ? session : null });
 };
 /* 信息页独占更新区块；支持入口只导航到统一的日志与诊断，不复制其状态。 */
 $('navInfo').onclick = () => openAboutSettings({

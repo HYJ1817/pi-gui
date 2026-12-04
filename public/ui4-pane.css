@@ -427,6 +427,89 @@
 .workbench-pane > .secondary-surface{flex:1 1 0;min-height:0;width:100%}
 .workbench-pane-browser > .rp-surface-browser{flex:1 1 0;min-height:0;width:100%}
 .workbench-pane-browser .rp-toolbar{gap:3px;padding-inline:8px}
+
+.runtime-browser-workbench .ui4-browser-title { display: none; }
+.runtime-browser-workbench .rp-toolbar {
+  background: transparent;
+  border: 0;
+  min-width: 0;
+  -webkit-app-region: no-drag;
+}
+.runtime-browser-workbench .browser-agent-bar {
+  border-color: var(--ds-border-default);
+  flex-wrap: wrap;
+}
+.runtime-browser-workbench .browser-agent-status {
+  flex: 1 1 max-content;
+  font-size: var(--text-xs);
+  color: var(--ds-text-secondary);
+}
+.runtime-browser-profile {
+  max-width: min(100%, 12rem);
+  height: 28px;
+  margin-inline-start: auto;
+  text-overflow: ellipsis;
+}
+.runtime-browser-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px 0;
+  min-width: 0;
+}
+.runtime-browser-tablist {
+  display: flex;
+  gap: 4px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--ds-border-strong) transparent;
+  padding: 3px;
+}
+.runtime-browser-tab {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 84px;
+  max-width: min(176px, 48cqi);
+  flex: 0 0 auto;
+  padding-inline: 2px 3px;
+  border-radius: var(--ds-radius-8);
+}
+.runtime-browser-tab.is-active { background: var(--ds-bg-active); }
+.runtime-browser-tab:hover:not(.is-active) { background: var(--ds-bg-hover); }
+.runtime-browser-tab-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+  height: 30px;
+  padding: 0 5px;
+  border: 0;
+  border-radius: var(--ds-radius-8);
+  background: transparent;
+  color: var(--ds-text-secondary);
+  font: inherit;
+  font-size: var(--text-sm);
+  cursor: pointer;
+}
+.runtime-browser-tab.is-active .runtime-browser-tab-label {
+  color: var(--ds-text-primary);
+  font-weight: var(--font-weight-medium);
+}
+.runtime-browser-tab-label:focus-visible {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: -2px;
+}
+.runtime-browser-tab-title { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.runtime-browser-favicon,
+.runtime-browser-favicon > img,
+.runtime-browser-favicon > svg { display: block; width: 14px; height: 14px; flex: none; }
+.runtime-browser-tab .icon-btn { width: 24px; height: 24px; flex: 0 0 24px; }
+.runtime-browser-tab .icon-btn svg { width: 12px; height: 12px; }
+.runtime-browser-add { flex: none; }
+.runtime-browser-tab.is-loading .runtime-browser-favicon { opacity: .55; }
 .workbench-pane-browser .ui4-browser-title{display:none}
 .workbench-pane-browser .rp-address{min-width:0}
 .workbench-pane-browser .browser-agent-bar{flex-wrap:wrap;min-height:0}
