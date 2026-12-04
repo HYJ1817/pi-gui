@@ -3,15 +3,18 @@
 const { randomUUID } = require('node:crypto');
 const { safeUrl } = require('./browser-agent-policy.cjs');
 
-function createRuntimeBrowserTabs({ createController, createAgent, acquireProfile, visible, onState = () => {}, authorize, listProfiles }) {
+function createRuntimeBrowserTabs({ createController, createAgent, acquireProfile, visible, onState = () => {},
+  onDrained = () => {}, authorize, listProfiles }) {
   const tabs = new Map();
-  const closing = new Set();
+  const closing = new Map();
+  const creating = new Set();
   let active = null;
   let enabled = false;
   let disposed = false;
   let epoch = 0;
   let geometry = null;
   let occluded = true;
+  let selection = new AbortController();
 
   const maybeTab = id => tabs.get(id ?? active);
   const error = code => ({ ok: false, code });
@@ -26,13 +29,15 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       documentGeneration: controller.getDocumentGeneration?.() ?? 0,
     })),
   });
-  function status() {
-    const current = maybeTab()?.agent?.status();
-    return { ...current, available: !disposed && current?.available !== false, enabled,
+  const canRead = tab => enabled && !disposed && tab && tab.control !== 'user';
+  function status(tab = maybeTab()) {
+    const current = tab?.agent.status();
+    return { available: !disposed && current?.available !== false, enabled,
       open: Boolean(active), generation: current?.generation ?? 0,
-      loading: [...tabs.values()].some(tab => tab.controller.getState().loading === true),
-      busy: [...tabs.values()].some(tab => tab.agent.status().busy === true),
-      activeTabId: active, control: maybeTab()?.control ?? 'idle', runtime: true };
+      loading: [...tabs.values()].some(tab => canRead(tab) && tab.controller.getState().loading === true),
+      busy: [...tabs.values()].some(tab => canRead(tab) && tab.agent.status().busy === true),
+      activeTabId: active, control: tab?.control ?? 'idle', runtime: true,
+      ...(canRead(tab) && {urlOrigin: current.urlOrigin, dialog: current.dialog, attached: current.attached}) };
   }
   const emit = () => onState(viewState(), snapshot());
   function fence(tab) {
@@ -51,6 +56,10 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     const tab = tabs.get(id);
     if (!tab) return error('tab_not_found');
     const previous = maybeTab();
+    if (previous !== tab) {
+      selection.abort();
+      selection = new AbortController();
+    }
     active = id;
     if (previous && previous !== tab) place(previous);
     place(tab);
@@ -66,12 +75,26 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     tab.revision++;
     if (control !== 'agent') tab.controller.cancelAgentNavigation?.();
     fence(tab);
+    tab.controller.setAgentControlled?.(enabled && control === 'agent');
     tab.agent.setEnabled(enabled && control === 'agent');
     emit();
     return { ok: true, tabId: tab.id, control };
   }
 
-  async function create({ profileId, activate = true, signal, agent = false, reusePartition } = {}) {
+  function drained() {
+    if (disposed && !tabs.size && !closing.size && !creating.size) onDrained();
+  }
+
+  function create(options) {
+    if (disposed) return Promise.resolve(error('cancelled'));
+    const work = acquireAndInstall(options);
+    creating.add(work);
+    const finished = () => { creating.delete(work); drained(); };
+    void work.then(finished, finished);
+    return work;
+  }
+
+  async function acquireAndInstall({ profileId, activate = true, signal, agent = false, reusePartition } = {}) {
     const captured = epoch;
     let lease;
     try { lease = await acquireProfile(profileId, { reusePartition }); }
@@ -81,6 +104,29 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       return error('cancelled');
     }
     return install(lease, { activate });
+  }
+
+  async function authorizeTab(tab, action, details, operationSignal) {
+    if (!authorize || !canRead(tab) || tab.control !== 'agent' || !isActive(tab)) return null;
+    const wc = tab.controller.getWebContents();
+    if (!wc) return null;
+    const document = tab.controller.getDocumentGeneration?.();
+    const navigation = new AbortController();
+    const signals = [selection.signal, tab.lifetime.signal, navigation.signal];
+    if (operationSignal) signals.push(operationSignal);
+    const signal = AbortSignal.any(signals);
+    const current = () => !signal.aborted && canRead(tab) && tab.control === 'agent'
+      && tabs.get(tab.id) === tab && isActive(tab) && wc === tab.controller.getWebContents()
+      && !wc.isDestroyed?.() && document === tab.controller.getDocumentGeneration?.();
+    if (!current()) return null;
+    const unsubscribe = tab.controller.subscribeLifecycle?.(({ type }) => {
+      if (['document','closed','unavailable','destroyed'].includes(type)) navigation.abort();
+    });
+    try {
+      const grant = await authorize(tab.id, action, details, signal);
+      if (!current() || !grant) return null;
+      return { ...grant, current: () => current() && grant.current?.() !== false };
+    } finally { unsubscribe?.(); }
   }
 
   function install(lease, { activate, popup = null, control = 'idle' }) {
@@ -104,11 +150,17 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
         },
       });
       tab.agent = createAgent({ browser: tab.controller, onState: () => { if (tabs.has(id)) emit(); },
-        authorize: (action, details, signal) => authorize?.(id, action, details, signal) });
+        authorize: (action, details, signal) => authorizeTab(tab, action, details, signal) });
       tab.unsubscribe = tab.controller.subscribeLifecycle?.(({ type }) => {
         if (type === 'manual') setControl(id, 'user');
         if (type === 'unavailable') emit();
-        if (type === 'destroyed') close(id);
+        if (type === 'destroyed') {
+          if (closing.has(id)) finishClose(tab);
+          else if (tabs.has(id) && !tab.needsRecovery) {
+            beginClose(tab);
+            finishClose(tab);
+          }
+        }
       });
       tabs.set(id, tab);
       if (!tab.controller.open({ popup }).ok) throw Error('browser_unavailable');
@@ -116,39 +168,50 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       else emit();
       return { ok: true, tabId: id };
     } catch {
-      if (tabs.has(id)) close(id);
+      if (tabs.has(id)) void close(id);
       else {
         tab.unsubscribe?.();
         tab.agent?.dispose();
-        tab.controller?.destroy();
         lease.release();
       }
       return error('browser_unavailable');
     }
   }
 
-  function close(id) {
-    const tab = maybeTab(id);
-    if (!tab) return error('tab_not_found');
+  function beginClose(tab) {
+    closing.set(tab.id, tab);
     tabs.delete(tab.id);
-    tab.unsubscribe?.();
     tab.lifetime.abort();
     tab.agent.dispose();
-    let closed;
-    try { closed = tab.controller.destroy(); }
-    catch (error) { tab.lease.release(); throw error; }
-    if (closed?.then) {
-      const release = Promise.resolve(closed).then(() => tab.lease.release());
-      closing.add(release);
-      void release.then(() => closing.delete(release), () => closing.delete(release));
-    } else tab.lease.release();
     if (isActive(tab)) {
+      selection.abort();
+      selection = new AbortController();
       active = null;
       const next = [...tabs.keys()].at(-1);
       if (next) select(next);
     }
     emit();
+  }
+
+  function finishClose(tab) {
+    if (closing.delete(tab.id)) {
+      tab.unsubscribe?.();
+      tab.lease.release();
+      drained();
+    }
     return { ok: true, tabId: tab.id };
+  }
+
+  function close(id) {
+    const tab = closing.get(id) ?? maybeTab(id);
+    if (!tab) return Promise.resolve(error('tab_not_found'));
+    if (tab.closeAttempt) return tab.closeAttempt;
+    if (!closing.has(tab.id)) beginClose(tab);
+    tab.closeAttempt = Promise.resolve().then(() => tab.controller.destroy()).then(
+      () => finishClose(tab),
+      () => closing.has(tab.id) ? error('browser_close_unconfirmed') : finishClose(tab),
+    ).finally(() => { tab.closeAttempt = null; });
+    return tab.closeAttempt;
   }
 
   function invalidate() {
@@ -185,15 +248,17 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       const selected = maybeTab(resolvedTab?.tabId ?? tabId);
       if (tabId && !selected) return error('tab_not_found');
       const projection = snapshot();
-      projection.tabs = projection.tabs.map(tab => !enabled || tab.control === 'user'
-        ? { id:tab.id, profileId:tab.profileId, control:tab.control, open:tab.open, loading:tab.loading }
+      projection.tabs = projection.tabs.map(tab => !canRead(tabs.get(tab.id))
+        ? { id:tab.id, control:tab.control, open:tab.open }
         : { ...tab, url:safeUrl(tab.url), error:tab.error?.kind ?? null });
       const targetState = selected ? projection.tabs.find(tab => tab.id === selected.id) : null;
-      return { ok: true, ...status(), ...projection,
+      return { ok: true, ...status(selected), ...projection,
         ...(enabled ? {profiles: listProfiles?.() ?? null} : {}),
         ...(selected ? {tabId:selected.id, page:targetState} : {}) };
     }
     if (!enabled) return error('agent_control_disabled');
+    const requested = tabId ?? resolvedTab?.tabId;
+    if (action === 'close_tab' && closing.has(requested)) return close(requested);
     let tab = resolvedTab ? tabs.get(resolvedTab.tabId) : maybeTab(tabId);
     if (action === 'create_tab') {
       return create({ profileId, activate, signal, agent: true });
@@ -208,11 +273,17 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     if (profileId && profileId !== tab.lease.id) return error('profile_mismatch');
     if (action === 'switch_tab') return select(tab.id);
     if (action === 'close_tab') return close(tab.id);
-    if ((action === 'open' || action === 'navigate') && tab.controller.getState().error?.kind === 'crashed') {
-      tab.controller.destroy();
+    if ((action === 'open' || action === 'navigate') && (tab.needsRecovery || tab.controller.getState().error?.kind === 'crashed')) {
+      tab.needsRecovery = true;
+      tab.recovery ??= Promise.resolve().then(() => tab.controller.destroy()).then(() => true, () => false);
+      const recovered = await tab.recovery;
+      tab.recovery = null;
+      if (!recovered) return error('browser_close_unconfirmed');
+      if (signal?.aborted || !canRead(tab) || tabs.get(tab.id) !== tab) return error('cancelled');
       if (!tab.controller.open().ok) return error('browser_unavailable');
+      tab.needsRecovery = false;
       place(tab);
-      tab.agent.setEnabled(true);
+      if (tab.control === 'agent') tab.agent.setEnabled(true);
     }
     const witness = tab.controller.getDocumentGeneration?.();
     setControl(tab.id, 'agent');
@@ -222,6 +293,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     try {
       const result = await tab.agent.execute({ ...request, action: action === 'navigate' ? 'open' : action, args },
         { signal: tabSignal, documentGeneration: witness });
+      if (tabSignal.aborted || !canRead(tab) || tabs.get(tab.id) !== tab) return error('cancelled');
       return { ...result, tabId: tab.id };
     } finally {
       if (tab.activity === activity) tab.activity = null;
@@ -239,8 +311,9 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       disposed = true;
       setEnabled(false);
       invalidate();
-      for (const id of tabs.keys()) close(id);
-      await Promise.all(closing);
+      const results = await Promise.all([...tabs.keys(), ...closing.keys()].map(close));
+      await Promise.allSettled(creating);
+      if (results.some(result => !result.ok) && closing.size) throw Error('browser_cleanup_failed');
     },
   };
 }

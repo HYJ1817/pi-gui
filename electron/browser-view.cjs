@@ -38,12 +38,29 @@
 
 'use strict';
 
-const { WebContentsView, session, shell } = require('electron');
+const { View, WebContentsView, session, shell } = require('electron');
 const { normalizeAddressInput, isAllowedBrowserUrl, isRuntimeBrowserUrl, clampBounds, PARTITION } = require('./browser-policy.cjs');
 const { allowedAgentUrl } = require('./browser-agent-policy.cjs');
 const scopedSessions = new WeakSet();
 const configuredSessions = new WeakSet();
 const downloadPolicies = new WeakMap();
+const browserRoots = new WeakSet();
+
+function prepareBrowserRoot(window) {
+  if (browserRoots.has(window) || !window.setContentView) return;
+  const application = window.contentView;
+  const root = new View();
+  window.setContentView(root);
+  root.addChildView(application);
+  const resize = () => {
+    const {width, height} = window.getContentBounds();
+    application.setBounds({x:0, y:0, width, height});
+  };
+  resize();
+  window.on('resize', resize);
+  window.once('closed', () => window.removeListener('resize', resize));
+  browserRoots.add(window);
+}
 
 /** 这个 webContents 是不是内置浏览器的。
  *
@@ -99,14 +116,17 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     : agent ? allowedAgentUrl(url, origin) : isAllowedBrowserUrl(url, { origin });
   let documentGeneration = 0;
   let view = null; // WebContentsView | null
+  let closingView = null;
   let generation = 0;
   let ready = Promise.resolve();
   let agentControlled = false;
+  let agentInputDepth = 0;
   const lifecycle = new Set();
   const notify = (type) => { if (['document', 'closed', 'unavailable', 'manual'].includes(type)) documentGeneration++; for (const fn of lifecycle) { try { fn({ type, generation }); } catch {} } };
   let occluded = false; // 有 modal / palette 盖在上面时挂起
   let lastRect = null; // CSS coordinates from the current visible viewport binding.
   let attached = false;
+  let parked = false;
   let sessionReady = false;
   let pendingDownload = null;
   let state = { open: false, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null };
@@ -220,6 +240,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       try {
         w.contentView.addChildView(view);
         attached = true;
+        parked = false;
       } catch {
         safeLog('electron.browser_view_state', { operation: 'attach', state: 'already_attached' });
       }
@@ -229,9 +250,16 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
   function detach() {
     const w = win();
     if (!view || !w) return;
+    if (runtime && parked) return;
     try {
       w.contentView.removeChildView(view);
       attached = false;
+      // A parentless native widget cannot acknowledge CDP pointer events on
+      // Windows. Keep background tabs below the opaque application surface.
+      if (runtime) {
+        w.contentView.addChildView(view, 0);
+        parked = true;
+      }
     } catch {
       safeLog('electron.browser_view_state', { operation: 'detach', state: 'already_detached' });
     }
@@ -242,6 +270,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     ensureSession();
     const w = win();
     if (!w && !runtime) return false;
+    if (w) prepareBrowserRoot(w);
 
     try {
       if (popup?.webContents && popup.webContents.session !== session.fromPartition(partition)) throw Error('invalid_popup_partition');
@@ -286,14 +315,21 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     });
     if (runtime) {
       const takeOver = () => {
-        if (agentControlled && attached) {
-          agentControlled = false;
-          notify('manual');
-        }
+        if (!agentControlled || !attached || agentInputDepth > 0) return;
+        const window = win();
+        if (window && typeof window.isEnabled === 'function' && !window.isEnabled()) return;
+        agentControlled = false;
+        notify('manual');
       };
-      // Focus transfer comes from the native view. CDP input dispatch may also
-      // produce key/mouse hooks, so these hooks cannot establish user identity.
-      wc.on('focus', takeOver);
+      // Focus changes also occur during navigation and modal dialog hand-back.
+      // Establish takeover from actual native input. Agent CDP input is guarded
+      // by setAgentInput so its synthetic mouse events cannot revoke control.
+      wc.on('before-mouse-event', (_event, mouse) => {
+        if (['mouseDown','mouseUp','contextMenu','mouseWheel'].includes(mouse.type)) takeOver();
+      });
+      wc.on('before-input-event', (_event, input) => {
+        if (['rawKeyDown','keyDown','char'].includes(input.type)) takeOver();
+      });
     }
     // A new WebContents has no renderer document. Establish a trusted empty
     // document before the agent enables Runtime/Accessibility on its debugger.
@@ -387,7 +423,11 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     });
     wc.on('render-process-gone', () => setError('crashed', '页面进程异常退出'));
     wc.on('render-process-gone', () => notify('unavailable'));
-    wc.on('destroyed', () => notify(runtime ? 'destroyed' : 'unavailable'));
+    wc.once('destroyed', () => {
+      if (!runtime) return notify('unavailable');
+      if (view?.webContents === wc) resetView();
+      notify('destroyed');
+    });
 
     state = {
       open: true,
@@ -430,8 +470,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     });
   }
 
-  /** 关掉并彻底销毁。反复开 / 关不能留下 webContents 或监听器。 */
-  function destroy() {
+  function resetView() {
     pendingDownload?.abort();
     notify('closed');
     agentControlled = false;
@@ -439,6 +478,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     view = null;
     lastRect = null;
     attached = false;
+    parked = false;
     occluded = false;
     state = {
       open: false,
@@ -449,7 +489,6 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       canGoForward: false,
       error: null,
     };
-    let closed;
     if (dying) {
       try {
         const w = win();
@@ -457,35 +496,55 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       } catch {
         /* 窗口已经没了 */
       }
-      try {
-        dying.webContents.removeAllListeners();
-      } catch {
-        /* noop */
-      }
-      try {
-        const wc = dying.webContents;
-        if (runtime && typeof wc.isDestroyed === 'function' && !wc.isDestroyed()) {
-          closed = new Promise((resolve, reject) => {
-            const timer = setTimeout(() => {
-              wc.removeListener('destroyed', done);
-              reject(Error('browser_close_unconfirmed'));
-            }, 3000);
-            const done = () => { clearTimeout(timer); resolve(); };
-            wc.once('destroyed', done);
-            try { wc.close(); }
-            catch {
-              wc.removeListener('destroyed', done);
-              clearTimeout(timer);
-              reject(Error('browser_close_unconfirmed'));
-            }
-          });
-        } else wc.close();
-      } catch {
-        /* 已经销毁 */
-      }
     }
     emit();
-    return closed;
+    return dying;
+  }
+
+  /** Runtime waits for Chromium and retains the same contents for a retry. */
+  function destroy() {
+    if (!runtime) {
+      const wc = resetView()?.webContents;
+      try { wc?.removeAllListeners(); wc?.close(); } catch { /* 已经销毁 */ }
+      return;
+    }
+    if (!closingView && view) {
+      const wc = view.webContents;
+      const resource = { wc, attempt: null };
+      closingView = resource;
+      resetView();
+      if (!wc.isDestroyed?.()) {
+        wc.removeAllListeners();
+        wc.once('destroyed', () => {
+          if (closingView === resource) closingView = null;
+          notify('destroyed');
+        });
+      }
+    }
+    const resource = closingView;
+    if (!resource) return Promise.resolve();
+    const { wc } = resource;
+    if (wc.isDestroyed?.()) {
+      closingView = null;
+      return Promise.resolve();
+    }
+    if (resource.attempt) return resource.attempt;
+    resource.attempt = new Promise((resolve, reject) => {
+      const finish = error => {
+        clearTimeout(timer);
+        wc.removeListener('destroyed', acknowledged);
+        if (error) reject(Error('browser_close_unconfirmed'));
+        else resolve();
+      };
+      const acknowledged = () => finish();
+      const timer = setTimeout(() => finish(!wc.isDestroyed?.()), 3000);
+      wc.once('destroyed', acknowledged);
+      try { wc.close(); }
+      catch { finish(!wc.isDestroyed?.()); }
+    }).then(() => {
+      if (closingView === resource) closingView = null;
+    }).finally(() => { resource.attempt = null; });
+    return resource.attempt;
   }
 
   /** 地址栏回车 / open() 之后带 URL 进来。返回给 renderer 的结果只说明「接不接受」。 */
@@ -619,6 +678,9 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     getDocumentGeneration: () => documentGeneration,
     subscribeLifecycle: (fn) => { lifecycle.add(fn); return () => lifecycle.delete(fn); },
     setAgentControlled: (flag) => { agentControlled = flag === true; },
+    setAgentInput: (active) => {
+      agentInputDepth = Math.max(0, agentInputDepth + (active === false ? -1 : 1));
+    },
     setBounds,
     command,
     /* 下面两个就是 IPC 处理器调的那两个函数，在这里一并交出去，供
@@ -641,6 +703,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     syncBounds: applyBounds,
     destroy,
     open: options => {
+      if (closingView) return { ok: false };
       if (!view) create(options);
       else applyBounds();
       return { ok: Boolean(view) };

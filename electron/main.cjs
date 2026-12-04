@@ -1204,22 +1204,24 @@ if (!app.requestSingleInstanceLock()) {
     runtimeBrowserHost = createRuntimeBrowserHost({ origin: ORIGIN, getWindow: () => win, ipcMain,
       profiles: browserProfiles, access: browserAccess, boundary, strictSender: true,
       async authorize(_scope, _tabId, action, details, signal) {
-        if (!win || win.isDestroyed() || !win.isVisible() || signal?.aborted) return null;
+        const window = win;
+        const current = () => window && window === win && !window.isDestroyed() && window.isVisible() && !signal?.aborted;
+        if (!current()) return null;
         const originLabel = details?.origin || '';
         if (action === 'upload') {
-          const selected = await dialog.showOpenDialog(win, { title: `选择要上传到 ${originLabel} 的文件`, properties: ['openFile'] });
-          return selected.canceled || signal?.aborted ? null : { files: selected.filePaths };
+          const selected = await dialog.showOpenDialog(window, { title: `选择要上传到 ${originLabel} 的文件`, properties: ['openFile'] });
+          return selected.canceled || !current() ? null : { files: selected.filePaths };
         }
         if (action === 'download') {
-          const selected = await dialog.showSaveDialog(win, { title: `允许从 ${originLabel} 下载` });
-          return selected.canceled || signal?.aborted ? null : { file: selected.filePath };
+          const selected = await dialog.showSaveDialog(window, { title: `允许从 ${originLabel} 下载` });
+          return selected.canceled || !current() ? null : { file: selected.filePath };
         }
-        const result = await dialog.showMessageBox(win, {
+        const result = await dialog.showMessageBox(window, {
           type: 'warning', buttons: ['取消', '允许这次操作'], defaultId: 0, cancelId: 0,
           title: 'Agent 浏览器授权', message: action === 'evaluate' ? '允许 Agent 在网页中运行 JavaScript？' : '允许 Agent 提交网页内容？',
           detail: originLabel, noLink: true, signal,
         });
-        return !signal?.aborted && result.response === 1 ? {} : null;
+        return current() && result.response === 1 ? {} : null;
       },
       prepareSession: async partition => {
         const selected = session.fromPartition(partition);

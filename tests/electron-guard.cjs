@@ -428,6 +428,8 @@ async function main() {
    * 这里用结构性断言钉住意图，再由 tests/browser-pane.cjs 在真 Electron 里跑一遍。 */
   const browserSrc = fs.readFileSync(path.join(ROOT, 'electron', 'browser-view.cjs'), 'utf8');
   const browserCode = browserSrc.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
+  const agentCode = fs.readFileSync(path.join(ROOT, 'electron', 'browser-agent.cjs'), 'utf8')
+    .replace(/\/\*[\s\S]*?\*\//g, '').replace(/^[ \t]*\/\/.*$/gm, '');
   const policySrc = fs.readFileSync(path.join(ROOT, 'electron', 'browser-policy.cjs'), 'utf8');
   /* 结构性断言只看代码、不看注释 —— browser-policy.cjs 的注释里**必须**能写
    * 「记得不要加 persist: 前缀」这样的解释，不能因此把它判成违规。 */
@@ -489,6 +491,12 @@ async function main() {
     || '弹窗、网页导航或重定向绕开了各自的导航策略');
   check('32a. 主进程把浏览器 webContents 从通用导航收口里排除', () =>
     /isBrowserWebContents\(wc\)\)\s*return;/.test(mainSrc) || 'hardenWebContents 没跳过内置浏览器');
+  check('32c. 人工接管来自真实输入，导航焦点不能收回 Agent 控制', () =>
+    /wc\.on\('before-mouse-event'/.test(browserCode) && /wc\.on\('before-input-event'/.test(browserCode)
+    && !/wc\.on\('focus',\s*takeOver\)/.test(browserCode) || '焦点变化仍会触发人工接管');
+  check('32d. Agent 的 CDP 鼠标输入不会触发人工接管', () =>
+    /method\.startsWith\('Input\.'\)/.test(agentCode) && /setAgentInput\?\.\(true\)/.test(agentCode)
+    && /setAgentInput\?\.\(false\)/.test(agentCode) || 'CDP Input 没有进入原生输入隔离区间');
 
   /* Electron 的 Session 没有 getPartition 实例方法：凭据窗只能按 Session
    * 实例比较排除。写成 getPartition 时分支恒为 false，凭据窗会落进通用

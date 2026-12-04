@@ -9,18 +9,30 @@ const FILL_SELECT = `function(value) {
   this.dispatchEvent(new Event('change', { bubbles: true }));
   return true;
 }`;
-const CONTEXT_TARGET = `function() {
-  if (!this.isConnected) return 'gone';
-  let element = this.nodeType === 1 ? this : this.parentElement;
-  if (element?.matches('iframe,frame')) return 'sensitive';
-  const target = element?.closest('input,button,select,textarea,a[href],[contenteditable]');
-  if (!target) return 'normal';
+const CONTEXT_TARGET = `function(expected) {
+  if (!this.isConnected) return null;
+  let belongs = !expected;
+  let target = null;
+  let label = null;
+  for (let node = this; node; node = node.assignedSlot || node.parentNode || node.host) {
+    if (node === expected) belongs = true;
+    if (!target && node.matches?.('input,button,select,textarea,a[href],[contenteditable],iframe,frame')) target = node;
+    if (!label && node.matches?.('label')) label = node;
+  }
+  target ||= label?.control;
+  if (!target) return {belongs, risk:'normal', form:null};
   const type = (target.type || '').toLowerCase();
   const hints = (target.autocomplete || '').toLowerCase().split(/ +/);
-  if (['password','file','hidden'].includes(type)
-    || hints.some(hint => hint.includes('password') || hint === 'one-time-code' || hint.startsWith('cc-'))) return 'sensitive';
-  if ((type === 'submit' || type === 'image') && target.form) return 'submit';
-  return 'normal';
+  const sensitive = target.matches('iframe,frame') || ['password','file','hidden'].includes(type)
+    || hints.some(hint => hint.includes('password') || hint === 'one-time-code' || hint.startsWith('cc-'));
+  const form = target.form;
+  const submit = form && (type === 'submit' || type === 'image');
+  // Enter in a text field can activate the form's default submit button.
+  const button = submit ? target : form && Array.from(form.elements)
+    .find(element => element.type === 'submit' && element.form === form);
+  return {belongs, risk:sensitive ? 'sensitive' : submit ? 'submit' : 'normal',
+    form: form ? ['action','method','target','enctype'].map(key =>
+      button?.hasAttribute('form' + key) ? button['form' + key[0].toUpperCase() + key.slice(1)] : form[key]) : null};
 }`;
 
 const NAMED_KEYS = {
@@ -30,27 +42,38 @@ const NAMED_KEYS = {
 };
 const MODIFIERS = { Alt:1, Control:2, Meta:4, Shift:8 };
 
-function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObject, authorize, check, fault, signal, browser, frameId, allowedUrl, recording }) {
+function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, hitTarget, focusedTarget,
+  withObject, authorize, check, checkLifetime = check, fault, signal, browser, frameId, allowedUrl, recording }) {
   function invalid() { throw fault('invalid_arguments'); }
+  function checkApproval(grant) {
+    check();
+    if (grant?.current?.() === false) throw fault('user_confirmation_required');
+  }
   async function approve(action, url = browser.getWebContents().getURL()) {
     const granted = await authorize?.(action, { origin: new URL(url).origin }, signal);
     check();
     if (!granted) throw fault('user_confirmation_required');
+    checkApproval(granted);
     return granted;
   }
-  async function targetRisk(node) {
-    const response = await withObject(node, objectId => frameCdp(node.sessionId, 'Runtime.callFunctionOn', {
-      objectId, functionDeclaration: CONTEXT_TARGET, returnByValue: true,
+  const sameDocument = (a, b) => a.sessionId === b.sessionId && a.frameId === b.frameId;
+  const sameNode = (a, b) => sameDocument(a, b) && a.backendNodeId === b.backendNodeId;
+  async function inspect(node, expected) {
+    if (!node || (expected && !sameDocument(node, expected))) throw fault('element_not_interactable');
+    const read = expectedId => withObject(node, objectId => frameCdp(node.sessionId, 'Runtime.callFunctionOn', {
+      objectId, functionDeclaration: CONTEXT_TARGET,
+      arguments: [expectedId ? {objectId: expectedId} : {value: null}], returnByValue: true,
     }));
-    const risk = response.result?.value;
-    if (risk === 'sensitive') throw fault('element_not_allowed');
-    if (!risk || risk === 'gone') throw fault('element_not_interactable');
-    if (risk === 'submit') await approve('submit');
+    const response = expected && !sameNode(node, expected) ? await withObject(expected, read) : await read();
+    const result = response.result?.value;
+    if (!result?.belongs) throw fault('element_not_interactable');
+    if (result.risk === 'sensitive') throw fault('element_not_allowed');
+    return { node, risk: result.risk, form: JSON.stringify(result.form) };
   }
-  async function atPoint(x, y) {
-    const hit = await cdp('DOM.getNodeForLocation', { x: Math.round(x), y: Math.round(y) });
-    if (!hit.backendNodeId) throw fault('element_not_interactable');
-    await targetRisk({ backendNodeId: hit.backendNodeId });
+  function match(current, expected) {
+    if (!sameNode(current.node, expected.node) || current.risk !== expected.risk || current.form !== expected.form) {
+      throw fault('element_not_interactable');
+    }
   }
   async function key(operation) {
     const { key, modifiers = [] } = operation;
@@ -60,23 +83,18 @@ function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObj
       : digit ? ['Digit' + key, key.charCodeAt(0)] : null);
     if (!named) throw fault('invalid_key');
     const flags = modifiers.reduce((mask, item) => mask | MODIFIERS[item], 0);
-    const cursor = await cdp('Runtime.evaluate', {
-      expression: `(() => {
-        let e = document.activeElement;
-        while (e?.shadowRoot?.activeElement) e = e.shadowRoot.activeElement;
-        if (!e) return 'normal';
-        if (e.matches('iframe,frame')) return 'frame';
-        if (['password','file','hidden'].includes(e.type) || (e.autocomplete || '').split(' ').some(h => h.includes('password') || h === 'one-time-code' || h.startsWith('cc-'))) return 'sensitive';
-        return e.form ? 'form' : 'normal';
-      })()`, returnByValue: true,
-    });
-    if (['sensitive','frame'].includes(cursor.result?.value)) throw fault('element_not_allowed');
-    if (key === 'Enter' && cursor.result?.value === 'form') await approve('submit');
+    const cursor = await inspect(await focusedTarget());
+    const submitting = (key === 'Enter' && cursor.form !== 'null') || (key === 'Space' && cursor.risk === 'submit');
+    const grant = submitting ? await approve('submit', cursor.node.url) : null;
+    if (grant) match(await inspect(await focusedTarget()), cursor);
+    checkApproval(grant);
     const [code, windowsVirtualKeyCode] = named;
     const value = key === 'Space' ? ' ' : key;
     const text = flags & 7 ? undefined : letter || digit || key === 'Space' ? value : key === 'Enter' ? '\r' : undefined;
     const params = { key: value, code, windowsVirtualKeyCode, modifiers: flags };
     await cdp('Input.dispatchKeyEvent', { type: text ? 'keyDown' : 'rawKeyDown', ...params, ...(text ? { text } : {}) });
+    if (key !== 'Tab') match(await inspect(await focusedTarget()), cursor);
+    checkApproval(grant);
     await cdp('Input.dispatchKeyEvent', { type: 'keyUp', ...params });
   }
 
@@ -89,36 +107,53 @@ function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObj
         if ((operation.x === undefined) !== (operation.y === undefined)) invalid();
         if (operation.name !== 'scroll' && !operation.ref && operation.x === undefined) invalid();
         const node = operation.ref ? getNode(operation.ref) : null;
-        const point = node ? await getPoint(node) : operation.x === undefined
+        const position = node ? await getPoint(node) : operation.x === undefined
           ? { x: 10, y: 10 } : { x: operation.x, y: operation.y };
+        const point = {x: Math.round(position.x), y: Math.round(position.y)};
         if (operation.name === 'scroll') {
           await cdp('Input.dispatchMouseEvent', { type: 'mouseWheel', ...point, deltaX: operation.dx ?? 0, deltaY: operation.dy ?? 600 });
         } else {
-          const isClick = operation.name === 'mouse';
-          if (isClick) {
-            if (node) await targetRisk(node);
-            else await atPoint(point.x, point.y);
+          if (operation.name === 'hover') {
+            await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
+            return { ok: true };
           }
+          const read = async () => inspect(await hitTarget(point), node);
+          const original = await read();
+          const grant = original.risk === 'submit' ? await approve('submit', original.node.url) : null;
+          const verify = async () => {
+            match(await read(), original);
+            checkApproval(grant);
+          };
+          if (grant) await verify();
           await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', ...point });
-          if (isClick) {
-            const button = operation.button ?? 'left';
-            for (let clickCount = 1; clickCount <= (operation.count ?? 1); clickCount++) {
-              await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button, clickCount });
-              await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button, clickCount });
-            }
+          const button = operation.button ?? 'left';
+          for (let clickCount = 1; clickCount <= (operation.count ?? 1); clickCount++) {
+            await verify();
+            await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button, clickCount });
+            await verify();
+            await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button, clickCount });
           }
         }
         return { ok: true };
       }
       case 'drag': {
-        const { x, y, toX, toY } = operation;
-        await atPoint(x, y);
-        await atPoint(toX, toY);
+        const [x, y, toX, toY] = ['x','y','toX','toY'].map(key => Math.round(operation[key]));
+        const read = async (x, y) => inspect(await hitTarget({x, y}));
+        const start = await read(x, y);
+        const end = await read(toX, toY);
+        const grant = start.risk === 'submit' || end.risk === 'submit'
+          ? await approve('submit', (start.risk === 'submit' ? start : end).node.url) : null;
+        checkApproval(grant);
         await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x, y });
+        match(await read(x, y), start);
+        checkApproval(grant);
         await cdp('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
         for (let i = 1; i <= 8; i++) {
+          checkApproval(grant);
           await cdp('Input.dispatchMouseEvent', { type: 'mouseMoved', x: x + (toX - x) * i / 8, y: y + (toY - y) * i / 8, button: 'left', buttons: 1 });
         }
+        match(await read(toX, toY), end);
+        checkApproval(grant);
         await cdp('Input.dispatchMouseEvent', { type: 'mouseReleased', x: toX, y: toY, button: 'left', clickCount: 1 });
         return { ok: true };
       }
@@ -138,7 +173,7 @@ function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObj
         const { condition, selector, text } = operation;
         if ((condition === 'visible' && !selector) || (['text','url'].includes(condition) && !text)) invalid();
         while (Date.now() < until) {
-          check();
+          checkLifetime();
           if (condition === 'idle' && !browser.getState().loading) return { ok: true };
           if (condition === 'url' && browser.getWebContents().getURL().includes(text)) return { ok: true };
           if (condition === 'text' || condition === 'visible') {
@@ -155,8 +190,9 @@ function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObj
       case 'dialog':
         throw fault('dialog_not_pending');
       case 'evaluate': {
-        await approve('evaluate');
+        const grant = await approve('evaluate');
         const { executionContextId } = await cdp('Page.createIsolatedWorld', { frameId, worldName: 'Pi GUI browser operation' });
+        checkApproval(grant);
         const response = await cdp('Runtime.evaluate', { contextId: executionContextId, expression:
           `(async () => { const value = await (0, eval)(${JSON.stringify(operation.expression)}); return JSON.stringify({value}).slice(0, 48000); })()`,
           awaitPromise: true, returnByValue: true, timeout: 1500 });
@@ -177,12 +213,17 @@ function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObj
         return { ok: true, theme: operation.theme };
       case 'upload': {
         const node = getNode(operation.ref);
-        const { node: description } = await frameCdp(node.sessionId, 'DOM.describeNode', { backendNodeId: node.backendNodeId });
-        const attributes = description.attributes || [];
-        const type = attributes.findIndex((item, index) => !(index % 2) && item === 'type');
-        if (description.nodeName !== 'INPUT' || attributes[type + 1]?.toLowerCase() !== 'file') throw fault('element_not_allowed');
-        const approved = await approve('upload');
+        const verifyFile = async () => {
+          const { node: description } = await frameCdp(node.sessionId, 'DOM.describeNode', { backendNodeId: node.backendNodeId });
+          const attributes = description.attributes || [];
+          const type = attributes.findIndex((item, index) => !(index % 2) && item === 'type');
+          if (description.nodeName !== 'INPUT' || attributes[type + 1]?.toLowerCase() !== 'file') throw fault('element_not_allowed');
+        };
+        await verifyFile();
+        const approved = await approve('upload', node.url);
         getNode(operation.ref);
+        await verifyFile();
+        checkApproval(approved);
         if (!approved.files?.length) throw fault('user_confirmation_required');
         await frameCdp(node.sessionId, 'DOM.setFileInputFiles', { backendNodeId: node.backendNodeId, files: approved.files });
         return { ok: true, count: approved.files.length };
@@ -191,6 +232,7 @@ function createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObj
         if (!allowedUrl(operation.url)) throw fault('remote_origin_not_allowed');
         if (new URL(operation.url).origin !== new URL(browser.getWebContents().getURL()).origin) throw fault('invalid_arguments');
         const approved = await approve('download', operation.url);
+        checkApproval(approved);
         if (!approved.file) throw fault('user_confirmation_required');
         return browser.download(operation.url, approved.file, signal);
       }

@@ -8,13 +8,20 @@ const { createRuntimeBrowserActions } = require('./browser-agent-actions.cjs');
 const { validRuntimeAction } = require('./browser-tool-contract.cjs');
 let nextRuntimeRef = 0;
 const MAX_IMAGE = 4 * 1024 * 1024;
+const ACTIVE_ELEMENT = `(() => {
+  let element = document.activeElement;
+  while (element?.shadowRoot?.activeElement) element = element.shadowRoot.activeElement;
+  return element;
+})()`;
 const FILL = `function(text) {
-  if (!this.isConnected || this.disabled || this.readOnly) return false;
+  const writable = () => this.isConnected && !this.disabled && !this.readOnly
+    && !['password','file','hidden'].includes(this.type)
+    && !(this.autocomplete || '').toLowerCase().split(/ +/).some(h => h.includes('password') || h === 'one-time-code' || h.startsWith('cc-'));
   const tag = this.tagName;
-  if (tag === 'INPUT' && ['password','file','hidden'].includes(this.type)) return false;
-  if ((this.autocomplete || '').toLowerCase().split(/ +/).some(h => h.includes('password') || h === 'one-time-code' || h.startsWith('cc-'))) return false;
+  if (!writable()) return false;
   if (tag !== 'INPUT' && tag !== 'TEXTAREA' && !this.isContentEditable) return false;
   this.focus();
+  if (!writable() || (tag !== 'INPUT' && tag !== 'TEXTAREA' && !this.isContentEditable)) return false;
   if (this.isContentEditable) this.textContent = text;
   else {
     const proto = tag === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
@@ -33,13 +40,18 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
   let clip = null;
   let lastClip = null;
   let pageDialog = null;
+  let dialogSource = null;
   const dialogWaiters = new Set();
   let enabled=false, disposed=false, unavailable=false, attachedWc=null, queue=Promise.resolve(), pending=0, epoch=0, document=0, nextRef=0;
   let busy=false, refs=new Map(), consoleRecords=[], networkRecords=new Map();
   let mainFrameId=null; const executionContexts=new Map(); const remoteFrames=new Set();
   function status() {
-    const s=browser.getState(); const wc=browser.getWebContents();
-    return {available:!disposed && !unavailable,enabled,open:s.open===true,attached:Boolean(attachedWc && attachedWc.debugger.isAttached()),generation:browser.getGeneration(),urlOrigin:safeUrl(s.url).split('/').slice(0,3).join('/'),loading:s.loading===true,busy,runtimeObserved:null,...(runtime ? {dialog:pageDialog} : {})};
+    const s=browser.getState();
+    const visible = !runtime || (enabled && !disposed && allowed(s.url));
+    return {available:!disposed && !unavailable,enabled,open:s.open===true,attached:Boolean(attachedWc && attachedWc.debugger.isAttached()),
+      generation:browser.getGeneration(),busy,runtimeObserved:null,
+      ...(visible && {urlOrigin:safeUrl(s.url).split('/').slice(0,3).join('/'),loading:s.loading===true,
+        ...(runtime && {dialog:pageDialog})})};
   }
   const emit=()=>{try{onState(status());}catch{}};
   async function bounded(work){
@@ -54,15 +66,18 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
 
     clip = null;
     pageDialog = null;
+    dialogSource = null;
     const wc=attachedWc; attachedWc=null;
     if(wc){wc.debugger.removeListener('message',message);wc.debugger.removeListener('detach',lost);try{if(wc.debugger.isAttached())wc.debugger.detach();}catch{}}
   }
   function lost(){
     const old=attachedWc;attachedWc=null;
     if(old){old.debugger.removeListener('message',message);old.debugger.removeListener('detach',lost);}
-    unavailable=true;epoch++;clearDocument();executionContexts.clear();remoteFrames.clear();emit();
+    unavailable=true;epoch++;clearDocument();detach();executionContexts.clear();remoteFrames.clear();emit();
   }
   function message(_event,method,p,sessionId) {
+    // Electron uses an empty session string for root events. CDP omits it.
+    sessionId ||= undefined;
     if (runtime && method === 'Target.attachedToTarget') {
       const id = p.sessionId;
       const wc = attachedWc;
@@ -80,12 +95,20 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
       return;
     }
     if (runtime && method === 'Page.javascriptDialogOpening') {
+      dialogSource = { sessionId, url: p.url };
       pageDialog = { type: cut(p.type, 20), message: cut(p.message, 500) };
       for (const waiting of dialogWaiters) waiting({});
       emit();
       return;
     }
-    if (runtime && method === 'Page.javascriptDialogClosed') { pageDialog = null; emit(); return; }
+    if (runtime && method === 'Page.javascriptDialogClosed') {
+      if (dialogSource?.sessionId === sessionId) {
+        pageDialog = null;
+        dialogSource = null;
+        emit();
+      }
+      return;
+    }
     if (runtime && method === 'Page.screencastFrame') {
       const wc = attachedWc;
       if (wc) void wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
@@ -146,7 +169,7 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
   }
   const unsubscribe=browser.subscribeLifecycle(({type})=>{
     if(type==='document')clearDocument();
-    if(type==='manual'){invalidate();}
+    if(type==='manual'){if (runtime) setEnabled(false); else invalidate();}
     if(type==='created'){clearDocument();lastClip=null;consoleRecords=[];networkRecords.clear();executionContexts.clear();remoteFrames.clear();mainFrameId=null;unavailable=false;}
     if(type==='closed'||type==='unavailable'){lastClip=null;enabled=false;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();detach();unavailable=type==='unavailable';}
     emit();
@@ -182,16 +205,21 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
     async function frameCdp(sessionId, method, params = {}) {
       check();
       if (runtime && pageDialog && method.startsWith('Input.')) throw fault('dialog_pending');
+      const syntheticInput = runtime && method.startsWith('Input.');
+      if (syntheticInput) browser.setAgentInput?.(true);
       let waiter;
-      const work = sessionId ? wc.debugger.sendCommand(method, params, sessionId) : wc.debugger.sendCommand(method, params);
       try {
+        const work = sessionId ? wc.debugger.sendCommand(method, params, sessionId) : wc.debugger.sendCommand(method, params);
         const result = runtime && method.startsWith('Input.')
           ? Promise.race([work, new Promise(resolve => { waiter = resolve; dialogWaiters.add(waiter); })])
           : work;
         const out = await bounded(result);
         check();
         return out;
-      } finally { if (waiter) dialogWaiters.delete(waiter); }
+      } finally {
+        if (waiter) dialogWaiters.delete(waiter);
+        if (syntheticInput) browser.setAgentInput?.(false);
+      }
     }
     const cdp = (method, params) => frameCdp(undefined, method, params);
     async function ensureAttached({beforeNavigation=false}={}){
@@ -239,15 +267,28 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
       }
       await ensureAttached();
       browser.setAgentControlled?.(true);
+      const actionDocument = document;
+      const actionGeneration = browser.getDocumentGeneration?.();
+      function checkAction() {
+        check();
+        if (document !== actionDocument || browser.getDocumentGeneration?.() !== actionGeneration) throw fault('stale_browser_generation');
+      }
+      async function authorizeAction(...params) {
+        checkAction();
+        const grant = await authorize?.(...params);
+        checkAction();
+        return grant;
+      }
       if (runtime && pageDialog && request.action === 'act' && args.operation.name === 'dialog') {
-        const dialogDocument = document;
-        if (args.operation.accept && pageDialog.type !== 'alert') {
-          const permission = await authorize?.('submit', {origin:new URL(getUrl()).origin}, signal);
-          check();
-          if (!permission) throw fault('user_confirmation_required');
-          if (dialogDocument !== document || !pageDialog) throw fault('stale_browser_generation');
+        const dialog = pageDialog;
+        const source = dialogSource;
+        if (args.operation.accept && dialog.type !== 'alert') {
+          const url = allowed(source?.url) ? source.url : getUrl();
+          const permission = await authorizeAction('submit', {origin:new URL(url).origin}, signal);
+          if (!permission || permission.current?.() === false) throw fault('user_confirmation_required');
         }
-        await cdp('Page.handleJavaScriptDialog', {accept:args.operation.accept,
+        if (dialog !== pageDialog) throw fault('stale_browser_generation');
+        await frameCdp(source?.sessionId, 'Page.handleJavaScriptDialog', {accept:args.operation.accept,
           ...(args.operation.text && args.operation.accept ? {promptText:args.operation.text} : {})});
         return {ok:true,...page()};
       }
@@ -269,45 +310,122 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
         return node;
       }
       function checkNode(node) {
-        check();
+        if (runtime) checkAction();
+        else check();
         if (node.document !== undefined && node.document !== document) throw fault('stale_element_ref');
+      }
+      const worlds = new Map();
+      async function isolatedWorld(sessionId, frameId) {
+        if (!frameId) throw fault('element_not_interactable');
+        const key = `${sessionId ?? ''}:${frameId}`;
+        if (!worlds.has(key)) {
+          const { executionContextId } = await frameCdp(sessionId, 'Page.createIsolatedWorld',
+            {frameId, worldName:'Pi GUI browser targets'});
+          worlds.set(key, executionContextId);
+        }
+        return worlds.get(key);
+      }
+      function releaseObject(sessionId, objectId) {
+        if (attachedWc === wc && !wc.isDestroyed?.()) {
+          void wc.debugger.sendCommand('Runtime.releaseObject', { objectId }, sessionId).catch(() => {});
+        }
       }
       async function withObject(node, run) {
         checkNode(node);
-        const {object} = await frameCdp(node.sessionId, 'DOM.resolveNode', {backendNodeId:node.backendNodeId});
+        const executionContextId = await isolatedWorld(node.sessionId, node.frameId);
+        const {object} = await frameCdp(node.sessionId, 'DOM.resolveNode', {backendNodeId:node.backendNodeId, executionContextId});
         checkNode(node);
         if (!object?.objectId) throw fault('element_not_interactable');
         try { return await run(object.objectId); }
-        finally {
-          if (attachedWc === wc && !wc.isDestroyed?.()) {
-            void wc.debugger.sendCommand('Runtime.releaseObject', { objectId: object.objectId }, node.sessionId).catch(() => {});
-          }
-        }
+        finally { releaseObject(node.sessionId, object.objectId); }
       }
       const pointFrom = quad => {
         if (!Array.isArray(quad) || quad.length !== 8 || !quad.every(Number.isFinite)) throw fault('element_not_interactable');
         return {x:(quad[0]+quad[2]+quad[4]+quad[6])/4, y:(quad[1]+quad[3]+quad[5]+quad[7])/4};
       };
+      async function frameTransform(sessionId, frame, scroll = false) {
+        const {backendNodeId} = await frameCdp(frame.parent, 'DOM.getFrameOwner', {frameId:frame.frameId});
+        if (scroll) await frameCdp(frame.parent, 'DOM.scrollIntoViewIfNeeded', {backendNodeId});
+        const {model} = await frameCdp(frame.parent, 'DOM.getBoxModel', {backendNodeId});
+        const {cssLayoutViewport: viewport} = await frameCdp(sessionId, 'Page.getLayoutMetrics');
+        const quad = model?.content;
+        pointFrom(quad);
+        const [x, y, rightX, rightY, , , bottomX, bottomY] = quad;
+        const width = viewport?.clientWidth || model.width;
+        const height = viewport?.clientHeight || model.height;
+        const a = (rightX - x) / width, b = (bottomX - x) / height;
+        const c = (rightY - y) / width, d = (bottomY - y) / height;
+        const det = a*d - b*c;
+        if (!Number.isFinite(det) || det === 0) throw fault('element_not_interactable');
+        return {
+          outward: p => ({x:x + a*p.x + b*p.y, y:y + c*p.x + d*p.y}),
+          inward: p => ({x:(d*(p.x-x) - b*(p.y-y))/det, y:(a*(p.y-y) - c*(p.x-x))/det}),
+        };
+      }
       async function getPoint(node) {
         checkNode(node);
         const { backendNodeId } = node;
         await frameCdp(node.sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId });
         const {model} = await frameCdp(node.sessionId, 'DOM.getBoxModel', { backendNodeId });
-        const point = pointFrom(model?.content);
+        let point = pointFrom(model?.content);
         let sessionId = node.sessionId;
         while (sessionId) {
           const frame = frameTargets.get(sessionId);
           if (!frame) throw fault('stale_element_ref');
-          const owner = await frameCdp(frame.parent,'DOM.getFrameOwner',{frameId:frame.frameId});
-          await frameCdp(frame.parent,'DOM.scrollIntoViewIfNeeded',{backendNodeId:owner.backendNodeId});
-          const rect = await frameCdp(frame.parent,'DOM.getBoxModel',{backendNodeId:owner.backendNodeId});
-          if (!Array.isArray(rect.model?.content)) throw fault('element_not_interactable');
-          point.x += rect.model.content[0];
-          point.y += rect.model.content[1];
+          point = (await frameTransform(sessionId, frame, true)).outward(point);
           sessionId = frame.parent;
         }
         checkNode(node);
         return point;
+      }
+      const findFrame = (tree, id) => {
+        if (tree?.frame?.id === id) return tree.frame;
+        for (const child of tree?.childFrames || []) {
+          const found = findFrame(child, id);
+          if (found) return found;
+        }
+      };
+      async function checkFrameUrl(sessionId, frameId) {
+        const tree = sessionId ? (await frameCdp(sessionId, 'Page.getFrameTree')).frameTree : frameTree.frameTree;
+        const url = findFrame(tree, frameId)?.url;
+        if (url && !['about:blank','about:srcdoc'].includes(url) && !allowed(url)) throw fault('remote_origin_not_allowed');
+        return url && allowed(url) ? url : getUrl();
+      }
+      async function hitTarget(point, sessionId, frameId = mainFrameId) {
+        checkAction();
+        if (pageDialog) throw fault('dialog_pending');
+        const {cssVisualViewport: viewport} = await frameCdp(sessionId, 'Page.getLayoutMetrics');
+        const hit = await frameCdp(sessionId, 'DOM.getNodeForLocation', {
+          x: Math.round(point.x + (viewport?.pageX ?? 0)), y: Math.round(point.y + (viewport?.pageY ?? 0)),
+        });
+        if (!hit.backendNodeId) throw fault('element_not_interactable');
+        for (const [childId, frame] of frameTargets) {
+          if (frame.parent !== sessionId) continue;
+          const owner = await frameCdp(sessionId, 'DOM.getFrameOwner', {frameId:frame.frameId});
+          if (owner.backendNodeId === hit.backendNodeId) {
+            const transform = await frameTransform(childId, frame);
+            return hitTarget(transform.inward(point), childId, frame.frameId);
+          }
+        }
+        frameId = hit.frameId || frameId;
+        const url = await checkFrameUrl(sessionId, frameId);
+        return {backendNodeId:hit.backendNodeId, sessionId, frameId, url};
+      }
+      async function focusedTarget(sessionId, frameId = mainFrameId) {
+        checkAction();
+        if (pageDialog) throw fault('dialog_pending');
+        const url = await checkFrameUrl(sessionId, frameId);
+        const contextId = await isolatedWorld(sessionId, frameId);
+        const {result} = await frameCdp(sessionId, 'Runtime.evaluate', { contextId, expression:ACTIVE_ELEMENT });
+        if (!result?.objectId) throw fault('element_not_interactable');
+        let node;
+        try { ({node} = await frameCdp(sessionId, 'DOM.describeNode', {objectId:result.objectId})); }
+        finally { releaseObject(sessionId, result.objectId); }
+        if (['IFRAME','FRAME'].includes(node.nodeName) && node.frameId) {
+          const child = [...frameTargets].find(([, target]) => target.frameId === node.frameId && target.parent === sessionId);
+          return focusedTarget(child?.[0] ?? sessionId, node.frameId);
+        }
+        return {backendNodeId:node.backendNodeId, sessionId, frameId, url};
       }
       async function record(state) {
         if (state === 'start') {
@@ -324,15 +442,9 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
         lastClip = saved;
         return {ok:true, recording:false, id:saved.id, frames:saved.frames.length, truncated:saved.truncated};
       }
-      const runAction = runtime ? createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, withObject,
-        authorize: async (...params) => {
-          const before = document;
-          const result = await authorize?.(...params);
-          check();
-          if (before !== document) throw fault('stale_browser_generation');
-          return result;
-        },
-        check, fault, signal, browser, frameId: mainFrameId, allowedUrl: allowed, recording: record }) : null;
+      const runAction = runtime ? createRuntimeBrowserActions({ cdp, frameCdp, getNode, getPoint, hitTarget, focusedTarget,
+        withObject, authorize: authorizeAction, check: checkAction, checkLifetime: check, fault, signal, browser,
+        frameId: mainFrameId, allowedUrl: allowed, recording: record }) : null;
       if (runtime && request.action === 'act') return {...await runAction(args.operation), ...page()};
       if (runtime && request.action === 'press') {
         const key = args.key === 'Ctrl+Enter' ? {key:'Enter',modifiers:['Control']} : {key:args.key};
@@ -352,13 +464,14 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
       if(request.action==='snapshot'){
         const doc=document;
         const root = await cdp('Accessibility.getFullAXTree');
-        const sources = [{ nodes: root.nodes || [], frameId: mainFrameId, sessionId: undefined }];
+        const sources = [{ nodes: root.nodes || [], frameId: mainFrameId, sessionId: undefined, url:getUrl() }];
         if (runtime) {
           const addInlineFrames = async (tree, sessionId) => {
             for (const child of tree?.childFrames || []) {
               if (!allowed(child.frame?.url) && !['about:blank','about:srcdoc'].includes(child.frame?.url)) continue;
               const result = await frameCdp(sessionId, 'Accessibility.getFullAXTree', {frameId:child.frame.id});
-              sources.push({ nodes: result.nodes || [], frameId: child.frame.id, sessionId });
+              sources.push({ nodes: result.nodes || [], frameId: child.frame.id, sessionId,
+                url: allowed(child.frame.url) ? child.frame.url : getUrl() });
               await addInlineFrames(child, sessionId);
             }
           };
@@ -367,7 +480,7 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
             const remote = await frameCdp(sessionId, 'Page.getFrameTree');
             if (!allowed(remote.frameTree?.frame?.url)) continue;
             const result = await frameCdp(sessionId, 'Accessibility.getFullAXTree');
-            sources.push({ nodes: result.nodes || [], frameId, sessionId });
+            sources.push({ nodes: result.nodes || [], frameId, sessionId, url:remote.frameTree.frame.url });
             await addInlineFrames(remote.frameTree, sessionId);
           }
         }
@@ -380,7 +493,8 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
           if(role==='StaticText' && name && texts.join('\n').length<16000)texts.push(name);
           if (runtime && accessibility.length < 300 && name) accessibility.push({role,name,id:node.nodeId,children:node.childIds?.slice(0,50),frame:source.frameId});
           if(node.backendDOMNodeId && !['StaticText','InlineTextBox','generic','none'].includes(role) && elements.length<300){
-            const ref='e'+(runtime ? ++nextRuntimeRef : ++nextRef);refs.set(ref,{backendNodeId:node.backendDOMNodeId,document,generation:captured.generation,sessionId:source.sessionId});
+            const ref='e'+(runtime ? ++nextRuntimeRef : ++nextRef);refs.set(ref,{backendNodeId:node.backendDOMNodeId,document,generation:captured.generation,
+              sessionId:source.sessionId,frameId:source.frameId,url:source.url});
             elements.push({ref,role,name,...(runtime ? {frame:source.frameId} : {})});
           }
         }

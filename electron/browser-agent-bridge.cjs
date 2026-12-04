@@ -40,7 +40,7 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     if (typeof body.requestId !== 'string' || !/^[\w.-]{1,128}$/.test(body.requestId)) return error(res,400,'invalid_request');
     if (!lifecycle && (authorizedSession !== session || !session)) return error(res,403,'unauthorized');
     if (lifecycle) {
-      const disabling = invalidate(body.disable === true || (!runtime && req.url === '/session'));
+      const disabling = invalidate(body.disable === true || (runtime && body.revoke === true) || (!runtime && req.url === '/session'));
       if (req.url === '/session') { session = randomBytes(32).toString('hex'); seen.clear(); cancelledIds.clear(); }
       if (body.revoke === true) session = '';
       await disabling;
