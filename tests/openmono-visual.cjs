@@ -415,7 +415,7 @@ async function run(page, world, host, engine) {
     const before = await evaluate('window.__openmono.preferences()');
     await page.click('.appearance-code-font-row .settings-font-trigger');
     await page.wait(`!!document.querySelector('.settings-font-option')`, 'code_font_menu');
-    await evaluate(`(()=>{const e=[...document.querySelectorAll('.settings-font-option')].find(e=>e.textContent.includes('跟随系统'));if(!e)throw Error('missing_system_code_option');e.click();})()`);
+    await evaluate(`(()=>{const label=[...document.querySelectorAll('.settings-font-option-label')].find(e=>e.textContent==='OpenMono Nerd');if(!label)throw Error('missing_compatible_code_option');label.closest('.settings-font-option').click();})()`);
     const codeChanged = await evaluate('window.__openmono.preferences()');
     check(codeChanged.code !== before.code && codeChanged.ui === before.ui && codeChanged.terminal === before.terminal, 'code picker changes only code preference', { before, after: codeChanged });
     await evaluate(`(()=>{const x=window.__openmono,f=x.fonts;f.writeFontPreference(f.LEGACY_SANS_STACK);f.applyFontPreference(f.LEGACY_SANS_STACK);f.writeTerminalFontPreference('Consolas, "MiSans", monospace');f.applyTerminalFontPreference('Consolas, "MiSans", monospace');f.writeFontScale(120);f.applyFontScale(120);})()`);

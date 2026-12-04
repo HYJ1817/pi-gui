@@ -5,9 +5,19 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
 const { bundle } = require('./esm-bundle.cjs');
+const installFontWidths = require('./fixtures/font-widths.cjs');
 const ROOT = path.resolve(__dirname, '..');
 const dom = new JSDOM('', { url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true });
 const w = dom.window;
+installFontWidths(w, {
+  Consolas: { width: 37 },
+  'Unknown Brand': { width: 38 },
+  'Looks Mono': { width: char => char === 'i' ? 18 : 39 },
+  'Two Cell Symbols': { width: 38, symbols: { '↚': 76, '∤': 76 } },
+  'Variable Bold': { width: (char, font) => font.includes('700 ') ? 41 : 38 },
+  'Variable Bold Italic': { width: (char, font) => font.includes('italic 700 ') ? 42 : 38 },
+  'Wide Fallback': { width: 32 }
+});
 w.eval(bundle(path.join(ROOT, 'public/fonts.js')).code);
 let checks = 0;
 function check(label, run) { run(); console.log(`ok ${++checks} - ${label}`); }
@@ -47,14 +57,33 @@ try {
   });
   check('mono custom families retain CJK and a final monospace fallback', () => {
     for (const kind of ['code', 'terminal']) {
-      const options = w.buildFontOptions(['Consolas', 'Noto Sans Mono'], '', kind);
+      const options = w.buildFontOptions(['Consolas'], '', kind);
       assert.equal(options[0].value, kind === 'code' ? w.DEFAULT_CODE_FONT_STACK : w.DEFAULT_TERMINAL_FONT_STACK);
       const selected = options.find(option => option.label === 'Consolas');
       assert.match(selected.value, /MiSans/);
       assert.match(selected.value, /monospace$/);
       assert.equal(w.normalizeFontValue(selected.value, kind), selected.value);
-      for (const family of ['Allo + MiSans', 'OpenMono', 'OpenMono Nerd']) assert.ok(options.some(option => option.label === family), family);
     }
+  });
+  check('font roles keep UI choices and admit only measured matching families in mono menus', () => {
+    const installed = ['Consolas', 'Unknown Brand', 'Looks Mono', 'Two Cell Symbols', 'Variable Bold', 'Variable Bold Italic', 'Wide Fallback',
+      'Unavailable Mono', 'Allo', 'MiSans', 'OpenMono', 'OpenMono Nerd'];
+    const labels = kind => w.buildFontOptions(installed, '', kind).map(option => option.label);
+    assert.ok(labels('ui').includes('Looks Mono'));
+    for (const family of ['Allo + MiSans', 'OpenMono', 'OpenMono Nerd', 'MiSans', '跟随系统']) {
+      assert.ok(labels('ui').includes(family), family);
+    }
+    assert.deepEqual(Array.from(labels('code')).sort(),
+      ['Consolas', 'OpenMono', 'OpenMono Nerd', 'Two Cell Symbols', 'Unknown Brand', 'Variable Bold', 'Variable Bold Italic', 'Wide Fallback'].sort());
+    assert.deepEqual(Array.from(labels('terminal')).sort(), ['Consolas', 'OpenMono Nerd', 'Unknown Brand'].sort());
+  });
+  check('a saved unsupported mono choice is restored but cannot be reselected', () => {
+    const saved = w.systemStackForFamily('Looks Mono', 'terminal');
+    const store = storage({ [w.TERMINAL_FONT_STORAGE_KEY]: saved });
+    const active = w.readTerminalFontPreference(store).value;
+    assert.equal(active, saved);
+    assert.ok(!w.buildFontOptions(['Looks Mono'], active, 'terminal').some(option => option.value === active));
+    assert.equal(store.map.get(w.TERMINAL_FONT_STORAGE_KEY), saved);
   });
   check('unavailable mono faces fall back to platform monospace before proportional CJK', () => {
     for (const stack of [w.DEFAULT_CODE_FONT_STACK, w.DEFAULT_TERMINAL_FONT_STACK,

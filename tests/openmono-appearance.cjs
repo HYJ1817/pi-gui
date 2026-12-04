@@ -6,6 +6,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
 const { bundle } = require('./esm-bundle.cjs');
+const installFontWidths = require('./fixtures/font-widths.cjs');
 
 const pub = path.resolve(__dirname, '..', 'public');
 const html = fs.readFileSync(path.join(pub, 'index.html'), 'utf8');
@@ -38,6 +39,11 @@ function storage() {
 async function page({ initial = {}, deferredFonts = false } = {}) {
   const dom = new JSDOM(html, { url: 'http://appearance.fixture/', runScripts: 'outside-only', pretendToBeVisual: true });
   const w = dom.window;
+  installFontWidths(w, {
+    Arial: { width: char => char === 'i' ? 16 : 38 },
+    Consolas: { width: 37 },
+    'Courier New': { width: 39 }
+  });
   // Session-title/editor reads remain offline fixtures; the three font rows
   // still use the complete production Appearance module graph.
   w.fetch = async () => ({ ok: true, json: async () => ({ ok: true, settings: { autoEnabled: true } }) });
@@ -173,7 +179,8 @@ async function page({ initial = {}, deferredFonts = false } = {}) {
         let terminalEvents = 0;
         fixture.w.document.addEventListener('pi-gui:terminal-font-change', () => terminalEvents++);
         fixture.store.denied.add(fixture.roles[kind].key);
-        await fixture.pick(kind, 'Arial');
+        // Exercise write rejection using a selectable candidate for this role.
+        await fixture.pick(kind, kind === 'ui' ? 'Arial' : 'Consolas');
         assert.deepEqual(fixture.snapshot(), before);
         assert.ok(fixture.card.querySelector('.appearance-status').classList.contains('is-error'));
         assert.match(fixture.card.querySelector('.appearance-status').textContent, /字体未能保存/);
@@ -207,6 +214,29 @@ async function page({ initial = {}, deferredFonts = false } = {}) {
       } finally { fixture.destroy(); }
     });
   }
+
+  await check('legacy proportional terminal preference is retained but unavailable to mouse and keyboard selection', async () => {
+    const fixture = await page({ initial: { terminal: 'Arial' } });
+    try {
+      const terminal = fixture.roles.terminal;
+      const before = fixture.snapshot();
+      assert.equal(before.terminal.label, 'Arial');
+      assert.equal(before.terminal.saved, 'Arial');
+      terminal.trigger.click();
+      await paint(fixture.w);
+      const menu = fixture.w.document.getElementById(terminal.trigger.getAttribute('aria-controls'));
+      const input = menu.querySelector('input');
+      input.value = 'Arial';
+      input.dispatchEvent(new fixture.w.Event('input', { bubbles: true }));
+      assert.equal(menu.querySelector('[role="option"]'), null);
+      assert.equal(input.hasAttribute('aria-activedescendant'), false);
+      input.dispatchEvent(new fixture.w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      assert.deepEqual(fixture.snapshot(), before);
+      terminal.reset.click();
+      await paint(fixture.w);
+      assert.equal(fixture.snapshot().terminal.saved, terminal.default);
+    } finally { fixture.destroy(); }
+  });
 
   await check('page disposal destroys all three open picker menus and ignores late font enumeration', async () => {
     const fixture = await page({ deferredFonts: true });

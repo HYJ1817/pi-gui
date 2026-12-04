@@ -7,7 +7,7 @@
  *
  * Usage:
  *   npm run build:app -- --rebuild
- *   node tests/terminal-electron-check.cjs [--app <dir>]
+ *   node tests/terminal-electron-check.cjs [--app <dir>] [--shots <dir>]
  *
  * The app directory is copied to a fresh os.tmpdir() folder so the test never
  * reads the developer's node_modules or writes user data. Exit code 2 means
@@ -183,6 +183,51 @@ async function connect(url) {
   return { ws, send, evaluate };
 }
 
+async function platformFonts(cdp, selector) {
+  const { root } = await cdp.send('DOM.getDocument', { depth: 0 });
+  const { nodeId } = await cdp.send('DOM.querySelector', { nodeId: root.nodeId, selector });
+  assert.ok(nodeId, 'rendered glyph node missing: ' + selector);
+  const { fonts } = await cdp.send('CSS.getPlatformFontsForNode', { nodeId });
+  return fonts.filter((font) => font.glyphCount > 0);
+}
+
+const fontParts = [
+  { label: 'latin', text: 'PiGrid', col: 0 },
+  { label: 'han1', text: '\u4e2d', col: 6 },
+  { label: 'han2', text: '\u6587', col: 8 },
+  { label: 'nerd', text: '\uf013', col: 10 },
+  { label: 'tail', text: '!', col: 11 },
+];
+
+function fontGrid(cdp) {
+  return cdp.evaluate(`(() => {
+    const parts = ${JSON.stringify(fontParts)};
+    const terminal = document.querySelector('.terminal-surface .term-host .xterm');
+    if (!terminal?.getClientRects().length) return null;
+    const row = [...terminal.querySelectorAll('.xterm-rows > div')]
+      .find(line => line.textContent.includes(parts.map(part => part.text).join('')));
+    const cursor = row?.querySelector('.xterm-cursor');
+    if (!cursor) return null;
+    const spans = parts.map(part => [...row.querySelectorAll('span')].find(span => span.textContent === part.text));
+    if (spans.some(span => !span)) return null;
+    const left = spans[0].getBoundingClientRect().left;
+    const offsets = spans.map(span => span.getBoundingClientRect().left - left);
+    const cellWidth = offsets[1] / parts[1].col;
+    const errors = offsets.map((offset, index) => Math.abs(offset - parts[index].col * cellWidth));
+    const cursorX = cursor.getBoundingClientRect().left - left;
+    spans.forEach((span, index) => { span.dataset.fontProbe = parts[index].label; });
+    const style = getComputedStyle(spans[0]);
+    const family = style.fontFamily.split(',')[0].replace(/['"]/g, '');
+    return { cellWidth, offsets, cursorX, error: Math.max(...errors, Math.abs(cursorX - 12 * cellWidth)),
+      family, fontSize: style.fontSize, dpr: devicePixelRatio };
+  })()`);
+}
+
+function assertFontGrid(grid) {
+  assert.ok(grid, 'mixed output and cursor were not rendered on the same xterm row');
+  assert.ok(grid.cellWidth > 0 && grid.error <= 1.1, JSON.stringify(grid));
+}
+
 (async () => {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-terminal-electron-'));
   const appDir = path.join(temp, 'app');
@@ -207,6 +252,20 @@ async function connect(url) {
   ].join('\n'), 'utf8');
   const fakePi = path.join(bin, 'fake-pi.cmd');
   fs.writeFileSync(fakePi, '@echo off\r\n"%FAKE_PI_NODE%" "%~dp0fake-pi.cjs" %*\r\n', 'utf8');
+  const fontFixture = path.join(work, 'font-grid.cjs');
+  const ansiSample = fontParts.map(({ text }, index) => '\x1b[' + [32, 33, 36, 35, 37][index] + 'm' + text).join('');
+  fs.writeFileSync(fontFixture, [
+    'process.stdin.setRawMode(true);',
+    'process.stdin.resume();',
+    'const timeout = setTimeout(() => process.exit(1), 60000);',
+    'process.stdout.write(' + JSON.stringify('\r\n' + ansiSample + '\x1b[0m') + ');',
+    'process.stdin.once("data", data => {',
+    '  clearTimeout(timeout);',
+    '  process.stdout.write("\\r\\nGRID_INPUT=" + data.toString("hex") + "\\r\\n");',
+    '  process.stdin.setRawMode(false);',
+    '  process.stdin.pause();',
+    '});',
+  ].join('\n'), 'utf8');
 
   let app = null;
   let cdp = null;
@@ -239,20 +298,22 @@ async function connect(url) {
     const cdpPort = await freePort();
     const appPort = await freePort();
     const logFd = fs.openSync(logPath, 'w');
+    const env = {
+      ...process.env,
+      PORT: String(appPort),
+      PI_GUI_OPEN: '0',
+      PI_GUI_DATA: data,
+      PI_CWD: work,
+      PI_BIN: fakePi,
+      FAKE_PI_NODE: process.execPath,
+    };
+    delete env.ELECTRON_RUN_AS_NODE;
     app = spawn(path.join(appDir, 'Pi GUI.exe'), [
       `--remote-debugging-port=${cdpPort}`,
       `--user-data-dir=${profile}`,
     ], {
       cwd: appDir,
-      env: {
-        ...process.env,
-        PORT: String(appPort),
-        PI_GUI_OPEN: '0',
-        PI_GUI_DATA: data,
-        PI_CWD: work,
-        PI_BIN: fakePi,
-        FAKE_PI_NODE: process.execPath,
-      },
+      env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
@@ -271,10 +332,16 @@ async function connect(url) {
     if (!page) throw new Error('Electron CDP page did not appear');
     cdp = await connect(page.webSocketDebuggerUrl);
     await cdp.send('Page.bringToFront');
+    const shot = async (name) => {
+      const image = await cdp.send('Page.captureScreenshot', { format: 'png' });
+      const file = path.join(shotDir, name);
+      fs.writeFileSync(file, Buffer.from(image.data, 'base64'));
+      return { file, bytes: fs.statSync(file).size };
+    };
 
     let booted = false;
     for (let i = 0; i < 160 && !booted; i++) {
-      booted = await cdp.evaluate("document.readyState==='complete'&&!!document.querySelector('#btnTerminal')&&!!document.querySelector('#rightPane')");
+      booted = await cdp.evaluate("document.readyState==='complete'&&!!document.querySelector('#btnWorkPanel')?.onclick&&!!document.querySelector('#rightPane')");
       if (!booted) await sleep(250);
     }
     check('real Electron renderer booted', () => assert.equal(booted, true));
@@ -303,21 +370,37 @@ async function connect(url) {
       assert.ok(/server\.cjs/i.test(rows), 'server.cjs not found on the command line');
     });
 
-    const mounted = await cdp.evaluate(`(async()=>{
-      const direct=document.getElementById('btnTerminal');
-      if(direct) direct.click();
-      await new Promise(r=>setTimeout(r,800));
-      if(!document.querySelector('.term-host .xterm')){
-        document.getElementById('btnWorkPanel')?.click();
-        await new Promise(r=>setTimeout(r,300));
-        const more=document.querySelector('.work-panel-launcher-more');
-        if(more&&more.getAttribute('aria-expanded')!=='true')more.click();
-        await new Promise(r=>setTimeout(r,200));
-        document.querySelector('.work-panel-launcher-row[data-tool="btnTerminal"]')?.click();
-      }
+    const openTerminalSurface = async () => {
+      await cdp.evaluate(`(() => {
+        const panel = document.getElementById('btnWorkPanel');
+        if (panel?.getAttribute('aria-expanded') !== 'true') panel?.click();
+      })()`);
+      const outcome = await waitFor(() => cdp.evaluate(`(() => {
+        if (document.querySelector('.terminal-surface .term-host .xterm')) return 'mounted';
+        const launch = document.querySelector('.work-panel-launcher-row[data-tool="terminal"]');
+        if (!launch || !launch.getClientRects().length) return null;
+        launch.click();
+        return 'launched';
+      })()`));
+      assert.ok(outcome, 'terminal tool did not open from the work panel');
+      return waitFor(() => cdp.evaluate(`(() => {
+        const active = document.querySelector('.terminal-surface .terminal-tab-select[aria-selected="true"][data-state="running"]');
+        return Boolean(active && document.getElementById(active.getAttribute('aria-controls'))?.querySelector('.xterm'));
+      })()`));
+    };
+    const closeTerminalSurface = () => cdp.evaluate(`(() => {
+      // The panel's hide button keeps the tool mounted. Close the tool tab
+      // first so the reopen checks exercise PTY buffer replay into a new view.
+      const close = document.querySelector('.work-surface-tab[data-surface="terminal"] .work-surface-tab-close');
+      if (!close) throw new Error('terminal surface close button is missing');
+      close.click();
+      document.getElementById('workPanelClose').click();
+    })()`);
+    await openTerminalSurface();
+    const mounted = await cdp.evaluate(`(() => {
       return { xterm: !!document.querySelector('.term-host .xterm'),
         composer: !!document.querySelector('.term-input'),
-        title: document.querySelector('.rp-head-title')?.textContent };
+        title: document.querySelector('.terminal-surface .rp-head-title')?.textContent };
     })()`);
     check('the real xterm surface mounts without the removed command composer', () => {
       assert.equal(mounted.xterm, true);
@@ -325,13 +408,20 @@ async function connect(url) {
       assert.equal(mounted.title, '终端');
     });
 
-    const started = await cdp.evaluate("(async()=>{const api=await import('/api.js');const s=await api.startTerminal({cols:100,rows:30});if(!s.ok)throw new Error(JSON.stringify(s));window.__terminalApi=api;window.__terminalId=s.session.id;return s.session;})()");
+    const started = await cdp.evaluate(`(async () => {
+      const api = await import('/api.js');
+      const id = document.querySelector('.terminal-tab-select[aria-selected="true"]')?.closest('.terminal-tab')?.dataset.terminalId;
+      const result = await api.listTerminals();
+      const session = result.sessions?.find(item => item.id === id);
+      if (!session) throw new Error('The mounted terminal tab has no backend session');
+      window.__terminalApi = api;
+      window.__terminalId = session.id;
+      return session;
+    })()`);
     terminalId = started.id;
     check('the packaged Electron app spawns a real PowerShell ConPTY', () => {
       assert.equal(started.shell, 'PowerShell');
       assert.equal(started.state, 'running');
-      /* The xterm surface may already own a session sized to the panel; the
-       * API start reuses it instead of spawning a second shell. */
       assert.ok(started.cols > 0 && started.rows > 0, 'missing size');
     });
 
@@ -379,14 +469,168 @@ async function connect(url) {
     }
     check('the PTY shell PID is observable', () => assert.ok(shellPid > 0 && shellIdentity, shellLine.match ? '' : 'no SHELLPID'));
 
+    await cdp.send('DOM.enable');
+    await cdp.send('CSS.enable');
+    const focusTerminal = () => cdp.evaluate(`(() => {
+      const input = document.querySelector('.term-view:not([hidden]) .xterm-helper-textarea');
+      input?.focus();
+      return Boolean(input && document.activeElement === input);
+    })()`);
+    const enterTerminal = async (command) => {
+      assert.equal(await focusTerminal(), true, 'visible xterm did not receive focus');
+      await cdp.send('Input.insertText', { text: command });
+      for (const type of ['keyDown', 'keyUp']) {
+        await cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+      }
+    };
+    const findGlyphFonts = (part) => platformFonts(cdp, '.terminal-surface .xterm [data-font-probe="' + part + '"]');
+    const quoteForPowerShell = (value) => "'" + value.replace(/'/g, "''") + "'";
+    await enterTerminal('Clear-Host; & ' + quoteForPowerShell(process.execPath) + ' ' + quoteForPowerShell(fontFixture));
+    const defaultGrid = await waitFor(async () => {
+      const grid = await fontGrid(cdp);
+      return grid?.family === 'OpenMono Nerd' ? grid : null;
+    });
+    assertFontGrid(defaultGrid);
+    const defaultFonts = {};
+    for (const part of ['latin', 'han1', 'han2', 'nerd']) defaultFonts[part] = await findGlyphFonts(part);
+    const usesCustom = (fonts, family) => fonts.some((font) =>
+      font.isCustomFont && font.familyName.includes(family));
+    check('real ConPTY mixed output uses bundled Nerd glyphs and MiSans CJK fallback', () => {
+      assert.ok(usesCustom(defaultFonts.latin, 'OpenMono Nerd'), JSON.stringify(defaultFonts.latin));
+      assert.ok(usesCustom(defaultFonts.nerd, 'OpenMono Nerd'), JSON.stringify(defaultFonts.nerd));
+      assert.ok(usesCustom(defaultFonts.han1, 'MiSans'), JSON.stringify(defaultFonts.han1));
+      assert.ok(usesCustom(defaultFonts.han2, 'MiSans'), JSON.stringify(defaultFonts.han2));
+    });
+    check('default xterm keeps single-cell Nerd glyphs, double-cell CJK and the cursor aligned', () => {
+      assertFontGrid(defaultGrid);
+      console.log('  ..  default glyphs/grid:', JSON.stringify({ fonts: defaultFonts, grid: defaultGrid }));
+    });
+    const defaultFontShot = await shot('terminal-openmono-nerd.png');
+    await cdp.evaluate(`(() => {
+      window.__liveFontTerminal = document.querySelector('.terminal-surface .term-host .xterm');
+      document.getElementById('navGlobalMore').click();
+      document.getElementById('navAppearance').click();
+    })()`);
+    const picker = async (role, family) => {
+      const row = role === 'ui' ? '.appearance-font-row' : '.appearance-terminal-font-row';
+      const selector = row + ' .settings-font-trigger';
+      assert.ok(await waitFor(() => cdp.evaluate('!!document.querySelector(' + JSON.stringify(selector) + ')')));
+      await cdp.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()');
+      const input = '.settings-font-menu .settings-font-search-input';
+      assert.ok(await waitFor(() => cdp.evaluate('document.activeElement === document.querySelector(' + JSON.stringify(input) + ')')),
+        'font picker search did not receive focus: ' + family);
+      if (family) await cdp.send('Input.insertText', { text: family });
+      assert.ok(await waitFor(() => cdp.evaluate(`(() => {
+        const menu = document.querySelector('.settings-font-menu');
+        return menu?.querySelector('.settings-font-search-input')?.value === ${JSON.stringify(family)} &&
+          menu.querySelector('.settings-font-note')?.hidden &&
+          Boolean(menu.querySelector('.settings-font-option') || !menu.querySelector('.settings-font-empty')?.hidden);
+      })()`)), 'font picker did not render the query: ' + family);
+      const options = await cdp.evaluate(`[...document.querySelectorAll('.settings-font-menu .settings-font-option-label')].map(el => el.textContent)`);
+      return {
+        options,
+        choose: (name) => cdp.evaluate(`(() => {
+          const label = [...document.querySelectorAll('.settings-font-menu .settings-font-option-label')]
+            .find(el => el.textContent === ${JSON.stringify(name)});
+          label?.closest('button').click();
+          return Boolean(label);
+        })()`),
+        dismiss: () => cdp.evaluate('document.querySelector(' + JSON.stringify(selector) + ').click()'),
+      };
+    };
+    const uiArial = await picker('ui', 'Arial');
+    await uiArial.dismiss();
+    const terminalArial = await picker('terminal', 'Arial');
+    for (const type of ['keyDown', 'keyUp']) {
+      await cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
+    }
+    const afterArial = await cdp.evaluate(`document.querySelector('.appearance-terminal-font-row .settings-picker-trigger-label')?.textContent`);
+    check('production picker excludes installed proportional Arial from terminal choices', () => {
+      assert.ok(uiArial.options.includes('Arial'), JSON.stringify(uiArial.options));
+      assert.ok(!terminalArial.options.includes('Arial'), JSON.stringify(terminalArial.options));
+      assert.equal(afterArial, 'OpenMono Nerd');
+    });
+    const filteredShot = await shot('terminal-openmono-proportional-filter.png');
+    await terminalArial.dismiss();
+    const alternate = await picker('terminal', '');
+    const alternateFamily = await cdp.evaluate(`(async () => {
+      const context = document.createElement('canvas').getContext('2d');
+      const list = document.querySelector('.settings-font-menu .settings-font-list');
+      for (;;) {
+        const options = [...list.querySelectorAll('.settings-font-option:not([aria-selected="true"])')];
+        const label = option => option.querySelector('.settings-font-option-label')?.textContent;
+        options.sort((a, b) => Number(label(b) === 'Consolas') - Number(label(a) === 'Consolas'));
+        const candidate = options.find(option => {
+          if (!option.style.fontFamily) return false;
+          context.font = ${JSON.stringify(defaultGrid.fontSize + ' ')} + option.style.fontFamily;
+          const width = context.measureText('W'.repeat(16)).width / 16;
+          return Math.abs(width - ${defaultGrid.cellWidth}) > 0.25;
+        });
+        if (candidate) return label(candidate);
+        const top = list.scrollTop;
+        list.scrollTop += list.clientHeight;
+        if (list.scrollTop === top) return null;
+        await new Promise(requestAnimationFrame);
+        await new Promise(requestAnimationFrame);
+      }
+    })()`);
+    assert.ok(alternateFamily, 'no offered system monospace with a different cell width: ' + JSON.stringify(alternate.options));
+    assert.ok(await alternate.choose(alternateFamily), 'the compatible font option disappeared: ' + alternateFamily);
+    await cdp.evaluate("document.getElementById('settingsReturn').click()");
+    await openTerminalSurface();
+    assert.equal(await focusTerminal(), true, 'reopened xterm did not receive focus');
+    const changedGrid = await waitFor(async () => {
+      const grid = await fontGrid(cdp);
+      return grid?.family === alternateFamily ? grid : null;
+    });
+    assertFontGrid(changedGrid);
+    const alternateFonts = await findGlyphFonts('latin');
+    const cjkAfter = await findGlyphFonts('han1');
+    check('selecting a system mono font remeasures the live xterm and preserves its mixed grid', () => {
+      assert.ok(alternateFonts.some((font) => font.familyName === alternateFamily && !font.isCustomFont), JSON.stringify(alternateFonts));
+      assert.ok(usesCustom(cjkAfter, 'MiSans'), JSON.stringify(cjkAfter));
+      assert.ok(Math.abs(defaultGrid.cellWidth - changedGrid.cellWidth) > 0.1, JSON.stringify({ defaultGrid, changedGrid }));
+      assertFontGrid(changedGrid);
+      console.log('  ..  selected glyphs/grid:', JSON.stringify({ fonts: alternateFonts, cjk: cjkAfter, grid: changedGrid }));
+    });
+    const alternateShot = await shot('terminal-openmono-live-system-mono.png');
+    const viewUnchanged = await cdp.evaluate(`(() => {
+      const same = window.__liveFontTerminal === document.querySelector('.terminal-surface .term-host .xterm');
+      delete window.__liveFontTerminal;
+      return same;
+    })()`);
+    await cdp.send('Input.insertText', { text: 'q' });
+    const forwarded = await readUntil(/GRID_INPUT=71/);
+    const gridReplyRendered = await waitFor(() => cdp.evaluate(`document.querySelector('.terminal-surface .xterm-rows')?.textContent.includes('GRID_INPUT=71')`));
+    assert.ok(/PS [^>]*>/.test(forwarded.text) || (await readUntil(/PS [^>]*>/)).matched,
+      'PowerShell prompt did not return after the font fixture');
+    await enterTerminal("Write-Output ('AFTER_' + 'FONT_SHELL=' + $PID)");
+    const afterFont = await readUntil(/AFTER_FONT_SHELL=\d+/);
+    const afterPid = Number(afterFont.text.match(/AFTER_FONT_SHELL=(\d+)/)?.[1]);
+    const afterSessions = await cdp.evaluate("window.__terminalApi.listTerminals()");
+    const afterSession = afterSessions.sessions?.find((session) => session.id === terminalId);
+    check('font switch keeps the same xterm, existing output, input connection and PowerShell process', () => {
+      assert.equal(viewUnchanged, true);
+      assert.equal(forwarded.matched, true);
+      assert.equal(gridReplyRendered, true);
+      assert.equal(afterPid, shellPid);
+      assert.ok(processIdentity(afterPid) === shellIdentity, 'PowerShell process identity changed');
+      assert.equal(afterSession?.createdAt, started.createdAt);
+      assert.equal(afterSessions.sessions.length, 1);
+    });
+    check('real ConPTY font before/after and proportional-filter screenshots were captured', () => {
+      for (const { file, bytes } of [defaultFontShot, filteredShot, alternateShot]) {
+        assert.ok(bytes > 1000, 'screenshot too small: ' + file);
+      }
+    });
+
     const panel = await (async () => {
       await write("Write-Output ('PANEL_' + 'SENTINEL')\r");
       const before = await readUntil(/PANEL_SENTINEL/);
-      await cdp.evaluate("document.getElementById('workPanelClose')?.click()");
-      await sleep(800);
+      await closeTerminalSurface();
       const closed = await cdp.evaluate("!!document.querySelector('.term-host .xterm')");
       const backend = await cdp.evaluate("(async()=>{const r=await window.__terminalApi.readTerminal(window.__terminalId,0);return {state:r.state,text:r.text||''};})()");
-      await cdp.evaluate("document.getElementById('btnTerminal')?.click()");
+      await openTerminalSurface();
       let mountedAgain = false;
       let rows = false;
       for (let i = 0; i < 60; i++) {
@@ -412,11 +656,7 @@ async function connect(url) {
     });
 
     const nodeVersion = await (async () => {
-      await cdp.evaluate("(()=>{const t=document.querySelector('.xterm-helper-textarea');if(!t)return false;t.focus();return document.activeElement===t;})()");
-      await cdp.send('Input.insertText', { text: 'node -v' });
-      for (const type of ['keyDown', 'keyUp']) {
-        await cdp.send('Input.dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-      }
+      await enterTerminal('node -v');
       return readUntil(/v\d+\.\d+\.\d+/);
     })();
     check('keyboard bytes reach a real Node.js process through xterm', () => assert.equal(nodeVersion.matched, true, nodeVersion.text.slice(-200)));
@@ -554,12 +794,6 @@ async function connect(url) {
       const tabCount = () => cdp.evaluate("document.querySelectorAll('.terminal-tab').length");
       const clickTab = (id) => cdp.evaluate(`(()=>{const el=document.querySelector('.terminal-tab[data-terminal-id=${JSON.stringify(id)}] .terminal-tab-select');if(!el)return false;el.click();return true;})()`);
       const rows = (id) => cdp.evaluate(`document.querySelector('#term-view-${id} .xterm-rows')?.textContent||''`);
-      const shot = async (name) => {
-        const image = await cdp.send('Page.captureScreenshot', { format: 'png' });
-        const file = path.join(shotDir, name);
-        fs.writeFileSync(file, Buffer.from(image.data, 'base64'));
-        return { file, bytes: fs.statSync(file).size };
-      };
 
       const before = await list();
       if (!before?.ok) throw new Error('initial list failed: ' + JSON.stringify(before));
@@ -629,9 +863,9 @@ async function connect(url) {
       const afterCloseShot = await shot('terminal-p2-after-close.png');
 
       const beforeReopen = (afterClose || afterSwitch).sessions;
-      await cdp.evaluate("document.getElementById('workPanelClose')?.click()");
+      await closeTerminalSurface();
       await waitFor(async () => (await cdp.evaluate("!!document.querySelector('.term-host .xterm')")) === false, 5000);
-      await cdp.evaluate("document.getElementById('btnTerminal')?.click()");
+      await openTerminalSurface();
       const reopenedTabs = await waitFor(async () => (await tabCount()) === 2, 15000);
       const afterReopen = await waitFor(async () => {
         const result = await list();

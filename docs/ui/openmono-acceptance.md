@@ -44,7 +44,7 @@
 
 本地完整 `npm test` 的早先运行在第 184 个叶命令 `tests/session-ux-phase4d.cjs` 停止。前 183 个成功，余下 230 个未到达。第 13 项会话搜索未在 5 秒内定位，单文件复测同样为 13/14，归因尚未确认。另有 `tests/files-terminal-ui.cjs` 在字体改动前后都出现 Files 首次预览超时，两次此前的 75 项终端检查均通过。按用户要求停止后续全量测试，仅推送功能分支。当前分支未取得完整 CI 证明。
 
-独立的 `node tests/terminal-electron-check.cjs` 成功启动了打包应用及真实 PowerShell ConPTY，但未完成界面验收，退出码为 1。工具仍等待 `#btnTerminal` 并点击 `[data-tool="btnTerminal"]`。基线应用已经改用 `#btnWorkPanel` 和工具 ID `terminal`，因此这次未挂载 xterm，也无法用该工具后续的屏幕断言作为验收结果。
+在 `76006937` 的初次验收中，`node tests/terminal-electron-check.cjs` 能启动打包应用及真实 PowerShell ConPTY，但旧测试入口没有挂载 xterm。该问题在下述最终收尾复验中已覆盖。
 
 ## 代表截图
 
@@ -64,3 +64,21 @@
 - 文档与证据：`docs/ui/design-system.md`、本记录及 `openmono-evidence/` 四张截图。
 
 实际字形验收使用独立窗口、合成输入和生产前端模块。Changes 的部分样例复用生产样式与 Diff 渲染器。安装后使用真实用户主题和项目的测试、Windows 系统显示设置及多屏切换、macOS 和 Linux 的实际渲染均尚未验证。打包时显示的 PDF.js Liberation 字体来源告警有独立的既有记录，见 [PDF 字体许可核查](../pdf-font-license-verification.md)。
+
+## 最终收尾 · 基于 `76006937`
+
+冻结默认组合 Allo + MiSans、OpenMono、OpenMono Nerd。字库字节、Token、首屏恢复、xterm 运行时和设置界面均沿用基线。界面字体继续呈现原候选与系统枚举。编程字体提供两种内置等宽字体和通过字宽检测的系统家族。终端只提供内置 OpenMono Nerd 和通过网格检测的系统家族。历史保存值继续显示和恢复，以前存下但不合格的家族不会重新出现在选择列表。
+
+系统家族通过 Chromium Canvas 检查 95 个可打印 ASCII 字符，两种不同的通用回退用于识别未命中家族。终端额外检查常规、粗体、斜体和粗斜体的字宽，以及箭头、数学、框线与 Nerd 图标样本的单格宽度，同时检查常用符号的实际回退，限制明显超格的字形。探测分批执行，两个等宽选择器共享测量缓存。独立复现确认 Courier New 的部分箭头跨格，收尾版本保留它作为编程候选，从终端候选移除。341 家族实测约 1.28 秒分批完成，候选复读约 0.30 ms。冷字体加载仍观察到单次约 204 ms 的事件循环间隔。
+
+终端测试通过 `#btnWorkPanel` 和 `terminal` 工具进入实际挂载的 xterm，后端身份取自该标签持有的会话。原 32 项保留，并新增 6 项字体验收。最终打包产物在 Windows、Electron 44.4.3、DPR 1.5 下通过 **38/38**（退出码 0）：
+
+- Chromium 字形记录确认默认样本中的 6 个英文字形、1 个 Nerd 图标命中 OpenMono Nerd Regular，2 个中文字形命中 MiSans Regular。中文各占两格，图标占一格，字格宽 7.500 CSS px，最大位置误差 0。
+- 外观页真实选择 Consolas 后，英文改用系统 Consolas，中文仍用 MiSans。字格重测为 6.865 CSS px，最大位置误差 0.021 CSS px。同一 xterm 节点继续呈现旧输出，切换后键入的字节到达原 ConPTY 并显示回显。PowerShell PID、创建身份和后端会话均一致。
+- Arial 在界面字体搜索可见。终端搜索无匹配，按 Enter 也保持 OpenMono Nerd。
+
+定向验证：`node tests/font-picker.cjs` 57/57。`npm run test:typography` 的资源/Token 41/41、独立偏好及候选 10/10、外观交互 11/11、终端生命周期 16/16、视觉驱动自检 11/11 和 17/17。`node tests/openmono-visual.cjs --electron --quick` 因编程候选变化复测，91/91，含同一 profile 的完整进程重启。重建的 Electron 包内 `fonts.js` SHA256 为 `904a563c8a6d19e45a5950e2d140122d3d6a766491275290104540d3e9d13ade`，启动产物 `Pi GUI.exe` SHA256 为 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`。
+
+[真实 ConPTY 默认字体](openmono-evidence/terminal-openmono-nerd.png) · [终端过滤 Arial](openmono-evidence/terminal-openmono-proportional-filter.png)
+
+本轮未运行完整 `npm test`，未复跑完整视觉矩阵。符号筛选是有界采样，第三方系统字体的全部 Unicode 和 Nerd 私用区覆盖不在保证范围内。切到 Consolas 时抽测的 Nerd 图标显示缺字占位，仍保持单格。默认 OpenMono Nerd 的图标已验证。终端专项使用隔离工作区及真实 PowerShell，不涉及真实用户会话。未验证其他操作系统、真实多屏缩放切换和安装升级。回滚时按相反顺序回退本轮产品与验收提交，再重建 Electron 产物。
