@@ -3,10 +3,23 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
+const preferenceRules = {
+  linkTarget: value => ['system', 'workbench'].includes(value),
+  autoShowAgent: value => typeof value === 'boolean',
+  livePreviewAutoShow: value => typeof value === 'boolean',
+  livePreviewDefaultExpanded: value => typeof value === 'boolean',
+  livePreviewSize: value => ['small', 'medium', 'large'].includes(value),
+  livePreviewRetainLastFrame: value => typeof value === 'boolean',
+  livePreviewReopen: value => ['next-task', 'never'].includes(value),
+};
+const validPreference = (key, value) => typeof key === 'string'
+  && Object.hasOwn(preferenceRules, key) && preferenceRules[key](value);
+
 function createBrowserAccessStore(file) {
   let global = false;
   let projects = new Map();
-  let preferences = { linkTarget: 'system', autoShowAgent: false };
+  let preferences = { linkTarget: 'system', autoShowAgent: false, livePreviewAutoShow: true,
+    livePreviewDefaultExpanded: true, livePreviewSize: 'medium', livePreviewRetainLastFrame: true, livePreviewReopen: 'next-task' };
   let available = true;
   try {
     const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -16,8 +29,9 @@ function createBrowserAccessStore(file) {
     if (entries.some(([key, value]) => !key || key.length > 128 || typeof value !== 'boolean')) throw Error();
     projects = new Map(entries);
     global = saved.global;
-    if (['system', 'workbench'].includes(saved.preferences?.linkTarget)) preferences.linkTarget = saved.preferences.linkTarget;
-    if (typeof saved.preferences?.autoShowAgent === 'boolean') preferences.autoShowAgent = saved.preferences.autoShowAgent;
+    for (const key of Object.keys(preferences)) {
+      if (validPreference(key, saved.preferences?.[key])) preferences[key] = saved.preferences[key];
+    }
   } catch (err) {
     if (err.code !== 'ENOENT') available = false;
   }
@@ -50,8 +64,7 @@ function createBrowserAccessStore(file) {
   }
   function savePreference(key, value) {
     if (!available) return { ok: false, code: 'settings_unavailable' };
-    if (key === 'linkTarget' ? !['system', 'workbench'].includes(value)
-      : key !== 'autoShowAgent' || typeof value !== 'boolean') return { ok: false, code: 'invalid_request' };
+    if (!validPreference(key, value)) return { ok: false, code: 'invalid_request' };
     return commit(global, projects, { ...preferences, [key]: value });
   }
   return { save, savePreference, preferences: () => ({ ...preferences }), enabled: projectId => projects.get(projectId) ?? global,

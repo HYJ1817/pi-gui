@@ -10,6 +10,8 @@ import { openSplitWorkbench } from './ui/split-workbench.js';
 
 const same = (a, b) => Boolean(a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => a[key] === b[key]));
 const scopeOf = captured => { const { repoId, ...scope } = captured; return scope; };
+const matchesScope = (captured, scope) => captured && (scope?.sessionId == null || scope.sessionId === captured.sessionId)
+  && same(scopeOf(captured), { ...scope, sessionId: captured.sessionId });
 
 /* Runtime keeps native Browser authority in its existing full owner bridge.
  * Tabs borrow/present the same chrome; visibility only occludes the native view.
@@ -17,8 +19,11 @@ const scopeOf = captured => { const { repoId, ...scope } = captured; return scop
 export function createRuntimeSecondary({ pane }) {
   let id = null, owner = null, alive = true, serial = 0;
   let browser = null, browserPanel = null;
+  let presentation = 0, automaticBrowser = false;
+  let presentingBrowser = false, paneOpen = pane.isOpen(), paneView = pane.surface(), view = workspaceView();
   const desktop = () => window.piGuiDesktop?.runtimeBrowser;
   const current = captured => alive && same(store.get(id)?.owner, captured) && same(owner, captured);
+  function userBrowserChoice() { presentation++; automaticBrowser = false; }
 
   function placeBrowser(split) {
     if (!browserPanel?.isCurrent()) return;
@@ -70,8 +75,9 @@ export function createRuntimeSecondary({ pane }) {
     offFocus();
     if (!create && !status.opened && !api.onTabs) { showMessage(host, '此会话尚未打开浏览器。', () => { if (valid()) void bindBrowser(host, instance, true); }); return; }
     const guard = fn => (...args) => valid() ? fn(...args) : Promise.resolve({ ok: false, code: 'stale_runtime' });
+    const human = fn => guard((...args) => { userBrowserChoice(); return fn(...args); });
     const bridge = {
-      open: guard(() => api.open(scope)), navigate: guard(async (address, tabId) => {
+      open: guard(() => api.open(scope)), navigate: human(async (address, tabId) => {
         if (!tabId && api.onTabs) {
           const result = await api.createTab(scope);
           if (!result?.ok || !valid()) return { ok: false };
@@ -79,12 +85,12 @@ export function createRuntimeSecondary({ pane }) {
         }
         return api.navigate(scope, address, tabId);
       }),
-      back: guard(tabId => api.command(scope, 'back', tabId)), forward: guard(tabId => api.command(scope, 'forward', tabId)),
-      reload: guard(tabId => api.command(scope, 'reload', tabId)), stop: guard(tabId => api.command(scope, 'stop', tabId)),
+      back: human(tabId => api.command(scope, 'back', tabId)), forward: human(tabId => api.command(scope, 'forward', tabId)),
+      reload: human(tabId => api.command(scope, 'reload', tabId)), stop: human(tabId => api.command(scope, 'stop', tabId)),
       setBounds: guard(rect => api.bounds(scope, rect)), setOccluded: guard(flag => api.occluded(scope, flag)),
-      setAgentControl: guard(value => api.enable(scope, value)),
-      returnAgentControl: api.control ? guard(tabId => api.control(scope, tabId, 'idle')) : null,
-      takeAgentControl: api.control ? guard(tabId => api.control(scope, tabId, 'user')) : null, agentStatus: guard(() => api.status(scope)),
+      setAgentControl: human(value => api.enable(scope, value)),
+      returnAgentControl: api.control ? human(tabId => api.control(scope, tabId, 'idle')) : null,
+      takeAgentControl: api.control ? human(tabId => api.control(scope, tabId, 'user')) : null, agentStatus: guard(() => api.status(scope)),
       onState: cb => {
         const off = api.onState(frame => { if (matches(frame)) cb(frame.state); });
         queueMicrotask(() => { if (valid() && status.browserState) cb(status.browserState); }); return off;
@@ -92,18 +98,22 @@ export function createRuntimeSecondary({ pane }) {
       onAgentState: cb => api.onAgentState(frame => { if (matches(frame)) cb(frame.state); }),
       onFocus: cb => api.onFocus?.(frame => { if (matches(frame)) cb(); }) || (() => {}),
       onNotice: cb => api.onNotice?.(frame => { if (matches(frame)) cb(frame.state); }) || (() => {}),
-      openExternal: guard(tabId => api.openExternal(scope, tabId)),
+      openExternal: human(tabId => api.openExternal(scope, tabId)),
     };
     if (api.onTabs) Object.assign(bridge, {
-      createTab: guard(profileId => api.createTab(scope, { profileId })),
-      selectTab: guard(tabId => api.selectTab(scope, tabId)),
-      closeTab: guard(tabId => api.closeTab(scope, tabId)),
+      createTab: human(profileId => api.createTab(scope, { profileId })),
+      selectTab: human(tabId => api.selectTab(scope, tabId)),
+      closeTab: human(tabId => api.closeTab(scope, tabId)),
       onTabs: cb => {
         let received = false;
+        const update = state => {
+          if (automaticBrowser && state?.tabs?.some(tab => tab.id === state.activeTabId && tab.control === 'user')) userBrowserChoice();
+          cb(state);
+        };
         const off = api.onTabs(frame => {
-          if (matches(frame)) { received = true; cb(frame.state); }
+          if (matches(frame)) { received = true; update(frame.state); }
         });
-        queueMicrotask(() => { if (valid() && !received) cb(status); });
+        queueMicrotask(() => { if (valid() && !received) update(status); });
         return off;
       },
       onProfiles: cb => {
@@ -115,7 +125,8 @@ export function createRuntimeSecondary({ pane }) {
     });
     host.replaceChildren();
     const surface = createBrowserSurface({ pane, bridge, target: host, instance, surfaceName: 'runtime-browser', onAgentState: () => {},
-      onRequestSplit: () => placeBrowser(pane.surface() !== 'browser-changes-split'), onRequestClose: () => api.onTabs ? pane.close() : instance.close() });
+      onRequestSplit: () => { userBrowserChoice(); placeBrowser(pane.surface() !== 'browser-changes-split'); },
+      onRequestClose: () => { userBrowserChoice(); return api.onTabs ? pane.close() : instance.close(); } });
     surface.ui.external.hidden = !api.openExternal;
     browser = surface;
     instance.onDispose(() => {
@@ -151,18 +162,18 @@ export function createRuntimeSecondary({ pane }) {
     }
     browserPanel = openSecondarySurface('runtime-browser', (host, instance) => {
       host.classList.add('browser-surface');
-      instance.onDispose(() => { if (browserPanel === instance) { browserPanel = null; serial++; } });
+      instance.onDispose(() => { if (browserPanel === instance) { browserPanel = null; serial++; userBrowserChoice(); } });
+      instance.onVisibility(visible => { if (!visible && automaticBrowser) userBrowserChoice(); });
       void bindBrowser(host, instance, create, url);
     }, { label: '浏览器' });
     if (split) placeBrowser(true);
     return browserPanel;
   }
-  async function openBrowserPreview({ scope, tabId, takeControl = false } = {}) {
-    const captured = owner ? { ...owner } : null, api = desktop(), token = serial;
-    const valid = () => token === serial && captured && current(captured);
+  async function openBrowserPreview({ scope, tabId, takeControl = false } = {}, stillWanted = () => true) {
+    const captured = owner ? { ...owner } : null, api = desktop(), token = serial, intent = presentation;
+    const valid = () => token === serial && intent === presentation && stillWanted() && captured && current(captured);
     if (!valid() || !api || typeof tabId !== 'string'
-      || scope?.sessionId != null && scope.sessionId !== captured.sessionId
-      || !same(scopeOf(captured), { ...scope, sessionId: captured.sessionId })) return { ok: false, code: 'stale_runtime' };
+      || !matchesScope(captured, scope)) return { ok: false, code: 'stale_runtime' };
     try {
       const status = await api.status(scopeOf(captured));
       if (!valid()) return { ok: false, code: 'stale_runtime' };
@@ -179,7 +190,8 @@ export function createRuntimeSecondary({ pane }) {
       }
       // Present the existing Runtime page. The workbench remains the sole owner
       // of native geometry, toolbar, and subsequent human input.
-      openBrowser(false);
+      presentingBrowser = true;
+      try { openBrowser(false); } finally { presentingBrowser = false; }
       return { ok: true, tabId };
     } catch { return { ok: false, code: valid() ? 'browser_unavailable' : 'stale_runtime' }; }
   }
@@ -204,16 +216,35 @@ export function createRuntimeSecondary({ pane }) {
     if (!id) return;
     const next = store.get(id)?.owner || null;
     if (same(owner, next) || !owner && !next) return;
-    serial++; owner = next ? { ...next } : null; syncBrowserScope();
+    serial++; userBrowserChoice(); owner = next ? { ...next } : null; syncBrowserScope();
   });
   const offOpen = desktop()?.onOpen?.(async frame => {
-    const captured = owner;
-    if (!captured || !same(scopeOf(captured), { ...frame.scope, sessionId: captured.sessionId }) || browserPanel?.isCurrent()) return;
+    const captured = owner ? { ...owner } : null;
+    // An automatically presented workbench can follow fresh Agent tabs until a
+    // person chooses a tab, hides it, or switches to another tool. It never
+    // reactivates a manually selected workbench or steals another tool's pane.
+    const canPresent = () => workspaceView() === 'runtime' && (browserPanel?.isCurrent()
+      ? automaticBrowser && browserPanel.isVisible() : !pane.isOpen() || pane.surface() === 'work-tools');
+    if (!matchesScope(captured, frame?.scope) || typeof frame?.tabId !== 'string' || !canPresent()) return;
+    const intent = ++presentation;
+    const valid = () => intent === presentation && current(captured) && canPresent();
     try {
       const settings = await desktop().preferences();
-      if (settings?.autoShowAgent && current(captured) && workspaceView() === 'runtime' && !browserPanel?.isCurrent()) openBrowser(false);
+      if (!settings?.autoShowAgent || !valid()) return;
+      const result = await openBrowserPreview(frame, valid);
+      if (result.ok && intent === presentation && current(captured)) automaticBrowser = true;
     } catch { /* Background browsing keeps running. */ }
   });
+  function onPaneChange() {
+    const open = pane.isOpen(), surface = pane.surface();
+    if (open === paneOpen && surface === paneView) return;
+    paneOpen = open; paneView = surface;
+    if (!presentingBrowser) userBrowserChoice();
+  }
+  function onWorkspaceChange() {
+    const next = workspaceView();
+    if (next !== view) { view = next; userBrowserChoice(); }
+  }
   async function onLink(event) {
     const api = desktop(), captured = owner;
     if (!api?.preferences || !captured || workspaceView() !== 'runtime' || event.defaultPrevented ||
@@ -225,6 +256,7 @@ export function createRuntimeSecondary({ pane }) {
     try {
       const settings = await api.preferences();
       if (settings?.linkTarget === 'workbench' && current(captured) && workspaceView() === 'runtime') {
+        userBrowserChoice();
         openBrowser(false, false, url);
         return;
       }
@@ -234,15 +266,26 @@ export function createRuntimeSecondary({ pane }) {
     } catch { toast('无法在系统浏览器打开链接', 'warn'); }
   }
   document.addEventListener('click', onLink);
+  document.addEventListener('pi-gui:right-pane', onPaneChange);
+  document.addEventListener('pi-gui:workspace-view', onWorkspaceChange);
   return {
     focus(next) {
-      id = next; owner = store.get(id)?.owner ? { ...store.get(id).owner } : null;
+      const nextOwner = store.get(next)?.owner || null;
+      if (id !== next || !same(owner, nextOwner)) userBrowserChoice();
+      id = next; owner = nextOwner ? { ...nextOwner } : null;
       syncBrowserScope();
     },
-    openBrowser: () => openBrowser(true, false), openBrowserSplit: () => { openBrowser(true, true); }, openBrowserPreview, openProcesses,
+    openBrowser: () => { userBrowserChoice(); return openBrowser(true, false); },
+    openBrowserSplit: () => { userBrowserChoice(); openBrowser(true, true); },
+    openBrowserPreview: request => { userBrowserChoice(); return openBrowserPreview(request); }, openProcesses,
     leave() {
-      id = null; owner = null; serial++;
+      id = null; owner = null; serial++; userBrowserChoice();
     },
-    dispose() { alive = false; serial++; browserPanel?.close(); unsubscribe(); offOpen?.(); document.removeEventListener('click', onLink); },
+    dispose() {
+      alive = false; serial++; userBrowserChoice(); browserPanel?.close(); unsubscribe(); offOpen?.();
+      document.removeEventListener('click', onLink);
+      document.removeEventListener('pi-gui:right-pane', onPaneChange);
+      document.removeEventListener('pi-gui:workspace-view', onWorkspaceChange);
+    },
   };
 }

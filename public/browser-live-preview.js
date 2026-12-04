@@ -67,6 +67,9 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
 
   const entries = new Map(), knownSubscriptions = new Map();
   let id = null, visible = false, history = false, alive = true, stream = null, queued = null, decoding = null;
+  let preferences = { livePreviewAutoShow: true, livePreviewDefaultExpanded: true, livePreviewSize: 'medium',
+    livePreviewRetainLastFrame: true, livePreviewReopen: 'next-task' };
+  let preferencesReady = !api?.preferences, preferencesRevision = 0;
   const current = () => entries.get(id);
   const validEntry = entry => entry && sameScope(entry.scope, store.get(entry.scope.conversationId)?.owner);
   function entryFor(conversationId) {
@@ -76,7 +79,8 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     if (entry && entry.key !== ownerKey(record.owner)) { retire(entry); entry = null; }
     if (!entry) {
       entry = { scope: scopeOf(record.owner), key: ownerKey(record.owner), revision: -1, used: false, browsing: false,
-        preview: null, tab: null, frame: null, collapsed: false, error: '', statusSerial: 0 };
+        preview: null, tab: null, frame: null, collapsed: !preferences.livePreviewDefaultExpanded, userCollapsed: null,
+        taskActive: running(record), focusRevision: 0, error: '', statusSerial: 0 };
       entries.set(conversationId, entry);
     }
     return entry;
@@ -115,7 +119,7 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     entry.tab = tab ? { ...tab } : previous?.id === tabId ? { ...previous, open: false } : null;
   }
   function wanted(entry) {
-    return alive && visible && !history && !document.hidden && validEntry(entry) && entry === current()
+    return alive && preferencesReady && preferences.livePreviewAutoShow && visible && !history && !document.hidden && validEntry(entry) && entry === current()
       && entry.used && entry.browsing && running(store.get(id)) && !entry.collapsed && entry.tab?.open !== false
       && typeof entry.preview?.tabId === 'string' && entry.preview.tabId === entry.tab?.id
       && entry.tab?.control !== 'user' && entry.agent?.enabled !== false;
@@ -126,7 +130,7 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     if (stream?.entry === entry && stream.tabId === tabId) return;
     stopStream();
     if (!api?.subscribePreview || !api?.onPreviewFrame) { entry.error = '实时预览不可用'; return; }
-    const request = { entry, scope: { ...entry.scope }, tabId, sequence: -1, early: null };
+    const request = { entry, scope: { ...entry.scope }, tabId, sequence: -1, early: null, focusRevision: entry.focusRevision };
     stream = request; entry.error = '';
     void call('subscribePreview', request.scope, tabId).then(result => {
       if (result?.ok && typeof result.subscriptionId === 'string') {
@@ -142,8 +146,10 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
       if (!result?.ok || !result.subscriptionId) {
         request.stale = result?.code === 'stale_preview' || result?.code === 'stale_browser_generation';
         if (request.stale && !retriedStale) { stopStream(); requestStream(entry, true); return; }
+        request.waitingForFocus = result?.code === 'not_focused';
         entry.error = '实时预览不可用'; request.failed = true;
         if (request.early) { ack(request.early); request.early = null; }
+        if (resumeAfterFocus(request)) return;
       } else {
         request.subscriptionId = result.subscriptionId;
         const terminal = request.earlyTerminal; request.earlyTerminal = null;
@@ -153,6 +159,14 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
       }
       render();
     });
+  }
+  function resumeAfterFocus(request) {
+    // A focus event and an invoke reply travel on separate IPC channels. A
+    // matching confirmation renews only a refused lease, once per event, even
+    // when the confirmation arrived before that refusal. Redraws never retry.
+    if (stream !== request || !request.waitingForFocus || request.entry.focusRevision <= request.focusRevision
+      || !wanted(request.entry)) return false;
+    stopStream(); requestStream(request.entry); return true;
   }
   function acceptTabs(frame, fromStatus = false) {
     const entry = entryFor(frame?.scope?.conversationId);
@@ -233,6 +247,8 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
         request.failed = true; request.entry.error = '实时预览已暂停';
         if (decoding?.request === request) { decoding.abort?.abort(); ack(decoding); }
         if (queued) { ack(queued); queued = null; }
+        request.waitingForFocus = frame.code === 'not_focused';
+        if (resumeAfterFocus(request)) return;
       }
       render();
       return;
@@ -259,9 +275,11 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
   }
   function render() {
     const entry = current();
-    element.hidden = !alive || !visible || history || !validEntry(entry) || !entry.used;
+    element.hidden = !alive || !preferencesReady || !preferences.livePreviewAutoShow || !visible || history || !validEntry(entry) || !entry.used
+      || !preferences.livePreviewRetainLastFrame && !entry.browsing;
     if (element.hidden) { image.removeAttribute('src'); mount(); return; }
     element.dataset.collapsed = String(entry.collapsed);
+    element.dataset.size = preferences.livePreviewSize;
     element.dataset.conversationId = id;
     title.textContent = String(entry.tab?.title || '浏览器').slice(0, 200); title.title = title.textContent;
     try { site.textContent = new URL(entry.tab?.url).hostname; } catch { site.textContent = ''; }
@@ -294,7 +312,11 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     for (const entry of [...entries.values()]) {
       if (!validEntry(entry)) { retire(entry); continue; }
       const active = running(store.get(entry.scope.conversationId));
+      if (active && !entry.taskActive && preferences.livePreviewReopen === 'next-task') entry.userCollapsed = null;
+      entry.taskActive = active;
+      entry.collapsed = entry.userCollapsed ?? !preferences.livePreviewDefaultExpanded;
       if (!active) { entry.browsing = false; entry.activityId = null; }
+      if (!active && !preferences.livePreviewRetainLastFrame) clearFrame(entry);
     }
     render(); requestStream(current());
   }
@@ -310,14 +332,14 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     void Promise.resolve(action).then(result => {
       if (!alive || !validEntry(entry) || entry.preview.tabId !== tabId) return;
       if (result?.ok) {
-        entry.collapsed = true;
+        entry.userCollapsed = entry.collapsed = true;
         if (stream?.entry === entry) stopStream();
       } else entry.routeError = '打开浏览器失败，可重试';
     }, () => { if (alive && validEntry(entry)) entry.routeError = '打开浏览器失败，可重试'; })
       .finally(() => { entry.routePending = false; if (alive && entry === current()) refresh(); });
   }
   expand.onclick = () => route(); take.onclick = () => route(true);
-  collapse.onclick = () => { const entry = current(); if (!entry) return; entry.collapsed = !entry.collapsed; refresh(); };
+  collapse.onclick = () => { const entry = current(); if (!entry) return; entry.userCollapsed = !entry.collapsed; refresh(); };
   const unsubscribe = subscribe(refresh);
   const offTabs = api?.onTabs?.(frame => acceptTabs(frame));
   const offAgent = api?.onAgentState?.(frame => {
@@ -327,6 +349,28 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     if (entry === current()) refresh();
   });
   const offFrame = api?.onPreviewFrame?.(receiveFrame);
+  const offFocus = api?.onFocus?.(frame => {
+    const entry = current();
+    if (!alive || !validEntry(entry) || !sameScope(frame?.scope, entry.scope)) return;
+    entry.focusRevision++;
+    if (stream?.entry === entry) resumeAfterFocus(stream);
+  });
+  function applyPreferences(value) {
+    if (!alive || value?.ok !== true) return;
+    preferences = { ...preferences, ...Object.fromEntries(['livePreviewAutoShow', 'livePreviewDefaultExpanded', 'livePreviewRetainLastFrame']
+      .filter(key => typeof value[key] === 'boolean').map(key => [key, value[key]])),
+    ...(['small', 'medium', 'large'].includes(value.livePreviewSize) && { livePreviewSize: value.livePreviewSize }),
+    ...(['next-task', 'never'].includes(value.livePreviewReopen) && { livePreviewReopen: value.livePreviewReopen }) };
+    preferencesReady = true; refresh();
+  }
+  const offPreferences = api?.onPreferences?.(value => { preferencesRevision++; applyPreferences(value); });
+  if (api?.preferences) {
+    const revision = preferencesRevision;
+    void call('preferences').then(value => {
+      if (!alive || preferencesRevision !== revision) return;
+      applyPreferences(value?.ok ? value : { ok: true });
+    });
+  }
   document.addEventListener('visibilitychange', refresh);
   return {
     element,
@@ -349,7 +393,7 @@ export function createBrowserLivePreview({ getHost, onExpand, store = runtimeSto
     refresh,
     leave() { visible = false; stopStream(); render(); },
     dispose() {
-      alive = false; stopStream(); unsubscribe(); offTabs?.(); offAgent?.(); offFrame?.();
+      alive = false; stopStream(); unsubscribe(); offTabs?.(); offAgent?.(); offFrame?.(); offFocus?.(); offPreferences?.();
       document.removeEventListener('visibilitychange', refresh);
       for (const entry of [...entries.values()]) retire(entry);
       image.removeAttribute('src'); element.remove();

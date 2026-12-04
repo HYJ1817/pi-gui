@@ -270,6 +270,132 @@ const { JSDOM } = require('jsdom');
     realEvent(92); await tick();
     ok('next frame can draw on the same subscription after a decode timeout', nativeDecodes === 2 && !decoderView.element.querySelector('img').hidden);
   } finally { decoderView.dispose(); global.Image = previousImage; }
+  // Renderer intent precedes the main-process focus receipt in app.js.
+  // Exercise both IPC response orders without timing-based retries.
+  for (const eventFirst of [false, true]) {
+    const focusListeners = new Set(), localTabs = new Set(), requests = [];
+    const localStore = createRuntimeStore();
+    localStore.seed({ backendInstance: 'backend', items: ['A', 'B', 'C', 'D'].map(id => ({
+      conversationId: id, owner: owner(id), workspace: { projectId: 'project' },
+      lifecycle: 'ready', activity: 'running', revision: 1,
+    })) });
+    const host = document.createElement('div'); document.body.append(host);
+    const localView = module.createBrowserLivePreview({ store: localStore, getHost: () => host, subscribe: () => () => {},
+      api: { ...api, onTabs: fn => { localTabs.add(fn); return () => localTabs.delete(fn); },
+        onFocus: fn => { focusListeners.add(fn); return () => focusListeners.delete(fn); },
+        subscribePreview: (captured, tabId) => new Promise(resolve => requests.push({ captured, tabId, resolve })),
+      } });
+    const focus = (id, generation = 'g') => { for (const fn of focusListeners) fn({ scope: scope(id, generation) }); };
+    const activity = (id, generation = 'g') => { for (const fn of localTabs) fn({ scope: scope(id, generation), state: {
+      tabs: [{ id: 'target-' + id, open: true, control: 'agent' }],
+      preview: { tabId: 'target-' + id, activityId: id, revision: 1, state: 'running' },
+    } }); };
+    const label = eventFirst ? 'focus event before refusal' : 'focus event after refusal';
+    try {
+      localView.show('A'); activity('A'); await tick();
+      const first = requests[0];
+      if (eventFirst) focus('A');
+      first.resolve({ ok: false, code: 'not_focused' }); await tick();
+      if (!eventFirst) {
+        localView.refresh(); focus('B'); focus('A', 'old'); await tick();
+        ok(label + ': redraw and wrong owner never retry', requests.length === 1);
+        focus('A'); await tick();
+      }
+      ok(label + ': matching confirmation renews subscription', requests.length === 2);
+      requests[1].resolve({ ok: true, subscriptionId: 'focus-' + label, tabId: 'target-A' }); await tick();
+      focus('A'); localView.refresh(); await tick();
+      ok(label + ': healthy stream is not replaced by repeated focus', requests.length === 2);
+      for (const fn of frameListeners) fn({ scope: scope('A'), tabId: 'target-A', subscriptionId: 'focus-' + label, code: 'not_focused' });
+      await tick();
+      ok(label + ': focus confirmed before a terminal lease event also renews', requests.length === 3);
+      for (const id of ['B', 'C', 'D', 'A']) { localView.show(id); activity(id); }
+      await tick();
+      const last = requests.at(-1), before = requests.length;
+      last.resolve({ ok: false, code: 'not_focused' }); await tick();
+      focus('B'); focus('C'); focus('D'); await tick();
+      ok(label + ': rapid switch only waits for current A', requests.length === before);
+      focus('A'); await tick();
+      ok(label + ': A B C D A recovers current owner', requests.length === before + 1);
+      localView.element.querySelector('[data-browser-preview-collapse]').click();
+      const collapsedCount = requests.length;
+      focus('A'); requests.at(-1).resolve({ ok: false, code: 'not_focused' }); await tick();
+      ok(label + ': manual collapse blocks late focus recovery', requests.length === collapsedCount);
+      localView.show('A', { history: true }); focus('A'); await tick();
+      ok(label + ': history cannot recover a subscription', requests.length === collapsedCount);
+      localStore.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: owner('A', 'g2'),
+        workspace: { projectId: 'project' }, lifecycle: 'ready', activity: 'running', revision: 2 }] });
+      localView.refresh(); localView.show('A'); activity('A', 'g2'); await tick();
+      requests.at(-1).resolve({ ok: false, code: 'not_focused' }); await tick();
+      const restartCount = requests.length;
+      focus('A'); await tick();
+      ok(label + ': old generation focus cannot recover replacement Runtime', requests.length === restartCount);
+      focus('A', 'g2'); await tick();
+      ok(label + ': replacement Runtime waits for its own focus confirmation', requests.length === restartCount + 1);
+      localStore.apply({ type: 'runtime_event', owner: owner('A', 'g2'), eventSequence: 1, event: { type: 'agent_settled' } }); localView.refresh();
+      requests.at(-1).resolve({ ok: false, code: 'not_focused' }); focus('A', 'g2'); await tick();
+      ok(label + ': task end rejects late failure and focus recovery', requests.length === restartCount + 1);
+    } finally { localView.dispose(); host.remove(); }
+    ok(label + ': focus listener is disposed', focusListeners.size === 0);
+  }
+  {
+    const localStore = createRuntimeStore(), host = document.createElement('div'); document.body.append(host);
+    localStore.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: owner('A'),
+      workspace: { projectId: 'project' }, lifecycle: 'ready', activity: 'running', revision: 1 }] });
+    const prefsListeners = new Set(), localTabs = new Set();
+    let readPreferences, subscriptions = 0, unsubscriptions = 0, revision = 0;
+    const preferences = { livePreviewAutoShow: true, livePreviewDefaultExpanded: true, livePreviewSize: 'medium',
+      livePreviewRetainLastFrame: true, livePreviewReopen: 'next-task' };
+    const publish = patch => { Object.assign(preferences, patch); for (const fn of prefsListeners) fn({ ok: true, ...preferences }); };
+    const localView = module.createBrowserLivePreview({ store: localStore, getHost: () => host, subscribe: () => () => {},
+      decodeFrame: async () => ({ src: 'blob:preferences', dispose() {} }),
+      api: { ...api, preferences: () => new Promise(resolve => { readPreferences = resolve; }),
+        onPreferences: fn => { prefsListeners.add(fn); return () => prefsListeners.delete(fn); },
+        onTabs: fn => { localTabs.add(fn); return () => localTabs.delete(fn); },
+        subscribePreview: async (_scope, tabId) => ({ ok: true, subscriptionId: 'prefs-' + ++subscriptions, tabId }),
+        unsubscribePreview: async () => { unsubscriptions++; return { ok: true }; },
+      } });
+    const activity = () => { for (const fn of localTabs) fn({ scope: scope('A'), state: {
+      tabs: [{ id: 'target-A', control: 'agent', open: true }],
+      preview: { tabId: 'target-A', revision: ++revision, activityId: 'settings-' + revision, state: 'running' },
+    } }); };
+    try {
+      localView.show('A'); activity(); await tick();
+      ok('saved preferences resolve before first automatic subscription', subscriptions === 0 && localView.element.hidden);
+      publish({ livePreviewAutoShow: false });
+      readPreferences({ ok: true, livePreviewAutoShow: true }); await tick();
+      ok('late initial preferences cannot overwrite a newer saved event', subscriptions === 0 && localView.element.hidden);
+      publish({ livePreviewAutoShow: true, livePreviewDefaultExpanded: false, livePreviewSize: 'small' }); await tick();
+      ok('default collapsed and size settings apply immediately', !localView.element.hidden && localView.element.dataset.collapsed === 'true'
+        && localView.element.dataset.size === 'small' && subscriptions === 0);
+      publish({ livePreviewDefaultExpanded: true, livePreviewSize: 'large' }); await tick();
+      ok('default expanded resumes untouched card and changes its size', subscriptions === 1 && localView.element.dataset.size === 'large');
+      for (const fn of frameListeners) fn({ scope: scope('A'), tabId: 'target-A', subscriptionId: 'prefs-1', sequence: 1,
+        mimeType: 'image/jpeg', data: '/9j/' }); await tick();
+      ok('preferences view displays its own decoded frame', localView.element.querySelector('img').getAttribute('src') === 'blob:preferences');
+      publish({ livePreviewAutoShow: false }); await tick();
+      ok('turning off automatic mini player releases only its subscription', localView.element.hidden && unsubscriptions === 1
+        && localStore.get('A').item.activity === 'running');
+      publish({ livePreviewAutoShow: true }); await tick();
+      localView.element.querySelector('[data-browser-preview-collapse]').click(); await tick();
+      const beforeCollapse = subscriptions;
+      publish({ livePreviewDefaultExpanded: false }); publish({ livePreviewDefaultExpanded: true }); activity(); await tick();
+      ok('manual collapse survives settings and browser actions within the task', subscriptions === beforeCollapse && localView.element.dataset.collapsed === 'true');
+      localStore.apply({ type: 'runtime_event', owner: owner('A'), eventSequence: 1, event: { type: 'agent_settled' } }); localView.refresh();
+      ok('retain-last-frame keeps the completed task image without streaming', localView.element.querySelector('img').getAttribute('src') === 'blob:preferences'
+        && localView.element.textContent.includes('浏览已结束'));
+      publish({ livePreviewRetainLastFrame: false }); await tick();
+      ok('disabling last frame immediately clears completed pixels and card', localView.element.hidden && !localView.element.querySelector('img').hasAttribute('src'));
+      localStore.apply({ type: 'runtime_event', owner: owner('A'), eventSequence: 2, event: { type: 'agent_start' } }); localView.refresh(); activity(); await tick();
+      ok('next-task policy restores a manually collapsed previous task', subscriptions === beforeCollapse + 1 && localView.element.dataset.collapsed === 'false');
+      publish({ livePreviewReopen: 'never' }); localView.element.querySelector('[data-browser-preview-collapse]').click();
+      localStore.apply({ type: 'runtime_event', owner: owner('A'), eventSequence: 3, event: { type: 'agent_settled' } }); localView.refresh();
+      localStore.apply({ type: 'runtime_event', owner: owner('A'), eventSequence: 4, event: { type: 'agent_start' } }); localView.refresh(); activity(); await tick();
+      ok('never policy keeps next task collapsed until explicit restore', subscriptions === beforeCollapse + 1 && localView.element.dataset.collapsed === 'true');
+      localView.element.querySelector('[data-browser-preview-collapse]').click(); await tick();
+      ok('explicit restore remains available with never policy', subscriptions === beforeCollapse + 2);
+    } finally { localView.dispose(); host.remove(); }
+    ok('preferences event listener is disposed', prefsListeners.size === 0);
+  }
   dom.window.close();
   console.log(`Browser live preview: ${checks}/${checks}`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

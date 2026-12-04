@@ -446,7 +446,9 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       const result = access.savePreference(patch.key, patch.value);
       if (!result.ok) return result;
     }
-    return { ok: true, ...access.preferences() };
+    const preferences = { ok: true, ...access.preferences() };
+    if (patch) send('preferences', preferences);
+    return preferences;
   });
   const profileActions = new Set(['list','create','rename','selectDefault','clear','remove']);
   ipcMain.handle('pi-gui:runtime-browser-profile', async (event, body) => {

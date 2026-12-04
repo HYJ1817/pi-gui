@@ -192,6 +192,7 @@ try {
       access: (scope, projectId) => ipcRenderer.invoke('pi-gui:runtime-browser-access', { scope, projectId }),
       setAccess: (scope, level, enabled, projectId) => ipcRenderer.invoke('pi-gui:runtime-browser-set-access', { scope, level, enabled, projectId }),
       preferences: patch => ipcRenderer.invoke('pi-gui:runtime-browser-preferences', patch),
+      onPreferences: cb => subscribe('pi-gui:runtime-browser-preferences', cb),
       profile: request => ipcRenderer.invoke('pi-gui:runtime-browser-profile', request),
       onProfiles: cb => subscribe('pi-gui:runtime-browser-profiles', cb),
       onNotice: cb => subscribe('pi-gui:runtime-browser-notice', cb),

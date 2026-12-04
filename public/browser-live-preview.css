@@ -12,6 +12,8 @@
   line-height: var(--leading-caption);
 }
 .browser-live-preview[hidden], .browser-live-preview [hidden] { display: none; }
+.browser-live-preview[data-size="small"] { width: min(260px, 100%); }
+.browser-live-preview[data-size="large"] { width: min(440px, 100%); }
 .browser-live-preview-head, .browser-live-preview-footer {
   display: flex;
   align-items: center;
