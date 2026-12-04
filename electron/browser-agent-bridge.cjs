@@ -21,6 +21,12 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     agent.invalidate?.();
     if (disable) return agent.setEnabled(false);
   }
+  function endSession() {
+    const disabling = invalidate(true);
+    session = '';
+    onAvailability(false, { revoking: true });
+    return disabling;
+  }
   function reply(res, status, value) { if (!res.destroyed && !res.writableEnded) { res.writeHead(status, { 'Content-Type':'application/json', 'Cache-Control':'no-store' }); res.end(JSON.stringify(value)); } }
   function error(res, status, code) { reply(res, status, { ok:false, code, message:code }); }
   async function handle(req, res) {
@@ -40,12 +46,18 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     if (typeof body.requestId !== 'string' || !/^[\w.-]{1,128}$/.test(body.requestId)) return error(res,400,'invalid_request');
     if (!lifecycle && (authorizedSession !== session || !session)) return error(res,403,'unauthorized');
     if (lifecycle) {
-      const disabling = invalidate(body.disable === true || (runtime && body.revoke === true) || (!runtime && req.url === '/session'));
-      if (req.url === '/session') { session = randomBytes(32).toString('hex'); seen.clear(); cancelledIds.clear(); }
-      if (body.revoke === true) session = '';
+      const starting = req.url === '/session';
+      const replacing = starting && Boolean(session);
+      const revoking = !starting && body.revoke === true;
+      const disabling = invalidate(body.disable === true || (runtime && revoking) || starting);
+      if (starting) { session = randomBytes(32).toString('hex'); seen.clear(); cancelledIds.clear(); }
+      if (revoking) session = '';
+      const lifecycleEpoch = epoch;
+      const credential = session;
       await disabling;
-      onAvailability(Boolean(session));
-      return reply(res, 200, { ok:true, token: req.url === '/session' ? session : undefined, epoch });
+      if (epoch !== lifecycleEpoch || credential !== session) return error(res, 409, 'cancelled');
+      onAvailability(Boolean(session), { starting, replacing, revoking });
+      return reply(res, 200, { ok:true, token: starting ? credential : undefined, epoch });
     }
     if (req.url === '/state') {
       if (!runtime) return reply(res, 200, { ok:true, epoch, generation:agent.status().generation });
@@ -108,8 +120,8 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     async start() { if (server) return; server = http.createServer((req,res) => { handle(req,res).catch(() => error(res,500,'internal')); }); server.requestTimeout = 20000; server.headersTimeout = 10000; await new Promise((resolve,reject) => { server.once('error',reject); server.listen(0,'127.0.0.1',resolve); }); url = `http://127.0.0.1:${server.address().port}`; },
     connection() { return {url,token:master}; },
     isSessionActive() { return Boolean(session); },
-    invalidate,
-    async stop() { await invalidate(true); session = ''; onAvailability(false); const old = server; server = null; url = ''; if (old) { old.closeAllConnections(); await new Promise(resolve => old.close(resolve)); } },
+    invalidate, endSession,
+    async stop() { await endSession(); const old = server; server = null; url = ''; if (old) { old.closeAllConnections(); await new Promise(resolve => old.close(resolve)); } },
   };
 }
 module.exports = { createBrowserAgentBridge };

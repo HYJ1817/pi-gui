@@ -4,7 +4,7 @@ const { randomUUID } = require('node:crypto');
 const { safeUrl } = require('./browser-agent-policy.cjs');
 
 function createRuntimeBrowserTabs({ createController, createAgent, acquireProfile, visible, onState = () => {},
-  onDrained = () => {}, authorize, listProfiles }) {
+  onDrained = () => {}, onAgentOpen = () => {}, authorize, listProfiles }) {
   const tabs = new Map();
   const closing = new Map();
   const creating = new Set();
@@ -19,15 +19,19 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
   const maybeTab = id => tabs.get(id ?? active);
   const error = code => ({ ok: false, code });
   const isActive = tab => active === tab.id;
-  const viewState = () => maybeTab()?.controller.getState() || {
+  const tabState = tab => tab.recoveryState ?? tab.controller.getState();
+  const viewState = () => (maybeTab() && tabState(maybeTab())) || {
     open: false, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null,
   };
   const snapshot = () => ({
     activeTabId: active,
-    tabs: [...tabs.values()].map(({ id, lease, controller, agent, control, activity }) => ({
-      id, profileId: lease.id, control, activity:activity?.name || null, ...controller.getState(), busy: agent.status().busy === true,
+    tabs: [...tabs.values()].map(tab => {
+      const { id, lease, controller, agent, control, activity } = tab;
+      return {
+      id, profileId: lease.id, control, activity:activity?.name || null, ...tabState(tab), busy: agent.status().busy === true,
       documentGeneration: controller.getDocumentGeneration?.() ?? 0,
-    })),
+      };
+    }),
   });
   const canRead = tab => enabled && !disposed && tab && tab.control !== 'user';
   function status(tab = maybeTab()) {
@@ -234,6 +238,31 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     return status();
   }
 
+  async function recover(tab) {
+    tab.needsRecovery = true;
+    tab.recoveryState ??= tab.controller.getState();
+    tab.recovery ??= Promise.resolve().then(() => tab.controller.destroy()).then(() => {
+      if (tabs.get(tab.id) !== tab) return error('tab_not_found');
+      if (!tab.controller.open().ok) return error('browser_unavailable');
+      tab.needsRecovery = false;
+      tab.recoveryState = null;
+      place(tab);
+      if (tab.control === 'agent') tab.agent.setEnabled(enabled);
+      emit();
+      return { ok: true };
+    }, () => error('browser_close_unconfirmed')).finally(() => { tab.recovery = null; });
+    return tab.recovery;
+  }
+
+  async function navigate(tab, url) {
+    if (tab.needsRecovery || tab.controller.getState().error?.kind === 'crashed') {
+      setControl(tab.id, 'user');
+      const result = await recover(tab);
+      if (!result.ok || tabs.get(tab.id) !== tab) return result.ok ? error('tab_not_found') : result;
+    }
+    return tab.controller.navigate(url);
+  }
+
   function target(args) {
     const tab = maybeTab(args?.tabId);
     return { tabId: tab?.id ?? args?.tabId ?? null, generation: tab?.agent.status().generation ?? 0,
@@ -250,7 +279,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       const projection = snapshot();
       projection.tabs = projection.tabs.map(tab => !canRead(tabs.get(tab.id))
         ? { id:tab.id, control:tab.control, open:tab.open }
-        : { ...tab, url:safeUrl(tab.url), error:tab.error?.kind ?? null });
+        : { ...tab, favicon: undefined, url:safeUrl(tab.url), error:tab.error?.kind ?? null });
       const targetState = selected ? projection.tabs.find(tab => tab.id === selected.id) : null;
       return { ok: true, ...status(selected), ...projection,
         ...(enabled ? {profiles: listProfiles?.() ?? null} : {}),
@@ -274,16 +303,9 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     if (action === 'switch_tab') return select(tab.id);
     if (action === 'close_tab') return close(tab.id);
     if ((action === 'open' || action === 'navigate') && (tab.needsRecovery || tab.controller.getState().error?.kind === 'crashed')) {
-      tab.needsRecovery = true;
-      tab.recovery ??= Promise.resolve().then(() => tab.controller.destroy()).then(() => true, () => false);
-      const recovered = await tab.recovery;
-      tab.recovery = null;
-      if (!recovered) return error('browser_close_unconfirmed');
+      const recovered = await recover(tab);
+      if (!recovered.ok) return recovered;
       if (signal?.aborted || !canRead(tab) || tabs.get(tab.id) !== tab) return error('cancelled');
-      if (!tab.controller.open().ok) return error('browser_unavailable');
-      tab.needsRecovery = false;
-      place(tab);
-      if (tab.control === 'agent') tab.agent.setEnabled(true);
     }
     const witness = tab.controller.getDocumentGeneration?.();
     setControl(tab.id, 'agent');
@@ -294,6 +316,10 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       const result = await tab.agent.execute({ ...request, action: action === 'navigate' ? 'open' : action, args },
         { signal: tabSignal, documentGeneration: witness });
       if (tabSignal.aborted || !canRead(tab) || tabs.get(tab.id) !== tab) return error('cancelled');
+      if (result.ok && !tab.revealed && (action === 'open' || action === 'navigate')) {
+        tab.revealed = true;
+        onAgentOpen(tab.id);
+      }
       return { ...result, tabId: tab.id };
     } finally {
       if (tab.activity === activity) tab.activity = null;
@@ -302,7 +328,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
   }
 
   return {
-    create, close, select, status, snapshot, viewState, target, execute, invalidate, setEnabled, setControl,
+    create, close, select, navigate, status, snapshot, tabState, viewState, target, execute, invalidate, setEnabled, setControl,
     getTab: maybeTab,
     setBounds(rect) { geometry = rect; place(maybeTab()); },
     setOccluded(value) { occluded = value === true; if (occluded) geometry = null; place(maybeTab()); },

@@ -259,6 +259,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
   const childBrowser = restricted && typeof browser?.extensionPath === 'string' && path.isAbsolute(browser.extensionPath) ? browser : null;
+  const runtimeBrowser = restricted ? childBrowser : browser;
   const restrictedPolicy = createRestrictedExecutionPolicy(profile, { toolScheduler, createSubagentToolPolicy, bindToolPolicy, browserExtension: childBrowser?.extensionPath });
   if (restricted && typeof probeSubagentModelSelection !== 'function') throw fail('model_contract_unavailable');
   const runtimeEnv = restricted ? { ...env } : env;
@@ -410,7 +411,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   rpc = createRpcBridge({ runtime, launch: { ...launch, bin: node }, piBin: node, isWin: false,
     autoRestart: false,
     env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1' }, projectLaunch: launchOptions,
-    browserLaunch: restricted ? childBrowser : browser, processLaunch: restricted ? null : managed,
+    browserLaunch: runtimeBrowser && { ...runtimeBrowser, prepare: () => runtimeBrowser.prepare(context.getOwner?.()) },
+    processLaunch: restricted ? null : managed,
     sessionChangeLaunch: restricted ? null : changes, toolLaunch, planLaunch: planBridge,
     editLaunch, htmlLaunch: htmlBridge, subagentLaunch: restricted ? null : subagentLaunch || nativeParent,
     spawnProcess: (_command, args, opts) => supervisor.spawnProcess(node, [...entry.baseArgs, ...args], { ...opts, shell: false }),

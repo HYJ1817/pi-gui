@@ -83,6 +83,22 @@ const { createRuntimeBrowserTabs } = require('../electron/browser-runtime-tabs.c
   assert.equal((await tabs.execute({ action: 'snapshot', args: { tabId: first.tabId } })).code, 'agent_control_disabled');
   const disabled = await tabs.execute({ action: 'list_tabs', args: {} });
   assert.ok(!JSON.stringify(disabled).includes('protected'));
+  const state = controllers[0].getState;
+  const cleanup = controllers[0].destroy;
+  const failedUrl = 'https://fixture.example/crashed';
+  controllers[0].getState = () => ({ open:true, url:failedUrl, error:{kind:'crashed'} });
+  controllers[0].destroy = async () => {
+    controllers[0].getState = () => ({ open:false, url:'', error:null });
+    throw Error('close acknowledgement lost');
+  };
+  assert.equal((await tabs.navigate(tabs.getTab(first.tabId), failedUrl)).code, 'browser_close_unconfirmed');
+  assert.equal(tabs.viewState().url, failedUrl);
+  assert.equal(tabs.viewState().error.kind, 'crashed');
+  controllers[0].destroy = cleanup;
+  controllers[0].navigate = url => ({ok:true,url});
+  assert.equal((await tabs.navigate(tabs.getTab(first.tabId), failedUrl)).url, failedUrl);
+  assert.equal(tabs.getTab(first.tabId).needsRecovery, false);
+  controllers[0].getState = state;
   let finish;
   const destruction = new Promise(resolve => { finish = resolve; });
   controllers[0].destroy = () => destruction;
@@ -100,5 +116,5 @@ const { createRuntimeBrowserTabs } = require('../electron/browser-runtime-tabs.c
   controllers[1].emit('destroyed');
   await tabs.dispose();
   assert.equal(leases.size, 0);
-  console.log('Runtime browser tab lifecycle: 32/32');
+  console.log('Runtime browser tab lifecycle: 37/37');
 })().catch(error => { console.error(error); process.exitCode = 1; });
