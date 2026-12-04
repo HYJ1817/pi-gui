@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "purpose": "Preserved packaged-host fixture failure before flattened preload path mapping.",
+  "testedImplementationHead": "afe42d228f469e7a9700450225825c3c330c1650",
+  "result": {
+    "checks": 12,
+    "failed": 1,
+    "failure": "Timed out: production preview shell ready"
+  },
+  "environment": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "node": "24.21.0",
+    "platform": "win32",
+    "arch": "x64",
+    "sandbox": true,
+    "contextIsolation": true,
+    "noSandboxSwitch": false,
+    "packagedHost": true
+  },
+  "reportSha256": "a05fb62b1505a147cc3e3296e7cba7012c99f9e7eec6b44cf090e95c1b38d844",
+  "testSha256": "bbf003571bb4e1bbe5bba73ed6e85741ced71f4d8ca12e8a366bef7082919d63",
+  "interpretation": "The packaged app flattened electron/preload.cjs to resources/app/preload.cjs while the fixture still looked under resources/app/electron. Product modules and build did not fail."
+}

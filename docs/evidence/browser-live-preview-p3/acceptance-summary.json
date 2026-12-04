@@ -1,0 +1,336 @@
+{
+  "schemaVersion": 1,
+  "testedImplementationHead": "afe42d228f469e7a9700450225825c3c330c1650",
+  "identityStable": true,
+  "result": {
+    "checks": 94,
+    "passed": 94,
+    "failed": 0,
+    "exitCode": 0
+  },
+  "environment": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "node": "24.21.0",
+    "platform": "win32",
+    "arch": "x64",
+    "sandbox": true,
+    "contextIsolation": true,
+    "noSandboxSwitch": false,
+    "packagedHost": false
+  },
+  "reportSha256": "f67935de8ed9531f5dc7c4503b67f45c5334768e729c82fd99569aa7b659be93",
+  "sourceHashes": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-runtime-host.cjs": "859d63a8c2d77adaed7eef53706d5baa68565bb2cb9b12599fa33272ce8dd063",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "14402f5bdc26772cce05a0ca9c19bb7f8b6118373a46694c7f0b60034ebc9213",
+    "public/browser-live-preview.js": "625b5147cc7e66c59239b7fcce49010021ccc4362a31197d217107916a5f9da6",
+    "public/browser-live-preview.css": "d62c1cb029490da3df51776928667bfc10708d12314ec35d7012bb950cdc50dc",
+    "public/runtime-secondary.js": "2790f5775725ba3b8568d3b9cd64bba778c980416be5f858f9107b8d31f53570",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "testHashes": {
+    "tests/browser-live-electron.cjs": "bbf003571bb4e1bbe5bba73ed6e85741ced71f4d8ca12e8a366bef7082919d63",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "ed035406b4bfe09bc5b903db746e1d8097edfe3a78f76f02e8e6495636d90853"
+  },
+  "streamingMemory": {
+    "samples": 120,
+    "firstStableKiB": 1211533.6,
+    "lastStableKiB": 1300314.8,
+    "peakKiB": 1350836,
+    "growthKiB": 88781.19999999995
+  },
+  "collapsedRecovery": {
+    "samples": 31,
+    "workingSetKiB": {
+      "firstStable": 1303776.8,
+      "lastStable": 1192629.2,
+      "growth": -111147.6000000001,
+      "peak": 1311276,
+      "last30s": {
+        "n": 30,
+        "min": 1187788,
+        "max": 1311276,
+        "slopePerMinute": -305767.8406700221
+      }
+    },
+    "gpuWorkingSetKiB": {
+      "firstStable": 380475.6,
+      "lastStable": 268677.2,
+      "growth": -111798.39999999997,
+      "peak": 386564,
+      "last30s": {
+        "n": 30,
+        "min": 263604,
+        "max": 386564,
+        "slopePerMinute": -307937.88357398193
+      }
+    },
+    "mainHeapBytes": {
+      "firstStable": 11496657.6,
+      "lastStable": 12406478.8,
+      "growth": 909821.2000000011,
+      "peak": 12644304,
+      "last30s": {
+        "n": 30,
+        "min": 11067696,
+        "max": 12644304,
+        "slopePerMinute": 3394930.8435320165
+      }
+    }
+  },
+  "performance": {
+    "ipcLatencyMs": {
+      "n": 508,
+      "min": 0,
+      "p50": 1,
+      "p95": 2,
+      "p99": 2,
+      "max": 12
+    },
+    "decodeMs": {
+      "n": 507,
+      "min": 0,
+      "p50": 2,
+      "p95": 3,
+      "p99": 4,
+      "max": 23
+    },
+    "actionMs": {
+      "n": 431,
+      "min": 2,
+      "p50": 19,
+      "p95": 27,
+      "p99": 150,
+      "max": 1414
+    },
+    "maxConcurrentDecode": 1
+  },
+  "frameContinuity": {
+    "A": {
+      "frames": 194,
+      "distinct": 194,
+      "maxConsecutiveDistinct": 63
+    },
+    "B": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    },
+    "C": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    },
+    "D": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    }
+  },
+  "commands": {
+    "A": {
+      "rootFrames": 503,
+      "ack": 503,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 13,
+      "stop": 14
+    },
+    "B": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 2,
+      "stop": 2
+    },
+    "C": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 2,
+      "stop": 2
+    },
+    "D": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 2,
+      "stop": 2
+    }
+  },
+  "runtimeProgress": [
+    {
+      "id": "A",
+      "completed": 124,
+      "webContentsId": 2,
+      "profileId": "dc67bffe-48df-4f6d-9730-b3c2459cc051",
+      "ticks": 21510
+    },
+    {
+      "id": "B",
+      "completed": 104,
+      "webContentsId": 4,
+      "profileId": "a2e7abc2-caf9-4b36-bfa2-43175a44766f",
+      "ticks": 1586
+    },
+    {
+      "id": "C",
+      "completed": 103,
+      "webContentsId": 5,
+      "profileId": "ca8ebe91-8c69-4726-b76d-f26a26fb0f48",
+      "ticks": 1584
+    },
+    {
+      "id": "D",
+      "completed": 103,
+      "webContentsId": 3,
+      "profileId": "766749d5-fa5a-439d-be33-0dc30810d6bc",
+      "ticks": 21594
+    }
+  ],
+  "video": {
+    "file": "live-preview-continuous.webm",
+    "bytes": 142614,
+    "sha256": "23e64bd9bfdecd0d5552bbdc449a9a3ddad6e8a9b591051d9d3d6ef58ea3e74d",
+    "frames": 140
+  },
+  "screenshots": {
+    "preview-dark-1320.png": {
+      "bytes": 614976,
+      "sha256": "ba378b130dc57936e0e2d3ce2eaeac5e54bce0ebc14861590d46c2f87173f92e"
+    },
+    "preview-light-1320.png": {
+      "bytes": 550264,
+      "sha256": "258b0e9d31fd90720d1137be6a5681f464820a5ed7aa05a8cad7e56cefd54c0d"
+    },
+    "preview-dark-700.png": {
+      "bytes": 449572,
+      "sha256": "b4830e674f5882c0135709bb5214489b718fbb12c38cf1b9cd69e13ee10d2fa6"
+    },
+    "preview-light-700.png": {
+      "bytes": 400840,
+      "sha256": "4122d8d41e669cb3062bc2d0e7febf61fecc1ab34c7174207efc176417537473"
+    }
+  },
+  "passedChecks": [
+    "allocate A",
+    "lifecycle activates private bridge A",
+    "official extension has 18 production tools A",
+    "allocate B",
+    "lifecycle activates private bridge B",
+    "official extension has 18 production tools B",
+    "allocate C",
+    "lifecycle activates private bridge C",
+    "official extension has 18 production tools C",
+    "allocate D",
+    "lifecycle activates private bridge D",
+    "official extension has 18 production tools D",
+    "ordinary running conversation has no browser card",
+    "four independent Runtime tabs created concurrently",
+    "native navigation before any Agent tool initializes idle Tab",
+    "idle Tab preview initializes CDP and delivers real first JPEG",
+    "return manually navigated idle Tab for Agent task",
+    "four Runtime browsing tasks execute concurrently",
+    "normal page sandbox/context isolation A",
+    "normal page sandbox/context isolation B",
+    "normal page sandbox/context isolation C",
+    "normal page sandbox/context isolation D",
+    "four independent Profile sessions",
+    "normal shell sandbox and TLS settings",
+    "preview displays exact Agent Tab",
+    "continuous frame updates between tool calls",
+    "real AX input locator",
+    "official fill action",
+    "official click action",
+    "official scroll action",
+    "fill click scroll changed actual DOM",
+    "mini preview preserves original viewport",
+    "create actual second Tab",
+    "open second actual Tab",
+    "tool switches actual active Tab",
+    "specified nonactive tool target",
+    "preview follows targeted Tab instead of selected Tab",
+    "expand selects same WebContents and Profile",
+    "expand preserves HttpOnly login and local state",
+    "takeover denies subsequent Agent action",
+    "takeover appears in preview status",
+    "successful expansion leaves compact recoverable card",
+    "late A decode cannot become B image",
+    "real navigation exposes loading",
+    "four pending background navigations survive focus changes",
+    "isolated active preview B",
+    "four consecutive distinct real frames B",
+    "isolated active preview C",
+    "four consecutive distinct real frames C",
+    "isolated active preview D",
+    "four consecutive distinct real frames D",
+    "isolated active preview A",
+    "four consecutive distinct real frames A",
+    "collapse stops renderer frames",
+    "collapse stops source frame and capture counters",
+    "collapse preserves background tool",
+    "collapse retains compact accessible row",
+    "leave stops renderer frames",
+    "leave stops source frame and capture counters",
+    "leave preserves background tool",
+    "document hidden stops renderer frames",
+    "document hidden stops source frame and capture counters",
+    "document hidden preserves background tool",
+    "production layout dark 1320",
+    "production layout light 1320",
+    "production layout dark 700",
+    "production layout light 700",
+    "keyboard Tab reaches collapse control",
+    "keyboard Enter toggles collapse",
+    "soak continues real preview frames",
+    "four background Chromium pages progress throughout soak",
+    "four Runtime tool streams progress throughout soak",
+    "soak memory samples remain bounded",
+    "post-soak collapse stops preview frames",
+    "post-soak collapse stops source counters",
+    "real frame decode queue stays single-flight",
+    "frame delivery latency is bounded",
+    "official recording starts",
+    "recording and preview share one CDP source",
+    "recording continues while preview collapsed",
+    "official recording retains actual JPEG frames",
+    "last recording consumer stops source",
+    "agent settled stops renderer frames",
+    "agent settled stops source frame and capture counters",
+    "agent settled preserves background tool",
+    "settlement retains last real image",
+    "history cannot allocate or subscribe",
+    "ordinary dialogue and tool row unchanged",
+    "zero heavyweight page capture polling",
+    "CDP protocol frame acknowledgements remain bounded",
+    "shared recording/preview sends exactly one protocol ACK per frame",
+    "manifest contains continuous distinct real frames",
+    "manifest preserves four consecutive distinct frames for each Runtime",
+    "frame manifest spans the long soak"
+  ],
+  "unverified": [
+    "Full application composition and existing thinking animation are outside this synthetic shell; root owns targeted full-app regressions.",
+    "Installed application, real Pi/model, native permission dialogs, persistence across restart and other platforms are not exercised."
+  ],
+  "artifactHashes": {
+    "live-preview-continuous.webm": {
+      "bytes": 142614,
+      "sha256": "23e64bd9bfdecd0d5552bbdc449a9a3ddad6e8a9b591051d9d3d6ef58ea3e74d"
+    },
+    "resource-curves.png": {
+      "bytes": 40596,
+      "sha256": "3f59a94796bc99b655193a01ef278df70a2de993e110196ac91f05622ae3ce97"
+    }
+  }
+}

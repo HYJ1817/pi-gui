@@ -1,0 +1,176 @@
+{
+  "schemaVersion": 1,
+  "testedImplementationHead": "afe42d228f469e7a9700450225825c3c330c1650",
+  "identityStable": true,
+  "result": {
+    "checks": 94,
+    "passed": 94,
+    "failed": 0,
+    "exitCode": 0
+  },
+  "environment": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "node": "24.21.0",
+    "platform": "win32",
+    "arch": "x64",
+    "sandbox": true,
+    "contextIsolation": true,
+    "noSandboxSwitch": false,
+    "packagedHost": true
+  },
+  "reportSha256": "65f050c3a8b4da6a75b76da15575a7c0e619b8eb4ff750e8f5c325dd3e27aa4c",
+  "memory": {
+    "samples": 120,
+    "firstStableKiB": 1212466.4,
+    "lastStableKiB": 1311460.4,
+    "peakKiB": 1378316,
+    "growthKiB": 98994
+  },
+  "recovery": {
+    "samples": 31,
+    "workingSetKiB": {
+      "firstStable": 1302311.6,
+      "lastStable": 1191179.6,
+      "growth": -111132,
+      "peak": 1319656,
+      "last30s": {
+        "n": 30,
+        "min": 1189652,
+        "max": 1319656,
+        "slopePerMinute": -324621.8068124809
+      }
+    },
+    "gpuWorkingSetKiB": {
+      "firstStable": 379754.4,
+      "lastStable": 267695.2,
+      "growth": -112059.20000000001,
+      "peak": 395812,
+      "last30s": {
+        "n": 30,
+        "min": 266672,
+        "max": 395812,
+        "slopePerMinute": -327561.7494502086
+      }
+    }
+  },
+  "performance": {
+    "ipcLatencyMs": {
+      "n": 509,
+      "min": 0,
+      "p50": 1,
+      "p95": 2,
+      "p99": 2,
+      "max": 24
+    },
+    "decodeMs": {
+      "n": 508,
+      "min": 0,
+      "p50": 2,
+      "p95": 3,
+      "p99": 3,
+      "max": 63
+    },
+    "actionMs": {
+      "n": 431,
+      "min": 1,
+      "p50": 19,
+      "p95": 26,
+      "p99": 119,
+      "max": 1408
+    },
+    "maxConcurrentDecode": 1
+  },
+  "frameContinuity": {
+    "A": {
+      "frames": 194,
+      "distinct": 194,
+      "maxConsecutiveDistinct": 63
+    },
+    "B": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    },
+    "C": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    },
+    "D": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    }
+  },
+  "commands": {
+    "A": {
+      "rootFrames": 503,
+      "ack": 503,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 13,
+      "stop": 14
+    },
+    "B": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 2,
+      "stop": 2
+    },
+    "C": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 2,
+      "stop": 2
+    },
+    "D": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1,
+      "start": 2,
+      "stop": 2
+    }
+  },
+  "video": {
+    "file": "live-preview-continuous.webm",
+    "bytes": 141683,
+    "sha256": "7dcedf31e54b6ec69b7cce975fd067a944134b67fdf58409281a942738ef9041",
+    "frames": 140
+  },
+  "videoArtifact": {
+    "file": "live-preview-packaged.webm",
+    "bytes": 141683,
+    "sha256": "7dcedf31e54b6ec69b7cce975fd067a944134b67fdf58409281a942738ef9041"
+  },
+  "productHashes": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-runtime-host.cjs": "859d63a8c2d77adaed7eef53706d5baa68565bb2cb9b12599fa33272ce8dd063",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "14402f5bdc26772cce05a0ca9c19bb7f8b6118373a46694c7f0b60034ebc9213",
+    "public/browser-live-preview.js": "625b5147cc7e66c59239b7fcce49010021ccc4362a31197d217107916a5f9da6",
+    "public/browser-live-preview.css": "d62c1cb029490da3df51776928667bfc10708d12314ec35d7012bb950cdc50dc",
+    "public/runtime-secondary.js": "2790f5775725ba3b8568d3b9cd64bba778c980416be5f858f9107b8d31f53570",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "testHashes": {
+    "tests/browser-live-electron.cjs": "8736289ca26cbcf2e2c0828b56589998aac73e2eee48c845d65af260071200aa",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "ed035406b4bfe09bc5b903db746e1d8097edfe3a78f76f02e8e6495636d90853"
+  },
+  "package": {
+    "entry": "Pi GUI-win32-x64/Pi GUI.exe",
+    "entryBytes": 246324736,
+    "entrySha256": "af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d"
+  }
+}

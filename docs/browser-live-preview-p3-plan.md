@@ -10,7 +10,7 @@
 
 - P3 分支：`feat/browser-live-preview-p3`。
 - 独立工作树：`C:\Users\21022\.codex\worktrees\browser-live-preview-p3\pi-GUI`。
-- 基线：`cc724629061d84cb043134731dbf6ec8218fc516`，合并 P1 PR #127。
+- 开发基线：`cc724629061d84cb043134731dbf6ec8218fc516`，合并 P1 PR #127。最终交付前已重构到 P2 合并后的 `fa5a9dd637ece7a1c75f159b710730d19658f744`，并重新完成组合回归。
 - P1 PR head：`797d62f02e489854c41242c186f62cc19ed90c8a`。完整 PR CI run `47253017272`，core/ui/security/native/faults、build、gate 均成功；Devin 检查说明实际跳过完整审查，不当作独立代码复审。
 - main 精确 SHA 的 push run `47259832059`、attempt 1 已核对为成功；五个 canonical 分组、Electron build 与 gate 均成功。
 - 本地定向基线：P1 五套件 `32 + 25 + 13 + 11 + 12 = 93` 项，Runtime Host `96/96`，Runtime Secondary `26/26`。
@@ -32,9 +32,9 @@
 - [x] 活动与 UI：`browser-runtime-tabs.cjs` 的追加投影、`public/browser-live-preview.js` 和 CSS、`runtime-conversation.js` 最小挂载；独立 owner、折叠、终态和视图生命周期。
 - [x] 展开路由：`runtime-secondary.js` 校验捕获 owner 和既有 Tab，必要时 select/control 后打开既有工作台；`app.js` 只注入回调。定向回归 `33/33`，保留原 26 项并新增 7 项。
 - [x] 定向回归接入：新离线套件挂入 `package.json` 唯一 canonical 链；Electron 专项独立入口。
-- [ ] 真实 Electron：TEMP 网页、独立 Profile、至少四会话、真实动作和生产帧链，连续帧/视频、时延/内存/积压、隐藏/结束停止资源和工作台同页证明。
-- [ ] 独立功能与安全/故障审查；修复只基于可证实发现，按最多三轮增量收敛。
-- [ ] fixtures、离线重建、产物摘要/针对性产物验证、中文提交、推送、独立 PR。PR 保持开放，合并和发布尚未授权。
+- [x] 真实 Electron：TEMP 网页、独立 Profile、四会话、真实动作和生产帧链；源码与 packaged-host 均为 94/94，连续帧/视频、时延/内存/积压、隐藏/结束停止资源和工作台同页证明见 [验收记录](browser-live-preview-p3-acceptance.md)。
+- [x] 独立功能与安全/故障审查；最终组合审查为 Blocker 0 / Important 0，修复只基于可证实发现。
+- [x] fixtures、离线重建、产物摘要/针对性产物验证和中文提交；本轮按用户最新范围只推送分支，不创建 PR，合并和发布未授权。
 
 ## 追加 preload 契约
 
