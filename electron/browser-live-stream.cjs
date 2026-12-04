@@ -2,7 +2,11 @@
 
 const { randomUUID } = require('node:crypto');
 const fault = code => Object.assign(new Error(code), { code });
-const CAST_OPTIONS = { format:'jpeg', quality:65, maxWidth:960, maxHeight:640, everyNthFrame:2 };
+const RECORDING_CAST_OPTIONS = { format:'jpeg', quality:65, maxWidth:960, maxHeight:640, everyNthFrame:2 };
+// The in-conversation preview is rendered in a 340px card. Keep enough pixels
+// for DPR 1.5 and responsive expansion while avoiding continuous full-page
+// JPEG production at a resolution the compact surface cannot display.
+const PREVIEW_CAST_OPTIONS = { format:'jpeg', quality:60, maxWidth:640, maxHeight:400, everyNthFrame:3 };
 const MAX_FRAME = 4 * 1024 * 1024;
 
 // One owner per Agent CDP connection. Chromium acks never wait for the renderer;
@@ -22,7 +26,7 @@ function createBrowserLiveStream({ command, recordingFrame = () => {}, ackTimeou
         let timer;
         try {
           await Promise.race([
-            command(wanted ? 'Page.startScreencast' : 'Page.stopScreencast', wanted ? CAST_OPTIONS : {}),
+            command(wanted ? 'Page.startScreencast' : 'Page.stopScreencast', wanted ? (recording ? RECORDING_CAST_OPTIONS : PREVIEW_CAST_OPTIONS) : {}),
             new Promise((_, reject) => {
               timer = setTimeout(() => reject(fault('preview_transition_timeout')), commandTimeoutMs);
               timer.unref?.();

@@ -49,7 +49,10 @@ test('preview uses the existing WebContents while Agent is idle, with bounded la
   check.ok(f.calls.findIndex(([name]) => name === 'Page.enable') < f.calls.findIndex(([name]) => name === 'Page.startScreencast'),
     'Page events are enabled before starting the first idle screencast');
   check.equal(f.agent.status().enabled,false,'observing does not grant Agent control');
-  check.equal(f.calls.filter(([name]) => name === 'Page.startScreencast').length,1);
+  const starts = f.calls.filter(([name]) => name === 'Page.startScreencast');
+  check.equal(starts.length,1);
+  check.deepEqual(starts[0][1],{format:'jpeg',quality:60,maxWidth:640,maxHeight:400,everyNthFrame:3},
+    'compact preview caps resolution, quality and frame rate for bounded GPU use');
   check.equal(f.calls.some(([name]) => name === 'Page.setInterceptFileChooserDialog'),false,'preview alone does not intercept user file chooser');
   f.frame('first',10); f.frame('discarded',11); f.frame('latest',12);
   await tick();
@@ -78,6 +81,13 @@ test('recording and preview share one screencast, regardless of consumer start a
     let sub;
     if (first === 'preview') sub = await f.subscribe();
     check.equal((await f.run({name:'recording',state:'start'})).ok,true);
+    const recordingStart = f.calls.filter(([name]) => name === 'Page.startScreencast').at(-1);
+    if (first === 'preview') {
+      check.equal(recordingStart[1].maxWidth,640,'preview-first start remains compact when recording joins the shared source');
+    } else {
+      check.deepEqual(recordingStart[1],{format:'jpeg',quality:65,maxWidth:960,maxHeight:640,everyNthFrame:2},
+        'recording-only stream preserves the P1 capture quality');
+    }
     if (!sub) sub = await f.subscribe();
     f.frame('jpeg-recorded',20); await tick();
     check.equal(f.calls.filter(([name]) => name === 'Page.startScreencast').length,1);
