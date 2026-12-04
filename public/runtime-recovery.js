@@ -1,5 +1,7 @@
 /* Reconnect/reload only reads captured owners. Replayed approvals are reconciled
  * against backend pending state; no response, Stop, resume or prompt is sent. */
+import { hasRuntimeStartupGap } from './runtime-store.js';
+
 export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe, executionCursor = () => null,
   executionReplay = () => {}, changed = () => {}, failed = () => {} }) {
   let pending = null;
@@ -12,7 +14,7 @@ export function createRuntimeRecovery({ readSnapshot, read, seed, store, observe
     const promise = Promise.resolve().then(async () => {
       const cursor = record.cursor, revision = record.item.revision;
       const branchEpoch = record.item.execution?.branchEpoch;
-      const requiresHistory = () => record.needsNativeHistory || (record.item.provisional === true && record.truncated);
+      const requiresHistory = () => record.needsNativeHistory || hasRuntimeStartupGap(record);
       const wasMissingHistory = requiresHistory();
       await readHistoryCut(record, owner);
       // Focus and native title confirmation can advance the item revision while

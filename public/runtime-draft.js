@@ -98,6 +98,35 @@ export function runtimeDraftKey(locator) {
   ].map(encodeURIComponent).join(':');
 }
 
+/** A not-yet-sent project draft has no durable conversation ID to restore. */
+export function projectRuntimeDraftKey(item) {
+  const workspace = item?.workspace;
+  if (item?.kind !== 'project' || !isValidIdentity(workspace?.workspaceId) || !isValidIdentity(workspace?.workspaceEpoch)) return null;
+  return RUNTIME_DRAFT_PREFIX + 'new-project:' + [workspace.workspaceId, workspace.workspaceEpoch].map(encodeURIComponent).join(':');
+}
+
+function firstSendKey(item) {
+  const key = projectRuntimeDraftKey(item);
+  return key && key + ':first-send';
+}
+
+export function pendingProjectDraftSend(item) {
+  const id = readDraftText(firstSendKey(item));
+  return /^[\da-f-]{36}$/.test(id) ? id : null;
+}
+
+export function beginProjectDraftSend(item) {
+  const key = firstSendKey(item);
+  if (!key || !/^[\da-f-]{36}$/.test(item.conversationId) || pendingProjectDraftSend(item)) return false;
+  if (writeDraftText(key, item.conversationId)) return true;
+  removeDraft(key);
+  return false;
+}
+
+export function finishProjectDraftSend(item, expectedId) {
+  if (expectedId && pendingProjectDraftSend(item) === expectedId) removeDraft(firstSendKey(item));
+}
+
 /**
  * 比较两个稳定 locator 是否完全一致。
  */

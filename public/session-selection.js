@@ -3,23 +3,41 @@
 export function createSessionSelection({ lookup, register, present, failed = () => {}, requestId = () => crypto.randomUUID() }) {
   let intent = 0;
   let selected = null;
+  const pendingDrafts = new Map();
 
-  function show(id, userIndex = null) {
+  function show(id, userIndex = null, focusComposer = false) {
     selected = id;
-    present({ id, userIndex });
+    present({ id, userIndex, ...(focusComposer ? { focusComposer: true } : {}) });
     return true;
+  }
+
+  async function registerSession(args) {
+    try { return await register(args); }
+    catch { return { ok: false, code: 'session_unavailable' }; }
+  }
+
+  function presentRegistered(result, userIndex, token, focusComposer = false) {
+    if (token !== intent) return false;
+    if (result?.ok === true && lookup(result.conversationId)) return show(result.conversationId, userIndex, focusComposer);
+    failed(result);
+    return false;
   }
 
   async function open(project, session, userIndex, token, readOnly = false) {
     const args = session ? { project: project.path, session: session.id, readOnly: true }
       : { project: project.path, requestId: requestId(), ...(readOnly ? { readOnly: true } : {}) };
-    let result;
-    try { result = await register(args); }
-    catch { result = { ok: false, code: 'session_unavailable' }; }
-    if (token !== intent) return false;
-    if (result?.ok === true && lookup(result.conversationId)) return show(result.conversationId, userIndex);
-    failed(result);
-    return false;
+    return presentRegistered(await registerSession(args), userIndex, token);
+  }
+
+  async function openDraft(project, focusComposer = true) {
+    const token = ++intent;
+    let pending = pendingDrafts.get(project.path);
+    if (!pending) {
+      pending = registerSession({ project: project.path, requestId: requestId(), readOnly: true, reuseDraft: true })
+        .finally(() => pendingDrafts.delete(project.path));
+      pendingDrafts.set(project.path, pending);
+    }
+    return presentRegistered(await pending, null, token, focusComposer);
   }
 
   return {
@@ -41,6 +59,7 @@ export function createSessionSelection({ lookup, register, present, failed = () 
     open(project, session = null, userIndex = null) {
       return open(project, session, userIndex, ++intent);
     },
+    openDraft,
     async openLatest(project, readLatest) {
       const token = ++intent;
       let latest;
@@ -49,7 +68,8 @@ export function createSessionSelection({ lookup, register, present, failed = () 
         if (token === intent) failed({ ok: false, code: 'session_unavailable' });
         return false;
       }
-      return token === intent && open(project, latest, null, token, true);
+      if (token !== intent) return false;
+      return latest ? open(project, latest, null, token, true) : openDraft(project, false);
     },
   };
 }

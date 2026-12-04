@@ -52,6 +52,7 @@ import { clearSessionPlans, refreshSessionPlans } from './session-plans.js';
 import { projectExpanded, setProjectExpanded, paintProjectDisclosure } from './sidebar-expansion.js';
 import { showChat } from './ui/workspace-surface.js';
 import { runtimeStore } from './runtime-state.js';
+import { extractStableLocator, pendingProjectDraftSend, restoreRuntimeDraft, runtimeDraftKey } from './runtime-draft.js';
 import {
   generateAiTitle,
   isTitleGenerating,
@@ -132,6 +133,7 @@ let dataRef = null;
 let loadToken = 0;
 let expanded = false;
 let archivedOpen = false;
+const expandedWithoutHistory = new Set();
 /* 用户刚切过去的那条会话（稳定 ID）。列表异步回来时只认它，
  * 免得旧的 current 标记把顶部标题换成另一条会话。 */
 let expectedSessionKey = null;
@@ -664,8 +666,9 @@ function paintList() {
 
   area.dataset.view = 'list';
   const all = currentProjectRows();
-  const live = all.filter((s) => !s.archived);
-  const arch = all.filter((s) => s.archived);
+  const live = all.filter(s => !s.archived && !s.withoutHistory);
+  const arch = all.filter(s => s.archived);
+  const withoutHistory = all.filter(s => !s.archived && s.withoutHistory);
 
   /* 空项目也要有可展开的内容：显示空态而不是空白，否则收起 / 展开
    * 看起来都像没反应。并行会话也是内容，不能把它们判成空。 */
@@ -697,7 +700,29 @@ function paintList() {
       for (const session of arch) if (archivedOpen || session.current) rows.push(cachedRow(area, session, null, currentProject?.path));
     }
   }
+  rows.push(...rowsWithoutHistory(area, withoutHistory, currentProject.path, paintList,
+    session => cachedRow(area, session, null, currentProject?.path)));
   reconcileRows(area, rows);
+}
+
+function rowsWithoutHistory(area, sessions, project, redraw, render) {
+  if (!sessions.length) return [];
+  const open = expandedWithoutHistory.has(project);
+  const toggle = area.querySelector('.pj-sess-no-history') || moreBtn('', null, 'pj-sess-no-history');
+  toggle.textContent = `无可读历史 ${sessions.length} 条`;
+  toggle.setAttribute('aria-expanded', String(open));
+  toggle.onclick = () => {
+    if (open) expandedWithoutHistory.delete(project);
+    else expandedWithoutHistory.add(project);
+    redraw();
+  };
+  return [toggle, ...sessions.filter(session => open || session.current).map(render)];
+}
+
+export function belongsToWithoutHistory(record) {
+  return record?.item?.unstartedProjectSession === true && !record.owner && !record.draft?.trim()
+    && record.item.titleRevision === 0 && record.item.hasHistory !== true
+    && pendingProjectDraftSend(record.item) !== record.item.conversationId && !restoreRuntimeDraft(runtimeDraftKey(extractStableLocator(record.item, null))).trim();
 }
 
 export function projectSessionRows(sessions, project, worktreeProjectId = null) {
@@ -714,6 +739,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
     return { ...native,
       id: native?.id || item.conversationId, conversationId: item.conversationId, sessionId: item.nativeSessionId,
       pending: false, provisional: item.provisional === true, current: item.conversationId === selectedConversation, lifecycle: item.lifecycle, activity: item.activity,
+      withoutHistory: !native && belongsToWithoutHistory(record),
       title: item.title, titleSource: item.titleSource, titleRevision: item.titleRevision, createdAt: native?.createdAt || item.createdAt,
       attention: item.attention, outcome: item.outcome?.kind, approval: record.approvals.length > 0, error: item.error,
       runtimeOwner: item.owner, nativeListed: Boolean(native), updatedAt: native?.updatedAt || Date.parse(item.createdAt),
@@ -729,8 +755,9 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
     const item = record.item;
     // Once a durable file has appeared in the scanner, archive/delete ownership
     // stays with that listing. Keep unsaved and active records visible immediately.
-    if (!listed.has(item.nativeSessionId) && (record.owner || !item.hasHistory || item.kind === 'worktree' || item.conversationId === selectedConversation))
-      rows.push(projectRow(record, null));
+    if (listed.has(item.nativeSessionId)) continue;
+    const selected = item.conversationId === selectedConversation;
+    if (record.owner || !item.hasHistory || item.kind === 'worktree' || selected) rows.push(projectRow(record, null));
   }
   return rows.sort((a, b) => (Date.parse(b.createdAt) || b.updatedAt || 0) - (Date.parse(a.createdAt) || a.updatedAt || 0));
 }
@@ -764,9 +791,12 @@ function reconcileRows(area, rows) {
 }
 
 export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null) {
-  const rows = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
-  reconcileRows(area, rows.length ? rows.map(session => cachedRow(area, session, pick, project, refresh))
-    : [el('div', 'pj-sess-hint', '还没有会话')]);
+  const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
+  const render = session => cachedRow(area, session, pick, project, refresh);
+  const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
+  rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
+    () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
+  reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')]);
 }
 
 export function createSidebarPreviewRow(s, onPick, project = '') {

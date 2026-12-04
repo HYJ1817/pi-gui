@@ -204,7 +204,7 @@ setRuntimeOperationObserver(runtimeFallback.observeOperation);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
-  onModelSettings: () => $('navProviders').click() });
+  onModelSettings: () => $('navProviders').click(), onReviewDraft: id => sessionSelection.select(id) });
 const classicSubagentTasks = createSubagentTasks({ getHost: () => S.thread || ensureThread(), openHistory: openSubagentConversation });
 let replacedClassicSubagentSession = null;
 function syncClassicSubagentTasks() {
@@ -276,7 +276,7 @@ const sessionSelection = createSessionSelection({
     setSelectedSession(target.id);
     runtimeConversation.show(target.id);
     expandConversationProject(project?.path || item.workspace?.cwd);
-    if (focusedSession && !focusedSession.isConnected && document.activeElement === document.body) {
+    if (target.focusComposer || (focusedSession && !focusedSession.isConnected && document.activeElement === document.body)) {
       runtimeViewElement().querySelector('.rtc-composer textarea:enabled')?.focus({ preventScroll: true });
     }
     const locator = runtimeLocator(item);
@@ -345,7 +345,7 @@ function openProjectSession(session, project, userIndex = null) {
 function newOrdinarySession(project = selectedProject()) {
   if (!project?.path) return false;
   startedOrdinarySelection = true;
-  void sessionSelection.open(project);
+  void sessionSelection.openDraft(project);
   return true;
 }
 setSessionOpenHandler(openProjectSession);
@@ -365,7 +365,7 @@ async function openProjectConversation(project) {
   const remembered = runtimeStore.get(sessionSelection.selected)?.item;
   if (remembered?.kind === 'project' && samePath(remembered.workspace.cwd, project.path))
     return sessionSelection.select(remembered.conversationId);
-  const blank = runtimeStore.values().find(({ item }) => item.kind === 'project' && !item.nativeSessionId
+  const blank = runtimeStore.values().find(({ item }) => item.kind === 'project' && item.projectDraft === true
     && item.lifecycle === 'dormant' && samePath(item.workspace.cwd, project.path));
   if (blank) return sessionSelection.select(blank.item.conversationId);
   return sessionSelection.openLatest(project, async () => {

@@ -135,9 +135,10 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
       return action(await validate(target.workspace,target.sessionId));
     },
     async open(args) {
-      if(!closed(args,['project','session','requestId','allowThird','readOnly']) || typeof args.project!=='string'
+      if(!closed(args,['project','session','requestId','allowThird','readOnly','reuseDraft']) || typeof args.project!=='string'
         || (args.session!=null && (typeof args.session!=='string'||!/^[a-f0-9]{16}$/.test(args.session)))
         || (args.readOnly!==undefined && typeof args.readOnly!=='boolean')
+        || (args.reuseDraft!==undefined && (args.reuseDraft!==true || !args.readOnly || args.session!=null))
         || (args.requestId!==undefined && (typeof args.requestId!=='string'||!/^[a-f\d-]{36}$/.test(args.requestId))))fail('invalid_request');
       if(args.session==null&&!args.requestId)fail('invalid_request');
       const workspace=await workspaceFor(args.project);
@@ -148,7 +149,8 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
       if(target) {const stat=fs.statSync(target.file);identity={dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs};locator=fs.realpathSync(target.file);}
       return getRegistry().openProjectSession({workspace,sessionId:target?.sessionId||null,sessionLocator:locator,sessionIdentity:identity,
         sessionName:target?.title||'',...(target?.createdAt?{createdAt:target.createdAt}:{}),
-        ...(args.requestId?{requestId:args.requestId}:{}),...(args.readOnly?{readOnly:true}:{})});
+        ...(args.requestId?{requestId:args.requestId}:{}),...(args.readOnly?{readOnly:true}:{}),
+        ...(args.reuseDraft?{reuseDraft:true}:{})});
     },
   };
 }

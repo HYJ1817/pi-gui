@@ -1482,14 +1482,78 @@ const { JSDOM } = require('jsdom');
   ok('未发送普通草稿没有子任务加载或读取错误面板', !pristineHost.querySelector('.native-subagent-tasks'));
   ok('就绪空草稿的事件缺口触发受守卫回读而非永久截断提示', draftHydrations === 1
     && runtimeStore.get(pristineId).truncated === false && !pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
+  const oldId = '00000000-0000-4000-8000-000000000101';
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ conversationId: oldId, owner: owner(oldId),
+    workspace: workspace(oldId), lifecycle: 'ready', activity: 'idle', provisional: false, hasHistory: false }] });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner(oldId), eventSequence: 3,
+    event: { type: 'bridge_status', state: 'ready' } });
+  pristineView.show(oldId); await tick();
+  ok('无正文的旧会话启动缺口也会回读，避免空白截断提示', draftHydrations === 2
+    && runtimeStore.get(oldId).truncated === false && !pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
+
   const longId = '00000000-0000-4000-8000-000000000100';
   seedRuntimeSnapshot({ backendInstance: 'backend', items: [{ conversationId: longId, owner: owner(longId),
     workspace: workspace(longId), lifecycle: 'ready', activity: 'idle', provisional: false }] });
   runtimeStore.history(longId, [{ role: 'assistant', content: 'a'.repeat(1024 * 1024 + 1) }], owner(longId), 0);
   pristineView.show(longId); await tick();
-  ok('已发送的长会话继续提示真实截断，切入时不重复回读', draftHydrations === 1
+  ok('已发送的长会话继续提示真实截断，切入时不重复回读', draftHydrations === 2
     && runtimeStore.get(longId).truncated && pristineHost.querySelector('.rtc-state').textContent.includes('仅显示最近输出'));
   pristineView.dispose(); pristineHost.remove();
+
+  // Lose the response after Pi admitted the first prompt, then re-open a new
+  // project draft with the same browser storage and a durable old identity.
+  const draftA = '00000000-0000-4000-8000-000000000102', draftB = '00000000-0000-4000-8000-000000000103';
+  const draftWorkspace = workspace(draftA), draftOwner = { ...owner(draftA), workspaceId: draftWorkspace.workspaceId };
+  const itemA = { conversationId: draftA, kind: 'project', workspace: draftWorkspace, nativeSessionId: draftOwner.sessionId,
+    owner: draftOwner, lifecycle: 'ready', activity: 'idle', provisional: true, projectDraft: true, hasHistory: false, revision: 1 };
+  const itemB = { ...itemA, conversationId: draftB, owner: null, nativeSessionId: null, lifecycle: 'dormant' };
+  const promoted = { ...itemA, provisional: false, projectDraft: false, revision: 2 };
+  const recoveredSnapshot = { ok: true, backendInstance: 'backend', items: [promoted, itemB] };
+  const priorFetch = global.fetch, promptTargets = [];
+  let loseReply;
+  global.fetch = async (url, opts = {}) => {
+    if (!opts.body && String(url) === '/api/runtime-sessions') return { ok: true, json: async () => recoveredSnapshot };
+    if (opts.body && String(url) === '/api/runtime-sessions') {
+      const body = JSON.parse(opts.body);
+      if (body.command?.type === 'prompt') {
+        promptTargets.push(body.owner.conversationId);
+        return { ok: true, json: () => new Promise(resolve => { loseReply = resolve; }) };
+      }
+    }
+    return priorFetch(url, opts);
+  };
+  try {
+    seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items: [itemA] });
+    const hostA = document.createElement('div'); document.body.append(hostA);
+    const sender = createRuntimeConversation({ host: hostA });
+    sender.show(draftA);
+    const draftInput = hostA.querySelector('textarea');
+    draftInput.value = 'once only'; draftInput.dispatchEvent(new dom.window.Event('input'));
+    hostA.querySelector('.rtc-send').click(); await tick();
+    ok('首条消息已交给唯一目标且回执仍在飞', JSON.stringify(promptTargets) === JSON.stringify([draftA]));
+    sender.dispose();
+    seedRuntimeSnapshot(recoveredSnapshot);
+    const hostB = document.createElement('div'); document.body.append(hostB);
+    const review = [];
+    const reopened = createRuntimeConversation({ host: hostB, onReviewDraft: id => { review.push(id); reopened.show(id); } });
+    reopened.show(draftA);
+    reopened.show(draftB); await tick();
+    const retry = hostB.querySelector('.rtc-send'), reviewButton = hostB.querySelector('.rtc-draft-review');
+    retry.click(); await tick();
+    ok('首发回执丢失后新草稿不能重复发送，保留查看原会话入口',
+      retry.disabled && !reviewButton.hidden && hostB.querySelector('textarea').readOnly && promptTargets.length === 1);
+    reviewButton.click(); await tick();
+    ok('检查已提交身份后仅回到原会话，新草稿没有搬入旧正文',
+      review.length === 1 && review[0] === draftA && runtimeStore.get(draftB).draft === '' && promptTargets.length === 1);
+    ok('从已访问过的原会话找回未确认文本，切走再返回仍保留', hostB.querySelector('textarea').value === 'once only');
+    reopened.show(draftB);
+    reopened.show(draftA);
+    assert.equal(hostB.querySelector('textarea').value, 'once only');
+    reopened.dispose();
+  } finally {
+    global.fetch = priorFetch;
+    loseReply?.({ ok: false, network: true });
+  }
 
   console.log(`Runtime conversation: ${checks}/${checks}`);
   } finally {

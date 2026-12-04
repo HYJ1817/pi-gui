@@ -43,6 +43,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   // Only new ordinary drafts are transient. Existing manifest rows and native
   // branches keep their durable identity, even when no message is readable.
   const provisional = new Set();
+  const reusableDrafts = new WeakSet();
   // In-flight request coalescing only; lives/leases remain the lifetime owners.
   const reservedLaunches = new Map();
   const pendingNativeAdmissions = new Map();
@@ -285,12 +286,21 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   function summary(record) {
     const live = lives.get(record.conversationId);
     const title = titleFor(record);
-    return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind: projectWorkspace(record.workspace) ? 'project' : 'worktree',
+    const project = projectWorkspace(record.workspace);
+    // Keep the legacy record durable. The sidebar can still show it if a
+    // native listing or a saved draft supplies evidence missing from this row.
+    const unstartedProjectSession = project && !live && !provisional.has(record.conversationId)
+      && record.requestId && !isSubagentRequestId(record.requestId) && !record.unflushedBranch
+      && !record.sessionLocator && !record.sessionIdentity && record.nameSource === 'seed'
+      && (!record.sessionName || record.sessionName === '新会话') && title.revision === 0;
+    return { conversationId: record.conversationId, workspace: { ...record.workspace }, kind: project ? 'project' : 'worktree',
+      ...(unstartedProjectSession ? { unstartedProjectSession: true } : {}),
       /* P32.4：侧栏要按**创建时间**排会话，且点击不得让行换位。排序键必须来自
        * 后端持久记录（record.createdAt），不能由前端按「最近活动」猜 ——
        * 那正是「点一下行就跳位置」的来源。 */
       createdAt: typeof record.createdAt === 'string' ? record.createdAt : null,
       nativeSessionId: record.sessionId || null, hasHistory: Boolean(record.sessionLocator), provisional: provisional.has(record.conversationId),
+      ...(provisional.has(record.conversationId) && reusableDrafts.has(record) ? { projectDraft: true } : {}),
       sessionName: record.sessionName || null, title: title.title,
       titleSource: title.source,
       /* titleRevision 是**标题**的修订号（持久化，跨重启），与下面的
@@ -810,10 +820,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   // Backend-only input: HTTP callers cannot provide workspace paths or native
   // locators. The ordinary-session resolver must prove them before this method.
-  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false, unflushedBranch = false }) {
+  function openProjectSession({ workspace, sessionId = null, sessionLocator = null, sessionIdentity = null, sessionName = '', createdAt, requestId, readOnly = false, unflushedBranch = false, reuseDraft = false }) {
     const reserve = () => serialize(async () => {
       guardStore();
-      if (!projectWorkspace(workspace) || isSubagentRequestId(requestId) || readOnly && !sessionId && !requestId) throw fail('invalid_request');
+      if (!projectWorkspace(workspace) || isSubagentRequestId(requestId) || readOnly && !sessionId && !requestId
+        || reuseDraft && (!readOnly || sessionId || sessionLocator || unflushedBranch)) throw fail('invalid_request');
       await validateWorkspace(workspace);
       guardStore();
       if (sessionId && [...records.values()].some(record => record.sessionId === sessionId && isSubagentRequestId(record.requestId))) {
@@ -821,7 +832,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
       if (sessionId && [...lives.values()].some(live => live.branchSessionId === sessionId)) throw fail('session_in_use');
       let record = [...records.values()].find(r => r.workspace.workspaceId === workspace.workspaceId
-        && r.workspace.workspaceEpoch === workspace.workspaceEpoch && (sessionId ? r.sessionId === sessionId : requestId && r.requestId === requestId));
+        && r.workspace.workspaceEpoch === workspace.workspaceEpoch && (sessionId ? r.sessionId === sessionId
+          : (requestId && r.requestId === requestId) || (reuseDraft && reusableDrafts.has(r) && provisional.has(r.conversationId))));
       if (record && sessionLocator && record.sessionLocator && rootKey(sessionLocator) !== rootKey(record.sessionLocator)) {
         throw fail('session_unavailable');
       }
@@ -832,6 +844,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
           ...(requestId ? { requestId } : {}), ...(unflushedBranch ? { unflushedBranch: true } : {}) };
         records.set(record.conversationId, record);
         if (!sessionId && !sessionLocator && !unflushedBranch) provisional.add(record.conversationId);
+        if (reuseDraft) reusableDrafts.add(record);
         try { save(); } catch (error) { records.delete(record.conversationId); provisional.delete(record.conversationId); throw error; }
       }
       if (readOnly) return projectResult(record);

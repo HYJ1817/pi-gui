@@ -50,6 +50,12 @@ function isSameIdentity(prior, nextItem) {
 function canInheritDraft(prior, nextItem) {
   return Boolean(prior?.draft) && isSameIdentity(prior, nextItem);
 }
+// A startup gap can precede any transcript, including older empty sessions.
+export function hasRuntimeStartupGap(record) {
+  return record.truncated && (record.item.provisional === true
+    || (record.item.hasHistory === false && !record.text && !record.timeline.length));
+}
+
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   let backend = null, resources = null, resourceReadSequence = 0; const records = new Map();
   const executionWitnesses = new WeakMap();

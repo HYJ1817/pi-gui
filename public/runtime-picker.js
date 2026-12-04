@@ -45,17 +45,21 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
       onRefresh: () => { if (current()) render(true); },
     });
   }
-  button.onclick = () => {
-    if (disposed || button.disabled) return;
-    if (ownsMenu()) { close(); return; }
+  function open() {
+    if (disposed || !getState().available) return;
     openedScope = scope(); render(); onOpen();
+  }
+  button.onclick = () => {
+    if (button.disabled) return;
+    if (ownsMenu()) { close(); return; }
+    open();
   };
   const focusOutside = event => {
     if (ownsMenu() && !pop.contains(event.target) && !button.contains(event.target)) close();
   };
   document.addEventListener('focusin', focusOutside);
   return {
-    button, close,
+    button, close, open,
     sync() {
       const state = getState();
       const availability = thinkingAvailability({ model: state.current, levels: state.levels,

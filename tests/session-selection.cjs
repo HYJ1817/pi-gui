@@ -56,6 +56,27 @@ test('a late open cannot overwrite a newer click, error, or selection dismissal'
   assert.deepEqual(errors, ['test-failure']);
 });
 
+test('new chat coalesces draft registration and focuses an existing project draft without launching', async () => {
+  const { createSessionSelection } = await load();
+  const pending = deferred(), requests = [], visible = [];
+  let draft = null;
+  const controller = createSessionSelection({
+    lookup: id => id === draft ? { item: { provisional: true } } : null,
+    register: args => { requests.push(args); return pending.promise; },
+    present: target => visible.push(target),
+    requestId: () => 'request-a',
+  });
+  const first = controller.openDraft({ path: 'A' });
+  const repeated = controller.openDraft({ path: 'A' });
+  assert.deepEqual(requests, [{ project: 'A', requestId: 'request-a', readOnly: true, reuseDraft: true }]);
+  draft = 'draft-a';
+  pending.resolve({ ok: true, conversationId: draft });
+  assert.deepEqual(await Promise.all([first, repeated]), [false, true]);
+  assert.equal(await controller.openDraft({ path: 'A' }), true);
+  assert.equal(requests.length, 2);
+  assert.deepEqual(visible, Array.from({ length: 2 }, () => ({ id: 'draft-a', userIndex: null, focusComposer: true })));
+});
+
 test('resource focus coalesces navigation and only blurs the last attempted owner', async () => {
   const { createSessionFocus } = await load();
   const a = { conversationId: 'a', runtimeGeneration: '1' }, b = { conversationId: 'b', runtimeGeneration: '2' };

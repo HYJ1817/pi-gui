@@ -340,6 +340,8 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.equal(post.args?.project, A);
     assert.equal(typeof post.args?.requestId, 'string');
     assert.equal(post.args?.session, undefined);
+    assert.equal(post.args?.readOnly, true, 'opening a draft must not start Pi');
+    assert.equal(post.args?.reuseDraft, true, 'repeated entry points must resolve one project draft');
     assert.equal(commands.length, commandCount, 'plus leaked a Classic new_session');
   });
 

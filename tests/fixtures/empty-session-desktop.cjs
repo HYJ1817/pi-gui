@@ -81,10 +81,16 @@ async function desktop() {
     check(quiet, label, facts);
   };
   const shot = async (name, width, theme) => { win.setContentSize(width, 820); await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)}`); await sleep(200); const file = phase + '-' + name + '.png', image = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, file), image.toPNG()); report.shots.push({ file, width, theme, pixels: image.getSize() }); save(); };
-  const newSession = async () => {
+  const newSession = async (existing = null) => {
     const before = new Set((await api()).items.map(item => item.conversationId)); await click('#navNew'); let id;
-    await until(async () => { id = await selected(); return id && !before.has(id); }, 'new_session_selected');
-    await until(async () => { const item = (await api()).items.find(row => row.conversationId === id); return item?.lifecycle === 'ready' && !!item.owner?.sessionId; }, 'new_session_native_owner_ready');
+    await until(async () => {
+      id = await selected();
+      return existing ? id === existing : id && !before.has(id);
+    }, 'new_session_selected');
+    await until(async () => {
+      const item = (await api()).items.find(row => row.conversationId === id);
+      return item?.projectDraft === true && item.provisional === true && item.lifecycle === 'dormant' && !item.owner;
+    }, 'local_draft_without_runtime');
     await until(() => visible('#runtimeView .rtc-composer textarea:enabled'), 'ready_composer');
     await sleep(150); return id;
   };
@@ -101,16 +107,38 @@ async function desktop() {
       stage = 'first-empty'; const first = await newSession(); await sleep(350); await emptyUI('new empty conversation has no subagent loading or truncated output banner'); check(!manifest().some(row => row.conversationId === first), 'opening without sending does not persist a conversation');
       await type('UNSENT_DRAFT_MARKER'); await focus(initial); await focus(first); check(await read(`document.querySelector('#runtimeView .rtc-composer textarea').value==='UNSENT_DRAFT_MARKER'`), 'unsent draft survives A to history to A navigation');
       await shot('empty-wide-dark', 1320, 'dark'); await shot('empty-narrow-light', 760, 'light'); win.setContentSize(1320, 820);
-      stage = 'second-empty'; const second = await newSession(); await emptyUI('second new empty conversation remains quiet'); check(!manifest().some(row => row.conversationId === second), 'second unsent conversation is also absent from manifest');
+      stage = 'repeated-new';
+      await newSession(first);
+      await until(() => read(`document.activeElement===document.querySelector('#runtimeView .rtc-composer textarea')`), 'reused_draft_focus');
+      check((await api()).items.filter(row => row.provisional).length === 1
+        && await read(`document.activeElement===document.querySelector('#runtimeView .rtc-composer textarea')&&document.activeElement.value==='UNSENT_DRAFT_MARKER'`),
+      'repeated New Chat focuses the same draft with its input and starts no runtime');
+      stage = 'first-send';
       await type('EMPTY_SESSION_FIRST_MESSAGE'); await click('#runtimeView .rtc-send:enabled'); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_REPLY EMPTY_SESSION_FIRST_MESSAGE')`), 'first_message_reply', 60000);
-      await until(() => manifest().some(row => row.conversationId === second && row.sessionLocator), 'first_message_persisted'); check(manifest().filter(row => row.conversationId === second).length === 1, 'first valid send persists exactly one conversation'); check(!manifest().some(row => row.conversationId === first), 'another unsent draft remains ephemeral after a sibling sends');
-      await focus(initial); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_SEEDED_HISTORY')`), 'old_history_after_send'); check(true, 'existing history remains readable after first send'); await focus(second);
-      await shot('sent-wide-light', 1320, 'light'); await shot('sent-narrow-dark', 760, 'dark'); fs.writeFileSync(path.join(world, 'acceptance-state.json'), JSON.stringify({ initial, unsent: first, sent: second }));
+      await until(() => manifest().some(row => row.conversationId === first && row.sessionLocator), 'first_message_persisted');
+      check(manifest().filter(row => row.conversationId === first).length === 1, 'first valid send persists exactly one conversation');
+      stage = 'second-empty';
+      const second = await newSession(); await emptyUI('a new draft after the first send remains quiet');
+      check(!manifest().some(row => row.conversationId === second), 'another unsent draft remains ephemeral after the first send');
+      await type('UNSENT_DRAFT_RESTART');
+      await focus(initial); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_SEEDED_HISTORY')`), 'old_history_after_send'); check(true, 'existing history remains readable after first send');
+      check(!await visible('#runtimeView .rtc-model-trigger') && !await visible('#runtimeView .rtc-model-notice'), 'read-only history shows no active model or thinking read');
+      await focus(first);
+      await shot('sent-wide-light', 1320, 'light'); await shot('sent-narrow-dark', 760, 'dark'); fs.writeFileSync(path.join(world, 'acceptance-state.json'), JSON.stringify({ initial, unsent: second, sent: first }));
     } else {
       stage = 'restart'; const saved = JSON.parse(fs.readFileSync(path.join(world, 'acceptance-state.json'))), snapshot = await api(); check(!snapshot.items.some(item => item.conversationId === saved.unsent), 'restart does not restore the unsent temporary conversation'); check(snapshot.items.some(item => item.conversationId === saved.sent), 'restart restores the sent conversation');
       await focus(saved.sent); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_REPLY EMPTY_SESSION_FIRST_MESSAGE')`), 'sent_history_recovered'); check(true, 'sent user and assistant history remains readable after restart');
       await focus(saved.initial); await until(() => read(`document.querySelector('#runtimeView .rtc-output')?.textContent.includes('EMPTY_SESSION_SEEDED_HISTORY')`), 'original_history_recovered'); check(true, 'original native history survives the full restart'); await shot('restored-history-wide-dark', 1320, 'dark');
-      const empty = await newSession(); await sleep(300); await emptyUI('new empty conversation after restart remains quiet'); check(!manifest().some(row => row.conversationId === empty), 'post-restart opening still does not persist'); await shot('restored-empty-narrow-light', 760, 'light');
+      const empty = await newSession(); await emptyUI('the draft after restart remains quiet'); check(!manifest().some(row => row.conversationId === empty), 'post-restart opening still does not persist');
+      check(await read(`document.querySelector('#runtimeView .rtc-composer textarea').value==='UNSENT_DRAFT_RESTART'`), 'project draft text restores after restart without a native session');
+      await shot('restored-empty-narrow-light', 760, 'light');
+      stage = 'draft-model';
+      await click('#runtimeView .rtc-models button:not([hidden]):enabled');
+      await until(async () => (await api()).items.some(item => item.conversationId === empty
+        && item.owner?.sessionId && item.lifecycle === 'ready'), 'explicit_model_starts_original_draft');
+      await until(() => visible('#runtimeView .rtc-model-trigger[aria-expanded="true"]'), 'explicit_model_picker_open');
+      check(await selected() === empty && !manifest().some(row => row.conversationId === empty),
+        'explicit model selection starts only the same draft and does not persist a conversation');
     }
     report.completed = true;
   } catch (error) { report.failure = { stage, code: error.message, name: error.name }; console.error('Empty-session fixture failed: ' + error.message); if (win) try { await shot('failure', 1320, 'dark'); } catch {} }
