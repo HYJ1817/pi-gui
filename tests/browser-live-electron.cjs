@@ -158,7 +158,8 @@ async function electron() {
     fs.createReadStream(file).pipe(res);
   });
   const origin=await listen(shell);
-  const win=new BrowserWindow({show:true,width:1320,height:820,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,preload:path.join(moduleRoot||ROOT,'electron/preload.cjs')}});
+  const preload=moduleRoot?path.join(moduleRoot,'preload.cjs'):path.join(ROOT,'electron/preload.cjs');
+  const win=new BrowserWindow({show:true,width:1320,height:820,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,preload}});
   win.show();win.focus();
   const profiles=createBrowserProfiles({file:path.join(temp,'profiles.json'),sessionForPartition:partition=>session.fromPartition(partition)});
   const access=createBrowserAccessStore(path.join(temp,'access.json'));access.save('global',null,true);
