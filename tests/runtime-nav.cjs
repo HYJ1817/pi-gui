@@ -208,6 +208,19 @@ const { JSDOM } = require('jsdom');
   ok('普通行与候选导航都没有隐式 prompt、abort 或 start', requests.every(req => req.action === 'focus' && !req.command));
   state(C, { provisional: false });
   ok('首次发送提升后原行移除临时草稿提示且保持选中', !row(C).textContent.includes('未发送') && onlyCurrent(C));
+  const old = record('legacy', 6, '新会话', { unstartedProjectSession: true, hasHistory: false, titleRevision: 0 });
+  seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items: [...items, old] });
+  const recovery = () => sessions.projectSessionRows(nativeRows, project.path).find(item => item.conversationId === old.conversationId);
+  ok('无历史旧记录默认收起，展开后仍可选中同一条记录',
+    recovery()?.withoutHistory === true && !row(old.conversationId) && Boolean(list.querySelector('.pj-sess-no-history')));
+  list.querySelector('.pj-sess-no-history').click();
+  ok('无历史旧记录可通过侧栏展开', Boolean(primary(old.conversationId)));
+  ok('原生列表证明有会话时继续显示在普通组',
+    sessions.projectSessionRows([...nativeRows, { id: 'legacy-native-row', sessionId: old.nativeSessionId }], project.path)
+      .find(item => item.conversationId === old.conversationId)?.withoutHistory === false);
+  runtimeStore.get(old.conversationId).draft = 'retained legacy draft';
+  ok('旧记录含待发送草稿时可从普通组返回', recovery()?.withoutHistory === false);
+
   console.log(`Runtime nav: ${checks}/${checks}`);
   dom.window.close();
 })().catch(e => { console.error(e); process.exitCode = 1; });

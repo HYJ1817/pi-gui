@@ -385,6 +385,14 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     draftChildren[0].emit({type:'response',command:'prompt',id:'first-draft-send',success:false});
     assert.equal(disk().length,1,'a sent but failed attempt must retain its identity');
    });
+   await check('concurrent New Chat registrations reserve one read-only project draft across clients',async()=>{
+    const makeArgs=()=>({workspace,requestId:require('node:crypto').randomUUID(),readOnly:true,reuseDraft:true});
+    const [a,b]=await Promise.all([drafts.openProjectSession(makeArgs()),drafts.openProjectSession(makeArgs())]);
+    assert.equal(a.conversationId,b.conversationId);
+    assert.equal(a.item.projectDraft,true);
+    assert.equal(a.item.owner,null);
+    assert.equal(disk().some(item=>item.conversationId===a.conversationId),false);
+   });
    const legacy=await drafts.openProjectSession({workspace,sessionId:'legacy-native-without-file',readOnly:true});
    await check('existing native identities with unavailable history stay durable instead of being guessed empty',()=>{
     assert.equal(legacy.item.provisional,false);
