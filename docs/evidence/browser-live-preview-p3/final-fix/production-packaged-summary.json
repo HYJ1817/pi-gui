@@ -1,0 +1,181 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "command": "node tests/browser-live-electron.cjs --packaged-host --production-app",
+  "scope": "Actual unmodified production main, backend, renderer, Registry, Runtime host/preload/Chromium; TEMP fake Pi invokes official browser extension; native sidebar input; no real model, no synthetic API/SSE/Registry.",
+  "taskMode": "one official open per active task; real Chromium page animation; no tool producer during focus recovery",
+  "result": {
+    "passed": 18,
+    "failed": 0,
+    "exitCode": 0
+  },
+  "identityStable": true,
+  "reportPath": "C:/Users/21022/AppData/Local/Temp/pi-gui-browser-p3-aqYFOq/evidence/report.json",
+  "reportSha256": "c41d636d250160dfc370a2828a70cf8c1bf12dd1e7acb39a3bff1d39e206d69e",
+  "sourceHashes": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+    "public/session-selection.js": "a5bdca37fe31acb38e85f23e419aa94f44498600d032413d36a6a2823221a6c1",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "composition": {
+    "paths": {
+      "main": "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\dist-app\\Pi GUI-win32-x64\\resources\\app\\main.cjs",
+      "backend": "C:\\Users\\21022\\.codex\\worktrees\\browser-live-preview-p3\\pi-GUI\\dist-app\\Pi GUI-win32-x64\\resources\\app\\server.cjs"
+    },
+    "files": {
+      "main": "f37bd4222f3aeb931dc5a348912410eb616578821aefaa42d64487f12fbe7136",
+      "backend": "b343eb6a7911c0357ebd5743b2f0f97d4c00a2f47c03029f0893b522bcf9670e"
+    }
+  },
+  "testHashes": {
+    "tests/browser-live-electron.cjs": "7dd2817b80335c6130c7d81dd7d91561e49d20efc2550b62a948077c7e470146",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "1889162ed9c1ac074c04e9dd9532c29e520d97417b433b7cf59dbe03ef52ad82",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1",
+    "tests/fixtures/browser-live-production-app.cjs": "95ff8fac32fc9377cbe51b0e611b47b94cd2248309a62482f54627341ab70d42",
+    "tests/fixtures/browser-live-pi.cjs": "93916cb610cc04be7c407db77911b96a56ab2a8078bdceff57480dbe72d941e0"
+  },
+  "environment": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "node": "24.21.0",
+    "sandbox": true,
+    "contextIsolation": true,
+    "noSandboxSwitch": false,
+    "packagedHost": true
+  },
+  "launches": [
+    {
+      "path": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-aqYFOq\\packaged-electron-host\\Pi GUI.exe",
+      "sha256": "af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d",
+      "code": 0,
+      "signal": null
+    }
+  ],
+  "checks": [
+    "actual main retains normal sandbox and context isolation",
+    "production preload is active",
+    "production Registry opens TEMP Runtime A",
+    "real official browser extension delivers preview A",
+    "production Registry opens TEMP Runtime B",
+    "real official browser extension delivers preview B",
+    "production Registry opens TEMP Runtime C",
+    "real official browser extension delivers preview C",
+    "production Registry opens TEMP Runtime D",
+    "real official browser extension delivers preview D",
+    "production sidebar A B C D A restores without new tool A",
+    "production sidebar A B C D A restores without new tool B",
+    "production sidebar A B C D A restores without new tool C",
+    "production sidebar A B C D A restores without new tool D",
+    "production sidebar A B C D A restores without new tool A",
+    "four TEMP fake Pi tasks remain running",
+    "production focus confirmation observes already selected renderer",
+    "production backend reports actual application health"
+  ],
+  "focus": [
+    {
+      "label": "A",
+      "frames": 4,
+      "width": 640,
+      "height": 400
+    },
+    {
+      "label": "B",
+      "frames": 4,
+      "width": 640,
+      "height": 400
+    },
+    {
+      "label": "C",
+      "frames": 4,
+      "width": 640,
+      "height": 400
+    },
+    {
+      "label": "D",
+      "frames": 4,
+      "width": 640,
+      "height": 400
+    },
+    {
+      "label": "A",
+      "frames": 4,
+      "width": 640,
+      "height": 400
+    }
+  ],
+  "focusConfirmations": [
+    {
+      "label": "A",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "B",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "C",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "D",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "A",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "B",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "C",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "D",
+      "rendererAlreadySelected": true
+    },
+    {
+      "label": "A",
+      "rendererAlreadySelected": true
+    }
+  ],
+  "cleanup": [
+    {
+      "label": "A",
+      "ok": true
+    },
+    {
+      "label": "B",
+      "ok": true
+    },
+    {
+      "label": "C",
+      "ok": true
+    },
+    {
+      "label": "D",
+      "ok": true
+    }
+  ],
+  "proxyRequests": 0,
+  "backendApp": "pi-gui",
+  "unverified": [
+    "Real Pi/model, OS permission prompts, installer, long soak and other platforms.",
+    "Persistence across a separate application restart is outside this single process report."
+  ]
+}

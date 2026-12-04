@@ -1,0 +1,247 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "scope": "Production preview ESM/CSS, preload, Runtime host/Tab, official extension HTTP actions, real Chromium screencast/JPEG decode and runtime-secondary/right-pane expansion. TEMP synthetic shell and official extension registration; no Pi/model, installed-app or full-app claim.",
+  "result": {
+    "passed": 94,
+    "failed": 0,
+    "exitCode": 0
+  },
+  "reportSha256": "93e6e4491392fa8a6016e6937662d190afa6b0f03f5b82f7701e9e37786f6cf2",
+  "reportPath": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-mdFcNZ\\evidence\\report.json",
+  "identityStable": true,
+  "sourceHashes": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+    "public/session-selection.js": "a5bdca37fe31acb38e85f23e419aa94f44498600d032413d36a6a2823221a6c1",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "testHashes": {
+    "tests/browser-live-electron.cjs": "35b885423ee32b641a6d7523ecc2cf6f7b5b40817eb47915dcd637660fb5d500",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "1889162ed9c1ac074c04e9dd9532c29e520d97417b433b7cf59dbe03ef52ad82",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1"
+  },
+  "environment": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "node": "24.21.0",
+    "platform": "win32",
+    "arch": "x64",
+    "sandbox": true,
+    "contextIsolation": true,
+    "noSandboxSwitch": false,
+    "packagedHost": false
+  },
+  "launches": [
+    {
+      "path": "C:\\pi-GUI\\node_modules\\electron\\dist\\electron.exe",
+      "sha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+      "code": 2147483651,
+      "signal": null
+    },
+    {
+      "path": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-mdFcNZ\\electron-runtime\\electron.exe",
+      "sha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+      "code": 0,
+      "signal": null
+    }
+  ],
+  "checks": [
+    "allocate A",
+    "lifecycle activates private bridge A",
+    "official extension has 18 production tools A",
+    "allocate B",
+    "lifecycle activates private bridge B",
+    "official extension has 18 production tools B",
+    "allocate C",
+    "lifecycle activates private bridge C",
+    "official extension has 18 production tools C",
+    "allocate D",
+    "lifecycle activates private bridge D",
+    "official extension has 18 production tools D",
+    "ordinary running conversation has no browser card",
+    "four independent Runtime tabs created concurrently",
+    "native navigation before any Agent tool initializes idle Tab",
+    "idle Tab preview initializes CDP and delivers real first JPEG",
+    "return manually navigated idle Tab for Agent task",
+    "four Runtime browsing tasks execute concurrently",
+    "normal page sandbox/context isolation A",
+    "normal page sandbox/context isolation B",
+    "normal page sandbox/context isolation C",
+    "normal page sandbox/context isolation D",
+    "four independent Profile sessions",
+    "normal shell sandbox and TLS settings",
+    "preview displays exact Agent Tab",
+    "continuous frame updates between tool calls",
+    "real AX input locator",
+    "official fill action",
+    "official click action",
+    "official scroll action",
+    "fill click scroll changed actual DOM",
+    "mini preview preserves original viewport",
+    "create actual second Tab",
+    "open second actual Tab",
+    "tool switches actual active Tab",
+    "specified nonactive tool target",
+    "preview follows targeted Tab instead of selected Tab",
+    "expand selects same WebContents and Profile",
+    "expand preserves HttpOnly login and local state",
+    "takeover denies subsequent Agent action",
+    "takeover appears in preview status",
+    "successful expansion leaves compact recoverable card",
+    "late A decode cannot become B image",
+    "real navigation exposes loading",
+    "four pending background navigations survive focus changes",
+    "isolated active preview B",
+    "four consecutive distinct real frames B",
+    "isolated active preview C",
+    "four consecutive distinct real frames C",
+    "isolated active preview D",
+    "four consecutive distinct real frames D",
+    "isolated active preview A",
+    "four consecutive distinct real frames A",
+    "collapse stops renderer frames",
+    "collapse stops source frame and capture counters",
+    "collapse preserves background tool",
+    "collapse retains compact accessible row",
+    "leave stops renderer frames",
+    "leave stops source frame and capture counters",
+    "leave preserves background tool",
+    "document hidden stops renderer frames",
+    "document hidden stops source frame and capture counters",
+    "document hidden preserves background tool",
+    "production layout dark 1320",
+    "production layout light 1320",
+    "production layout dark 700",
+    "production layout light 700",
+    "keyboard Tab reaches collapse control",
+    "keyboard Enter toggles collapse",
+    "soak continues real preview frames",
+    "four background Chromium pages progress throughout soak",
+    "four Runtime tool streams progress throughout soak",
+    "soak memory samples remain bounded",
+    "post-soak collapse stops preview frames",
+    "post-soak collapse stops source counters",
+    "real frame decode queue stays single-flight",
+    "frame delivery latency is bounded",
+    "official recording starts",
+    "recording and preview share one CDP source",
+    "recording continues while preview collapsed",
+    "official recording retains actual JPEG frames",
+    "last recording consumer stops source",
+    "agent settled stops renderer frames",
+    "agent settled stops source frame and capture counters",
+    "agent settled preserves background tool",
+    "settlement retains last real image",
+    "history cannot allocate or subscribe",
+    "ordinary dialogue and tool row unchanged",
+    "zero heavyweight page capture polling",
+    "CDP protocol frame acknowledgements remain bounded",
+    "shared recording/preview sends exactly one protocol ACK per frame",
+    "manifest contains continuous distinct real frames",
+    "manifest preserves four consecutive distinct frames for each Runtime",
+    "frame manifest spans the long soak"
+  ],
+  "memory": {
+    "samples": 121,
+    "firstStableKiB": 1210053.2,
+    "lastStableKiB": 1277340.4,
+    "peakKiB": 1341716,
+    "growthKiB": 67287.19999999995
+  },
+  "performance": {
+    "ipcLatencyMs": {
+      "n": 509,
+      "min": 0,
+      "p50": 1,
+      "p95": 1,
+      "p99": 1,
+      "max": 9
+    },
+    "decodeMs": {
+      "n": 508,
+      "min": 0,
+      "p50": 1,
+      "p95": 3,
+      "p99": 3,
+      "max": 55
+    },
+    "actionMs": {
+      "n": 431,
+      "min": 1,
+      "p50": 11,
+      "p95": 26,
+      "p99": 136,
+      "max": 1384
+    },
+    "maxConcurrentDecode": 1
+  },
+  "video": {
+    "file": "live-preview-continuous.webm",
+    "bytes": 139267,
+    "sha256": "cf45be53ffa40f76dc38c62bed9402dc131b36abd4758c9e92860e2f041c7887",
+    "frames": 140
+  },
+  "frameContinuity": {
+    "A": {
+      "frames": 194,
+      "distinct": 194,
+      "maxConsecutiveDistinct": 62
+    },
+    "B": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    },
+    "C": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    },
+    "D": {
+      "frames": 4,
+      "distinct": 4,
+      "maxConsecutiveDistinct": 4
+    }
+  },
+  "soakMs": 120000,
+  "collapsedWorkingSetGrowthKiB": -109704,
+  "commands": {
+    "A": {
+      "rootFrames": 503,
+      "ack": 503,
+      "capture": 0,
+      "inFlightMax": 1
+    },
+    "B": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1
+    },
+    "C": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1
+    },
+    "D": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1
+    }
+  }
+}

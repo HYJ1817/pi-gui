@@ -1,0 +1,166 @@
+{
+    "date":  "2026-12-04",
+    "baseHead":  "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+    "fixture":  "production settings UI, CSS, preload, preference IPC and atomic store; temporary profile, projects and local HTTP pages; normal sandbox; no real Pi or model",
+    "checks":  {
+                   "accessStore":  62,
+                   "workbenchUi":  26,
+                   "settingsElectron":  42,
+                   "failed":  0
+               },
+    "commands":  [
+                     "node tests/browser-access-store.cjs",
+                     "node tests/browser-workbench-ui.cjs",
+                     "TEMP/pi-gui-browser-p2-electron-dist/electron.exe tests/browser-workbench-electron.cjs --p2"
+                 ],
+    "electronLauncher":  {
+                             "electronSha256":  "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548",
+                             "ELECTRON_RUN_AS_NODE":  "unset",
+                             "T2B_WORLD":  "fresh os.tmpdir fixture",
+                             "T2B_NODE":  "process.execPath",
+                             "T2B_EVIDENCE_DIR":  "docs/evidence/browser-live-preview-p3/settings-ui",
+                             "noSandboxSwitch":  false
+                         },
+    "sourceHashes":  {
+                         "electron/browser-access-store.cjs":  "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+                         "electron/browser-runtime-host.cjs":  "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+                         "electron/preload.cjs":  "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+                         "public/browser-settings.js":  "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+                         "tests/browser-access-store.cjs":  "3f7884716a10a838123044c9f5ae457f13bac40013bc6798b64be3a1492c4c7d",
+                         "tests/browser-workbench-ui.cjs":  "0aaa0df560bfd5a4f953ff6766caeac24fdcb1f6a119667c97adb01d9d67a4ec",
+                         "tests/fixtures/browser-settings-electron-scenarios.cjs":  "a0e80cb6c3e4cf7ba1f9c34223094d5ca44a1c022f387aa6a3c29216d2368170"
+                     },
+    "screenshots":  [
+                        "settings-preview-1320-dark.png",
+                        "settings-preview-1320-light.png",
+                        "settings-preview-700-dark.png",
+                        "settings-preview-700-light.png"
+                    ],
+    "measurements":  [
+                         {
+                             "view":  "settings",
+                             "width":  1320,
+                             "height":  820,
+                             "dpr":  1.5,
+                             "scroll":  1320,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "light"
+                         },
+                         {
+                             "view":  "settings",
+                             "width":  1320,
+                             "height":  820,
+                             "dpr":  1.5,
+                             "scroll":  1320,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "dark"
+                         },
+                         {
+                             "view":  "settings",
+                             "width":  700,
+                             "height":  600,
+                             "dpr":  1.5,
+                             "scroll":  700,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "light"
+                         },
+                         {
+                             "view":  "settings",
+                             "width":  700,
+                             "height":  600,
+                             "dpr":  1.5,
+                             "scroll":  700,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "dark"
+                         },
+                         {
+                             "view":  "settings-preview",
+                             "width":  1320,
+                             "height":  820,
+                             "dpr":  1.5,
+                             "scroll":  1320,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "light"
+                         },
+                         {
+                             "view":  "settings-preview",
+                             "width":  1320,
+                             "height":  820,
+                             "dpr":  1.5,
+                             "scroll":  1320,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "dark"
+                         },
+                         {
+                             "view":  "settings-preview",
+                             "width":  700,
+                             "height":  600,
+                             "dpr":  1.5,
+                             "scroll":  700,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "light"
+                         },
+                         {
+                             "view":  "settings-preview",
+                             "width":  700,
+                             "height":  600,
+                             "dpr":  1.5,
+                             "scroll":  700,
+                             "tabWidth":  0,
+                             "tabScroll":  0,
+                             "theme":  "dark"
+                         },
+                         {
+                             "view":  "workbench",
+                             "width":  1320,
+                             "height":  820,
+                             "dpr":  1.5,
+                             "scroll":  1320,
+                             "tabWidth":  286,
+                             "tabScroll":  981,
+                             "theme":  "light"
+                         },
+                         {
+                             "view":  "workbench",
+                             "width":  1320,
+                             "height":  820,
+                             "dpr":  1.5,
+                             "scroll":  1320,
+                             "tabWidth":  286,
+                             "tabScroll":  981,
+                             "theme":  "dark"
+                         },
+                         {
+                             "view":  "workbench",
+                             "width":  700,
+                             "height":  600,
+                             "dpr":  1.5,
+                             "scroll":  700,
+                             "tabWidth":  214,
+                             "tabScroll":  959,
+                             "theme":  "light"
+                         },
+                         {
+                             "view":  "workbench",
+                             "width":  700,
+                             "height":  600,
+                             "dpr":  1.5,
+                             "scroll":  700,
+                             "tabWidth":  214,
+                             "tabScroll":  959,
+                             "theme":  "dark"
+                         }
+                     ],
+    "notRun":  [
+                   "English long-label layout",
+                   "full npm test",
+                   "packaged settings UI"
+               ]
+}

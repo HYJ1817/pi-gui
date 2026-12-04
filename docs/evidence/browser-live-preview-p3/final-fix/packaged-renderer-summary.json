@@ -1,0 +1,295 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "scope": "Unmodified production index/app.js/session-selection.js/runtime-conversation.js/runtime-secondary.js with isolated offline backend fixtures, production preload/Runtime host/official extension and real Chromium. No real Pi/model, installed-app or soak claim.",
+  "result": {
+    "passed": 49,
+    "failed": 0,
+    "exitCode": 0
+  },
+  "reportSha256": "c0ac4966d0af4d5fbed5072fba172cba19091f10d1404f4dcc9be2cdcb2ade96",
+  "reportPath": "C:/Users/21022/AppData/Local/Temp/pi-gui-browser-p3-UGJPjO/evidence/report.json",
+  "identityStable": true,
+  "sourceHashes": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "e8d17e6d631b071cee5931500308dad8d929a804bd29f095c0d25cb83232a21e",
+    "electron/browser-runtime-tabs.cjs": "cca552298fb68acd7d24851e2b328a0594bbb74f151689023a18e95f4e627a6f",
+    "electron/browser-view.cjs": "08bb8d074c0f8931757496ae8b73ba83eab9b03b33c4bf410b00ba8cc1af8ffb",
+    "electron/preload.cjs": "0b94a4a0a0c4650c3396458620ac1608a6ca63043832a7a97d877d38e2f2cb14",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "9196b326319b927f98b5533f4bbeccfcb21a353e7c21f74fd025c751a8a66fd7",
+    "public/session-selection.js": "a5bdca37fe31acb38e85f23e419aa94f44498600d032413d36a6a2823221a6c1",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "3ec8439f871bbab2d157e203ecd6274387dc4d0c564599917f4554b4ffc5a035",
+    "public/app.js": "71832a635011bc5056134a5c8fbb5d1b4407a98caca07a4bffff507e58d3a713",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "testHashes": {
+    "tests/browser-live-electron.cjs": "21c5932bbf97dac62f7c924b4d1834b1478cc160151516f32e3deb3c37964108",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "1889162ed9c1ac074c04e9dd9532c29e520d97417b433b7cf59dbe03ef52ad82",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1"
+  },
+  "environment": {
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130",
+    "node": "24.21.0",
+    "platform": "win32",
+    "arch": "x64",
+    "sandbox": true,
+    "contextIsolation": true,
+    "noSandboxSwitch": false,
+    "packagedHost": true
+  },
+  "launches": [
+    {
+      "path": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-gui-browser-p3-UGJPjO\\packaged-electron-host\\Pi GUI.exe",
+      "sha256": "af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d",
+      "code": 0,
+      "signal": null
+    }
+  ],
+  "checks": [
+    "allocate A",
+    "lifecycle activates private bridge A",
+    "official extension has 18 production tools A",
+    "allocate B",
+    "lifecycle activates private bridge B",
+    "official extension has 18 production tools B",
+    "allocate C",
+    "lifecycle activates private bridge C",
+    "official extension has 18 production tools C",
+    "allocate D",
+    "lifecycle activates private bridge D",
+    "official extension has 18 production tools D",
+    "ordinary running conversation has no browser card",
+    "four independent Runtime tabs created concurrently",
+    "native navigation before any Agent tool initializes idle Tab",
+    "idle Tab preview initializes CDP and delivers real first JPEG",
+    "return manually navigated idle Tab for Agent task",
+    "four Runtime browsing tasks execute concurrently",
+    "normal page sandbox/context isolation A",
+    "normal page sandbox/context isolation B",
+    "normal page sandbox/context isolation C",
+    "normal page sandbox/context isolation D",
+    "four independent Profile sessions",
+    "normal shell sandbox and TLS settings",
+    "preview displays exact Agent Tab",
+    "full app loads production composition and selection modules",
+    "app.js presents selected Runtime before backend focus B",
+    "full app A B C D A restores continuous preview B",
+    "app.js presents selected Runtime before backend focus C",
+    "full app A B C D A restores continuous preview C",
+    "app.js presents selected Runtime before backend focus D",
+    "full app A B C D A restores continuous preview D",
+    "app.js presents selected Runtime before backend focus A",
+    "full app A B C D A restores continuous preview A",
+    "full app preview observes only active Runtime source",
+    "late subscribe receipt cannot replace current app owner",
+    "real Runtime generation rebind",
+    "new Runtime generation activates isolated bridge",
+    "Runtime generation keeps original WebContents",
+    "old generation loses real IPC authority",
+    "old generation frame and terminal cannot revive or replace image",
+    "enable native automatic Agent workbench",
+    "create human-selected workbench Tab",
+    "create nonselected Agent Tab",
+    "human Tab remains selected before Agent opening",
+    "Agent opens explicit nonselected Tab",
+    "full app automatic workbench presents exact onOpen Tab",
+    "automatic workbench follows fresh Agent target",
+    "human Tab choice suppresses later automatic target stealing"
+  ],
+  "commands": {
+    "A": {
+      "rootFrames": 8,
+      "ack": 8,
+      "capture": 0,
+      "inFlightMax": 1
+    },
+    "B": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1
+    },
+    "C": {
+      "rootFrames": 9,
+      "ack": 9,
+      "capture": 0,
+      "inFlightMax": 1
+    },
+    "D": {
+      "rootFrames": 4,
+      "ack": 4,
+      "capture": 0,
+      "inFlightMax": 1
+    }
+  },
+  "focusRaces": [
+    {
+      "target": "B",
+      "order": "response-before-event",
+      "notFocusedCaptured": true,
+      "state": {
+        "workspace": "runtime",
+        "ids": [
+          "A",
+          "B",
+          "C",
+          "D"
+        ],
+        "card": {
+          "id": "B",
+          "text": "Browser B · 中文长标题与 English browsing task continuous continuous continuous continuous continuous continuous continuous continuous continuous127.0.0.1等待页面画面…正在读取页面接管",
+          "collapsed": "false",
+          "rect": {
+            "x": 442.5,
+            "y": 106,
+            "width": 340,
+            "height": 303,
+            "top": 106,
+            "right": 782.5,
+            "bottom": 409,
+            "left": 442.5
+          }
+        },
+        "image": {
+          "width": 640,
+          "height": 400,
+          "src": "blob:http://127.0.0.1:11933/c3e5e9f9-dfe1-4eda-b3f8-061bb84ac156",
+          "hidden": false
+        },
+        "paneHidden": true,
+        "frames": 5,
+        "focus": 1,
+        "urls": 5,
+        "revoked": 3
+      }
+    },
+    {
+      "target": "C",
+      "order": "event-before-response",
+      "notFocusedCaptured": true,
+      "state": {
+        "workspace": "runtime",
+        "ids": [
+          "A",
+          "B",
+          "C",
+          "D"
+        ],
+        "card": {
+          "id": "C",
+          "text": "Browser C · 中文长标题与 English browsing task continuous continuous continuous continuous continuous continuous continuous continuous continuous127.0.0.1等待页面画面…正在读取页面接管",
+          "collapsed": "false",
+          "rect": {
+            "x": 442.5,
+            "y": 106,
+            "width": 340,
+            "height": 303,
+            "top": 106,
+            "right": 782.5,
+            "bottom": 409,
+            "left": 442.5
+          }
+        },
+        "image": {
+          "width": 640,
+          "height": 400,
+          "src": "blob:http://127.0.0.1:11933/cfa2352c-867d-40a4-941b-3f2d0f40cc3c",
+          "hidden": false
+        },
+        "paneHidden": true,
+        "frames": 9,
+        "focus": 2,
+        "urls": 9,
+        "revoked": 6
+      }
+    },
+    {
+      "target": "D",
+      "order": "response-before-event",
+      "notFocusedCaptured": true,
+      "state": {
+        "workspace": "runtime",
+        "ids": [
+          "A",
+          "B",
+          "C",
+          "D"
+        ],
+        "card": {
+          "id": "D",
+          "text": "Browser D · 中文长标题与 English browsing task continuous continuous continuous continuous continuous continuous continuous continuous continuous127.0.0.1等待页面画面…正在读取页面接管",
+          "collapsed": "false",
+          "rect": {
+            "x": 442.5,
+            "y": 106,
+            "width": 340,
+            "height": 303,
+            "top": 106,
+            "right": 782.5,
+            "bottom": 409,
+            "left": 442.5
+          }
+        },
+        "image": {
+          "width": 640,
+          "height": 400,
+          "src": "blob:http://127.0.0.1:11933/83d2aaa0-420c-4e32-80b2-598e7c8ef280",
+          "hidden": false
+        },
+        "paneHidden": true,
+        "frames": 13,
+        "focus": 3,
+        "urls": 13,
+        "revoked": 9
+      }
+    },
+    {
+      "target": "A",
+      "order": "event-before-response",
+      "notFocusedCaptured": true,
+      "state": {
+        "workspace": "runtime",
+        "ids": [
+          "A",
+          "B",
+          "C",
+          "D"
+        ],
+        "card": {
+          "id": "A",
+          "text": "Browser A · 中文长标题与 English browsing task continuous continuous continuous continuous continuous continuous continuous continuous continuous127.0.0.1等待页面画面…正在读取页面接管",
+          "collapsed": "false",
+          "rect": {
+            "x": 442.5,
+            "y": 106,
+            "width": 340,
+            "height": 303,
+            "top": 106,
+            "right": 782.5,
+            "bottom": 409,
+            "left": 442.5
+          }
+        },
+        "image": {
+          "width": 640,
+          "height": 400,
+          "src": "blob:http://127.0.0.1:11933/d1d21c62-0ab6-47ca-9a34-cb4877eb6ca6",
+          "hidden": false
+        },
+        "paneHidden": true,
+        "frames": 17,
+        "focus": 4,
+        "urls": 17,
+        "revoked": 12
+      }
+    }
+  ],
+  "driverNote": "Final driver enforces exit code and identityStable before all early returns; composition modes intentionally have frame metadata without a JPEG video manifest."
+}

@@ -297,3 +297,17 @@ type BrowserP3FrameAck = {
 - `apps/server/src/orchestration-v2/Orchestrator.ts`：725,192 bytes，Git blob `4ea37d7c8614aaba6ae209db3b54cf554e347391`，与固定 tree 匹配。
 - `apps/server/src/orchestration-v2/ProviderTurnStartService.ts`：127,661 bytes，Git blob `1abaaf9ed06854350da5e91f94895334ac7a82db`，与固定 tree 匹配。
 - `apps/server/src/orchestration-v2/ProviderTurnControlService.ts`：21,641 bytes，Git blob `088b4d386d1772a91dad54a55ca9a32ad47d57e5`，与固定 tree 匹配。
+
+## 13. 最终修复采用的源码对照
+
+本轮仍固定 `58c7ed114815d56d1ffdb91780d725051cc343e1`，不将 T3 的远程服务或状态库引入 Pi-GUI。
+
+| 位置 | 本轮适配 |
+| --- | --- |
+| `apps/web/src/components/preview/agentOpenedPreviews.ts:43-62、87-124` | 使用确切 `session.tabId` 定位；首次快照只建立基线，不能重开已关闭展示。Pi-GUI 消费 P2 已有 `onOpen({scope,tabId})`。 |
+| `apps/web/src/rightPanelStore.ts:536-542、561-608、839-875、1225-1231` | 区分自动展示和用户动作的代次，拒绝用户动作之前的迟到 reveal。Pi-GUI 在既有 Runtime Secondary 内保存展示意图代次；不复制浏览器状态。 |
+| `apps/web/src/previewStateStore.ts:184-249、307-371` | revision 与权威快照协调；Pi-GUI 继续使用 P3 已有 Tab/preview revision 和 Registry owner。 |
+| `apps/web/src/previewMiniPlayerStore.ts:15-150` | source 含准确 Tab，按 thread 隔离；关闭只删除展示，尺寸保留且旧 source 操作不能改新 source。Pi-GUI 沿用会话级投影，三档显示尺寸不改变网页 viewport。 |
+| `apps/web/src/components/preview/ThreadPreviewMiniPlayer.tsx:132-165、241-244、474-483` | 复用现有源、展开准确 Tab、关闭只释放展示；Pi-GUI 仍由原工作台持有原生页面。 |
+
+五项 `livePreview*` 偏好是结合 Pi-GUI 既有设置页、原子存储与小窗交互所做的本地适配，不声称固定 T3 版本具有五个同名设置。持久偏好与当前 source/收起意图区分；工作台 `autoShowAgent` 保持独立。现有 T3 Mini Player 的 source、宽度及关闭状态机制是设计参考，运行证明来自 Pi-GUI 自身测试。

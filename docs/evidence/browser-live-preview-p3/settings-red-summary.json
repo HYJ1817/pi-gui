@@ -1,0 +1,39 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "date": "2026-12-04",
+  "red": [
+    {
+      "command": "node tests/browser-access-store.cjs",
+      "stage": "before production edits",
+      "exitCode": 1,
+      "reason": "Default preferences contain only P2 linkTarget and autoShowAgent; all five livePreview fields are missing."
+    },
+    {
+      "command": "node tests/browser-access-store.cjs",
+      "stage": "after adding validated persistent fields, before adding IPC event",
+      "exitCode": 1,
+      "reason": "Successful preference save returns the complete snapshot but emits no preference event; expected one committed snapshot, actual empty event list."
+    },
+    {
+      "command": "node tests/browser-workbench-ui.cjs",
+      "stage": "before settings UI edits",
+      "exitCode": 1,
+      "reason": "The five preview setting controls are absent. All 17 original workbench checks pass before the new missing-control assertion fails."
+    }
+  ],
+  "fixtureCorrections": [
+    "The UI preference event fixture now updates its simulated committed store before emitting the event, matching the main-process contract.",
+    "Electron executeJavaScript calls that install or remove an event listener discard their return value with void, avoiding attempts to structured-clone a function or EventEmitter. No production assertion was removed or relaxed."
+  ],
+  "environment": {
+    "sharedElectronExitCode": 2147483651,
+    "workaround": "An existing offline TEMP copy of the same Electron distribution starts with normal sandbox settings.",
+    "sourceAndCopyElectronSha256": "bf0fe749904ca9f713ccfb2427c519fa39d0bbd0337ba411ba08785802e8d548"
+  },
+  "green": {
+    "accessStoreAssertions": 62,
+    "workbenchUiChecks": 26,
+    "settingsElectronChecks": 42,
+    "failed": 0
+  }
+}

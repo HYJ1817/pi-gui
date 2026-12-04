@@ -1,0 +1,21 @@
+{
+  "baselineHead": "6e4029a7bc9cff7e8955ccf4ca66b88daf08d61a",
+  "result": "Observed failure retained; high-frequency full-production tool stress has not passed and is outside this focus-order acceptance.",
+  "reportPath": "C:/Users/21022/AppData/Local/Temp/pi-gui-browser-p3-pzq2t3/evidence/report.json",
+  "reportSha256": "209a1ef95aa8eff6fd386899b06a577a452e419d04cd1940a0d9eaa21f6743b8",
+  "passed": 7,
+  "failed": 1,
+  "failure": "Timed out: prompt reached selected TEMP Pi C",
+  "structure": {
+    "sendClicks": 3,
+    "selectedInputLength": 49,
+    "buttonDisabled": true,
+    "toolStarts": 109
+  },
+  "reviewerDiagnostics": {
+    "journalUnknownToolGaps": 17,
+    "journalSpanMs": 46737
+  },
+  "analysis": "An explicit 800ms snapshot producer sends unknown-tool gap work to the existing serialized evidence store. C received the native send click but did not receive a Pi prompt before the test deadline. The bounded default opens the official page once and holds the task streaming while Chromium animates; no production guard, delay, concurrency limit, or capture path was changed.",
+  "reproduce": "PI_GUI_P3_REPEAT_TOOLS=1 node tests/browser-live-electron.cjs --production-app (set environment using the current shell syntax)"
+}
