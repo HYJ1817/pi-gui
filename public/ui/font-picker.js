@@ -9,6 +9,7 @@ import {
 } from './font-list.js';
 import {
   buildFontOptions,
+  compatibleSystemFonts,
   filterFontOptions,
   loadSystemFonts,
   normalizeFontValue,
@@ -53,6 +54,7 @@ export function createFontPicker({
 
   let value = normalizeFontValue(selectedValue, kind);
   let systemFonts = [];
+  let installedFontCount = 0;
   let fontStatus = 'loading';
   let query = '';
   let highlight = 0;
@@ -137,7 +139,7 @@ export function createFontPicker({
 
   function paintStatus() {
     if (!noteEl) return;
-    const text = statusText(fontStatus, systemFonts.length);
+    const text = statusText(fontStatus, installedFontCount);
     noteEl.textContent = text;
     noteEl.hidden = !text;
   }
@@ -330,10 +332,14 @@ export function createFontPicker({
     }
   });
 
-  void Promise.resolve(loadFonts()).then((result) => {
+  void Promise.resolve(loadFonts()).then(async (result) => {
+    if (destroyed) return;
+    const families = Array.isArray(result?.fonts) ? result.fonts : [];
+    const compatible = kind === 'ui' ? families : await compatibleSystemFonts(families, kind, () => !destroyed);
     if (destroyed) return;
     fontStatus = result?.status || 'failed';
-    systemFonts = Array.isArray(result?.fonts) ? result.fonts : [];
+    installedFontCount = families.length;
+    systemFonts = compatible;
     paintTrigger();
     if (menu.isOpen()) {
       paintStatus();
@@ -343,6 +349,7 @@ export function createFontPicker({
   }).catch(() => {
     if (destroyed) return;
     fontStatus = 'failed';
+    installedFontCount = 0;
     systemFonts = [];
     paintTrigger();
     if (menu.isOpen()) {

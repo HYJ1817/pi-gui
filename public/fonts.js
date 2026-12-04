@@ -220,37 +220,150 @@ export function normalizeFontList(value) {
   return fonts.sort((a, b) => a.localeCompare(b, 'zh-CN', { sensitivity: 'base' }) || a.localeCompare(b));
 }
 
+const BUNDLED_FAMILIES = new Set(['allo', 'misans', 'openmono', 'openmono nerd']);
+const glyphRange = (first, last) => Array.from({ length: last - first + 1 }, (_, index) => String.fromCodePoint(first + index));
+const ASCII_GLYPHS = glyphRange(0x20, 0x7e);
+// Representative single-cell xterm glyphs, including symbols that can have
+// double advances in otherwise fixed-width fonts. Han/fullwidth forms are
+// deliberately left on the existing two-cell CJK path.
+const COMMON_TERMINAL_SYMBOLS = [...'…—←↑→↓─│┌├┼█✓'];
+const TERMINAL_SYMBOLS = [...COMMON_TERMINAL_SYMBOLS, ...'↔↕↚↛↮⇒∤≉┐└┘┤┬┴═║╔╬▀▄░▒▓\ue0b0\uf013\uf07b\uf120'];
+const sameAdvance = (left, right) => Math.abs(left - right) <= 0.02;
+const fontProfiles = new Map();
+const terminalProfiles = new Map();
+const asciiFallbackWidths = new Map();
+const symbolFallbackWidths = new Map();
+let widthContext;
+
+function measureAdvances(font, glyphs, fixed = false) {
+  widthContext.font = font;
+  if (fixed) {
+    const space = widthContext.measureText(' ').width;
+    if (!(space > 0) || ![...'Wi0'].every(glyph => sameAdvance(space, widthContext.measureText(glyph).width))) return null;
+  }
+  return glyphs.map(glyph => widthContext.measureText(glyph).width);
+}
+
+function fallbackAdvances(style, glyphs, cache) {
+  if (!cache.has(style)) {
+    cache.set(style, [measureAdvances(`${style} 64px serif`, glyphs), measureAdvances(`${style} 64px monospace`, glyphs)]);
+  }
+  return cache.get(style);
+}
+
+function asciiCellWidth(family, style) {
+  const key = `${style}:${family}`;
+  if (fontProfiles.has(key)) return fontProfiles.get(key);
+  let cell = null;
+  try {
+    widthContext ??= globalThis.document?.createElement('canvas').getContext('2d');
+    if (!widthContext) return null;
+    const font = `${style} 64px ${cssFamilyForName(family)}`;
+    const a = measureAdvances(`${font}, serif`, ASCII_GLYPHS, true);
+    const b = a && measureAdvances(`${font}, monospace`, ASCII_GLYPHS, true);
+    if (b) {
+      const [serif, mono] = fallbackAdvances(style, ASCII_GLYPHS, asciiFallbackWidths);
+      // A missing face measured with monospace alone would look fixed. Both
+      // stacks must agree and differ from the standalone fallbacks somewhere.
+      if (a.every((width, index) => sameAdvance(width, a[0]) && sameAdvance(width, b[index]))
+        && a.some((width, index) => !sameAdvance(width, serif[index]) || !sameAdvance(width, mono[index]))) cell = a[0];
+    }
+  } catch { /* Without usable metrics, keep this system font out of mono menus. */ }
+  fontProfiles.set(key, cell);
+  return cell;
+}
+
+function fitsTerminalSymbols(family, style, cell) {
+  const key = `${style}:${family}`;
+  if (terminalProfiles.has(key)) return terminalProfiles.get(key);
+  let fits = false;
+  try {
+    const font = `${style} 64px ${cssFamilyForName(family)}`;
+    const [serif, mono] = fallbackAdvances(style, TERMINAL_SYMBOLS, symbolFallbackWidths);
+    const a = measureAdvances(`${font}, serif`, TERMINAL_SYMBOLS);
+    const b = measureAdvances(`${font}, monospace`, TERMINAL_SYMBOLS);
+    widthContext.font = `${style} 64px ${systemStackForFamily(family, 'terminal')}`;
+    fits = a.every((width, i) => {
+      const usesFallback = !sameAdvance(width, b[i])
+        || (sameAdvance(width, serif[i]) && sameAdvance(b[i], mono[i]));
+      if (!usesFallback) return sameAdvance(width, cell);
+      // Common text glyphs must also fit with the actual terminal fallback.
+      // Leave a little room for fallback spacing; xterm still places the
+      // next character at the fixed cell boundary. PUA icons are optional
+      // for system fonts, whose fallback may not include the icon at all.
+      if (i >= COMMON_TERMINAL_SYMBOLS.length) return true;
+      const advance = widthContext.measureText(TERMINAL_SYMBOLS[i]).width;
+      return advance > 0 && advance <= cell * 1.1;
+    });
+  } catch { /* Keep unmeasurable candidates out of the terminal menu. */ }
+  terminalProfiles.set(key, fits);
+  return fits;
+}
+
+function fitsFontRole(family, kind) {
+  // The shipped families are handled explicitly by their measured roles.
+  if (BUNDLED_FAMILIES.has(family.toLocaleLowerCase())) return false;
+  const regular = asciiCellWidth(family, '400');
+  if (!regular || kind === 'code') return !!regular;
+  return ['400', '700', 'italic 400', 'italic 700'].every(style => {
+    const cell = asciiCellWidth(family, style);
+    return cell !== null && sameAdvance(cell, regular) && fitsTerminalSymbols(family, style, cell);
+  });
+}
+
+/** Share cached probes across both mono pickers without blocking the renderer
+ * while Windows reports hundreds of installed families. */
+export async function compatibleSystemFonts(families, kind, isActive) {
+  if (!MONO_ROLES[kind]) return families;
+  const compatible = [];
+  let batchStart = performance.now();
+  for (const family of normalizeFontList(families)) {
+    if (!isActive()) break;
+    if (fitsFontRole(family, kind)) compatible.push(family);
+    if (performance.now() - batchStart >= 8) {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      batchStart = performance.now();
+    }
+  }
+  return compatible;
+}
+
 /**
- * Build the picker model. The selected value that no longer matches an
- * installed family is kept as a `custom` option so a stale preference is
- * visible and removable rather than silently rewritten.
+ * Build the picker model. An older UI selection remains visible as a custom
+ * option. For mono roles an incompatible saved choice stays in the trigger
+ * with its reset action, but is not offered again as a choice.
  */
 export function buildFontOptions(systemFonts, selectedValue, kind = 'ui') {
   const role = MONO_ROLES[kind];
   const selected = normalizeFontValue(selectedValue, kind);
   const options = [
-    { value: role?.value || DEFAULT_FONT_STACK, label: role?.label || DEFAULT_FONT_LABEL, family: role?.value || DEFAULT_FONT_STACK, group: 'default' },
-    { value: role ? SYSTEM_MONO_STACK : SYSTEM_FONT_STACK, label: '跟随系统', family: role ? SYSTEM_MONO_STACK : SYSTEM_FONT_STACK, group: 'builtin' }
+    { value: role?.value || DEFAULT_FONT_STACK, label: role?.label || DEFAULT_FONT_LABEL, family: role?.value || DEFAULT_FONT_STACK, group: 'default' }
   ];
-  for (const [value, label] of [[DEFAULT_FONT_STACK, DEFAULT_FONT_LABEL], [DEFAULT_CODE_FONT_STACK, 'OpenMono'], [DEFAULT_TERMINAL_FONT_STACK, 'OpenMono Nerd'], [`"MiSans", ${SYSTEM_FONT_STACK}`, 'MiSans']]) {
+  const builtins = !role ? [
+    [SYSTEM_FONT_STACK, '跟随系统'], [DEFAULT_CODE_FONT_STACK, 'OpenMono'],
+    [DEFAULT_TERMINAL_FONT_STACK, 'OpenMono Nerd'], [`"MiSans", ${SYSTEM_FONT_STACK}`, 'MiSans']
+  ] : kind === 'code' ? [[DEFAULT_TERMINAL_FONT_STACK, 'OpenMono Nerd']] : [];
+  for (const [value, label] of builtins) {
     const normalized = normalizeFontValue(value, kind);
     if (!options.some(option => option.value === normalized)) options.push({ value: normalized, label, family: normalized, group: 'builtin' });
   }
   const known = new Set(options.map(option => option.value));
   for (const family of normalizeFontList(systemFonts)) {
+    if (role && !fitsFontRole(family, kind)) continue;
     const value = systemStackForFamily(family, kind);
     if (known.has(value)) continue;
     known.add(value);
     options.push({ value, label: family, family, group: 'system' });
   }
-  options.push(
-    { value: LEGACY_SANS_STACK, label: '系统无衬线（旧设置）', family: '"Segoe UI"', group: 'builtin' },
-    { value: LEGACY_MONO_STACK, label: '等宽优先（旧设置）', family: 'ui-monospace', group: 'builtin' }
-  );
-  for (const option of options) known.add(option.value);
-  if (selected && !known.has(selected)) {
-    const label = readableFontFamily(selected) || '当前字体';
-    options.splice(1, 0, { value: selected, label, family: label, group: 'custom' });
+  if (!role) {
+    options.push(
+      { value: LEGACY_SANS_STACK, label: '系统无衬线（旧设置）', family: '"Segoe UI"', group: 'builtin' },
+      { value: LEGACY_MONO_STACK, label: '等宽优先（旧设置）', family: 'ui-monospace', group: 'builtin' }
+    );
+    if (selected && !options.some(option => option.value === selected)) {
+      const label = readableFontFamily(selected) || '当前字体';
+      options.splice(1, 0, { value: selected, label, family: label, group: 'custom' });
+    }
   }
   return options;
 }
