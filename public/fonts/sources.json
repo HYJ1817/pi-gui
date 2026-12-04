@@ -1,7 +1,8 @@
 {
   "schemaVersion": 1,
   "retrievedAt": "2026-11-29",
-  "scope": "Local UI fonts; code, diffs and terminals retain their existing monospace fonts.",
+  "updatedAt": "2026-12-04",
+  "scope": "Local UI fonts and official OpenMono code/terminal fonts; unchanged official font files only.",
   "fonts": [
     {
       "family": "Allo Variable",
@@ -130,6 +131,500 @@
         }
       ],
       "totalFontBytes": 19645572
+    },
+    {
+      "family": "OpenMono",
+      "release": "1.001",
+      "fontVersion": "Version 1.001; build 2026-11-27",
+      "retrievedAt": "2026-12-04",
+      "homepage": "https://openmono.com/",
+      "repository": "https://github.com/anomalyco/openmono",
+      "tag": "v1.001",
+      "commit": "3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff",
+      "tagObject": "0dc828c9f1cde2bd10b76c9ae6783934820d5c0a",
+      "repositoryFontBytesMatched": true,
+      "archive": {
+        "url": "https://github.com/anomalyco/openmono/releases/download/v1.001/OpenMono-1.001.zip",
+        "releaseUrl": "https://github.com/anomalyco/openmono/releases/tag/v1.001",
+        "bytes": 50948307,
+        "sha256": "9432b508cb1e7a839262616e6967c58cdafcf18d1ef6dba46d11ac3695637477",
+        "releaseAssetDigestMatched": true
+      },
+      "modifications": "none; byte-for-byte official release WOFF2; no conversion, subset, axis pinning, renaming or rebuild",
+      "axes": [],
+      "unitsPerEm": 1000,
+      "internalWidthClass": 5,
+      "typographicMetrics": {
+        "ascender": 965,
+        "descender": -285,
+        "lineGap": 0
+      },
+      "hheaMetrics": {
+        "ascender": 965,
+        "descender": -220,
+        "lineGap": 65
+      },
+      "metadataVerification": "Direct in-memory WOFF2 inspection; cmap, horizontal metrics, version and glyph count match the official TTF in the same archive. No decoded font file was written.",
+      "license": {
+        "spdx": "OFL-1.1",
+        "path": "openmono/OFL.txt",
+        "archivePath": "OpenMono-1.001/OFL.txt",
+        "copyright": [
+          "Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net)",
+          "Copyright (c) 2025, Ahmed Hatem (https://github.com/ahatem).",
+          "Copyright (c) 2026, Anomaly."
+        ],
+        "bytes": 4464,
+        "sha256": "1cd7104eb5b154ededc31554380a42d73aff422da1be1e726e3317581b6b4962"
+      },
+      "files": [
+        {
+          "path": "openmono/OpenMono-Regular.woff2",
+          "archivePath": "OpenMono-1.001/woff2/OpenMono-Regular.woff2",
+          "sourceUrl": "https://raw.githubusercontent.com/anomalyco/openmono/3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff/fonts/OpenMono/woff2/OpenMono-Regular.woff2",
+          "postScriptName": "OpenMono-Regular",
+          "cssWeight": 400,
+          "cssStyle": "normal",
+          "internalWeightClass": 400,
+          "bytes": 213268,
+          "sha256": "ad22946d643f79cd1e25e2df49f69b129ea9f720bdb9fb8019c1fa6a42894aa1",
+          "unicodeCodePoints": 3527,
+          "glyphs": 5378,
+          "mappedAdvanceWidths": [
+            0,
+            600,
+            1200
+          ],
+          "mappedZeroAdvanceCount": 134,
+          "mappedSingleCellCount": 3052,
+          "mappedDoubleCellCount": 341
+        },
+        {
+          "path": "openmono/OpenMono-Bold.woff2",
+          "archivePath": "OpenMono-1.001/woff2/OpenMono-Bold.woff2",
+          "sourceUrl": "https://raw.githubusercontent.com/anomalyco/openmono/3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff/fonts/OpenMono/woff2/OpenMono-Bold.woff2",
+          "postScriptName": "OpenMono-Bold",
+          "cssWeight": 700,
+          "cssStyle": "normal",
+          "internalWeightClass": 700,
+          "bytes": 212632,
+          "sha256": "7d1023ccfa1a01bf78d41198f9b34eccb872a89811812bbbfb9b63a67c9ad575",
+          "unicodeCodePoints": 3527,
+          "glyphs": 5378,
+          "mappedAdvanceWidths": [
+            0,
+            600,
+            1200
+          ],
+          "mappedZeroAdvanceCount": 134,
+          "mappedSingleCellCount": 3052,
+          "mappedDoubleCellCount": 341
+        },
+        {
+          "path": "openmono/OpenMono-Italic.woff2",
+          "archivePath": "OpenMono-1.001/woff2/OpenMono-Italic.woff2",
+          "sourceUrl": "https://raw.githubusercontent.com/anomalyco/openmono/3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff/fonts/OpenMono/woff2/OpenMono-Italic.woff2",
+          "postScriptName": "OpenMono-Italic",
+          "cssWeight": 400,
+          "cssStyle": "italic",
+          "internalWeightClass": 400,
+          "bytes": 238552,
+          "sha256": "d990e6fe61dcd5778e145165e3c2e8c413b4bcb042762ccaab85a150b26bf25d",
+          "unicodeCodePoints": 3527,
+          "glyphs": 5383,
+          "mappedAdvanceWidths": [
+            0,
+            600,
+            1200
+          ],
+          "mappedZeroAdvanceCount": 134,
+          "mappedSingleCellCount": 3052,
+          "mappedDoubleCellCount": 341
+        }
+      ],
+      "features": {
+        "GSUB": [
+          "APLF",
+          "CLIK",
+          "COQX",
+          "DFNY",
+          "ELMX",
+          "ERLA",
+          "FSHP",
+          "FSTA",
+          "HSKL",
+          "IDRS",
+          "JLIA",
+          "JSPT",
+          "MLXX",
+          "MOSC",
+          "MTLB",
+          "NWID",
+          "PHPX",
+          "PURS",
+          "RAKU",
+          "SWFT",
+          "THND",
+          "VRLG",
+          "WFLM",
+          "WWID",
+          "calt",
+          "ccmp",
+          "cv01",
+          "cv02",
+          "cv03",
+          "cv04",
+          "dlig",
+          "dnom",
+          "frac",
+          "lnum",
+          "locl",
+          "numr",
+          "onum",
+          "zero"
+        ],
+        "GPOS": [
+          "mark",
+          "mkmk"
+        ]
+      },
+      "totalFontBytes": 664452,
+      "coverage": {
+        "description": "Latin including Vietnamese and IPA, Greek, Cyrillic, Armenian, punctuation and symbols; no Han U+4E2D. System CJK fallback is required.",
+        "representativeCodePoints": {
+          "0x41": true,
+          "0x3bb": true,
+          "0x436": true,
+          "0x4e2d": false,
+          "0x2713": false,
+          "0x26a0": false,
+          "0xe0b0": false,
+          "0xf07b": false,
+          "0x10c0de": true
+        },
+        "representativeAdvanceWidths": {
+          "0x41": 600,
+          "0x3bb": 600,
+          "0x2192": 1200,
+          "0x2026": 1200,
+          "0x2713": null,
+          "0x26a0": null,
+          "0xe0b0": null,
+          "0xf07b": null,
+          "0x10c0de": 600
+        }
+      },
+      "configuration": {
+        "role": "code, diff, commands and identifiers",
+        "width": "Normal (100%)",
+        "defaultWeight": 400,
+        "regularAndItalicWeight": 400,
+        "boldWeight": 700,
+        "styleSelection": "Regular is the 400 default. Bold and Italic are available for source and syntax emphasis. The browser handles combined bold italic.",
+        "ligatures": "The official calt ligatures are available through the browser's normal shaping.",
+        "loading": "Local WOFF2 on first use, font-display: swap; no runtime CDN and no bulk preload."
+      }
+    },
+    {
+      "family": "OpenMono Nerd",
+      "release": "1.001",
+      "fontVersion": "Version 1.001; build 2026-11-27",
+      "retrievedAt": "2026-12-04",
+      "homepage": "https://openmono.com/",
+      "repository": "https://github.com/anomalyco/openmono",
+      "tag": "v1.001",
+      "commit": "3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff",
+      "tagObject": "0dc828c9f1cde2bd10b76c9ae6783934820d5c0a",
+      "repositoryFontBytesMatched": true,
+      "archive": {
+        "url": "https://github.com/anomalyco/openmono/releases/download/v1.001/OpenMonoNerd-1.001.zip",
+        "releaseUrl": "https://github.com/anomalyco/openmono/releases/tag/v1.001",
+        "bytes": 11444141,
+        "sha256": "1ce41fc09ec180244ecc1c15d01da2b755fe49128c47964b8a23e7631dc0e667",
+        "releaseAssetDigestMatched": true
+      },
+      "modifications": "none; byte-for-byte official release WOFF2; no conversion, subset, axis pinning, renaming or rebuild",
+      "axes": [],
+      "unitsPerEm": 1000,
+      "internalWidthClass": 5,
+      "typographicMetrics": {
+        "ascender": 965,
+        "descender": -285,
+        "lineGap": 0
+      },
+      "hheaMetrics": {
+        "ascender": 965,
+        "descender": -220,
+        "lineGap": 65
+      },
+      "metadataVerification": "Direct in-memory WOFF2 inspection; cmap, horizontal metrics, version and glyph count match the official TTF in the same archive. No decoded font file was written.",
+      "license": {
+        "spdx": "OFL-1.1",
+        "path": "openmono/OFL.txt",
+        "archivePath": "OpenMonoNerd-1.001/OFL.txt",
+        "copyright": [
+          "Copyright (c) 2015-2026, Renzhi Li (aka. Belleve Invis, belleve@typeof.net)",
+          "Copyright (c) 2025, Ahmed Hatem (https://github.com/ahatem).",
+          "Copyright (c) 2026, Anomaly."
+        ],
+        "bytes": 4464,
+        "sha256": "1cd7104eb5b154ededc31554380a42d73aff422da1be1e726e3317581b6b4962"
+      },
+      "files": [
+        {
+          "path": "openmono/nerd/OpenMonoNerd-Regular.woff2",
+          "archivePath": "OpenMonoNerd-1.001/woff2/OpenMonoNerd-Regular.woff2",
+          "sourceUrl": "https://raw.githubusercontent.com/anomalyco/openmono/3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff/fonts/OpenMonoNerd/woff2/OpenMonoNerd-Regular.woff2",
+          "postScriptName": "OpenMonoNerd-Regular",
+          "cssWeight": 400,
+          "cssStyle": "normal",
+          "internalWeightClass": 400,
+          "bytes": 1265688,
+          "sha256": "3a5769bdb2cbb9667b09fdf8c57f31763ba708497b62a32976947e2489e40f77",
+          "unicodeCodePoints": 14429,
+          "glyphs": 16317,
+          "mappedAdvanceWidths": [
+            0,
+            600
+          ],
+          "mappedZeroAdvanceCount": 134,
+          "mappedSingleCellCount": 14295,
+          "mappedDoubleCellCount": 0
+        },
+        {
+          "path": "openmono/nerd/OpenMonoNerd-Bold.woff2",
+          "archivePath": "OpenMonoNerd-1.001/woff2/OpenMonoNerd-Bold.woff2",
+          "sourceUrl": "https://raw.githubusercontent.com/anomalyco/openmono/3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff/fonts/OpenMonoNerd/woff2/OpenMonoNerd-Bold.woff2",
+          "postScriptName": "OpenMonoNerd-Bold",
+          "cssWeight": 700,
+          "cssStyle": "normal",
+          "internalWeightClass": 700,
+          "bytes": 1264320,
+          "sha256": "ee9fcfa4a04c70d7c5cf5ef03757b43b04cb824139d651c8621c904b69652ac9",
+          "unicodeCodePoints": 14429,
+          "glyphs": 16317,
+          "mappedAdvanceWidths": [
+            0,
+            600
+          ],
+          "mappedZeroAdvanceCount": 134,
+          "mappedSingleCellCount": 14295,
+          "mappedDoubleCellCount": 0
+        },
+        {
+          "path": "openmono/nerd/OpenMonoNerd-Italic.woff2",
+          "archivePath": "OpenMonoNerd-1.001/woff2/OpenMonoNerd-Italic.woff2",
+          "sourceUrl": "https://raw.githubusercontent.com/anomalyco/openmono/3eeaab3859c4bc7e4bb1a3502900fcdb6c6cffff/fonts/OpenMonoNerd/woff2/OpenMonoNerd-Italic.woff2",
+          "postScriptName": "OpenMonoNerd-Italic",
+          "cssWeight": 400,
+          "cssStyle": "italic",
+          "internalWeightClass": 400,
+          "bytes": 1295204,
+          "sha256": "1bf0b67f856cf004f6835ed85621e47723da3dab032aadf379a11711447dee36",
+          "unicodeCodePoints": 14429,
+          "glyphs": 16322,
+          "mappedAdvanceWidths": [
+            0,
+            600
+          ],
+          "mappedZeroAdvanceCount": 134,
+          "mappedSingleCellCount": 14295,
+          "mappedDoubleCellCount": 0
+        }
+      ],
+      "features": {
+        "GSUB": [
+          "APLF",
+          "CLIK",
+          "COQX",
+          "DFNY",
+          "ELMX",
+          "ERLA",
+          "FSHP",
+          "FSTA",
+          "HSKL",
+          "IDRS",
+          "JLIA",
+          "JSPT",
+          "MLXX",
+          "MOSC",
+          "MTLB",
+          "NWID",
+          "PHPX",
+          "PURS",
+          "RAKU",
+          "SWFT",
+          "THND",
+          "VRLG",
+          "WFLM",
+          "WWID",
+          "calt",
+          "ccmp",
+          "cv01",
+          "cv02",
+          "cv03",
+          "cv04",
+          "dlig",
+          "dnom",
+          "frac",
+          "lnum",
+          "locl",
+          "numr",
+          "onum",
+          "zero"
+        ],
+        "GPOS": [
+          "mark",
+          "mkmk"
+        ]
+      },
+      "totalFontBytes": 3825212,
+      "coverage": {
+        "description": "Latin including Vietnamese and IPA, Greek, Cyrillic, Armenian, punctuation and symbols; no Han U+4E2D. System CJK fallback is required.",
+        "representativeCodePoints": {
+          "0x41": true,
+          "0x3bb": true,
+          "0x436": true,
+          "0x4e2d": false,
+          "0x2713": true,
+          "0x26a0": true,
+          "0xe0b0": true,
+          "0xf07b": true,
+          "0x10c0de": true
+        },
+        "representativeAdvanceWidths": {
+          "0x41": 600,
+          "0x3bb": 600,
+          "0x2192": 600,
+          "0x2026": 600,
+          "0x2713": 600,
+          "0x26a0": 600,
+          "0xe0b0": 600,
+          "0xf07b": 600,
+          "0x10c0de": 600
+        }
+      },
+      "nerdFonts": {
+        "patcher": "Nerd Fonts Font Patcher v3.5.1 (script 4.27.2)",
+        "iconCodePoints": 10876,
+        "singleCellWidth": 600,
+        "widthCaveat": "Combining marks retain zero advance; every nonzero mapped advance is one 600-unit cell.",
+        "licenses": "The base font is OFL-1.1; the 16 icon sets retain the individual license and attribution records in NERD-FONTS.md and licenses/.",
+        "notices": [
+          {
+            "path": "openmono/nerd/licenses/pomicons.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/pomicons.txt",
+            "bytes": 4890,
+            "sha256": "78d9d6a7396f3e6b8d2d508347574cf723b4d88123bf9ae4a64000d646d56e4e"
+          },
+          {
+            "path": "openmono/nerd/licenses/power-symbols.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/power-symbols.txt",
+            "bytes": 1545,
+            "sha256": "a60eea9b3c3100db8e375205b5fbb2075522d9566ccda9fce7b77d63b44c5488"
+          },
+          {
+            "path": "openmono/nerd/licenses/octicons.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/octicons.txt",
+            "bytes": 1461,
+            "sha256": "394c8acfbae13bff728aee8e6d2ce8cfee787f1d17cd873ecefc4e8141aaac61"
+          },
+          {
+            "path": "openmono/nerd/licenses/fira-code-progress.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/fira-code-progress.txt",
+            "bytes": 5063,
+            "sha256": "c1a42369b369f2f7ae084cbea56f42baed82fdcc95c9e7916e7c8cd3816c2d5a"
+          },
+          {
+            "path": "openmono/nerd/licenses/material-design.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/material-design.txt",
+            "bytes": 13034,
+            "sha256": "42515850764cec0d1e3ab489a41ff14b2ced0f98e17d75f9cfb1a636c936a1de"
+          },
+          {
+            "path": "openmono/nerd/licenses/font-logos.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/font-logos.txt",
+            "bytes": 1607,
+            "sha256": "3a42acb85ee2e6274904e93a1543e643f8aa6fe78617e84101613bf02ebff519"
+          },
+          {
+            "path": "openmono/nerd/licenses/weather-icons.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/weather-icons.txt",
+            "bytes": 5603,
+            "sha256": "e04b847fa2ec2d42b6c2253339e4a1fe4195953b9760e6dec70096d0a8ca0010"
+          },
+          {
+            "path": "openmono/nerd/licenses/devicons.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/devicons.txt",
+            "bytes": 1445,
+            "sha256": "b624fce258397e04bac130b8a67fbe042a9c0c8c82d8213e6109e6d11fe9a413"
+          },
+          {
+            "path": "openmono/nerd/licenses/font-awesome-extension.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/font-awesome-extension.txt",
+            "bytes": 1623,
+            "sha256": "e058c2e0616a2f05da2b835eefe8726da0490fcc9eef43a4f48de695ccccdfef"
+          },
+          {
+            "path": "openmono/nerd/licenses/seti-ui.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/seti-ui.txt",
+            "bytes": 1540,
+            "sha256": "ef08d37f914331ad1dfd58b2cd867398cbb19ca3374ae418492b7de05638dc8a"
+          },
+          {
+            "path": "openmono/nerd/licenses/powerline-symbols.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/powerline-symbols.txt",
+            "bytes": 1560,
+            "sha256": "aaf15cbfa91bf5645d8353d252c749c6297b1d07fc6089aa79e5ab94a63c8ec5"
+          },
+          {
+            "path": "openmono/nerd/licenses/codicons.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/codicons.txt",
+            "bytes": 19290,
+            "sha256": "9d4c6587ccbcfdc0bed5f6d0dc8faa5a032f0d910e225b440f0ee87bf13c55eb"
+          },
+          {
+            "path": "openmono/nerd/licenses/nerd-fonts.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/nerd-fonts.txt",
+            "bytes": 6803,
+            "sha256": "5f07881a25b0c84c300dcd1fcdecaaad53a7e868c0e82b72efa223249157c82d"
+          },
+          {
+            "path": "openmono/nerd/licenses/powerline-extra.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/powerline-extra.txt",
+            "bytes": 1608,
+            "sha256": "d725382da10c23438f34827270b788f314b3c6da21fd213b7a68ea10c844e36f"
+          },
+          {
+            "path": "openmono/nerd/licenses/hack-extra-glyphs.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/hack-extra-glyphs.txt",
+            "bytes": 4228,
+            "sha256": "fda3c6184f47c94b487d360890bd0e85ab3792d491e787fa5b628aa3f36106f1"
+          },
+          {
+            "path": "openmono/nerd/licenses/font-awesome.txt",
+            "archivePath": "OpenMonoNerd-1.001/licenses/font-awesome.txt",
+            "bytes": 8093,
+            "sha256": "19b71e87f60bcbe8df68fe8af1f8f801fb404a5e0da282e1e58f0a93766f5835"
+          },
+          {
+            "path": "openmono/nerd/NERD-FONTS.md",
+            "archivePath": "OpenMonoNerd-1.001/NERD-FONTS.md",
+            "bytes": 7138,
+            "sha256": "4bc0671f46a75a5d251c4eb096a01408e25177755150c6a707e7298ede270c63"
+          }
+        ]
+      },
+      "configuration": {
+        "role": "terminal rendering, character measurement and ANSI styles",
+        "width": "Normal (100%)",
+        "defaultWeight": 400,
+        "regularAndItalicWeight": 400,
+        "boldWeight": 700,
+        "styleSelection": "Regular is the 400 default. Bold and Italic are available for ANSI styles. The browser handles combined bold italic.",
+        "ligatures": "Terminal CSS disables liga and calt to preserve the character grid.",
+        "loading": "Local WOFF2 on first use, font-display: swap; no runtime CDN and no bulk preload."
+      }
     }
   ]
 }

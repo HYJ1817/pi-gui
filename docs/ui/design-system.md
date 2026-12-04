@@ -12,6 +12,17 @@
 
 默认 UI 字体为本地 **Allo + MiSans**，由唯一 `--font-sans` 栈持有，`--ui-font-sans` 指向它；保留系统西文及 CJK 回退，尊重外观字体和 `--font-scale` 偏好。普通界面与消息正文优先 Light 300，但**不能全局强压 300**：按钮、输入、菜单、11–12px 小字、低对比辅助信息与密集工作区用 Regular 400，标题用 500/600。`--font-weight-normal` 仍是 400；用现有 `--text-*`、`--font-weight-*`、`--leading-*` 和别名表达角色，不在页面另造一套体系。
 
+四种字体角色共用三个偏好入口；拉丁与中文 UI 由同一栈自然选字，不另设中文字体开关：
+
+| 字体角色 | 默认家族 | Token 与兼容别名 | 字重与样式 | CJK 与缺字回退 |
+| --- | --- | --- | --- | --- |
+| UI 拉丁、数字与消息正文 | Allo | `--font-sans` / `--ui-font-sans` | 正文 300；控件、小字 400；标题 500/600，按既有角色使用 | Allo 不含汉字，由同栈 MiSans 接续，再回退系统 CJK |
+| UI 中文与 CJK 标点 | MiSans | 与 UI 共用 `--font-sans` / `--ui-font-sans` | 官方静态 face 映射 CSS 300/400/500/600，跟随文字角色 | MiSans 未覆盖的扩展汉字继续回退系统 CJK，不移除平台字体 |
+| 代码、Diff、源码预览、命令与技术标识 | OpenMono | `--font-mono` / `--ui-font-mono`；旧 `--mono` 指向后者 | 默认 400；真实 Bold 700、Italic 400；既有强调保留 | OpenMono 不含汉字；保留 MiSans、系统 CJK、平台等宽与 `monospace` 回退 |
+| 终端字符网格与 ANSI 样式 | OpenMono Nerd | `--font-terminal` / `--ui-font-terminal` | 默认 400；ANSI Bold 700、Italic 400；禁用连字 | Nerd 图标优先使用本地 Nerd face；中文与缺字保留完整 CJK/等宽回退，由 xterm 按字格排布 |
+
+所有新增模块必须按角色使用这些 Token，包括 CSS、内联样式、canvas 字体与第三方控件选项；兼容别名继续指向同一所有者，不另写字族名或自建默认栈。终端不得取代码 Token，普通控件不得因包含技术内容就整体改为终端字体。
+
 | 角色（参考，不机械改布局） | 字号 | 字重 | 行高 | 前景 |
 | --- | --- | --- | --- | --- |
 | 主标题 | `--text-xl`（20px） | `--font-weight-semibold`（600） | `--leading-title`（28px） | `--ds-text-primary` |
@@ -26,11 +37,19 @@
 
 Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optical-sizing: auto` 驱动 `opsz`，只在 `font-variation-settings` 设置 `"ROND" 25`，不得固定 `wght` / `opsz`。自然字距为 `normal`，旧负 tracking 别名收敛到它；有意分隔的技术 overline 可保留既有正字距。MiSans 使用官方原字节四个静态 WOFF2，CSS 角色 300/400/500/600；不转换、不 subset、不改字体内部权重。均本地按需加载、`font-display: swap`，不全量预载、不请求字体 CDN。来源/摘要及独立许可见[字体资源说明](../../public/fonts/README.md)；信息页须注明“使用 MiSans 字体”并携带完整协议，字体不适用项目通用 LICENSE，不得另发独立字体包。
 
-无偏好记录使用新默认；历史 v2 空字符串仍表示用户明确选择的旧“跟随系统”，不可擅自迁成 Allo，也不可让遗留 v1 复活。v1 mono/sans/system 与 v2 非空选项保留；恢复新默认保存完整默认栈，失败须恢复旧选项和样式。`fonts.js` 与阻塞首屏 `theme-init.js` 保持同一语义，枚举失败时仍能选择内置默认与跟随系统。
+代码采用官方 **OpenMono v1.001**，终端采用同发行的 **OpenMono Nerd**。只分发 Normal 宽度 Regular 400、Bold 700、Italic 400 六个 WOFF2；现有 500/600 强调按最近 face 匹配，组合粗斜体允许合成。字体、OFL 1.1、Nerd 图标版权与全部附带协议本地分发，摘要记录在 `public/fonts/sources.json`。
 
-**不随 UI 默认替换的边界：**代码、Diff、终端、命令、模型 ID、路径继续使用 `--font-mono` / `--ui-font-mono`；品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿及外部网页保留自身字体。隔离凭据窗口暂保安全系统字体栈，不为换字体扩 CSP、preload 或认证协议；原生菜单由系统持有。常规数值列按需用 `font-variant-numeric: tabular-nums`（`--numeric-ui`），不把整个界面改成等宽。
+外观页在原有卡片内复用公共设置行和字体选择器，提供“界面字体”“编程字体”“终端字体”与各自恢复默认操作。三类存储、Token、保存失败恢复相互独立，字体缩放语义不变。无记录使用各自新默认；历史 UI v2 空字符串仍表示明确选择旧“跟随系统”，不可迁成 Allo，也不可让遗留 v1 复活。UI v1 mono/sans/system 与 v2 非空选项保留；无代码 / 终端记录时采用各自默认，不复制 UI 偏好。恢复默认保存完整栈，失败保持旧选项和样式。`fonts.js` 与阻塞首屏 `theme-init.js` 保持同一语义，在 CSS / 首次绘制前恢复三类 Token；系统字体枚举失败仍能选择内置字体与跟随系统。
 
-本轮仅改字体、必要行高和字体造成的对齐，不改颜色、总体几何、图标、业务交互或思考动画。空间紧张时复用现有换行/菜单机制；长路径或标识截断后保留键盘可获得的全文或复制入口。改动后的实际生效字重、字库命中、裁切、深浅主题、窄窗及缩放仍须按文末真实渲染要求验收，jsdom 不能代替。阶段证据与未验证项见[全局字体接入记录](global-typography-acceptance.md)。
+阻塞初始化位于页面 `<head>`，先于 `tokens.css` 与模块脚本执行；只恢复呈现，不写存储或启动系统字体枚举。选择与恢复默认经各角色的持有者保存成功后再应用；UI 历史选择不外溢到代码或终端，一个角色的存储读取或保存失败也不得覆盖另外两个角色。
+
+终端由 [terminal-xterm.js](../../public/terminal-xterm.js) 读取 `--font-terminal`，打开和终端字体偏好变化时通过 `document.fonts.load` 等待当前栈的 Regular/Bold face，再用 xterm 的公开 `options.fontFamily` setter 触发字符重新测量，随后执行 `fit` 和全可见行 `refresh`。同一字体加载前后的栈相同时，仍须触发这条公开选项变更路径；只调用 `fit` / `refresh` 不足以刷新 xterm 6 已缓存的字宽。过期异步加载及已销毁实例不再应用结果。切换保留终端实例、buffer、已有输出和输入连接，不以 `clear`、`reset` 或重建终端解决字宽问题，也不访问 xterm 私有字段。
+
+终端关闭 `liga` / `calt` 和 CSS 连字，不加载 ligature joiner；普通 OpenMono 的双格符号不能代替 Nerd 版的单格符号进入终端。Nerd face 加载失败时保留完整 fallback，按真实中文字格、Powerline/图标、粗体/斜体与切换前后 buffer 内容验收，不能把字体 API 的完成状态当作布局证明。
+
+**不随 UI 默认替换的边界：**代码、Diff、命令、模型 ID、路径使用 `--font-mono` / `--ui-font-mono`，终端独立使用 `--font-terminal` / `--ui-font-terminal`；品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿及外部网页保留自身字体。隔离凭据窗口暂保安全系统字体栈，不为换字体扩 CSP、preload 或认证协议；原生菜单由系统持有。常规数值列按需用 `font-variant-numeric: tabular-nums`（`--numeric-ui`），不把整个界面改成等宽。
+
+本轮仅改字体、必要行高和字体造成的对齐，不改颜色、总体几何、图标、业务交互或思考动画。空间紧张时复用现有换行/菜单机制；长路径或标识截断后保留键盘可获得的全文或复制入口。改动后的实际生效字重、字库命中、裁切、深浅主题、窄窗及缩放仍须按文末真实渲染要求验收，jsdom 不能代替。Allo + MiSans 阶段证据见[全局字体接入记录](global-typography-acceptance.md)，本轮代码/终端接入、产物重建及未验证项见 [OpenMono 验收记录](openmono-acceptance.md)。
 
 ## 色彩与主题
 

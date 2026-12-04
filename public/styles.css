@@ -1957,13 +1957,13 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 .planner-changes { display: flex; flex-direction: column; gap: 3px; }
 .planner-change { display: flex; gap: 8px; font-size: 12px; align-items: baseline; }
-.planner-change-path { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.planner-change-path { font-family: var(--font-mono); }
 .planner-change-kind { color: var(--fg-dim); }
 .planner-change-num { color: var(--fg-dim); margin-left: auto; }
 .planner-attempts, .planner-livelog { display: flex; flex-direction: column; gap: 3px; }
 .planner-attempt, .planner-live-line { display: flex; gap: 8px; font-size: 12px; align-items: baseline; }
 .planner-attempt-err { color: var(--fg-dim); }
-.planner-live-tool { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.planner-live-tool { font-family: var(--font-mono); }
 .planner-live-detail { color: var(--fg-dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .planner-live-text { color: var(--fg-dim); white-space: pre-wrap; word-break: break-word; }
 
@@ -3286,6 +3286,17 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 
 /* Keep the three appearance rows on one rhythm; the controls share a height. */
+.appearance-font-control {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--ui-space-2);
+  min-width: 0;
+  max-width: 100%;
+}
+.appearance-font-control .settings-font-picker { min-width: 0; max-width: 100%; }
+
 .appearance-body .settings-row {
   min-height: 64px;
 }

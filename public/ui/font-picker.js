@@ -34,7 +34,8 @@ export function createFontPicker({
   selectedValue = '',
   onSelect = () => true,
   loadFonts = loadSystemFonts,
-  label = '排版字体'
+  label = '排版字体',
+  kind = 'ui'
 } = {}) {
   const root = document.createElement('div');
   root.className = 'settings-font-picker';
@@ -50,7 +51,7 @@ export function createFontPicker({
   trigger.append(triggerLabel, createIcon('chevronDown', { className: 'settings-picker-chevron' }));
   root.appendChild(trigger);
 
-  let value = normalizeFontValue(selectedValue);
+  let value = normalizeFontValue(selectedValue, kind);
   let systemFonts = [];
   let fontStatus = 'loading';
   let query = '';
@@ -69,7 +70,7 @@ export function createFontPicker({
   // not repeat that work; only a new list or a new selection invalidates it.
   const options = () => {
     if (!optionsCache || optionsCache.fonts !== systemFonts || optionsCache.value !== value) {
-      optionsCache = { fonts: systemFonts, value, list: buildFontOptions(systemFonts, value) };
+      optionsCache = { fonts: systemFonts, value, list: buildFontOptions(systemFonts, value, kind) };
     }
     return optionsCache.list;
   };
@@ -357,7 +358,7 @@ export function createFontPicker({
     element: root,
     trigger,
     setValue(next) {
-      value = normalizeFontValue(typeof next === 'string' ? next : '');
+      value = normalizeFontValue(typeof next === 'string' ? next : '', kind);
       paintTrigger();
       if (menu.isOpen()) {
         paintStatus();

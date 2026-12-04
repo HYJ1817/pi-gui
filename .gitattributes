@@ -9,6 +9,10 @@
 # D2 native helper 的资格与资源 hash 绑定实际字节，禁止传输时转换行尾。
 server/session-revert-object-write-native.ps1 -text whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol
 
+# OpenMono 上游原文件由 sources.json 校验，保留 Nerd 许可证的原始行尾与空格。
+public/fonts/openmono/** -text
+public/fonts/openmono/nerd/licenses/*.txt whitespace=-blank-at-eol
+
 # 二进制，别做任何行尾/编码处理
 *.png binary
 *.ico binary

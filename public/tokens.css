@@ -44,6 +44,51 @@
   font-display: swap;
 }
 
+/* Official v1.001 normal-width files, unchanged. Code and terminal aliases are
+ * separate so ANSI/single-cell Nerd glyphs never change source-code shaping. */
+@font-face {
+  font-family: "OpenMono";
+  src: url("/fonts/openmono/OpenMono-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenMono";
+  src: url("/fonts/openmono/OpenMono-Bold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenMono";
+  src: url("/fonts/openmono/OpenMono-Italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenMono Nerd";
+  src: url("/fonts/openmono/nerd/OpenMonoNerd-Regular.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenMono Nerd";
+  src: url("/fonts/openmono/nerd/OpenMonoNerd-Bold.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenMono Nerd";
+  src: url("/fonts/openmono/nerd/OpenMonoNerd-Italic.woff2") format("woff2");
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+}
+
 :root {
   color-scheme: dark;
 
@@ -360,7 +405,8 @@
   --ui-shadow-popover: var(--ds-shadow-popover);
   --ui-shadow-panel: -18px 0 34px rgba(0,0,0,.45);
   --ui-font-sans: var(--font-sans);
-  --ui-font-mono: "Cascadia Code",Consolas,ui-monospace,SFMono-Regular,monospace;
+  --ui-font-mono: var(--font-mono);
+  --ui-font-terminal: var(--font-terminal);
   --ui-font-caption: var(--text-xs);
   --ui-font-body: var(--text-md);
   --ui-font-prose: var(--text-base-plus);
@@ -672,7 +718,8 @@
   --font-sans: "Allo", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
   --font-variation-ui: "ROND" 25;
   --font-optical-ui: auto;
-  --font-mono: ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --font-mono: "OpenMono", "Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
+  --font-terminal: "OpenMono Nerd", "Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace;
 
   /* Type ramp (Codex metrics; "-plus" = half-step between named sizes) */
   --text-3xs: calc(10.5px * var(--font-scale));

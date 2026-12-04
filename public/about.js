@@ -244,6 +244,12 @@ export function openAboutSettings({
     fontLicense.href = '/fonts/misans/MiSans-License.pdf';
     fontLicense.download = 'MiSans-License.pdf';
     fontNotice.append(' ', fontLicense);
+    for (const [label, href] of [['Allo OFL 1.1', '/fonts/allo/OFL.txt'], ['OpenMono / OpenMono Nerd OFL 1.1', '/fonts/openmono/OFL.txt']]) {
+      const license = node('a', '', label);
+      license.href = href;
+      license.download = '';
+      fontNotice.append(' · ', license);
+    }
     card.appendChild(fontNotice);
 
     loadHero();

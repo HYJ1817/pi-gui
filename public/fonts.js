@@ -5,12 +5,14 @@
  * a historical stored empty string means an explicit system-font preference.
  * Every custom stack ends with platform CJK faces so choosing an English-only
  * family cannot turn Chinese text into missing-glyph boxes. Code, terminals
- * and diffs keep their own `--font-mono` / `--ui-font-mono` stacks.
+ * and terminal preferences have independent keys and Token owners.
  */
 
 export const FONT_STORAGE_KEY = 'pi-gui.font-family.v2';
 export const LEGACY_FONT_STORAGE_KEY = 'pi-gui.font-family.v1';
 export const FONT_SCALE_KEY = 'pi-gui.font-scale.v1';
+export const CODE_FONT_STORAGE_KEY = 'pi-gui.code-font.v1';
+export const TERMINAL_FONT_STORAGE_KEY = 'pi-gui.terminal-font.v1';
 
 export const DEFAULT_FONT_LABEL = 'Allo + MiSans';
 export const DEFAULT_FONT_STACK = '"Allo", "MiSans", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif';
@@ -19,6 +21,14 @@ export const SYSTEM_FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI V
 export const CJK_FALLBACK = '"MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Microsoft YaHei UI", sans-serif';
 export const LEGACY_MONO_STACK = 'ui-monospace, "Cascadia Code", "SF Mono", Menlo, Consolas, "Liberation Mono", "Microsoft YaHei", monospace';
 export const LEGACY_SANS_STACK = '"Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif';
+export const DEFAULT_CODE_FONT_STACK = '"OpenMono", "Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace';
+export const DEFAULT_TERMINAL_FONT_STACK = '"OpenMono Nerd", "Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace';
+export const SYSTEM_MONO_STACK = '"Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace';
+
+const MONO_ROLES = {
+  code: { key: CODE_FONT_STORAGE_KEY, value: DEFAULT_CODE_FONT_STACK, label: 'OpenMono', token: '--font-mono', alias: '--ui-font-mono' },
+  terminal: { key: TERMINAL_FONT_STORAGE_KEY, value: DEFAULT_TERMINAL_FONT_STACK, label: 'OpenMono Nerd', token: '--font-terminal', alias: '--ui-font-terminal' }
+};
 
 export const FONT_SCALE_MIN = 80;
 export const FONT_SCALE_MAX = 150;
@@ -43,8 +53,8 @@ export function readableFontFamily(stack) {
   return first.replace(/^['"]|['"]$/g, '').replace(/\\'/g, "'");
 }
 
-export function systemStackForFamily(family) {
-  return `${cssFamilyForName(family)}, ${CJK_FALLBACK}`;
+export function systemStackForFamily(family, kind = 'ui') {
+  return normalizeFontValue(cssFamilyForName(family), kind);
 }
 
 const CJK_MARKERS = ['misans', 'pingfang sc', 'hiragino sans gb', 'microsoft yahei', 'microsoft yahei ui'];
@@ -60,7 +70,17 @@ export function withCjkFallback(stack) {
 }
 
 /** Empty API/picker values select the built-in default, never legacy system. */
-export function normalizeFontValue(value) {
+export function normalizeFontValue(value, kind = 'ui') {
+  const role = MONO_ROLES[kind];
+  if (role) {
+    const clean = typeof value === 'string' ? clampText(value, MAX_STACK_LENGTH) : '';
+    if (!clean) return role.value;
+    if (CJK_MARKERS.some(marker => clean.toLocaleLowerCase().includes(marker)) && /(?:^|,)\s*monospace\s*$/i.test(clean)) return clean;
+    const base = clean.replace(/,\s*(sans-serif|system-ui|ui-sans-serif|ui-monospace|monospace)\s*$/i, '');
+    const fallback = SYSTEM_MONO_STACK;
+    // Leave room for the complete fallback even for an oversized stored name.
+    return `${base.slice(0, MAX_STACK_LENGTH - fallback.length - 2)}, ${fallback}`;
+  }
   return (typeof value === 'string' && withCjkFallback(value)) || DEFAULT_FONT_STACK;
 }
 
@@ -111,6 +131,40 @@ export function applyFontPreference(value, root = globalThis.document?.documentE
   root.style.setProperty('--font-sans', normalized);
   root.style.setProperty('--ui-font-sans', normalized);
 }
+
+function readMonoPreference(kind, storage) {
+  let value = null;
+  try { value = resolveStorage(storage)?.getItem(MONO_ROLES[kind].key); } catch { /* Use this role's default. */ }
+  return { value: normalizeFontValue(value, kind), source: value?.trim() ? 'v1' : 'default', migrated: false };
+}
+
+function writeMonoPreference(kind, value, storage) {
+  const normalized = normalizeFontValue(value, kind);
+  const store = resolveStorage(storage);
+  if (!store) throw new Error('font storage unavailable');
+  store.setItem(MONO_ROLES[kind].key, normalized);
+  return normalized;
+}
+
+function applyMonoPreference(kind, value, root = globalThis.document?.documentElement) {
+  if (!root?.style) return;
+  const normalized = normalizeFontValue(value, kind);
+  const role = MONO_ROLES[kind];
+  root.style.setProperty(role.token, normalized);
+  root.style.setProperty(role.alias, normalized);
+  if (kind === 'terminal') {
+    const doc = root.ownerDocument;
+    const Event = doc?.defaultView?.CustomEvent;
+    if (Event) doc.dispatchEvent(new Event('pi-gui:terminal-font-change', { detail: { value: normalized } }));
+  }
+}
+
+export const readCodeFontPreference = (storage = null) => readMonoPreference('code', storage);
+export const writeCodeFontPreference = (value, storage = null) => writeMonoPreference('code', value, storage);
+export const applyCodeFontPreference = (value, root) => applyMonoPreference('code', value, root);
+export const readTerminalFontPreference = (storage = null) => readMonoPreference('terminal', storage);
+export const writeTerminalFontPreference = (value, storage = null) => writeMonoPreference('terminal', value, storage);
+export const applyTerminalFontPreference = (value, root) => applyMonoPreference('terminal', value, root);
 
 export function resolveFontScale(value) {
   if (value === null || value === undefined || value === '') return 100;
@@ -171,15 +225,20 @@ export function normalizeFontList(value) {
  * installed family is kept as a `custom` option so a stale preference is
  * visible and removable rather than silently rewritten.
  */
-export function buildFontOptions(systemFonts, selectedValue) {
-  const selected = normalizeFontValue(selectedValue);
+export function buildFontOptions(systemFonts, selectedValue, kind = 'ui') {
+  const role = MONO_ROLES[kind];
+  const selected = normalizeFontValue(selectedValue, kind);
   const options = [
-    { value: DEFAULT_FONT_STACK, label: DEFAULT_FONT_LABEL, family: DEFAULT_FONT_STACK, group: 'default' },
-    { value: SYSTEM_FONT_STACK, label: '跟随系统', family: SYSTEM_FONT_STACK, group: 'builtin' }
+    { value: role?.value || DEFAULT_FONT_STACK, label: role?.label || DEFAULT_FONT_LABEL, family: role?.value || DEFAULT_FONT_STACK, group: 'default' },
+    { value: role ? SYSTEM_MONO_STACK : SYSTEM_FONT_STACK, label: '跟随系统', family: role ? SYSTEM_MONO_STACK : SYSTEM_FONT_STACK, group: 'builtin' }
   ];
+  for (const [value, label] of [[DEFAULT_FONT_STACK, DEFAULT_FONT_LABEL], [DEFAULT_CODE_FONT_STACK, 'OpenMono'], [DEFAULT_TERMINAL_FONT_STACK, 'OpenMono Nerd'], [`"MiSans", ${SYSTEM_FONT_STACK}`, 'MiSans']]) {
+    const normalized = normalizeFontValue(value, kind);
+    if (!options.some(option => option.value === normalized)) options.push({ value: normalized, label, family: normalized, group: 'builtin' });
+  }
   const known = new Set(options.map(option => option.value));
   for (const family of normalizeFontList(systemFonts)) {
-    const value = systemStackForFamily(family);
+    const value = systemStackForFamily(family, kind);
     if (known.has(value)) continue;
     known.add(value);
     options.push({ value, label: family, family, group: 'system' });

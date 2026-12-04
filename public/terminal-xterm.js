@@ -7,6 +7,10 @@
  */
 import { Terminal } from './vendor/xterm/xterm.mjs';
 import { FitAddon } from './vendor/xterm/addon-fit.mjs';
+import { DEFAULT_TERMINAL_FONT_STACK } from './fonts.js';
+
+const FONT_CHANGE_EVENT = 'pi-gui:terminal-font-change';
+const FONT_LOAD_SAMPLE = 'MWim 0123456789 \ue0b0 \uf013';
 
 const FALLBACK_THEME = {
   background: '#0d0d0d',
@@ -102,12 +106,18 @@ function copySelection(term) {
 }
 
 export function createXtermTerminal(container) {
+  let disposed = false;
+  let fontGeneration = 0;
+  let viewportFrame = null;
+  const browser = container.ownerDocument.defaultView;
   const term = new Terminal({
     convertEol: false,
     cursorBlink: true,
     cursorStyle: 'block',
-    fontFamily: custom('--ui-font-mono', '"Cascadia Code",Consolas,ui-monospace,SFMono-Regular,monospace'),
+    fontFamily: custom('--font-terminal', DEFAULT_TERMINAL_FONT_STACK),
     fontSize: 12.5,
+    fontWeight: 400,
+    fontWeightBold: 700,
     lineHeight: 1.35,
     scrollback: 5000,
     tabStopWidth: 4,
@@ -129,9 +139,66 @@ export function createXtermTerminal(container) {
   });
 
   const fit = () => {
-    try { fitAddon.fit(); } catch { /* container may be hidden during a switch */ }
+    if (disposed) return;
+    // Hidden tabs can still expose numeric CSS widths to FitAddon. Fitting
+    // those values would resize/reflow their live buffer into a tiny grid.
+    const rect = container.getBoundingClientRect();
+    if (!(rect.width > 0 && rect.height > 0)) return;
+    try {
+      if (viewportFrame !== null) browser.cancelAnimationFrame(viewportFrame);
+      viewportFrame = null;
+      const { viewportY, baseY } = term.buffer.active;
+      const range = term.getSelectionPosition();
+      const selected = range ? term.getSelection() : '';
+      fitAddon.fit();
+      // xterm clears selection on resize. Reuse public buffer coordinates only
+      // when they still identify exactly the selected text after any reflow.
+      if (range && selected && term.getSelection() !== selected) {
+        const length = (range.end.y - range.start.y) * term.cols + range.end.x - range.start.x;
+        if (range.start.x < term.cols && length > 0) term.select(range.start.x, range.start.y, length);
+        if (term.getSelection() !== selected) term.clearSelection();
+      }
+      const restoreViewport = () => {
+        if (viewportY >= baseY) term.scrollToBottom();
+        else term.scrollToLine(viewportY);
+      };
+      restoreViewport();
+      // Buffer.resize changes ydisp synchronously, but xterm's Viewport syncs
+      // its old scrollTop after the queued render. scrollToLine is relative to
+      // both, so repeat only after that sync has made them agree again.
+      viewportFrame = browser.requestAnimationFrame(() => {
+        viewportFrame = null;
+        if (!disposed) restoreViewport();
+      });
+    } catch { /* container may be hidden during a switch */ }
   };
   fit();
+
+  const refreshFont = async () => {
+    const generation = ++fontGeneration;
+    const family = custom('--font-terminal', DEFAULT_TERMINAL_FONT_STACK);
+    try {
+      if (typeof document.fonts?.load === 'function') {
+        await Promise.allSettled([400, 700].map((weight) => (
+          document.fonts.load(`${weight} ${term.options.fontSize}px ${family}`, FONT_LOAD_SAMPLE)
+        )));
+      }
+    } catch {
+      // A missing/failed face still has the stack's local monospace fallback.
+    }
+    if (disposed || generation !== fontGeneration) return;
+
+    // xterm 6 measures on an actual option change, not on fit()/refresh(). The
+    // initial open may have measured before the webfont was ready. Equivalent
+    // CSS whitespace forces that public pipeline even when the stack is equal.
+    if (term.options.fontFamily === family) term.options.fontFamily = `${family} `;
+    term.options.fontFamily = family;
+    fit();
+    term.refresh(0, term.rows - 1);
+  };
+  const onFontChange = () => { void refreshFont(); };
+  document.addEventListener(FONT_CHANGE_EVENT, onFontChange);
+  void refreshFont();
 
   return {
     fit,
@@ -148,6 +215,13 @@ export function createXtermTerminal(container) {
     refreshTheme: () => { term.options.theme = readTerminalTheme(); },
     onData: (fn) => term.onData(fn),
     onResize: (fn) => term.onResize(fn),
-    dispose: () => term.dispose(),
+    dispose: () => {
+      if (disposed) return;
+      disposed = true;
+      fontGeneration++;
+      if (viewportFrame !== null) browser.cancelAnimationFrame(viewportFrame);
+      document.removeEventListener(FONT_CHANGE_EVENT, onFontChange);
+      term.dispose();
+    },
   };
 }

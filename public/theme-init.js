@@ -66,4 +66,22 @@
     document.documentElement.style.setProperty('--font-sans', stack);
     document.documentElement.style.setProperty('--ui-font-sans', stack);
   } catch { /* Storage may be disabled. */ }
+
+  // Separate roles never inherit a historical UI choice. Keep normalization
+  // in sync with fonts.js; each storage read fails independently.
+  const monoFallback = '"Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace';
+  const monoRoles = [
+    ['pi-gui.code-font.v1', '--font-mono', '--ui-font-mono', '"OpenMono", "Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace'],
+    ['pi-gui.terminal-font.v1', '--font-terminal', '--ui-font-terminal', '"OpenMono Nerd", "Cascadia Code", "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", "MiSans", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", monospace']
+  ];
+  for (const [key, token, alias, defaultStack] of monoRoles) {
+    let saved = null;
+    try { saved = localStorage.getItem(key); } catch { /* Use this role's default. */ }
+    const clean = typeof saved === 'string' ? saved.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 512) : '';
+    const complete = /misans|pingfang sc|hiragino sans gb|microsoft yahei/i.test(clean) && /(?:^|,)\s*monospace\s*$/i.test(clean);
+    const base = clean.replace(/,\s*(sans-serif|system-ui|ui-sans-serif|ui-monospace|monospace)\s*$/i, '');
+    const stack = !clean ? defaultStack : complete ? clean : `${base.slice(0, 512 - monoFallback.length - 2)}, ${monoFallback}`;
+    document.documentElement.style.setProperty(token, stack);
+    document.documentElement.style.setProperty(alias, stack);
+  }
 })();

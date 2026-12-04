@@ -36,7 +36,16 @@ import {
   readFontScale,
   resolveFontScale,
   writeFontPreference,
-  writeFontScale
+  writeFontScale,
+  DEFAULT_FONT_STACK,
+  DEFAULT_CODE_FONT_STACK,
+  DEFAULT_TERMINAL_FONT_STACK,
+  readCodeFontPreference,
+  writeCodeFontPreference,
+  applyCodeFontPreference,
+  readTerminalFontPreference,
+  writeTerminalFontPreference,
+  applyTerminalFontPreference
 } from './fonts.js';
 
 export function openAppearance({
@@ -51,7 +60,7 @@ export function openAppearance({
   let unsubscribe = null;
   let unsubscribeTitle = null;
   let themePicker = null;
-  let fontPicker = null;
+  const fontPickers = [];
   let editorAccess = null;
   let disposeSurfaceControl = null;
   let disposed = false;
@@ -100,40 +109,58 @@ export function openAppearance({
       extraClass: 'appearance-theme-row'
     });
 
-    // Font row --------------------------------------------------------------
-    const fontPreference = readFontPreference(store);
-    applyFontPreference(fontPreference.value);
-    if (fontPreference.migrated) {
-      try { writeFontPreference(fontPreference.value, store); } catch { /* Keep the in-memory migration. */ }
-    }
-    let fontValue = fontPreference.value;
-
-    fontPicker = createFontPicker({
-      selectedValue: fontValue,
-      label: '排版字体',
-      loadFonts: fontLoader,
-      onSelect: (next) => {
+    // Three font roles share the existing picker/row, but no storage or Token.
+    function fontRowFor({ kind, label, detail, help, read, write, apply, defaultValue, extraClass }) {
+      const preference = read(store);
+      apply(preference.value);
+      if (preference.migrated) {
+        try { write(preference.value, store); } catch { /* Keep the in-memory UI migration. */ }
+      }
+      let value = preference.value;
+      const reset = document.createElement('button');
+      reset.type = 'button';
+      reset.className = 'btn tiny ghost';
+      reset.textContent = '恢复默认';
+      reset.setAttribute('aria-label', `恢复${label}默认值`);
+      const save = next => {
         try {
-          writeFontPreference(next, store);
+          value = write(next, store);
         } catch {
-          applyFontPreference(fontValue);
-          fontPicker.setValue(fontValue);
+          picker.setValue(value);
           setStatus('字体未能保存，已恢复原设置。', 'error');
           return false;
         }
-        fontValue = next;
-        applyFontPreference(next);
+        apply(value);
+        reset.disabled = value === defaultValue;
         setStatus('');
         return true;
-      }
+      };
+      const picker = createFontPicker({ selectedValue: value, kind, label, loadFonts: fontLoader, onSelect: save });
+      fontPickers.push(picker);
+      reset.disabled = value === defaultValue;
+      reset.addEventListener('click', () => { if (save(defaultValue)) picker.setValue(value); });
+      const control = document.createElement('div');
+      control.className = 'appearance-font-control';
+      control.append(picker.element, reset);
+      return createSettingsRow({ label, detail, help, control, extraClass });
+    }
+    const fontRow = fontRowFor({
+      kind: 'ui', label: '界面字体', detail: 'Aa 你好 0123456789',
+      help: '界面与正文使用的字体，默认 Allo + MiSans。',
+      read: readFontPreference, write: writeFontPreference, apply: applyFontPreference,
+      defaultValue: DEFAULT_FONT_STACK, extraClass: 'appearance-font-row'
     });
-
-    const fontRow = createSettingsRow({
-      label: '字体',
-      detail: 'Aa 你好 0123456789',
-      help: '选择界面、对话和按钮使用的主要排版字体。Allo + MiSans 为默认；代码块、终端、日志和 diff 继续使用等宽字体。',
-      control: fontPicker.element,
-      extraClass: 'appearance-font-row'
+    const codeFontRow = fontRowFor({
+      kind: 'code', label: '编程字体',
+      help: '代码、源码预览、Diff 与技术日志使用的字体，默认 OpenMono。',
+      read: readCodeFontPreference, write: writeCodeFontPreference, apply: applyCodeFontPreference,
+      defaultValue: DEFAULT_CODE_FONT_STACK, extraClass: 'appearance-code-font-row'
+    });
+    const terminalFontRow = fontRowFor({
+      kind: 'terminal', label: '终端字体',
+      help: '内置终端使用的字体，默认 OpenMono Nerd。选择等宽字体可保持字符网格对齐。',
+      read: readTerminalFontPreference, write: writeTerminalFontPreference, apply: applyTerminalFontPreference,
+      defaultValue: DEFAULT_TERMINAL_FONT_STACK, extraClass: 'appearance-terminal-font-row'
     });
 
     // Font size row ---------------------------------------------------------
@@ -338,7 +365,7 @@ export function openAppearance({
     // Page assembly ---------------------------------------------------------
     const cardBlock = createSettingsCard({
       title: '外观',
-      children: [themeRow, fontRow, sizeRow, surfaceRow]
+      children: [themeRow, fontRow, codeFontRow, terminalFontRow, sizeRow, surfaceRow]
     });
     cardBlock.classList.add('appearance-body');
 
@@ -365,7 +392,7 @@ export function openAppearance({
     unsubscribe?.();
     unsubscribeTitle?.();
     themePicker?.destroy();
-    fontPicker?.destroy();
+    fontPickers.forEach(picker => picker.destroy());
     editorAccess?.dispose();
     disposeSurfaceControl?.();
   });
