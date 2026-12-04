@@ -15,7 +15,7 @@ const tokens = fs.readFileSync(path.join(PUB, 'tokens.css'), 'utf8');
 let checks = 0;
 function check(label, run) { run(); checks += 1; console.log(`ok ${checks} - ${label}`); }
 
-const resources = manifest.fonts.flatMap(font => [...(font.files || [font.file]), font.license]);
+const resources = manifest.fonts.flatMap(font => [...(font.files || [font.file]), font.license, ...(font.nerdFonts?.notices || [])]);
 for (const resource of resources) {
   check(`original bytes and SHA256: ${resource.path}`, () => {
     const file = path.resolve(FONT_DIR, resource.path);
@@ -30,7 +30,7 @@ for (const resource of resources) {
 
 const faces = [...tokens.matchAll(/@font-face\s*\{([^}]+)\}/g)].map(match => match[1]);
 check('Allo has one real variable face; MiSans has four static role weights', () => {
-  assert.equal(faces.length, 5);
+  assert.equal(faces.length, 11, 'five existing UI faces plus six OpenMono faces');
   const allo = faces.filter(face => /font-family:\s*"Allo"/.test(face));
   const misans = faces.filter(face => /font-family:\s*"MiSans"/.test(face));
   assert.equal(allo.length, 1);
@@ -41,7 +41,7 @@ check('Allo has one real variable face; MiSans has four static role weights', ()
     assert.ok(face, font.path);
     assert.match(face, new RegExp(`font-weight:\\s*${font.cssWeight};`));
   }
-  for (const face of faces) {
+  for (const face of [...allo, ...misans]) {
     assert.match(face, /font-display:\s*swap;/);
     assert.match(face, /font-style:\s*normal;/);
     assert.match(face, /src:\s*url\("\/fonts\//);
@@ -60,9 +60,31 @@ check('default CSS and renderer font model share one sans stack and compatible a
     dom.window.eval(bundle(path.join(PUB, 'fonts.js')).code);
     assert.equal(tokens.match(/--font-sans:\s*([^;]+);/)[1], dom.window.DEFAULT_FONT_STACK);
     assert.match(tokens, /--ui-font-sans:\s*var\(--font-sans\);/);
-    assert.match(tokens, /--font-mono:\s*ui-monospace, "SFMono-Regular", "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;/);
-    assert.match(tokens, /--ui-font-mono:\s*"Cascadia Code",Consolas,ui-monospace,SFMono-Regular,monospace;/);
+    assert.equal(tokens.match(/--font-mono:\s*([^;]+);/)[1], dom.window.DEFAULT_CODE_FONT_STACK);
+    assert.match(tokens, /--ui-font-mono:\s*var\(--font-mono\);/);
+    assert.equal(tokens.match(/--font-terminal:\s*([^;]+);/)[1], dom.window.DEFAULT_TERMINAL_FONT_STACK);
+    assert.match(tokens, /--ui-font-terminal:\s*var\(--font-terminal\);/);
   } finally { dom.window.close(); }
+});
+check('OpenMono and Nerd use only official Normal-width Regular, Bold and Italic faces', () => {
+  for (const family of ['OpenMono', 'OpenMono Nerd']) {
+    const font = manifest.fonts.find(font => font.family === family);
+    assert.ok(font, family);
+    const declared = faces.filter(face => face.includes(`font-family: "${family}";`));
+    assert.equal(declared.length, 3);
+    assert.equal(font.files.length, 3);
+    for (const file of font.files) {
+      const face = declared.find(face => face.includes(`/fonts/${file.path}`));
+      assert.ok(face, file.path);
+      assert.match(face, /font-weight:\s*(400|700);/);
+      assert.match(face, new RegExp(`font-style:\\s*${file.path.includes('Italic') ? 'italic' : 'normal'};`));
+      assert.match(face, /font-display:\s*swap;/);
+      assert.doesNotMatch(face, /local\(|https?:|data:/);
+    }
+    const license = fs.readFileSync(path.join(FONT_DIR, font.license.path), 'utf8');
+    assert.match(license, /SIL OPEN FONT LICENSE Version 1.1/i);
+    assert.match(license, /Copyright/);
+  }
 });
 check('Light is opt-in by role, controls and captions stay Regular, axes remain automatic', () => {
   const expected = {

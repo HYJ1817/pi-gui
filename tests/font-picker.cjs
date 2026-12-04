@@ -346,8 +346,9 @@ function memoryStorage(initial = {}) {
           const expected = f.readFontPreference(memoryStorage(values)).value;
           assert.equal(style.getPropertyValue('--font-sans'), expected, JSON.stringify(values));
           assert.equal(style.getPropertyValue('--ui-font-sans'), expected);
-          assert.equal(style.getPropertyValue('--font-mono'), 'fixture-mono');
-          assert.equal(style.getPropertyValue('--ui-font-mono'), 'fixture-ui-mono');
+          assert.equal(style.getPropertyValue('--font-mono'), f.DEFAULT_CODE_FONT_STACK);
+          assert.equal(style.getPropertyValue('--ui-font-mono'), f.DEFAULT_CODE_FONT_STACK);
+          assert.equal(style.getPropertyValue('--font-terminal'), f.DEFAULT_TERMINAL_FONT_STACK);
           assert.equal(dom.window.localStorage.length, Object.keys(values).length, 'pre-paint never migrates by writing');
           assert.equal(dom.window.document.documentElement.dataset.theme, 'dark');
         } finally { dom.window.close(); }
@@ -921,8 +922,8 @@ function memoryStorage(initial = {}) {
       assert.match(css, /@media\s*\(max-width:\s*900px\)/);
       assert.doesNotMatch(css, /\.settings-font-option\s*\{[^}]*width:\s*100%;/s);
     });
-    check('appearance code never rewrites the mono/terminal variables', () => {
-      for (const file of ['appearance.js', 'fonts.js', 'ui/font-picker.js']) {
+    check('font Token writes stay in the model; appearance and picker reuse role APIs', () => {
+      for (const file of ['appearance.js', 'ui/font-picker.js']) {
         const source = fs.readFileSync(path.join(pub, file), 'utf8');
         assert.doesNotMatch(source, /setProperty\(\s*['"]--(?:ui-)?font-mono/);
         assert.doesNotMatch(source, /removeProperty\(\s*['"]--(?:ui-)?font-mono/);
