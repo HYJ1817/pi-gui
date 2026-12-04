@@ -4,19 +4,13 @@ import { createGuiBrowserLaunch } from './gui-browser-launch.js';
 
 export function createRuntimeBrowserGateway({ env = process.env } = {}) {
   const url = env.PI_GUI_RUNTIME_BROWSER_URL, token = env.PI_GUI_RUNTIME_BROWSER_TOKEN;
-  /* Browser host 在 Electron 主进程里已经按单一 chain 串行处理 allocate/focus/
-   * dispose。这里同样串行发送，避免批量关闭或恢复较多会话时，把私有控制面的
-   * 连接堆到 listener 的 maxConnections 之上——超出的请求会被 Node 直接 reset，
-   * 表现为大面积 cleanup_pending。排队只针对 Browser 生命周期控制，不参与模型
-   * 回合调度，也不限制会话数量。 */
-  let chain = Promise.resolve();
-  function action(action, scope) {
+  const liveScopes = new Set();
+  const keyOf = scope => JSON.stringify(Object.entries(scope).filter(([name]) => name !== 'sessionId').sort());
+  function action(action, scope, isolated = false) {
     if (!url || !token) return Promise.resolve({ ok: true, unavailable: true });
-    const task = chain.catch(() => {}).then(() => send(action, scope));
-    chain = task.catch(() => {});
-    return task;
+    return send(action, scope, isolated);
   }
-  function send(action, scope) {
+  function send(action, scope, isolated) {
     return new Promise((resolve, reject) => {
       const target = new URL(url);
       if (target.protocol !== 'http:' || target.hostname !== '127.0.0.1') return reject(Error('browser_unavailable'));
@@ -25,18 +19,24 @@ export function createRuntimeBrowserGateway({ env = process.env } = {}) {
         res.on('end', () => { try { const result = JSON.parse(raw); if (!result.ok) return reject(Error('browser_unavailable')); resolve(result); } catch { reject(Error('browser_unavailable')); } });
       });
       req.on('error', () => reject(Error('browser_unavailable'))); req.setTimeout(5000, () => req.destroy());
-      req.end(JSON.stringify({ action, scope, requestId: randomUUID() }));
+      req.end(JSON.stringify({ action, scope, requestId: randomUUID(), ...(isolated ? { isolated } : {}) }));
     });
   }
-  return { focus: scope => action('focus', scope),
-    async allocate(launch, owner) {
+  return { focus: scope => action('focus', scope && liveScopes.has(keyOf(scope)) ? scope : null),
+    async allocate(launch, owner, { isolated = false } = {}) {
       if (!url || !token) return null;
       // repoId is a backend registry dimension, not a Browser scope dimension.
       const { repoId, ...scope } = owner;
-      const result = await action('allocate', scope);
-      const adapter = createGuiBrowserLaunch({ launch, env: { PI_GUI_BROWSER_BRIDGE_URL: result.connection.url,
+      const result = await action('allocate', scope, isolated);
+      const adapter = createGuiBrowserLaunch({ launch, runtime: true, env: { PI_GUI_BROWSER_BRIDGE_URL: result.connection.url,
         PI_GUI_BROWSER_BRIDGE_TOKEN: result.connection.token, PI_GUI_BROWSER_EXTENSION: result.extensionPath } });
-      return { ...adapter, dispose: () => action('dispose', scope) };
+      const key = keyOf(scope);
+      liveScopes.add(key);
+      return { ...adapter, extensionPath: adapter.available() ? result.extensionPath : null, async dispose() {
+        const disposed = await action('dispose', scope);
+        liveScopes.delete(key);
+        return disposed;
+      } };
     },
   };
 }

@@ -121,6 +121,8 @@ const stagedPty = stageNodePty(ROOT, path.join(STAGE, 'node_modules', 'node-pty'
 console.log(`  node-pty ${stagedPty.version} 已随包 staging`);
 // Official Pi --extension path stays within the installed application.
 copyInto(STAGE, path.join(ROOT, 'extensions'), 'extensions');
+fs.mkdirSync(path.join(STAGE, 'lib'), { recursive: true });
+fs.copyFileSync(path.join(ROOT, 'lib', 'browser-runtime-contract.cjs'), path.join(STAGE, 'lib', 'browser-runtime-contract.cjs'));
 fs.mkdirSync(path.join(STAGE, 'revert-compute'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'lib/session-revert.js'), path.join(STAGE, 'revert-compute/algorithm.mjs'));
 fs.copyFileSync(path.join(ROOT, 'server/session-revert-worker.mjs'), path.join(STAGE, 'revert-compute/worker.mjs'));

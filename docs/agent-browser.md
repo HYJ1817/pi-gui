@@ -1,5 +1,7 @@
 # 内置浏览器 Agent Control（P29）
 
+本文描述 Classic 兼容入口。普通桌面会话的协议与配置见 [Browser Runtime P1](browser-runtime-p1.md)。
+
 这项能力用于本地 Web 开发验证。打开右栏内置浏览器后，主动开启「Agent 控制」，
 Pi 可读取本地页面、操作表单、截图、查看 console 与网络摘要，并在修改代码后刷新验证。
 开关默认关闭，不持久化；关闭浏览器、重启 Pi 或退出应用会撤销授权。

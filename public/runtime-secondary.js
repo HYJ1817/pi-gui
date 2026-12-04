@@ -56,7 +56,9 @@ export function createRuntimeSecondary({ pane }) {
       back: guard(() => api.command(scope, 'back')), forward: guard(() => api.command(scope, 'forward')),
       reload: guard(() => api.command(scope, 'reload')), stop: guard(() => api.command(scope, 'stop')),
       setBounds: guard(rect => api.bounds(scope, rect)), setOccluded: guard(flag => api.occluded(scope, flag)),
-      setAgentControl: guard(value => api.enable(scope, value)), agentStatus: guard(() => api.status(scope)),
+      setAgentControl: guard(value => api.enable(scope, value)),
+      returnAgentControl: api.control ? guard(() => api.control(scope, undefined, 'idle')) : null,
+      takeAgentControl: api.control ? guard(() => api.control(scope, undefined, 'user')) : null, agentStatus: guard(() => api.status(scope)),
       onState: cb => {
         const off = api.onState(frame => { if (matches(frame)) cb(frame.state); });
         queueMicrotask(() => { if (valid() && status.browserState) cb(status.browserState); }); return off;
@@ -74,7 +76,7 @@ export function createRuntimeSecondary({ pane }) {
       // already become invalid; cleanup must still detach this old native view.
       void api.occluded(scope, true);
       surface.close();
-      if (instance.disposeReason !== 'scope') void api.command(scope, 'close');
+      if (instance.disposeReason === 'close') void api.command(scope, 'close');
       if (browser === surface) browser = null;
     });
     if (create) await surface.open();

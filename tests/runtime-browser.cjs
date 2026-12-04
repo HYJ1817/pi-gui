@@ -8,6 +8,11 @@ function request(url,token,body,header='X-Pi-Runtime-Browser-Token',origin){retu
 function browserRequest(connection,path,body,token=connection.token){return new Promise((resolve,reject)=>{
   const req=http.request(new URL(path,connection.url),{method:'POST',headers:{'Content-Type':'application/json','X-Pi-Browser-Token':token}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,...JSON.parse(text)}));});req.on('error',reject);req.end(JSON.stringify(body));
 });}
+function deferred() {
+  let resolve;
+  const promise = new Promise(done => { resolve = done; });
+  return { promise, resolve };
+}
 (async()=>{
   const handlers=new Map(),sent=[],controllers=[],agents=[],focused=[];
   const attached=new Set(),sessions=new Map();
@@ -20,20 +25,81 @@ function browserRequest(connection,path,body,token=connection.token){return new 
       if(name==='electron')return {shell:{openExternal:async()=>{}},session:{fromPartition:partition=>{
         if(!sessions.has(partition)){const s=new EventEmitter();s.setPermissionRequestHandler=()=>{};s.setPermissionCheckHandler=()=>{};sessions.set(partition,s);}return sessions.get(partition);
       }},WebContentsView:class{
-        constructor(opts){this.webContents=new EventEmitter();this.webContents.session=sessions.get(opts.webPreferences.partition);this.webContents.loadURL=async()=>{};this.webContents.setWindowOpenHandler=()=>{};this.webContents.close=()=>{this.webContents.emit('destroyed');};}
-        setBackgroundColor(){}setBounds(){}
+        constructor(opts) {
+          const wc = this.webContents = new EventEmitter();
+          let destroyed = false;
+          wc.session = sessions.get(opts.webPreferences.partition);
+          wc.loadURL = async () => {};
+          wc.setWindowOpenHandler = () => {};
+          wc.isDestroyed = () => destroyed;
+          wc.close = () => { destroyed = true; wc.emit('destroyed'); };
+        }
+        setBackgroundColor(){}setBounds(bounds){this.bounds=bounds;}getBounds(){return this.bounds;}
       }};
       return originalLoad.call(this,name,...args);
     };
     ({createBrowserController}=require('../electron/browser-view.cjs'));
   }finally{Module._load=originalLoad;}
+  const native = createBrowserController({ origin:'http://127.0.0.1:7788', getWindow:()=>window,
+    ipcMain:{}, send:()=>{}, runtime:true, isVisible:()=>false });
+  ok(native.open().ok);
+  ok(attached.size === 1);
+  const nativeWc = native.getWebContents();
+  const nativeClose = nativeWc.close;
+  nativeWc.close = () => { throw Error('Chromium has not acknowledged close'); };
+  await assert.rejects(native.destroy(), /browser_close_unconfirmed/);
+  checks++;
+  ok(native.getWebContents() === null && !native.open().ok && !nativeWc.isDestroyed());
+  nativeWc.close = () => queueMicrotask(nativeClose);
+  const nativeClosing = native.destroy();
+  ok(nativeClosing === native.destroy());
+  await nativeClosing;
+  ok(nativeWc.isDestroyed() && native.open().ok && native.getWebContents() !== nativeWc);
+  await native.destroy();
+  ok(attached.size === 0);
   let host;
   const legacy=createBrowserController({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{},send:()=>{},isVisible:()=>!host||host.isLegacyVisible()});
   const bindLegacyViewport=()=>legacy.setBounds({x:1000,y:100,width:400,height:600});
   const event={sender,senderFrame:sender.mainFrame};
+  let approval;
   host=createRuntimeBrowserHost({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},extensionPath:'PRIVATE_EXTENSION_PATH',onFocus:flag=>{focused.push(flag);legacy.setOccluded(flag);},
-    createController:opts=>{const c={opts,closed:false,hidden:true,opened:false,setOccluded:v=>{c.hidden=v;},destroy:()=>{c.closed=true;},open:()=>{c.opened=true;return {ok:true};},navigate:url=>({ok:true}),command:()=>({ok:true}),setBounds(){},syncBounds(){}};controllers.push(c);return c;},
-    createAgent:({onState})=>{let enabled=false,disposed=false,invalidations=0;const a={status:()=>({available:!disposed,enabled,generation:1}),setEnabled:v=>{enabled=v&&!disposed;onState();return a.status();},invalidate:()=>{invalidations++;},execute:async request=>({ok:true,owner:agents.indexOf(a),action:request.action}),dispose:()=>{disposed=true;enabled=false;},invalidations:()=>invalidations};agents.push(a);return a;},
+    authorize: async (scope, tabId, action, details, signal) => {
+      const pending = approval;
+      pending.entered.resolve({ scope, tabId, action, details, signal });
+      return pending.answer.promise;
+    },
+    createController: opts => {
+      const wc = {}, lifecycle = new EventEmitter();
+      const c = {
+        opts, wc, document: 0, closed:false, hidden:true, opened:false,
+        setOccluded:v=>{c.hidden=v;}, destroy:()=>{c.closed=true;},
+        open:()=>{c.opened=true;return {ok:true};}, getState:()=>({open:c.opened}),
+        getWebContents:()=>c.opened ? c.wc : null, getDocumentGeneration:()=>c.document,
+        navigate() { c.document++; lifecycle.emit('change', {type:'document'}); return {ok:true}; },
+        subscribeLifecycle(fn) { lifecycle.on('change', fn); return () => lifecycle.off('change', fn); },
+        command:()=>({ok:true}),setBounds(){},syncBounds(){},
+      };
+      controllers.push(c);
+      return c;
+    },
+    createAgent: ({onState, authorize}) => {
+      let enabled=false,disposed=false,invalidations=0;
+      const a = {
+        status:()=>({available:!disposed,enabled,generation:1}),
+        setEnabled:v=>{enabled=v&&!disposed;onState();return a.status();},
+        invalidate:()=>{invalidations++;},
+        async execute(request, {signal}) {
+          if (request.args.operation?.name === 'download') {
+            const grant = await authorize('download', {origin:'https://fixture.example'}, signal);
+            return {ok:grant?.current?.() === true};
+          }
+          return {ok:true,owner:agents.indexOf(a),action:request.action};
+        },
+        dispose:()=>{disposed=true;enabled=false;},invalidations:()=>invalidations,
+      };
+      agents.push(a);
+      return a;
+    },
   });
   const scope=id=>({backendInstance:'backend',runtimeId:id,runtimeGeneration:'generation-'+id,projectId:'project',workspaceId:'workspace-'+id,workspaceEpoch:'epoch-'+id,conversationId:'conversation-'+id});
   const A=scope('A'),B=scope('B');
@@ -45,10 +111,10 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     ok((await request(url,token,{action:'allocate',scope:A},undefined,'http://localhost')).status===403);
     const a=await act({action:'allocate',scope:A}),b=await act({action:'allocate',scope:B});ok(a.ok&&b.ok);
     ok(a.connection.token!==b.connection.token&&a.connection.url!==b.connection.url);
-    ok(controllers[0].opts.partition!==controllers[1].opts.partition);
-    ok(!controllers[0].opts.isVisible()&&!controllers[1].opts.isVisible());
+    ok(controllers.length===0);
+    ok(host.records.size===2);
     const c=await act({action:'allocate',scope:scope('C')});ok(c.ok&&c.connection.token!==a.connection.token&&c.connection.url!==a.connection.url);
-    ok(controllers[2].opts.partition!==controllers[0].opts.partition);
+    ok(host.records.size===3&&controllers.length===0);
     // A schema-valid opaque identity is a key, never a path; there is no
     // two-scope admission cap to turn it into browser_limit.
     ok((await act({action:'allocate',scope:{...A,runtimeId:'../escape'}})).ok===true);
@@ -62,9 +128,12 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     ok((await enable({...event,senderFrame:{}},{scope:A,enabled:true})).code==='desktop_required');
     ok((await enable(event,{scope:A,enabled:true})).enabled===true);ok((await enable(event,{scope:B,enabled:true})).enabled===true);
     ok((await open(event,{scope:A})).code==='not_focused');
-    await act({action:'focus',scope:A});ok(controllers[0].opts.isVisible()&&!controllers[1].opts.isVisible()&&focused.at(-1)===true);
+    await act({action:'focus',scope:A});ok(focused.at(-1)===true);
     ok((await open(event,{scope:A})).ok===true);
-    await act({action:'focus',scope:B});ok(controllers[0].hidden===true&&controllers[1].hidden===true);
+    await act({action:'focus',scope:B});
+    ok((await open(event,{scope:B})).ok===true);
+    ok(controllers[0].hidden===true&&controllers[1].hidden===true);
+    ok(controllers[0].opts.partition!==controllers[1].opts.partition);
     ok(!controllers[0].closed&&!controllers[1].closed);
     await handlers.get('pi-gui:runtime-browser-occluded')(event,{scope:B,occluded:false});
     ok(controllers[1].hidden===false&&controllers[0].hidden===true);
@@ -74,15 +143,96 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     legacy.destroy();legacy.open();bindLegacyViewport();ok(attached.size===0&&!host.isLegacyVisible());
     legacy.setOccluded(false);legacy.syncBounds();legacy.open();ok(attached.size===0);
     ok((await open(event,{scope:A})).code==='not_focused');
-    const args={requestId:'same-id',action:'status',args:{},generation:1};
-    const ar=await browserRequest(a.connection,'/action',{...args,epoch:as.epoch},as.token),br=await browserRequest(b.connection,'/action',{...args,epoch:bs.epoch},bs.token);ok(ar.owner===0&&br.owner===1);
+    const args={requestId:'same-id',action:'status',args:{}};
+    async function state(connection, token) {
+      const {ok,status,...witness}=await browserRequest(connection,'/state',{requestId:args.requestId},token);
+      return witness;
+    }
+    const ar=await browserRequest(a.connection,'/action',{...args,...await state(a.connection,as.token)},as.token);
+    const br=await browserRequest(b.connection,'/action',{...args,...await state(b.connection,bs.token)},bs.token);
+    ok(ar.ok&&br.ok&&ar.activeTabId!==br.activeTabId&&ar.tabs.length===1&&br.tabs.length===1);
     ok((await browserRequest(b.connection,'/action',{...args,requestId:'cross',epoch:bs.epoch},as.token)).status===403);
-    await act({action:'invalidate',scope:A,disable:true,revoke:true});ok((await status(event,{scope:A})).enabled===false);
+    const actionOn = async (connection, token, requestId, action, args) => {
+      const {ok, status, ...binding} = await browserRequest(connection,'/state',
+        {requestId,...(args.tabId ? {tabId:args.tabId} : {})},token);
+      return {requestId,action,args,...binding};
+    };
+    const popup = await actionOn(a.connection,as.token,'tab-new','create_tab',{activate:false});
+    const created = await browserRequest(a.connection,'/action',popup,as.token);
+    ok(created.ok&&created.tabId!==ar.activeTabId);
+    ok((await browserRequest(a.connection,'/action',popup,as.token)).status===409);
+    const foreign = await actionOn(b.connection,bs.token,'tab-foreign','snapshot',{tabId:created.tabId});
+    ok((await browserRequest(b.connection,'/action',foreign,bs.token)).code==='tab_not_found');
+    const stable = await actionOn(a.connection,as.token,'tab-stable','snapshot',{});
+    const select = handlers.get('pi-gui:runtime-browser-select-tab');
+    await act({action:'focus',scope:A});
+    ok((await select(event,{scope:A,tabId:created.tabId})).ok);
+    ok((await browserRequest(a.connection,'/action',stable,as.token)).code==='stale_browser_generation');
+    await browserRequest(a.connection,'/invalidate',{requestId:'disable-only',disable:true,revoke:false});
+    ok((await status(event,{scope:A})).enabled===false);
+    ok((await status(event,{scope:A})).access.effective===false);
+    ok((await enable(event,{scope:A,enabled:true})).enabled===true);
+    const control = handlers.get('pi-gui:runtime-browser-control');
+    const tabId = created.tabId;
+    let requestCount = 0;
+    async function call(connection, session, action, args) {
+      const body = await actionOn(connection,session.token,'operation-'+ ++requestCount,action,args);
+      return browserRequest(connection,'/action',body,session.token);
+    }
+    async function confirmWhile(change) {
+      approval = { entered: deferred(), answer: deferred() };
+      const work = call(a.connection,as,'act',{tabId,operation:{name:'download',url:'https://fixture.example/file'}});
+      const witness = await Promise.race([
+        approval.entered.promise,
+        work.then(result => { throw Error('permission request ended before dialog: ' + result.code); }),
+      ]);
+      ok(witness.scope.runtimeId === A.runtimeId && witness.tabId === tabId && witness.action === 'download');
+      await change?.(witness);
+      approval.answer.resolve({file:'fixture'});
+      return work;
+    }
+    ok((await confirmWhile()).ok);
+    ok(!(await confirmWhile(async witness => {
+      await act({action:'focus',scope:B});
+      ok((await call(b.connection,bs,'snapshot',{})).ok);
+      ok((await call(a.connection,as,'snapshot',{tabId:ar.activeTabId})).ok);
+      await act({action:'focus',scope:A});
+      ok(witness.signal.aborted);
+    })).ok);
+    ok(!(await confirmWhile(async witness => {
+      await select(event,{scope:A,tabId:ar.activeTabId});
+      await select(event,{scope:A,tabId});
+      ok(witness.signal.aborted);
+    })).ok);
+    ok(!(await confirmWhile(async witness => {
+      await handlers.get('pi-gui:runtime-browser-navigate')(event,{scope:A,tabId,url:'https://fixture.example/changed'});
+      ok(witness.signal.aborted);
+    })).ok);
+    ok(!(await confirmWhile(async witness => {
+      await control(event,{scope:A,tabId,control:'user'});
+      await control(event,{scope:A,tabId,control:'idle'});
+      ok(witness.signal.aborted);
+    })).ok);
+    ok(!(await confirmWhile(async witness => {
+      await enable(event,{scope:A,enabled:false});
+      await enable(event,{scope:A,enabled:true});
+      ok(witness.signal.aborted);
+    })).ok);
+    ok((await confirmWhile()).ok);
+    await act({action:'focus',scope:B});
+    await browserRequest(a.connection,'/invalidate',{requestId:'invalidate',revoke:true});ok((await status(event,{scope:A})).enabled===false);
     ok((await browserRequest(a.connection,'/state',{requestId:'old-token'},as.token)).status===403);
     ok((await status(event,{scope:B})).enabled===true);
     ok(!JSON.stringify(sent).includes(token)&&!JSON.stringify(sent).includes(a.connection.token)&&!JSON.stringify(sent).includes(as.token)&&!JSON.stringify(sent).includes('PRIVATE_EXTENSION_PATH'));
     ok(sent.every(e=>e.channel.startsWith('pi-gui:runtime-browser-')));
-    await act({action:'dispose',scope:A});ok(controllers[0].closed);
+    const originalDestroy = controllers[0].destroy;
+    controllers[0].destroy = () => Promise.reject(Error('unconfirmed close'));
+    ok((await act({action:'dispose',scope:A})).code === 'browser_cleanup_failed');
+    ok((await call(b.connection,bs,'snapshot',{})).ok);
+    ok((await status(event,{scope:A})).code === 'stale_runtime');
+    controllers[0].destroy = originalDestroy;
+    ok((await act({action:'dispose',scope:A})).ok && controllers[0].closed);
+    ok((await act({action:'dispose',scope:A})).ok);
     ok((await status(event,{scope:A})).code==='stale_runtime');
     ok((await act({action:'allocate',scope:A})).code==='stale_runtime');
     // Retained tombstones must not become a lifetime scope/admission budget.
@@ -98,10 +248,7 @@ function browserRequest(connection,path,body,token=connection.token){return new 
     await act({action:'dispose',scope:B});bindLegacyViewport();ok(host.isLegacyVisible()&&attached.size===1);
     const b2={...B,runtimeGeneration:'new-generation-B'};await act({action:'allocate',scope:b2});await act({action:'focus',scope:b2});
     ok(!host.isLegacyVisible()&&attached.size===0);
-    // Batch lifecycle control must not hit the listener's connection limit:
-    // >16 real sessions are allocated and closed at once, as closeAll()/restore
-    // would do. The host serializes internally; the gateway wrapper must not
-    // pile sockets up to maxConnections and let Node reset the excess.
+    // Distinct owners can allocate concurrently without gating other sessions.
     const {createRuntimeBrowserGateway}=await import(pathToFileURL(path.join(__dirname,'..','server','runtime-browser-launch.js')).href);
     const gateway=createRuntimeBrowserGateway({env:{PI_GUI_RUNTIME_BROWSER_URL:url,PI_GUI_RUNTIME_BROWSER_TOKEN:token}});
     const launch={packageDir:()=>path.join(os.tmpdir(),'pi-gui-browser-gateway-no-pi')};

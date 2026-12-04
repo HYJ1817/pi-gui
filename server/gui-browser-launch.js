@@ -4,7 +4,7 @@ import http from 'node:http';
 import { randomUUID } from 'node:crypto';
 
 // Private launch adapter. Neither its paths nor its credentials enter bridge status.
-export function createGuiBrowserLaunch({launch,env=process.env}) {
+export function createGuiBrowserLaunch({launch,env=process.env,runtime=false}) {
   const url=env.PI_GUI_BROWSER_BRIDGE_URL, token=env.PI_GUI_BROWSER_BRIDGE_TOKEN, extension=env.PI_GUI_BROWSER_EXTENSION;
   let supported=false, active=false, bundled=false, lifecycleQueue=Promise.resolve();
   try {
@@ -30,7 +30,7 @@ export function createGuiBrowserLaunch({launch,env=process.env}) {
   return {
     available:()=>supported,
     report:()=>({bundled,configured:supported,loaded:null,bridgeReady:active}),
-    async prepare() { if(!supported)return null; try{const result=await lifecycle('/session',{});active=true;return {args:['--extension',extension],env:{PI_GUI_BROWSER_URL:url,PI_GUI_BROWSER_TOKEN:result.token}};}catch{active=false;return null;} },
+    async prepare() { if(!supported)return null; try{const result=await lifecycle('/session',{});active=true;return {args:['--extension',extension],env:{PI_GUI_BROWSER_URL:url,PI_GUI_BROWSER_TOKEN:result.token,...(runtime ? {PI_GUI_BROWSER_RUNTIME:'1'} : {})}};}catch{active=false;return null;} },
     invalidate({disable=false,revoke=false,strict=false}={}) { if(!supported)return Promise.resolve(); if(revoke)active=false; return lifecycle('/invalidate',{disable,revoke}).then(()=>{if(revoke)active=false;}).catch(()=>{active=false;if(strict)throw Error('Browser cancellation acknowledgement unavailable');}); },
   };
 }

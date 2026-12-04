@@ -13,6 +13,12 @@ const ACTIONS = Object.freeze({
   gui_browser_console: ['Reading console…', 'Read console'],
   gui_browser_network: ['Reading network…', 'Read network'],
   gui_browser_status: ['Checking browser…', 'Checked browser status'],
+  gui_browser_create_tab: ['Creating tab…', 'Created browser tab'],
+  gui_browser_list_tabs: ['Listing tabs…', 'Listed browser tabs'],
+  gui_browser_switch_tab: ['Switching tabs…', 'Switched browser tab'],
+  gui_browser_close_tab: ['Closing tab…', 'Closed browser tab'],
+  gui_browser_navigate: ['Navigating…', 'Navigated browser tab'],
+  gui_browser_act: ['Using browser…', 'Browser action finished'],
 });
 export const GUI_BROWSER_TOOLS = new Set(Object.keys(ACTIONS));
 const ERROR_CODES = new Set(['desktop_required', 'agent_control_disabled', 'browser_closed', 'browser_unavailable',
@@ -20,7 +26,11 @@ const ERROR_CODES = new Set(['desktop_required', 'agent_control_disabled', 'brow
   'timeout', 'stale_browser_generation', 'stale_element_ref', 'element_not_found',
   'element_not_interactable', 'unsupported_element', 'invalid_key', 'cancelled', 'internal',
   'cdp_error', 'element_not_allowed', 'screenshot_too_large', 'busy', 'invalid_request',
-  'payload_too_large', 'unauthorized', 'unknown_action']);
+  'payload_too_large', 'unauthorized', 'unknown_action', 'tab_not_found', 'user_control',
+  'profile_not_found', 'profile_not_allowed', 'profile_mismatch', 'profile_unavailable',
+  'user_confirmation_required', 'invalid_arguments', 'page_script_error', 'result_too_large',
+  'dialog_pending', 'dialog_not_pending', 'download_unavailable', 'download_failed',
+  'recording_active', 'recording_not_active']);
 
 export function guiBrowserActivity(entry) {
   if (!GUI_BROWSER_TOOLS.has(entry?.name)) return null;

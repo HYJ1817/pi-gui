@@ -20,14 +20,14 @@ export function resolveExecutionProfile(context, explicitProfile = undefined) {
 // backend dependency direction. The policy object itself is opaque/frozen and
 // must not be reconstructed from the validated profile after this point.
 export function createRestrictedExecutionPolicy(profile, {
-  toolScheduler, createSubagentToolPolicy, bindToolPolicy,
+  toolScheduler, createSubagentToolPolicy, bindToolPolicy, browserExtension,
 } = {}) {
   if (!profile) return null;
   if (!toolScheduler || typeof toolScheduler.channel !== 'function'
     || typeof createSubagentToolPolicy !== 'function' || typeof bindToolPolicy !== 'function') {
     fail('tool_policy_unavailable');
   }
-  const toolPolicy = createSubagentToolPolicy(profile);
+  const toolPolicy = createSubagentToolPolicy(profile, browserExtension);
   if (!toolPolicy || typeof toolPolicy !== 'object' || !Object.isFrozen(toolPolicy)) fail('tool_policy_unavailable');
   return Object.freeze({ toolPolicy, bindToolPolicy(policy, launch) {
     if (policy !== toolPolicy) fail('tool_policy_unproven');

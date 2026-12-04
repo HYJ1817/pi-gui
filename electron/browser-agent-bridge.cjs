@@ -2,17 +2,22 @@
 // Dedicated loopback capability. The lifecycle credential never enters Pi.
 const http = require('node:http');
 const { randomBytes, timingSafeEqual } = require('node:crypto');
+const { RUNTIME_ACTIONS, validRuntimeAction } = require('./browser-tool-contract.cjs');
+const CONFIRMABLE = new Set(['click','press','act']);
+const TARGET_FIELDS = ['tabId', 'generation', 'documentGeneration', 'revision'];
+const sameTarget = (left, right) => TARGET_FIELDS.every(key => left[key] === right[key]);
 const ACTIONS = new Set(['open','snapshot','click','fill','press','reload','back','forward','screenshot','console','network','status']);
 const CODES = new Set(['desktop_required','agent_control_disabled','browser_closed','remote_origin_not_allowed','cdp_unavailable','cdp_attach_failed','navigation_failed','timeout','stale_browser_generation','stale_element_ref','element_not_found','element_not_interactable','unsupported_element','invalid_key','cancelled','invalid_request','internal']);
 function equal(a, b) { const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y); }
-function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs = 15000, bodyTimeoutMs = 5000, maxPayloadBytes = 65536 }) {
+function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs = 15000, bodyTimeoutMs = 5000, maxPayloadBytes = 65536, runtime = false }) {
   const master = randomBytes(32).toString('hex');
   let session = '', epoch = 0, server = null, url = '', chain = Promise.resolve();
-  const pending = new Map(); const seen = new Set(); const cancelledIds = new Set();
+  const pending = new Map(); const issued = new Map(); const seen = new Set(); const cancelledIds = new Set();
   function invalidate(disable = false) {
     epoch++;
     for (const controller of pending.values()) controller.abort();
     pending.clear();
+    issued.clear();
     agent.invalidate?.();
     if (disable) return agent.setEnabled(false);
   }
@@ -35,41 +40,66 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     if (typeof body.requestId !== 'string' || !/^[\w.-]{1,128}$/.test(body.requestId)) return error(res,400,'invalid_request');
     if (!lifecycle && (authorizedSession !== session || !session)) return error(res,403,'unauthorized');
     if (lifecycle) {
-      const disabling = invalidate(body.disable === true || req.url === '/session');
+      const disabling = invalidate(body.disable === true || (runtime && body.revoke === true) || (!runtime && req.url === '/session'));
       if (req.url === '/session') { session = randomBytes(32).toString('hex'); seen.clear(); cancelledIds.clear(); }
       if (body.revoke === true) session = '';
       await disabling;
       onAvailability(Boolean(session));
       return reply(res, 200, { ok:true, token: req.url === '/session' ? session : undefined, epoch });
     }
-    if (req.url === '/state') return reply(res, 200, { ok:true, epoch, generation:agent.status().generation });
-    if (req.url === '/cancel') { if (cancelledIds.size >= 10000) { invalidate(); cancelledIds.clear(); } cancelledIds.add(body.requestId); pending.get(body.requestId)?.abort(); return reply(res, 200, {ok:true}); }
-    if (req.url !== '/action' || !ACTIONS.has(body.action)) return error(res, 400, 'unknown_action');
+    if (req.url === '/state') {
+      if (!runtime) return reply(res, 200, { ok:true, epoch, generation:agent.status().generation });
+      if (seen.has(body.requestId) || cancelledIds.has(body.requestId)) return error(res, 409, 'cancelled');
+      const now = Date.now();
+      for (const [id, permit] of issued) {
+        if (permit.expires >= now) break;
+        issued.delete(id);
+      }
+      const target = agent.target({ tabId: body.tabId });
+      const nonce = randomBytes(16).toString('hex');
+      issued.set(body.requestId, { nonce, target, expires: now + bodyTimeoutMs });
+      return reply(res, 200, { ok:true, epoch, ...target, nonce });
+    }
+    if (req.url === '/cancel') { if (cancelledIds.size >= 10000) { invalidate(); cancelledIds.clear(); } cancelledIds.add(body.requestId); issued.delete(body.requestId); pending.get(body.requestId)?.abort(); return reply(res, 200, {ok:true}); }
+    if (req.url !== '/action' || !(runtime ? RUNTIME_ACTIONS.includes(body.action) : ACTIONS.has(body.action))) return error(res, 400, 'unknown_action');
     if (typeof body.requestId !== 'string' || !/^[\w.-]{1,128}$/.test(body.requestId) || !body.args || Array.isArray(body.args) || typeof body.args !== 'object') return error(res, 400, 'invalid_request');
     if (body.epoch !== epoch) return error(res, 409, 'cancelled');
     if (cancelledIds.has(body.requestId)) return error(res,409,'cancelled');
+    if (runtime && !validRuntimeAction(body.action, body.args)) return error(res, 400, 'invalid_arguments');
     const allowed = body.action === 'open' ? ['url'] : body.action === 'click' ? ['ref'] : body.action === 'fill' ? ['ref','text'] : body.action === 'press' ? ['key'] : ['console','network'].includes(body.action) ? ['limit'] : [];
-    if (Object.keys(body.args).some(key => !allowed.includes(key))) return error(res,400,'invalid_request');
-    if (seen.has(body.requestId) || pending.size >= 64 || seen.size >= 10000) return error(res, 409, 'busy');
+    if (!runtime && Object.keys(body.args).some(key => !allowed.includes(key))) return error(res,400,'invalid_request');
+    if (seen.has(body.requestId) || (!runtime && (pending.size >= 64 || seen.size >= 10000))) return error(res, 409, 'busy');
+    const target = runtime ? agent.target(body.args) : { generation: agent.status().generation };
+    if (runtime) {
+      const permit = issued.get(body.requestId);
+      issued.delete(body.requestId);
+      if (!permit || permit.expires < Date.now() || !equal(body.nonce, permit.nonce)) return error(res, 409, 'cancelled');
+      if (!sameTarget(body, target) || !sameTarget(permit.target, target)) return error(res, 409, 'stale_browser_generation');
+    }
     seen.add(body.requestId);
+    if (runtime && seen.size > 10000) seen.delete(seen.values().next().value);
     const controller = new AbortController(); const captured = epoch; const token = session;
-    const generation = agent.status().generation;
+    const generation = target.generation;
     pending.set(body.requestId, controller);
     res.once('close', () => { if (!res.writableEnded) controller.abort(); });
     let timer, timedOut = false;
     const cancelled = new Promise((_, reject) => {
       controller.signal.addEventListener('abort', () => reject(Object.assign(Error(), {code:timedOut?'timeout':'cancelled'})), {once:true});
-      timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+      timer = setTimeout(() => { timedOut = true; controller.abort(); }, runtime && CONFIRMABLE.has(body.action) ? Math.max(timeoutMs, 90000) : timeoutMs);
     });
-    const task = chain.catch(() => {}).then(async () => {
+    const task = (runtime ? Promise.resolve() : chain.catch(() => {})).then(async () => {
       if (controller.signal.aborted || captured !== epoch || token !== session) throw Object.assign(Error(), {code:'cancelled'});
-      if (body.generation !== generation || generation !== agent.status().generation) throw Object.assign(Error(), {code:'stale_browser_generation'});
-      const result = await agent.execute({requestId:body.requestId, action:body.action, args:body.args}, {signal:controller.signal});
+      const current = runtime ? agent.target(body.args) : { generation: agent.status().generation };
+      if (runtime ? !sameTarget(target,current) : (body.generation !== generation || generation !== current.generation)) {
+        throw Object.assign(Error(), {code:'stale_browser_generation'});
+      }
+      const result = await agent.execute({requestId:body.requestId, action:body.action, args:body.args},
+        {signal:controller.signal, ...(runtime ? { resolvedTab: target } : {})});
       if (controller.signal.aborted || captured !== epoch || token !== session) throw Object.assign(Error(), {code:'cancelled'});
       return result;
     });
     // Retain serial ownership until the controller actually settles, even after transport cancellation.
-    chain = task.catch(() => {});
+    if (!runtime) chain = task.catch(() => {});
     try { const result = await Promise.race([task, cancelled]); if (Buffer.byteLength(JSON.stringify(result)) > 12 * 1024 * 1024) error(res,200,'payload_too_large'); else reply(res, 200, result); }
     catch (err) { error(res, 200, CODES.has(err.code) ? err.code : 'internal'); }
     finally { clearTimeout(timer); if (pending.get(body.requestId) === controller) pending.delete(body.requestId); }

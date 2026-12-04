@@ -183,17 +183,19 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
       await read(`[...document.querySelectorAll('#runtimeView button')].find(b=>b.textContent==='Browser').click()`);
       const scope = scopes[i]; await read(`window.piGuiDesktop.runtimeBrowser.open(${JSON.stringify(scope)})`);
       const record = [...host.records.values()].find(r => r.scope.workspaceId === owners[i].workspaceId), master = record.bridge.connection();
-      // Focus is now bound by the central surface asynchronously. Wait for its
-      // real native rectangle before asking CDP for viewport-dependent work.
-      await until(() => win.contentView.children.some(v => v.webContents === record.controller.getWebContents()));
       const session = await transport(master, '/session', { requestId: require('crypto').randomUUID() });
       const connection = { url: master.url, token: session.token };
       const enabled = await read(`window.piGuiDesktop.runtimeBrowser.enable(${JSON.stringify(scope)},true)`); check(enabled.enabled === true, 'Browser permission owned ' + i);
-      const invoke = async (action, args = {}) => { const state = await transport(connection, '/state', { requestId: require('crypto').randomUUID() }); return transport(connection, '/action', { requestId: require('crypto').randomUUID(), action, args, epoch: state.epoch, generation: state.generation }); };
+      const invoke = async (action, args = {}) => {
+        const requestId = require('crypto').randomUUID();
+        const {ok: ready, ...witness} = await transport(connection, '/state', { requestId, tabId: args.tabId });
+        assert.ok(ready);
+        return transport(connection, '/action', { requestId, action, args, ...witness });
+      };
       const opened = await invoke('open', { url: `http://127.0.0.1:${page.address().port}` }); check(opened.ok, 'Browser Agent localhost open ' + i);
       snapshots.push(await invoke('snapshot'));
       check(JSON.stringify(snapshots[i]).includes('OWNER_' + ['A', 'B'][i]) && !JSON.stringify(snapshots[i]).includes('OWNER_' + ['B', 'A'][i]), 'actual CDP snapshot scope ' + i);
-      const denied = await invoke('open', { url: 'https://example.com/' }); check(denied.ok === false, 'P29 remote permission remains denied ' + i);
+      const denied = await invoke('open', { url: origin }); check(denied.ok === false, 'Runtime Browser denies its internal service ' + i);
       if (i === 0) { const shot = await invoke('screenshot'); check(shot.ok && shot.image?.mimeType === 'image/png', 'actual scoped CDP screenshot' + (shot.code ? ': ' + shot.code : '')); }
     }
     // Restore A, whose toolbar is mounted, before using its close button.
@@ -202,7 +204,7 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     await until(() => read(`document.querySelectorAll('#modalCard .runtime-list .btn').length===2`));
     await read(`document.querySelector('#modalCard .runtime-list .btn').click()`);
     await read(`[...document.querySelectorAll('#modalCard .runtime-controls button')].find(b=>b.textContent==='Browser').click()`);
-    await until(() => { const r = [...host.records.values()].find(r => r.scope.workspaceId === owners[0].workspaceId); return win.contentView.children.some(v => v.webContents === r.controller.getWebContents()); });
+    await until(() => { const r = [...host.records.values()].find(r => r.scope.workspaceId === owners[0].workspaceId); return win.contentView.children.some(v => v.webContents === r.tabs.getTab()?.controller.getWebContents()); });
     await click('#browserClose'); await until(() => read(`document.querySelector('#rightPane').hidden`)); await shot('scoped-browser-closed');
     await read(`import('/runtime-sessions.js').then(m=>m.openRuntimeSessions({path:${JSON.stringify(repo)}}))`);await until(()=>read(`document.querySelectorAll('#modalCard .runtime-list .btn').length===2`));
     await api({action:'command',owner:owners[1],command:{type:'prompt',message:'B_SURVIVES_CRASH'}});
@@ -297,9 +299,9 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     const recordFor = index => [...host.records.values()].find(r => r.scope.runtimeId === cScopes[index].runtimeId);
     const nativeIds = () => win.contentView.children.map(v => v.webContents?.id).filter(Boolean);
     const nativeOwnerIs = index => {
-      const wanted = recordFor(index)?.controller.getWebContents();
+      const wanted = recordFor(index)?.tabs.getTab()?.controller.getWebContents();
       return wanted && nativeIds().includes(wanted.id)
-        && ![...host.records.values()].some(r => r !== recordFor(index) && nativeIds().includes(r.controller.getWebContents()?.id));
+        && ![...host.records.values()].some(r => r !== recordFor(index) && nativeIds().includes(r.tabs.getTab()?.controller.getWebContents()?.id));
     };
     const centerButton = label => read(`[...document.querySelectorAll('#runtimeView button')].find(b=>b.textContent===${JSON.stringify(label)}).click()`);
     for (const [index, id] of [idA, idB].entries()) {
@@ -307,14 +309,14 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
       await centerButton('Browser');
       await until(() => nativeOwnerIs(index));
       await read(`window.piGuiDesktop.runtimeBrowser.navigate(${JSON.stringify(cScopes[index])},${JSON.stringify(`http://127.0.0.1:${pages[index].address().port}`)})`);
-      await until(() => recordFor(index).controller.getWebContents().getURL().startsWith(`http://127.0.0.1:${pages[index].address().port}`));
-      const nativeContents = recordFor(index).controller.getWebContents();
+      await until(() => recordFor(index).tabs.getTab()?.controller.getWebContents().getURL().startsWith(`http://127.0.0.1:${pages[index].address().port}`));
+      const nativeContents = recordFor(index).tabs.getTab()?.controller.getWebContents();
       await until(() => nativeContents.executeJavaScript(`document.body?.textContent.includes('OWNER_${['A', 'B'][index]}')`));
       check(nativeOwnerIs(index), 'P32.4-C central Browser native view belongs to ' + ['A', 'B'][index]);
       const nativeFile = path.join(OUT4, 'c-browser-native-' + ['a', 'b'][index] + '.png');
       fs.writeFileSync(nativeFile, (await nativeContents.capturePage()).toPNG()); screenshots.push({ file: nativeFile, nativeBrowser: true, ownerLabel: ['A', 'B'][index] });
     }
-    const browserA = recordFor(0).controller.getWebContents(), browserB = recordFor(1).controller.getWebContents();
+    const browserA = recordFor(0).tabs.getTab()?.controller.getWebContents(), browserB = recordFor(1).tabs.getTab()?.controller.getWebContents();
     check(browserA !== browserB && !browserA.isDestroyed(), 'P32.4-C A Browser remains alive behind B');
     await shot('c-browser-b-native-owner', OUT4);
     await clickRow(idA); await until(() => nativeOwnerIs(0));
@@ -328,7 +330,7 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     await click('#modalCard .wt-head button');
     await until(async () => await read(`document.querySelector('#modal').hidden`) && nativeOwnerIs(0));
     check((await api()).focusedConversationId === idA, 'P32.4-C ordinary modal close retains central A focus and native Browser');
-    check(recordFor(0).controller.getWebContents() === browserA, 'P32.4-C returning to A preserves its original native Browser');
+    check(recordFor(0).tabs.getTab()?.controller.getWebContents() === browserA, 'P32.4-C returning to A preserves its original native Browser');
     await clickRow(idB); await until(() => nativeOwnerIs(1));
     await read(`document.querySelector('#runtimeView textarea').focus()`);
     const activeBeforeEvent = await read(`document.activeElement.getAttribute('aria-label')`);
@@ -344,8 +346,8 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     check(nativeOwnerIs(1) && (await api()).focusedConversationId === idB && await read(`document.querySelector('#rightPane').dataset.surface==='runtime-browser'`), 'P32.4-C A Browser event preserves B pane and native owner');
     check(await read(`document.activeElement.getAttribute('aria-label')`) === activeBeforeEvent, 'P32.4-C background Browser event does not steal keyboard focus');
     check(!(await read(`window.piGuiDesktop.runtimeBrowser.open(${JSON.stringify(scopes[0])})`)).ok, 'P32.4-C retired A Browser owner cannot remount');
-    await click('#browserClose'); await until(() => !recordFor(1).controller.getWebContents());
-    check(recordFor(0).controller.getWebContents() === browserA && !browserA.isDestroyed(), 'P32.4-C close Browser B preserves Browser A');
+    await click('#browserClose'); await until(() => !recordFor(1).tabs.getTab()?.controller.getWebContents());
+    check(recordFor(0).tabs.getTab()?.controller.getWebContents() === browserA && !browserA.isDestroyed(), 'P32.4-C close Browser B preserves Browser A');
 
     const processAction = (index, args) => api({ action: 'process', owner: cOwners[index], args });
     const processStates = [], processRecords = [], serviceUrls = [];
@@ -519,8 +521,8 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     await centerButton('Browser');
     let thirdRecord;
     await until(() => { thirdRecord = [...host.records.values()].find(r => r.scope.runtimeId === thirdOwner.runtimeId);
-      return thirdRecord?.controller.getWebContents() && win.contentView.children.some(v => v.webContents === thirdRecord.controller.getWebContents()); });
-    const thirdBrowser = thirdRecord.controller.getWebContents();
+      return thirdRecord?.tabs.getTab()?.controller.getWebContents() && win.contentView.children.some(v => v.webContents === thirdRecord.tabs.getTab()?.controller.getWebContents()); });
+    const thirdBrowser = thirdRecord.tabs.getTab()?.controller.getWebContents();
     await centerButton('开发进程');
     await until(() => read(`!!document.querySelector('.process-permission input:not([disabled])')`));
     await click('.process-permission input');
@@ -620,12 +622,12 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
     await centerButton('Browser');
     let eBrowserRecord;
     await until(() => { eBrowserRecord = [...host.records.values()].find(r => r.scope.runtimeId === recovered.runtimeId);
-      return eBrowserRecord && win.contentView.children.some(v => v.webContents === eBrowserRecord.controller.getWebContents()); });
+      return eBrowserRecord && win.contentView.children.some(v => v.webContents === eBrowserRecord.tabs.getTab()?.controller.getWebContents()); });
     const { repoId: eRepoId, ...eBrowserScope } = recovered;
     await read(`window.piGuiDesktop.runtimeBrowser.navigate(${JSON.stringify(eBrowserScope)},${JSON.stringify(`http://127.0.0.1:${pages[0].address().port}`)})`);
-    await until(() => eBrowserRecord.controller.getWebContents().executeJavaScript(`document.body?.textContent.includes('OWNER_A')`));
+    await until(() => eBrowserRecord.tabs.getTab()?.controller.getWebContents().executeJavaScript(`document.body?.textContent.includes('OWNER_A')`));
     win.webContents.setZoomFactor(1.5); await until(() => read(`Math.abs(innerWidth-960)<2`)); await sleep(250);
-    const eNativeView = win.contentView.children.find(v => v.webContents === eBrowserRecord.controller.getWebContents()), eNativeBounds = eNativeView.getBounds(), eWindowSize = win.getContentSize();
+    const eNativeView = win.contentView.children.find(v => v.webContents === eBrowserRecord.tabs.getTab()?.controller.getWebContents()), eNativeBounds = eNativeView.getBounds(), eWindowSize = win.getContentSize();
     check(eNativeBounds.width > 0 && eNativeBounds.height > 0 && eNativeBounds.x >= 0 && eNativeBounds.y >= 0 && eNativeBounds.x + eNativeBounds.width <= eWindowSize[0] && eNativeBounds.y + eNativeBounds.height <= eWindowSize[1], 'P32.4-E actual native Browser bounds stay inside the window at 150 percent zoom');
     await shot('e-browser-zoom150', OUT4);
     const eNativeFile = path.join(OUT4, 'e-browser-native-zoom150.png'); fs.writeFileSync(eNativeFile, (await eNativeView.webContents.capturePage()).toPNG()); screenshots.push({ file: eNativeFile, nativeBrowser: true, ownerLabel: 'A', bounds: eNativeBounds });
@@ -695,5 +697,5 @@ send({type:'response',id:c.id,command:c.type,success:true,data:c.type==='get_sta
   async function finish(code) { try { backend?.kill(); await host?.stop(); await legacyHost?.stop(); browser?.destroy(); for (const page of pages) { page.closeAllConnections(); page.close(); } win?.destroy(); } catch {} setTimeout(() => app.exit(code), 500); }
   /* 失败时把渲染进程 console 错误与 modal 状态一起打出来 —— 否则
    * 「Script failed to execute」这类错误只能看到 Electron 的包装信息，定位不到根因。 */
-  main().then(() => finish(0), async error => { console.error(error); console.error('renderer console errors: ' + JSON.stringify(errors)); try { console.error('state: ' + JSON.stringify(await read(`({open: !document.querySelector('#modal').hidden, listBtns: document.querySelectorAll('#modalCard .runtime-list .btn').length, out: (document.querySelector('#modalCard .runtime-output')||{}).textContent, view: document.querySelector('#workspace').dataset.workspaceView, navRows: document.querySelectorAll('#pjRuntimeList [data-conversation-id]').length, appBooted: Boolean(document.querySelector('#pjSessionsBox')),processUi:{checked:document.querySelector('.process-permission input')?.checked,disabled:document.querySelector('.process-permission input')?.disabled,message:document.querySelector('.process-message')?.textContent},surface:document.querySelector('#rightPane')?.dataset.surface})`))); console.error('attached scoped native views: ' + [...host.records.values()].filter(r => win.contentView.children.some(v => v.webContents === r.controller.getWebContents())).length); } catch (e) { console.error('state unreadable: ' + e.message); } await finish(1); });
+  main().then(() => finish(0), async error => { console.error(error); console.error('renderer console errors: ' + JSON.stringify(errors)); try { console.error('state: ' + JSON.stringify(await read(`({open: !document.querySelector('#modal').hidden, listBtns: document.querySelectorAll('#modalCard .runtime-list .btn').length, out: (document.querySelector('#modalCard .runtime-output')||{}).textContent, view: document.querySelector('#workspace').dataset.workspaceView, navRows: document.querySelectorAll('#pjRuntimeList [data-conversation-id]').length, appBooted: Boolean(document.querySelector('#pjSessionsBox')),processUi:{checked:document.querySelector('.process-permission input')?.checked,disabled:document.querySelector('.process-permission input')?.disabled,message:document.querySelector('.process-message')?.textContent},surface:document.querySelector('#rightPane')?.dataset.surface})`))); console.error('attached scoped native views: ' + [...host.records.values()].filter(r => win.contentView.children.some(v => v.webContents === r.tabs.getTab()?.controller.getWebContents())).length); } catch (e) { console.error('state unreadable: ' + e.message); } await finish(1); });
 }

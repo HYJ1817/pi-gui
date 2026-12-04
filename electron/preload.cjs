@@ -177,6 +177,21 @@ try {
         ipcRenderer.on('pi-gui:runtime-browser-agent-state', listener);
         return () => ipcRenderer.removeListener('pi-gui:runtime-browser-agent-state', listener);
       },
+      onTabs: cb => {
+        if (typeof cb !== 'function') return () => {};
+        const listener = (_event, value) => cb(value);
+        ipcRenderer.on('pi-gui:runtime-browser-tabs', listener);
+        return () => ipcRenderer.removeListener('pi-gui:runtime-browser-tabs', listener);
+      },
+      access: scope => ipcRenderer.invoke('pi-gui:runtime-browser-access', { scope }),
+      setAccess: (scope, level, enabled) => ipcRenderer.invoke('pi-gui:runtime-browser-set-access', { scope, level, enabled }),
+      profile: request => ipcRenderer.invoke('pi-gui:runtime-browser-profile', request),
+      createTab: (scope, options) => ipcRenderer.invoke('pi-gui:runtime-browser-create-tab', { scope, profileId: options?.profileId, activate: options?.activate }),
+      selectTab: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-select-tab', { scope, tabId }),
+      closeTab: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-close-tab', { scope, tabId }),
+      control: (scope, tabId, control) => ipcRenderer.invoke('pi-gui:runtime-browser-control', { scope, tabId, control }),
+      recordingFrame: (scope, tabId, index) => ipcRenderer.invoke('pi-gui:runtime-browser-recording-frame', { scope, tabId, index }),
+      capture: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-capture', { scope, tabId }),
       status: scope => ipcRenderer.invoke('pi-gui:runtime-browser-status', { scope }),
       enable: (scope, enabled) => ipcRenderer.invoke('pi-gui:runtime-browser-enable', { scope, enabled }),
       open: scope => ipcRenderer.invoke('pi-gui:runtime-browser-open', { scope }),
