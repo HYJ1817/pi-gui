@@ -22,6 +22,7 @@ import {initRightPane} from '/right-pane.js';
 import {configureSecondaryPane} from '/ui/secondary-surface.js';
 import {createRuntimeSecondary} from '/runtime-secondary.js';
 import {S} from '/state.js';
+import {createSessionSelection,createSessionFocus} from '/session-selection.js';
 const raw=window.piGuiDesktop.runtimeBrowser;
 const stats={received:0,byScope:{},frames:[],last:null,errors:[],calls:[],latency:[],decoded:[],activeDecodes:0,maxDecodes:0,subscriptions:0};
 const progress=new Map();
@@ -34,6 +35,8 @@ for(const type of ['keydown','keyup','click'])document.addEventListener(type,eve
 },true);
 const sources=new Map();
 let current=null, holdNext=false, releaseHeld=null, heldStarted=false;
+let focusRace=null;
+async function gateFocusResult(scope,result){if(focusRace&&scope.conversationId===focusRace.id&&result.code==='not_focused'){focusRace.captured=true;if(focusRace.order==='event-before-response')await new Promise(resolve=>focusRace.release=resolve);focusRace.returned=true;}return result;}
 // Observe the production decoder's real Blob/Image lifecycle. No replacement
 // decoder, frame bytes, completion or image source is supplied to the view.
 const createUrl=URL.createObjectURL.bind(URL),revokeUrl=URL.revokeObjectURL.bind(URL),NativeImage=window.Image;
@@ -64,8 +67,10 @@ S.workspaceGeneration=1;S.switching=false;S.bridgeState='ready';
 const pane=initRightPane();configureSecondaryPane(pane,{getScope:()=>current||'fixture'});
 const secondary=createRuntimeSecondary({pane});
 const api={...raw,
- subscribePreview:async(...args)=>{const result=await raw.subscribePreview(...args);stats.calls.push({name:'subscribe',ok:result.ok,at:Date.now()});if(result.ok)stats.subscriptions++;return result;},
- unsubscribePreview:async(...args)=>{const result=await raw.unsubscribePreview(...args);stats.calls.push({name:'unsubscribe',ok:result.ok,at:Date.now()});return result;},
+ status:async(...args)=>{const result=await raw.status(...args);stats.calls.push({name:'status',scope:args[0],ok:result.ok,code:result.code,at:Date.now()});return result;},
+ onFocus:callback=>raw.onFocus(frame=>{stats.calls.push({name:'focus-event',scope:frame.scope,at:Date.now()});if(focusRace&&frame.scope.conversationId===focusRace.id)focusRace.event=true;callback(frame);}),
+ subscribePreview:async(...args)=>{const result=await raw.subscribePreview(...args);stats.calls.push({name:'subscribe',scope:args[0],subscriptionId:result.subscriptionId,ok:result.ok,code:result.code,at:Date.now()});if(result.ok)stats.subscriptions++;return gateFocusResult(args[0],result);},
+ unsubscribePreview:async(...args)=>{const result=await raw.unsubscribePreview(...args);stats.calls.push({name:'unsubscribe',scope:args[0],subscriptionId:args[1],ok:result.ok,at:Date.now()});return result;},
  ackPreview:async(...args)=>raw.ackPreview(...args),
  onPreviewFrame:callback=>raw.onPreviewFrame(frame=>{
   if(frame.code){stats.errors.push({code:frame.code,at:Date.now()});callback(frame);return;}
@@ -88,7 +93,15 @@ const preview=createBrowserLivePreview({getHost:()=>document.querySelector('#con
   const result=await secondary.openBrowserPreview(target);
   window.fixtureExpand.result=result;return result;
  }});
+const syncFocus=createSessionFocus({focus:owner=>fetch('/fixture/focus',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({owner})}).then(response=>response.json()),blur:()=>Promise.resolve({ok:true})});
+const selection=createSessionSelection({lookup:id=>runtimeStore.get(id),register:()=>Promise.resolve({ok:false}),present:target=>{current=target.id;secondary.focus(target.id);preview.show(target.id);void syncFocus(runtimeStore.get(target.id).owner);}});
+// Listen even on the old implementation, so the oracle observes native events
+// independently of whether the production preview has a focus listener.
+raw.onFocus(frame=>{if(focusRace&&frame.scope.conversationId===focusRace.id)focusRace.event=true;});
 window.fixture={preview,stats,
+ armFocusRace(id,order){focusRace={id,order,captured:false,returned:false,event:false};},
+ race(){if(!focusRace)return null;const {release,...state}=focusRace;return state;},
+ releaseStatus(){focusRace?.release?.();},select(id){return selection.select(id);},
  async idleProbe(scope,tabId){
   let subscription=null,off=null,timer=null;
   return new Promise(async resolve=>{

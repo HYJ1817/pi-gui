@@ -1,6 +1,8 @@
 'use strict';
 // Opt-in, offline production preview/preload/host/Chromium integration.
-// Synthetic shell/registration replaces only Pi and application composition.
+// Default: synthetic shell/registration replaces Pi/application composition.
+// --full-renderer: unmodified renderer composition, isolated API fixtures.
+// --production-app: actual main/backend/renderer, TEMP fake Pi, native sidebar.
 // Browser actions, frame delivery, decoding and native input remain production.
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -49,10 +51,15 @@ function resourceSummary(samples) {
 }
 function identity(moduleRoot) {
   const command = args => spawnSync('git',args,{cwd:ROOT,encoding:'utf8',windowsHide:true}).stdout?.trim();
-  const source = ['electron/browser-live-stream.cjs','electron/browser-agent.cjs','electron/browser-runtime-host.cjs','electron/browser-runtime-tabs.cjs','electron/browser-view.cjs','electron/preload.cjs','public/browser-live-preview.js','public/browser-live-preview.css','public/runtime-secondary.js','public/runtime-conversation.js','public/app.js','public/index.html','extensions/pi-gui-browser/index.js'];
+  const source = ['electron/browser-live-stream.cjs','electron/browser-agent.cjs','electron/browser-access-store.cjs','electron/browser-runtime-host.cjs','electron/browser-runtime-tabs.cjs','electron/browser-view.cjs','electron/preload.cjs','public/browser-live-preview.js','public/browser-live-preview.css','public/browser-settings.js','public/session-selection.js','public/runtime-secondary.js','public/runtime-conversation.js','public/app.js','public/index.html','extensions/pi-gui-browser/index.js'];
   // build:app flattens electron/*.cjs into resources/app/*.cjs.
   const paths=Object.fromEntries(source.map(file=>[file,path.join(moduleRoot||ROOT,moduleRoot&&file.startsWith('electron/')?file.slice('electron/'.length):file)]));
-  return {head:command(['rev-parse','HEAD']),branch:command(['branch','--show-current']),status:command(['status','--short']),moduleRoot:moduleRoot||ROOT,paths,files:Object.fromEntries(Object.entries(paths).map(([file,target])=>[file,fs.existsSync(target)?shaFile(target):null])),testFiles:Object.fromEntries(['tests/browser-live-electron.cjs','tests/fixtures/browser-live-page.cjs','tests/fixtures/browser-live-shell.html'].map(file=>[file,shaFile(path.join(ROOT,file))]))};
+  const compositionPaths=process.argv.includes('--production-app') ? moduleRoot
+    ? {main:path.join(moduleRoot,'main.cjs'),backend:path.join(moduleRoot,'server.cjs')}
+    : Object.fromEntries(['electron/main.cjs','server.js','server/runtime-registry.js','server/session-runtime.js'].map(file=>[file,path.join(ROOT,file)])) : {};
+  const composition={paths:compositionPaths,files:Object.fromEntries(Object.entries(compositionPaths).map(([file,target])=>[file,shaFile(target)]))};
+  const testPaths=['tests/browser-live-electron.cjs','tests/fixtures/browser-live-page.cjs','tests/fixtures/browser-live-shell.html','tests/fixtures/browser-live-full-app.js',...(process.argv.includes('--production-app')?['tests/fixtures/browser-live-production-app.cjs','tests/fixtures/browser-live-pi.cjs']:[])];
+  return {head:command(['rev-parse','HEAD']),branch:command(['branch','--show-current']),status:command(['status','--short']),moduleRoot:moduleRoot||ROOT,paths,files:Object.fromEntries(Object.entries(paths).map(([file,target])=>[file,fs.existsSync(target)?shaFile(target):null])),composition,testFiles:Object.fromEntries(testPaths.map(file=>[file,shaFile(path.join(ROOT,file))]))};
 }
 async function driver() {
   const temp = fs.mkdtempSync(path.join(os.tmpdir(),'pi-gui-browser-p3-'));
@@ -71,7 +78,9 @@ async function driver() {
   }
   const source=identity(moduleRoot);
   assert.ok(Object.values(source.files).every(Boolean),'all tested module identity paths exist');
-  const env={...process.env,PI_GUI_P3_ROOT:temp,PI_GUI_P3_EVIDENCE:evidence,PI_GUI_P3_MODULE_ROOT:moduleRoot,PI_GUI_P3_ENTRY:__filename};
+  const env={...process.env,PI_GUI_P3_ROOT:temp,PI_GUI_P3_EVIDENCE:evidence,PI_GUI_P3_MODULE_ROOT:moduleRoot,PI_GUI_P3_ENTRY:__filename,
+    PI_GUI_P3_FOCUS_REGRESSION:process.argv.includes('--focus-regression')?'1':'0',PI_GUI_P3_FULL_APP:process.argv.includes('--full-renderer')||process.argv.includes('--full-app')?'1':'0',
+    PI_GUI_P3_PRODUCTION_APP:process.argv.includes('--production-app')?'1':'0',PI_GUI_P3_NODE:process.execPath};
   delete env.ELECTRON_RUN_AS_NODE;
   const launch=async executable=>new Promise((resolve,reject)=>{
     const log=fs.openSync(path.join(evidence,'electron-'+(executable===binary?'original':'temp')+'.log'),'w');
@@ -96,7 +105,9 @@ async function driver() {
   console.log('P3 evidence: '+evidence);
   const report=JSON.parse(fs.readFileSync(path.join(evidence,'report.json'),'utf8'));
   report.source=source;report.sourceAfter=identity(moduleRoot);report.launches=launches;
-  report.identityStable=Object.entries(source.files).every(([file,hash])=>report.sourceAfter.files[file]===hash)&&Object.entries(source.testFiles).every(([file,hash])=>report.sourceAfter.testFiles[file]===hash);
+  report.identityStable=Object.entries(source.files).every(([file,hash])=>report.sourceAfter.files[file]===hash)
+    &&Object.entries(source.testFiles).every(([file,hash])=>report.sourceAfter.testFiles[file]===hash)
+    &&Object.entries(source.composition.files).every(([file,hash])=>report.sourceAfter.composition.files[file]===hash);
   if(process.env.PI_GUI_BROWSER_P3_PRIOR_REPORT){
     const priorPath=process.env.PI_GUI_BROWSER_P3_PRIOR_REPORT,prior=JSON.parse(fs.readFileSync(priorPath,'utf8'));
     const old=path.join(evidence,'historical');fs.mkdirSync(old,{recursive:true});fs.copyFileSync(priorPath,path.join(old,'report.json'));
@@ -104,12 +115,16 @@ async function driver() {
     if(prior.video?.file&&path.basename(prior.video.file)===prior.video.file){const video=path.join(path.dirname(priorPath),prior.video.file);if(fs.existsSync(video)){fs.copyFileSync(video,path.join(old,prior.video.file));report.historical.video={...prior.video,sha256:shaFile(video)};}}
   }
   fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));
-  if(report.frames.length<8){assert.equal(outcome.code,0,'normal sandbox Electron fixture');return;}
+  assert.equal(outcome.code,0,'normal sandbox Electron fixture');
+  assert.ok(report.identityStable,'tested files remain unchanged throughout verification');
+  // Composition modes observe frame metadata without persisting JPEG files.
+  // Only the shell manifest contains the real files used for the video.
+  if(process.argv.includes('--production-app')||process.argv.includes('--full-renderer')||process.argv.includes('--full-app')||process.argv.includes('--focus-regression'))return;
+  const selected=report.frames.filter(frame=>frame.scope.conversationId==='A'&&typeof frame.file==='string').slice(0,140);
+  assert.ok(selected.length>=8,'video has real continuous frames');
   const ffmpeg=spawnSync('python',['-c','import imageio_ffmpeg; print(imageio_ffmpeg.get_ffmpeg_exe())'],{cwd:ROOT,encoding:'utf8',windowsHide:true});
   assert.equal(ffmpeg.status,0,'preinstalled offline ffmpeg');
   const list=path.join(evidence,'video-frames.txt');
-  const selected=report.frames.filter(frame=>frame.scope.conversationId==='A').slice(0,140);
-  assert.ok(selected.length>=8,'video has real continuous frames');
   fs.writeFileSync(list,selected.map((frame,index)=>"file '"+path.join(evidence,frame.file).replaceAll('\\','/')+"'\nduration "+(index+1<selected.length?Math.min(1,Math.max(.04,(selected[index+1].receivedAt-frame.receivedAt)/1000)):.1)).join('\n')+'\n');
   const video=path.join(evidence,'live-preview-continuous.webm');
   const rendered=spawnSync(ffmpeg.stdout.trim(),['-y','-f','concat','-safe','0','-i',list,'-vf','scale=960:-2','-c:v','libvpx-vp9','-b:v','0','-crf','36',video],{cwd:ROOT,encoding:'utf8',windowsHide:true});
@@ -118,10 +133,9 @@ async function driver() {
   report.video={file:path.basename(video),bytes:fs.statSync(video).size,sha256:shaFile(video),frames:selected.length};
   fs.writeFileSync(path.join(evidence,'report.json'),JSON.stringify(report,null,2));
   console.log('Real continuous WebM: '+video+' ('+report.video.bytes+' bytes)');
-  assert.equal(outcome.code,0,'normal sandbox Electron fixture');
-  assert.ok(report.identityStable,'tested files remain unchanged throughout verification');
 }
 async function electron() {
+  if(process.env.PI_GUI_P3_PRODUCTION_APP==='1')return require('./fixtures/browser-live-production-app.cjs').run();
   const { app,BrowserWindow,session,ipcMain,webContents }=require('electron');
   const moduleRoot=process.env.PI_GUI_P3_MODULE_ROOT;
   const native=name=>require(path.join(moduleRoot||path.join(ROOT,'electron'),name));
@@ -141,9 +155,40 @@ async function electron() {
     res.end(pageHtml(id));
   });
   const site=await listen(page),pub=path.join(moduleRoot||ROOT,'public');
+  let focusGate=null,focusAction=null,lateLeaseGate=null,preferencesGate=null,appItems=[],sseClients=new Set();
   const shell=http.createServer((req,res)=>{
     const pathname=new URL(req.url,'http://127.0.0.1').pathname;
+    const json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
+    if(pathname==='/fixture-full-app.js'){res.setHeader('Content-Type','text/javascript; charset=utf-8');return fs.createReadStream(path.join(__dirname,'fixtures/browser-live-full-app.js')).pipe(res);}
+    if(pathname==='/api/events'){res.writeHead(200,{'Content-Type':'text/event-stream','Cache-Control':'no-cache'});res.write(': isolated offline backend\n\n');sseClients.add(res);req.on('close',()=>sseClients.delete(res));return;}
+    if(pathname==='/api/status')return json({ok:true,hasProject:false,cwd:null,piRunning:false});
+    if(pathname==='/api/projects')return json({ok:true,active:'',items:[]});
+    if(pathname==='/api/runtime-sessions'&&req.method==='GET')return json({ok:true,backendInstance:'p3-fixture',items:appItems});
+    if(pathname==='/api/runtime-sessions'&&req.method==='POST'){
+      let text='';req.on('data',chunk=>text+=chunk);req.on('end',async()=>{
+        try{const body=JSON.parse(text);if(body.action==='focus'){
+          if(focusGate&&body.owner.conversationId===focusGate.id){focusGate.requested=true;await new Promise(resolve=>focusGate.release=resolve);}
+          const {repoId,...scope}=body.owner;return json(await focusAction(scope));
+        }
+        if(body.action==='events')return json({ok:true,owner:body.owner,cursor:0,events:[],approvals:[]});
+        if(body.action==='read')return json({ok:true,data:{messages:[]}});
+        return json({ok:false,code:'fixture_unavailable'});
+        }catch{return json({ok:false,code:'fixture_request_failed'});}
+      });return;
+    }
+    if(pathname.startsWith('/api/'))return json({ok:false,code:'fixture_unavailable'});
+    if(pathname==='/fixture/focus'&&req.method==='POST'){
+      let body='';req.on('data',chunk=>body+=chunk);req.on('end',async()=>{
+        try{const {owner}=JSON.parse(body);if(focusGate&&owner.conversationId===focusGate.id){focusGate.requested=true;await new Promise(resolve=>focusGate.release=resolve);}
+          const {repoId,...scope}=owner,result=await focusAction(scope);res.setHeader('Content-Type','application/json');res.end(JSON.stringify(result));
+        }catch{res.writeHead(500).end(JSON.stringify({ok:false,code:'fixture_focus_failed'}));}
+      });return;
+    }
     if(pathname==='/'){
+      if(new URL(req.url,'http://127.0.0.1').searchParams.has('full-app')){
+        const html=fs.readFileSync(path.join(pub,'index.html'),'utf8').replace('</body>','<script type="module" src="/fixture-full-app.js"></script></body>');
+        res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(html);
+      }
       const fixture=fs.readFileSync(path.join(__dirname,'fixtures/browser-live-shell.html'),'utf8');
       const script=fixture.match(/<script type="module">([\s\S]*?)<\/script>/)[1];
       const conversation=fixture.match(/<section id="conversation">([\s\S]*?)<\/section>/)[1];
@@ -160,11 +205,27 @@ async function electron() {
   const origin=await listen(shell);
   const preload=moduleRoot?path.join(moduleRoot,'preload.cjs'):path.join(ROOT,'electron/preload.cjs');
   const win=new BrowserWindow({show:true,width:1320,height:820,webPreferences:{sandbox:true,contextIsolation:true,nodeIntegration:false,preload}});
+  // Full application composition sees neutral, offline answers for unrelated
+  // desktop services; Runtime Browser continues through its production host.
+  ipcMain.handle('pi-gui:browser-agent-status',()=>({ok:true,available:false,enabled:false}));
+  ipcMain.handle('pi-gui:app-update-state',()=>({ok:true,phase:'idle',available:false}));
+  const nativeSend=win.webContents.send.bind(win.webContents),lastNativeFrames=new Map(),ipcEvents=[];
+  win.webContents.send=(channel,value)=>{if(channel==='pi-gui:runtime-browser-preview-frame'&&value?.data)lastNativeFrames.set(value.scope.conversationId,value);return nativeSend(channel,value);};
   win.show();win.focus();
   const profiles=createBrowserProfiles({file:path.join(temp,'profiles.json'),sessionForPartition:partition=>session.fromPartition(partition)});
   const access=createBrowserAccessStore(path.join(temp,'access.json'));access.save('global',null,true);
   const boundary=createBrowserNetworkBoundary(origin);
-  const host=createRuntimeBrowserHost({origin,getWindow:()=>win,ipcMain,extensionPath:extension,profiles,access,boundary,strictSender:true});
+  const hostIpc={handle(channel,handler){ipcMain.handle(channel,async(event,...args)=>{
+    const result=await handler(event,...args);
+    if(channel.startsWith('pi-gui:runtime-browser-'))ipcEvents.push({channel,scope:args[0]?.scope,tabId:args[0]?.tabId,subscriptionId:result?.subscriptionId||args[0]?.subscriptionId,ok:result?.ok,code:result?.code,at:Date.now()});
+    if(preferencesGate&&channel==='pi-gui:runtime-browser-preferences'){preferencesGate.captured=true;await new Promise(resolve=>preferencesGate.release=resolve);}
+    if(lateLeaseGate&&channel==='pi-gui:runtime-browser-subscribe-preview'&&args[0]?.scope?.conversationId===lateLeaseGate.id&&result?.ok&&!lateLeaseGate.captured){lateLeaseGate.captured=true;lateLeaseGate.subscriptionId=result.subscriptionId;await new Promise(resolve=>lateLeaseGate.release=resolve);}
+    if(process.env.PI_GUI_P3_FULL_APP==='1'&&focusGate&&channel==='pi-gui:runtime-browser-subscribe-preview'&&args[0]?.scope?.conversationId===focusGate.id&&result?.code==='not_focused'){
+      focusGate.captured=true;if(focusGate.order==='event-before-response')await new Promise(resolve=>focusGate.releaseReply=resolve);focusGate.returned=true;
+    }
+    return result;
+  });}};
+  const host=createRuntimeBrowserHost({origin,getWindow:()=>win,ipcMain:hostIpc,extensionPath:extension,profiles,access,boundary,strictSender:true});
   const checks=[],actions=[],samples=[],commands=new Map(),layouts=[],events=[],stopCounters=[],runtimes=[];
   const report={checks:0,passed:checks,actions,samples,layouts,events,stopCounters,frames:[],scope:'Production preview ESM/CSS, preload, Runtime host/Tab, official extension HTTP actions, real Chromium screencast/JPEG decode and runtime-secondary/right-pane expansion. TEMP synthetic shell and official extension registration; no Pi/model, installed-app or full-app claim.'};
   win.webContents.on('console-message',event=>{
@@ -177,6 +238,7 @@ async function electron() {
   const ui=method=>evaluate('window.fixture.'+method);
   const api=(name,...args)=>evaluate('window.piGuiDesktop.runtimeBrowser.'+name+'(...'+JSON.stringify(args)+')');
   const pointer=async selector=>{
+    await evaluate('document.querySelector('+JSON.stringify(selector)+')?.scrollIntoView({block:"nearest",inline:"nearest"})');
     const rect=await evaluate('document.querySelector('+JSON.stringify(selector)+').getBoundingClientRect().toJSON()');
     assert.ok(rect.width>0&&rect.height>0,'pointer target visible '+selector);
     const x=Math.round(rect.x+rect.width/2),y=Math.round(rect.y+rect.height/2);
@@ -211,6 +273,7 @@ async function electron() {
     await host.start();const env=host.environment();
     report.gpuInfo=await app.getGPUInfo('complete');report.gpuFeatureStatus=app.getGPUFeatureStatus();
     const gateway=body=>post(env.PI_GUI_RUNTIME_BROWSER_URL+'/action','X-Pi-Runtime-Browser-Token',env.PI_GUI_RUNTIME_BROWSER_TOKEN,body);
+    focusAction=scope=>gateway({action:'focus',scope});
     const mod=await import(pathToFileURL(extension).href);
     for(const id of ['A','B','C','D']) {
       const scope={backendInstance:'p3-fixture',runtimeId:'runtime-'+id,runtimeGeneration:'generation-'+id,projectId:'project',workspaceId:'workspace-'+id,workspaceEpoch:'epoch',conversationId:id,sessionId:'session-'+id};
@@ -228,7 +291,7 @@ async function electron() {
       }};runtimes.push(runtime);
     }
     await win.loadURL(origin);await until(()=>evaluate('!!window.fixture'),'production preview shell ready');
-    const items=runtimes.map(({id,scope})=>({conversationId:id,owner:{...scope,repoId:'fixture-repo'},lifecycle:'ready',activity:'running',revision:1,workspace:{projectId:scope.projectId,workspaceId:scope.workspaceId,workspaceEpoch:scope.workspaceEpoch}}));
+    const items=runtimes.map(({id,scope})=>({conversationId:id,kind:'project',title:'Offline Runtime '+id,owner:{...scope,repoId:'fixture-repo'},lifecycle:'ready',activity:'running',revision:1,workspace:{projectId:scope.projectId,workspaceId:scope.workspaceId,workspaceEpoch:scope.workspaceEpoch,cwd:path.join(temp,'workspace-'+id)}}));appItems=items;
     await ui('seed('+JSON.stringify(items)+')');
     const a=runtimes[0];await gateway({action:'focus',scope:a.scope});await ui('show("A")');
     check('ordinary running conversation has no browser card',(await ui('state()')).hidden);
@@ -272,6 +335,102 @@ async function electron() {
     await a.call('snapshot',{tabId:a.tabId});
     await until(async()=>{const state=await ui('state()');return state.received>=4&&state.image?.width>0;},'continuous decoded real webpage frames');
     const first=await ui('state()');check('preview displays exact Agent Tab',first.last.tabId===a.tabId&&first.last.scope.conversationId==='A');
+    if(process.env.PI_GUI_P3_FULL_APP==='1'){
+      report.scope='Unmodified production index/app.js/session-selection.js/runtime-conversation.js/runtime-secondary.js with isolated offline backend fixtures, production preload/Runtime host/official extension and real Chromium. No real Pi/model, installed-app or soak claim.';
+      const full=method=>evaluate('window.fullAppFixture.'+method);
+      report.fullApp={focusRaces:[],loaded:[],ipc:ipcEvents};
+      win.webContents.on('did-finish-load',()=>report.fullApp.loaded.push(win.webContents.getURL()));
+      await win.loadURL(origin+'/?full-app=1');await until(()=>evaluate('!!window.fullAppFixture'),'unmodified production app ready');
+      await until(async()=>(await full('state()')).ids.length===4,'production app recovery seeds four Runtime owners');
+      const loaded=await evaluate('performance.getEntriesByType("resource").map(entry=>new URL(entry.name).pathname)');
+      report.fullApp.resources=loaded;
+      check('full app loads production composition and selection modules',['/app.js','/session-selection.js','/runtime-conversation.js','/runtime-secondary.js','/browser-live-preview.js'].every(file=>loaded.includes(file)));
+      await full('select("A")');await Promise.all(runtimes.map(runtime=>runtime.call('snapshot',{tabId:runtime.tabId})));
+      await until(async()=>{const state=await full('state()');return state.card?.id==='A'&&state.image?.width>0;},'full app first real preview');
+      for(const [index,target] of [runtimes[1],runtimes[2],runtimes[3],a].entries()){
+        const order=index%2?'event-before-response':'response-before-event';
+        focusGate={id:target.id,order,requested:false,captured:false,returned:false};
+        const before=(await full('stats')).frames.length;
+        await full('select('+JSON.stringify(target.id)+')');
+        await until(()=>focusGate.requested&&focusGate.captured,'full app renderer before focus '+target.id);
+        check('app.js presents selected Runtime before backend focus '+target.id,(await full('state()')).card?.id===target.id);
+        if(order==='response-before-event')await until(()=>focusGate.returned,'full app not_focused invoke returned');
+        focusGate.release();await until(async()=>(await full('stats')).focus.at(-1)?.scope.conversationId===target.id,'full app real focus IPC '+target.id);
+        if(order==='event-before-response')focusGate.releaseReply();
+        await until(async()=>{const state=await full('state()'),stats=await full('stats');return state.card?.id===target.id&&state.image?.width>0&&!state.image.hidden&&stats.frames.slice(before).filter(frame=>frame.scope.conversationId===target.id&&!frame.code).length>=4;},'full app four recovered real frames '+target.id);
+        report.fullApp.focusRaces.push({target:target.id,order,notFocusedCaptured:focusGate.captured,state:await full('state()'),frames:(await full('stats')).frames.slice(before)});
+        check('full app A B C D A restores continuous preview '+target.id,true);
+      }
+      focusGate=null;
+      check('full app preview observes only active Runtime source',(await full('stats')).frames.filter(frame=>!frame.code).every(frame=>frame.bytes>100&&runtimes.some(runtime=>runtime.scope.runtimeGeneration===frame.scope.runtimeGeneration&&runtime.id===frame.scope.conversationId)));
+      // The bridge allocates a real B subscription, but its invoke receipt is
+      // held while app.js selects C. Releasing it must clean only the old lease.
+      lateLeaseGate={id:'B',captured:false};await full('select("B")');
+      await until(()=>lateLeaseGate.captured,'late real B subscribe receipt');
+      await full('select("C")');
+      await until(async()=>{const state=await full('state()');return state.card?.id==='C'&&state.image?.width>0&&!state.image.hidden;},'C real image before late B receipt');
+      const lateId=lateLeaseGate.subscriptionId;lateLeaseGate.release();lateLeaseGate=null;
+      await until(()=>ipcEvents.some(item=>item.channel.endsWith('unsubscribe-preview')&&item.subscriptionId===lateId),'late B lease explicitly released');
+      const cStart=(await full('stats')).frames.length;await until(async()=>(await full('stats')).frames.slice(cStart).filter(frame=>frame.scope.conversationId==='C'&&!frame.code).length>=4,'C continuous after stale B lease cleanup');
+      check('late subscribe receipt cannot replace current app owner',(await full('state()')).card?.id==='C');
+      // Rebind the real host and official extension, preserving the native Tab.
+      const c=runtimes[2],oldScope={...c.scope},oldFrame=lastNativeFrames.get('C'),oldContents=c.wc.id;
+      check('real Runtime generation rebind',(await gateway({action:'rebind',scope:oldScope,generation:'generation-C-next'})).ok);
+      c.scope={...oldScope,runtimeGeneration:'generation-C-next'};
+      const connection=host.records.get(scopeKey(c.scope)).bridge.connection();
+      const sessionNext=await post(connection.url+'/session','X-Pi-Browser-Token',connection.token,{requestId:'generation-C-next'});
+      check('new Runtime generation activates isolated bridge',sessionNext.ok);
+      const priorEnv={PI_GUI_BROWSER_RUNTIME:process.env.PI_GUI_BROWSER_RUNTIME,PI_GUI_BROWSER_URL:process.env.PI_GUI_BROWSER_URL,PI_GUI_BROWSER_TOKEN:process.env.PI_GUI_BROWSER_TOKEN};
+      Object.assign(process.env,{PI_GUI_BROWSER_RUNTIME:'1',PI_GUI_BROWSER_URL:connection.url,PI_GUI_BROWSER_TOKEN:sessionNext.token});
+      try{c.tools.clear();mod.default({registerTool:tool=>c.tools.set(tool.name,tool),on:()=>{}});}finally{for(const [key,value]of Object.entries(priorEnv)){if(value===undefined)delete process.env[key];else process.env[key]=value;}}
+      appItems=appItems.map(item=>item.conversationId==='C'?{...item,revision:2,owner:{...c.scope,repoId:'fixture-repo'}}:item);
+      await full('seed('+JSON.stringify({ok:true,backendInstance:'p3-fixture',items:appItems})+')');await c.call('snapshot',{tabId:c.tabId});
+      await until(async()=>{const state=await full('state()'),stats=await full('stats');return state.card?.id==='C'&&state.image?.width>0&&stats.frames.some(frame=>frame.scope.runtimeGeneration===c.scope.runtimeGeneration&&!frame.code);},'new generation real preview');
+      check('Runtime generation keeps original WebContents',c.wc.id===oldContents);
+      check('old generation loses real IPC authority',(await api('subscribePreview',oldScope,c.tabId)).code==='stale_runtime');
+      await pointer('[data-browser-preview-collapse]');const beforeOld=await full('state()');
+      nativeSend('pi-gui:runtime-browser-preview-frame',oldFrame);
+      nativeSend('pi-gui:runtime-browser-preview-frame',{scope:oldScope,tabId:c.tabId,subscriptionId:oldFrame.subscriptionId,code:'stale_browser_generation'});
+      await delay(180);const afterOld=await full('state()');
+      check('old generation frame and terminal cannot revive or replace image',afterOld.card?.id==='C'&&afterOld.card.collapsed==='true'&&afterOld.image.src===beforeOld.image.src&&afterOld.urls===beforeOld.urls);
+      await pointer('[data-browser-preview-collapse]');
+      // Genuine Agent onOpen for a nonselected target must route to that Tab,
+      // then follow only while automatic presentation remains authoritative.
+      check('enable native automatic Agent workbench',(await api('preferences',{key:'autoShowAgent',value:true})).ok);await full('select("A")');
+      await until(async()=>(await full('stats')).focus.at(-1)?.scope.conversationId==='A','A focused for target presentation');
+      const human=await api('createTab',a.scope,{profileId:a.profileId});check('create human-selected workbench Tab',human.ok);
+      const agentTab=await a.call('create_tab',{profileId:a.profileId,activate:false});check('create nonselected Agent Tab',agentTab.ok);
+      check('human Tab remains selected before Agent opening',(await api('status',a.scope)).activeTabId===human.tabId);
+      check('Agent opens explicit nonselected Tab',(await a.call('open',{tabId:agentTab.tabId,url:site+'/main?id=A'})).ok);
+      await until(async()=>(await api('status',a.scope)).activeTabId===agentTab.tabId&&(await full('state()')).activeTab==='runtime-browser-tab-'+agentTab.tabId,'full app autoShow exact Agent target');
+      check('full app automatic workbench presents exact onOpen Tab',!((await full('state()')).paneHidden));
+      const nextTab=await a.call('create_tab',{profileId:a.profileId,activate:false});await a.call('open',{tabId:nextTab.tabId,url:site+'/main?id=A'});
+      await until(async()=>(await api('status',a.scope)).activeTabId===nextTab.tabId,'automatic presentation follows next Agent target');
+      check('automatic workbench follows fresh Agent target',true);
+      await pointer('#runtime-browser-tab-'+human.tabId);
+      await until(async()=>(await api('status',a.scope)).activeTabId===human.tabId,'human explicitly selects Tab');
+      const heldTab=await a.call('create_tab',{profileId:a.profileId,activate:false});await a.call('open',{tabId:heldTab.tabId,url:site+'/main?id=A'});await delay(250);
+      check('human Tab choice suppresses later automatic target stealing',(await api('status',a.scope)).activeTabId===human.tabId);
+      fs.writeFileSync(path.join(out,'full-app-focus.png'),(await win.webContents.capturePage()).toPNG());
+      report.fullApp.final=await full('state()');report.fullApp.stats=await full('stats');report.fullAppOnly=true;return;
+    }
+    if(process.env.PI_GUI_P3_FOCUS_REGRESSION==='1'){
+      report.focusRaces=[];
+      for(const [index,order] of ['response-before-event','event-before-response'].entries()){
+        const target=runtimes[index+1];focusGate={id:target.id,requested:false};
+        await ui('armFocusRace('+JSON.stringify(target.id)+','+JSON.stringify(order)+')');
+        await ui('select('+JSON.stringify(target.id)+')');
+        await until(async()=>focusGate.requested&&(await ui('race()')).captured,'renderer intent precedes host focus '+order);
+        check('production selection presents before host focus '+order,(await ui('state()')).current===target.id);
+        if(order==='response-before-event')await until(async()=>(await ui('race()')).returned,'not_focused delivered before focus');
+        focusGate.release();await until(async()=>(await ui('race()')).event,'real host focus event '+order);
+        if(order==='event-before-response')await ui('releaseStatus()');
+        await until(async()=>{const state=await ui('state()');return state.last?.scope.conversationId===target.id&&state.image?.scope===target.id&&state.image.width>0;},'focus race recovers without new tool '+order,2500);
+        report.focusRaces.push({order,race:await ui('race()'),state:await ui('state()'),calls:(await ui('metrics()')).calls});
+        check('focus race recovers without tool or user retry '+order,true);
+      }
+      report.focusRegressionOnly=true;return;
+    }
     const dimensions=await a.wc.executeJavaScript('[innerWidth,innerHeight]');await delay(650);
     check('continuous frame updates between tool calls',(await ui('state()')).received>first.received);
     const snapshot=await a.call('snapshot',{tabId:a.tabId}),ref=name=>snapshot.elements?.find(element=>element.name===name)?.ref;
@@ -417,7 +576,7 @@ async function electron() {
     check('frame manifest spans the long soak',Math.max(...report.frames.map(frame=>frame.receivedAt))-Math.min(...report.frames.map(frame=>frame.receivedAt))>=65000);
     if(report.failedChecks?.length)throw Error('Failed acceptance checks: '+report.failedChecks.join('; '));
   } catch(error) {
-    failure=error;report.failure={message:error.message,stack:error.stack};try{report.failureState=await ui('state()');}catch{}
+    failure=error;report.failure={message:error.message,stack:error.stack};try{report.failureState=await evaluate('window.fullAppFixture?.state()||window.fixture?.state()');}catch{}
     report.nativeLayers=win.contentView.children.map(view=>({webContentsId:view.webContents?.id,bounds:view.getBounds()}));
     report.pageDiagnostics=[];
     for(const runtime of runtimes){
@@ -434,7 +593,7 @@ async function electron() {
     throw error;
   } finally {
     clearInterval(evidenceTimer);report.checks=checks.length;report.commands=Object.fromEntries(commands);
-    if(!report.frames.length){
+    if(!report.frames.length&&!report.fullApp){
       try{
         const frames=await ui('frames()');fs.mkdirSync(path.join(out,'frames'),{recursive:true});
         for(let index=0;index<frames.length;index++){
@@ -446,9 +605,9 @@ async function electron() {
       }catch{}
     }
     report.environment={electron:process.versions.electron,chrome:process.versions.chrome,node:process.versions.node,platform:process.platform,arch:process.arch,sandbox:win.webContents.getLastWebPreferences().sandbox,contextIsolation:win.webContents.getLastWebPreferences().contextIsolation,noSandboxSwitch:app.commandLine.hasSwitch('no-sandbox'),packagedHost:Boolean(moduleRoot)};
-    report.unverified=['Full application composition and existing thinking animation are outside this synthetic shell; root owns targeted full-app regressions.','Installed application, real Pi/model, native permission dialogs, persistence across restart and other platforms are not exercised.'];
+    report.unverified=[...(report.fullAppOnly?[]:['Full application composition and existing thinking animation are outside this synthetic shell; use --full-app for production app.js/session-selection integration.']),'Installed application, real Pi/model, native permission dialogs, persistence across restart and other platforms are not exercised.'];
     fs.writeFileSync(path.join(out,'report.json'),JSON.stringify(report,null,2));
-    try{await host.stop();}finally{win.destroy();shell.closeAllConnections();shell.close();page.closeAllConnections();page.close();}
+    try{await host.stop();}finally{for(const client of sseClients)client.end();win.destroy();shell.closeAllConnections();shell.close();page.closeAllConnections();page.close();}
     console.log('Browser P3 real Electron: '+checks.length+' passed, '+(failure?1:0)+' failed');
   }
 }
