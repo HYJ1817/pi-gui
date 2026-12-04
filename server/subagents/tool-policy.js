@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import browserContract from '../../extensions/pi-gui-browser/runtime-contract.cjs';
+import browserContract from '../../lib/browser-runtime-contract.cjs';
 import { materializeDir } from '../../lib/assets.js';
 
 const policies = new WeakMap();
@@ -98,7 +98,7 @@ export function bindNativeToolPolicy(policy, launch) {
   if (config.browserExtension) {
     try {
       browserKey = absolute(config.browserExtension);
-      const schema = path.join(path.dirname(config.browserExtension), 'runtime-contract.cjs');
+      const schema = path.resolve(path.dirname(config.browserExtension), '../../lib/browser-runtime-contract.cjs');
       stamps.push([config.browserExtension, file(config.browserExtension).stamp], [schema, file(schema).stamp]);
     } catch { fail('tool_policy_unavailable'); }
   }

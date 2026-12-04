@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
-import contract from './runtime-contract.cjs';
+import contract from '../../lib/browser-runtime-contract.cjs';
 
 // Only Node built-ins: schemas are ordinary JSON Schema accepted by Pi's official tool API.
 export const ACTIONS = ['open','snapshot','click','fill','press','reload','back','forward','screenshot','console','network','status'];

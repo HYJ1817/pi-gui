@@ -101,9 +101,10 @@ async function run() {
       assert.throws(()=>bound.classify(control('read',f.control)),error('tool_policy_denied'));
     });
     await check('browser authority requires the exact attested CLI source and bundled contract', () => {
-      const entry = path.join(world, 'bundled-browser', 'index.js');
-      const schema = path.join(path.dirname(entry), 'runtime-contract.cjs');
-      fs.mkdirSync(path.dirname(entry));
+      const entry = path.join(world, 'extensions', 'pi-gui-browser', 'index.js');
+      const schema = path.join(world, 'lib', 'browser-runtime-contract.cjs');
+      fs.mkdirSync(path.dirname(entry), { recursive: true });
+      fs.mkdirSync(path.dirname(schema));
       fs.writeFileSync(entry, '// browser fixture');
       fs.writeFileSync(schema, '// browser contract fixture');
       const browserPolicy = createSubagentToolPolicy(profile, entry);
