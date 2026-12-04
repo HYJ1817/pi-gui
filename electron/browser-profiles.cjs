@@ -122,6 +122,7 @@ function createBrowserProfiles({ file, sessionForPartition }) {
     } };
   }
   return { list, create, rename, selectDefault, clear: id => clear(id), remove: id => clear(id, true), acquire,
+    inUse: id => leases.has(id),
     getPartitions: () => [...profiles.values()].map(partitionFor) };
 }
 

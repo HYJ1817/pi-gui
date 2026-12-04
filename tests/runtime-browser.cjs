@@ -1,6 +1,8 @@
 'use strict';
 const assert=require('node:assert/strict'),http=require('node:http'),Module=require('node:module'),path=require('node:path'),os=require('node:os'),{pathToFileURL}=require('node:url'),{EventEmitter}=require('node:events');
 const {createRuntimeBrowserHost}=require('../electron/browser-runtime-host.cjs');
+const fs = require('node:fs');
+const {createBrowserAccessStore}=require('../electron/browser-access-store.cjs');
 let checks=0;const ok=v=>{assert.ok(v);checks++;};
 function request(url,token,body,header='X-Pi-Runtime-Browser-Token',origin){return new Promise((resolve,reject)=>{
   const req=http.request(new URL('/action',url),{method:'POST',headers:{'Content-Type':'application/json',[header]:token,...(origin?{Origin:origin}:{})}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,...JSON.parse(text)}));});req.on('error',reject);req.end(JSON.stringify(body));
@@ -62,7 +64,10 @@ function deferred() {
   const bindLegacyViewport=()=>legacy.setBounds({x:1000,y:100,width:400,height:600});
   const event={sender,senderFrame:sender.mainFrame};
   let approval;
-  host=createRuntimeBrowserHost({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},extensionPath:'PRIVATE_EXTENSION_PATH',onFocus:flag=>{focused.push(flag);legacy.setOccluded(flag);},
+  const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-browser-access-'));
+  const accessFile = path.join(fixture, 'access.json');
+  const access = createBrowserAccessStore(accessFile);
+  host=createRuntimeBrowserHost({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},extensionPath:'PRIVATE_EXTENSION_PATH',access,onFocus:flag=>{focused.push(flag);legacy.setOccluded(flag);},
     authorize: async (scope, tabId, action, details, signal) => {
       const pending = approval;
       pending.entered.resolve({ scope, tabId, action, details, signal });
@@ -222,6 +227,46 @@ function deferred() {
     await act({action:'focus',scope:B});
     await browserRequest(a.connection,'/invalidate',{requestId:'invalidate',revoke:true});ok((await status(event,{scope:A})).enabled===false);
     ok((await browserRequest(a.connection,'/state',{requestId:'old-token'},as.token)).status===403);
+    const setAccess = (scope, level, enabled) => handlers.get('pi-gui:runtime-browser-set-access')(event,{scope,level,enabled});
+    let restartCount = 0;
+    async function restart(connection) {
+      await browserRequest(connection,'/invalidate',{requestId:'exit-'+restartCount,revoke:true,disable:true});
+      return browserRequest(connection,'/session',{requestId:'restart-'+ ++restartCount});
+    }
+    const temporaryEnded = await restart(a.connection);
+    ok(!(await call(a.connection,temporaryEnded,'snapshot',{})).ok);
+    ok((await status(event,{scope:A})).access.session === null);
+    // Equivalent to the backend's ordered /invalidate and /session on Pi restart.
+    ok((await setAccess(A,'global',true)).ok);
+    let newAgent = await restart(a.connection);
+    assert.equal((await call(a.connection,newAgent,'snapshot',{})).ok, true,
+      'A valid new Agent can browse under the persisted global grant');
+    checks++;
+    ok(newAgent.token !== temporaryEnded.token);
+    ok((await browserRequest(a.connection,'/state',{requestId:'retired-permit'},temporaryEnded.token)).status === 403);
+    const pendingCreate = await actionOn(a.connection,newAgent.token,'before-revoke','create_tab',{});
+    ok((await setAccess(A,'session',false)).ok && (await setAccess(A,'session',null)).enabled);
+    ok((await browserRequest(a.connection,'/action',pendingCreate,newAgent.token)).code === 'cancelled');
+    ok((await setAccess(A,'project',false)).ok);
+    ok((await call(a.connection,newAgent,'snapshot',{})).code === 'agent_control_disabled');
+    newAgent = await restart(a.connection);
+    ok((await call(a.connection,newAgent,'snapshot',{})).code === 'agent_control_disabled');
+    ok((await setAccess(A,'session',true)).enabled);
+    ok((await call(a.connection,newAgent,'snapshot',{})).ok);
+    newAgent = await restart(a.connection);
+    ok((await call(a.connection,newAgent,'snapshot',{})).code === 'agent_control_disabled');
+    ok((await setAccess(A,'global',false)).ok);
+    ok((await setAccess(A,'project',true)).enabled);
+    newAgent = await restart(a.connection);
+    ok((await call(a.connection,newAgent,'snapshot',{})).ok);
+    ok((await setAccess(A,'session',false)).access.session === false);
+    ok((await setAccess(A,'global',false)).ok);
+    newAgent = await restart(a.connection);
+    ok((await call(a.connection,newAgent,'snapshot',{})).code === 'agent_control_disabled');
+    ok((await setAccess(A,'session',null)).enabled);
+    ok((await call(a.connection,newAgent,'snapshot',{})).ok);
+    const saved = createBrowserAccessStore(accessFile);
+    ok(saved.read(A.projectId).global === false && saved.read(A.projectId).project === true);
     ok((await status(event,{scope:B})).enabled===true);
     ok(!JSON.stringify(sent).includes(token)&&!JSON.stringify(sent).includes(a.connection.token)&&!JSON.stringify(sent).includes(as.token)&&!JSON.stringify(sent).includes('PRIVATE_EXTENSION_PATH'));
     ok(sent.every(e=>e.channel.startsWith('pi-gui:runtime-browser-')));
@@ -252,6 +297,27 @@ function deferred() {
     const {createRuntimeBrowserGateway}=await import(pathToFileURL(path.join(__dirname,'..','server','runtime-browser-launch.js')).href);
     const gateway=createRuntimeBrowserGateway({env:{PI_GUI_RUNTIME_BROWSER_URL:url,PI_GUI_RUNTIME_BROWSER_TOKEN:token}});
     const launch={packageDir:()=>path.join(os.tmpdir(),'pi-gui-browser-gateway-no-pi')};
+    const retained = { ...scope('retained'), projectId: 'project' };
+    const allocatedRetained = await gateway.allocate(launch,retained);
+    await gateway.focus(retained);
+    ok((await open(event,{scope:retained})).ok);
+    const oldTab = (await status(event,{scope:retained})).activeTabId;
+    const intermediate = { ...retained, runtimeGeneration: 'intermediate' };
+    const rotated = { ...retained, runtimeGeneration: 'replacement' };
+    await Promise.all([allocatedRetained.prepare(intermediate), allocatedRetained.prepare(rotated)]);
+    await gateway.focus(rotated);
+    ok((await status(event,{scope:retained})).code === 'stale_runtime');
+    ok((await status(event,{scope:intermediate})).code === 'stale_runtime');
+    ok((await status(event,{scope:rotated})).activeTabId === oldTab && !host.isLegacyVisible());
+    ok((await setAccess(rotated,'session',false)).access.session === false);
+    await allocatedRetained.dispose();
+    const resumed = { ...rotated, runtimeId: 'new-runtime' };
+    const allocatedResumed = await gateway.allocate(launch,resumed);
+    const newConnection = (await act({action:'allocate',scope:resumed})).connection;
+    const resumedAgent = await browserRequest(newConnection,'/session',{requestId:'after-runtime-restart'});
+    ok(resumedAgent.ok && (await status(event,{scope:resumed})).access.session === false);
+    ok((await call(newConnection,resumedAgent,'create_tab',{})).code === 'agent_control_disabled');
+    await allocatedResumed.dispose();
     const burst=Array.from({length:40},(_,i)=>scope('burst-'+i));
     const activeBeforeBurst=host.records.size;
     const allocated=await Promise.all(burst.map(item=>gateway.allocate(launch,item)));
@@ -262,5 +328,5 @@ function deferred() {
     const stopping=host.stop();ok((await status(event,{scope:b2})).code==='stale_runtime');
     ok(host.stop()===stopping);await stopping;ok(controllers[1].closed);
     ok((await status(event,{scope:b2})).code==='stale_runtime');console.log(`Runtime Browser scope HTTP/IPC isolation: ${checks}/${checks}`);
-  }finally{await host.stop();legacy.destroy();}
+  }finally{await host.stop();legacy.destroy();fs.rmSync(fixture,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

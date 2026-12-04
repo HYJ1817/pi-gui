@@ -1,5 +1,7 @@
 # Browser Runtime P1
 
+P2 的设置入口、工作台、权限恢复及共享 IPC 增量见 [浏览器 P2 设置与工作台](browser-settings-p2.md)。
+
 适用于运行在 Pi-GUI 桌面版中的普通会话。使用已有浏览器入口显示当前标签页，或先在当前会话开启「Agent 控制」，再让 Agent 通过 `gui_browser_status` 查询状态和打开网页。右栏隐藏后，后台 Runtime 和标签页继续工作。独立设置页、标签栏和浮窗 UI 属于 P2/P3。
 
 ## 生命周期与权限

@@ -54,6 +54,12 @@ try {
     throw new Error('main_frame_only');
   }
   const { contextBridge, ipcRenderer } = require('electron');
+  function subscribe(channel, callback) {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, value) => callback(value);
+    ipcRenderer.on(channel, listener);
+    return () => ipcRenderer.removeListener(channel, listener);
+  }
 
   // The fixed display snapshot is read before the first document paint. Nothing
   // from it is an authority for files, Pi, Browser or approvals.
@@ -183,9 +189,13 @@ try {
         ipcRenderer.on('pi-gui:runtime-browser-tabs', listener);
         return () => ipcRenderer.removeListener('pi-gui:runtime-browser-tabs', listener);
       },
-      access: scope => ipcRenderer.invoke('pi-gui:runtime-browser-access', { scope }),
-      setAccess: (scope, level, enabled) => ipcRenderer.invoke('pi-gui:runtime-browser-set-access', { scope, level, enabled }),
+      access: (scope, projectId) => ipcRenderer.invoke('pi-gui:runtime-browser-access', { scope, projectId }),
+      setAccess: (scope, level, enabled, projectId) => ipcRenderer.invoke('pi-gui:runtime-browser-set-access', { scope, level, enabled, projectId }),
+      preferences: patch => ipcRenderer.invoke('pi-gui:runtime-browser-preferences', patch),
       profile: request => ipcRenderer.invoke('pi-gui:runtime-browser-profile', request),
+      onProfiles: cb => subscribe('pi-gui:runtime-browser-profiles', cb),
+      onNotice: cb => subscribe('pi-gui:runtime-browser-notice', cb),
+      onFocus: cb => subscribe('pi-gui:runtime-browser-focus', cb),
       createTab: (scope, options) => ipcRenderer.invoke('pi-gui:runtime-browser-create-tab', { scope, profileId: options?.profileId, activate: options?.activate }),
       selectTab: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-select-tab', { scope, tabId }),
       closeTab: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-close-tab', { scope, tabId }),
@@ -195,8 +205,9 @@ try {
       status: scope => ipcRenderer.invoke('pi-gui:runtime-browser-status', { scope }),
       enable: (scope, enabled) => ipcRenderer.invoke('pi-gui:runtime-browser-enable', { scope, enabled }),
       open: scope => ipcRenderer.invoke('pi-gui:runtime-browser-open', { scope }),
-      navigate: (scope, url) => ipcRenderer.invoke('pi-gui:runtime-browser-navigate', { scope, url }),
-      command: (scope, command) => ipcRenderer.invoke('pi-gui:runtime-browser-command', { scope, command }),
+      navigate: (scope, url, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-navigate', { scope, url, tabId }),
+      command: (scope, command, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-command', { scope, command, tabId }),
+      openExternal: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-external', { scope, tabId }),
       bounds: (scope, rect) => ipcRenderer.invoke('pi-gui:runtime-browser-bounds', { scope, rect }),
       occluded: (scope, occluded) => ipcRenderer.invoke('pi-gui:runtime-browser-occluded', { scope, occluded }),
     },

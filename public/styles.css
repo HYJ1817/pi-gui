@@ -3782,6 +3782,16 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
+.browser-settings-card .ds-select { max-width: min(100%, 14rem); }
+.browser-settings-card .ds-settings-row-label { overflow-wrap: anywhere; }
+.browser-settings-feedback {
+  margin: var(--ui-space-2) 0;
+  font-size: var(--text-sm);
+  color: var(--ds-text-secondary);
+}
+.browser-settings-feedback.is-error { color: var(--ds-error); }
+.browser-settings-feedback:empty { display: none; }
+
 .settings-detail-card > .modal-actions {
   margin-top: 32px;
   display: flex;

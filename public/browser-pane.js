@@ -18,6 +18,7 @@ import { iconMarkup } from './ui/icons.js';
 
 import { toast } from './ui/toast.js';
 import { acceptGuiBrowserState } from './gui-browser-capabilities.js';
+import { createBrowserTabsToolbar } from './browser-tabs-toolbar.js';
 import { openSecondarySurface, closeSecondarySurface, activateSecondarySurface, borrowSecondarySurface } from './ui/secondary-surface.js';
 
 const byId = (id) => document.getElementById(id);
@@ -120,6 +121,16 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
   const host = document.createElement('div');
   host.className = 'rp-surface rp-surface-browser';
   const ui = buildToolbar(host, surfaceName === 'runtime-browser');
+  const tabs = bridge.onTabs ? createBrowserTabsToolbar(bridge, ui.viewport) : null;
+  if (tabs) {
+    host.classList.add('runtime-browser-workbench');
+    host.prepend(tabs.row);
+    tabs.row.append(ui.split, ui.close);
+    ui.agentBar.append(tabs.profile);
+    ui.address.placeholder = '输入网址';
+    ui.close.title = '隐藏浏览器';
+    ui.close.setAttribute('aria-label', ui.close.title);
+  }
   ui.split.hidden = !onRequestSplit;
   ui.split.onclick = () => onRequestSplit?.();
 
@@ -138,7 +149,8 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     // Compose with the existing pane occlusion instead of covering a native view.
     const blank = !state.url || state.url === 'about:blank';
     ui.empty.hidden = !blank;
-    const occluded = paneOccluded || blank || (instance && !instance.isVisible()) || Boolean(host.closest('[hidden]'));
+    const showError = tabs && ['crashed', 'load-failed'].includes(state.error?.kind);
+    const occluded = paneOccluded || blank || showError || (instance && !instance.isVisible()) || Boolean(host.closest('[hidden]'));
     if (!disposed && nativeOccluded !== occluded) {
       nativeOccluded = occluded;
       bridge.setOccluded(occluded);
@@ -148,14 +160,17 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     ui.agentBar.hidden = !hasAgent;
     ui.agent.hidden = !hasAgent;
     ui.agentStatus.hidden = !hasAgent;
-    ui.agent.disabled = agentRequest || (!agentState.available && !agentState.enabled);
+    ui.agent.disabled = agentRequest || (!agentState.available && !agentState.enabled) ||
+      Boolean(tabs && agentState.enabled && !tabs.activeId());
     const userControl = agentState.runtime && agentState.control === 'user';
     ui.agent.setAttribute('aria-pressed', String(agentState.enabled === true && !userControl));
     ui.agent.title = userControl && agentState.enabled ? '交还 Agent 控制'
-      : agentState.control === 'agent' ? '接管此标签页' : 'Agent 控制';
+      : agentState.control === 'agent' || tabs && agentState.enabled ? '接管此标签页'
+        : tabs ? '临时授权 Agent' : 'Agent 控制';
     ui.agent.setAttribute('aria-label', ui.agent.title);
     if (agentState.runtime) ui.agent.textContent = userControl && agentState.enabled ? '交还控制'
-      : agentState.control === 'agent' ? '接管标签页' : 'Agent 控制';
+      : agentState.control === 'agent' || tabs && agentState.enabled ? '接管标签页'
+        : tabs ? '临时授权 Agent' : 'Agent 控制';
     ui.agentStatus.textContent = agentState.enabled
       ? agentState.busy ? 'Agent 正在操作浏览器' : userControl ? '你正在控制此标签页'
         : agentState.runtime ? 'Agent 可操作浏览器' : 'Agent 控制中 · 仅 localhost'
@@ -165,6 +180,11 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     ui.reload.innerHTML = state.loading ? ICON_STOP : ICON_RELOAD;
     ui.reload.title = state.loading ? '停止' : '刷新';
     ui.reload.setAttribute('aria-label', state.loading ? '停止' : '刷新');
+    if (tabs) {
+      ui.reload.disabled = blank;
+      ui.external.disabled = blank || Boolean(state.error);
+      ui.viewport.setAttribute('aria-busy', String(state.loading));
+    }
 
     // 正在编辑时绝不覆盖用户输入 —— 否则每来一次状态更新光标就会跳
     if (!editing && document.activeElement !== ui.address) {
@@ -180,25 +200,36 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     }
   }
 
+  async function command(run) {
+    try {
+      const result = await run();
+      if (tabs && !disposed && !result?.ok) toast('无法完成浏览器操作', 'warn');
+    } catch {
+      if (!disposed) toast('无法完成浏览器操作', 'warn');
+    }
+  }
+
   function mount() {
     if (disposed) {
       disposed = false;
       (target || pane.root.querySelector('.rp-body')).appendChild(host);
 
-      ui.back.addEventListener('click', () => bridge.back());
-      ui.forward.addEventListener('click', () => bridge.forward());
+      ui.back.addEventListener('click', () => command(() => bridge.back(tabs?.activeId())));
+      ui.forward.addEventListener('click', () => command(() => bridge.forward(tabs?.activeId())));
       // 一个按钮两种语义：加载中转「停止」，否则「刷新」
-      ui.reload.addEventListener('click', () => (state.loading ? bridge.stop() : bridge.reload()));
-      ui.external.addEventListener('click', () => bridge.openExternal(ui.address.value || state.url));
+      ui.reload.addEventListener('click', () => command(() => (state.loading ? bridge.stop : bridge.reload)(tabs?.activeId())));
+      ui.external.addEventListener('click', () => command(() => bridge.openExternal(tabs ? tabs.activeId() : ui.address.value || state.url)));
       ui.close.addEventListener('click', () => onRequestClose());
       ui.agent.addEventListener('click', async () => {
         if (agentRequest) return;
         agentRequest = true;
         render();
         try {
-          if (agentState.enabled && agentState.control === 'user' && bridge.returnAgentControl) await bridge.returnAgentControl();
-          else if (agentState.control === 'agent' && bridge.takeAgentControl) await bridge.takeAgentControl();
-          else await bridge.setAgentControl(!agentState.enabled);
+          let result;
+          if (agentState.enabled && agentState.control === 'user' && bridge.returnAgentControl) result = await bridge.returnAgentControl(tabs?.activeId());
+          else if ((agentState.control === 'agent' || tabs && agentState.enabled) && bridge.takeAgentControl) result = await bridge.takeAgentControl(tabs?.activeId());
+          else result = await bridge.setAgentControl(!agentState.enabled);
+          if (result?.ok === false) throw Error();
           if (disposed) return;
           const revision = agentRevision;
           const next = await bridge.agentStatus();
@@ -228,6 +259,18 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
         state = { ...state, ...next };
         render();
       }));
+      if (tabs) {
+        unsubs.push(bridge.onTabs(next => {
+          const old = tabs.activeId();
+          tabs.update(next);
+          if (old !== tabs.activeId() && document.activeElement === ui.address) {
+            const active = next.tabs.find(tab => tab.id === next.activeTabId);
+            ui.address.value = active?.url === 'about:blank' ? '' : active?.url || '';
+          }
+          render();
+        }));
+        unsubs.push(bridge.onProfiles(data => tabs.setProfiles(data)));
+      }
       unsubs.push(bridge.onNotice((notice) => {
         if (disposed) return;
         if (notice?.message) toast(notice.message, 'warn');
@@ -249,6 +292,10 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
       }));
       // 有弹层盖上来时把原生 view 摘下去，否则它会压在弹层上面
       unsubs.push(pane.onOccluded((occluded) => { paneOccluded = occluded; render(); }));
+      if (bridge.onFocus) unsubs.push(bridge.onFocus(() => {
+        nativeOccluded = null;
+        render();
+      }));
       if (instance?.onVisibility) unsubs.push(instance.onVisibility(() => render()));
 
       render();
@@ -267,6 +314,7 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
       }
     }
     host.remove();
+    tabs?.dispose();
     nativeOccluded = null;
     paneOccluded = false;
     state = { url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null };
@@ -276,13 +324,13 @@ export function createBrowserSurface({ pane, onRequestClose, bridge = window.piG
     const text = String(input ?? '').trim();
     if (!text) return;
     let r;
-    try { r = await bridge.navigate(text); } catch { r = { ok: false, error: '导航暂不可用' }; }
+    try { r = await bridge.navigate(text, tabs?.activeId()); } catch { r = { ok: false, error: '导航暂不可用' }; }
     if (disposed) return;
     if (!r?.ok) {
       // 拒绝的理由由主进程给（不回显被拒的地址），照实说
       state = { ...state, error: { kind: 'rejected', message: r?.error || '已拒绝该地址' } };
       render();
-    }
+    } else if (tabs && r.url && (!ui.address.value || ui.address.value.trim() === text)) ui.address.value = r.url;
   }
 
   return {

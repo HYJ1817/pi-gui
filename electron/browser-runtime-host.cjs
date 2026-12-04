@@ -8,6 +8,8 @@ const { createRuntimeBrowserTabs } = require('./browser-runtime-tabs.cjs');
 
 const FIELDS = ['backendInstance','runtimeId','runtimeGeneration','projectId','workspaceId','workspaceEpoch','conversationId'];
 const OPTIONAL = ['sessionId'];
+const logicalSession = scope => JSON.stringify(FIELDS.filter(field =>
+  field !== 'runtimeGeneration' && field !== 'runtimeId').map(field => scope[field]));
 function equal(a, b) {
   return typeof a === 'string' && Buffer.byteLength(a) === Buffer.byteLength(b)
     && timingSafeEqual(Buffer.from(a), Buffer.from(b));
@@ -27,6 +29,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
   const token = randomUUID();
   const records = new Map();
   const retired = new Set();
+  const sessionDenials = new Set();
   const sessions = new Map();
   const lanes = new Map();
   let focused = null, server = null, url = '', disposed = false, stopPromise, releaseGateway;
@@ -39,6 +42,11 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       try { window.webContents.send(`pi-gui:runtime-browser-${channel}`, value); } catch {}
     }
   }
+  function profileList() {
+    const value = profiles.list();
+    return { ...value, profiles: value.profiles.map(profile => ({ ...profile, inUse: profiles.inUse?.(profile.id) === true })) };
+  }
+  const publishProfiles = () => { if (profiles) send('profiles', profileList()); };
   function allowed(event) {
     const window = getWindow();
     if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return false;
@@ -54,8 +62,31 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     const state = r.tabs.status();
     return { ...state, available: state.available && r.bridge.isSessionActive() };
   };
-  const accessState = r => ({ ...access?.read(r.scope.projectId), session: r.override ?? null, effective: r.tabs.status().enabled });
-  const effective = r => r.override ?? access?.enabled(r.scope.projectId) ?? false;
+  const sessionOverride = r => sessionDenials.has(logicalSession(r.scope)) ? false : r.override ?? null;
+  const accessState = r => ({ ...access?.read(r.scope.projectId), session: sessionOverride(r), effective: r.tabs.status().enabled });
+  const configured = r => sessionOverride(r) ?? access?.enabled(r.scope.projectId) ?? false;
+  function syncAccess(r) {
+    const enabled = r.bridge.isSessionActive() && configured(r);
+    if (!enabled && r.tabs.status().enabled) r.bridge.invalidate();
+    return r.tabs.setEnabled(enabled);
+  }
+  function publishAccess(r) {
+    send('agent-state', { scope: r.scope, state: { ...project(r), access: accessState(r) } });
+  }
+
+  function saveAccess(level, projectId, enabled) {
+    const saved = access?.save(level, projectId, enabled);
+    if (!saved?.ok) return saved || { ok: false, code: 'settings_unavailable' };
+    for (const target of records.values()) {
+      if (target.retiring || (level === 'project' && projectId !== target.scope.projectId)) continue;
+      // Persisted denies invalidate outstanding temporary grants. Keep explicit
+      // session denies, including when the project overrides the global value.
+      if (enabled === false && target.override === true) target.override = null;
+      syncAccess(target);
+      publishAccess(target);
+    }
+    return saved;
+  }
 
   function focus(scope) {
     const next = scope == null ? null : lookup(scope).key;
@@ -67,6 +98,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     records.get(previous)?.tabs.setOccluded(true);
     records.get(next)?.tabs.setOccluded(true);
     onFocus(next !== null);
+    if (next !== null) send('focus', { scope: records.get(next).scope });
     return { ok: true };
   }
 
@@ -89,8 +121,10 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     const r = { key, scope: Object.freeze({ ...scope }), override: null, isolated };
     const acquireProfile = async (id, options) => {
       if (isolated && id !== undefined && id !== 'incognito') throw Object.assign(Error(), { code: 'profile_not_allowed' });
+      const inUse = profiles?.inUse?.(id ?? profiles.list().defaultProfileId);
       const lease = profiles?.acquire(id ?? (isolated ? 'incognito' : undefined), options)
         ?? { id: 'temporary', partition: `pi-gui-runtime-${randomUUID()}`, release() {} };
+      if (!inUse && lease.id !== 'incognito') publishProfiles();
       let sessionLease = sessions.get(lease.partition);
       if (!sessionLease) {
         sessionLease = { count: 0, ready: Promise.resolve().then(() => prepareSession(lease.partition)) };
@@ -103,6 +137,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
           if (released) return;
           released = true;
           profileLease.release();
+          if (!profiles?.inUse?.(profileLease.id) && profileLease.id !== 'incognito') publishProfiles();
           if (--sessionLease.count === 0) {
             sessions.delete(profileLease.partition);
             void sessionLease.ready.then(dispose => dispose?.(), () => {});
@@ -121,11 +156,14 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     };
     r.tabs = createRuntimeBrowserTabs({ acquireProfile,
       onDrained: () => {
-        if (r.retiring && r.bridgeStopped && records.get(key) === r) records.delete(key);
+        if (r.retiring && r.bridgeStopped && records.get(r.key) === r) records.delete(r.key);
       },
       listProfiles: isolated ? () => ({defaultProfileId:'incognito',profiles:[{id:'incognito',name:'Incognito',temporary:true}]})
         : () => profiles?.list(),
-      visible: () => focused === key,
+      visible: () => focused === r.key,
+      onAgentOpen: tabId => {
+        if (!r.isolated) send('open', { scope: r.scope, tabId });
+      },
       createController: options => createController({ origin, getWindow, ipcMain, runtime: true, boundary, ...options }),
       createAgent: options => createAgent({ origin, runtime: true, boundary, ...options }),
       authorize: (...args) => authorizeRuntime(r, ...args),
@@ -134,18 +172,19 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
         if (!r.bridge) return;
         send('state', { scope: r.scope, state });
         send('tabs', { scope: r.scope, state: tabs });
-        send('agent-state', { scope: r.scope, state: project(r) });
+        publishAccess(r);
       },
     });
-    r.bridge = createBridge({ agent: r.tabs, runtime: true, onAvailability: () => {
-      send('agent-state', { scope: r.scope, state: project(r) });
+    r.bridge = createBridge({ agent: r.tabs, runtime: true, onAvailability: (_active, { starting, replacing, revoking } = {}) => {
+      if ((replacing || revoking) && r.override === true) r.override = null;
+      if (starting && !disposed && !r.retiring) syncAccess(r);
+      publishAccess(r);
     } });
     try {
       await r.bridge.start();
       r.releaseEndpoint = boundary?.reserve(r.bridge.connection().url);
       if (disposed) throw Error('browser_unavailable');
       records.set(key, r);
-      r.tabs.setEnabled(effective(r));
       return connection(r);
     } catch {
       await r.bridge.stop().catch(() => {});
@@ -156,6 +195,28 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     }
   }
   const connection = r => ({ ok: true, connection: r.bridge.connection(), extensionPath });
+
+  async function rebind(scope, generation) {
+    const record = lookup(scope);
+    const next = Object.freeze({ ...record.scope, runtimeGeneration: generation });
+    const key = scopeKey(next);
+    if (key === record.key) return { ok: true };
+    if (records.has(key) || retired.has(key)) throw Error('stale_runtime');
+    await record.bridge.endSession();
+    retired.add(record.key);
+    records.delete(record.key);
+    if (focused === record.key) {
+      foreground.abort();
+      foreground = new AbortController();
+      focused = key;
+      record.tabs.setOccluded(true);
+    }
+    record.key = key;
+    record.scope = next;
+    records.set(key, record);
+    if (focused === key) send('focus', { scope: next });
+    return { ok: true };
+  }
 
   async function disposeScope(scope) {
     const key = scopeKey(scope);
@@ -206,13 +267,17 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       body = JSON.parse(Buffer.concat(chunks));
     } catch { return reply(res, 400, { ok:false, code:'invalid_request' }); }
     if (!body || typeof body !== 'object' || Array.isArray(body)
-      || Object.keys(body).some(k => !['action','scope','requestId','isolated'].includes(k))
-      || !['allocate','focus','dispose'].includes(body.action)) return reply(res, 400, { ok:false, code:'invalid_request' });
+      || Object.keys(body).some(k => !['action','scope','requestId','isolated','generation'].includes(k))
+      || !['allocate','focus','dispose','rebind'].includes(body.action)) return reply(res, 400, { ok:false, code:'invalid_request' });
     try {
       if (disposed) throw Error('browser_unavailable');
       if (body.action === 'focus') return reply(res, 200, focus(body.scope));
-      const result = await inLane(scopeKey(body.scope), () => body.action === 'allocate'
-        ? allocate(body.scope, body.isolated === true) : disposeScope(body.scope));
+      scopeKey(body.scope);
+      const result = await inLane(logicalSession(body.scope), () => {
+        if (body.action === 'allocate') return allocate(body.scope, body.isolated === true);
+        if (body.action === 'rebind') return rebind(body.scope, body.generation);
+        return disposeScope(body.scope);
+      });
       return reply(res, 200, result);
     } catch (err) {
       return reply(res, 409, { ok: false, code: ['invalid_scope','stale_runtime','browser_cleanup_failed'].includes(err.message) ? err.message : 'browser_unavailable' });
@@ -230,20 +295,16 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       if (body.enabled !== true && body.enabled !== false && (action === 'enable' || body.enabled !== null)) return { ok: false, code: 'invalid_request' };
       if (level === 'session') {
         if (body.enabled && !project(r).available) return { ok:false, code:'cdp_unavailable' };
-        r.override = body.enabled;
-        tabs.setEnabled(effective(r));
+        const identity = logicalSession(r.scope);
+        if (body.enabled === false) sessionDenials.add(identity);
+        else sessionDenials.delete(identity);
+        r.override = body.enabled === true ? true : null;
+        syncAccess(r);
+        publishAccess(r);
         if (action === 'enable' && body.enabled === true && current?.control === 'user') tabs.setControl(current.id, 'idle');
       } else {
-        const saved = access?.save(level, r.scope.projectId, body.enabled);
-        if (!saved?.ok) return saved || { ok: false, code: 'settings_unavailable' };
-        // Persisted denies revoke any existing per-session grants in the affected
-        // scope. A future temporary grant is a new user-controlled decision.
-        for (const target of records.values()) {
-          if (target.retiring) continue;
-          if (level !== 'global' && r.scope.projectId !== target.scope.projectId) continue;
-          if (body.enabled === false) target.override = null;
-          target.tabs.setEnabled(effective(target));
-        }
+        const saved = saveAccess(level, r.scope.projectId, body.enabled);
+        if (!saved.ok) return saved;
       }
       return { ok: true, ...project(r), access: accessState(r) };
     }
@@ -268,22 +329,33 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     if (action === 'select-tab') return tabs.select(body.tabId);
     if (action === 'close-tab') return tabs.close(body.tabId);
     if (action === 'open') return current ? current.controller.open() : tabs.create();
-    if (action === 'navigate') return current ? current.controller.navigate(body.url) : { ok: false, code: 'tab_not_found' };
+    if (action === 'navigate') return current ? tabs.navigate(current, body.url) : { ok: false, code: 'tab_not_found' };
+    if (action === 'external') return current?.controller.openCurrentExternal() ?? { ok: false, code: 'tab_not_found' };
     if (action === 'command') {
       if (body.command === 'close') return current ? tabs.close(current.id) : { ok: true };
       if (!['back','forward','reload','stop'].includes(body.command)) return { ok: false, code: 'invalid_request' };
+      const state = current && tabs.tabState(current);
+      if (body.command === 'reload' && state?.error && state.url) return tabs.navigate(current, state.url);
       return current ? current.controller.command(body.command) : { ok: false, code: 'tab_not_found' };
     }
     if (action === 'bounds') tabs.setBounds(body.rect);
     if (action === 'occluded') tabs.setOccluded(body.occluded === true);
     return { ok: true };
   }
-  const focusedOnly = new Set(['open','navigate','command','bounds','occluded','create-tab','select-tab','close-tab','control']);
-  for (const action of ['status','enable','open','navigate','command','bounds','occluded','access','set-access','create-tab','select-tab','close-tab','control','capture','recording-frame']) {
+  const focusedOnly = new Set(['open','navigate','command','external','bounds','occluded','create-tab','select-tab','close-tab','control']);
+  for (const action of ['status','enable','open','navigate','command','external','bounds','occluded','access','set-access','create-tab','select-tab','close-tab','control','capture','recording-frame']) {
     ipcMain.handle(`pi-gui:runtime-browser-${action}`, async (event, body) => {
       if (!allowed(event)) return { ok: false, code: 'desktop_required' };
       if (disposed) return { ok: false, code: 'stale_runtime' };
       try {
+        if (body?.scope == null && (action === 'access' || action === 'set-access')) {
+          const { projectId, level, enabled } = body || {};
+          if (action === 'set-access') {
+            const saved = saveAccess(level, projectId, enabled);
+            if (!saved.ok) return saved;
+          }
+          return { ok: true, ...access?.read(projectId), session: null, effective: null };
+        }
         const r = lookup(body?.scope);
         if (focusedOnly.has(action) && r.key !== focused) return { ok: false, code: 'not_focused' };
         return await browserAction(action, r, body);
@@ -293,14 +365,24 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       }
     });
   }
+  ipcMain.handle('pi-gui:runtime-browser-preferences', (event, patch) => {
+    if (!allowed(event) || disposed) return { ok: false, code: 'desktop_required' };
+    if (!access?.read().available) return { ok: false, code: 'settings_unavailable' };
+    if (patch) {
+      const result = access.savePreference(patch.key, patch.value);
+      if (!result.ok) return result;
+    }
+    return { ok: true, ...access.preferences() };
+  });
   const profileActions = new Set(['list','create','rename','selectDefault','clear','remove']);
   ipcMain.handle('pi-gui:runtime-browser-profile', async (event, body) => {
     if (!allowed(event) || disposed) return { ok: false, code: 'desktop_required' };
     if (!profiles || !profileActions.has(body?.action)) return { ok: false, code: 'invalid_request' };
     try {
       const { action, id, name, temporary } = body;
-      const value = action === 'list' ? profiles.list() : action === 'create' ? profiles.create(name, { temporary })
+      const value = action === 'list' ? profileList() : action === 'create' ? profiles.create(name, { temporary })
         : action === 'rename' ? profiles.rename(id, name) : await profiles[action](id);
+      if (action !== 'list') publishProfiles();
       return { ok: true, value };
     } catch (err) { return { ok: false, code: err.code || 'profile_unavailable' }; }
   });

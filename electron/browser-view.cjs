@@ -129,12 +129,38 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
   let parked = false;
   let sessionReady = false;
   let pendingDownload = null;
+  let faviconRequest = null;
   let state = { open: false, url: '', title: '', loading: false, canGoBack: false, canGoForward: false, error: null };
 
   const win = () => {
     const w = getWindow();
     return w && !w.isDestroyed() ? w : null;
   };
+
+  async function refreshFavicon(wc, url) {
+    if (typeof url !== 'string' || !allowed(url)) return;
+    faviconRequest?.abort();
+    const request = faviconRequest = new AbortController();
+    const signal = AbortSignal.any([request.signal, AbortSignal.timeout(5000)]);
+    const chunks = [];
+    let bytes = 0;
+    try {
+      // The shell's sandboxed renderer decodes bounded raster bytes. The remote
+      // URL stays in the browser partition with its private-port filter.
+      const response = await wc.session.fetch(url, { signal, credentials: 'omit', redirect: 'error' });
+      if (!response.ok || !response.body) return;
+      const mime = response.headers.get('content-type')?.split(';')[0].toLowerCase();
+      if (!['image/png', 'image/x-icon', 'image/vnd.microsoft.icon', 'image/webp', 'image/jpeg', 'image/gif'].includes(mime)) return;
+      for await (const chunk of response.body) {
+        bytes += chunk.length;
+        if (bytes > 32 * 1024) return;
+        chunks.push(chunk);
+      }
+      if (signal.aborted || view?.webContents !== wc) return;
+      state = { ...state, favicon: `data:${mime};base64,${Buffer.concat(chunks).toString('base64')}` };
+      emit();
+    } catch { /* The app's globe icon remains available. */ }
+  }
 
   /** 独立 session 的安全配置。**只装一次**。
    *
@@ -381,8 +407,13 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       emit();
     });
     wc.on('did-start-navigation', (_e, _url, isInPlace, isMainFrame) => {
+      if (runtime && isMainFrame && !isInPlace) {
+        faviconRequest?.abort();
+        state = { ...state, favicon: null };
+      }
       if (runtime || (isMainFrame && !isInPlace)) notify('document');
     });
+    if (runtime) wc.on('page-favicon-updated', (_e, urls) => { void refreshFavicon(wc, urls?.[0]); });
     wc.on('did-stop-loading', () => {
       /* loading 必须在这里**显式**归位。
        *
@@ -433,6 +464,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       open: true,
       url: '',
       title: '',
+      favicon: null,
       loading: false,
       canGoBack: false,
       canGoForward: false,
@@ -471,6 +503,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
   }
 
   function resetView() {
+    faviconRequest?.abort();
     pendingDownload?.abort();
     notify('closed');
     agentControlled = false;
@@ -484,6 +517,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       open: false,
       url: '',
       title: '',
+      favicon: null,
       loading: false,
       canGoBack: false,
       canGoForward: false,
@@ -566,7 +600,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
        * 写在这里是安全的：上面 normalize + isAllowedBrowserUrl 两道都过了，
        * 被拒的地址根本走不到这行 —— 所以不会把「拒绝掉的 URL」当成已导航地址。
        * 标题同时清掉：新页面还没来，留着上一页的标题是错的。 */
-      state = { ...state, url: norm.url, title: '', error: null, loading: true };
+      state = { ...state, url: norm.url, title: '', favicon: null, error: null, loading: true };
       emit();
       view.webContents.loadURL(norm.url).catch(() => {
         /* 失败由 did-fail-load 统一报告，这里吞掉 Promise 拒绝 */
@@ -576,6 +610,15 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       safeLog('electron.browser_view_failed', { operation: 'navigate', reason: 'navigation_exception' });
       return { ok: false, error: '导航失败：' + (err && err.message ? err.message : String(err)) };
     }
+  }
+
+  async function openCurrentExternal() {
+    const target = view?.webContents.getURL();
+    if (!allowed(target)) return { ok: false, code: 'invalid_address' };
+    try {
+      await openExternal(target);
+      return { ok: true };
+    } catch { return { ok: false, code: 'open_external_failed' }; }
   }
 
   function command(name, { agent = false } = {}) {
@@ -683,6 +726,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
     },
     setBounds,
     command,
+    openCurrentExternal,
     /* 下面两个就是 IPC 处理器调的那两个函数，在这里一并交出去，供
      * tests/browser-session-check.cjs 在**主进程里**直接驱动。
      *

@@ -1,0 +1,289 @@
+import { fetchProjects } from './api.js';
+import { browserProfileName } from './browser-tabs-toolbar.js';
+import { openActionMenu, closeActionMenu } from './ui/action-menu.js';
+import { createIcon } from './ui/icons.js';
+import { confirmModal, openModal } from './ui/modal.js';
+import { createSettingsCard, createSettingsRow, createSettingsToggle } from './ui/primitives.js';
+
+const accessOptions = [['inherit', '继承'], ['on', '开启'], ['off', '关闭']];
+const readAccess = value => value === null ? 'inherit' : value ? 'on' : 'off';
+const errors = {
+  profile_in_use: '请先关闭使用此 Profile 的所有标签页。',
+  profile_busy: '此 Profile 正在清理，请稍后重试。',
+  invalid_profile: '请输入有效的 Profile 名称。',
+  cdp_unavailable: '会话尚未连接，暂时无法授权。',
+  stale_runtime: '会话已变化，请重新打开浏览器设置。',
+};
+
+function text(tag, copy = '', className = '') {
+  const node = document.createElement(tag);
+  node.textContent = copy;
+  node.className = className;
+  return node;
+}
+
+function button(label, action, className = 'btn') {
+  const node = text('button', label, className);
+  node.type = 'button';
+  node.onclick = action;
+  return node;
+}
+
+function select(label, options, change, field) {
+  const node = document.createElement('select');
+  node.className = 'ds-select';
+  node.id = field;
+  node.setAttribute('aria-label', label);
+  node.replaceChildren(...options.map(([value, copy]) => new Option(copy, value)));
+  node.disabled = true;
+  node.onchange = () => change(node.value);
+  return node;
+}
+
+export function openBrowserSettings({ present, project: initialProject, session, api = window.piGuiDesktop?.runtimeBrowser, getProjects = fetchProjects }) {
+  let active = true;
+  const off = [];
+  return present(card => {
+    card.append(text('h3', '浏览器'));
+    if (!api) {
+      card.append(text('p', '浏览器设置仅在桌面版可用。', 'settings-description'));
+      return;
+    }
+    let profileData, preferences, access, sessionAccess, connected = false, projectId = initialProject || '';
+    let saving = false, accessRevision = 0, profileRevision = 0;
+    const feedback = text('p', '', 'browser-settings-feedback');
+    feedback.setAttribute('role', 'status');
+    const sessionDetail = text('span', session ? '正在读取…' : '打开会话后可授权');
+    const global = createSettingsToggle({ ariaLabel: '全局默认 Agent 浏览权限', disabled: true,
+      onChange: value => { void setAccess('global', value); } });
+    const projectPicker = select('项目', [], value => {
+      projectId = value;
+      access = null;
+      paintAccess();
+      void loadAccess();
+    }, 'browserSettingsProject');
+    const project = select('项目权限覆盖', accessOptions, changeOverride('project'), 'browserSettingsProjectAccess');
+    const temporary = select('当前会话临时授权', accessOptions, changeOverride('session'), 'browserSettingsSessionAccess');
+    const linkTarget = select('会话网页链接', [['system', '系统浏览器'], ['workbench', '浏览器工作台']],
+      value => { void savePreference('linkTarget', value); }, 'browserSettingsLinkTarget');
+    const reveal = createSettingsToggle({ ariaLabel: 'Agent 打开网页时自动展示', disabled: true,
+      onChange: value => { void savePreference('autoShowAgent', value); } });
+    const profileRows = document.createElement('div');
+    const profileStatus = text('p', '正在读取…', 'browser-settings-feedback');
+    profileStatus.setAttribute('role', 'status');
+    const create = button('新建 Profile', () => editProfile());
+    create.id = 'browserSettingsCreateProfile';
+    create.disabled = true;
+    const row = (label, control, detail) => createSettingsRow({ label, control, detail, flat: true });
+    card.append(
+      createSettingsCard({ title: 'Agent 浏览权限', children: [
+        row('全局默认', global),
+        row('项目', projectPicker),
+        row('项目覆盖', project),
+        row('当前会话临时授权', temporary, sessionDetail),
+      ] }),
+      createSettingsCard({ title: 'Profile', action: create, children: [profileRows, profileStatus] }),
+      createSettingsCard({ title: '浏览行为', children: [row('会话网页链接', linkTarget), row('Agent 打开网页时自动展示', reveal)] }),
+      feedback,
+    );
+
+    async function call(method, ...args) {
+      try { return await api[method](...args); }
+      catch { return { ok: false }; }
+    }
+    function show(message, failed = false) {
+      feedback.textContent = message;
+      feedback.classList.toggle('is-error', failed);
+    }
+    function paintAccess() {
+      global.setChecked(access?.global === true);
+      global.setDisabled(saving || access?.available !== true);
+      projectPicker.disabled = saving || projectPicker.options.length === 0;
+      project.disabled = saving || !projectId || access?.available !== true;
+      if (access) project.value = readAccess(access.project);
+      temporary.disabled = saving || !sessionAccess;
+      temporary.options[1].disabled = !connected;
+      if (sessionAccess) temporary.value = readAccess(sessionAccess.session);
+      sessionDetail.textContent = sessionAccess?.effective ? '当前已开启'
+        : sessionAccess ? connected ? '当前已关闭' : 'Agent 尚未连接'
+          : session ? '会话当前不可用' : '打开会话后可授权';
+    }
+    async function loadAccess() {
+      const revision = ++accessRevision;
+      const result = await call('access', null, projectId);
+      if (!active || revision !== accessRevision) return;
+      access = result?.ok ? result : null;
+      if (!access?.available) show('无法读取浏览权限。', true);
+      paintAccess();
+    }
+    function changeOverride(level) {
+      return value => { void setAccess(level, value === 'inherit' ? null : value === 'on'); };
+    }
+    async function setAccess(level, value) {
+      if (saving) return;
+      const control = document.activeElement;
+      saving = true;
+      show('');
+      paintAccess();
+      paintPreferences();
+      const result = await call('setAccess', level === 'session' ? session : null, level, value, projectId);
+      if (!active) return;
+      if (result?.ok) {
+        if (level === 'session') sessionAccess = result.access;
+        else access = result;
+      } else show(errors[result?.code] || '无法保存浏览权限。', true);
+      saving = false;
+      paintAccess();
+      paintPreferences();
+      if (document.activeElement === document.body) control?.focus();
+    }
+    function paintPreferences() {
+      linkTarget.disabled = saving || !preferences;
+      if (preferences) linkTarget.value = preferences.linkTarget;
+      reveal.setChecked(preferences?.autoShowAgent === true);
+      reveal.setDisabled(saving || !preferences);
+    }
+    async function savePreference(key, value) {
+      if (saving) return;
+      const control = document.activeElement;
+      saving = true;
+      show('');
+      paintPreferences();
+      paintAccess();
+      const result = await call('preferences', { key, value });
+      if (!active) return;
+      if (result?.ok) preferences = result;
+      else show('无法保存浏览偏好。', true);
+      saving = false;
+      paintPreferences();
+      paintAccess();
+      if (document.activeElement === document.body) control?.focus();
+    }
+
+    function paintProfiles(data) {
+      // Lease changes are reported independently of page loading or title updates.
+      if (JSON.stringify(data) === JSON.stringify(profileData)) return;
+      profileData = data;
+      create.disabled = !data?.available;
+      const anchor = document.activeElement?.closest('[data-profile-action]') ||
+        profileRows.querySelector('[data-profile-action][aria-expanded="true"]');
+      if (anchor?.getAttribute('aria-expanded') === 'true') closeActionMenu({ restoreFocus: false });
+      const rows = (data?.profiles || []).filter(item => item.id !== 'incognito').map(item => {
+        const name = browserProfileName(item);
+        const selected = data.defaultProfileId === item.id;
+        const menu = button('', () => openActionMenu(menu, [
+          { label: '设为默认', disabled: selected || item.temporary, onClick: () => profileAction({ action: 'selectDefault', id: item.id }) },
+          { label: '重命名…', disabled: item.id === 'default', onClick: () => editProfile(item) },
+          { label: '清除浏览数据…', disabled: item.inUse, onClick: () => removeData(item, false) },
+          { label: '删除…', danger: true, disabled: item.id === 'default' || item.inUse, onClick: () => removeData(item, true) },
+        ]), 'icon-btn');
+        menu.disabled = !data.available;
+        menu.dataset.profileAction = item.id;
+        menu.setAttribute('aria-label', `${name} 的操作`);
+        menu.setAttribute('aria-haspopup', 'menu');
+        menu.title = 'Profile 操作';
+        menu.append(createIcon('more'));
+        const detail = [selected && '默认 Profile', item.temporary && '临时', item.inUse && '使用中'].filter(Boolean).join(' · ');
+        return row(name, menu, detail);
+      });
+      profileRows.replaceChildren(...rows);
+      if (anchor) {
+        const next = [...profileRows.querySelectorAll('[data-profile-action]')].find(node => node.dataset.profileAction === anchor.dataset.profileAction);
+        (next || create).focus({ preventScroll: true });
+      }
+      profileStatus.textContent = data?.available ? '' : '无法读取 Profile。';
+    }
+    async function profileAction(request, failure = '无法保存 Profile。') {
+      const result = await call('profile', request);
+      if (active && !result?.ok) show(errors[result?.code] || failure, true);
+      return result?.ok === true;
+    }
+    function editProfile(item) {
+      openModal((modal, close) => {
+        const title = item ? '重命名 Profile' : '新建 Profile';
+        const form = document.createElement('form');
+        const name = document.createElement('input');
+        name.className = 'ds-input';
+        name.setAttribute('aria-label', 'Profile 名称');
+        name.placeholder = 'Profile 名称';
+        name.required = true;
+        name.maxLength = 80;
+        name.value = item ? browserProfileName(item) : '';
+        const temporaryType = createSettingsToggle({ ariaLabel: '临时 Profile' });
+        const status = text('p', '', 'browser-settings-feedback is-error');
+        status.setAttribute('role', 'status');
+        const actions = text('div', '', 'modal-actions');
+        const save = text('button', '保存', 'btn primary');
+        save.type = 'submit';
+        actions.append(button('取消', close), save);
+        form.append(name);
+        if (!item) form.append(row('临时 Profile', temporaryType));
+        form.append(status, actions);
+        modal.append(text('h3', title), form);
+        form.onsubmit = async event => {
+          event.preventDefault();
+          if (!active || save.disabled) return;
+          if (!name.value.trim()) { status.textContent = '请输入 Profile 名称。'; name.focus(); return; }
+          save.disabled = true;
+          const result = await call('profile', item ? { action: 'rename', id: item.id, name: name.value }
+            : { action: 'create', name: name.value, temporary: temporaryType.isChecked() });
+          if (!active || !form.isConnected) return;
+          if (result?.ok) close();
+          else { status.textContent = errors[result?.code] || '无法保存 Profile。'; save.disabled = false; }
+        };
+        name.focus();
+      });
+    }
+    async function removeData(item, remove) {
+      const name = browserProfileName(item);
+      const title = remove ? '删除 Profile？' : '清除浏览数据？';
+      const ok = await confirmModal({ title, danger: true, okText: remove ? '删除' : '清除',
+        message: `将清除「${name}」的登录状态和网站数据。` });
+      if (!active || !ok) return;
+      const result = await profileAction({ action: remove ? 'remove' : 'clear', id: item.id }, '无法清除浏览数据。');
+      if (active && result) show(remove ? 'Profile 已删除。' : '浏览数据已清除。');
+    }
+
+    void getProjects().then(result => {
+      if (!active) return;
+      const options = (result?.items || []).filter(entry => entry.worktreeProjectId).map(entry =>
+        new Option(entry.name || entry.path, entry.worktreeProjectId));
+      projectPicker.replaceChildren(...options);
+      if (!options.some(option => option.value === projectId)) {
+        projectId = options[0]?.value || projectId;
+        void loadAccess();
+      }
+      projectPicker.value = projectId;
+      paintAccess();
+    }).catch(() => {});
+    if (session) {
+      let updated = false;
+      const adopt = state => {
+        connected = state.available === true;
+        sessionAccess = state.access;
+        paintAccess();
+      };
+      off.push(api.onAgentState(frame => {
+        if (!active || !Object.keys(session).every(key => key === 'sessionId' || session[key] === frame.scope[key])) return;
+        updated = true;
+        adopt(frame.state);
+      }));
+      void call('status', session).then(result => { if (active && !updated && result?.ok) adopt(result); });
+    }
+    off.push(api.onProfiles(data => { if (active) { profileRevision++; paintProfiles(data); } }));
+    const revision = profileRevision;
+    void call('profile', { action: 'list' }).then(result => {
+      if (active && revision === profileRevision) paintProfiles(result?.ok ? result.value : null);
+    });
+    void call('preferences').then(result => {
+      if (!active) return;
+      if (result?.ok) preferences = result;
+      else show('无法读取浏览偏好。', true);
+      paintPreferences();
+    });
+    void loadAccess();
+  }, () => {
+    active = false;
+    off.forEach(unsubscribe => unsubscribe());
+  }, { className: 'browser-settings-card' });
+}

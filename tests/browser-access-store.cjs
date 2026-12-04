@@ -18,9 +18,16 @@ try {
   assert.ok(store.save('project','private-project',null).ok);
   assert.equal(store.enabled('private-project'),true);
   assert.equal(store.save('project','private-project','on').code,'invalid_request');
+  assert.deepEqual(store.preferences(), {linkTarget:'system', autoShowAgent:false});
+  assert.ok(store.savePreference('linkTarget','workbench').ok);
+  assert.ok(store.savePreference('autoShowAgent',true).ok);
+  assert.equal(store.savePreference('linkTarget','unknown').code,'invalid_request');
+  store = createBrowserAccessStore(file);
+  assert.deepEqual(store.preferences(), {linkTarget:'workbench', autoShowAgent:true});
+  assert.equal(store.enabled('private-project'),true);
   fs.writeFileSync(file,'corrupt');
   store=createBrowserAccessStore(file);
   assert.equal(store.enabled('project'),false);
   assert.equal(store.save('global',null,true).code,'settings_unavailable');
-  console.log('Runtime browser access persistence: 11/11');
+  console.log('Runtime browser access persistence: 17/17');
 } finally { fs.rmSync(directory,{recursive:true,force:true}); }
