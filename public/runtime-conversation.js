@@ -1,5 +1,6 @@
 import { iconMarkup } from './ui/icons.js';
 import { createSubagentTasks } from './subagent-tasks.js';
+import { createBrowserLivePreview } from './browser-live-preview.js';
 /* 普通会话的唯一呈现入口；显式 channel 可复用为受限子聊天。
  *
  * ---------- 它是什么 ----------
@@ -284,7 +285,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onModelSettings = null }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onModelSettings = null, onBrowserExpand = null }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -463,6 +464,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   root.append(output);
   const subagentTasks = channel ? null : createSubagentTasks({ getHost: () => output,
     ...(subagentOpener ? { openHistory: subagentOpener } : {}) });
+  const browserPreview = createBrowserLivePreview({ getHost: () => output, onExpand: onBrowserExpand });
   const captureOutput = () => captureReadingPosition(output, output,
     output.clientHeight > 0 ? {} : { isPinned: false });
   const restoreOutput = bookmark => {
@@ -2541,6 +2543,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!host || !alive) return;
     const r = store.get(id), view = current(), child = channelState();
     if (channel && !channelCurrent()) {
+      browserPreview.leave();
       setState(child.statusText || '子聊天身份已失效，请重新打开', false);
       input.disabled = send.disabled = stop.disabled = historyBtn.disabled = true;
       return; // Never project a replacement native identity into an old tab.
@@ -2561,7 +2564,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const reading = !entered && !wasNearBottom && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
-    if (!id) { subagentTasks?.setParent(null); return; }
+    if (!id) { subagentTasks?.setParent(null); browserPreview.leave(); return; }
     title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
@@ -2697,6 +2700,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
 
     if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
+    browserPreview.show(id, { visible: active, history: Boolean(view.history) });
 
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
     const curLocKey = runtimeDraftKey(curLoc);
@@ -2869,6 +2873,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /** 离开中央视图时记下滚动位置。 */
     leave() {
       active = false;
+      browserPreview.leave();
       modelPicker.close();
       composing = false;
       focusEpoch++;
@@ -2883,6 +2888,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       flushCurrentDraft(id);
       draftCoordinator.dispose();
       subagentTasks?.dispose();
+      browserPreview.dispose();
       scrollButton.dispose();
       if (typeof window !== 'undefined' && unloadHandler) {
         window.removeEventListener('beforeunload', unloadHandler);

@@ -98,6 +98,31 @@ const { JSDOM } = require('jsdom');
   focus('D'); c.openBrowserSplit(); await tick();
   ok('dormant session explicitly opens scoped split empty state without old Browser', pane.surface() === 'browser-changes-split' && !document.querySelector('#browserViewport') && document.querySelector('.workbench-pane-browser').textContent.includes('恢复'));
   leave(); ok('runtime leave retires split and all subscriptions', !document.querySelector('.workbench-split') && states.size === 0);
+  // A preview routes to an existing owned tab, never to a fresh Browser page.
+  const previewStatus = id => ({ ok: true, opened: true, activeTabId: 'tab-' + id,
+    tabs: [{ id: 'tab-' + id }, { id: 'other-' + id }], browserState: { url: 'http://localhost/' + id } });
+  desktop.status = async scope => previewStatus(scope.conversationId);
+  desktop.selectTab = async (scope, tabId) => { events.push(['select-tab', scope.conversationId, tabId]); return { ok: true }; };
+  desktop.control = async (scope, tabId, control) => { events.push(['control', scope.conversationId, tabId, control]); return { ok: true }; };
+  focus('A'); await tick();
+  const previewOpens = events.filter(e => e[0] === 'open').length;
+  ok('preview expands exact existing tab', (await c.openBrowserPreview({ scope: browserScope('A'), tabId: 'tab-A' })).ok);
+  await tick();
+  ok('preview expansion neither creates nor replaces the page', events.filter(e => e[0] === 'open').length === previewOpens && document.querySelector('#browserAddress').value === 'http://localhost/A');
+  ok('preview rejects another runtime generation', !(await c.openBrowserPreview({ scope: { ...browserScope('A'), runtimeGeneration: 'stale' }, tabId: 'tab-A' })).ok);
+  ok('preview rejects an explicitly mismatched native session', !(await c.openBrowserPreview({ scope: { ...browserScope('A'), sessionId: 'other-session' }, tabId: 'tab-A' })).ok);
+  ok('preview rejects unknown tab without opening it', !(await c.openBrowserPreview({ scope: browserScope('A'), tabId: 'missing' })).ok);
+  ok('preview selects requested tab before scoped takeover', (await c.openBrowserPreview({ scope: browserScope('A'), tabId: 'other-A', takeControl: true })).ok
+    && events.some(e => e[0] === 'select-tab' && e[1] === 'A' && e[2] === 'other-A')
+    && events.some(e => e[0] === 'control' && e[1] === 'A' && e[2] === 'other-A' && e[3] === 'user'));
+  let resolvePreview;
+  desktop.status = () => new Promise(resolve => { resolvePreview = resolve; });
+  const latePreview = c.openBrowserPreview({ scope: browserScope('A'), tabId: 'tab-A', takeControl: true });
+  await tick(); focus('B');
+  const lateEvents = events.length;
+  resolvePreview(previewStatus('A'));
+  ok('late preview expansion cannot select or take over B', !(await latePreview).ok && events.length === lateEvents);
+  desktop.status = async scope => previewStatus(scope.conversationId);
   c.dispose(); for (const tab of surfaces.secondaryTabs()) surfaces.closeSecondarySurface(tab.id); pane.close(); dom.window.close();
   console.log(`Runtime secondary: ${checks}/${checks}`);
 })().catch(error => { console.error(error); process.exitCode = 1; });

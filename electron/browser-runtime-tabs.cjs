@@ -15,6 +15,9 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
   let geometry = null;
   let occluded = true;
   let selection = new AbortController();
+  let preview = null;
+  let previewRevision = 0;
+  let snapshotRevision = 0;
 
   const maybeTab = id => tabs.get(id ?? active);
   const error = code => ({ ok: false, code });
@@ -25,11 +28,13 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
   };
   const snapshot = () => ({
     activeTabId: active,
+    revision: snapshotRevision,
+    preview: preview ? { ...preview } : null,
     tabs: [...tabs.values()].map(tab => {
       const { id, lease, controller, agent, control, activity } = tab;
       return {
-      id, profileId: lease.id, control, activity:activity?.name || null, ...tabState(tab), busy: agent.status().busy === true,
-      documentGeneration: controller.getDocumentGeneration?.() ?? 0,
+        id, profileId: lease.id, control, activity:activity?.name || null, ...tabState(tab), busy: agent.status().busy === true,
+        documentGeneration: controller.getDocumentGeneration?.() ?? 0,
       };
     }),
   });
@@ -43,7 +48,27 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
       activeTabId: active, control: tab?.control ?? 'idle', runtime: true,
       ...(canRead(tab) && {urlOrigin: current.urlOrigin, dialog: current.dialog, attached: current.attached}) };
   }
-  const emit = () => onState(viewState(), snapshot());
+  const emit = () => { snapshotRevision++; onState(viewState(), snapshot()); };
+  async function activityFor(tab, operation, args, run) {
+    const activity = { tabId: tab?.id ?? null, activityId: randomUUID(), operation,
+      ...(operation === 'act' && { name: String(args?.operation?.name || '').slice(0, 64) }),
+      state: 'running', revision: ++previewRevision };
+    preview = activity;
+    if (tab) tab.activity = { name: operation, activityId: activity.activityId };
+    emit();
+    let result;
+    try {
+      result = await run();
+      return result;
+    } finally {
+      if (tab?.activity?.activityId === activity.activityId) tab.activity = null;
+      // Concurrent operations may finish out of order. Only the latest intent
+      // owns the projection; an earlier result cannot replace its target/state.
+      if (preview === activity) preview = { ...activity, tabId: result?.tabId ?? activity.tabId,
+        state: result?.ok ? 'completed' : result?.code === 'cancelled' ? 'cancelled' : 'failed', revision: ++previewRevision };
+      emit();
+    }
+  }
   function fence(tab) {
     tab.lifetime.abort();
     tab.lifetime = new AbortController();
@@ -290,7 +315,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     if (action === 'close_tab' && closing.has(requested)) return close(requested);
     let tab = resolvedTab ? tabs.get(resolvedTab.tabId) : maybeTab(tabId);
     if (action === 'create_tab') {
-      return create({ profileId, activate, signal, agent: true });
+      return activityFor(null, action, args, () => create({ profileId, activate, signal, agent: true }));
     }
     if (action === 'open' && !tab && !tabId && !resolvedTab?.tabId) {
       const result = await create({ profileId, activate, signal, agent: true });
@@ -300,8 +325,8 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     if (!tab) return error('tab_not_found');
     if (tab.control === 'user') return error('user_control');
     if (profileId && profileId !== tab.lease.id) return error('profile_mismatch');
-    if (action === 'switch_tab') return select(tab.id);
-    if (action === 'close_tab') return close(tab.id);
+    if (action === 'switch_tab') return activityFor(tab, action, args, () => select(tab.id));
+    if (action === 'close_tab') return activityFor(tab, action, args, () => close(tab.id));
     if ((action === 'open' || action === 'navigate') && (tab.needsRecovery || tab.controller.getState().error?.kind === 'crashed')) {
       const recovered = await recover(tab);
       if (!recovered.ok) return recovered;
@@ -310,9 +335,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     const witness = tab.controller.getDocumentGeneration?.();
     setControl(tab.id, 'agent');
     const tabSignal = signal ? AbortSignal.any([signal, tab.lifetime.signal]) : tab.lifetime.signal;
-    const activity = { name: action };
-    tab.activity = activity;
-    try {
+    return activityFor(tab, action, args, async () => {
       const result = await tab.agent.execute({ ...request, action: action === 'navigate' ? 'open' : action, args },
         { signal: tabSignal, documentGeneration: witness });
       if (tabSignal.aborted || !canRead(tab) || tabs.get(tab.id) !== tab) return error('cancelled');
@@ -321,10 +344,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
         onAgentOpen(tab.id);
       }
       return { ...result, tabId: tab.id };
-    } finally {
-      if (tab.activity === activity) tab.activity = null;
-      emit();
-    }
+    });
   }
 
   return {

@@ -34,6 +34,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
   const lanes = new Map();
   let focused = null, server = null, url = '', disposed = false, stopPromise, releaseGateway;
   let foreground = new AbortController();
+  let preview = null;
 
   const warn = (operation, code) => { try { logEvent?.('runtime.browser_failed', { operation, code }); } catch {} };
   function send(channel, value) {
@@ -47,10 +48,10 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     return { ...value, profiles: value.profiles.map(profile => ({ ...profile, inUse: profiles.inUse?.(profile.id) === true })) };
   }
   const publishProfiles = () => { if (profiles) send('profiles', profileList()); };
-  function allowed(event) {
+  function allowed(event, requireOrigin = false) {
     const window = getWindow();
     if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return false;
-    if (!strictSender) return true;
+    if (!strictSender && !requireOrigin) return true;
     try { return new URL(event.senderFrame.url).origin === origin; } catch { return false; }
   }
   function lookup(scope) {
@@ -88,10 +89,63 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     return saved;
   }
 
+  function releasePreview(code) {
+    const lease = preview;
+    if (!lease) return;
+    preview = null;
+    lease.cleanup?.();
+    if (lease.id) lease.tab.agent.unsubscribePreview(lease.id, code);
+    lease.abort.abort();
+  }
+
+  async function subscribePreview(event, r, tab) {
+    if (!tab || !tab.controller.getWebContents?.()) return { ok:false, code:'tab_not_found' };
+    if (!r.tabs.status().enabled) return { ok:false, code:'agent_control_disabled' };
+    releasePreview('preview_replaced');
+    const lease = { record:r, tab, abort:new AbortController(), id:null };
+    preview = lease;
+    const current = () => preview === lease && !disposed && !r.retiring && records.get(r.key) === r
+      && focused === r.key && r.tabs.status().enabled && r.tabs.getTab(tab.id) === tab && allowed(event, true);
+    const invalidated = () => { if (preview === lease) releasePreview('desktop_required'); };
+    const navigating = (_event, _url, _inPlace, mainFrame) => { if (mainFrame) invalidated(); };
+    event.sender.on?.('destroyed', invalidated);
+    event.sender.on?.('render-process-gone', invalidated);
+    event.sender.on?.('did-start-navigation', navigating);
+    lease.cleanup = () => {
+      event.sender.removeListener?.('destroyed', invalidated);
+      event.sender.removeListener?.('render-process-gone', invalidated);
+      event.sender.removeListener?.('did-start-navigation', navigating);
+    };
+    try {
+      const result = await tab.agent.subscribePreview({ scope:r.scope, tabId:tab.id, signal:lease.abort.signal, current,
+        send(payload) {
+          if (!payload.code && !current()) return;
+          // A terminal code may refer to the old focus, but must never reach a
+          // replaced shell frame. Image bytes only reach the current lease.
+          try {
+            if (allowed(event, true)) event.sender.send('pi-gui:runtime-browser-preview-frame', payload);
+          } finally {
+            if (payload.code && preview === lease) releasePreview();
+          }
+        },
+      });
+      if (!result.ok || !current()) {
+        if (preview === lease) releasePreview();
+        return { ok:false, code:result.ok ? 'stale_preview' : result.code };
+      }
+      lease.id = result.subscriptionId;
+      return { ...result, scope:r.scope };
+    } catch {
+      if (preview === lease) releasePreview();
+      return { ok:false, code:'preview_unavailable' };
+    }
+  }
+
   function focus(scope) {
     const next = scope == null ? null : lookup(scope).key;
     if (next === focused) return { ok: true };
     const previous = focused;
+    releasePreview('not_focused');
     foreground.abort();
     foreground = new AbortController();
     focused = next;
@@ -170,6 +224,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       onState: (state, tabs, notice) => {
         if (notice) return send('notice', { scope: r.scope, state: notice });
         if (!r.bridge) return;
+        if (preview?.record === r && (!r.tabs.status().enabled || r.tabs.getTab(preview.tab.id) !== preview.tab)) releasePreview('stale_preview');
         send('state', { scope: r.scope, state });
         send('tabs', { scope: r.scope, state: tabs });
         publishAccess(r);
@@ -202,6 +257,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     const key = scopeKey(next);
     if (key === record.key) return { ok: true };
     if (records.has(key) || retired.has(key)) throw Error('stale_runtime');
+    if (preview?.record === record) releasePreview('stale_runtime');
     await record.bridge.endSession();
     retired.add(record.key);
     records.delete(record.key);
@@ -342,6 +398,24 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     if (action === 'occluded') tabs.setOccluded(body.occluded === true);
     return { ok: true };
   }
+  for (const action of ['subscribe-preview','unsubscribe-preview','ack-preview']) {
+    ipcMain.handle(`pi-gui:runtime-browser-${action}`, async (event, body) => {
+      if (!allowed(event, true)) return { ok:false, code:'desktop_required' };
+      if (disposed) return { ok:false, code:'stale_runtime' };
+      try {
+        const r = lookup(body?.scope);
+        if (focused !== r.key) return { ok:false, code:'not_focused' };
+        if (action === 'subscribe-preview') {
+          if (typeof body.tabId !== 'string' || !body.tabId.length) return { ok:false, code:'invalid_request' };
+          return await subscribePreview(event, r, r.tabs.getTab(body.tabId));
+        }
+        if (!preview || preview.record !== r || typeof body.subscriptionId !== 'string' || body.subscriptionId !== preview.id) return { ok:false, code:'stale_preview' };
+        if (action === 'ack-preview') return preview.tab.agent.ackPreview(preview.id, body.sequence);
+        releasePreview();
+        return { ok:true };
+      } catch { return { ok:false, code:'stale_runtime' }; }
+    });
+  }
   const focusedOnly = new Set(['open','navigate','command','external','bounds','occluded','create-tab','select-tab','close-tab','control']);
   for (const action of ['status','enable','open','navigate','command','external','bounds','occluded','access','set-access','create-tab','select-tab','close-tab','control','capture','recording-frame']) {
     ipcMain.handle(`pi-gui:runtime-browser-${action}`, async (event, body) => {
@@ -403,6 +477,7 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     stop() {
       if (stopPromise) return stopPromise;
       disposed = true;
+      releasePreview('stale_runtime');
       foreground.abort();
       stopPromise = (async () => {
         await Promise.all(lanes.values());

@@ -6,6 +6,7 @@ const {allowedAgentUrl,safeUrl,validateRequest,KEYS} = require('./browser-agent-
 const { isRuntimeBrowserUrl } = require('./browser-policy.cjs');
 const { createRuntimeBrowserActions } = require('./browser-agent-actions.cjs');
 const { validRuntimeAction } = require('./browser-tool-contract.cjs');
+const { createBrowserLiveStream } = require('./browser-live-stream.cjs');
 let nextRuntimeRef = 0;
 const MAX_IMAGE = 4 * 1024 * 1024;
 const ACTIVE_ELEMENT = `(() => {
@@ -38,6 +39,7 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
   const frameTargets = new Map();
 
   let clip = null;
+  let liveStream = null, configuredWc = null;
   let lastClip = null;
   let pageDialog = null;
   let dialogSource = null;
@@ -63,7 +65,9 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
   function clearDocument(){document++;refs.clear();}
   function detach(){
     frameTargets.clear();
-
+    liveStream?.dispose();
+    liveStream = null;
+    configuredWc = null;
     clip = null;
     pageDialog = null;
     dialogSource = null;
@@ -110,17 +114,7 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
       return;
     }
     if (runtime && method === 'Page.screencastFrame') {
-      const wc = attachedWc;
-      if (wc) void wc.debugger.sendCommand('Page.screencastFrameAck', { sessionId: p.sessionId }).catch(() => {});
-      const timestamp = Date.now();
-      if (clip && timestamp - clip.last >= 250 && typeof p.data === 'string' && p.data.length < 262144) {
-        clip.frames.push({ offsetMs: timestamp - clip.started, data: p.data });
-        if (clip.frames.length > 120) {
-          clip.frames.shift();
-          clip.truncated = true;
-        }
-        clip.last = timestamp;
-      }
+      if (!sessionId) liveStream?.frame(p);
       return;
     }
     if(method==='Runtime.executionContextCreated'){
@@ -132,7 +126,10 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
     if(method==='Page.frameNavigated'){
       const f=p.frame||{};
       if (runtime) {
-        if (!f.parentId && !sessionId) mainFrameId = f.id;
+        if (!f.parentId && !sessionId) {
+          mainFrameId = f.id;
+          liveStream?.clearPreview('stale_browser_generation');
+        }
 
         clearDocument();
       } else if(!f.parentId){mainFrameId=f.id;remoteFrames.clear();clearDocument();}
@@ -168,25 +165,75 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
     while(networkRecords.size && Buffer.byteLength(JSON.stringify(Array.from(networkRecords.values())))>65536)networkRecords.delete(networkRecords.keys().next().value);
   }
   const unsubscribe=browser.subscribeLifecycle(({type})=>{
-    if(type==='document')clearDocument();
+    if(type==='document'){clearDocument();liveStream?.clearPreview('stale_browser_generation');}
     if(type==='manual'){if (runtime) setEnabled(false); else invalidate();}
     if(type==='created'){clearDocument();lastClip=null;consoleRecords=[];networkRecords.clear();executionContexts.clear();remoteFrames.clear();mainFrameId=null;unavailable=false;}
-    if(type==='closed'||type==='unavailable'){lastClip=null;enabled=false;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();detach();unavailable=type==='unavailable';}
+    if(type==='closed'||type==='unavailable'||type==='destroyed'){lastClip=null;enabled=false;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();detach();unavailable=type==='unavailable';}
     emit();
   });
   function invalidate(){
     epoch++;clearDocument();consoleRecords=[];networkRecords.clear();
     if (runtime && attachedWc && clip) {
       clip = null;
-      void attachedWc.debugger.sendCommand('Page.stopScreencast').catch(() => {});
+      void liveStream?.stopRecording().catch(() => {});
     }
     emit();
   }
   function setEnabled(value){
     const next=value===true && !disposed;
     if(enabled===next && !unavailable)return status();
-    enabled=next;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();executionContexts.clear();remoteFrames.clear();unavailable=false;
-    if(!enabled){detach();browser.setAgentControlled?.(false);}emit();return status();
+    enabled=next;epoch++;clearDocument();consoleRecords=[];networkRecords.clear();
+    if (!liveStream?.hasPreview()) { executionContexts.clear();remoteFrames.clear(); }
+    unavailable=false;
+    if(!enabled){
+      clip = null;
+      void liveStream?.stopRecording().catch(() => {});
+      if (!liveStream?.hasPreview()) detach();
+      else {
+        configuredWc = null;
+        void attachedWc?.debugger.sendCommand('Page.setInterceptFileChooserDialog', {enabled:false}).catch(() => {});
+      }
+      browser.setAgentControlled?.(false);
+    }emit();return status();
+  }
+  function attachConnection(wc) {
+    if (attachedWc === wc && wc.debugger.isAttached()) return;
+    if (attachedWc) detach();
+    wc.debugger.attach('1.3');
+    attachedWc = wc;
+    wc.debugger.on('message', message);
+    wc.debugger.on('detach', lost);
+    liveStream = createBrowserLiveStream({
+      command: async (method, params) => {
+        if (wc !== attachedWc || wc.isDestroyed?.()) throw fault('browser_unavailable');
+        // An idle Tab has not run the Agent's domain setup yet. Chromium needs
+        // Page events enabled to deliver its initial screencast frame; this
+        // passive setup neither intercepts input nor grants Agent control.
+        if (method === 'Page.startScreencast') {
+          await wc.debugger.sendCommand('Page.enable');
+          if (wc !== attachedWc || wc.isDestroyed?.()) throw fault('browser_unavailable');
+        }
+        return wc.debugger.sendCommand(method, params);
+      },
+      recordingFrame(data, timestamp) {
+        if (!clip || timestamp - clip.last < 250 || data.length >= 262144) return;
+        clip.frames.push({ offsetMs:timestamp - clip.started, data });
+        if (clip.frames.length > 120) { clip.frames.shift(); clip.truncated = true; }
+        clip.last = timestamp;
+      },
+    });
+  }
+  async function subscribePreview(options) {
+    const wc = browser.getWebContents();
+    const generation = browser.getGeneration(), documentGeneration = browser.getDocumentGeneration?.();
+    const current = () => !disposed && !unavailable && !options.signal?.aborted
+      && generation === browser.getGeneration() && documentGeneration === browser.getDocumentGeneration?.()
+      && wc === browser.getWebContents() && !wc?.isDestroyed?.() && options.current?.() !== false;
+    if (!runtime || !wc || !current()) return { ok:false, code:'browser_unavailable' };
+    try {
+      attachConnection(wc);
+      return await liveStream.subscribe({ ...options, current });
+    } catch { return { ok:false, code:'preview_unavailable' }; }
   }
   function getUrl(){try{return browser.getWebContents()?.getURL()||browser.getState().url;}catch{return '';}}
   async function perform(request,signal,captured) {
@@ -225,8 +272,8 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
     async function ensureAttached({beforeNavigation=false}={}){
       wc=browser.getWebContents();if(!wc||wc.isDestroyed?.())throw fault('browser_unavailable');
       if(unavailable)throw fault('browser_unavailable');
-      if(attachedWc===wc && wc.debugger.isAttached())return;
-      try {if(browser.ready)await bounded(browser.ready());check(!beforeNavigation);wc.debugger.attach('1.3');attachedWc=wc;wc.debugger.on('message',message);wc.debugger.on('detach',lost);
+      if(configuredWc===wc && attachedWc===wc && wc.debugger.isAttached())return;
+      try {if(browser.ready)await bounded(browser.ready());check(!beforeNavigation);attachConnection(wc);
         // Only fixed domain setup may run on the old/blank document when open is
         // about to navigate. Attach first so initial console/network isn't lost.
         for(const domain of ['Runtime','Log','Network','Page','Accessibility']){
@@ -237,6 +284,7 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
           await bounded(wc.debugger.sendCommand('Target.setAutoAttach', {autoAttach:true, flatten:true, waitForDebuggerOnStart:false}));
           check(!beforeNavigation);
         }
+        configuredWc = wc;
       }catch(e){detach();if(e.code)throw e;throw fault('cdp_attach_failed');}
       emit();
     }
@@ -431,12 +479,12 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
         if (state === 'start') {
           if (clip) throw fault('recording_active');
           clip = { id: 'capture-' + Date.now(), frames: [], last: 0, started: Date.now(), truncated: false };
-          try { await cdp('Page.startScreencast', {format:'jpeg',quality:65,maxWidth:960,maxHeight:640,everyNthFrame:2}); }
+          try { await bounded(liveStream.startRecording()); check(); }
           catch (err) { clip = null; throw err; }
           return {ok:true, recording:true, id:clip.id};
         }
         if (!clip) throw fault('recording_not_active');
-        await cdp('Page.stopScreencast');
+        await bounded(liveStream.stopRecording()); check();
         const saved = clip;
         clip = null;
         lastClip = saved;
@@ -562,7 +610,9 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
     queue=work.then(()=>{});return work;
   }
   function dispose(){disposed=true;enabled=false;invalidate();detach();unsubscribe();}
-  emit();return {execute,setEnabled,status,invalidate,dispose,
+  emit();return {execute,setEnabled,status,invalidate,dispose,subscribePreview,
+    unsubscribePreview: (id, code) => liveStream?.unsubscribe(id, code) ?? {ok:false, code:'stale_preview'},
+    ackPreview: (id, sequence) => liveStream?.ack(id, sequence) ?? {ok:false, code:'stale_preview'},
     recordingFrame(index) {
       const frame = lastClip?.frames[index];
       return frame ? { id:lastClip.id, count:lastClip.frames.length, ...frame } : null;

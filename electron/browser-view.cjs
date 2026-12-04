@@ -402,6 +402,12 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
       if (!runtime && agentControlled && !allowedAgentUrl(details.url, origin)) details.preventDefault();
     });
 
+    if (runtime) {
+      // A parked document can retain native painting throttling despite the
+      // preference above. Reapply once its renderer exists, before slow
+      // subresources can delay load completion. Geometry stays with the host.
+      wc.on('dom-ready', () => wc.setBackgroundThrottling(false));
+    }
     wc.on('did-start-loading', () => {
       state = { ...state, loading: true, error: null };
       emit();

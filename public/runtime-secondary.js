@@ -157,6 +157,32 @@ export function createRuntimeSecondary({ pane }) {
     if (split) placeBrowser(true);
     return browserPanel;
   }
+  async function openBrowserPreview({ scope, tabId, takeControl = false } = {}) {
+    const captured = owner ? { ...owner } : null, api = desktop(), token = serial;
+    const valid = () => token === serial && captured && current(captured);
+    if (!valid() || !api || typeof tabId !== 'string'
+      || scope?.sessionId != null && scope.sessionId !== captured.sessionId
+      || !same(scopeOf(captured), { ...scope, sessionId: captured.sessionId })) return { ok: false, code: 'stale_runtime' };
+    try {
+      const status = await api.status(scopeOf(captured));
+      if (!valid()) return { ok: false, code: 'stale_runtime' };
+      if (!status?.ok || !status.tabs?.some(tab => tab.id === tabId)) return { ok: false, code: 'tab_not_found' };
+      if (status.activeTabId !== tabId) {
+        const selected = await api.selectTab(scopeOf(captured), tabId);
+        if (!valid()) return { ok: false, code: 'stale_runtime' };
+        if (!selected?.ok) return selected || { ok: false, code: 'tab_not_found' };
+      }
+      if (takeControl) {
+        const controlled = await api.control(scopeOf(captured), tabId, 'user');
+        if (!valid()) return { ok: false, code: 'stale_runtime' };
+        if (!controlled?.ok) return controlled || { ok: false, code: 'browser_unavailable' };
+      }
+      // Present the existing Runtime page. The workbench remains the sole owner
+      // of native geometry, toolbar, and subsequent human input.
+      openBrowser(false);
+      return { ok: true, tabId };
+    } catch { return { ok: false, code: valid() ? 'browser_unavailable' : 'stale_runtime' }; }
+  }
   function openProcesses() {
     const captured = owner ? { ...owner } : null;
     if (!captured) return openSecondarySurface('process', host => showMessage(host, '会话已关闭；恢复会话后可以使用开发进程。'), { label: '开发进程' });
@@ -213,7 +239,7 @@ export function createRuntimeSecondary({ pane }) {
       id = next; owner = store.get(id)?.owner ? { ...store.get(id).owner } : null;
       syncBrowserScope();
     },
-    openBrowser: () => openBrowser(true, false), openBrowserSplit: () => { openBrowser(true, true); }, openProcesses,
+    openBrowser: () => openBrowser(true, false), openBrowserSplit: () => { openBrowser(true, true); }, openBrowserPreview, openProcesses,
     leave() {
       id = null; owner = null; serial++;
     },
