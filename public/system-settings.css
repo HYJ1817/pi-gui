@@ -1,31 +1,84 @@
 /* Composition only; settings rows, switches and actions use shared primitives. */
 .settings-detail > .settings-detail-card.system-settings-card {
-  max-width: 760px;
+  max-width: var(--settings-detail-content-max, 880px);
 }
 
 .system-heading {
-  margin-bottom: var(--ui-space-5);
+  margin-bottom: var(--ui-space-4);
 }
 
 .system-heading h2 {
-  margin: 0 0 var(--ui-space-2);
+  margin: 0;
   color: var(--ds-text-primary);
   font-size: var(--text-xl);
   font-weight: var(--font-weight-semibold);
   line-height: var(--leading-heading);
 }
 
-.system-heading p {
-  margin: 0;
-  color: var(--ds-text-secondary);
-  font-size: var(--text-base);
-  line-height: var(--leading-body);
-}
-
 .system-path-detail {
   display: grid;
   gap: var(--ui-space-1);
   overflow-wrap: anywhere;
+}
+
+.system-settings-row {
+  min-width: 0;
+}
+
+.system-settings-row .ds-settings-row-desc {
+  overflow-wrap: anywhere;
+}
+
+.system-settings-row .ds-settings-row-tail {
+  max-width: min(100%, 38rem);
+}
+
+.system-runtime-value {
+  max-width: 100%;
+  color: var(--ds-text-secondary);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.system-settings-disclosure {
+  margin-top: var(--ui-space-2);
+  color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+}
+
+.system-settings-disclosure > summary {
+  width: fit-content;
+  color: var(--ds-text-secondary);
+  cursor: pointer;
+  line-height: var(--leading-ui);
+  outline-color: var(--ds-focus);
+}
+
+.system-settings-disclosure > summary:hover {
+  color: var(--ds-text-primary);
+}
+
+.system-settings-disclosure[open] > :not(summary) {
+  margin-top: var(--ui-space-2);
+}
+
+.system-runtime-alert {
+  color: var(--ds-text-danger);
+}
+
+.system-storage-directories,
+.system-runtime-diagnostic-rows {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ui-space-1);
+}
+
+.system-cache-breakdown {
+  padding-inline-start: var(--ui-space-2);
+}
+
+.system-cache-breakdown:empty {
+  display: none;
 }
 
 .system-path {
@@ -70,5 +123,14 @@ textarea.system-network-field { resize: vertical; }
 @media (max-width: 900px) {
   .settings-detail:has(> .system-settings-card) {
     padding-inline: var(--ui-space-4);
+  }
+
+  .system-settings-row {
+    align-items: flex-start;
+    gap: var(--ui-space-2);
+  }
+
+  .system-settings-row .ds-settings-row-tail {
+    max-width: 100%;
   }
 }

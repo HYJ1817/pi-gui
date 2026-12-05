@@ -53,7 +53,7 @@ function directoryValue(initial) {
   const detail = node('div', '', 'system-path-detail');
   detail.setAttribute('role', 'status');
   detail.append(path, source);
-  return { detail, update(value, origin = '') { path.textContent = value; source.textContent = origin; } };
+  return { detail, value: path, source, update(value, origin = '') { path.textContent = value; source.textContent = origin; } };
 }
 
 function storageCard({ desktop, call, current, fetchStorage }) {
@@ -73,15 +73,36 @@ function storageCard({ desktop, call, current, fetchStorage }) {
   const actions = node('div', '', 'system-actions');
   actions.id = 'system-cache-actions';
   actions.append(refreshButton, clearButton);
+  const row = (label, control, detail, help) => createSettingsRow({
+    label, control, detail, help, flat: true, divider: false, extraClass: 'system-settings-row',
+  });
   function paint() {
     refreshButton.disabled = busy || !supported;
     clearButton.disabled = busy || !supported || !cleanable;
   }
+  function cacheSummary(result) {
+    if (result?.scope === 'system-cache-p2') {
+      const diskKnown = Number.isSafeInteger(result.diskBytes) && result.diskBytes >= 0;
+      const memoryKnown = Number.isSafeInteger(result.memoryBytes) && result.memoryBytes >= 0;
+      const buckets = Array.isArray(result.buckets) ? result.buckets : [];
+      const hasMeasuredBucket = buckets.some(bucket => bucket.status === 'ready' || bucket.status === 'empty');
+      const hasUnknownBucket = buckets.some(bucket => bucket.status === 'unknown');
+      const value = `磁盘 ${sizeText(result.diskBytes)} · 内存 ${sizeText(result.memoryBytes)}`;
+      if (result.status === 'partial' || result.status === 'unknown'
+        && (diskKnown || memoryKnown || hasMeasuredBucket && hasUnknownBucket)) return `部分不可用 · ${value}`;
+      if (result.status === 'unknown') return result.ok === false ? '统计失败' : '大小未知';
+      if (result.ok === false) return `统计失败 · ${value}`;
+      return sizeText(result.bytes);
+    }
+    if (result?.status === 'partial') return `部分不可用 · ${sizeText(result.bytes)}`;
+    if (!result || result.ok !== true) return '统计失败';
+    if (result.status === 'unknown') return '大小未知';
+    return sizeText(result.bytes);
+  }
   function renderSize(result) {
     bytes = Number.isSafeInteger(result?.bytes) && result.bytes >= 0 ? result.bytes : null;
     cleanable = bytes > 0 || result?.ok === true && result?.buckets?.some(bucket => bucket.cacheBytes > 0);
-    cacheSize.textContent = result?.scope === 'system-cache-p2'
-      ? `磁盘 ${sizeText(result.diskBytes)} · 内存 ${sizeText(result.memoryBytes)}` : sizeText(bytes);
+    cacheSize.textContent = cacheSummary(result);
     breakdown.update(result);
   }
   async function measure() {
@@ -153,17 +174,26 @@ function storageCard({ desktop, call, current, fetchStorage }) {
       }
     }
   }
-  const card = createSettingsCard({ title: '存储', children: [
-    createSettingsRow({ label: '数据保存路径', detail: data.detail,
-      control: migration.change, help: '原生选择空目录，停写重启后白名单复制并逐文件校验；旧目录保留。受路径授权、工作树或回退证据绑定的数据会拒绝迁移。' }),
+  const primary = node('div', '', 'system-storage-primary');
+  primary.id = 'system-storage-primary';
+  primary.append(
+    row('数据保存路径', migration.change, data.value,
+      '迁移范围、安全检查和旧目录保留方式会在确认前列出。'),
     migration.feedback,
-    createSettingsRow({ label: '可清理缓存', detail: cacheSize, control: actions,
-      help: '仅清理已验证的主窗口 HTTP / Code Cache 与内置及 Runtime 浏览器 HTTP 内存缓存。不清除 Cookie 或登录状态；磁盘释放仅按实测下降报告。' }),
-    breakdown.detail, feedback,
-    createSettingsRow({ label: 'Electron 浏览器数据目录', detail: browser.detail }),
-    createSettingsRow({ label: 'Pi Agent 配置目录', detail: agent.detail, help: '由 Pi 管理，不属于可清理缓存。' }),
-    createSettingsRow({ label: '用户项目目录', detail: '由各工作区管理，不在此处读取、迁移或清理。' }),
-  ] });
+    row('可清理缓存', actions, cacheSize,
+      '只清理可验证的缓存，不清除 Cookie 或登录状态；磁盘释放仅按实测下降报告。'),
+    feedback,
+  );
+  const directories = node('div', '', 'system-storage-directories');
+  directories.append(
+    row('数据目录来源', null, data.source),
+    row('Electron 浏览器数据目录', null, browser.detail),
+    row('Pi Agent 配置目录', null, agent.detail, '此目录由 Pi 管理，不属于可清理缓存。'),
+  );
+  const details = node('details', '', 'system-settings-disclosure');
+  details.id = 'system-storage-details';
+  details.append(node('summary', '存储详情'), directories, breakdown.detail);
+  const card = createSettingsCard({ title: '存储', children: [primary, details] });
   async function loadPaths() {
     const result = await fetchStorage().catch(() => ({ ok: false }));
     if (!current()) return;
@@ -200,6 +230,9 @@ function desktopCards({ desktop, call, current }) {
   const quit = button('退出应用…', 'btn', requestQuit, true);
   const quitFeedback = status('system-quit-feedback');
   quit.setAttribute('aria-describedby', quitFeedback.id);
+  const row = (label, control, detail, help) => createSettingsRow({
+    label, control, detail, help, flat: true, divider: false, extraClass: 'system-settings-row',
+  });
   function paint() {
     const writable = !busy && snapshot && snapshot.persistence !== 'unavailable';
     for (const [key, toggle] of Object.entries(switches)) {
@@ -246,16 +279,15 @@ function desktopCards({ desktop, call, current }) {
     });
   }
   const power = createSettingsCard({ title: '电源', children: [
-    createSettingsRow({ label: labels.keepAwake, control: switches.keepAwake,
-      detail: '运行期间阻止电脑自动休眠，仍允许屏幕关闭。' }),
-    createSettingsRow({ label: labels.preventDisplaySleep, control: switches.preventDisplaySleep,
-      detail: '运行期间阻止屏幕自动休眠。', help: '不会拦截主动休眠、关机或合上笔记本盖子。' }),
+    row(labels.keepAwake, switches.keepAwake, null, '运行期间阻止电脑自动休眠，屏幕仍可关闭。'),
+    row(labels.preventDisplaySleep, switches.preventDisplaySleep, null,
+      '单独阻止屏幕休眠；不会拦截主动休眠、关机或合上笔记本盖子。'),
     powerReason,
   ] });
   const close = createSettingsCard({ title: '关闭行为', children: [
-    createSettingsRow({ label: '关闭主窗口时', detail: '关闭到托盘会保留窗口、任务和待处理的审批。', control: behavior }),
+    row('关闭主窗口时', behavior, null, '关闭到托盘会保留窗口、任务和待处理的审批。'),
     trayReason,
-    createSettingsRow({ label: '真正退出', control: quit }),
+    row('退出应用', quit),
     quitFeedback,
   ] });
   function adopt(result) {
@@ -273,15 +305,34 @@ function desktopCards({ desktop, call, current }) {
 
 // 只读已有脱敏快照；不触发环境探测、安装、更新，也不把存储路径拼进诊断。
 function runtimeCard({ current, readDiagnostics }) {
-  const rows = node('div');
+  const summary = node('div', '', 'system-runtime-summary');
+  summary.id = 'system-runtime-summary';
+  const diagnostics = node('div', '', 'system-runtime-diagnostic-rows');
+  const details = node('details', '', 'system-settings-disclosure');
+  details.id = 'system-runtime-diagnostics';
+  details.append(node('summary', '诊断详情'), diagnostics);
+  const alert = node('p', '', 'system-status system-runtime-alert');
+  alert.id = 'system-runtime-alert';
+  alert.setAttribute('role', 'alert');
+  alert.hidden = true;
   const feedback = status('system-runtime-feedback');
   let busy = false;
   const refresh = button('刷新', 'btn ghost', load);
   refresh.setAttribute('aria-label', '刷新系统运行环境');
-  const card = createSettingsCard({ title: '运行环境', action: refresh, children: [rows, feedback] });
+  const card = createSettingsCard({ title: '运行环境', action: refresh, children: [summary, alert, details, feedback] });
   const tri = (value, yes = '正常', no = '不可用') => value === true ? yes : value === false ? no : '未知';
   const labels = { 'data-readable': '应用数据可读', 'data-writable': '应用数据可写',
     'project-readable': '项目可读', 'project-writable': '项目可写', 'pi-running': 'Pi 运行' };
+  const failedChecks = {
+    'data-readable': '应用数据当前不可读。',
+    'data-writable': '应用数据当前不可写。',
+    'project-readable': '当前项目不可读。',
+    'project-writable': '当前项目不可写。',
+  };
+  const row = (target, label, value) => target.append(createSettingsRow({
+    label, control: node('span', String(value), 'system-runtime-value'), flat: true, divider: false,
+    extraClass: 'system-settings-row',
+  }));
   async function load() {
     if (busy) return;
     busy = true; refresh.disabled = true;
@@ -291,18 +342,25 @@ function runtimeCard({ current, readDiagnostics }) {
     busy = false; refresh.disabled = false;
     const d = result?.ok !== false && result?.diagnostics;
     if (!d) { message(feedback, '无法读取运行环境，请重试。', 'error'); return; }
-    rows.replaceChildren();
-    const add = (label, value) => rows.append(createSettingsRow({ label, detail: String(value) }));
-    add('操作系统', [d.system?.os || d.system?.platform, d.system?.release].filter(Boolean).join(' ') || '未知');
-    add('架构', d.system?.arch || '未知');
-    add('宿主 Node.js', d.system?.node || '未知');
-    add('Pi 运行状态', tri(d.bridge?.piRunning, '运行中', '未运行'));
-    add('Pi Bridge 运行标识', Number.isFinite(d.bridge?.bridgeRun) ? d.bridge.bridgeRun : '未知');
-    add('当前项目', tri(d.project?.selected, '已选择', '未选择'));
-    for (const check of d.checks || []) {
-      if (check.id !== 'pi-running') add(labels[check.id] || check.id, tri(check.ok));
+    summary.replaceChildren();
+    diagnostics.replaceChildren();
+    const os = [d.system?.os || d.system?.platform, d.system?.release, d.system?.arch].filter(Boolean).join(' · ') || '未知';
+    row(summary, '操作系统与架构', os);
+    row(summary, 'Node.js', d.system?.node || '未知');
+    row(summary, 'Pi 运行状态', tri(d.bridge?.piRunning, '运行中', '未运行'));
+    row(diagnostics, 'Pi Bridge 运行标识', Number.isFinite(d.bridge?.bridgeRun) ? d.bridge.bridgeRun : '未知');
+    row(diagnostics, '当前项目', tri(d.project?.selected, '已选择', '未选择'));
+    const checks = d.checks || [];
+    for (const check of checks) {
+      if (check.id !== 'pi-running') row(diagnostics, labels[check.id] || '其他运行检查', tri(check.ok));
     }
-    message(feedback, '读取当前快照，不执行依赖检测。Node.js、Pi、Git 的安装检查请到环境与依赖。');
+    const failures = checks.filter(check => check.ok === false && failedChecks[check.id]);
+    const alerts = [...new Set(failures.map(check => failedChecks[check.id]))];
+    if (d.project?.selected === true && d.bridge?.piRunning === false) alerts.unshift('当前项目的 Pi 未运行。');
+    if (!result.ok) alerts.push('系统诊断读取失败。');
+    alert.textContent = [...new Set(alerts)].join(' ');
+    alert.hidden = alerts.length === 0;
+    message(feedback, '');
   }
   return { card, load };
 }
@@ -317,9 +375,8 @@ export function openSystemSettings({ present, fetchStorage = fetchSystemStorage,
     catch { return { ok: false }; }
   };
   return present(card => {
-    // Match the shared detail layout, without the old bare h3/30px override.
     const head = node('header', '', 'system-heading');
-    head.append(node('h2', '系统'), node('p', '运行环境、网络、存储、电源与窗口行为。'));
+    head.append(node('h2', '系统', 'settings-page-title'));
     const runtime = runtimeCard({ current, readDiagnostics });
     const storage = storageCard({ desktop, call, current, fetchStorage });
     const settings = desktopCards({ desktop, call, current });

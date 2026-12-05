@@ -14,6 +14,18 @@
 let nextId = 0;
 const GAP = 6;
 const MARGIN = 8;
+const TABBABLE_SELECTOR = 'a[href], area[href], button, input, select, textarea, [tabindex], [contenteditable="true"]';
+
+function isTabbable(element) {
+  if (element.tabIndex < 0 || element.matches(':disabled, input[type="hidden"]')) return false;
+  if (element.closest('[hidden], [inert], [aria-hidden="true"]')) return false;
+  const view = element.ownerDocument?.defaultView;
+  for (let current = element; current?.nodeType === 1; current = current.parentElement) {
+    const style = view?.getComputedStyle?.(current);
+    if (style?.display === 'none' || style?.visibility === 'hidden' || style?.visibility === 'collapse') return false;
+  }
+  return true;
+}
 
 function viewportSize() {
   return {
@@ -31,6 +43,7 @@ export function createAnchoredMenu({
   gap = GAP,
   margin = MARGIN,
   initialFocus = 'input',
+  tabBehavior = 'restore',
   onClose = null,
   build = () => {}
 } = {}) {
@@ -109,11 +122,41 @@ export function createAnchoredMenu({
       return;
     }
     if (event.key === 'Tab') {
-      /* The menu owns Tab until it closes. Stop here so a modal focus trap
-       * behind it does not also wrap focus in the same keystroke. */
+      /* The menu is portaled to document.body, so native Tab order would
+       * leave from the menu's DOM position instead of the trigger's position.
+       * Resolve the adjacent stop from the anchor before removing the portal. */
       event.preventDefault();
       event.stopPropagation();
-      close({ restoreFocus: true, reason: 'tab' });
+      let next = null;
+      if (tabBehavior === 'advance' && anchor?.isConnected) {
+        const scope = anchor.closest?.('dialog, [role="dialog"]') || globalThis.document;
+        const stops = [...scope.querySelectorAll(TABBABLE_SELECTOR)]
+          .filter((element) => !menu?.contains(element) && isTabbable(element))
+          .map((element, order) => ({ element, order }))
+          .sort((a, b) => {
+            const aIndex = a.element.tabIndex, bIndex = b.element.tabIndex;
+            if (aIndex > 0 || bIndex > 0) {
+              if (aIndex <= 0) return 1;
+              if (bIndex <= 0) return -1;
+              if (aIndex !== bIndex) return aIndex - bIndex;
+            }
+            return a.order - b.order;
+          })
+          .map(({ element }) => element);
+        const index = stops.indexOf(anchor);
+        if (index >= 0) {
+          const direction = event.shiftKey ? -1 : 1;
+          next = stops[index + direction]
+            || (scope !== globalThis.document && stops.length
+              ? stops[direction < 0 ? stops.length - 1 : 0]
+              : null);
+        }
+      }
+      close({ restoreFocus: !next, reason: 'tab' });
+      if (next?.isConnected) {
+        try { next.focus(); } catch { /* Preserve the anchor as a fallback below. */ }
+        if (globalThis.document.activeElement !== next && anchor?.isConnected) anchor.focus();
+      }
     }
   }
 

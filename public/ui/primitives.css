@@ -681,6 +681,10 @@
   border-top: 1px solid var(--ds-border-default);
 }
 
+.settings-row.ds-settings-row-flat + .settings-row.ds-settings-row-flat-no-divider {
+  border-top: 0;
+}
+
 .ds-settings-card-body:has(> .ds-settings-row-flat),
 .settings-panel:has(> .ds-settings-row-flat) {
   gap: 0;
@@ -826,6 +830,15 @@
 
 .ds-picker-option.is-selected {
   background: var(--ds-bg-active);
+}
+
+.ds-picker-option:disabled {
+  color: var(--ds-text-muted);
+  cursor: not-allowed;
+}
+
+.ds-picker-option:disabled:not(.is-selected):hover {
+  background: transparent;
 }
 
 .ds-picker-option:focus {

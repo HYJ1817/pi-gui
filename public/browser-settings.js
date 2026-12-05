@@ -4,6 +4,7 @@ import { openActionMenu, closeActionMenu } from './ui/action-menu.js';
 import { createIcon } from './ui/icons.js';
 import { confirmModal, openModal } from './ui/modal.js';
 import { createSettingsCard, createSettingsRow, createSettingsToggle } from './ui/primitives.js';
+import { createPicker } from './ui/picker.js';
 
 const accessOptions = [['inherit', '继承'], ['on', '开启'], ['off', '关闭']];
 const readAccess = value => value === null ? 'inherit' : value ? 'on' : 'off';
@@ -29,22 +30,26 @@ function button(label, action, className = 'btn') {
   return node;
 }
 
-function select(label, options, change, field) {
-  const node = document.createElement('select');
-  node.className = 'ds-select';
-  node.id = field;
-  node.setAttribute('aria-label', label);
-  node.replaceChildren(...options.map(([value, copy]) => new Option(copy, value)));
-  node.disabled = true;
-  node.onchange = () => change(node.value);
-  return node;
+function picker(label, options, change, field) {
+  const picker = createPicker({
+    label,
+    value: options[0]?.[0] || '',
+    options: options.map(([value, copy]) => ({ value, label: copy })),
+    disabled: true,
+    field,
+    className: 'browser-settings-picker',
+    tabBehavior: 'advance',
+    onSelect: change,
+  });
+  picker.trigger.id = field;
+  return picker;
 }
 
 export function openBrowserSettings({ present, project: initialProject, session, api = window.piGuiDesktop?.runtimeBrowser, getProjects = fetchProjects }) {
   let active = true;
   const off = [];
   return present(card => {
-    card.append(text('h3', '浏览器'));
+    card.append(text('h2', '浏览器', 'settings-page-title'));
     if (!api) {
       card.append(text('p', '浏览器设置仅在桌面版可用。', 'settings-description'));
       return;
@@ -56,35 +61,39 @@ export function openBrowserSettings({ present, project: initialProject, session,
     const sessionDetail = text('span', session ? '正在读取…' : '打开会话后可授权');
     const global = createSettingsToggle({ ariaLabel: '全局默认 Agent 浏览权限', disabled: true,
       onChange: value => { void setAccess('global', value); } });
-    const projectPicker = select('项目', [], value => {
+    const projectPicker = picker('项目', [], value => {
       projectId = value;
       access = null;
       paintAccess();
       void loadAccess();
+      return true;
     }, 'browserSettingsProject');
-    const project = select('项目权限覆盖', accessOptions, changeOverride('project'), 'browserSettingsProjectAccess');
-    const temporary = select('当前会话临时授权', accessOptions, changeOverride('session'), 'browserSettingsSessionAccess');
-    const linkTarget = select('会话网页链接', [['system', '系统浏览器'], ['workbench', '浏览器工作台']],
-      value => { void savePreference('linkTarget', value); }, 'browserSettingsLinkTarget');
+    const project = picker('项目权限覆盖', accessOptions, changeOverride('project'), 'browserSettingsProjectAccess');
+    const temporary = picker('当前会话临时授权', accessOptions, changeOverride('session'), 'browserSettingsSessionAccess');
+    const linkTarget = picker('会话网页链接', [['system', '系统浏览器'], ['workbench', '浏览器工作台']],
+      value => savePreference('linkTarget', value), 'browserSettingsLinkTarget');
     const reveal = createSettingsToggle({ ariaLabel: 'Agent 打开网页时自动展示', disabled: true,
       onChange: value => { void savePreference('autoShowAgent', value); } });
     const previewAutoShow = createSettingsToggle({ ariaLabel: '自动显示实时小窗', disabled: true,
       id: 'browserSettingsLivePreviewAutoShow', onChange: value => { void savePreference('livePreviewAutoShow', value); } });
-    const previewExpanded = select('实时小窗默认状态', [['expanded', '展开'], ['collapsed', '收起']],
-      value => { void savePreference('livePreviewDefaultExpanded', value === 'expanded'); }, 'browserSettingsLivePreviewDefaultExpanded');
-    const previewSize = select('实时小窗尺寸', [['small', '小'], ['medium', '中'], ['large', '大']],
-      value => { void savePreference('livePreviewSize', value); }, 'browserSettingsLivePreviewSize');
+    const previewExpanded = picker('实时小窗默认状态', [['expanded', '展开'], ['collapsed', '收起']],
+      value => savePreference('livePreviewDefaultExpanded', value === 'expanded'), 'browserSettingsLivePreviewDefaultExpanded');
+    const previewSize = picker('实时小窗尺寸', [['small', '小'], ['medium', '中'], ['large', '大']],
+      value => savePreference('livePreviewSize', value), 'browserSettingsLivePreviewSize');
     const previewRetain = createSettingsToggle({ ariaLabel: '任务结束保留画面', disabled: true,
       id: 'browserSettingsLivePreviewRetainLastFrame', onChange: value => { void savePreference('livePreviewRetainLastFrame', value); } });
-    const previewReopen = select('收起后自动恢复', [['next-task', '下一任务'], ['never', '不自动恢复']],
-      value => { void savePreference('livePreviewReopen', value); }, 'browserSettingsLivePreviewReopen');
+    const previewReopen = picker('收起后自动恢复', [['next-task', '下一任务'], ['never', '不自动恢复']],
+      value => savePreference('livePreviewReopen', value), 'browserSettingsLivePreviewReopen');
+    for (const picker of [projectPicker, project, temporary, linkTarget, previewExpanded, previewSize, previewReopen]) {
+      off.push(() => picker.destroy());
+    }
     const profileRows = document.createElement('div');
     const profileStatus = text('p', '正在读取…', 'browser-settings-feedback');
     profileStatus.setAttribute('role', 'status');
     const create = button('新建 Profile', () => editProfile());
     create.id = 'browserSettingsCreateProfile';
     create.disabled = true;
-    const row = (label, control, detail) => createSettingsRow({ label, control, detail, flat: true });
+    const row = (label, control, detail) => createSettingsRow({ label, control, detail, flat: true, divider: false });
     card.append(
       createSettingsCard({ title: 'Agent 浏览权限', children: [
         row('全局默认', global),
@@ -110,12 +119,13 @@ export function openBrowserSettings({ present, project: initialProject, session,
     function paintAccess() {
       global.setChecked(access?.global === true);
       global.setDisabled(saving || access?.available !== true);
-      projectPicker.disabled = saving || projectPicker.options.length === 0;
-      project.disabled = saving || !projectId || access?.available !== true;
-      if (access) project.value = readAccess(access.project);
-      temporary.disabled = saving || !sessionAccess;
-      temporary.options[1].disabled = !connected;
-      if (sessionAccess) temporary.value = readAccess(sessionAccess.session);
+      projectPicker.setDisabled(saving);
+      project.setDisabled(saving || !projectId || access?.available !== true);
+      if (access) project.setValue(readAccess(access.project));
+      temporary.setOptions(accessOptions.map(([value, label]) => ({
+        value, label, disabled: value === 'on' && !connected,
+      })), { disabled: saving || !sessionAccess });
+      if (sessionAccess) temporary.setValue(readAccess(sessionAccess.session));
       sessionDetail.textContent = sessionAccess?.effective ? '当前已开启'
         : sessionAccess ? connected ? '当前已关闭' : 'Agent 尚未连接'
           : session ? '会话当前不可用' : '打开会话后可授权';
@@ -129,17 +139,17 @@ export function openBrowserSettings({ present, project: initialProject, session,
       paintAccess();
     }
     function changeOverride(level) {
-      return value => { void setAccess(level, value === 'inherit' ? null : value === 'on'); };
+      return value => setAccess(level, value === 'inherit' ? null : value === 'on');
     }
     async function setAccess(level, value) {
-      if (saving) return;
+      if (saving) return false;
       const control = document.activeElement;
       saving = true;
       show('');
       paintAccess();
       paintPreferences();
       const result = await call('setAccess', level === 'session' ? session : null, level, value, projectId);
-      if (!active) return;
+      if (!active) return false;
       if (result?.ok) {
         if (level === 'session') sessionAccess = result.access;
         else access = result;
@@ -148,25 +158,26 @@ export function openBrowserSettings({ present, project: initialProject, session,
       paintAccess();
       paintPreferences();
       if (document.activeElement === document.body) control?.focus();
+      return result?.ok === true;
     }
     function paintPreferences() {
-      linkTarget.disabled = saving || !preferences;
-      if (preferences) linkTarget.value = preferences.linkTarget;
+      linkTarget.setDisabled(saving || !preferences);
+      if (preferences) linkTarget.setValue(preferences.linkTarget);
       reveal.setChecked(preferences?.autoShowAgent === true);
       reveal.setDisabled(saving || !preferences);
       previewAutoShow.setChecked(preferences?.livePreviewAutoShow === true);
       previewAutoShow.setDisabled(saving || !preferences);
       previewRetain.setChecked(preferences?.livePreviewRetainLastFrame === true);
       previewRetain.setDisabled(saving || !preferences);
-      for (const field of [previewExpanded, previewSize, previewReopen]) field.disabled = saving || !preferences;
+      for (const field of [previewExpanded, previewSize, previewReopen]) field.setDisabled(saving || !preferences);
       if (preferences) {
-        previewExpanded.value = preferences.livePreviewDefaultExpanded ? 'expanded' : 'collapsed';
-        previewSize.value = preferences.livePreviewSize;
-        previewReopen.value = preferences.livePreviewReopen;
+        previewExpanded.setValue(preferences.livePreviewDefaultExpanded ? 'expanded' : 'collapsed');
+        previewSize.setValue(preferences.livePreviewSize);
+        previewReopen.setValue(preferences.livePreviewReopen);
       }
     }
     async function savePreference(key, value) {
-      if (saving) return;
+      if (saving) return false;
       const control = document.activeElement;
       saving = true;
       show('');
@@ -174,13 +185,14 @@ export function openBrowserSettings({ present, project: initialProject, session,
       paintAccess();
       const revision = preferenceRevision;
       const result = await call('preferences', { key, value });
-      if (!active) return;
+      if (!active) return false;
       if (result?.ok) { if (revision === preferenceRevision) preferences = result; }
       else show('无法保存浏览偏好。', true);
       saving = false;
       paintPreferences();
       paintAccess();
       if (document.activeElement === document.body) control?.focus();
+      return result?.ok === true;
     }
 
     function paintProfiles(data) {
@@ -206,7 +218,7 @@ export function openBrowserSettings({ present, project: initialProject, session,
         menu.setAttribute('aria-haspopup', 'menu');
         menu.title = 'Profile 操作';
         menu.append(createIcon('more'));
-        const detail = [selected && '默认 Profile', item.temporary && '临时', item.inUse && '使用中'].filter(Boolean).join(' · ');
+        const detail = [selected && item.id !== 'default' && '默认 Profile', item.temporary && '临时', item.inUse && '使用中'].filter(Boolean).join(' · ');
         return row(name, menu, detail);
       });
       profileRows.replaceChildren(...rows);
@@ -269,14 +281,17 @@ export function openBrowserSettings({ present, project: initialProject, session,
 
     void getProjects().then(result => {
       if (!active) return;
-      const options = (result?.items || []).filter(entry => entry.worktreeProjectId).map(entry =>
-        new Option(entry.name || entry.path, entry.worktreeProjectId));
-      projectPicker.replaceChildren(...options);
+      const options = (result?.items || []).filter(entry => entry.worktreeProjectId).map(entry => ({
+        label: entry.name || entry.path,
+        title: entry.path || '',
+        value: entry.worktreeProjectId,
+      }));
+      projectPicker.setOptions(options, { value: projectId, disabled: saving });
       if (!options.some(option => option.value === projectId)) {
         projectId = options[0]?.value || projectId;
         void loadAccess();
       }
-      projectPicker.value = projectId;
+      projectPicker.setValue(projectId);
       paintAccess();
     }).catch(() => {});
     if (session) {

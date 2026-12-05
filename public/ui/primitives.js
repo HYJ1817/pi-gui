@@ -273,11 +273,12 @@ export function createSettingsCard({ title = '', description = '', action = null
  * existing tile so pages that opted into D297 tiles are not restyled here.
  */
 export function createSettingsRow({
-  label = '', help = '', detail = null, control = null, extraClass = '', id, flat = false,
+  label = '', help = '', detail = null, control = null, extraClass = '', id, flat = false, divider = true,
 } = {}) {
   const row = document.createElement('div');
   row.className = 'settings-row ds-settings-row'
     + (flat ? ' ds-settings-row-flat' : '')
+    + (flat && divider === false ? ' ds-settings-row-flat-no-divider' : '')
     + (extraClass ? ' ' + extraClass : '');
   if (id) row.id = id;
 

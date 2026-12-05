@@ -8,7 +8,8 @@
  *
  * Keyboard model (trigger focused): Enter / Space / ArrowDown / ArrowUp opens.
  * Inside the listbox: ArrowUp/ArrowDown move, Home/End jump, Enter/Space pick,
- * Escape closes and returns focus to the trigger, Tab closes the same way.
+ * Escape closes and returns focus to the trigger. Tab closes and can either
+ * restore the trigger or advance from its logical position in the page.
  * Pointer selection never leaves a white browser focus ring: the trigger and
  * options style `:focus-visible` only.
  *
@@ -40,6 +41,7 @@ function normalizeOptions(options) {
       value,
       label: optionLabel(option) || value || '未选择',
       title: typeof option.title === 'string' ? option.title : '',
+      disabled: Boolean(option.disabled),
     });
   }
   return list;
@@ -53,6 +55,7 @@ function normalizeOptions(options) {
  * @param {string} options.fallbackLabel shown when the current value has no option
  * @param {boolean} options.disabled
  * @param {'start'|'end'} options.align  menu alignment against the trigger
+ * @param {'restore'|'advance'} options.tabBehavior behavior when Tab closes the menu
  * @param {string} options.field      dataset.field on the trigger (test/automation hook)
  * @param {string} options.className        extra class on the root
  * @param {string} options.triggerClassName extra class on the trigger
@@ -66,6 +69,7 @@ export function createPicker({
   fallbackLabel = '未选择',
   disabled = false,
   align = 'end',
+  tabBehavior = 'restore',
   field = '',
   className = '',
   triggerClassName = '',
@@ -130,6 +134,8 @@ export function createPicker({
       button.tabIndex = -1;
       button.setAttribute('role', 'option');
       button.setAttribute('aria-selected', String(option.value === current));
+      button.disabled = option.disabled;
+      if (option.disabled) button.setAttribute('aria-disabled', 'true');
       button.classList.toggle('is-selected', option.value === current);
       const text = document.createElement('span');
       text.className = 'ds-picker-option-label';
@@ -141,16 +147,17 @@ export function createPicker({
       fragment.appendChild(button);
     }
     menuEl.replaceChildren(fragment);
-    if (focusedValue) {
-      const next = [...menuEl.querySelectorAll('.ds-picker-option')].find((node) => node.dataset.value === focusedValue)
-        || menuEl.querySelector('.ds-picker-option.is-selected')
-        || menuEl.querySelector('.ds-picker-option');
+    if (focusedOption) {
+      const optionsInMenu = menuOptions();
+      const next = optionsInMenu.find((node) => node.dataset.value === focusedValue)
+        || optionsInMenu.find((node) => node.dataset.value === current)
+        || optionsInMenu[0];
       next?.focus();
     }
   }
 
   function menuOptions() {
-    return menuEl ? [...menuEl.querySelectorAll('.ds-picker-option')] : [];
+    return menuEl ? [...menuEl.querySelectorAll('.ds-picker-option:not(:disabled)')] : [];
   }
 
   function moveFocus(delta) {
@@ -209,6 +216,7 @@ export function createPicker({
     role: 'listbox',
     align,
     initialFocus: 'selected',
+    tabBehavior,
     build,
     onClose: () => {
       // The layer removes the node itself; drop our reference so a later
@@ -223,6 +231,7 @@ export function createPicker({
   }
 
   async function choose(next) {
+    if (items.find((option) => option.value === next)?.disabled) return;
     closeMenu();
     if (next === current) return;
     const hadFocus = document.activeElement === trigger;

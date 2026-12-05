@@ -36,7 +36,7 @@ export function createSystemStorageControl({ desktop, call, current, sizeText })
     state = value; paint();
     const text = state?.source === 'environment' ? '由 PI_GUI_DATA 指定，不能在此覆盖。'
       : state?.error || (state?.backupDirectory ? `原目录备份保留在 ${state.backupDirectory}。不会自动删除。` : '') || state?.note
-      || (desktop ? '当前环境不支持安全迁移。' : '仅桌面版可迁移数据目录。');
+      || (desktop ? state?.canMigrate ? '' : '当前环境不支持安全迁移。' : '仅桌面版可迁移数据目录。');
     say(text, Boolean(state?.error));
   } };
 }
@@ -52,7 +52,11 @@ export function createCacheBreakdown(sizeText) {
     if (!Array.isArray(result?.buckets)) return;
     for (const bucket of result.buckets) {
       const row = document.createElement('p'); row.className = 'system-status';
-      row.textContent = `${BUCKETS[bucket.id] || '缓存桶'}：${bucket.status === 'excluded' ? '未纳入（无法安全独立验证）' : sizeText(bucket.bytes)}`;
+      const value = bucket.status === 'excluded' ? '未纳入（无法安全独立验证）'
+        : bucket.status === 'unknown' ? '统计失败'
+          : bucket.status === 'partial' ? `部分不可用 · ${sizeText(bucket.bytes)}`
+            : sizeText(bucket.bytes);
+      row.textContent = `${BUCKETS[bucket.id] || '缓存桶'}：${value}`;
       detail.append(row);
     }
     const note = document.createElement('p'); note.className = 'system-status';
