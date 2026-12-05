@@ -146,6 +146,9 @@ let expanded = false;
 let archivedOpen = false;
 const expandedWithoutHistory = new Set();
 const listMotions = new WeakMap();
+// Ordinary and search rows have different markup. Retain only the original
+// ordinary nodes for the duration of that temporary search presentation.
+const searchRowCaches = new WeakMap();
 function listMotion(area) {
   let motion = listMotions.get(area);
   if (!motion) {
@@ -286,7 +289,8 @@ export async function switchToSessionById(id) {
 
 /* 搜索结果变化 → 重画列表区（不碰输入框）。 */
 setSearchChangeHandler(() => {
-  paintList();
+  const returning = searchViewMode() === 'list' && listRef?.dataset.view === 'search';
+  paintList({ animate: returning });
 });
 
 function moreBtn(text, onclick, cls) {
@@ -703,11 +707,17 @@ function paintList({ animate = false } = {}) {
    * 「还差几个字」）。空关键词才回落到普通列表 —— 这正是「清空搜索恢复普通
    * 列表」那条要求的落点。 */
   if (searchViewMode() !== 'list') {
+    if (area.dataset.view !== 'search') {
+      searchRowCaches.set(area, new Map([...area.querySelectorAll(':scope > .pj-sess[data-row-key]')]
+        .map(row => [row.dataset.rowKey, row])));
+    }
     renderSearchResults(area, { onPick: pickResult });
     return;
   }
 
+  if (area.dataset.view === 'search') renderSearchResults(area, { onPick: pickResult });
   area.dataset.view = 'list';
+  area.removeAttribute('aria-busy');
   const all = currentProjectRows();
   const live = all.filter(s => !s.archived && !s.withoutHistory);
   const arch = all.filter(s => s.archived);
@@ -715,7 +725,7 @@ function paintList({ animate = false } = {}) {
 
   /* 空项目也要有可展开的内容：显示空态而不是空白，否则收起 / 展开
    * 看起来都像没反应。并行会话也是内容，不能把它们判成空。 */
-  if (!all.length) { area.replaceChildren(el('div', 'pj-sess-hint', '还没有会话')); return; }
+  if (!all.length) { area.replaceChildren(el('div', 'pj-sess-hint', '还没有会话')); searchRowCaches.delete(area); return; }
 
   const shown = expanded ? live : live.filter((session, index) => index < COLLAPSED
     || session.conversationId === selectedConversation || Boolean(session.activity && session.activity !== 'idle'));
@@ -746,6 +756,7 @@ function paintList({ animate = false } = {}) {
   rows.push(...rowsWithoutHistory(area, withoutHistory, currentProject.path, paintList,
     session => cachedRow(area, session, null, currentProject?.path)));
   reconcileRows(area, rows, { animate });
+  searchRowCaches.delete(area);
 }
 
 function rowsWithoutHistory(area, sessions, project, redraw, render) {
@@ -807,7 +818,7 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
 
 function cachedRow(area, session, onPick, project, refresh = null) {
   const key = session.conversationId || session.id;
-  const previous = [...area.children].find(row => row.dataset.rowKey === key);
+  const previous = [...area.children].find(row => row.dataset.rowKey === key) || searchRowCaches.get(area)?.get(key);
   const signature = JSON.stringify(session);
   if (previous?._rowSignature === signature || previous?.querySelector('.pj-sess-input')) return previous;
   const row = makeRow(session, onPick, project, refresh);

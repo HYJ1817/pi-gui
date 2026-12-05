@@ -692,6 +692,18 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     await tick(40);
   });
 
+  await check('清空搜索恢复原普通会话节点且解除加载语义', async () => {
+    const before = activeBox().querySelector('.pj-sess');
+    click($('navSearch'));
+    const input = activeBox().querySelector('.pj-search-input');
+    input.value = 'identity';
+    input.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.equal(activeBox().querySelector('.pj-sess-list').getAttribute('aria-busy'), 'true');
+    click($('navSearch'));
+    assert.equal(activeBox().querySelector('.pj-sess'), before, 'normal rows survive a temporary search view');
+    assert.notEqual(activeBox().querySelector('.pj-sess-list').getAttribute('aria-busy'), 'true');
+  });
+
   await check('显式新会话事务播放新增和补位，普通后台刷新不重播', async () => {
     const animations = [];
     w.Element.prototype.animate = function (frames, options) {
