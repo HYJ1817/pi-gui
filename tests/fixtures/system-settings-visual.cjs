@@ -19,7 +19,7 @@ async function runSystemVisual({ win, read, until, click, key, check, out, repor
       return {width:innerWidth,height:innerHeight,dpr:devicePixelRatio,zoom:getComputedStyle(document.documentElement).getPropertyValue('--font-scale'),
         detail:box(host),card:box(card),textWidth:host.scrollWidth,visibleWidth:host.clientWidth,bad,bodyOverflow:document.documentElement.scrollWidth>innerWidth,
         title:{font:getComputedStyle(title).fontSize,weight:getComputedStyle(title).fontWeight},theme:document.documentElement.dataset.theme,
-        colors:{title:colors('.system-heading h2','#workspace'), intro:colors('.system-heading p','#workspace'), path:colors('.system-path','.ds-settings-row'), detail:colors('.ds-settings-row-desc','.ds-settings-row')},
+        colors:{title:colors('.system-heading h2','#workspace'), diagnosticSummary:colors('#system-runtime-diagnostics > summary','.ds-settings-card'), path:colors('.system-path','.ds-settings-row'), detail:colors('.ds-settings-row-desc','.ds-settings-row')},
         shared:{buttonHeight:box(q('#system-cache-actions button:first-child')).height,networkButtonHeight:box(q('[aria-label="代理"]').closest('.ds-settings-card').querySelector('.system-actions button:first-child')).height,switchHeight:box(q('button[aria-label="保持电脑唤醒"]')).height,segmentHeight:box(q('.ds-segment-item')).height},
         pathHeight:box(q('.system-path')).height,pathLineHeight:parseFloat(getComputedStyle(q('.system-path')).lineHeight)};
     })()`);
@@ -39,7 +39,7 @@ async function runSystemVisual({ win, read, until, click, key, check, out, repor
     await until(() => read(`Math.abs(innerWidth-${width})<=2 && Math.abs(innerHeight-${height})<=6`), 'content size ' + label);
     await scroll(0);
     const m = await shot('system-' + label + '-top', theme, [width,height]);
-    check(label + ' real geometry and public primitive sizes', !m.bodyOverflow && m.bad === 0 && m.textWidth <= m.visibleWidth + 1 && m.title.font === '20px' && m.title.weight === '600' && m.shared.buttonHeight >= 31 && m.shared.networkButtonHeight >= 31 && m.shared.switchHeight >= 21 && m.shared.segmentHeight >= 25);
+    check(label + ' real geometry and public primitive sizes', !m.bodyOverflow && m.bad === 0 && m.textWidth <= m.visibleWidth + 1 && m.title.font === '30px' && m.title.weight === '600' && m.shared.buttonHeight >= 31 && m.shared.networkButtonHeight >= 31 && m.shared.switchHeight >= 21 && m.shared.segmentHeight >= 25);
     if (width === 700) check(label + ' mixed Chinese/English path wraps', m.pathHeight >= 2 * m.pathLineHeight);
     await scroll(10000);
     await shot('system-' + label + '-bottom', theme, [width,height]);
@@ -60,13 +60,20 @@ async function runSystemVisual({ win, read, until, click, key, check, out, repor
   await key('Enter');
   await until(() => read("document.querySelector('#navSystem').getAttribute('aria-current')==='page' && document.activeElement.matches('.system-settings-card')"), 'keyboard system navigation and detail focus');
   await read("const input=document.querySelector('#settingsSearchInput');input.value='';input.dispatchEvent(new Event('input',{bubbles:true}));");
-  await until(() => read("!document.querySelector('[aria-label=\"代理\"] [data-value=\"system\"]').disabled"), 'authoritative network controls ready');
+  await until(() => read(`!document.querySelector('[aria-label="刷新系统运行环境"]').disabled && !document.querySelector('[aria-label="代理"] [data-value="system"]').disabled`), 'authoritative system controls ready');
+  for (const selector of ['[aria-label="刷新系统运行环境"]', '#system-runtime-diagnostics > summary', '[aria-label="代理提示"]']) {
+    await key('Tab');
+    check('real Tab visits ' + selector, await read(`document.activeElement.matches(${JSON.stringify(selector)}) && document.activeElement.matches(':focus-visible')`));
+  }
   await key('Tab');
   const ring = await read(`(()=>{const e=document.activeElement,c=getComputedStyle(e),r=e.getBoundingClientRect(),host=document.querySelector('.settings-detail').getBoundingClientRect(),pad=parseFloat(c.outlineWidth)+parseFloat(c.outlineOffset);return {label:e.getAttribute('aria-label')||e.textContent,within:!!e.closest('${system}'),visible:e.matches(':focus-visible'),width:c.outlineWidth,color:c.outlineColor,offset:c.outlineOffset,unclipped:r.left-pad>=host.left&&r.right+pad<=host.right&&r.top-pad>=host.top&&r.bottom+pad<=host.bottom}})()`);
   report.keyboardFocus = ring;
   check('real search, arrow/Enter and visible Tab focus', ring.within && ring.label === '系统' && ring.visible && ring.unclipped && parseFloat(ring.width) >= 2);
+  await key('Right');
+  check('real ArrowRight moves focus and selects the enabled direct proxy mode', await read("document.activeElement.matches('[data-value=direct][aria-checked=true]:focus-visible')"));
+  await key('Left');
   await key('Tab');
-  check('real Tab advances through enabled proxy modes', await read("document.activeElement.getAttribute('data-value')==='direct'"));
+  check('real Tab leaves the proxy radiogroup for the next control', await read("document.activeElement.matches('[aria-label=\"网络宽松模式提示\"]:focus-visible')"));
   await key('Tab', ['shift']);
   check('real Shift+Tab returns to the same visible proxy mode', await read("document.activeElement.getAttribute('data-value')==='system' && document.activeElement.matches(':focus-visible')"));
   await read("document.querySelector('button[aria-label=\"数据保存路径提示\"]').focus()");

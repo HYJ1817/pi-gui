@@ -56,7 +56,16 @@ module.exports = async function browserSettingsScenarios({
   });
   const by = selector => `document.querySelector(${JSON.stringify(selector)})`;
   const click = selector => read(`${by(selector)}.click()`);
-  const change = (selector, value) => read(`{const el=${by(selector)};el.value=${JSON.stringify(value)};el.dispatchEvent(new Event('change',{bubbles:true}))}`);
+  const pick = (selector, value) => read(`{
+    const trigger = ${by(selector)};
+    trigger.click();
+    const listbox = document.getElementById(trigger.getAttribute('aria-controls'));
+    const option = listbox?.querySelector('[role="option"][data-value="' + ${JSON.stringify(value)} + '"]');
+    if (trigger.getAttribute('aria-expanded') !== 'true' || !option || option.disabled) {
+      throw Error('Picker option unavailable: ' + trigger.id + ' / ' + ${JSON.stringify(value)});
+    }
+    option.click();
+  }`);
   const enter = url => read(`{const el=${by('#browserAddress')};el.value=${JSON.stringify(url)};el.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true,cancelable:true}));el.blur()}`);
   const status = (owner = a) => read(`piGuiDesktop.runtimeBrowser.status(${JSON.stringify(owner)})`);
   const call = (action, args = {}) => rpc.request({type:'fixture_browser',action,args},{timeoutMs:12000,strict:true});
@@ -72,7 +81,7 @@ module.exports = async function browserSettingsScenarios({
     await read("test.pane.close();document.getElementById('projectSidebar').hidden=false");
     await click('#navGlobalMore');
     await click('#navBrowser');
-    await until(() => read("!document.getElementById('browserSettingsCreateProfile')?.disabled"), 'Browser settings hydrate');
+    await until(() => read("document.getElementById('browserSettingsCreateProfile')?.disabled === false"), 'Browser settings hydrate');
   };
   const profileByName = name => profileStore.list().profiles.find(profile => profile.name === name);
   async function submitProfile(name, temporary = false) {
@@ -83,8 +92,15 @@ module.exports = async function browserSettingsScenarios({
   }
   const profileAction = async (id, label) => {
     await click(`[data-profile-action="${id}"]`);
-    await read(`[...document.querySelectorAll('#actionMenu [role=menuitem]')].find(el=>el.textContent.includes(${JSON.stringify(label)})).click()`);
+    const clicked = await read(`(() => {
+      const item = [...document.querySelectorAll('#actionMenu [role=menuitem]')].find(el=>el.textContent.includes(${JSON.stringify(label)}));
+      if (!item || item.disabled) return false;
+      item.click();
+      return true;
+    })()`);
+    if (!clicked) throw Error(`Profile action unavailable: ${label}`);
   };
+  const waitForProfileConfirmation = () => until(() => read("document.getElementById('confirmLayer').hidden === false"), 'Profile confirmation opens');
   const profileCookie = (id, origin = page) => require('electron').session.fromPartition('persist:pi-gui-profile-' + id)
     .cookies.get({url:origin,name:'fixture_login'});
   const measurements = [];
@@ -114,10 +130,10 @@ module.exports = async function browserSettingsScenarios({
     await click('[aria-label="全局默认 Agent 浏览权限"]');
     await until(async () => (await status()).enabled, 'global Agent grant');
     check('global grant is effective and saved', createBrowserAccessStore(accessFile).read('project').global);
-    await change('#browserSettingsProjectAccess','off');
+    await pick('#browserSettingsProjectAccess','off');
     await until(async () => !(await status()).enabled, 'project deny');
     check('project override reaches the actual Pi child', (await call('create_tab')).code === 'agent_control_disabled');
-    await change('#browserSettingsSessionAccess','on');
+    await pick('#browserSettingsSessionAccess','on');
     await until(async () => (await status()).enabled, 'temporary grant');
     const originalPid = rpc.getState().pid;
     check('temporary grant reaches the Pi child', (await call('status')).enabled);
@@ -128,7 +144,7 @@ module.exports = async function browserSettingsScenarios({
     await seed();
     await focus(a);
     await settings();
-    await change('#browserSettingsProjectAccess','inherit');
+    await pick('#browserSettingsProjectAccess','inherit');
     await until(async () => (await status()).enabled, 'global inheritance');
     rpc.restart();
     await waitReady();
@@ -150,41 +166,41 @@ module.exports = async function browserSettingsScenarios({
     await submitProfile('Temporary QA',true);
     const temporary = profileByName('Temporary QA');
     check('temporary Profile is in memory only', temporary.temporary && !fs.readFileSync(profilesFile,'utf8').includes(temporary.id));
-    await change('#browserSettingsLinkTarget','workbench');
+    await pick('#browserSettingsLinkTarget','workbench');
     await until(() => createBrowserAccessStore(accessFile).preferences().linkTarget === 'workbench', 'link preference saved');
     await click('[aria-label="Agent 打开网页时自动展示"]');
     await until(() => createBrowserAccessStore(accessFile).preferences().autoShowAgent, 'Agent preference saved');
     await screenshots('settings');
     check('all five preview defaults reach the real settings page', await read(`(()=>{
       const by=s=>document.getElementById('browserSettingsLivePreview'+s);
-      return by('AutoShow').getAttribute('aria-checked')==='true' && by('DefaultExpanded').value==='expanded' &&
-        by('Size').value==='medium' && by('RetainLastFrame').getAttribute('aria-checked')==='true' && by('Reopen').value==='next-task';
+      return by('AutoShow').getAttribute('aria-checked')==='true' && by('DefaultExpanded').dataset.value==='expanded' &&
+        by('Size').dataset.value==='medium' && by('RetainLastFrame').getAttribute('aria-checked')==='true' && by('Reopen').dataset.value==='next-task';
     })()`));
     await read('window.previewSettingsChanges=[];window.previewSettingsOff=piGuiDesktop.runtimeBrowser.onPreferences(value=>previewSettingsChanges.push(value));void 0');
     await read("document.getElementById('browserSettingsLivePreviewAutoShow').focus()");
     win.webContents.sendInputEvent({type:'keyDown',keyCode:'Space'});
     win.webContents.sendInputEvent({type:'keyUp',keyCode:'Space'});
     await until(() => !createBrowserAccessStore(accessFile).preferences().livePreviewAutoShow,'keyboard saves preview auto-show');
-    await change('#browserSettingsLivePreviewDefaultExpanded','collapsed');
+    await pick('#browserSettingsLivePreviewDefaultExpanded','collapsed');
     await until(() => !createBrowserAccessStore(accessFile).preferences().livePreviewDefaultExpanded,'collapsed preview default saved');
-    await change('#browserSettingsLivePreviewSize','large');
+    await pick('#browserSettingsLivePreviewSize','large');
     await until(() => createBrowserAccessStore(accessFile).preferences().livePreviewSize==='large','large preview size saved');
     await click('#browserSettingsLivePreviewRetainLastFrame');
     await until(() => !createBrowserAccessStore(accessFile).preferences().livePreviewRetainLastFrame,'preview retention saved');
-    await change('#browserSettingsLivePreviewReopen','never');
+    await pick('#browserSettingsLivePreviewReopen','never');
     await until(() => createBrowserAccessStore(accessFile).preferences().livePreviewReopen==='never','preview reopen choice saved');
     check('real preload broadcasts exactly five complete committed preference changes', await read(
       "previewSettingsChanges.length===5 && previewSettingsChanges.every(value=>value.ok && value.autoShowAgent===true && Object.keys(value).length===8)"));
     await read('void previewSettingsOff()');
     await read("piGuiDesktop.runtimeBrowser.preferences({key:'livePreviewSize',value:'small'})");
-    await until(() => read("document.getElementById('browserSettingsLivePreviewSize').value==='small'"),'settings adopts external preference');
+    await until(() => read("document.getElementById('browserSettingsLivePreviewSize').dataset.value==='small'"),'settings adopts external preference');
     check('preload preference unsubscribe removes the isolated listener', await read('previewSettingsChanges.length===5'));
     await settings();
     check('reopened settings restores all five committed choices independently of workbench auto-show', await read(`(()=>{
       const by=s=>document.getElementById('browserSettingsLivePreview'+s);
-      return by('AutoShow').getAttribute('aria-checked')==='false' && by('DefaultExpanded').value==='collapsed' &&
-        by('Size').value==='small' && by('RetainLastFrame').getAttribute('aria-checked')==='false' &&
-        by('Reopen').value==='never' && document.querySelector('[aria-label="Agent 打开网页时自动展示"]').getAttribute('aria-checked')==='true';
+      return by('AutoShow').getAttribute('aria-checked')==='false' && by('DefaultExpanded').dataset.value==='collapsed' &&
+        by('Size').dataset.value==='small' && by('RetainLastFrame').getAttribute('aria-checked')==='false' &&
+        by('Reopen').dataset.value==='never' && document.querySelector('[aria-label="Agent 打开网页时自动展示"]').getAttribute('aria-checked')==='true';
     })()`));
     await screenshots('settings-preview');
     await focus(a);
@@ -229,7 +245,7 @@ module.exports = async function browserSettingsScenarios({
     await until(async () => (await status()).activeTabId===agentOpen.tabId,'tab selection');
     check('selection restores the same WebContents and navigation history',
       first.controller.getWebContents().id===firstContents.id && (await status()).browserState.url.endsWith('/two'));
-    await change('.runtime-browser-profile',temporary.id);
+    await read(`{const select=${by('select.runtime-browser-profile')};select.value=${JSON.stringify(temporary.id)};select.dispatchEvent(new Event('change',{bubbles:true}))}`);
     await until(async () => (await status()).tabs.some(tab=>tab.profileId===temporary.id),'select other Profile');
     const temporaryTab = native('A').tabs.getTab();
     await until(() => !temporaryTab.controller.getState().loading && temporaryTab.controller.getState().url.endsWith('/two'),'temporary page ready');
@@ -307,22 +323,33 @@ module.exports = async function browserSettingsScenarios({
       'web link opens a workbench tab');
     check('default link target is applied to conversation links', await read('test.pane.isOpen()'));
 
+    // Deletion is disabled while the temporary Profile owns a live tab.
+    for (const tab of (await status(a)).tabs.filter(tab => tab.profileId === temporary.id)) {
+      await read(`piGuiDesktop.runtimeBrowser.closeTab(${JSON.stringify(a)},${JSON.stringify(tab.id)})`);
+    }
     await settings();
     await profileAction(temporary.id, '删除');
+    await waitForProfileConfirmation();
     await click('#confirmCard .modal-actions button:first-child');
     check('cancel preserves the temporary Profile', Boolean(profileByName('Temporary QA')));
     await profileAction(temporary.id, '删除');
+    await waitForProfileConfirmation();
     await click('#confirmCard .modal-actions button:last-child');
     await until(() => !profileByName('Temporary QA'),'delete confirmed');
     // Close the Profile's leases in both Runtime owners before clearing data.
-    for (const owner of [a,b]) {
+    for (const owner of [b,a]) {
       await focus(owner);
+      await read('test.pane.close()');
       const tabs = (await status(owner)).tabs;
-      for (const tab of tabs) await read(`piGuiDesktop.runtimeBrowser.closeTab(${JSON.stringify(owner)},${JSON.stringify(tab.id)})`);
+      for (const tab of tabs) {
+        const closed = await read(`piGuiDesktop.runtimeBrowser.closeTab(${JSON.stringify(owner)},${JSON.stringify(tab.id)})`);
+        if (!closed.ok) throw Error(`Profile lease did not close: ${closed.code}`);
+      }
     }
-    await focus(a);
+    await until(() => !profileStore.inUse(profile.id), 'named Profile leases released');
     await settings();
     await profileAction(profile.id, '清除浏览数据');
+    await waitForProfileConfirmation();
     await click('#confirmCard .modal-actions button:last-child');
     await until(async () => !(await profileCookie(profile.id)).length,'Profile cookie cleared');
     check('confirmation clears login data for the selected Profile', Boolean(profileByName('Shared login')));

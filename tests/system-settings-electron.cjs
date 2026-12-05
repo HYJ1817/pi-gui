@@ -54,7 +54,16 @@ async function run() {
   const pkg = path.join(world, 'node_modules/@earendil-works/pi-coding-agent');
   fs.mkdirSync(path.join(pkg, 'dist/core/extensions'), { recursive: true }); fs.mkdirSync(path.join(pkg, 'dist/cli'), { recursive: true });
   fs.writeFileSync(path.join(pkg, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.3.0', bin: { pi: 'cli.cjs' } }));
-  fs.writeFileSync(path.join(pkg, 'dist/core/extensions/types.d.ts'), '"tool_call" "tool_execution_end" getAllTools() registerTool<');
+  fs.writeFileSync(path.join(pkg, 'dist/core/extensions/types.d.ts'), [
+    'type ExtensionHandler<T, U = void> = (event: T) => Promise<U>;',
+    'interface ToolCallEventResult { block?: boolean }',
+    'getAllTools(): ToolInfo[];',
+    'registerTool<T>(tool: T): void;',
+    'on(event: "tool_call", handler: ExtensionHandler<ToolCallEvent, ToolCallEventResult>): void;',
+    ...['session_start', 'tool_result', 'tool_execution_end', 'agent_settled']
+      .map(event => `on(event: "${event}", handler: ExtensionHandler<unknown>): void;`),
+  ].join('\n'));
+  fs.writeFileSync(path.join(pkg, 'dist/core/session-manager.d.ts'), 'getSessionId(): string;');
   fs.writeFileSync(path.join(pkg, 'dist/cli/args.js'), 'if (arg === "--extension") {}');
   fs.copyFileSync(path.join(ROOT, 'tests/fixtures/system-settings-pi.cjs'), path.join(pkg, 'cli.cjs'));
   fs.writeFileSync(path.join(world, 'pi.cmd'), '@echo off\r\n"%SYSTEM_FIXTURE_NODE%" "%~dp0node_modules\\@earendil-works\\pi-coding-agent\\cli.cjs" %*\r\n');
@@ -119,9 +128,10 @@ async function run() {
       backendDigest: digest(path.join(appRoot, 'server.cjs')), trayIconDigest: digest(path.join(appRoot, 'icon.ico')) };
   }
   const reports = [];
+  // The lifecycle subset uses update-gates to persist tray mode before session-end relaunches.
   const phases = p2 ? process.argv.includes('--network-only') ? ['network-cache'] : ['network-cache', 'prepare-migration', 'verify-migration']
     : process.argv.includes('--visual-only') ? ['visual-states']
-    : process.argv.includes('--lifecycle-only') ? ['pending-save-quit', 'session-end', 'update-gates']
+    : process.argv.includes('--lifecycle-only') ? ['pending-save-quit', 'update-gates', 'session-end']
     : ['exercise', 'restart-tray-quit', 'default-close', 'ctrl-q', 'session-end', 'update-gates', 'pending-save-quit', 'visual-states'];
   for (const phase of phases) {
     const net = require('node:net').createServer(); await new Promise(resolve => net.listen(0, '127.0.0.1', resolve));

@@ -28,7 +28,7 @@ function contrastSample(selector, property = 'color', outside = false) {
 
 async function runSystemStates({ BrowserWindow, origin, out, report, check }) {
   const window = new BrowserWindow({ show: true, width: 900, height: 700,
-    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
+    webPreferences: { partition: 'system-settings-presentation', sandbox: true, contextIsolation: true, nodeIntegration: false } });
   const read = expression => window.webContents.executeJavaScript(expression, true);
   async function until(expression) {
     for (let n = 0; n < 200; n++) { if (await read(expression)) return; await sleep(40); }
@@ -56,26 +56,62 @@ async function runSystemStates({ BrowserWindow, origin, out, report, check }) {
   }
   const sample = (selector, property, outside) => read(`(${contrastSample.toString()})(${JSON.stringify(selector)},${JSON.stringify(property || 'color')},${Boolean(outside)})`);
   const awake = 'button[aria-label="保持电脑唤醒"]', refresh = '#system-cache-actions button:first-child';
+  const storageSummary = '#system-storage-details > summary';
+  const bucketIds = ['default-session-http-cache', 'default-session-code-cache', 'browser-memory-http-cache', 'runtime-memory-http-cache'];
+  const bucketLabels = ['主窗口 HTTP 磁盘缓存', '主窗口编译代码缓存', '内置浏览器 HTTP 内存缓存', 'Runtime 浏览器 HTTP 内存缓存'];
+  const measure = (status, bytes, diskBytes, memoryBytes, sizes) => ({
+    ok: status !== 'unknown', scope: 'system-cache-p2', status, bytes, diskBytes, memoryBytes,
+    buckets: sizes.map((size, index) => ({ id: bucketIds[index], bytes: size, cacheBytes: size,
+      status: size === null ? 'unknown' : size === 0 ? 'empty' : 'ready' })),
+    ...(status === 'unknown' ? { error: '缓存统计失败，请重试。' } : { ticket: 'offline-presentation-ticket' }),
+  });
+  const readyCache = measure('ready', 4096, 3072, 1024, [2048, 1024, 1024, 0]);
+  const zeroCache = measure('empty', 0, 0, 0, [0, 0, 0, 0]);
+  const cases = [
+    { result: measure('unknown', null, null, null, [null, null, null, null]),
+      summary: '统计失败', sizes: Array(4).fill('统计失败') },
+    { result: measure('unknown', null, null, 0, [null, 4096, 0, 0]),
+      summary: '部分不可用 · 磁盘 大小未知 · 内存 0 B', sizes: ['统计失败', '4 KiB', '0 B', '0 B'] },
+    { result: zeroCache, summary: '0 B', sizes: Array(4).fill('0 B') },
+  ];
+  const cacheSummary = "document.querySelector('#system-cache-size').textContent";
+  const cacheRows = "[...document.querySelectorAll('#system-storage-details[open] .system-cache-breakdown > p')].slice(0,4).map(row=>row.innerText)";
+  async function checkBuckets(label, sizes) {
+    assert.deepEqual(await read(cacheRows), sizes.map((size, index) => `${bucketLabels[index]}：${size}`), label);
+    check(label + ' shows the four cache buckets in expanded storage details', true);
+  }
   report.presentation = { contrasts: [], states: [], sharedComparison: [], nonTextObservations: [] };
   try {
     await window.loadURL(origin);
-    await until("!!document.querySelector('#navSystem') && typeof window.openSystemSettings==='undefined'");
-    await read(`window.systemFixture={bytes:4096,failMeasure:false,failSave:false,pending:false,clears:0,
+    await until("typeof document.querySelector('#navSystem')?.onclick === 'function'");
+    await read(`window.systemFixture={cache:${JSON.stringify(readyCache)},failSave:false,pending:false,clears:0,
       snapshot:{persistence:'saved',effective:{keepAwake:false,preventDisplaySleep:false,closeBehavior:'quit'},capabilities:{power:true,tray:true,cache:true},browserDirectory:'C:\\Offline fixture\\Electron profile',error:''}};
       window.piGuiDesktop={systemSettings:{
         state:async()=>({ok:true,snapshot:systemFixture.snapshot}),
         set:async(key,value)=>{if(systemFixture.pending)await new Promise(resolve=>systemFixture.release=resolve);
           if(systemFixture.failSave){systemFixture.snapshot.error='系统设置未保存，请重试。';return{ok:false,snapshot:systemFixture.snapshot};}
           systemFixture.snapshot.error='';systemFixture.snapshot.effective[key]=value;return{ok:true,snapshot:systemFixture.snapshot};},
-        measureCache:async()=>systemFixture.failMeasure?{ok:false,bytes:null,error:'缓存统计失败，请重试。'}:{ok:true,bytes:systemFixture.bytes,ticket:'offline-presentation-ticket'},
-        clearCache:async()=>{systemFixture.clears++;systemFixture.bytes=0;return{ok:true,status:'cleared',bytes:0};},quit:async()=>({ok:true})}};
+        measureCache:async()=>systemFixture.cache,
+        clearCache:async()=>{systemFixture.clears++;systemFixture.cache=${JSON.stringify(zeroCache)};return{ok:true,status:'cleared',bytes:0};},quit:async()=>({ok:true})}};
+      const fetchFromServer=window.fetch.bind(window);
+      window.fetch=(url,options)=>{
+        if(url==='/api/system/storage') return Promise.resolve(Response.json({ok:true,storage:{
+          dataDirectory:'C:/Offline fixture/App data',source:'environment',
+          piAgentDirectory:'C:/Offline fixture/Pi Agent',piAgentSource:'environment'}}));
+        if(url==='/api/diagnostics') return Promise.resolve(Response.json({ok:true,diagnostics:{
+          system:{platform:'win32',arch:'x64',node:'Fixture Node'},bridge:{piRunning:true},checks:[]}}));
+        return fetchFromServer(url,options);
+      };
       document.querySelector('#navGlobalMore').click();document.querySelector('#navSystem').click();`);
     await until("!!document.querySelector('.system-settings-card') && !document.querySelector('button[aria-label=\"保持电脑唤醒\"]').disabled");
     window.setContentSize(700, 600);
     for (const theme of ['dark', 'light']) {
-      await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)};systemFixture.failMeasure=false;systemFixture.failSave=false;systemFixture.bytes=4096;`);
+      await read(`document.documentElement.dataset.theme=${JSON.stringify(theme)};systemFixture.failSave=false;systemFixture.cache=${JSON.stringify(readyCache)};`);
       await click(refresh);
-      for (const selector of ['.system-heading h2', '.system-heading p', '.ds-settings-row-label', '.system-path', '.system-path-detail span', '#system-cache-actions .danger']) {
+      check(theme + ' collapsed storage displays the measured cache total', await read(`${cacheSummary}==='4 KiB' && !document.querySelector('#system-storage-details').open`));
+      await click(storageSummary);
+      await checkBuckets(theme + ' measured cache', ['2 KiB', '1 KiB', '1 KiB', '0 B']);
+      for (const selector of ['.system-heading h2', '#system-runtime-diagnostics > summary', '.ds-settings-row-label', '.system-path', '.system-path-detail span', '#system-cache-actions .danger']) {
         const value = { theme, state: 'default', ...await sample(selector) }; report.presentation.contrasts.push(value);
         check(theme + ' composited text AA ' + selector, value.ratio >= 4.5);
       }
@@ -87,7 +123,7 @@ async function runSystemStates({ BrowserWindow, origin, out, report, check }) {
       report.presentation.contrasts.push({ theme, state: 'pressed', ...await sample(refresh) });
       window.webContents.sendInputEvent({ type: 'mouseUp', ...position, button: 'left', clickCount: 1 });
       await click(awake); await key('Tab', ['shift']);
-      const focusSelector = 'button[aria-label="Pi Agent 配置目录提示"]';
+      const focusSelector = 'button[aria-label="保持电脑唤醒提示"]';
       await until(`document.activeElement.matches(${JSON.stringify(focusSelector)})`);
       const ring = { theme, state: 'keyboard-focus', ...await sample(focusSelector, 'outlineColor', true) };
       report.presentation.contrasts.push(ring);
@@ -106,17 +142,26 @@ async function runSystemStates({ BrowserWindow, origin, out, report, check }) {
       const error = { theme, state: 'error', ...await sample('#system-preference-feedback') }; report.presentation.contrasts.push(error);
       check(theme + ' persistent Error has text AA and retry', error.ratio >= 4.5 && await read(`!document.querySelector(${JSON.stringify(awake)}).disabled && document.querySelector(${JSON.stringify(awake)}).getAttribute('aria-checked')==='false'`));
       await shot('system-' + theme + '-error'); await read('systemFixture.failSave=false');
-      await read('systemFixture.failMeasure=true'); await click(refresh);
-      check(theme + ' failed statistics is unknown, not empty', await read("document.querySelector('#system-cache-size').textContent==='大小未知' && document.querySelector('#system-cache-actions .danger').disabled"));
-      await read('systemFixture.failMeasure=false;systemFixture.bytes=0'); await click(refresh);
-      check(theme + ' Empty and Disabled retain retry', await read("document.querySelector('#system-cache-size').textContent==='0 B' && document.querySelector('#system-cache-actions .danger').disabled && !document.querySelector('#system-cache-actions button').disabled"));
+      await click(storageSummary);
+      for (const { result, summary, sizes } of cases) {
+        await read(`window.systemFixture.cache=${JSON.stringify(result)}`);
+        await click(refresh);
+        check(theme + ' collapsed cache displays ' + summary + ' with retry and cleanup disabled', await read(`
+          ${cacheSummary} === ${JSON.stringify(summary)} && !document.querySelector('#system-storage-details').open &&
+          !document.querySelector('${refresh}').disabled && document.querySelector('#system-cache-actions .danger').disabled &&
+          document.querySelector('#system-cache-feedback').classList.contains('is-error') === ${!result.ok}`));
+        await click(storageSummary);
+        await checkBuckets(theme + ' ' + summary, sizes);
+        await click(storageSummary);
+      }
       report.presentation.states.push({ theme, covered: ['default','hover','pressed','pointer-focus','focus-visible','disabled','loading','error','empty','success','selected'] });
     }
     // Explicit offline English labels, not a claim of product localization.
+    await click(storageSummary);
     for (const theme of ['dark', 'light']) {
       await read(`{document.documentElement.dataset.theme=${JSON.stringify(theme)};
         document.querySelector('.system-heading h2').textContent='System';
-        document.querySelector('.system-heading p').textContent='Network, storage, power, and local window behavior.';
+        document.querySelector('${storageSummary}').textContent='Storage paths and cache details';
         const labels=new Map([['代理','Proxy configuration'],['代理地址','Custom proxy address'],['绕过列表','Proxy bypass addresses'],['网络宽松模式','Relaxed network mode'],['数据保存路径','Application data storage location'],['可清理缓存','Clearable browser cache'],['Electron 浏览器数据目录','Electron browser profile directory'],['Pi Agent 配置目录','Pi Agent configuration directory'],['用户项目目录','User project directories'],['保持电脑唤醒','Keep this computer awake'],['阻止屏幕休眠','Prevent automatic display sleep'],['关闭主窗口时','When closing the main window']]);
         document.querySelectorAll('.ds-settings-row-label > span:first-child').forEach(e=>{e.textContent=labels.get(e.textContent)||e.textContent});
         document.querySelector('#system-cache-actions button').textContent='Recalculate cache size';

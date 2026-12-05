@@ -133,6 +133,7 @@ async function main() {
   await app.whenReady();
   await until(() => win && !win.isDestroyed() && win.webContents.getURL() === origin + '/', 'production main window');
   await until(() => read("document.querySelector('#connText')?.textContent.includes('已连接')"), 'backend/Pi connected');
+  await until(() => win.isVisible(), 'production main window shown');
   report.sandbox = win.webContents.getLastWebPreferences();
   check('normal sandbox, context isolation and no Node integration', report.sandbox.sandbox && report.sandbox.contextIsolation && !report.sandbox.nodeIntegration && !app.commandLine.hasSwitch('no-sandbox'));
   // Fixed state only, not preload internals or command lines in evidence.
@@ -145,9 +146,17 @@ async function main() {
   const initial = (await state()).snapshot;
   if (phase === 'exercise') {
     check('first run defaults off/off/quit without creating preferences', initial.effective.keepAwake === false && initial.effective.preventDisplaySleep === false && initial.effective.closeBehavior === 'quit' && !fs.existsSync(path.join(process.env.SYSTEM_PROFILE, 'system-settings.json')));
+    // Startup restores the registered project's conversation after Pi connects.
+    // Opening Settings before that handoff lets it replace the test surface.
+    await until(() => read("document.querySelector('#runtimeView').textContent.includes('Offline retained reply')"), 'startup conversation restored');
     await read("document.querySelector('#navGlobalMore').click();document.querySelector('#navSystem').click()");
     await until(() => read("document.querySelector('.system-path')?.textContent.includes('data-中文')"), 'real resolved storage path');
-    check('server storage is actual override, not profile/project/Pi directory', await read(`document.querySelector('.system-path').textContent===${JSON.stringify(process.env.SYSTEM_DATA)} && document.querySelector('.system-path-detail').textContent.includes('PI_GUI_DATA')`));
+    check('storage details start collapsed', await read("document.querySelector('#system-storage-details').open === false"));
+    await click('#system-storage-details > summary');
+    check('server storage is actual override, not profile/project/Pi directory', await read(`
+      document.querySelector('#system-storage-primary .system-path').textContent === ${JSON.stringify(process.env.SYSTEM_DATA)} &&
+      document.querySelector('#system-storage-details[open] .system-storage-directories .ds-settings-row').textContent.includes('由 PI_GUI_DATA 指定')`));
+    await click('#system-storage-details > summary');
     await require('./system-settings-visual.cjs').runSystemVisual({ win, read, until, click, key, check, out, report });
     await set('preventDisplaySleep', true);
     let effective = (await state()).snapshot.effective;
@@ -169,6 +178,27 @@ async function main() {
     });
     await new Promise(resolve => pageServer.listen(0,'127.0.0.1',resolve));
     const cacheOrigin = 'http://127.0.0.1:' + pageServer.address().port;
+    async function seedProfileCache(partition) {
+      const profileSession = session.fromPartition(partition);
+      const profileWindow = new BrowserWindow({ show: false,
+        webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false } });
+      try {
+        await profileWindow.loadURL(cacheOrigin);
+        await until(async () => await profileSession.getCacheSize() > 0, 'Profile cache seeded');
+      } finally {
+        profileWindow.destroy();
+      }
+      return profileSession;
+    }
+    const persistentProfile = await seedProfileCache('persist:pi-gui-profile-default');
+    await persistentProfile.cookies.set({ url: cacheOrigin, name: 'profile_login', value: 'preserve' });
+    const persistentBytes = await persistentProfile.getCacheSize();
+    check('default Browser Profile has a persistent cache outside the managed buckets',
+      persistentProfile.isPersistent() && persistentBytes > 0);
+    const temporary = await read("window.piGuiDesktop.runtimeBrowser.profile({ action: 'create', name: 'Temporary cache fixture', temporary: true })");
+    assert.ok(temporary.ok && temporary.value.temporary, 'register temporary Profile through the production bridge');
+    const temporaryProfile = await seedProfileCache('pi-gui-profile-' + temporary.value.id);
+    const temporaryBytes = await temporaryProfile.getCacheSize();
     cacheWindow = new BrowserWindow({ show: false, webPreferences: { partition, sandbox: true, contextIsolation: true, nodeIntegration: false } });
     await cacheWindow.loadURL(cacheOrigin);
     await cacheWindow.webContents.executeJavaScript(`(async()=>{document.cookie='fixture=preserve;SameSite=Lax';localStorage.setItem('fixture','preserve');const db=await new Promise((resolve,reject)=>{const r=indexedDB.open('fixture',1);r.onupgradeneeded=()=>r.result.createObjectStore('values');r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(Error('db'))});await new Promise((resolve,reject)=>{const tx=db.transaction('values','readwrite');tx.objectStore('values').put('preserve','fixture');tx.oncomplete=resolve;tx.onerror=()=>reject(Error('write'))});db.close()})()`);
@@ -191,6 +221,8 @@ async function main() {
     report.cacheMeasurements = measurements;
     report.cacheBefore = preview;
     check('real getCacheSize matches its exact P2 memory bucket', preview.ok && preview.bytes > 0 && preview.buckets.find(b => b.id === 'browser-memory-http-cache').memoryBytes === await bucket.getCacheSize());
+    check('registered temporary Profile contributes its actual nonzero Runtime cache bytes', temporaryBytes > 0 &&
+      preview.buckets.find(b => b.id === 'runtime-memory-http-cache').memoryBytes === temporaryBytes);
     let clear;
     for (let n = 0; n < 3; n++) {
       clear = await read('(async()=>{const a=window.piGuiDesktop.systemSettings;const p=await a.measureCache();return a.clearCache(p.ticket)})()');
@@ -199,6 +231,9 @@ async function main() {
     }
     report.cacheAfter = clear;
     check('real Chromium memory bucket clears and independently remeasures zero; disk result is truthful', ['cleared', 'partial'].includes(clear.status) && clear.buckets.find(b => b.id === 'browser-memory-http-cache').memoryBytes === 0 && await bucket.getCacheSize() === 0);
+    report.temporaryProfileCache = { beforeBytes: temporaryBytes, afterBytes: await temporaryProfile.getCacheSize() };
+    check('system cleanup clears the registered temporary Profile cache', report.temporaryProfileCache.afterBytes === 0 &&
+      clear.buckets.find(b => b.id === 'runtime-memory-http-cache').memoryBytes === 0);
     const preserved = await cacheWindow.webContents.executeJavaScript(`(async()=>{const db=await new Promise(resolve=>{const r=indexedDB.open('fixture');r.onsuccess=()=>resolve(r.result)});const value=await new Promise(resolve=>{const r=db.transaction('values').objectStore('values').get('fixture');r.onsuccess=()=>resolve(r.result)});db.close();return document.cookie==='fixture=preserve'&&localStorage.getItem('fixture')==='preserve'&&value==='preserve'})()`);
     check('real cookies, LocalStorage and IndexedDB preserved', preserved);
     check('untrusted Browser page has no desktop/preload bridge', await cacheWindow.webContents.executeJavaScript("typeof window.piGuiDesktop==='undefined' && typeof require==='undefined'"));
@@ -233,7 +268,17 @@ async function main() {
     await click('#system-cache-actions button:first-child');
     await until(() => read("!document.querySelector('#system-cache-actions button:first-child').disabled"), 'remeasured multi-bucket UI');
     const emptyPreview = await read('window.piGuiDesktop.systemSettings.measureCache()');
-    check('actual empty memory bucket is shown separately; aggregate delete follows actual remaining capacity', emptyPreview.buckets.find(b => b.id === 'browser-memory-http-cache').status === 'empty' && await read(`document.querySelector('#system-cache-size').textContent.includes('内存 0 B') && !document.querySelector('#system-cache-actions button').disabled && (${JSON.stringify(emptyPreview.status)}!=='empty' || document.querySelector('#system-cache-actions .danger').disabled)`));
+    await click('#system-storage-details > summary');
+    check('actual empty memory bucket is shown separately; aggregate delete follows actual remaining capacity',
+      emptyPreview.memoryBytes === 0 && emptyPreview.buckets.find(b => b.id === 'browser-memory-http-cache').status === 'empty' && await read(`
+        [...document.querySelectorAll('#system-storage-details[open] .system-cache-breakdown > p')]
+          .some(row => row.textContent === '内置浏览器 HTTP 内存缓存：0 B') &&
+        !document.querySelector('#system-cache-actions button').disabled &&
+        (${JSON.stringify(emptyPreview.status)} !== 'empty' || document.querySelector('#system-cache-actions .danger').disabled)`));
+    report.persistentProfileCache = { beforeBytes: persistentBytes, afterBytes: await persistentProfile.getCacheSize() };
+    check('system cleanup preserves persistent Profile cache and login',
+      report.persistentProfileCache.afterBytes === persistentBytes &&
+      (await persistentProfile.cookies.get({ url: cacheOrigin, name: 'profile_login' })).some(cookie => cookie.value === 'preserve'));
 
     await set('closeBehavior', 'tray'); await set('closeBehavior', 'tray');
     check('one native Tray and fixed native menu after repeated enable', trays.length === 1 && !trays[0].isDestroyed() && trays[0].fixtureMenu.items.filter(item => item.type !== 'separator').map(item => item.label).join('|') === '显示 pi-GUI|退出应用');

@@ -127,6 +127,8 @@ test('network UI: draft mode, independent relaxed flag, named save and authorita
   const input = p.card.querySelector('[aria-label="自定义代理地址"]');
   input.value = 'socks5h://127.0.0.1:1080'; input.dispatchEvent(new p.w.Event('input', { bubbles: true }));
   p.toggle('网络宽松模式').click();
+  p.card.querySelector('#system-network-effective-details > summary').click();
+  assert.equal(p.d.getElementById('system-network-effective-details').open, true);
   assert.match(p.d.getElementById('system-network-effective').textContent, /系统代理/);
   p.button('保存网络设置').click(); await until(() => p.d.getElementById('system-network-feedback').textContent.includes('已保存'));
   assert.equal(saved.mode, 'custom'); assert.equal(saved.relaxed, true); assert.equal(saved.proxy, input.value);

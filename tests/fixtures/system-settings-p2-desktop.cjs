@@ -9,7 +9,7 @@ const origin = 'http://127.0.0.1:' + process.env.PORT, profile = process.env.SYS
 const mainFile = process.env.SYSTEM_APP_MAIN || path.join(ROOT, 'electron/main.cjs');
 const certificate = require('./system-network-tls.cjs');
 const report = { phase, checks: [], screenshots: [], failed: 0, errors: [], sandbox: null };
-let win, backend, diskWindow, cacheServer, modelServer, proxy, tlsServer, proxyPort, tlsPort, ready = false, deadline;
+let win, backend, cacheServer, modelServer, proxy, tlsServer, proxyPort, tlsPort, ready = false, deadline;
 let endpointSendFailures = 0, installerLaunchAttempts = 0;
 const localSockets = new Set(), proxyRequests = [];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -29,7 +29,6 @@ async function exitReady() { fs.writeFileSync(path.join(world, phase + '-ready')
 function track(server) { server.on('connection', socket => { localSockets.add(socket); socket.on('error', () => {}); socket.once('close', () => localSockets.delete(socket)); }); return server; }
 async function listen(server) { await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); return server.address().port; }
 async function closeFixtures() {
-  diskWindow?.destroy(); diskWindow = null;
   for (const socket of localSockets) socket.destroy();
   for (const server of [cacheServer, modelServer, proxy, tlsServer]) if (server?.listening) await new Promise(resolve => server.close(resolve));
 }
@@ -176,8 +175,10 @@ async function networkAndCache() {
       res.writeHead(200, { 'Content-Length': '999', 'Content-Type': 'application/octet-stream',
         'X-Content-Type-Options': 'nosniff' }); res.write('x'); return;
     }
-    res.writeHead(200, { 'Content-Type': req.url === '/asset.js' ? 'application/javascript' : 'text/html', 'Cache-Control': 'public,max-age=3600' });
-    res.end(req.url === '/asset.js' ? 'window.fixture=true;' + '/* real disk HTTP fixture */'.repeat(180000) : '<!doctype html><script src="/asset.js"></script><h1>Disk cache fixture</h1>');
+    if (req.url !== '/asset.js') { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': 'application/javascript', 'Cache-Control': 'public,max-age=3600',
+      'Access-Control-Allow-Origin': origin });
+    res.end('/* real disk HTTP fixture */'.repeat(180000));
   });
   const port = await listen(cacheServer);
   const updateResponse = await globalThis.__systemUpdateFetch(`http://127.0.0.1:${port}/redirect`, { redirect: 'manual', credentials: 'omit' });
@@ -209,9 +210,14 @@ async function networkAndCache() {
     && updater.state().phase === 'failed' && rejectedBody.destroyed && fs.readdirSync(updateDirectory).length === 0);
   assert.doesNotThrow(() => rejectedBody.emit('error', Error('synthetic late native body error')));
   check('disposed native update safely consumes a synthetic late body error without admitting install', updater.state().phase === 'failed');
-  diskWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false } });
-  await diskWindow.loadURL(`http://127.0.0.1:${port}/`);
-  await diskWindow.webContents.executeJavaScript("document.cookie='protected=keep;SameSite=Lax';localStorage.setItem('protected','keep')");
+  // The production Session guard rejects requests from an unregistered window.
+  // Fill the same default Session through its registered host renderer instead.
+  await read(`(async()=>{
+    const response=await fetch(${JSON.stringify(`http://127.0.0.1:${port}/asset.js`)});
+    if (!response.ok || (await response.arrayBuffer()).byteLength <= 1000000) throw Error('disk fixture asset missing');
+    document.cookie='protected=keep;SameSite=Lax';
+    localStorage.setItem('protected','keep');
+  })()`);
   await until(async () => await session.defaultSession.getCacheSize() > 1000000, 'real disk seed');
   await sleep(2000);
   const protectedDigest = hash(path.join(profile, '.uploads/sample.bin'));
@@ -232,7 +238,18 @@ async function networkAndCache() {
   check('P2 cache counts verified disk and memory separately', measured.ok && measured.diskBytes > 1000000 && Number.isSafeInteger(measured.memoryBytes) && measured.buckets.some(bucket => bucket.id === 'default-session-http-cache' && bucket.diskBytes > 0));
   await until(cacheRefreshEnabled, 'cache refresh available');
   await click(cacheRefresh);
-  await until(() => read("!document.querySelector('#system-cache-actions button:first-child').disabled && document.querySelector('#system-cache-size').textContent.includes('磁盘') && !document.querySelector('#system-cache-feedback').classList.contains('is-error')"), 'real cache refresh renders the measured breakdown', 20000);
+  await until(cacheRefreshEnabled, 'real cache refresh completes', 20000);
+  check('collapsed storage shows the refreshed aggregate cache capacity', await read(`
+    !document.querySelector('#system-storage-details').open &&
+    /^[1-9][\\d.,]* (KiB|MiB|GiB)$/.test(document.querySelector('#system-cache-size').textContent) &&
+    !document.querySelector('#system-cache-feedback').classList.contains('is-error')`));
+  await click('#system-storage-details > summary');
+  check('real cache refresh renders separate disk, code and memory buckets in storage details', await read(`{
+    const rows = [...document.querySelectorAll('#system-storage-details[open] .system-cache-breakdown > p')].map(row => row.innerText);
+    rows.some(row => /^主窗口 HTTP 磁盘缓存：[1-9][\\d.,]* (KiB|MiB|GiB)$/.test(row)) &&
+      rows.some(row => row.startsWith('主窗口编译代码缓存：') && !row.endsWith('统计失败')) &&
+      rows.includes('内置浏览器 HTTP 内存缓存：0 B') && rows.includes('Runtime 浏览器 HTTP 内存缓存：0 B');
+  }`));
   // Evaluation can itself warm Chromium Code Cache. Growth must reject the old
   // ticket, not silently broaden it. Re-preview through the same constant
   // script once code compilation has settled; never weaken the native guard.
@@ -245,7 +262,8 @@ async function networkAndCache() {
   }
   report.cacheAttempts = attempts; report.cacheResult = result;
   check('actual Chromium clear confirms physical disk reduction without ignoring growth', result.diskReleaseConfirmed && result.releasedDiskBytes > 1000000 && result.diskBytes < measured.diskBytes);
-  check('clear keeps protected business bytes and browser login/local storage', hash(path.join(profile, '.uploads/sample.bin')) === protectedDigest && await diskWindow.webContents.executeJavaScript("document.cookie==='protected=keep' && localStorage.getItem('protected')==='keep'"));
+  check('clear keeps protected business bytes and browser login/local storage', hash(path.join(profile, '.uploads/sample.bin')) === protectedDigest &&
+    await read("document.cookie.split('; ').includes('protected=keep') && localStorage.getItem('protected')==='keep'"));
   await click('#system-cache-actions button:first-child'); await until(() => read("!document.querySelector('#system-cache-actions button:first-child').disabled"), 'cache updated UI');
   const image = await win.webContents.capturePage(); fs.writeFileSync(path.join(out, 'p2-cache-disk.png'), image.toPNG()); report.screenshots.push({ file: 'p2-cache-disk.png' });
 }
@@ -256,6 +274,8 @@ async function main() {
   check('normal sandbox and production backend run in isolated TEMP', prefs.sandbox && !prefs.nodeIntegration && prefs.contextIsolation &&
     backend.connected && globalThis.__systemRawNetworkGuard &&
     fs.readFileSync(path.join(world, phase + '-offline-backend'), 'utf8') === 'active-raw');
+  // Let the fixture's registered project restore its conversation before opening Settings.
+  await until(() => read("document.querySelector('#runtimeView').textContent.includes('Offline retained reply')"), 'startup conversation restored');
   await read("document.querySelector('#navGlobalMore').click();document.querySelector('#navSystem').click()");
   await until(() => read("document.querySelector('#system-cache-actions') && document.querySelector('.system-path')?.textContent!=='正在读取…'"), 'settings mounted');
   await until(() => read("!document.querySelector('#system-cache-actions button:first-child').disabled"), 'initial production cache statistics');

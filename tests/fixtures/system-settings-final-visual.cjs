@@ -49,8 +49,12 @@ async function runFinalNetworkVisual({ win, read, until, click, check, out, repo
         check(prefix + ' ' + theme + '-' + width + ' real Tab and Shift+Tab retain visible modal focus', returned.index >= 0 && returned.visible && returned.width >= 2);
       }
       if (selector === '.settings-detail') {
-        await read("document.querySelector('#system-network-effective').scrollIntoView({block:'center',behavior:'instant'})");
+        await read("document.querySelector('#system-network-effective-details[open] #system-network-effective').scrollIntoView({block:'center',behavior:'instant'})");
         await painted();
+        check(prefix + ' ' + theme + '-' + width + ' network diagnostics remain visible', await read(`(() => {
+          const effective = document.querySelector('#system-network-effective-details[open] #system-network-effective');
+          return !!effective && effective.checkVisibility() && effective.getBoundingClientRect().height > 0;
+        })()`));
         const statusFile = `${prefix}-${theme}-${width}-effective.png`;
         fs.writeFileSync(path.join(out, statusFile), (await win.webContents.capturePage()).toPNG());
         report.screenshots.push({ file: statusFile, metrics });
@@ -71,7 +75,9 @@ async function runFinalNetworkVisual({ win, read, until, click, check, out, repo
     await read("document.documentElement.style.removeProperty('--font-scale')");
   }
   await until(() => read("document.querySelector('#system-network-feedback').textContent.includes('网络设置已保存')"), 'private endpoint policy acknowledgement');
-  const networkText = await read("document.querySelector('#system-network-effective').textContent");
+  check('network diagnostics start collapsed', await read("document.querySelector('#system-network-effective-details').open === false"));
+  await read("document.querySelector('#system-network-effective-details > summary').click()");
+  const networkText = await read("document.querySelector('#system-network-effective-details[open] #system-network-effective').innerText");
   check('network UI separates saved Chromium and Node startup policy and discloses Pi PAC limit',
     networkText.includes('Chromium：自定义代理') && networkText.includes('Node 启动时：系统代理') && networkText.includes('未接入应用系统代理/PAC'));
   await read("document.querySelector('.settings-detail').scrollTop=0");
@@ -147,7 +153,7 @@ async function runFinalNetworkVisual({ win, read, until, click, check, out, repo
   await click('.mcp-form-modal [data-field="save"]');
   await until(() => read("!document.querySelector('#confirmLayer').hidden"), 'MCP confirmation reopened');
   await click('#confirmCard .modal-actions button:last-child');
-  await until(() => fs.existsSync(mcpFile), 'authorized native MCP config write');
+  await until(() => Object.hasOwn(JSON.parse(fs.readFileSync(mcpFile)).mcpServers, 'Local-Network-Tools-MCP'), 'authorized native MCP config write');
   const config = JSON.parse(fs.readFileSync(mcpFile));
   check('MCP explicit confirmation saves only the configured credential-free target',
     config.mcpServers['Local-Network-Tools-MCP']?.url === modelUrl.replace('/v1', '/mcp/Local-Tools-Without-Secret-Headers')
