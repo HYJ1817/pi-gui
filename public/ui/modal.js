@@ -8,6 +8,10 @@
 
 import { el, panels } from '../state.js';
 import { closePop, currentAnchor } from './popover.js';
+import { createModalMotion } from './modal-motion.js';
+
+const modalMotion = createModalMotion(el.modal, el.modalCard);
+const confirmMotion = createModalMotion(el.confirmLayer, el.confirmCard);
 
 /* 当前弹层的关闭回调。只可能有一个弹层，所以用单个槽位就够。 */
 let closeHook = null;
@@ -73,6 +77,7 @@ export function closeModal() {
   modalInstance = null;
 
   if (el.modalCard.contains(currentAnchor())) closePop();
+  modalMotion.exit();
   el.modal.hidden = true;
   releaseOwnedPanels();
   el.modalCard.innerHTML = '';
@@ -123,6 +128,7 @@ export function openModal(build, onClose, options = {}) {
   if (modalInstance !== instance) return;
   el.modal.hidden = false;
   closeHook = typeof onClose === 'function' ? onClose : null;
+  modalMotion.enter({ motionSource: options.motionSource, confirm: options.surface === 'approval' });
   focusDialog(el.modalCard, options.initialFocus);
 }
 
@@ -156,6 +162,7 @@ function closeConfirm(value) {
   confirmMeta = null;
   confirmCancelPath = null;
   if (el.confirmCard.contains(currentAnchor())) closePop();
+  confirmMotion.exit();
   el.confirmLayer.hidden = true;
   el.confirmCard.innerHTML = '';
   el.confirmCard.className = 'modal-card';
@@ -478,6 +485,7 @@ export function confirmModal({
     el.confirmLayer.hidden = false;
     el.confirmCard.setAttribute('aria-labelledby', h.id);
     el.confirmCard.setAttribute('aria-describedby', [message ? 'ui4ConfirmMessage' : '', risk ? 'ui4ConfirmRisk' : '', context ? 'ui4ConfirmContext' : '', 'ui4ConfirmStatus'].filter(Boolean).join(' '));
+    confirmMotion.enter({ confirm: true });
     focusDialog(el.confirmCard, no);
   });
 }
