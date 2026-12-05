@@ -41,8 +41,8 @@ const projectMotion = createLayoutMotion(el.projects, {
   itemSelector: ':scope > .project[data-project-path]',
   keyFor: item => item.dataset.projectPath,
 });
-document.addEventListener('pi-gui:session-rows', () => {
-  for (const paint of previewPainters) paint();
+document.addEventListener('pi-gui:session-rows', event => {
+  for (const paint of previewPainters) paint({ motionProjects: event.detail?.motionProjects || [] });
 });
 
 export function registeredProject(path) {
@@ -155,8 +155,9 @@ function attachPreview(item, p, index) {
     if (sessionActions.openBackgroundSession?.(selected, p)) return;
     await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
   };
-  function draw({ animate = false } = {}) {
+  function draw({ animate = false, motionProjects = [] } = {}) {
     if (!loaded || !box.isConnected) return;
+    animate ||= motionProjects.some(project => samePath(project, p.path));
     if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate });
     else {
       const rows = sessions.filter(session => !session.archived);

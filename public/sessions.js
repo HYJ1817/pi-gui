@@ -85,23 +85,27 @@ let runtimeHistoryHandler = null;
 let sessionOpenHandler = null;
 export function setSessionOpenHandler(fn) { sessionOpenHandler = typeof fn === 'function' ? fn : null; }
 let selectedConversation = null;
-let explicitListMotion = 0;
+const explicitListMotions = new Set();
+const sessionMotionAllowed = project => [...explicitListMotions].some(scope => samePath(scope.path, project));
 /** Bound a user-initiated registration, including its synchronous store paint.
  * This is visual intent only; the existing registration owns data and scope. */
-export function withSidebarSessionMotion(action) {
-  explicitListMotion++;
+export function withSidebarSessionMotion(project, action) {
+  const scope = { path: project?.path || '' };
+  explicitListMotions.add(scope);
   let result;
   try { result = action(); }
-  catch (error) { explicitListMotion--; throw error; }
-  return Promise.resolve(result).finally(() => { explicitListMotion--; });
+  catch (error) { explicitListMotions.delete(scope); throw error; }
+  return Promise.resolve(result).finally(() => { explicitListMotions.delete(scope); });
 }
 export function setSelectedSession(id) {
   selectedConversation = id;
   updateProjectedRows();
 }
 function updateProjectedRows() {
-  if (searchViewMode() === 'list') paintList({ animate: explicitListMotion > 0 });
-  document.dispatchEvent(new window.Event('pi-gui:session-rows'));
+  if (searchViewMode() === 'list') paintList({ animate: sessionMotionAllowed(currentProject?.path) });
+  document.dispatchEvent(new window.CustomEvent('pi-gui:session-rows', {
+    detail: { motionProjects: [...explicitListMotions].map(scope => scope.path) },
+  }));
 }
 onRuntimeChange(frame => {
   if (!frame || frame.type !== 'runtime_event' || ['extension_ui_request', 'stop_state'].includes(frame.event?.type)) updateProjectedRows();
@@ -466,13 +470,27 @@ export async function renderSidebarSessions(projectEl, project = {}, { ordinary 
   if (!parent) return;
 
   const sameProject = boxRef?.isConnected && boxRef.parentElement === parent
-    && samePath(currentProject?.path || '', project.path || '')
-    && Boolean(currentProject?.ordinary) === Boolean(ordinary);
+    && samePath(currentProject?.path || '', project.path || '');
   if (sameProject) {
+    const changedMode = Boolean(currentProject?.ordinary) !== Boolean(ordinary);
     const box = boxRef;
     if (projectEl.nextSibling !== box) parent.insertBefore(box, projectEl.nextSibling);
     projectKey = project.path || projectEl.title;
     currentProject = { ...project, ordinary };
+    // Classic -> ordinary changes the query owner, not this project's DOM
+    // identity. Reset the old mode's bookkeeping without detaching its rows.
+    if (changedMode) {
+      expanded = false;
+      archivedOpen = false;
+      expectedSessionKey = null;
+      awaitingNewSession = false;
+      newSessionPreviousKey = null;
+      newSessionKnownIds = new Set();
+      pendingLocate = null;
+      setSearchProject(ordinary ? currentProject.path : null);
+      resetSearch();
+      if (!ordinary) clearSessionPlans();
+    }
     collapsed = !projectExpanded(projectKey, true);
     triggerRef = projectEl.querySelector('.pj-select');
     if (triggerRef) {
@@ -533,7 +551,7 @@ export async function renderSidebarSessions(projectEl, project = {}, { ordinary 
  * 没有这一步，列表就停在旧状态：旧会话仍然标着「当前」，而当前项不给点 ——
  * 用户于是再也回不到那条对话，看起来就是「开个新对话，旧对话没了」。
  */
-export async function refreshSidebarSessions({ animate = explicitListMotion > 0 } = {}) {
+export async function refreshSidebarSessions({ animate = sessionMotionAllowed(currentProject?.path) } = {}) {
   const box = boxRef;
   if (!box || !box.isConnected) return;
   await fill(box, ++loadToken, { animate });
@@ -819,15 +837,30 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
 function cachedRow(area, session, onPick, project, refresh = null) {
   const key = session.conversationId || session.id;
   const previous = [...area.children].find(row => row.dataset.rowKey === key) || searchRowCaches.get(area)?.get(key);
-  const signature = JSON.stringify(session);
-  if (previous?._rowSignature === signature || previous?.querySelector('.pj-sess-input')) return previous;
+  // Runtime selection changes only the row's selected paint and permissions.
+  // Keep its WAAPI target and handlers alive through registration -> present.
+  const signature = JSON.stringify(session.conversationId ? { ...session, current: undefined } : session);
+  if (previous?._rowSignature === signature) {
+    if (session.conversationId) {
+      previous._rowSession.current = session.current;
+      previous.classList.toggle('on', Boolean(session.current));
+      if (session.current) previous.setAttribute('aria-current', 'true');
+      else previous.removeAttribute('aria-current');
+    }
+    return previous;
+  }
+  if (previous?.querySelector('.pj-sess-input')) return previous;
   const row = makeRow(session, onPick, project, refresh);
   row.dataset.rowKey = key;
   row._rowSignature = signature;
+  row._rowSession = session;
   return row;
 }
 
 function reconcileRows(area, rows, { animate = false } = {}) {
+  // A status/selection refresh with the same nodes and order is not a layout
+  // transaction, and must not cancel an entry before its first painted frame.
+  if (rows.length === area.children.length && rows.every((row, index) => area.children[index] === row)) return;
   const active = document.activeElement?.closest?.('.pj-sess');
   const activeKey = active?.parentElement === area ? active.dataset.rowKey : null;
   listMotion(area).update(() => {

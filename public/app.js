@@ -345,7 +345,7 @@ function openProjectSession(session, project, userIndex = null) {
 function newOrdinarySession(project = selectedProject()) {
   if (!project?.path) return false;
   startedOrdinarySelection = true;
-  void withSidebarSessionMotion(() => sessionSelection.openDraft(project));
+  void withSidebarSessionMotion(project, () => sessionSelection.openDraft(project));
   return true;
 }
 setSessionOpenHandler(openProjectSession);

@@ -82,6 +82,10 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let holdSearch = false;
   let heldSearch = null;
   let hideLong = false;
+  let registerRuntimeRows = false;
+  let holdRuntimePost = false;
+  let heldRuntimePost = null;
+  const runtimeItems = [];
 
   const json = (data) => ({ ok: true, status: 200, json: async () => data });
   w.fetch = async (url, opts = {}) => {
@@ -128,9 +132,20 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
       if (opts.body) {
         const post = JSON.parse(opts.body);
         runtimePosts.push(post);
-        return json({ ok: true, conversationId: 'fixture-conv-' + runtimePosts.length });
+        const conversationId = 'fixture-conv-' + runtimePosts.length;
+        if (post.action === 'open-session' && registerRuntimeRows) {
+          if (holdRuntimePost) {
+            holdRuntimePost = false;
+            await new Promise(resolve => { heldRuntimePost = resolve; });
+          }
+          runtimeItems.push({ conversationId, kind: 'project', title: '真实注册 fixture',
+            workspace: { cwd: post.args.project, projectId: 'fixture-project', workspaceId: conversationId, workspaceEpoch: 'one' },
+            lifecycle: 'closed', activity: 'idle', provisional: true, hasHistory: false,
+            createdAt: new Date(Date.now() + runtimeItems.length).toISOString(), revision: 1, titleRevision: 0 });
+        }
+        return json({ ok: true, conversationId });
       }
-      return json({ ok: true, backendInstance: 'fixture-backend', items: [], liveCount: 0, totalCount: 0 });
+      return json({ ok: true, backendInstance: 'fixture-backend', items: runtimeItems, liveCount: 0, totalCount: 0 });
     }
     if (u.pathname === '/api/command') {
       commands.push(JSON.parse(opts.body));
@@ -707,7 +722,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   await check('显式新会话事务播放新增和补位，普通后台刷新不重播', async () => {
     const animations = [];
     w.Element.prototype.animate = function (frames, options) {
-      const animation = { element: this, frames, options, cancel() {} };
+      const animation = { element: this, frames, options, cancel() { this.cancelled = true; } };
       animations.push(animation); return animation;
     };
     w.HTMLElement.prototype.getBoundingClientRect = function () {
@@ -715,7 +730,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
       return { left: 20, top: [...this.parentElement.children].indexOf(this) * 28, width: 220, height: 28 };
     };
     const before = activeBox().querySelector('.pj-sess');
-    await w.withSidebarSessionMotion(() => {
+    await w.withSidebarSessionMotion({ path: active }, () => {
       fixtureSessions[active].unshift(session('motion-new', '动效新增 fixture'));
       return w.refreshSidebarSessions();
     });
@@ -725,6 +740,47 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     const count = animations.length;
     await w.refreshSidebarSessions();
     assert.equal(animations.length, count, 'ordinary refresh cannot replay entries or movement');
+  });
+
+  await check('真实加号注册与后续选中重绘保留同一入场节点至首帧', async () => {
+    const animations = [];
+    w.Element.prototype.animate = function (frames, options) {
+      const animation = { element: this, frames, options, cancel() { this.cancelled = true; } };
+      animations.push(animation); return animation;
+    };
+    registerRuntimeRows = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      click(plusOf(active));
+      await tick(0);
+      await new Promise(resolve => w.requestAnimationFrame(resolve));
+      const key = runtimeItems.at(-1)?.conversationId;
+      const entries = animations.filter(item => item.element.dataset.rowKey === key && item.frames[0].opacity === 0);
+      assert.equal(entries.length, 1, 'one entry for the actual registered conversation');
+      assert.equal(entries[0].cancelled, undefined, 'selection paint must not cancel before first frame');
+      assert.equal(entries[0].element.isConnected, true, 'registered row keeps its identity');
+      assert.equal(entries[0].element.getAttribute('aria-current'), 'true');
+      for (const animation of animations) if (!animation.cancelled) animation.onfinish?.();
+    }
+  });
+
+  await check('B 项目创建的等待期不授权 A 项目后台列表动画', async () => {
+    const animations = [];
+    w.Element.prototype.animate = function (frames, options) {
+      const animation = { element: this, frames, options, cancel() { this.cancelled = true; } };
+      animations.push(animation); return animation;
+    };
+    const other = active === B ? A : B;
+    holdRuntimePost = true;
+    click(plusOf(other));
+    await tick(0);
+    assert.equal(typeof heldRuntimePost, 'function', 'registration response is pending');
+    fixtureSessions[active].unshift(session('background-scope', '后台新增 fixture'));
+    await w.refreshSidebarSessions();
+    assert.equal(animations.filter(item => item.element.dataset.rowKey === 'background-scope').length, 0,
+      'another project cannot inherit the outstanding creation intent');
+    heldRuntimePost();
+    await tick(0);
+    for (const animation of animations) if (!animation.cancelled) animation.onfinish?.();
   });
 
   console.log(`\nSidebar project interaction: ${passed}/${passed + failed}; failed=${failed}`);
