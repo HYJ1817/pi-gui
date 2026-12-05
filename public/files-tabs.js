@@ -4,6 +4,7 @@ import { openActionMenu } from './ui/action-menu.js';
 import { positionLabel } from './file-link-model.js';
 import { tabLabels } from './files-state.js';
 import { iconButton } from './files-layout.js';
+import { createSelectionMotion } from './ui/selection-motion.js';
 
 export function createFilesTabs({ getTabs, getActive, activate, close, reorder }) {
   const element = document.createElement('div');
@@ -12,6 +13,10 @@ export function createFilesTabs({ getTabs, getActive, activate, close, reorder }
   list.className = 'files-tablist';
   list.setAttribute('role', 'tablist');
   list.setAttribute('aria-label', '打开的文件');
+  const selectionMotion = createSelectionMotion(list, {
+    selectedSelector: '.files-tab[aria-selected="true"]',
+    kind: 'files',
+  });
   const more = iconButton('文件标签菜单', 'more');
   more.classList.add('files-tabs-menu');
   element.append(list, more);
@@ -42,6 +47,7 @@ export function createFilesTabs({ getTabs, getActive, activate, close, reorder }
     const tabs = getTabs();
     const key = getActive();
     const labels = tabLabels(tabs);
+    selectionMotion.capture();
     const scroll = list.scrollLeft;
     const focusKey = document.activeElement?.closest('.files-tab')?.querySelector('.files-tab-select')?.dataset.tabKey;
     list.replaceChildren();
@@ -124,8 +130,10 @@ export function createFilesTabs({ getTabs, getActive, activate, close, reorder }
     if (key !== previousActive) {
       [...list.children].find((item) => item.getAttribute('aria-selected') === 'true')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     }
+    const selectionChanged = previousActive !== null && previousActive !== key;
     previousActive = key;
+    selectionMotion.sync({ animate: selectionChanged });
     if (focus || focusKey) focusTab(focus ? key : focusKey);
   }
-  return { element, render, focus: focusTab, closeMenu() { menu?.close(); menu = null; }, dispose() { menu?.close(); menu = null; dragging = null; } };
+  return { element, render, focus: focusTab, closeMenu() { menu?.close(); menu = null; }, dispose() { selectionMotion.dispose(); menu?.close(); menu = null; dragging = null; } };
 }

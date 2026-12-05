@@ -1,5 +1,6 @@
 import { pop, toggleHelpPop } from './popover.js';
 import { createIcon } from './icons.js';
+import { createSelectionMotion } from './selection-motion.js';
 
 /**
  * Base UI Primitives for pi-GUI
@@ -111,12 +112,14 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
     const select = ({ focus = false } = {}) => {
       if (btn.disabled) return;
       const changed = currentValue !== opt.value;
+      if (changed) selectionMotion.capture();
       currentValue = opt.value;
       buttons.forEach(b => {
         const active = b.getAttribute('data-value') === currentValue;
         b.classList.toggle('is-active', active);
         b.setAttribute('aria-checked', String(active));
       });
+      selectionMotion.sync({ animate: changed });
       rememberTabStop(btn);
       /* 先聚焦再通知：使用方可能在 onChange 里重建整组（如 MCP 工具栏），
        * 它需要从 activeElement 读到当前项并把焦点还原到新节点。 */
@@ -153,10 +156,16 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
   });
 
   syncTabStops();
+  const selectionMotion = createSelectionMotion(group, {
+    selectedSelector: '.ds-segment-item.is-active',
+    kind: 'segment',
+  });
 
   return {
     element: group,
     setValue(val) {
+      const changed = currentValue !== val;
+      if (changed) selectionMotion.capture();
       currentValue = val;
       buttons.forEach(b => {
         const active = b.getAttribute('data-value') === currentValue;
@@ -164,6 +173,7 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
         b.setAttribute('aria-checked', String(active));
       });
       syncTabStops();
+      selectionMotion.sync({ animate: changed });
     },
     getValue() {
       return currentValue;
@@ -175,6 +185,7 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
         else b.removeAttribute('aria-disabled');
       });
       syncTabStops();
+      selectionMotion.sync({ animate: false });
     },
     setOptionDisabled(optionValue, val) {
       buttons.forEach(b => {
@@ -184,6 +195,7 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
         else b.removeAttribute('aria-disabled');
       });
       syncTabStops();
+      selectionMotion.sync({ animate: false });
     },
     /** 更新某一项的条数；null / undefined 清空（空节点不占位）。只作用于创建时声明了 count 的项。 */
     setCount(optionValue, count) {
@@ -192,6 +204,7 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
         const countSpan = b.querySelector('.ds-segment-count');
         if (countSpan) countSpan.textContent = count === null || count === undefined ? '' : String(count);
       });
+      selectionMotion.sync({ animate: false });
     },
     /** 隐藏 / 恢复某一项（例如没有条目的可选分类）。隐藏当前选中项由调用方先改值。 */
     setOptionHidden(optionValue, val) {
@@ -199,7 +212,9 @@ export function createSegmentedControl({ options = [], value = '', onChange = ()
         if (b.getAttribute('data-value') === optionValue) b.hidden = Boolean(val);
       });
       syncTabStops();
-    }
+      selectionMotion.sync({ animate: false });
+    },
+    dispose() { selectionMotion.dispose(); },
   };
 }
 

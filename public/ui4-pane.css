@@ -45,6 +45,24 @@
 .right-pane[data-mode="overlay"]{box-shadow:var(--ui-shadow-panel)}
 .right-pane[hidden]{display:none}
 
+/* Shared selected background layer for tab-label groups. It occupies the
+ * existing selected shape; its owner remains aria-hidden and non-interactive. */
+.selection-motion-list{position:relative}
+.selection-motion-list>.selection-motion-indicator{
+  position:absolute;left:0;top:0;box-sizing:border-box;z-index:0;
+  pointer-events:none;visibility:hidden;transform:translate3d(0,0,0)
+}
+.selection-motion-list>:not(.selection-motion-indicator){position:relative;z-index:1}
+.selection-motion-list [data-selection-motion-departing="true"]{
+  background:transparent!important;border-color:transparent!important;box-shadow:none!important
+}
+.selection-motion-indicator[data-kind="surface"],
+.selection-motion-indicator[data-kind="files"]{background:var(--ds-bg-active);border-radius:var(--radius-xs)}
+.selection-motion-indicator[data-kind="browser"]{background:var(--ds-bg-active);border-radius:var(--ds-radius-8)}
+.selection-motion-indicator[data-kind="terminal"]{
+  background:var(--ui-hover);border:1px solid var(--ds-border-subtle);border-radius:var(--radius-sm)
+}
+
 .rp-body{overflow:hidden}
 .rp-surface{min-width:0}
 
@@ -477,6 +495,7 @@
   border-radius: var(--ds-radius-8);
 }
 .runtime-browser-tab.is-active { background: var(--ds-bg-active); }
+.runtime-browser-tab[data-selection-motion-active="true"] { background: transparent !important; }
 .runtime-browser-tab:hover:not(.is-active) { background: var(--ds-bg-hover); }
 .runtime-browser-tab-label {
   display: flex;
@@ -596,6 +615,7 @@ body.workbench-resizing{cursor:row-resize;user-select:none}
 .work-panel-nav .icon-btn svg,.work-surface-tab-icon svg{width:16px;height:16px;flex:none}
 .work-surface-tab{display:flex;align-items:center;flex:none;position:relative;min-width:0;max-width:180px;height:var(--ds-control-size);border-radius:var(--radius-xs);color:var(--ds-text-secondary);-webkit-app-region:no-drag}
 .work-surface-tab:has([aria-selected="true"]){background:var(--ds-bg-active);color:var(--ds-text-primary)}
+.work-surface-tab[data-selection-motion-active="true"]{background:transparent!important}
 .work-surface-tab-select{display:flex;align-items:center;gap:var(--ui-space-1);flex:1;min-width:0;height:100%;padding:0 var(--ui-space-2);border:0;border-radius:var(--radius-xs);background:transparent;color:inherit;font:inherit;font-size:var(--text-sm-plus);text-align:left;cursor:pointer}
 .work-surface-tab-select:hover{background:var(--ds-bg-hover)}
 .work-surface-tab-icon{display:inline-flex;flex:none}
@@ -684,6 +704,7 @@ body.workbench-resizing{cursor:row-resize;user-select:none}
 }
 .terminal-tab:hover{background:var(--ui-hover)}
 .terminal-tab.is-active{background:var(--ui-hover);border-color:var(--ds-border-subtle)}
+.terminal-tab[data-selection-motion-active="true"]{background:transparent!important;border-color:transparent!important}
 .terminal-tab-select{
   display:flex;align-items:center;gap:6px;min-width:0;max-width:100%;height:26px;
   padding:0 2px 0 8px;border:0;background:transparent;color:var(--ui-text-secondary);

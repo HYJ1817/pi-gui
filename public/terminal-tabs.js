@@ -1,4 +1,5 @@
 import { iconMarkup, createIcon } from './ui/icons.js';
+import { createSelectionMotion } from './ui/selection-motion.js';
 /* Tab bar, empty state and inline notice for the multi-terminal surface.
  *
  * Kept free of PTY/transport state: the panel owns sessions and tells this
@@ -63,6 +64,10 @@ export function createTerminalTabs({ onActivate, onClose, onNew } = {}) {
   emptyAction.onclick = () => emptyActionHandler?.();
 
   const tabs = new Map();
+  const selectionMotion = createSelectionMotion(list, {
+    selectedSelector: '.terminal-tab.is-active',
+    kind: 'terminal',
+  });
 
   function tabNodes(id) {
     return tabs.get(id) || null;
@@ -141,10 +146,12 @@ export function createTerminalTabs({ onActivate, onClose, onNew } = {}) {
   function activate(id) {
     const entry = tabs.get(id);
     if (!entry) return;
+    selectionMotion.capture();
     for (const other of tabs.values()) {
       const selected = other.id === id;
       update(other, { state: other.state || 'idle', selected, keepAlive: other.keepAlive });
     }
+    selectionMotion.sync();
     try {
       entry.select.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     } catch {
@@ -224,10 +231,13 @@ export function createTerminalTabs({ onActivate, onClose, onNew } = {}) {
     update,
     remove,
     activate,
+    captureSelection: () => selectionMotion.capture(),
+    syncSelection: options => selectionMotion.sync(options),
     focusTab,
     setEmpty,
     setNotice,
     setNewEnabled,
     clear,
+    dispose: () => selectionMotion.dispose(),
   };
 }

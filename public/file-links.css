@@ -195,6 +195,7 @@
   color: var(--ds-text-primary);
   font-weight: var(--font-weight-semibold);
 }
+.files-surface .files-tab[data-selection-motion-active="true"] { background: transparent !important; }
 .files-surface .files-tab-select {
   display: inline-flex;
   align-items: center;

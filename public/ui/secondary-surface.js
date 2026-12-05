@@ -2,6 +2,7 @@ import { createIcon } from './icons.js';
 import { S } from '../state.js';
 import { openActionMenu, closeActionMenu } from './action-menu.js';
 import { mountWorkPanelLauncher } from './work-panel-launcher.js';
+import { createSelectionMotion } from './selection-motion.js';
 import { createLayoutMotion } from './layout-motion.js';
 
 /* A tab owns one live Surface, not one visible mount. The pane owns geometry
@@ -25,6 +26,7 @@ let selected = null;
 let draggedId = null;
 let tabs = [];
 let unsubPane = null;
+let tabSelectionMotion = null;
 let tabLayoutMotion = null;
 let resumeTabLayout = null;
 let explicitRestore = null;
@@ -213,6 +215,7 @@ function updateVisibility(tab) {
   }
 }
 function syncVisibility() {
+  tabSelectionMotion?.capture();
   const emptyShown = Boolean(emptyState) && !tabs.length && Boolean(pane?.isOpen());
   if (emptyState) emptyState.host.hidden = !emptyShown;
   for (const tab of tabs) {
@@ -220,6 +223,7 @@ function syncVisibility() {
     tab.select.setAttribute('aria-selected', String(tab === selected));
     tab.select.tabIndex = tab === selected ? 0 : -1;
   }
+  tabSelectionMotion?.sync();
   // All DOM visibility is committed before notifying any owner.
   for (const tab of tabs) updateVisibility(tab);
   if (emptyState) {
@@ -586,7 +590,7 @@ export function restoreSecondaryTabs({ reveal = false } = {}) {
 
 export function configureSecondaryPane(nextPane, { getScope, getIdentity } = {}) {
   for (const tab of [...tabs]) retire(tab, 'scope');
-  tabs = []; selected = null;
+  tabs = []; selected = null; tabSelectionMotion?.dispose(); tabSelectionMotion = null;
   resumeTabLayout?.(); resumeTabLayout = null;
   tabLayoutMotion?.dispose(); tabLayoutMotion = null;
   unsubPane?.(); pane = nextPane;
@@ -598,6 +602,11 @@ export function configureSecondaryPane(nextPane, { getScope, getIdentity } = {})
   if (tabHost) tabLayoutMotion = createLayoutMotion(tabHost, {
     itemSelector: ':scope > .work-surface-tab[data-tab-id]',
     keyFor: node => node.dataset.tabId,
+  });
+  if (tabHost) tabSelectionMotion = createSelectionMotion(tabHost, {
+    selectedSelector: '.work-surface-tab-select[aria-selected="true"]',
+    targetFor: node => node.closest('.work-surface-tab'),
+    kind: 'surface',
   });
   const onPane = () => {
     clearRestoredSurface(); syncVisibility();
