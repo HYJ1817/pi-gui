@@ -1298,7 +1298,10 @@ if (!app.requestSingleInstanceLock()) {
         directory: app.getPath('userData'), network: systemNetwork, storage: systemStorageDesktop,
         session: session.fromPartition(BROWSER_PARTITION), browserDirectory: session.defaultSession.getStoragePath(),
         cacheProviders: { defaultSession: session.defaultSession, codeCache: true,
-          getBuckets: () => [...new Set([...(browserProfiles?.getPartitions() || []), ...(runtimeBrowserHost?.partitions() || [])])].map(partition => session.fromPartition(partition)) },
+          // Only in-memory Runtime Browser partitions belong to this cache bucket.
+          getBuckets: () => [...new Set([...(browserProfiles?.getPartitions() || []), ...(runtimeBrowserHost?.partitions() || [])])]
+            .filter(partition => !partition.startsWith('persist:'))
+            .map(partition => session.fromPartition(partition)) },
         powerSaveBlocker, Tray, Menu, icon: applicationIcon(), quit: () => app.quit() });
       systemSettings.register();
       createWindow();
