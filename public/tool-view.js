@@ -24,6 +24,7 @@ import { workIconName } from './ui/work-presentation.js';
 
 import { formatDuration, previewOf, statOf } from './tool-model.js';
 import { preserveScrollAround } from './reading-position.js';
+import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { webActivity, webSourceLink } from './web-activity.js';
 import { subagentActivity } from './subagent-activity.js';
@@ -121,12 +122,14 @@ export function renderEntry(entry, onExpanded, nativeActions = null) {
   const args = sub(more, 'tl-args', 'pre');
 
   node._tl = { dot, label, statusText, arg, stat, time, result, toggle, toggleCaption, more, detailNote, out, outHead, args, argHead, hasOutput: false, hasMore: false, output: '', subMeta: null, subList: null, subKey: '', subagents: null, toggleLabel: '' };
+  const disclosure = createDisclosureMotion(more, { anchor: toggle, container: node });
+  node._tl.motion = disclosure;
 
   /* 整行可点 = 展开 / 收起（和原来的工具卡片一致，用户已经习惯了）。
    * 折叠是纯前端状态，不进 entry —— 刷新后没必要记住某一条展开过。 */
   const flip = () => {
     if (!node._tl.hasMore) return;
-    preserveScrollAround(head, () => {
+    disclosure.run(() => {
       more.hidden = !more.hidden;
       node.classList.toggle('open', !more.hidden);
       toggle.setAttribute('aria-expanded', String(!more.hidden));
@@ -158,6 +161,7 @@ function tl(node) {
 function syncToggle(p) {
   p.toggle.hidden = !p.hasMore;
   if (!p.hasMore) {
+    p.motion?.cancel();
     p.more.hidden = true;
     p.toggle.setAttribute('aria-expanded', 'false');
     setText(p.toggleCaption, '');
@@ -629,9 +633,10 @@ export function createGroup(onExpanded) {
   // Native display membership survives temporary authorized P5 detail adoption.
   // A moved row is still part of this real assistant batch, not a removed tool.
   g._tlGroup = { head, meta, state, time, list, entries: new Set(), count: 0 };
+  g._tlGroup.motion = createDisclosureMotion(list, { anchor: head, container: g });
   head.addEventListener('click', () => {
     g._tlGroup.userToggled = true;
-    preserveScrollAround(head, () => {
+    g._tlGroup.motion.run(() => {
       const open = list.hidden;
       g._tlGroup.expandedChoice = open;
       if (!open && list.contains(document.activeElement)) head.focus({ preventScroll: true });
@@ -685,6 +690,7 @@ export function removeFromGroup(group, node) {
 export function setGroupExpanded(group, expanded) {
   const g = group?._tlGroup;
   if (!g) return false;
+  g.motion?.cancel();
   g.userToggled = true;
   g.expandedChoice = expanded === true;
   g.list.hidden = g.embedded ? false : !expanded;
@@ -702,6 +708,7 @@ export function isGroupExpanded(group) {
 export function setEntryExpanded(node, expanded) {
   const p = node?._tl;
   if (!p || !p.hasMore) return false;
+  p.motion?.cancel();
   p.more.hidden = !expanded;
   node.classList.toggle('open', expanded);
   p.toggle.setAttribute('aria-expanded', String(expanded));

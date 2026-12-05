@@ -11,7 +11,7 @@ import { iconMarkup } from './ui/icons.js';
  */
 
 import { planStatusLabel } from './plan-model.js';
-import { preserveScrollAround } from './reading-position.js';
+import { createDisclosureMotion } from './ui/disclosure-motion.js';
 
 const ICON = {
   pending: iconMarkup('pending'),
@@ -128,15 +128,16 @@ export function renderPlan(plan) {
 
   card.append(head, list);
   card._plan = { head, count, now, list, rows: new Map(), collapsed: false, currentTask: null };
+  const disclosure = createDisclosureMotion(list, { anchor: head, container: card });
 
   head.addEventListener('click', () => {
     const p = card._plan;
     if (!p) return;
-    preserveScrollAround(head, () => {
+    disclosure.run(() => {
       p.collapsed = !p.collapsed;
       list.hidden = p.collapsed;
       head.setAttribute('aria-expanded', String(!p.collapsed));
-    });
+    }, { animate: card._plan.automatic !== true });
   });
 
   updatePlan(card, plan);

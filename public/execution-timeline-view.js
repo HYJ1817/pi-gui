@@ -1,6 +1,7 @@
 /* Shared, live execution-turn layout. Hosts supply their authorized native message
  * and tool nodes. The layout never requests data or revises the P5-A event model. */
 import { preserveScrollAround } from './reading-position.js';
+import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { groupEntries, isEntryExpanded, setEntryExpanded } from './tool-view.js';
 import { formatTurnDuration } from './turn-outcome.js';
 import { orderConversationNodes as order } from './conversation-work-log.js';
@@ -138,12 +139,14 @@ function makeDisclosure(make, part, heading, className) {
   };
   head.append(marker, title);
   node.append(head, body);
+  const motion = createDisclosureMotion(body, { anchor: head, container: node });
   setOpen(false);
-  return { node, head, title, body, setOpen };
+  return { node, head, title, body, setOpen, motion };
 }
 
 function taskPreview(host, toggle, preferences) {
   const win = host.ownerDocument.defaultView;
+  const taskMotion = createDisclosureMotion(host, { anchor: toggle, container: host.parentElement });
   let body = null;
   let segments = [];
   let expanded = preferences?.get('task') === true;
@@ -199,6 +202,7 @@ function taskPreview(host, toggle, preferences) {
   const resize = typeof win?.ResizeObserver === 'function' ? new win.ResizeObserver(queue) : null;
   const rootStyle = typeof win?.MutationObserver === 'function' ? new win.MutationObserver(queue) : null;
   const bodyChange = typeof win?.MutationObserver === 'function' ? new win.MutationObserver(() => {
+    taskMotion.cancel();
     update();
     queue();
   }) : null;
@@ -206,7 +210,7 @@ function taskPreview(host, toggle, preferences) {
     attributes: true, attributeFilter: ['style', 'class', 'data-font-scale'],
   });
   bodyChange?.observe(host, { childList: true, characterData: true, subtree: true });
-  toggle.addEventListener('click', () => preserveScrollAround(toggle, () => {
+  toggle.addEventListener('click', () => taskMotion.run(() => {
     expanded = !expanded;
     preferences?.set('task', expanded);
     layout();
@@ -242,6 +246,7 @@ function taskPreview(host, toggle, preferences) {
   return {
     update,
     stop() {
+      taskMotion.cancel();
       if (job !== null) win.cancelAnimationFrame(job);
       resize?.disconnect();
       rootStyle?.disconnect();
@@ -255,8 +260,19 @@ function supportPlan(make, preferences) {
   const state = new WeakMap();
   let current = null;
 
+  function automaticToggle(node, head, choice) {
+    choice.automatic = true;
+    if (node._plan) node._plan.automatic = true;
+    try { head.click(); }
+    finally {
+      choice.automatic = false;
+      if (node._plan) delete node._plan.automatic;
+    }
+  }
+
   function clear() {
     if (!current) return;
+    current.motion.cancel();
     current.head.removeEventListener('click', current.onToggle);
     current.more.remove();
     current.parallel.remove();
@@ -284,10 +300,11 @@ function supportPlan(make, preferences) {
         }
         if (current) current.more.hidden = list.hidden || choice.all || list.children.length <= PLAN_PAGE;
       };
-      current = { node, head, list, choice, more, parallel, onToggle, turn };
+      const planMotion = createDisclosureMotion(list, { anchor: head, container: node });
+      current = { node, head, list, choice, more, parallel, onToggle, turn, motion: planMotion };
       node.append(more);
       head.insertBefore(parallel, head.querySelector('.plan-chev'));
-      more.addEventListener('click', () => preserveScrollAround(head, () => {
+      more.addEventListener('click', () => planMotion.run(() => {
         choice.all = true;
         preferences?.set('plan-all', true);
         update(node, current.turn);
@@ -295,9 +312,7 @@ function supportPlan(make, preferences) {
       }));
       head.addEventListener('click', onToggle);
       if (typeof preferred === 'boolean' && preferred === list.hidden) {
-        choice.automatic = true;
-        head.click();
-        choice.automatic = false;
+        automaticToggle(node, head, choice);
       }
     }
     if (!current) return;
@@ -308,9 +323,7 @@ function supportPlan(make, preferences) {
     const activeCount = tasks.filter(row => row.dataset.status === 'in_progress').length;
     const allDone = tasks.length && tasks.every(row => row.dataset.status === 'completed');
     if (!choice.manuallyToggled && !active && (allDone || tasks.length > PLAN_PAGE) && !list.hidden) {
-      choice.automatic = true;
-      head.click();
-      choice.automatic = false;
+      automaticToggle(node, head, choice);
     }
     const visible = active && !choice.all ? PLAN_PAGE : tasks.length;
     for (const [index, row] of tasks.entries()) row.hidden = index >= visible;
@@ -460,13 +473,14 @@ function makeActivityRow(make, item, expanded, onToggle) {
     }
   }
 
-  row.head.addEventListener('click', () => preserveScrollAround(row.head, () => {
+  row.head.addEventListener('click', () => row.motion.run(() => {
     const open = row.body.hidden;
     row.setOpen(open);
     onToggle(open);
     if (open) paintDetails();
-    else restore();
-  }));
+    // Only the visual lease is deferred. Disclosure/preferences above already
+    // reflect the closed state; instant/reduced paths release it immediately.
+  }, { onSettled: () => { if (row.body.hidden) restore(); } }));
   row.setOpen(expanded);
 
   function tick(now) {
@@ -474,9 +488,10 @@ function makeActivityRow(make, item, expanded, onToggle) {
   }
 
   return {
-    node: row.node, restore, tick,
+    node: row.node, restore, tick, cancel: row.motion.cancel,
     active: () => ACTIVE.has(latest.status),
     update(value, detail, now) {
+      if (row.body.hidden) restore();
       latest = value;
       native = detail || null;
       row.node.dataset.status = value.status;
@@ -601,7 +616,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     }
 
     function removeRows() {
-      for (const row of rows.values()) row.restore();
+      for (const row of rows.values()) { row.cancel(); row.restore(); }
       rows.clear();
       // Native progress stays searchable while folded; only tool detail rows
       // are lazy/windowed. Never discard an adopted message to close a panel.
@@ -620,6 +635,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       const visible = new Set(subset.map(item => item.id));
       for (const [id, row] of rows) {
         if (visible.has(id)) continue;
+        row.cancel();
         if (row.node.contains(document.activeElement)) disclosure.head.focus({ preventScroll: true });
         row.restore();
         row.node.remove();
@@ -657,16 +673,15 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       });
     }
 
-    disclosure.head.addEventListener('click', () => preserveScrollAround(disclosure.head, () => {
+    disclosure.head.addEventListener('click', () => disclosure.motion.run(() => {
       const opening = disclosure.body.hidden;
       chosen = true;
       choice = opening;
       disclosure.setOpen(opening);
       preferences?.set(preferenceKey, opening);
       if (opening) renderRows();
-      else removeRows();
       alignWork();
-    }));
+    }, { onSettled: () => { if (disclosure.body.hidden) removeRows(); } }));
     prevPage.addEventListener('click', () => movePage(true));
     nextPage.addEventListener('click', () => movePage(false));
 
@@ -746,7 +761,8 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         return true;
       },
       cleanup() {
-        for (const row of rows.values()) row.restore();
+        disclosure.motion.cancel();
+        for (const row of rows.values()) { row.cancel(); row.restore(); }
         rows.clear();
       },
     };

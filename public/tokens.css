@@ -373,6 +373,9 @@
   --motion-ease-overlay: cubic-bezier(0.22, 1, 0.36, 1);
   /* P2 local layout owners; existing feedback, Thinking and P1 values stay put. */
   --motion-duration-layout: 280ms;
+  --motion-duration-disclosure: 270ms;
+  --motion-duration-disclosure-long: 330ms;
+  --motion-ease-disclosure: var(--motion-ease-overlay);
   --motion-duration-search: 280ms;
   --motion-duration-search-close: 250ms;
   --motion-duration-search-results: 260ms;

@@ -5,7 +5,7 @@
  * Inspired by T3 Code's WorkLog organization; independently implemented for
  * Pi's native DOM / ToolEntry contract, without copying React or backend code. */
 import { setGroupEmbedded, groupEntries } from './tool-view.js';
-import { preserveScrollAround } from './reading-position.js';
+import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { iconMarkup } from './ui/icons.js';
 import { activityNote, isAbnormalTurnStatus, turnFoldLabel } from './ui/turn-fold.js';
@@ -228,6 +228,7 @@ function createLog(document, first, preferences) {
   node.dataset.collapsible = '';
   let choice = key ? preferences?.get(key) : undefined;
   let adopted = new Set();
+  const disclosure = createDisclosureMotion(list, { anchor: head, container: node });
 
   function open(value) {
     if (!value && list.contains(document.activeElement)) head.focus({ preventScroll: true });
@@ -235,7 +236,7 @@ function createLog(document, first, preferences) {
     head.setAttribute('aria-expanded', String(value));
   }
   open(choice === true);
-  head.addEventListener('click', () => preserveScrollAround(head, () => {
+  head.addEventListener('click', () => disclosure.run(() => {
     choice = list.hidden;
     open(choice);
     if (key) preferences?.set(key, choice);
@@ -301,6 +302,7 @@ function createLog(document, first, preferences) {
       if (list.contains(target)) open(true);
     },
     release() {
+      disclosure.cancel();
       const focused = document.activeElement;
       const hadFocus = node.contains(focused);
       for (const group of adopted) if (list.contains(group)) setGroupEmbedded(group, false);
