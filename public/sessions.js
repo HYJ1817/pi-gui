@@ -76,6 +76,7 @@ import {
 } from './runtime-resources.js';
 import { runtimeSessionAction } from './api.js';
 import { onRuntimeChange } from './runtime-state.js';
+import { createLayoutMotion } from './ui/layout-motion.js';
 
 /* P32.4：并行会话与经典会话共用同一块列表区，两边都要能独立决定这块存不存在。
  * runtime 状态变化由 runtime-nav 自己订阅（它不该依赖本模块替它接线）。 */
@@ -134,6 +135,18 @@ let loadToken = 0;
 let expanded = false;
 let archivedOpen = false;
 const expandedWithoutHistory = new Set();
+const listMotions = new WeakMap();
+function listMotion(area) {
+  let motion = listMotions.get(area);
+  if (!motion) {
+    motion = createLayoutMotion(area, {
+      itemSelector: ':scope > .pj-sess[data-row-key]',
+      keyFor: row => row.dataset.rowKey,
+    });
+    listMotions.set(area, motion);
+  }
+  return motion;
+}
 /* 用户刚切过去的那条会话（稳定 ID）。列表异步回来时只认它，
  * 免得旧的 current 标记把顶部标题换成另一条会话。 */
 let expectedSessionKey = null;
@@ -438,6 +451,26 @@ export async function renderSidebarSessions(projectEl, project = {}, { ordinary 
   const parent = projectEl && projectEl.parentNode;
   if (!parent) return;
 
+  const sameProject = boxRef?.isConnected && boxRef.parentElement === parent
+    && samePath(currentProject?.path || '', project.path || '')
+    && Boolean(currentProject?.ordinary) === Boolean(ordinary);
+  if (sameProject) {
+    const box = boxRef;
+    if (projectEl.nextSibling !== box) parent.insertBefore(box, projectEl.nextSibling);
+    projectKey = project.path || projectEl.title;
+    currentProject = { ...project, ordinary };
+    collapsed = !projectExpanded(projectKey, true);
+    triggerRef = projectEl.querySelector('.pj-select');
+    if (triggerRef) {
+      triggerRef.setAttribute('aria-controls', box.id);
+      triggerRef.setAttribute('aria-expanded', String(!collapsed));
+    }
+    projectEl.__pjToggle = toggleSessions;
+    applyCollapsed();
+    await fill(box, ++loadToken);
+    return;
+  }
+
   const box = el('div', 'pj-sessions');
   box.id = 'pjSessionsBox';
   parent.insertBefore(box, projectEl.nextSibling);
@@ -486,10 +519,10 @@ export async function renderSidebarSessions(projectEl, project = {}, { ordinary 
  * 没有这一步，列表就停在旧状态：旧会话仍然标着「当前」，而当前项不给点 ——
  * 用户于是再也回不到那条对话，看起来就是「开个新对话，旧对话没了」。
  */
-export async function refreshSidebarSessions() {
+export async function refreshSidebarSessions({ animate = false } = {}) {
   const box = boxRef;
   if (!box || !box.isConnected) return;
-  await fill(box, ++loadToken);
+  await fill(box, ++loadToken, { animate });
 }
 
 /** 当前列表里的「当前会话」行：优先刚切过去的那条，其次带 current 标记的。 */
@@ -552,7 +585,7 @@ export async function renameCurrentSession(title) {
   return res;
 }
 
-async function fill(box, token) {
+async function fill(box, token, { animate = false } = {}) {
   const generation = S.workspaceGeneration;
   const project = currentProject;
   let data;
@@ -597,7 +630,7 @@ async function fill(box, token) {
     s.titleRevision = effective.revision;
   }
 
-  if (project.ordinary) { paint(box, data); return; }
+  if (project.ordinary) { paint(box, data, { animate }); return; }
   const cur = (data.sessions || []).find((s) => s.current);
 
   /* 顶部标题与会话列表共用同一份数据（同一权威标题）。expectedSessionKey
@@ -626,13 +659,13 @@ async function fill(box, token) {
   }
 
   refreshSessionPlans(cur ? cur.sessionId : '');
-  paint(box, data);
+  paint(box, data, { animate });
 }
 
-function paint(box, data) {
+function paint(box, data, { animate = false } = {}) {
   dataRef = data;
   if (listRef?.parentElement === box) {
-    paintList();
+    paintList({ animate });
     return;
   }
   box.replaceChildren();
@@ -644,14 +677,14 @@ function paint(box, data) {
   const listArea = el('div', 'pj-sess-list');
   box.append(listArea);
   listRef = listArea;
-  paintList();
+  paintList({ animate });
   /* 重画不是展开 —— 折叠状态在 box 自己身上，这里只是把它重新贴回去
    * （box 元素没换，但 applyCollapsed 顺带校正箭头的 aria 状态）。 */
   applyCollapsed();
 }
 
 /** 只重画列表区：搜索态画结果，否则画普通会话列表。 */
-function paintList() {
+function paintList({ animate = false } = {}) {
   const area = listRef;
   const data = dataRef;
   if (!area || !area.isConnected || !data) return;
@@ -702,7 +735,7 @@ function paintList() {
   }
   rows.push(...rowsWithoutHistory(area, withoutHistory, currentProject.path, paintList,
     session => cachedRow(area, session, null, currentProject?.path)));
-  reconcileRows(area, rows);
+  reconcileRows(area, rows, { animate });
 }
 
 function rowsWithoutHistory(area, sessions, project, redraw, render) {
@@ -773,30 +806,32 @@ function cachedRow(area, session, onPick, project, refresh = null) {
   return row;
 }
 
-function reconcileRows(area, rows) {
+function reconcileRows(area, rows, { animate = false } = {}) {
   const active = document.activeElement?.closest?.('.pj-sess');
   const activeKey = active?.parentElement === area ? active.dataset.rowKey : null;
-  const keep = new Set(rows);
-  for (const node of [...area.children]) if (!keep.has(node)) node.remove();
-  rows.forEach((node, index) => { if (area.children[index] !== node) area.insertBefore(node, area.children[index] || null); });
-  if (activeKey && !active.isConnected) {
-    let replacement = rows.find(row => row.dataset.rowKey === activeKey);
-    if (!replacement && active.dataset.sessionId) {
-      // Registration replaces the history row's key with a conversation ID.
-      const matches = rows.filter(row => row.dataset.sessionId === active.dataset.sessionId);
-      if (matches.length === 1) replacement = matches[0];
+  listMotion(area).update(() => {
+    const keep = new Set(rows);
+    for (const node of [...area.children]) if (!keep.has(node)) node.remove();
+    rows.forEach((node, index) => { if (area.children[index] !== node) area.insertBefore(node, area.children[index] || null); });
+    if (activeKey && !active.isConnected) {
+      let replacement = rows.find(row => row.dataset.rowKey === activeKey);
+      if (!replacement && active.dataset.sessionId) {
+        // Registration replaces the history row's key with a conversation ID.
+        const matches = rows.filter(row => row.dataset.sessionId === active.dataset.sessionId);
+        if (matches.length === 1) replacement = matches[0];
+      }
+      replacement?.querySelector('.pj-sess-primary')?.focus({ preventScroll: true });
     }
-    replacement?.querySelector('.pj-sess-primary')?.focus({ preventScroll: true });
-  }
+  }, { animate, animateExits: animate });
 }
 
-export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null) {
+export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false } = {}) {
   const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
   const render = session => cachedRow(area, session, pick, project, refresh);
   const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
   rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
     () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
-  reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')]);
+  reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')], { animate });
 }
 
 export function createSidebarPreviewRow(s, onPick, project = '') {
@@ -1093,7 +1128,7 @@ async function doArchive(s, archived, project = null, capturedView = null) {
     }
     toast(archived ? '已归档：' + s.title : '已取消归档：' + s.title, 'info', { context: view.context });
     // Only refresh the still-owning project view; a late response must not paint a new one.
-    await view.refresh();
+    await view.refresh({ animate: true });
     if (!view.current()) return;
     /* 归档会影响 scope 过滤（active / archived / all），所以搜索开着的时候
      * 要重搜一次 —— 不然刚归档的那条还挂在「活跃」结果里。 */
@@ -1127,7 +1162,7 @@ async function doDelete(s, project = null, capturedView = null) {
       /* 会话已删除：清掉前端的标题修订快照，避免同 id 的迟到事件被旧修订挡住。 */
       forgetTitleSnapshot(titleKey('classic', s.sessionId));
     }
-    await view.refresh();
+    await view.refresh({ animate: true });
     if (!view.current()) return;
     // 删掉的东西不该再出现在搜索结果里
     refreshSearch();

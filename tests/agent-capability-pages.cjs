@@ -601,7 +601,8 @@ function createWorld(label, entry) {
     await tick();
     const detailReads = () => A.count('GET', '/api/skills/*');
     const before = detailReads();
-    rowOf(page.card, 'code-review').querySelector('.skill-row-main').click();
+    const row = rowOf(page.card, 'code-review');
+    row.querySelector('.skill-row-main').click();
     await tick();
     assert.equal(detailReads(), before + 1);
     const detail = page.card.querySelector('.skill-detail');
@@ -613,6 +614,7 @@ function createWorld(label, entry) {
     }
     await tick();
     assert.equal(page.card.querySelectorAll('.skill-row').length, 1);
+    assert.equal(rowOf(page.card, 'code-review'), row, 'a still-visible stable skill key keeps its row node');
     assert.equal(page.card.querySelector('.skill-detail'), detail, 'the open detail moves into the re-rendered row');
     assert.equal(page.card.querySelector('.skills-search-input'), input, 'the search box is not rebuilt');
     input.value = '';
@@ -1039,6 +1041,13 @@ function createWorld(label, entry) {
     const reads = B.count('GET', '/api/extensions');
     const holder = B.d.querySelector('#extensionsTabPanel .extensions-tab-installed');
     assert.equal(extItems().length, 2);
+    const stableCard = [...extItems()].find(card => card.textContent.includes('Sample Extension'));
+    const installedSearch = B.d.querySelector('[aria-label="搜索已安装的扩展"]');
+    installedSearch.value = 'Sample Extension';
+    installedSearch.dispatchEvent(new B.w.Event('input', { bubbles: true }));
+    assert.equal(B.d.querySelector('[data-extension-id]'), stableCard, 'a still-visible extension key keeps its card node');
+    installedSearch.value = '';
+    installedSearch.dispatchEvent(new B.w.Event('input', { bubbles: true }));
     B.answer(marketRoute, marketResponse());
     const callsBefore = B.calls.length;
     B.$('extensionsTabMarket').click();

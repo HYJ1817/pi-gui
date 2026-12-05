@@ -1,0 +1,271 @@
+/* Opt-in FLIP for lists whose renderer owns stable item identity. The caller
+ * still commits data and DOM synchronously; this module only owns temporary
+ * visual transforms and inert exit snapshots. */
+export function createLayoutMotion(container, {
+  itemSelector,
+  keyFor,
+  durationToken = '--motion-duration-layout',
+  easingToken = '--motion-ease-out',
+  duration = 280,
+  entryDuration = null,
+  exitDuration = null,
+  reorderDuration = 320,
+  easing = 'cubic-bezier(.22,1,.36,1)',
+} = {}) {
+  const doc = container?.ownerDocument;
+  const view = doc?.defaultView;
+  const media = view?.matchMedia?.('(prefers-reduced-motion: reduce)');
+  const active = new Map();
+  let disposed = false;
+  let suspended = 0;
+  let listening = false;
+  let detachObserver = null;
+  let resizeObserver = null;
+  let observedWidth = null;
+
+  function canAnimate() {
+    return !disposed && !suspended && container?.isConnected && !doc?.hidden
+      && !media?.matches && typeof view?.Element?.prototype?.animate === 'function';
+  }
+
+  function items() {
+    const result = new Map();
+    if (!container?.isConnected || typeof itemSelector !== 'string' || typeof keyFor !== 'function') return result;
+    for (const node of container.querySelectorAll(itemSelector)) {
+      const rawKey = keyFor(node);
+      if ((typeof rawKey !== 'string' && typeof rawKey !== 'number') || rawKey === '') continue;
+      const key = String(rawKey);
+      if (result.has(key)) continue;
+      const rect = node.getBoundingClientRect();
+      if (!(rect.width > 0 && rect.height > 0)) continue;
+      const style = view.getComputedStyle(node);
+      result.set(key, {
+        key, node,
+        rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
+        style: { opacity: style.opacity, transform: style.transform || 'none' },
+      });
+    }
+    return result;
+  }
+
+  function cleanListeners() {
+    if (!listening) return;
+    listening = false;
+    media?.removeEventListener?.('change', onReducedMotion);
+    view?.removeEventListener?.('resize', cancel);
+    view?.removeEventListener?.('blur', cancel);
+    doc?.removeEventListener?.('scroll', cancel, true);
+    doc?.removeEventListener?.('visibilitychange', onVisibility);
+    view?.removeEventListener?.('pagehide', cancel);
+    detachObserver?.disconnect();
+    detachObserver = null;
+    resizeObserver?.disconnect();
+    resizeObserver = null;
+    observedWidth = null;
+  }
+
+  function settle(key, record) {
+    if (active.get(key) !== record) return;
+    active.delete(key);
+    record.animation.onfinish = null;
+    record.animation.oncancel = null;
+    record.animation.cancel();
+    record.clone?.remove();
+    if (!active.size) cleanListeners();
+  }
+
+  function cancel() {
+    for (const [key, record] of active) {
+      active.delete(key);
+      record.animation.onfinish = null;
+      record.animation.oncancel = null;
+      record.animation.cancel();
+      record.clone?.remove();
+    }
+    cleanListeners();
+  }
+
+  function cancelMovements() {
+    // Exit snapshots are already detached from business state. Let their
+    // current WAAPI frame continue across unrelated list updates so it cannot
+    // pop out or restart from the beginning.
+    for (const [key, record] of active) {
+      if (!record.clone) settle(key, record);
+    }
+  }
+
+  function onReducedMotion() { if (media?.matches) cancel(); }
+  function onVisibility() { if (doc?.hidden) cancel(); }
+
+  function listenWhileActive() {
+    if (listening) return;
+    listening = true;
+    media?.addEventListener?.('change', onReducedMotion);
+    view?.addEventListener?.('resize', cancel);
+    view?.addEventListener?.('blur', cancel);
+    doc?.addEventListener?.('scroll', cancel, true);
+    doc?.addEventListener?.('visibilitychange', onVisibility);
+    view?.addEventListener?.('pagehide', cancel);
+    if (view?.MutationObserver && doc?.documentElement) {
+      detachObserver = new view.MutationObserver(() => {
+        if (!container.isConnected) { cancel(); return; }
+        for (const [key, record] of active) {
+          if (!record.clone && !record.node.isConnected) settle(key, record);
+        }
+      });
+      detachObserver.observe(doc.documentElement, { childList: true, subtree: true });
+    }
+    if (view?.ResizeObserver) {
+      observedWidth = container.getBoundingClientRect().width;
+      resizeObserver = new view.ResizeObserver(entries => {
+        const width = entries[0]?.contentRect?.width;
+        if (Number.isFinite(width) && Number.isFinite(observedWidth) && Math.abs(width - observedWidth) > 1) cancel();
+        if (Number.isFinite(width)) observedWidth = width;
+      });
+      resizeObserver.observe(container);
+    }
+  }
+
+  function timing() {
+    const style = view.getComputedStyle(container);
+    const token = style.getPropertyValue(durationToken).trim();
+    const parsed = Number.parseFloat(token);
+    const ms = Number.isFinite(parsed) ? parsed * (token.endsWith('ms') ? 1 : token.endsWith('s') ? 1000 : 1) : duration;
+    const clamp = (value, min, max, fallback) => Math.max(min, Math.min(max, Number.isFinite(value) ? value : fallback));
+    const listDuration = clamp(ms, 240, 300, duration);
+    return {
+      entryDuration: clamp(entryDuration, 240, 300, listDuration),
+      exitDuration: clamp(exitDuration, 240, 300, listDuration),
+      reorderDuration: clamp(reorderDuration, 280, 360, 320),
+      easing: style.getPropertyValue(easingToken).trim() || easing,
+    };
+  }
+
+  function addAnimation(key, node, frames, options, clone = null) {
+    let animation;
+    try { animation = node.animate(frames, options); }
+    catch { clone?.remove(); return false; }
+    const record = { animation, node, clone };
+    active.set(key, record);
+    animation.onfinish = () => settle(key, record);
+    animation.oncancel = () => settle(key, record);
+    listenWhileActive();
+    return true;
+  }
+
+  function sanitizeExit(node) {
+    if (node.matches?.('script,iframe,object,embed,video,audio,source,track,webview,link,style,base,meta,[is]')
+      || node.localName?.includes('-')) return null;
+    const clone = node.cloneNode(true);
+    for (const embedded of clone.querySelectorAll('script,iframe,object,embed,video,audio,source,track,webview,link,style,base,meta,img')) embedded.remove();
+    for (const custom of clone.querySelectorAll('*')) {
+      if (custom.localName?.includes('-') || custom.hasAttribute('is')) custom.remove();
+    }
+    const descendants = [clone, ...clone.querySelectorAll('*')];
+    for (const item of descendants) {
+      item.removeAttribute('aria-controls');
+      for (const attribute of [...item.attributes]) {
+        if (/^(id|name|for|form|href|xlink:href|autofocus|popover|contenteditable|srcdoc|src|srcset|action|formaction|formmethod|formenctype|formtarget|formnovalidate|target|poster|background|ping|manifest|download)$/i.test(attribute.name)
+          || /^aria-/i.test(attribute.name)
+          || /^on/i.test(attribute.name)) item.removeAttribute(attribute.name);
+      }
+      // Inline CSS can initiate a request through url(); keep ordinary inline
+      // layout values for fidelity, but discard any declaration bundle that
+      // could load an external image or resource.
+      if (/url\s*\(/i.test(item.getAttribute('style') || '')) item.removeAttribute('style');
+      if ('disabled' in item) item.disabled = true;
+      item.tabIndex = -1;
+    }
+    clone.inert = true;
+    clone.setAttribute('inert', '');
+    clone.setAttribute('aria-hidden', 'true');
+    clone.classList.add('pi-layout-motion-exit');
+    clone.style.position = 'fixed';
+    clone.style.left = '0';
+    clone.style.top = '0';
+    clone.style.width = '0';
+    clone.style.height = '0';
+    clone.style.margin = '0';
+    clone.style.boxSizing = 'border-box';
+    clone.style.pointerEvents = 'none';
+    clone.style.userSelect = 'none';
+    clone.style.zIndex = '1';
+    return clone;
+  }
+
+  function animateExit(entry, timingOptions) {
+    if (entry.node.isConnected || !canAnimate()) return;
+    const key = `exit:${entry.key}`;
+    if (active.has(key)) return;
+    const clone = sanitizeExit(entry.node);
+    if (!clone) return;
+    Object.assign(clone.style, {
+      left: `${entry.rect.left}px`, top: `${entry.rect.top}px`,
+      width: `${entry.rect.width}px`, height: `${entry.rect.height}px`,
+    });
+    doc.body.append(clone);
+    addAnimation(key, clone, [
+      { opacity: Number.parseFloat(entry.style.opacity) || 1, transform: 'translateY(0px)' },
+      { opacity: 0, transform: 'translateY(-4px)' },
+    ], { duration: timingOptions.exitDuration, easing: timingOptions.easing, fill: 'both' }, clone);
+  }
+
+  function update(mutator, { animate = false, animateExits = false } = {}) {
+    if (disposed) return typeof mutator === 'function' ? mutator() : undefined;
+    const eligible = Boolean(animate && canAnimate());
+    // Capture the painted First frame before cancelling an interrupted FLIP.
+    const first = eligible ? items() : null;
+    cancelMovements();
+    const result = typeof mutator === 'function' ? mutator() : undefined;
+    if (!eligible || disposed || !container?.isConnected || !canAnimate()) return result;
+
+    const last = items();
+    const timingOptions = timing();
+    for (const [key, entry] of first) {
+      const next = last.get(key);
+      if (!next) {
+        if (animateExits && !entry.node.isConnected) animateExit(entry, timingOptions);
+        continue;
+      }
+      if (entry.node !== next.node) continue;
+      const dx = entry.rect.left - next.rect.left;
+      const dy = entry.rect.top - next.rect.top;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      const baseTransform = view.getComputedStyle(next.node).transform || 'none';
+      const startTransform = `translate(${dx}px, ${dy}px)${baseTransform === 'none' ? '' : ` ${baseTransform}`}`;
+      addAnimation(key, next.node, [
+        { transform: startTransform },
+        { transform: baseTransform },
+      ], { duration: timingOptions.reorderDuration, easing: timingOptions.easing, fill: 'both' });
+    }
+    for (const [key, entry] of last) {
+      if (first.has(key) || !entry.node.isConnected) continue;
+      const baseTransform = view.getComputedStyle(entry.node).transform || 'none';
+      const opacity = Number.parseFloat(view.getComputedStyle(entry.node).opacity) || 1;
+      addAnimation(key, entry.node, [
+        { opacity: 0, transform: `translateY(4px)${baseTransform === 'none' ? '' : ` ${baseTransform}`}` },
+        { opacity, transform: baseTransform },
+      ], { duration: timingOptions.entryDuration, easing: timingOptions.easing, fill: 'both' });
+    }
+    return result;
+  }
+
+  function suspend() {
+    suspended++;
+    cancel();
+    let resumed = false;
+    return () => {
+      if (resumed) return;
+      resumed = true;
+      suspended = Math.max(0, suspended - 1);
+    };
+  }
+
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    cancel();
+  }
+
+  return { update, cancel, suspend, dispose };
+}

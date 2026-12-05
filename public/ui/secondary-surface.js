@@ -2,6 +2,7 @@ import { createIcon } from './icons.js';
 import { S } from '../state.js';
 import { openActionMenu, closeActionMenu } from './action-menu.js';
 import { mountWorkPanelLauncher } from './work-panel-launcher.js';
+import { createLayoutMotion } from './layout-motion.js';
 
 /* A tab owns one live Surface, not one visible mount. The pane owns geometry
  * and visibility only. Business owners retain their own requests and resources.
@@ -24,6 +25,8 @@ let selected = null;
 let draggedId = null;
 let tabs = [];
 let unsubPane = null;
+let tabLayoutMotion = null;
+let resumeTabLayout = null;
 let explicitRestore = null;
 let restoring = false;
 let backgroundMount = false;
@@ -226,11 +229,13 @@ function syncVisibility() {
   }
   pane?.refresh?.();
 }
-function renderTabs() {
+function renderTabs({ animate = false } = {}) {
   const host = pane?.root.querySelector('#workPanelTabs');
   if (!host) return;
   const focused = document.activeElement;
-  for (const tab of tabs) host.append(tab.el);
+  const place = () => { for (const tab of tabs) host.append(tab.el); };
+  if (tabLayoutMotion) tabLayoutMotion.update(place, { animate });
+  else place();
   // Moving an existing focused node with append can drop focus to body. This
   // applies to reordering and even to closing an unrelated inactive tab.
   if (focused?.isConnected && host.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
@@ -287,7 +292,7 @@ export function moveSecondarySurface(id, beforeId = null) {
   if (!tab || tab === before || (beforeId && !before)) return false;
   tabs.splice(tabs.indexOf(tab), 1);
   tabs.splice(before ? tabs.indexOf(before) : tabs.length, 0, tab);
-  renderTabs(); rememberTabs(); return true;
+  renderTabs({ animate: true }); rememberTabs(); return true;
 }
 export function closeSecondarySurface(id = selected?.id) {
   const tab = recordFor(id);
@@ -398,14 +403,17 @@ function createRecord(view, label) {
   el.onauxclick = event => { if (event.button === 1) { event.preventDefault(); closeSecondarySurface(id); } };
   el.ondragstart = event => {
     if (event.target?.closest('.work-surface-tab-close')) { event.preventDefault(); return; }
+    resumeTabLayout?.();
+    resumeTabLayout = tabLayoutMotion?.suspend() || null;
     draggedId = id; event.dataTransfer?.setData('text/plain', id); if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   };
-  el.ondragend = () => { draggedId = null; };
+  el.ondragend = () => { draggedId = null; resumeTabLayout?.(); resumeTabLayout = null; };
   el.ondragover = event => { if (draggedId && recordFor(draggedId)) event.preventDefault(); };
   el.ondrop = event => {
     if (!draggedId || !recordFor(draggedId)) return;
     event.preventDefault();
     const rect = el.getBoundingClientRect(), next = tabs[tabs.indexOf(tab) + 1];
+    resumeTabLayout?.(); resumeTabLayout = null;
     moveSecondarySurface(draggedId, event.clientX > rect.left + rect.width / 2 ? next?.id || null : id);
     draggedId = null;
   };
@@ -578,11 +586,19 @@ export function restoreSecondaryTabs({ reveal = false } = {}) {
 
 export function configureSecondaryPane(nextPane, { getScope, getIdentity } = {}) {
   for (const tab of [...tabs]) retire(tab, 'scope');
-  tabs = []; selected = null; unsubPane?.(); pane = nextPane;
+  tabs = []; selected = null;
+  resumeTabLayout?.(); resumeTabLayout = null;
+  tabLayoutMotion?.dispose(); tabLayoutMotion = null;
+  unsubPane?.(); pane = nextPane;
   scopeReader = typeof getScope === 'function' ? getScope : () => String(S.workspaceGeneration || 0);
   identityReader = typeof getIdentity === 'function' ? getIdentity : null;
   scope = scopeNow(); identity = identityNow();
   if (!pane) return;
+  const tabHost = pane.root.querySelector('#workPanelTabs');
+  if (tabHost) tabLayoutMotion = createLayoutMotion(tabHost, {
+    itemSelector: ':scope > .work-surface-tab[data-tab-id]',
+    keyFor: node => node.dataset.tabId,
+  });
   const onPane = () => {
     clearRestoredSurface(); syncVisibility();
     const maximize = pane.root.querySelector('#workPanelMaximize');

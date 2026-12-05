@@ -4,6 +4,20 @@ import { createIcon } from './ui/icons.js';
 import { fmtSize } from './util.js';
 import { attachmentFileType, ATTACHMENT_ICONS, ATTACHMENT_LABELS } from './attachment-types.js';
 import { localPreviewSource, openAttachmentPreview, openAttachmentFile, attachmentPreviewOwner } from './attachment-preview.js';
+import { createLayoutMotion } from './ui/layout-motion.js';
+
+const trayMotions = new WeakMap();
+function trayMotion(box) {
+  let motion = trayMotions.get(box);
+  if (!motion) {
+    motion = createLayoutMotion(box, {
+      itemSelector: ':scope > .att[data-attachment-id]',
+      keyFor: item => item.dataset.attachmentId,
+    });
+    trayMotions.set(box, motion);
+  }
+  return motion;
+}
 
 function statusText(a, blocked) {
   if (a.loading) return a.restore ? '正在恢复…' : '上传并解析中…';
@@ -75,13 +89,23 @@ function mediaButton(a, type, draft) {
   return button;
 }
 
-export function renderAttachmentTray(box, attachments, { imageBlocked, remove, emptyFocus, draft = null, removeDisabled = false }) {
+export function renderAttachmentTray(box, attachments, options) {
+  const { animateLayout = false } = options;
+  return trayMotion(box).update(() => renderAttachmentTrayNow(box, attachments, options), {
+    animate: animateLayout,
+    animateExits: animateLayout,
+  });
+}
+
+function renderAttachmentTrayNow(box, attachments, { imageBlocked, remove, emptyFocus, draft = null, removeDisabled = false }) {
   const active = document.activeElement;
   const focused = box.contains(active) ? active.dataset.attachmentId : undefined;
   const focusRole = active?.classList.contains('att-preview') ? 'att-preview' : active?.classList.contains('att-info') ? 'att-info' : 'att-x';
   const oldButtons = [...box.querySelectorAll('.' + focusRole)];
   const focusIndex = oldButtons.indexOf(active);
   const scrollTop = box.scrollTop;
+  const existing = new Map([...box.querySelectorAll(':scope > .att[data-attachment-id]')]
+    .map(item => [item.dataset.attachmentId, item]));
   box.classList.add('ui3-attachment-tray');
   box.replaceChildren();
   box.hidden = !attachments.length;
@@ -99,6 +123,7 @@ export function renderAttachmentTray(box, attachments, { imageBlocked, remove, e
     const status = statusText(a, blocked);
     const item = document.createElement('div');
     item.className = `att ui3-attachment-card ${media ? 'att-media' : 'att-file'}${a.loading ? ' loading' : ''}${a.error ? ' err' : ''}`;
+    item.dataset.attachmentId = String(a.id);
     item.dataset.fileType = type;
     item.dataset.state = a.loading ? 'loading' : a.error ? 'error' : blocked ? 'blocked' : a.truncated ? 'truncated' : a.kind === 'binary' ? 'reference' : 'ready';
     item.setAttribute('role', 'listitem'); item.setAttribute('aria-busy', String(Boolean(a.loading)));
@@ -123,7 +148,14 @@ export function renderAttachmentTray(box, attachments, { imageBlocked, remove, e
     button.className = 'icon-btn att-x ui3-attachment-remove'; button.dataset.attachmentId = String(a.id);
     button.title = '移除'; button.setAttribute('aria-label', `移除附件：${a.name}`);
     button.appendChild(createIcon('close')); button.onclick = event => { event.stopPropagation(); remove(a.id); };
-    item.appendChild(button); box.appendChild(item);
+    item.appendChild(button);
+    const retained = existing.get(String(a.id));
+    if (retained) {
+      for (const attribute of [...retained.attributes]) retained.removeAttribute(attribute.name);
+      for (const attribute of [...item.attributes]) retained.setAttribute(attribute.name, attribute.value);
+      retained.replaceChildren(...item.childNodes);
+      box.appendChild(retained);
+    } else box.appendChild(item);
   }
   box.scrollTop = scrollTop;
   if (focused !== undefined) {

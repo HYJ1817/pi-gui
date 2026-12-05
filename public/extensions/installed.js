@@ -20,6 +20,7 @@ import {
   extensionActionButton, extensionCommandRow, extensionGlyph, extensionGroupHead, extensionMoreButton,
   extensionOutcomeBox, extensionSearchField, extensionStateTile, extensionSyncActionButton,
 } from './parts.js';
+import { createLayoutMotion } from '../ui/layout-motion.js';
 
 const KNOWN = new Map([
   ['web', ['Web Access', renderWebSetup]],
@@ -43,6 +44,10 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
 
   const notes = el('div', 'extensions-notes');
   const list = el('div', 'extensions-list');
+  const layoutMotion = createLayoutMotion(list, {
+    itemSelector: '[data-extension-id]',
+    keyFor: card => card.dataset.extensionId,
+  });
   /* 已安装的已知能力在自己的包卡片详情里给 setup（运行观察、限制、出处）；
    * 未安装的包在插件市场里安装。这里不再额外挂一个「已知能力」说明区。 */
   holder.append(notes, list);
@@ -97,7 +102,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     return button;
   }
 
-  function renderCard(unit) {
+  function renderCard(unit, previous = null) {
     const name = extensionUnitName(unit);
     const error = extensionUnitErrorText(unit);
     const card = el('article', 'ext-extension-item extensions-card' + (error ? ' is-error' : ''));
@@ -148,10 +153,18 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     if (unit.pkg?.actions?.remove?.allowed) packageActions.append(actionFor(unit, 'remove', extensionRemoveConfirm(unit.pkg)));
     foot.append(toggle, packageActions);
     card.append(foot, details);
-    return card;
+    if (!previous) return card;
+    previous.className = card.className;
+    previous.dataset.extensionId = unit.id;
+    previous.replaceChildren(...card.childNodes);
+    return previous;
   }
 
-  function render() {
+  function render({ animate = false } = {}) {
+    return layoutMotion.update(() => renderNow(), { animate, animateExits: animate });
+  }
+
+  function renderNow() {
     if (!live()) return;
     notes.replaceChildren();
     refresh.disabled = loading;
@@ -184,6 +197,8 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     const focused = list.contains(document.activeElement) ? document.activeElement : null;
     const focusId = focused?.closest('[data-extension-id]')?.dataset.extensionId;
     const focusAction = focused?.dataset.packageAction;
+    const previousCards = new Map([...list.querySelectorAll('[data-extension-id]')]
+      .map(card => [card.dataset.extensionId, card]));
     list.replaceChildren(...groupExtensionUnits(matches).map((group) => {
       const section = el('section', 'extensions-group');
       section.dataset.group = group.id;
@@ -191,7 +206,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
       section.setAttribute('aria-labelledby', titleId);
       const grid = el('div', 'extensions-grid');
       grid.setAttribute('role', 'list');
-      for (const unit of group.items) grid.append(renderCard(unit));
+      for (const unit of group.items) grid.append(renderCard(unit, previousCards.get(unit.id)));
       section.append(extensionGroupHead(group.label, group.items.length, titleId), grid);
       return section;
     }));
@@ -202,7 +217,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     }
   }
 
-  async function load() {
+  async function load({ animate = false } = {}) {
     if (!live()) return;
     if (S.switching) { invalidate(); return; }
     const token = ++request;
@@ -218,7 +233,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
     inventory = nextInventory?.ok === true ? nextInventory : null;
     units = buildExtensionUnits(registry, inventory);
     onCount(registry || inventory ? units.length : null);
-    render();
+    render({ animate });
   }
 
   function invalidate() {

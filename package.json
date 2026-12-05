@@ -246,7 +246,8 @@
     "test:conversation:electron": "node tests/conversation-electron.cjs",
     "test:workbench:electron": "node tests/workbench-electron.cjs",
     "test:theme-convergence:electron": "node tests/theme-convergence-electron.cjs",
-    "test:motion": "node tests/global-motion.cjs && node tests/global-motion-modal.cjs && node tests/global-motion-model.cjs"
+    "test:motion": "node tests/global-motion.cjs && node tests/global-motion-modal.cjs && node tests/global-motion-model.cjs && npm run test:motion:p2",
+    "test:motion:p2": "node tests/global-motion-layout.cjs"
   },
   "devDependencies": {
     "@electron/packager": "^20.3.0",

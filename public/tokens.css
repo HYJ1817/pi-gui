@@ -371,6 +371,8 @@
   --motion-duration-modal-detail: 380ms;
   --motion-duration-confirm: 280ms;
   --motion-ease-overlay: cubic-bezier(0.22, 1, 0.36, 1);
+  /* P2 local layout owners; existing feedback, Thinking and P1 values stay put. */
+  --motion-duration-layout: 280ms;
   --motion-scale-overlay: .94;
   --font-scale: 1;
 

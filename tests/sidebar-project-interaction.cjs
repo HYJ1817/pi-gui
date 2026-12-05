@@ -421,6 +421,26 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     assert.deepEqual([...activeBox().querySelectorAll('.pj-search-scope')].map((b) => b.textContent), ['活跃', '已归档', '全部']);
   });
 
+  await check('同项目侧栏重绘复用项目、会话和搜索节点并保留搜索焦点与选区', async () => {
+    const box = activeBox();
+    const projectRow = rowOf(A);
+    const sessionRow = box.querySelector('.pj-sess[data-row-key]');
+    const input = box.querySelector('.pj-search-input');
+    input.value = '草稿查询';
+    input.focus();
+    input.setSelectionRange(1, 3);
+    w.renderProjects();
+    await tick(80);
+    assert.equal(rowOf(A), projectRow, 'project identity remains stable');
+    assert.equal(activeBox(), box, 'same-project session/search owner remains mounted');
+    assert.equal(box.querySelector('.pj-sess[data-row-key]'), sessionRow, 'session identity remains stable');
+    assert.equal(box.querySelector('.pj-search-input'), input, 'search input is not recreated');
+    assert.equal(d.activeElement, input);
+    assert.equal(input.value, '草稿查询');
+    assert.equal(input.selectionStart, 1);
+    assert.equal(input.selectionEnd, 3);
+  });
+
   await check('搜索第二次点击：真正关闭（清空输入、恢复列表、图标复原、焦点返回）', async () => {
     const input = activeBox().querySelector('.pj-search-input');
     input.value = 'abc';
