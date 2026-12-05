@@ -22,6 +22,7 @@ let anchor = null;
 let motion = null;
 let retiring = null;
 let releaseListeners = null;
+let placement;
 
 function clearExit() {
   if (!retiring) return;
@@ -168,27 +169,32 @@ function buildContent(document, records, options) {
   return root;
 }
 
-function close({ restoreFocus = false } = {}) {
+function close({ restoreFocus = false, immediate = false } = {}) {
+  if (immediate) clearExit();
   if (!pop || !anchor) return;
   const previous = anchor;
-  clearExit();
-  // Keep the persistent business node synchronously hidden. The bounded visual
-  // snapshot has no IDs, accessible or interactive descendants, or handlers.
-  const node = pop.cloneNode(true);
-  node.removeAttribute('id');
-  node.inert = true;
-  node.setAttribute('aria-hidden', 'true');
-  node.style.pointerEvents = 'none';
-  node.style.transform = pop.ownerDocument.defaultView.getComputedStyle(pop).transform;
-  node.style.transformOrigin = pop.style.transformOrigin;
-  node.querySelectorAll('[id], [aria-describedby], [aria-labelledby]').forEach(item => {
-    item.removeAttribute('id'); item.removeAttribute('aria-describedby'); item.removeAttribute('aria-labelledby');
-  });
-  pop.after(node);
+  if (motion.canAnimate({ immediate })) {
+    clearExit();
+    // The persistent business node hides synchronously. Only its visual retires.
+    const node = pop.cloneNode(true);
+    node.removeAttribute('id');
+    node.inert = true;
+    node.setAttribute('aria-hidden', 'true');
+    node.style.pointerEvents = 'none';
+    const frame = motion.sample();
+    node.style.transform = frame.transform;
+    if (frame.opacity[0]) node.firstElementChild.style.opacity = frame.opacity[0];
+    node.style.transformOrigin = pop.style.transformOrigin;
+    node.querySelectorAll('[id], [aria-describedby], [aria-labelledby]').forEach(item => {
+      item.removeAttribute('id'); item.removeAttribute('aria-describedby'); item.removeAttribute('aria-labelledby');
+    });
+    pop.after(node);
+    const exit = { node, motion: createSurfaceMotion(node), anchor: previous };
+    exit.motion.setOrigin(previous, placement);
+    retiring = exit;
+    exit.motion.exit(() => { if (retiring === exit) { retiring = null; node.remove(); } });
+  }
   motion?.cancel();
-  const exit = { node, motion: createSurfaceMotion(node), anchor: previous };
-  retiring = exit;
-  exit.motion.exit(() => { if (retiring === exit) { retiring = null; node.remove(); } });
   pop.hidden = true;
   pop.replaceChildren();
   pop.style.maxHeight = '';
@@ -199,8 +205,8 @@ function close({ restoreFocus = false } = {}) {
   if (restoreFocus && previous?.isConnected) previous.focus({ preventScroll: true });
 }
 
-export function closeUsagePopover() {
-  close();
+export function closeUsagePopover(options) {
+  close(options);
 }
 
 export function usagePopoverVisible() {
@@ -242,7 +248,7 @@ function listen(document) {
     close();
   };
   const view = document.defaultView;
-  const stop = () => { close(); clearExit(); };
+  const stop = () => close({ immediate: true });
   const visibility = () => { if (document.hidden) stop(); };
   const scroll = event => {
     if (!pop || pop.hidden) return;
@@ -274,33 +280,38 @@ function place() {
   const rect = anchor.getBoundingClientRect();
   const margin = 8;
   const gap = 6;
+  const pane = pop.ownerDocument.getElementById('rightPane');
+  const rightEdge = pane && !pane.hidden
+    ? Math.max(40, Math.min(view.innerWidth, pane.getBoundingClientRect().left)) : view.innerWidth;
+  pop.style.maxWidth = pane && !pane.hidden ? (rightEdge - 2 * margin) + 'px' : '';
   const composer = pop.ownerDocument.querySelector('#chatComposer, #composerBox, .composer');
   const composerRect = composer && composer.getClientRects().length ? composer.getBoundingClientRect() : null;
   const bottomLimit = composerRect && composerRect.top > rect.top
     ? composerRect.top - margin : view.innerHeight - margin;
   pop.style.maxHeight = Math.max(80, bottomLimit - margin) + 'px';
-  const box = pop.getBoundingClientRect();
-  let left = rect.left;
-  if (left + box.width > view.innerWidth - margin) left = view.innerWidth - margin - box.width;
-  left = Math.max(margin, left);
-  let top = rect.top - box.height - gap;
+  const width = pop.offsetWidth;
+  const height = pop.offsetHeight;
+  const left = Math.max(margin, Math.min(rect.left, rightEdge - width - margin));
+  let top = rect.top - height - gap;
   if (top < margin) top = rect.bottom + gap;
-  if (top + box.height > bottomLimit) top = Math.max(margin, bottomLimit - box.height);
+  if (top + height > bottomLimit) top = Math.max(margin, bottomLimit - height);
   pop.style.left = Math.round(left) + 'px';
   pop.style.top = Math.round(top) + 'px';
-  motion?.setOrigin(anchor, top + box.height / 2 < rect.top + rect.height / 2 ? 'above' : 'below');
+  placement = top + height / 2 < rect.top + rect.height / 2 ? 'above' : 'below';
+  motion.setOrigin(anchor, placement);
 }
 
 /** Refresh an already-open popover without adding a row for each response. */
 export function updateUsagePopover(target, records, options = {}) {
   if (!pop || pop.hidden || anchor !== target) return;
   if (!target.isConnected) {
-    close();
+    close({ immediate: true });
     return;
   }
   const content = buildContent(pop.ownerDocument, records, options);
   if (!content) return;
-  pop.replaceChildren(content);
+  // Keep the part carrying the staggered opacity track during data refresh.
+  pop.firstElementChild.replaceChildren(...content.childNodes);
   pop.setAttribute('aria-label', options.label || '本轮用量');
   place();
 }
@@ -315,9 +326,8 @@ export function toggleUsagePopover(target, records, options = {}) {
     close({ restoreFocus: true });
     return;
   }
-  close();
-  const fromTransform = retiring?.anchor === target
-    ? retiring.node.ownerDocument.defaultView.getComputedStyle(retiring.node).transform : null;
+  close({ immediate: anchor !== null });
+  const fromFrame = retiring?.anchor === target ? retiring.motion.sample() : null;
   clearExit();
   const element = ensurePop(document);
   const content = buildContent(document, records, options);
@@ -331,5 +341,5 @@ export function toggleUsagePopover(target, records, options = {}) {
   target.setAttribute('aria-expanded', 'true');
   place();
   listen(document);
-  motion.enter({ anchor: target, fromTransform });
+  motion.enter({ anchor: target, placement, fromTransform: fromFrame?.transform, fromOpacity: fromFrame?.opacity });
 }

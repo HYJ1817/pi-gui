@@ -29,7 +29,7 @@
  *     S.models 为唯一来源，不在本地保存模型元数据。
  */
 
-import { pop, openPop, closePop, popVisible, currentAnchor, popTitle, popItem } from './ui/popover.js';
+import { pop, openPop, closePop, popVisible, currentAnchor, popTitle, popItem, isPopoverComposing } from './ui/popover.js';
 import { createIcon } from './ui/icons.js';
 import { createSurfaceMotion } from './ui/surface-motion.js';
 import { modelIdentity, modelCapability, modelCapabilitySummary } from './model-capabilities.js';
@@ -72,11 +72,9 @@ let thinkingRequestedLevel = null;
 let thinkingTimer = null;
 const providerAnimations = new Map();
 let paneMotion = null;
-let paneMotionNode = null;
 function cancelPaneMotion() {
   paneMotion?.cancel();
   paneMotion = null;
-  paneMotionNode = null;
 }
 
 function settleProviderAnimations() {
@@ -368,15 +366,79 @@ pop.addEventListener('keydown', (event) => {
  * 只注册一次：重复注册会在每次回读重绘后叠加监听器。 */
 pop.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !pop.classList.contains('model-menu')) return;
+  if (isPopoverComposing(event)) {
+    // Let the IME handle Escape without passing it to page-level shortcuts.
+    event.stopPropagation();
+    return;
+  }
   const field = pop.querySelector('.ui3-model-search');
   if (!field?.value) return;
   event.preventDefault();
   event.stopImmediatePropagation();
-  field.value = '';
-  menuState = { ...(menuState || {}), query: '', caret: 0 };
-  const view = renderModelPicker({ ...activeMenuOptions, preserve: true });
-  view?.search?.focus();
+  clearModelSearch(field);
 }, true);
+
+function clearModelSearch(search) {
+  search.value = '';
+  renderModelPicker({ ...activeMenuOptions, preserve: true });
+  search.focus();
+}
+
+function createModelSearch() {
+  const row = document.createElement('div');
+  row.className = 'model-menu-search';
+  row.append(createIcon('search', { className: 'model-menu-search-ic' }));
+
+  const search = document.createElement('input');
+  search.type = 'search';
+  search.className = 'ui3-model-search ds-readable-placeholder';
+  search.placeholder = '搜索模型';
+  search.setAttribute('aria-label', '搜索模型');
+  markFocusable(search, 'search');
+
+  const clear = document.createElement('button');
+  clear.type = 'button';
+  clear.className = 'model-search-clear';
+  clear.setAttribute('aria-label', '清除搜索');
+  clear.title = '清除搜索';
+  clear.appendChild(createIcon('close', { size: 12, className: 'model-search-clear-ic' }));
+  markFocusable(clear, 'clear');
+
+  const gear = document.createElement('button');
+  gear.type = 'button';
+  gear.className = 'model-menu-settings';
+  gear.setAttribute('aria-label', '模型与供应商设置');
+  gear.title = '模型与供应商设置';
+  gear.appendChild(createIcon('settings', { size: 14, className: 'model-menu-settings-ic' }));
+  markFocusable(gear, 'settings');
+
+  const current = () => row.parentElement === pop && popVisible()
+    && currentAnchor() === activeMenuOptions?.anchor && activeMenuOptions.isCurrent();
+  clear.onclick = () => { if (current()) clearModelSearch(search); };
+  gear.onclick = () => {
+    if (!current()) return;
+    const { onOpenSettings } = activeMenuOptions;
+    closePop();
+    onOpenSettings?.();
+  };
+  const updateResults = event => {
+    if (!current() || isPopoverComposing(event) || search.value === menuState?.query) return;
+    renderModelPicker({ ...activeMenuOptions, preserve: true });
+  };
+  search.addEventListener('input', updateResults);
+  search.addEventListener('compositionend', updateResults);
+  search.addEventListener('keydown', event => {
+    if (!current() || isPopoverComposing(event)) return;
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      const first = pop.querySelector('.ui3-model-item:not(:disabled)');
+      if (first) focusNav(first);
+    }
+    if (event.key === 'Enter') event.preventDefault();
+  });
+  row.append(search, clear, gear);
+  return row;
+}
 
 /* ---------- Chip 状态 ---------- */
 
@@ -504,13 +566,13 @@ export function renderModelPicker({
   if (!wasOpen) focusThinkingSliderOnNextReady = false;
   const previousFocus = wasOpen ? focusKeyOf(document.activeElement) : null;
   const previousSearch = wasOpen ? pop.querySelector('.ui3-model-search') : null;
-  const previousCaret = previousSearch ? previousSearch.selectionStart : null;
   const previousScroll = wasOpen ? (pop.querySelector('.model-pane-list')?.scrollTop || 0) : 0;
-  const previousQuery = previousSearch ? previousSearch.value : '';
+  const previousQuery = previousSearch
+    ? (isPopoverComposing() ? menuState.query : previousSearch.value) : '';
+  const keepSearchFocus = previousSearch && document.activeElement === previousSearch;
   const previousSection = wasOpen ? menuState?.section : null;
-  const paneFrame = wasOpen && providerMotion && paneMotionNode
-    ? window.getComputedStyle(paneMotionNode).transform : null;
-  cancelPaneMotion();
+  const paneFrame = wasOpen && providerMotion ? paneMotion?.sample() : null;
+  if (!wasOpen || providerMotion) cancelPaneMotion();
 
   /* 外部刷新（回读成功、失败纠正、模型切换）到达时释放短锁。
    * 自己点完档位的那次重绘用 keepBusy 留住锁，避免回读前重复提交。 */
@@ -521,6 +583,7 @@ export function renderModelPicker({
     onSelect, onSelectThinking, onClose, onOpenSettings, onRefresh,
     capabilitySummary, title, anchor: targetAnchor, isCurrent,
   };
+  const renderOptions = activeMenuOptions;
 
   const list = Array.isArray(models) ? models.filter((model) => modelIdentity(model).modelId) : [];
   const groups = groupByProvider(list);
@@ -544,78 +607,18 @@ export function renderModelPicker({
   }
   menuState = { section, query: previousQuery };
 
-  pop.innerHTML = '';
-  /* 根标记：回读重绘要靠它判断「菜单还开着」，Escape 先清搜索也靠它。
-   * 搜索/左栏/右栏都只是它的子节点。 */
+  if (!wasOpen) pop.replaceChildren();
   pop.classList.add('model-menu');
-
-  /* ---------- 顶部：搜索 + 设置 ---------- */
-  const searchRow = document.createElement('div');
-  searchRow.className = 'model-menu-search';
-  // Shared shell, but each render owns its own callbacks. Detached nodes must
-  // not redraw a later Classic/Runtime menu or write through a replaced owner.
-  const menuCurrent = () => isCurrent() && popVisible() && !pop.hidden && currentAnchor() === targetAnchor
-    && searchRow.isConnected && pop.contains(searchRow);
-  searchRow.append(createIcon('search', { className: 'model-menu-search-ic' }));
-
-  const search = document.createElement('input');
-  search.type = 'search';
-  search.className = 'ui3-model-search ds-readable-placeholder';
-  search.placeholder = '搜索模型';
-  search.setAttribute('aria-label', '搜索模型');
-  search.value = previousQuery;
-  markFocusable(search, 'search');
-  searchRow.appendChild(search);
-
-  const clear = document.createElement('button');
-  clear.type = 'button';
-  clear.className = 'model-search-clear';
-  clear.setAttribute('aria-label', '清除搜索');
-  clear.title = '清除搜索';
-  clear.hidden = !query;
-  clear.appendChild(createIcon('close', { size: 12, className: 'model-search-clear-ic' }));
-  markFocusable(clear, 'clear');
-  clear.onclick = () => {
-    if (!menuCurrent()) return;
-    /* 重绘从输入框读原样查询，所以清空也要写回 DOM，不能只改 menuState。 */
-    search.value = '';
-    menuState = { ...menuState, query: '', caret: 0 };
-    const view = renderModelPicker({ ...activeMenuOptions, preserve: true });
-    view?.search?.focus();
-  };
-  searchRow.appendChild(clear);
-
-  const gear = document.createElement('button');
-  gear.type = 'button';
-  gear.className = 'model-menu-settings';
-  gear.setAttribute('aria-label', '模型与供应商设置');
-  gear.title = '模型与供应商设置';
-  gear.appendChild(createIcon('settings', { size: 14, className: 'model-menu-settings-ic' }));
-  markFocusable(gear, 'settings');
-  gear.onclick = () => {
-    if (!menuCurrent()) return;
-    closePop();
-    onOpenSettings?.();
-  };
-  searchRow.appendChild(gear);
-  search.addEventListener('input', () => {
-    if (!menuCurrent()) return;
-    menuState = { ...menuState, query: search.value, caret: search.selectionStart };
-    renderModelPicker({ ...activeMenuOptions, preserve: true });
-  });
-  search.addEventListener('keydown', (event) => {
-    if (!menuCurrent()) return;
-    if (event.isComposing || event.keyCode === 229) return;
-    if (event.key === 'ArrowDown') {
-      event.preventDefault();
-      const first = pop.querySelector('.ui3-model-item:not(:disabled)');
-      if (first) focusNav(first);
-    }
-    if (event.key === 'Enter') event.preventDefault();
-  });
+  // Keep the input connected and the three animated parts mounted on refresh.
+  const searchRow = previousSearch?.parentElement || createModelSearch();
+  const search = searchRow.querySelector('.ui3-model-search');
+  searchRow.querySelector('.model-search-clear').hidden = !query;
+  if (!searchRow.parentElement) pop.appendChild(searchRow);
+  const menuCurrent = () => activeMenuOptions === renderOptions && isCurrent() && popVisible()
+    && currentAnchor() === targetAnchor && pop.contains(searchRow);
 
   /* ---------- 主体：左栏 + 右列表 ---------- */
-  const body = document.createElement('div');
+  const body = pop.querySelector(':scope > .model-menu-body') || document.createElement('div');
   body.className = 'model-menu-body';
 
   const rail = document.createElement('div');
@@ -674,25 +677,27 @@ export function renderModelPicker({
     item.append(name, count);
 
     item.onclick = () => {
-      if (!menuCurrent()) return;
-      const nextQuery = entry.section === 'search' ? menuState.query : '';
-      menuState = { section: entry.section, query: nextQuery };
+      if (!menuCurrent() || isPopoverComposing()) return;
+      if (entry.section !== 'search') search.value = '';
+      menuState.section = entry.section;
       renderModelPicker({ ...activeMenuOptions, preserve: true, providerMotion: true });
     };
     rail.appendChild(item);
   }
 
-  const pane = document.createElement('div');
+  const previousPane = body.querySelector('.model-pane');
+  const pane = (!providerMotion && previousPane) || document.createElement('div');
   pane.className = 'model-pane';
-  const paneHead = document.createElement('div');
+  const paneHead = pane.querySelector('.model-pane-head') || document.createElement('div');
   paneHead.className = 'model-pane-head';
   const paneTitle = document.createElement('span');
   paneTitle.className = 'model-pane-title';
   const paneCount = document.createElement('span');
   paneCount.className = 'model-pane-count';
-  paneHead.append(paneTitle, paneCount);
+  paneHead.replaceChildren(paneTitle, paneCount);
 
-  const listWrap = document.createElement('div');
+  const listWrap = pane.querySelector('.model-pane-list') || document.createElement('div');
+  listWrap.replaceChildren();
   listWrap.className = 'model-pane-list';
   listWrap.setAttribute('role', 'menu');
   listWrap.setAttribute('aria-label', '模型列表');
@@ -805,14 +810,20 @@ export function renderModelPicker({
     paneHead.appendChild(status);
   }
 
-  pane.append(paneHead, listWrap);
-  body.append(rail, pane);
-  pop.append(searchRow, body);
+  if (!paneHead.parentElement) pane.append(paneHead, listWrap);
+  if (previousPane) {
+    body.querySelector('.model-rail').replaceWith(rail);
+    if (previousPane !== pane) previousPane.replaceWith(pane);
+  } else {
+    body.append(rail, pane);
+  }
+  if (!body.parentElement) pop.appendChild(body);
 
   /* ---------- 底部：推理档位滑杆 ---------- */
   const availability = thinkingAvailability({ model: current, levels, pending, readStatus });
   const canSelectThinking = availability.state === 'ready' && !pending && !thinkingBusy;
-  const thinkSection = document.createElement('div');
+  const thinkSection = pop.querySelector(':scope > .model-thinking') || document.createElement('div');
+  thinkSection.replaceChildren();
   thinkSection.className = 'model-thinking';
 
   const thinkHead = document.createElement('div');
@@ -997,35 +1008,31 @@ export function renderModelPicker({
     thinkSection.appendChild(slider);
   }
 
-  pop.appendChild(thinkSection);
+  if (!thinkSection.parentElement) pop.appendChild(thinkSection);
 
-  openPop(targetAnchor, { model: true });
+  openPop(targetAnchor, { model: true, focus: !keepSearchFocus });
   pop.setAttribute('aria-label', title);
   if (wasOpen && providerMotion) {
-    paneMotionNode = pane;
     paneMotion = createSurfaceMotion(pane, {
       durationToken: '--motion-duration-model', duration: 280, scale: 1, distance: 6,
       content: () => [paneHead, listWrap],
     });
-    paneMotion.enter({ anchor: targetAnchor, placement: 'below', fromTransform: paneFrame });
+    paneMotion.enter({
+      anchor: targetAnchor, placement: 'below', fromTransform: paneFrame?.transform, fromOpacity: paneFrame?.opacity,
+    });
   }
   syncRoving();
 
   if (previousFocus) {
     const target = [...pop.querySelectorAll('[data-menu-key]')]
       .find((node) => node.dataset.menuKey === previousFocus);
-    if (target) {
-      focusNav(target);
-      if (target === search && Number.isInteger(previousCaret)) {
-        try { target.setSelectionRange(previousCaret, previousCaret); } catch { /* range 不支持时忽略 */ }
-      }
-    }
+    if (target && target !== document.activeElement) focusNav(target);
   }
   /* 提交后的第一次重绘滑杆还是禁用的（等回读），此时保留意图；回读完成、
    * 滑杆恢复可用后再把焦点还给用户，键盘可以继续用方向键/Home/End。 */
   if (focusThinkingSliderOnNextReady) {
     if (rangeEl && canSelectThinking && rangeEl.isConnected) {
-      focusNav(rangeEl);
+      if (!keepSearchFocus) focusNav(rangeEl);
       focusThinkingSliderOnNextReady = false;
     } else if (!wasOpen) {
       focusThinkingSliderOnNextReady = false;

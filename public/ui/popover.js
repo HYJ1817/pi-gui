@@ -32,19 +32,19 @@ const surfaceMotion = createSurfaceMotion(pop, {
 const helpTextId = 'settingsHelpPopoverText';
 let exitCopy = null;
 let exitCopyMotion = null;
+let exitCopyAnchor = null;
 
-function removeExitCopy(sample = false) {
-  const copy = exitCopy;
-  const transform = sample && copy ? copy.ownerDocument.defaultView.getComputedStyle(copy).transform : null;
+function removeExitCopy(target = null) {
+  const frame = exitCopyAnchor === target ? exitCopyMotion?.sample() : null;
   exitCopyMotion?.cancel();
   exitCopyMotion = null;
-  copy?.remove();
+  exitCopy?.remove();
   exitCopy = null;
-  return transform;
+  exitCopyAnchor = null;
+  return frame;
 }
 
 function createExitCopy() {
-  if (typeof pop.animate !== 'function') return null;
   const view = pop.ownerDocument.defaultView;
   const computed = view.getComputedStyle(pop);
   const pairs = [];
@@ -140,6 +140,17 @@ function createExitCopy() {
 export const currentAnchor = () => anchor;
 export const popVisible = () => popOpen && !pop.hidden;
 
+let composingTarget = null;
+export function isPopoverComposing(event) {
+  return Boolean(event?.isComposing || event?.keyCode === 229 || pop.contains(composingTarget));
+}
+const startComposition = event => { composingTarget = event.target; };
+const endComposition = event => { if (composingTarget === event.target) composingTarget = null; };
+pop.addEventListener('compositionstart', startComposition, true);
+pop.addEventListener('compositionupdate', startComposition, true);
+pop.addEventListener('compositionend', endComposition, true);
+pop.addEventListener('focusout', endComposition);
+
 function clearHelpAnchor() {
   if (!pop.classList.contains('help-mode')) return;
   // Leave the top layer before hiding/reparenting the persistent shared node.
@@ -154,23 +165,26 @@ function clearHelpAnchor() {
 
 export function closePop({ restoreFocus = false, immediate = false } = {}) {
   if (!popOpen) {
+    if (immediate) removeExitCopy();
     if (restoreFocus && anchor?.isConnected) anchor.focus();
     return;
   }
   const previous = anchor;
   const previousPlacement = anchorPlacement;
-  const animateExit = motionEnabled && !pop.classList.contains('help-mode');
+  const animateExit = motionEnabled && !pop.classList.contains('help-mode') && surfaceMotion.canAnimate({ immediate });
   const copy = animateExit ? createExitCopy() : null;
   removeExitCopy();
   if (copy) {
     pop.ownerDocument.body.appendChild(copy);
     exitCopy = copy;
+    exitCopyAnchor = previous;
   }
   popOpen = false;
   pop.dispatchEvent(new pop.ownerDocument.defaultView.Event('pi-gui:popover-close'));
   clearHelpAnchor();
   if (previous) previous.setAttribute('aria-expanded', 'false');
   anchor = null;
+  composingTarget = null;
   pop.inert = true;
   pop.setAttribute('aria-hidden', 'true');
   pop.style.pointerEvents = 'none';
@@ -200,14 +214,16 @@ export function closePop({ restoreFocus = false, immediate = false } = {}) {
       if (exitCopy !== closeCopy) return;
       exitCopyMotion = null;
       exitCopy = null;
+      exitCopyAnchor = null;
       closeCopy.remove();
-    }, { immediate });
+    });
   }
 }
 
-export function openPop(target, { tip = false, model = false, motion = false, help = false, align = 'right' } = {}) {
+export function openPop(target, { tip = false, model = false, motion = false, help = false, align = 'right', focus = true } = {}) {
   const continuingMotion = popOpen && !pop.hidden && motionEnabled && anchor === target;
-  const fromTransform = removeExitCopy(true);
+  const fromFrame = removeExitCopy(target);
+  if (!continuingMotion) surfaceMotion.cancel();
   clearHelpAnchor();
   popOpen = true;
   pop.hidden = false;
@@ -256,15 +272,16 @@ export function openPop(target, { tip = false, model = false, motion = false, he
   pop.style.maxWidth = inlineHelp ? 'min(280px, 100%)' : Math.min(help ? 280 : tip ? 376 : 420, edge - 16) + 'px';
 
   const a = target.getBoundingClientRect();
-  const r = pop.getBoundingClientRect();
+  // Measure the final layout box. WAAPI may currently be scaling the drawing.
+  const width = pop.offsetWidth;
 
-  let left = align === 'left' ? a.left : a.right - r.width;
-  left = Math.max(8, Math.min(left, edge - r.width - 8));
+  let left = align === 'left' ? a.left : a.right - width;
+  left = Math.max(8, Math.min(left, edge - width - 8));
 
   const composer = target.closest('.composer, .rtc-composer');
   const composerRect = composer?.getBoundingClientRect();
   pop.style.maxHeight = help ? Math.max(32, window.innerHeight - 16) + 'px' : '';
-  const naturalHeight = pop.getBoundingClientRect().height;
+  const naturalHeight = pop.offsetHeight;
   const upperEdge = composerRect ? composerRect.top : a.top;
   const lowerEdge = composerRect ? composerRect.bottom : a.bottom;
   const availableAbove = Math.max(32, upperEdge - 16);
@@ -278,7 +295,7 @@ export function openPop(target, { tip = false, model = false, motion = false, he
     const available = placement === 'above' ? availableAbove : availableBelow;
     pop.style.maxHeight = Math.min(window.innerHeight - 16, available) + 'px';
   }
-  const height = pop.getBoundingClientRect().height;
+  const height = pop.offsetHeight;
   let top;
   if (useCollisionPlacement) {
     top = placement === 'above' ? upperEdge - height - 8 : lowerEdge + 8;
@@ -297,12 +314,14 @@ export function openPop(target, { tip = false, model = false, motion = false, he
   anchorPlacement = placement;
   target.setAttribute('aria-expanded', 'true');
   if (motionEnabled) {
-    if (!continuingMotion) surfaceMotion.enter({ anchor: target, placement, fromTransform });
+    if (!continuingMotion) surfaceMotion.enter({
+      anchor: target, placement, fromTransform: fromFrame?.transform, fromOpacity: fromFrame?.opacity,
+    });
     else surfaceMotion.setOrigin(target, placement);
   } else {
     surfaceMotion.cancel();
   }
-  if (!tip && !help) {
+  if (focus && !tip && !help) {
     /* 统一模型菜单：先把焦点落到当前模型行；它不存在时退到当前来源，
      * 再退到搜索框。旧的 Provider 手风琴路径保留给兼容渲染。 */
     const target = model
@@ -350,7 +369,7 @@ document.addEventListener('pi-gui:workspace-view', () => {
 });
 
 pop.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape') return;
+  if (e.key !== 'Escape' || isPopoverComposing(e)) return;
   e.preventDefault();
   e.stopPropagation();
   closePop({ restoreFocus: true });
@@ -358,7 +377,7 @@ pop.addEventListener('keydown', (e) => {
 
 // Usage tips keep focus on their trigger; Escape must work there as well.
 document.addEventListener('keydown', (e) => {
-  if (e.key !== 'Escape' || !popOpen) return;
+  if (e.key !== 'Escape' || !popOpen || isPopoverComposing(e)) return;
   e.preventDefault(); e.stopPropagation();
   closePop({ restoreFocus: true });
 });

@@ -18,11 +18,13 @@ export function createSurfaceMotion(node, {
   function setOrigin(anchor, placement) {
     if (!anchor?.isConnected) return;
     const a = anchor.getBoundingClientRect();
-    const r = node.getBoundingClientRect();
-    const width = node.offsetWidth || r.width;
-    const height = node.offsetHeight || r.height;
-    const left = Number.parseFloat(node.style.left) || r.left;
-    const top = Number.parseFloat(node.style.top) || r.top;
+    const width = node.offsetWidth;
+    const height = node.offsetHeight;
+    const layoutLeft = Number.parseFloat(node.style.left);
+    const layoutTop = Number.parseFloat(node.style.top);
+    const rect = Number.isFinite(layoutLeft) && Number.isFinite(layoutTop) ? null : node.getBoundingClientRect();
+    const left = Number.isFinite(layoutLeft) ? layoutLeft : rect.left;
+    const top = Number.isFinite(layoutTop) ? layoutTop : rect.top;
     const above = placement === 'above' || placement === 'top'
       || (!placement && top + height / 2 < a.top + a.height / 2);
     side = above ? 1 : -1;
@@ -51,20 +53,33 @@ export function createSurfaceMotion(node, {
     callback?.();
   }
 
-  function play(entering, callback, immediate, fromTransform) {
+  function canAnimate({ immediate = false } = {}) {
+    return Boolean(!immediate && !media?.matches && node.isConnected && typeof node.animate === 'function');
+  }
+
+  const partsOfSurface = () => [...content()].filter(item => item?.isConnected && !item.hasAttribute('data-material')).slice(0, 10);
+  const readOpacity = item => view.getComputedStyle(item).opacity;
+
+  function sample() {
+    if (!canAnimate()) return null;
+    return { transform: view.getComputedStyle(node).transform, opacity: partsOfSurface().map(readOpacity) };
+  }
+
+  function play(entering, callback, immediate, fromTransform, fromOpacity) {
+    if (!canAnimate({ immediate })) {
+      stop();
+      callback?.();
+      return;
+    }
     // Read the actual current frame before cancelling its animation effects.
     const continuing = animations.length > 0;
     const transform = fromTransform || (continuing || !entering ? view.getComputedStyle(node).transform : null);
-    const parts = [...content()].filter(item => item?.isConnected && !item.hasAttribute('data-material')).slice(0, 10);
-    const current = parts.map(item => continuing ? view.getComputedStyle(item).opacity : null);
+    const parts = partsOfSurface();
+    const current = fromOpacity || (continuing || !entering ? parts.map(readOpacity) : []);
     const origin = node.style.transformOrigin || lastOrigin;
     stop();
     node.style.transformOrigin = origin;
     complete = callback || null;
-    if (immediate || media?.matches || !node.isConnected || typeof node.animate !== 'function') {
-      finish();
-      return;
-    }
     const token = view.getComputedStyle(node).getPropertyValue(durationToken).trim();
     const parsed = Number.parseFloat(token);
     const enterMs = Number.isFinite(parsed) ? parsed * (token.endsWith('ms') ? 1 : 1000) : duration;
@@ -112,8 +127,13 @@ export function createSurfaceMotion(node, {
   }
 
   return {
-    enter({ anchor, placement, fromTransform } = {}) { setOrigin(anchor, placement); play(true, null, false, fromTransform); },
+    enter({ anchor, placement, fromTransform, fromOpacity } = {}) {
+      setOrigin(anchor, placement);
+      play(true, null, false, fromTransform, fromOpacity);
+    },
     exit(onFinish, { immediate = false } = {}) { play(false, onFinish, immediate); },
+    canAnimate,
+    sample,
     cancel: stop,
     setOrigin
   };

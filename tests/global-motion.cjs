@@ -166,3 +166,55 @@ test('reopening an action menu uses layout dimensions rather than a scaled drawi
   assert.equal(w.document.getElementById('actionMenu').style.left, '240px');
   w.closeActionMenu({ immediate: true }); dom.window.close();
 });
+
+test('usage refresh anchors against layout geometry during the same entrance', () => {
+  const { w, dom, anchor, animations } = world('ui/usage-popover.js');
+  anchor.getBoundingClientRect = () => ({ left: 940, top: 420, right: 980, bottom: 448, width: 40, height: 28 });
+  Object.defineProperties(w.HTMLElement.prototype, {
+    offsetWidth: { get() { return 340; } },
+    offsetHeight: { get() { return 200; } },
+  });
+  const rect = w.HTMLElement.prototype.getBoundingClientRect;
+  w.HTMLElement.prototype.getBoundingClientRect = function () {
+    return this.id === 'messageUsagePopover' ? { width: 340, height: 200 } : rect.call(this);
+  };
+  w.toggleUsagePopover(anchor, [{ input: 12, output: 4 }]);
+  const pop = w.document.getElementById('messageUsagePopover');
+  const stable = [pop.style.left, pop.style.top, pop.style.transformOrigin];
+  const entry = animations.find(animation => animation.element === pop);
+  pop.getBoundingClientRect = () => ({ left: 690, top: 225, width: 319.6, height: 188 });
+  w.updateUsagePopover(anchor, [{ input: 40, output: 20 }]);
+  assert.deepEqual([pop.style.left, pop.style.top, pop.style.transformOrigin], stable);
+  assert.equal(entry.cancelled, false);
+  w.closeUsagePopover({ immediate: true });
+  dom.window.close();
+});
+
+for (const entry of ['ui/popover.js', 'ui/usage-popover.js']) {
+  for (const reason of ['immediate', 'reduced motion', 'unsupported WAAPI']) {
+    test(`${entry} skips all exit cloning and style sampling on ${reason}`, () => {
+      const { w, dom, anchor, media } = world(entry);
+      const usage = entry.includes('usage');
+      if (usage) w.toggleUsagePopover(anchor, [{ input: 12 }]);
+      else {
+        w.pop.innerHTML = '<button class="pop-item">Option</button>';
+        w.openPop(anchor, { model: true });
+      }
+      if (reason === 'reduced motion') media.matches = true;
+      if (reason === 'unsupported WAAPI') delete w.Element.prototype.animate;
+      let clones = 0;
+      let styleReads = 0;
+      const clone = w.Node.prototype.cloneNode;
+      const computed = w.getComputedStyle.bind(w);
+      w.Node.prototype.cloneNode = function (deep) { clones++; return clone.call(this, deep); };
+      w.getComputedStyle = (...args) => { styleReads++; return computed(...args); };
+      const close = usage ? w.closeUsagePopover : w.closePop;
+      close({ immediate: reason === 'immediate' });
+      assert.equal(clones, 0);
+      assert.equal(styleReads, 0);
+      assert.equal(usage ? w.usagePopoverVisible() : w.popVisible(), false);
+      assert.equal(w.document.getElementsByClassName(usage ? 'ui-usage-pop' : 'pop').length, 1);
+      dom.window.close();
+    });
+  }
+}

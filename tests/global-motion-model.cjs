@@ -113,12 +113,15 @@ async function main() {
   });
 
   const firstExitCount = animations.length;
+  const entranceContent = animations.find(({ node }) => node === modelRows);
+  entranceContent.animation.simulatedFrame = { opacity: '.42' };
   mod.pop.style.transform = 'matrix(1, 0, 0, 1, 0, 4)';
   mod.closePop();
   const firstExitEntry = animations.slice(firstExitCount).findLast?.(({ node }) => node.hasAttribute?.('data-motion-exit-copy'))
     || [...animations.slice(firstExitCount)].reverse().find(({ node }) => node.hasAttribute?.('data-motion-exit-copy'));
   const firstExit = firstExitEntry?.animation;
   const exitCopy = firstExitEntry?.node;
+  const exitContent = animations.slice(firstExitCount).find(({ node }) => node === exitCopy.querySelector('.model-pane-list'));
   regression('exit root keeps ID-dependent production shell styles after identity removal', () => {
     assert.equal(w.getComputedStyle(exitCopy).padding, '0px');
     assert.equal(w.getComputedStyle(exitCopy).overflow, 'hidden');
@@ -134,6 +137,7 @@ async function main() {
     assert.equal(exitCopy.style.pointerEvents, 'none');
     assert.equal(anchor.getAttribute('aria-expanded'), 'false');
     assert.equal(firstExitEntry.keyframes[0].transform, 'matrix(1, 0, 0, 1, 0, 4)', 'exit starts from the sampled visual frame');
+    assert.equal(exitContent.keyframes[0].opacity, '0.42');
     assert.equal(exitCopy.hasAttribute('id'), false);
     assert.equal(exitCopy.querySelector('[id], [name], [popover], [autofocus], [onload], [onclick]'), null);
     assert.ok(!exitCopy.querySelector('input, button, select, textarea'), 'the visual copy cannot contain native controls');
@@ -141,6 +145,9 @@ async function main() {
     assert.ok(firstExit, 'an exit animation should be held by the fixture');
   });
 
+  exitContent.animation.simulatedFrame = { opacity: '.17' };
+  mod.pop.innerHTML = '<div class="model-menu-search">search</div><div class="model-menu-body">models</div>';
+  mod.pop.appendChild(modelRows);
   mod.openPop(anchor, { model: true });
   check('reopen restores interaction and takes over the same persistent node', () => {
     assert.equal(mod.popVisible(), true);
@@ -153,6 +160,7 @@ async function main() {
     const takeover = animations.slice(firstExitCount).findLast?.(({ node }) => node === mod.pop)
       || [...animations.slice(firstExitCount)].reverse().find(({ node }) => node === mod.pop);
     assert.equal(takeover.keyframes[0].transform, 'matrix(1, 0, 0, 1, 0, 4)', 'reopen must start at the sampled exit frame');
+    assert.equal(animations.findLast(({ node }) => node === modelRows).keyframes[0].opacity, '.17');
   });
 
   firstExit?.finish();
@@ -205,9 +213,75 @@ async function main() {
   const providerChecks = await testProviderDisclosure(mod, anchor, animations);
 
   const productionChecks = await testProductionProvider(mod, anchor, animations, w);
-  const total = checks.length + dismissalChecks + providerChecks + productionChecks + 2;
+  const refreshChecks = await testModelRefresh(mod, anchor, animations, w);
+  const total = checks.length + dismissalChecks + providerChecks + productionChecks + refreshChecks + 2;
   console.log(`Global motion model: ${total - regressions.length}/${total} passed`);
   if (regressions.length) process.exitCode = 1;
+}
+
+async function testModelRefresh(mod, anchor, animations, w) {
+  const picker = await import(pathToFileURL(path.resolve(__dirname, '../public/ui3-model-picker.js')).href);
+  anchor.getBoundingClientRect = () => ({ left: 360, right: 440, top: 420, bottom: 448, width: 80, height: 28 });
+  const options = { anchor, models: [{ provider: 'fixture', id: 'english', name: 'English' }] };
+  const { search } = picker.renderModelPicker(options);
+  const stable = [mod.pop.style.left, mod.pop.style.top, mod.pop.style.transformOrigin];
+  const bounds = mod.pop.getBoundingClientRect;
+  mod.pop.getBoundingClientRect = () => ({ ...bounds(), width: 230.4, height: 153.6 });
+  const entrance = animations.findLast(({ node }) => node === mod.pop).animation;
+  search.focus();
+  search.value = 'Eng';
+  search.dispatchEvent(new w.InputEvent('input', { bubbles: true }));
+  regression('typing mid-entrance uses layout size and keeps the active animation', () => {
+    assert.deepEqual([mod.pop.style.left, mod.pop.style.top, mod.pop.style.transformOrigin], stable);
+    assert.equal(entrance.cancelled, false);
+  });
+  mod.pop.getBoundingClientRect = bounds;
+  const input = mod.pop.querySelector('.ui3-model-search');
+  input.dispatchEvent(new w.CompositionEvent('compositionstart', { bubbles: true }));
+  input.value = '英';
+  input.dispatchEvent(new w.InputEvent('input', { bubbles: true, isComposing: true }));
+  picker.renderModelPicker({ ...options, preserve: true, models: [...options.models,
+    { provider: 'fixture', id: 'chinese', name: '英文模型' }] });
+  const escape = () => document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', {
+    key: 'Escape', bubbles: true, cancelable: true,
+  }));
+  escape();
+  regression('composition survives input, async refresh and Escape with the same focused field', () => {
+    assert.equal(mod.pop.querySelector('.ui3-model-search'), input);
+    assert.equal(document.activeElement, input);
+    assert.equal(input.value, '英');
+    assert.equal(mod.pop.querySelector('.model-pane-count').textContent, '1', 'only the committed query filters during composition');
+  });
+  input.dispatchEvent(new w.CompositionEvent('compositionend', { bubbles: true, data: '英' }));
+  const row = mod.pop.querySelector('[data-model-id="chinese"]');
+  input.dispatchEvent(new w.InputEvent('input', { bubbles: true }));
+  regression('composition commit filters the latest data once, then Escape clears and closes', () => {
+    assert.ok(row);
+    assert.equal(mod.pop.querySelector('[data-model-id="chinese"]'), row);
+    escape();
+    assert.equal(input.value, '');
+    assert.equal(document.activeElement, input);
+    assert.equal(mod.popVisible(), true);
+    escape();
+    assert.equal(mod.popVisible(), false);
+    assert.equal(document.activeElement, anchor);
+  });
+  mod.closePop({ immediate: true });
+  const other = document.getElementById('btnThink');
+  other.getBoundingClientRect = () => ({ left: 420, right: 480, top: 8, bottom: 32, width: 60, height: 24 });
+  picker.renderModelPicker(options);
+  mod.pop.style.transform = 'matrix(0.97, 0, 0, 0.97, 0, 5)';
+  mod.closePop();
+  mod.pop.style.transform = '';
+  picker.renderModelPicker({ ...options, anchor: other });
+  regression('a different anchor starts its own entry frame and origin', () => {
+    const entry = animations.findLast(({ node }) => node === mod.pop);
+    assert.equal(entry.keyframes[0].transform, 'translateY(-10px) scale(0.96)');
+    assert.match(mod.pop.style.transformOrigin, /0%$/);
+    assert.equal(document.querySelector('[data-motion-exit-copy]'), null);
+  });
+  mod.closePop({ immediate: true });
+  return 4;
 }
 
 async function testDismissal(mod, anchor, animations, w) {
@@ -371,6 +445,15 @@ async function testProductionProvider(mod, anchor, animations, w) {
     assert.equal(next?.keyframes[0].transform, 'matrix(1, 0, 0, 1, 0, -3)');
   });
   if (next) next.animation.simulatedFrame = { transform: 'matrix(1, 0, 0, 1, 0, -5)' };
+  picker.renderModelPicker({ anchor, preserve: true, models: [
+    { provider: 'first', id: 'a', name: 'First refreshed' },
+    { provider: 'second', id: 'b', name: 'Second' },
+  ], current: { provider: 'first', id: 'a' } });
+  regression('same-anchor model refresh keeps the active Provider transition and updates its content', () => {
+    assert.equal(next.node, mod.pop.querySelector('.model-pane'));
+    assert.equal(next.animation.cancelled, false);
+    assert.match(next.node.textContent, /First refreshed/);
+  });
   const contentAnimations = animations.filter(({ node }) => node.classList.contains('model-pane-head')
     || node.classList.contains('model-pane-list'));
   contentAnimations.slice(-2).forEach((item, index) => {
@@ -399,7 +482,7 @@ async function testProductionProvider(mod, anchor, animations, w) {
     assert.equal(animations.slice(stableSearchStart).filter(({ node }) => node.classList.contains('model-pane')).length, 0);
   });
   mod.closePop({ immediate: true });
-  return 5;
+  return 6;
 }
 
 main().catch((error) => {
