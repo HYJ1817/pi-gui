@@ -277,7 +277,7 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 
 **Token 与实现入口。** `public/tokens.css` 同时定义 `--motion-duration-*` / `--motion-ease-*` 与兼容中的 `--ui-duration-*` / `--ui-ease-out`。修改前须按消费者检查重复定义、覆盖和受保护组件；相近值不等于相同语义，不机械合并。新动效先使用含义明确的现有语义参数，若不能区分控件反馈、浮层、重排和面板，再提出精简后的语义 Token。CSS `transition` 只列变化属性，避免 `transition: all`；WAAPI 句柄归当前交互 owner，持有并取消自己的动画。`requestAnimationFrame` 用于合帧/测量，不得以计时器轮询驱动运动。View Transitions API 仅在已验证的局部同文档场景、浏览器兼容、焦点/滚动和原生视图边界后采用；未支持时即时提交状态，禁止全局包裹路由或制造一份重复可交互 DOM。
 
-**浮层与材质。** 公共 Picker、动作菜单、Popover、模型/思考选择器和 Modal 继续分别复用 `createAnchoredMenu`、`openActionMenu`、`openPop`、`openModal` / `confirmModal` 的定位、语义和关闭流程。动画 origin 来自当次有效锚点与实际开合方向；翻边后更新 origin。面板关闭应沿可理解路径回到触发源，或按角色快速收起；新触发源到来时取消旧动画并接续当前绘制值。玻璃背景/滤镜由原来的材质绘制 owner 持有，动画 transform 作用在独立几何承载层；不把 opacity 搬到包着菜单内容的祖先上、不转移 `data-material`、不动画大面积 `backdrop-filter`、不永久设置 `will-change`。动画经过中的透明元素不能留在命中测试或键盘顺序里。
+**浮层与材质。** 公共 Picker、动作菜单、Popover、模型/思考选择器和 Modal 继续分别复用 `createAnchoredMenu`、`openActionMenu`、`openPop`、`openModal` / `confirmModal` 的定位、语义和关闭流程。Popover 与用量浮层用布局尺寸计算限位和翻边，重绘已打开的同锚浮层时保留当前动效。动画 origin 来自当次有效锚点与实际开合方向；翻边后更新 origin。面板关闭应沿可理解路径回到触发源，或按角色快速收起；新触发源到来时取消旧动画并接续当前绘制值。玻璃背景/滤镜由原来的材质绘制 owner 持有，动画 transform 作用在独立几何承载层；不把 opacity 搬到包着菜单内容的祖先上、不转移 `data-material`、不动画大面积 `backdrop-filter`、不永久设置 `will-change`。动画经过中的透明元素不能留在命中测试或键盘顺序里。
 
 **重排、折叠与工作区。** FLIP 以稳定 ID / 既有 DOM 身份采集可见元素首末矩形，选择只变化的节点做反向位移；行销毁、被筛除或视口变化时取消相应动画并清理临时样式/克隆。已有列表身份、阅读书签和滚动 owner 不能被第二套 DOM 取代。折叠内容若在文档流中展开，可动画高度/尺寸，但 `aria-expanded`、`hidden`/`inert`、焦点和状态立即与业务状态一致；在折叠/展开前后通过既有滚动锚点机制保持触发位置，用户正在阅读历史时不得追底。
 
@@ -286,6 +286,8 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 **中断、一致性与无障碍。** 业务状态先提交，动画只是它的即时视觉投影；结束/取消回调不拥有业务结果。重复点击、Escape、外点、Tab 离开、关闭、切换会话/Surface、窗口失焦、页面隐藏、resize、DOM 销毁与异常都须释放监听器、ResizeObserver、WAAPI、rAF、临时层、焦点/ARIA 引用及 `pointer-events`。接管反向运动应从当前计算值继续，不能跳回起始帧；源节点消失时即时到达目标状态。焦点沿用各组件原有的进入/回焦规则，过渡不能抢键盘焦点、制造双焦点环或让指针正在前往的目标消失。展开任务、插入列表行与切换会话时维持 `#stream` / Runtime 输出的真实阅读锚点、选区和各自滚动位置。
 
 `prefers-reduced-motion: reduce` 下应让状态即时到达；允许保留必要的短淡化，不保留大幅位移、缩放、弹簧、交错或平滑滚动。信息状态、错误、选中项和展开结果仍可见，不能等待原动画时长。并检查键盘、读屏语义、强制颜色、IME 和触屏路径。
+
+浮层在即时关闭、减少动态效果或缺少动画支持时直接清理，退出动画可用时才生成视觉副本。模型搜索在数据刷新时保留正在组合输入的控件、焦点和光标。实测范围见 [P1 验收记录](global-motion-p1-acceptance.md)。
 
 默认不为窗口拖拽/resize、侧栏或面板调宽、响应式断点、流式文本/Thinking 增量、后台刷新、历史恢复、Runtime/Classic 会话快速切换、滚动事件及搜索每个字符引入装饰动画。列表项只有在稳定业务身份确实进入/离开时才考虑入场/退出；纯消息 payload 更新不重播。
 
