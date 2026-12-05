@@ -482,8 +482,19 @@ async function testProductionProvider(mod, anchor, animations, w) {
   regression('search redraw on a stable pane remains immediate', () => {
     assert.equal(animations.slice(stableSearchStart).filter(({ node }) => node.classList.contains('model-pane')).length, 0);
   });
+  stableSearch.value = '';
+  stableSearch.dispatchEvent(new w.Event('input', { bubbles: true }));
+  mod.pop.querySelector('[data-section="provider:second"]').click();
+  animations.findLast(({ node }) => node.classList.contains('model-pane')).animation.finish();
+  const settled = animations.length;
+  mod.pop.querySelector('[data-section="provider:first"]').click();
+  regression('a settled Provider switch starts its own staged reveal', () => {
+    const reveal = animations.slice(settled).filter(({ node }) =>
+      node.matches('.model-pane-head, .model-pane-list'));
+    assert.deepEqual(reveal.map(({ keyframes, options }) => [keyframes[0].opacity, options.delay]), [[.2, 0], [.2, 20]]);
+  });
   mod.closePop({ immediate: true });
-  return 6;
+  return 7;
 }
 
 main().catch((error) => {

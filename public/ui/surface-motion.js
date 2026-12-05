@@ -60,8 +60,8 @@ export function createSurfaceMotion(node, {
   const partsOfSurface = () => [...content()].filter(item => item?.isConnected && !item.hasAttribute('data-material')).slice(0, 10);
   const readOpacity = item => view.getComputedStyle(item).opacity;
 
-  function sample() {
-    if (!canAnimate()) return null;
+  function sample({ activeOnly = false } = {}) {
+    if ((activeOnly && !animations.length) || !canAnimate()) return null;
     return { transform: view.getComputedStyle(node).transform, opacity: partsOfSurface().map(readOpacity) };
   }
 

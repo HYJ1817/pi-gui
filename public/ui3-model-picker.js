@@ -573,7 +573,7 @@ export function renderModelPicker({
     ? (isPopoverComposing() ? menuState.query : previousSearch.value) : '';
   const keepSearchFocus = previousSearch && document.activeElement === previousSearch;
   const previousSection = wasOpen ? menuState?.section : null;
-  const paneFrame = wasOpen && providerMotion ? paneMotion?.sample() : null;
+  const paneFrame = wasOpen && providerMotion ? paneMotion?.sample({ activeOnly: true }) : null;
   if (!wasOpen || providerMotion) cancelPaneMotion();
 
   /* 外部刷新（回读成功、失败纠正、模型切换）到达时释放短锁。
