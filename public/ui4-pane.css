@@ -53,6 +53,8 @@
   pointer-events:none;visibility:hidden;transform:translate3d(0,0,0)
 }
 .selection-motion-list>:not(.selection-motion-indicator){position:relative;z-index:1}
+.selection-motion-list [data-selection-motion-active="true"],
+.selection-motion-list [data-selection-motion-departing="true"]{transition:none!important}
 .selection-motion-list [data-selection-motion-departing="true"]{
   background:transparent!important;border-color:transparent!important;box-shadow:none!important
 }

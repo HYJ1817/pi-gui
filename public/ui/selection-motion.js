@@ -132,8 +132,17 @@ export function createSelectionMotion(list, {
   }
 
   function removeMarker() {
+    const restored = [target, departing];
     target?.removeAttribute(ACTIVE_ATTRIBUTE);
     departing?.removeAttribute(DEPARTING_ATTRIBUTE);
+    // Removing suppression restores the original CSS. Cancel only the color /
+    // shadow transitions that restoration can generate, so the moving layer
+    // hands its paint back atomically instead of revealing a transparent flash.
+    for (const node of restored) {
+      for (const transition of node?.getAnimations?.() || []) {
+        if (/^(background-color|box-shadow|border-(top|right|bottom|left)-color)$/.test(transition.transitionProperty || '')) transition.cancel();
+      }
+    }
     departing = null;
     indicator?.remove();
     indicator = null;

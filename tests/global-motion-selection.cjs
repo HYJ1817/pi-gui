@@ -148,12 +148,17 @@ test('selected geometry moves as one inert layer with bounded distance-based tim
   assert.equal(world.observers.length, 1, 'observation exists only during active motion');
   assert.equal(world.mutationObservers.length, 1);
   assert.ok(world.listenerCount() > 0);
+  const background = { transitionProperty: 'background-color', cancelled: false, cancel() { this.cancelled = true; } };
+  const foreground = { transitionProperty: 'color', cancelled: false, cancel() { this.cancelled = true; } };
+  second.node.getAnimations = () => [background, foreground];
   control.motion.sync({ animate: false });
   assert.equal(animations[0].cancelled, false, 'same-target owner updates retain current playback');
   animations[0].finish();
   assert.equal(control.marker, null, 'the temporary marker is removed at rest');
   assert.equal(second.node.hasAttribute('data-selection-motion-active'), false, 'original static CSS is restored');
   assert.equal(first.node.hasAttribute('data-selection-motion-departing'), false);
+  assert.equal(background.cancelled, true, 'restoring static selection cannot restart a transparent-to-background fade');
+  assert.equal(foreground.cancelled, false, 'unrelated foreground feedback stays owner-owned');
   assert.ok(world.observers.every(observer => observer.disconnected));
   assert.ok(world.mutationObservers.every(observer => observer.disconnected));
   assert.equal(world.listenerCount(), 0);
