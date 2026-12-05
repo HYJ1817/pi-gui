@@ -106,10 +106,9 @@ function createExitCopy() {
     if ('tabIndex' in node) node.tabIndex = -1;
     if (node.hasAttribute('contenteditable')) node.setAttribute('contenteditable', 'false');
     if (!node.hasAttribute('data-material')) {
-      if (source.parentElement === pop) node.style.opacity = frame.opacity;
       if (frame.transform && frame.transform !== 'none') node.style.transform = frame.transform;
       if (frame.transformOrigin) node.style.transformOrigin = frame.transformOrigin;
-      if (frame.opacity && frame.opacity !== '1') node.style.opacity = frame.opacity;
+      if (frame.opacity) node.style.opacity = frame.opacity;
     }
     if (!['BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'OPTION', 'A'].includes(source.tagName)) continue;
 

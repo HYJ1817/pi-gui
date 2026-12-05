@@ -27,6 +27,7 @@ async function main() {
   const css = document.createElement('style');
   const productionCSS = fs.readFileSync(path.resolve(__dirname, '../public/ui3-model.css'), 'utf8');
   css.textContent = '.pop { padding: 5px; border-radius: 12px; overflow: auto; }\n'
+    + '.model-pane-head, .model-pane-list { opacity: 1; }\n'
     + productionCSS.match(/#composerPopover\.model-mode\s*\{[^}]+\}/)[0];
   document.head.appendChild(css);
   const motionListeners = new Set();
