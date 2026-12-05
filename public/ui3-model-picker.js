@@ -29,8 +29,9 @@
  *     S.models 为唯一来源，不在本地保存模型元数据。
  */
 
-import { pop, openPop, closePop, currentAnchor, popTitle, popItem } from './ui/popover.js';
+import { pop, openPop, closePop, popVisible, currentAnchor, popTitle, popItem } from './ui/popover.js';
 import { createIcon } from './ui/icons.js';
+import { createSurfaceMotion } from './ui/surface-motion.js';
 import { modelIdentity, modelCapability, modelCapabilitySummary } from './model-capabilities.js';
 import { thinkingAvailability as sharedThinkingAvailability } from './thinking-availability.js';
 
@@ -69,6 +70,34 @@ let focusThinkingSliderOnNextReady = false;
 let thinkingBusy = false;
 let thinkingRequestedLevel = null;
 let thinkingTimer = null;
+const providerAnimations = new Map();
+let paneMotion = null;
+let paneMotionNode = null;
+function cancelPaneMotion() {
+  paneMotion?.cancel();
+  paneMotion = null;
+  paneMotionNode = null;
+}
+
+function settleProviderAnimations() {
+  for (const [container, record] of providerAnimations) {
+    record.animation.onfinish = null;
+    record.animation.oncancel = null;
+    record.animation.cancel();
+    container.style.overflow = '';
+    container.style.pointerEvents = '';
+    container.hidden = !record.expanded;
+    container.inert = !record.expanded;
+    if (record.expanded) container.removeAttribute('aria-hidden');
+    else container.setAttribute('aria-hidden', 'true');
+  }
+  providerAnimations.clear();
+}
+
+pop.addEventListener('pi-gui:popover-close', () => {
+  settleProviderAnimations();
+  cancelPaneMotion();
+});
 
 /* ---------- 最近使用（只有身份，没有模型元数据） ---------- */
 
@@ -229,8 +258,59 @@ function toggleProvider(header, force) {
     if (expand) activeExpanded.add(provider);
     else activeExpanded.delete(provider);
   }
-  container.hidden = !expand;
   header.setAttribute('aria-expanded', String(expand));
+  const running = providerAnimations.get(container);
+  const from = running ? Number.parseFloat(window.getComputedStyle(container).height) || 0
+    : container.hidden ? 0 : container.getBoundingClientRect().height;
+  if (running) {
+    running.animation.onfinish = null;
+    running.animation.oncancel = null;
+    running.animation.cancel();
+    providerAnimations.delete(container);
+  }
+  const media = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+  if (media?.matches || typeof container.animate !== 'function') {
+    container.hidden = !expand;
+    container.inert = !expand;
+    if (expand) container.removeAttribute('aria-hidden');
+    else container.setAttribute('aria-hidden', 'true');
+  } else {
+    container.hidden = false;
+    const target = expand ? container.scrollHeight : 0;
+    container.inert = !expand;
+    container.style.pointerEvents = expand ? '' : 'none';
+    if (expand) container.removeAttribute('aria-hidden');
+    else container.setAttribute('aria-hidden', 'true');
+    container.style.overflow = 'hidden';
+    let animation;
+    try {
+      animation = container.animate([
+        { height: `${from}px`, opacity: expand ? .82 : 1 },
+        { height: `${target}px`, opacity: expand ? 1 : .82 },
+      ], { duration: 260, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'both' });
+    } catch {
+      container.style.overflow = '';
+      container.style.pointerEvents = '';
+      container.hidden = !expand;
+      return;
+    }
+    const record = { animation, expanded: expand };
+    record.finish = () => {
+      if (providerAnimations.get(container) !== record) return;
+      providerAnimations.delete(container);
+      animation.onfinish = null;
+      animation.oncancel = null;
+      animation.cancel();
+      container.style.overflow = '';
+      container.style.pointerEvents = '';
+      container.hidden = !expand;
+      container.inert = !expand;
+      if (expand) container.removeAttribute('aria-hidden');
+      else container.setAttribute('aria-hidden', 'true');
+    };
+    animation.onfinish = record.finish;
+    providerAnimations.set(container, record);
+  }
   /* 折叠改变了弹层高度，位置按外壳自己的算法重算；openPop 会顺手挪一次焦点，
    * 所以焦点要重新落回组头，漫游索引也跟着重算。 */
   reposition();
@@ -363,7 +443,7 @@ function beginThinkingBusy(level) {
     thinkingBusy = false;
     thinkingRequestedLevel = null;
     if (activeMenuOptions?.onRefresh) activeMenuOptions.onRefresh();
-    else if (!pop.hidden && pop.classList.contains('model-menu')) {
+    else if (popVisible() && !pop.hidden && pop.classList.contains('model-menu')) {
       renderModelPicker({ ...activeMenuOptions, preserve: true });
     }
   }, 2600);
@@ -412,13 +492,14 @@ export function renderModelPicker({
   /* 只由本模块点击档位后的那次自绘传入：提交已发出、回读未到，短锁要继续；
    * 任何外部刷新（回读/失败纠正）都应立即解锁，不能让失败把滑杆锁 2.6 秒。 */
   keepBusy = false,
+  providerMotion = false,
 } = {}) {
   if (!isCurrent()) return;
   const targetAnchor = anchor || anchorFor('model');
   activeExpanded = expanded;
   activeOptions = { model: true };
 
-  const wasOpen = Boolean(preserve && currentAnchor() === targetAnchor && !pop.hidden && pop.classList.contains('model-menu'));
+  const wasOpen = Boolean(preserve && currentAnchor() === targetAnchor && popVisible() && !pop.hidden && pop.classList.contains('model-menu'));
   /* 菜单关闭后重开是新的会话，别把上一次待恢复的滑杆焦点带过来。 */
   if (!wasOpen) focusThinkingSliderOnNextReady = false;
   const previousFocus = wasOpen ? focusKeyOf(document.activeElement) : null;
@@ -427,6 +508,9 @@ export function renderModelPicker({
   const previousScroll = wasOpen ? (pop.querySelector('.model-pane-list')?.scrollTop || 0) : 0;
   const previousQuery = previousSearch ? previousSearch.value : '';
   const previousSection = wasOpen ? menuState?.section : null;
+  const paneFrame = wasOpen && providerMotion && paneMotionNode
+    ? window.getComputedStyle(paneMotionNode).transform : null;
+  cancelPaneMotion();
 
   /* 外部刷新（回读成功、失败纠正、模型切换）到达时释放短锁。
    * 自己点完档位的那次重绘用 keepBusy 留住锁，避免回读前重复提交。 */
@@ -470,7 +554,7 @@ export function renderModelPicker({
   searchRow.className = 'model-menu-search';
   // Shared shell, but each render owns its own callbacks. Detached nodes must
   // not redraw a later Classic/Runtime menu or write through a replaced owner.
-  const menuCurrent = () => isCurrent() && !pop.hidden && currentAnchor() === targetAnchor
+  const menuCurrent = () => isCurrent() && popVisible() && !pop.hidden && currentAnchor() === targetAnchor
     && searchRow.isConnected && pop.contains(searchRow);
   searchRow.append(createIcon('search', { className: 'model-menu-search-ic' }));
 
@@ -593,7 +677,7 @@ export function renderModelPicker({
       if (!menuCurrent()) return;
       const nextQuery = entry.section === 'search' ? menuState.query : '';
       menuState = { section: entry.section, query: nextQuery };
-      renderModelPicker({ ...activeMenuOptions, preserve: true });
+      renderModelPicker({ ...activeMenuOptions, preserve: true, providerMotion: true });
     };
     rail.appendChild(item);
   }
@@ -917,6 +1001,14 @@ export function renderModelPicker({
 
   openPop(targetAnchor, { model: true });
   pop.setAttribute('aria-label', title);
+  if (wasOpen && providerMotion) {
+    paneMotionNode = pane;
+    paneMotion = createSurfaceMotion(pane, {
+      durationToken: '--motion-duration-model', duration: 280, scale: 1, distance: 6,
+      content: () => [paneHead, listWrap],
+    });
+    paneMotion.enter({ anchor: targetAnchor, placement: 'below', fromTransform: paneFrame });
+  }
   syncRoving();
 
   if (previousFocus) {
@@ -1008,7 +1100,7 @@ export function renderThinkingPicker({
     pop.appendChild(item);
   }
 
-  openPop(anchorFor('think'), activeOptions);
+  openPop(anchorFor('think'), { motion: true });
   syncRoving();
   // Read-only explanations may have no enabled options. Give the dialog
   // keyboard focus so its existing Escape handler remains reachable.
