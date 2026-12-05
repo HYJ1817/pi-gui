@@ -61,19 +61,21 @@
 - 视觉 owner 已在原始 `1a7aefd1` 的 `public` 镜像上再次复现：3/5 通过、2/5 失败、0 个运行器异常。证据入口：`C:\Users\21022\AppData\Local\Temp\pi-motion-final-baseline-ime-3d26cdebf6b74baaa26630c682033563\chromium\report.json`。
 - 因此矩阵 8 项失败、打包 2 项失败均为同一 IME 问题；保留失败，不确认 P1 验收通过。
 
-## 性能与录屏（已落盘，非最终索引）
+## 性能与录屏（本地已归档）
 
-- 录屏证据：`C:\Users\21022\AppData\Local\Temp\pi-motion-final-video-evidence`，现有 8 个 after、6 个 before、2 个 packaged native 视频及接触表。
-- `asset-identities.json` 记录 before 371 files、0 mismatch；after 373 files、1 mismatch：`public/ui3-model-picker.js`。因此 after 视频不是最终源码完全同态的证明。
-- 连续播放复核与最终录屏索引仍由视觉 owner 归档，未完成前不标通过。
-- 性能证据：`C:\Users\21022\AppData\Local\Temp\pi-motion-final-performance-cae3802978fc4a40be348fb409b1210e\chromium\report.json`，15 个 rAF control、dark/1320/DPR1/opacity 80、42/44 检查（同两项 IME 失败）、0 long tasks、结束时 0 active animations / 0 exits。
-- 该性能录制为 rAF 控制，不是连续画面录屏；部分区间超过 25ms（picker 6/23、modal-confirm 21/48、source-package-detail 9/27，最大 50ms）。最终性能索引和阈值未归档，未知项不标通过。
+- 本地索引：`docs/ui/global-motion-p1-evidence/visual/README.md` 与同目录 `manifest.json`。
+- 六类 before/after 录屏（动作菜单、模型选择器、Thinking slider、公共 Picker、Modal/Confirm、快速反向）及两段 packaged native Browser 录屏可查；编码 MP4 已按时间戳抽帧查看，未连续播放。
+- 旧片段视口不同，比较仅用于观察交互，不作像素或耗时对照。
+- 打包正常沙箱无录屏对照：**61/63**，其中扩展 reduced-motion **9/9** 全通；两轮均记录 **0 Long Task**。
+- 该对照中 Modal/Confirm 为 **1/121** 个活动帧间隔超过 25ms，最长 **84.9ms**；来源详情为 **2/66**，最长 **60.5ms**。源码 headless 另有 Modal/Confirm 21/48（最长 50.0ms）、Picker 6/23（最长 33.4ms）；两轮调度条件不同。
+- rAF/CDP 值属于进程观察，未证明逐帧呈现、持续不卡或单次滤镜开销；原生 OS 录制帧率不足以作为逐帧性能证据，性能验收不标通过。
 
 ## 未完成
 
 - **视觉验收未通过**：四组矩阵和打包替代入口均保留相同 IME 失败；168/176 与 52/54 不是通过结论。
-- **连续播放复核与最终索引未完成**：现有 before/after 视频只作覆盖证据，且 after 资产对照存在 `public/ui3-model-picker.js` 不一致。
-- **完整交互覆盖未完成**：IME、快速反向、键盘、reduced-motion、四组主题/尺寸、点击命中、ARIA、焦点、监听器和 `getAnimations()` 残留等矩阵未全部收口。
+- **连续播放复核未进行**：编码视频只按抽帧查看，未连续播放；旧片段视口不同，也不能作像素/耗时对照。
+- **整包原主入口与逐帧性能未验**：打包件的正常沙箱替代入口 fixture 不等同整包原 main；逐帧呈现性能仍未证明。
+- **完整交互覆盖未完成**：虽已覆盖六类录屏、native 13 项和扩展 reduced-motion 9 项，整包原主入口、逐帧性能及剩余矩阵仍未全部收口。
 - **完整 `npm test` 未完成**：早先运行在 `html-artifact-branches` 等后续套件失败/超时（`Timed out: production renderer scoped artifact reads`），后按用户指令停止续跑；canonical 未完成，不能写成从未运行，也不能用定向结果替代。
 - `tests/global-motion-visual.cjs` 保持未跟踪，是诊断草稿，不由本报告提交，也不作为验收驱动。
 - 以上结果只对应其报告头和落盘资产；未知项不得标通过。
