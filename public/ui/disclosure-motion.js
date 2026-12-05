@@ -54,8 +54,16 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
       && !document.hidden;
   }
 
+  // Existing mixed work logs may adopt a native Thinking node. Their original
+  // fold stays instant: animating its ancestor would also change frozen
+  // Thinking's folding, even though no Thinking implementation was edited.
+  function containsThinking() {
+    const selector = '.think, .ui2-runtime-thinking, .thinking-dots, [data-conversation-work-kind="thinking"]';
+    return body.matches(selector) || Boolean(body.querySelector(selector));
+  }
+
   function run(change, { animate = true, onSettled = null } = {}) {
-    const mayAnimate = animate && !media?.matches && visibleOwner() && typeof body.animate === 'function';
+    const mayAnimate = animate && !media?.matches && visibleOwner() && !containsThinking() && typeof body.animate === 'function';
     const marker = mayAnimate ? disclosureMarker(container, view) : null;
     const markerFrom = marker ? view.getComputedStyle(marker.element, marker.pseudo).transform : null;
     const continuing = animation !== null;
@@ -153,7 +161,7 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
       const invalidated = records.some(record => [...record.removedNodes || []].some(node => node === body || node.contains?.(anchor))
         || record.type === 'attributes' && (record.target === body || record.target === owner || record.target.contains?.(anchor)));
       const contentChanged = records.some(record => record.type !== 'attributes' && body.contains(record.target));
-      if (!current() || invalidated || contentChanged && !closing && !intrinsic) finish();
+      if (!current() || invalidated || containsThinking() || contentChanged && !closing && !intrinsic) finish();
     }) : null;
     const mediaChange = () => { if (media.matches) finish(); };
     const pageChange = () => { if (document.hidden) finish(); };

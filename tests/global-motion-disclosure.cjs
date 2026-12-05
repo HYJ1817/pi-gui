@@ -40,6 +40,44 @@ function world(entry = 'ui/disclosure-motion.js') {
 
 test('a scoped layout disclosure helper exists', () => assert.ok(fs.existsSync(helper), 'C4 needs a scoped height controller'));
 
+test('mixed work logs containing frozen Thinking keep their original instant fold and child styles', () => {
+  for (const kind of ['think', 'ui2-runtime-thinking', 'thinking-dots']) {
+    const s = world();
+    const frozen = s.d.createElement('div'); frozen.className = kind;
+    frozen.setAttribute('style', '--frozen-fixture: 1');
+    s.body.append(frozen);
+    const original = frozen.outerHTML;
+    const motion = s.w.createDisclosureMotion(s.body, { anchor: s.head });
+    motion.run(() => s.change(true));
+    assert.equal(s.animations.length, 0, kind + ': ancestor height cannot alter Thinking folding');
+    assert.equal(s.body.hidden, false);
+    assert.equal(s.body.style.length, 0);
+    assert.equal(s.frames.size, 0);
+    assert.equal(frozen.outerHTML, original);
+    motion.run(() => s.change(false));
+    assert.equal(s.body.hidden, true);
+    assert.equal(s.animations.length, 0);
+    s.dom.window.close();
+  }
+});
+
+test('a frozen Thinking node adopted during a disclosure cancels its ancestor motion before paint', async () => {
+  const s = world();
+  s.w.CSS = { supports: (name, value) => name === 'height' && value === 'calc-size(auto, size)' };
+  const motion = s.w.createDisclosureMotion(s.body, { anchor: s.head });
+  motion.run(() => s.change(true));
+  const animation = s.animations[0];
+  const frozen = s.d.createElement('details'); frozen.className = 'ui2-runtime-thinking';
+  s.body.append(frozen);
+  await Promise.resolve();
+  assert.equal(animation.cancelled, true);
+  assert.equal(s.body.hidden, false);
+  assert.equal(s.body.style.length, 0);
+  assert.equal(s.frames.size, 0);
+  assert.equal(s.body.lastElementChild, frozen);
+  s.dom.window.close();
+});
+
 test('height motion commits hidden/ARIA/inert immediately and cleans its temporary styles', () => {
   const s = world();
   const motion = s.w.createDisclosureMotion(s.body, { anchor: s.head });
