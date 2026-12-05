@@ -67,7 +67,7 @@ export function renderExtensionMarket(holder, { isLive, operations, onCount = ()
   function showDetail(item, trigger) {
     const fromAction = trigger.classList.contains('extensions-market-card-action');
     detail = openExtensionPackageDetail(item, {
-      operations, isLive: live,
+      operations, isLive: live, motionSource: trigger,
       onClose() {
         detail = null;
         render();

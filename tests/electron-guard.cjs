@@ -378,11 +378,13 @@ async function main() {
     }
     return out;
   };
-  const publicCode = collectJs(path.join(ROOT, 'public'))
-    .map((f) => fs.readFileSync(f, 'utf8'))
+  const publicFiles = collectJs(path.join(ROOT, 'public'));
+  const readPublicCode = (sanitize = (_file, source) => source) => publicFiles
+    .map((file) => sanitize(file, fs.readFileSync(file, 'utf8')))
     .join('\n')
     .replace(/\/\*[\s\S]*?\*\//g, '')
     .replace(/^[ \t]*\/\/.*$/gm, '');
+  const publicCode = readPublicCode();
 
   /* 只认 Electron 的 shell **API**，不认 `from './shell.js'` 这类模块路径 ——
    * 项目里恰好有一个叫 shell.js 的前端模块（外壳状态），用宽泛的
@@ -440,8 +442,15 @@ async function main() {
   check('26a. 全仓库不出现 BrowserView', () =>
     !/BrowserView/.test(browserCode) && !/BrowserView/.test(mainSrc) && !/BrowserView/.test(publicCode) ||
     '有文件用了 BrowserView');
-  check('26b. 全仓库不出现 webview', () =>
-    !/webview/i.test(publicCode) && !/webview/i.test(browserCode) || '出现了 webview');
+  check('26b. 禁止 webview，退出副本的节点移除除外', () => {
+    // The modal regression verifies that this exact defensive use strips the
+    // element. All other occurrences in the renderer and Browser fail closed.
+    const modalMotion = path.join(ROOT, 'public/ui/modal-motion.js');
+    const withoutRemoval = readPublicCode((file, source) => file === modalMotion
+      ? source.replace("image.querySelectorAll('iframe,webview,object,embed,script,link,style,video,audio').forEach(node => node.remove());", '')
+      : source);
+    return !/webview/i.test(withoutRemoval) && !/webview/i.test(browserCode) || '出现了 webview';
+  });
 
   check('27. 用独立 partition，且**非持久化**', () =>
     /partition\s*=\s*PARTITION/.test(browserCode) &&

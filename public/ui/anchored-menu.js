@@ -11,6 +11,8 @@
  * disposal path and also releases a currently open menu.
  */
 
+import { createSurfaceMotion } from './surface-motion.js';
+
 let nextId = 0;
 const GAP = 6;
 const MARGIN = 8;
@@ -45,6 +47,7 @@ export function createAnchoredMenu({
   initialFocus = 'input',
   tabBehavior = 'restore',
   onClose = null,
+  onAfterClose = null,
   build = () => {}
 } = {}) {
   let menu = null;
@@ -54,6 +57,8 @@ export function createAnchoredMenu({
   let observer = null;
   let listeners = null;
   let closedBy = 'api';
+  let motion = null;
+  let retiring = null;
 
   function menuId() {
     if (!id) id = `piAnchoredMenu${++nextId}`;
@@ -70,11 +75,12 @@ export function createAnchoredMenu({
   }
 
   function reposition() {
-    if (!menu || !anchor?.isConnected) return;
+    if (!menu) return;
+    if (!anchor?.isConnected) { close({ restoreFocus: false, reason: 'detached', immediate: true }); return; }
     const rect = anchor.getBoundingClientRect();
     const view = viewportSize();
     if (rect.bottom <= 0 || rect.top >= view.height) {
-      close({ restoreFocus: false });
+      close({ restoreFocus: false, reason: 'offscreen', immediate: true });
       return;
     }
     const width = menu.offsetWidth;
@@ -93,6 +99,7 @@ export function createAnchoredMenu({
     menu.style.left = `${Math.round(left)}px`;
     menu.style.top = `${Math.round(top)}px`;
     menu.classList.add('is-open');
+    motion?.setOrigin(anchor, top + height / 2 < rect.top + rect.height / 2 ? 'above' : 'below');
   }
 
   function schedulePosition() {
@@ -164,6 +171,7 @@ export function createAnchoredMenu({
     if (!menu) return;
     const target = event?.target;
     if (target && typeof target.nodeType === 'number' && menu.contains(target)) return;
+    motion?.cancel();
     reposition();
   }
 
@@ -174,6 +182,8 @@ export function createAnchoredMenu({
     globalThis.removeEventListener('resize', listeners.viewport);
     globalThis.removeEventListener('scroll', listeners.viewport, true);
     globalThis.document?.removeEventListener('pi-gui:workspace-view', listeners.workspace);
+    globalThis.removeEventListener('blur', listeners.blur);
+    globalThis.document?.removeEventListener('visibilitychange', listeners.visibility);
     listeners = null;
     observer?.disconnect();
     observer = null;
@@ -186,13 +196,24 @@ export function createAnchoredMenu({
   function open() {
     if (isOpen || !anchor?.isConnected) return false;
     closedBy = 'api';
-    menu = globalThis.document.createElement('div');
+    if (retiring) {
+      menu = retiring.node;
+      motion = retiring.motion;
+      retiring = null;
+      menu.replaceChildren();
+    } else {
+      menu = globalThis.document.createElement('div');
+      motion = createSurfaceMotion(menu);
+    }
     menu.id = menuId();
     menu.className = `pi-anchored-menu ${className}`.trim();
     menu.dataset.material = 'glass';
     menu.setAttribute('role', role);
     if (label) menu.setAttribute('aria-label', label);
     menu.hidden = false;
+    menu.inert = false;
+    menu.removeAttribute('aria-hidden');
+    menu.style.pointerEvents = '';
     globalThis.document.body.appendChild(menu);
     build(menu);
     anchor.setAttribute('aria-haspopup', role);
@@ -204,19 +225,25 @@ export function createAnchoredMenu({
       pointer: onPointerDown,
       key: onKeyDown,
       viewport: onViewportChange,
-      workspace: () => close({ restoreFocus: false, reason: 'workspace' })
+      workspace: () => close({ restoreFocus: false, reason: 'workspace', immediate: true }),
+      blur: () => close({ restoreFocus: false, reason: 'blur', immediate: true }),
+      visibility: () => { if (globalThis.document.hidden) close({ restoreFocus: false, reason: 'hidden', immediate: true }); }
     };
     globalThis.addEventListener('mousedown', listeners.pointer, true);
     globalThis.addEventListener('keydown', listeners.key, true);
     globalThis.addEventListener('resize', listeners.viewport);
     globalThis.addEventListener('scroll', listeners.viewport, true);
     globalThis.document?.addEventListener('pi-gui:workspace-view', listeners.workspace);
+    globalThis.addEventListener('blur', listeners.blur);
+    globalThis.document?.addEventListener('visibilitychange', listeners.visibility);
     if (globalThis.ResizeObserver) {
       observer = new globalThis.ResizeObserver(() => reposition());
       observer.observe(menu);
       observer.observe(anchor);
     }
     reposition();
+    if (!isOpen || !menu) return false;
+    motion.enter({ anchor });
     schedulePosition();
     scheduleFocus();
     return true;
@@ -231,7 +258,7 @@ export function createAnchoredMenu({
     if (!focusFrame) focusInitial();
   }
 
-  function close({ restoreFocus = true, reason = 'api' } = {}) {
+  function close({ restoreFocus = true, reason = 'api', immediate = false } = {}) {
     if (!isOpen) return;
     isOpen = false;
     closedBy = reason;
@@ -245,7 +272,18 @@ export function createAnchoredMenu({
     anchor?.setAttribute('aria-expanded', 'false');
     // The anchor must not keep pointing at a menu node that was just removed.
     anchor?.removeAttribute('aria-controls');
-    node?.remove();
+    node.inert = true;
+    node.setAttribute('aria-hidden', 'true');
+    node.removeAttribute('id');
+    node.style.pointerEvents = 'none';
+    const exit = { node, motion };
+    retiring = exit;
+    motion.exit(() => {
+      if (retiring !== exit) return;
+      retiring = null;
+      node.remove();
+      onAfterClose?.(reason);
+    }, { immediate: immediate || reason === 'destroy' });
     try { onClose?.(reason); } catch { /* Caller cleanup must not prevent close. */ }
     if (restoreFocus && anchor?.isConnected) {
       try { anchor.focus(); } catch { /* Detached anchors cannot take focus. */ }
@@ -253,7 +291,13 @@ export function createAnchoredMenu({
   }
 
   function destroy() {
-    close({ restoreFocus: false, reason: 'destroy' });
+    close({ restoreFocus: false, reason: 'destroy', immediate: true });
+    if (retiring) {
+      retiring.motion.cancel();
+      retiring.node.remove();
+      retiring = null;
+      onAfterClose?.('destroy');
+    }
     anchor?.removeAttribute('aria-haspopup');
     anchor?.removeAttribute('aria-expanded');
     anchor?.removeAttribute('aria-controls');

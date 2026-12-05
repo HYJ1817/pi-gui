@@ -481,6 +481,21 @@
 /* Engines without the Popover API keep the description readable in the card. */
 .pop.help-mode.help-inline { position: static; margin: var(--ui-space-2) 0; }
 
+/* Temporary motion geometry never owns material or input. It is unwrapped at
+ * settlement, leaving the dialog's original static DOM and layout intact. */
+.modal-motion-geometry {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+.modal-motion-geometry > .modal-card { pointer-events: auto; }
+.modal-motion-exit,
+.modal-motion-exit * { pointer-events: none !important; }
+.modal-motion-exit { user-select: none; }
+
 /* ==========================================================================
    Badge (.ds-badge)
    ========================================================================== */

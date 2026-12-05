@@ -364,6 +364,14 @@
   --motion-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --motion-ease-in: cubic-bezier(0.4, 0, 1, 1);
   --motion-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  /* P1 surface roles. Existing motion/ui families retain their values. */
+  --motion-duration-overlay: 240ms;
+  --motion-duration-model: 280ms;
+  --motion-duration-modal: 320ms;
+  --motion-duration-modal-detail: 380ms;
+  --motion-duration-confirm: 280ms;
+  --motion-ease-overlay: cubic-bezier(0.22, 1, 0.36, 1);
+  --motion-scale-overlay: .94;
   --font-scale: 1;
 
   /* Legacy Bridge Tokens (UI-1 Strict Compatibility) */

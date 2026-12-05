@@ -8,6 +8,7 @@
 import { formatUsageNumber, mergeUsages, normalizeUsage, validCost } from '../message-meta.js';
 import { elapsedOf } from './turn-fold.js';
 import { hideTooltip } from './tooltip.js';
+import { createSurfaceMotion } from './surface-motion.js';
 
 const TOKEN_PARTS = [
   ['input', '输入'],
@@ -18,6 +19,17 @@ const TOKEN_PARTS = [
 
 let pop = null;
 let anchor = null;
+let motion = null;
+let retiring = null;
+let releaseListeners = null;
+let placement;
+
+function clearExit() {
+  if (!retiring) return;
+  retiring.motion.cancel();
+  retiring.node.remove();
+  retiring = null;
+}
 
 function recordList(records) {
   return (Array.isArray(records) ? records : []).map(record => normalizeUsage(record?.usage ?? record)).filter(Boolean);
@@ -157,19 +169,44 @@ function buildContent(document, records, options) {
   return root;
 }
 
-function close({ restoreFocus = false } = {}) {
-  if (!pop) return;
+function close({ restoreFocus = false, immediate = false } = {}) {
+  if (immediate) clearExit();
+  if (!pop || !anchor) return;
   const previous = anchor;
+  if (motion.canAnimate({ immediate })) {
+    clearExit();
+    // The persistent business node hides synchronously. Only its visual retires.
+    const node = pop.cloneNode(true);
+    node.removeAttribute('id');
+    node.inert = true;
+    node.setAttribute('aria-hidden', 'true');
+    node.style.pointerEvents = 'none';
+    const frame = motion.sample();
+    node.style.transform = frame.transform;
+    if (frame.opacity[0]) node.firstElementChild.style.opacity = frame.opacity[0];
+    node.style.transformOrigin = pop.style.transformOrigin;
+    node.querySelectorAll('[id], [aria-describedby], [aria-labelledby]').forEach(item => {
+      item.removeAttribute('id'); item.removeAttribute('aria-describedby'); item.removeAttribute('aria-labelledby');
+    });
+    pop.after(node);
+    const exit = { node, motion: createSurfaceMotion(node), anchor: previous };
+    exit.motion.setOrigin(previous, placement);
+    retiring = exit;
+    exit.motion.exit(() => { if (retiring === exit) { retiring = null; node.remove(); } });
+  }
+  motion?.cancel();
   pop.hidden = true;
   pop.replaceChildren();
   pop.style.maxHeight = '';
   previous?.setAttribute('aria-expanded', 'false');
   anchor = null;
+  releaseListeners?.();
+  releaseListeners = null;
   if (restoreFocus && previous?.isConnected) previous.focus({ preventScroll: true });
 }
 
-export function closeUsagePopover() {
-  close();
+export function closeUsagePopover(options) {
+  close(options);
 }
 
 export function usagePopoverVisible() {
@@ -187,33 +224,53 @@ function ensurePop(document) {
   pop.setAttribute('aria-label', '本轮用量');
   pop.hidden = true;
   document.body.append(pop);
+  motion = createSurfaceMotion(pop);
+  return pop;
+}
 
-  document.addEventListener('mousedown', event => {
+function listen(document) {
+  const outside = event => {
     if (!pop || pop.hidden) return;
     if (pop.contains(event.target)) return;
     if (anchor && (anchor === event.target || anchor.contains(event.target))) return;
     close();
-  });
-  document.addEventListener('keydown', event => {
+  };
+  const key = event => {
     if (!pop || pop.hidden || event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     const hadFocus = pop.contains(event.target);
     close({ restoreFocus: hadFocus });
-  }, true);
-  document.addEventListener('focusin', event => {
+  };
+  const focus = event => {
     if (!pop || pop.hidden) return;
     if (event.target === anchor || pop.contains(event.target)) return;
     close();
-  });
+  };
   const view = document.defaultView;
-  view?.addEventListener('resize', () => close());
-  view?.addEventListener('scroll', event => {
+  const stop = () => close({ immediate: true });
+  const visibility = () => { if (document.hidden) stop(); };
+  const scroll = event => {
     if (!pop || pop.hidden) return;
     if (pop.contains(event.target)) return;
-    close();
-  }, true);
-  return pop;
+    stop();
+  };
+  document.addEventListener('mousedown', outside);
+  document.addEventListener('keydown', key, true);
+  document.addEventListener('focusin', focus);
+  document.addEventListener('visibilitychange', visibility);
+  view?.addEventListener('resize', stop);
+  view?.addEventListener('blur', stop);
+  view?.addEventListener('scroll', scroll, true);
+  releaseListeners = () => {
+    document.removeEventListener('mousedown', outside);
+    document.removeEventListener('keydown', key, true);
+    document.removeEventListener('focusin', focus);
+    document.removeEventListener('visibilitychange', visibility);
+    view?.removeEventListener('resize', stop);
+    view?.removeEventListener('blur', stop);
+    view?.removeEventListener('scroll', scroll, true);
+  };
 }
 
 function place() {
@@ -223,32 +280,38 @@ function place() {
   const rect = anchor.getBoundingClientRect();
   const margin = 8;
   const gap = 6;
+  const pane = pop.ownerDocument.getElementById('rightPane');
+  const rightEdge = pane && !pane.hidden
+    ? Math.max(40, Math.min(view.innerWidth, pane.getBoundingClientRect().left)) : view.innerWidth;
+  pop.style.maxWidth = pane && !pane.hidden ? (rightEdge - 2 * margin) + 'px' : '';
   const composer = pop.ownerDocument.querySelector('#chatComposer, #composerBox, .composer');
   const composerRect = composer && composer.getClientRects().length ? composer.getBoundingClientRect() : null;
   const bottomLimit = composerRect && composerRect.top > rect.top
     ? composerRect.top - margin : view.innerHeight - margin;
   pop.style.maxHeight = Math.max(80, bottomLimit - margin) + 'px';
-  const box = pop.getBoundingClientRect();
-  let left = rect.left;
-  if (left + box.width > view.innerWidth - margin) left = view.innerWidth - margin - box.width;
-  left = Math.max(margin, left);
-  let top = rect.top - box.height - gap;
+  const width = pop.offsetWidth;
+  const height = pop.offsetHeight;
+  const left = Math.max(margin, Math.min(rect.left, rightEdge - width - margin));
+  let top = rect.top - height - gap;
   if (top < margin) top = rect.bottom + gap;
-  if (top + box.height > bottomLimit) top = Math.max(margin, bottomLimit - box.height);
+  if (top + height > bottomLimit) top = Math.max(margin, bottomLimit - height);
   pop.style.left = Math.round(left) + 'px';
   pop.style.top = Math.round(top) + 'px';
+  placement = top + height / 2 < rect.top + rect.height / 2 ? 'above' : 'below';
+  motion.setOrigin(anchor, placement);
 }
 
 /** Refresh an already-open popover without adding a row for each response. */
 export function updateUsagePopover(target, records, options = {}) {
   if (!pop || pop.hidden || anchor !== target) return;
   if (!target.isConnected) {
-    close();
+    close({ immediate: true });
     return;
   }
   const content = buildContent(pop.ownerDocument, records, options);
   if (!content) return;
-  pop.replaceChildren(content);
+  // Keep the part carrying the staggered opacity track during data refresh.
+  pop.firstElementChild.replaceChildren(...content.childNodes);
   pop.setAttribute('aria-label', options.label || '本轮用量');
   place();
 }
@@ -263,7 +326,9 @@ export function toggleUsagePopover(target, records, options = {}) {
     close({ restoreFocus: true });
     return;
   }
-  close();
+  close({ immediate: anchor !== null });
+  const fromFrame = retiring?.anchor === target ? retiring.motion.sample() : null;
+  clearExit();
   const element = ensurePop(document);
   const content = buildContent(document, records, options);
   if (!content) return;
@@ -275,4 +340,6 @@ export function toggleUsagePopover(target, records, options = {}) {
   anchor = target;
   target.setAttribute('aria-expanded', 'true');
   place();
+  listen(document);
+  motion.enter({ anchor: target, placement, fromTransform: fromFrame?.transform, fromOpacity: fromFrame?.opacity });
 }

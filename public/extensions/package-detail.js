@@ -12,7 +12,7 @@ import {
   extensionActionButton, extensionCommandRow, extensionGlyph, extensionOutcomeBox, extensionSyncActionButton,
 } from './parts.js';
 
-export function openExtensionPackageDetail(initial, { operations, isLive, onClose }) {
+export function openExtensionPackageDetail(initial, { operations, isLive, onClose, motionSource = null }) {
   const generation = S.workspaceGeneration;
   let active = true;
   let closeDialog = () => {};
@@ -145,6 +145,7 @@ export function openExtensionPackageDetail(initial, { operations, isLive, onClos
   }, () => { active = false; onClose?.(); }, {
     className: 'extensions-package-dialog', surface: 'extensions-package-detail',
     labelledBy: 'extensionsPackageTitle',
+    motionSource,
   });
   void load();
 
