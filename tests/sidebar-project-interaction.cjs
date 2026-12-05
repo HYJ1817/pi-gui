@@ -692,6 +692,29 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     await tick(40);
   });
 
+  await check('显式新会话事务播放新增和补位，普通后台刷新不重播', async () => {
+    const animations = [];
+    w.Element.prototype.animate = function (frames, options) {
+      const animation = { element: this, frames, options, cancel() {} };
+      animations.push(animation); return animation;
+    };
+    w.HTMLElement.prototype.getBoundingClientRect = function () {
+      if (!this.matches('.pj-sess')) return { left: 0, top: 0, width: 0, height: 0 };
+      return { left: 20, top: [...this.parentElement.children].indexOf(this) * 28, width: 220, height: 28 };
+    };
+    const before = activeBox().querySelector('.pj-sess');
+    await w.withSidebarSessionMotion(() => {
+      fixtureSessions[active].unshift(session('motion-new', '动效新增 fixture'));
+      return w.refreshSidebarSessions();
+    });
+    assert.ok(animations.some(item => item.element.dataset.rowKey === 'motion-new'), 'new session has an entry');
+    assert.ok(animations.some(item => item.element === before), 'the retained neighbor moves');
+    for (const animation of animations) animation.onfinish?.();
+    const count = animations.length;
+    await w.refreshSidebarSessions();
+    assert.equal(animations.length, count, 'ordinary refresh cannot replay entries or movement');
+  });
+
   console.log(`\nSidebar project interaction: ${passed}/${passed + failed}; failed=${failed}`);
   dom.window.close();
   process.exitCode = failed ? 1 : 0;

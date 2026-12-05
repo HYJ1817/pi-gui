@@ -85,12 +85,22 @@ let runtimeHistoryHandler = null;
 let sessionOpenHandler = null;
 export function setSessionOpenHandler(fn) { sessionOpenHandler = typeof fn === 'function' ? fn : null; }
 let selectedConversation = null;
+let explicitListMotion = 0;
+/** Bound a user-initiated registration, including its synchronous store paint.
+ * This is visual intent only; the existing registration owns data and scope. */
+export function withSidebarSessionMotion(action) {
+  explicitListMotion++;
+  let result;
+  try { result = action(); }
+  catch (error) { explicitListMotion--; throw error; }
+  return Promise.resolve(result).finally(() => { explicitListMotion--; });
+}
 export function setSelectedSession(id) {
   selectedConversation = id;
   updateProjectedRows();
 }
 function updateProjectedRows() {
-  if (searchViewMode() === 'list') paintList();
+  if (searchViewMode() === 'list') paintList({ animate: explicitListMotion > 0 });
   document.dispatchEvent(new window.Event('pi-gui:session-rows'));
 }
 onRuntimeChange(frame => {
@@ -519,7 +529,7 @@ export async function renderSidebarSessions(projectEl, project = {}, { ordinary 
  * 没有这一步，列表就停在旧状态：旧会话仍然标着「当前」，而当前项不给点 ——
  * 用户于是再也回不到那条对话，看起来就是「开个新对话，旧对话没了」。
  */
-export async function refreshSidebarSessions({ animate = false } = {}) {
+export async function refreshSidebarSessions({ animate = explicitListMotion > 0 } = {}) {
   const box = boxRef;
   if (!box || !box.isConnected) return;
   await fill(box, ++loadToken, { animate });
