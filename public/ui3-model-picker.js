@@ -367,7 +367,9 @@ pop.addEventListener('keydown', (event) => {
 pop.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || !pop.classList.contains('model-menu')) return;
   if (isPopoverComposing(event)) {
-    // Let the IME handle Escape without passing it to page-level shortcuts.
+    // Chrome's default Escape on type=search can clear the field and abort
+    // composition. The IME handles its own keys before they reach the page.
+    event.preventDefault();
     event.stopPropagation();
     return;
   }

@@ -245,8 +245,9 @@ async function testModelRefresh(mod, anchor, animations, w) {
   const escape = () => document.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', {
     key: 'Escape', bubbles: true, cancelable: true,
   }));
-  escape();
+  const composingEscape = escape();
   regression('composition survives input, async refresh and Escape with the same focused field', () => {
+    assert.equal(composingEscape, false, 'prevent the browser search control from clearing composing text');
     assert.equal(mod.pop.querySelector('.ui3-model-search'), input);
     assert.equal(document.activeElement, input);
     assert.equal(input.value, '英');
