@@ -10,6 +10,9 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
   Object.assign(global, { window: dom.window, document: dom.window.document, localStorage: dom.window.localStorage,
     MutationObserver: dom.window.MutationObserver, CustomEvent: dom.window.CustomEvent,
     Option: dom.window.Option,
+    addEventListener: dom.window.addEventListener.bind(dom.window),
+    removeEventListener: dom.window.removeEventListener.bind(dom.window),
+    innerWidth: 1440, innerHeight: 1000,
     requestAnimationFrame: fn => setTimeout(fn, 0), cancelAnimationFrame: clearTimeout });
   const { S } = await import('../public/state.js');
   S.workspaceGeneration = 1; S.switching = false;
@@ -111,12 +114,25 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
     openBrowserSettings({api:settingsApi,getProjects:async()=>({items:[]}),present(build,cleanup) {
       build(card); closeSettings = () => { cleanup(); card.remove(); };
     }});
+    for (const [index, trigger] of [...card.querySelectorAll('.ds-picker-trigger')].entries()) {
+      trigger.getBoundingClientRect = () => ({ left: 900, right: 1040, top: 160 + index * 40, bottom: 194 + index * 40, width: 140, height: 34 });
+    }
     return card;
   }
   const by = suffix => document.getElementById('browserSettingsLivePreview' + suffix);
+  const pickerValue = control => control instanceof window.HTMLSelectElement ? control.value : control.dataset.value;
   const change = async (suffix,value) => {
-    const control = by(suffix); control.focus(); control.value = value;
-    control.dispatchEvent(new window.Event('change',{bubbles:true})); await tick();
+    const control = by(suffix); control.focus();
+    if (control instanceof window.HTMLSelectElement) {
+      control.value = value;
+      control.dispatchEvent(new window.Event('change',{bubbles:true}));
+    } else {
+      control.dispatchEvent(new window.MouseEvent('click',{bubbles:true,cancelable:true,detail:1}));
+      const option = [...document.querySelectorAll('.ds-picker-option')].find(item => item.dataset.value === value);
+      assert.ok(option, `picker option ${value} is available`);
+      option.click();
+    }
+    await tick();
   };
   initial = true;
   let settingsCard = showSettings();
@@ -127,8 +143,8 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
   emitPreferences({ok:true,...stored});
   initial({ok:true,...defaults}); initial = null; await tick();
   check('a late preference read cannot overwrite a newer change event', () => {
-    assert.equal(by('Size').value,'large'); assert.equal(by('AutoShow').getAttribute('aria-checked'),'false');
-    assert.equal(by('DefaultExpanded').value,'expanded'); assert.equal(by('Reopen').value,'next-task');
+    assert.equal(pickerValue(by('Size')),'large'); assert.equal(by('AutoShow').getAttribute('aria-checked'),'false');
+    assert.equal(pickerValue(by('DefaultExpanded')),'expanded'); assert.equal(pickerValue(by('Reopen')),'next-task');
   });
   check('preview preferences use five existing flat settings rows', () => {
     const section = by('Size').closest('.ds-settings-card');
@@ -150,23 +166,23 @@ const tick = async () => { for (let i = 0; i < 6; i++) await new Promise(r => se
   failSave = true;
   await change('Size','large');
   check('a rejected preview preference restores its committed value and shows an error', () => {
-    assert.equal(by('Size').value,'small'); assert.equal(by('Size').disabled,false);
+    assert.equal(pickerValue(by('Size')),'small'); assert.equal(by('Size').disabled,false);
     assert.match(settingsCard.querySelector('.browser-settings-feedback.is-error').textContent,/无法保存浏览偏好/);
   });
   failSave = false;
   emitPreferences({ok:false,livePreviewSize:'large'});
-  check('failed preference events do not replace a usable snapshot', () => assert.equal(by('Size').value,'small'));
+  check('failed preference events do not replace a usable snapshot', () => assert.equal(pickerValue(by('Size')),'small'));
   closeSettings();
   check('closing browser settings releases its preference listener', () => assert.equal(preferenceListeners.size,0));
   settingsCard = showSettings(); await tick();
   check('reopening settings reads the persisted preference choices', () => {
-    assert.equal(by('Size').value,'small'); assert.equal(by('DefaultExpanded').value,'collapsed');
-    assert.equal(by('Reopen').value,'never'); assert.equal(by('RetainLastFrame').getAttribute('aria-checked'),'false');
+    assert.equal(pickerValue(by('Size')),'small'); assert.equal(pickerValue(by('DefaultExpanded')),'collapsed');
+    assert.equal(pickerValue(by('Reopen')),'never'); assert.equal(by('RetainLastFrame').getAttribute('aria-checked'),'false');
   });
   stored = {...stored,livePreviewSize:'medium',livePreviewAutoShow:false};
   emitPreferences({ok:true,...stored});
   check('an open settings page adopts externally saved preview choices immediately', () => {
-    assert.equal(by('Size').value,'medium'); assert.equal(by('AutoShow').getAttribute('aria-checked'),'false');
+    assert.equal(pickerValue(by('Size')),'medium'); assert.equal(by('AutoShow').getAttribute('aria-checked'),'false');
   });
   closeSettings();
   dom.window.close();

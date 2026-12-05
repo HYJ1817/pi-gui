@@ -234,6 +234,14 @@ const { createSettingsToggle, createSegmentedControl, createHelpIcon, createBadg
   console.log('✓ createSettingsCard & createSettingsRow passed');
 }
 
+// 5b. Flat settings rows can keep spacing without drawing a divider.
+{
+  const row = createSettingsRow({ label: '运行环境', flat: true, divider: false });
+  assert.equal(row.classList.contains('ds-settings-row-flat'), true);
+  assert.equal(row.classList.contains('ds-settings-row-flat-no-divider'), true);
+  console.log('✓ createSettingsRow divider option passed');
+}
+
 // 6. Shared icons use one accessible SVG while preserving static shells.
 {
   const dom = new JSDOM('<svg class="search-ic" data-icon="search"></svg>', { runScripts: 'outside-only' });

@@ -59,31 +59,41 @@ test('system UI: Web paths are text; all desktop/P2 controls are truly disabled'
   const p = page(t);
   await until(() => p.card.textContent.includes('由 PI_GUI_DATA 指定'));
   assert.equal(p.card.querySelector('h2').textContent, '系统');
-  assert.match(p.card.textContent, /运行环境、网络、存储、电源与窗口行为。/);
   assert.equal(p.card.querySelector('img'), null);
   assert.match(p.card.textContent, /<img src=x onerror=alert\(1\)>/);
   assert.match(p.card.textContent, /PI_CODING_AGENT_DIR/);
+  assert.equal(p.card.querySelectorAll('.ds-segment-item').length > 0, true);
+  assert.ok([...p.card.querySelectorAll('.ds-segment-item, [role="switch"], .system-network-field')].every(e => e.disabled));
   assert.equal(p.button('更改路径…').disabled, true);
   assert.equal(p.button('清理缓存…').disabled, true);
   assert.equal(p.toggle('保持电脑唤醒').disabled, true);
   assert.equal(p.button('退出应用…').disabled, true);
   assert.match(p.card.textContent, /仅桌面版可用/);
   const network = [...p.card.querySelectorAll('.ds-settings-card')].find(card => card.querySelector('h3')?.textContent === '网络');
-  assert.ok([...network.querySelectorAll('button')].every(e => e.disabled));
+  assert.ok([...network.querySelectorAll('.ds-segment-item, [role="switch"], .system-network-field, #system-network-actions button')].every(e => e.disabled));
 });
 
 test('runtime UI: reads only the injected diagnostic snapshot, preserves tri-state and has no duplicate dependency/update/export controls', async t => {
   let reads = 0, desktopReads = 0;
   const p = page(t, { readDiagnostics: async () => { reads++; return diagnostics; },
     bridge: desktop({ state: async () => { desktopReads++; return { ok: true, snapshot: snapshot() }; } }) });
-  await until(() => p.d.getElementById('system-runtime-feedback').textContent.includes('不执行依赖检测'));
+  await until(() => p.card.textContent.includes('运行中'));
   const runtime = [...p.card.querySelectorAll('.ds-settings-card')].find(card => card.querySelector('h3')?.textContent === '运行环境');
   assert.equal(reads, 1); assert.equal(desktopReads, 1);
-  for (const text of ['Windows_NT 10.0.26200', 'x64', 'v24.14.0', '运行中', '7', '已选择', '正常', '不可用', '未知']) assert.ok(runtime.textContent.includes(text), text);
+  for (const text of ['Windows_NT', '10.0.26200', 'x64', 'v24.14.0', '运行中']) assert.ok(runtime.textContent.includes(text), text);
+  assert.equal(runtime.querySelectorAll('#system-runtime-summary .ds-settings-row').length, 3);
+  assert.equal(runtime.querySelector('#system-runtime-diagnostics').open, false);
+  assert.match(runtime.querySelector('#system-runtime-alert').textContent, /应用数据当前不可写/);
+  assert.doesNotMatch(runtime.querySelector('#system-runtime-alert').textContent, /项目不可写/,
+    'unknown project write capability is not projected as a failure');
   assert.equal(runtime.querySelectorAll('button').length, 1);
   assert.equal(runtime.querySelector('button').getAttribute('aria-label'), '刷新系统运行环境');
-  assert.equal(runtime.querySelector('input, select, [role="switch"], .update-sec, .diagnostic-details'), null);
-  assert.doesNotMatch(runtime.textContent, /C:\\fixture|复制诊断|导出|检查更新/);
+  assert.equal(runtime.querySelector('input, select, [role="switch"], .update-sec'), null);
+  assert.match(runtime.querySelector('#system-runtime-diagnostics').textContent, /Pi Bridge.*7/);
+  assert.doesNotMatch(runtime.textContent, /复制诊断|导出|检查更新/);
+  runtime.querySelector('#system-runtime-diagnostics summary').click();
+  assert.equal(runtime.querySelector('#system-runtime-diagnostics').open, true);
+  assert.match(runtime.querySelector('#system-runtime-diagnostics').textContent, /项目可读未知/);
   runtime.querySelector('button').click(); await until(() => reads === 2 && !runtime.querySelector('button').disabled);
   assert.equal(reads, 2); assert.equal(desktopReads, 1, 'refresh is diagnostic read, not native re-detection');
 });
@@ -120,8 +130,16 @@ test('network UI: draft mode, independent relaxed flag, named save and authorita
   assert.match(p.d.getElementById('system-network-effective').textContent, /系统代理/);
   p.button('保存网络设置').click(); await until(() => p.d.getElementById('system-network-feedback').textContent.includes('已保存'));
   assert.equal(saved.mode, 'custom'); assert.equal(saved.relaxed, true); assert.equal(saved.proxy, input.value);
-  assert.match(p.d.getElementById('system-network-effective').textContent, /重启后生效/);
+  assert.equal(p.d.getElementById('system-network-restart').hidden, false);
   assert.equal(p.toggle('保持电脑唤醒').getAttribute('aria-checked'), 'false');
+});
+test('network UI: a saved restart requirement remains visible after reopening settings', async t => {
+  const state = snapshot();
+  state.network.restartRequired = true;
+  const p = page(t, { bridge: desktop({ state: async () => ({ ok: true, snapshot: state }) }) });
+  await until(() => p.button('自定义')?.disabled === false);
+  assert.equal(p.d.getElementById('system-network-restart').hidden, false,
+    'the authoritative saved restart requirement remains visible after the page is reopened');
 });
 test('network UI: an unconfirmed backend permission can be retried after reopening without changing the saved value', async t => {
   const state = snapshot(), saved = [];
@@ -209,9 +227,15 @@ test('storage UI: late picker cannot replace a quit confirmation or write into a
 test('cache UI: physical and memory accounting stay separate and unknown is never a zero disk claim', async t => {
   const p = page(t, { bridge: desktop({ measureCache: async () => ({ ok: false, scope: 'system-cache-p2', diskBytes: null, memoryBytes: 10, bytes: null,
     buckets: [{ id: 'default-session-http-cache', status: 'unknown', bytes: null }, { id: 'default-session-code-cache', status: 'excluded', bytes: null }], error: '磁盘统计不可用' }) }) });
-  await until(() => p.d.getElementById('system-cache-size').textContent.includes('磁盘 大小未知'));
-  assert.match(p.d.getElementById('system-cache-size').textContent, /内存 10 B/); assert.equal(p.button('清理缓存…').disabled, true);
-  assert.match(p.card.textContent, /未纳入（无法安全独立验证）/); assert.doesNotMatch(p.d.getElementById('system-cache-size').textContent, /磁盘 0 B/);
+  await until(() => p.d.getElementById('system-cache-size').textContent.includes('统计失败'));
+  assert.match(p.d.getElementById('system-cache-size').textContent, /磁盘 大小未知/);
+  assert.match(p.d.getElementById('system-cache-size').textContent, /内存 10 B/);
+  assert.equal(p.button('清理缓存…').disabled, true);
+  const storageDetails = p.d.getElementById('system-storage-details');
+  assert.equal(storageDetails.open, false);
+  storageDetails.querySelector('summary').click();
+  assert.match(storageDetails.textContent, /未纳入（无法安全独立验证）/);
+  assert.doesNotMatch(p.d.getElementById('system-cache-size').textContent, /磁盘 0 B/);
 });
 
 test('system UI: native switches wait for authority and failed saves roll back only their value', async t => {
@@ -315,7 +339,7 @@ test('system UI: Escape cancels confirmation, unknown is not zero and retry rema
   await until(() => !p.button('清理缓存…').disabled); assert.equal(clears, 0);
   unknown = true; p.button('重新统计').click();
   await until(() => p.d.getElementById('system-cache-feedback').textContent === '统计失败');
-  assert.equal(p.d.getElementById('system-cache-size').textContent, '大小未知');
+  assert.equal(p.d.getElementById('system-cache-size').textContent, '统计失败');
   assert.equal(p.button('清理缓存…').disabled, true);
   assert.equal(p.button('重新统计').disabled, false);
 });
@@ -331,7 +355,7 @@ test('system UI: partial or failed clearing is not success and old confirmation 
     assert.equal(p.d.getElementById('confirmLayer').hidden, true); assert.equal(calls, 1);
     assert.doesNotMatch(p.d.getElementById('system-cache-feedback').textContent, /^缓存已清理/);
     if (result.diskReleaseConfirmed) assert.match(p.d.getElementById('system-cache-feedback').textContent, /实测磁盘文件占用减少 1 KiB/);
-    assert.equal(p.d.getElementById('system-cache-size').textContent, result.bytes === null ? '大小未知' : '100 B');
+    assert.equal(p.d.getElementById('system-cache-size').textContent, result.bytes === null ? '统计失败' : '部分不可用 · 100 B');
   }
 });
 
