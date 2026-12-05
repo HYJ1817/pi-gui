@@ -7931,7 +7931,13 @@ staticCheck();
     $('navSystem').click(); await sleep(40);
     check('系统：原信息页系统平台与 Pi 运行状态迁入只读运行环境', () => {
       const runtime = [...$('workSurface').querySelectorAll('.ds-settings-card')].find(section => section.querySelector('h3')?.textContent === '运行环境');
-      return runtime && /Windows_NT 10\.0\.26100/.test(runtime.textContent) && /Pi 运行状态运行中/.test(runtime.textContent);
+      const rows = [...(runtime?.querySelectorAll('.system-settings-row') ?? [])];
+      const valueOf = label => rows.find(row => row.querySelector('.ds-settings-row-label')?.textContent === label)
+        ?.querySelector('.system-runtime-value')?.textContent;
+      const platform = valueOf('操作系统与架构');
+      const piStatus = valueOf('Pi 运行状态');
+      return (platform === 'Windows_NT · 10.0.26100 · x64' && piStatus === '运行中')
+        || `操作系统与架构=${platform}，Pi 运行状态=${piStatus}`;
     });
     $('settingsReturn').click();
     delete window.piGuiDesktop;
