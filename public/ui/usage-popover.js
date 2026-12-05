@@ -8,6 +8,7 @@
 import { formatUsageNumber, mergeUsages, normalizeUsage, validCost } from '../message-meta.js';
 import { elapsedOf } from './turn-fold.js';
 import { hideTooltip } from './tooltip.js';
+import { createSurfaceMotion } from './surface-motion.js';
 
 const TOKEN_PARTS = [
   ['input', '输入'],
@@ -18,6 +19,16 @@ const TOKEN_PARTS = [
 
 let pop = null;
 let anchor = null;
+let motion = null;
+let retiring = null;
+let releaseListeners = null;
+
+function clearExit() {
+  if (!retiring) return;
+  retiring.motion.cancel();
+  retiring.node.remove();
+  retiring = null;
+}
 
 function recordList(records) {
   return (Array.isArray(records) ? records : []).map(record => normalizeUsage(record?.usage ?? record)).filter(Boolean);
@@ -158,13 +169,33 @@ function buildContent(document, records, options) {
 }
 
 function close({ restoreFocus = false } = {}) {
-  if (!pop) return;
+  if (!pop || !anchor) return;
   const previous = anchor;
+  clearExit();
+  // Keep the persistent business node synchronously hidden. The bounded visual
+  // snapshot has no IDs, accessible or interactive descendants, or handlers.
+  const node = pop.cloneNode(true);
+  node.removeAttribute('id');
+  node.inert = true;
+  node.setAttribute('aria-hidden', 'true');
+  node.style.pointerEvents = 'none';
+  node.style.transform = pop.ownerDocument.defaultView.getComputedStyle(pop).transform;
+  node.style.transformOrigin = pop.style.transformOrigin;
+  node.querySelectorAll('[id], [aria-describedby], [aria-labelledby]').forEach(item => {
+    item.removeAttribute('id'); item.removeAttribute('aria-describedby'); item.removeAttribute('aria-labelledby');
+  });
+  pop.after(node);
+  motion?.cancel();
+  const exit = { node, motion: createSurfaceMotion(node), anchor: previous };
+  retiring = exit;
+  exit.motion.exit(() => { if (retiring === exit) { retiring = null; node.remove(); } });
   pop.hidden = true;
   pop.replaceChildren();
   pop.style.maxHeight = '';
   previous?.setAttribute('aria-expanded', 'false');
   anchor = null;
+  releaseListeners?.();
+  releaseListeners = null;
   if (restoreFocus && previous?.isConnected) previous.focus({ preventScroll: true });
 }
 
@@ -187,33 +218,53 @@ function ensurePop(document) {
   pop.setAttribute('aria-label', '本轮用量');
   pop.hidden = true;
   document.body.append(pop);
+  motion = createSurfaceMotion(pop);
+  return pop;
+}
 
-  document.addEventListener('mousedown', event => {
+function listen(document) {
+  const outside = event => {
     if (!pop || pop.hidden) return;
     if (pop.contains(event.target)) return;
     if (anchor && (anchor === event.target || anchor.contains(event.target))) return;
     close();
-  });
-  document.addEventListener('keydown', event => {
+  };
+  const key = event => {
     if (!pop || pop.hidden || event.key !== 'Escape') return;
     event.preventDefault();
     event.stopPropagation();
     const hadFocus = pop.contains(event.target);
     close({ restoreFocus: hadFocus });
-  }, true);
-  document.addEventListener('focusin', event => {
+  };
+  const focus = event => {
     if (!pop || pop.hidden) return;
     if (event.target === anchor || pop.contains(event.target)) return;
     close();
-  });
+  };
   const view = document.defaultView;
-  view?.addEventListener('resize', () => close());
-  view?.addEventListener('scroll', event => {
+  const stop = () => { close(); clearExit(); };
+  const visibility = () => { if (document.hidden) stop(); };
+  const scroll = event => {
     if (!pop || pop.hidden) return;
     if (pop.contains(event.target)) return;
-    close();
-  }, true);
-  return pop;
+    stop();
+  };
+  document.addEventListener('mousedown', outside);
+  document.addEventListener('keydown', key, true);
+  document.addEventListener('focusin', focus);
+  document.addEventListener('visibilitychange', visibility);
+  view?.addEventListener('resize', stop);
+  view?.addEventListener('blur', stop);
+  view?.addEventListener('scroll', scroll, true);
+  releaseListeners = () => {
+    document.removeEventListener('mousedown', outside);
+    document.removeEventListener('keydown', key, true);
+    document.removeEventListener('focusin', focus);
+    document.removeEventListener('visibilitychange', visibility);
+    view?.removeEventListener('resize', stop);
+    view?.removeEventListener('blur', stop);
+    view?.removeEventListener('scroll', scroll, true);
+  };
 }
 
 function place() {
@@ -237,6 +288,7 @@ function place() {
   if (top + box.height > bottomLimit) top = Math.max(margin, bottomLimit - box.height);
   pop.style.left = Math.round(left) + 'px';
   pop.style.top = Math.round(top) + 'px';
+  motion?.setOrigin(anchor, top + box.height / 2 < rect.top + rect.height / 2 ? 'above' : 'below');
 }
 
 /** Refresh an already-open popover without adding a row for each response. */
@@ -264,6 +316,9 @@ export function toggleUsagePopover(target, records, options = {}) {
     return;
   }
   close();
+  const fromTransform = retiring?.anchor === target
+    ? retiring.node.ownerDocument.defaultView.getComputedStyle(retiring.node).transform : null;
+  clearExit();
   const element = ensurePop(document);
   const content = buildContent(document, records, options);
   if (!content) return;
@@ -275,4 +330,6 @@ export function toggleUsagePopover(target, records, options = {}) {
   anchor = target;
   target.setAttribute('aria-expanded', 'true');
   place();
+  listen(document);
+  motion.enter({ anchor: target, fromTransform });
 }

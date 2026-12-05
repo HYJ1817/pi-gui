@@ -1,4 +1,5 @@
 import { iconMarkup } from './icons.js';
+import { createSurfaceMotion } from './surface-motion.js';
 /* 侧栏动作菜单（P24 收口）—— 项目行与会话行共用的**一套**浮层。
  *
  * ---------- 为什么新开一个模块，而不是复用 composer 的 popover ----------
@@ -52,6 +53,7 @@ const GAP = 6;
 const MARGIN = 8;
 
 let openState = null; // { menu, anchor, returnFocus, listeners }
+let retiring = null;
 
 function menuItems(menu) {
   return [...menu.querySelectorAll('[role="menuitem"]')].filter((n) => !n.disabled);
@@ -59,6 +61,7 @@ function menuItems(menu) {
 
 function onKeydown(event) {
   if (!openState) return;
+  if (event.isComposing || event.keyCode === 229) return;
   const { menu } = openState;
   const inside = menu.contains(document.activeElement);
   if (event.key === 'Escape') {
@@ -123,15 +126,23 @@ function onScroll(event) {
 }
 
 function onResize() {
-  if (openState) closeActionMenu({ restoreFocus: false });
+  closeActionMenu({ restoreFocus: false, immediate: true });
+  discardRetiring();
+}
+
+function discardRetiring() {
+  if (!retiring) return;
+  retiring.motion.cancel();
+  retiring.menu.remove();
+  retiring = null;
 }
 
 /** 把菜单放进视口：优先锚点下方右对齐，放不下就向上翻转，再夹紧。 */
 function position(menu, anchor) {
   const rect = anchor.getBoundingClientRect();
   const box = menu.getBoundingClientRect();
-  const width = box.width;
-  const height = box.height;
+  const width = menu.offsetWidth || box.width;
+  const height = menu.offsetHeight || box.height;
   const vw = document.documentElement.clientWidth || window.innerWidth || width;
   const vh = document.documentElement.clientHeight || window.innerHeight || height;
 
@@ -145,6 +156,7 @@ function position(menu, anchor) {
   }
   menu.style.left = Math.round(left) + 'px';
   menu.style.top = Math.round(top) + 'px';
+  return top + height / 2 < rect.top + rect.height / 2 ? 'above' : 'below';
 }
 
 /**
@@ -169,7 +181,15 @@ export function openActionMenu(anchor, items = []) {
   }
   closeActionMenu({ restoreFocus: false });
 
-  const menu = el('div', 'action-menu');
+  const reuse = retiring?.anchor === anchor ? retiring : null;
+  if (reuse) retiring = null;
+  else discardRetiring();
+  const menu = reuse?.menu || el('div', 'action-menu');
+  const motion = reuse?.motion || createSurfaceMotion(menu);
+  menu.replaceChildren();
+  menu.inert = false;
+  menu.removeAttribute('aria-hidden');
+  menu.style.pointerEvents = '';
   menu.dataset.material = 'glass';
   menu.id = MENU_ID;
   menu.setAttribute('role', 'menu');
@@ -221,14 +241,16 @@ export function openActionMenu(anchor, items = []) {
   /* 先挂上去再量尺寸（`visibility:hidden` 下仍然可以量到真实宽高）。 */
   menu.style.visibility = 'hidden';
   (anchor.closest('.modal') || document.body).appendChild(menu);
-  position(menu, anchor);
+  const placement = position(menu, anchor);
   menu.style.visibility = '';
 
   anchor.setAttribute('aria-haspopup', 'menu');
   anchor.setAttribute('aria-expanded', 'true');
   anchor.setAttribute('aria-controls', MENU_ID);
 
-  const listeners = { keydown: onKeydown, mousedown: onDocMouseDown, scroll: onScroll, resize: onResize };
+  const listeners = { keydown: onKeydown, mousedown: onDocMouseDown, scroll: onScroll, resize: onResize,
+    blur: () => closeActionMenu({ restoreFocus: false, immediate: true }),
+    visibility: () => { if (document.hidden) closeActionMenu({ restoreFocus: false, immediate: true }); } };
   document.addEventListener('keydown', listeners.keydown, true);
   // A resize rail cancels pointerdown to keep the Composer focused. Such a
   // gesture never produces a compatibility mousedown, but it moves the anchor.
@@ -236,29 +258,43 @@ export function openActionMenu(anchor, items = []) {
   document.addEventListener('mousedown', listeners.mousedown, true);
   document.addEventListener('scroll', listeners.scroll, true);
   window.addEventListener('resize', listeners.resize);
+  window.addEventListener('blur', listeners.blur);
+  document.addEventListener('visibilitychange', listeners.visibility);
 
-  openState = { menu, anchor, listeners };
+  const instance = { menu, anchor, listeners, motion };
+  openState = instance;
+  motion.enter({ anchor, placement });
 
   const first = menuItems(menu)[0];
   if (first) first.focus();
-  return { close: () => closeActionMenu({ restoreFocus: false }) };
+  return { close: () => { if (openState === instance) closeActionMenu({ restoreFocus: false }); } };
 }
 
 /**
  * 关闭当前菜单（没有就什么都不做）。
  * @param restoreFocus true 时把焦点还给 trigger（Escape 那条路走它）
  */
-export function closeActionMenu({ restoreFocus = false } = {}) {
-  if (!openState) return;
-  const { menu, anchor, listeners } = openState;
+export function closeActionMenu({ restoreFocus = false, immediate = false } = {}) {
+  if (!openState) { if (immediate) discardRetiring(); return; }
+  const { menu, anchor, listeners, motion } = openState;
   openState = null;
   document.removeEventListener('keydown', listeners.keydown, true);
   document.removeEventListener('pointerdown', listeners.mousedown, true);
   document.removeEventListener('mousedown', listeners.mousedown, true);
   document.removeEventListener('scroll', listeners.scroll, true);
   window.removeEventListener('resize', listeners.resize);
+  window.removeEventListener('blur', listeners.blur);
+  document.removeEventListener('visibilitychange', listeners.visibility);
   if (anchor && anchor.isConnected) anchor.setAttribute('aria-expanded', 'false');
-  if (menu && menu.isConnected) menu.remove();
+  anchor?.removeAttribute('aria-controls');
+  discardRetiring();
+  menu.inert = true;
+  menu.setAttribute('aria-hidden', 'true');
+  menu.removeAttribute('id');
+  menu.style.pointerEvents = 'none';
+  const exit = { menu, anchor, motion };
+  retiring = exit;
+  motion.exit(() => { if (retiring === exit) { retiring = null; menu.remove(); } }, { immediate });
   if (restoreFocus && anchor && anchor.isConnected && typeof anchor.focus === 'function') anchor.focus();
 }
 

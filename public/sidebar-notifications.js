@@ -24,7 +24,7 @@ export function initSidebarNotifications() {
       node.append(content);
       render(applicationNotices());
     },
-    onClose() {
+    onAfterClose() {
       home.append(content);
       list.replaceChildren();
     },
@@ -44,5 +44,5 @@ export function initSidebarNotifications() {
     if (panel.isOpen()) panel.close();
     else if (panel.open()) panel.element()?.focus({ preventScroll: true });
   };
-  return () => { unsubscribe(); panel.close(); button.onclick = null; };
+  return () => { unsubscribe(); panel.destroy(); button.onclick = null; };
 }
