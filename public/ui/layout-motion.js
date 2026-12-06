@@ -36,9 +36,11 @@ export function createLayoutMotion(container, {
       if ((typeof rawKey !== 'string' && typeof rawKey !== 'number') || rawKey === '') continue;
       const key = String(rawKey);
       if (result.has(key)) continue;
+      if (node.closest('[hidden]')) continue;
       const rect = node.getBoundingClientRect();
       if (!(rect.width > 0 && rect.height > 0)) continue;
       const style = view.getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') continue;
       result.set(key, {
         key, node,
         rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height },
@@ -56,6 +58,8 @@ export function createLayoutMotion(container, {
     view?.removeEventListener?.('blur', cancel);
     doc?.removeEventListener?.('scroll', cancel, true);
     doc?.removeEventListener?.('visibilitychange', onVisibility);
+    doc?.removeEventListener?.('pi-gui:workspace-generation', cancel);
+    doc?.removeEventListener?.('pi-gui:session-switch', cancel);
     view?.removeEventListener?.('pagehide', cancel);
     detachObserver?.disconnect();
     detachObserver = null;
@@ -85,15 +89,6 @@ export function createLayoutMotion(container, {
     cleanListeners();
   }
 
-  function cancelMovements() {
-    // Exit snapshots are already detached from business state. Let their
-    // current WAAPI frame continue across unrelated list updates so it cannot
-    // pop out or restart from the beginning.
-    for (const [key, record] of active) {
-      if (!record.clone) settle(key, record);
-    }
-  }
-
   function onReducedMotion() { if (media?.matches) cancel(); }
   function onVisibility() { if (doc?.hidden) cancel(); }
 
@@ -105,15 +100,18 @@ export function createLayoutMotion(container, {
     view?.addEventListener?.('blur', cancel);
     doc?.addEventListener?.('scroll', cancel, true);
     doc?.addEventListener?.('visibilitychange', onVisibility);
+    doc?.addEventListener?.('pi-gui:workspace-generation', cancel);
+    doc?.addEventListener?.('pi-gui:session-switch', cancel);
     view?.addEventListener?.('pagehide', cancel);
     if (view?.MutationObserver && doc?.documentElement) {
       detachObserver = new view.MutationObserver(() => {
         if (!container.isConnected) { cancel(); return; }
+        const visible = items();
         for (const [key, record] of active) {
-          if (!record.clone && !record.node.isConnected) settle(key, record);
+          if (!record.clone && visible.get(key)?.node !== record.node) settle(key, record);
         }
       });
-      detachObserver.observe(doc.documentElement, { childList: true, subtree: true });
+      detachObserver.observe(doc.documentElement, { childList: true, subtree: true, attributes: true });
     }
     if (view?.ResizeObserver) {
       observedWidth = container.getBoundingClientRect().width;
@@ -205,43 +203,70 @@ export function createLayoutMotion(container, {
     });
     doc.body.append(clone);
     addAnimation(key, clone, [
-      { opacity: Number.parseFloat(entry.style.opacity) || 1, transform: 'translateY(0px)' },
+      { opacity: opacityValue(entry.style.opacity), transform: 'translateY(0px)' },
       { opacity: 0, transform: 'translateY(-4px)' },
     ], { duration: timingOptions.exitDuration, easing: timingOptions.easing, fill: 'both' }, clone);
   }
 
+  function opacityValue(value) {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : 1;
+  }
+
+  function sameRect(a, b) {
+    return ['left', 'top', 'width', 'height'].every(axis => Math.abs(a[axis] - b[axis]) < 0.5);
+  }
+
   function update(mutator, { animate = false, animateExits = false } = {}) {
     if (disposed) return typeof mutator === 'function' ? mutator() : undefined;
-    const eligible = Boolean(animate && canAnimate());
-    // Capture the painted First frame before cancelling an interrupted FLIP.
-    const first = eligible ? items() : null;
-    cancelMovements();
+    const eligible = canAnimate();
+    // Both samples include the same live WAAPI effects. Their difference tells
+    // us whether the underlying layout actually changed without stopping an
+    // entry (including its opacity) for a text/status-only render.
+    const first = eligible && (animate || active.size) ? items() : null;
     const result = typeof mutator === 'function' ? mutator() : undefined;
-    if (!eligible || disposed || !container?.isConnected || !canAnimate()) return result;
+    if (!eligible || !canAnimate()) { cancel(); return result; }
+    if (!first) return result;
 
+    const paintedLast = items();
+    const interrupted = new Set();
+    for (const [key, record] of active) {
+      if (record.clone) continue;
+      const before = first.get(key), after = paintedLast.get(key);
+      if (!before || after?.node !== record.node || before.node !== after.node) {
+        settle(key, record);
+      } else if (!sameRect(before.rect, after.rect)) {
+        interrupted.add(key);
+        settle(key, record);
+      }
+    }
+
+    // Only affected effects have been removed. Measure their real destinations
+    // together, then animate from the First painted position and transparency.
     const last = items();
     const timingOptions = timing();
     for (const [key, entry] of first) {
       const next = last.get(key);
       if (!next) {
-        if (animateExits && !entry.node.isConnected) animateExit(entry, timingOptions);
+        if (animate && animateExits && !entry.node.isConnected) animateExit(entry, timingOptions);
         continue;
       }
       if (entry.node !== next.node) continue;
+      if (active.has(key) || (!animate && !interrupted.has(key))) continue;
       const dx = entry.rect.left - next.rect.left;
       const dy = entry.rect.top - next.rect.top;
-      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+      if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && !interrupted.has(key)) continue;
       const baseTransform = view.getComputedStyle(next.node).transform || 'none';
       const startTransform = `translate(${dx}px, ${dy}px)${baseTransform === 'none' ? '' : ` ${baseTransform}`}`;
       addAnimation(key, next.node, [
-        { transform: startTransform },
-        { transform: baseTransform },
+        { transform: startTransform, ...(interrupted.has(key) ? { opacity: opacityValue(entry.style.opacity) } : {}) },
+        { transform: baseTransform, ...(interrupted.has(key) ? { opacity: opacityValue(next.style.opacity) } : {}) },
       ], { duration: timingOptions.reorderDuration, easing: timingOptions.easing, fill: 'both' });
     }
     for (const [key, entry] of last) {
-      if (first.has(key) || !entry.node.isConnected) continue;
+      if (!animate || first.has(key) || !entry.node.isConnected) continue;
       const baseTransform = view.getComputedStyle(entry.node).transform || 'none';
-      const opacity = Number.parseFloat(view.getComputedStyle(entry.node).opacity) || 1;
+      const opacity = opacityValue(view.getComputedStyle(entry.node).opacity);
       addAnimation(key, entry.node, [
         { opacity: 0, transform: `translateY(4px)${baseTransform === 'none' ? '' : ` ${baseTransform}`}` },
         { opacity, transform: baseTransform },

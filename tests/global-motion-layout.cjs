@@ -54,9 +54,9 @@ test('layout FLIP animates only retained stable-key nodes whose position changed
   assert.equal(animations.find(item => item.element === byKey('b')).frames[0].transform, 'translate(0px, 40px)');
   assert.equal(animations[0].options.fill, 'both');
 
-  motion.update(() => reorder(list, ['a', 'b']));
+  motion.update(() => {});
   assert.equal(animations.length, 2, 'callers opt in; an ordinary refresh does not animate');
-  assert.ok(animations.every(item => item.cancelled), 'a non-animated render settles existing motion');
+  assert.ok(animations.every(item => !item.cancelled), 'a layout-stable refresh preserves existing motion');
   motion.dispose();
   dom.window.close();
 });

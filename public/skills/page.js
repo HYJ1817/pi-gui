@@ -594,6 +594,7 @@ function createSkillsPage(card, { project, restart }) {
   function openMarket() {
     const operation = projectOperation();
     if (!operation.isCurrent() || !state.data || state.view === 'market') return;
+    skillMotion.cancel();
     state.view = 'market';
     state.openId = '';
     setNotice(null);
@@ -666,6 +667,7 @@ function createSkillsPage(card, { project, restart }) {
   /* ---------- 读取 ---------- */
   function markStale() {
     if (disposed) return;
+    skillMotion.cancel();
     state.stale = true;
     state.loading = false;
     content.classList.remove('is-loading');
@@ -741,6 +743,7 @@ function createSkillsPage(card, { project, restart }) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      skillMotion.dispose();
       invalidateProjectOperations();
       loadToken += 1;
       detailSeq += 1;

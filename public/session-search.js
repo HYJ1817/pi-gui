@@ -54,7 +54,13 @@ export const SCOPES = [
 let query = '';
 let scope = 'active';
 let project = null;
-export function setSearchProject(path) { project = path || null; }
+export function setSearchProject(path) {
+  const next = path || null;
+  if (next === project) return;
+  project = next;
+  requestId++;
+  syncResultInteractivity();
+}
 /** idle | loading | ready | error */
 let status = 'idle';
 let results = [];
@@ -67,6 +73,10 @@ let inputRef = null;
 let composing = false;
 let notifiedQuery = '';
 let resultsQuery = '';
+// Completed results keep their own owner while the next request is pending.
+// A newer same-owner request does not invalidate still-usable old results.
+let resultsOwner = null;
+const invalidatedIds = new Set();
 const resultMotions = new WeakMap();
 /** 范围按钮同样只建一次；复位范围时要更新这份 DOM，不能等下一次重建。 */
 let scopeButtons = null;
@@ -78,6 +88,7 @@ export function setSearchChangeHandler(fn) {
 }
 
 const notify = () => {
+  syncResultInteractivity();
   try {
     changeHandler();
   } catch {
@@ -87,6 +98,53 @@ const notify = () => {
 
 export const currentQuery = () => query;
 export const currentScope = () => scope;
+
+const normalizedQuery = () => query.trim().slice(0, MAX_QUERY);
+
+function ownsResults(owner) {
+  return Boolean(owner && owner.query === normalizedQuery() && owner.scope === scope
+    && owner.project === project && ownsWorkspace(owner.generation));
+}
+
+/** Activation is checked again at the actual handler, including queued native
+ * button clicks and detached rows whose old closures are still reachable. */
+export function isSearchResultCurrent(result, owner = resultsOwner) {
+  return owner === resultsOwner && ownsResults(owner) && results.includes(result)
+    && !invalidatedIds.has(result.id) && !invalidatedIds.has(result.sessionId);
+}
+
+function updateResultInteractivity(box) {
+  const current = isSearchResultCurrent(box._searchResult, box._searchOwner);
+  for (const button of box.querySelectorAll('.pj-sr-head, .pj-sr-hit')) {
+    if (current) {
+      button.removeAttribute('aria-disabled');
+      button.removeAttribute('tabindex');
+    } else {
+      // Native disabled/inert would change visuals or drop a focused result.
+      // Keep the frame and focus, remove stale rows from keyboard navigation,
+      // and guard mouse/native keyboard activation in the handlers below.
+      button.setAttribute('aria-disabled', 'true');
+      button.tabIndex = -1;
+    }
+  }
+}
+
+function syncResultInteractivity() {
+  for (const box of document.querySelectorAll('.pj-sr')) {
+    if (box._searchResult) updateResultInteractivity(box);
+  }
+}
+
+function activateResult(box, match) {
+  if (isSearchResultCurrent(box._searchResult, box._searchOwner)) box._searchPick(box._searchResult, match);
+}
+
+function guardResultKey(box, event) {
+  if ((event.key === 'Enter' || event.key === ' ') && !isSearchResultCurrent(box._searchResult, box._searchOwner)) {
+    event.preventDefault();
+    event.stopPropagation();
+  }
+}
 
 /** 范围按钮的选中态由 `scope` 唯一决定；复位时同步已有 DOM，避免
  *  内部状态已是 active、界面上还亮着「已归档 / 全部」。 */
@@ -126,6 +184,8 @@ export function resetSearch() {
   query = '';
   notifiedQuery = '';
   resultsQuery = '';
+  resultsOwner = null;
+  invalidatedIds.clear();
   composing = false;
   /* 关闭 / 切项目后重新打开必须是默认范围。范围是搜索状态的一部分，
    * 只清关键词不清它，会让下一次打开沿用上一次的「已归档 / 全部」。 */
@@ -139,7 +199,12 @@ export function resetSearch() {
 }
 
 /** 会话变了（切会话 / 归档 / 删除）之后重搜一次，让结果跟上当前状态。 */
-export function refreshSearch() {
+export function refreshSearch({ invalidatedId = null } = {}) {
+  if (invalidatedId) {
+    invalidatedIds.add(invalidatedId);
+    requestId++; // a pre-mutation response cannot make that row usable again
+    notify();
+  }
   if (!composing && searchViewMode() === 'search') run(0);
 }
 
@@ -197,6 +262,9 @@ export function createSearchBar() {
   /* 点右上角的 ✕（type=search 自带）会触发 search 事件 */
   const updateQuery = event => {
     query = input.value;
+    // Composition changes the visible query without running a disk search or
+    // rebuilding the input. Its retained results still lose stale activation.
+    syncResultInteractivity();
     if (composing || event?.isComposing || query === notifiedQuery) return;
     notifiedQuery = query;
     onQueryChanged();
@@ -269,6 +337,8 @@ function onQueryChanged() {
      * 「列表回来了」或「还差几个字」。 */
     status = 'idle';
     results = [];
+    resultsOwner = null;
+    invalidatedIds.clear();
     errorText = '';
     requestId++; // 作废在途请求，免得它回来又把结果画上
     notify();
@@ -291,7 +361,7 @@ function onQueryChanged() {
  * @param delayMs 0 = 立刻（换范围 / 手动刷新时用）
  */
 function run(delayMs) {
-  const q = query.trim().slice(0, MAX_QUERY);
+  const q = normalizedQuery();
   if (q.length < MIN_QUERY) return;
 
   const myId = ++requestId;
@@ -308,16 +378,20 @@ function run(delayMs) {
       .then((res) => {
         /* ---- 两次校验，两类竞态 ---- */
         if (myId !== requestId) return; // abc / abcd：旧的那次回来晚了
-        if (target !== project || !target && !ownsWorkspace(gen)) return; // 已经切走了项目
+        if (target !== project || !ownsWorkspace(gen)) return; // 已经切走了项目或工作区
         if (res && res.ok === true) {
           status = 'ready';
           results = Array.isArray(res.results) ? res.results : [];
           resultsQuery = q;
+          resultsOwner = { query: q, scope: requestedScope, project: target, generation: gen, requestId: myId };
+          invalidatedIds.clear();
           errorText = '';
         } else {
           status = 'error';
           errorText = (res && res.error) || '搜索失败';
           results = [];
+          resultsOwner = null;
+          invalidatedIds.clear();
         }
         notify();
       });
@@ -379,11 +453,13 @@ function updateResult(box, res, onPick) {
   box.dataset.rowKey = res.locator?.conversationId || res.id;
   box._searchResult = res;
   box._searchPick = onPick;
+  box._searchOwner = resultsOwner;
 
   const head = box.querySelector('.pj-sr-head') || node('button', 'pj-sr-head');
   head.type = 'button';
   head.setAttribute('aria-label', `打开会话：${res.title || '（无标题）'}`);
-  head.onclick = () => box._searchPick(box._searchResult, (box._searchResult.matches || [])[0] || null);
+  head.onclick = () => activateResult(box, (box._searchResult.matches || [])[0] || null);
+  head.onkeydown = event => guardResultKey(box, event);
   const title = head.querySelector('.pj-sr-title') || node('span', 'pj-sr-title');
   title.textContent = res.title || '（无标题）';
   const heading = [title];
@@ -418,10 +494,12 @@ function updateResult(box, res, onPick) {
       snip._searchSignature = signature;
     }
     reconcileSearchNodes(line, [type, snip]);
-    line.onclick = () => box._searchPick(box._searchResult, m);
+    line.onclick = () => activateResult(box, m);
+    line.onkeydown = event => guardResultKey(box, event);
     parts.push(line);
   }
   reconcileSearchNodes(box, parts);
+  updateResultInteractivity(box);
   return box;
 }
 

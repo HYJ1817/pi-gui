@@ -67,6 +67,7 @@ import {
   resetSearch,
   setSearchProject,
   refreshSearch,
+  isSearchResultCurrent,
   setSearchChangeHandler,
 } from './session-search.js';
 import { forgetTitleSnapshot, titleKey } from './title-revision.js';
@@ -429,9 +430,10 @@ function aiTitleMenuItems(s, project) {
  * `doDelete`，**没有第二套实现**。
  */
 function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = null) {
+  row.oncontextmenu = null;
   if (!sessionMenuItems(s, row, titleEl, project, preview, refresh).length) return null; // 没有动作 → 连三点都不画（不留一个点了没反应的入口）
-  const acts = el('span', 'pj-sess-acts');
-  const trigger = el('button', 'pj-sess-menu-trigger row-action-trigger');
+  const acts = row.querySelector(':scope > .pj-sess-acts') || el('span', 'pj-sess-acts');
+  const trigger = acts.querySelector('.pj-sess-menu-trigger') || el('button', 'pj-sess-menu-trigger row-action-trigger');
   trigger.type = 'button';
   trigger.title = '更多操作';
   trigger.setAttribute('aria-label', `会话操作：${s.title || '（无标题）'}`);
@@ -446,7 +448,7 @@ function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = n
     e.stopPropagation();
     openActionMenu(trigger, sessionMenuItems(s, row, titleEl, project, preview, refresh));
   };
-  acts.append(trigger);
+  if (trigger.parentElement !== acts) acts.append(trigger);
   row.oncontextmenu = e => {
     // Reuse the exact same permissions and callbacks as the overflow button.
     // The row anchor keeps both pointer and keyboard menus in the viewport.
@@ -850,7 +852,7 @@ function cachedRow(area, session, onPick, project, refresh = null) {
     return previous;
   }
   if (previous?.querySelector('.pj-sess-input')) return previous;
-  const row = makeRow(session, onPick, project, refresh);
+  const row = makeRow(session, onPick, project, refresh, previous);
   row.dataset.rowKey = key;
   row._rowSignature = signature;
   row._rowSession = session;
@@ -896,8 +898,11 @@ export async function openSidebarPreviewSession(s) {
   return doSwitch(s);
 }
 
-function makeRow(s, onPick = null, project = '', refresh = null) {
-  const row = el('div', 'pj-sess' + (s.current ? ' on' : '') + (s.pending ? ' pending' : ''));
+function makeRow(s, onPick = null, project = '', refresh = null, retained = null) {
+  const row = retained || el('div');
+  const focused = row.contains(document.activeElement) ? document.activeElement : null;
+  row.className = 'pj-sess' + (s.current ? ' on' : '') + (s.pending ? ' pending' : '');
+  for (const name of ['data-session-id', 'data-conversation-id', 'data-activity', 'data-outcome', 'data-classic-current', 'aria-current']) row.removeAttribute(name);
   /* 标题就地更新按 **pi 的会话 id** 找行（`s.id` 是路径 sha1，只在本机列表里
    * 稳定；标题事件带的是会话文件 header 的 UUID）。 */
   if (s.sessionId) row.dataset.sessionId = s.sessionId;
@@ -909,7 +914,9 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
     : `${s.messageCount} 条消息 · ${fmtTime(s.updatedAt)}${s.createdAt ? ' · 创建于 ' + fmtTime(Date.parse(s.createdAt)) : ''}`;
 
   const canSwitch = !s.pending && (s.current || s.conversationId || sessionOpenHandler || !capMissing('switchSession'));
-  const primary = el(canSwitch ? 'button' : 'span', 'pj-sess-primary');
+  const previousPrimary = row.querySelector(':scope > .pj-sess-primary');
+  const primaryTag = canSwitch ? 'button' : 'span';
+  const primary = previousPrimary?.localName === primaryTag ? previousPrimary : el(primaryTag, 'pj-sess-primary');
   if (canSwitch) {
     primary.type = 'button';
     primary.setAttribute('aria-label', `切换会话：${s.title || '（无标题）'}`);
@@ -920,18 +927,22 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
     row.dataset.classicCurrent = 'true';
     row.dataset.activity = S.streaming ? 'running' : 'idle';
   }
-  const dot = el('span', 'pj-sess-dot');
+  const dot = primary.querySelector('.pj-sess-dot') || el('span', 'pj-sess-dot');
   dot.setAttribute('aria-hidden', 'true');
-  const title = el('span', 'pj-sess-title', s.title || '（无标题）');
+  const title = primary.querySelector('.pj-sess-title') || el('span', 'pj-sess-title');
+  title.textContent = s.title || '（无标题）';
   const status = runtimeStatus(s);
-  const time = el('span', 'pj-sess-time', status || (s.current && S.streaming && !s.conversationId ? '运行中' : fmtTime(s.updatedAt)));
+  const time = primary.querySelector('.pj-sess-time') || el('span', 'pj-sess-time');
+  time.textContent = status || (s.current && S.streaming && !s.conversationId ? '运行中' : fmtTime(s.updatedAt));
   if (status) primary.setAttribute('aria-label', `切换会话：${s.title || '（无标题）'}，${status}`);
   time.dataset.idleLabel = fmtTime(s.updatedAt);
-  primary.append(dot, title, time);
-  row.append(primary);
+  primary.replaceChildren(dot, title, time);
+  if (previousPrimary && previousPrimary !== primary) previousPrimary.replaceWith(primary);
+  else if (primary.parentElement !== row) row.prepend(primary);
 
   const acts = makeRowMenu(s, row, title, Boolean(onPick), project || currentProject?.path || '', refresh);
-  if (acts) row.append(acts);
+  if (acts) { if (acts.parentElement !== row) row.append(acts); }
+  else row.querySelector(':scope > .pj-sess-acts')?.remove();
 
   /* 切换会话要 pi 的 `switch_session`。它被证实不可用时不给点，并在 title 里
    * 说明原因 —— 留一个点了毫无反应的入口比藏起来更让人困惑。 */
@@ -942,6 +953,9 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
     }
   }
 
+  // Content/status paints retain both the WAAPI target and focusable controls.
+  // Only a real permission/tag change may need a corresponding focus handoff.
+  if (focused && !focused.isConnected) (canSwitch ? primary : acts?.querySelector('button'))?.focus({ preventScroll: true });
   return row;
 }
 
@@ -1150,7 +1164,7 @@ async function doSwitch(s, locateUserIndex = null) {
  * （见 conversation-nav.js 的 scrollToUserTurn）。
  */
 function pickResult(res, match) {
-  if (!res) return;
+  if (!res || !isSearchResultCurrent(res)) return;
   if (res.locator) {
     const locator = res.locator;
     if (!['projectId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'nativeSessionId'].every(k => typeof locator[k] === 'string' && locator[k])) return;
@@ -1181,12 +1195,11 @@ async function doArchive(s, archived, project = null, capturedView = null) {
       return;
     }
     toast(archived ? '已归档：' + s.title : '已取消归档：' + s.title, 'info', { context: view.context });
+    // The mutation is authoritative now; its retained search row must stop
+    // activating immediately, including while the ordinary list refreshes.
+    refreshSearch({ invalidatedId: s.id });
     // Only refresh the still-owning project view; a late response must not paint a new one.
     await view.refresh({ animate: true });
-    if (!view.current()) return;
-    /* 归档会影响 scope 过滤（active / archived / all），所以搜索开着的时候
-     * 要重搜一次 —— 不然刚归档的那条还挂在「活跃」结果里。 */
-    refreshSearch();
   } catch (err) {
     if (view.current()) toast('操作失败：' + err.message, 'error', { context: view.context });
   }
@@ -1211,15 +1224,13 @@ async function doDelete(s, project = null, capturedView = null) {
       return;
     }
     toast('已删除：' + (s.title || '（无标题）'), 'info', { context: view.context });
+    refreshSearch({ invalidatedId: s.id });
     if (s.sessionId) {
       clearClassicSessionView(s.sessionId);
       /* 会话已删除：清掉前端的标题修订快照，避免同 id 的迟到事件被旧修订挡住。 */
       forgetTitleSnapshot(titleKey('classic', s.sessionId));
     }
     await view.refresh({ animate: true });
-    if (!view.current()) return;
-    // 删掉的东西不该再出现在搜索结果里
-    refreshSearch();
   } catch (err) {
     if (view.current()) toast('删除失败：' + err.message, 'error', { context: view.context });
   }

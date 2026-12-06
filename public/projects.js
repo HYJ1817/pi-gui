@@ -122,10 +122,15 @@ const HEADER_ICONS = {
 };
 const SVG_CHEV = iconMarkup('chevronRight');
 
-function attachPreview(item, p, index) {
+function projectPreviewId(path) {
+  // Encode the whole identity without lossy slugging or a collision-prone hash.
+  return 'pjPreview-' + Array.from(path, char => char.codePointAt(0).toString(16)).join('-');
+}
+
+function attachPreview(item, p, controls) {
   const box = document.createElement('div');
   box.className = 'pj-sessions pj-preview';
-  box.id = 'pjPreview-' + index;
+  box.id = controls;
   item.after(box);
   let request = 0;
   let loading = false;
@@ -280,8 +285,7 @@ function renderProjectsNow() {
     const isActive = samePath(p.path, projectData.active);
     const showsList = samePath(p.path, conversationProjectPath || projectData.active);
     const label = p.name || p.path;
-    const index = el.projects.querySelectorAll('.project').length;
-    const controls = showsList ? 'pjSessionsBox' : `pjPreview-${index}`;
+    const controls = showsList ? 'pjSessionsBox' : projectPreviewId(p.path);
 
     const item = previousItems.get(p.path) || document.createElement('div');
     const focusedAction = item.contains(document.activeElement)
@@ -404,7 +408,7 @@ function renderProjectsNow() {
      * 两种情况的展开状态都写 sidebar-expansion 的路径 Map，因此可以同时
      * 展开多个项目，刷新后也保留。 */
     if (showsList && sessionsSlot) sessionsSlot(item, p, { ordinary: Boolean(conversationProjectPath) });
-    else attachPreview(item, p, index);
+    else attachPreview(item, p, controls);
 
     if (focusedAction) item.querySelector('.' + focusedAction)?.focus({ preventScroll: true });
     keep.push(item);

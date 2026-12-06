@@ -237,6 +237,7 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
   }
 
   function invalidate() {
+    layoutMotion.cancel();
     ++request;
     registry = null;
     inventory = null;
@@ -266,6 +267,6 @@ export function renderInstalledExtensions(holder, { isLive, onCount = () => {}, 
   return {
     toolbar, actions, sync: render, reload: load, invalidate,
     activate() { if (inventory?.operations?.running && !loading) void load(); },
-    dispose() { disposed = true; request++; },
+    dispose() { disposed = true; request++; layoutMotion.dispose(); },
   };
 }
