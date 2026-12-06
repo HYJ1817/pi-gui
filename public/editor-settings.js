@@ -50,6 +50,8 @@ export function createEditorAndAccessCard({ setStatus = () => {} } = {}) {
     help: 'Ctrl/Cmd+点击文件链接时使用。',
     control: editorButton,
     extraClass: 'editor-settings-row',
+    flat: true,
+    divider: false,
   });
 
   const accessButton = document.createElement('button');
@@ -64,6 +66,8 @@ export function createEditorAndAccessCard({ setStatus = () => {} } = {}) {
     help: '查看或撤销当前会话已授权的文件与文件夹。',
     control: accessButton,
     extraClass: 'external-access-row',
+    flat: true,
+    divider: false,
   });
 
   const grantList = document.createElement('div');

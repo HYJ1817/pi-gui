@@ -28,7 +28,9 @@ async function main() {
   const dom = new JSDOM('<main><div id="canvas"></div><div id="proposal"></div></main>');
   const win = dom.window;
   const style = win.document.createElement('style');
-  style.textContent = fs.readFileSync(path.join(__dirname, '../public/tokens.css'), 'utf8') + '\n' + fs.readFileSync(path.join(__dirname, '../public/collab.css'), 'utf8');
+  style.textContent = fs.readFileSync(path.join(__dirname, '../public/tokens.css'), 'utf8') + '\n' +
+    fs.readFileSync(path.join(__dirname, '../public/ui/primitives.css'), 'utf8') + '\n' +
+    fs.readFileSync(path.join(__dirname, '../public/collab.css'), 'utf8');
   win.document.head.append(style);
   const host = win.document.querySelector('#canvas');
   const proposalHost = win.document.querySelector('#proposal');
@@ -36,6 +38,21 @@ async function main() {
   const button = name => [...host.querySelectorAll('button')].find(el => el.textContent === name);
   const fire = (el, type, init = {}) => el.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true, ...init }));
   const key = (el, value, init = {}) => el.dispatchEvent(new win.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...init }));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const nextFrame = () => new Promise(resolve => {
+    if (typeof win.requestAnimationFrame === 'function') win.requestAnimationFrame(() => resolve());
+    else setImmediate(resolve);
+  });
+  const choosePicker = async (field, value) => {
+    const trigger = q(`[data-field="${field}"]`);
+    trigger.getBoundingClientRect = () => ({ left: 20, right: 180, top: 20, bottom: 52, width: 160, height: 32 });
+    fire(trigger, 'click', { detail: 1 });
+    const menu = win.document.getElementById(trigger.getAttribute('aria-controls'));
+    const option = [...menu.querySelectorAll('[role="option"]')].find(node => node.dataset.value === value);
+    if (!option) throw new Error(`Missing ${field} option ${value}`);
+    fire(option, 'click');
+    await tick();
+  };
   const calls = [];
   let undo = 0, redo = 0;
   let doc = fixture();
@@ -43,6 +60,8 @@ async function main() {
   const canvas = mountCollabCanvas(host, { document: doc, onOperations: ops => calls.push(ops), onUndo: () => undo++, onRedo: () => redo++ });
   check('three nodes', host.querySelectorAll('.collab-node').length, 3);
   check('two directed edges', host.querySelectorAll('.collab-edge').length, 2);
+  check('canvas uses shared pickers without native selects', host.querySelectorAll('select').length, 0);
+  check('canvas exposes two shared pickers', host.querySelectorAll('.ds-picker').length, 2);
   check('arrow marker present', !!q('marker path'));
   check('canvas keyboard focus', q('svg').getAttribute('tabindex'), '0');
   check('narrow toolbar wraps', win.getComputedStyle(q('.collab-toolbar')).flexWrap, 'wrap');
@@ -86,11 +105,22 @@ async function main() {
   fire(win.document, 'pointercancel');
   check('cancel emits nothing', calls.length, 0);
   fire(q('[data-node-id="n1"]'), 'click');
-  q('[name="edgeTarget"]').value = 'n3';
+  const edgeTrigger = q('[data-field="edgeTarget"]');
+  edgeTrigger.getBoundingClientRect = () => ({ left: 20, right: 180, top: 20, bottom: 52, width: 160, height: 32 });
+  edgeTrigger.focus();
+  key(edgeTrigger, 'ArrowDown');
+  await nextFrame();
+  check('edge picker opens on current target', win.document.activeElement?.dataset.value, 'n2');
+  check('edge picker focuses the selected option', win.document.activeElement?.classList.contains('ds-picker-option'), true);
+  key(win.document.activeElement, 'ArrowDown');
+  check('edge picker arrow skips to next node', win.document.activeElement?.dataset.value, 'n3');
+  key(win.document.activeElement, 'Enter');
+  await tick();
+  check('edge picker commit and focus restore', [edgeTrigger.dataset.value, win.document.activeElement], ['n3', edgeTrigger]);
   fire(q('.collab-connect-form'), 'submit');
   const edge = calls.pop()[0];
   check('edge intent endpoints', { type: edge.type, from: edge.params.from, to: edge.params.to }, { type: 'edge.add', from: 'n1', to: 'n3' });
-  q('[name="edgeTarget"]').value = 'n2';
+  await choosePicker('edgeTarget', 'n2');
   fire(q('.collab-connect-form'), 'submit');
   check('duplicate edge refused', calls.length, 0);
   fire(q('[data-edge-id="e2"]'), 'click');
@@ -126,6 +156,8 @@ async function main() {
   canvas.update({ document: doc, readOnly: true, canUndo: true });
   check('readonly visible', q('.collab-status').textContent.includes('只读'));
   check('readonly edit disabled', button('新增节点').disabled);
+  check('readonly edge picker disabled', q('[data-field="edgeTarget"]').disabled);
+  check('readonly alignment picker disabled', q('[data-field="alignAction"]').disabled);
   fire(q('[data-node-id="n1"]'), 'pointerdown');
   fire(win.document, 'pointermove', { clientX: 50, clientY: 30 });
   fire(win.document, 'pointerup');
@@ -182,6 +214,7 @@ async function main() {
   check('late callback failure cannot affect new document', q('.collab-error').hidden);
   asyncCanvas.update({ document: null });
   check('null document safely disabled', button('新增节点').disabled);
+  check('null document disables pickers', [q('[data-field="edgeTarget"]').disabled, q('[data-field="alignAction"]').disabled], [true, true]);
   asyncCanvas.destroy();
 
   const dense = fixture();

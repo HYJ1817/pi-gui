@@ -271,6 +271,7 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
         safeLog('electron.browser_view_state', { operation: 'attach', state: 'already_attached' });
       }
     }
+    view.setVisible(true);
   }
 
   function detach() {
@@ -286,7 +287,9 @@ function createBrowserController({ origin, getWindow, ipcMain, openExternal = (u
         w.contentView.addChildView(view, 0);
         parked = true;
       }
+      view.setVisible(false);
     } catch {
+      try { view.setVisible(false); } catch {}
       safeLog('electron.browser_view_state', { operation: 'detach', state: 'already_detached' });
     }
   }

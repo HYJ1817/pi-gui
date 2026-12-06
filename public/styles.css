@@ -1165,6 +1165,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .field input:focus,.field select:focus,.field textarea:focus{border-color:var(--focus-ring)}
 .field textarea{resize:vertical;font-family:var(--mono);font-size:12px;line-height:1.6}
 .field select{cursor:pointer;appearance:none}
+.field .project-config-picker{display:flex;width:100%;min-width:0}
 .field .hint{font-size:11px;color:var(--t3);margin-top:5px;line-height:1.55}
 .field-row{display:flex;gap:10px}
 .field-row>.field{flex:1;min-width:0}
@@ -2956,6 +2957,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 /* Settings Detail Canvas */
 .settings-detail,
 .work-surface.settings-detail {
+  --settings-detail-content-max: 880px;
   position: relative;
   display: flex;
   justify-content: center;
@@ -2973,7 +2975,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   flex: 1 1 auto;
   min-height: 0;
   width: 100%;
-  max-width: none;
+  max-width: var(--settings-detail-content-max, 880px);
   max-height: none;
   margin: 0 auto;
   padding: 0 0 40px;
@@ -2983,6 +2985,12 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   box-shadow: none;
   outline: none !important;
   overflow: visible;
+}
+@media (max-width: 900px) {
+  .settings-detail,
+  .work-surface.settings-detail {
+    padding-inline: var(--ui-space-4);
+  }
 }
 .settings-detail-card:focus,
 .settings-detail-card:focus-visible {
@@ -3440,7 +3448,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .shortcut-group {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
 }
 .shortcut-group-label {
   padding: 0 4px 4px;
@@ -3451,13 +3459,13 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 }
 .shortcut-row {
   display: flex;
-  min-height: 52px;
+  min-height: 56px;
   align-items: center;
   justify-content: space-between;
   gap: 24px;
-  padding: 9px 12px 9px 16px;
-  border-radius: var(--radius-md-plus);
-  background: var(--ds-tile);
+  padding: 11px 0;
+  border-radius: 0;
+  background: transparent;
 }
 .shortcut-row.has-error {
   align-items: flex-start;
@@ -3629,17 +3637,17 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 .shortcut-context-rows {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
 }
 .shortcut-context-row {
   display: flex;
-  min-height: 40px;
+  min-height: 56px;
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 7px 12px 7px 16px;
-  border-radius: var(--radius-md-plus);
-  background: var(--ds-tile);
+  padding: 11px 0;
+  border-radius: 0;
+  background: transparent;
   color: var(--ds-text-secondary);
   font-size: var(--text-sm-plus);
 }
@@ -3684,9 +3692,7 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   .shortcut-reset-all {
     align-self: flex-start;
   }
-  .shortcut-row {
-    padding: 10px 12px;
-  }
+  .shortcut-row { padding: 11px 0; }
   .shortcut-context-row {
     flex-wrap: wrap;
     gap: 4px 12px;
@@ -3793,7 +3799,6 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
   text-align: right;
   font-variant-numeric: tabular-nums;
 }
-.settings-detail > .settings-detail-card.browser-settings-card { max-width: var(--settings-detail-content-max, 880px); }
 .browser-settings-card::after { content: ''; display: block; height: var(--ui-space-5); }
 .browser-settings-card .browser-settings-picker { width: min(100%, 14rem); min-width: 0; }
 .browser-settings-card .ds-settings-row-label { overflow-wrap: anywhere; }
@@ -3818,9 +3823,6 @@ button:focus-visible,[role="button"]:focus-visible,textarea:focus-visible,input:
 /* ---------- 信息（About）----------
  * 页面只组合既有设置行与两块更新区块；布局参考 PI-Desktop 的居中
  * hero + 更新卡。颜色/间距全部走 --ds-* 与 --radius-*，深色浅色自动成立。 */
-.settings-detail > .settings-detail-card.about-settings-card {
-  max-width: 760px;
-}
 /* 卡片被 flex 压缩、内容 overflow:visible 时，卡片自身的 padding-bottom 不计入
  * 滚动范围；滚到底时最后一张卡会贴着窗口底。用真正占据内容高度的伪元素补出
  * 呼吸空间（实际约 52px：24px + 原本被最后子元素吞掉的下边距）。 */
@@ -4371,7 +4373,7 @@ body.rp-resizing{cursor:col-resize;user-select:none}
 .fallback-model{min-width:0;display:grid;gap:3px;overflow-wrap:anywhere}
 .fallback-model small{color:var(--t2);font-size:11px}
 .fallback-add{display:flex;gap:8px;align-items:center;margin-top:10px}
-.fallback-add select{flex:1;min-width:0}
+.fallback-add .fallback-model-picker{flex:1;min-width:0}
 .fallback-status{font-size:12px;color:var(--t2);padding:6px 12px;max-width:100%;overflow-wrap:anywhere}
 .fallback-status summary{cursor:pointer}
 .fallback-status div{padding:5px 0}

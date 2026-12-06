@@ -15,15 +15,22 @@
 }
 .collab-prod-toolbar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 .collab-prod-field { display: flex; align-items: center; gap: 4px; color: var(--ui-text-secondary, #c3c2b7); font-size: 12px; }
-.collab-productivity select {
+.collab-prod-field .collab-prod-picker { display: inline-flex; max-width: 100%; }
+.collab-prod-field .collab-prod-picker .ds-picker-trigger {
+  height: 32px;
   min-height: 32px;
-  padding: 4px 6px;
+  padding: 0 8px;
   font: inherit;
   font-size: 12px;
   color: var(--ui-text-primary, #f0efec);
   background: var(--ui-input-surface, #20201f);
   border: 1px solid var(--ui-border-strong, #777);
   border-radius: 6px;
+}
+.collab-prod-field .collab-prod-picker .ds-picker-trigger:hover:not(:disabled) { background: var(--ui-hover, #333); }
+.collab-prod-field .collab-prod-picker .ds-picker-trigger:focus-visible {
+  outline: 2px solid var(--ui-focus, #86b6ef);
+  outline-offset: 1px;
 }
 .collab-productivity button {
   font: inherit;

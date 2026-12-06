@@ -19,6 +19,8 @@ const { createRuntimeBrowserTabs } = require('../electron/browser-runtime-tabs.c
       let open = false;
       let destroyed = false;
       let agentControlled = false;
+      let occluded = true;
+      let bounds = null;
       const lifecycle = new Set();
       const controller = {
         options,
@@ -29,7 +31,8 @@ const { createRuntimeBrowserTabs } = require('../electron/browser-runtime-tabs.c
         destroyed: () => destroyed,
         setAgentControlled: value => { agentControlled = value; },
         agentControlled: () => agentControlled,
-        setOccluded() {}, setBounds() {}, syncBounds() {},
+        setOccluded(value) { occluded = value; if (value) bounds = null; }, setBounds(value) { bounds = { ...value }; }, syncBounds() {},
+        visibleState: () => ({ occluded, bounds }),
         subscribeLifecycle: handler => { lifecycle.add(handler); return () => lifecycle.delete(handler); },
         emit: type => { for (const handler of lifecycle) handler({ type }); },
       };
@@ -80,6 +83,18 @@ const { createRuntimeBrowserTabs } = require('../electron/browser-runtime-tabs.c
   assert.equal((await tabs.execute({ action: 'snapshot', args: { tabId: first.tabId } })).ok, true);
   assert.equal(tabs.snapshot().tabs[0].control, 'agent');
   assert.equal(controllers[0].agentControlled(), true);
+  const rect = { x: 20, y: 30, width: 640, height: 480 };
+  assert.equal(tabs.setOccluded(false, 1).ok, true);
+  assert.equal(tabs.setBounds(rect, 2).ok, true);
+  assert.deepEqual(controllers[0].visibleState(), { occluded: false, bounds: rect });
+  assert.equal(tabs.setOccluded(true, 3).ok, true);
+  assert.deepEqual(controllers[0].visibleState(), { occluded: true, bounds: null });
+  assert.equal(tabs.setBounds(rect, 2).code, 'stale_presentation');
+  assert.deepEqual(controllers[0].visibleState(), { occluded: true, bounds: null }, 'late bounds cannot re-show a hidden native view');
+  assert.equal(tabs.setOccluded(false, 4).ok, true);
+  assert.deepEqual(controllers[0].visibleState(), { occluded: false, bounds: null }, 'reveal waits for fresh geometry');
+  assert.equal(tabs.setBounds(rect, 5).ok, true);
+  assert.deepEqual(controllers[0].visibleState(), { occluded: false, bounds: rect }, 'fresh geometry restores the same tab');
   const pending = [];
   agents[0].execute = request => new Promise(resolve => pending.push({ request, resolve }));
   tabs.select(second.tabId);
@@ -154,5 +169,5 @@ const { createRuntimeBrowserTabs } = require('../electron/browser-runtime-tabs.c
   controllers[1].emit('destroyed');
   await tabs.dispose();
   assert.equal(leases.size, 0);
-  console.log('Runtime browser tab lifecycle: 59/59');
+  console.log('Runtime browser tab lifecycle: 67/67');
 })().catch(error => { console.error(error); process.exitCode = 1; });

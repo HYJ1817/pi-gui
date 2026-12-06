@@ -18,7 +18,7 @@ async function until(action, name) {
 }
 
 const PAGE = `<!doctype html><html><head><meta charset="utf-8">
-<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/collab.css"><link rel="stylesheet" href="/collab-productivity.css">
+<link rel="stylesheet" href="/tokens.css"><link rel="stylesheet" href="/ui/primitives.css"><link rel="stylesheet" href="/collab.css"><link rel="stylesheet" href="/collab-productivity.css">
 <style>body{margin:12px;background:#151515}main{max-width:1100px}</style></head>
 <body><main><h1 style="color:#f0efec;font-size:15px">Z4-4B 协同面板生产力工具 · 真实 Chromium 装配页</h1>
 <div id="canvas"></div><div id="bar"></div></main>
@@ -83,7 +83,18 @@ const bar = mountCollabProductivity(document.querySelector('#bar'), { document: 
     document.body.append(anchor); anchor.click(); anchor.remove();
   } });
 function sync() { canvas.update({ document: doc, canUndo: history.length > 0 }); bar.update({ document: doc }); }
-sync(); window.__z44bReady = true;
+sync();
+window.__z44bChoose = async (field, value) => {
+  const trigger = document.querySelector(\`[data-field="\${field}"]\`);
+  trigger.click();
+  const menu = document.getElementById(trigger.getAttribute('aria-controls'));
+  const option = [...menu.querySelectorAll('[role="option"]')].find(item => item.dataset.value === value);
+  if (!option) throw new Error('missing picker option');
+  option.click();
+  await Promise.resolve();
+  if (trigger.dataset.value !== value) throw new Error('picker value did not settle');
+};
+window.__z44bReady = true;
 window.__z44bState = () => ({ revision: doc.revision, submissions: submissions.length,
   nodes: doc.graph.nodes.map(node => ({ id: node.id, x: node.x, y: node.y })) });
 </script></body></html>`;
@@ -172,14 +183,14 @@ async function main() {
   const undone = await read('window.__z44bState()');
   check('布局后现有撤销恢复原坐标', undone.nodes.find(n => n.id === 'n1').x === 8100 && undone.nodes.find(n => n.id === 'n3').x === -9100);
 
-  await read("document.querySelector('[name=exportTheme]').value='dark'");
+  await read("window.__z44bChoose('exportTheme','dark')");
   await click('导出 SVG');
   await until(() => read('window.__z44bExports.length===1'), '深色 SVG 导出');
   const dark = await read('(async()=>await fetch(window.__z44bDownloads[0]).then(r=>r.text()))()');
   check('深色 SVG 含背景与中文长文本', dark.includes('fill="#151515"') && dark.includes('开始') && dark.includes('流程图'));
   fs.writeFileSync(path.join(out, 'z44b-export-dark.svg'), dark); artifacts.push('z44b-export-dark.svg');
 
-  await read("document.querySelector('[name=exportTheme]').value='light'");
+  await read("window.__z44bChoose('exportTheme','light')");
   await click('导出 SVG');
   await until(() => read('window.__z44bExports.length===2'), '浅色 SVG 导出');
   const light = await read('(async()=>await fetch(window.__z44bDownloads.at(-1)).then(r=>r.text()))()');

@@ -1,6 +1,7 @@
 import { createIcon } from './ui/icons.js';
 import { toast } from './ui/toast.js';
 import { createSelectionMotion } from './ui/selection-motion.js';
+import { createPicker } from './ui/picker.js';
 
 export function browserProfileName(profile) {
   if (profile.id === 'default') return '默认';
@@ -36,11 +37,21 @@ export function createBrowserTabsToolbar(bridge, viewport) {
   row.append(list, add);
   viewport.setAttribute('role', 'tabpanel');
 
-  const profile = document.createElement('select');
-  profile.className = 'ds-select runtime-browser-profile';
-  profile.setAttribute('aria-label', '浏览器 Profile');
+  const profilePicker = createPicker({
+    label: '浏览器 Profile',
+    fallbackLabel: 'Profile 不可用',
+    disabled: true,
+    tabBehavior: 'advance',
+    className: 'runtime-browser-profile',
+    triggerClassName: 'runtime-browser-profile-trigger',
+    onSelect: async (profileId) => {
+      const current = tabs.find(tab => tab.id === activeId);
+      await create(profileId, current?.url);
+      return false;
+    },
+  });
+  const profile = profilePicker.element;
   profile.title = '选择 Profile 会用它打开新标签页';
-  profile.disabled = true;
   const items = new Map();
   let tabs = [], activeId = null, profileData = null, creating = false, disposed = false;
   const selectionMotion = createSelectionMotion(list, {
@@ -51,8 +62,10 @@ export function createBrowserTabsToolbar(bridge, viewport) {
   function paintProfile() {
     const current = tabs.find(tab => tab.id === activeId);
     const id = current?.profileId ?? profileData?.defaultProfileId;
-    profile.disabled = creating || profileData?.available !== true;
-    profile.value = id || '';
+    profilePicker.setOptions(
+      (profileData?.profiles || []).map(item => ({ value: item.id, label: browserProfileName(item) })),
+      { value: id || '', disabled: creating || profileData?.available !== true },
+    );
     add.disabled = creating;
   }
 
@@ -173,18 +186,13 @@ export function createBrowserTabsToolbar(bridge, viewport) {
     if (await select(ids[next])) items.get(ids[next])?.button.focus();
   };
   add.onclick = () => { void create(tabs.find(tab => tab.id === activeId)?.profileId); };
-  profile.onchange = () => {
-    const current = tabs.find(tab => tab.id === activeId);
-    void create(profile.value, current?.url);
-  };
 
   return {
     row, profile, update, activeId: () => activeId,
     setProfiles(data) {
       profileData = data;
-      profile.replaceChildren(...(data?.profiles || []).map(item => new Option(browserProfileName(item), item.id)));
       paintProfile();
     },
-    dispose() { disposed = true; selectionMotion.dispose(); },
+    dispose() { disposed = true; selectionMotion.dispose(); profilePicker.destroy(); },
   };
 }

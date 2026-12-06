@@ -67,6 +67,8 @@ export function createFontPicker({
   let listFrame = 0;
   let destroyed = false;
   let optionsCache = null;
+  let composing = false;
+  let pendingLiveRefresh = false;
 
   // Building the option list sorts every installed family. Scroll frames must
   // not repeat that work; only a new list or a new selection invalidates it.
@@ -121,7 +123,7 @@ export function createFontPicker({
     const listId = `${menuEl.id}-list`;
     listEl.id = listId;
     inputEl.setAttribute('aria-controls', listId);
-    const onInput = () => {
+    const applyInput = () => {
       query = inputEl.value;
       // A filtered list is a new result set: Enter must take its first match,
       // not whatever index the previous, larger list happened to highlight.
@@ -129,7 +131,20 @@ export function createFontPicker({
       refreshOptions({ resetScroll: true });
       if (menu.isOpen()) menu.reposition();
     };
-    inputEl.addEventListener('input', onInput);
+    inputEl.addEventListener('input', (event) => {
+      if (composing || event.isComposing) return;
+      applyInput();
+    });
+    inputEl.addEventListener('compositionstart', () => { composing = true; });
+    inputEl.addEventListener('compositionend', () => {
+      composing = false;
+      if (inputEl) applyInput();
+      if (pendingLiveRefresh) {
+        pendingLiveRefresh = false;
+        paintStatus();
+        menu.reposition();
+      }
+    });
     inputEl.addEventListener('keydown', onKeyDown);
     listEl.addEventListener('scroll', onScroll);
     listEl.addEventListener('keydown', onKeyDown);
@@ -142,6 +157,18 @@ export function createFontPicker({
     const text = statusText(fontStatus, installedFontCount);
     noteEl.textContent = text;
     noteEl.hidden = !text;
+  }
+
+  function refreshOpenMenu() {
+    if (!menu.isOpen()) return;
+    if (composing) {
+      pendingLiveRefresh = true;
+      return;
+    }
+    pendingLiveRefresh = false;
+    paintStatus();
+    refreshOptions();
+    menu.reposition();
   }
 
   function filteredOptions() {
@@ -278,12 +305,25 @@ export function createFontPicker({
     scrollHighlightIntoView();
   }
 
+  function moveToBoundary(boundary) {
+    const filtered = filteredOptions();
+    if (!filtered.length) return;
+    highlight = boundary === 'start' ? 0 : filtered.length - 1;
+    paintActive();
+    scrollHighlightIntoView();
+  }
+
   function onKeyDown(event) {
     // Never commit or move the highlight while an IME is composing a name.
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       moveHighlight(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      moveToBoundary(event.key === 'Home' ? 'start' : 'end');
       return;
     }
     if (event.key === 'Enter') {
@@ -312,6 +352,7 @@ export function createFontPicker({
     role: 'dialog',
     align: 'end',
     initialFocus: 'input',
+    tabBehavior: 'advance',
     build: ensureMenu
   });
 
@@ -341,22 +382,14 @@ export function createFontPicker({
     installedFontCount = families.length;
     systemFonts = compatible;
     paintTrigger();
-    if (menu.isOpen()) {
-      paintStatus();
-      refreshOptions();
-      menu.reposition();
-    }
+    refreshOpenMenu();
   }).catch(() => {
     if (destroyed) return;
     fontStatus = 'failed';
     installedFontCount = 0;
     systemFonts = [];
     paintTrigger();
-    if (menu.isOpen()) {
-      paintStatus();
-      refreshOptions();
-      menu.reposition();
-    }
+    refreshOpenMenu();
   });
 
   paintTrigger();

@@ -1,0 +1,15 @@
+
+> pi-gui@0.36.0 test:collab:productivity-electron
+> node tests/collab-productivity-electron.cjs
+
+
+npm.cmd : Error: environment-blocked: Electron 夹具未启动（退出码 2147483651）；详见 C:\Users\21022\.codex\worktrees\legacy-ui-brows
+er-cleanup\pi-GUI\docs\assets\z4-4b\results.json
+所在位置 行:3 字符: 1
++ npm.cmd run test:collab:productivity-electron *> $log
++ ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (Error: environm...4b\results.json:String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+
+    at main (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\collab-productivity-electron.cjs:47
+:11)

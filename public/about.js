@@ -136,6 +136,8 @@ function restartRow() {
     control: restart,
     extraClass: 'about-restart-row',
     id: 'aboutRestartRow',
+    flat: true,
+    divider: false,
   });
 }
 
@@ -222,6 +224,8 @@ export function openAboutSettings({
           ]),
           extraClass: 'about-support-row',
           id: 'aboutLogsRow',
+          flat: true,
+          divider: false,
         }),
         createSettingsRow({
           label: '问题反馈',
@@ -235,6 +239,8 @@ export function openAboutSettings({
           ]),
           extraClass: 'about-support-row',
           id: 'aboutFeedbackRow',
+          flat: true,
+          divider: false,
         }),
       ],
     }));

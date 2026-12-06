@@ -1,0 +1,23 @@
+  ok  detection reports only editors whose executable actually exists
+  ok  App Paths detection reads localized registry output and ignores missing executables
+  ok  each editor gets its own argument shape; positions are never concatenated into a shell
+  ok  the default preference is the system default program
+  ok  the real installer detection path consumes App Paths when the standard roots are empty
+  ok  untrusted renderers cannot read, save or open
+  ok  the chosen editor and custom path survive a restart
+  ok  saving an unavailable editor is refused
+  ok  a custom executable is chosen through the native picker and saved
+  ok  editors-save cannot register an executable path; only the native picker can
+  ok  a configured editor opens the authorized absolute path with --goto line:column
+  ok  paths with spaces, Chinese, ampersands and quotes stay one argument
+  ok  Notepad++ receives -n/-c flags, not a --goto string
+  ok  a custom editor receives the file path only and no guessed position flags
+  ok  the system default editor still requires backend authorization before shell.openPath
+  ok  an external file open carries the grant token and never a workspace path
+  ok  a denied external grant returns the backend code and spawns nothing
+  ok  without a file id the main process first asks the backend for one using the message root
+  ok  invalid paths and conversations cannot reach the launcher; bad positions clamp to none
+  ok  a file replaced between authorization and launch is refused with no spawn
+  ok  a grant revoked between authorization and launch is refused with no spawn
+  ok  an uninstalled editor falls back to the system program instead of failing silently
+editor-settings: 22 checks passed

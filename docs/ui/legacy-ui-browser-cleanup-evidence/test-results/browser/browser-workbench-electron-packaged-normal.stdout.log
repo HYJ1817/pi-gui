@@ -1,0 +1,87 @@
+
+PASS app-owned empty page hides the native blank view
+PASS rejected navigation preserves empty guidance and native occlusion
+PASS single Browser has valid native viewport
+PASS Browser and Changes simultaneously visible
+PASS single to split preserves native page and form
+PASS Diff expansion renders actual Git patch without replacing Browser
+PASS Agent Control starts disabled with a real isolated bridge session
+PASS Agent Control fills local native page in split
+PASS explicit disable rejects further Agent page actions
+PASS actual native-page pointer remains interactive in split
+PASS 1536px native view matches visible viewport
+PASS 1536px no horizontal document overflow
+PASS 1200px native view matches visible viewport
+PASS 1200px no horizontal document overflow
+PASS 900px native view matches visible viewport
+PASS 900px no horizontal document overflow
+PASS 720px native view matches visible viewport
+PASS 720px no horizontal document overflow
+PASS Changes fallback really detaches native Browser
+PASS Browser tab restores same native page
+PASS native Browser detaches during actual pointer drag
+PASS pointer drag updates Browser bounds
+PASS repeated actual drags keep one correctly bounded native view
+PASS keyboard resizing updates native bounds and persists shared ratio
+PASS modal excludes native Browser
+PASS 125 percent app zoom converts CSS to native DIP
+PASS short window degrades to tabs
+PASS back forward and reload retain same native page
+PASS preview session is not GUI default session
+PASS twenty layout switches retain exactly one native view
+PASS Specs opens while the inactive Browser keeps its native page
+PASS native reopen cycle 1 has one view
+PASS native reopen cycle 2 has one view
+PASS native reopen cycle 3 has one view
+PASS native reopen cycle 4 has one view
+PASS native reopen cycle 5 has one view
+PASS native reopen cycle 6 has one view
+PASS native reopen cycle 7 has one view
+PASS native reopen cycle 8 has one view
+PASS native reopen cycle 9 has one view
+PASS native reopen cycle 10 has one view
+PASS native reopen cycle 11 has one view
+PASS native reopen cycle 12 has one view
+PASS native reopen cycle 13 has one view
+PASS native reopen cycle 14 has one view
+PASS native reopen cycle 15 has one view
+PASS native reopen cycle 16 has one view
+PASS native reopen cycle 17 has one view
+PASS native reopen cycle 18 has one view
+PASS native reopen cycle 19 has one view
+PASS native reopen cycle 20 has one view
+PASS twenty real reopen and close cycles leave no native view
+PASS twenty native close cycles leave no hidden browser webContents
+PASS focused A displays its real temporary Worktree page
+PASS focused A has only its own native view
+PASS focused A Changes is scoped
+PASS focused B displays its real temporary Worktree page
+PASS focused B has only its own native view
+PASS focused B Changes is scoped
+PASS focused A displays its real temporary Worktree page
+PASS focused A has only its own native view
+PASS focused A Changes is scoped
+PASS runtime A and B have distinct nondefault sessions
+PASS background Runtime remains attached for background Agent work
+PASS attached parked Runtime view is natively invisible
+PASS rapid A/B focus switching leaves exactly one visible owning view
+PASS rapid A/B switching retains each Runtime WebContents identity
+PASS fixture composes production Terminal over scope B with an injected PTY
+PASS Terminal starts with real session identity, cursor and exact PTY write
+PASS two Terminal sessions coexist with independent identity and PTY output
+PASS session close destroys its native page
+PASS disposed session has no live hidden webContents
+PASS closing workbench leaves no displayed native views
+PASS closing workbench keeps the same Browser identity attached and invisible
+PASS background Agent snapshot and fill work while parked native view is invisible
+PASS native input to a detached Runtime view cannot revoke Agent control
+PASS restore presents the renderer B owner after the real A to B transition
+PASS reopening panel reveals the same Browser identity and retained form
+PASS Browser hide and reopen preserve Terminal session ID and creation identity
+PASS Browser hide and reopen preserve both coexisting Terminal sessions and PTYs
+PASS Browser visibility changes neither replay nor erase Terminal output
+PASS revealed native input reaches the page as trusted and takes control
+PASS Terminal input after Browser reopen reaches the exact original PTY
+PASS second panel hide keeps the same attached invisible Browser identity
+PASS second Browser hide leaves the same workspace PTY alive
+Browser workbench Electron: 85/85; C:\Users\21022\AppData\Local\Temp\pi-legacy-ui-final-gate-20261206\browser-workbench-electron-evidence-packaged-normal

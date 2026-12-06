@@ -100,9 +100,10 @@
 .collab-edit-form,
 .collab-connect-form,
 .collab-align-form { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 8px 0; }
-.collab-canvas label { display: flex; flex: 1 1 150px; flex-direction: column; gap: 5px; min-width: 0; color: var(--ui-text-secondary, #c3c2b7); }
-.collab-canvas input,
-.collab-canvas select {
+.collab-canvas label,
+.collab-canvas .collab-field { display: flex; flex: 1 1 150px; flex-direction: column; gap: 5px; min-width: 0; color: var(--ui-text-secondary, #c3c2b7); }
+.collab-field-label { line-height: 1.35; }
+.collab-canvas input {
   min-width: 0;
   max-width: 100%;
   width: 100%;
@@ -114,8 +115,24 @@
   border: 1px solid var(--ui-border-control, #7b7971);
   border-radius: 6px;
 }
-.collab-canvas input:disabled,
-.collab-canvas select:disabled { opacity: .6; }
+.collab-canvas input:disabled { opacity: .6; }
+.collab-canvas .collab-field-picker { display: flex; width: 100%; max-width: 100%; }
+.collab-canvas .collab-field-picker .ds-picker-trigger {
+  height: 32px;
+  min-height: 32px;
+  padding: 0 8px;
+  font-size: 13px;
+  color: var(--ui-text-primary, #f0efec);
+  background: var(--ui-input-surface, #20201f);
+  border: 1px solid var(--ui-border-control, #7b7971);
+  border-radius: 6px;
+}
+.collab-canvas .collab-field-picker .ds-picker-trigger:hover:not(:disabled) { background: var(--ui-hover, #333); }
+.collab-canvas .collab-field-picker .ds-picker-trigger:disabled { opacity: .6; }
+.collab-canvas .collab-field-picker .ds-picker-trigger:focus-visible {
+  outline: 2px solid var(--ui-focus, #86b6ef);
+  outline-offset: 1px;
+}
 .collab-confirm { margin: 12px 0; padding: 10px; border: 1px solid var(--ui-danger, #f87171); border-radius: 6px; }
 .collab-confirm p { margin-top: 0; }
 .collab-confirm button { margin: 3px; }
@@ -129,7 +146,7 @@
 @media (max-width: 540px) {
   .collab-canvas, .collab-proposal { padding: 8px; }
   .collab-toolbar button { flex: 1 1 auto; }
-  .collab-edit-form label, .collab-connect-form label { flex-basis: 100%; }
+  .collab-edit-form label, .collab-connect-form label, .collab-align-form .collab-field { flex-basis: 100%; }
   .collab-stage { height: 260px; }
 }
 @media (forced-colors: active) {

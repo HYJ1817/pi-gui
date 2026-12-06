@@ -1,6 +1,6 @@
 # 全局连续性动画 P2：实施与验收
 
-状态：C4–C7 以及最终 R1–R3 修复已完成定向、真实 Chromium 与正式 Electron 验证，当前提交独立验收。最终交付分支的 canonical CI 仍需绑定到本段末尾记录的 PR head；历史 Browser 原生缺陷与严格 IME environmental gate 继续单独保留。不自动合并，不发布。
+状态：C4–C7 以及最终 R1–R3 修复已完成定向、真实 Chromium 与正式 Electron 验证，当前提交独立验收。最终交付分支的 canonical CI 仍需绑定到本段末尾记录的 PR head；历史 Browser 原生缺陷已由后续 `fix/legacy-ui-browser-cleanup` 专项闭环，严格 IME environmental gate 仍单独保留。不自动合并，不发布。
 
 ## 身份与范围
 
@@ -45,7 +45,7 @@ Thinking/P1/静态视觉与原生边界保护：相对 `38a2c5af`，Thinking 与
 
 官方 `npm run fixtures`、`npm run build:app -- --rebuild` 成功；同产品提交 `test:app` **27/27**、`test:exe` **57/57**。正式包 public 副本 740 files / 44,710,485 bytes，377 个 tracked public 与生成 vendor mismatch 均为 0，main/preload 哈希与源码一致。可执行文件仍为 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`。
 
-独立复审首轮发现会话复用后 legacy `createdAt:null` 行真实重排会使焦点落回 BODY；已用主线/基线探针确认，补 primary 与 menu 两类红例后修复，复审最终为 **Blocker 0 / Important 0 / Nit 0**。历史 Browser 原生遮挡与严格 IME trusted-end 结果不属于 R1–R3：前者在 main 基线同样存在，本轮未动 native bounds/attach；后者是 CDP 环境限制，未为满足断言修改产品。
+独立复审首轮发现会话复用后 legacy `createdAt:null` 行真实重排会使焦点落回 BODY；已用主线/基线探针确认，补 primary 与 menu 两类红例后修复，复审最终为 **Blocker 0 / Important 0 / Nit 0**。历史 Browser 原生遮挡与严格 IME trusted-end 结果不属于 R1–R3：前者在 main 基线同样存在，后已由 [legacy UI/Browser cleanup 验收](legacy-ui-browser-cleanup-acceptance.md#六browser-修复前后的真实点击命中证据)关闭；后者仍是 CDP 环境限制，未为满足断言修改产品。
 
 最终完整 canonical 测试按任务要求仍交由当前 PR CI；在准确 head/run 成功前本报告不预称通过。合并建议：等待该 head 的完整 CI 与用户独立验收；Agent 不合并 main、不发布、不打 tag。
 
@@ -253,7 +253,7 @@ git diff --check
 
 ## 明确未通过、未验证与合并建议
 
-1. **Pre-existing：隐藏 Browser 原生遮挡/命中。** Terminal active、Browser DOM hidden 且 rect 为 0 时，可信 OS 点击最后原生视口仍使隐藏 fixture2 的 hits `[3,0,0,0]→[3,1,0,0]`。GDI 与独立 DXGI 都显示 Browser 覆盖 Terminal；精确 f0220686 baseline 复现同一失败。三个 round trip 的相同 xterm/PTY、四个 Browser document、后台 counter 和变量 731→732 均保持，显式 close/listEmpty 及清理也通过，仍不能称“完整原生视觉通过”。本轮不修改冻结的 native bounds、挂载或生命周期；需后续独立任务处理，不能归咎于截图工具。
+1. **历史缺陷已关闭：隐藏 Browser 原生遮挡/命中。** P2 当时记录 Terminal active、Browser DOM hidden 且 rect 为 0 时，可信 OS 点击最后原生视口使隐藏 fixture2 的 hits `[3,0,0,0]→[3,1,0,0]`；GDI 与独立 DXGI 都显示 Browser 覆盖 Terminal，精确 f0220686 baseline 复现同一失败。后续专项在 detach 生命周期显式隐藏原生物理视图，并为 bounds/occluded IPC 增加单调 revision。最终正式 packaged original entry 的隐藏点击增量为 `[0,0,0,0]`，28/28 检查通过；同一 xterm/PTY、四个 Browser document、URL、表单、滚动、history、后台 counter 和变量连续性均保持。完整证据见 [legacy UI/Browser cleanup 验收](legacy-ui-browser-cleanup-acceptance.md#六browser-修复前后的真实点击命中证据)。
 2. **严格 trusted-end gate 失败 / Windows IME 未验证。** 两种 Chromium 的 CDP `imeSetComposition`→`insertText` 产生 trusted compositionupdate/beforeinput/input，`compositionend` 存在但 isTrusted=false。刷新时不查半成品、提交恰好 1 查询、显式 refresh 再 1 次、同一 input/text/caret/focus/results 均通过；严格 gate 仍失败、核心 exit 1。独立可选工具也复现该行为，最终报告 `%TEMP%/pi-global-motion-ime-TvMpPE/ime-report.json`，exit 0 只代表其行为断言通过；没有把该退出码当作严格 trusted-end 通过。负面 debounce 证据观察两个原 debounce 周期，正面就绪仍等待真实请求和结果，不使用 sleep 掩盖时序。协议声称的 commit 方法实际返回 wasn't found；不能伪造 DOM 事件或降低断言。Microsoft Pinyin 已安装，但真实 OS 候选窗验证在任何按键前被 Computer Use 的 “could not verify whether the current browser URL is allowed” 阻止，未绕路输入，native capture 为 0 events。它是实测缺项，不代表产品 IME 已失败或已通过。
 3. **待验证：最终分支 canonical CI 与用户独立验收。** 本地完整 npm test 按任务要求未运行；最终分支的完整证明要绑定准确 head/run，未得成功前不能继承基线成功。人工自然速度观感、真实 Windows IME 候选窗，以及所有技能/扩展长列表和拖拽组合的逐项原生巡检尚未全部覆盖；离线专项通过不能替代这些实测。
 

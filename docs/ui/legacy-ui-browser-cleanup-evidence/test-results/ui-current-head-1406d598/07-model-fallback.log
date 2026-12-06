@@ -1,0 +1,79 @@
+  ok P28 pure module exposes fallback contracts
+  ok default disabled
+  ok identity/order/slash preserved without credentials
+  ok duplicate and primary excluded
+  ok enabled empty chain downgraded
+  ok classification 429 {"error":{"code":"rate_limit_exceeded"}}
+  ok classification 429 {"error":{"code":"insufficient_quota"}}
+  ok classification 402: {"message":"Insufficient Balance"}
+  ok classification 503 service unavailable
+  ok classification 500 status code (no body)
+  ok classification Connection error.
+  ok classification Request timed out.
+  ok classification 404 {"error":{"code":"model_not_found"}}
+  ok classification 401 {"error":{"code":"insufficient_quota"}}
+  ok classification 403 forbidden
+  ok classification 400 {"error":{"code":"context_length_exceeded"}}
+  ok classification 400 invalid parameters
+  ok classification 400 image unsupported
+  ok classification 404 page missing
+  ok classification a tool failed with 429
+  ok classification network somehow maybe bad
+  ok aborted forbidden
+  ok non-generation source cannot retry
+  ok history strips raw error body
+  ok image false skipped unknown allowed and no cross-provider capability
+  ok text false filtered but tools false not hard constraint
+  ok missing models skipped
+  ok runtime records each candidate once no loop
+  ok capability transition allowlists reason and discards previous error and private payload
+  ok generation owner module available
+  ok only settled current owned generation yields safe failure
+  ok visible text / thinking / tool activity blocks replay
+  ok native retry success replaces earlier failure
+  ok queued/handled never own fallback generation
+  ok all unsafe generation error channels removed
+  ok tree history strips nested Provider errors without touching user content
+  ok deep Pi tree safely normalizes without recursive stack overflow
+  ok steer cancels generation ownership
+  ok follow_up cancels generation ownership
+  ok abort cancels generation ownership
+  ok new_session cancels generation ownership
+  ok fork cancels generation ownership
+  ok set_model cancels generation ownership
+  ok bridge reset cancels ownership
+  ok backend owner token refuses late automatic commands after manual override
+  ok revoking fallback on Stop preserves terminal attribution but denies replay
+  ok revoking a completed turn invalidates both replay command types
+  ok new unowned agent invalidates backend replay token
+  ok unowned error never acquires fallback ownership
+  ok project v1 reads disabled fallback without rewriting disk
+  ok one immediate flight per local submission, never for fallback retries, blocked sends or reduced motion
+  ok fallback coordinator wired into submit
+  ok A -> B confirmed success preserves B and cleans once
+  ok A -> B fails -> C succeeds ordered and finite
+  ok exhausted stops preserves original input no duplicate replay
+  ok auth_error stops without switching
+  ok context_overflow stops without switching
+  ok request_incompatible stops without switching
+  ok unknown stops without switching
+  ok user_cancelled stops without switching
+  ok visible output forbids replay
+  ok history replay cannot trigger fallback
+  ok stop cancels while Pi not streaming
+  ok manual choice overrides in-flight fallback and stale set reply
+  ok workspace switch invalidates pending fallback
+  ok session request immediately invalidates fallback
+  ok restart immediately invalidates fallback
+  ok changed session readback cannot replay
+  ok steer and slash command retain normal send semantics
+  ok disabled config retains legacy immediate cleanup
+  ok project settings exposes ordered fallback editor
+  ok settings option retains identity across live catalog reorder
+  ok attachments survive retries and original images clean only after actual success
+  ok fallback confirmation timeout stops and preserves draft
+  ok Pi confirmed imageInput mismatch records real B -> C reason without sending B
+  ok Pi confirmed textInput mismatch records real B -> C reason without sending B
+  ok fallback status participates in composer height and uses readable results
+
+Model fallback: 77/77 通过

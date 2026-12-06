@@ -4003,26 +4003,46 @@ staticCheck();
     };
     projectConfigCalls.length = 0;
 
+    const pickerTrigger = (card, label) =>
+      card.querySelector(`button[aria-haspopup="listbox"][aria-label^="${label}，"]`);
+    function openPicker(trigger) {
+      if (!trigger) return [];
+      // jsdom has no layout; the anchored menu needs an in-viewport trigger.
+      trigger.getBoundingClientRect = () => ({
+        left: 30, right: 250, top: 30, bottom: 64, width: 220, height: 34,
+      });
+      trigger.click();
+      const id = trigger.getAttribute('aria-controls');
+      const menu = id && window.document.getElementById(id);
+      return menu?.matches('[role="listbox"]') ? [...menu.querySelectorAll('[role="option"]')] : [];
+    }
+    const selectedOption = (options) => options.find((option) => option.getAttribute('aria-selected') === 'true');
+
     await window.openProjectSettings();
     const card = $('modalCard');
-    const sels = [...card.querySelectorAll('select')].filter(s => !s.closest('.fallback-settings'));
+    const modelTrigger = pickerTrigger(card, '默认模型');
+    const thinkingTrigger = pickerTrigger(card, '思考强度');
+    const fallbackTrigger = pickerTrigger(card, '选择备用模型');
     const tas = [...card.querySelectorAll('textarea')];
 
-    check('设置弹层：打开后有模型 / 思考两个下拉与指令 / 忽略两个文本域', () =>
-      (sels.length === 2 && card.querySelectorAll('.fallback-settings select').length === 1 && tas.length === 2) || `select=${sels.length} textarea=${tas.length}`);
-    check('设置弹层：模型下拉按供应商分组（optgroup）', () => {
-      const groups = [...sels[0].querySelectorAll('optgroup')].map((g) => g.label);
-      return (groups.includes('deepseek') && groups.includes('anthropic')) || groups.join(',');
+    check('设置弹层：有模型 / 思考 / 备用三个 Picker 与两个文本域，没有原生下拉', () =>
+      Boolean(modelTrigger && thinkingTrigger && fallbackTrigger && !card.querySelector('select') && tas.length === 2));
+    const modelOptions = openPicker(modelTrigger);
+    check('设置弹层：模型选项显示对应供应商', () => {
+      const labels = modelOptions.map((option) => option.textContent.trim());
+      return (labels.includes('deepseek · DeepSeek Chat') && labels.includes('anthropic · Claude Sonnet 4.5')) || labels.join(',');
     });
-    check('设置弹层：已保存的模型被选中（不是默认落到第一项）', () => {
-      const cur = sels[0].options[sels[0].selectedIndex];
-      return /Claude Sonnet 4\.5/.test(cur.textContent) || cur.textContent;
-    });
+    check('设置弹层：已保存的模型被选中（不是默认落到第一项）', () =>
+      /Claude Sonnet 4\.5/.test(selectedOption(modelOptions)?.textContent || ''));
+    modelTrigger?.click();
+
+    const thinkingOptions = openPicker(thinkingTrigger);
     check('设置弹层：思考档位用 pi 的完整列表（不是当前模型支持的那几个）', () => {
-      const vals = [...sels[1].options].map((o) => o.value);
+      const vals = thinkingOptions.map((option) => option.dataset.value);
       return (vals.includes('xhigh') && vals.includes('max') && vals.includes('')) || vals.join(',');
     });
-    check('设置弹层：已保存的思考档位被选中', () => sels[1].value === 'high' || sels[1].value);
+    check('设置弹层：已保存的思考档位被选中', () => selectedOption(thinkingOptions)?.dataset.value === 'high');
+    thinkingTrigger?.click();
     check('设置弹层：指令文本域带上了已保存内容', () =>
       tas[0].value === '这个项目用 TypeScript' || tas[0].value);
     check('设置弹层：忽略规则每行一条', () => tas[1].value === 'node_modules\ndist' || tas[1].value);
@@ -4034,24 +4054,27 @@ staticCheck();
     check('设置弹层：显示当前生效的模型与档位（和已保存值区分开）', () =>
       /生效中的模型 deepseek\/deepseek-chat/.test(card.textContent) || card.textContent.slice(0, 300));
 
-    /* 保存：改模型 + 加一条命令，看 PUT 的 body 形状 */
-    sels[0].value = String([...sels[0].options].findIndex((o) => /DeepSeek Chat/.test(o.textContent)));
+    /* 保存：点选模型和思考档位，检查实际 PUT 的 body。 */
+    openPicker(modelTrigger).find((option) => /DeepSeek Chat/.test(option.textContent))?.click();
+    openPicker(thinkingTrigger).find((option) => option.dataset.value === 'xhigh')?.click();
+    await Promise.resolve();
     tas[0].value = '改过的指令';
     const btnSave = [...card.querySelectorAll('.modal-actions .btn')].find((b) => b.textContent === '保存');
-    btnSave.onclick();
+    btnSave.click();
     await new Promise((r) => setTimeout(r, 30));
 
     const put = projectConfigCalls.filter((c) => c.method === 'PUT').pop();
     check('保存：发出 PUT，且 model 是 { provider, id } 结构', () =>
       (put && put.body.model && put.body.model.provider === 'deepseek' && put.body.model.id === 'deepseek-chat') ||
-      JSON.stringify(put && put.body));
+      JSON.stringify(put?.body ?? null));
+    check('保存：发送在 Picker 中点选的思考档位', () => put?.body.thinking === 'xhigh');
     check('保存：instructions / ignore / commands 按形状发出', () =>
       (put &&
         put.body.instructions === '改过的指令' &&
         Array.isArray(put.body.ignore) &&
         Array.isArray(put.body.commands) &&
         put.body.commands[0].name === 'Test') ||
-      JSON.stringify(put && put.body));
+      JSON.stringify(put?.body ?? null));
     check('保存：成功后弹层关闭', () => $('modal').hidden === true || '还开着');
 
     /* 失效模型：下拉里要有占位项，不能被静默改成别的模型 */
@@ -4061,13 +4084,15 @@ staticCheck();
     };
     await window.openProjectSettings();
     const card2 = $('modalCard');
-    const sel2 = card2.querySelector('select');
-    check('设置弹层：配置里的模型当前不可用时，下拉里有「当前不可用」占位项', () =>
-      [...sel2.options].some((o) => /当前不可用/.test(o.textContent)) || [...sel2.options].map((o) => o.textContent).join(' | '));
+    const staleTrigger = pickerTrigger(card2, '默认模型');
+    const staleOptions = openPicker(staleTrigger);
+    const staleModelLabel = /deepseek\/deepseek-gone（当前不可用）/;
+    check('设置弹层：配置里的模型当前不可用时，Picker 里有「当前不可用」占位项', () =>
+      staleOptions.some((option) => staleModelLabel.test(option.textContent)));
     check('设置弹层：默认选中的就是那个占位项（打开设置不会被悄悄换模型）', () =>
-      /当前不可用/.test(sel2.options[sel2.selectedIndex].textContent) || sel2.options[sel2.selectedIndex].textContent);
-    $('modal').hidden = true;
-    card2.innerHTML = '';
+      staleModelLabel.test(selectedOption(staleOptions)?.textContent || ''));
+    staleTrigger?.click();
+    [...card2.querySelectorAll('.modal-actions .btn')].find((button) => button.textContent === '取消').click();
 
     /* 配置读不出来时，弹层里必须看得见 */
     stubProjectConfig = {

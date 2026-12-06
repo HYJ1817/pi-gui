@@ -1,0 +1,11 @@
+product-visible select source scan
+rule: count <select>, document.createElement('select'), el('select'), element('select') in public JS/HTML
+product_code_matches=2
+user_visible_product_matches=0
+ignored_comment_or_vendor_matches=3
+PRODUCT public\runtime-conversation.js:409: const modelSelect = el('select'); modelSelect.setAttribute('aria-label', '当前会话模型');
+PRODUCT public\runtime-conversation.js:410: const thinkingSelect = el('select'); thinkingSelect.setAttribute('aria-label', '当前会话推理强度');
+IGNORED[comment] public\ui\picker.js:3: * A native <select> hands its popup to the OS: on Windows that means a system
+IGNORED[comment] public\ui3-model-picker.js:197: /* Runtime 的 <select> 用它做 option 文案：同名不同 Provider 的模型必须能分辨。
+IGNORED[third-party vendor] public\vendor\file-preview\pdf.js:19364: const selectElement = document.createElement("select");
+classification: the only two product-code matches are hidden, non-focusable diagnostic mirrors in runtime-conversation.js; they are not user-visible controls. The PDF select is third-party vendor code.

@@ -1,8 +1,3 @@
-/* Composition only; settings rows, switches and actions use shared primitives. */
-.settings-detail > .settings-detail-card.system-settings-card {
-  max-width: var(--settings-detail-content-max, 880px);
-}
-
 .system-heading {
   margin-bottom: var(--ui-space-4);
 }
@@ -121,10 +116,6 @@ textarea.system-network-field { resize: vertical; }
 }
 
 @media (max-width: 900px) {
-  .settings-detail:has(> .system-settings-card) {
-    padding-inline: var(--ui-space-4);
-  }
-
   .system-settings-row {
     align-items: flex-start;
     gap: var(--ui-space-2);

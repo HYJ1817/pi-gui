@@ -1,0 +1,1300 @@
+{
+  "node": "v24.22.1",
+  "browser": "Chrome/158.0.8127.108",
+  "chromiumBinary": "chrome.exe",
+  "publicRoot": "public",
+  "evidence": "..\\..\\..\\..\\AppData\\Local\\Temp\\pi-gui-settings-renderer-ojO1a7\\evidence",
+  "mode": "current-source",
+  "rendererOnly": true,
+  "cacheFixtureReset": true,
+  "fixturesOnly": true,
+  "viewportMatrix": [
+    [
+      1320,
+      820
+    ],
+    [
+      700,
+      600
+    ]
+  ],
+  "themes": [
+    "dark",
+    "light"
+  ],
+  "runtimeCardHeight": 238,
+  "pageErrors": [],
+  "screenshots": [
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-1320x820-top.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-1320x820-bottom.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-1320x820-detail-0.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 602,
+        "runtimeDetailsOpen": true,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-1320x820-detail-1.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-1320x820-detail-2.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-1320x820-top.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-1320x820-bottom.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-1320x820-detail-0.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 602,
+        "runtimeDetailsOpen": true,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-1320x820-detail-1.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-1320x820-detail-2.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-700x600-top.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-700x600-bottom.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-700x600-detail-0.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 602,
+        "runtimeDetailsOpen": true,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-700x600-detail-1.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-dark-700x600-detail-2.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-700x600-top.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-700x600-bottom.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-700x600-detail-0.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 602,
+        "runtimeDetailsOpen": true,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-700x600-detail-1.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-light-700x600-detail-2.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-ready-summary.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-ready-buckets.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "3 KiB",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": false,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：1.5 KiB主窗口编译代码缓存：512 B内置浏览器 HTTP 内存缓存：512 BRuntime 浏览器 HTTP 内存缓存：512 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-all-unknown-failed-summary.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "统计失败",
+        "cacheFeedback": "无法安全读取或清理缓存，请稍后重试。",
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": true,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：统计失败主窗口编译代码缓存：统计失败内置浏览器 HTTP 内存缓存：统计失败Runtime 浏览器 HTTP 内存缓存：统计失败GPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-all-unknown-failed-buckets.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "统计失败",
+        "cacheFeedback": "无法安全读取或清理缓存，请稍后重试。",
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": true,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：统计失败主窗口编译代码缓存：统计失败内置浏览器 HTTP 内存缓存：统计失败Runtime 浏览器 HTTP 内存缓存：统计失败GPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-partial-known-summary.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "部分不可用 · 磁盘 大小未知 · 内存 大小未知",
+        "cacheFeedback": "无法安全读取或清理缓存，请稍后重试。",
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": true,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：4 KiB主窗口编译代码缓存：统计失败内置浏览器 HTTP 内存缓存：0 BRuntime 浏览器 HTTP 内存缓存：统计失败GPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-partial-known-buckets.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "部分不可用 · 磁盘 大小未知 · 内存 大小未知",
+        "cacheFeedback": "无法安全读取或清理缓存，请稍后重试。",
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": true,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：4 KiB主窗口编译代码缓存：统计失败内置浏览器 HTTP 内存缓存：0 BRuntime 浏览器 HTTP 内存缓存：统计失败GPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-confirmed-zero-summary.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "0 B",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": true,
+        "cacheDetailsOpen": false,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：0 B主窗口编译代码缓存：0 B内置浏览器 HTTP 内存缓存：0 BRuntime 浏览器 HTTP 内存缓存：0 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/system-cache-confirmed-zero-buckets.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "系统",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 0,
+        "runtimeCardHeight": 238,
+        "runtimeDetailsOpen": false,
+        "storageDetailsOpen": true,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": "0 B",
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": false,
+        "cacheClearDisabled": true,
+        "cacheDetailsOpen": true,
+        "cacheBuckets": "主窗口 HTTP 磁盘缓存：0 B主窗口编译代码缓存：0 B内置浏览器 HTTP 内存缓存：0 BRuntime 浏览器 HTTP 内存缓存：0 BGPU 缓存及 MCP Registry 未纳入：没有已连接且可证明安全的独立清理接口。Cookie、登录状态、历史和恢复文件不清理。"
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-dark-1320x820-top.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-dark-1320x820-bottom.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-1320x820-top.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-1320x820-bottom.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-dark-700x600-top.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-dark-700x600-bottom.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-700x600-top.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-700x600-bottom.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-dark-1320x820-picker-open.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": true,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-700x600-picker-open.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": true,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-700x600-tab-next.png",
+      "metrics": {
+        "viewport": [
+          700,
+          600
+        ],
+        "dpr": 1,
+        "content": [
+          460,
+          460
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": null,
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-1320x820-profile-create-dialog.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": "新建 Profile",
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    },
+    {
+      "file": "../../../../AppData/Local/Temp/pi-gui-settings-renderer-ojO1a7/evidence/browser-light-1320x820-profile-edit-dialog.png",
+      "metrics": {
+        "viewport": [
+          1320,
+          820
+        ],
+        "dpr": 1,
+        "content": [
+          1080,
+          1080
+        ],
+        "contentOverflow": false,
+        "bodyOverflow": false,
+        "title": "浏览器",
+        "titleSize": "30px",
+        "nativeSelects": 0,
+        "customPickers": 7,
+        "runtimeCardHeight": null,
+        "runtimeDetailsOpen": null,
+        "storageDetailsOpen": false,
+        "openPicker": false,
+        "dialogTitle": "重命名 Profile",
+        "cacheSummary": null,
+        "cacheFeedback": null,
+        "cacheRefreshDisabled": null,
+        "cacheClearDisabled": null,
+        "cacheDetailsOpen": null,
+        "cacheBuckets": null
+      }
+    }
+  ]
+}

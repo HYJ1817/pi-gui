@@ -394,8 +394,14 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
       if (body.command === 'reload' && state?.error && state.url) return tabs.navigate(current, state.url);
       return current ? current.controller.command(body.command) : { ok: false, code: 'tab_not_found' };
     }
-    if (action === 'bounds') tabs.setBounds(body.rect);
-    if (action === 'occluded') tabs.setOccluded(body.occluded === true);
+    if (action === 'bounds' || action === 'occluded') {
+      if (!Number.isSafeInteger(body.presentationRevision) || body.presentationRevision <= 0) {
+        return { ok: false, code: 'stale_presentation' };
+      }
+      return action === 'bounds'
+        ? tabs.setBounds(body.rect, body.presentationRevision)
+        : tabs.setOccluded(body.occluded === true, body.presentationRevision);
+    }
     return { ok: true };
   }
   for (const action of ['subscribe-preview','unsubscribe-preview','ack-preview']) {

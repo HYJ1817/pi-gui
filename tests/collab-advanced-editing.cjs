@@ -38,6 +38,7 @@ async function main() {
   const win = dom.window;
   const style = win.document.createElement('style');
   style.textContent = fs.readFileSync(path.join(__dirname, '../public/tokens.css'), 'utf8') + '\n' +
+                      fs.readFileSync(path.join(__dirname, '../public/ui/primitives.css'), 'utf8') + '\n' +
                       fs.readFileSync(path.join(__dirname, '../public/collab.css'), 'utf8');
   win.document.head.append(style);
   const host = win.document.querySelector('#canvas');
@@ -47,6 +48,17 @@ async function main() {
   const button = name => qAll('button').find(el => el.textContent === name);
   const fire = (el, type, init = {}) => el.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true, ...init }));
   const key = (el, value, init = {}) => el.dispatchEvent(new win.KeyboardEvent('keydown', { key: value, bubbles: true, cancelable: true, ...init }));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const choosePicker = async (field, value) => {
+    const trigger = q(`[data-field="${field}"]`);
+    trigger.getBoundingClientRect = () => ({ left: 20, right: 180, top: 20, bottom: 52, width: 160, height: 32 });
+    fire(trigger, 'click', { detail: 1 });
+    const menu = win.document.getElementById(trigger.getAttribute('aria-controls'));
+    const option = [...menu.querySelectorAll('[role="option"]')].find(node => node.dataset.value === value);
+    if (!option) throw new Error(`Missing ${field} option ${value}`);
+    fire(option, 'click');
+    await tick();
+  };
 
   const calls = [];
   let doc = fixture();
@@ -283,8 +295,7 @@ async function main() {
   fire(q('[data-node-id="n2"]'), 'click', { ctrlKey: true });
   fire(q('[data-node-id="n3"]'), 'click', { ctrlKey: true });
 
-  const alignSelect = q('[name="alignAction"]');
-  alignSelect.value = 'left';
+  await choosePicker('alignAction', 'left');
   fire(q('.collab-align-form'), 'submit');
 
   check('D1: 左对齐提交 2 条更新（忽略无变化的 n1）', calls.length, 1);
@@ -294,7 +305,7 @@ async function main() {
 
   // D2. 水平居中
   // avgX = (10 + 200 + 400) / 3 = 203.33 -> 203
-  alignSelect.value = 'centerH';
+  await choosePicker('alignAction', 'centerH');
   fire(q('.collab-align-form'), 'submit');
   const centerOps = calls.pop();
   check('D2: 水平居中坐标为整数', centerOps.every(o => Number.isInteger(o.params.x)), true);
@@ -303,7 +314,7 @@ async function main() {
   // 排序后: n1(10), n2(200), n3(400)
   // span = 400 - 10 = 390, step = 195. 目标：n1(10), n2(205), n3(400)
   // 只有 n2 需要微调从 200 到 205
-  alignSelect.value = 'distributeH';
+  await choosePicker('alignAction', 'distributeH');
   fire(q('.collab-align-form'), 'submit');
   const distOps = calls.pop();
   check('D3: 水平等间距调整 n2 坐标', distOps[0].params, { id: 'n2', x: 205 });
@@ -317,7 +328,7 @@ async function main() {
   fire(q('[data-node-id="n1"]'), 'click');
   fire(q('[data-node-id="n2"]'), 'click', { ctrlKey: true });
   fire(q('[data-node-id="n3"]'), 'click', { ctrlKey: true });
-  alignSelect.value = 'left';
+  await choosePicker('alignAction', 'left');
   fire(q('.collab-align-form'), 'submit');
   check('D4: 零变化对齐不提交', calls.length, 0);
   check('D4: 提示无须调整', q('.collab-error').textContent.includes('无须调整'));

@@ -106,7 +106,9 @@ export function openAppearance({
       label: '主题',
       help: '选择深色、浅色或跟随操作系统外观。选择「跟随系统」后，界面会随系统主题变化。',
       control: themePicker.element,
-      extraClass: 'appearance-theme-row'
+      extraClass: 'appearance-theme-row',
+      flat: true,
+      divider: false,
     });
 
     // Three font roles share the existing picker/row, but no storage or Token.
@@ -142,7 +144,7 @@ export function openAppearance({
       const control = document.createElement('div');
       control.className = 'appearance-font-control';
       control.append(picker.element, reset);
-      return createSettingsRow({ label, detail, help, control, extraClass });
+      return createSettingsRow({ label, detail, help, control, extraClass, flat: true, divider: false });
     }
     const fontRow = fontRowFor({
       kind: 'ui', label: '界面字体', detail: 'Aa 你好 0123456789',
@@ -226,7 +228,9 @@ export function openAppearance({
       label: '字体大小',
       help: '调整界面基础字号缩放比例；100% 保持默认布局密度。',
       control: sizeControl,
-      extraClass: 'ds-settings-row-multiline appearance-size-row'
+      extraClass: 'ds-settings-row-multiline appearance-size-row',
+      flat: true,
+      divider: false,
     });
 
     // Surface material: a local presentation preference, not a theme or Pi
@@ -287,7 +291,9 @@ export function openAppearance({
       label: '毛玻璃不透明度',
       help: '调整菜单、弹窗和输入区的背景，文字保持清晰。40% 最通透，100% 为实色；侧栏始终为实色。偏好仅保存在本机，默认 80%。',
       control: surfaceControl,
-      extraClass: 'ds-settings-row-multiline appearance-surface-row'
+      extraClass: 'ds-settings-row-multiline appearance-surface-row',
+      flat: true,
+      divider: false,
     });
 
     // Session titles --------------------------------------------------------
@@ -324,7 +330,9 @@ export function openAppearance({
       label: '自动生成会话标题',
       detail: '根据首条提问与首条回复自动生成简短标题，会消耗少量模型用量。只对开启后新建的会话生效；已有标题与手动标题不会被改写。',
       control: autoTitleToggle.element,
-      extraClass: 'appearance-title-row'
+      extraClass: 'appearance-title-row',
+      flat: true,
+      divider: false,
     });
 
     const modelValue = document.createElement('span');
@@ -334,7 +342,9 @@ export function openAppearance({
       label: '标题生成模型',
       detail: '使用产生该会话首条回复的供应商与模型，复用现有 Pi 认证，不额外配置 API Key。',
       control: modelValue,
-      extraClass: 'appearance-title-model-row'
+      extraClass: 'appearance-title-model-row',
+      flat: true,
+      divider: false,
     });
 
     const titleCard = createSettingsCard({

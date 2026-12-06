@@ -14,6 +14,7 @@
 
 import { createLayoutPreview, applyLayoutPreview, dismissLayoutPreview } from './collab-layout-preview.js';
 import { exportFlowchart } from './collab-export.js';
+import { createPicker } from './ui/picker.js';
 
 export function mountCollabProductivity(host, {
   document: initialDocument = null, readOnly = false, busy = false,
@@ -54,18 +55,26 @@ export function mountCollabProductivity(host, {
   const autoButton = button(toolbar, '自动整理', startAutoLayout);
   const svgButton = button(toolbar, '导出 SVG', () => runExport('svg'));
   const pngButton = button(toolbar, '导出 PNG', () => runExport('png'));
-  const directionWrap = element('label', 'collab-prod-field', '布局方向');
-  const directionSelect = element('select'); directionSelect.name = 'layoutDirection';
-  for (const [value, label] of [['LR', '从左到右'], ['TB', '从上到下']]) {
-    const option = element('option', '', label); option.value = value; directionSelect.append(option);
-  }
-  directionWrap.append(directionSelect);
-  const themeWrap = element('label', 'collab-prod-field', '导出背景');
-  const themeSelect = element('select'); themeSelect.name = 'exportTheme';
-  for (const [value, label] of [['light', '浅色'], ['dark', '深色'], ['transparent', '透明']]) {
-    const option = element('option', '', label); option.value = value; themeSelect.append(option);
-  }
-  themeWrap.append(themeSelect);
+  const directionWrap = element('div', 'collab-prod-field');
+  const directionLabel = element('span', '', '布局方向');
+  const directionPicker = createPicker({
+    document: dom, value: 'LR', label: '布局方向', field: 'layoutDirection',
+    className: 'collab-prod-picker',
+    options: [{ value: 'LR', label: '从左到右' }, { value: 'TB', label: '从上到下' }],
+  });
+  directionWrap.append(directionLabel, directionPicker.element);
+  const themeWrap = element('div', 'collab-prod-field');
+  const themeLabel = element('span', '', '导出背景');
+  const themePicker = createPicker({
+    document: dom, value: 'light', label: '导出背景', field: 'exportTheme',
+    className: 'collab-prod-picker',
+    options: [
+      { value: 'light', label: '浅色' },
+      { value: 'dark', label: '深色' },
+      { value: 'transparent', label: '透明' },
+    ],
+  });
+  themeWrap.append(themeLabel, themePicker.element);
   toolbar.append(directionWrap, themeWrap);
   const status = element('p', 'collab-prod-status'); status.setAttribute('role', 'status');
   const previewPanel = element('div', 'collab-prod-preview'); previewPanel.hidden = true;
@@ -80,7 +89,7 @@ export function mountCollabProductivity(host, {
 
   function startAutoLayout() {
     if (!usable()) { notice('当前状态不可自动整理。', 'warn'); return; }
-    const created = createLayoutPreview(document, { ...layoutOptions, direction: directionSelect.value });
+    const created = createLayoutPreview(document, { ...layoutOptions, direction: directionPicker._state().value });
     if (!created.ok) { notice(`自动布局失败：${created.code}`, 'error'); return; }
     if (created.status === 'clean') { notice('画布已经是整理后的状态，无需移动节点。'); return; }
     preview = created;
@@ -176,7 +185,7 @@ export function mountCollabProductivity(host, {
     const source = { documentId: document.documentId, revision: document.revision, title: document.title };
     working = true; renderControls();
     try {
-      const result = await exportFlowchart(document, { format, ...exportOptions, theme: themeSelect.value, confirm: confirmExport });
+      const result = await exportFlowchart(document, { format, ...exportOptions, theme: themePicker._state().value, confirm: confirmExport });
       if (!alive) return;
       if (!result.ok) { notice(result.code==='png-size-limit'?'图形范围过大，请先自动整理布局或导出 SVG。':`导出失败：${result.code}`, 'error'); return; }
       if (result.status === 'cancelled') { notice('已取消导出。'); return; }
@@ -218,6 +227,8 @@ export function mountCollabProductivity(host, {
     destroy() {
       if (!alive) return;
       alive = false; preview = null;
+      directionPicker.destroy();
+      themePicker.destroy();
       for (const dispose of listeners.splice(0)) dispose();
       root.remove(); document = null;
     },

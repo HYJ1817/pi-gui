@@ -27,12 +27,25 @@ async function main() {
   const dom = new JSDOM('<main><div id="host"></div></main>');
   const win = dom.window;
   const style = win.document.createElement('style');
-  style.textContent = fs.readFileSync(path.join(__dirname, '../public/collab-productivity.css'), 'utf8');
+  style.textContent = fs.readFileSync(path.join(__dirname, '../public/tokens.css'), 'utf8') + '\n' +
+    fs.readFileSync(path.join(__dirname, '../public/ui/primitives.css'), 'utf8') + '\n' +
+    fs.readFileSync(path.join(__dirname, '../public/collab-productivity.css'), 'utf8');
   win.document.head.append(style);
   const host = win.document.querySelector('#host');
   const q = selector => host.querySelector(selector);
   const button = name => [...host.querySelectorAll('button')].find(el => el.textContent === name);
   const fire = (el, type = 'click') => el.dispatchEvent(new win.MouseEvent(type, { bubbles: true, cancelable: true }));
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const choosePicker = async (field, value) => {
+    const trigger = q(`[data-field="${field}"]`);
+    trigger.getBoundingClientRect = () => ({ left: 20, right: 180, top: 20, bottom: 52, width: 160, height: 32 });
+    fire(trigger, 'click');
+    const menu = win.document.getElementById(trigger.getAttribute('aria-controls'));
+    const option = [...menu.querySelectorAll('[role="option"]')].find(node => node.dataset.value === value);
+    if (!option) throw new Error(`Missing ${field} option ${value}`);
+    fire(option, 'click');
+    await tick();
+  };
 
   // 准备凌乱文档（复用任务 B 的构造方式）
   const seed = createFlowchartDocument({ documentId: 'doc-1' });
@@ -51,8 +64,10 @@ async function main() {
   });
   check('正式工具条标题可见', host.textContent.includes('自动整理与导出'), true);
   check('三个操作按钮', ['自动整理', '导出 SVG', '导出 PNG'].every(name => !!button(name)), true);
-  check('布局方向默认从左到右', q('[name="layoutDirection"]').value, 'LR');
-  check('导出背景默认浅色', q('[name="exportTheme"]').value, 'light');
+  check('布局方向默认从左到右', q('[data-field="layoutDirection"]').dataset.value, 'LR');
+  check('导出背景默认浅色', q('[data-field="exportTheme"]').dataset.value, 'light');
+  check('生产力工具栏使用共享 Picker', host.querySelectorAll('select').length, 0);
+  check('生产力工具栏有两个共享 Picker', host.querySelectorAll('.ds-picker').length, 2);
   check('初始不显示预览', q('.collab-prod-preview').hidden, true);
 
   // 自动整理：预览期间零提交
@@ -118,21 +133,21 @@ async function main() {
   check('SVG 导出不改文档', JSON.stringify(messy), frozen);
 
   // 布局方向选择器：TB 生成纵向意图（同列 x、递增 y）
-  q('[name="layoutDirection"]').value = 'TB';
+  await choosePicker('layoutDirection', 'TB');
   fire(button('自动整理'));
   fire(button('确认应用布局'));
   const tbIntents = operations.at(-1);
   check('TB 方向意图生效（同列递增）',
     tbIntents.length === 3 && new Set(tbIntents.map(op => op.params.x)).size === 1 &&
     tbIntents.every((op, index) => index === 0 || op.params.y > tbIntents[index - 1].params.y), true);
-  q('[name="layoutDirection"]').value = 'LR';
+  await choosePicker('layoutDirection', 'LR');
 
   // 导出主题选择器：深色背景进入产物
-  q('[name="exportTheme"]').value = 'dark';
+  await choosePicker('exportTheme', 'dark');
   fire(button('导出 SVG'));
   await new Promise(resolve => setImmediate(resolve));
   check('主题选择器深色背景生效', exports[1].svg.includes('fill="#151515"'), true);
-  q('[name="exportTheme"]').value = 'light';
+  await choosePicker('exportTheme', 'light');
 
   // 导出 PNG：注入 renderer（exportOptions 透传），产物透出
   const rendererCalls = [];

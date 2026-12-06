@@ -56,6 +56,7 @@ function normalizeOptions(options) {
  * @param {boolean} options.disabled
  * @param {'start'|'end'} options.align  menu alignment against the trigger
  * @param {'restore'|'advance'} options.tabBehavior behavior when Tab closes the menu
+ * @param {Document} options.document owner document; defaults to the ambient document
  * @param {string} options.field      dataset.field on the trigger (test/automation hook)
  * @param {string} options.className        extra class on the root
  * @param {string} options.triggerClassName extra class on the trigger
@@ -63,6 +64,7 @@ function normalizeOptions(options) {
  * @param {(value: string) => boolean|void|Promise<boolean|void>} options.onSelect
  */
 export function createPicker({
+  document: ownerDocument = null,
   value = '',
   options = [],
   label = '选择',
@@ -76,19 +78,20 @@ export function createPicker({
   menuClassName = '',
   onSelect = () => true,
 } = {}) {
-  const root = document.createElement('div');
+  const doc = ownerDocument || globalThis.document;
+  const root = doc.createElement('div');
   root.className = ['ds-picker', className].filter(Boolean).join(' ');
 
-  const trigger = document.createElement('button');
+  const trigger = doc.createElement('button');
   trigger.type = 'button';
   trigger.className = ['ds-picker-trigger', triggerClassName].filter(Boolean).join(' ');
   trigger.setAttribute('aria-label', label);
   trigger.setAttribute('aria-haspopup', 'listbox');
   trigger.setAttribute('aria-expanded', 'false');
   if (field) trigger.dataset.field = field;
-  const labelEl = document.createElement('span');
+  const labelEl = doc.createElement('span');
   labelEl.className = 'ds-picker-label';
-  trigger.append(labelEl, createIcon('chevronDown', { className: 'ds-picker-chevron' }));
+  trigger.append(labelEl, createIcon('chevronDown', { ownerDocument: doc, className: 'ds-picker-chevron' }));
   root.appendChild(trigger);
 
   let current = value === null || value === undefined ? '' : String(value);
@@ -98,6 +101,7 @@ export function createPicker({
   let destroyed = false;
   let pointerOpened = false;
   let menuEl = null;
+  let operationGeneration = 0;
 
   const currentOption = () => items.find((option) => option.value === current) || null;
   const triggerDisabled = () => blocked || busy || !items.length;
@@ -123,11 +127,11 @@ export function createPicker({
     /* Options can change while the menu is open (a list refresh).
      * Keep focus on the same value if it still exists, otherwise fall back
      * to the current value so the keyboard does not silently drop to body. */
-    const focusedOption = menu.isOpen() ? document.activeElement?.closest?.('.ds-picker-option') : null;
+    const focusedOption = menu.isOpen() ? doc.activeElement?.closest?.('.ds-picker-option') : null;
     const focusedValue = focusedOption ? focusedOption.dataset.value : '';
-    const fragment = document.createDocumentFragment();
+    const fragment = doc.createDocumentFragment();
     for (const option of items) {
-      const button = document.createElement('button');
+      const button = doc.createElement('button');
       button.type = 'button';
       button.className = 'ds-picker-option';
       button.dataset.value = option.value;
@@ -137,12 +141,12 @@ export function createPicker({
       button.disabled = option.disabled;
       if (option.disabled) button.setAttribute('aria-disabled', 'true');
       button.classList.toggle('is-selected', option.value === current);
-      const text = document.createElement('span');
+      const text = doc.createElement('span');
       text.className = 'ds-picker-option-label';
       text.textContent = option.label;
       if (option.title) text.title = option.title;
       button.appendChild(text);
-      if (option.value === current) button.appendChild(createIcon('check', { className: 'ds-picker-check' }));
+      if (option.value === current) button.appendChild(createIcon('check', { ownerDocument: doc, className: 'ds-picker-check' }));
       button.addEventListener('click', () => { void choose(option.value); });
       fragment.appendChild(button);
     }
@@ -163,7 +167,7 @@ export function createPicker({
   function moveFocus(delta) {
     const optionsInMenu = menuOptions();
     if (!optionsInMenu.length) return;
-    const index = optionsInMenu.indexOf(document.activeElement);
+    const index = optionsInMenu.indexOf(doc.activeElement);
     const next = index < 0
       ? (delta > 0 ? 0 : optionsInMenu.length - 1)
       : (index + delta + optionsInMenu.length) % optionsInMenu.length;
@@ -192,7 +196,7 @@ export function createPicker({
       return;
     }
     if (event.key === 'Enter' || event.key === ' ' || event.key === 'Spacebar') {
-      const option = document.activeElement?.closest?.('.ds-picker-option');
+      const option = doc.activeElement?.closest?.('.ds-picker-option');
       if (!option) return;
       event.preventDefault();
       option.click();
@@ -211,6 +215,7 @@ export function createPicker({
 
   const menu = createAnchoredMenu({
     anchor: trigger,
+    document: doc,
     className: ['project-picker-menu-anchored', menuClassName ? `${menuClassName}-anchored` : ''].filter(Boolean).join(' '),
     label,
     role: 'listbox',
@@ -232,9 +237,11 @@ export function createPicker({
 
   async function choose(next) {
     if (items.find((option) => option.value === next)?.disabled) return;
+    const operation = ++operationGeneration;
+    const pickerHadFocus = doc.activeElement === trigger
+      || Boolean(menuEl?.contains(doc.activeElement));
     closeMenu();
     if (next === current) return;
-    const hadFocus = document.activeElement === trigger;
     const previous = current;
     current = next;
     busy = true;
@@ -245,18 +252,20 @@ export function createPicker({
     } catch {
       accepted = false;
     }
+    if (destroyed || operation !== operationGeneration) return;
     busy = false;
-    if (destroyed) return;
     if (accepted === false) {
       current = previous;
       paintTrigger();
-      if (hadFocus) trigger.focus();
+      if (pickerHadFocus && (doc.activeElement === doc.body || doc.activeElement === null)) {
+        trigger.focus();
+      }
       return;
     }
     paintTrigger();
     /* Native disabled during a switch can drop focus to body in a real
      * browser. Only reclaim it if the picker had it and nobody moved on. */
-    if (hadFocus && (document.activeElement === document.body || document.activeElement === null)) {
+    if (pickerHadFocus && (doc.activeElement === doc.body || doc.activeElement === null)) {
       trigger.focus();
     }
   }
@@ -289,6 +298,8 @@ export function createPicker({
     /** Replace the option set and (optionally) the current value. */
     setOptions(nextOptions, { value: nextValue = current, disabled: nextDisabled = blocked } = {}) {
       if (destroyed) return;
+      operationGeneration++;
+      busy = false;
       items = normalizeOptions(nextOptions);
       current = nextValue === null || nextValue === undefined ? '' : String(nextValue);
       blocked = Boolean(nextDisabled);
@@ -302,6 +313,8 @@ export function createPicker({
     },
     setValue(next) {
       if (destroyed) return;
+      operationGeneration++;
+      busy = false;
       current = next === null || next === undefined ? '' : String(next);
       paintTrigger();
       if (menu.isOpen()) paintOptions();
@@ -318,6 +331,7 @@ export function createPicker({
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      operationGeneration++;
       menu.destroy();
       root.remove();
     },
