@@ -407,6 +407,172 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
     assert.equal(items.every(item=>item.provisional===false),true);
    });
   }finally{await drafts.dispose();}
+  await check('ten parallel ordinary sessions launch and execute without any concurrency cap', async () => {
+    const capRoot = path.join(world, 'cap-ten'); fs.mkdirSync(capRoot);
+    const capWs = { ...workspace, projectId: 'cap-project', workspaceId: 'project-cap-project', cwd: capRoot, root: capRoot };
+    const capChildren = [];
+    const capReg = createRuntimeRegistry({
+      dataDir: path.join(world, 'cap-data'),
+      validateWorkspace: async () => {},
+      sharedAdmission: async () => () => true,
+      factory: async (context, emit) => {
+        let disposed = false;
+        const child = { context, emit, commands: [],
+          start() { emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); },
+          request: async () => ({ sessionId: context.sessionId, sessionName: '' }),
+          getState: () => ({ state: 'ready' }),
+          send(cmd) { child.commands.push(cmd); },
+          abortAndWait: async () => ({ ok: true }),
+          dispose: async () => { disposed = true; },
+          cleanupConfirmed: () => disposed };
+        capChildren.push(child);
+        return child;
+      },
+    });
+    try {
+      const opened = await Promise.all(Array.from({ length: 12 }, (_, i) =>
+        capReg.openProjectSession({ workspace: capWs, sessionId: `native-cap-${i}`, sessionLocator: null, sessionName: `S${i}` })));
+      await tick();
+      const owners = opened.map(item => capReg.getOwner(item.conversationId));
+      await Promise.all(owners.map((o, i) => capReg.command(o, { type: 'prompt', message: `task-${i}` })));
+      assert.equal(capReg.liveCount(), 12);
+      assert.equal(capReg.runningCount(), 12);
+      assert.equal(new Set(owners.map(o => o.runtimeId)).size, 12);
+      // After turning idle, sessions remain live and immediately reusable.
+      for (const child of capChildren) child.emit({ type: 'agent_settled', bridgeRun: 1 });
+      assert.equal(capReg.liveCount(), 12);
+      assert.equal(capReg.runningCount(), 0);
+      const reused = await capReg.resume(opened[0].conversationId);
+      assert.equal(reused.owner.runtimeId, owners[0].runtimeId);
+      assert.equal(capChildren.length, 12);
+    } finally { await capReg.dispose(); }
+  });
+
+  await check('concurrent same-project peer startup failure does not poison sibling resume after clean retirement', async () => {
+    const { assertSharedSessionTools } = await import('../server/ordinary-sessions.js');
+    const isoRoot = path.join(world, 'peer-fail-iso'); fs.mkdirSync(isoRoot);
+    const isoWs = { ...workspace, projectId: 'iso-p', workspaceId: 'project-iso-p', cwd: isoRoot, root: isoRoot };
+    let failFirst = true;
+    const isoReg = createRuntimeRegistry({
+      dataDir: path.join(world, 'peer-fail-data'),
+      admission: (_args, action, target) => action(target.workspace),
+      validateWorkspace: async () => {},
+      sharedAdmission: (target, others) => assertSharedSessionTools(target, others),
+      factory: async (context, emit) => {
+        let disposed = false;
+        const shouldFail = failFirst && context.sessionId === 'native-fail-peer';
+        if (shouldFail) failFirst = false;
+        return {
+          context,
+          assertToolGuardReady: async () => () => !disposed,
+          async start() {
+            if (shouldFail) throw Object.assign(Error('runtime_start_failed'), { code: 'runtime_start_failed' });
+            emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 });
+          },
+          request: async () => ({ sessionId: context.sessionId, sessionName: '' }),
+          getState: () => ({ state: 'ready' }),
+          send() {},
+          abortAndWait: async () => ({ ok: true }),
+          dispose: async () => { disposed = true; },
+          cleanupConfirmed: () => disposed,
+        };
+      },
+    });
+    try {
+      const a = await isoReg.openProjectSession({ workspace: isoWs, sessionId: 'native-fail-peer', readOnly: true });
+      const b = await isoReg.openProjectSession({ workspace: isoWs, sessionId: 'native-good-peer', readOnly: true });
+      const [resA, resB] = await Promise.all([isoReg.resume(a.conversationId), isoReg.resume(b.conversationId)]);
+      await tick(); await tick();
+      assert.equal(resB.ok, true);
+      assert.equal(isoReg.getOwner(b.conversationId)?.sessionId, 'native-good-peer');
+      assert.equal(isoReg.getOwner(a.conversationId), null);
+      assert.equal(isoReg.liveCount(), 1);
+    } finally { await isoReg.dispose(); }
+  });
+
+  await check('B-2: restart during starting clears pendingResumes instead of reusing dying launch', async () => {
+    const b2Root = path.join(world, 'b2-restart'); fs.mkdirSync(b2Root);
+    const b2Ws = { ...workspace, projectId: 'b2-p', workspaceId: 'project-b2-p', cwd: b2Root, root: b2Root };
+    let releaseFirstFactory, enteredFirstFactory;
+    const firstEntered = new Promise(r => { enteredFirstFactory = r; });
+    const firstGate = new Promise(r => { releaseFirstFactory = r; });
+    let factoryCalls = 0;
+    const b2Reg = createRuntimeRegistry({
+      dataDir: path.join(world, 'b2-data'),
+      admission: (_args, action, target) => action(target.workspace),
+      validateWorkspace: async () => {},
+      sharedAdmission: async () => () => true,
+      factory: async (context, emit) => {
+        const callNo = ++factoryCalls;
+        if (callNo === 1) { enteredFirstFactory(); await firstGate; }
+        let disposed = false;
+        return {
+          context,
+          start() { emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); },
+          request: async () => ({ sessionId: context.sessionId, sessionName: '' }),
+          getState: () => ({ state: 'ready' }),
+          send() {},
+          abortAndWait: async () => ({ ok: true }),
+          dispose: async () => { disposed = true; },
+          cleanupConfirmed: () => disposed,
+        };
+      },
+    });
+    try {
+      const rec = await b2Reg.openProjectSession({ workspace: b2Ws, sessionId: 'native-b2', readOnly: true });
+      const firstResume = b2Reg.resume(rec.conversationId);
+      await firstEntered;
+      const startingOwner = b2Reg.getOwner(rec.conversationId);
+      assert.ok(startingOwner, 'starting owner published before factory finishes');
+      const restartedPromise = b2Reg.restart(startingOwner);
+      releaseFirstFactory();
+      await assert.rejects(() => firstResume, e => e.code === 'stale_runtime');
+      const restarted = await restartedPromise;
+      await tick();
+      assert.equal(restarted.ok, true);
+      assert.notEqual(restarted.owner.runtimeId, startingOwner.runtimeId);
+      assert.equal(b2Reg.getOwner(rec.conversationId)?.sessionId, 'native-b2');
+    } finally { await b2Reg.dispose(); }
+  });
+
+  await check('Sec I-1: concurrent same-project peer failure inside factory retires cleanly without poisoning sibling', async () => {
+    const { assertSharedSessionTools } = await import('../server/ordinary-sessions.js');
+    const fRoot = path.join(world, 'factory-fail-iso'); fs.mkdirSync(fRoot);
+    const fWs = { ...workspace, projectId: 'ff-p', workspaceId: 'project-ff-p', cwd: fRoot, root: fRoot };
+    const fReg = createRuntimeRegistry({
+      dataDir: path.join(world, 'factory-fail-data'),
+      admission: (_args, action, target) => action(target.workspace),
+      validateWorkspace: async () => {},
+      sharedAdmission: (target, others) => assertSharedSessionTools(target, others),
+      factory: async (context, emit) => {
+        if (context.sessionId === 'native-ff-fail') throw Object.assign(Error('session_unavailable'), { code: 'session_unavailable' });
+        let disposed = false;
+        return {
+          context,
+          assertToolGuardReady: async () => () => !disposed,
+          start() { emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); },
+          request: async () => ({ sessionId: context.sessionId, sessionName: '' }),
+          getState: () => ({ state: 'ready' }),
+          send() {},
+          abortAndWait: async () => ({ ok: true }),
+          dispose: async () => { disposed = true; },
+          cleanupConfirmed: () => disposed,
+        };
+      },
+    });
+    try {
+      const a = await fReg.openProjectSession({ workspace: fWs, sessionId: 'native-ff-fail', readOnly: true });
+      const b = await fReg.openProjectSession({ workspace: fWs, sessionId: 'native-ff-good', readOnly: true });
+      const [resA, resB] = await Promise.allSettled([fReg.resume(a.conversationId), fReg.resume(b.conversationId)]);
+      await tick(); await tick();
+      assert.equal(resA.status, 'rejected');
+      assert.equal(resB.status, 'fulfilled');
+      assert.equal(resB.value.ok, true);
+      assert.equal(fReg.getOwner(b.conversationId)?.sessionId, 'native-ff-good');
+      assert.equal(fReg.liveCount(), 1);
+    } finally { await fReg.dispose(); }
+  });
+
   console.log(`Ordinary session runtime: ${passed}/${passed}`);
  }finally{await registry.dispose();fs.rmSync(world,{recursive:true,force:true});}
 })().catch(e=>{console.error(e);process.exitCode=1;});

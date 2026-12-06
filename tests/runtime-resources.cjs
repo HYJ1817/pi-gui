@@ -113,20 +113,23 @@ const { JSDOM } = require('jsdom');
     return btn(document.querySelector('#actionMenu'), label);
   };
   const settled = async label => { await until(() => Boolean(menu(label)) && !btn(document.querySelector('#actionMenu'), label).disabled); };
-  state.seedRuntimeSnapshot(uiSnapshot()); sidebar.setSelectedSession('history'); central.show('history');
-  ok('dormant on restart never auto-spawns', posts.length === 0);
-  await until(() => centralHost.textContent.includes('safe historical fixture'));
-  ok('automatic history works at any count without launch or quota wording', historyReads === 1 && !posts.some(p => ['start', 'resume'].includes(p.action)) && !centralHost.textContent.includes('名额'));
-  const thirdResume = menu('恢复会话'); thirdResume.click(); thirdResume.click();
+  state.seedRuntimeSnapshot(uiSnapshot()); sidebar.setSelectedSession('history');
+  ok('dormant on restart never auto-spawns before user opens it', posts.length === 0);
+  central.show('history');
   await settled('关闭会话');
-  ok('sidebar third resume sends once without confirmation and suppresses duplicate clicks', posts.filter(p => p.action === 'resume').length === 1 && layer.hidden);
-  ok('sidebar resume sends only its captured conversation', JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
+  ok('opening historical session loads history and auto-resumes once without confirmation or quota wording',
+    historyReads === 1 && posts.filter(p => p.action === 'resume').length === 1 && layer.hidden && !centralHost.textContent.includes('名额'));
+  ok('auto-resume sends only its captured conversation', JSON.stringify(posts.find(p => p.action === 'resume')) === '{"action":"resume","conversationId":"history"}');
   ok('third readback updates the authoritative count without a duplicate central counter', state.runtimeStore.resources().totalCount === 3 && !centralHost.querySelector('.runtime-resource-count'));
   menu('关闭会话').click(); await settled('恢复会话');
-  ok('close preserves dormant conversation and reads back actual count', state.runtimeStore.get('history').item.lifecycle === 'dormant' && state.runtimeStore.resources().totalCount === 2);
-  total = 3; state.seedRuntimeSnapshot(uiSnapshot()); menu('恢复会话').click();
+  await until(() => centralHost.textContent.includes('safe historical fixture'));
+  ok('close preserves dormant conversation and reads back actual count without auto-restarting',
+    state.runtimeStore.get('history').item.lifecycle === 'dormant' && state.runtimeStore.resources().totalCount === 2
+    && posts.filter(p => p.action === 'resume').length === 1);
+  total = 3; state.seedRuntimeSnapshot(uiSnapshot());
+  const fourthResume = menu('恢复会话'); fourthResume.click(); fourthResume.click();
   await settled('关闭会话');
-  ok('sidebar fourth succeeds once and retains live composer', state.runtimeStore.resources().totalCount === 4 && posts.filter(p => p.action === 'resume').length === 2 && !btn(centralHost, '发送').disabled && layer.hidden);
+  ok('sidebar fourth succeeds once without duplicate clicks and retains live composer', state.runtimeStore.resources().totalCount === 4 && posts.filter(p => p.action === 'resume').length === 2 && !btn(centralHost, '发送').disabled && layer.hidden);
   menu('关闭会话').click(); await settled('恢复会话');
   launchError = { ok: false, error: 'fixture launch failed', code: 'spawn_failed' };
   menu('恢复会话').click(); await settled('恢复会话');

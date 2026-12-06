@@ -6527,9 +6527,10 @@ staticCheck();
       await settleSmokeUI();
       check('会话：连续切换后顶栏显示第二条（不残留上一条）', () =>
         $('title').textContent === '你好' || $('title').textContent);
-      check('会话：已注册历史再次选择只改 selection，不重新注册、不恢复执行', () =>
+      check('会话：已注册历史再次选择不重新注册，自动后台恢复且绝不自动发送 prompt 或 restart', () =>
         ordinaryCalls.filter(call => call.body?.action === 'open-session').length === before
-        && !ordinaryCalls.some(call => ['resume', 'restart', 'prompt'].includes(call.body?.action)));
+        && ordinaryCalls.some(call => call.body?.action === 'resume' && call.body?.conversationId === ordinaryId('bbbbbbbbbbbbbbbb'))
+        && !ordinaryCalls.some(call => ['restart', 'prompt'].includes(call.body?.action) || call.body?.command?.type === 'prompt'));
     }
 
     /* P1 回归：用户确认 / 改过的标题是权威。随后到达的旧 get_state.sessionName
