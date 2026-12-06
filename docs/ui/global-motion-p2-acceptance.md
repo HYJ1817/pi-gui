@@ -142,6 +142,8 @@ First/Last 测量只在显式操作时执行。反向前采样当前高度、ins
 - C6 owner 回归：标签 174/174、Surface 257/257；Files 生命周期 13/13、竞态 37/37；Browser workbench 26/26、settings 2/2、viewport 40/40；Files/Terminal 115 checks。工作标签最终排序追加回归也验证 mounts=2、disposals=0。
 - `session-search`：127 项通过，1 项因当前 Windows 不能创建符号链接跳过，不计入通过分母。
 - canonical 计划验证：423 个 leaves；core 341、ui 28、security 28、native 4、faults 22；没有另建 workflow 测试清单。一次误用 `--plan` 已改为正确的 `--validate`，不归类为产品故障。
+- 首次最终 PR CI（`e3516c42`，Tests (ui)，run 47597709309 / job 145918618812）发现两条仍描述旧实现的测试判据，产品代码无回归：`ui2-visual` 仍在检查已被 P2 明确关闭的 CSS 回退动画，`smoke` 仍用同一项目普通刷新模拟“切项目后整表销毁”。修复只修改测试：C5 工具详情改为核验注册节点、`animation:none` 回退，以及实际 running WAAPI 的 270ms、`cubic-bezier(0.22, 1, 0.36, 1)` 和从 `0px` 增长的高度关键帧；同一项目刷新改为核验输入框、列表宿主和结果节点身份保持、结果可交互且非 busy，真正的切项目/工作区失效仍由 R3 ownership 专项覆盖。
+- PR CI 判据修复后，真实 Chromium `ui2-visual` 67/67、`smoke` 1342/1342；完整本地 UI 组 28/28（全部 exit 0）。这些更正没有降低动画参数或断言强度，没有修改 Thinking、P1、静态 UI、原生 Browser/Terminal/PTY/Surface 生命周期。
 
 保留的历史/环境证据：现存 `browser-pane.cjs` 仍要求已移除的 `#btnBrowser`，本轮包与 P1 对照均为 3/5，基线源已无该入口，未为此扩展 UI。`browser-workbench-electron.cjs --p2` 的 dev-Electron fixture 在本轮与基线均以 -2147483645 退出且无诊断输出，根因尚未确立；不能据此声称原生 Browser 验收通过。正式包原入口另行取证。完整本地 `npm test` 未运行，遵循任务要求由最终分支 CI 提供 canonical 证明。
 
