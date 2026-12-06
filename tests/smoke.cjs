@@ -6922,16 +6922,35 @@ staticCheck();
         (t.includes('【新】应该留下') && !t.includes('【旧】不该出现')) || JSON.stringify(t.slice(0, 140)));
     }
 
-    // 切项目 → 丢掉搜索状态
+    // 同一项目普通刷新 → 稳定节点与可交互搜索状态保持
     {
       searchPlan = [];
       await typeIn('bridge', 420);
       const before = area().textContent.includes('修复 SSE 重连');
+      const inputNode = input(), areaNode = area();
+      const resultNode = areaNode.querySelector(`.pj-sr[data-session-id="${SEARCH_ACTIVE_HIT.id}"]`);
+      const resultHead = resultNode?.querySelector('.pj-sr-head');
       window.renderProjects();
       await new Promise((r) => setTimeout(r, 140));
-      check('搜索：切项目后搜索框清空、不再显示上一个项目的搜索结果', () =>
-        (before && input().value === '' && !area().textContent.includes('修复 SSE 重连')) ||
-        JSON.stringify({ before, val: input().value, t: area().textContent.slice(0, 60) }));
+      check('搜索：同一项目刷新保留输入、结果节点与有效交互', () =>
+        (before
+          && input() === inputNode
+          && inputNode.value === 'bridge'
+          && area() === areaNode
+          && resultNode === area().querySelector(`.pj-sr[data-session-id="${SEARCH_ACTIVE_HIT.id}"]`)
+          && resultHead?.isConnected
+          && resultHead.getAttribute('aria-disabled') !== 'true'
+          && area().getAttribute('aria-busy') !== 'true') ||
+        JSON.stringify({
+          before,
+          sameInput: input() === inputNode,
+          value: input().value,
+          sameArea: area() === areaNode,
+          sameResult: resultNode === area().querySelector(`.pj-sr[data-session-id="${SEARCH_ACTIVE_HIT.id}"]`),
+          connected: Boolean(resultHead?.isConnected),
+          disabled: resultHead?.getAttribute('aria-disabled'),
+          busy: area().getAttribute('aria-busy'),
+        }));
     }
 
     /* 点结果 → 切会话 → **定位到命中那次提问**。
