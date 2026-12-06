@@ -443,12 +443,22 @@ async function main() {
     !/BrowserView/.test(browserCode) && !/BrowserView/.test(mainSrc) && !/BrowserView/.test(publicCode) ||
     '有文件用了 BrowserView');
   check('26b. 禁止 webview，退出副本的节点移除除外', () => {
-    // The modal regression verifies that this exact defensive use strips the
-    // element. All other occurrences in the renderer and Browser fail closed.
-    const modalMotion = path.join(ROOT, 'public/ui/modal-motion.js');
-    const withoutRemoval = readPublicCode((file, source) => file === modalMotion
-      ? source.replace("image.querySelectorAll('iframe,webview,object,embed,script,link,style,video,audio').forEach(node => node.remove());", '')
-      : source);
+    // Only the existing exit-copy rejection/removal statements may mention
+    // this tag. Keep every other use (including in these files) in the scan.
+    const exitCopyGuards = new Map([
+      [path.join(ROOT, 'public/ui/modal-motion.js'), [
+        "image.querySelectorAll('iframe,webview,object,embed,script,link,style,video,audio').forEach(node => node.remove());",
+      ]],
+      [path.join(ROOT, 'public/ui/layout-motion.js'), [
+        "if (node.matches?.('script,iframe,object,embed,video,audio,source,track,webview,link,style,base,meta,[is]')\n      || node.localName?.includes('-')) return null;",
+        "for (const embedded of clone.querySelectorAll('script,iframe,object,embed,video,audio,source,track,webview,link,style,base,meta,img')) embedded.remove();",
+      ]],
+    ]);
+    const withoutRemoval = readPublicCode((file, source) =>
+      (exitCopyGuards.get(file) || []).reduce(
+        (code, statement) => code.replace(statement, ''),
+        source.replace(/\r\n/g, '\n'),
+      ));
     return !/webview/i.test(withoutRemoval) && !/webview/i.test(browserCode) || '出现了 webview';
   });
 
