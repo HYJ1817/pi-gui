@@ -1,5 +1,7 @@
 > 第三轮归档（2026-11-06）：本页移除的历史矩阵/完整输出使用固定提交 `ff6f22e26caae540cd050cbcd89c78f84c1e05cb` 追溯；保留的JSON记录反映当次捕获全集，图片路径可在该提交解析，不能作为最新代码通过证明。当前代表图及验证见[清理报告](../repository-cleanup-report.md)。
 
+2026-12-06 资料精简：Browser 单页图与 `final-audit-evidence/browser/01-browser-single-native-page.png` 相同，保留审计目录原图。合并 1 张字节完全相同的 PNG，保留其余截图、原始测量、失败记录与验证结论。JSON 中的文件名和原图数量仍标识原运行范围；[原始目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/final-remediation-evidence)固定到精简前完整 SHA，不能据此认为本地目录仍含全部原图。
+
 # PI-Desktop 最终审计修复与验收材料
 
 日期：2026-11-06。对应 [原审计](pi-desktop-final-audit.md) 和 [R1–R6 修复计划](pi-desktop-final-remediation-plan.md)。原审计保留原结论，不改写历史失败。
@@ -129,7 +131,7 @@ App 包内154个受版本控制前端文件与当前源码全部 SHA-256 相等�
 | REF-015 模型/思考 | [d04](final-remediation-evidence/electron/d04-model-picker-dark.png)、[d14](final-remediation-evidence/electron/d14-runtime-model-dark.png) | 搜索分组/表面保留，Classic/Runtime既有真实档位与可用性通过；独立思考菜单区别于参考滑块 |
 | REF-016 运行/Thinking | [d03](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/d03-thinking-expanded.png)、[d07](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/d07-streaming-dark.png) | 14px正文、22.4行高及Thinking/Stop正确；未虚构耗时瀑布 |
 | REF-017 完成/操作 | [d01](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/d01-dark-completed.png)、[d02](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/d02-user-actions.png) | 复制生产原文、历史和Runtime行为保留；角色行/工具时间线与参考不同，编辑/删除/重生成仍未实现 |
-| REF-018 Browser | [空态](final-remediation-evidence/electron/r08-browser-empty-light.png)、[本机网页](final-remediation-evidence/browser/01-browser-single-native-page.png) | 自有空页随主题、明确引导；实际网页保持自身主题，原生矩形/焦点/销毁通过。Agent行是合理业务差异 |
+| REF-018 Browser | [空态](final-remediation-evidence/electron/r08-browser-empty-light.png)、[本机网页](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/final-remediation-evidence/browser/01-browser-single-native-page.png) | 自有空页随主题、明确引导；实际网页保持自身主题，原生矩形/焦点/销毁通过。Agent行是合理业务差异 |
 | REF-019 Files | [Specs](final-remediation-evidence/electron/e02-specs-dark.png)、[Changes](final-remediation-evidence/electron/e04-changes-dark.png) | 只读Specs上下布局/Changes真实审阅保留；任意文件CRUD与左右Files树排除，未为视觉增加写能力 |
 | REF-020 项目菜单 | [项目](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/04-project-context-menu.png)、[会话](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/05-session-context-menu.png) | 原单一菜单系统、14px表面/10px条目/8px碰撞边界保留；长列表标题固定；业务条目不同 |
 | REF-021 浅色对话 | [f01](https://github.com/HYJ1817/pi-gui/blob/ff6f22e26caae540cd050cbcd89c78f84c1e05cb/docs/ui/final-remediation-evidence/electron/f01-conversation-light-native.png) | #f3f3f3侧栏/#fff画布、760px Composer、14px正文保持；角色、首条顶距和业务按钮保留，非全像素一致 |

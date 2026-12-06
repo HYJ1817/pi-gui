@@ -1,5 +1,7 @@
 # 会话过程 UI/UX P3 实施与验收
 
+2026-12-06 资料精简：P2 回归图复用第二阶段及其最终验收目录中的相同图片；本目录保留 4 张独有回归图。合并 8 张字节完全相同的 PNG，保留其余截图、原始测量、失败记录与验证结论。JSON 中的文件名和原图数量仍标识原运行范围；[原始目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/session-ux-phase3-evidence/after/p2-regression)固定到精简前完整 SHA，不能据此认为本地目录仍含全部原图。
+
 验收日期为 2026-11-16（Asia/Shanghai）。目标分支为 `feat/session-ux-phase-3`，基线为已合并 P2 的
 `origin/main` `b3739ed5d105e56f1569a7962d0ba59dcefa485b`（Merge PR #89）。本轮覆盖
 P3-A 至 P3-G：工具组信息收尾、Token 摘要统一、Classic/Runtime 视觉统一、Runtime 历史真实用量、

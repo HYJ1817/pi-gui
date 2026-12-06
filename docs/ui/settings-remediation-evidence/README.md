@@ -1,6 +1,6 @@
 # 浏览器与系统设置整改截图
 
-截图由 Chrome 158.0.8127.108 实际渲染生产 `public/` 页面模块、HTML 外壳、Token 与 CSS 获得；应用 API 使用离线 fixture。视口为 1320×820 和 700×600 CSS px，DPR 1。整改前的 `public/` 来自 `origin/main`，SHA `af1780274803d417820e9504ce5bc98a8749ff05`。整改前 18 张、整改后 41 张 PNG 已随本目录保存，整改后另含 `after/report.json` 指标报告。
+截图由 Chrome 158.0.8127.108 实际渲染生产 `public/` 页面模块、HTML 外壳、Token 与 CSS 获得；应用 API 使用离线 fixture。视口为 1320×820 和 700×600 CSS px，DPR 1。整改前的 `public/` 来自 `origin/main`，SHA `af1780274803d417820e9504ce5bc98a8749ff05`。原运行采集整改前 18 张、整改后 41 张 PNG，整改后另含 `after/report.json` 指标报告。2026-12-06 合并两张与同主题 `system-*-700x600-top.png` 字节相同的 `detail-2` 图，本地保留 18 张 before、39 张 after；原始 41 项指标不变。[精简前原图目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/settings-remediation-evidence/after)固定到完整 SHA。
 
 ## 页面矩阵
 

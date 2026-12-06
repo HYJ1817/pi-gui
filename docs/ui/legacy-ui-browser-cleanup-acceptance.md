@@ -1,16 +1,18 @@
 # Legacy UI 与 Browser 清理集中验收
 
-状态：R1–R5 的源码修复、定向测试、真实 Chromium 渲染和正式 packaged
-Electron 原生验收已完成。按用户最新要求只推送
-`fix/legacy-ui-browser-cleanup` 分支，不创建 PR；未合并、未打 tag、未发布。
+状态更新（2026-12-06）：R1–R5 的源码修复、定向测试、真实 Chromium 渲染和正式 packaged
+Electron 原生验收已完成。[PR #134](https://github.com/HYJ1817/pi-gui/pull/134)
+已合并至 main，合并提交为 `c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a`。
+以下测试数字绑定原提交和环境；原阶段“不创建 PR/未合并”是当时授权状态。
+该合并提交的 [main CI](https://github.com/HYJ1817/pi-gui/actions/runs/47629248235)（push、attempt 1）共 8 个作业，全部通过。未打 tag、未发布。
 
 ## 一、最新 main 基线
 
 - 分支：`fix/legacy-ui-browser-cleanup`
 - `origin/main` 基线：`6518da650cf7375fa422b41d53cc07b58aa0166a`
 - 该提交是全局动画 P2、PR #133 合并后的 main。
-- 本地完整 `npm test` 按用户要求未运行；本轮也不创建 PR，因此完整 canonical
-  链仍属于未验证项，不能按基线或定向结果推定通过。
+- 原实现阶段本地完整 `npm test` 按用户要求未运行；当时未创建 PR，故原阶段没有
+  canonical CI 结果。后续已创建并合并 PR #134；这不把下文定向结果追认为完整链证明。
 
 ## 二、五项历史问题在修复前的实际状态
 
@@ -391,10 +393,10 @@ exit `2147483651`；失败日志单独保留，不并入通过总数，也没有
 
 ## 十四、尚未验证的事项及原因
 
-- 未运行完整本地 `npm test`；用户明确要求不重复执行耗时完整链。按最新要求
-  本轮不创建 PR，因此没有 canonical CI 结果，也不能声称完整链通过。
-- 尚未取得独立 reviewer 的最终通过结论；这是一项待人工验收事项，不阻断按
-  用户要求推送工作分支。
+- 未运行完整本地 `npm test`；原实现阶段用户要求不重复执行耗时完整链且当时不创建 PR。
+  后续 PR #134 已合并；当前 main CI 状态见文首，原阶段完整链未验证的记录保持。
+- 原报告提交时尚未取得独立 reviewer 的最终通过结论；该历史限制不因后续合并而
+  自动补成独立验收证据。
 - `test:collab:productivity-electron` 在 Electron fixture 启动前被环境阻断，
   exit `2147483651`。同范围 Node 协同测试和 Chromium 渲染测试通过，但该
   Electron fixture 仍明确列为未验证。
@@ -434,6 +436,6 @@ exit `2147483651`；失败日志单独保留，不并入通过总数，也没有
 git log -1 --format=%H -- docs/ui/legacy-ui-browser-cleanup-acceptance.md
 ```
 
-用户最新要求为推送 `fix/legacy-ui-browser-cleanup` 分支，不创建 PR。
-当前结论为“开发完成、定向验收通过；待独立人工验收”，不是合并、tag 或
-发布授权。
+原阶段交付为推送 `fix/legacy-ui-browser-cleanup` 分支，结论为“开发完成、定向验收通过；
+待独立人工验收”。后续 PR #134 已合并，状态见文首；原测试和未验证范围保持，
+不由后续合并推定 tag 或发布已执行。

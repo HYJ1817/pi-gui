@@ -1,5 +1,7 @@
 # Skills、Extensions、MCP 第三阶段验收
 
+2026-12-06 资料精简：MCP 两张 before 图复用同级 `agent-capabilities-phase3/mcp/` 原图，三个未变化参考页保留 before 图，搜索焦点保留键盘截图。合并 6 张字节完全相同的 PNG，保留其余截图、原始测量、失败记录与验证结论。JSON 中的文件名和原图数量仍标识原运行范围；[原始目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/evidence/agent-capabilities-surface)固定到精简前完整 SHA，不能据此认为本地目录仍含全部原图。
+
 **当前结论：第三阶段历史验收见下文；2026-11-23 的产品 UI 整改、表单选择器统一与验收反馈修正已完成定向验证与真实 Electron 渲染，完整 PR CI 待验证。未合并、未发布。** 技能与扩展是真实产品页面改版；MCP 是只读版式参照。定向验证与全量证明分开记录。
 
 - 分支：`feat/agent-capabilities-phase3-final`，独立工作树。基线：`5ed42f3e43881dc7b353452dac3abb506a2c0c52`（已含 [#103](https://github.com/HYJ1817/pi-gui/pull/103)、[#104](https://github.com/HYJ1817/pi-gui/pull/104)、[#105](https://github.com/HYJ1817/pi-gui/pull/105)）。[main push CI 45004352564](https://github.com/HYJ1817/pi-gui/actions/runs/45004352564)，attempt 1 成功，仅证明基线。
@@ -178,7 +180,7 @@ MCP 范围筛选保留共享实现；审计发现公共 `createSegmentedControl`
 
 证据：[键盘焦点](ui/evidence/agent-capabilities-surface/after/filter-tab-focus-1320x820-dark.png) · [方向键选中全局](ui/evidence/agent-capabilities-surface/after/filter-arrow-user-1320x820-dark.png) · [700 浅色](ui/evidence/agent-capabilities-surface/after/filter-keyboard-700x600-light.png) · [150% 字体](ui/evidence/agent-capabilities-surface/after/filter-font150-700x600-dark.png) · [逐项数据](ui/evidence/agent-capabilities-surface/filter-verify.json)。
 
-截图：[修改前](ui/evidence/agent-capabilities-surface/before/) · [修改后](ui/evidence/agent-capabilities-surface/after/) · [Electron DPR 1.5](ui/evidence/agent-capabilities-surface/electron/)；逐项度量与哈希见 [render.json](ui/evidence/agent-capabilities-surface/render.json)。完整 55 张修改后截图（36 页面 + 19 状态）与 manifest 留在本地 `.shots/capability-pages/`，仓库只保留 71 张代表图（含 MCP 市场 700×600 的修改前后）。
+截图：[修改前](ui/evidence/agent-capabilities-surface/before/) · [修改后](ui/evidence/agent-capabilities-surface/after/) · [Electron DPR 1.5](ui/evidence/agent-capabilities-surface/electron/)；逐项度量与哈希见 [render.json](ui/evidence/agent-capabilities-surface/render.json)。完整 55 张修改后截图（36 页面 + 19 状态）与 manifest 留在本地 `.shots/capability-pages/`，原交付说明登记 71 张代表图（含 MCP 市场 700×600 的修改前后）；本次合并的重复图与归档范围见文首，原清单不作为当前文件数。
 
 构建与产物：`npm run build:app -- --rebuild` 成功（Electron 44.4.3，Windows x64，整包 335.3 MB，版本 0.34.0）；`dist-app/Pi GUI-win32-x64/resources/app/public` 与源码 `public/` **243/243 逐字节相同**（缺失 0、多余 0、内容不同 0）。没有改 `server/`，未重跑打包后端专项。Electron 取证窗口用 `--no-sandbox` 在离线夹具上渲染，**不作为正常原生沙箱或安装/升级证明**。本轮定向验证通过；完整 PR CI 结果出来前记「待验证」。本地未跑完整 `npm test`（按测试政策以 PR CI 作为 canonical 证明）；`test:exe` 也未单独运行。
 

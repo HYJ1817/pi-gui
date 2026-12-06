@@ -2,7 +2,9 @@
 
 These logs were copied from the final passing runs. They cover targeted
 affected suites and are not evidence that the complete local `npm test` chain
-passed. This branch is pushed without a PR in this task.
+passed. The original handoff pushed the branch without a PR. PR #134 was later
+created and merged; that later state does not change these logs' recorded scope
+or turn the retained environment-blocked fixture into a pass.
 
 ## `ui-final-322c1224/`
 
