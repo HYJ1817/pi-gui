@@ -1,6 +1,0 @@
-test-plan: 429 canonical leaves; groups core, ui, security, native, faults
-core: 347
-ui: 28
-security: 28
-native: 4
-faults: 22

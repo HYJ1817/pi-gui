@@ -4,7 +4,7 @@
 
 ## 1. 新增证据
 
-[第二批缩略总览](../evidence/reference-user/round2-contact-sheet.jpg) · [原图尺寸、路径及 SHA-256](../evidence/reference-user/round2-manifest.json)
+第二批缩略总览（本地采集文件 `../evidence/reference-user/round2-contact-sheet.jpg`） · 原图尺寸、路径及 SHA-256（本地采集文件 `../evidence/reference-user/round2-manifest.json`）
 
 | 编号 | 截图日期 / 时间 | 可证实的内容与限制 |
 | --- | --- | --- |
@@ -22,7 +22,7 @@
 
 ## 2. 聊天：先明确正文、过程、元信息三层
 
-![左：参考完成回复；右：现有 A 聊天](../evidence/reference-user/round2-comparison-chat.jpg)
+左：参考完成回复；右：现有 A 聊天（本地采集文件 `../evidence/reference-user/round2-comparison-chat.jpg`）
 
 参考的用户消息是靠右灰色气泡，助手正文直接落在主表面上；标题通过字重和段前后距组织，而非加卡片。Thinking 使用灰色、缩进与折叠入口，运行状态在正文前，模型与速度等元信息位于回复末尾。U17 可见消息操作和 tooltip，但静态图片不能证明悬停出现规则、键盘操作和命中范围。
 
@@ -34,7 +34,7 @@ U16 同时显示“执行中”和“正在处理”，用户仍可辨认停止�
 
 ## 3. 模型菜单：锚点和内容分层都要改
 
-![左：参考模型菜单；右：现有 A 模型菜单](../evidence/reference-user/round2-comparison-model.jpg)
+左：参考模型菜单；右：现有 A 模型菜单（本地采集文件 `../evidence/reference-user/round2-comparison-model.jpg`）
 
 U15 菜单贴近输入框右下方的模型入口，向上展开；从上到下是搜索、供应商分组、模型行和思考等级，选中态以灰阶和勾选表达。A 菜单靠输入区左侧，标题/说明/管理入口/键盘提示占据较多垂直空间，选中块也偏强。参考提供了更紧凑的内容层级。
 
@@ -44,7 +44,7 @@ U15 菜单贴近输入框右下方的模型入口，向上展开；从上到下�
 
 ## 4. 工作面板：参考统一壳层，保留真实业务边界
 
-![左：参考浏览器空态；右：现有 A 浏览器演示](../evidence/reference-user/round2-comparison-panel.jpg)
+左：参考浏览器空态；右：现有 A 浏览器演示（本地采集文件 `../evidence/reference-user/round2-comparison-panel.jpg`）
 
 参考以标签栏表示面板目的地，下方是该目的地自己的工具栏和内容。打开后聊天及输入区共同收窄，正文换行随之改变。A 有统一右面板，但浏览器内部又放入演示卡片、说明条和底部说明，表面层级偏多。下一轮应优先画准标签/标题、工具栏、内容三个部分；演示资格说明可集中在原型外壳，避免每一层都重复解释技术实现。
 
@@ -52,7 +52,7 @@ U19 文件管理器里，树区域较窄，多个文件名和搜索提示被截�
 
 ## 5. 浅色主题：统一结构，重新分配表面差异
 
-![左：参考浅色聊天；右：现有 A 浅色聊天](../evidence/reference-user/round2-comparison-light.jpg)
+左：参考浅色聊天；右：现有 A 浅色聊天（本地采集文件 `../evidence/reference-user/round2-comparison-light.jpg`）
 
 参考浅色为白色正文配浅灰侧栏，正文保持黑灰层级，输入区通过轻阴影从白底浮起；深浅主题保留相同的导航和输入布局。A 浅色更偏冷灰，仍依靠输入框描边与多条结构线分区。下一版应让两种主题共用语义 Tokens 和几何规则，浅色使用克制的阴影/表面差，深色使用填充差，而非机械反转颜色。
 

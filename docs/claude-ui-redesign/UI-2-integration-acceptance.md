@@ -64,7 +64,7 @@
 
 ## 5. 联合 Electron、滚动及视觉证据
 
-全部新证据在 [ui2-integration-evidence](ui2-integration-evidence/)，Electron 44.4.3 / Chromium 152.0.7977.130。均运行集成后真实 public 模块和样式，独立临时 userData、端口和 fixture；无用户项目/会话写操作、无真模型调用。
+全部新证据在 [ui2-integration-evidence](https://github.com/HYJ1817/pi-gui/tree/d5494993d8f57072b21528e7a00622d047625fa2/docs/claude-ui-redesign/ui2-integration-evidence)，Electron 44.4.3 / Chromium 152.0.7977.130。均运行集成后真实 public 模块和样式，独立临时 userData、端口和 fixture；无用户项目/会话写操作、无真模型调用。
 
 | 实际命令 | 实际结果 | 范围/证据 |
 |---|---|---|

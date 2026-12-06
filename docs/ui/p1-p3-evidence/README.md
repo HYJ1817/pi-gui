@@ -1,5 +1,7 @@
 # P1–P4 修复的真实渲染证据（2026-11-18）
 
+2026-12-06 资料精简：四种尺寸/主题的 `p2-session-title-current-*` 与对应 `p1-settings-menu-*` 同图，保留后者及重命名场景图。合并 4 张字节完全相同的 PNG，保留其余截图、原始测量、失败记录与验证结论。JSON 中的文件名和原图数量仍标识原运行范围；[原始目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/p1-p3-evidence)固定到精简前完整 SHA，不能据此认为本地目录仍含全部原图。
+
 基线：分支 `feat/ui-pi-desktop-v0220-parity`（从 `main` 的 `a9b6e00` 切出）。
 夹具为 `tests/visual-harness.cjs`（离线，不启 Pi、不读用户会话、不写用户数据）。
 浏览器为 Windows Chrome 157.0.8103.79，DPR 1。脚本：`node tests/p1-p3-shots.cjs`。

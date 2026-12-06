@@ -7,11 +7,11 @@ Pi Workbench 是 pi-GUI 的桌面设计提案：让会话、工具活动和工�
 ## 构建来源与清单
 
 - 源码基线：`HYJ1817/pi-gui`，`9694339ecee18383c34897fdd98fa79457598a83`。
-- 已枚举 `public/*.css` 中 155 个 CSS 自定义属性声明、115 个唯一名称，注释已排除；逐项原始值与行号见 [source-inventory.json](source-inventory.json)。
+- 已枚举 `public/*.css` 中 155 个 CSS 自定义属性声明、115 个唯一名称，注释已排除；逐项原始值与行号见 [source-inventory.json](../../system/project/source-inventory.json)。
 - 重点来源：`public/tokens.css:4–149`、`public/styles.css:34–38`、`public/ui3-composer.css`、`public/ui4-pane.css:34–35`；状态边界依据 `docs/app-shell.md`、`docs/composer-ui.md`、`docs/work-surfaces.md`。
 - 原项目有中央 token 层和兼容别名，不能以“完全无设计系统”描述现状。当前基础为深灰/暖白、13px UI、14px正文、4px间距格；本提案保留这些适合桌面工作的抽象。
-- 原始值与新方案分开记录：[Original-Inventory.md](Original-Inventory.md) 是事实清单；`tokens.json` 是新方案。
-- 19 组件均有状态规范和原生可交互预览，完整清单见 [Component-Coverage.md](Component-Coverage.md)。
+- 原始值与新方案分开记录：[Original-Inventory.md](../../system/project/Original-Inventory.md) 是事实清单；`tokens.json` 是新方案。
+- 19 组件均有状态规范和原生可交互预览，完整清单见 [Component-Coverage.md](../../system/project/Component-Coverage.md)。
 - 源码根 public 未发现可分发的字体文件。采用本机 Windows 字体栈，不复制系统字体、不从网络加载字体。无品牌图片导入；名称使用普通排字，不近似任何外部品牌标识。
 - **Not synced：** 未构建或复制生产组件；本系统是用户要求的新设计，19 预览均为手写原生 HTML/CSS 设计组件，不宣称与生产组件自动同步。原始 color-mix/calc/兼容别名保存在事实清单，未伪装为新 tokens 的精确迁移。
 
@@ -60,7 +60,7 @@ Pi Workbench 是 pi-GUI 的桌面设计提案：让会话、工具活动和工�
 
 ## 对比度与视觉验收
 
-对文字与其说明的背景、主按钮、语义状态、焦点/控件边界进行了 78 个确定实色配对计算，78/78 达到要求；详细配对和算法见 [Contrast-Checks.md](Contrast-Checks.md)。最小普通文字比值 4.61:1。首次 text-muted 在 hover/pressed 不达标，已迭代为 light #536171 / dark #a7b4c4。
+对文字与其说明的背景、主按钮、语义状态、焦点/控件边界进行了 78 个确定实色配对计算，78/78 达到要求；详细配对和算法见 [Contrast-Checks.md](../../system/project/Contrast-Checks.md)。最小普通文字比值 4.61:1。首次 text-muted 在 hover/pressed 不达标，已迭代为 light #536171 / dark #a7b4c4。
 
 数值检查不等于视觉验收。关键页面三尺寸、light/dark、键盘、菜单与面板截图/交互记录由本轮设计交付的真实 Chromium 验收补充。Windows OS 字体回退、实体 IME、原生 Browser 和系统150%高DPI最终仍需产品集成阶段验证，不能从本系统预览推断通过。
 

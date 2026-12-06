@@ -16,7 +16,7 @@
 
 三次 `git merge --no-ff`，无文本冲突；merge-base 均为共同基线。A/B/C 输入工作区在原集成阶段与本轮接手后均未切换、重置或写入（只读验证）。原仓库 `C:/pi-GUI` 未被本任务修改。
 
-本轮的接手依据是 [UI-4-integration-HANDOFF.md](UI-4-integration-HANDOFF.md)：集成修复仍在未提交工作区，未重做 merge、未新建空工作区、未安装依赖。`node_modules` 是指向 `C:/pi-GUI/node_modules` 的忽略 junction；全程无网络、无依赖变更。
+本轮的接手依据是 [UI-4-integration-HANDOFF.md](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/claude-ui-redesign/UI-4-integration-HANDOFF.md)：集成修复仍在未提交工作区，未重做 merge、未新建空工作区、未安装依赖。`node_modules` 是指向 `C:/pi-GUI/node_modules` 的忽略 junction；全程无网络、无依赖变更。
 
 ## 2. 文件范围与安全审查
 

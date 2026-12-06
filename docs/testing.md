@@ -29,7 +29,7 @@
 
 ## 多会话并行专项验证
 
-Browser P3 的 `npm run test:browser-live-preview` 随同唯一 `npm test` 链执行，验证共享 screencast、背压/ACK、作用域和生命周期拒绝，以及会话小窗的解码、可见性与活动投影。`npm run test:browser-live-preview:electron` 是独立离线桌面专项，通过 TEMP 站点、真实 Runtime Browser Host、生产 preload 和真实 Chromium 页面获取连续帧，不依赖真实 Pi 或模型。专项包含多 Runtime、隐藏/结束释放、同页工作台及有界资源观测；源码参考、实测范围和未验证项见 [P3 实施计划](browser-live-preview-p3-plan.md) 与对应验收材料。真实桌面结果与完整 canonical CI 分别记录。
+Browser P3 的 `npm run test:browser-live-preview` 随同唯一 `npm test` 链执行，验证共享 screencast、背压/ACK、作用域和生命周期拒绝，以及会话小窗的解码、可见性与活动投影。`npm run test:browser-live-preview:electron` 是独立离线桌面专项，通过 TEMP 站点、真实 Runtime Browser Host、生产 preload 和真实 Chromium 页面获取连续帧，不依赖真实 Pi 或模型。专项包含多 Runtime、隐藏/结束释放、同页工作台及有界资源观测；源码参考、实测范围和未验证项见 [P3 实施计划](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/browser-live-preview-p3-plan.md) 与对应验收材料。真实桌面结果与完整 canonical CI 分别记录。
 
 `npm run test:session-concurrency` 仍从 `package.json` 进入 canonical，包含工具 scheduler、
 私有 bridge、ordinary-session resolver/runtime，并新增 `tests/parallel-runtime-integration.cjs`。

@@ -1,5 +1,7 @@
 # 会话过程 UI/UX P4-A 实施与验收
 
+2026-12-06 资料精简：Runtime 子代理的 before/after 同图，保留 `after/09-runtime-subagent-dark-1320.png`。合并 1 张字节完全相同的 PNG，保留其余截图、原始测量、失败记录与验证结论。JSON 中的文件名和原图数量仍标识原运行范围；[原始目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/session-ux-phase4a-evidence)固定到精简前完整 SHA，不能据此认为本地目录仍含全部原图。
+
 验收日期为 2026-11-16（Asia/Shanghai）。目标分支为
 `feat/session-ux-p4a-subagent-cards`，基线为已合并 P3 的 `origin/main`
 `0683b89`（Merge PR #90）。本轮只实现 P4-A 子代理紧凑卡片，不提前实施

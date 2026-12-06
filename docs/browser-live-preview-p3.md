@@ -53,6 +53,6 @@ scope 使用 P1 的七字段 Registry 身份，`sessionId` 为可选信息。只
 | 小窗、解码及会话显示生命周期 | `public/browser-live-preview.js`、`public/browser-live-preview.css` |
 | 会话挂载与既有工作台定位 | `public/runtime-conversation.js`、`public/runtime-secondary.js`、`public/app.js` |
 
-离线回归入口为 `npm run test:browser-live-preview`，已纳入唯一 canonical 链。真实 Electron 专项为 `npm run test:browser-live-preview:electron`；它使用 TEMP 站点、生产帧链和正常 sandbox，不能代替真实 Pi/模型或安装验收。参考机制与未确认链路见 [T3 源码研究](browser-live-preview-p3-reference.md)，实施与基线见 [P3 计划](browser-live-preview-p3-plan.md)。具体实测数字、连续画面和性能证据随验收报告记录。
+离线回归入口为 `npm run test:browser-live-preview`，已纳入唯一 canonical 链。真实 Electron 专项为 `npm run test:browser-live-preview:electron`；它使用 TEMP 站点、生产帧链和正常 sandbox，不能代替真实 Pi/模型或安装验收。参考机制与未确认链路见 [T3 源码研究](browser-live-preview-p3-reference.md)，实施与基线见 [P3 计划](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/browser-live-preview-p3-plan.md)。具体实测数字、连续画面和性能证据随验收报告记录。
 
 P2 继续负责设置、Profile/权限管理、标签栏和工作台。P3 不修改思考动画，不增加外部依赖，不改变 Agent 执行权限。回滚本阶段提交后关闭预览功能，Chromium Profile 数据按 P1 原路径保留。

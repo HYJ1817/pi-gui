@@ -24,7 +24,7 @@
 
 创建、打开、归档、移除和项目激活/删除共用串行边界；异步 Git 校验后，在实际修改前再次检查 generation 和 busy 状态。HTTP 控制请求必须携带后端返回的 contextGeneration。nonce 五分钟过期，最多保留 32 个，使用一次即失效。列表读取不启动 Pi child；不会因打开面板无限 spawn。
 
-状态为 `creating → healthy / unavailable`；健康读取可判 `locked / changed / missing`，移除后保留 tombstone `removed`。archive 是独立标记。曾可用的工作区失去身份后更换 epoch 并锁定 invalidated，路径重新出现也不自动接管。启动重新读取 Git 与 manifest，不信任旧 PID。manifest 超限（1 MiB / 256 记录）、损坏或登记不明时保守拒绝且不覆盖文件。
+状态为 `creating → healthy / unavailable`；健康读取可判 `locked / changed / missing`，移除后保留 tombstone `removed`。archive 是独立标记。曾可用的工作区失去身份后更换 epoch 并锁定 invalidated，路径重新出现也不自动接管。启动重新读取 Git 与 manifest，不信任旧 PID。当前 `server/worktrees.js` 不以 manifest 总字节数或记录数作为工作区准入上限；读取时拒绝 symlink，并验证版本、entries 形状、唯一身份及路径字段。损坏或登记不明时保守拒绝且不覆盖文件。
 
 当前 worktree 被外部删除/替换时，控制请求和五秒健康监测撤销 cwd、重启/关闭原执行线并撤销 Managed Process 权限；不自动退回主工作区。保留原分支和登记历史，可切回主区，在丢失行选择「以此分支新建」，确认源 commit 后建立新的受控工作区。此操作恢复已提交内容，不承诺找回外部删除的未提交文件。不会自动 Git prune 或强行清理外部目录。
 
@@ -38,4 +38,4 @@ Git 命令使用已有 bounded runner、结构化 argv、shell:false、十秒 ti
 
 ## 已知限制
 
-P32.2 没有并行 coding task、单 session Stop、独立 Browser view/process scope 或 30 分钟并发压力测试；这些是 P32.3 验收内容。本机真机证据仅 Windows，POSIX 需在对应平台运行相同 fixture/Electron 检查。外部 worktree 仅发现，不认领、不移除。detached 整合目标、dirty/ignored 内容、复杂 symlink/submodule 均优先拒绝自动移除。部分创建失败保留 journal、分支/目录供人工检查，不尝试未知路径递归删除。登记 tombstone 也计入 256 上限，尚无自动垃圾回收。
+P32.2 没有并行 coding task、单 session Stop、独立 Browser view/process scope 或 30 分钟并发压力测试；这些是 P32.3 验收内容。本机真机证据仅 Windows，POSIX 需在对应平台运行相同 fixture/Electron 检查。外部 worktree 仅发现，不认领、不移除。detached 整合目标、dirty/ignored 内容、复杂 symlink/submodule 均优先拒绝自动移除。部分创建失败保留 journal、分支/目录供人工检查，不尝试未知路径递归删除。登记 tombstone 作为历史保留，不占固定数量的工作区准入配额；尚无自动垃圾回收。Git 输出与移除扫描仍遵守上文有界检查。

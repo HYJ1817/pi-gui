@@ -39,8 +39,7 @@
 | Runtime、Worktree、多会话 | [会话](sessions.md)、[Worktree](worktrees.md)、[架构](architecture.md) | [运行恢复](runtime-recovery.md)、[进程管理](p31-managed-process.md)、[安全](security.md)、[并行专项验收与待验证项](parallel-runtime-acceptance.md)、[无数量上限增量验收](parallel-runtime-unlimited-acceptance.md)、[T3 源码参考](parallel-runtime-reference-t3.md)、[PI-Desktop 源码参考](parallel-runtime-reference-pi-desktop.md) |
 | AI 会话标题（自动 / 手动） | [会话：AI 自动标题](sessions.md#ai-自动标题与手动标题的优先级) | [供应商认证](provider-auth.md)、[架构](architecture.md)、[验收记录](ai-session-title-acceptance.md) |
 | 历史消息编辑 / 重新发送 / 重新生成 | [会话界面：历史消息编辑](conversation-ui.md#历史消息编辑与重新生成)、[验收记录](message-edit-resend-acceptance.md) | [会话](sessions.md)、[安全](security.md)、[测试政策](testing.md#测试执行政策) |
-| Browser 与 Electron | [浏览器 Runtime P1](browser-runtime-p1.md)、[浏览器 P2 设置与工作台](browser-settings-p2.md)、[Browser](browser.md)、[Classic Agent Control](agent-browser.md) | [P1 验收](browser-runtime-p1-acceptance.md)、[P2 验收](browser-settings-p2-acceptance.md)、[架构](architecture.md)、[安全](security.md)、[构建](development.md) |
-| Browser 与 Electron | [浏览器 Runtime P1](browser-runtime-p1.md)、[会话实时预览 P3](browser-live-preview-p3.md)、[P3 源码参考](browser-live-preview-p3-reference.md)、[P1 验收记录](browser-runtime-p1-acceptance.md)、[Browser](browser.md)、[Classic Agent Control](agent-browser.md) | [架构](architecture.md)、[安全](security.md)、[构建](development.md) |
+| Browser 与 Electron | [浏览器 Runtime P1](browser-runtime-p1.md)、[P2 设置与工作台](browser-settings-p2.md)、[会话实时预览 P3](browser-live-preview-p3.md)、[Browser](browser.md)、[Classic Agent Control](agent-browser.md) | [P1 验收](browser-runtime-p1-acceptance.md)、[P2 验收](browser-settings-p2-acceptance.md)、[P3 验收](browser-live-preview-p3-acceptance.md)、[P3 源码参考](browser-live-preview-p3-reference.md)、[架构](architecture.md)、[安全](security.md)、[构建](development.md) |
 | 系统设置：电源、托盘、网络、数据与缓存 | [P2 最终定向修复](system-settings-p2-final-fix.md)、[P2 实现与安全边界](system-settings-p2-acceptance.md)、[P1 + P2 联合验收](system-settings-final-acceptance.md) | [P1 历史验收](system-settings-p1-acceptance.md)、[真实截图与最小证据](ui/system-settings-p2-evidence/README.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策) |
 | 安全、路径及权限 | [安全](security.md)、[架构](architecture.md) | [审批](approvals.md)、相关功能的写入/恢复设计；历史 P33 材料见下文 |
 | CI 与测试 | [测试政策与分层](testing.md)、[开发构建](development.md) | 当前 `package.json`、`scripts/test-group-plan.mjs`、`scripts/run-test-group.mjs` 和相关 workflow/测试；不从旧验收报告抄测试清单 |
@@ -60,6 +59,7 @@
 - **验收记录**绑定当时的提交、环境和验证范围。例如 [T2-A](T2-A-acceptance.md)、[T2-B](T2-B-acceptance.md)、[T3-A](T3-A-acceptance.md)、[终端 P2](terminal-p2-acceptance.md)、[终端 P3-A](terminal-p3-keep-alive-acceptance.md)、[终端 P3-B](terminal-p3b-termination-acceptance.md) 和 [CI 优化验收](ci-optimization-acceptance.md)。其中的数字和通过结论不能直接用于新的行为提交。
 - 终端 P3-B 的 [Windows 进程终止设计](terminal-p3-process-termination-design.md) 记录现状、威胁模型、候选方案与验证计划；身份门控 + 有界重试已在该阶段实现并单独验收，仍不是 PID 复用误杀的完整修复，可选的 P3-C Job 模式见 [Windows 终端 Job Object](terminal-job-object.md)。
 - **治理阶段记录**见 [G0-A](G0-A-acceptance.md)、[G0-B](G0-B-acceptance.md)、[G1](G1-acceptance.md)、[G2](G2-acceptance.md) 与 [G3 本地交付/待 PR 验收](G3-acceptance.md)；G2 [性能基线](G2-ci-baseline.md) 单列历史样本，G3 报告另列调度、文档分类与未启用的保护草案，当前规范以上方权威入口为准，阶段报告保留各自证据范围。
+- **仓库清理**的分支、工作树和历史材料统计见[仓库治理记录](repository-cleanup-report.md#2026-12-06-全局仓库治理)。
 - **P33 写入/撤销边界**涉及长期安全资格：[安全回退设计](p33-1-safe-session-revert-design.md)、[安全验证记录](p33-4b-safety-validation.md)、[后续安全契约提案](p33-4d-security-contract-proposal.md) 与 [D6 最终验收](p33-d6-final-acceptance.md) 均保留各自阶段范围。后续修改须沿代码核对当前资格，不能凭设计或旧报告推定已开放写入能力。
 
 本导航只提供阅读路径，不赋予推送、合并、修改仓库设置或发布权限；授权以 [AGENTS.md](../AGENTS.md) 为准。
@@ -79,4 +79,6 @@ T4-C 的[采纳设计](T4-C-design.md)沿可信快照冲突检查进入明确确
 当前验证、平台限制和待独立验收项目见 [T4-C 验收](T4-C-acceptance.md)。
 
 - Provider Auth 重构的固定 SHA 行为/尺寸/SDK 与不可照搬边界见[源码对照](provider-auth-rebuild-reference.md)。
-- 本次作者自测、冻结失败、证据范围与授权状态见[重构验收材料](provider-auth-rebuild-acceptance.md)，[41 张永久代表图与最小摘要](ui/provider-auth-rebuild-evidence/README.md)可直接审查。收尾已修复对比度、150% 焦点裁切、真实形状 OAuth fixture，并清理废弃 renderer/CSS；同源码累计 Chromium 八组 **3,096 checks / 256 PNG**（主命令时限停止后显式续跑，不是一次完整命令成功），最终两文件焦点增量另有 **224/224**。私有 TEMP 存储夹具 **58/58**，真实 Electron 凭据窗 **50/50**，正常生产沙箱/完整桌面资格与真实 OAuth 仍未验证；隔离 SEA 已成功重建但未替换安装。独立功能/安全静态收尾复审无确认问题，后续增量边界单列；**当前 PR 完整 canonical 未通过**：run `46209346577` 的 core/faults 失败，gate 正确拒绝；模型路由旧 SDK fixture 已最小修正、本地 **54/54**，原 50 项保留并新增 4 项安全回归，仍待新 CI；Artifact 基线同症状阻断保留，不按本任务范围修补。历史失败不追认成功；没有合并、打 tag 或发布授权。
+- Provider Auth 重构的作者自测、冻结失败与证据范围见[重构验收材料](provider-auth-rebuild-acceptance.md)，[41 张永久代表图与最小摘要](ui/provider-auth-rebuild-evidence/README.md)可直接审查。[PR #117](https://github.com/HYJ1817/pi-gui/pull/117)现已合并；原报告中 CI run `46171569428`、`46209346577` 的失败及当时待新 CI、无合并授权，均属于对应阶段历史，不追认成功。报告分别保留真实形状 OAuth fixture、私有 TEMP 存储、Chromium、凭据窗口及隔离 SEA 的实测范围；正常生产沙箱/完整桌面资格与真实 OAuth 的未验证项仍按该报告记账。
+
+2026-12-06 导航状态核对：[Legacy UI 与 Browser 集中验收](ui/legacy-ui-browser-cleanup-acceptance.md)对应的 [PR #134](https://github.com/HYJ1817/pi-gui/pull/134)已合并。合并提交 `c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a` 的 [main CI](https://github.com/HYJ1817/pi-gui/actions/runs/47629248235) 已通过，各报告仍以其标明的提交和环境为准。

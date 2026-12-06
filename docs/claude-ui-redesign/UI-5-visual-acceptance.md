@@ -16,7 +16,7 @@
 
 `素材.zip` 的布局说明用于解释DPI，不把描述当截图证据。参考多数1950×1334或1949×1334；Composer单独裁图1351×258，不能把1351当窗口宽。未把Claude商标、图标、字体、宠物或其素材作为Pi品牌资源。
 
-证据根目录：[ui5-visual-evidence](ui5-visual-evidence/)。
+证据根目录：[ui5-visual-evidence](https://github.com/HYJ1817/pi-gui/tree/d5494993d8f57072b21528e7a00622d047625fa2/docs/claude-ui-redesign/ui5-visual-evidence)。
 
 - `before-approved/`：产品修改前，真实生产 `electron/main.cjs` + 现有预加载与ESM/CSS，离线fixture；80/86，六项明确布局目标失败，renderer errors=0。
 - `current-final/`：同一生产入口最终90/90，74张capturePage和4张Win32客户区截图；新增四条检查为两档百模型截图溢出与位置检查，旧断言未减少。

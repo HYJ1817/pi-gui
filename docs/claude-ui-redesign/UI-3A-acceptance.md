@@ -75,7 +75,7 @@
 
 ## 6. 真实 Electron 截图与视觉结论
 
-目录：[ui3a-evidence](ui3a-evidence/)，最终 **59 张 PNG**。这是本分支真实 Electron capturePage，生产模块和样式，未沿用其他 Agent 截图。夹具显式加载本轮 CSS；sandbox:true、contextIsolation:true、nodeIntegration:false，无 --no-sandbox。版本及逐场景 CSS 几何、pane 状态、控件位置、截图名均在 electron.json；最终 renderer/harness errors=[]。
+目录：[ui3a-evidence](https://github.com/HYJ1817/pi-gui/tree/d5494993d8f57072b21528e7a00622d047625fa2/docs/claude-ui-redesign/ui3a-evidence)，最终 **59 张 PNG**。这是本分支真实 Electron capturePage，生产模块和样式，未沿用其他 Agent 截图。夹具显式加载本轮 CSS；sandbox:true、contextIsolation:true、nodeIntegration:false，无 --no-sandbox。版本及逐场景 CSS 几何、pane 状态、控件位置、截图名均在 electron.json；最终 renderer/harness errors=[]。
 
 - Dark/Light × 700/900/1200/1536 CSS px × 侧栏展开/折叠 × closed/Changes/Browser = 48 场景，每一场核对真实右栏状态。右栏使用现有生产入口、外壳和 Browser controller；没有访问外部页面或真实模型。
 - Dark/Light × 80%/125%/150% 应用 zoom，原生内容窗口 900×600：6 场景；实际 CSS 视口随 zoom 改变（150% 是 600×400）。缩放/尺寸改变后定位至对话末尾检查布局，不将此测试解释为任意缩放过程的滚动锚点恢复证明。

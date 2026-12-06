@@ -4,16 +4,16 @@
 
 ## 连续画面
 
-- [live-preview-continuous.webm](live-preview-continuous.webm) 由 A 会话 140 张真实、连续且内容不同的预览帧编码，不是截图轮播或模拟动画。
+- [live-preview-continuous.webm](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/live-preview-continuous.webm) 由 A 会话 140 张真实、连续且内容不同的预览帧编码，不是截图轮播或模拟动画。
 - 文件 142,614 bytes，SHA-256 `23e64bd9bfdecd0d5552bbdc449a9a3ddad6e8a9b591051d9d3d6ef58ea3e74d`。
-- [live-preview-packaged.webm](live-preview-packaged.webm) 是同一次 packaged-host 验收产生的连续画面，文件 141,683 bytes，SHA-256 `7dcedf31e54b6ec69b7cce975fd067a944134b67fdf58409281a942738ef9041`。
+- [live-preview-packaged.webm](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/live-preview-packaged.webm) 是同一次 packaged-host 验收产生的连续画面，文件 141,683 bytes，SHA-256 `7dcedf31e54b6ec69b7cce975fd067a944134b67fdf58409281a942738ef9041`。
 
 ## 实际布局
 
-- [深色 1320×820](preview-dark-1320.png)
-- [浅色 1320×820](preview-light-1320.png)
-- [深色 700×600](preview-dark-700.png)
-- [浅色 700×600](preview-light-700.png)
+- [深色 1320×820](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/preview-dark-1320.png)
+- [浅色 1320×820](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/preview-light-1320.png)
+- [深色 700×600](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/preview-dark-700.png)
+- [浅色 700×600](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/preview-light-700.png)
 
 四张截图均为真实 Electron 窗口捕获，DPR 1.5。小窗为 340×303 CSS px，页面帧保持比例，操作入口位于视口内。最终人工检查确认四张图的网页主体文字、表单按钮和动画时间文本均已绘出。
 

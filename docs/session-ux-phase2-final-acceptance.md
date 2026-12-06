@@ -1,5 +1,7 @@
 # 会话过程 UI/UX P2 最终验收
 
+2026-12-06 资料精简：工具详情、Plan 折叠及两张 Runtime 搜索图复用 `ui/session-ux-phase2-evidence/` 的相同图片；最终阶段本地保留 8 张独有图。合并 4 张字节完全相同的 PNG，保留其余截图、原始测量、失败记录与验证结论。JSON 中的文件名和原图数量仍标识原运行范围；[原始目录](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/session-ux-phase2-final-evidence)固定到精简前完整 SHA，不能据此认为本地目录仍含全部原图。
+
 验收日期为 2026-11-16（Asia/Shanghai）。目标分支为 `feat/session-ux-phase-2`，整改基线为 `97b4139db87f3dd313304d8b43ef06911eb0a3a0`，实现与测试为 `2ba149d25b5ac3e0ddfded47679fc776ba258cc7`。本轮范围为 Classic 阅读书签、锚点、工具展开和 P2 测试。
 
 整改、定向测试、Chromium 几何和离线打包已完成。按用户后续指示停止全量测试并推送分支，全量验收结论为未完成。
@@ -33,7 +35,7 @@
 - 历史后追加实时用户、助手、工具组、Plan 与轮次终态。锚点集合大小等于元素数。历史插入未实际执行的工具组后，后续组仍命中原锚点。实时 steer 的两次 Plan 调用重建后保留一张卡与第一次调用的锚点。
 - Chrome 157.0.8103.78，截图实际为 1298×666 和 700×600，实测 **13/13**。A（`user-7`）、B（`user-9`）、实时工具组（`tools-live-tools`）和实时 Plan（`plan-live-plan`）均通过实际 `#stream` 与 `.thread` 捕获，重建前后相对偏移误差为 **0px**。四次恢复的 `scrollTop` 均移动 **119px**，可区分锚点恢复和旧数值回填。
 - 工具组、工具详情及 Plan 折叠位移为 **0px**，视口上方折叠后的可见目标位移为 **0.19px**。Runtime 搜索只滚动输出容器，居中误差及三个祖先滚动量均为 **0px**。
-- 证据含 [13 项测量及原始坐标](ui/session-ux-phase2-final-evidence/report.json)、[Classic A 深色](ui/session-ux-phase2-final-evidence/01-classic-reading-position-restored-dark.png)、[实时工具组](ui/session-ux-phase2-final-evidence/live-tools-anchor-restored-dark.png)、[实时 Plan](ui/session-ux-phase2-final-evidence/live-plan-anchor-restored-dark.png)、[700px 浅色](ui/session-ux-phase2-final-evidence/10-narrow-700-classic-light.png)等 12 张 PNG。
+- 证据含 [13 项测量及原始坐标](ui/session-ux-phase2-final-evidence/report.json)、[Classic A 深色](ui/session-ux-phase2-final-evidence/01-classic-reading-position-restored-dark.png)、[实时工具组](ui/session-ux-phase2-final-evidence/live-tools-anchor-restored-dark.png)、[实时 Plan](ui/session-ux-phase2-final-evidence/live-plan-anchor-restored-dark.png)、[700px 浅色](ui/session-ux-phase2-final-evidence/10-narrow-700-classic-light.png)等原运行的 12 张 PNG；本地独有图与复用关系见文首。
 
 ## 测试与构建
 
