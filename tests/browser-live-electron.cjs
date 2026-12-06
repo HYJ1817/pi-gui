@@ -155,7 +155,7 @@ async function electron() {
     res.end(pageHtml(id));
   });
   const site=await listen(page),pub=path.join(moduleRoot||ROOT,'public');
-  let focusGate=null,focusAction=null,lateLeaseGate=null,preferencesGate=null,appItems=[],sseClients=new Set();
+  let focusGate=null,focusAction=null,lateLeaseGate=null,preferencesGate=null,staleBoundsGate=null,appItems=[],sseClients=new Set();
   const shell=http.createServer((req,res)=>{
     const pathname=new URL(req.url,'http://127.0.0.1').pathname;
     const json=value=>{res.setHeader('Content-Type','application/json');res.end(JSON.stringify(value));};
@@ -216,8 +216,12 @@ async function electron() {
   const access=createBrowserAccessStore(path.join(temp,'access.json'));access.save('global',null,true);
   const boundary=createBrowserNetworkBoundary(origin);
   const hostIpc={handle(channel,handler){ipcMain.handle(channel,async(event,...args)=>{
+    if(staleBoundsGate&&channel==='pi-gui:runtime-browser-bounds'&&args[0]?.scope?.conversationId===staleBoundsGate.id){
+      staleBoundsGate.captured=true;
+      await new Promise(resolve=>staleBoundsGate.release=resolve);
+    }
     const result=await handler(event,...args);
-    if(channel.startsWith('pi-gui:runtime-browser-'))ipcEvents.push({channel,scope:args[0]?.scope,tabId:args[0]?.tabId,subscriptionId:result?.subscriptionId||args[0]?.subscriptionId,ok:result?.ok,code:result?.code,at:Date.now()});
+    if(channel.startsWith('pi-gui:runtime-browser-'))ipcEvents.push({channel,scope:args[0]?.scope,tabId:args[0]?.tabId,presentationRevision:args[0]?.presentationRevision,subscriptionId:result?.subscriptionId||args[0]?.subscriptionId,ok:result?.ok,code:result?.code,at:Date.now()});
     if(preferencesGate&&channel==='pi-gui:runtime-browser-preferences'){preferencesGate.captured=true;await new Promise(resolve=>preferencesGate.release=resolve);}
     if(lateLeaseGate&&channel==='pi-gui:runtime-browser-subscribe-preview'&&args[0]?.scope?.conversationId===lateLeaseGate.id&&result?.ok&&!lateLeaseGate.captured){lateLeaseGate.captured=true;lateLeaseGate.subscriptionId=result.subscriptionId;await new Promise(resolve=>lateLeaseGate.release=resolve);}
     if(process.env.PI_GUI_P3_FULL_APP==='1'&&focusGate&&channel==='pi-gui:runtime-browser-subscribe-preview'&&args[0]?.scope?.conversationId===focusGate.id&&result?.code==='not_focused'){
@@ -329,6 +333,20 @@ async function electron() {
       const capture=runtime.wc.capturePage.bind(runtime.wc);runtime.wc.capturePage=(...args)=>{stats.capture++;return capture(...args);};
       const preferences=runtime.wc.getLastWebPreferences();check('normal page sandbox/context isolation '+runtime.id,preferences.sandbox&&preferences.contextIsolation&&!preferences.nodeIntegration&&preferences.webSecurity!==false);
     }
+    const timeoutBefore=JSON.parse(await evaluate('JSON.stringify(window.fixture.state())')).received;
+    await ui('holdNativeDecode()');
+    await until(()=>ui('nativeDecodeHeld()'),'held native decode');
+    await delay(1700);
+    const timeoutHeld=JSON.parse(await evaluate('JSON.stringify(window.fixture.state())'));
+    report.decodeTimeout={before:timeoutBefore,held:timeoutHeld,recovered:null};
+    check('aborted decode retires before the next valid frame',timeoutHeld.activeDecodes<=1&&timeoutHeld.maxDecodes===1);
+    await ui('releaseNativeDecode()');
+    const timeoutRecovered=await until(async()=>{
+      const state=JSON.parse(await evaluate('JSON.stringify(window.fixture.state())'));
+      return state.received>timeoutBefore&&state.activeDecodes===0&&state.image.width>0?state:false;
+    },'decode resumes after native timeout');
+    report.decodeTimeout.recovered=timeoutRecovered;
+    check('decode resumes after native cleanup without overlap',timeoutRecovered.maxDecodes===1);
     check('four independent Profile sessions',new Set(runtimes.map(runtime=>runtime.wc.session)).size===4);
     check('normal shell sandbox and TLS settings',win.webContents.getLastWebPreferences().sandbox&&win.webContents.getLastWebPreferences().contextIsolation&&!app.commandLine.hasSwitch('no-sandbox')&&!app.commandLine.hasSwitch('ignore-certificate-errors'));
     // A tool after shell mount supplies a production observed start, not replayed history.
@@ -453,7 +471,21 @@ async function electron() {
     check('expand selects same WebContents and Profile',host.records.get(scopeKey(a.scope)).tabs.getTab(a.tabId).controller.getWebContents().id===wcId&&a.wc.session===profileSession&&(await a.call('status')).activeTabId===a.tabId);
     check('expand preserves HttpOnly login and local state',(await a.wc.session.cookies.get({url:site})).some(cookie=>cookie.name==='p3_login'&&cookie.value==='retained-A')&&cookies.length>0&&await a.wc.executeJavaScript('localStorage.getItem("p3-owner")==="B"'));
     // A and its second Tab intentionally share one Profile; second Tab wrote B.
-    await ui('closeWorkbench('+JSON.stringify(a.scope)+')');
+    const aView=win.contentView.children.find(view=>view.webContents===a.wc);
+    check('expanded runtime owns one visible native view',Boolean(aView)&&aView.getVisible()===true);
+    staleBoundsGate={id:'A',captured:false};
+    const staleBoundsCall=api('bounds',a.scope,{x:36,y:36,width:880,height:560});
+    await until(()=>staleBoundsGate.captured,'old bounds held before host');
+    const firstClose=await ui('closeWorkbench('+JSON.stringify(a.scope)+')');
+    staleBoundsGate.release();staleBoundsGate=null;
+    const staleBoundsResult=await staleBoundsCall;
+    check('newer occlusion rejects out-of-order bounds before host mutation',staleBoundsResult.ok===false&&staleBoundsResult.code==='stale_presentation');
+    await until(()=>aView.getVisible()===false,'stale bounds cannot revive hidden native owner');
+    check('stale bounds leave the original WebContents detached and invisible',a.wc.id===wcId&&aView.getVisible()===false&&!a.wc.isDestroyed());
+    check('production preload stamps workbench close occlusion',firstClose?.ok&&ipcEvents.some(event=>event.channel==='pi-gui:runtime-browser-occluded'&&Number.isSafeInteger(event.presentationRevision)&&event.presentationRevision>0));
+    await ui('show("A")');await pointer('[data-browser-preview-expand]');
+    await until(()=>evaluate('window.fixtureExpand?.result?.ok')&&aView.getVisible()===true,'fresh presentation restores original view');
+    check('fresh occlusion and bounds successfully restore the same native owner',aView.webContents.id===wcId&&(await a.call('status')).activeTabId===a.tabId);
     await pointer('[data-browser-preview-take-control]');await until(async()=>(await api('status',a.scope)).control==='user','explicit user takeover');
     check('takeover denies subsequent Agent action',(await a.call('snapshot',{tabId:a.tabId})).ok===false);
     check('takeover appears in preview status',(await ui('state()')).text.includes('你正在控制'));
@@ -493,7 +525,9 @@ async function electron() {
     };
     await quiet('collapse',()=>pointer('[data-browser-preview-collapse]'));
     check('collapse retains compact accessible row',(await ui('state()')).collapsed==='true');
-    await pointer('[data-browser-preview-collapse]');await until(async()=>(await ui('state()')).activeDecodes===0&&(await ui('state()')).image.width>0,'uncollapse stream');
+    const restoreFrames=(await ui('state()')).received;
+    await pointer('[data-browser-preview-collapse]');
+    await until(async()=>{const state=await ui('state()');return state.received>restoreFrames&&state.activeDecodes<=1&&state.image.width>0;},'uncollapse stream');
     const hiddenCount=await quiet('leave',()=>ui('leave()'));
     await ui('show("A")');await a.call('snapshot',{tabId:a.tabId});await until(async()=>(await ui('state()')).received>hiddenCount,'resume after leave');
     const invisibleCount=await quiet('document hidden',async()=>{win.hide();await until(()=>evaluate('document.hidden'),'real Electron document hidden');});

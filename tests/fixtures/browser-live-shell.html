@@ -24,7 +24,7 @@ import {createRuntimeSecondary} from '/runtime-secondary.js';
 import {S} from '/state.js';
 import {createSessionSelection,createSessionFocus} from '/session-selection.js';
 const raw=window.piGuiDesktop.runtimeBrowser;
-const stats={received:0,byScope:{},frames:[],last:null,errors:[],calls:[],latency:[],decoded:[],activeDecodes:0,maxDecodes:0,subscriptions:0};
+const stats={received:0,byScope:{},frames:[],last:null,errors:[],calls:[],latency:[],decoded:[],activeDecodes:0,maxDecodes:0,maxDecodeSnapshot:null,decodeRejections:[],subscriptions:0};
 const progress=new Map();
 let lastEvidenceAt=0;
 const decodeDiagnostics=[];
@@ -34,7 +34,9 @@ for(const type of ['keydown','keyup','click'])document.addEventListener(type,eve
  queueMicrotask(()=>{item.prevented=event.defaultPrevented;inputEvents.push(item);if(inputEvents.length>80)inputEvents.shift();});
 },true);
 const sources=new Map();
-let current=null, holdNext=false, releaseHeld=null, heldStarted=false;
+const activeDecodes=new Set();
+const retireDecode=diagnostic=>{if(activeDecodes.delete(diagnostic))stats.activeDecodes=activeDecodes.size;};
+let current=null, holdNext=false, releaseHeld=null, heldStarted=false, holdNativeNext=false, nativeHeld=false, releaseNativeDecodePromise=null;
 let focusRace=null;
 async function gateFocusResult(scope,result){if(focusRace&&scope.conversationId===focusRace.id&&result.code==='not_focused'){focusRace.captured=true;if(focusRace.order==='event-before-response')await new Promise(resolve=>focusRace.release=resolve);focusRace.returned=true;}return result;}
 // Observe the production decoder's real Blob/Image lifecycle. No replacement
@@ -47,18 +49,29 @@ window.Image=function(...args){
  const diagnostic={createdAt:Date.now()};decodeDiagnostics.push(diagnostic);if(decodeDiagnostics.length>80)decodeDiagnostics.shift();
  const nativeState=()=>({complete:image.complete,naturalWidth:image.naturalWidth,naturalHeight:image.naturalHeight,visibility:document.visibilityState,hasFocus:document.hasFocus(),sourcePresent:Boolean(image.getAttribute('src'))});
  image.addEventListener('load',()=>{diagnostic.loadAt=Date.now();diagnostic.load=nativeState();});
- image.addEventListener('error',()=>{diagnostic.errorAt=Date.now();diagnostic.error=nativeState();});
+ image.addEventListener('error',()=>{diagnostic.errorAt=Date.now();diagnostic.error=nativeState();retireDecode(diagnostic);});
  image.decode=async()=>{
   const frame=sources.get(image.src),started=Date.now();
   Object.assign(diagnostic,{subscriptionId:frame?.subscriptionId,sequence:frame?.sequence,startedAt:started,stage:'native-decode',before:nativeState()});
-  stats.activeDecodes++;stats.maxDecodes=Math.max(stats.maxDecodes,stats.activeDecodes);
+  if(frame){
+   activeDecodes.add(diagnostic);stats.activeDecodes=activeDecodes.size;
+   if(stats.activeDecodes>stats.maxDecodes){
+    stats.maxDecodes=stats.activeDecodes;
+    stats.maxDecodeSnapshot=[...activeDecodes].map(item=>({subscriptionId:item.subscriptionId,sequence:item.sequence,startedAt:item.startedAt,stage:item.stage}));
+   }
+  }
   try{
+   if(holdNativeNext){holdNativeNext=false;nativeHeld=true;await new Promise(resolve=>{releaseNativeDecodePromise=resolve;});}
    await decode();
    diagnostic.nativeDecodedAt=Date.now();diagnostic.after=nativeState();diagnostic.stage='native-decoded';
    if(holdNext){holdNext=false;heldStarted=true;diagnostic.stage='fixture-held';await new Promise(resolve=>{releaseHeld=resolve;});}
    if(frame&&stats.decoded.length<4096)stats.decoded.push({scope:frame.scope,tabId:frame.tabId,subscriptionId:frame.subscriptionId,sequence:frame.sequence,elapsedMs:Date.now()-started,at:Date.now()});
    diagnostic.stage='returned';
-  }catch(error){diagnostic.stage='rejected';diagnostic.reason=error.name;throw error;}finally{stats.activeDecodes--;diagnostic.finishedAt=Date.now();}
+  }catch(error){
+   diagnostic.stage='rejected';diagnostic.reason=error.name;
+   if(stats.decodeRejections.length<32)stats.decodeRejections.push({...diagnostic});
+   throw error;
+  }finally{retireDecode(diagnostic);diagnostic.finishedAt=Date.now();}
  };
  return image;
 };
@@ -116,10 +129,11 @@ window.fixture={preview,stats,
  show(id,options){current=id;secondary.focus(id);preview.show(id,options);},leave(){preview.leave();secondary.leave();},
  finish(id){const record=runtimeStore.get(id);runtimeStore.apply({type:'runtime_event',owner:record.owner,eventSequence:record.cursor+1,event:{type:'agent_settled'}});refreshRuntimeViews();},
  holdDecode(){holdNext=true;heldStarted=false;},held(){return heldStarted;},release(){releaseHeld?.();releaseHeld=null;},
+ holdNativeDecode(){holdNativeNext=true;nativeHeld=false;},nativeDecodeHeld(){return nativeHeld;},releaseNativeDecode(){releaseNativeDecodePromise?.();releaseNativeDecodePromise=null;},
  image(){const image=preview.element.querySelector('img');return image&&{width:image.naturalWidth,height:image.naturalHeight,hidden:image.hidden,rect:image.getBoundingClientRect().toJSON(),source:image.currentSrc||image.src,...sources.get(image.currentSrc||image.src)};},
- state(){return {received:stats.received,byScope:stats.byScope,last:stats.last,errors:stats.errors,image:this.image(),text:preview.element.textContent,hidden:preview.element.hidden,current,collapsed:preview.element.dataset.collapsed,subscriptions:stats.subscriptions,activeDecodes:stats.activeDecodes,maxDecodes:stats.maxDecodes,holdNext,heldStarted,visibility:document.visibilityState,hasFocus:document.hasFocus(),decodeDiagnostics:decodeDiagnostics.slice(-8),ordinary:document.querySelector('#ordinary').textContent,tool:document.querySelector('#fixture-work').textContent};},
+ state(){return {received:stats.received,byScope:stats.byScope,last:stats.last,errors:stats.errors,image:this.image(),text:preview.element.textContent,hidden:preview.element.hidden,current,collapsed:preview.element.dataset.collapsed,subscriptions:stats.subscriptions,activeDecodes:stats.activeDecodes,maxDecodes:stats.maxDecodes,maxDecodeSnapshot:stats.maxDecodeSnapshot,decodeRejections:stats.decodeRejections,holdNext,heldStarted,holdNativeNext,nativeHeld,visibility:document.visibilityState,hasFocus:document.hasFocus(),decodeDiagnostics:decodeDiagnostics.slice(-8),ordinary:document.querySelector('#ordinary').textContent,tool:document.querySelector('#fixture-work').textContent};},
  layout(){const matched=b=>[...document.styleSheets].flatMap(sheet=>{try{return [...sheet.cssRules].filter(rule=>rule.selectorText&&rule.style?.color&&b.matches(rule.selectorText)).map(rule=>({sheet:sheet.href,selector:rule.selectorText,color:rule.style.color}));}catch{return [];}});return {viewport:[innerWidth,innerHeight],dpr:devicePixelRatio,theme:document.documentElement.dataset.theme,lang:document.documentElement.lang,card:preview.element.getBoundingClientRect().toJSON(),buttons:[...preview.element.querySelectorAll('button')].filter(b=>!b.hidden).map(b=>({name:b.getAttribute('aria-label')||b.textContent,disabled:b.disabled,rect:b.getBoundingClientRect().toJSON(),color:getComputedStyle(b).color,token:getComputedStyle(b).getPropertyValue('--ds-button-ghost-ink'),background:getComputedStyle(b).backgroundColor,outline:getComputedStyle(b).outlineStyle,rules:matched(b)}))};},
- frames(){return stats.frames;},metrics(){return {latency:stats.latency,decoded:stats.decoded,calls:stats.calls,maxDecodes:stats.maxDecodes,inputEvents,decodeDiagnostics};},
+ frames(){return stats.frames;},metrics(){return {latency:stats.latency,decoded:stats.decoded,calls:stats.calls,maxDecodes:stats.maxDecodes,maxDecodeSnapshot:stats.maxDecodeSnapshot,decodeRejections:stats.decodeRejections,inputEvents,decodeDiagnostics};},
  continuity(){return [...progress.values()].map(({lastData,...item})=>item);},
  footprint(){return {retainedJpegBytes:stats.frames.reduce((sum,frame)=>sum+Math.floor(frame.data.length*.75),0),retainedFrames:stats.frames.length,decodedSources:sources.size,heapBytes:performance.memory?.usedJSHeapSize,totalHeapBytes:performance.memory?.totalJSHeapSize};},
  async closeWorkbench(scope){pane.close();return raw.occluded(scope,true);},dispose(){preview.dispose();secondary.dispose();}

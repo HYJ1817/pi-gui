@@ -54,6 +54,17 @@ try {
     throw new Error('main_frame_only');
   }
   const { contextBridge, ipcRenderer } = require('electron');
+
+  const runtimePresentationKey = 'pi-gui:runtime-browser-presentation-revision';
+  let runtimePresentationRevision = 0;
+  try {
+    runtimePresentationRevision = Number(globalThis.sessionStorage?.getItem(runtimePresentationKey)) || 0;
+  } catch {}
+  function nextRuntimePresentationRevision() {
+    runtimePresentationRevision = Math.max(runtimePresentationRevision + 1, Date.now());
+    try { globalThis.sessionStorage?.setItem(runtimePresentationKey, String(runtimePresentationRevision)); } catch {}
+    return runtimePresentationRevision;
+  }
   function subscribe(channel, callback) {
     if (typeof callback !== 'function') return () => {};
     const listener = (_event, value) => callback(value);
@@ -218,8 +229,10 @@ try {
       navigate: (scope, url, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-navigate', { scope, url, tabId }),
       command: (scope, command, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-command', { scope, command, tabId }),
       openExternal: (scope, tabId) => ipcRenderer.invoke('pi-gui:runtime-browser-external', { scope, tabId }),
-      bounds: (scope, rect) => ipcRenderer.invoke('pi-gui:runtime-browser-bounds', { scope, rect }),
-      occluded: (scope, occluded) => ipcRenderer.invoke('pi-gui:runtime-browser-occluded', { scope, occluded }),
+      bounds: (scope, rect) => ipcRenderer.invoke('pi-gui:runtime-browser-bounds',
+        { scope, rect, presentationRevision: nextRuntimePresentationRevision() }),
+      occluded: (scope, occluded) => ipcRenderer.invoke('pi-gui:runtime-browser-occluded',
+        { scope, occluded, presentationRevision: nextRuntimePresentationRevision() }),
     },
 
     /**

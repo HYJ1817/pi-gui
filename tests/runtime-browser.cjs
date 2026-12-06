@@ -36,7 +36,7 @@ function deferred() {
           wc.isDestroyed = () => destroyed;
           wc.close = () => { destroyed = true; wc.emit('destroyed'); };
         }
-        setBackgroundColor(){}setBounds(bounds){this.bounds=bounds;}getBounds(){return this.bounds;}
+        setBackgroundColor(){}setBounds(bounds){this.bounds=bounds;}getBounds(){return this.bounds;}setVisible(visible){this.visible=visible;}
       }};
       return originalLoad.call(this,name,...args);
     };
@@ -140,7 +140,10 @@ function deferred() {
     ok(controllers[0].hidden===true&&controllers[1].hidden===true);
     ok(controllers[0].opts.partition!==controllers[1].opts.partition);
     ok(!controllers[0].closed&&!controllers[1].closed);
-    await handlers.get('pi-gui:runtime-browser-occluded')(event,{scope:B,occluded:false});
+    const setOccluded=handlers.get('pi-gui:runtime-browser-occluded');
+    ok((await setOccluded(event,{scope:B,occluded:false,presentationRevision:1})).ok===true);
+    ok(controllers[1].hidden===false&&controllers[0].hidden===true);
+    ok((await setOccluded(event,{scope:B,occluded:true,presentationRevision:1})).code==='stale_presentation');
     ok(controllers[1].hidden===false&&controllers[0].hidden===true);
     await act({action:'focus',scope:B});
     ok(controllers[1].hidden===false&&controllers[0].hidden===true);

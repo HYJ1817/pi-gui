@@ -24,7 +24,7 @@ const ROOT = path.resolve(__dirname, '..');
 const p2 = process.argv.includes('--p2');
 const OUT = path.resolve(process.env.T2B_EVIDENCE_DIR || path.join(p2 ? process.env.T2B_WORLD : ROOT,
   p2 ? 'p2-evidence' : 'docs/evidence/t2-b-browser-workbench'));
-let win, server, pageServer, browser, agent, runtimeHost, checks = 0;
+let win, server, pageServer, browser, agent, runtimeHost, fixtureTerminal, fakePtyRecords = [], checks = 0;
 const rows = [], shots = [], sleep = ms => new Promise(r => setTimeout(r, ms));
 const check = (name, value) => { assert.ok(value, name); checks++; rows.push(name); console.log('PASS ' + name); };
 const until = async (fn, name) => { for (let i = 0; i < 150; i++) { if (await fn()) return; await sleep(40); } throw Error('Timeout: ' + name); };
@@ -62,7 +62,7 @@ document.getElementById('navBrowser').onclick=()=>openBrowserSettings({
 });
 const spec={transport:{index:async()=>({ok:true,workspace:{id:'fixture',generation:'1'},documents:[{id:'1'.repeat(32),path:'SPEC.md',bytes:10}]}),document:async()=>({ok:true,document:{id:'1'.repeat(32),path:'SPEC.md',content:'# Fixture specs'}})}};
 window.test={pane,browser,runtime,store:runtimeStore,seedRuntimeSnapshot,setGitConversationScope,specs:()=>openSplitWorkbench({specsOptions:spec}),
-  focus(id){this.selected=id;setGitConversationScope(id);showRuntimeConversation();runtime.focus(id)}};
+  focus(id){this.selected=id;setGitConversationScope(id);showRuntimeConversation();runtime.focus(id);return {selected:this.selected,scope:gitConversationScope()}}};
 window.fixtureReady=true;
 `;
 async function post(connection, route, body, header = 'X-Pi-Browser-Token') {
@@ -79,6 +79,50 @@ async function main() {
   fs.writeFileSync(path.join(project, 'example.js'), 'const value = 2;\n');
   const worktreeB = path.join(world, 'worktree-b'); git('worktree', 'add', '-b', 'fixture/b', worktreeB);
   fs.writeFileSync(path.join(project, 'workspace.txt'), 'A'); fs.writeFileSync(path.join(worktreeB, 'workspace.txt'), 'B');
+  const { createTerminal, TERMINAL_LIMITS } = await import('../server/terminal.js');
+  fixtureTerminal = createTerminal({
+    scopeForRequest: async req => req.headers?.['x-pi-gui-conversation'] === 'B'
+      ? { root: worktreeB, scopeId: 'fixture-B', generation: 'fixture-B-1' }
+      : null,
+    enabled: true,
+    limits: { ...TERMINAL_LIMITS, scopeSweepMs: 0 },
+    platform: 'fixture',
+    env: { PATH: 'fixture', PI_GUI_TOKEN: 'must-not-leak' },
+    spawnPty: spawn => {
+      const dataListeners = [], exitListeners = [];
+      let exited = false;
+      const pty = {
+        pid: 720000 + fakePtyRecords.length,
+        writes: [],
+        resizes: [],
+        killed: false,
+        onData(listener) {
+          dataListeners.push(listener);
+          return { dispose() { const index = dataListeners.indexOf(listener); if (index >= 0) dataListeners.splice(index, 1); } };
+        },
+        onExit(listener) {
+          exitListeners.push(listener);
+          return { dispose() { const index = exitListeners.indexOf(listener); if (index >= 0) exitListeners.splice(index, 1); } };
+        },
+        write(data) { pty.writes.push(data); },
+        resize(cols, rows) { pty.resizes.push([cols, rows]); },
+        kill() {
+          if (exited) return;
+          pty.killed = true;
+          queueMicrotask(() => pty.emitExit(0, null));
+        },
+        emitData(data) { for (const listener of [...dataListeners]) listener(data); },
+        emitExit(code, signal = null) {
+          if (exited) return;
+          exited = true;
+          for (const listener of [...exitListeners]) listener({ exitCode: code, signal });
+        },
+      };
+      fakePtyRecords.push({ spawn: { ...spawn, env: { ...spawn.env } }, pty });
+      return pty;
+    },
+    killPty: pty => pty.kill(),
+  });
   pageServer = http.createServer((req, res) => {
     if (req.url === '/icon.png') {
       res.setHeader('Content-Type', 'image/png');
@@ -92,7 +136,10 @@ async function main() {
   });
   await new Promise(r => pageServer.listen(0, '127.0.0.1', r));
   server = http.createServer((req, res) => {
-    const route = new URL(req.url, 'http://localhost').pathname;
+    const requestUrl = new URL(req.url, 'http://localhost'), route = requestUrl.pathname;
+    if (route === '/api/terminal' || route === '/api/terminal/status') {
+      return fixtureTerminal.handle(req, res, requestUrl);
+    }
     if (route.startsWith('/api/')) {
       res.setHeader('Content-Type', 'application/json');
       const id = req.headers['x-pi-gui-conversation'] || 'classic';
@@ -109,6 +156,17 @@ async function main() {
   });
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const origin = `http://127.0.0.1:${server.address().port}`, page = `http://127.0.0.1:${pageServer.address().port}`;
+  const terminalRequest = async (route, { method = 'GET', body } = {}) => {
+    const response = await fetch(origin + route, {
+      method,
+      headers: {
+        'Content-Type': 'application/json',
+        'x-pi-gui-conversation': 'B',
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return response.json();
+  };
   win = new BrowserWindow({ title: 'T2-B native verification', width: 1200, height: 850, useContentSize: true, show: true,
     webPreferences: { preload: path.join(ROOT, 'electron/preload.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false, backgroundThrottling: false } });
   const applicationView = win.contentView;
@@ -260,7 +318,72 @@ async function main() {
     check(`focused ${id} Changes is scoped`, await read(`document.querySelector('.chg-path').textContent.startsWith('${id}-')`));
     await shot('07-focused-' + id);
   }
-  const records = [...runtimeHost.records.values()]; check('runtime A and B have distinct nondefault sessions', records[0].tabs.getTab()?.controller.getWebContents().session !== records[1].tabs.getTab()?.controller.getWebContents().session && records.every(r => r.tabs.getTab()?.controller.getWebContents().session !== session.defaultSession));
+  const records = [...runtimeHost.records.values()];
+  check('runtime A and B have distinct nondefault sessions', records[0].tabs.getTab()?.controller.getWebContents().session !== records[1].tabs.getTab().controller.getWebContents().session && records.every(r => r.tabs.getTab()?.controller.getWebContents().session !== session.defaultSession));
+  const recordA = records.find(r => r.scope.conversationId === 'A');
+  const backgroundRecord = records.find(r => r.scope.conversationId === 'B');
+  const backgroundWc = backgroundRecord.tabs.getTab().controller.getWebContents();
+  const backgroundView = win.contentView.children.find(view => view.webContents === backgroundWc);
+  check('background Runtime remains attached for background Agent work', Boolean(backgroundView) && win.contentView.children.indexOf(backgroundView) < win.contentView.children.indexOf(applicationView));
+  check('attached parked Runtime view is natively invisible', backgroundView?.getVisible() === false);
+  const nativeIdentities = new Map([
+    ['A', recordA.tabs.getTab().controller.getWebContents().id],
+    ['B', backgroundWc.id],
+  ]);
+  for (let i = 0; i < 12; i++) {
+    const id = i % 2 ? 'A' : 'B';
+    await post(connection, '/action', { action: 'focus', scope: scope(id) }, 'X-Pi-Runtime-Browser-Token');
+    await read(`test.focus('${id}');test.runtime.openBrowser();true`);
+    const target = (id === 'A' ? recordA : backgroundRecord).tabs.getTab().controller.getWebContents();
+    await until(() => visibleBrowsers().length === 1 && visibleBrowsers()[0].webContents === target &&
+      visibleBrowsers()[0].getVisible() === true, 'rapid Runtime switch ' + i + ' ' + id);
+  }
+  check('rapid A/B focus switching leaves exactly one visible owning view',
+    visibleBrowsers().length === 1 && visibleBrowsers()[0].webContents === recordA.tabs.getTab().controller.getWebContents() &&
+    backgroundView.getVisible() === false);
+  check('rapid A/B switching retains each Runtime WebContents identity',
+    recordA.tabs.getTab().controller.getWebContents().id === nativeIdentities.get('A') &&
+    backgroundWc.id === nativeIdentities.get('B') && !backgroundWc.isDestroyed());
+  const terminalStatus = await terminalRequest('/api/terminal/status');
+  const terminalStarted = await terminalRequest('/api/terminal', { method: 'POST', body: { action: 'start', cols: 100, rows: 30 } });
+  const terminalPtyRecord = fakePtyRecords.at(-1);
+  const terminalIdentity = {
+    id: terminalStarted.session?.id,
+    createdAt: terminalStarted.session?.createdAt,
+    pty: terminalPtyRecord?.pty,
+  };
+  const terminalStartedSecond = await terminalRequest('/api/terminal', {
+    method: 'POST',
+    body: { action: 'create', cols: 96, rows: 28 },
+  });
+  const secondTerminalPtyRecord = fakePtyRecords.at(-1);
+  const secondTerminalIdentity = {
+    id: terminalStartedSecond.session?.id,
+    createdAt: terminalStartedSecond.session?.createdAt,
+    pty: secondTerminalPtyRecord?.pty,
+  };
+  await terminalRequest('/api/terminal', { method: 'POST',
+    body: { action: 'input', id: terminalIdentity.id, data: 'terminal before hide\r' } });
+  terminalPtyRecord.pty.emitData('terminal output before hide\r\n');
+  await terminalRequest('/api/terminal', { method: 'POST',
+    body: { action: 'input', id: secondTerminalIdentity.id, data: 'terminal two before hide\r' } });
+  secondTerminalPtyRecord.pty.emitData('terminal two output before hide\r\n');
+  const terminalBefore = await terminalRequest('/api/terminal?' + new URLSearchParams({ id: terminalIdentity.id, since: '0' }));
+  const secondTerminalBefore = await terminalRequest('/api/terminal?' + new URLSearchParams({ id: secondTerminalIdentity.id, since: '0' }));
+  check('fixture composes production Terminal over scope B with an injected PTY',
+    terminalStatus.pty === true && terminalStarted.ok === true && terminalStarted.session?.state === 'running' &&
+    terminalIdentity.id && Number.isFinite(terminalIdentity.createdAt) && terminalPtyRecord.pty &&
+    terminalPtyRecord.spawn.cwd.replace(/\\/g, '/') === worktreeB.replace(/\\/g, '/'));
+  check('Terminal starts with real session identity, cursor and exact PTY write',
+    terminalBefore.ok === true && terminalBefore.text === 'terminal output before hide\r\n' &&
+    Number.isSafeInteger(terminalBefore.cursor) && terminalBefore.cursor > 0 &&
+    JSON.stringify(terminalPtyRecord.pty.writes) === JSON.stringify(['terminal before hide\r']));
+  check('two Terminal sessions coexist with independent identity and PTY output',
+    terminalStartedSecond.ok === true && secondTerminalIdentity.id !== terminalIdentity.id &&
+    secondTerminalIdentity.createdAt !== terminalIdentity.createdAt &&
+    secondTerminalIdentity.pty !== terminalIdentity.pty &&
+    secondTerminalBefore.ok === true && secondTerminalBefore.text === 'terminal two output before hide\r\n' &&
+    JSON.stringify(secondTerminalPtyRecord.pty.writes) === JSON.stringify(['terminal two before hide\r']));
   const closingPage = records[0].tabs.getTab()?.controller.getWebContents();
   await post(connection, '/action', { action: 'dispose', scope: scope('A') }, 'X-Pi-Runtime-Browser-Token');
   check('session close destroys its native page', records[0].tabs.getTab()?.controller.getWebContents() == null);
@@ -268,13 +391,116 @@ async function main() {
   check('disposed session has no live hidden webContents', true);
   await read('test.pane.close()'); await until(() => visibleBrowsers().length === 0, 'workbench detach');
   check('closing workbench leaves no displayed native views', visibleBrowsers().length === 0);
+  check('closing workbench keeps the same Browser identity attached and invisible',
+    backgroundRecord.tabs.getTab()?.controller.getWebContents() === backgroundWc &&
+    win.contentView.children.includes(backgroundView) && backgroundView.getVisible() === false);
+  backgroundRecord.tabs.setEnabled(true);
+  backgroundRecord.tabs.setControl(backgroundRecord.tabs.getTab().id, 'agent');
+  const hiddenSnapshot = await backgroundRecord.tabs.execute({ action: 'snapshot', args: { tabId: backgroundRecord.tabs.getTab().id } });
+  const hiddenInput = hiddenSnapshot.elements?.find(element => element.role === 'textbox');
+  const hiddenFill = await backgroundRecord.tabs.execute({ action: 'fill',
+    args: { tabId: backgroundRecord.tabs.getTab().id, ref: hiddenInput?.ref, text: 'hidden Agent fixture draft' } });
+  check('background Agent snapshot and fill work while parked native view is invisible',
+    hiddenSnapshot.ok && hiddenFill.ok && await backgroundWc.executeJavaScript("document.getElementById('draft').value==='hidden Agent fixture draft'"));
+  await shot('08-hidden-agent-work');
+  fs.writeFileSync(path.join(OUT, '08-hidden-agent-work-native-page.png'), (await backgroundWc.capturePage()).toPNG());
+  shots.push('08-hidden-agent-work-native-page.png');
+  await backgroundWc.executeJavaScript(`
+    window.__runtimeNativeInputProbe=[];
+    document.getElementById('save').textContent='Save';
+    document.getElementById('save').addEventListener('click', event => {
+      window.__runtimeNativeInputProbe.push({ trusted:event.isTrusted, control:window.__runtimeNativeInputProbe.length });
+    });
+  `);
+  const hiddenButton = await backgroundWc.executeJavaScript("(()=>{const r=document.getElementById('save').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()");
+  backgroundWc.sendInputEvent({ type: 'mouseDown', ...hiddenButton, button: 'left', clickCount: 1 });
+  backgroundWc.sendInputEvent({ type: 'mouseUp', ...hiddenButton, button: 'left', clickCount: 1 });
+  await backgroundWc.executeJavaScript('true');
+  await sleep(80);
+  check('native input to a detached Runtime view cannot revoke Agent control',
+    backgroundRecord.tabs.getTab().control === 'agent');
+  await post(connection, '/action', { action: 'focus', scope: scope('B') }, 'X-Pi-Runtime-Browser-Token');
+  const rendererBFocus = await read("(()=>{try{return {ok:true,...test.focus('B')}}catch(error){return {ok:false,error:String(error),stack:error.stack}}})()");
+  check('restore presents the renderer B owner after the real A to B transition',
+    rendererBFocus.ok && rendererBFocus.selected === 'B' && rendererBFocus.scope === 'B');
+  await read('test.runtime.openBrowser();true');
+  let restored = false;
+  for (let i = 0; i < 150; i++) {
+    restored = backgroundView.getVisible() === true && visibleBrowsers().includes(backgroundView);
+    if (restored) break;
+    await sleep(40);
+  }
+  if (!restored) {
+    throw Error('runtime display restore: ' + JSON.stringify({
+      visible: backgroundView.getVisible(), destroyed: backgroundWc.isDestroyed(),
+      childIndex: win.contentView.children.indexOf(backgroundView),
+      applicationIndex: win.contentView.children.indexOf(applicationView),
+      bounds: backgroundView.getBounds(), paneOpen: await read('test.pane.isOpen()'),
+      surface: await read('test.pane.surface()'), hidden: await read("Boolean(document.querySelector('.browser-surface')?.closest('[hidden]'))"),
+      runtime: backgroundRecord.tabs.status(), snapshot: backgroundRecord.tabs.snapshot(),
+    }));
+  }
+  check('reopening panel reveals the same Browser identity and retained form',
+    backgroundRecord.tabs.getTab()?.controller.getWebContents() === backgroundWc &&
+    await backgroundWc.executeJavaScript("document.getElementById('draft').value==='hidden Agent fixture draft'"));
+  const terminalList = await terminalRequest('/api/terminal', { method: 'POST', body: { action: 'list' } });
+  const terminalAfterReopen = await terminalRequest('/api/terminal?' + new URLSearchParams({ id: terminalIdentity.id, since: '0' }));
+  const terminalTail = await terminalRequest('/api/terminal?' + new URLSearchParams({ id: terminalIdentity.id, since: String(terminalBefore.cursor) }));
+  const secondTerminalAfterReopen = await terminalRequest('/api/terminal?' + new URLSearchParams({ id: secondTerminalIdentity.id, since: '0' }));
+  const listedTerminal = terminalList.sessions?.find(session => session.id === terminalIdentity.id);
+  const listedSecondTerminal = terminalList.sessions?.find(session => session.id === secondTerminalIdentity.id);
+  check('Browser hide and reopen preserve Terminal session ID and creation identity',
+    listedTerminal?.id === terminalIdentity.id && listedTerminal.createdAt === terminalIdentity.createdAt &&
+    listedTerminal.state === 'running');
+  check('Browser hide and reopen preserve both coexisting Terminal sessions and PTYs',
+    listedSecondTerminal?.id === secondTerminalIdentity.id &&
+    listedSecondTerminal.createdAt === secondTerminalIdentity.createdAt &&
+    listedSecondTerminal.state === 'running' &&
+    secondTerminalPtyRecord.pty === secondTerminalIdentity.pty &&
+    !secondTerminalPtyRecord.pty.killed &&
+    secondTerminalAfterReopen.ok === true &&
+    secondTerminalAfterReopen.text === secondTerminalBefore.text);
+  check('Browser visibility changes neither replay nor erase Terminal output',
+    terminalAfterReopen.ok === true && terminalAfterReopen.text === terminalBefore.text &&
+    terminalTail.ok === true && terminalTail.text === '' && terminalTail.cursor === terminalBefore.cursor);
+  await backgroundWc.executeJavaScript("document.getElementById('save').textContent='Save';window.__runtimeNativeInputProbe=[]");
+  const visibleButton = await backgroundWc.executeJavaScript("(()=>{const r=document.getElementById('save').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}})()");
+  backgroundWc.sendInputEvent({ type: 'mouseDown', ...visibleButton, button: 'left', clickCount: 1 });
+  backgroundWc.sendInputEvent({ type: 'mouseUp', ...visibleButton, button: 'left', clickCount: 1 });
+  await until(() => backgroundWc.executeJavaScript(
+    "document.getElementById('save').textContent==='Saved'&&window.__runtimeNativeInputProbe.length===1"), 'visible native input');
+  check('revealed native input reaches the page as trusted and takes control',
+    await backgroundWc.executeJavaScript('window.__runtimeNativeInputProbe[0]?.trusted===true') &&
+    backgroundRecord.tabs.getTab().control === 'user');
+  const terminalAfterInput = await terminalRequest('/api/terminal', {
+    method: 'POST',
+    body: { action: 'input', id: terminalIdentity.id, data: 'terminal after browser reopen\r' },
+  });
+  check('Terminal input after Browser reopen reaches the exact original PTY',
+    terminalAfterInput.ok === true && terminalPtyRecord.pty === terminalIdentity.pty &&
+    JSON.stringify(terminalPtyRecord.pty.writes) === JSON.stringify([
+      'terminal before hide\r',
+      'terminal after browser reopen\r',
+    ]));
+  await read('test.pane.close()'); await until(() => backgroundView.getVisible() === false, 'runtime display hide');
+  check('second panel hide keeps the same attached invisible Browser identity',
+    backgroundRecord.tabs.getTab()?.controller.getWebContents() === backgroundWc &&
+    win.contentView.children.includes(backgroundView));
+  const terminalAfterSecondHide = await terminalRequest('/api/terminal', { method: 'POST', body: { action: 'list' } });
+  check('second Browser hide leaves the same workspace PTY alive',
+    terminalAfterSecondHide.sessions?.some(session => session.id === terminalIdentity.id &&
+      session.createdAt === terminalIdentity.createdAt && session.state === 'running') &&
+    terminalPtyRecord.pty.killed === false);
   fs.writeFileSync(path.join(OUT, 'results.json'), JSON.stringify({ checks, failed: 0, rows, shots, electron: process.versions.electron,
-    sandboxQualification: process.env.T2B_TEST_NO_SANDBOX === '1' ? 'not verified: isolated fixture uses --no-sandbox' : 'normal startup',
+    sandboxQualification: process.env.T2B_TEST_NO_SANDBOX === '1' || app.commandLine.hasSwitch('no-sandbox')
+      ? 'not verified: isolated fixture uses --no-sandbox'
+      : 'normal startup',
     fixture: 'production modules/CSS/preload/native controllers; temporary Git fixture, HTTP status adapter, two real runtime Browser scopes; no real Pi or model' }, null, 2));
   console.log(`Browser workbench Electron: ${checks}/${checks}; ${OUT}`);
 }
 main().then(() => cleanup(0), async error => { console.error(error.stack); try { fs.writeFileSync(path.join(OUT, 'failure.json'), JSON.stringify({ checks, error: error.message, rows }, null, 2)); } catch {} await cleanup(1); });
 async function cleanup(code) {
+  try { await fixtureTerminal?.dispose(); } catch {}
   try { await runtimeHost?.stop(); await agent?.stop(); browser?.destroy(); win?.destroy(); } catch {}
   try { server?.closeAllConnections(); server?.close(); pageServer?.closeAllConnections(); pageServer?.close(); } catch {}
   app.exit(code);

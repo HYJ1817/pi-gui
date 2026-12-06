@@ -46,6 +46,7 @@ function fixture(t, { runtime = false } = {}) {
       }
       setBackgroundColor() {}
       setBounds(rect) { this.bounds = { ...rect }; events.push(['bounds', { ...rect }]); }
+      setVisible(value) { this.visible = value === true; }
     },
   };
   const win = {
@@ -107,6 +108,7 @@ for (const zoom of [1, 1.25, 0.8]) {
     f.controller.setBounds(rect);
     const expected = Object.fromEntries(Object.entries(rect).map(([k, v]) => [k, Math.round(v * zoom)]));
     assert.deepEqual(f.view().bounds, expected);
+    assert.equal(f.view().visible, true);
     assert.equal(f.children.has(f.view()), true);
     f.controller.syncBounds();
     f.controller.open();
@@ -220,6 +222,24 @@ test('background visibility never exposes a view', t => {
   assert.equal(f.children.size, 1);
   f.visible(false); f.controller.syncBounds();
   assert.equal(f.children.size, 0);
+});
+
+test('Runtime detach parks the same native view invisibly', t => {
+  const f = fixture(t, { runtime: true });
+  f.controller.open();
+  f.controller.setBounds(rect);
+  const view = f.view(), contents = view.webContents;
+  assert.equal(f.children.has(view), true);
+  assert.equal(view.visible, true);
+  f.controller.setOccluded(true);
+  assert.equal(f.children.has(view), true);
+  assert.equal(view.visible, false);
+  assert.equal(f.controller.getWebContents(), contents);
+  f.controller.setOccluded(false);
+  f.controller.setBounds(moved);
+  assert.equal(f.children.has(view), true);
+  assert.equal(view.visible, true);
+  assert.equal(f.controller.getWebContents(), contents);
 });
 
 test('close clears the previous rectangle even when the next view is opened', t => {

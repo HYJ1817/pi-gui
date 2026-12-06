@@ -14,6 +14,7 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
   let epoch = 0;
   let geometry = null;
   let occluded = true;
+  let presentationRevision = 0;
   let selection = new AbortController();
   let preview = null;
   let previewRevision = 0;
@@ -79,6 +80,12 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
     if (!tab) return;
     tab.controller.setOccluded(occluded || !isActive(tab));
     if (geometry && !occluded && isActive(tab)) tab.controller.setBounds(geometry);
+  }
+
+  function acceptRevision(revision) {
+    if (!Number.isSafeInteger(revision) || revision <= 0 || revision <= presentationRevision) return false;
+    presentationRevision = revision;
+    return true;
   }
 
   function select(id) {
@@ -350,8 +357,19 @@ function createRuntimeBrowserTabs({ createController, createAgent, acquireProfil
   return {
     create, close, select, navigate, status, snapshot, tabState, viewState, target, execute, invalidate, setEnabled, setControl,
     getTab: maybeTab,
-    setBounds(rect) { geometry = rect; place(maybeTab()); },
-    setOccluded(value) { occluded = value === true; if (occluded) geometry = null; place(maybeTab()); },
+    setBounds(rect, revision) {
+      if (revision != null && !acceptRevision(revision)) return error('stale_presentation');
+      geometry = rect;
+      place(maybeTab());
+      return { ok: true };
+    },
+    setOccluded(value, revision) {
+      if (revision != null && !acceptRevision(revision)) return error('stale_presentation');
+      occluded = value === true;
+      if (occluded) geometry = null;
+      place(maybeTab());
+      return { ok: true };
+    },
     syncBounds() { maybeTab()?.controller.syncBounds(); },
     async dispose() {
       disposed = true;

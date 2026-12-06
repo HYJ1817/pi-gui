@@ -241,8 +241,8 @@ async function electron() {
     check((await a.image(options)).data.startsWith('iVBOR'), 'real detached viewport PNG');
     check((await a.call('act',{...options,operation:{name:'evaluate',expression:'1+1'}})).code==='user_confirmation_required','background elevated operation has no grant');
     check((await a.focus()).ok,'focus first session');
-    check((await invoke('occluded',{scope:a.scope,occluded:false})).ok, 'bind existing view');
-    await invoke('bounds',{scope:a.scope,rect:{x:30,y:28,width:1090,height:740}});
+    check((await invoke('occluded',{scope:a.scope,occluded:false,presentationRevision:1})).ok, 'bind existing view');
+    await invoke('bounds',{scope:a.scope,rect:{x:30,y:28,width:1090,height:740},presentationRevision:2});
     const displayed = await invoke('capture',{scope:a.scope,tabId});
     check(displayed.ok && displayed.data.startsWith('iVBOR'), 'same tab captured through renderer API');
     if (evidence) { fs.mkdirSync(evidence,{recursive:true}); fs.writeFileSync(path.join(evidence,'runtime-browser-p1.png'),Buffer.from(displayed.data,'base64')); }
