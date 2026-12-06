@@ -123,13 +123,12 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
       from[name] = paintedInsets?.[name] || (wasHidden ? '0px' : value);
       to[name] = closing ? '0px' : value;
     }
-    let compensate = true, expectedTop = top;
+    let compensate = true;
     const own = generation;
     const current = () => visibleOwner() && body.parentElement === parent
       && (!content || content.contains(anchor)) && (!owner || owner.getAttribute('data-conversation-id') === ownerId);
     const userScroll = () => { compensate = false; };
     const keyScroll = event => { if (SCROLL_KEYS.has(event.key)) userScroll(); };
-    const movedScroll = () => { if (Math.abs(scroll.scrollTop - expectedTop) > 1) userScroll(); };
     function applyScroll() {
       if (!scroll || !compensate) return;
       const maximum = Math.max(0, scroll.scrollHeight - scroll.clientHeight);
@@ -137,8 +136,8 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
       if (pinned) next = maximum;
       else if (above) next = top + container.getBoundingClientRect().height - containerHeight;
       else next += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top - headOffset;
-      expectedTop = Math.max(0, Math.min(maximum, next));
-      if (Math.abs(scroll.scrollTop - expectedTop) > .5) scroll.scrollTop = expectedTop;
+      const targetTop = Math.max(0, Math.min(maximum, next));
+      if (Math.abs(scroll.scrollTop - targetTop) > .5) scroll.scrollTop = targetTop;
     }
     function tick() {
       frame = null;
@@ -176,7 +175,6 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
       scroll?.removeEventListener('touchmove', userScroll);
       scroll?.removeEventListener('pointerdown', userScroll);
       scroll?.removeEventListener('keydown', keyScroll);
-      scroll?.removeEventListener('scroll', movedScroll);
       for (const [name, value, priority] of saved) {
         if (value) body.style.setProperty(name, value, priority);
         else body.style.removeProperty(name);
@@ -213,7 +211,8 @@ export function createDisclosureMotion(body, { anchor, container = body.parentEl
     scroll?.addEventListener('touchmove', userScroll, { passive: true });
     scroll?.addEventListener('pointerdown', userScroll, { passive: true });
     scroll?.addEventListener('keydown', keyScroll);
-    scroll?.addEventListener('scroll', movedScroll, { passive: true });
+    // Native scroll anchoring and Runtime follow writes also emit scroll.
+    // Only explicit input relinquishes this short-lived reading compensation.
     applyScroll();
     if (scroll) frame = view.requestAnimationFrame(tick);
     return result;

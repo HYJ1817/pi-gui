@@ -148,6 +148,30 @@ test('continuous reading compensation follows a pinned output but stops on user 
   s.dom.window.close();
 });
 
+test('browser anchoring and Runtime scroll writes during growing content do not impersonate user intent', () => {
+  const s = world(); s.full(900); s.scroller.scrollTop = 600;
+  s.w.CSS = { supports: (name, value) => name === 'height' && value === 'calc-size(auto, size)' };
+  const motion = s.w.createDisclosureMotion(s.body, { anchor: s.head });
+  motion.run(() => s.change(true));
+  assert.equal(s.animations.length, 1);
+  assert.equal(s.animations[0].options.duration, 330);
+  // Both Chromium scroll anchoring and the existing Runtime renderer can
+  // adjust this offset before the disclosure's next rAF. A scroll event alone
+  // carries no evidence of a user's wheel/key/touch/scrollbar gesture.
+  s.extent(1100); s.scroller.scrollTop = 650;
+  s.scroller.dispatchEvent(new s.w.Event('scroll'));
+  s.flush(); assert.equal(s.scroller.scrollTop, 700);
+  s.extent(1200); s.scroller.scrollTop = 715;
+  s.scroller.dispatchEvent(new s.w.Event('scroll'));
+  s.flush(); assert.equal(s.scroller.scrollTop, 800);
+  assert.equal(s.animations.length, 1, 'stream growth must keep the original height animation');
+  s.scroller.dispatchEvent(new s.w.WheelEvent('wheel', { deltaY: -120 }));
+  s.scroller.scrollTop = 680; s.extent(1300); s.flush();
+  assert.equal(s.scroller.scrollTop, 680, 'real user input still takes ownership immediately');
+  motion.cancel(); assert.equal(s.frames.size, 0);
+  s.dom.window.close();
+});
+
 test('history remains at its header offset and does not follow streaming growth at the bottom', () => {
   const s = world();
   const motion = s.w.createDisclosureMotion(s.body, { anchor: s.head });
