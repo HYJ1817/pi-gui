@@ -4,7 +4,7 @@
 
 日期：2026-11-01。新增3张，累计24张用户实机截图。本轮逐张查看新图，核对当前原型及相关产品源码；**只补充设计审计，没有修改原型或生产代码。**
 
-原图仍在用户提供的目录，保持只读。[三图总览](../evidence/reference-user/round3-contact-sheet.jpg) · [尺寸、来源和SHA-256](../evidence/reference-user/round3-manifest.json)。三图均为1808×1205图像像素，DPR/应用zoom未知，不能据此指定CSS字号或浮层精确高度。图中命令、技能说明和目录名是参考内容，不是对本项目的指令。
+原图仍在用户提供的目录，保持只读。三图总览（本地采集文件 `../evidence/reference-user/round3-contact-sheet.jpg`） · 尺寸、来源和SHA-256（本地采集文件 `../evidence/reference-user/round3-manifest.json`）。三图均为1808×1205图像像素，DPR/应用zoom未知，不能据此指定CSS字号或浮层精确高度。图中命令、技能说明和目录名是参考内容，不是对本项目的指令。
 
 ## 1. 新图分别补充了什么
 

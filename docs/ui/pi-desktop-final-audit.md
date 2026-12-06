@@ -95,7 +95,7 @@ Jev 仅给出 testing / low-risk 路由；本审计没有采用其低测试需�
 
 ### AUD-002 · A/B/F · P2 · 外观页仍被旧卡片样式二次包裹
 
-- **定位**：[styles.css:6](../../public/styles.css#L6)、[settings.js:145](../../public/settings.js#L145)、[settings-surface.js:106](../../public/ui/settings-surface.js#L106)。`.appearance-body` 原为 fieldset，如今加到新 SettingsCard section，但旧 border/background/padding 仍适用；只清理 `fieldset.appearance-body` 没有清理新 section。
+- **定位**：[styles.css:6](../../public/styles.css#L6)、[settings.js:145](https://github.com/HYJ1817/pi-gui/blob/d7e84c57d87bf02fdde075e6b9a62021819340a3/public/settings.js#L145)、[settings-surface.js:106](../../public/ui/settings-surface.js#L106)。`.appearance-body` 原为 fieldset，如今加到新 SettingsCard section，但旧 border/background/padding 仍适用；只清理 `fieldset.appearance-body` 没有清理新 section。
 - **复现 / 实际**：常规页，100% 字号，约 1205×803。旧外壳为 800px、带 0.667 CSS px 计算边框、#212121 背景、18/20px padding，再包一层独立行。浅色也保留外框。标题约 x340，而 REF-004 x315 左右；这是布局差异，不是字形差异。
 - **预期 / 影响**：参考 `styles/settings.css:349–450` 是外层组溶入页面、组标题在独立 tile 外。当前重复表面、缩进与行宽明显不同，通用原语被业务旧类覆盖；其他 Extensions/MCP 页也仍保留旧工具页层级，不能称设置中心全量统一。
 - **证据**：[probe2](final-audit-evidence/probe2-results.json)、[外观实际图](final-audit-evidence/probes/audit-navAppearance.png)、[旧 AB 图](screenshots/settings-appearance-dark.png)、REF-004；历史 11 明确留后续收尾。
@@ -103,7 +103,7 @@ Jev 仅给出 testing / low-risk 路由；本审计没有采用其低测试需�
 
 ### AUD-003 · A/B/F · P2 · 窄窗字号标签逐字竖排
 
-- **定位**：[primitives.css:280](../../public/ui/primitives.css#L280)、[312](../../public/ui/primitives.css#L312)、[settings.js:123](../../public/settings.js#L123)、[styles.css:3038](../../public/styles.css#L3038)。换行选择器只匹配 control 的直接 `.ds-segmented`，实际中间还有 `.font-size-ctrls`。
+- **定位**：[primitives.css:280](../../public/ui/primitives.css#L280)、[312](../../public/ui/primitives.css#L312)、[settings.js:123](https://github.com/HYJ1817/pi-gui/blob/d7e84c57d87bf02fdde075e6b9a62021819340a3/public/settings.js#L123)、[styles.css:3038](../../public/styles.css#L3038)。换行选择器只匹配 control 的直接 `.ds-segmented`，实际中间还有 `.font-size-ctrls`。
 - **复现 / 实际**：700×600、侧栏展开、进入常规。字号行约 314px，固定控件约 246px 加 gap，把“字体大小”挤成四行，每行一字；130% 字号也没有合理重排。
 - **预期 / 影响**：标签正常一行或按块换行，控件整组换到下一行；影响真实窄窗阅读和使用。不能用“document 没有横向溢出”证明该布局通过。
 - **证据**：[截图](final-audit-evidence/probes/audit-appearance-narrow.png)、[probe2 几何](final-audit-evidence/probe2-results.json)。
@@ -111,7 +111,7 @@ Jev 仅给出 testing / low-risk 路由；本审计没有采用其低测试需�
 
 ### AUD-004 · B/C · P2 · MCP/能力页面错误标成 Skills 当前页
 
-- **定位**：[workspace-surface.js:4](../../public/ui/workspace-surface.js#L4)、[30](../../public/ui/workspace-surface.js#L30)，[app.js:1106](../../public/app.js#L1106)、[extensions.js:1043](../../public/extensions.js#L1043)。一级 view=extensions 被恒映射为 navExtensions，未投影其真实子 tab。
+- **定位**：[workspace-surface.js:4](../../public/ui/workspace-surface.js#L4)、[30](../../public/ui/workspace-surface.js#L30)，[app.js:1106](../../public/app.js#L1106)、[extensions.js:1043](https://github.com/HYJ1817/pi-gui/blob/d7e84c57d87bf02fdde075e6b9a62021819340a3/public/extensions.js#L1043)。一级 view=extensions 被恒映射为 navExtensions，未投影其真实子 tab。
 - **复现 / 实际**：设置→MCP 配置，或能力状态。真实 selected 分别为 mcp/capabilities，但唯一 `aria-current=page` 一直在 navExtensions，顶栏都叫 Skills 与扩展。
 - **预期 / 影响**：当前导航和页面名称反映实际选中页；现状会误导用户及辅助技术。不是两份业务数据串属，属于已有 view 投影不完整。
 - **证据**：[probe6](final-audit-evidence/probe6-results.json)、[MCP 图](final-audit-evidence/probes/audit-navMcp.png)。

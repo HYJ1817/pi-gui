@@ -163,7 +163,7 @@ E正常退出自有进程残留0；P全部内部URL释放。补充`node --expose
 
 ## 16. 最终 PR 建议
 
-本轮不创建PR。正式集成已完成，独立Worktree保留；下一步仅建议安排独立验收，复核新增opt-in脚本的进程/临时目录/前置guard边界。最终B PR应只描述A合并后的真实增量、具体证据与模型限制，不重复引入A提交。准备稿见[Z4-6B-pr-draft.md](Z4-6B-pr-draft.md)，不是已创建的PR。
+本轮不创建PR。正式集成已完成，独立Worktree保留；下一步仅建议安排独立验收，复核新增opt-in脚本的进程/临时目录/前置guard边界。最终B PR应只描述A合并后的真实增量、具体证据与模型限制，不重复引入A提交。准备稿见[Z4-6B-pr-draft.md](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/Z4-6B-pr-draft.md)，不是已创建的PR。
 
 ## 17. 发布准入结论与收尾
 

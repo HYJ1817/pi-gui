@@ -1,5 +1,7 @@
 # Final targeted test logs
 
+The per-run `summary.json` files retain the command, exit code and original log size. Successful command logs removed during repository cleanup are available in the [original test results](https://github.com/HYJ1817/pi-gui/tree/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/ui/legacy-ui-browser-cleanup-evidence/test-results). The blocked Electron fixture log and the source-select scans remain here.
+
 These logs were copied from the final passing runs. They cover targeted
 affected suites and are not evidence that the complete local `npm test` chain
 passed. The original handoff pushed the branch without a PR. PR #134 was later

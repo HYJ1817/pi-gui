@@ -204,7 +204,7 @@ SEA `build/Pi GUI.exe` **99,748,352** 字节，SHA-256
 - `tests/app-check.cjs`：**26/26**；
 - `tests/exe-check.cjs`：**49/49**。
 
-原始日志在 [`ui5-patch-evidence/`](ui5-patch-evidence/)：`build-app.log`、
+原始日志在 [`ui5-patch-evidence/`](https://github.com/HYJ1817/pi-gui/tree/d5494993d8f57072b21528e7a00622d047625fa2/docs/claude-ui-redesign/ui5-patch-evidence)：`build-app.log`、
 `logging-packaged.log`、`app-check.log`、`exe-check.log`。临时构建产物在验证后删除。
 
 ## 6. 安全审计补充

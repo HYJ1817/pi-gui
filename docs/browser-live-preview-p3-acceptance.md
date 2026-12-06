@@ -156,7 +156,7 @@ IPC 帧时延 p95 为 2 ms，JPEG 解码 p95 为 3 ms，最大并发解码为 1�
 
 验收材料：
 
-- [连续真实画面 WebM](evidence/browser-live-preview-p3/live-preview-continuous.webm)，142,614 bytes，SHA-256 `23e64bd9bfdecd0d5552bbdc449a9a3ddad6e8a9b591051d9d3d6ef58ea3e74d`。
+- [连续真实画面 WebM](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/live-preview-continuous.webm)，142,614 bytes，SHA-256 `23e64bd9bfdecd0d5552bbdc449a9a3ddad6e8a9b591051d9d3d6ef58ea3e74d`。
 - [四布局与连续画面说明](evidence/browser-live-preview-p3/README.md)、[资源曲线](evidence/browser-live-preview-p3/resource-curves.png)、[可校验摘要](evidence/browser-live-preview-p3/acceptance-summary.json)。
 - 源码专项完整报告保留在 TEMP，SHA-256 为 `f67935de8ed9531f5dc7c4503b67f45c5334768e729c82fd99569aa7b659be93`；仓库摘要绑定同一测试身份和关键指标。
 
@@ -166,7 +166,7 @@ IPC 帧时延 p95 为 2 ms，JPEG 解码 p95 为 3 ms，最大并发解码为 1�
 
 packaged-host 工作集增长 `+98,994 KiB`，仍低于原门槛；收起 30 秒后工作集下降 `111,132 KiB`，GPU 下降 `112,059.2 KiB`。A/B/C/D 每页继续满足连续 4 个不同真实帧，A root frame / ACK 为 `503 / 503`，其余为 `4 / 4`。入口 `Pi GUI.exe` 为 246,324,736 bytes，SHA-256 `af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d`。
 
-packaged-host 的完整报告 SHA-256 为 `65f050c3a8b4da6a75b76da15575a7c0e619b8eb4ff750e8f5c325dd3e27aa4c`，[摘要](evidence/browser-live-preview-p3/packaged-acceptance-summary.json) 与 [连续画面](evidence/browser-live-preview-p3/live-preview-packaged.webm) 已保存。
+packaged-host 的完整报告 SHA-256 为 `65f050c3a8b4da6a75b76da15575a7c0e619b8eb4ff750e8f5c325dd3e27aa4c`，[摘要](evidence/browser-live-preview-p3/packaged-acceptance-summary.json) 与 [连续画面](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/docs/evidence/browser-live-preview-p3/live-preview-packaged.webm) 已保存。
 
 ## 先失败、后定位
 

@@ -17,7 +17,7 @@
 ## 证据
 
 - 三项呈现验收：修改前 [0/3](../evidence/comment-revision/before.json)，修改后 [3/3](../evidence/comment-revision/acceptance.json)。这表示本次批注差距，不能称为原产品故障。
-- 完整回归：**435/435，失败0，90张截图**；[当前结果](../evidence/comment-revision/results.json)。前一轮433/433保存在 [round1-results.json](../evidence/comment-revision/round1-results.json)，新增2条是双主题设置搜索大小写回归，没有删除既有断言。
+- 完整回归：**435/435，失败0，90张截图**；[当前结果](../evidence/comment-revision/results.json)。前一轮433/433保存在 [round1-results.json](https://github.com/HYJ1817/pi-gui/blob/c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a/designs/ui-ux-2026-10-31/evidence/comment-revision/round1-results.json)，新增2条是双主题设置搜索大小写回归，没有删除既有断言。
 - 相对上一版381项，本轮增加6张面板首页截图的布局检查，以及入口归属、面板切换/关闭焦点、无箭头引擎交互、设置目的地切换和大小写搜索检查。检查数增加不代表更多真实业务能力被实现。
 - 两主题、1280×800 / 1440×900 / 1920×1080请求尺寸，以及125/150% zoom；实际CSS viewport取整与DPR逐图记录。仍沿用原型离线、沙箱Electron资格，不代表原生Browser或真实模型通过。
 

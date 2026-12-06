@@ -163,16 +163,16 @@
 
 本轮截图位于 `.shots/p4-fix/`（Git 忽略），由**真实 app server + 真实 Chromium 渲染进程**通过 CDP 采集；fixture 只替换供应商相关路由，页面 DOM/CSS 与生产 `public/` 相同。报告与逐图尺寸见 `.shots/p4-fix/report.json`。
 
-- [供应商列表（深色，菜单展开）](../.shots/p4-fix/01-list-dark-menu-open.png) — 1205×803
-- [服务选择器（深色）](../.shots/p4-fix/02-chooser-dark.png) — 1205×803
-- [服务配置/双栏模型（深色）](../.shots/p4-fix/03-setup-dark.png) — 1205×803
-- [服务配置/双栏模型（浅色）](../.shots/p4-fix/04-setup-light.png) — 1205×803
-- [高级设置（浅色）](../.shots/p4-fix/05-advanced-light.png) — 1205×1000
-- [Pi 本机凭据清除禁用 + 继承说明（浅色）](../.shots/p4-fix/06-native-credential-inherited-light.png) — 1205×803
-- [删除确认文案（浅色）](../.shots/p4-fix/07-delete-confirm-light.png) — 1205×803
-- [700×760 窄窗](../.shots/p4-fix/08-setup-narrow-light.png) — 700×760
-- [管理接口关闭：兼容列表（浅色）](../.shots/p4-fix/09-legacy-list-light.png) — 1205×803
-- [管理接口关闭：兼容编辑器（浅色）](../.shots/p4-fix/10-legacy-setup-light.png) — 1205×803
+- 供应商列表（深色，菜单展开）（本地采集文件 `../.shots/p4-fix/01-list-dark-menu-open.png`） — 1205×803
+- 服务选择器（深色）（本地采集文件 `../.shots/p4-fix/02-chooser-dark.png`） — 1205×803
+- 服务配置/双栏模型（深色）（本地采集文件 `../.shots/p4-fix/03-setup-dark.png`） — 1205×803
+- 服务配置/双栏模型（浅色）（本地采集文件 `../.shots/p4-fix/04-setup-light.png`） — 1205×803
+- 高级设置（浅色）（本地采集文件 `../.shots/p4-fix/05-advanced-light.png`） — 1205×1000
+- Pi 本机凭据清除禁用 + 继承说明（浅色）（本地采集文件 `../.shots/p4-fix/06-native-credential-inherited-light.png`） — 1205×803
+- 删除确认文案（浅色）（本地采集文件 `../.shots/p4-fix/07-delete-confirm-light.png`） — 1205×803
+- 700×760 窄窗（本地采集文件 `../.shots/p4-fix/08-setup-narrow-light.png`） — 700×760
+- 管理接口关闭：兼容列表（浅色）（本地采集文件 `../.shots/p4-fix/09-legacy-list-light.png`） — 1205×803
+- 管理接口关闭：兼容编辑器（浅色）（本地采集文件 `../.shots/p4-fix/10-legacy-setup-light.png`） — 1205×803
 
 **环境说明（如实记录）**：本轮 Electron 窗口在当前机器上无法启动，Chromium 的 `process_singleton_win.cc` 在创建 profile 锁时返回“拒绝访问”(0x5)，`DevToolsActivePort` 写入同样被拒；因此改用同一台机器、同一套 `public/` 资源的 Chrome 157 headless（UA `HeadlessChrome/157.0.8103.39`）完成截图。截图证明的是真实 Chromium 布局与交互，不等同于 Electron 外壳或打包安装验证；上一版 Electron 证据保留在 `.shots/p4/`，不作为本轮整改后的证据。
 
@@ -180,14 +180,14 @@
 
 最终整改的截图位于 `.shots/p4-final/`（Git 忽略），同样由真实 app server + 真实 Chromium 渲染进程通过 CDP 采集；报告与尺寸见 `.shots/p4-final/report.json`。采集脚本为 `.shots/p4-final-chrome-capture.cjs`（仅开发期证据工具，不进产品构建）。
 
-- [兼容模式删除确认（浅色）](../.shots/p4-final/01-legacy-delete-confirm.png) — 1205×803
-- [取消后列表保留、DELETE 计数为 0](../.shots/p4-final/02-legacy-delete-cancelled.png) — 1205×803
-- [删除失败保留列表并显示真实错误](../.shots/p4-final/03-legacy-delete-failure-kept-list.png) — 1205×803
-- [点击“重载 pi 配置”前：对话内容在正文中](../.shots/p4-final/04a-reload-before.png) — 1205×803
-- [重载后当前对话仍在，面板已关闭且提示可见](../.shots/p4-final/04-reload-keeps-thread.png) — 1205×803
-- [管理接口 500：错误卡与重试入口](../.shots/p4-final/05-management-error.png) — 1205×803
-- [重试后恢复管理列表](../.shots/p4-final/06-management-retry-recovers.png) — 1205×803
-- [P2 能力为 true 时触发器仍禁用（P5 闸门）](../.shots/p4-final/07-p2-capability-p5-gate.png) — 1205×803
+- 兼容模式删除确认（浅色）（本地采集文件 `../.shots/p4-final/01-legacy-delete-confirm.png`） — 1205×803
+- 取消后列表保留、DELETE 计数为 0（本地采集文件 `../.shots/p4-final/02-legacy-delete-cancelled.png`） — 1205×803
+- 删除失败保留列表并显示真实错误（本地采集文件 `../.shots/p4-final/03-legacy-delete-failure-kept-list.png`） — 1205×803
+- 点击“重载 pi 配置”前：对话内容在正文中（本地采集文件 `../.shots/p4-final/04a-reload-before.png`） — 1205×803
+- 重载后当前对话仍在，面板已关闭且提示可见（本地采集文件 `../.shots/p4-final/04-reload-keeps-thread.png`） — 1205×803
+- 管理接口 500：错误卡与重试入口（本地采集文件 `../.shots/p4-final/05-management-error.png`） — 1205×803
+- 重试后恢复管理列表（本地采集文件 `../.shots/p4-final/06-management-retry-recovers.png`） — 1205×803
+- P2 能力为 true 时触发器仍禁用（P5 闸门）（本地采集文件 `../.shots/p4-final/07-p2-capability-p5-gate.png`） — 1205×803
 
 **限制**：Chrome 以 `--no-sandbox` 运行（与上一轮相同），这不是正常沙箱验证，也不是 Electron 外壳验证；真实 Electron 删除确认、重载按钮与错误态交互仍需在可写桌面环境补验。
 

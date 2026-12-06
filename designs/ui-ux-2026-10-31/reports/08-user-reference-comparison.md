@@ -8,8 +8,8 @@
 
 原图目录：`C:\Users\21022\OneDrive\图片\pi-desktop`。逐张打开检查了全部 12 张原图；首页页脚及信息页可见版本 **0.21.0**。这批用户实机截图补充了 02 报告的官方历史截图；不再仅用官方 0.14.6 图片推断当前外观。
 
-- [12 张缩略总览](../evidence/reference-user/contact-sheet.jpg)
-- [原图清单、尺寸及 SHA-256](../evidence/reference-user/manifest.json)
+- 12 张缩略总览（本地采集文件 `../evidence/reference-user/contact-sheet.jpg`）
+- 原图清单、尺寸及 SHA-256（本地采集文件 `../evidence/reference-user/manifest.json`）
 - 本轮逐张复看现有原型：`a-dark-1440-empty.png`、`b-dark-1280-empty.png`、`a-1440-settings.png`、`a-1440-skills.png`。并核对 A 的布局 CSS 与设计 Tokens。
 
 原图宽 1808、高 1204 或 1205 图像像素；**没有取得系统缩放、应用 zoom、CSS viewport 或 DPR 记录**。原型截图的渲染尺度另见 04 报告。下列拼图仅将图片等比缩放，方便观察结构，不是同一 CSS 尺寸的像素验收，不据此断言字体相差多少 px。原图保持原位、没有修改；拼图不作为产品素材。
@@ -35,7 +35,7 @@
 
 ### 首页
 
-![左：用户 PI-Desktop；右：现有 A 原型](../evidence/reference-user/comparison-home.jpg)
+左：用户 PI-Desktop；右：现有 A 原型（本地采集文件 `../evidence/reference-user/comparison-home.jpg`）
 
 参考应用是一条完整侧栏：会话/项目在上，系统入口在底部；主区顶部只有轻量上下文与少量工具。现有 A 拆成图标栏、会话栏、顶栏和全宽底栏，工作区路径又占一个底部区块，边界显得较多。**关键差距是导航组织与表面层级，不能靠改几个颜色解决。**
 
@@ -49,7 +49,7 @@ U01 主区中性炭黑，侧栏近黑，输入框略抬亮。对未经过滤的 
 
 ### 设置
 
-![左：用户 PI-Desktop 常规设置；右：现有 A 设置](../evidence/reference-user/comparison-settings.jpg)
+左：用户 PI-Desktop 常规设置；右：现有 A 设置（本地采集文件 `../evidence/reference-user/comparison-settings.jpg`）
 
 **这一组差距最大。** 参考进入设置后，左侧直接成为带搜索的分类导航，主区是标题、分组、成行的标签与控件；会话列表退出当前视图。A 仍保留图标栏和项目会话栏，主区再嵌套分类栏，形成额外导航层。
 
@@ -59,7 +59,7 @@ A 外观页仅演示主题与减少动态效果，模型/更新等页也属于�
 
 ### Skills / 资源管理
 
-![左：用户 PI-Desktop 技能；右：现有 A Skills](../evidence/reference-user/comparison-skills.jpg)
+左：用户 PI-Desktop 技能；右：现有 A Skills（本地采集文件 `../evidence/reference-user/comparison-skills.jpg`）
 
 参考有“范围筛选—搜索—项目上下文—操作”的工具栏，并区分内置、全局、项目；资源行包含名称、说明、来源、状态。A 只有 tabs 与三条示意数据，**内容量与状态复杂度不足以检验真实资源管理页面**。
 

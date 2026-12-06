@@ -43,7 +43,7 @@ exit signal. Processes created by external brokers may be outside the Job.
 ## Native provenance and scope
 
 The source overlay derives from node-pty 1.1.0 (MIT), with the prototype
-preserved on [spike/terminal-job-object](https://github.com/HYJ1817/pi-gui/tree/spike/terminal-job-object).
+recorded at [commit cb66ae88](https://github.com/HYJ1817/pi-gui/tree/cb66ae88cc87fcb9540c142df3aed8452b1eb858). The repository recovery bundle also holds that commit under its original branch name, `spike/terminal-job-object`.
 The checked-in Windows x64 N-API prebuild was compiled from
 `vendor/node-pty-job/src/win/conpty.cc` and upstream `path_util.cc`, using
 MSVC 14.51.36231, Windows SDK 10.0.26100.0, Node 24.22.1 headers and import library,
