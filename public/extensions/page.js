@@ -75,9 +75,9 @@ export function openExtensions(options = {}) {
     let active = initial;
     const operations = createExtensionOperations({
       isLive: instance.isCurrent,
-      async onChange({ reload = false } = {}) {
+      async onChange({ reload = false, animate = false } = {}) {
         const mounted = [...panels.values()];
-        if (reload) await Promise.all(mounted.map((entry) => entry.reload?.()));
+        if (reload) await Promise.all(mounted.map((entry) => entry.reload?.({ animate })));
         else for (const entry of mounted) entry.sync?.();
       },
     });

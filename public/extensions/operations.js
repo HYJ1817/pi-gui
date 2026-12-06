@@ -27,7 +27,7 @@ export function createExtensionOperations({ isLive, onChange }) {
     if (!owns(operation)) return;
     receipt = { ...operation, outcome: extensionOperationOutcome(action, result, { hasProject: S.hasProject }) };
     try {
-      await onChange({ reload: true });
+      await onChange({ reload: true, animate: result?.ok === true });
     } finally {
       if (owns(operation)) {
         pending = null;

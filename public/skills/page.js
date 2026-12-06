@@ -28,6 +28,7 @@ import { openSkillEditor } from './editor.js';
 import { openSkillExternal } from './external.js';
 import { openSkillImport } from './import.js';
 import { renderSkillsMarket } from './market.js';
+import { createLayoutMotion } from '../ui/layout-motion.js';
 import {
   SKILL_SCOPE_LABEL, SKILL_SCOPE_ORDER, filterSkills, groupSkillsByScope, isSkillOn,
   marketInstalledNames, skillContextProject, skillGroupRoots, skillProjectOptions, skillScopeCounts,
@@ -205,6 +206,10 @@ function createSkillsPage(card, { project, restart }) {
   noticeHost.setAttribute('aria-live', 'polite');
   const notes = el('div', 'skills-notes');
   const content = el('div', 'skills-content');
+  const skillMotion = createLayoutMotion(content, {
+    itemSelector: '.skill-row[data-skill-id]',
+    keyFor: row => row.dataset.skillId,
+  });
   const inner = el('div', 'skills-inner ds-readable-badges');
   inner.append(head, noticeHost, notes, toolbar, content);
   card.append(inner);
@@ -282,7 +287,7 @@ function createSkillsPage(card, { project, restart }) {
    * 写入类操作成功后的统一收尾：内联提示 + 撤销 / 重启入口 + 重读列表。
    * 市场视图里不重建列表（市场自己会更新已安装徽标），回到列表时再重读。
    */
-  function afterMutation(result, fallbackText) {
+  function afterMutation(result, fallbackText, { animate = false } = {}) {
     setNotice({
       tone: 'success',
       text: result.notice || fallbackText,
@@ -291,7 +296,7 @@ function createSkillsPage(card, { project, restart }) {
       restart: result.restartRequired === true,
     });
     state.needsReload = true;
-    if (state.view !== 'market') void load(state.project ?? undefined);
+    if (state.view !== 'market') void load(state.project ?? undefined, { animate });
   }
 
   /* ---------- 读取 ---------- */
@@ -336,9 +341,18 @@ function createSkillsPage(card, { project, restart }) {
     if (data.trust && data.trust.requiresTrust && !data.trust.trusted) notes.append(note(TRUST_NOTE, 'warn'));
   }
 
-  function renderBody() {
+  function renderBody(options = {}) {
+    return skillMotion.update(() => renderBodyNow(), {
+      animate: options.animate === true,
+      animateExits: options.animateExits ?? options.animate === true,
+    });
+  }
+
+  function renderBodyNow() {
     if (disposed || state.view === 'market') return;
     syncActions();
+    const previousRows = new Map([...content.querySelectorAll('.skill-row[data-skill-id]')]
+      .map(row => [row.dataset.skillId, row]));
     content.replaceChildren();
     if (state.loading && !state.data) {
       content.append(emptyState('正在读取技能…', { icon: 'refresh', className: 'is-loading' }));
@@ -371,14 +385,14 @@ function createSkillsPage(card, { project, restart }) {
     const scopes = state.scope
       ? [state.scope]
       : [...SKILL_SCOPE_ORDER, 'other'].filter((scope) => shown.has(scope) || (!filtering && ALWAYS_SHOWN.includes(scope)));
-    for (const scope of scopes) content.append(renderGroup(scope, shown.get(scope) || []));
+    for (const scope of scopes) content.append(renderGroup(scope, shown.get(scope) || [], previousRows));
   }
 
   function importTargetFor(scope) {
     return skillWritableTargets(state.data, scope)[0] || null;
   }
 
-  function renderGroup(scope, items) {
+  function renderGroup(scope, items, previousRows) {
     const section = el('section', 'skills-group');
     section.dataset.scope = scope;
     const title = el('h3', 'skills-group-title', skillScopeTitle(scope));
@@ -419,12 +433,12 @@ function createSkillsPage(card, { project, restart }) {
     }
     const list = el('div', 'skills-rows');
     list.setAttribute('role', 'list');
-    for (const skill of items) list.append(renderRow(skill));
+    for (const skill of items) list.append(renderRow(skill, previousRows.get(skill.id)));
     section.append(list);
     return section;
   }
 
-  function renderRow(skill) {
+  function renderRow(skill, previous = null) {
     const display = skillDisplayStatus(skill);
     const open = skill.id === state.openId;
     const item = el('div', 'skill-row' + (open ? ' is-open' : ''));
@@ -464,7 +478,12 @@ function createSkillsPage(card, { project, restart }) {
     line.append(main, actions);
     item.append(line);
     if (open) item.append(openDetailFor(skill, detailId));
-    return item;
+    if (!previous) return item;
+    previous.className = item.className;
+    previous.setAttribute('role', item.getAttribute('role'));
+    previous.dataset.skillId = skill.id;
+    previous.replaceChildren(...item.childNodes);
+    return previous;
   }
 
   /* 筛选 / 输入搜索词会整表重绘；展开项的详情（含已读到的 SKILL.md）原样挪进新行，
@@ -527,7 +546,7 @@ function createSkillsPage(card, { project, restart }) {
   /* ---------- 创建 / 编辑 / 删除 / 导入 / 扫描 ---------- */
   function openCreate() {
     openProjectDialog((options, onSaved) => openSkillEditor({ ...options, onSaved }), { mode: 'create' },
-      (result) => afterMutation(result, result.name ? `已创建 ${result.name}。` : '已创建技能。'));
+      (result) => afterMutation(result, result.name ? `已创建 ${result.name}。` : '已创建技能。', { animate: true }));
   }
 
   function openEdit(skill) {
@@ -556,25 +575,26 @@ function createSkillsPage(card, { project, restart }) {
     }
     state.openId = '';
     openDetail = null;
-    afterMutation(result, result.name ? `已删除 ${result.name}。` : '已删除。');
+    afterMutation(result, result.name ? `已删除 ${result.name}。` : '已删除。', { animate: true });
   }
 
   function openImport(targetPreset = '') {
     openProjectDialog((options, onImported) => openSkillImport({ ...options, onImported }), { targetPreset },
       (result) => afterMutation(result, result.name
         ? `已导入 ${result.name}（${result.fileCount || 1} 个文件）。`
-        : '已导入技能。'));
+        : '已导入技能。', { animate: true }));
   }
 
   function openScan() {
     openProjectDialog((options, onImported) => openSkillExternal({ ...options, onImported }), {},
-      (result) => afterMutation(result, `已导入 ${result.imported} 个技能。`));
+      (result) => afterMutation(result, `已导入 ${result.imported} 个技能。`, { animate: true }));
   }
 
   /* ---------- 市场子视图 ---------- */
   function openMarket() {
     const operation = projectOperation();
     if (!operation.isCurrent() || !state.data || state.view === 'market') return;
+    skillMotion.cancel();
     state.view = 'market';
     state.openId = '';
     setNotice(null);
@@ -647,6 +667,7 @@ function createSkillsPage(card, { project, restart }) {
   /* ---------- 读取 ---------- */
   function markStale() {
     if (disposed) return;
+    skillMotion.cancel();
     state.stale = true;
     state.loading = false;
     content.classList.remove('is-loading');
@@ -661,7 +682,7 @@ function createSkillsPage(card, { project, restart }) {
     renderBody();
   }
 
-  async function load(project) {
+  async function load(project, { animate = false } = {}) {
     const token = ++loadToken;
     const generation = S.workspaceGeneration;
     /* 背景重读（Pi 就绪、刷新）可能正好发生在项目菜单打开时：菜单会因
@@ -699,7 +720,7 @@ function createSkillsPage(card, { project, restart }) {
     syncScopeCounts();
     syncProjects();
     renderNotes();
-    renderBody();
+    renderBody({ animate, animateExits: animate });
     writeSkillBadge(result); // 页面刚读到的数字顺手同步给菜单徽标，省一次请求
     if (restorePickerFocus && !state.stale) projectPicker.focus();
   }
@@ -722,6 +743,7 @@ function createSkillsPage(card, { project, restart }) {
     dispose() {
       if (disposed) return;
       disposed = true;
+      skillMotion.dispose();
       invalidateProjectOperations();
       loadToken += 1;
       detailSeq += 1;

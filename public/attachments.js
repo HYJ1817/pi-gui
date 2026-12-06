@@ -60,7 +60,7 @@ export function handleFiles(fileList) {
     attachments,
     owned: () => generation === intakeGeneration && workspace === S.workspaceGeneration,
     contains: attachment => S.attachments.includes(attachment),
-    redraw: () => { renderAttachments(); updateSendState(); },
+    redraw: options => { renderAttachments(options); updateSendState(); },
     imageBlocked: imageInputBlocked,
     remove: removeAttachment,
   });
@@ -88,7 +88,7 @@ export async function intakeAttachments(fileList, { attachments, owned, contains
     pending.push({ file, attachment, nativeImage });
   }
   if (rejectedImages) notify('当前模型不支持图片，仍可添加普通文件。', 'info');
-  redraw();
+  redraw({ animateLayout: true });
   const current = attachment => owned() && contains(attachment);
 
   // Existing sequential upload avoids allocating one decoder/body per item in
@@ -174,14 +174,14 @@ export function discardAttachment(attachments, id) {
 
 export function removeAttachment(id) {
   discardAttachment(S.attachments, id);
-  renderAttachments(); updateSendState();
+  renderAttachments({ animateLayout: true }); updateSendState();
 }
 
-export function renderAttachments() {
+export function renderAttachments({ animateLayout = false } = {}) {
   reconcileAttachmentPreviews(S.attachments);
   if (!el.attachTray) return;
   renderAttachmentTray(el.attachTray, S.attachments, {
-    imageBlocked: imageInputBlocked(), remove: removeAttachment, emptyFocus: el.btnAttach,
+    imageBlocked: imageInputBlocked(), remove: removeAttachment, emptyFocus: el.btnAttach, animateLayout,
   });
 }
 

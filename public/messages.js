@@ -43,6 +43,7 @@ import { normalizeUsage } from './message-meta.js';
 import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
+import { bindDetailsMotion } from './ui/disclosure-motion.js';
 import { thinkingPreview } from './ui/work-presentation.js';
 import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, clearPendingMessageEdit, readPendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
@@ -1581,6 +1582,7 @@ export function showRetryNotice({ attempt, maxAttempts, error } = {}) {
       p.raw = r;
     }
     details.appendChild(body);
+    bindDetailsMotion(details, body);
     retryNotice.appendChild(details);
     p.details = details;
   }

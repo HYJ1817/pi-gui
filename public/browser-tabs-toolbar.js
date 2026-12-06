@@ -1,5 +1,6 @@
 import { createIcon } from './ui/icons.js';
 import { toast } from './ui/toast.js';
+import { createSelectionMotion } from './ui/selection-motion.js';
 
 export function browserProfileName(profile) {
   if (profile.id === 'default') return '默认';
@@ -42,6 +43,10 @@ export function createBrowserTabsToolbar(bridge, viewport) {
   profile.disabled = true;
   const items = new Map();
   let tabs = [], activeId = null, profileData = null, creating = false, disposed = false;
+  const selectionMotion = createSelectionMotion(list, {
+    selectedSelector: '.runtime-browser-tab.is-active',
+    kind: 'browser',
+  });
 
   function paintProfile() {
     const current = tabs.find(tab => tab.id === activeId);
@@ -108,6 +113,7 @@ export function createBrowserTabsToolbar(bridge, viewport) {
 
   function update({ tabs: next = [], activeTabId } = {}) {
     const oldActive = activeId;
+    selectionMotion.capture();
     activeId = activeTabId;
     tabs = next;
     let needsFocus = false;
@@ -146,6 +152,7 @@ export function createBrowserTabsToolbar(bridge, viewport) {
     else viewport.removeAttribute('aria-labelledby');
     if (needsFocus) (selected || add).focus({ preventScroll: true });
     if (oldActive !== activeId) selected?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    selectionMotion.sync({ animate: oldActive !== null && oldActive !== activeId });
     paintProfile();
   }
 
@@ -178,6 +185,6 @@ export function createBrowserTabsToolbar(bridge, viewport) {
       profile.replaceChildren(...(data?.profiles || []).map(item => new Option(browserProfileName(item), item.id)));
       paintProfile();
     },
-    dispose() { disposed = true; },
+    dispose() { disposed = true; selectionMotion.dispose(); },
   };
 }

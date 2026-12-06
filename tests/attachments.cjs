@@ -52,6 +52,9 @@ async function main() {
       assert.ok(!/已就绪|读不了|无法解析|二进制/.test(tray.textContent));
       assert.ok(tray.textContent.includes('13 B'));
       assert.equal(tray.querySelectorAll('.att-meta:not([hidden])').length, 0);
+      const first = tray.querySelector('.att[data-attachment-id]');
+      w.renderAttachments();
+      assert.equal(tray.querySelector('.att[data-attachment-id]'), first, 'status-only redraw preserves the real attachment row node');
     });
     await check('video is an ordinary preserved file reference, not ImageContent', async () => {
       await w.handleFiles([file('演示.MP4')]);

@@ -426,6 +426,7 @@ export function mountTerminalPanel(host, view, options = {}) {
   function activateTab(id, { focus = true } = {}) {
     const meta = tabs.get(id);
     if (!meta) return;
+    tabsUi.captureSelection();
     activeId = id;
     hideEmpty();
     for (const other of tabs.values()) {
@@ -441,6 +442,7 @@ export function mountTerminalPanel(host, view, options = {}) {
   function removeTab(id) {
     const meta = tabs.get(id);
     if (!meta) return;
+    if (activeId === id) tabsUi.captureSelection();
     const index = order.indexOf(id);
     tabs.delete(id);
     if (index >= 0) order.splice(index, 1);
@@ -452,6 +454,7 @@ export function mountTerminalPanel(host, view, options = {}) {
       const next = order[index] || order[index - 1] || order[0] || null;
       if (next) activateTab(next);
       else {
+        tabsUi.syncSelection({ animate: false });
         updateHeader();
         showEmptyIfIdle();
       }
@@ -1107,6 +1110,7 @@ export function mountTerminalPanel(host, view, options = {}) {
   });
   view.onDispose(() => {
     offVisibility?.();
+    tabsUi.dispose();
     alive = false;
     bootToken++;
     createToken++;

@@ -14,8 +14,26 @@
  */
 import { resetSearch } from './session-search.js';
 import { expandSidebarSessions } from './sessions.js';
+import { transitionSearchBar } from './ui/search-motion.js';
 
 let refs = null;
+let focusRetry = null;
+
+function cancelFocusRetry() {
+  if (focusRetry !== null) clearTimeout(focusRetry);
+  focusRetry = null;
+}
+
+function paintSearchState(open, commit, anchor, immediate = false) {
+  const bar = refs.sidebar.querySelector('.pj-search');
+  transitionSearchBar(bar, open, () => {
+    commit();
+    if (bar) {
+      bar.inert = !open;
+      bar.setAttribute('aria-hidden', String(!open));
+    }
+  }, { anchor, immediate });
+}
 
 /**
  * @param {object} options
@@ -60,13 +78,14 @@ function expandProjectGroup() {
 /** 输入框由会话列表重建；首次加载还没画出来时有限次重试，别让「打开搜索」
  *  落在空气上。关闭搜索后重试自行停止（状态已经不再是打开）。 */
 function focusSearchInput(attempt = 0) {
+  cancelFocusRetry();
   if (!refs || !sessionSearchOpen()) return;
   const input = refs.sidebar.querySelector('.pj-search-input');
   if (input) {
-    input.focus();
+    input.focus({ preventScroll: true });
     return;
   }
-  if (attempt < 20) setTimeout(() => focusSearchInput(attempt + 1), 50);
+  if (attempt < 20) focusRetry = setTimeout(() => { focusRetry = null; focusSearchInput(attempt + 1); }, 50);
 }
 
 /**
@@ -75,12 +94,15 @@ function focusSearchInput(attempt = 0) {
  * 这是**明确要求打开**的入口（命令 / 快捷键 / 菜单动作）。它不 toggle：
  * 搜索已经开着时只把焦点送回输入框，不会把用户刚打开的搜索又关掉。
  */
-export function openSessionSearch({ focus = true } = {}) {
+export function openSessionSearch({ focus = true, trigger = null } = {}) {
   if (!refs) return;
+  if (sessionSearchOpen()) { if (focus) focusSearchInput(); return; }
   refs.ensureSidebarExpanded?.();
   expandProjectGroup();
-  refs.sidebar.classList.add('search-open');
-  setIconState(true);
+  paintSearchState(true, () => {
+    refs.sidebar.classList.add('search-open');
+    setIconState(true);
+  }, trigger || refs.navSearch);
   /* 会话列表可能被用户折叠着 —— 输入框就在那块列表里，不先展开的话
    * 「搜索会话」点下去什么都不会发生（focus 一个隐藏元素是空操作）。 */
   expandSidebarSessions();
@@ -97,8 +119,11 @@ export function openSessionSearch({ focus = true } = {}) {
 export function closeSessionSearch({ focusTarget = null, restoreFocus = true } = {}) {
   if (!refs) return;
   const wasOpen = sessionSearchOpen();
-  refs.sidebar.classList.remove('search-open');
-  setIconState(false);
+  cancelFocusRetry();
+  paintSearchState(false, () => {
+    refs.sidebar.classList.remove('search-open');
+    setIconState(false);
+  }, focusTarget || refs.navSearch, !wasOpen);
   /* 统一走 resetSearch：取消 debounce、requestId++ 作废在途请求、
    * 清空真实输入框，并触发宿主重画普通列表。 */
   resetSearch();
@@ -108,5 +133,5 @@ export function closeSessionSearch({ focusTarget = null, restoreFocus = true } =
 /** 交替打开 / 关闭；用于侧栏与顶栏那两个图标入口。 */
 export function toggleSessionSearch(trigger = null) {
   if (sessionSearchOpen()) closeSessionSearch({ focusTarget: trigger || refs?.navSearch });
-  else openSessionSearch();
+  else openSessionSearch({ trigger });
 }

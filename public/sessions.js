@@ -67,6 +67,7 @@ import {
   resetSearch,
   setSearchProject,
   refreshSearch,
+  isSearchResultCurrent,
   setSearchChangeHandler,
 } from './session-search.js';
 import { forgetTitleSnapshot, titleKey } from './title-revision.js';
@@ -76,6 +77,7 @@ import {
 } from './runtime-resources.js';
 import { runtimeSessionAction } from './api.js';
 import { onRuntimeChange } from './runtime-state.js';
+import { createLayoutMotion } from './ui/layout-motion.js';
 
 /* P32.4：并行会话与经典会话共用同一块列表区，两边都要能独立决定这块存不存在。
  * runtime 状态变化由 runtime-nav 自己订阅（它不该依赖本模块替它接线）。 */
@@ -84,13 +86,27 @@ let runtimeHistoryHandler = null;
 let sessionOpenHandler = null;
 export function setSessionOpenHandler(fn) { sessionOpenHandler = typeof fn === 'function' ? fn : null; }
 let selectedConversation = null;
+const explicitListMotions = new Set();
+const sessionMotionAllowed = project => [...explicitListMotions].some(scope => samePath(scope.path, project));
+/** Bound a user-initiated registration, including its synchronous store paint.
+ * This is visual intent only; the existing registration owns data and scope. */
+export function withSidebarSessionMotion(project, action) {
+  const scope = { path: project?.path || '' };
+  explicitListMotions.add(scope);
+  let result;
+  try { result = action(); }
+  catch (error) { explicitListMotions.delete(scope); throw error; }
+  return Promise.resolve(result).finally(() => { explicitListMotions.delete(scope); });
+}
 export function setSelectedSession(id) {
   selectedConversation = id;
   updateProjectedRows();
 }
 function updateProjectedRows() {
-  if (searchViewMode() === 'list') paintList();
-  document.dispatchEvent(new window.Event('pi-gui:session-rows'));
+  if (searchViewMode() === 'list') paintList({ animate: sessionMotionAllowed(currentProject?.path) });
+  document.dispatchEvent(new window.CustomEvent('pi-gui:session-rows', {
+    detail: { motionProjects: [...explicitListMotions].map(scope => scope.path) },
+  }));
 }
 onRuntimeChange(frame => {
   if (!frame || frame.type !== 'runtime_event' || ['extension_ui_request', 'stop_state'].includes(frame.event?.type)) updateProjectedRows();
@@ -134,6 +150,21 @@ let loadToken = 0;
 let expanded = false;
 let archivedOpen = false;
 const expandedWithoutHistory = new Set();
+const listMotions = new WeakMap();
+// Ordinary and search rows have different markup. Retain only the original
+// ordinary nodes for the duration of that temporary search presentation.
+const searchRowCaches = new WeakMap();
+function listMotion(area) {
+  let motion = listMotions.get(area);
+  if (!motion) {
+    motion = createLayoutMotion(area, {
+      itemSelector: ':scope > .pj-sess[data-row-key]',
+      keyFor: row => row.dataset.rowKey,
+    });
+    listMotions.set(area, motion);
+  }
+  return motion;
+}
 /* 用户刚切过去的那条会话（稳定 ID）。列表异步回来时只认它，
  * 免得旧的 current 标记把顶部标题换成另一条会话。 */
 let expectedSessionKey = null;
@@ -263,7 +294,8 @@ export async function switchToSessionById(id) {
 
 /* 搜索结果变化 → 重画列表区（不碰输入框）。 */
 setSearchChangeHandler(() => {
-  paintList();
+  const returning = searchViewMode() === 'list' && listRef?.dataset.view === 'search';
+  paintList({ animate: returning });
 });
 
 function moreBtn(text, onclick, cls) {
@@ -398,9 +430,10 @@ function aiTitleMenuItems(s, project) {
  * `doDelete`，**没有第二套实现**。
  */
 function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = null) {
+  row.oncontextmenu = null;
   if (!sessionMenuItems(s, row, titleEl, project, preview, refresh).length) return null; // 没有动作 → 连三点都不画（不留一个点了没反应的入口）
-  const acts = el('span', 'pj-sess-acts');
-  const trigger = el('button', 'pj-sess-menu-trigger row-action-trigger');
+  const acts = row.querySelector(':scope > .pj-sess-acts') || el('span', 'pj-sess-acts');
+  const trigger = acts.querySelector('.pj-sess-menu-trigger') || el('button', 'pj-sess-menu-trigger row-action-trigger');
   trigger.type = 'button';
   trigger.title = '更多操作';
   trigger.setAttribute('aria-label', `会话操作：${s.title || '（无标题）'}`);
@@ -415,7 +448,7 @@ function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = n
     e.stopPropagation();
     openActionMenu(trigger, sessionMenuItems(s, row, titleEl, project, preview, refresh));
   };
-  acts.append(trigger);
+  if (trigger.parentElement !== acts) acts.append(trigger);
   row.oncontextmenu = e => {
     // Reuse the exact same permissions and callbacks as the overflow button.
     // The row anchor keeps both pointer and keyboard menus in the viewport.
@@ -437,6 +470,40 @@ function makeRowMenu(s, row, titleEl, preview = false, project = '', refresh = n
 export async function renderSidebarSessions(projectEl, project = {}, { ordinary = false } = {}) {
   const parent = projectEl && projectEl.parentNode;
   if (!parent) return;
+
+  const sameProject = boxRef?.isConnected && boxRef.parentElement === parent
+    && samePath(currentProject?.path || '', project.path || '');
+  if (sameProject) {
+    const changedMode = Boolean(currentProject?.ordinary) !== Boolean(ordinary);
+    const box = boxRef;
+    if (projectEl.nextSibling !== box) parent.insertBefore(box, projectEl.nextSibling);
+    projectKey = project.path || projectEl.title;
+    currentProject = { ...project, ordinary };
+    // Classic -> ordinary changes the query owner, not this project's DOM
+    // identity. Reset the old mode's bookkeeping without detaching its rows.
+    if (changedMode) {
+      expanded = false;
+      archivedOpen = false;
+      expectedSessionKey = null;
+      awaitingNewSession = false;
+      newSessionPreviousKey = null;
+      newSessionKnownIds = new Set();
+      pendingLocate = null;
+      setSearchProject(ordinary ? currentProject.path : null);
+      resetSearch();
+      if (!ordinary) clearSessionPlans();
+    }
+    collapsed = !projectExpanded(projectKey, true);
+    triggerRef = projectEl.querySelector('.pj-select');
+    if (triggerRef) {
+      triggerRef.setAttribute('aria-controls', box.id);
+      triggerRef.setAttribute('aria-expanded', String(!collapsed));
+    }
+    projectEl.__pjToggle = toggleSessions;
+    applyCollapsed();
+    await fill(box, ++loadToken);
+    return;
+  }
 
   const box = el('div', 'pj-sessions');
   box.id = 'pjSessionsBox';
@@ -486,10 +553,10 @@ export async function renderSidebarSessions(projectEl, project = {}, { ordinary 
  * 没有这一步，列表就停在旧状态：旧会话仍然标着「当前」，而当前项不给点 ——
  * 用户于是再也回不到那条对话，看起来就是「开个新对话，旧对话没了」。
  */
-export async function refreshSidebarSessions() {
+export async function refreshSidebarSessions({ animate = sessionMotionAllowed(currentProject?.path) } = {}) {
   const box = boxRef;
   if (!box || !box.isConnected) return;
-  await fill(box, ++loadToken);
+  await fill(box, ++loadToken, { animate });
 }
 
 /** 当前列表里的「当前会话」行：优先刚切过去的那条，其次带 current 标记的。 */
@@ -552,7 +619,7 @@ export async function renameCurrentSession(title) {
   return res;
 }
 
-async function fill(box, token) {
+async function fill(box, token, { animate = false } = {}) {
   const generation = S.workspaceGeneration;
   const project = currentProject;
   let data;
@@ -597,7 +664,7 @@ async function fill(box, token) {
     s.titleRevision = effective.revision;
   }
 
-  if (project.ordinary) { paint(box, data); return; }
+  if (project.ordinary) { paint(box, data, { animate }); return; }
   const cur = (data.sessions || []).find((s) => s.current);
 
   /* 顶部标题与会话列表共用同一份数据（同一权威标题）。expectedSessionKey
@@ -626,13 +693,13 @@ async function fill(box, token) {
   }
 
   refreshSessionPlans(cur ? cur.sessionId : '');
-  paint(box, data);
+  paint(box, data, { animate });
 }
 
-function paint(box, data) {
+function paint(box, data, { animate = false } = {}) {
   dataRef = data;
   if (listRef?.parentElement === box) {
-    paintList();
+    paintList({ animate });
     return;
   }
   box.replaceChildren();
@@ -644,14 +711,14 @@ function paint(box, data) {
   const listArea = el('div', 'pj-sess-list');
   box.append(listArea);
   listRef = listArea;
-  paintList();
+  paintList({ animate });
   /* 重画不是展开 —— 折叠状态在 box 自己身上，这里只是把它重新贴回去
    * （box 元素没换，但 applyCollapsed 顺带校正箭头的 aria 状态）。 */
   applyCollapsed();
 }
 
 /** 只重画列表区：搜索态画结果，否则画普通会话列表。 */
-function paintList() {
+function paintList({ animate = false } = {}) {
   const area = listRef;
   const data = dataRef;
   if (!area || !area.isConnected || !data) return;
@@ -660,11 +727,21 @@ function paintList() {
    * 「还差几个字」）。空关键词才回落到普通列表 —— 这正是「清空搜索恢复普通
    * 列表」那条要求的落点。 */
   if (searchViewMode() !== 'list') {
+    if (area.dataset.view !== 'search') {
+      searchRowCaches.set(area, new Map([...area.querySelectorAll(':scope > .pj-sess[data-row-key]')]
+        .map(row => [row.dataset.rowKey, row])));
+    }
     renderSearchResults(area, { onPick: pickResult });
     return;
   }
 
+  if (area.dataset.view === 'search') renderSearchResults(area, { onPick: pickResult });
   area.dataset.view = 'list';
+  area.removeAttribute('aria-busy');
+  return listMotion(area).update(() => paintOrdinaryRows(area), { animate, animateExits: animate });
+}
+
+function paintOrdinaryRows(area) {
   const all = currentProjectRows();
   const live = all.filter(s => !s.archived && !s.withoutHistory);
   const arch = all.filter(s => s.archived);
@@ -672,7 +749,7 @@ function paintList() {
 
   /* 空项目也要有可展开的内容：显示空态而不是空白，否则收起 / 展开
    * 看起来都像没反应。并行会话也是内容，不能把它们判成空。 */
-  if (!all.length) { area.replaceChildren(el('div', 'pj-sess-hint', '还没有会话')); return; }
+  if (!all.length) { area.replaceChildren(el('div', 'pj-sess-hint', '还没有会话')); searchRowCaches.delete(area); return; }
 
   const shown = expanded ? live : live.filter((session, index) => index < COLLAPSED
     || session.conversationId === selectedConversation || Boolean(session.activity && session.activity !== 'idle'));
@@ -703,6 +780,7 @@ function paintList() {
   rows.push(...rowsWithoutHistory(area, withoutHistory, currentProject.path, paintList,
     session => cachedRow(area, session, null, currentProject?.path)));
   reconcileRows(area, rows);
+  searchRowCaches.delete(area);
 }
 
 function rowsWithoutHistory(area, sessions, project, redraw, render) {
@@ -764,39 +842,66 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
 
 function cachedRow(area, session, onPick, project, refresh = null) {
   const key = session.conversationId || session.id;
-  const previous = [...area.children].find(row => row.dataset.rowKey === key);
-  const signature = JSON.stringify(session);
-  if (previous?._rowSignature === signature || previous?.querySelector('.pj-sess-input')) return previous;
-  const row = makeRow(session, onPick, project, refresh);
+  const previous = [...area.children].find(row => row.dataset.rowKey === key) || searchRowCaches.get(area)?.get(key);
+  // Runtime selection changes only the row's selected paint and permissions.
+  // Keep its WAAPI target and handlers alive through registration -> present.
+  const signature = JSON.stringify(session.conversationId ? { ...session, current: undefined } : session);
+  if (previous?._rowSignature === signature) {
+    if (session.conversationId) {
+      previous._rowSession.current = session.current;
+      previous.classList.toggle('on', Boolean(session.current));
+      if (session.current) previous.setAttribute('aria-current', 'true');
+      else previous.removeAttribute('aria-current');
+    }
+    return previous;
+  }
+  if (previous?.querySelector('.pj-sess-input')) return previous;
+  const row = makeRow(session, onPick, project, refresh, previous);
   row.dataset.rowKey = key;
   row._rowSignature = signature;
+  row._rowSession = session;
   return row;
 }
 
 function reconcileRows(area, rows) {
-  const active = document.activeElement?.closest?.('.pj-sess');
+  // A status/selection refresh with the same nodes and order is not a layout
+  // transaction, and must not cancel an entry before its first painted frame.
+  if (rows.length === area.children.length && rows.every((row, index) => area.children[index] === row)) return;
+  const focused = document.activeElement;
+  const active = focused?.closest?.('.pj-sess');
   const activeKey = active?.parentElement === area ? active.dataset.rowKey : null;
   const keep = new Set(rows);
   for (const node of [...area.children]) if (!keep.has(node)) node.remove();
-  rows.forEach((node, index) => { if (area.children[index] !== node) area.insertBefore(node, area.children[index] || null); });
-  if (activeKey && !active.isConnected) {
-    let replacement = rows.find(row => row.dataset.rowKey === activeKey);
-    if (!replacement && active.dataset.sessionId) {
-      // Registration replaces the history row's key with a conversation ID.
-      const matches = rows.filter(row => row.dataset.sessionId === active.dataset.sessionId);
-      if (matches.length === 1) replacement = matches[0];
+  rows.forEach((node, index) => {
+    const at = area.children[index] || null;
+    if (at === node) return;
+    if (typeof area.moveBefore === 'function' && node.parentElement === area) area.moveBefore(node, at);
+    else area.insertBefore(node, at);
+  });
+  if (activeKey) {
+    if (focused?.isConnected && area.contains(focused)) {
+      if (document.activeElement !== focused) focused.focus({ preventScroll: true });
+    } else {
+      let replacement = rows.find(row => row.dataset.rowKey === activeKey);
+      if (!replacement && active.dataset.sessionId) {
+        // Registration replaces the history row's key with a conversation ID.
+        const matches = rows.filter(row => row.dataset.sessionId === active.dataset.sessionId);
+        if (matches.length === 1) replacement = matches[0];
+      }
+      replacement?.querySelector('.pj-sess-primary')?.focus({ preventScroll: true });
     }
-    replacement?.querySelector('.pj-sess-primary')?.focus({ preventScroll: true });
   }
 }
 
-export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null) {
-  const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
-  const render = session => cachedRow(area, session, pick, project, refresh);
-  const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
-  rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
-    () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
-  reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')]);
+export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false } = {}) {
+  return listMotion(area).update(() => {
+    const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
+    const render = session => cachedRow(area, session, pick, project, refresh);
+    const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
+    rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
+      () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
+    reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')]);
+  }, { animate, animateExits: animate });
 }
 
 export function createSidebarPreviewRow(s, onPick, project = '') {
@@ -807,8 +912,11 @@ export async function openSidebarPreviewSession(s) {
   return doSwitch(s);
 }
 
-function makeRow(s, onPick = null, project = '', refresh = null) {
-  const row = el('div', 'pj-sess' + (s.current ? ' on' : '') + (s.pending ? ' pending' : ''));
+function makeRow(s, onPick = null, project = '', refresh = null, retained = null) {
+  const row = retained || el('div');
+  const focused = row.contains(document.activeElement) ? document.activeElement : null;
+  row.className = 'pj-sess' + (s.current ? ' on' : '') + (s.pending ? ' pending' : '');
+  for (const name of ['data-session-id', 'data-conversation-id', 'data-activity', 'data-outcome', 'data-classic-current', 'aria-current']) row.removeAttribute(name);
   /* 标题就地更新按 **pi 的会话 id** 找行（`s.id` 是路径 sha1，只在本机列表里
    * 稳定；标题事件带的是会话文件 header 的 UUID）。 */
   if (s.sessionId) row.dataset.sessionId = s.sessionId;
@@ -820,7 +928,9 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
     : `${s.messageCount} 条消息 · ${fmtTime(s.updatedAt)}${s.createdAt ? ' · 创建于 ' + fmtTime(Date.parse(s.createdAt)) : ''}`;
 
   const canSwitch = !s.pending && (s.current || s.conversationId || sessionOpenHandler || !capMissing('switchSession'));
-  const primary = el(canSwitch ? 'button' : 'span', 'pj-sess-primary');
+  const previousPrimary = row.querySelector(':scope > .pj-sess-primary');
+  const primaryTag = canSwitch ? 'button' : 'span';
+  const primary = previousPrimary?.localName === primaryTag ? previousPrimary : el(primaryTag, 'pj-sess-primary');
   if (canSwitch) {
     primary.type = 'button';
     primary.setAttribute('aria-label', `切换会话：${s.title || '（无标题）'}`);
@@ -831,18 +941,22 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
     row.dataset.classicCurrent = 'true';
     row.dataset.activity = S.streaming ? 'running' : 'idle';
   }
-  const dot = el('span', 'pj-sess-dot');
+  const dot = primary.querySelector('.pj-sess-dot') || el('span', 'pj-sess-dot');
   dot.setAttribute('aria-hidden', 'true');
-  const title = el('span', 'pj-sess-title', s.title || '（无标题）');
+  const title = primary.querySelector('.pj-sess-title') || el('span', 'pj-sess-title');
+  title.textContent = s.title || '（无标题）';
   const status = runtimeStatus(s);
-  const time = el('span', 'pj-sess-time', status || (s.current && S.streaming && !s.conversationId ? '运行中' : fmtTime(s.updatedAt)));
+  const time = primary.querySelector('.pj-sess-time') || el('span', 'pj-sess-time');
+  time.textContent = status || (s.current && S.streaming && !s.conversationId ? '运行中' : fmtTime(s.updatedAt));
   if (status) primary.setAttribute('aria-label', `切换会话：${s.title || '（无标题）'}，${status}`);
   time.dataset.idleLabel = fmtTime(s.updatedAt);
-  primary.append(dot, title, time);
-  row.append(primary);
+  primary.replaceChildren(dot, title, time);
+  if (previousPrimary && previousPrimary !== primary) previousPrimary.replaceWith(primary);
+  else if (primary.parentElement !== row) row.prepend(primary);
 
   const acts = makeRowMenu(s, row, title, Boolean(onPick), project || currentProject?.path || '', refresh);
-  if (acts) row.append(acts);
+  if (acts) { if (acts.parentElement !== row) row.append(acts); }
+  else row.querySelector(':scope > .pj-sess-acts')?.remove();
 
   /* 切换会话要 pi 的 `switch_session`。它被证实不可用时不给点，并在 title 里
    * 说明原因 —— 留一个点了毫无反应的入口比藏起来更让人困惑。 */
@@ -853,6 +967,9 @@ function makeRow(s, onPick = null, project = '', refresh = null) {
     }
   }
 
+  // Content/status paints retain both the WAAPI target and focusable controls.
+  // Only a real permission/tag change may need a corresponding focus handoff.
+  if (focused && !focused.isConnected) (canSwitch ? primary : acts?.querySelector('button'))?.focus({ preventScroll: true });
   return row;
 }
 
@@ -1061,7 +1178,7 @@ async function doSwitch(s, locateUserIndex = null) {
  * （见 conversation-nav.js 的 scrollToUserTurn）。
  */
 function pickResult(res, match) {
-  if (!res) return;
+  if (!res || !isSearchResultCurrent(res)) return;
   if (res.locator) {
     const locator = res.locator;
     if (!['projectId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'nativeSessionId'].every(k => typeof locator[k] === 'string' && locator[k])) return;
@@ -1092,12 +1209,11 @@ async function doArchive(s, archived, project = null, capturedView = null) {
       return;
     }
     toast(archived ? '已归档：' + s.title : '已取消归档：' + s.title, 'info', { context: view.context });
+    // The mutation is authoritative now; its retained search row must stop
+    // activating immediately, including while the ordinary list refreshes.
+    refreshSearch({ invalidatedId: s.id });
     // Only refresh the still-owning project view; a late response must not paint a new one.
-    await view.refresh();
-    if (!view.current()) return;
-    /* 归档会影响 scope 过滤（active / archived / all），所以搜索开着的时候
-     * 要重搜一次 —— 不然刚归档的那条还挂在「活跃」结果里。 */
-    refreshSearch();
+    await view.refresh({ animate: true });
   } catch (err) {
     if (view.current()) toast('操作失败：' + err.message, 'error', { context: view.context });
   }
@@ -1122,15 +1238,13 @@ async function doDelete(s, project = null, capturedView = null) {
       return;
     }
     toast('已删除：' + (s.title || '（无标题）'), 'info', { context: view.context });
+    refreshSearch({ invalidatedId: s.id });
     if (s.sessionId) {
       clearClassicSessionView(s.sessionId);
       /* 会话已删除：清掉前端的标题修订快照，避免同 id 的迟到事件被旧修订挡住。 */
       forgetTitleSnapshot(titleKey('classic', s.sessionId));
     }
-    await view.refresh();
-    if (!view.current()) return;
-    // 删掉的东西不该再出现在搜索结果里
-    refreshSearch();
+    await view.refresh({ animate: true });
   } catch (err) {
     if (view.current()) toast('删除失败：' + err.message, 'error', { context: view.context });
   }

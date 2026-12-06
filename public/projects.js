@@ -28,6 +28,7 @@ import { clearSessionPlans } from './session-plans.js';
 import { renderAttachments } from './attachments.js';
 import { draftSync } from './draft.js';
 import { openWorktreeManager } from './worktrees.js';
+import { createLayoutMotion } from './ui/layout-motion.js';
 
 let projectData = { active: '', items: [] };
 let activationQueue = Promise.resolve();
@@ -36,8 +37,12 @@ let projectLoadOrder = 0;
 let pendingProjectAction = null;
 let conversationProjectPath = '';
 const previewPainters = new Set();
-document.addEventListener('pi-gui:session-rows', () => {
-  for (const paint of previewPainters) paint();
+const projectMotion = createLayoutMotion(el.projects, {
+  itemSelector: ':scope > .project[data-project-path]',
+  keyFor: item => item.dataset.projectPath,
+});
+document.addEventListener('pi-gui:session-rows', event => {
+  for (const paint of previewPainters) paint({ motionProjects: event.detail?.motionProjects || [] });
 });
 
 export function registeredProject(path) {
@@ -117,10 +122,15 @@ const HEADER_ICONS = {
 };
 const SVG_CHEV = iconMarkup('chevronRight');
 
-function attachPreview(item, p, index) {
+function projectPreviewId(path) {
+  // Encode the whole identity without lossy slugging or a collision-prone hash.
+  return 'pjPreview-' + Array.from(path, char => char.codePointAt(0).toString(16)).join('-');
+}
+
+function attachPreview(item, p, controls) {
   const box = document.createElement('div');
   box.className = 'pj-sessions pj-preview';
-  box.id = 'pjPreview-' + index;
+  box.id = controls;
   item.after(box);
   let request = 0;
   let loading = false;
@@ -150,9 +160,10 @@ function attachPreview(item, p, index) {
     if (sessionActions.openBackgroundSession?.(selected, p)) return;
     await activateForSessionAction(p, () => sessionActions.openPreviewSession(selected));
   };
-  function draw() {
+  function draw({ animate = false, motionProjects = [] } = {}) {
     if (!loaded || !box.isConnected) return;
-    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load);
+    animate ||= motionProjects.some(project => samePath(project, p.path));
+    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate });
     else {
       const rows = sessions.filter(session => !session.archived);
       box.replaceChildren(...(rows.length
@@ -161,7 +172,7 @@ function attachPreview(item, p, index) {
     }
   }
   previewPainters.add(draw);
-  async function load() {
+  async function load({ animate = false } = {}) {
     const token = ++request;
     loading = true;
     box.replaceChildren(status('读取会话…'));
@@ -173,7 +184,7 @@ function attachPreview(item, p, index) {
       if (!result || result.ok !== true) throw new Error();
       sessions = result.sessions || [];
       loaded = true;
-      draw();
+      draw({ animate });
     } catch {
       if (!box.isConnected || token !== request) return;
       box.replaceChildren(status('读取会话失败。'), retryButton());
@@ -209,7 +220,7 @@ function headerAction(action, label, onClick = null) {
   return button;
 }
 
-export async function loadProjects(generation = S.workspaceGeneration) {
+export async function loadProjects(generation = S.workspaceGeneration, { animate = false } = {}) {
   const order = ++projectLoadOrder;
   projectLoadState = 'loading';
   renderProjects();
@@ -221,16 +232,20 @@ export async function loadProjects(generation = S.workspaceGeneration) {
   } else {
     projectLoadState = 'error';
   }
-  renderProjects();
+  renderProjects({ animate });
 }
 
-export function renderProjects() {
+export function renderProjects({ animate = false } = {}) {
+  return projectMotion.update(() => renderProjectsNow(), { animate, animateExits: animate });
+}
+
+function renderProjectsNow() {
   previewPainters.clear();
-  el.projects.innerHTML = '';
   pruneProjectExpansion(projectData.items.map(p => p.path));
+  const prefix = [];
 
   if (projectLoadState === 'loading' && !projectData.items.length) {
-    el.projects.innerHTML = '<div class="hint-empty">正在加载项目…</div>';
+    el.projects.replaceChildren(Object.assign(document.createElement('div'), { className: 'hint-empty', textContent: '正在加载项目…' }));
     return;
   }
   if (projectLoadState === 'error') {
@@ -243,29 +258,41 @@ export function renderProjects() {
     retry.textContent = '重试';
     retry.onclick = () => loadProjects();
     notice.appendChild(retry);
-    el.projects.appendChild(notice);
+    prefix.push(notice);
   }
 
   if (!projectData.items.length) {
-    if (projectLoadState !== 'error') el.projects.innerHTML = '<div class="hint-empty">还没有项目，点下面的「添加文件夹」。</div>';
+    if (projectLoadState !== 'error') {
+      const hint = document.createElement('div'); hint.className = 'hint-empty'; hint.textContent = '还没有项目，点下面的「添加文件夹」。';
+      prefix.push(hint);
+    }
     const add = document.createElement('button');
     add.id = 'projectEmptyAdd';
     add.type = 'button';
     add.className = 'btn';
     add.textContent = '+ 添加文件夹';
     add.onclick = openDirPicker;
-    el.projects.appendChild(add);
+    prefix.push(add);
+    el.projects.replaceChildren(...prefix);
     return;
   }
 
+  const previousItems = new Map([...el.projects.querySelectorAll(':scope > .project[data-project-path]')]
+    .map(item => [item.dataset.projectPath, item]));
+  const keep = [];
+  let cursor = el.projects.firstElementChild;
   for (const p of projectData.items) {
     const isActive = samePath(p.path, projectData.active);
     const showsList = samePath(p.path, conversationProjectPath || projectData.active);
     const label = p.name || p.path;
-    const index = el.projects.querySelectorAll('.project').length;
-    const controls = showsList ? 'pjSessionsBox' : `pjPreview-${index}`;
+    const controls = showsList ? 'pjSessionsBox' : projectPreviewId(p.path);
 
-    const item = document.createElement('div');
+    const item = previousItems.get(p.path) || document.createElement('div');
+    const focusedAction = item.contains(document.activeElement)
+      ? [...document.activeElement.classList].find(name => ['pj-select', 'pj-header-action', 'pj-row-menu-trigger'].includes(name))
+      : null;
+    if (item !== cursor) el.projects.insertBefore(item, cursor);
+    item.replaceChildren();
     item.className = 'project' + (showsList ? ' active' : '');
     item.dataset.projectPath = p.path;
     /* 绝对路径挂在这里（以及下面 select 的 aria-label 上）。
@@ -375,23 +402,30 @@ export function renderProjects() {
     }));
     item.append(menuTrigger);
 
-    el.projects.appendChild(item);
-
     /* 当前项目使用完整会话列表，其它项目按需加载只读预览。
      * 当前项目的会话块由 sessions.js 建在行后，并把切换控制器挂到
      * item.__pjToggle；非当前项目由 attachPreview() 做同样的事。
      * 两种情况的展开状态都写 sidebar-expansion 的路径 Map，因此可以同时
      * 展开多个项目，刷新后也保留。 */
     if (showsList && sessionsSlot) sessionsSlot(item, p, { ordinary: Boolean(conversationProjectPath) });
-    else attachPreview(item, p, index);
+    else attachPreview(item, p, controls);
+
+    if (focusedAction) item.querySelector('.' + focusedAction)?.focus({ preventScroll: true });
+    keep.push(item);
+    const following = item.nextElementSibling;
+    if (following?.classList.contains('pj-sessions')) keep.push(following);
+    cursor = following?.nextElementSibling || item.nextSibling;
   }
+  for (let i = prefix.length - 1; i >= 0; i--) el.projects.insertBefore(prefix[i], el.projects.firstChild);
+  const keepNodes = new Set([...prefix, ...keep]);
+  for (const child of [...el.projects.children]) if (!keepNodes.has(child)) child.remove();
   syncTitleProject();
 }
 
 export async function addProject(target, name) {
   const j = await createProject(target, name);
   if (!j.ok) return toast(j.error || '添加失败', 'error');
-  await loadProjects();
+  await loadProjects(S.workspaceGeneration, { animate: true });
   await activateProject(j.path, name || '');
 }
 
@@ -454,7 +488,7 @@ export async function removeProject(target) {
       resetChanges();
       setBridgeState('no-project');
     }
-    await Promise.all([loadProjects(generation), loadStatus(generation)]);
+    await Promise.all([loadProjects(generation, { animate: true }), loadStatus(generation)]);
   });
   activationQueue = task;
   return task;

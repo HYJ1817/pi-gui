@@ -3,6 +3,24 @@
 
 /* ---------- 任务列表 ---------- */
 
+/* Only explicitly registered, non-Thinking disclosures participate. Native
+ * details otherwise suppresses its descendants as soon as open is removed. */
+.msg-retry-details[data-disclosure-moving]::details-content { content-visibility: visible; }
+.tl-more[data-disclosure-content] { animation: none; }
+.execution-task-content[data-disclosure-painting] .execution-task-clip {
+  max-block-size: none;
+  overflow: visible;
+}
+.execution-activity-group[data-disclosure-moving] > .execution-body[hidden] > .execution-work-list[hidden] {
+  display: block !important;
+}
+
+.conversation-work-log[data-disclosure-moving] > .conversation-work-head > .conversation-work-chevron svg,
+.execution-activity-group[data-disclosure-moving] > .execution-head > .execution-chevron,
+.execution-activity-item[data-disclosure-moving] > .execution-head > .execution-chevron::before,
+.tl-item[data-disclosure-moving] > .tl-body > .tl-head .tl-toggle svg,
+.plan-card[data-disclosure-moving] > .plan-head .plan-chev svg { transition: none; }
+
 .plan-card {
   margin: var(--ui-space-2) 0 var(--ui-space-3);
   min-width: 0;

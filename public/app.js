@@ -102,7 +102,7 @@ import { openMcpSettings } from './mcp-settings.js';
 import { resetDrift } from './schema-drift.js';
 import { loadPlannerBadge, onExecutionEvent, openPlanner, setTaskSessionViewer } from './planner.js';
 import { clearSessionPlans, mountSessionPlans, refreshSessionPlans } from './session-plans.js';
-import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession } from './sessions.js';
+import { renderSidebarSessions, refreshSidebarSessions, renderProjectPreviewRows, currentSessionTitle, renameCurrentSession, expandSidebarSessions, createSidebarPreviewRow, openSidebarPreviewSession, setRuntimeHistoryHandler, setSessionOpenHandler, setSelectedSession, withSidebarSessionMotion } from './sessions.js';
 import { handleSessionTitleEvent, loadSessionTitleSettings, renameSessionTitle } from './session-titles.js';
 import { createSessionNavigation } from './session-navigation.js';
 import { createSessionFocus, createSessionSelection } from './session-selection.js';
@@ -345,7 +345,7 @@ function openProjectSession(session, project, userIndex = null) {
 function newOrdinarySession(project = selectedProject()) {
   if (!project?.path) return false;
   startedOrdinarySelection = true;
-  void sessionSelection.openDraft(project);
+  void withSidebarSessionMotion(project, () => sessionSelection.openDraft(project));
   return true;
 }
 setSessionOpenHandler(openProjectSession);

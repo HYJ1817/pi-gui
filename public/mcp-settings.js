@@ -1104,6 +1104,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
    * 浮层还挂在 body 上，而锚点已经随着旧工具栏被移除。 */
   let toolbarPicker = null;
+  let toolbarSelectionControl = null;
   const onDisposeHandlers = [];
 
   projectWorkSurface('settings', { navigation: 'navMcp', title: 'MCP 服务器' });
@@ -1122,6 +1123,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     disposed = true;
     toolbarPicker?.destroy();
     toolbarPicker = null;
+    toolbarSelectionControl?.dispose();
+    toolbarSelectionControl = null;
     loadToken++;
     for (const fn of onDisposeHandlers) { try { fn(); } catch { /* 清理隔离 */ } }
   };
@@ -1220,11 +1223,17 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     if (key) card.querySelector(`[data-focus-key="${key}"]`)?.focus();
   }
 
-  function render({ advancedFocus = '' } = {}) {
+  function render({ advancedFocus = '', preserveToolbar = false } = {}) {
     if (disposed) return;
     const focus = captureFocus();
-    toolbarPicker?.destroy();
-    toolbarPicker = null;
+    const keptToolbar = preserveToolbar && !state.loading && !state.error
+      ? card.querySelector('.mcp-toolbar') : null;
+    if (!keptToolbar) {
+      toolbarPicker?.destroy();
+      toolbarPicker = null;
+      toolbarSelectionControl?.dispose();
+      toolbarSelectionControl = null;
+    }
     card.replaceChildren();
     const page = node('div', 'mcp-page-inner');
     card.appendChild(page);
@@ -1238,7 +1247,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       return;
     }
     page.appendChild(renderBanners());
-    page.appendChild(renderToolbar());
+    page.appendChild(keptToolbar || renderToolbar());
     const groups = renderGroups();
     page.appendChild(groups);
     if (!groups.childElementCount) page.appendChild(renderEmpty());
@@ -1390,8 +1399,9 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         { value: 'user', label: '全局', count: counts.user },
         { value: 'project', label: '项目', count: counts.project },
       ],
-      onChange: (value) => { state.filter = value; render(); },
+      onChange: (value) => { state.filter = value; render({ preserveToolbar: true }); },
     });
+    toolbarSelectionControl = scopeControl;
     scopeControl.element.classList.add('mcp-scope');
     for (const item of scopeControl.element.querySelectorAll('.ds-segment-item')) {
       item.dataset.focusKey = `filter:${item.dataset.value}`;

@@ -380,6 +380,17 @@
   font-weight: var(--font-weight-strong);
 }
 
+/* The shared marker uses this control's existing active surface. */
+.selection-motion-indicator[data-kind="segment"]{
+  background:var(--ds-raised);border-radius:var(--radius-xs);box-shadow:var(--ds-raised-shadow)
+}
+.ds-segmented.is-rounded>.selection-motion-indicator{border-radius:var(--radius-full)}
+.ds-filter-chips>.selection-motion-indicator{
+  background:var(--ds-bg-active);border-radius:var(--radius-full);box-shadow:none
+}
+.ds-segment-item[data-selection-motion-active="true"]{background:transparent!important;box-shadow:none!important}
+.ds-segment-item[data-selection-motion-departing="true"]{background:transparent!important;box-shadow:none!important}
+
 .ds-segment-item:disabled {
   opacity: var(--ds-button-disabled-opacity);
   cursor: not-allowed;

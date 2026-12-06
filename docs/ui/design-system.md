@@ -283,6 +283,14 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 
 右侧工作区的现有 `secondary-surface.js`、`right-pane.js` 和各 Surface owner 继续决定实例、可见性、焦点隔离、dock/overlay、native Browser 几何和 Terminal/PTy 生命周期。动画期间若原生 `WebContentsView` 仍附着，必须逐帧准确同步实际 viewport 并验证遮挡/点击命中；否则先沿原契约 detach，再更新 bounds 后 attach 同一实例。不得因淡出/Transform 隐藏节点而提前销毁/重建 Browser、关闭 PTY、清除会话或把模态层盖在 native view 下方。
 
+**P2 公共实现。** 显式增删、归档、用户排序和查询结果变化复用 `ui/layout-motion.js` 的稳定业务 ID / 原节点 FLIP 事务，批量测量当前视觉矩形后同步更新真实布局；首次大列表、描述/状态/计数刷新、滚动、resize、调宽和历史恢复不触发入场。拖拽期间暂停冲突重排，结束后只按实际最终位置落位。退出副本必须 inert、`aria-hidden`、不可点击，去除 ID、表单关联与资源加载能力；只在确实播放退出时生成，结束、detach 或 reduced-motion 时销毁。原列表 owner 继续持有数据与排序。
+
+非 Thinking 详情使用 `ui/disclosure-motion.js` 的局部高度、insets 与同步箭头插值，相邻内容参与真实文档流。短详情 270ms、长详情 330ms，反向采样当前帧接管；通过原有阅读锚点规则保持历史阅读/底部跟随，用户主动上滚即停止追底，流式增量不重播整段展开。滚动所有权以滚轮、触摸移动、指针和滚动键等明确输入为依据；浏览器自动锚定及 Runtime 自身写入也会触发 `scroll`，不能仅据偏移或 `isTrusted` 判断用户意图。不得把尺寸插值或折叠注册扩散到 Thinking 的祖先/后代；混合工作记录含 Thinking 子树时沿用原即时折叠，动画中收纳 Thinking 时立即释放父级视觉动画。`ui/selection-motion.js` 仅临时绘制同组标签原有的选中形态，按实际宽高和距离在 260–360ms 内移动、适当伸展；静止时移除临时层和观察器并恢复原 CSS。业务与 `aria-selected` 即时切换，整个工作面板不参与 transform/opacity 动画。
+
+会话搜索沿统一 `sidebar-search.js` 入口，以 `ui/search-motion.js` 的真实高度和触发点局部裁切在 280ms 展开、250ms 收起；输入立即可用，结果用稳定节点和 260ms FLIP 补位。刷新结果时保留已有结果至新响应，避免逐字符整表重入。组合输入保留原输入节点、焦点、选区和文本，组合中的 Escape 留给输入法，最终提交只更新一次查询；新查询即时作废旧请求。列表普通增删采用 280ms，明显重排 320ms；均复用 P1 ease-out 曲线。以上参数服务 P2 局部 owner，不重定义 P1 或冻结效果的变量。减弱动态效果时立即到达业务状态，不创建退出副本或保留操作延迟。完整源码与实测边界见 [P2 验收记录](global-motion-p2-acceptance.md)。
+
+P2 不实施右侧工作区整体开合、缩放或 dock/overlay 转场；只为标签层读取几何，不改变 Browser bounds 同步、原生视图挂载、Surface 归属及 Terminal/PTY 生命周期。未来若单独实施整面板转场，必须先获得独立任务授权并满足上一段原生几何契约。
+
 **中断、一致性与无障碍。** 业务状态先提交，动画只是它的即时视觉投影；结束/取消回调不拥有业务结果。重复点击、Escape、外点、Tab 离开、关闭、切换会话/Surface、窗口失焦、页面隐藏、resize、DOM 销毁与异常都须释放监听器、ResizeObserver、WAAPI、rAF、临时层、焦点/ARIA 引用及 `pointer-events`。接管反向运动应从当前计算值继续，不能跳回起始帧；源节点消失时即时到达目标状态。焦点沿用各组件原有的进入/回焦规则，过渡不能抢键盘焦点、制造双焦点环或让指针正在前往的目标消失。展开任务、插入列表行与切换会话时维持 `#stream` / Runtime 输出的真实阅读锚点、选区和各自滚动位置。
 
 `prefers-reduced-motion: reduce` 下应让状态即时到达；允许保留必要的短淡化，不保留大幅位移、缩放、弹簧、交错或平滑滚动。信息状态、错误、选中项和展开结果仍可见，不能等待原动画时长。并检查键盘、读屏语义、强制颜色、IME 和触屏路径。

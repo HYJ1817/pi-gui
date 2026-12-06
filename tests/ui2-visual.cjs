@@ -398,17 +398,48 @@ async function suite(send) {
       return getComputedStyle(it).minHeight === '24px'; })()`);
   await evalJs(`(() => { const head = document.querySelector('.conversation-work-head') || document.querySelector('.tl-group .tl-group-head');
     if (head?.getAttribute('aria-expanded') === 'false') head.click(); })()`);
-  const expanded = await evalJs(`(() => { const h = document.querySelector('.tl-group .tl-item.has-more .tl-head');
-    if (!h) return 'no-item'; h.click(); return 'ok'; })()`);
-  if (expanded === 'ok') {
+  const expanded = await evalJs(`(() => {
+    const h = document.querySelector('.tl-group .tl-item.has-more .tl-head');
+    if (!h) return { status: 'no-item' };
+    h.click();
+    const m = document.querySelector('.tl-more:not([hidden])');
+    if (!m) return { status: 'no-body' };
+    const animation = [...m.getAnimations()].find(item => item.playState === 'running');
+    const timing = animation?.effect?.getTiming();
+    return {
+      status: 'ok',
+      registered: m.hasAttribute('data-disclosure-content'),
+      cssAnimation: getComputedStyle(m).animationName,
+      waapiState: animation?.playState || 'none',
+      duration: timing?.duration,
+      easing: timing?.easing,
+      heightFrames: animation?.effect?.getKeyframes().map(frame => frame.height),
+    };
+  })()`);
+  if (expanded?.status === 'ok') {
+    await expectValue('C5 · 工具详情展开由 P2 WAAPI 以 270ms 同一拍接管', {
+      registered: expanded.registered,
+      cssAnimation: expanded.cssAnimation,
+      waapiState: expanded.waapiState,
+      duration: expanded.duration,
+      easing: expanded.easing,
+      animatesHeight: Array.isArray(expanded.heightFrames)
+        && expanded.heightFrames.length === 2
+        && expanded.heightFrames[0] === '0px'
+        && expanded.heightFrames[1] !== '0px',
+    }, {
+      registered: true,
+      cssAnimation: 'none',
+      waapiState: 'running',
+      duration: 270,
+      easing: 'cubic-bezier(0.22, 1, 0.36, 1)',
+      animatesHeight: true,
+    });
     await sleep(280);
     await shot('c2-tl-more-expanded', '.tl-group');
     await expect('C2 · 工具详情展开态有内容高度',
       `(() => { const m = document.querySelector('.tl-more:not([hidden])');
         return m && m.getBoundingClientRect().height > 0; })()`);
-    await expect('C5 · 工具详情展开走同一拍淡入',
-      `(() => { const m = document.querySelector('.tl-more:not([hidden])');
-        return m && getComputedStyle(m).animationName === ${JSON.stringify(KEYFRAME_FADE)}; })()`);
     await evalJs(`document.querySelector('.tl-item.has-more .tl-head').click()`);
     await sleep(160);
   } else {
