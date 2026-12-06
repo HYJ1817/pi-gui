@@ -16,8 +16,10 @@ Conversation 使用工作区内居中的阅读列。PI-Desktop 阶段 D 将内�
 - 只有目标会话空闲（非 streaming / compacting / queued / stopping）才允许提交；不自动停止 Agent，其他正在运行的会话不阻塞本会话编辑。
 - 被替换的后续历史确实含工具 / 文件动作时，编辑器显示「重新发送会替换后续对话，之前已经执行的文件修改和命令操作不会自动撤销。」；不自动回滚文件、git 或终端，也不重放旧工具。
 - 文本、Markdown、代码块与图片按原内容保留；不支持的附件类型在导航前拒绝，不退化成纯文本或旧本地路径。编辑文本若以已注册命令开头会被拒绝，避免被当成命令分发。
-- 提交前失败会导航回原 leaf（旧 leaf 是用户消息或 `custom_message` 时先追加内部 guard entry）；提交已被 Pi 接受后保留新路径并走正常生成失败流程。应答丢失用 requestId 查询事务状态，不盲目重试。
-- 刷新、切换会话和重启都从 Pi 原生活动路径恢复；渲染器只做乐观裁剪，不持久化第二份历史。完整实现与验收证据见 [message-edit-resend-acceptance.md](message-edit-resend-acceptance.md)。
+- 提交前先预检工具闸门、变更采集与写入互斥，避免移动 leaf 后再因闸门失败被迫回滚；提交前失败会导航回原 leaf（旧 leaf 是用户消息或 `custom_message` 时先追加内部 guard entry）；提交已被 Pi 接受后保留新路径并走正常生成失败流程。Pi 1.8+ 在树导航后通过 `_recordSelection()` 写入的 `thinking_level_change` / `model_change` 等事务内非消息元数据条目不阻断新用户消息归属确认；`extensions/pi-gui-edit` 在前置校验或导航失败时静默返回（由后端 `get_entries` 判据收口），不抛 `extension_error` 误伤 `toolGuard`。
+- 应答丢失用 `requestId` 查询事务状态并由后端有界核对，不盲目重试。`reconcile()` 在 Pi 空闲时不因缺失 model 死等；已分叉、锚点缺失或连续三次显式恢复/读取失败时，由同一稳定 owner 的宿主先隔离旧执行通道并确认清理，才以 `recovery_required` 收口。Runtime 复用 `retire` 的 generation 失效、整树清理及 lease 屏障，之后仍从同一 conversation/native 文件恢复；Classic 复用维护暂停并精确重开后端核验的原 session 文件。清理未确认仍保留保护，不凭超时、次数或一次 idle 快照清锁。Registry 的 `editing`/`editUnresolved`/`editTurn` 与事务结论统一更新。前端重载权威历史，隔离导致时间线卸载时保留失败文本草稿；`starting`/旧 owner 等临时错误不清除唯一 requestId。
+- HTML 可视化读取在历史会话自动恢复的 `dormant → starting → ready`（两阶段 `sessionId` 绑定）过渡期间暂缓发出无 owner 请求，待权威 `owner` 绑定且目标会话一致后再加载（恢复失败回落 `dormant` 路径）；后端在保持 `branchEpoch` 与分支前缀不变的前提下允许同分支顺序前向追加，区分临时存储忙与永久文件缺失，并写入结构化诊断日志。
+- 刷新、切换会话和重启都从 Pi 原生活动路径恢复；渲染器只做乐观裁剪，不持久化第二份历史。完整实现与历史基线验收见 [message-edit-resend-acceptance.md](message-edit-resend-acceptance.md)。
 
 ## Thinking 与 Tool Timeline
 
