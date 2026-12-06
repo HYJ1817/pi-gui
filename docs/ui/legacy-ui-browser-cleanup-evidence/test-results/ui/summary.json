@@ -1,0 +1,117 @@
+{
+    "worktree":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI",
+    "head":  "6518da650cf7375fa422b41d53cc07b58aa0166a",
+    "baseline":  "HEAD 6518da650cf7375fa422b41d53cc07b58aa0166a (origin/main)",
+    "runDir":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-final-gate-20261206\\run-20261206-140742-61208",
+    "commands":  [
+                     {
+                         "step":  1,
+                         "command":  "npm run test:primitives",
+                         "exitCode":  0,
+                         "keyCounts":  "primitives.cjs: 92 source assert calls, no printed count; picker 3/3; design-system buttons 6 + 44/44; settings acceptance 20; settings-picker-cleanup 9/9; font picker 57/57; typography 106/106 (41/41 + 10/10 + 11/11 + 16/16 + 11/11 + 17/17)",
+                         "log":  "01-primitives.log"
+                     },
+                     {
+                         "step":  2,
+                         "command":  "npm run test:motion",
+                         "exitCode":  0,
+                         "keyCounts":  "174/174 (global-motion 16/16; modal 21/21; model 30/30; motion P2 107/107)",
+                         "log":  "02-motion.log"
+                     },
+                     {
+                         "step":  3,
+                         "command":  "node tests/thinking-dots.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "90/90",
+                         "log":  "03-thinking-dots.log"
+                     },
+                     {
+                         "step":  4,
+                         "command":  "node tests/thinking-availability.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "34/34",
+                         "log":  "04-thinking-availability.log"
+                     },
+                     {
+                         "step":  5,
+                         "command":  "node tests/about-info.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "45/45",
+                         "log":  "05-about-info.log"
+                     },
+                     {
+                         "step":  6,
+                         "command":  "node tests/shortcut-settings.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "29/29",
+                         "log":  "06-shortcut-settings.log"
+                     },
+                     {
+                         "step":  7,
+                         "command":  "node tests/model-fallback.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "77/77",
+                         "log":  "07-model-fallback.log"
+                     },
+                     {
+                         "step":  8,
+                         "command":  "node tests/project-config.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "115/115",
+                         "log":  "08-project-config.log"
+                     },
+                     {
+                         "step":  9,
+                         "command":  "node tests/editor-settings.cjs \u0026\u0026 node tests/editor-settings-ui.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "editor-settings 22 checks; editor-settings-ui 8 checks; 30 total",
+                         "log":  "09-editor-settings-combined.log"
+                     },
+                     {
+                         "step":  10,
+                         "command":  "node tests/app-update-ui.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "29/29; fail=0 cancelled=0 skipped=0 todo=0",
+                         "log":  "10-app-update-ui.log"
+                     },
+                     {
+                         "step":  11,
+                         "command":  "node tests/app-update-desktop-regressions.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "6/6; fail=0 cancelled=0 skipped=0 todo=0",
+                         "log":  "11-app-update-desktop-regressions.log"
+                     },
+                     {
+                         "step":  12,
+                         "command":  "node tests/settings-ui-renderer-visual.cjs --require-custom-picker",
+                         "exitCode":  0,
+                         "keyCounts":  "test does not print assertion total; 41 screenshots produced, pageErrors=0, browser customPickers=7/nativeSelects=0; real Chrome/158.0.8127.108 renderer, 2 viewports x 2 themes + interaction states",
+                         "log":  "12-settings-ui-renderer-visual.log",
+                         "evidence":  "12-settings-renderer-evidence"
+                     },
+                     {
+                         "step":  13,
+                         "command":  "node tests/settings-picker-cleanup.cjs",
+                         "exitCode":  0,
+                         "keyCounts":  "9/9; fail=0 cancelled=0 skipped=0 todo=0",
+                         "log":  "13-settings-picker-cleanup.log"
+                     }
+                 ],
+    "thinkingDiff":  {
+                         "command":  "git diff -- public/thinking* tests/thinking* public/ui/thinking*",
+                         "exitCode":  0,
+                         "bytes":  0,
+                         "pathStatusCount":  0,
+                         "changed":  false
+                     },
+    "postflight":  {
+                       "headUnchanged":  true,
+                       "statusBefore":  30,
+                       "statusAfter":  31,
+                       "newUntracked":  [
+                                            "$out"
+                                        ],
+                       "newUntrackedBytes":  0,
+                       "note":  "The 0-byte untracked file appeared while the worktree was concurrently active; it was not edited or removed by this acceptance run."
+                   }
+}

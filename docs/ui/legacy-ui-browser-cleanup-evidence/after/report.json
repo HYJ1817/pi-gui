@@ -1,0 +1,4853 @@
+{
+  "schemaVersion": 1,
+  "harness": "tests/visual-harness.cjs",
+  "renderer": "Electron",
+  "capturedAt": "2026-12-06T05:29:22.249Z",
+  "platform": {
+    "os": "win32",
+    "arch": "x64",
+    "electron": "44.4.3",
+    "chrome": "152.0.7977.130"
+  },
+  "source": {
+    "label": "after",
+    "kind": "working",
+    "commit": "6518da650cf7375fa422b41d53cc07b58aa0166a",
+    "head": "6518da650cf7375fa422b41d53cc07b58aa0166a",
+    "publicRoot": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public",
+    "publicTreeSha256": "0c29b774e9cd90443e536e00fcebfaa68cb010215f7a78f71e63495ba8692869",
+    "workingPublicDiffSha256": "e2bbcddca874c08262db8564375a12bf586a21ae970fc6ca02715ee6727f339a",
+    "dirty": true
+  },
+  "screenshots": [
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-1320x820-top.png",
+      "bytes": 346334,
+      "sha256": "364f43088a2b4ffb57942a5a131d54e666272a1698c951094dab940edcb0ae92",
+      "state": "top",
+      "requestedViewport": {
+        "width": 1320,
+        "height": 820
+      },
+      "capturedImageSize": {
+        "width": 1320,
+        "height": 820
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 1320,
+          "height": 820,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 275,
+          "right": 1320,
+          "top": 46,
+          "bottom": 820,
+          "width": 1045,
+          "height": 774
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 764,
+          "width": 880,
+          "height": 698
+        },
+        "titleBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 880,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 109.5,
+          "bottom": 573.5,
+          "width": 880,
+          "height": 464
+        },
+        "rowBounds": [
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 109.5,
+            "bottom": 573.5,
+            "width": 880,
+            "height": 464
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 601.5,
+            "bottom": 769.5,
+            "width": 880,
+            "height": 168
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 797.5,
+            "bottom": 949.5,
+            "width": 880,
+            "height": 152
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 981.5,
+            "bottom": 1029.5,
+            "width": 880,
+            "height": 48
+          }
+        ],
+        "contentLeft": 348.5,
+        "contentRight": 1228.5,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 984,
+          "client": 774
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-dark-1320x820-top.png",
+      "bytes": 347411,
+      "sha256": "563db68c561955553bb375c25b00b2fb7bf45fb7d7d16711604fbb6eafc70a3c",
+      "state": "top",
+      "requestedViewport": {
+        "width": 1320,
+        "height": 820
+      },
+      "capturedImageSize": {
+        "width": 1320,
+        "height": 820
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 1320,
+          "height": 820,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 275,
+          "right": 1320,
+          "top": 46,
+          "bottom": 820,
+          "width": 1045,
+          "height": 774
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 764,
+          "width": 880,
+          "height": 698
+        },
+        "titleBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 880,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 157.75,
+          "bottom": 356.75,
+          "width": 880,
+          "height": 199
+        },
+        "rowBounds": [
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 109.5,
+            "bottom": 129.75,
+            "width": 880,
+            "height": 20.25
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 356.75,
+            "bottom": 689.36,
+            "width": 880,
+            "height": 332.61
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 705.36,
+            "bottom": 913.13,
+            "width": 880,
+            "height": 207.77
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 929.13,
+            "bottom": 1032.13,
+            "width": 880,
+            "height": 103
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 1060.13,
+            "bottom": 1226.13,
+            "width": 880,
+            "height": 166
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 1254.13,
+            "bottom": 1274.38,
+            "width": 880,
+            "height": 20.25
+          }
+        ],
+        "contentLeft": 348.5,
+        "contentRight": 1228.5,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1280,
+          "client": 774
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-dark-1320x820-top.png",
+      "bytes": 336852,
+      "sha256": "a83f9b6a1a9f062e176ccd091d0c5c12100d8c407a6b60747e144b61e77078ea",
+      "state": "top",
+      "requestedViewport": {
+        "width": 1320,
+        "height": 820
+      },
+      "capturedImageSize": {
+        "width": 1320,
+        "height": 820
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 1320,
+          "height": 820,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 275,
+          "right": 1320,
+          "top": 46,
+          "bottom": 820,
+          "width": 1045,
+          "height": 774
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 764,
+          "width": 880,
+          "height": 698
+        },
+        "titleBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 880,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 155.5,
+          "bottom": 694.63,
+          "width": 880,
+          "height": 539.13
+        },
+        "rowBounds": [
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 155.5,
+            "bottom": 694.63,
+            "width": 880,
+            "height": 539.13
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 1074.39,
+            "bottom": 1122.39,
+            "width": 880,
+            "height": 48
+          }
+        ],
+        "contentLeft": 348.5,
+        "contentRight": 1228.5,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1076,
+          "client": 774
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-light-1320x820-top.png",
+      "bytes": 303632,
+      "sha256": "a486767e793bb1996cd36844dc7c771583a5ad329315486ecbce13c11b270b6d",
+      "state": "top",
+      "requestedViewport": {
+        "width": 1320,
+        "height": 820
+      },
+      "capturedImageSize": {
+        "width": 1320,
+        "height": 820
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 1320,
+          "height": 820,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 275,
+          "right": 1320,
+          "top": 46,
+          "bottom": 820,
+          "width": 1045,
+          "height": 774
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 764,
+          "width": 880,
+          "height": 698
+        },
+        "titleBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 880,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 109.5,
+          "bottom": 573.5,
+          "width": 880,
+          "height": 464
+        },
+        "rowBounds": [
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 109.5,
+            "bottom": 573.5,
+            "width": 880,
+            "height": 464
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 601.5,
+            "bottom": 769.5,
+            "width": 880,
+            "height": 168
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 797.5,
+            "bottom": 949.5,
+            "width": 880,
+            "height": 152
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 981.5,
+            "bottom": 1029.5,
+            "width": 880,
+            "height": 48
+          }
+        ],
+        "contentLeft": 348.5,
+        "contentRight": 1228.5,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 984,
+          "client": 774
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-light-1320x820-top.png",
+      "bytes": 302953,
+      "sha256": "08576ed8948e4e606964397c77e473240a33c7d737ef3dfca3c23600439ea001",
+      "state": "top",
+      "requestedViewport": {
+        "width": 1320,
+        "height": 820
+      },
+      "capturedImageSize": {
+        "width": 1320,
+        "height": 820
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 1320,
+          "height": 820,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 275,
+          "right": 1320,
+          "top": 46,
+          "bottom": 820,
+          "width": 1045,
+          "height": 774
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 764,
+          "width": 880,
+          "height": 698
+        },
+        "titleBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 880,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 157.75,
+          "bottom": 356.75,
+          "width": 880,
+          "height": 199
+        },
+        "rowBounds": [
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 109.5,
+            "bottom": 129.75,
+            "width": 880,
+            "height": 20.25
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 356.75,
+            "bottom": 689.36,
+            "width": 880,
+            "height": 332.61
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 705.36,
+            "bottom": 913.13,
+            "width": 880,
+            "height": 207.77
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 929.13,
+            "bottom": 1032.13,
+            "width": 880,
+            "height": 103
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 1060.13,
+            "bottom": 1226.13,
+            "width": 880,
+            "height": 166
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 1254.13,
+            "bottom": 1274.38,
+            "width": 880,
+            "height": 20.25
+          }
+        ],
+        "contentLeft": 348.5,
+        "contentRight": 1228.5,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1280,
+          "client": 774
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-light-1320x820-top.png",
+      "bytes": 294705,
+      "sha256": "3d01370ddf6a25bf7ff6b60d02e28156ba5df91540cb55855f3dd2b6b7993ad6",
+      "state": "top",
+      "requestedViewport": {
+        "width": 1320,
+        "height": 820
+      },
+      "capturedImageSize": {
+        "width": 1320,
+        "height": 820
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 1320,
+          "height": 820,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 275,
+          "right": 1320,
+          "top": 46,
+          "bottom": 820,
+          "width": 1045,
+          "height": 774
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 764,
+          "width": 880,
+          "height": 698
+        },
+        "titleBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 880,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 348.5,
+          "right": 1228.5,
+          "top": 155.5,
+          "bottom": 694.63,
+          "width": 880,
+          "height": 539.13
+        },
+        "rowBounds": [
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 155.5,
+            "bottom": 694.63,
+            "width": 880,
+            "height": 539.13
+          },
+          {
+            "left": 348.5,
+            "right": 1228.5,
+            "top": 1074.39,
+            "bottom": 1122.39,
+            "width": 880,
+            "height": 48
+          }
+        ],
+        "contentLeft": 348.5,
+        "contentRight": 1228.5,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1076,
+          "client": 774
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-700x600-top.png",
+      "bytes": 207751,
+      "sha256": "7709c41115a983bf653a4b7105afd5ff95624c162f5db463ca7b35188e45c7e1",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 109.5,
+          "bottom": 675,
+          "width": 418,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 675,
+            "width": 418,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 703,
+            "bottom": 923,
+            "width": 418,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 951,
+            "bottom": 1103,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1135,
+            "bottom": 1183,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1137,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-dark-700x600-top.png",
+      "bytes": 216224,
+      "sha256": "85665af3f3f403a31718ebf8f81f4bd4ea829a6f4dd2c5c3293f2b6008f1ea5e",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 157.75,
+          "bottom": 356.75,
+          "width": 418,
+          "height": 199
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 129.75,
+            "width": 418,
+            "height": 20.25
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 356.75,
+            "bottom": 726.97,
+            "width": 418,
+            "height": 370.22
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 742.97,
+            "bottom": 969.7,
+            "width": 418,
+            "height": 226.73
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 985.7,
+            "bottom": 1088.7,
+            "width": 418,
+            "height": 103
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1116.7,
+            "bottom": 1370.7,
+            "width": 418,
+            "height": 254
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1398.7,
+            "bottom": 1459.45,
+            "width": 418,
+            "height": 60.75
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1465,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-dark-700x600-top.png",
+      "bytes": 212532,
+      "sha256": "30d8f2dfa378afcf740fbb80782735733c139e3fd0b279302fe864e6247eb9e1",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 204,
+          "bottom": 916.13,
+          "width": 418,
+          "height": 712.13
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 204,
+            "bottom": 916.13,
+            "width": 418,
+            "height": 712.13
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1295.89,
+            "bottom": 1343.89,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1298,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-light-700x600-top.png",
+      "bytes": 180299,
+      "sha256": "100ec9401f6b82505ed275fef2877b8ec539610779ef4c5c7be5a9bfcf62aaaf",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 109.5,
+          "bottom": 675,
+          "width": 418,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 675,
+            "width": 418,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 703,
+            "bottom": 923,
+            "width": 418,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 951,
+            "bottom": 1103,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1135,
+            "bottom": 1183,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1137,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-light-700x600-top.png",
+      "bytes": 193430,
+      "sha256": "c546d4f9a49e0b336f27d9891c0da7cccd3422ba113d3b1f7fd3020ec1fcc073",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 157.75,
+          "bottom": 356.75,
+          "width": 418,
+          "height": 199
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 129.75,
+            "width": 418,
+            "height": 20.25
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 356.75,
+            "bottom": 726.97,
+            "width": 418,
+            "height": 370.22
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 742.97,
+            "bottom": 969.7,
+            "width": 418,
+            "height": 226.73
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 985.7,
+            "bottom": 1088.7,
+            "width": 418,
+            "height": 103
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1116.7,
+            "bottom": 1370.7,
+            "width": 418,
+            "height": 254
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1398.7,
+            "bottom": 1459.45,
+            "width": 418,
+            "height": 60.75
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1465,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-light-700x600-top.png",
+      "bytes": 185428,
+      "sha256": "5e604790cab9f78cc326d0f97cc875c38156517f3827798e79cb95c5a56ee941",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 204,
+          "bottom": 916.13,
+          "width": 418,
+          "height": 712.13
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 204,
+            "bottom": 916.13,
+            "width": 418,
+            "height": 712.13
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1295.89,
+            "bottom": 1343.89,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1298,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-700x600-theme-picker-open.png",
+      "bytes": 182057,
+      "sha256": "6b9e156a19b59a46958ebf29305833b4086972244f639c902ed908c8dc590766",
+      "state": "theme-picker-open",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 109.5,
+          "bottom": 675,
+          "width": 418,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 675,
+            "width": 418,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 703,
+            "bottom": 923,
+            "width": 418,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 951,
+            "bottom": 1103,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1135,
+            "bottom": 1183,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1137,
+          "client": 554
+        },
+        "openPicker": true,
+        "openPickerBounds": {
+          "left": 85,
+          "right": 325,
+          "top": 229,
+          "bottom": 397,
+          "width": 240,
+          "height": 168
+        },
+        "openPickerTriggerText": "深色",
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-700x600-theme-storage-error.png",
+      "bytes": 219595,
+      "sha256": "1a34083c733f293fddf52ee4c4510e0dbf42947fadb712c90deaffaf6804f03a",
+      "state": "theme-storage-error",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -560,
+          "bottom": -82,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -560,
+          "bottom": -522.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -516.5,
+          "bottom": 49,
+          "width": 418,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -516.5,
+            "bottom": 49,
+            "width": 418,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 77,
+            "bottom": 297,
+            "width": 418,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 325,
+            "bottom": 477,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 552.39,
+            "bottom": 600.39,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 626,
+          "height": 1180,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "主题未能保存，请重试。",
+          "hidden": false,
+          "error": true,
+          "warning": false
+        },
+        "visibleErrors": [
+          "主题未能保存，请重试。"
+        ],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-700x600-font-scale-125.png",
+      "bytes": 223550,
+      "sha256": "70634321063094aa2b65a2d3c74d2a43a25350eb6a35eee26f1d7ce3950f80a5",
+      "state": "font-scale-125",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -221,
+          "bottom": 257,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -221,
+          "bottom": -174.12,
+          "width": 418,
+          "height": 46.88
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -168.12,
+          "bottom": 455,
+          "width": 418,
+          "height": 623.13
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -168.12,
+            "bottom": 455,
+            "width": 418,
+            "height": 623.13
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 483,
+            "bottom": 740.5,
+            "width": 418,
+            "height": 257.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 768.5,
+            "bottom": 925.5,
+            "width": 418,
+            "height": 157
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 957.5,
+            "bottom": 1005.5,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 287,
+          "height": 1247,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.25",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-700x600-scrolled-bottom-long-content.png",
+      "bytes": 218600,
+      "sha256": "0c124983fc3df64c8d7d5dc345b8cf8336cf3b9b11877a5b78129366f3c76404",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -517,
+          "bottom": -39,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -517,
+          "bottom": -479.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -473.5,
+          "bottom": 92,
+          "width": 418,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -473.5,
+            "bottom": 92,
+            "width": 418,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 120,
+            "bottom": 340,
+            "width": 418,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 368,
+            "bottom": 520,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 552,
+            "bottom": 600,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 583,
+          "height": 1137,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-dark-700x600-scrolled-bottom-long-content.png",
+      "bytes": 221876,
+      "sha256": "92d56f67b8bca5c78a408a50b45b43896ee85d8372aba9950af75aedbd49de02",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -845,
+          "bottom": -367,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -845,
+          "bottom": -807.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -753.25,
+          "bottom": -554.25,
+          "width": 418,
+          "height": 199
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -801.5,
+            "bottom": -781.25,
+            "width": 418,
+            "height": 20.25
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": -554.25,
+            "bottom": -184.03,
+            "width": 418,
+            "height": 370.22
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": -168.03,
+            "bottom": 58.7,
+            "width": 418,
+            "height": 226.73
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 74.7,
+            "bottom": 177.7,
+            "width": 418,
+            "height": 103
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 205.7,
+            "bottom": 459.7,
+            "width": 418,
+            "height": 254
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 487.7,
+            "bottom": 548.45,
+            "width": 418,
+            "height": 60.75
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 911,
+          "height": 1465,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-dark-700x600-scrolled-bottom-long-content.png",
+      "bytes": 208928,
+      "sha256": "ed725af19677475022bd43ab08909ea75a71cdf40580f847330218c092712bb5",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -678,
+          "bottom": -200,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -678,
+          "bottom": -640.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -540,
+          "bottom": 172.13,
+          "width": 418,
+          "height": 712.13
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -540,
+            "bottom": 172.13,
+            "width": 418,
+            "height": 712.13
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 551.89,
+            "bottom": 599.89,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 744,
+          "height": 1298,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-light-700x600-scrolled-bottom-long-content.png",
+      "bytes": 190005,
+      "sha256": "509855d8f60cc328a201dc44f0a986ab9c8bcd45d6f479f8d6ce59afb4a41c57",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -517,
+          "bottom": -39,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -517,
+          "bottom": -479.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -473.5,
+          "bottom": 92,
+          "width": 418,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -473.5,
+            "bottom": 92,
+            "width": 418,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 120,
+            "bottom": 340,
+            "width": 418,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 368,
+            "bottom": 520,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 552,
+            "bottom": 600,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 583,
+          "height": 1137,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-light-700x600-scrolled-bottom-long-content.png",
+      "bytes": 199693,
+      "sha256": "273475b4cceb3a5f0d1b19ae7545b00c935d62b71eedf824502543fe75138c0d",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -845,
+          "bottom": -367,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -845,
+          "bottom": -807.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -753.25,
+          "bottom": -554.25,
+          "width": 418,
+          "height": 199
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -801.5,
+            "bottom": -781.25,
+            "width": 418,
+            "height": 20.25
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": -554.25,
+            "bottom": -184.03,
+            "width": 418,
+            "height": 370.22
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": -168.03,
+            "bottom": 58.7,
+            "width": 418,
+            "height": 226.73
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 74.7,
+            "bottom": 177.7,
+            "width": 418,
+            "height": 103
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 205.7,
+            "bottom": 459.7,
+            "width": 418,
+            "height": 254
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 487.7,
+            "bottom": 548.45,
+            "width": 418,
+            "height": 60.75
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 911,
+          "height": 1465,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-light-700x600-scrolled-bottom-long-content.png",
+      "bytes": 181277,
+      "sha256": "a71d84914913d64cd2397f39ff108448e866c7e34b156029d138b79f8771bedf",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -678,
+          "bottom": -200,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -678,
+          "bottom": -640.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -540,
+          "bottom": 172.13,
+          "width": 418,
+          "height": 712.13
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -540,
+            "bottom": 172.13,
+            "width": 418,
+            "height": 712.13
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 551.89,
+            "bottom": 599.89,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 744,
+          "height": 1298,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/shortcut-dark-700x600-conflict-error.png",
+      "bytes": 218652,
+      "sha256": "7fe5f96575ba331f8a594f1ce398674742dd4aa610e356dec0be583ff10de2c0",
+      "state": "conflict-error",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "键盘快捷键",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 4,
+          "bottom": 482,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 4,
+          "bottom": 41.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 142,
+          "bottom": 873.8,
+          "width": 418,
+          "height": 731.8
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 142,
+            "bottom": 873.8,
+            "width": 418,
+            "height": 731.8
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1253.56,
+            "bottom": 1301.56,
+            "width": 418,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 62,
+          "height": 1318,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [
+          "与「打开文件变更面板」冲突：Ctrl+Shift+G 已绑定给该操作。"
+        ],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/info-light-700x600-diagnostics-error.png",
+      "bytes": 190587,
+      "sha256": "5428a5e56c8b40c5d708c856579033cd1bcc8ee679e6a937e5a047331247e44e",
+      "state": "diagnostics-error",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "信息",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 157.75,
+          "bottom": 400.75,
+          "width": 418,
+          "height": 243
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 129.75,
+            "width": 418,
+            "height": 20.25
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 400.75,
+            "bottom": 770.97,
+            "width": 418,
+            "height": 370.22
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 786.97,
+            "bottom": 1013.7,
+            "width": 418,
+            "height": 226.73
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1029.7,
+            "bottom": 1132.7,
+            "width": 418,
+            "height": 103
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1160.7,
+            "bottom": 1414.7,
+            "width": 418,
+            "height": 254
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 1442.7,
+            "bottom": 1503.45,
+            "width": 418,
+            "height": 60.75
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1509,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [
+          "无法读取应用信息，请重试。重试"
+        ],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/browser-dark-700x600-top.png",
+      "bytes": 179085,
+      "sha256": "e6cf1d1e9cef350fa72e6ba8c7bfe92e048d76bbe21bc91f7875197517aee6fe",
+      "state": "top",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "浏览器",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 544,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 109.5,
+          "bottom": 380.5,
+          "width": 418,
+          "height": 271
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 109.5,
+            "bottom": 380.5,
+            "width": 418,
+            "height": 271
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 408.5,
+            "bottom": 486.5,
+            "width": 418,
+            "height": 78
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 514.5,
+            "bottom": 666.5,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 694.5,
+            "bottom": 1014.5,
+            "width": 418,
+            "height": 320
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 7,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/browser-dark-700x600-scrolled-bottom-long-content.png",
+      "bytes": 175568,
+      "sha256": "391163ff1bf0b64844e389f51cfecb99ee08403648114d09c5420fe095fc2e63",
+      "state": "scrolled-bottom-long-content",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "浏览器",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -429,
+          "bottom": 49,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -429,
+          "bottom": -391.5,
+          "width": 418,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674,
+          "top": -385.5,
+          "bottom": -114.5,
+          "width": 418,
+          "height": 271
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": -385.5,
+            "bottom": -114.5,
+            "width": 418,
+            "height": 271
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": -86.5,
+            "bottom": -8.5,
+            "width": 418,
+            "height": 78
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 19.5,
+            "bottom": 171.5,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 199.5,
+            "bottom": 519.5,
+            "width": 418,
+            "height": 320
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 495,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 7,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/project-dark-700x600-controls.png",
+      "bytes": 101086,
+      "sha256": "e28c0ff706e64bcbf0cd3bb7623e3ca8ea3060d5d2154d4b2c43af5e076e5816",
+      "state": "controls",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "项目设置",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "cardBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "titleBounds": {
+          "left": 99,
+          "right": 591,
+          "top": 85,
+          "bottom": 105,
+          "width": 492,
+          "height": 20
+        },
+        "contentBounds": {
+          "left": 99,
+          "right": 591,
+          "top": 111,
+          "bottom": 152.25,
+          "width": 492,
+          "height": 41.25
+        },
+        "rowBounds": [
+          {
+            "left": 99,
+            "right": 591,
+            "top": 111,
+            "bottom": 152.25,
+            "width": 492,
+            "height": 41.25
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 166.25,
+            "bottom": 197.84,
+            "width": 492,
+            "height": 31.59
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 207.84,
+            "bottom": 288.89,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 300.89,
+            "bottom": 411.94,
+            "width": 492,
+            "height": 111.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 423.94,
+            "bottom": 504.98,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 516.98,
+            "bottom": 700.02,
+            "width": 492,
+            "height": 183.03
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 712.02,
+            "bottom": 839.63,
+            "width": 492,
+            "height": 127.61
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 851.63,
+            "bottom": 983.72,
+            "width": 492,
+            "height": 132.09
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 995.72,
+            "bottom": 1027.72,
+            "width": 492,
+            "height": 32
+          }
+        ],
+        "contentLeft": 99,
+        "contentRight": 591,
+        "computedMaxWidth": "540px",
+        "computedMaxWidthPx": 540,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": false,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 20,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 10,
+        "projectModelPicker": true,
+        "fallbackPicker": true
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/project-dark-700x600-fallback-picker-open.png",
+      "bytes": 97846,
+      "sha256": "9ad14404146361acb051ac90d68de88646530dfa251f6b90ce679a0fa9bf8916",
+      "state": "fallback-picker-open",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "项目设置",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "cardBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "titleBounds": {
+          "left": 99,
+          "right": 591,
+          "top": -10,
+          "bottom": 10,
+          "width": 492,
+          "height": 20
+        },
+        "contentBounds": {
+          "left": 99,
+          "right": 591,
+          "top": 16,
+          "bottom": 57.25,
+          "width": 492,
+          "height": 41.25
+        },
+        "rowBounds": [
+          {
+            "left": 99,
+            "right": 591,
+            "top": 16,
+            "bottom": 57.25,
+            "width": 492,
+            "height": 41.25
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 71.25,
+            "bottom": 102.84,
+            "width": 492,
+            "height": 31.59
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 112.84,
+            "bottom": 193.89,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 205.89,
+            "bottom": 316.94,
+            "width": 492,
+            "height": 111.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 328.94,
+            "bottom": 409.98,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 421.98,
+            "bottom": 605.02,
+            "width": 492,
+            "height": 183.03
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 617.02,
+            "bottom": 744.63,
+            "width": 492,
+            "height": 127.61
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 756.63,
+            "bottom": 888.72,
+            "width": 492,
+            "height": 132.09
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 900.72,
+            "bottom": 932.72,
+            "width": 492,
+            "height": 32
+          }
+        ],
+        "contentLeft": 99,
+        "contentRight": 591,
+        "computedMaxWidth": "540px",
+        "computedMaxWidthPx": 540,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": false,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 20,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": true,
+        "openPickerBounds": {
+          "left": 152,
+          "right": 492,
+          "top": 323,
+          "bottom": 369,
+          "width": 340,
+          "height": 46
+        },
+        "openPickerTriggerText": "fixture-provider · Fixture Model · Tools",
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 10,
+        "projectModelPicker": true,
+        "fallbackPicker": true
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/project-dark-700x600-default-model-picker-open.png",
+      "bytes": 107088,
+      "sha256": "e700f408ea3a6a7938d60411c5f4839140a0ac6838b262031d11fbed2f908e95",
+      "state": "default-model-picker-open",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "项目设置",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "cardBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "titleBounds": {
+          "left": 99,
+          "right": 591,
+          "top": 85,
+          "bottom": 105,
+          "width": 492,
+          "height": 20
+        },
+        "contentBounds": {
+          "left": 99,
+          "right": 591,
+          "top": 111,
+          "bottom": 152.25,
+          "width": 492,
+          "height": 41.25
+        },
+        "rowBounds": [
+          {
+            "left": 99,
+            "right": 591,
+            "top": 111,
+            "bottom": 152.25,
+            "width": 492,
+            "height": 41.25
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 166.25,
+            "bottom": 197.84,
+            "width": 492,
+            "height": 31.59
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 207.84,
+            "bottom": 288.89,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 300.89,
+            "bottom": 411.94,
+            "width": 492,
+            "height": 111.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 423.94,
+            "bottom": 504.98,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 516.98,
+            "bottom": 700.02,
+            "width": 492,
+            "height": 183.03
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 712.02,
+            "bottom": 839.63,
+            "width": 492,
+            "height": 127.61
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 851.63,
+            "bottom": 983.72,
+            "width": 492,
+            "height": 132.09
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 995.72,
+            "bottom": 1027.72,
+            "width": 492,
+            "height": 32
+          }
+        ],
+        "contentLeft": 99,
+        "contentRight": 591,
+        "computedMaxWidth": "540px",
+        "computedMaxWidthPx": 540,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": false,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 20,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": true,
+        "openPickerBounds": {
+          "left": 251,
+          "right": 591,
+          "top": 273,
+          "bottom": 351,
+          "width": 340,
+          "height": 78
+        },
+        "openPickerTriggerText": "（不指定，跟随 pi 的默认）",
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 10,
+        "projectModelPicker": true,
+        "fallbackPicker": true
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/project-dark-700x600-thinking-picker-open.png",
+      "bytes": 100511,
+      "sha256": "dfb179bb191fb93619b8dbe0e719645171ff2a55180c24994c39457cc52b8512",
+      "state": "thinking-picker-open",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": "项目设置",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "cardBounds": {
+          "left": 80,
+          "right": 620,
+          "top": 66,
+          "bottom": 534,
+          "width": 540,
+          "height": 468
+        },
+        "titleBounds": {
+          "left": 99,
+          "right": 591,
+          "top": -81,
+          "bottom": -61,
+          "width": 492,
+          "height": 20
+        },
+        "contentBounds": {
+          "left": 99,
+          "right": 591,
+          "top": -55,
+          "bottom": -13.75,
+          "width": 492,
+          "height": 41.25
+        },
+        "rowBounds": [
+          {
+            "left": 99,
+            "right": 591,
+            "top": -55,
+            "bottom": -13.75,
+            "width": 492,
+            "height": 41.25
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 0.25,
+            "bottom": 31.84,
+            "width": 492,
+            "height": 31.59
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 41.84,
+            "bottom": 122.89,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 134.89,
+            "bottom": 245.94,
+            "width": 492,
+            "height": 111.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 257.94,
+            "bottom": 338.98,
+            "width": 492,
+            "height": 81.05
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 350.98,
+            "bottom": 534.02,
+            "width": 492,
+            "height": 183.03
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 546.02,
+            "bottom": 673.63,
+            "width": 492,
+            "height": 127.61
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 685.63,
+            "bottom": 817.72,
+            "width": 492,
+            "height": 132.09
+          },
+          {
+            "left": 99,
+            "right": 591,
+            "top": 829.72,
+            "bottom": 861.72,
+            "width": 492,
+            "height": 32
+          }
+        ],
+        "contentLeft": 99,
+        "contentRight": 591,
+        "computedMaxWidth": "540px",
+        "computedMaxWidthPx": 540,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": false,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 20,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": true,
+        "openPickerBounds": {
+          "left": 251,
+          "right": 591,
+          "top": 323,
+          "bottom": 465,
+          "width": 340,
+          "height": 142
+        },
+        "openPickerTriggerText": "off",
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 10,
+        "projectModelPicker": true,
+        "fallbackPicker": true
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/runtimeProfile-dark-700x600-controls.png",
+      "bytes": 148184,
+      "sha256": "4ef5f1bdaba61266aefbd263208527f295d14c2fd03bd25673fc687900e3cf32",
+      "state": "controls",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": null,
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 46,
+          "bottom": 524,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": null,
+        "contentBounds": null,
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 89.5,
+            "bottom": 360.5,
+            "width": 418,
+            "height": 271
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 388.5,
+            "bottom": 466.5,
+            "width": 418,
+            "height": 78
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 494.5,
+            "bottom": 646.5,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 674.5,
+            "bottom": 994.5,
+            "width": 418,
+            "height": 320
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 20,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 8,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/runtimeProfile-dark-700x600-profile-picker-open.png",
+      "bytes": 149371,
+      "sha256": "890fb659bfbf2598172d1aef9ae66004822eca57fe335846b218ab2ad9792b92",
+      "state": "profile-picker-open",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 700,
+        "height": 600
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1,
+        "captureToCssScale": {
+          "x": 1,
+          "y": 1
+        }
+      },
+      "metrics": {
+        "pageTitle": null,
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1
+        },
+        "theme": "light",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674,
+          "top": 46,
+          "bottom": 524,
+          "width": 418,
+          "height": 478
+        },
+        "titleBounds": null,
+        "contentBounds": null,
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674,
+            "top": 89.5,
+            "bottom": 360.5,
+            "width": 418,
+            "height": 271
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 388.5,
+            "bottom": 466.5,
+            "width": 418,
+            "height": 78
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 494.5,
+            "bottom": 646.5,
+            "width": 418,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674,
+            "top": 674.5,
+            "bottom": 994.5,
+            "width": 418,
+            "height": 320
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 20,
+          "height": 1049,
+          "client": 554
+        },
+        "openPicker": true,
+        "openPickerBounds": {
+          "left": 107,
+          "right": 299,
+          "top": 285,
+          "bottom": 363,
+          "width": 192,
+          "height": 78
+        },
+        "openPickerTriggerText": "默认",
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": null,
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 8,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    },
+    {
+      "file": "docs/ui/legacy-ui-browser-cleanup-evidence/after/appearance-dark-700x600-font-and-page-zoom-125.png",
+      "bytes": 304047,
+      "sha256": "f726742e4c0a1dbccb3ee31e5d59a8a068296dea8a6ac7dc190b928dd305ffe6",
+      "state": "font-and-page-zoom-125",
+      "requestedViewport": {
+        "width": 700,
+        "height": 600
+      },
+      "capturedImageSize": {
+        "width": 875,
+        "height": 750
+      },
+      "dpi": {
+        "forcedDeviceScaleFactor": 1,
+        "electronZoomFactor": 1.25,
+        "primaryDisplay": {
+          "id": 52633926,
+          "scaleFactor": 1,
+          "size": {
+            "width": 2560,
+            "height": 1600
+          },
+          "bounds": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1600
+          },
+          "workArea": {
+            "x": 0,
+            "y": 0,
+            "width": 2560,
+            "height": 1528
+          }
+        },
+        "rendererDevicePixelRatio": 1.25,
+        "captureToCssScale": {
+          "x": 1.25,
+          "y": 1.25
+        }
+      },
+      "metrics": {
+        "pageTitle": "外观与主题",
+        "viewport": {
+          "width": 700,
+          "height": 600,
+          "dpr": 1.25
+        },
+        "theme": "dark",
+        "hostBounds": {
+          "left": 240,
+          "right": 700,
+          "top": 46,
+          "bottom": 600,
+          "width": 460,
+          "height": 554
+        },
+        "modalBounds": null,
+        "cardBounds": {
+          "left": 256,
+          "right": 674.4,
+          "top": 66,
+          "bottom": 544,
+          "width": 418.4,
+          "height": 478
+        },
+        "titleBounds": {
+          "left": 256,
+          "right": 674.4,
+          "top": 66,
+          "bottom": 103.5,
+          "width": 418.4,
+          "height": 37.5
+        },
+        "contentBounds": {
+          "left": 256,
+          "right": 674.4,
+          "top": 109.5,
+          "bottom": 675,
+          "width": 418.4,
+          "height": 565.5
+        },
+        "rowBounds": [
+          {
+            "left": 256,
+            "right": 674.4,
+            "top": 109.5,
+            "bottom": 675,
+            "width": 418.4,
+            "height": 565.5
+          },
+          {
+            "left": 256,
+            "right": 674.4,
+            "top": 703,
+            "bottom": 923,
+            "width": 418.4,
+            "height": 220
+          },
+          {
+            "left": 256,
+            "right": 674.4,
+            "top": 951,
+            "bottom": 1103,
+            "width": 418.4,
+            "height": 152
+          },
+          {
+            "left": 256,
+            "right": 674.4,
+            "top": 1135,
+            "bottom": 1183,
+            "width": 418.4,
+            "height": 48
+          }
+        ],
+        "contentLeft": 256,
+        "contentRight": 674.4,
+        "computedMaxWidth": "880px",
+        "computedMaxWidthPx": 880,
+        "settingsMaxWidthToken": "880px",
+        "shared880Applied": true,
+        "pageHorizontalOverflow": false,
+        "cardHorizontalOverflow": false,
+        "scroll": {
+          "top": 0,
+          "height": 1137,
+          "client": 554
+        },
+        "openPicker": false,
+        "openPickerBounds": null,
+        "openPickerTriggerText": null,
+        "rootFontSize": "16px",
+        "fontScale": "1.00",
+        "appearanceStatus": {
+          "text": "",
+          "hidden": true,
+          "error": false,
+          "warning": false
+        },
+        "visibleErrors": [],
+        "nativeSelectsInSettings": 0,
+        "customPickersInSettings": 0,
+        "projectModelPicker": false,
+        "fallbackPicker": false
+      }
+    }
+  ],
+  "rendererConsoleErrors": [],
+  "harnessStderr": []
+}

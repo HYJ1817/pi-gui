@@ -1,0 +1,263 @@
+
+> pi-gui@0.36.0 test:motion
+> node tests/global-motion.cjs && node tests/global-motion-modal.cjs && node tests/global-motion-model.cjs && npm run test:motion:p2
+
+✔ anchored close releases semantics immediately and a late exit cannot remove a reopened surface (97.3861ms)
+✔ blur closes the anchored menu and destroy removes every visual (15.9562ms)
+✔ an old action menu controller cannot close a new menu instance (17.868ms)
+✔ surface motion reverses from the painted matrix and cancels stale finish callbacks (9.2609ms)
+✔ reduced motion completes immediately and changing the preference settles an active exit (8.7811ms)
+✔ removing a surface during its animation cleans its handles without polling (10.8011ms)
+✔ a stable surface restores its cached anchor origin for reverse exit (7.7715ms)
+✔ an offscreen anchor cannot leave a retiring node or scheduled focus behind (6.7283ms)
+✔ reopening an action menu uses layout dimensions rather than a scaled drawing (16.1854ms)
+✔ usage refresh anchors against layout geometry during the same entrance (27.3264ms)
+✔ ui/popover.js skips all exit cloning and style sampling on immediate (12.7137ms)
+✔ ui/popover.js skips all exit cloning and style sampling on reduced motion (10.5656ms)
+✔ ui/popover.js skips all exit cloning and style sampling on unsupported WAAPI (9.3689ms)
+✔ ui/usage-popover.js skips all exit cloning and style sampling on immediate (12.5378ms)
+✔ ui/usage-popover.js skips all exit cloning and style sampling on reduced motion (9.7273ms)
+✔ ui/usage-popover.js skips all exit cloning and style sampling on unsupported WAAPI (10.0747ms)
+ℹ tests 16
+ℹ suites 0
+ℹ pass 16
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 292.3827
+PASS ordinary Modal animates geometry and veil without fading its glass owner
+PASS close synchronously releases ownership and focus during a strictly inert visual exit
+PASS midpoint reverse and rapid reopen take over the actual rendered frame
+PASS details map the real visible source rectangle with distinct timing
+PASS hidden, disconnected, zero-sized and offscreen sources never fabricate origins
+PASS dangerous nested Confirm preserves safe focus, trap and immediate settlement
+PASS late approval cannot settle or mutate a replacement confirmation
+PASS input/select approval facts stay visible with the same safe confirmation timing
+PASS failed async Escape cancellation remains fail-closed and supports explicit retry
+PASS rapid replacements preserve instance-bound close and globally bound exits to one
+PASS exit copies omit native bindings, executable handlers and DOM identity
+PASS blur clears visual resources without changing business state
+PASS resize clears visual resources without changing business state
+PASS scroll clears visual resources without changing business state
+PASS pagehide clears visual resources without changing business state
+PASS reduced motion skips entry/exit and changing preference cancels active handles
+PASS page visibility cancellation clears a visual exit without delaying close semantics
+PASS destroyed source/dialog releases active handles and observers
+PASS unsupported WAAPI is an immediate visual fallback with no lost focus or retained resources
+PASS native Browser visibility suppresses the exit image without extending native occlusion
+PASS opening Browser after modal close synchronously cancels an already running exit image
+Global motion modal: 21/21; failed=0; skipped=0
+  ok  open starts an anchored surface animation
+  ok  exit root keeps ID-dependent production shell styles after identity removal
+  ok  close synchronously hides and clears the live popover, leaving only an inert visual copy
+  ok  reopen restores interaction and takes over the same persistent node
+  ok  stale exit completion cannot hide a reopened instance
+  ok  final exit cleans the persistent surface and restores focus
+  ok  near the viewport top the surface opens below its trigger
+  ok  below exit returns toward the trigger with the same placement
+  ok  reduced motion completes open and close immediately
+  ok  Tab focus leaving the menu synchronously closes it and leaves an inert copy
+  ok  outside press synchronously closes the live surface and keeps the visual copy inert
+  ok  scroll closes immediately and removes the visual copy
+  ok  resize closes immediately without leaving an exit animation
+  ok  window blur closes immediately without leaving an exit animation
+  ok  a removed visual copy releases its animation handles and observer
+  ok  provider group expands with a bounded height animation
+  ok  provider group reverses from its current frame and is immediately inert
+  ok  provider close finishes hidden and clears temporary styles
+  ok  popover close settles provider animation handles and leaves the expanded group usable on reopen
+  ok  production provider rail animates its current content owner
+  ok  rapid production provider reversal samples the current frame
+  ok  same-anchor model refresh keeps the active Provider transition and updates its content
+  ok  closing during provider transition snapshots the visible pane and content frame
+  ok  search redraw on a stable pane remains immediate
+  ok  a settled Provider switch starts its own staged reveal
+  ok  typing mid-entrance uses layout size and keeps the active animation
+  ok  composition survives input, async refresh and Escape with the same focused field
+  ok  composition commit filters the latest data once, then Escape clears and closes
+  ok  a different anchor starts its own entry frame and origin
+Global motion model: 30/30 passed
+
+> pi-gui@0.36.0 test:motion:p2
+> node tests/global-motion-layout.cjs && node tests/global-motion-selection.cjs && node tests/global-motion-search.cjs && node tests/global-motion-disclosure.cjs && node tests/motion-project-preview-identity.cjs && node tests/motion-refresh-continuity.cjs && node tests/motion-session-refresh.cjs && node tests/motion-capability-refresh.cjs && node tests/motion-search-ownership.cjs
+
+✔ layout FLIP animates only retained stable-key nodes whose position changed (81.3658ms)
+✔ an explicitly animated insertion fades a new stable-key node without replaying existing rows (16.8541ms)
+✔ layout token and reorder timing stay inside the requested perceptible ranges (13.3989ms)
+✔ an interrupted transaction samples the painted rect before cancelling its old animation (11.5707ms)
+✔ reduced motion and unsupported WAAPI skip rect reads and exit cloning (5.8481ms)
+✔ eligible exit snapshots are inert, hidden, sanitized, and cleaned up (26.3364ms)
+✔ exit snapshots remove form associations, executable handlers, and embedded resources (38.2014ms)
+✔ a later list transaction preserves an in-flight exit snapshot at its current frame (15.783ms)
+✔ non-animated removal never creates an exit snapshot (7.5032ms)
+✔ enabling reduced motion immediately clears active exit snapshots (12.2134ms)
+✔ detached animated nodes and containers release their own motion resources (17.2011ms)
+✔ layout observers exist only while a FLIP or exit animation is active (10.8318ms)
+✔ suspending layout motion keeps the final real DOM placement without a clone or animation (5.5985ms)
+✔ workspace tab reorders animate only labels and release drag suspension before final placement (62.6164ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 329.2729
+✔ selected geometry moves as one inert layer with bounded distance-based timing (63.0856ms)
+✔ a rapid second selection cancels stale motion and starts from the current drawn rectangle (8.1323ms)
+✔ reduced motion skips marker, observers and media listeners (7.5688ms)
+✔ resize and tab mutations settle to live geometry without replaying selection (6.9625ms)
+✔ segmented controls commit radio state immediately while the shared marker moves (14.8097ms)
+✔ a connected group removed during motion cancels and releases transient ownership without dispose (7.4395ms)
+✔ theme changes settle active selection motion and release transient watchers (5.143ms)
+✔ page visibility, host hiding and resize cancel playback and restore static state immediately (19.1058ms)
+✔ all selected-tab owners and segmented controls delegate their visual layer to the helper (1.5655ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 138.9591
+✔ composition keeps its focused field and ignores composing Escape including Chromium 229 (86.5091ms)
+✔ composition commit searches final Chinese exactly once and ordinary Escape retains clear/close semantics (29.3278ms)
+✔ new input invalidates an older response before the debounce fires (22.9542ms)
+✔ composition that retains the same query restarts a cancelled pending search on commit (15.9096ms)
+✔ result and match buttons retain identity, focus and order across overlapping queries and background refresh (58.6968ms)
+✔ reset clears input, scope, pending debounce and late results synchronously (19.2863ms)
+✔ search text and highlights remain text-only with hostile snippets (17.8822ms)
+✔ search expansion changes real height and clip geometry with immediate business state (15.9556ms)
+✔ search reversal takes over current height and stale completion cannot clear a new animation (14.9839ms)
+✔ reduced motion creates no WAAPI work or temporary search styles (7.5725ms)
+✔ resize, media change and detached search owner cancel every local animation (11.7133ms)
+✔ sidebar toggle closes semantics and restores focus immediately while its inert visual finishes (174.9744ms)
+✔ idempotent open keeps the current search animation and idempotent close cannot reveal a hidden bar (179.3506ms)
+ℹ tests 13
+ℹ suites 0
+ℹ pass 13
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 663.0706
+✔ a scoped layout disclosure helper exists (0.92ms)
+✔ mixed work logs containing frozen Thinking keep their original instant fold and child styles (84.0186ms)
+✔ a frozen Thinking node adopted during a disclosure cancels its ancestor motion before paint (30.0778ms)
+✔ height motion commits hidden/ARIA/inert immediately and cleans its temporary styles (23.0446ms)
+✔ rapid reverse starts at the current painted height and stale completion cannot finish the new run (16.8843ms)
+✔ long content uses bounded long timing; updates cancel without replay or changing node identity (12.1005ms)
+✔ continuous reading compensation follows a pinned output but stops on user scrolling (10.9627ms)
+✔ browser anchoring and Runtime scroll writes during growing content do not impersonate user intent (12.1284ms)
+✔ history remains at its header offset and does not follow streaming growth at the bottom (10.8313ms)
+✔ reduced motion, hidden owner, session switch A-B-A, detachment and workspace leave cancel cleanly (13.4157ms)
+✔ native details exposes open state immediately and keeps only its explicit non-Thinking body in motion (9.0572ms)
+✔ production native tool and plan clicks animate real detail nodes while stream updates preserve identity (52.7856ms)
+✔ production work-log and P5 disclosure clicks animate their stable layout body (64.6477ms)
+✔ task full-text expansion and plan remainder use the same local resize controller (0.794ms)
+✔ automatic P5 plan folding commits immediately without playing a user entrance (38.7196ms)
+✔ reverse carries the painted insets as well as the current height (11.9602ms)
+✔ registered tool contents cannot replay the legacy CSS fade when height cleanup finishes (21.0148ms)
+✔ streaming content cannot finish a closing disclosure before its height reaches zero (9.8586ms)
+✔ visual settlement releases borrowed drawing once on finish, interruption and instant paths (10.7025ms)
+✔ supported intrinsic-size interpolation follows streaming layout without restarting an entrance (8.3667ms)
+ℹ tests 20
+ℹ suites 0
+ℹ pass 20
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 448.0298
+✔ R1 repeated refreshes keep unique preview IDs and exact ARIA ownership (250.7855ms)
+✔ R1 additions, removal and reorder preserve identities and stable preview IDs (194.5104ms)
+✔ R1 project switches retain pjSessionsBox and returning previews regain their stable IDs (66.2578ms)
+✔ R1 several previews expand independently and retain background session ownership after refresh (92.0477ms)
+✔ R1 punctuation and Unicode paths cannot collide after normalization or escaping (77.7895ms)
+✔ R1 reorder keeps the original project nodes as the FLIP animation owners (74.4143ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 760.522
+✔ ordinary text, status and count refresh preserves the running WAAPI handle and cleanup callback (79.289ms)
+✔ an explicitly animated but geometrically unchanged refresh preserves an entry instead of replaying it (16.8812ms)
+✔ real attachment upload progress and parse completion keep their original outer node and entry animation (61.373ms)
+✔ session status refresh with unchanged order retains animation and node identity (13.054ms)
+✔ skill description refresh with unchanged order retains animation and node identity (9.3785ms)
+✔ extension description refresh with unchanged order retains animation and node identity (9.1605ms)
+✔ insertion during an entry takes over its current visual position AND opacity, with stale callback isolation (9.7612ms)
+✔ a size-changing content refresh retargets an affected running row without authorizing unrelated entrances (11.4089ms)
+✔ continuous reorders retarget from each current painted frame (11.2983ms)
+✔ removing an entering item creates an exit at its current opacity and cleans removed nodes and copies (12.0263ms)
+✔ zero opacity is retained when an entering item immediately becomes an exit (9.8431ms)
+✔ pi-gui:session-switch immediately cancels active motion and exits (8.7958ms)
+✔ pi-gui:workspace-generation immediately cancels active motion and exits (8.5764ms)
+✔ scroll immediately cancels active motion and exits (11.7898ms)
+✔ reduced motion, resize, drag suspension and disposal still release current handles (12.4917ms)
+✔ loss of identity or visibility releases the affected handle after a DOM mutation (15.61ms)
+✔ a padded tray first ResizeObserver notification does not confuse content and border box widths (8.1446ms)
+✔ scrolling a sibling conversation stream cannot cancel a fixed attachment tray, while its own scroller still cancels (7.1132ms)
+ℹ tests 18
+ℹ suites 0
+ℹ pass 18
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 319.9206
+✔ activity and title refresh retain the in-flight session row, controls, WAAPI handle and time (408.1379ms)
+✔ status changes keep a focused menu trigger and update the row interaction closures (293.8257ms)
+✔ ordinary history metadata refresh preserves row identity, current selection and primary focus (219.164ms)
+✔ legacy history update reorders its retained row without losing .pj-sess-primary focus (228.42ms)
+✔ legacy history update reorders its retained row without losing .pj-sess-menu-trigger focus (236.1934ms)
+✔ session content measurement precedes metadata mutation so real size changes retarget an active sibling (227.4245ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 1619.0477
+✔ R2 skills: description and state refresh keep the row and its in-flight WAAPI (213.7457ms)
+✔ R2 skills: dispose cancels entries and exits before the host is detached (133.8348ms)
+✔ R2 extensions: description and state refresh keep the row and its in-flight WAAPI (93.9962ms)
+✔ R2 extensions: dispose cancels entries and exits before the host is detached (95.8161ms)
+✔ R2 skills: opening the market cancels the list entry and its detached exit immediately (102.8498ms)
+✔ R2 skills: workspace invalidation cancels the entry and inert exit synchronously (102.2469ms)
+✔ R2 extensions: invalidate cancels the list entry and its inert exit synchronously (76.1939ms)
+ℹ tests 7
+ℹ suites 0
+ℹ pass 7
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 822.7736
+✔ changed query keeps old nodes but synchronously blocks pointer activation before debounce (112.8269ms)
+✔ scope active to archived blocks retained rows until the new response (29.4924ms)
+✔ scope archived to all blocks retained rows until the new response (30.348ms)
+✔ Enter and Space cannot activate stale result titles or individual matches (19.7353ms)
+✔ out-of-order query and scope responses never re-enable an obsolete owner (26.0868ms)
+✔ same-owner background refresh keeps existing results interactive and does not replay entrance (53.1069ms)
+✔ failed new-owner request retires old interaction and a retry restores valid rows (24.2096ms)
+✔ delete invalidates only the affected same-query result while re-searching (20.0066ms)
+✔ archive invalidates only the affected same-query result while re-searching (20.2975ms)
+✔ project changes reject late responses and immediately invalidate retained event handlers (18.0451ms)
+✔ workspace generation rejects a late explicit-project response and blocks prior callbacks (15.7437ms)
+✔ IME composing text preserves field identity, focus, selection and blocks mismatched results without requests (36.4283ms)
+✔ new valid results restore pointer and native keyboard activation without replacing input or matches (24.9228ms)
+✔ clear and close/reset retire all old handlers and late requests with no temporary interaction state (16.1371ms)
+ℹ tests 14
+ℹ suites 0
+ℹ pass 14
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 454.3822

@@ -34,14 +34,14 @@
 - `docs/app-shell.md` / `docs/sessions.md` 原称跨项目会话或新建会话必须先激活 Pi 工作区并调用 `switch_session`。当前项目预览优先通过 Runtime 打开后台只读会话，项目加号优先请求复用后台草稿；显式菜单的项目浏览/激活也按会话模式处理。相关文档现已区分 Runtime 项目预览和 Classic 当前工作区切换。
 - Runtime 下从项目行打开未发送草稿会选中并展示目标草稿，不等于改变 Classic/Pi 工作区；全局条款已用这两个作用域分别表述。
 - `public/projects.js:335-340` 的菜单旁注仍用旧的 Classic-only 解释描述项目设置范围及切换项目会重启 Pi；当前行为按会话模式和 Runtime workspace scope 处理。它是源码注释陈旧，不是本次 UI 行为改动；本次范围禁止修改产品源码，留待独立清理任务。
-- 应用中仍有普通业务 `select`：`public/browser-tabs-toolbar.js:38` 的 Profile、`public/project-config.js:258,298` 的模型/思考等级、`public/ui/fallback-settings.js:16` 的备用模型。它们仍绕开共享材质与焦点样式，留待后续产品任务整改。
-- `createSettingsRow` 仍默认使用 tile，且 `flat` 行默认可能显示细线；外观页、信息页及快捷键行仍有沿用旧样式的调用。普通设置 Picker 中也有调用仍使用当前 `'restore'` 默认。此次只写明确调用规范，不改公共组件或调用方。
-- 信息页内容宽度仍为 760px，系统与浏览器设置页以 880px 为基线；后续应基于内容与渲染证据决定是否统一，不由本次静态文档审计判定必须整改。
+- **已关闭（2026-12-06）**：原审计记录的业务 `select` 有四处；专项全量重扫后又定位到协同画布的连线目标、对齐动作、布局方向和导出背景四处，合计八处用户可见控件。八处已全部接入共享 Picker。最终扫描的用户可见原生 `select` 为 0；`runtime-conversation.js` 仍有两个 hidden、non-focusable 诊断镜像，vendor PDF 与注释分别排除。见 [集中验收](legacy-ui-browser-cleanup-acceptance.md#七原生下拉选择器整改前后清单)。
+- **已关闭（2026-12-06）**：原审计记录外观页、信息页和快捷键行继续沿用 tile 或行间细线。专项已让相关普通设置行显式使用 `flat: true, divider: false`，快捷键与编辑器行使用对应的无 tile、无装饰类；公共原语默认值未改。见[设置页视觉对比](legacy-ui-browser-cleanup-acceptance.md#八设置页面视觉对比)。
+- **已关闭（2026-12-06）**：原审计记录信息页内容宽度为 760px。专项统一到公共 `--settings-detail-content-max: 880px`，并补充窄窗水平 padding；渲染实测信息页由 760px 变为 880px，窄窗无横向溢出。见[页面宽度统一结果](legacy-ui-browser-cleanup-acceptance.md#九页面宽度统一结果及必要例外)。
 - Visual Replies P3 源码及打包应用的交互预览资格均未通过，记录为静态预览；动态 HTML/DOM/Canvas/运行时 SVG 的交互能力和完整安全资格仍未验证，不能从 P3 覆盖视口或深浅主题推定通过。
 
-## 待独立任务处理的规范/实现差异
+## 后续状态与本轮关闭记录
 
-- 应用源码仍有四个系统原生菜单选择器：`browser-tabs-toolbar.js:38` 的 Profile、`project-config.js:258` 的模型和 `:298` 的思考等级、`ui/fallback-settings.js:16` 的备用模型。它们会绕开共享材质与焦点样式；本次只记录，未改产品代码。
-- 设置行公共原语仍默认绘制独立 tile：`ui/primitives.js:275-277` 默认 `flat=false`，`ui/primitives.css:609-617` 使用行背景；`flat` 行的相邻细线默认开启（`:672-681`）。外观页 `appearance.js:145`、信息页 `about.js:133,216,226` 等调用仍沿用该默认；快捷键行在 `styles.css:3452-3460` 和 `:3634-3642` 明确使用逐行 tile。系统页与浏览器设置页已显式采用 `flat:true, divider:false`（`system-settings.js:76-78`、`browser-settings.js:96`）。这些调用尚未按新规则统一。
-- 信息页内容宽度仍为 `760px`（`styles.css:3821`），系统和浏览器设置使用 `880px` 基线（`system-settings.css:2-4`、`styles.css:3796`）。信息页是否保留窄栏应在后续布局任务中基于内容和渲染证据决定，不在本次静态审计中直接判为缺陷。
+- 八处用户可见业务原生选择器（审计已知四处加协同画布四处）、旧式设置 tile 和信息页 760px 宽度均已由 [`fix/legacy-ui-browser-cleanup` 集中验收](legacy-ui-browser-cleanup-acceptance.md)关闭。原发现与提交范围保留在上文，作为审计 provenance；后续 UI 审计不应继续把它们列为未处理遗留。
+- 公共 `createSettingsRow` 的默认参数仍保持 `flat=false`，这是为兼容需要独立视觉容器的语义内容；普通设置调用方现已显式写明平坦、无装饰边界。该公共默认值不是本轮遗留缺陷。
+- 信息页、外观页和快捷键页普通内容现统一使用 880px 内容上限；快捷键表格、日志、长路径等若真实需要横向空间，按页面容器已有规则保留为语义例外。
 - `docs/surface-final-acceptance.md` 仍将 PR #112 描述为未合并；GitHub 已确认其 MERGED，且当前主线含合并提交 `ac812c6f`。这属于验收文档状态陈旧，不是本次产品行为回归；完整测试证据仍按该文档的提交范围判断。

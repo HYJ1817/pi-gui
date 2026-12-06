@@ -1,0 +1,9 @@
+  ok  the card reuses the standard settings card and shows two compact rows
+  ok  the editor menu lists only available editors and marks the current one
+  ok  choosing an editor saves the preference and updates the trigger
+  ok  the custom editor path is chosen natively and shown by its file name
+  ok  opening access management lists the current conversation grants with scope
+  ok  revoking removes the row and passes the conversation identity
+  ok  adding a folder uses the native picker and refreshes the list
+  ok  disposing the settings page stops listening for grant changes
+editor-settings-ui: 8 checks passed

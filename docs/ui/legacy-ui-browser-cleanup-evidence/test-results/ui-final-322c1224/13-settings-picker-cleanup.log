@@ -1,0 +1,17 @@
+✔ Browser Profile uses the shared picker and preserves current tab URL, catalog updates and disposal (79.2928ms)
+✔ fallback picker retains provider identities through catalog reorder, primary changes, empty options and reset (21.5776ms)
+✔ project settings uses shared pickers and saves the selected model and thinking level unchanged (155.076ms)
+✔ createFontPicker: Home/End, form Tab, IME and live refresh preserve the original search input (53.0784ms)
+✔ createThemePicker: Home/End, form Tab, IME and live refresh preserve the original search input (24.7679ms)
+✔ an asynchronous rejected picker choice does not steal focus after the user moves to another field (12.1395ms)
+✔ an async choice cannot overwrite a newer live option refresh (10.7539ms)
+✔ Appearance and About ordinary settings rows opt into the shared flat form without dividers (136.7899ms)
+✔ all regular detail pages inherit the same width and responsive padding from their shared owner (1.7599ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 500.222

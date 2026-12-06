@@ -1,0 +1,351 @@
+
+> pi-gui@0.36.0 test:primitives
+> node tests/primitives.cjs && node tests/picker.cjs && node tests/design-system-buttons.cjs && node tests/settings-acceptance.cjs && node tests/settings-picker-cleanup.cjs && node tests/font-picker.cjs && npm run test:typography
+
+Testing public/ui/primitives.js...
+✓ createSettingsToggle passed
+✓ createSegmentedControl passed
+✓ createSegmentedControl count / hidden passed
+✓ createSegmentedControl radiogroup keyboard passed
+✓ createHelpIcon passed
+✓ createBadge passed
+✓ createSettingsCard & createSettingsRow passed
+✓ createSettingsRow divider option passed
+✓ shared icon contract passed
+✓ Lucide settings gear icon passed
+All primitive tests passed successfully!
+✔ picker preserves disabled choices and skips them during keyboard selection (24.1607ms)
+✔ Tab closes the picker and advances from its trigger in either direction (32.994ms)
+✔ advance Tab wraps at both ends of a dialog focus scope (8.0085ms)
+ℹ tests 3
+ℹ suites 0
+ℹ pass 3
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 75.6863
+  ok  base .btn owns a filled Secondary surface
+  ok  Secondary token is a real neutral fill, not transparent
+  ok  Ghost is the only base variant that is transparent
+  ok  Primary ink and danger ink use semantic tokens in both themes
+  ok  pages no longer own a competing button implementation
+  ok  skills and extensions pages reuse shared controls instead of restyling them
+phase A: 6 checks passed
+phase B: real Electron computed styles
+
+(electron) 'console-message' arguments are deprecated and will be removed. Please use Event<WebContentsConsoleMessageEventParams> object instead.
+PASS dark: Secondary is a filled neutral button
+PASS dark: Ghost stays transparent and distinct
+PASS dark: Primary is not overridden by page styles
+PASS dark: Danger is a low-emphasis tinted action
+PASS dark: Danger default normal text meets AA
+PASS dark: Danger hover normal text meets AA
+PASS dark: Danger pressed normal text meets AA
+PASS dark: base geometry is 32px / 10px / 13px
+PASS dark: compact size is 28px
+PASS dark: disabled is dimmed and inert
+PASS dark: aria-busy keeps its size and adds a spinner
+PASS dark: Secondary hover deepens its fill
+PASS dark: pressed keeps geometry and scales down
+PASS dark: trusted pointer focus does not draw a keyboard ring
+PASS dark: trusted Tab traverses the anchor to Secondary
+PASS dark: keyboard focus draws the shared 2px ring
+PASS light: Secondary is a filled neutral button
+PASS light: Ghost stays transparent and distinct
+PASS light: Primary is not overridden by page styles
+PASS light: Danger is a low-emphasis tinted action
+PASS light: Danger default normal text meets AA
+PASS light: Danger hover normal text meets AA
+PASS light: Danger pressed normal text meets AA
+PASS light: base geometry is 32px / 10px / 13px
+PASS light: compact size is 28px
+PASS light: disabled is dimmed and inert
+PASS light: aria-busy keeps its size and adds a spinner
+PASS light: Secondary hover deepens its fill
+PASS light: pressed keeps geometry and scales down
+PASS light: trusted pointer focus does not draw a keyboard ring
+PASS light: trusted Tab traverses the anchor to Secondary
+PASS light: keyboard focus draws the shared 2px ring
+PASS info/dark: restart Pi uses the filled Secondary variant
+PASS info/dark: open logs uses the filled Secondary variant
+PASS info/dark: export report uses the filled Secondary variant
+PASS info/dark: open GitHub uses the filled Secondary variant
+PASS info/dark: check app update uses the filled Secondary variant
+PASS info/dark: check Pi update uses the filled Secondary variant
+PASS info/dark: the retired diagnostics entry is not rendered
+PASS info/dark: the listed actions share one radius and font size
+PASS info/dark: installing a Pi update remains the single primary action
+PASS info/light: Secondary keeps a real fill and readable ink
+PASS info/narrow 700x600: actions stay inside their row and keep readable height
+PASS no renderer console errors during the button checks
+phase B: 44/44 checks passed; evidence C:\Users\21022\AppData\Local\Temp\pi-gui-buttons-sVez4l
+Running tests/settings-acceptance.cjs (Phase A & B Real Module Integration Tests)...
+ok 1 - startup hydration restores font-scale from localStorage before paint
+ok 2 - startup hydration restores monospace font-family before paint
+ok 3 - startup hydration restores system sans font-family before paint
+ok 4 - startup hydration handles missing or invalid font scale gracefully
+ok 5 - createSettingsCard produces D297 independent card block with heading and panel
+ok 6 - createSettingsRow produces D601 row with copy, title, help and control
+ok 7 - settings help uses one named disclosure with Escape, toggle and outside dismissal
+ok 8 - real settingsSearchInput input event filters navigation items and sections
+ok 9 - real settings search finds the unified info entry by update/restart/log keywords
+ok 10 - settings diagnostics search has one destination and saved legacy destination aliases to logs
+ok 11 - real keyboard navigation strictly skips hidden items during search
+ok 12 - search Down is consumed once before the menu handles the same event
+ok 13 - real setProvidersData synchronizes providerCount, empty state card, and catalog count to 0
+ok 14 - real setProvidersData synchronizes providerCount, card list, and catalog count to 2
+ok 15 - closing the Appearance modal releases its help popover and restores focus
+ok 16 - real openAppearance renders the custom theme picker and saves a theme
+ok 17 - styles.css does not suppress .appearance-status with display:none !important
+ok 18 - styles.css renders seamless stage-head in settings mode and hides redundant workViewTitle
+ok 19 - styles.css suppresses redundant occluding settings-titlebar
+ok 20 - settings pages maintain visible 30px page-level headings in the DOM
+
+All 20 settings acceptance checks passed successfully!
+✔ Browser Profile uses the shared picker and preserves current tab URL, catalog updates and disposal (78.3701ms)
+✔ fallback picker retains provider identities through catalog reorder, primary changes, empty options and reset (22.265ms)
+✔ project settings uses shared pickers and saves the selected model and thinking level unchanged (153.2271ms)
+✔ createFontPicker: Home/End, form Tab, IME and live refresh preserve the original search input (51.4738ms)
+✔ createThemePicker: Home/End, form Tab, IME and live refresh preserve the original search input (23.9749ms)
+✔ an asynchronous rejected picker choice does not steal focus after the user moves to another field (12.2054ms)
+✔ an async choice cannot overwrite a newer live option refresh (11.1081ms)
+✔ Appearance and About ordinary settings rows opt into the shared flat form without dividers (138.9573ms)
+✔ all regular detail pages inherit the same width and responsive padding from their shared owner (2.0957ms)
+ℹ tests 9
+ℹ suites 0
+ℹ pass 9
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 498.0953
+ok 1 - font parser keeps CJK names, deduplicates and removes hidden/system entries
+ok 2 - font parser bounds the output and strips bidi controls
+ok 3 - Windows enumeration uses fixed PowerShell arguments, timeout and output cap
+ok 4 - enumeration failure is reported as a failed state, not an empty success
+ok 5 - successful enumeration is cached; failures retry after their shorter TTL
+ok 6 - font IPC refuses untrusted senders and ignores extra arguments
+ok 7 - system stacks append a platform CJK fallback
+ok 8 - font options keep bundled default first and an uninstalled selection visible
+ok 9 - legacy v1 tokens migrate to real stacks and v2 wins after migration
+ok 10 - historical v2 empty string means explicit system and overrides stale v1
+ok 11 - applying a font changes only sans/UI variables and empty resets to bundled default
+ok 12 - font storage failure propagates so the page can restore the old choice
+ok 13 - new install reads bundled default without writing any preference
+ok 14 - reset persists a full unambiguous stack and survives a new read
+ok 15 - refused reset is atomic and failed legacy cleanup cannot resurrect v1
+ok 16 - existing v2 choices preserve the selected family and original complete stacks
+ok 17 - font scale resolves to the legal 80-150/5 range and 100% is neutral
+ok 18 - web fallback never claims local-font detection
+ok 19 - pre-paint v2 stack keeps CJK fallback and applies both sans variables
+ok 20 - pre-paint legacy mono/sans still restore before first paint
+ok 21 - pre-paint and module restore the same default, legacy and explicit preference matrix
+ok 22 - font restoration survives a denied scale read and fully disabled storage
+ok 23 - pre-paint clamps an out-of-range scale instead of applying it verbatim
+ok 24 - virtual layout inserts group headers and exact offsets
+ok 25 - visible range only includes the viewport plus overscan
+ok 26 - font trigger hugs the current label and opens a searchable menu
+ok 27 - font list windows hundreds of families instead of mounting all rows
+ok 28 - search keeps CJK names and narrows the list immediately
+ok 29 - mouse selection applies the family and remembers the choice
+ok 30 - keyboard arrows and Enter select the highlighted family
+ok 31 - IME composition never commits a font while typing a name
+ok 32 - Escape closes the menu and restores trigger focus
+ok 33 - outside click closes without stealing focus
+ok 34 - a rejected save leaves the previous family in place
+ok 35 - an uninstalled stored family is marked instead of silently rewritten
+ok 36 - unavailable and failed enumeration are explained in the menu
+ok 37 - bundled default and system choices remain selectable without font enumeration
+ok 38 - destroy releases an open menu and its listeners
+ok 39 - theme picker is a custom anchored menu, not a native select
+ok 40 - theme search filters options and keeps the search input focused
+ok 41 - theme Enter selects the highlighted option
+ok 42 - theme Escape closes and returns focus to the trigger
+ok 43 - theme outside click closes the menu
+ok 44 - theme rejected save keeps the old trigger label
+ok 45 - appearance keeps the existing three-row page without native selects
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\pi-GUI\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at asciiCellWidth (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3354:67)
+    at fitsFontRole (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3401:19)
+    at compatibleSystemFonts (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3417:9)
+    at eval (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3877:57) undefined
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\pi-GUI\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at asciiCellWidth (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3354:67)
+    at fitsFontRole (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3401:19)
+    at compatibleSystemFonts (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3417:9)
+    at eval (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3877:57) undefined
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\pi-GUI\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at asciiCellWidth (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3354:67)
+    at fitsFontRole (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3401:19)
+    at compatibleSystemFonts (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3417:9)
+    at eval (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3877:57) undefined
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\pi-GUI\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at asciiCellWidth (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3354:67)
+    at fitsFontRole (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3401:19)
+    at compatibleSystemFonts (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3417:9)
+    at eval (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3877:57) undefined
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\pi-GUI\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at asciiCellWidth (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3354:67)
+    at fitsFontRole (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3401:19)
+    at compatibleSystemFonts (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3417:9)
+    at eval (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3877:57) undefined
+Error: Not implemented: HTMLCanvasElement.prototype.getContext (without installing the canvas npm package)
+    at module.exports (C:\pi-GUI\node_modules\jsdom\lib\jsdom\browser\not-implemented.js:9:17)
+    at HTMLCanvasElementImpl.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\nodes\HTMLCanvasElement-impl.js:42:5)
+    at HTMLCanvasElement.getContext (C:\pi-GUI\node_modules\jsdom\lib\jsdom\living\generated\HTMLCanvasElement.js:131:58)
+    at asciiCellWidth (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3354:67)
+    at fitsFontRole (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3401:19)
+    at compatibleSystemFonts (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3417:9)
+    at eval (eval at moduleDom (C:\Users\21022\.codex\worktrees\legacy-ui-browser-cleanup\pi-GUI\tests\font-picker.cjs:27:14), <anonymous>:3877:57) undefined
+ok 46 - font selection persists a full stack, applies it, and clears the legacy key
+ok 47 - font scale previews on input and writes only on change
+ok 48 - font scale storage failure restores the committed percentage
+ok 49 - font storage failure restores the old selection and reports it
+ok 50 - appearance reset failure is atomic; a successful reset survives a fresh renderer read
+ok 51 - page disposal removes menus and event subscriptions
+ok 52 - desktop theme rejection restores the saved preference and reports an error
+ok 53 - a stored font is restored and previewed on the next open
+ok 54 - preload exposes only the fixed font channel when opted in (false)
+ok 55 - preload exposes only the fixed font channel when opted in (true)
+ok 56 - picker menus are fixed layers that cannot be clipped by settings cards
+ok 57 - font Token writes stay in the model; appearance and picker reuse role APIs
+
+Font picker: 57/57 checks passed.
+
+> pi-gui@0.36.0 test:typography
+> node tests/typography.cjs && node tests/openmono.cjs && node tests/openmono-appearance.cjs && node tests/terminal-fonts.cjs && node tests/typography-visual.cjs --check-driver && node tests/openmono-visual.cjs --check-driver
+
+ok 1 - original bytes and SHA256: allo/AlloVariable.woff2
+ok 2 - original bytes and SHA256: allo/OFL.txt
+ok 3 - original bytes and SHA256: misans/MiSans-Light.woff2
+ok 4 - original bytes and SHA256: misans/MiSans-Regular.woff2
+ok 5 - original bytes and SHA256: misans/MiSans-Medium.woff2
+ok 6 - original bytes and SHA256: misans/MiSans-Semibold.woff2
+ok 7 - original bytes and SHA256: misans/MiSans-License.pdf
+ok 8 - original bytes and SHA256: openmono/OpenMono-Regular.woff2
+ok 9 - original bytes and SHA256: openmono/OpenMono-Bold.woff2
+ok 10 - original bytes and SHA256: openmono/OpenMono-Italic.woff2
+ok 11 - original bytes and SHA256: openmono/OFL.txt
+ok 12 - original bytes and SHA256: openmono/nerd/OpenMonoNerd-Regular.woff2
+ok 13 - original bytes and SHA256: openmono/nerd/OpenMonoNerd-Bold.woff2
+ok 14 - original bytes and SHA256: openmono/nerd/OpenMonoNerd-Italic.woff2
+ok 15 - original bytes and SHA256: openmono/OFL.txt
+ok 16 - original bytes and SHA256: openmono/nerd/licenses/pomicons.txt
+ok 17 - original bytes and SHA256: openmono/nerd/licenses/power-symbols.txt
+ok 18 - original bytes and SHA256: openmono/nerd/licenses/octicons.txt
+ok 19 - original bytes and SHA256: openmono/nerd/licenses/fira-code-progress.txt
+ok 20 - original bytes and SHA256: openmono/nerd/licenses/material-design.txt
+ok 21 - original bytes and SHA256: openmono/nerd/licenses/font-logos.txt
+ok 22 - original bytes and SHA256: openmono/nerd/licenses/weather-icons.txt
+ok 23 - original bytes and SHA256: openmono/nerd/licenses/devicons.txt
+ok 24 - original bytes and SHA256: openmono/nerd/licenses/font-awesome-extension.txt
+ok 25 - original bytes and SHA256: openmono/nerd/licenses/seti-ui.txt
+ok 26 - original bytes and SHA256: openmono/nerd/licenses/powerline-symbols.txt
+ok 27 - original bytes and SHA256: openmono/nerd/licenses/codicons.txt
+ok 28 - original bytes and SHA256: openmono/nerd/licenses/nerd-fonts.txt
+ok 29 - original bytes and SHA256: openmono/nerd/licenses/powerline-extra.txt
+ok 30 - original bytes and SHA256: openmono/nerd/licenses/hack-extra-glyphs.txt
+ok 31 - original bytes and SHA256: openmono/nerd/licenses/font-awesome.txt
+ok 32 - original bytes and SHA256: openmono/nerd/NERD-FONTS.md
+ok 33 - Allo has one real variable face; MiSans has four static role weights
+ok 34 - stylesheet declares only shipped font URLs and does not preload the full CJK library
+ok 35 - default CSS and renderer font model share one sans stack and compatible alias
+ok 36 - OpenMono and Nerd use only official Normal-width Regular, Bold and Italic faces
+ok 37 - Light is opt-in by role, controls and captions stay Regular, axes remain automatic
+ok 38 - affected owner stylesheets parse as CSS (not layout evidence)
+ok 39 - MiSans copyright, separate agreement and source interpretation boundary travel together
+ok 40 - file Markdown prose preserves inherited axes and numeric semantics without resetting code fonts
+ok 41 - production Classic text plus toolCall uses the Regular work owner while final prose stays Light
+
+Typography resource/contracts: 41/41 checks passed (no visual proof).
+ok 1 - new installations have three independent bundled defaults
+ok 2 - old v2 explicit system and custom UI preferences survive mono defaults
+ok 3 - each preference write and reset changes only its own storage key
+ok 4 - mono custom families retain CJK and a final monospace fallback
+ok 5 - font roles keep UI choices and admit only measured matching families in mono menus
+ok 6 - a saved unsupported mono choice is restored but cannot be reselected
+ok 7 - unavailable mono faces fall back to platform monospace before proportional CJK
+ok 8 - font application keeps role tokens isolated and terminal notifies live views
+ok 9 - blocking initialization agrees with module normalization and restart restores all roles
+ok 10 - a failed role read does not block the other saved preference
+
+OpenMono preferences: 10/10 checks passed.
+ok 1 - Appearance exposes three independent default rows and reset states
+ok 2 - code picker clicks save and apply only that role, and its reset is independent
+ok 3 - ui picker clicks save and apply only that role, and its reset is independent
+ok 4 - terminal picker clicks save and apply only that role, and its reset is independent
+ok 5 - ui denied selection and denied reset preserve saved values, labels and all role tokens
+ok 6 - code denied selection and denied reset preserve saved values, labels and all role tokens
+ok 7 - terminal denied selection and denied reset preserve saved values, labels and all role tokens
+ok 8 - explicit system UI preference survives opening Appearance and changing both mono roles
+ok 9 - historical custom UI preference survives opening Appearance and changing both mono roles
+ok 10 - legacy proportional terminal preference is retained but unavailable to mouse and keyboard selection
+ok 11 - page disposal destroys all three open picker menus and ignores late font enumeration
+
+OpenMono Appearance interactions: 11/11
+ok 1 - constructor uses the terminal token independently from UI/code preferences
+ok 2 - missing CSS token uses the shared terminal default
+ok 3 - production preference APIs update live terminals only for the terminal role
+ok 4 - initial regular/bold and icon loads precede a fresh measurement, fit and full refresh
+ok 5 - live changes update every mounted tab including hidden tabs without recreating xterm
+ok 6 - hidden and zero-area views update font metrics but defer fit until real geometry is available
+ok 7 - live fit preserves a non-reflowed selection and scrolled viewport via public APIs
+ok 8 - showing a font-updated hidden view preserves selection and following the bottom
+ok 9 - viewport restoration waits for xterm resize scroll synchronization
+ok 10 - a selection is cleared when resized coordinates would select different text
+ok 11 - only the latest font load applies when newer work completes first
+ok 12 - only the latest font load applies when older work completes first
+ok 13 - disposal removes the font listener and pending loads cannot touch a dead or replacement instance
+ok 14 - font failures keep the terminal usable and apply the fallback stack
+ok 15 - font loading API absent still updates public font options and fits
+ok 16 - font loading API throw still updates public font options and fits
+
+Terminal font lifecycle: 16/16
+ok 1 - wide/narrow and dark/light baseline dimensions are explicit
+ok 2 - representative settings, messages and secondary tools remain in the matrix
+ok 3 - mixed fixture covers CJK, Latin, numbers, rare glyphs and monospace code
+ok 4 - TEMP root and project directories are refused before any browser/profile write
+ok 5 - missing owner null is N/A, never a pass or permission to capture
+ok 6 - unavailable and disabled owners are explicitly not covered
+ok 7 - undefined success waits for the real active owner DOM instead of testing truthiness
+ok 8 - an available owner opening the wrong surface fails and cannot be captured
+ok 9 - a mounted but hidden owner surface is a failure, not N/A
+ok 10 - active tab metadata without the matching owner DOM is insufficient
+ok 11 - null and false from an available owner remain failures with their original result type
+Typography visual driver: 11/11 checks passed (driver only; no screenshots).
+ok 1 - TEMP root and repository paths are refused before writes
+ok 2 - an owned TEMP world is accepted
+ok 3 - matrix covers wide/narrow dark/light at DPR 1/1.5
+ok 4 - platform font proof refuses declarations and zero glyphs
+ok 5 - code proof refuses Nerd-only hits and accepts custom OpenMono
+ok 6 - CJK alignment accepts two cells per ideograph and measured cursor
+ok 7 - one-cell CJK, wrong cursor and absent geometry fail
+ok 8 - terminal update rejects recreation, content/cursor/scroll/selection loss
+ok 9 - canvas evidence does not mistake options for measurements
+ok 10 - zero draws remain zero rather than fabricating canvas render proof
+ok 11 - blocked-font proof requires actual system glyphs and equal nonzero i/W advances
+ok 12 - production stylesheet order is reused without app backend
+ok 13 - renderer fixture parses without browser/import/network execution
+ok 14 - production Markdown, source, diff, settings, logs and terminal owners
+ok 15 - fixture covers CJK, ASCII and Nerd codepoints without real paths
+ok 16 - zero process exit cannot turn failed or absent reports into a pass
+ok 17 - code selection fixture includes non-ligature operator sequences
+OpenMono visual driver: 17/17 checks passed (driver only; no visual/font-hit proof).
+
+EXIT_CODE=0

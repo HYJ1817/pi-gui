@@ -1,0 +1,37 @@
+✔ desktop has one primary download with manual assets under an explicit disclosure (93.4991ms)
+✔ ready package exposes restart as the sole primary action and displays the running Electron version (34.9937ms)
+✔ unavailable desktop IPC is visible with a retry instead of silent manual-only downgrade (23.811ms)
+✔ download, verify and prepare hide download operations and indicate one active phase (24.7337ms)
+✔ a ready older package offers the newer download without ignoring it (27.5324ms)
+✔ an ignored newer release offers unignore instead of a download that must fail (19.1517ms)
+✔ a pushed desktop discovery updates the already mounted info page (19.1009ms)
+✔ inbox reflects discovery, ignores only the offered version, and never requests an update (24.9436ms)
+✔ portable explains manual replacement and never offers restart installation (17.2024ms)
+✔ failed installation retains explicit retry and manual recovery; actual version mismatch never says completed (16.5717ms)
+✔ preference row renders automatic/manual and saves only explicit choices (20.1316ms)
+✔ unsupported install shapes disable automatic with a concrete reason (18.2046ms)
+✔ preference save failure is visible and never claims success (25.3208ms)
+✔ a non-persisted automatic choice is shown as degraded manual, never as active (30.4653ms)
+✔ persisted write failure is surfaced on reopen (15.0373ms)
+✔ a cross-process manual override is rendered as manual with an honest retry (14.0097ms)
+✔ a successful save paints the persisted automatic policy instead of a stale manual view (31.7209ms)
+✔ ignored available version hides download, suppresses the dot and offers unignore (19.0752ms)
+✔ cancelled download explains the pause and keeps retry plus ignore (15.5751ms)
+✔ download progress carries percent, received, total and speed with cancel and ignore (23.3013ms)
+✔ automatic ready explains safe-quit installation while keeping immediate restart (18.2214ms)
+✔ manual ready never claims quit installation (17.0177ms)
+✔ sidebar offers only an actionable desktop release; discovery and gear never initiate a download (30.2849ms)
+✔ one user download across both entry points; auto progress, verification and ready never imply install (35.8286ms)
+✔ sidebar failure is retryable in place, stale rejection cannot mark the next release, no automatic retry (20.4267ms)
+✔ sidebar targets the newly discovered release, not a failed or ignored previous transaction (20.6801ms)
+✔ background download is projected before opening settings, without a renderer request (12.8663ms)
+✔ browser-only discovery keeps the manual update links, never shows a desktop download shortcut (15.5608ms)
+✔ check button asks the trusted main process exactly once (23.573ms)
+ℹ tests 29
+ℹ suites 0
+ℹ pass 29
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 719.0758

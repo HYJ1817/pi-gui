@@ -1,0 +1,52 @@
+{
+  "head": "6518da650cf7375fa422b41d53cc07b58aa0166a",
+  "branch": "fix/legacy-ui-browser-cleanup",
+  "status": "M electron/browser-runtime-host.cjs\n M electron/browser-runtime-tabs.cjs\n M electron/browser-view.cjs\n M electron/preload.cjs\n M package.json\n M public/about.js\n M public/appearance.js\n M public/browser-tabs-toolbar.js\n M public/editor-settings.js\n M public/project-config.js\n M public/styles.css\n M public/system-settings.css\n M public/ui/fallback-settings.js\n M public/ui/font-picker.js\n M public/ui/picker.js\n M public/ui/shortcut-help.js\n M public/ui/theme-picker.js\n M public/ui4-pane.css\n M tests/browser-live-electron.cjs\n M tests/browser-runtime-electron.cjs\n M tests/browser-runtime-tabs.cjs\n M tests/browser-viewport-safety.cjs\n M tests/browser-workbench-electron.cjs\n M tests/fixtures/browser-live-shell.html\n M tests/fixtures/browser-settings-electron-scenarios.cjs\n M tests/model-fallback.cjs\n M tests/runtime-browser.cjs\n M tests/settings-ui-renderer-visual.cjs\n?? docs/ui/legacy-ui-browser-cleanup-evidence/\n?? tests/settings-picker-cleanup.cjs",
+  "moduleRoot": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI",
+  "paths": {
+    "electron/browser-live-stream.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-live-stream.cjs",
+    "electron/browser-agent.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-agent.cjs",
+    "electron/browser-access-store.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-access-store.cjs",
+    "electron/browser-runtime-host.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-runtime-host.cjs",
+    "electron/browser-runtime-tabs.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-runtime-tabs.cjs",
+    "electron/browser-view.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-view.cjs",
+    "electron/preload.cjs": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\preload.cjs",
+    "public/browser-live-preview.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\browser-live-preview.js",
+    "public/browser-live-preview.css": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\browser-live-preview.css",
+    "public/browser-settings.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\browser-settings.js",
+    "public/session-selection.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\session-selection.js",
+    "public/runtime-secondary.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\runtime-secondary.js",
+    "public/runtime-conversation.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\runtime-conversation.js",
+    "public/app.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\app.js",
+    "public/index.html": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\index.html",
+    "extensions/pi-gui-browser/index.js": "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\extensions\\pi-gui-browser\\index.js"
+  },
+  "files": {
+    "electron/browser-live-stream.cjs": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+    "electron/browser-agent.cjs": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+    "electron/browser-access-store.cjs": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+    "electron/browser-runtime-host.cjs": "ec5115ee51dead0c9bc9d8879d5e0312bf76eccdc7e313626955679093bec853",
+    "electron/browser-runtime-tabs.cjs": "7cfe7571164a93b33c75de57ca7154e5ae257842cb4ef0cfbd96a0f94f43b57d",
+    "electron/browser-view.cjs": "3566bb94e375b0d5cdf74e4f651547efaf7cee56c015325595784765d1f7e0c4",
+    "electron/preload.cjs": "893be3230cb4e77e6358135ead103d4b0b204a97f7131c85de68f5918091b922",
+    "public/browser-live-preview.js": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8",
+    "public/browser-live-preview.css": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08",
+    "public/browser-settings.js": "84f9526feee76929685025db7cba6bafaa55f9c35db8ce74ea1133dae77b7abf",
+    "public/session-selection.js": "265f52d82df750a76b0df017caa92f637a6ba12d4281dc07fece589a8b1a6dbe",
+    "public/runtime-secondary.js": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411",
+    "public/runtime-conversation.js": "8ac465b0d63dea371dc28edf68644ee9f986f039ecd79c351751acdf95a204b9",
+    "public/app.js": "b02a4b1b71057e5ed54c9a16a108095dedda986b20a840eb0d08d0024ed81ffa",
+    "public/index.html": "8d8399e2fdbd8f8d3f92c0f90190bfbe3da6c3021ee056335f97330fe210c6f5",
+    "extensions/pi-gui-browser/index.js": "91fd53746f722f729416ac4cdb552c65636f8531b1db921590836d1f12a9327a"
+  },
+  "composition": {
+    "paths": {},
+    "files": {}
+  },
+  "testFiles": {
+    "tests/browser-live-electron.cjs": "1b9dd5bd160c3163ec19b543b7d7729dda99c3c5c27b402aa6a9cfd05657a570",
+    "tests/fixtures/browser-live-page.cjs": "f05dbd9c2cf7f604c9f51bf99564f8ab4f58a1409f08f164bf317da0e1f3ad1a",
+    "tests/fixtures/browser-live-shell.html": "5b1f66dd289065ffdbe04cfb825dd11c42ca0743cf681b4b68f091fb7f64de62",
+    "tests/fixtures/browser-live-full-app.js": "61487cdb3e74c999229b39f936459826b1a0fdbeb56781e7829b60d622dca7b1"
+  }
+}

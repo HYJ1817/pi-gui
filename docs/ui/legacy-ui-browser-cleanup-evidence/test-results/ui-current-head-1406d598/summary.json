@@ -1,0 +1,117 @@
+{
+    "worktree":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI",
+    "head":  "1406d598ff8f3e79d4171663f690c10c628bd8cd",
+    "baseline":  "6518da650cf7375fa422b41d53cc07b58aa0166a",
+    "ranAtUtc":  "2026-12-06T06:40:17.9956767Z",
+    "fullLocalNpmTestRun":  false,
+    "canonicalProof":  "PR exact-head CI",
+    "commands":  [
+                     {
+                         "name":  "01-primitives",
+                         "command":  "npm.cmd run test:primitives",
+                         "exitCode":  0,
+                         "log":  "01-primitives.log",
+                         "bytes":  27068
+                     },
+                     {
+                         "name":  "02-motion",
+                         "command":  "npm.cmd run test:motion",
+                         "exitCode":  0,
+                         "log":  "02-motion.log",
+                         "bytes":  18006
+                     },
+                     {
+                         "name":  "03-thinking-dots",
+                         "command":  "node tests/thinking-dots.cjs",
+                         "exitCode":  0,
+                         "log":  "03-thinking-dots.log",
+                         "bytes":  5787
+                     },
+                     {
+                         "name":  "04-thinking-availability",
+                         "command":  "node tests/thinking-availability.cjs",
+                         "exitCode":  0,
+                         "log":  "04-thinking-availability.log",
+                         "bytes":  1652
+                     },
+                     {
+                         "name":  "05-about-info",
+                         "command":  "node tests/about-info.cjs",
+                         "exitCode":  0,
+                         "log":  "05-about-info.log",
+                         "bytes":  3432
+                     },
+                     {
+                         "name":  "06-shortcut-settings",
+                         "command":  "node tests/shortcut-settings.cjs",
+                         "exitCode":  0,
+                         "log":  "06-shortcut-settings.log",
+                         "bytes":  2262
+                     },
+                     {
+                         "name":  "07-model-fallback",
+                         "command":  "node tests/model-fallback.cjs",
+                         "exitCode":  0,
+                         "log":  "07-model-fallback.log",
+                         "bytes":  4202
+                     },
+                     {
+                         "name":  "08-project-config",
+                         "command":  "node tests/project-config.cjs",
+                         "exitCode":  0,
+                         "log":  "08-project-config.log",
+                         "bytes":  8271
+                     },
+                     {
+                         "name":  "09a-editor-settings",
+                         "command":  "node tests/editor-settings.cjs",
+                         "exitCode":  0,
+                         "log":  "09a-editor-settings.log",
+                         "bytes":  1750
+                     },
+                     {
+                         "name":  "09b-editor-settings-ui",
+                         "command":  "node tests/editor-settings-ui.cjs",
+                         "exitCode":  0,
+                         "log":  "09b-editor-settings-ui.log",
+                         "bytes":  628
+                     },
+                     {
+                         "name":  "10-app-update-ui",
+                         "command":  "node tests/app-update-ui.cjs",
+                         "exitCode":  0,
+                         "log":  "10-app-update-ui.log",
+                         "bytes":  2919
+                     },
+                     {
+                         "name":  "11-app-update-desktop-regressions",
+                         "command":  "node tests/app-update-desktop-regressions.cjs",
+                         "exitCode":  0,
+                         "log":  "11-app-update-desktop-regressions.log",
+                         "bytes":  695
+                     },
+                     {
+                         "name":  "12-settings-ui-renderer-visual",
+                         "command":  "node tests/settings-ui-renderer-visual.cjs --require-custom-picker",
+                         "exitCode":  0,
+                         "log":  "12-settings-ui-renderer-visual.log",
+                         "bytes":  45759
+                     },
+                     {
+                         "name":  "13-settings-picker-cleanup",
+                         "command":  "node tests/settings-picker-cleanup.cjs",
+                         "exitCode":  0,
+                         "log":  "13-settings-picker-cleanup.log",
+                         "bytes":  1113
+                     },
+                     {
+                         "name":  "14-test-plan-validate",
+                         "command":  "node scripts/run-test-group.mjs --validate",
+                         "exitCode":  0,
+                         "log":  "14-test-plan-validate.log",
+                         "bytes":  132,
+                         "keyCounts":  "429 canonical leaves; groups core, ui, security, native, faults"
+                     }
+                 ],
+    "rendererReport":  "12-settings-renderer-report.json"
+}

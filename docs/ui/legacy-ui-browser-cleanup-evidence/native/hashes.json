@@ -1,0 +1,87 @@
+﻿[
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\dist-app\\Pi GUI-win32-x64\\Pi GUI.exe",
+        "bytes":  246324736,
+        "sha256":  "AF72F1525F37DC1D09A76834C7645A5684F6AE5937FB95991176B39D5C3ADE6D"
+    },
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\public\\browser-live-preview.js",
+        "bytes":  23689,
+        "sha256":  "E72833A0808B509D1B668636967AB3FB972A05A3CF2EA2CC6BCB14D6C36879B8"
+    },
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-view.cjs",
+        "bytes":  32062,
+        "sha256":  "3566BB94E375B0D5CDF74E4F651547EFAF7CEE56C015325595784765D1F7E0C4"
+    },
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-runtime-tabs.cjs",
+        "bytes":  15982,
+        "sha256":  "7CFE7571164A93B33C75DE57CA7154E5AE257842CB4EF0CFBD96A0F94F43B57D"
+    },
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-runtime-host.cjs",
+        "bytes":  25374,
+        "sha256":  "EC5115EE51DEAD0C9BC9D8879D5E0312BF76ECCDC7E313626955679093BEC853"
+    },
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-live-stream.cjs",
+        "bytes":  8620,
+        "sha256":  "1E15C3DA861A245A462543C117BE3CB0397FB0B683029C8440C4957D9B38ED82"
+    },
+    {
+        "file":  "C:\\Users\\21022\\.codex\\worktrees\\legacy-ui-browser-cleanup\\pi-GUI\\electron\\browser-agent.cjs",
+        "bytes":  36548,
+        "sha256":  "BC59A0BF8BB5F7E561FF1380DD1EBCC1449D702B5DC4ABBB728CBA2B7D5A220A"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-desktop-before.mp4",
+        "bytes":  611315,
+        "sha256":  "FF6DAB76D3744074325A544EF79BBE68141828C985FC7665F4664594D9479EFE"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-desktop-after.mp4",
+        "bytes":  573805,
+        "sha256":  "4677EC3CAEDADB3E7533CB002199CB20AE7F53FD5F44AD65C9F47819A8879369"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-hidden-before-after.png",
+        "bytes":  385398,
+        "sha256":  "5D63F2892B52471CBB95CB914442ACBCED7A0561736EDCC1FECD7979D7F2ECA5"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-terminal-first-marker.png",
+        "bytes":  835081,
+        "sha256":  "F1A95E55F571973D9AAC3BA5DA09DDB34FA2AB1B5BAD17FADFFD90AAC05C5C0C"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-terminal-after-switches.png",
+        "bytes":  846920,
+        "sha256":  "5E3470AC8AA5B784C8281A4380C9A0E6500D44816514A91F53936DDF5E0B05CD"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-browser-final.png",
+        "bytes":  796428,
+        "sha256":  "690F3861F21012F1D96C6C9D51A8F250CA73125C0B37A600F778618536A3FAB3"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\before-report.json",
+        "bytes":  110895,
+        "sha256":  "68B5372FF662CFD9BCCE05E1548327995A85696AC2E3BA6B910FCFADA978AC8C"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\report.json",
+        "bytes":  95265,
+        "sha256":  "F04213F9CC19B0978A9C1C14BFFCDD9CEDAFD6AE6B988BCE02F2CC7279835230"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-driver.cjs",
+        "bytes":  79839,
+        "sha256":  "121DA9AA5ACA562674FFFFDDA8EF02F3549F9B9CD66E1B04EBB3E05AD80768B0"
+    },
+    {
+        "file":  "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-legacy-ui-browser-20261206\\formal-after-final\\native-evidence-summary.json",
+        "bytes":  49963,
+        "sha256":  "AB21666C4431AC17E37695708E37860E7444EF521A57E0DB53EAB0BA6D31A65F"
+    }
+]

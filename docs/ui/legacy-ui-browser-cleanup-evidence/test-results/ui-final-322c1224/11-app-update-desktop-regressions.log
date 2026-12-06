@@ -1,0 +1,14 @@
+✔ registry path is read through explicit UTF-8 output, including Chinese and spaces (6.0791ms)
+✔ cache initialization failure keeps authenticated IPC available and can retry (430.7111ms)
+✔ prepare timeout releases a late maintenance acquisition before allowing retry (30.1418ms)
+✔ Windows helper reads BOM-less UTF-8 request paths losslessly (505.4591ms)
+✔ cancelled install preparation releases helper lock while parent stays usable (1392.6387ms)
+✔ cancel IO failure releases backend and waits for real helper lock even if broker exits early (238.695ms)
+ℹ tests 6
+ℹ suites 0
+ℹ pass 6
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 4068.5801
