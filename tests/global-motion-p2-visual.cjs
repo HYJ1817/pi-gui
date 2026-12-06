@@ -28,6 +28,7 @@ const executable = valueOf('--exe');
 const outputArg = valueOf('--out');
 const baseline = has('--baseline');
 const coreOnly = has('--core');
+const repairsOnly = has('--repairs');
 const fail = code => Object.assign(new Error(code), { code });
 const rounded = value => Number.isFinite(value) ? Math.round(value * 10) / 10 : null;
 const hash = bytes => crypto.createHash('sha256').update(bytes).digest('hex');
@@ -35,7 +36,7 @@ const exited = child => child.exitCode !== null || child.signalCode !== null;
 
 function validateArguments() {
   if (has('--help')) {
-    console.log('node tests/global-motion-p2-visual.cjs --engine chromium|electron --exe ABS --out TEMP [--baseline] [--core]');
+    console.log('node tests/global-motion-p2-visual.cjs --engine chromium|electron --exe ABS --out TEMP [--baseline] [--core] [--repairs]');
     process.exit(0);
   }
   if (!['chromium', 'electron'].includes(engine)) throw fail('engine_required');
@@ -380,7 +381,7 @@ async function run() {
   const runWorld = fs.mkdtempSync(path.join(out, 'fixture-world-'));
   const report = {
     schema: 1, engine, baseline, baselineSourceCommit: BASELINE_REV,
-    scope: coreOnly ? 'C4/C5/C7/P1; native C6 recorded separately' : 'C4/C5/C6/C7/P1',
+    scope: repairsOnly ? 'P2 final repairs R1/R2/R3 only' : coreOnly ? 'C4/C5/C7/P1; native C6 recorded separately' : 'C4/C5/C6/C7/P1',
     startedAt: new Date().toISOString(), checks: [], records: [], screenshots: [], motionTraces: [],
     recording: { state: 'not-started', frameCount: 0 }, performance: null, cleanup: { confirmed: false },
     sourceIdentity: { head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
@@ -579,6 +580,12 @@ async function run() {
       return searchRequests >= target;
     };
 
+    if (repairsOnly) {
+      currentStep = 'p2-final-repairs';
+      await require('./fixtures/global-motion-p2-repairs.cjs')({
+        read, send, click, key, waitFor, screenshot, check, report, runWorld, fixtureProject,
+      });
+    } else {
     currentStep = 'stable-project-rows';
     const projectListReady = await waitFor(`document.querySelectorAll('#projects > .project[data-project-path]').length>=2`);
     if (projectListReady) {
@@ -929,6 +936,7 @@ async function run() {
       report.records.push({ name: 'native-surface-lifecycle', state: coreOnly ? 'separate-native-acceptance-driver' : 'not-applicable-to-standalone-chromium' });
     }
 
+    }
     currentStep = 'protected-handles-and-cleanup';
     await send('Page.stopScreencast').catch(() => {});
     report.recording.frameCount = frames.length;
@@ -939,7 +947,10 @@ async function run() {
     fs.writeFileSync(path.join(out, 'timestamps.json'), JSON.stringify(report.recording.timestamps));
     await screenshot('p2-after');
     report.performance = await read(`(()=>{const state=window.__p2MotionEvidence||{raf:[],longTasks:[],protected:new Map()};cancelAnimationFrame(state.rafFrame);const gaps=state.raf.slice(1).map((row,index)=>({ms:row.at-state.raf[index].at,active:row.active>0||state.raf[index].active>0})).filter(gap=>gap.active).map(gap=>gap.ms);const current=new Set(document.getAnimations());let retained=0;for(const animation of state.protected.keys())if(current.has(animation))retained++;return {rafSamples:state.raf.length,activeSamples:state.raf.filter(row=>row.active>0).length,gapsOver25:gaps.filter(gap=>gap>25).length,maxActiveGapMs:Math.round(Math.max(0,...gaps)*10)/10,longTasks:state.longTasks.length,longTaskMaxMs:Math.round(Math.max(0,...state.longTasks)*10)/10,protectedHandlesBefore:state.protected.size,protectedHandlesRetained:retained,ghostCount:document.querySelectorAll('.pi-layout-motion-exit,.modal-motion-exit').length,temporaryMotionCount:document.querySelectorAll('[data-disclosure-moving],[data-disclosure-painting],.selection-motion-indicator').length}})()`);
-    check('P2 cleanup leaves no transient nodes after P1 Thinking was preserved during normal motion',
+    if (repairsOnly) check('R1/R2/R3 cleanup leaves no exit snapshots or temporary motion nodes',
+      report.performance.ghostCount === 0 && report.performance.temporaryMotionCount === 0,
+      { ghostCount: report.performance.ghostCount, temporaryMotionCount: report.performance.temporaryMotionCount });
+    else check('P2 cleanup leaves no transient nodes after P1 Thinking was preserved during normal motion',
       report.protectedThinking.afterNormalMotion.afterC7AndAttachment?.activeHandles === 4
       && report.performance.ghostCount === 0 && report.performance.temporaryMotionCount === 0,
       { protectedHandlesBefore: report.performance.protectedHandlesBefore, protectedHandlesRetained: report.performance.protectedHandlesRetained,
