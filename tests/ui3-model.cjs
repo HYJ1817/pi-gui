@@ -552,6 +552,106 @@ async function main() {
     openModels(currentModel, MODELS, { levels: ['off', 'off', null, 42, '', 'high'], currentLevel: 'off' });
     assert.deepEqual([...pop().querySelectorAll('.ui3-think-item')].map((n) => n.dataset.level), ['off', 'high']);
   });
+  await check('P1-A 档位滑块（UI Moments Notch Slider）CSS 弹性曲线、动态刻度点与标签抬起契约', () => {
+    const modelCss = fs.readFileSync(path.join(path.resolve(__dirname, '..'), 'public', 'ui3-model.css'), 'utf8');
+    assert.match(modelCss, /--notch-spring:\s*cubic-bezier\(\.3,\s*1\.45,\s*\.5,\s*1\)/);
+    assert.match(modelCss, /\.model-thinking-tick\.ui3-think-item:is\(\.on,\s*\[data-on\]\)[\s\S]*?translate:\s*0\s+-3px/);
+    assert.match(modelCss, /\.model-thinking-slider\[data-drag\]\s*\{[\s\S]*?--thumb-w:/);
+    assert.match(modelCss, /\.model-thinking-slider\[data-drag\]\s+\.model-thinking-thumb[\s\S]*?scale\(\.96\)/);
+    assert.match(modelCss, /\.model-thinking-thumb[\s\S]*?left\s+\.45s\s+var\(--notch-spring\)/);
+    assert.match(modelCss, /\.model-thinking-fill[\s\S]*?width\s+\.45s\s+var\(--notch-spring\)/);
+    assert.match(modelCss, /prefers-reduced-motion:\s*reduce[\s\S]*?\.model-thinking-thumb[\s\S]*?transition:\s*none/);
+    for (const sample of [['off', 'high'], ['off', 'low', 'medium', 'high'], ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']]) {
+      openModels(currentModel, MODELS, { levels: sample, currentLevel: sample[1] });
+      const slider = pop().querySelector('.model-thinking-slider');
+      assert.equal(slider.querySelectorAll('.model-thinking-dot').length, sample.length, `刻度点应匹配 ${sample.length} 档`);
+      assert.ok(slider.querySelector('.model-thinking-fill'), '缺少轨道进度填充层');
+      assert.equal(slider.style.getPropertyValue('--v'), '1');
+      const activeTick = slider.querySelector('.model-thinking-tick[data-on]');
+      assert.equal(activeTick?.dataset.level, sample[1]);
+    }
+  });
+  await check('P1-A 指针连续拖动期间滑块跟随指针且零 RPC，松手吸附并只提交最终档位', () => {
+    pickedThinking = [];
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'off' });
+    const slider = pop().querySelector('.model-thinking-slider');
+    const rail = slider.querySelector('.model-thinking-rail');
+    const range = slider.querySelector('.model-thinking-range');
+    rail.getBoundingClientRect = () => ({ left: 100, top: 0, width: 320, height: 30, right: 420, bottom: 30 });
+    const firePtr = (type, clientX) => {
+      const ev = new w.Event(type, { bubbles: true, cancelable: true });
+      ev.button = 0; ev.pointerId = 1; ev.clientX = clientX;
+      range.dispatchEvent(ev);
+    };
+    firePtr('pointerdown', 140);
+    assert.equal(slider.hasAttribute('data-drag'), true, '拖动开始标记 data-drag');
+    firePtr('pointermove', 260); // 中间连续位置（约 1.5 -> 落入 medium）
+    const midV = Number(slider.style.getPropertyValue('--v'));
+    assert.ok(midV > 1 && midV < 2, '拖动期间 --v 应连续跟随指针: ' + midV);
+    assert.deepEqual(pickedThinking, [], '拖动帧期间绝不能发 RPC');
+    firePtr('pointermove', 380); // 接近 high (index 3)
+    assert.deepEqual(pickedThinking, [], '继续拖动仍不能发 RPC');
+    firePtr('pointerup', 380);
+    assert.equal(slider.hasAttribute('data-drag'), false, '松手后移除 data-drag');
+    assert.equal(slider.style.getPropertyValue('--v'), '3', '松手后吸附至离散档位索引');
+    assert.deepEqual(pickedThinking, ['high'], '松手后仅提交一次最终有效档位');
+  });
+  await check('P1-A preserve 重绘复用滑块节点以播放弹性动画，失败或外部变化准确恢复权威档位', () => {
+    pickedThinking = [];
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'low' });
+    const sliderBefore = pop().querySelector('.model-thinking-slider');
+    const thumbBefore = sliderBefore.querySelector('.model-thinking-thumb');
+    // 外部变化通过 preserve:true 刷新：复用同一 DOM 节点并更新 --v / [data-on]
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'high', preserve: true });
+    assert.equal(pop().querySelector('.model-thinking-slider'), sliderBefore, '同模型同档位 preserve 应复用滑块节点');
+    assert.equal(pop().querySelector('.model-thinking-thumb'), thumbBefore, '同模型同档位 preserve 应复用滑块 thumb 以播动画');
+    assert.equal(sliderBefore.style.getPropertyValue('--v'), '3');
+    assert.equal(sliderBefore.querySelector('.model-thinking-tick[data-on]')?.dataset.level, 'high');
+    // 设置失败回读权威档位 -> 恢复为 low
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'low', preserve: true });
+    assert.equal(sliderBefore.style.getPropertyValue('--v'), '1');
+    assert.equal(sliderBefore.querySelector('.model-thinking-tick[data-on]')?.dataset.level, 'low');
+  });
+  await check('Func I-4: Runtime 同步 pending:true 重绘与 Chromium pointerup->lostpointercapture->blur->change 不倒弹滑块', () => {
+    pickedThinking = [];
+    const syncOpts = {
+      levels: ['off', 'low', 'medium', 'high'],
+      currentLevel: 'low',
+      onSelectThinking: (level) => {
+        pickedThinking.push(level);
+        // 模拟 runtime-models.js mutate -> begin() 同步广播 pending: true 重绘（不带 keepBusy）
+        openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'low', pending: true, preserve: true });
+      },
+    };
+    openModels(currentModel, MODELS, syncOpts);
+    const slider = pop().querySelector('.model-thinking-slider');
+    const rail = slider.querySelector('.model-thinking-rail');
+    const range = slider.querySelector('.model-thinking-range');
+    rail.getBoundingClientRect = () => ({ left: 100, top: 0, width: 320, height: 30, right: 420, bottom: 30 });
+    const firePtr = (type, clientX) => {
+      const ev = new w.Event(type, { bubbles: true, cancelable: true });
+      ev.button = 0; ev.pointerId = 1; ev.clientX = clientX;
+      range.dispatchEvent(ev);
+    };
+    firePtr('pointerdown', 220);
+    firePtr('pointermove', 380); // 拖到 high (index 3)
+    firePtr('pointerup', 380);
+    // 模拟真实 Chromium 紧随 pointerup 派发 lostpointercapture、禁用导致的 blur 与原生 change
+    range.dispatchEvent(new w.Event('lostpointercapture', { bubbles: true }));
+    range.dispatchEvent(new w.Event('blur', { bubbles: false }));
+    range.dispatchEvent(new w.Event('change', { bubbles: true }));
+    assert.deepEqual(pickedThinking, ['high']);
+    assert.equal(pop().querySelector('.model-thinking-current').textContent, '同步中…', 'pending 同步期间应显示同步中而非不可用');
+    assert.equal(slider.style.getPropertyValue('--v'), '3', '同步中滑块保持在松手目标位，不得倒弹回旧档位');
+    // 拖动中被外部禁用后解除 data-drag，恢复就绪后能正常同步权威档位
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'high', pending: false, preserve: true });
+    firePtr('pointerdown', 380);
+    assert.equal(slider.hasAttribute('data-drag'), true);
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'high', pending: true, preserve: true });
+    assert.equal(slider.hasAttribute('data-drag'), false, '外部禁用时清除 data-drag 避免永久锁死同步');
+    openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'medium', pending: false, preserve: true });
+    assert.equal(slider.style.getPropertyValue('--v'), '2', '恢复就绪后滑块正确同步外部档位');
+  });
 
   /* ---------- Thinking ---------- */
   const openThink = (o) => view.renderThinkingPicker({

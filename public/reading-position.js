@@ -91,7 +91,7 @@ export function captureReadingPosition(scroller, content, options = {}) {
 
     for (const child of readingAnchors(content)) {
       if (!child || child.nodeType !== 1) continue;
-      if (child.closest('[hidden]') || child.classList?.contains('working')) continue;
+      if (child.closest('[hidden]') || child.classList?.contains('working') || child.classList?.contains('thinking-float')) continue;
 
       const r = child.getBoundingClientRect ? child.getBoundingClientRect() : null;
       if (!r) continue;

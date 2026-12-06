@@ -139,6 +139,8 @@ function transformOf(decl) {
   try {
   global.window = w; global.document = d; global.localStorage = w.localStorage;
   global.HTMLElement = w.HTMLElement; global.Event = w.Event;
+  global.requestAnimationFrame = cb => setTimeout(cb, 0);
+  global.cancelAnimationFrame = id => clearTimeout(id);
   w.HTMLElement.prototype.scrollIntoView = () => {};
   const fetchStub = async (url, opts = {}) => ({ status: 200, json: async () => {
     const u = String(url);
@@ -265,52 +267,102 @@ function transformOf(decl) {
     globalThis.clearTimeout = realClearTimeout;
   }
 
-  const M = await import(pathToFileURL(path.join(PUB, 'messages.js')).href);
-  const row = () => d.querySelector('#stream .working');
-  M.showWorking();
-  const workRow = row();
-  const chatDots = () => workRow.querySelector('.thinking-dots');
-  ok('聊天流出现 working 行', Boolean(workRow));
-  ok('working 行内是四点组件 + 文案', workRow.querySelectorAll('.thinking-dots > span').length === 4
-    && workRow.querySelector('.working-label')?.textContent === 'Pi 正在处理…');
-  ok('开场是三点轨道、不隐藏、不带工具态', chatDots().dataset.phase === 'triangle' && workRow.hidden === false && !workRow.classList.contains('is-tool-active'));
+  /* ---------- 2B. 浮字思考动画契约（UI Moments rising-words） + 迁移边界 ---------- */
+  console.log('thinking-float CSS 与国际文案契约');
+  const floatCss = fs.readFileSync(path.join(PUB, 'thinking-float.css'), 'utf8');
+  ok('index.html 加载 thinking-float.css', html.includes('href="/thinking-float.css"'));
+  ok('浮字周期 1.8s、曲线 cubic-bezier(.3, .7, .3, 1)、错峰 .07',
+    /--tf-period:\s*1\.8s/.test(floatCss)
+    && /cubic-bezier\(\.3,\s*\.7,\s*\.3,\s*1\)/.test(floatCss)
+    && /\*\s*\.07/.test(floatCss));
+  ok('浮字关键帧还原 UI Moments rising-words 升起(-22%)/回落(4%)/透明度(.4->1->.85)',
+    /0%,\s*50%,\s*100%\s*\{[^}]*translateY\(0\)[^}]*opacity:\s*\.4/s.test(floatCss)
+    && /20%\s*\{[^}]*translateY\(-22%\)[^}]*opacity:\s*1/s.test(floatCss)
+    && /32%\s*\{[^}]*translateY\(4%\)[^}]*opacity:\s*\.85/s.test(floatCss));
+  ok('浮字无背景框/边框/发光且固定占位高度、支持 reduced-motion',
+    /background:\s*transparent/.test(floatCss) && /border:\s*0/.test(floatCss) && /box-shadow:\s*none/.test(floatCss)
+    && /height:\s*24px/.test(floatCss)
+    && /prefers-reduced-motion:\s*reduce[\s\S]*?\.thinking-float\[data-active="true"\]\s*\.thinking-float-ch[\s\S]*?animation:\s*none/.test(floatCss));
+  const { createThinkingFloat, thinkingFloatLabel } = await import(pathToFileURL(path.join(PUB, 'thinking-float.js')).href);
+  d.documentElement.lang = 'zh-CN';
+  ok('中文界面使用「思考中」逐字浮字', thinkingFloatLabel(d) === '思考中');
+  const sampleFloat = createThinkingFloat(d);
+  sampleFloat.setActive(true);
+  ok('浮字 DOM 拆分为逐字节点并保留完整无障碍整句',
+    sampleFloat.element.querySelector('.thinking-float-sr').textContent === '思考中'
+    && [...sampleFloat.element.querySelectorAll('.thinking-float-ch')].map(n => n.textContent).join('') === '思考中'
+    && sampleFloat.element.dataset.active === 'true');
+  d.documentElement.lang = 'en';
+  sampleFloat.updateLabel();
+  ok('英文界面遵循国际化使用 Thinking',
+    thinkingFloatLabel(d) === 'Thinking'
+    && sampleFloat.element.querySelector('.thinking-float-sr').textContent === 'Thinking'
+    && sampleFloat.element.querySelectorAll('.thinking-float-ch').length === 8);
+  d.documentElement.lang = 'zh-CN';
+  sampleFloat.dispose();
 
+  const M = await import(pathToFileURL(path.join(PUB, 'messages.js')).href);
+  const { createScrollButton } = await import(pathToFileURL(path.join(PUB, 'scroll-button.js')).href);
+  const { S } = await import(pathToFileURL(path.join(PUB, 'state.js')).href);
+  const row = () => d.querySelector('#stream .working');
+  const classicScrollHost = d.createElement('div'); d.body.appendChild(classicScrollHost);
+  const classicScrollBtn = createScrollButton({
+    host: classicScrollHost, scroller: d.getElementById('stream'),
+    running: () => S.thinkingActive === true, label: '回到最新消息',
+  });
+  const syncClassicBtn = () => classicScrollBtn.setRunning(S.thinkingActive === true);
+  d.addEventListener('pi-gui:classic-activity', syncClassicBtn);
+
+  M.setStreaming(true);
+  const workRow = row();
+  ok('Classic 正文区域不再挂载旧 thinking-dots，初始未思考时不显示浮字',
+    Boolean(workRow) && !workRow.querySelector('.thinking-dots') && workRow.hidden === true && classicScrollBtn.element.dataset.running === 'false');
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  ok('Classic 真实 thinking_start 触发正文浮字动画与底部按钮内原有四点动画',
+    workRow.hidden === false
+    && workRow.querySelector('.thinking-float')?.dataset.active === 'true'
+    && !d.querySelector('#stream .thinking-dots')
+    && classicScrollBtn.element.dataset.running === 'true'
+    && classicScrollBtn.element.querySelector('.thinking-dots')?.dataset.phase === 'triangle');
   const TM = await import(pathToFileURL(path.join(PUB, 'tool-model.js')).href);
   TM.registerEntry({ id: 'fixture-running', status: 'running' });
   M.syncToolWorking();
-  ok('工具运行中：保留动画、只收文案，形态不被工具起停打断',
-    workRow.hidden === false && workRow.classList.contains('is-tool-active') && chatDots().dataset.phase === 'triangle');
+  ok('Classic 工具执行期间停掉思考浮字与底部思考动画（恢复向下箭头）',
+    workRow.hidden === true && classicScrollBtn.element.dataset.running === 'false');
   TM.clearLiveEntries();
   M.syncToolWorking();
-  ok('工具结束：去掉 is-tool-active，形态仍按自己的节奏',
-    !workRow.classList.contains('is-tool-active') && chatDots().dataset.phase === 'triangle');
-
-  /* 把当前形态切成方阵，再起停工具：工具不能把它改回去。 */
-  setThinkingDotsPhase(chatDots(), 'square', { immediate: true });
-  TM.registerEntry({ id: 'fixture-no-override', status: 'running' });
-  M.syncToolWorking();
-  TM.clearLiveEntries();
-  M.syncToolWorking();
-  ok('工具起停不会覆盖自动交替的当前形态', chatDots().dataset.phase === 'square');
-
-  TM.registerEntry({ id: 'fixture-born', status: 'running' });
-  M.showWorking();
-  ok('工具已运行时新指示器同样从开场三点出生', row().querySelector('.thinking-dots').dataset.phase === 'triangle');
-  TM.clearLiveEntries();
-  M.syncToolWorking();
-  ok('新指示器同样不因工具结束而改形态', row().querySelector('.thinking-dots').dataset.phase === 'triangle');
-
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: '推演中' } });
+  ok('Classic 再次收到 thinking_delta 重新激活浮字与底部按钮动画',
+    workRow.hidden === false && classicScrollBtn.element.dataset.running === 'true');
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: '正文回答' } });
+  ok('Classic 转为正文回复生成时立即停止思考浮字与底部动画',
+    workRow.hidden === true && classicScrollBtn.element.dataset.running === 'false');
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_delta', contentIndex: 2, delta: '第二段思考' } });
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_end', contentIndex: 2, content: '第二段思考' } });
+  ok('Classic thinking_end 立即停止思考动画',
+    workRow.hidden === true && classicScrollBtn.element.dataset.running === 'false');
   M.setStreaming(false);
-  ok('setStreaming(false) 收起指示器', row() === null);
+  ok('Classic setStreaming(false) 收起指示器并复位底部按钮', row() === null && classicScrollBtn.element.dataset.running === 'false');
   M.setStreaming(true);
-  ok('setStreaming(true) 重新出现指示器（开场三点）', row() !== null
-    && row().querySelector('.thinking-dots').dataset.phase === 'triangle');
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  const RPC = await import(pathToFileURL(path.join(PUB, 'rpc.js')).href);
+  RPC.onStopState({ state: 'stopping', pending: true });
+  ok('Func I-5: Classic onStopState(stopping) 立即停止思考浮字与底部动画',
+    S.thinkingActive === false && row().hidden === true && classicScrollBtn.element.dataset.running === 'false');
+  S.stopping = false;
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
+  const TOOLS = await import(pathToFileURL(path.join(PUB, 'tools.js')).href);
+  TOOLS.onToolStart({ toolCallId: 'plan-1', toolName: 'gui_plan', args: { tasks: [{ id: 't1', title: 'step', status: 'in_progress' }] } });
+  ok('Func I-5: Classic 计划工具启动立即停止思考浮字与底部动画',
+    S.thinkingActive === false && row().hidden === true && classicScrollBtn.element.dataset.running === 'false');
+  M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
   M.interruptActive();
-  ok('interruptActive（取消/中断）收起指示器', row() === null);
-  M.hideWorking();
+  ok('Classic interruptActive（取消/中断）收起指示器并恢复箭头', row() === null && classicScrollBtn.element.dataset.running === 'false');
+  d.removeEventListener('pi-gui:classic-activity', syncClassicBtn);
+  classicScrollBtn.dispose(); classicScrollHost.remove();
 
-  /* ---------- 3. 并行会话：状态行按各自 activity 显隐，形态自动交替 ---------- */
-  console.log('并行会话状态行');
+  /* ---------- 3. Runtime 并行会话：正文浮字与底部按钮原有动画严格绑定真实思考态 ---------- */
+  console.log('并行会话思考态（浮字 + 回到底部按钮迁移）');
   const { runtimeStore, seedRuntimeSnapshot, observeRuntimeFrame } = await import(pathToFileURL(path.join(PUB, 'runtime-state.js')).href);
   const { createRuntimeConversation } = await import(pathToFileURL(path.join(PUB, 'runtime-conversation.js')).href);
   const owner = id => ({ backendInstance: 'backend', projectId: 'project', repoId: 'repo', workspaceId: 'ws-' + id,
@@ -326,61 +378,104 @@ function transformOf(decl) {
       workspace: { branch: 'branch-D', projectId: 'project', workspaceId: 'ws-D', workspaceEpoch: 'epoch' } }),
     item('F', { activity: 'running' }),
     item('G', { activity: 'running' }),
+    item('S', { lifecycle: 'starting', activity: 'idle' }),
   ] });
   const host = d.createElement('div'); host.id = 'dots-runtime-host'; d.body.appendChild(host);
   view = createRuntimeConversation({ host });
   const stateLine = () => host.querySelector('.rtc-state');
-  const stateDots = () => stateLine().querySelector('.thinking-dots');
+  const floatNode = () => host.querySelector('.rtc-output .thinking-float');
+  const scrollBtn = () => host.querySelector('.rtc-composer .scroll-bottom');
+  const scrollDots = () => scrollBtn()?.querySelector('.thinking-dots');
   const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const show = id => view.show(id);
 
   show('A');
-  ok('运行中显示动画，不重复普通状态文案，开场为三点', stateDots().hidden === false
-    && stateDots().dataset.phase === 'triangle' && stateLine().textContent === '' && !stateLine().hidden);
+  ok('Runtime 正文与状态行彻底不再挂载旧 thinking-dots，未收到思考事件时不误显浮字',
+    !host.querySelector('.rtc-state .thinking-dots') && !host.querySelector('.rtc-output .thinking-dots')
+    && !floatNode() && scrollBtn().dataset.running === 'false');
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 1,
-    event: { type: 'tool_execution_start', toolCallId: 't1', toolName: 'read' } });
-  ok('工具调用期间动画保持，形态不被工具打断', stateDots().hidden === false
-    && stateDots().dataset.phase === 'triangle' && host.querySelectorAll('.ui2-runtime-tool').length === 1);
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  const stableFloat = floatNode();
+  ok('Runtime 真实 thinking_start：正文显示浮字「思考中」，底部圆形按钮内展示原有思考动画',
+    Boolean(stableFloat) && stableFloat.dataset.active === 'true' && stableFloat.textContent.includes('思考中')
+    && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle'
+    && scrollDots().children.length === 4);
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 2,
-    event: { type: 'tool_execution_end', toolCallId: 't1', isError: false } });
-  ok('工具结束：形态同样不改', stateDots().dataset.phase === 'triangle');
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '分析架构边界' } } });
+  ok('思考流式增量保留同一浮字节点不重建动画，且折叠思考正文保留原样',
+    floatNode() === stableFloat && host.querySelector('.ui2-runtime-thinking-body')?.textContent === '分析架构边界');
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 3,
-    event: { type: 'tool_execution_start', toolCallId: 't2', toolName: 'bash' } });
-  ok('又起一个工具：动画与形态都保持', stateDots().dataset.phase === 'triangle');
-
-  /* 手动把 A 的当前形态设成方阵（模拟自动交替走到方阵那一段），再切走；
-   * 共享节点在切换时必须从 G 自己的开场形态重新开始。 */
-  setThinkingDotsPhase(stateDots(), 'square', { immediate: true });
+    event: { type: 'tool_execution_start', toolCallId: 't1', toolName: 'read' } });
+  ok('工具执行期间不显示思考中浮字，底部按钮恢复下箭头',
+    !floatNode() && scrollBtn().dataset.running === 'false' && host.querySelectorAll('.ui2-runtime-tool').length === 1);
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 4,
+    event: { type: 'tool_execution_end', toolCallId: 't1', isError: false } });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 5,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '正式回答内容' } } });
+  ok('回复生成阶段不显示思考中浮字，底部按钮保持下箭头',
+    !floatNode() && scrollBtn().dataset.running === 'false');
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 6,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '复核细节' } } });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('G'), eventSequence: 1,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  setThinkingDotsPhase(scrollDots(), 'square', { immediate: true });
   show('G');
-  ok('切到另一条运行中的会话 G：从 G 自己的开场三点重新开始，不继承 A 的方阵',
-    stateDots().hidden === false && stateDots().dataset.phase === 'triangle');
+  ok('切到另一条思考中的会话 G：底部按钮从 G 自己的开场三点重新开始，不继承 A 的方阵',
+    Boolean(floatNode()) && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle');
   show('A');
-  ok('切回 A：同样从开场形态重新开始', stateDots().hidden === false && stateDots().dataset.phase === 'triangle');
+  ok('切回思考中的 A：正文浮字与底部按钮动画均恢复',
+    Boolean(floatNode()) && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle');
 
   show('B');
-  ok('切到空闲会话：隐藏动画和重复状态文案', stateDots().hidden === true && stateLine().textContent === '' && stateLine().hidden);
-  show('A');
-  ok('切回运行中的 A：动画恢复，A 的状态未被 B 覆盖', stateDots().hidden === false && stateLine().textContent === '' && !stateLine().hidden);
+  ok('切到空闲会话 B：隐藏浮字并恢复下箭头', !floatNode() && scrollBtn().dataset.running === 'false' && stateLine().hidden);
+  show('S');
+  ok('连接启动/恢复阶段（starting）不误显示为思考中',
+    !floatNode() && scrollBtn().dataset.running === 'false' && stateLine().textContent.includes('启动会话'));
   show('C');
-  ok('报错会话不显示动画', stateDots().hidden === true && stateLine().textContent.includes('运行异常'));
+  ok('报错会话不显示思考动画', !floatNode() && scrollBtn().dataset.running === 'false' && stateLine().textContent.includes('运行异常'));
 
   show('F');
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('F'), eventSequence: 1,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('F'), eventSequence: 2,
     event: { type: 'extension_ui_request', id: 'ap1', method: 'confirm', title: '继续？' } });
-  ok('待审批时停下（Agent 在等人，不在执行）', stateDots().hidden === true);
+  ok('待审批时立即停止思考浮字与底部动画（Agent 在等人）', !floatNode() && scrollBtn().dataset.running === 'false');
 
-  show('D');
-  ok('已关闭会话读取历史时不显示动画', stateDots().hidden === true && stateLine().textContent.includes('读取会话记录'));
-  await tick();
-  ok('dormant 会话默认呈现历史而不恢复旧手动按钮', ![...host.querySelectorAll('button')].some(b => b.textContent === '打开历史') && host.querySelector('.rtc-output').textContent.includes('历史问题'));
-  ok('历史视图不显示执行动画', stateDots().hidden === true && host.querySelector('.rtc-output').getAttribute('aria-description').includes('未被启动'));
+  show('D'); await tick();
+  ok('历史会话呈现历史内容且不误显示思考动画',
+    !floatNode() && scrollBtn().dataset.running === 'false' && host.querySelector('.rtc-output').textContent.includes('历史问题'));
 
   show('A');
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 7,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  ok('Sec I-4 前置: A 重新进入真实思考态', Boolean(floatNode()) && scrollBtn().dataset.running === 'true');
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 8,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '' } } });
+  ok('Sec I-4: Runtime 空 text_delta 立即清零思考态',
+    !floatNode() && scrollBtn().dataset.running === 'false');
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 9,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 10,
+    event: { type: 'compaction_start', reason: 'threshold' } });
+  ok('Sec I-4: Runtime compaction_start 立即停止思考动画', !floatNode() && scrollBtn().dataset.running === 'false');
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 11,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 12,
+    event: { type: 'auto_retry_start', attempt: 1, maxAttempts: 3 } });
+  ok('Sec I-4: Runtime auto_retry_start 立即停止思考动画', !floatNode() && scrollBtn().dataset.running === 'false');
+  // 序列缺口（ring-buffer 丢失事件）同样必须清零思考态
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('G'), eventSequence: 2,
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('G'), eventSequence: 7,
+    event: { type: 'tool_execution_end', toolCallId: 'missed', isError: false } });
+  ok('Sec I-4: Runtime 序列缺口立即清零思考态', runtimeStore.get('G').thinkingActive === false);
   const completed = JSON.parse(JSON.stringify(runtimeStore.get('A').item));
   completed.activity = 'idle'; completed.revision = 2;
   seedRuntimeSnapshot({ backendInstance: 'backend', items: [completed] });
-  ok('会话完成（running -> idle）：动画停下', stateDots().hidden === true && stateLine().textContent === '' && stateLine().hidden);
-  ok('状态行里的点组是稳定子节点（流式重画不会重建动画）', stateLine().querySelector('.thinking-dots') === stateDots());
+  ok('会话完成（running -> idle）：浮字与底部按钮动画及时停止并恢复箭头',
+    !floatNode() && scrollBtn().dataset.running === 'false' && stateLine().hidden);
+  ok('整个对话区只保留底部跳转按钮一处 thinking-dots，正文区域绝不重复显示两套思考动画',
+    host.querySelectorAll('.thinking-dots').length === 1 && scrollBtn().contains(host.querySelector('.thinking-dots')));
 
   console.log(`Thinking dots: ${checks}/${checks}`);
   } finally {

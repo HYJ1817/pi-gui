@@ -15,6 +15,7 @@
 .runtime-conversation .rtc-controls{gap:4px;padding-top:2px}
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
 .runtime-conversation>.rtc-state{flex-shrink:0;padding-inline:var(--ui-space-5);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
+.runtime-conversation>.rtc-retry-resume{align-self:flex-start;margin-inline:var(--ui-space-5)}
 /* Keep the textarea's resizable height and notices in normal flow. With no
  * approval in between, extend only the scroller's painted edge into the first
  * 64px of the composer. Equal end padding and negative margin preserve the

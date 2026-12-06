@@ -113,6 +113,27 @@ test('resource focus does not lose an intent queued as the previous drain finish
   assert.deepEqual(calls, ['a', 'b']);
 });
 
+test('repeated clicks on the same unregistered historical session coalesce to one open request', async () => {
+  const { createSessionSelection } = await load();
+  const pending = deferred(), requests = [], visible = [];
+  const records = new Map();
+  const controller = createSessionSelection({
+    lookup: id => records.get(id),
+    register: args => { requests.push(args); return pending.promise; },
+    present: target => visible.push(target),
+  });
+  const first = controller.open({ path: 'P' }, { id: 'hist-1' });
+  const second = controller.open({ path: 'P' }, { id: 'hist-1' });
+  const third = controller.open({ path: 'P' }, { id: 'hist-1' });
+  assert.equal(requests.length, 1);
+  assert.deepEqual(requests[0], { project: 'P', session: 'hist-1', readOnly: true });
+  records.set('conv-1', { owner: null });
+  pending.resolve({ ok: true, conversationId: 'conv-1' });
+  assert.deepEqual(await Promise.all([first, second, third]), [false, false, true]);
+  assert.deepEqual(visible, [{ id: 'conv-1', userIndex: null }]);
+  assert.equal(controller.selected, 'conv-1');
+});
+
 test('resource focus retries only on a new request; a stale blur is already complete', async () => {
   const { createSessionFocus } = await load();
   const owner = { conversationId: 'a' };

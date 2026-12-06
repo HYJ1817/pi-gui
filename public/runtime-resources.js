@@ -16,8 +16,8 @@ export function runtimeActionNotice(result) {
 }
 
 export function createResourceLauncher({ read, send, seed = () => {} }) {
-  return async payload => {
-    const result = await send(payload);
+  return async (payload, options) => {
+    const result = await send(payload, options);
     // Readback updates counts and owners, never authorizes or repeats a launch.
     // A failed readback must not hide the actual operation result.
     try {

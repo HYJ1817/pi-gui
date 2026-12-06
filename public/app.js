@@ -79,6 +79,7 @@ import {
   onMessageUpdate,
   onSettled,
   interruptActive,
+  setClassicThinking,
   setStreaming,
   showRetryNotice,
   syncWelcome,
@@ -274,13 +275,16 @@ const sessionSelection = createSessionSelection({
     const project = projectForConversation(item);
     setConversationProject(project);
     setSelectedSession(target.id);
-    runtimeConversation.show(target.id);
+    const locator = runtimeLocator(item);
+    if (locator && Number.isInteger(target.userIndex)) {
+      void runtimeConversation.openHistory(locator, { userIndex: target.userIndex });
+    } else {
+      runtimeConversation.show(target.id);
+    }
     expandConversationProject(project?.path || item.workspace?.cwd);
     if (target.focusComposer || (focusedSession && !focusedSession.isConnected && document.activeElement === document.body)) {
       runtimeViewElement().querySelector('.rtc-composer textarea:enabled')?.focus({ preventScroll: true });
     }
-    const locator = runtimeLocator(item);
-    if (locator && Number.isInteger(target.userIndex)) void runtimeConversation.openHistory(locator, { userIndex: target.userIndex });
     if (changed) {
       runtimeSecondary?.focus(target.id);
       void refreshGitNow();
@@ -380,8 +384,18 @@ setSessionListRefresh(refreshSidebarSessions);
 /* 会话内提问导航：只装配一次（挂 scroll / resize / ResizeObserver）。
  * 标记本身由 messages.js 在渲染消息时注册。 */
 initConversationNav();
-/* Classic 滚动容器是 #stream。按钮只认它 —— 不碰 document / window。 */
-createScrollButton({ host: el.composerBox, scroller: el.stream, running: () => S.streaming === true, label: '回到最新消息' });
+/* Classic 滚动容器是 #stream。按钮只认它 —— 不碰 document / window。
+ * 真实思考态时在圆形按钮内部展示原有四点/三点思考动画，非思考态恢复向下箭头。 */
+const classicScrollButton = createScrollButton({
+  host: el.composerBox,
+  scroller: el.stream,
+  running: () => S.thinkingActive === true,
+  label: '回到最新消息',
+});
+document.addEventListener('pi-gui:classic-activity', () => {
+  classicScrollButton.setRunning(S.thinkingActive === true);
+  classicScrollButton.update();
+});
 
 /* P7：会话标题旁的「关联任务」窄条。这里只把容器交给它 —— 拉数据与显隐
  * 由 session-plans.js 自己决定（没有关联时整块 hidden，不占位）。 */
@@ -705,12 +719,15 @@ function handleEvent(evt) {
     case 'tool_execution_end':
       return onToolEnd(evt);
     case 'extension_ui_request':
+      setClassicThinking(false);
       return onUiRequest(evt);
     case 'compaction_start':
+      setClassicThinking(false);
       return setStatus('正在压缩上下文…');
     case 'compaction_end':
       return setStatus('');
     case 'auto_retry_start': {
+      setClassicThinking(false);
       if (evt._replay) return;
       // pi 会为每次重试单独发一轮 message_start / message_end，上一次那轮的
       // 错误卡片和已经空掉的外壳一起撤掉，否则重试成功后对话区里会留下
@@ -727,6 +744,7 @@ function handleEvent(evt) {
       clearRetryNotice();
       return setStatus('');
     case 'extension_error':
+      setClassicThinking(false);
       return toast(`扩展错误：${evt.error}`, 'error');
     default:
       return;
@@ -879,6 +897,7 @@ export function reconcileBridgeSnapshot(snapshot) {
   observeApprovalEvent(evt);
   switch (evt.state) {
     case 'environment-required':
+      setClassicThinking(false);
       resetDrift();
       S.switching = false;
       S.syncPending = null;
@@ -888,6 +907,7 @@ export function reconcileBridgeSnapshot(snapshot) {
     case 'starting':
       /* P23：bridge 生命周期一变，前端看到的 schema 漂移也不再属于当前运行 ——
        * 与各 feature 的运行观察同一条纪律（旧 run 的结论不许留在表里）。 */
+      setClassicThinking(false);
       resetDrift();
       setBridgeState('starting');
       return syncNotice();
@@ -945,15 +965,18 @@ export function reconcileBridgeSnapshot(snapshot) {
        * 「pi 已退出」、不把这一轮说成失败。只把状态条换成一句维护说明，
        * 让用户知道为什么这会儿发不出消息。维护结束后端会推 ready。
        * `evt.reason` 决定说哪一句 —— 装扩展被说成「正在更新 Pi」是在骗人。 */
+      setClassicThinking(false);
       setBridgeState('maintenance', '', typeof evt.reason === 'string' ? evt.reason : null);
       return syncNotice();
     case 'restarting':
+      setClassicThinking(false);
       setBridgeState('restarting');
       return syncNotice();
     case 'no-project':
       /* 后端明确告知「没有项目所以没启动 pi」。
        * 这不是错误状态 —— 底部连接指示不能说「连接断开」，那会让用户以为网络坏了。
        * 传空 kind 用 .conn 的默认灰点：中性、不刺眼。 */
+      setClassicThinking(false);
       S.cwd = '';
       S.hasProject = false;
       S.switching = false;
@@ -961,6 +984,7 @@ export function reconcileBridgeSnapshot(snapshot) {
       setBridgeState('no-project');
       return hideNotice();
     case 'error': {
+      setClassicThinking(false);
       setBridgeState('error');
       if (S.switching) {
         S.switching = false;

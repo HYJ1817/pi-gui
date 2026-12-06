@@ -577,8 +577,10 @@ export function renderModelPicker({
   if (!wasOpen || providerMotion) cancelPaneMotion();
 
   /* 外部刷新（回读成功、失败纠正、模型切换）到达时释放短锁。
-   * 自己点完档位的那次重绘用 keepBusy 留住锁，避免回读前重复提交。 */
-  if (thinkingBusy && !keepBusy) clearThinkingBusy(false);
+   * 自己点完档位的那次重绘（keepBusy）以及 Runtime 同步发出的 pending:true 重绘
+   * 均保留短锁与拖动落位预览，直到最终回读结束（pending === false）。 */
+  const keepDragHold = keepBusy || (thinkingBusy && pending);
+  if (thinkingBusy && !keepDragHold) clearThinkingBusy(false);
 
   activeMenuOptions = {
     models, current, pending, levels, currentLevel, readStatus,
@@ -821,193 +823,364 @@ export function renderModelPicker({
   }
   if (!body.parentElement) pop.appendChild(body);
 
-  /* ---------- 底部：推理档位滑杆 ---------- */
+  /* ---------- 底部：思考等级档位滑块（UI Moments Notch Slider） ---------- */
   const availability = thinkingAvailability({ model: current, levels, pending, readStatus });
   const canSelectThinking = availability.state === 'ready' && !pending && !thinkingBusy;
   const thinkSection = pop.querySelector(':scope > .model-thinking') || document.createElement('div');
-  thinkSection.replaceChildren();
   thinkSection.className = 'model-thinking';
 
-  const thinkHead = document.createElement('div');
-  thinkHead.className = 'model-thinking-head';
-  const thinkLabel = document.createElement('span');
-  thinkLabel.className = 'model-thinking-label';
-  thinkLabel.textContent = '推理';
-  const thinkCurrent = document.createElement('span');
-  thinkCurrent.className = 'model-thinking-current';
-  thinkCurrent.textContent = thinkingBusy
+  const sliderLevels = availability.levels;
+  const levelsKey = sliderLevels.join('\u0000');
+  const existingSlider = wasOpen ? thinkSection.querySelector(':scope > .model-thinking-slider') : null;
+  const canReuseSlider = Boolean(
+    preserve && wasOpen && existingSlider && typeof existingSlider._sync === 'function'
+    && sliderLevels.length > 0
+    && existingSlider.dataset.modelKey === currentKey
+    && existingSlider.dataset.levelsKey === levelsKey,
+  );
+
+  let thinkHead = canReuseSlider ? thinkSection.querySelector(':scope > .model-thinking-head') : null;
+  let thinkCurrent = thinkHead?.querySelector('.model-thinking-current') || null;
+  if (!thinkHead || !thinkCurrent) {
+    thinkSection.replaceChildren();
+    thinkHead = document.createElement('div');
+    thinkHead.className = 'model-thinking-head';
+    const thinkLabel = document.createElement('span');
+    thinkLabel.className = 'model-thinking-label';
+    thinkLabel.textContent = '推理';
+    thinkCurrent = document.createElement('span');
+    thinkCurrent.className = 'model-thinking-current';
+    thinkHead.append(thinkLabel, thinkCurrent);
+    thinkSection.appendChild(thinkHead);
+  }
+  thinkCurrent.textContent = (thinkingBusy || availability.state === 'pending')
     ? '同步中…'
     : availability.state === 'ready'
       ? (currentLevel || '—')
       : '不可用';
-  thinkHead.append(thinkLabel, thinkCurrent);
-  thinkSection.appendChild(thinkHead);
 
+  let stateBanner = thinkSection.querySelector(':scope > .ui3-think-state');
   if (availability.state !== 'ready') {
-    const state = document.createElement('div');
-    state.className = 'ui3-think-state';
-    state.dataset.state = availability.state;
-    state.textContent = availability.detail;
-    thinkSection.appendChild(state);
+    if (!stateBanner) {
+      stateBanner = document.createElement('div');
+      stateBanner.className = 'ui3-think-state';
+      thinkHead.after(stateBanner);
+    }
+    stateBanner.dataset.state = availability.state;
+    stateBanner.textContent = availability.detail;
+  } else if (stateBanner) {
+    stateBanner.remove();
   }
 
   let rangeEl = null;
-  const sliderLevels = availability.levels;
-  if (sliderLevels.length) {
-    const selectedIndex = Math.max(0, sliderLevels.indexOf(currentLevel));
-    const slider = document.createElement('div');
-    slider.className = 'model-thinking-slider';
-    slider.style.setProperty('--stop-count', String(sliderLevels.length));
-    slider.style.setProperty('--thinking-progress', `${(selectedIndex / sliderLevels.length) * 100}%`);
+  if (canReuseSlider) {
+    existingSlider._sync({ currentLevel, canSelectThinking, thinkingBusy, renderOptions, thinkCurrent, isDragHold: keepDragHold });
+    rangeEl = existingSlider.querySelector('.model-thinking-range');
+  } else {
+    existingSlider?.remove();
+    if (sliderLevels.length) {
+      const selectedIndex = Math.max(0, sliderLevels.indexOf(currentLevel));
+      const slider = document.createElement('div');
+      slider.className = 'model-thinking-slider';
+      slider.dataset.modelKey = currentKey;
+      slider.dataset.levelsKey = levelsKey;
+      slider.dataset.disabled = String(!canSelectThinking);
+      slider.style.setProperty('--stop-count', String(sliderLevels.length));
+      slider.style.setProperty('--v', String(selectedIndex));
+      slider.style.setProperty('--thinking-progress', `${(selectedIndex / sliderLevels.length) * 100}%`);
 
-    const railEl = document.createElement('div');
-    railEl.className = 'model-thinking-rail';
-    const thumb = document.createElement('span');
-    thumb.className = 'model-thinking-thumb';
-    thumb.setAttribute('aria-hidden', 'true');
-    const ticks = document.createElement('div');
-    ticks.className = 'model-thinking-ticks';
-    ticks.setAttribute('role', 'radiogroup');
-    ticks.setAttribute('aria-label', '思考等级');
-    const tickNodes = new Map();
+      const ticks = document.createElement('div');
+      ticks.className = 'model-thinking-ticks';
+      ticks.setAttribute('role', 'radiogroup');
+      ticks.setAttribute('aria-label', '思考等级');
+      const tickNodes = new Map();
 
-    const range = document.createElement('input');
-    range.type = 'range';
-    range.className = 'model-thinking-range';
-    range.min = '0';
-    range.max = String(Math.max(0, sliderLevels.length - 1));
-    range.step = '1';
-    range.value = String(selectedIndex);
-    range.disabled = !canSelectThinking;
-    range.setAttribute('aria-label', '思考等级');
-    range.setAttribute('aria-valuetext', currentLevel || sliderLevels[selectedIndex] || '');
-    markFocusable(range, 'slider');
-    rangeEl = range;
-
-    const menuLive = () => menuCurrent() && pop.classList.contains('model-menu')
-      && range.isConnected && pop.contains(range);
-
-    /* 拖动中的预览只改视觉：同一份 Range 节点、同一份 tick 节点，不重绘菜单。
-     * 档位是否可提交仍以调用方当前状态为准，预览不会写任何业务状态。 */
-    const paintPreview = (level) => {
-      const index = sliderLevels.indexOf(level);
-      if (index < 0) return;
-      slider.style.setProperty('--thinking-progress', `${(index / sliderLevels.length) * 100}%`);
-      for (const [name, node] of tickNodes) {
-        const on = name === level;
-        node.classList.toggle('on', on);
-        node.setAttribute('aria-checked', String(on));
+      const railEl = document.createElement('div');
+      railEl.className = 'model-thinking-rail';
+      const fill = document.createElement('span');
+      fill.className = 'model-thinking-fill';
+      fill.setAttribute('aria-hidden', 'true');
+      railEl.appendChild(fill);
+      for (let i = 0; i < sliderLevels.length; i++) {
+        const dot = document.createElement('i');
+        dot.className = 'model-thinking-dot';
+        dot.style.setProperty('--n', String(i));
+        dot.setAttribute('aria-hidden', 'true');
+        railEl.appendChild(dot);
       }
-      thinkCurrent.textContent = level;
-      range.setAttribute('aria-valuetext', level);
-    };
-    const restorePreview = () => {
-      const level = currentLevel && sliderLevels.includes(currentLevel)
-        ? currentLevel
-        : sliderLevels[selectedIndex];
-      if (!level) return;
-      range.value = String(sliderLevels.indexOf(level));
-      paintPreview(level);
-    };
+      const thumb = document.createElement('span');
+      thumb.className = 'model-thinking-thumb';
+      thumb.setAttribute('aria-hidden', 'true');
 
-    /* 提交瞬间再读一次调用方状态：拖动期间模型被切换、档位被回读、菜单被关闭
-     * 或进入 pending，都不能拿旧闭包里的 canSelectThinking 发 RPC。 */
-    const canCommitNow = (level) => {
-      if (!menuLive() || thinkingBusy) return false;
-      const opts = activeMenuOptions;
-      if (!opts || opts.pending) return false;
-      const now = thinkingAvailability({
-        model: opts.current, levels: opts.levels,
-        pending: opts.pending, readStatus: opts.readStatus,
+      const range = document.createElement('input');
+      range.type = 'range';
+      range.className = 'model-thinking-range';
+      range.min = '0';
+      range.max = String(Math.max(0, sliderLevels.length - 1));
+      range.step = '1';
+      range.value = String(selectedIndex);
+      range.disabled = !canSelectThinking;
+      range.setAttribute('aria-label', '思考等级');
+      range.setAttribute('aria-valuetext', currentLevel || sliderLevels[selectedIndex] || '');
+      markFocusable(range, 'slider');
+      rangeEl = range;
+
+      let state = {
+        currentLevel,
+        canSelectThinking,
+        thinkingBusy,
+        renderOptions,
+        thinkCurrent,
+        dragVisualIndex: null,
+      };
+
+      const menuLive = () => activeMenuOptions === state.renderOptions && state.renderOptions.isCurrent()
+        && popVisible() && currentAnchor() === state.renderOptions.anchor && pop.classList.contains('model-menu')
+        && range.isConnected && pop.contains(range);
+
+      /* 拖动中的预览只改视觉：同一份 Range 节点、同一份 tick 节点，不重绘菜单。
+       * continuousIndex 允许指针拖动期间滑块连续跟手，松手后再弹性吸附到离散档位。 */
+      const paintPreview = (level, continuousIndex = null) => {
+        const index = sliderLevels.indexOf(level);
+        if (index < 0) return;
+        const visualIndex = Number.isFinite(continuousIndex) ? continuousIndex : index;
+        slider.style.setProperty('--v', String(visualIndex));
+        slider.style.setProperty('--thinking-progress', `${(index / sliderLevels.length) * 100}%`);
+        for (const [name, node] of tickNodes) {
+          const on = name === level;
+          node.classList.toggle('on', on);
+          node.toggleAttribute('data-on', on);
+          node.setAttribute('aria-checked', String(on));
+        }
+        if (!state.thinkingBusy) state.thinkCurrent.textContent = level;
+        range.setAttribute('aria-valuetext', level);
+      };
+
+      const authoritativeLevel = () => (
+        state.currentLevel && sliderLevels.includes(state.currentLevel)
+          ? state.currentLevel
+          : sliderLevels[Math.max(0, sliderLevels.indexOf(state.currentLevel))]
+      );
+
+      const restorePreview = () => {
+        const level = authoritativeLevel();
+        if (!level) return;
+        const idx = sliderLevels.indexOf(level);
+        range.value = String(idx);
+        paintPreview(level, idx);
+      };
+
+      const floatIndexFromPointer = (clientX) => {
+        if (!Number.isFinite(clientX) || sliderLevels.length <= 1) return null;
+        const rect = railEl.getBoundingClientRect?.();
+        if (!rect || rect.width <= 0) return null;
+        const n = sliderLevels.length;
+        const halfStop = rect.width / (2 * n);
+        const span = Math.max(1, rect.width - 2 * halfStop);
+        const ratio = (clientX - (rect.left + halfStop)) / span;
+        return Math.max(0, Math.min(n - 1, ratio * (n - 1)));
+      };
+
+      /* 提交瞬间再读一次调用方状态：拖动期间模型被切换、档位被回读、菜单被关闭
+       * 或进入 pending，都不能拿旧闭包里的 canSelectThinking 发 RPC。 */
+      const canCommitNow = (level) => {
+        if (!menuLive() || thinkingBusy) return false;
+        const opts = activeMenuOptions;
+        if (!opts || opts.pending) return false;
+        const now = thinkingAvailability({
+          model: opts.current, levels: opts.levels,
+          pending: opts.pending, readStatus: opts.readStatus,
+        });
+        return now.state === 'ready' && now.levels.includes(level) && level !== opts.currentLevel;
+      };
+
+      const commitLevel = (level, node, { fromDrag = false } = {}) => {
+        if (!level || !canCommitNow(level)) {
+          if (menuLive()) restorePreview();
+          return false;
+        }
+        /* 键盘/拖动提交后马上会重绘并短锁；把焦点意图记到回读完成那次。 */
+        if (document.activeElement === range || document.activeElement === node) {
+          focusThinkingSliderOnNextReady = true;
+        }
+        state.dragVisualIndex = fromDrag ? sliderLevels.indexOf(level) : null;
+        beginThinkingBusy(level);
+        state.renderOptions.onSelectThinking(level);
+        // A synchronous native-state notification may already redraw or close it.
+        if (menuLive()) renderModelPicker({ ...activeMenuOptions, preserve: true, keepBusy: true });
+        return true;
+      };
+
+      for (const level of sliderLevels) {
+        const tick = document.createElement('button');
+        tick.type = 'button';
+        const isOn = level === currentLevel;
+        tick.className = 'model-thinking-tick ui3-think-item' + (isOn ? ' on' : '');
+        tick.toggleAttribute('data-on', isOn);
+        tick.dataset.level = level;
+        tick.setAttribute('role', 'radio');
+        tick.setAttribute('aria-checked', String(isOn));
+        tick.tabIndex = -1;
+        tick.disabled = !canSelectThinking;
+        tick.textContent = level;
+        if (THINK_DESC[level]) tick.title = THINK_DESC[level];
+        tick.onclick = () => commitLevel(level, tick);
+        tickNodes.set(level, tick);
+        ticks.appendChild(tick);
+      }
+
+      /* 拖动期间滑块连续跟随指针、不发 RPC；松手（pointerup / change）时弹性吸附
+       * 到最近档位并仅提交一次最终有效档位。 */
+      let pointerGesture = false;
+      let gestureCommitted = false;
+      let suppressNextChange = false;
+      let activePointerId = null;
+      const endDrag = () => {
+        delete slider.dataset.drag;
+        if (activePointerId !== null) {
+          try { if (range.hasPointerCapture?.(activePointerId)) range.releasePointerCapture(activePointerId); } catch {}
+          activePointerId = null;
+        }
+      };
+
+      range.addEventListener('pointerdown', (event) => {
+        if (!menuLive() || !state.canSelectThinking) return;
+        if (typeof event.button === 'number' && event.button !== 0) return;
+        pointerGesture = true;
+        gestureCommitted = false;
+        suppressNextChange = false;
+        slider.dataset.drag = '';
+        if (event.pointerId != null) {
+          activePointerId = event.pointerId;
+          try { range.setPointerCapture?.(event.pointerId); } catch {}
+        }
+        const vFloat = floatIndexFromPointer(event.clientX);
+        if (vFloat !== null) {
+          const nearest = Math.round(vFloat);
+          range.value = String(nearest);
+          const level = sliderLevels[nearest];
+          if (level) paintPreview(level, vFloat);
+        }
       });
-      return now.state === 'ready' && now.levels.includes(level) && level !== opts.currentLevel;
-    };
-
-    const commitLevel = (level, node) => {
-      if (!level || !canCommitNow(level)) {
+      range.addEventListener('pointermove', (event) => {
+        if (!pointerGesture || !menuLive() || !state.canSelectThinking) return;
+        if (activePointerId !== null && event.pointerId != null && event.pointerId !== activePointerId) return;
+        const vFloat = floatIndexFromPointer(event.clientX);
+        if (vFloat === null) return;
+        const nearest = Math.round(vFloat);
+        range.value = String(nearest);
+        const level = sliderLevels[nearest];
+        if (level) paintPreview(level, vFloat);
+      });
+      /* 键盘操作每次 keydown 都是一次新的意图；原生 range 随后会发 input/change。 */
+      range.addEventListener('keydown', () => {
+        pointerGesture = false;
+        gestureCommitted = false;
+        suppressNextChange = false;
+        endDrag();
+      });
+      range.addEventListener('input', () => {
+        if (!menuLive() || !state.canSelectThinking) return;
+        const idx = Number(range.value);
+        const level = sliderLevels[idx];
+        if (!level) return;
+        // During real pointer drag, pointermove already paints continuous --v;
+        // keyboard and jsdom input events paint discrete stop index directly.
+        if (!slider.hasAttribute('data-drag') || floatIndexFromPointer(0) === null) paintPreview(level, idx);
+        else {
+          const rawV = Number(slider.style.getPropertyValue('--v'));
+          paintPreview(level, Number.isFinite(rawV) ? rawV : idx);
+        }
+      });
+      const commitFromRange = (fromDrag = false) => {
+        if (!menuLive()) return false;
+        const idx = Number(range.value);
+        const level = sliderLevels[idx];
+        if (level) slider.style.setProperty('--v', String(idx));
+        return commitLevel(level, range, { fromDrag });
+      };
+      range.addEventListener('change', () => {
+        if (!menuLive()) return;
+        if (suppressNextChange) {
+          suppressNextChange = false;
+          return;
+        }
+        if (pointerGesture) {
+          if (gestureCommitted) return;
+          gestureCommitted = true;
+          endDrag();
+          commitFromRange(true);
+          return;
+        }
+        commitFromRange(false);
+      });
+      range.addEventListener('pointerup', (event) => {
+        if (!pointerGesture) return;
+        const vFloat = floatIndexFromPointer(event.clientX);
+        if (vFloat !== null) range.value = String(Math.round(vFloat));
+        const shouldCommit = !gestureCommitted;
+        gestureCommitted = true;
+        suppressNextChange = true;
+        endDrag();
+        if (shouldCommit) commitFromRange(true);
+        /* pointerup 已完成提交：随后 Chromium 派发的 lostpointercapture / blur /
+         * change 不得把滑块倒弹回旧档位。 */
+      });
+      range.addEventListener('pointercancel', () => {
+        endDrag();
+        pointerGesture = false;
+        gestureCommitted = true;
+        suppressNextChange = false;
         if (menuLive()) restorePreview();
-        return false;
-      }
-      /* 键盘/拖动提交后马上会重绘并短锁；把焦点意图记到回读完成那次。 */
-      if (document.activeElement === range || document.activeElement === node) {
-        focusThinkingSliderOnNextReady = true;
-      }
-      beginThinkingBusy(level);
-      onSelectThinking(level);
-      // A synchronous native-state notification may already redraw or close it.
-      if (menuCurrent()) renderModelPicker({ ...activeMenuOptions, preserve: true, keepBusy: true });
-      return true;
-    };
+      });
+      range.addEventListener('lostpointercapture', () => {
+        if (!pointerGesture) return;
+        endDrag();
+        if (!gestureCommitted && menuLive()) restorePreview();
+        pointerGesture = false;
+        gestureCommitted = true;
+      });
+      range.addEventListener('blur', () => {
+        /* 失焦不是提交时机：把预览退回权威档位，等用户重新操作。 */
+        endDrag();
+        if (pointerGesture && !gestureCommitted && menuLive()) restorePreview();
+        pointerGesture = false;
+        gestureCommitted = true;
+      });
 
-    for (const level of sliderLevels) {
-      const tick = document.createElement('button');
-      tick.type = 'button';
-      tick.className = 'model-thinking-tick ui3-think-item' + (level === currentLevel ? ' on' : '');
-      tick.dataset.level = level;
-      tick.setAttribute('role', 'radio');
-      tick.setAttribute('aria-checked', String(level === currentLevel));
-      tick.tabIndex = -1;
-      tick.disabled = !canSelectThinking;
-      tick.textContent = level;
-      if (THINK_DESC[level]) tick.title = THINK_DESC[level];
-      tick.onclick = () => commitLevel(level, tick);
-      tickNodes.set(level, tick);
-      ticks.appendChild(tick);
+      slider._sync = (next) => {
+        state = { ...state, ...next };
+        if (!next.isDragHold) state.dragVisualIndex = null;
+        if (!state.canSelectThinking && slider.hasAttribute('data-drag')) {
+          endDrag();
+          pointerGesture = false;
+          gestureCommitted = true;
+          suppressNextChange = false;
+        }
+        slider.dataset.disabled = String(!state.canSelectThinking);
+        range.disabled = !state.canSelectThinking;
+        for (const node of tickNodes.values()) node.disabled = !state.canSelectThinking;
+        if (slider.hasAttribute('data-drag')) return;
+        const auth = authoritativeLevel();
+        const authIdx = auth ? sliderLevels.indexOf(auth) : 0;
+        const visualIdx = next.isDragHold && Number.isInteger(state.dragVisualIndex) && state.dragVisualIndex >= 0
+          ? state.dragVisualIndex : authIdx;
+        range.value = String(authIdx);
+        slider.style.setProperty('--v', String(visualIdx));
+        slider.style.setProperty('--thinking-progress', `${(authIdx / sliderLevels.length) * 100}%`);
+        for (const [name, node] of tickNodes) {
+          const on = name === state.currentLevel;
+          node.classList.toggle('on', on);
+          node.toggleAttribute('data-on', on);
+          node.setAttribute('aria-checked', String(on));
+        }
+        range.setAttribute('aria-valuetext', state.currentLevel || sliderLevels[authIdx] || '');
+      };
+
+      railEl.append(thumb, range);
+      slider.append(ticks, railEl);
+      thinkSection.appendChild(slider);
     }
-
-    /* 拖动期间只走 input 预览；change / pointerup 才是提交时机。一次完整的
-     * 指针拖动只提交一次：pointerup 与随后的 change 用同一个 gesture 标记。 */
-    let pointerGesture = false;
-    let gestureCommitted = false;
-    range.addEventListener('pointerdown', () => {
-      pointerGesture = true;
-      gestureCommitted = false;
-    });
-    /* 键盘操作每次 keydown 都是一次新的意图；原生 range 随后会发 input/change。 */
-    range.addEventListener('keydown', () => {
-      pointerGesture = false;
-      gestureCommitted = false;
-    });
-    range.addEventListener('input', () => {
-      if (!menuLive() || !canSelectThinking) return;
-      const level = sliderLevels[Number(range.value)];
-      if (level) paintPreview(level);
-    });
-    const commitFromRange = () => {
-      if (!menuLive()) return false;
-      return commitLevel(sliderLevels[Number(range.value)], range);
-    };
-    range.addEventListener('change', () => {
-      if (!menuLive()) return;
-      if (pointerGesture) {
-        if (gestureCommitted) return;
-        gestureCommitted = true;
-      }
-      commitFromRange();
-    });
-    range.addEventListener('pointerup', () => {
-      if (!pointerGesture) return;
-      if (!gestureCommitted) {
-        gestureCommitted = true;
-        commitFromRange();
-      }
-      /* 不清 pointerGesture：change 可能晚于 pointerup 到达，不能再提交一次。 */
-    });
-    range.addEventListener('pointercancel', () => {
-      pointerGesture = false;
-      gestureCommitted = true;
-      if (menuLive()) restorePreview();
-    });
-    range.addEventListener('blur', () => {
-      /* 失焦不是提交时机：把预览退回权威档位，等用户重新操作。 */
-      if (pointerGesture && !gestureCommitted && menuLive()) restorePreview();
-      pointerGesture = false;
-      gestureCommitted = true;
-    });
-
-    railEl.append(thumb, ticks, range);
-    slider.appendChild(railEl);
-    thinkSection.appendChild(slider);
   }
 
   if (!thinkSection.parentElement) pop.appendChild(thinkSection);

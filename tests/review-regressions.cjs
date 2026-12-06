@@ -160,22 +160,21 @@ function docx(xml) {
       assert.equal(store.get('A').approvals.length, 1, 'old owner success cannot consume current owner request');
       assert.notEqual(approval.submitting, true, 'owner binding must not leave controls permanently pending');
     });
-    await check('history reload after sidebar resume/new messages/close never reuses stale body', async () => {
+    await check('history reload after auto-resume/new messages/close never reuses stale body', async () => {
       let records = [item()], reads = 0; reset(records);
       global.fetch = async (url, opts = {}) => ({ json: async () => {
         if (opts.body) {
           const body = JSON.parse(opts.body);
           if (body.action === 'resume') records = [item('one', 2)];
           if (body.action === 'close') records = [item(null, 3)];
-          return { ok: true };
+          return { ok: true, ...(body.action === 'resume' ? { owner: owner('one') } : {}) };
         }
         return String(url).includes('conversationId=') ? { ok: true, locator, messages: [{ role: 'user', text: 'history-' + (++reads) }] }
           : { ok: true, backendInstance: 'fixture', items: records };
       } });
       const host = document.getElementById('host'), view = createRuntimeConversation({ host });
       try {
-        view.show('A'); await tick(); assert.ok(host.textContent.includes('history-1'));
-        menuAction('恢复会话'); await tick(); assert.equal(store.get('A').owner.runtimeGeneration, 'one');
+        view.show('A'); await tick(); assert.equal(store.get('A').owner.runtimeGeneration, 'one');
         observeRuntimeFrame({ type: 'runtime_event', owner: owner('one'), eventSequence: 1, event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'new body' } } });
         menuAction('关闭会话'); await tick(); assert.equal(store.get('A').item.lifecycle, 'dormant');
         assert.equal(reads, 2); assert.ok(host.textContent.includes('history-2')); assert.ok(!host.textContent.includes('history-1'));
@@ -183,7 +182,11 @@ function docx(xml) {
     });
     await check('late history response cannot reopen old history after runtime identity changes', async () => {
       reset([item()]); let resolve;
-      global.fetch = async () => ({ json: () => new Promise(r => { resolve = r; }) });
+      global.fetch = async (url, opts = {}) => {
+        if (opts.signal?.aborted) throw Object.assign(Error('aborted'), { name: 'AbortError' });
+        if (opts.body) return { json: async () => ({ ok: false, code: 'runtime_start_failed' }) };
+        return { json: () => new Promise(r => { resolve = r; }) };
+      };
       const host = document.getElementById('host'), view = createRuntimeConversation({ host });
       try {
         view.show('A'); await tick();
@@ -192,7 +195,7 @@ function docx(xml) {
         assert.ok(!host.textContent.includes('stale history')); assert.equal(host.querySelector('textarea').disabled, false);
       } finally { view.dispose(); }
     });
-    await check('sidebar resume readback invalidates in-flight history before lifecycle SSE arrives', async () => {
+    await check('resume readback invalidates in-flight history before lifecycle SSE arrives', async () => {
       let records = [item()], resolve; reset(records);
       global.fetch = async (url, opts = {}) => ({ json: async () => {
         if (opts.body) { records = [item('resumed', 2)]; return { ok: true, owner: owner('resumed') }; }
@@ -201,7 +204,7 @@ function docx(xml) {
       } });
       const host = document.getElementById('host'), view = createRuntimeConversation({ host });
       try {
-        view.show('A'); await tick(); menuAction('恢复会话'); await tick();
+        view.show('A'); await tick();
         assert.equal(store.get('A').owner.runtimeGeneration, 'resumed', 'the accepted action is reconciled without SSE');
         resolve({ ok: true, locator, messages: [{ role: 'user', text: 'before resume' }] }); await tick();
         assert.ok(!host.textContent.includes('before resume'));

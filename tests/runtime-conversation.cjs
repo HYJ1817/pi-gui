@@ -124,17 +124,28 @@ const { JSDOM } = require('jsdom');
     answered.length === 1 && answered[0].owner.conversationId === 'A' && answered[0].command.id === 'shared-approval');
   ok('A 的审批应答不清掉 B 自己的审批', host.textContent.includes('Approve B'));
 
-  /* ---- 14/15：dormant 自动只读历史不 spawn；恢复只在显式侧栏操作或发送后发生 ---- */
+  /* ---- 14/15：打开 dormant 历史会话立即呈现历史并自动在后台恢复，不发 prompt，无旧恢复占位文案 ---- */
   requests.length = 0;
   view.show('D'); await tick();
-  ok('切到 dormant 自动呈现自己的历史而不 spawn', historyDescription().includes('未被启动') && requests.length === 0);
-  ok('普通会话不重复中央管理栏，侧栏仍有显式恢复入口', !host.querySelector('.rtc-head,.rtc-controls') && !btn('恢复会话') && !btn('打开历史') && !sidebarMenu('D', '恢复会话').disabled);
-  ok('自动历史只发只读请求，不 spawn', requests.length === 0 && output().textContent.includes('历史问题') && output().textContent.includes('历史回答'));
-  ok('历史证据明确标注未启动且不含名额文案', historyDescription().includes('未被启动') && !historyDescription().includes('名额'));
-  ok('历史正文只读但保留继续任务的输入能力', !btn('发送').disabled && !input().disabled && !output().querySelector('[contenteditable="true"]'));
+  ok('切到 dormant 立即呈现历史并自动后台恢复（去重、不发 prompt）',
+    output().textContent.includes('历史问题') && output().textContent.includes('历史回答')
+    && requests.filter(r => r.action === 'resume' && r.conversationId === 'D').length === 1
+    && !requests.some(r => r.command?.type === 'prompt'));
+  ok('普通历史会话不再显示「输入消息以恢复会话」旧文案且不重复中央管理栏',
+    !input().placeholder.includes('恢复会话') && !host.querySelector('.rtc-head,.rtc-controls') && !btn('打开历史'));
+  ok('重复选择同一会话进行启动去重，不重复发送 resume', (() => {
+    const before = requests.filter(r => r.action === 'resume' && r.conversationId === 'D').length;
+    view.show('D');
+    return requests.filter(r => r.action === 'resume' && r.conversationId === 'D').length === before;
+  })());
+  ok('历史证据不含旧名额文案', !historyDescription().includes('名额'));
+  ok('历史正文只读但恢复期间保留阅读和编辑草稿能力', !input().disabled && !output().querySelector('[contenteditable="true"]'));
+  ok('恢复失败时不无限重试且保留历史、草稿与轻量失败提示',
+    host.querySelector('.rtc-notice').textContent.includes('历史内容与草稿已保留')
+    && output().textContent.includes('历史问题'));
   requests.length = 0;
   sidebarMenu('D', '恢复会话').click(); await tick();
-  ok('只有显式侧栏「恢复会话」才发 resume', requests.length === 1 && requests[0].action === 'resume' && requests[0].conversationId === 'D');
+  ok('侧栏显式「恢复会话」仍可手动触发一次 resume', requests.length === 1 && requests[0].action === 'resume' && requests[0].conversationId === 'D');
 
   /* ---- 16/17：close → dormant；restart → 新 runtime identity 且旧 owner 不再命中 ---- */
   requests.length = 0;
@@ -175,6 +186,7 @@ const { JSDOM } = require('jsdom');
       return { ok: true, backendInstance: 'backend', items: [] };
     }
     const body = JSON.parse(opts.body); calls.push({ body });
+    if (body.action === 'resume') return gate('resume:' + body.conversationId).promise;
     if (body.command?.type === 'abort') return gate('abort:' + body.owner.conversationId).promise;
     return { ok: true };
   } });
@@ -336,10 +348,12 @@ const { JSDOM } = require('jsdom');
   coldView.show(coldId);
   input().value = '显式继续冷会话'; input().dispatchEvent(new dom.window.Event('input'));
   btn('发送').click(); btn('发送').click(); await tick();
-  ok('冷历史读取期间 Send 保留草稿且不提前恢复或提交', coldCalls.length === 0 && input().value === '显式继续冷会话');
+  ok('冷历史读取期间自动后台恢复已去重，且尚未提前提交 prompt（草稿保留）',
+    coldCalls.filter(c => c.action === 'resume').length === 1
+    && !coldCalls.some(c => c.command?.type === 'prompt') && input().value === '显式继续冷会话');
   releaseColdHistory({ ok: true, locator: coldLocator, messages: [{ role: 'user', text: '冷恢复前的原生问题' }] });
   await tick();
-  ok('冷会话双击 Send 只显式恢复一次且使用原 conversationId', coldCalls.filter(c => c.action === 'resume').length === 1 && coldCalls.find(c => c.action === 'resume').conversationId === coldId);
+  ok('冷会话双击 Send 与自动恢复去重为一次 resume 且使用原 conversationId', coldCalls.filter(c => c.action === 'resume').length === 1 && coldCalls.find(c => c.action === 'resume').conversationId === coldId);
   ok('启动收据与未绑定的 owner 不能作为 prompt 目标', !coldCalls.some(c => c.command?.type === 'prompt') && input().value === '显式继续冷会话');
   coldItem = { ...coldItem, owner: coldOwner, lifecycle: 'ready', revision: 3 };
   observeRuntimeFrame({ type: 'runtime_state', owner: coldOwner, item: coldItem }); await tick();
@@ -1272,7 +1286,7 @@ const { JSDOM } = require('jsdom');
     ok('另一会话的首次历史失败不会继承A的成功缓存',reads.get(retryB)===1&&host.querySelector('.rtc-notice').textContent.includes('读取历史失败'));
     retryView.show(retryA);retryView.show(retryB);await tick();
     ok('A到B再返回B的明确导航也能重试并呈现B历史',reads.get(retryB)===2&&output().textContent.includes('Recovered history '+retryB)&&!output().textContent.includes(retryA));
-    ok('所有历史失败恢复都不发送prompt或resume',!mutations.some(body=>body.action==='resume'||body.action==='command'));
+    ok('所有历史失败恢复都不自动发送 prompt 或其它写命令', !mutations.some(body => body.action === 'command'));
     retryView.dispose();
   }
 
@@ -1553,6 +1567,165 @@ const { JSDOM } = require('jsdom');
   } finally {
     global.fetch = priorFetch;
     loseReply?.({ ok: false, network: true });
+  }
+
+  /* ---- P0：多历史会话并行自动恢复、恢复后直接切模型/思考、失败隔离、不抢焦点 ---- */
+  {
+    const { createRuntimeModels } = await import('../public/runtime-models.js');
+    const p0A = 'p0-hist-A', p0B = 'p0-hist-B', p0C = 'p0-hist-C';
+    const p0Item = (cid, over = {}) => ({
+      conversationId: cid, nativeSessionId: 's-' + cid, workspace: workspace(cid),
+      hasHistory: true, owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1, ...over,
+    });
+    const p0Gates = new Map();
+    const p0Gate = key => { let g = p0Gates.get(key); if (!g) { g = {}; g.promise = new Promise(r => { g.open = r; }); p0Gates.set(key, g); } return g; };
+    const p0ResumeCalls = [];
+    const p0ModelCommands = [];
+    const p0SnapshotItems = new Map([[p0A, p0Item(p0A)], [p0B, p0Item(p0B)], [p0C, p0Item(p0C)]]);
+    const prevFetch = global.fetch;
+    global.fetch = async (url, opts = {}) => ({ json: async () => {
+      const u = String(url);
+      if (!opts.body) {
+        const cid = new URL(u, 'http://fixture.invalid').searchParams.get('conversationId');
+        if (cid) return { ok: true, sessionId: 's-' + cid, locator: locator(cid),
+          messages: [{ role: 'user', text: '历史-' + cid }, { role: 'assistant', text: '回答-' + cid }], truncated: false };
+        return { ok: true, backendInstance: 'backend-p0', items: [...p0SnapshotItems.values()] };
+      }
+      const body = JSON.parse(opts.body);
+      if (body.action === 'resume') {
+        p0ResumeCalls.push(body.conversationId);
+        if (body.conversationId === p0C) return { ok: false, code: 'runtime_start_failed', error: '启动失败' };
+        return p0Gate('resume:' + body.conversationId).promise;
+      }
+      if (body.action === 'read') {
+        if (body.command?.type === 'get_state') return { ok: true, data: {
+          model: { provider: 'demo', id: 'm1', name: 'Demo M1', reasoning: true },
+          thinkingLevel: 'medium', sessionName: '',
+        } };
+        if (body.command?.type === 'get_available_models') return { ok: true, data: {
+          models: [
+            { provider: 'demo', id: 'm1', name: 'Demo M1', reasoning: true },
+            { provider: 'demo', id: 'm2', name: 'Demo M2', reasoning: true },
+          ],
+        } };
+        if (body.command?.type === 'get_available_thinking_levels') return { ok: true, data: { levels: ['off', 'low', 'medium', 'high'] } };
+        if (body.command?.type === 'get_messages') return { ok: true, data: {
+          messages: [{ role: 'user', content: [{ type: 'text', text: '历史-' + body.owner.conversationId }] }],
+        } };
+      }
+      if (body.action === 'command') {
+        p0ModelCommands.push(body);
+        return { ok: true };
+      }
+      if (body.action === 'events') return { ok: true, owner: body.owner, cursor: 0, approvals: [], events: [], item: p0SnapshotItems.get(body.owner.conversationId) };
+      return { ok: true };
+    } });
+    try {
+      seedRuntimeSnapshot({ ok: true, backendInstance: 'backend-p0', items: [...p0SnapshotItems.values()] });
+      let p0View;
+      const p0Models = createRuntimeModels({ onChange: cid => { if (p0View?.conversationId === cid) p0View.draw(); } });
+      const p0Recovery = createRuntimeRecovery({
+        store: runtimeStore, read: runtimeSessionAction,
+        readSnapshot: async () => ({ ok: true, backendInstance: 'backend-p0', items: [...p0SnapshotItems.values()] }),
+        seed: seedRuntimeSnapshot, observe: observeRuntimeFrame, changed: refreshRuntimeViews,
+      });
+      const p0Host = document.createElement('div'); document.body.append(p0Host);
+      p0View = createRuntimeConversation({ host: p0Host, models: p0Models, hydrate: p0Recovery.one });
+      // 打开慢恢复 A，保留草稿并立即切到 B，再切到会失败的 C，再切回 B
+      p0View.show(p0A); await tick();
+      const p0Input = () => p0Host.querySelector('textarea');
+      p0Input().value = 'A 草稿'; p0Input().dispatchEvent(new dom.window.Event('input'));
+      p0View.show(p0C); await tick();
+      p0Input().value = 'C 草稿'; p0Input().dispatchEvent(new dom.window.Event('input'));
+      ok('P0: 恢复失败的 C 保留历史、草稿、轻量失败提示与重试入口且不循环重试',
+        p0Host.querySelector('.rtc-output').textContent.includes('历史-' + p0C)
+        && p0Input().value === 'C 草稿'
+        && p0Host.querySelector('.rtc-notice').textContent.includes('历史内容与草稿已保留')
+        && !p0Host.querySelector('.rtc-retry-resume').hidden
+        && p0ResumeCalls.filter(c => c === p0C).length === 1);
+      p0View.show(p0B); await tick();
+      ok('P0: 并行触发 A/B/C 自动恢复，慢 A 与失败 C 不阻塞 B',
+        p0ResumeCalls.includes(p0A) && p0ResumeCalls.includes(p0B) && p0ResumeCalls.includes(p0C)
+        && p0Host.querySelector('.rtc-output').textContent.includes('历史-' + p0B));
+      // B 率先恢复就绪 -> 无需发送消息即可直接切换模型和思考等级
+      const ownerB = { ...owner(p0B, 'p0'), backendInstance: 'backend-p0', workspaceId: workspace(p0B).workspaceId };
+      const readyB = p0Item(p0B, { owner: ownerB, lifecycle: 'ready', revision: 2 });
+      p0SnapshotItems.set(p0B, readyB);
+      p0Gate('resume:' + p0B).open({ ok: true, conversationId: p0B, owner: ownerB });
+      observeRuntimeFrame({ type: 'runtime_state', owner: ownerB, item: readyB });
+      await tick(12);
+      ok('P0: 历史会话 B 自动恢复就绪后无需发消息即可使用模型与思考控制',
+        p0View.conversationId === p0B
+        && !p0Host.querySelector('.rtc-model-trigger').disabled
+        && p0Models.get(p0B)?.model?.modelId === 'm1'
+        && p0Models.get(p0B)?.thinkingLevel === 'medium');
+      // 慢 A 后来恢复完成 -> 归属于 A，绝不抢走当前焦点 B
+      const ownerA = { ...owner(p0A, 'p0'), backendInstance: 'backend-p0', workspaceId: workspace(p0A).workspaceId };
+      const readyA = p0Item(p0A, { owner: ownerA, lifecycle: 'ready', revision: 2 });
+      p0SnapshotItems.set(p0A, readyA);
+      p0Gate('resume:' + p0A).open({ ok: true, conversationId: p0A, owner: ownerA });
+      observeRuntimeFrame({ type: 'runtime_state', owner: ownerA, item: readyA });
+      await tick(12);
+      ok('P0: 慢恢复 A 异步完成后不抢占当前会话 B 的焦点',
+        p0View.conversationId === p0B && p0Host.querySelector('.rtc-output').textContent.includes('历史-' + p0B));
+      p0View.show(p0A); await tick(12);
+      ok('P0: 切回 A 时已就绪，草稿保留且不重复发起 resume',
+        p0Input().value === 'A 草稿' && p0ResumeCalls.filter(c => c === p0A).length === 1
+        && !p0Host.querySelector('.rtc-model-trigger').disabled);
+      // Func I-6: leave() 和 show(null) 立即停掉底部滚动按钮动画
+      observeRuntimeFrame({ type: 'runtime_state', owner: ownerA, item: { ...readyA, activity: 'running', revision: 3 } });
+      observeRuntimeFrame({ type: 'runtime_event', owner: ownerA, eventSequence: 1,
+        event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+      ok('Func I-6: 真实思考态下底部滚动按钮点亮动画', p0Host.querySelector('.scroll-bottom').dataset.running === 'true');
+      p0View.leave();
+      await new Promise(r => setTimeout(r, 20));
+      ok('Func I-6 / R2-I-2: leave() 后含异步 sync 帧仍保持底部滚动按钮动画关闭', p0Host.querySelector('.scroll-bottom').dataset.running === 'false');
+      p0View.show(p0A);
+      ok('Func I-6: 重新进入思考中会话恢复底部动画', p0Host.querySelector('.scroll-bottom').dataset.running === 'true');
+      p0View.show(null);
+      await new Promise(r => setTimeout(r, 20));
+      ok('Func I-6 / R2-I-2: show(null) 后含异步 sync 帧仍保持底部滚动按钮动画关闭', p0Host.querySelector('.scroll-bottom').dataset.running === 'false');
+      // B-1 / Func I-1: 侧栏在途生命周期动作（如 close 回读）期间切入 dormant 会话不会永久卡死 autoResuming
+      const { runRuntimeLifecycleAction } = await import('../public/runtime-resources.js');
+      const b1Id = 'p0-b1-close-race';
+      const b1Item = p0Item(b1Id);
+      p0SnapshotItems.set(b1Id, b1Item);
+      seedRuntimeSnapshot({ ok: true, backendInstance: 'backend-p0', items: [...p0SnapshotItems.values()] });
+      let releasePriorLifecycle;
+      const priorTask = runRuntimeLifecycleAction(b1Id, () => new Promise(r => { releasePriorLifecycle = r; }));
+      p0View.show(b1Id); await tick(4);
+      releasePriorLifecycle({ ok: true });
+      await priorTask;
+      const b1Owner = { ...owner(b1Id, 'b1'), backendInstance: 'backend-p0', workspaceId: workspace(b1Id).workspaceId };
+      const b1Ready = p0Item(b1Id, { owner: b1Owner, lifecycle: 'ready', revision: 2 });
+      p0SnapshotItems.set(b1Id, b1Ready);
+      p0Gate('resume:' + b1Id).open({ ok: true, conversationId: b1Id, owner: b1Owner });
+      observeRuntimeFrame({ type: 'runtime_state', owner: b1Owner, item: b1Ready });
+      await tick(12);
+      ok('B-1: 侧栏在途动作结束后自动恢复不卡死且顺利就绪',
+        p0Host.querySelector('.rtc-state').textContent === ''
+        && runtimeStore.get(b1Id).item.lifecycle === 'ready');
+      // Sec I-2 #1: 两段式 ready(sessionId: null) -> ready(sessionId: uuid) 不清空原生历史造成闪白
+      const s2Id = 'p0-two-stage';
+      p0SnapshotItems.set(s2Id, p0Item(s2Id));
+      seedRuntimeSnapshot({ ok: true, backendInstance: 'backend-p0', items: [...p0SnapshotItems.values()] });
+      const s2Host = document.createElement('div'); document.body.append(s2Host);
+      const s2View = createRuntimeConversation({ host: s2Host }); // no hydrate -> stays needsNativeHistory=true
+      s2View.show(s2Id); await tick(6);
+      const s2Unbound = { ...owner(s2Id, 's2'), backendInstance: 'backend-p0', workspaceId: workspace(s2Id).workspaceId, sessionId: null };
+      const s2Bound = { ...s2Unbound, sessionId: 's-' + s2Id };
+      observeRuntimeFrame({ type: 'runtime_state', owner: s2Unbound, item: p0Item(s2Id, { owner: s2Unbound, lifecycle: 'ready', revision: 2 }) });
+      observeRuntimeFrame({ type: 'runtime_state', owner: s2Bound, item: p0Item(s2Id, { owner: s2Bound, lifecycle: 'ready', revision: 3 }) });
+      await tick(4);
+      ok('Sec I-2: 两段式 ready(sessionId:null -> uuid) 绑定期间保留历史正文不闪白',
+        s2Host.querySelector('.rtc-output').textContent.includes('历史-' + s2Id));
+      s2View.dispose(); s2Host.remove();
+      p0Models.dispose();
+      p0View.dispose();
+      p0Host.remove();
+    } finally {
+      global.fetch = prevFetch;
+    }
   }
 
   console.log(`Runtime conversation: ${checks}/${checks}`);

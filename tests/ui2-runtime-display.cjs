@@ -114,7 +114,10 @@ const { JSDOM } = require('jsdom');
   ok('A 显示自己的工具与运行状态', toolRows().length === 1 && toolRows()[0].dataset.state === 'running'
     && toolRows()[0].dataset.toolName === 'bash' && toolText(toolRows()[0], '.tl-label') === '执行命令'
     && toolText(toolRows()[0], '.tl-status') === '运行中');
-  ok('A 的执行指示来自自己的运行态且不重复生命周期文案', !host.querySelector('.rtc-state .thinking-dots').hidden && stateLine() === '');
+  ok('A 的正文不再渲染旧 thinking-dots，工具运行中也不误显浮字思考态',
+    !host.querySelector('.rtc-state .thinking-dots')
+    && !host.querySelector('.rtc-output .thinking-float[data-active="true"]')
+    && stateLine() === '');
   ok('工具项之间只有空白文本节点（换成 flex+gap 时不会留下分隔符）', (() => {
     const rows = toolRows();
     return rows.length === 1 || rows.every((row, i) => i === 0
@@ -126,7 +129,10 @@ const { JSDOM } = require('jsdom');
     && toolRows()[0].dataset.toolName === 'read' && toolText(toolRows()[0], '.tl-label') === '读取文件'
     && toolText(toolRows()[0], '.tl-status') === '成功');
   ok('B 的思考是自己的，不与 A 混', thinkingBlock().querySelector('.ui2-runtime-thinking-body').textContent === 'B-在思考');
-  ok('B 的空闲态不继承 A 的执行动画或重复文案', host.querySelector('.rtc-state .thinking-dots').hidden && host.querySelector('.rtc-state').hidden && stateLine() === '');
+  ok('B 的空闲态不继承 A 的思考状态或重复文案',
+    !host.querySelector('.rtc-state .thinking-dots')
+    && !host.querySelector('.rtc-output .thinking-float[data-active="true"]')
+    && host.querySelector('.rtc-state').hidden && stateLine() === '');
 
   /* ================= 3. A→B→A：迟到流式事件 ================= */
 

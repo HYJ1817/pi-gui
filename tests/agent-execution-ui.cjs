@@ -967,7 +967,10 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const unifiedOutput = unifiedHost.querySelector('.rtc-output');
   const typeUnified = value => { unifiedInput.value = value; unifiedInput.dispatchEvent(new w.Event('input')); };
   ok('普通会话不再重复显示并行操作栏、会话名或计数', !unifiedHost.querySelector('.rtc-head, .rtc-title, .rtc-controls, .runtime-resource-count'));
-  ok('打开休眠会话直接显示归档且不启动 Pi', unifiedOutput.textContent.includes('归档答复 UA') && !commands.length);
+  ok('打开休眠会话直接显示归档并自动在后台恢复（不提前发 prompt）',
+    unifiedOutput.textContent.includes('归档答复 UA')
+    && commands.filter(c => c.action === 'resume' && c.conversationId === 'UA').length === 1
+    && !commands.some(c => c.command?.type === 'prompt'));
   ok('休眠会话允许填写草稿', !unifiedInput.disabled);
   unifiedInput.focus(); typeUnified('历史会话的本地草稿');
   unifiedInput.blur(); unifiedView.show('UA'); await tick();
@@ -1084,23 +1087,32 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   });
   unifiedView.dispose(); global.fetch = w.fetch;
 
-  /* 运行态按钮不能只在 draw 里点亮一次：MutationObserver / resize 触发的 sync()
-   * 会再次问 running()。Runtime 必须把「当前会话是否在运行」作为回调传进去，
-   * 否则默认 false 会在下一帧把四点动画关掉（真实 Electron 验收里抓到的回归）。 */
-  runtimeStore.seed({ backendInstance: 'backend', items: [item('A', { activity: 'running', revision: 2 }), item('B')] });
+  /* 回到底部按钮内的原有思考动画严格绑定当前会话的真实思考态，而非任意 running 状态；
+   * MutationObserver / resize 触发的 sync() 必须复用同一个 running() 回调，
+   * 思考中保持动画、非思考（普通运行/回复/工具/空闲）立即恢复下箭头。 */
+  runtimeStore.seed({ backendInstance: 'backend', items: [item('RT-THINK', { activity: 'running', revision: 2 }), item('B')] });
   const runningHost = d.createElement('div'); d.body.appendChild(runningHost);
   const runningView = createRuntimeConversation({ host: runningHost });
   await new Promise(resolve => setTimeout(resolve, 60));
-  runningView.show('A');
+  runningView.show('RT-THINK');
   await new Promise(resolve => setTimeout(resolve, 60));
   const runtimeButton = runningHost.querySelector('.scroll-bottom');
-  equal(runtimeButton?.dataset.running, 'true', 'Runtime 运行中按钮标记 running');
+  equal(runtimeButton?.dataset.running, 'false', 'Runtime 非思考运行态保持向下箭头');
+  frame('RT-THINK', 1, { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  equal(runtimeButton?.dataset.running, 'true', 'Runtime 真实思考态按钮展示原有思考动画');
   runningView.draw();
   await new Promise(resolve => setTimeout(resolve, 60));
-  equal(runtimeButton?.dataset.running, 'true', 'Runtime 重画/同步后仍保持 running');
+  equal(runtimeButton?.dataset.running, 'true', 'Runtime 重画/同步后仍保持思考动画');
+  frame('RT-THINK', 2, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '开始回复' } });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  equal(runtimeButton?.dataset.running, 'false', 'Runtime 转为回复生成后立即恢复下箭头');
+  frame('RT-THINK', 3, { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '再次思考' } });
+  await new Promise(resolve => setTimeout(resolve, 60));
+  equal(runtimeButton?.dataset.running, 'true', 'Runtime 再次进入思考态恢复动画');
   runningView.show('B');
   await new Promise(resolve => setTimeout(resolve, 60));
-  equal(runtimeButton?.dataset.running, 'false', 'Runtime 空闲会话恢复下箭头');
+  equal(runtimeButton?.dataset.running, 'false', 'Runtime 切到空闲会话立即恢复下箭头');
   runningView.dispose();
 
   console.log('回到底部按钮');

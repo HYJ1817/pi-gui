@@ -90,6 +90,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       /* Display-only observation time. It is never used as P5 run evidence;
        * the native fallback uses it to label a settled turn's wall clock. */
       settledAt: null,
+      /* 真实思考状态：仅由 Pi 协议事件 thinking_start / thinking_delta 点亮，
+       * 思考结束、正文生成、工具调用、审批等待、停止、出错或回合结束时立即归零。 */
+      thinkingActive: false,
       assistant: null, planBlock: null, thinkingBlock: null,
     };
   }
@@ -524,6 +527,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
             prior.draftRevision = (prior.draftRevision || 0) + 1;
           }
           prior.owner = item.owner; prior.item = item;
+          if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
         } else {
           const sameIdentity = prior && isSameIdentity(prior, item);
           const nextRevision = prior ? (sameIdentity ? prior.draftRevision : (prior.draftRevision || 0) + 1) : 0;
@@ -539,6 +543,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           prior.draftRevision = (prior.draftRevision || 0) + 1;
         }
         prior.item = item;
+        if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
       }
     }
     return true;
@@ -563,6 +568,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       }
       r.item = frame.item; r.owner = null; r.approvals = [];
       stopRunningTools(r);
+      r.thinkingActive = false;
       r.settled = true;
       r.settledAt = Date.now();
       return { ok: true };
@@ -580,7 +586,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       reject('sequence_not_advanced', { sequenceGap: 0 });
       return { ok: false, reason: 'sequence_not_advanced' };
     }
-    if (frame.eventSequence > r.cursor + 1) r.truncated = true;
+    if (frame.eventSequence > r.cursor + 1) {
+      r.truncated = true;
+      r.thinkingActive = false;
+    }
     observeExecutionFrame(r, frame, r.cursor);
     r.cursor = frame.eventSequence; const e = frame.event;
 
@@ -591,7 +600,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 上一轮未 settled → 同一任务内的重试/压缩/继续，不得清计划。 */
       if (r.settled !== false) clearCurrentPlan(r);
       r.settled = false;
+      r.thinkingActive = false;
     }
+    if (e.type === 'agent_settled' || e.type === 'agent_end' || e.type === 'turn_end') r.thinkingActive = false;
     if (e.type === 'agent_settled') r.settled = true;
 
     if (e.type === 'message_start' && e.message?.role === 'assistant') {
@@ -599,6 +610,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.text += '\n';
       resetAssistant(r);
       r.thinkingBlock = null;
+      r.thinkingActive = false;
       r.executionLive.echo = null;
       r.executionLive.responseSequence = r.executionLive.frame?.sequence ?? null;
     }
@@ -640,22 +652,38 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     if (e.type === 'message_update') {
       const update = e.assistantMessageEvent;
-      if (update?.type === 'text_delta' && typeof update.delta === 'string' && update.delta) {
-        r.text += update.delta;
-        const block = assistantTextBlock(r);
-        setTimelineText(r, block, block.text + update.delta, MAX_BLOCK_TEXT);
-      } else if (update?.type === 'thinking_delta' && typeof update.delta === 'string' && update.delta) {
-        const block = assistantThinkingBlock(r);
-        block.state = 'streaming';
-        setTimelineText(r, block, block.text + update.delta, MAX_THINKING_TEXT);
-      } else if (update?.type === 'thinking_end' && typeof update.content === 'string') {
-        const block = assistantThinkingBlock(r);
-        block.state = 'returned';
-        setTimelineText(r, block, update.content, MAX_THINKING_TEXT);
+      if (update?.type === 'thinking_start') {
+        r.thinkingActive = true;
+      } else if (update?.type === 'thinking_delta') {
+        r.thinkingActive = true;
+        if (typeof update.delta === 'string' && update.delta) {
+          const block = assistantThinkingBlock(r);
+          block.state = 'streaming';
+          setTimelineText(r, block, block.text + update.delta, MAX_THINKING_TEXT);
+        }
+      } else if (update?.type === 'thinking_end') {
+        r.thinkingActive = false;
+        if (typeof update.content === 'string') {
+          const block = assistantThinkingBlock(r);
+          block.state = 'returned';
+          setTimelineText(r, block, update.content, MAX_THINKING_TEXT);
+        } else if (r.assistant?.thinking?.state === 'streaming') {
+          r.assistant.thinking.state = 'returned';
+        }
+      } else if (update?.type === 'text_delta') {
+        r.thinkingActive = false;
+        if (typeof update.delta === 'string' && update.delta) {
+          r.text += update.delta;
+          const block = assistantTextBlock(r);
+          setTimelineText(r, block, block.text + update.delta, MAX_BLOCK_TEXT);
+        }
+      } else if (update && ['text_start', 'text_end', 'toolcall_start', 'toolcall_delta', 'toolcall_end', 'done', 'error'].includes(update.type)) {
+        r.thinkingActive = false;
       }
     }
     if (e.type === 'message_end' && e.message?.role === 'user') reconcileExecutionInput(r, e.message);
     if (e.type === 'message_end' && e.message?.role === 'assistant') {
+      r.thinkingActive = false;
       const message = e.message;
       const state = message.stopReason === 'aborted' ? 'interrupted'
         : message.stopReason === 'error' || message.errorMessage ? 'error' : 'complete';
@@ -672,6 +700,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       applyPlanEnd(r, e);
     }
     /* ---------- 普通工具：按真实事件顺序进入当前 assistant 消息的组 ---------- */
+    if (e.type === 'tool_execution_start') r.thinkingActive = false;
     if (e.type === 'tool_execution_start' && e.toolName !== PLAN_TOOL_NAME) {
       r.tools.push({ id: e.toolCallId, name: e.toolName, state: 'running' });
       if (r.tools.length > 100) r.tools.shift();
@@ -719,11 +748,16 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       }
     }
     if (e.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(e.method)) {
+      r.thinkingActive = false;
       r.approvals.push({ id: e.id, method: e.method, title: String(e.title || '').slice(0, 1024), options: Array.isArray(e.options) ? e.options.slice(0, 100).map(String) : [] });
       if (r.approvals.length > 32) r.approvals.shift();
     }
+    if (['stop_state', 'auto_retry_start', 'compaction_start', 'execution_branch', 'extension_error'].includes(e.type)) {
+      r.thinkingActive = false;
+    }
     if (e.type === 'agent_settled' || e.type === 'bridge_status' && e.state !== 'ready' || e.type === 'stop_state' && e.pending === false) {
       r.approvals = [];
+      r.thinkingActive = false;
       stopRunningTools(r);
       if (r.assistant?.thinking?.state === 'streaming') r.assistant.thinking.state = 'interrupted';
       if (e.type === 'agent_settled') { r.settled = true; r.settledAt = Date.now(); r.pendingEdit = null; }
@@ -839,6 +873,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     r.assistant = null;
     r.planBlock = null;
     r.thinkingBlock = null;
+    r.thinkingActive = false;
     trimTimeline(r, null);
     const planBlocks = r.timeline.filter(block => block.kind === 'plan');
     r.planBlock = planBlocks.length ? planBlocks[planBlocks.length - 1] : null;

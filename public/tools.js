@@ -29,7 +29,7 @@
  * 用户消息进来同样关组。 */
 
 import { S } from './state.js';
-import { addClassicToolEntry, createClassicToolGroup, ensureThread, finishClassicHistoryBeforeLive, moveWorkingToEnd, noteTurnTool, refreshClassicConversationFlow, scrollBottom, syncToolWorking } from './messages.js';
+import { addClassicToolEntry, createClassicToolGroup, ensureThread, finishClassicHistoryBeforeLive, moveWorkingToEnd, noteTurnTool, refreshClassicConversationFlow, scrollBottom, setClassicThinking, syncToolWorking } from './messages.js';
 import { recordToolChange } from './changes.js';
 import { scheduleGitRefresh, setGitStatusHook } from './git.js';
 import {
@@ -129,6 +129,7 @@ export function onToolStart(evt) {
   /* 计划卡直接 append 到 thread，且发生在 ensureThread 之前 —— 这里先把
    * 未挂完的历史补完，工具组与计划卡才会落在完整历史之后。 */
   finishClassicHistoryBeforeLive();
+  setClassicThinking(false);
   /* 计划工具被消费成任务列表，不进入 Tool Timeline（否则同一件事出现两次）。 */
   if (handlePlanToolStart(evt)) { scrollBottom(); return; }
   const entry = registerEntry(makeEntry(evt));

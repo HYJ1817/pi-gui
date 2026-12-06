@@ -1,0 +1,91 @@
+/* 会话正文思考状态浮字动画（参考 UI Moments `rising-words` / Floating Text）。
+ * 无背景框、无边框、无发光、无额外图标；只用文字自身起伏与透明度错峰表达真实思考态。 */
+
+.thinking-float {
+  --tf-period: 1.8s;
+  display: inline-flex;
+  align-items: center;
+  height: 24px;
+  min-height: 24px;
+  line-height: 24px;
+  padding: 0;
+  margin: 4px 0 8px;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  color: var(--ds-text-primary);
+  font-family: var(--font-sans);
+  font-size: var(--text-md);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: .01em;
+  pointer-events: none;
+  user-select: none;
+}
+
+.thinking-float[hidden] {
+  display: none;
+}
+
+.thinking-float-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.thinking-float-wave {
+  display: inline-flex;
+  align-items: baseline;
+  line-height: 1;
+}
+
+.thinking-float-ch {
+  display: inline-block;
+  will-change: transform, opacity;
+  opacity: .4;
+}
+
+.thinking-float[data-active="true"] .thinking-float-ch {
+  animation: thinking-float-rise var(--tf-period) cubic-bezier(.3, .7, .3, 1) infinite;
+  animation-delay: calc(var(--tf-period) * var(--tf-index, 0) * .07);
+}
+
+.thinking-float[data-active="false"] .thinking-float-ch {
+  animation: none;
+}
+
+@keyframes thinking-float-rise {
+  0%, 50%, 100% {
+    transform: translateY(0);
+    opacity: .4;
+  }
+  20% {
+    transform: translateY(-22%);
+    opacity: 1;
+  }
+  32% {
+    transform: translateY(4%);
+    opacity: .85;
+  }
+}
+
+.working[hidden] {
+  display: none;
+}
+
+.working > .thinking-float {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .thinking-float[data-active="true"] .thinking-float-ch {
+    animation: none;
+    transform: none;
+    opacity: .72;
+  }
+}
