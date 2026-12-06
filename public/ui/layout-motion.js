@@ -56,7 +56,7 @@ export function createLayoutMotion(container, {
     media?.removeEventListener?.('change', onReducedMotion);
     view?.removeEventListener?.('resize', cancel);
     view?.removeEventListener?.('blur', cancel);
-    doc?.removeEventListener?.('scroll', cancel, true);
+    doc?.removeEventListener?.('scroll', onScroll, true);
     doc?.removeEventListener?.('visibilitychange', onVisibility);
     doc?.removeEventListener?.('pi-gui:workspace-generation', cancel);
     doc?.removeEventListener?.('pi-gui:session-switch', cancel);
@@ -91,6 +91,13 @@ export function createLayoutMotion(container, {
 
   function onReducedMotion() { if (media?.matches) cancel(); }
   function onVisibility() { if (doc?.hidden) cancel(); }
+  function onScroll(event) {
+    const target = event.target;
+    // A sibling conversation stream can follow new content without moving a
+    // fixed composer tray. Only scrolling this list or its ancestry invalidates
+    // the captured viewport geometry (including any fixed exit snapshots).
+    if (target === doc || target?.contains?.(container) || container?.contains?.(target)) cancel();
+  }
 
   function listenWhileActive() {
     if (listening) return;
@@ -98,7 +105,7 @@ export function createLayoutMotion(container, {
     media?.addEventListener?.('change', onReducedMotion);
     view?.addEventListener?.('resize', cancel);
     view?.addEventListener?.('blur', cancel);
-    doc?.addEventListener?.('scroll', cancel, true);
+    doc?.addEventListener?.('scroll', onScroll, true);
     doc?.addEventListener?.('visibilitychange', onVisibility);
     doc?.addEventListener?.('pi-gui:workspace-generation', cancel);
     doc?.addEventListener?.('pi-gui:session-switch', cancel);

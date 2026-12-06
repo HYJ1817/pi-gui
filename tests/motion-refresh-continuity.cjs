@@ -174,3 +174,12 @@ test('a padded tray first ResizeObserver notification does not confuse content a
   notify([{ target: f.list, contentRect: { width: 200 } }]);
   assert.equal(a.cancelled, true, 'a real border-box width change still releases the handle'); f.close();
 });
+
+test('scrolling a sibling conversation stream cannot cancel a fixed attachment tray, while its own scroller still cancels', () => {
+  const f = world(), { a } = f.entry();
+  const stream = f.w.document.createElement('section'); f.w.document.body.append(stream);
+  stream.dispatchEvent(new f.w.Event('scroll'));
+  assert.equal(a.cancelled, false, 'a sibling follow/anchor write does not move the tray');
+  f.list.dispatchEvent(new f.w.Event('scroll'));
+  assert.equal(a.cancelled, true, 'scrolling the animated list still releases its current visual resources'); f.close();
+});
