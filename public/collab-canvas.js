@@ -1,5 +1,6 @@
 /* A controlled graph view. Only the owner commits intents and owns history. */
 import { createSelection, hitTestRect } from './collab-selection.js';
+import { createPicker } from './ui/picker.js';
 
 const SVG = 'http://www.w3.org/2000/svg';
 const WIDTH = 156, HEIGHT = 64;
@@ -114,8 +115,13 @@ export function mountCollabCanvas(host, {
 
   // 单选连线表单
   const connectForm = element('form', 'collab-connect-form');
-  const targetWrap = element('label', '', '连接到');
-  const targetSelect = element('select'); targetSelect.name = 'edgeTarget'; targetWrap.append(targetSelect);
+  const targetWrap = element('div', 'collab-field');
+  const targetLabel = element('span', 'collab-field-label', '连接到');
+  const targetPicker = createPicker({
+    document: dom, value: '', options: [], label: '连接到', fallbackLabel: '选择终点节点',
+    field: 'edgeTarget', className: 'collab-field-picker',
+  });
+  targetWrap.append(targetLabel, targetPicker.element);
   const edgeWrap = element('label', '', '连线文字（可选）');
   const edgeLabel = element('input'); edgeLabel.name = 'edgeLabel'; edgeLabel.maxLength = 200; edgeWrap.append(edgeLabel);
   connectForm.append(targetWrap, edgeWrap);
@@ -123,22 +129,24 @@ export function mountCollabCanvas(host, {
 
   // 多选对齐与间距表单
   const alignForm = element('form', 'collab-align-form');
-  const alignWrap = element('label', '', '节点对齐');
-  const alignSelect = element('select'); alignSelect.name = 'alignAction';
-  for (const [val, text] of [
-    ['', '选择对齐方式…'],
-    ['left', '左对齐'],
-    ['centerH', '水平居中'],
-    ['right', '右对齐'],
-    ['top', '顶对齐'],
-    ['centerV', '垂直居中'],
-    ['bottom', '底对齐'],
-    ['distributeH', '水平等间距 (≥3)'],
-    ['distributeV', '垂直等间距 (≥3)'],
-  ]) {
-    const opt = element('option', '', text); opt.value = val; alignSelect.append(opt);
-  }
-  alignWrap.append(alignSelect); alignForm.append(alignWrap);
+  const alignWrap = element('div', 'collab-field');
+  const alignLabel = element('span', 'collab-field-label', '节点对齐');
+  const alignPicker = createPicker({
+    document: dom, value: '', label: '节点对齐', fallbackLabel: '选择对齐方式…',
+    field: 'alignAction', className: 'collab-field-picker',
+    options: [
+      { value: '', label: '选择对齐方式…' },
+      { value: 'left', label: '左对齐' },
+      { value: 'centerH', label: '水平居中' },
+      { value: 'right', label: '右对齐' },
+      { value: 'top', label: '顶对齐' },
+      { value: 'centerV', label: '垂直居中' },
+      { value: 'bottom', label: '底对齐' },
+      { value: 'distributeH', label: '水平等间距 (≥3)' },
+      { value: 'distributeV', label: '垂直等间距 (≥3)' },
+    ],
+  });
+  alignWrap.append(alignLabel, alignPicker.element); alignForm.append(alignWrap);
   const applyAlignBtn = button(alignForm, '应用对齐', applyAlignment);
 
   // 删除按钮
@@ -216,7 +224,7 @@ export function mountCollabCanvas(host, {
     const item = currentItem();
     const pri = selection.primary();
     if (!writable() || pri?.kind !== 'node' || !item || document.graph.edges.length >= 400) return;
-    const to = targetSelect.value, label = edgeLabel.value.trim();
+    const to = targetPicker._state().value, label = edgeLabel.value.trim();
     if (!document.graph.nodes.some(node => node.id === to) || to === item.id || label.length > 200 ||
         document.graph.edges.some(edge => edge.from === item.id && edge.to === to)) {
       localError = '请选择其他节点，且不能重复连接。'; renderControls(); return;
@@ -393,7 +401,7 @@ export function mountCollabCanvas(host, {
   // ---------------------------------------------------------------------------
   function applyAlignment() {
     if (!writable()) return;
-    const action = alignSelect.value;
+    const action = alignPicker._state().value;
     if (!action) return;
 
     const nodeIds = selection.nodeIds();
@@ -455,7 +463,7 @@ export function mountCollabCanvas(host, {
       });
     }
 
-    alignSelect.value = '';
+    alignPicker.setValue('');
     if (ops.length === 0) {
       localError = '所选节点已处于该对齐状态，无须调整。'; renderControls(); return;
     }
@@ -602,14 +610,18 @@ export function mountCollabCanvas(host, {
 
     labelInput.value = isSingle ? (item.label || '') : '';
 
-    const previous = targetSelect.value; targetSelect.replaceChildren();
+    const previous = targetPicker._state().value;
+    const targetOptions = [];
     if (valid && isSingleNode) {
       for (const node of document.graph.nodes) {
         if (node.id === pri.id) continue;
-        const option = element('option', '', node.label); option.value = node.id; targetSelect.append(option);
+        targetOptions.push({ value: node.id, label: node.label });
       }
     }
-    if ([...targetSelect.options].some(option => option.value === previous)) targetSelect.value = previous;
+    const targetValue = targetOptions.some(option => option.value === previous)
+      ? previous
+      : (targetOptions[0]?.value || '');
+    targetPicker.setOptions(targetOptions, { value: targetValue });
 
     renderControls();
   }
@@ -628,9 +640,14 @@ export function mountCollabCanvas(host, {
     save.disabled = labelInput.disabled = disabled || count !== 1 || !item;
     remove.disabled = disabled || count === 0;
 
-    targetSelect.disabled = edgeLabel.disabled = connect.disabled = disabled || count !== 1 || selection.primary()?.kind !== 'node' || !targetSelect.options.length || document.graph.edges.length >= 400;
+    targetPicker.setDisabled(disabled || count !== 1 || selection.primary()?.kind !== 'node'
+      || targetPicker._state().options.length === 0 || document.graph.edges.length >= 400);
+    edgeLabel.disabled = connect.disabled = disabled || count !== 1
+      || selection.primary()?.kind !== 'node' || targetPicker._state().options.length === 0
+      || document.graph.edges.length >= 400;
 
-    alignSelect.disabled = applyAlignBtn.disabled = disabled || selection.nodeCount() < 2;
+    alignPicker.setDisabled(disabled || selection.nodeCount() < 2);
+    applyAlignBtn.disabled = disabled || selection.nodeCount() < 2;
 
     const message = !valid ? '画布数据无效或尚未加载。' : (typeof error === 'string' ? error : error ? '操作失败，请刷新后重试。' : localError);
     alert.textContent = message; alert.hidden = !message;
@@ -908,7 +925,7 @@ export function mountCollabCanvas(host, {
   }, { passive: false });
 
   listen(root, 'keydown', event => {
-    if (!alive || event.target.matches?.('input,select,textarea') || event.target.isContentEditable) return;
+    if (!alive || event.target.matches?.('input,select,textarea,.ds-picker-trigger') || event.target.isContentEditable) return;
     const key = event.key.toLowerCase();
     const ctrl = event.ctrlKey || event.metaKey;
 
@@ -1061,6 +1078,8 @@ export function mountCollabCanvas(host, {
     destroy() {
       if (!alive) return;
       alive = false; generation++; drag = null; pendingDelete = null; pointerAction = null;
+      targetPicker.destroy();
+      alignPicker.destroy();
       for (const dispose of listeners.splice(0)) dispose();
       root.remove(); document = null; selection.clear(); clipboard = null;
     },

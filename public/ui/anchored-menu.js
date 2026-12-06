@@ -29,15 +29,17 @@ function isTabbable(element) {
   return true;
 }
 
-function viewportSize() {
+function viewportSize(doc) {
+  const view = doc?.defaultView;
   return {
-    width: globalThis.document?.documentElement?.clientWidth || globalThis.innerWidth || 0,
-    height: globalThis.document?.documentElement?.clientHeight || globalThis.innerHeight || 0
+    width: doc?.documentElement?.clientWidth || view?.innerWidth || globalThis.innerWidth || 0,
+    height: doc?.documentElement?.clientHeight || view?.innerHeight || globalThis.innerHeight || 0
   };
 }
 
 export function createAnchoredMenu({
   anchor,
+  document: ownerDocument = null,
   className = '',
   label = '',
   role = 'listbox',
@@ -50,6 +52,8 @@ export function createAnchoredMenu({
   onAfterClose = null,
   build = () => {}
 } = {}) {
+  const doc = ownerDocument || anchor?.ownerDocument || globalThis.document;
+  const view = doc?.defaultView || globalThis;
   let menu = null;
   let id = '';
   let isOpen = false;
@@ -78,19 +82,19 @@ export function createAnchoredMenu({
     if (!menu) return;
     if (!anchor?.isConnected) { close({ restoreFocus: false, reason: 'detached', immediate: true }); return; }
     const rect = anchor.getBoundingClientRect();
-    const view = viewportSize();
-    if (rect.bottom <= 0 || rect.top >= view.height) {
+    const viewport = viewportSize(doc);
+    if (rect.bottom <= 0 || rect.top >= viewport.height) {
       close({ restoreFocus: false, reason: 'offscreen', immediate: true });
       return;
     }
     const width = menu.offsetWidth;
     const height = menu.offsetHeight;
-    const maxLeft = Math.max(margin, view.width - width - margin);
+    const maxLeft = Math.max(margin, viewport.width - width - margin);
     const preferredLeft = align === 'end' ? rect.right - width : rect.left;
     const left = Math.min(Math.max(margin, preferredLeft), maxLeft);
     const below = rect.bottom + gap;
     const above = rect.top - height - gap;
-    const maxTop = Math.max(margin, view.height - height - margin);
+    const maxTop = Math.max(margin, viewport.height - height - margin);
     const top = below <= maxTop
       ? Math.max(margin, below)
       : above >= margin
@@ -104,7 +108,7 @@ export function createAnchoredMenu({
 
   function schedulePosition() {
     if (frame) return;
-    frame = globalThis.requestAnimationFrame?.(() => {
+    frame = view.requestAnimationFrame?.(() => {
       frame = 0;
       reposition();
     }) ?? 0;
@@ -136,7 +140,7 @@ export function createAnchoredMenu({
       event.stopPropagation();
       let next = null;
       if (tabBehavior === 'advance' && anchor?.isConnected) {
-        const scope = anchor.closest?.('dialog, [role="dialog"]') || globalThis.document;
+        const scope = anchor.closest?.('dialog, [role="dialog"]') || doc;
         const stops = [...scope.querySelectorAll(TABBABLE_SELECTOR)]
           .filter((element) => !menu?.contains(element) && isTabbable(element))
           .map((element, order) => ({ element, order }))
@@ -154,7 +158,7 @@ export function createAnchoredMenu({
         if (index >= 0) {
           const direction = event.shiftKey ? -1 : 1;
           next = stops[index + direction]
-            || (scope !== globalThis.document && stops.length
+            || (scope !== doc && stops.length
               ? stops[direction < 0 ? stops.length - 1 : 0]
               : null);
         }
@@ -162,7 +166,7 @@ export function createAnchoredMenu({
       close({ restoreFocus: !next, reason: 'tab' });
       if (next?.isConnected) {
         try { next.focus(); } catch { /* Preserve the anchor as a fallback below. */ }
-        if (globalThis.document.activeElement !== next && anchor?.isConnected) anchor.focus();
+        if (doc.activeElement !== next && anchor?.isConnected) anchor.focus();
       }
     }
   }
@@ -177,24 +181,24 @@ export function createAnchoredMenu({
 
   function removeListeners() {
     if (!listeners) return;
-    globalThis.removeEventListener('mousedown', listeners.pointer, true);
-    globalThis.removeEventListener('keydown', listeners.key, true);
-    globalThis.removeEventListener('resize', listeners.viewport);
-    globalThis.removeEventListener('scroll', listeners.viewport, true);
-    globalThis.document?.removeEventListener('pi-gui:workspace-view', listeners.workspace);
-    globalThis.removeEventListener('blur', listeners.blur);
-    globalThis.document?.removeEventListener('visibilitychange', listeners.visibility);
+    view.removeEventListener('mousedown', listeners.pointer, true);
+    view.removeEventListener('keydown', listeners.key, true);
+    view.removeEventListener('resize', listeners.viewport);
+    view.removeEventListener('scroll', listeners.viewport, true);
+    doc?.removeEventListener('pi-gui:workspace-view', listeners.workspace);
+    view.removeEventListener('blur', listeners.blur);
+    doc?.removeEventListener('visibilitychange', listeners.visibility);
     listeners = null;
     observer?.disconnect();
     observer = null;
     if (frame) {
-      globalThis.cancelAnimationFrame?.(frame);
+      view.cancelAnimationFrame?.(frame);
       frame = 0;
     }
   }
 
   function open() {
-    if (isOpen || !anchor?.isConnected) return false;
+    if (isOpen || !anchor?.isConnected || !doc) return false;
     closedBy = 'api';
     if (retiring) {
       menu = retiring.node;
@@ -202,7 +206,7 @@ export function createAnchoredMenu({
       retiring = null;
       menu.replaceChildren();
     } else {
-      menu = globalThis.document.createElement('div');
+      menu = doc.createElement('div');
       motion = createSurfaceMotion(menu);
     }
     menu.id = menuId();
@@ -214,7 +218,7 @@ export function createAnchoredMenu({
     menu.inert = false;
     menu.removeAttribute('aria-hidden');
     menu.style.pointerEvents = '';
-    globalThis.document.body.appendChild(menu);
+    doc.body.appendChild(menu);
     build(menu);
     anchor.setAttribute('aria-haspopup', role);
     anchor.setAttribute('aria-expanded', 'true');
@@ -227,17 +231,17 @@ export function createAnchoredMenu({
       viewport: onViewportChange,
       workspace: () => close({ restoreFocus: false, reason: 'workspace', immediate: true }),
       blur: () => close({ restoreFocus: false, reason: 'blur', immediate: true }),
-      visibility: () => { if (globalThis.document.hidden) close({ restoreFocus: false, reason: 'hidden', immediate: true }); }
+      visibility: () => { if (doc.hidden) close({ restoreFocus: false, reason: 'hidden', immediate: true }); }
     };
-    globalThis.addEventListener('mousedown', listeners.pointer, true);
-    globalThis.addEventListener('keydown', listeners.key, true);
-    globalThis.addEventListener('resize', listeners.viewport);
-    globalThis.addEventListener('scroll', listeners.viewport, true);
-    globalThis.document?.addEventListener('pi-gui:workspace-view', listeners.workspace);
-    globalThis.addEventListener('blur', listeners.blur);
-    globalThis.document?.addEventListener('visibilitychange', listeners.visibility);
-    if (globalThis.ResizeObserver) {
-      observer = new globalThis.ResizeObserver(() => reposition());
+    view.addEventListener('mousedown', listeners.pointer, true);
+    view.addEventListener('keydown', listeners.key, true);
+    view.addEventListener('resize', listeners.viewport);
+    view.addEventListener('scroll', listeners.viewport, true);
+    doc.addEventListener('pi-gui:workspace-view', listeners.workspace);
+    view.addEventListener('blur', listeners.blur);
+    doc.addEventListener('visibilitychange', listeners.visibility);
+    if (view.ResizeObserver) {
+      observer = new view.ResizeObserver(() => reposition());
       observer.observe(menu);
       observer.observe(anchor);
     }
@@ -251,7 +255,7 @@ export function createAnchoredMenu({
 
   let focusFrame = 0;
   function scheduleFocus() {
-    focusFrame = globalThis.requestAnimationFrame?.(() => {
+    focusFrame = view.requestAnimationFrame?.(() => {
       focusFrame = 0;
       if (isOpen) focusInitial();
     }) ?? 0;
@@ -266,7 +270,7 @@ export function createAnchoredMenu({
     menu = null;
     removeListeners();
     if (focusFrame) {
-      globalThis.cancelAnimationFrame?.(focusFrame);
+      view.cancelAnimationFrame?.(focusFrame);
       focusFrame = 0;
     }
     anchor?.setAttribute('aria-expanded', 'false');
