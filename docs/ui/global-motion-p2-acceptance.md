@@ -1,6 +1,6 @@
 # 全局连续性动画 P2：实施与验收
 
-状态：C4–C7 开发与定向验证已完成，提交独立验收。真实渲染仍有明确的验证缺项及基线原生缺陷，不能宣称全部视觉验收通过；不建议自动合并，不发布。
+状态：C4–C7 以及最终 R1–R3 修复已完成定向、真实 Chromium 与正式 Electron 验证，当前提交独立验收。最终交付分支的 canonical CI 仍需绑定到本段末尾记录的 PR head；历史 Browser 原生缺陷与严格 IME environmental gate 继续单独保留。不自动合并，不发布。
 
 ## 身份与范围
 
@@ -12,6 +12,42 @@
 - 完整 canonical 按任务约定交由 CI；未执行本地完整 `npm test`。本报告的定向数字不能替代最终提交的 canonical 证明。
 
 本轮只实施 C4–C7。右栏整体展开、dock/overlay 转场、Browser 原生几何和 Surface 生命周期不属于改造范围。所有交互先同步提交业务状态、可访问状态和焦点，再由局部视觉 owner 处理动画；未增加第三方依赖。
+
+## 最终收尾：R1–R3
+
+最终产品源码提交为 `208b9584e648589e353fc9ce122f6168c1001f8a`，取证驱动提交为 `17c2b1defd1fff4743e859848e40e0d3d7afd8e1`。本节记录该产品提交上的修复；含本节文档的最终交付 head 以 PR metadata 与 `git rev-parse HEAD` 为准，不把文档提交伪称为新的产品行为提交。
+
+| 问题 | 实际根因 | 最小修复 |
+| --- | --- | --- |
+| R1 重复预览 ID | 项目节点复用后，预览 index 仍取自当前 DOM 中的整个项目数量，多个后台项目得到同一 `pjPreview-N` | 用完整项目路径的逐 Unicode code-point 十六进制编码生成可逆、无截断碰撞的 `pjPreview`；按钮的 `aria-controls` 与预览区 `id` 共用该值，当前项目继续使用 `pjSessionsBox` |
+| R2 普通刷新终止列表动画 | `update()` 无条件取消非退出动画；ResizeObserver 首次 content-box 与 border-box 混比；兄弟聊天流自动滚动触发全局 scroll 清理；会话状态更新替换外层行，技能/扩展 owner 销毁或失效时未释放句柄 | 布局稳定更新保留原 WAAPI 与回调；真实矩形变化先采样当前矩形和 opacity，再以同一帧收到新布局。尺寸观测统一 border-box；scroll 只清理 document、列表祖先/自身/后代。会话复用外层及焦点控件，owner 的销毁/失效主动释放动画 |
+| R3 过期搜索结果可激活 | loading 状态保留旧结果 DOM，但只保存了查询文本，按钮闭包未校验 scope、project、workspace 与请求代次 | 保存完成结果完整 ownership；过期结果保留视觉节点，同时设置 `aria-disabled`、移出 Tab 顺序，并在 keydown、实际点击及 `pickResult` 分层复核。同 query/scope/project 后台刷新继续可交互，迟到响应不能恢复过期结果 |
+
+修改文件：产品为 `public/projects.js`、`public/ui/layout-motion.js`、`public/session-search.js`、`public/sessions.js`、`public/skills/page.js`、`public/extensions/installed.js`；测试入口为 `package.json` 和 `tests/global-motion-layout.cjs`；新增回归为 `tests/motion-{project-preview-identity,refresh-continuity,session-refresh,capability-refresh,search-ownership}.cjs`；真实入口驱动为 `tests/global-motion-p2-visual.cjs` 的 `--repairs` 分支与 `tests/fixtures/global-motion-p2-repairs.cjs`。
+
+修复前后保留以下 TDD 红绿证据：
+
+| 套件 | 修复前 | 修复后 |
+| --- | ---: | ---: |
+| 项目预览身份 | 0/6，六例均抓到重复 ID | 6/6 |
+| 公共列表连续性 | 4/16；后续真实边界补充为 17/18，ResizeObserver/兄弟 scroll 两类逐项先红 | 18/18 |
+| 会话刷新身份 | 0/3；独立审查焦点边界补充后 3/6 | 6/6 |
+| 技能/扩展连续性 | 2/7 | 7/7 |
+| 搜索结果归属 | 2/14 | 14/14 |
+
+`npm run test:motion` 最终为 **174/174，0 failed，0 skipped**：P1 原 67 项、P2 原 56 项全部保留，再加本轮新增 51 项；命令报告和聊天后续不再出现早期失败套件。受影响回归中，附件 **75/75**、`sidebar-project-interaction` **32/32**、会话搜索 **127/127 + skipped 1（原有符号链接权限环境限制，不计入分母）**、会话选择 **6/6**、会话动作 **10/10**、Thinking dots **90/90**、技能 **204 passed**、扩展 **52/52**、能力页面 **55/55**、模块图 **122/122**。
+
+参数未改：新增/删除 280ms、重排 320ms、搜索 260ms、普通/长详情 270/330ms、搜索展开/收起 280/250ms，easing 仍为 `cubic-bezier(.22,1,.36,1)`。真实 Electron 附件进度采样约 33ms 时 opacity 与同一 WAAPI handle 连续；解析完成使高度 `43.390625px→28px`，旧 280ms 动画结束于 opacity `0.62653` 后，新 320ms 动画首帧仍为 `0.62653`，视觉 top `594.10327→594.10327px`，没有透明度或位置跳变。R1 仍以原项目节点执行 320ms/easing；R3 仍保留输入框、匹配结果节点和 FLIP，未增加遮罩、灰化或提示框。
+
+真实 Chromium 入口在 `%TEMP%/pi-motion-p2-final-repairs/chromium-r7/report.json` 为 **18/18，exit 0，cleanup confirmed**；正式 Electron 在 `%TEMP%/pi-motion-p2-final-repairs/electron-r2/report.json` 为 **18/18，exit 0，cleanup confirmed**。两轮均绑定产品 head `208b9584`，起止 HEAD 相同。Chromium `r1`–`r6` 与 Electron `r1` 的失败记录保留；失败促成了 ResizeObserver、兄弟 scroll、完整 CDP Enter 判据和真实尺寸接管断言，均未通过禁用动画、伪造事件或降低原 `--core`/full/IME 判据解决。R3 最终可信 Enter 产生原生 click 与实际 `pick`，目标 native session ID 一致。
+
+Thinking/P1/静态视觉与原生边界保护：相对 `38a2c5af`，Thinking 与 P1 公共动画文件、`tokens.css`、静态样式、Browser/right-pane、Electron main/preload、Terminal/PTY 和 Surface 生命周期受保护路径 diff 为 **0 bytes**。Thinking 专项 **90/90**；实际验证前后 Thinking 节点与 4 个 phase 动画保持原 owner。本轮没有新的动画场景或 P3 改动。
+
+官方 `npm run fixtures`、`npm run build:app -- --rebuild` 成功；同产品提交 `test:app` **27/27**、`test:exe` **57/57**。正式包 public 副本 740 files / 44,710,485 bytes，377 个 tracked public 与生成 vendor mismatch 均为 0，main/preload 哈希与源码一致。可执行文件仍为 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`。
+
+独立复审首轮发现会话复用后 legacy `createdAt:null` 行真实重排会使焦点落回 BODY；已用主线/基线探针确认，补 primary 与 menu 两类红例后修复，复审最终为 **Blocker 0 / Important 0 / Nit 0**。历史 Browser 原生遮挡与严格 IME trusted-end 结果不属于 R1–R3：前者在 main 基线同样存在，本轮未动 native bounds/attach；后者是 CDP 环境限制，未为满足断言修改产品。
+
+最终完整 canonical 测试按任务要求仍交由当前 PR CI；在准确 head/run 成功前本报告不预称通过。合并建议：等待该 head 的完整 CI 与用户独立验收；Agent 不合并 main、不发布、不打 tag。
 
 ## 源码映射与方案采纳
 
