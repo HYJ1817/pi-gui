@@ -26,8 +26,11 @@ const ERROR_TEXT = {
   edit_in_progress: '这个会话已经有一个编辑事务在进行中，请稍候。',
   stop_in_progress: '正在停止当前生成，完成后再试。',
   stale_runtime: '会话已经切换或重启，请关闭编辑器后重新操作。',
+  runtime_not_ready: '当前会话正在恢复或尚未就绪，请稍候重试。',
   stale_session: '会话已经切换，请刷新后重新操作。',
   stale_history: '会话历史已经变化，请关闭编辑器后重新打开这条消息。',
+  history_diverged: '会话历史已变化，旧执行通道已隔离；请重新打开会话核对历史。',
+  cleanup_pending: '旧执行通道的清理尚未确认，发送仍被保护；请先完成会话清理后重试。',
   missing_target_identity: '无法确认要编辑的原始消息，请关闭编辑器后重新打开。',
   unknown_user_message: '这条消息已不在当前对话路径上，请刷新后重试。',
   history_unparsable: '无法解析当前会话历史，未发送。',
@@ -137,6 +140,12 @@ export function rememberPendingMessageEdit(record) {
   writePendingRecords(records);
 }
 
+/* 安全隔离会卸载旧时间线；保留失败文本为草稿，但不再把它当成待发送事务。 */
+export function retainMessageEditDraft(requestId) {
+  writePendingRecords(readPendingRecords().map(record => record.requestId === requestId
+    ? { ...record, draft: true } : record));
+}
+
 export function clearPendingMessageEdit(requestId = null) {
   try {
     if (!requestId) { writePendingRecords([]); return; }
@@ -165,6 +174,7 @@ export async function resumePendingMessageEdit({ scope = null, status, onSettled
     return { record, state: 'stale' };
   }
   if (!pendingScopeMatches(record.scope, scope)) return null;
+  if (record.draft === true) return { record, state: 'draft' };
   let result = null;
   try { result = await status?.(record.requestId); } catch { return { record, state: 'unknown' }; }
   if (!result) return { record, state: 'unknown' };
@@ -174,7 +184,8 @@ export async function resumePendingMessageEdit({ scope = null, status, onSettled
     return { record, state: 'accepted', result };
   }
   if (result.state === 'failed' || result.state === 'recovery_required' || result.state === 'stale_session') {
-    clearPendingMessageEdit(record.requestId);
+    if (result.result?.isolated === true) retainMessageEditDraft(record.requestId);
+    else clearPendingMessageEdit(record.requestId);
     onSettled?.({ ...(result.result || {}), ok: false }, record);
     return { record, state: result.state, result };
   }
@@ -288,6 +299,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   let baselineSettled = false;
   let baselinePromise = null;
   let unresolved = false;
+  let needsBaselineRefresh = false;
   let lastRequest = null;
   let recoverButton = null;
   let preflightState = 'pending'; // pending | ready | blocked | failed
@@ -342,9 +354,8 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     /* preflight 成功 = 当前目标会话没有未解决事务；只清理**同一作用域**
      * 上次刷新遗留的记录，不能把另一个会话仍在进行的事务记录抹掉。 */
     const leftover = readPendingMessageEdit(pendingScope);
-    if (leftover && pendingScopeMatches(leftover.scope, { ...(pendingScope || {}), sessionId: result.sessionId })) {
-      clearPendingMessageEdit(leftover.requestId);
-    }
+    const sameLeftoverScope = leftover && pendingScopeMatches(leftover.scope, { ...(pendingScope || {}), sessionId: result.sessionId });
+    if (sameLeftoverScope && leftover.draft !== true) clearPendingMessageEdit(leftover.requestId);
     /* 首次预检必须对应**被点击的那条消息**，而不是一个可能已经变化的
      * DOM 序号。文本/图片是点击时前端独立持有的证据。Runtime 的 block 可能
      * 被截断、也不携带图片投影，此时只核对“完整文本以已显示文本开头”。 */
@@ -359,6 +370,11 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       return false;
     }
     baseline = { ...result };
+    if (sameLeftoverScope && leftover.draft === true && leftover.entryId === result.entryId
+      && leftover.userIndex === userIndex && textarea.value === initialText && typeof leftover.text === 'string') {
+      textarea.value = leftover.text;
+      clearPendingMessageEdit(leftover.requestId);
+    }
     if (result.hasImages === true) hasImages = true;
     setWarning(result.hasToolsAfter === true);
     if (result.canEdit === false) {
@@ -421,6 +437,12 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     close({ restore: true });
   };
 
+  const hideRecover = () => {
+    if (!recoverButton) return;
+    recoverButton.remove();
+    recoverButton = null;
+  };
+
   const showRecover = () => {
     if (recoverButton || typeof recover !== 'function') return;
     recoverButton = document.createElement('button');
@@ -437,26 +459,36 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       if (result?.state === 'accepted') {
         const accepted = { ...(result.result || {}), ok: true, accepted: true, duplicate: true };
         unresolved = false;
+        needsBaselineRefresh = false;
         clearPendingMessageEdit(lastRequest.requestId);
+        hideRecover();
         close({ restore: true });
         try {
           onRecovered?.(accepted, { text: lastRequest.text, userIndex: accepted.userIndex ?? lastRequest.userIndex, kind });
         } catch { /* rendering failure must not resurrect the editor */ }
         return;
       }
-      recoverButton.disabled = false;
+      if (recoverButton) recoverButton.disabled = false;
       if (result?.state === 'failed') {
         unresolved = false;
+        /* 回滚可能追加了 guard 改变了 leafId，或本编辑器是通过 adoptPending
+         * 接回的（尚无 baseline）。标记下次提交前重新核对原点击消息，避免
+         * 解除锁后点击重新发送却撞上 stale_history / missing_target_identity。 */
+        needsBaselineRefresh = true;
         preflightState = 'pending';
         clearPendingMessageEdit(lastRequest.requestId);
+        hideRecover();
         syncSubmit();
         setStatus(errorText(result.result?.code || 'prompt_unconfirmed'), 'error');
         return;
       }
       if (result?.state === 'recovery_required' || result?.state === 'stale_session') {
         unresolved = false;
+        needsBaselineRefresh = false;
         preflightState = 'blocked';
-        clearPendingMessageEdit(lastRequest.requestId);
+        if (result.result?.isolated === true) retainMessageEditDraft(lastRequest.requestId);
+        else clearPendingMessageEdit(lastRequest.requestId);
+        hideRecover();
         syncSubmit();
         setStatus(errorText(result.result?.code || result.state), 'error');
         return;
@@ -466,23 +498,21 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
        * 明确提示刷新检查历史，而不是把编辑器永久锁死。 */
       if (result?.state === 'unknown') {
         unresolved = false;
+        needsBaselineRefresh = true;
         preflightState = 'pending';
         clearPendingMessageEdit(lastRequest.requestId);
+        hideRecover();
         syncSubmit();
         setStatus(errorText('recovery_required'), 'error');
         return;
       }
-      /* 后端已经换代/没有这条事务（stale_runtime 等）：锁不可能再存在，
-       * 不能把用户永久困在“重新同步”里。清掉本地记录并允许重新开始。 */
-      if (result && result.ok === false && ['stale_runtime', 'stale_session', 'unavailable'].includes(result.code)) {
-        unresolved = false;
-        preflightState = 'pending';
-        clearPendingMessageEdit(lastRequest.requestId);
-        syncSubmit();
+      /* starting / 旧 owner / 暂时不可用不证明事务消失；保留 requestId，
+       * 不能让下一次编辑覆盖唯一恢复句柄。 */
+      if (result?.ok === false) {
         setStatus(errorText(result.code), 'error');
         return;
       }
-      setStatus(errorText('recovery_pending'), 'error');
+      setStatus(errorText(result?.result?.code || 'recovery_pending'), 'error');
     });
     actions.insertBefore(recoverButton, submit);
   };
@@ -505,20 +535,35 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       /* 首次预检可能还在飞；必须等它落定并锁定目标，不能拿提交时的投影
        * 临时生成一个新的目标。 */
       if (!baseline && baselinePromise) await baselinePromise;
-      if (!baseline) {
-        busy = false;
-        preflightState = 'blocked';
-        syncSubmit();
-        setStatus(errorText('missing_target_identity'), 'error');
-        return;
-      }
-      /* 提交前重新 preflight：只核对首次捕获的目标，不替换。用户输入永远
-       * 以 textarea 为准，不被 preflight 返回的旧文本覆盖。 */
-      const fresh = await preflight({ userIndex: baseline.userIndex, kind });
-      if (!verifyBaseline(fresh)) {
-        busy = false;
-        syncSubmit();
-        return;
+      if (needsBaselineRefresh) {
+        const refreshed = await preflight({ userIndex: baseline?.userIndex ?? userIndex, kind });
+        const priorEntryId = baseline?.entryId || null;
+        if (!captureBaseline(refreshed) || (priorEntryId && baseline?.entryId !== priorEntryId)) {
+          if (priorEntryId && baseline?.entryId !== priorEntryId) {
+            preflightState = 'blocked';
+            setStatus(errorText('stale_history'), 'error');
+          }
+          busy = false;
+          syncSubmit();
+          return;
+        }
+        needsBaselineRefresh = false;
+      } else {
+        if (!baseline) {
+          busy = false;
+          preflightState = 'blocked';
+          syncSubmit();
+          setStatus(errorText('missing_target_identity'), 'error');
+          return;
+        }
+        /* 提交前重新 preflight：只核对首次捕获的目标，不替换。用户输入永远
+         * 以 textarea 为准，不被 preflight 返回的旧文本覆盖。 */
+        const fresh = await preflight({ userIndex: baseline.userIndex, kind });
+        if (!verifyBaseline(fresh)) {
+          busy = false;
+          syncSubmit();
+          return;
+        }
       }
       lastRequest = { requestId, text: value, userIndex: baseline.userIndex };
       /* 在真正发出前落盘：渲染器可能在应答回来之前刷新/崩溃，requestId
@@ -527,6 +572,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         requestId,
         text: value,
         userIndex: baseline.userIndex,
+        entryId: baseline.entryId,
         kind,
         scope: { ...(pendingScope || {}), sessionId: baseline.sessionId },
         at: Date.now(),

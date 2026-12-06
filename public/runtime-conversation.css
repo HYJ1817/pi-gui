@@ -60,9 +60,10 @@
 .rtc-composer .rtc-model-field{display:block;flex:0 1 auto;min-width:0;max-width:100%}
 .rtc-composer .rtc-model-field:first-child{flex:0 1 auto}
 .rtc-composer .rtc-model-notice{display:block;margin-top:6px;font-size:11px;line-height:1.5}
-.rtc-composer .rtc-model-notice:empty{display:none}
+.rtc-composer .rtc-model-notice:empty,.rtc-composer .rtc-model-notice[hidden]{display:none}
 .rtc-composer .rtc-draft-notice{font-size:11px;color:var(--ds-text-warning);margin-top:6px}
 .rtc-composer-note{font-size:10px;color:var(--t3);line-height:1.5;padding:5px 4px 0}
+.rtc-composer-note:empty,.rtc-composer-note[hidden]{display:none}
 .rtc-composer-actions{display:flex;align-items:center;gap:5px;margin-left:auto;flex-shrink:0}
 .rtc-composer-actions>.btn{min-height:30px;padding:4px 11px;font-size:12px;border-radius:9px}
 .rtc-composer-actions>.rtc-send,.rtc-composer-actions>.rtc-stop{display:grid;place-items:center;width:28px;height:28px;min-height:28px;padding:0;border:0;border-radius:var(--radius-full)}

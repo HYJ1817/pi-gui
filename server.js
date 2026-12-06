@@ -698,7 +698,7 @@ function observeForStructuredLog(event) {
  * `get_state` / `get_entries` 这类 request 应答不会广播给 Renderer。 */
 const messageEditService = createMessageEditService({
   publish: event => publishClassicExecution({ ...event, bridgeRun: rpc.getState().bridgeRun }),
-  logEvent: (event, details) => logging.log('message-edit', event, details),
+  logEvent: (event, details) => logging.log('runtime', event, details),
 });
 
 const rpc = createRpcBridge({
@@ -1734,6 +1734,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
       createSubagentParent: options => nativeSubagentsRef.createParent({...options,
         readPersisted:()=>{const target=runtimeRegistryRef.historyTarget(context.owner.conversationId);return readSubagentNativeHistory(target?.sessionLocator,target);}}),
       captureProviderLaunch, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml,
+      logEvent: (source, event, details) => logging.log(source, event, details),
       candidateAudit: context.workspace.branch?.startsWith('pi-gui/t4b/') ? event => candidateRunsRef?.audit(context.getOwner(),event) : null,
       createChanges: ({ launch, context, requestState }) => createSessionChangeBridge({ store: getEvidenceStore, launch,
         admission: mutationAdmission, inspectFileMetadata, inspectObjectEvidence:observeFileObject,
@@ -1776,7 +1777,7 @@ const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
 const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
   getClassicCwd: () => runtime.getCurrentCwd(), readClassicBranch: classicExecutionBranch,
-}) });
+}), logEvent: (event, details) => logging.log('runtime', event, details) });
 const htmlArtifactRoots = () => {
   const snapshot = runtimeRegistry.snapshot();
   if (!snapshot.ok) throw Error('registry_unavailable');
@@ -2035,8 +2036,9 @@ const candidateRuns=candidateRunsRef=createCandidateRuns({dataDir:DATA_DIR,workt
 const messageEditRoutes = createMessageEditRoutes({
   service: messageEditService,
   getOwner: primaryOwner,
-  request: async cmd => {
-    const result = await rpc.request(cmd);
+  request: async (cmd, { nav = false } = {}) => {
+    const timeoutMs = !nav && cmd?.type === 'prompt' ? 30000 : undefined;
+    const result = await rpc.request(cmd, timeoutMs ? { timeoutMs } : undefined);
     /* null 只代表“没等到应答”，不能证明命令没执行；__error 是 Pi 明确拒绝。 */
     if (result === null) return { ok: false, code: 'pi_timeout', unknown: true };
     if (Object.hasOwn(result, '__error')) return { ok: false, code: result.__code || 'pi_request_failed', unknown: false };
@@ -2068,6 +2070,16 @@ const messageEditRoutes = createMessageEditRoutes({
     classicExecutionEpoch++;
     classicExecutionTools = createExecutionToolProjection();
     classicExecutionCapture.reset();
+  },
+  isolateForRecovery: async transaction => {
+    /* 只恢复后端按 native id + 当前 cwd 核验过的原文件，不接受前端路径。
+     * 复用维护暂停的整树退出确认；超时绝不解锁，也不另开第二个 writer。 */
+    const target = sessions.resolveByUuid(transaction.sessionId);
+    if (!target?.file || runtimeRegistry.ownsNativeSession(transaction.sessionId)) return false;
+    const paused = await rpc.pauseForMaintenance('message-edit-recovery');
+    if (paused.ok !== true) return false;
+    rpc.resumeFromMaintenance({ sessionPath: target.file });
+    return true;
   },
 });
 const route = createRouter({

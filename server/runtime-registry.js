@@ -364,10 +364,16 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         if (runActive) recordOutcome(live, 'interrupted', 'runtime_unavailable');
       }
     }
+    if (event.type === 'message_edit' && typeof event.requestId === 'string' && typeof event.state === 'string') {
+      applyEditStatus(live, event.requestId, { state: event.state });
+    }
     if (event.type === 'agent_start') {
       live.agentActive = true; live.runObserved = true;
       live.editTurn = false;
-      live.editUnresolved = false;
+      /* 若仍有未确认编辑事务（live.editing），不能单方面抹掉 editUnresolved
+       * 而留下孤儿 live.editing 永久占锁；等 agent_settled 或显式 status/recover
+       * 用权威证据统一收口。 */
+      if (!live.editing) live.editUnresolved = false;
       live.outcome = null; live.outcomeClaimed = false;
       /* 自动重试/续跑会产生新的 agent_start，但不经过新的 prompt command；
        * 上一轮的失败错误必须在这里清掉，否则重试成功后详情仍显示上次失败。 */
@@ -384,8 +390,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       const runEnded = live.runObserved || live.agentActive || live.pendingTurns.size > 0
         || Boolean(event.generationResult) || event.aborted === true;
       live.editTurn = false;
-      live.editUnresolved = false;
+      if (!live.editing) live.editUnresolved = false;
       live.agentActive = false; live.pendingTurns.clear(); live.approvals.clear(); if (live.activity !== 'stopping') live.activity = 'idle';
+      /* 未确认编辑事务若在后台实际跑完一轮并 settled，主动做一次只读状态核对：
+       * 若确实已被 Pi 接受或已回到原路径，自动释放锁，不让会话悬空在 edit_in_progress。 */
+      if (live.editUnresolved && live.editing && typeof live.adapter?.messageEdit?.status === 'function') {
+        const pendingId = live.editing;
+        const snapshotOwner = owner(live);
+        void live.adapter.messageEdit.status(recoveryEditIo(live, snapshotOwner, pendingId), pendingId)
+          .then(result => applyEditStatus(live, pendingId, result))
+          .catch(() => {});
+      }
       /* 有终态时由 recordOutcome 决定是否点亮 attention；重复 settled 和
        * 已读掉的终态不能把通用 attention 点重新点亮。没有任何终态证据时，
        * 沿用原有的通用 attention。 */
@@ -1133,9 +1148,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       scope: 'runtime',
       sessionId: live.sessionId,
       conversationId: live.record.conversationId,
+      recoveryKey: JSON.stringify(RECOVERY_OWNER_KEYS.map(key => expected[key])),
       commandName: () => live.adapter?.messageEditCommand?.() || null,
       editToken: () => live.adapter?.messageEditToken?.() || null,
       getBridgeRun: () => live.bridgeRun,
+      prepareSend: () => live.adapter?.messageEditPrepareSend?.() || null,
+      onLateAccepted: (reqId, opts) => live.adapter?.messageEditNoteAccepted?.(reqId, opts),
       request: cmd => live.adapter.messageEditRequest(cmd, { requestId, targetEntryId }),
       validate: () => {
         const current = resolve(expected);
@@ -1159,7 +1177,16 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       ...editIo(live, expected, requestId),
       validate: () => {
         const current = resolveRecovery(expected);
-        if (current !== live || live.retired) throw fail('stale_runtime');
+        if (current !== live || live.retired || ['error', 'exited', 'disposing'].includes(live.lifecycle)) throw fail('stale_runtime');
+      },
+      async isolateForRecovery(transaction) {
+        if (transaction.requestId !== requestId || live.editing !== requestId || resolveRecovery(expected) !== live) return false;
+        await validateWorkspace(live.record.workspace);
+        if (live.editing !== requestId || resolveRecovery(expected) !== live) return false;
+        /* 复用既有 retire 的 owner 失效、资源撤销、整树清理与 lease 屏障。
+         * 清理未确认时仍占有工作区，resume 不能创建第二个 writer。 */
+        await serialize(() => retire(live));
+        return live.adapter?.cleanupConfirmed?.() === true;
       },
     };
   }
@@ -1179,11 +1206,21 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }
       return;
     }
-    if (status?.state === 'failed' || status?.state === 'recovery_required' || status?.state === 'stale_session') {
+    if (status?.state === 'failed' || status?.state === 'recovery_required') {
       if (current) {
         live.editing = null;
         live.editUnresolved = false;
         live.editTurn = false;
+      }
+      return;
+    }
+    if (status?.state === 'unknown') {
+      /* 后端事务服务已无该 requestId 且无会话锁：同步释放残留的 Registry 标志，
+       * 防止出现「服务端已无锁但 live.editing 永不释放」的分裂死锁。 */
+      if (current && live.adapter?.messageEdit?.busyForSession?.(live.sessionId) === false) {
+        live.editing = null;
+        live.editUnresolved = false;
+        if (!live.agentActive) live.editTurn = false;
       }
       return;
     }
@@ -1260,7 +1297,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     let live = resolveRecovery(expected);
     await validateWorkspace(live.record.workspace);
     live = resolveRecovery(expected);
-    if (live.lifecycle !== 'ready' || live.retired) throw fail('runtime_not_ready');
+    if (live.retired) throw fail('stale_runtime');
+    if (live.lifecycle === 'starting') throw fail('runtime_not_ready');
     if (typeof requestId !== 'string') throw fail('invalid_request');
     if (typeof live.adapter?.messageEdit?.recover !== 'function') throw fail('edit_unavailable');
     const result = await live.adapter.messageEdit.recover(recoveryEditIo(live, expected, requestId), requestId);

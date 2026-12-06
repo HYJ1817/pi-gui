@@ -43,7 +43,7 @@
  * 消息正文、图片或路径到对外响应与日志。
  */
 import { createHash, randomUUID } from 'node:crypto';
-import { commandConflict, userTargets } from './session-edit-target.js';
+import { activePath, commandConflict, userTargets } from './session-edit-target.js';
 
 const MAX_TEXT_CHARS = 1_000_000;
 const MAX_IMAGE_BYTES = 48 * 1024 * 1024;
@@ -52,6 +52,15 @@ const MAX_STATUS = 32;
 const DEFAULT_POLL_TIMEOUT_MS = 5000;
 const DEFAULT_POLL_INTERVAL_MS = 40;
 const ACCEPT_POLL_CAP_MS = 2000;
+const MAX_RECOVER_RESTORE_ATTEMPTS = 3;
+/* Pi 1.8+ 的 `_recordSelection()` 在 navigateTree 后的首次 prompt 时，如果目标
+ * 分支的思考等级或虚拟模型与当前会话不同，会在 `targetParentId` 与新 user
+ * 消息之间插入非消息元数据条目（如 `thinking_level_change` / `model_change`）。
+ * 识别新用户消息时必须沿这类事务内新建的非消息元数据链向上回溯到
+ * `targetParentId`，否则回读与 reconcile 永远找不到已接受的新消息。 */
+const NON_MESSAGE_BRIDGE_TYPES = new Set([
+  'thinking_level_change', 'model_change', 'session_info', 'label', 'custom',
+]);
 
 const READ_ONLY_COMMANDS = new Set([
   'get_state', 'get_messages', 'get_entries', 'get_tree', 'get_commands',
@@ -128,14 +137,48 @@ async function read(io, type) {
   }
 }
 
-function busyCode(state, io) {
+function busyCode(state, io, { requireModel = true } = {}) {
   const external = typeof io.busyReason === 'function' ? io.busyReason() : null;
   if (external) return external;
   if (state?.isStreaming === true) return 'session_streaming';
   if (state?.isCompacting === true) return 'session_compacting';
   if (Number.isInteger(state?.pendingMessageCount) && state.pendingMessageCount > 0) return 'session_queued';
-  if (!state?.model) return 'model_unavailable';
+  if (requireModel && !state?.model) return 'model_unavailable';
   return null;
+}
+
+function indexEntries(entries) {
+  const byId = new Map();
+  for (const entry of Array.isArray(entries) ? entries : []) {
+    if (entry && typeof entry.id === 'string' && entry.id && !byId.has(entry.id)) {
+      byId.set(entry.id, entry);
+    }
+  }
+  return byId;
+}
+
+/* 判断 `startId` 是否等于 `expectedParentId`，或仅经过若干条「事务开始后才
+ * 新建的非消息元数据条目」（如 Pi 1.8 `_recordSelection()` 写入的
+ * `thinking_level_change` / `model_change`）即可精确回溯到 `expectedParentId`。 */
+function connectsToTargetParent(byId, startId, expectedParentId, beforeIds) {
+  let cursor = startId ?? null;
+  const expected = expectedParentId ?? null;
+  const seen = new Set();
+  for (let depth = 0; depth < 32; depth++) {
+    if (cursor === expected) return true;
+    if (!cursor || seen.has(cursor) || beforeIds.has(cursor)) return false;
+    seen.add(cursor);
+    const entry = byId.get(cursor);
+    if (!entry || !NON_MESSAGE_BRIDGE_TYPES.has(entry.type)) return false;
+    cursor = entry.parentId ?? null;
+  }
+  return false;
+}
+
+function sameUserText(actual, expected) {
+  if (actual === expected) return true;
+  if (typeof actual !== 'string' || typeof expected !== 'string') return false;
+  return actual.replace(/\r\n?/g, '\n') === expected.replace(/\r\n?/g, '\n');
 }
 
 function guardEntry(entries, requestId, oldLeafId) {
@@ -145,13 +188,23 @@ function guardEntry(entries, requestId, oldLeafId) {
     && (oldLeafId === null || entry.parentId === oldLeafId)) || null;
 }
 
-function newUserEntry(entries, beforeIds, parentId, text, images) {
-  return entries.find(entry => !beforeIds.has(entry.id)
+function newUserEntry(entries, leafId, beforeIds, parentId, text, images) {
+  const byId = indexEntries(entries);
+  const matches = entry => Boolean(entry)
+    && !beforeIds.has(entry.id)
     && entry.type === 'message'
     && entry.message?.role === 'user'
-    && (entry.parentId ?? null) === (parentId ?? null)
-    && textOfContent(entry.message?.content) === text
-    && sameImages(imagesOfContent(entry.message?.content), images)) || null;
+    && connectsToTargetParent(byId, entry.parentId ?? null, parentId ?? null, beforeIds)
+    && sameUserText(textOfContent(entry.message?.content), text)
+    && sameImages(imagesOfContent(entry.message?.content), images);
+  /* 优先在当前 active path 上查找，避免误匹配旧分支上的条目；若 leafId 暂
+   * 未解析出完整路径，再回退全量条目检查。 */
+  const path = leafId !== undefined ? activePath(entries, leafId) : null;
+  if (Array.isArray(path)) {
+    const onPath = path.find(matches);
+    if (onPath) return onPath;
+  }
+  return entries.find(matches) || null;
 }
 
 function isUserEntry(entry) {
@@ -269,7 +322,7 @@ export function createMessageEditService({
       newEntryId: record.result.newEntryId,
       newLeafId: record.result.newLeafId,
     });
-    safeLog('message_edit.result', { operation: tx?.kind || 'edit', outcome: 'accepted' });
+    safeLog('runtime.message_edit_result', { operation: tx?.kind || 'edit', result: 'accepted' });
   }
 
   function markFailed(record, code, extra = {}) {
@@ -279,7 +332,7 @@ export function createMessageEditService({
     record.at = now();
     releaseLock(record.sessionId, record.requestId);
     publishResult({ scope: record.scope, sessionId: record.sessionId, conversationId: record.conversationId }, record.requestId, 'failed', { code });
-    safeLog('message_edit.result', { operation: tx?.kind || 'edit', outcome: code });
+    safeLog('runtime.message_edit_result', { operation: tx?.kind || 'edit', result: code });
   }
 
   function keepUnresolved(record, code, state = null) {
@@ -288,16 +341,45 @@ export function createMessageEditService({
     record.result = statusView(fail(code, { unresolved: true }));
     record.at = now();
     publishResult({ scope: record.scope, sessionId: record.sessionId, conversationId: record.conversationId }, record.requestId, record.state, { code });
-    safeLog('message_edit.unresolved', { operation: tx?.kind || 'edit', phase: tx?.phase || 'unknown', code });
+    safeLog('runtime.message_edit_unresolved', { operation: tx?.kind || 'edit', phase: tx?.phase || 'unknown', code });
   }
 
   function markRecoveryRequired(record, code) {
     record.state = 'recovery_required';
-    record.result = statusView(fail(code, { unresolved: true, recoveryRequired: true }));
+    record.result = statusView(fail(code, { unresolved: true, recoveryRequired: true, isolated: true }));
     record.at = now();
     releaseLock(record.sessionId, record.requestId);
     publishResult({ scope: record.scope, sessionId: record.sessionId, conversationId: record.conversationId }, record.requestId, record.state, { code });
-    safeLog('message_edit.recovery_required', { operation: record.tx?.kind || 'edit', code });
+    safeLog('runtime.message_edit_recovery_required', { operation: record.tx?.kind || 'edit', code });
+  }
+
+  /* 失败次数、空闲快照或变化后的 leaf 都不能证明超时请求已失效。
+   * 无法安全恢复时，由宿主持有者隔离旧执行通道并确认清理；失败仍保留锁。
+   * 不把“放弃确认”伪装成成功/恢复，也不重发用户 prompt。 */
+  async function isolateRecovery(io, record, code) {
+    try {
+      if (await io?.isolateForRecovery?.({ requestId: record.requestId, sessionId: record.sessionId }) === true) {
+        markRecoveryRequired(record, code);
+        return;
+      }
+    } catch { /* cleanup must be confirmed, not assumed */ }
+    keepUnresolved(record, 'cleanup_pending', 'recovery_pending');
+  }
+
+  async function requireIsolation(io, record, code, canRestore) {
+    if (canRestore) await isolateRecovery(io, record, code);
+    else keepUnresolved(record, code);
+  }
+
+  async function deferRecovery(io, record, code, canRestore) {
+    if (canRestore) {
+      record.readFailures = (record.readFailures || 0) + 1;
+      if (record.readFailures >= MAX_RECOVER_RESTORE_ATTEMPTS) {
+        await isolateRecovery(io, record, code);
+        return;
+      }
+    }
+    keepUnresolved(record, code);
   }
 
   async function status(ioOrRequestId, maybeRequestId) {
@@ -310,7 +392,7 @@ export function createMessageEditService({
 
     /* 状态查询也必须核对 native session：A 会话的 requestId 不能读到 B 的结果。 */
     if (io && record.sessionId && io.sessionId && io.sessionId !== record.sessionId) {
-      if (UNRESOLVED_STATES.has(record.state)) markRecoveryRequired(record, 'stale_session');
+      /* status 是只读核对；不借其它 native 身份的查询销毁通道或清锁。 */
       return { ok: true, state: 'stale_session', result: { ok: false, code: 'stale_session' } };
     }
     if (io && UNRESOLVED_STATES.has(record.state) && record.state !== 'pending') {
@@ -328,11 +410,14 @@ export function createMessageEditService({
     if (record.state === 'pending') return { ...statusResponse(record), ok: false, code: 'edit_in_progress' };
     if (!UNRESOLVED_STATES.has(record.state)) return statusResponse(record);
     if (record.sessionId && io?.sessionId && io.sessionId !== record.sessionId) {
-      markRecoveryRequired(record, 'stale_session');
+      if (record.recoveryKey && record.recoveryKey === io.recoveryKey) {
+        await isolateRecovery(io, record, 'stale_session');
+        return statusResponse(record);
+      }
       return { ok: true, state: 'stale_session', result: { ok: false, code: 'stale_session' } };
     }
     if (!record.tx) {
-      markRecoveryRequired(record, 'recovery_unavailable');
+      await isolateRecovery(io, record, 'recovery_unavailable');
       return statusResponse(record);
     }
     await reconcile(io, record, { restore: true });
@@ -433,6 +518,7 @@ export function createMessageEditService({
       requestId,
       scope: io.scope,
       conversationId: io.conversationId || null,
+      recoveryKey: io.recoveryKey || null,
       identity: {
         entryId: normalized.expectedEntryId,
         parentId: normalized.expectedParentId ?? null,
@@ -561,9 +647,19 @@ export function createMessageEditService({
       phase: 'navigating',
       historyTouched: false,
       observedLeaf: null,
+      restoreAttempts: 0,
       evidence: { agentStarts: 0, userMessages: 0, userMessageId: null, settled: 0 },
     };
     onTx?.(tx);
+
+    /* 在真正移动历史 leaf 之前，先预检工具闸门 / 变更采集 / 写入互斥：
+     * 避免「先移动了 leaf 才发现 toolGuard/changes 不可用而被迫回滚」的
+     * 不必要失败窗口。发 prompt 时仍会执行完整的二次严格校验。 */
+    if (typeof io.prepareSend === 'function') {
+      const prepared = await io.prepareSend();
+      if (prepared && prepared.ok === false) return fail(prepared.code || 'edit_unavailable');
+      io.validate();
+    }
 
     const message = navMessage(io, tx, {
       targetId: tx.targetEntryId,
@@ -611,8 +707,10 @@ export function createMessageEditService({
     tx.observedLeaf = leaf;
     const guard = tx.guardNeeded ? guardEntry(entries, tx.requestId, tx.oldLeafId) : null;
     if (guard) tx.guardId = guard.id;
+    const byId = indexEntries(entries);
 
-    if (leaf === tx.targetParentId && (!tx.guardNeeded || guard)) {
+    if ((leaf === tx.targetParentId || connectsToTargetParent(byId, leaf, tx.targetParentId, tx.beforeIds))
+      && (!tx.guardNeeded || guard)) {
       return { kind: 'executed', leaf, guard };
     }
     if (leaf === tx.oldLeafId || (guard && leaf === guard.id)) {
@@ -621,7 +719,7 @@ export function createMessageEditService({
       let idle = false;
       if (!definitive) {
         const stateRead = await read(io, 'get_state');
-        idle = stateRead.ok && stateRead.data?.sessionId === tx.sessionId && !busyCode(stateRead.data, io);
+        idle = stateRead.ok && stateRead.data?.sessionId === tx.sessionId && !busyCode(stateRead.data, io, { requireModel: false });
       }
       return { kind: 'not_executed', leaf, guard, confirmed: definitive || idle };
     }
@@ -720,10 +818,10 @@ export function createMessageEditService({
     };
   }
 
-  function findAccepted(entries, tx) {
-    const entry = newUserEntry(entries, tx.beforeIds, tx.targetParentId, tx.sendText, tx.images);
+  function findAccepted(entries, leafId, tx) {
+    const entry = newUserEntry(entries, leafId, tx.beforeIds, tx.targetParentId, tx.sendText, tx.images);
     if (!entry) return null;
-    return { entryId: entry.id, leafId: null, text: textOfContent(entry.message?.content) };
+    return { entryId: entry.id, leafId: leafId ?? null, text: textOfContent(entry.message?.content) };
   }
 
   async function waitForAcceptedEntry(io, tx, timeoutMs) {
@@ -731,13 +829,14 @@ export function createMessageEditService({
     while (!disposed) {
       const entries = await read(io, 'get_entries');
       if (entries.ok) {
-        const entry = findAccepted(entries.data?.entries || [], tx);
+        const leaf = entries.data?.leafId ?? null;
+        const entry = findAccepted(entries.data?.entries || [], leaf, tx);
         if (entry) {
           /* 新 entry 必须属于同一个 native session；否则宁可只保留
            * “started 已接受”这一事实，也不把别的会话的 entry id 绑进来。 */
           const state = await read(io, 'get_state');
           if (state.ok && state.data?.sessionId === tx.sessionId) {
-            entry.leafId = entries.data?.leafId ?? null;
+            entry.leafId = leaf;
             return entry;
           }
         }
@@ -752,12 +851,13 @@ export function createMessageEditService({
   }
 
   /* 结果未知时用**可核对的证据**确认归属：新的 user entry 必须同时满足
-   * parentId、文本与附件数量，且不在事务开始前的 id 集合里；事件只作为补充，
-   * 不能仅凭“出现一条 user entry”就认领。 */
+   * 祖先链归属 targetParentId、文本与附件一致，且不在事务开始前的 id 集合里；
+   * 事件只作为补充，不能仅凭“出现一条 user entry”就认领。 */
   async function waitForAcceptance(io, tx) {
     const deadline = now() + pollTimeoutMs;
     let lastState = null;
     let lastLeaf = null;
+    let lastEntries = null;
     let iterations = 0;
     const sessionConfirmed = async () => {
       const state = await read(io, 'get_state');
@@ -769,16 +869,18 @@ export function createMessageEditService({
     while (!disposed) {
       const entries = await read(io, 'get_entries');
       if (entries.ok) {
-        const entry = findAccepted(entries.data?.entries || [], tx);
+        lastEntries = Array.isArray(entries.data?.entries) ? entries.data.entries : [];
+        const leaf = entries.data?.leafId ?? null;
+        const entry = findAccepted(lastEntries, leaf, tx);
         if (entry) {
-          /* 即使 entry 文本/父节点匹配，也必须先证明它属于同一个 native
+          /* 即使 entry 文本/祖先链匹配，也必须先证明它属于同一个 native
            * session，不能把别的会话里同文的消息认成这次提交。 */
           const confirmed = await sessionConfirmed();
           if (!confirmed.ok) return { kind: 'unknown', reason: confirmed.stale ? 'stale_session' : 'state_unconfirmed' };
-          entry.leafId = entries.data?.leafId ?? null;
-          return { kind: 'accepted', entry, source: tx.evidence.userMessages > 0 ? 'event' : 'entry' };
+          entry.leafId = leaf;
+          return { kind: 'accepted', entry, source: tx.evidence.userMessages > 0 ? 'event' : 'entry', active: lastState?.isStreaming === true };
         }
-        lastLeaf = entries.data?.leafId ?? null;
+        lastLeaf = leaf;
         if (iterations % 4 === 0) {
           const state = await read(io, 'get_state');
           if (state.ok) {
@@ -794,6 +896,7 @@ export function createMessageEditService({
           kind: 'accepted',
           entry: { entryId: tx.evidence.userMessageId, leafId: lastLeaf, text: tx.sendText },
           source: 'event',
+          active: lastState?.isStreaming === true,
         };
       }
       if (now() >= deadline) break;
@@ -801,25 +904,22 @@ export function createMessageEditService({
       iterations++;
     }
     if (tx.evidence.userMessages > 0) {
-      /* 事件已经证明出现了一条与本次事务文本/附件一致的新用户消息，但回读
-       * 暂时没拿到它的 id。仍按已接受处理，不能因为 id 缺失就恢复旧路径；
-       * 前提同样是 session 身份可核对。 */
       const confirmed = await sessionConfirmed();
       if (confirmed.ok) {
         return {
           kind: 'accepted',
           entry: { entryId: tx.evidence.userMessageId || null, leafId: lastLeaf, text: tx.sendText },
           source: 'event',
+          active: lastState?.isStreaming === true,
         };
       }
       if (confirmed.stale) return { kind: 'unknown', reason: 'stale_session' };
     }
-    if (lastState && !busyCode(lastState, io)) {
-      /* 导航成功后、prompt 未被接受时，leaf 停在 targetParentId；它既不是
-       * 提交前的 expectedLeaf，也不是回滚后的 oldLeaf。两者都必须算
-       * “没有新消息、可以回滚”的确定状态。 */
+    if (lastState && !busyCode(lastState, io, { requireModel: false })) {
+      const byId = indexEntries(lastEntries);
       if (lastLeaf === tx.expectedLeaf || lastLeaf === tx.oldLeafId
-        || lastLeaf === tx.targetParentId || (tx.guardId && lastLeaf === tx.guardId)) {
+        || lastLeaf === tx.targetParentId || connectsToTargetParent(byId, lastLeaf, tx.targetParentId, tx.beforeIds)
+        || (tx.guardId && lastLeaf === tx.guardId)) {
         return { kind: 'not_accepted', leaf: lastLeaf, code: 'prompt_unconfirmed' };
       }
       return { kind: 'unknown', reason: 'leaf_changed' };
@@ -829,7 +929,10 @@ export function createMessageEditService({
 
   async function recoverAfterUnknown(io, tx, fallbackCode) {
     const evidence = await waitForAcceptance(io, tx);
-    if (evidence.kind === 'accepted') return acceptedResult(tx, evidence.entry, evidence.source);
+    if (evidence.kind === 'accepted') {
+      try { io.onLateAccepted?.(tx.requestId, { active: evidence.active === true }); } catch { /* best-effort runtime resume */ }
+      return acceptedResult(tx, evidence.entry, evidence.source);
+    }
     if (evidence.kind === 'not_accepted') {
       if (evidence.leaf === tx.oldLeafId || (tx.guardId && evidence.leaf === tx.guardId)) {
         return fail(evidence.code || fallbackCode, { restored: true });
@@ -859,8 +962,8 @@ export function createMessageEditService({
     if (!message) return fail('restore_unavailable');
     try {
       await io.request({ type: 'prompt', message, __messageEditNav: true });
-      /* 恢复命令的应答本身也可能丢失；leaf 回读才是判据。 */
-      const entries = await read(io, 'get_entries');
+      /* 恢复命令的应答本身也可能丢失；leaf 回读才是判据（瞬时超时补读一次）。 */
+      const entries = await readEntriesWithRetry(io);
       if (!entries.ok) return fail('restore_unconfirmed');
       if ((entries.data?.leafId ?? null) !== targetId) return fail('restore_unconfirmed');
       return { ok: true };
@@ -888,30 +991,43 @@ export function createMessageEditService({
     return unresolved(io, tx, 'navigate_unverified', { state: 'recovery_pending' });
   }
 
-  async function reconcile(io, record, { restore: canRestore }) {
+  async function reconcile(io, record, options) {
+    while (record.reconciling) await record.reconciling;
+    if (!UNRESOLVED_STATES.has(record.state)) return;
+    const pending = reconcileOnce(io, record, options);
+    record.reconciling = pending;
+    try { await pending; } finally { if (record.reconciling === pending) record.reconciling = null; }
+  }
+
+  async function reconcileOnce(io, record, { restore: canRestore }) {
     const tx = record.tx;
-    if (!tx) { markRecoveryRequired(record, 'recovery_unavailable'); return; }
+    if (!tx) { await requireIsolation(io, record, 'recovery_unavailable', canRestore); return; }
     try { io.validate(); } catch (error) {
-      /* bridge 已换代：事务的原通道消失，保留状态但释放锁，避免永久忙。 */
-      markRecoveryRequired(record, error?.code || 'stale_runtime');
+      /* 身份失效不是旧子进程已经退出的证明，必须经宿主隔离确认。 */
+      await requireIsolation(io, record, error?.code || 'stale_runtime', canRestore);
       return;
     }
-    const stateRead = await read(io, 'get_state');
+    let stateRead = await read(io, 'get_state');
+    if (!stateRead.ok && stateRead.unknown) {
+      await sleep(Math.min(100, pollIntervalMs * 2));
+      stateRead = await read(io, 'get_state');
+    }
     if (!stateRead.ok) {
       if (stateRead.unknown && typeof io.validate === 'function') {
-        try { io.validate(); } catch (error) { markRecoveryRequired(record, error?.code || 'stale_runtime'); return; }
+        try { io.validate(); } catch (error) { await requireIsolation(io, record, error?.code || 'stale_runtime', canRestore); return; }
       }
-      keepUnresolved(record, stateRead.code || 'pi_timeout');
+      await deferRecovery(io, record, stateRead.code || 'pi_timeout', canRestore);
       return;
     }
     if (stateRead.data?.sessionId !== record.sessionId) {
-      markRecoveryRequired(record, 'stale_session');
+      await requireIsolation(io, record, 'stale_session', canRestore);
       return;
     }
-    const entriesRead = await read(io, 'get_entries');
-    if (!entriesRead.ok) { keepUnresolved(record, entriesRead.code || 'pi_timeout'); return; }
-    const entries = Array.isArray(entriesRead.data?.entries) ? entriesRead.data.entries : [];
-    const leaf = entriesRead.data?.leafId ?? null;
+    const entriesRead = await readEntriesWithRetry(io);
+    if (!entriesRead.ok) { await deferRecovery(io, record, entriesRead.code || 'pi_timeout', canRestore); return; }
+    record.readFailures = 0;
+    let entries = Array.isArray(entriesRead.data?.entries) ? entriesRead.data.entries : [];
+    let leaf = entriesRead.data?.leafId ?? null;
 
     /* 初次导航回读失败时 guard 还没被认领；reconcile 现在拿到了 entries，
      * 必须补做认领。否则 restoreAfterFailure 的 guardId 永远是 null，
@@ -921,44 +1037,90 @@ export function createMessageEditService({
       if (guard) tx.guardId = guard.id;
     }
 
-    const accepted = findAccepted(entries, tx);
+    const accepted = findAccepted(entries, leaf, tx);
     if (accepted) {
       accepted.leafId = leaf;
+      try { io.onLateAccepted?.(tx.requestId, { active: stateRead.data?.isStreaming === true }); } catch { /* best-effort runtime resume */ }
       markAccepted(record, accepted, 'reconcile');
       return;
     }
-    if (busyCode(stateRead.data, io)) { keepUnresolved(record, 'acceptance_unknown'); return; }
+    if (tx.evidence.userMessages > 0 && tx.evidence.userMessageId) {
+      try { io.onLateAccepted?.(tx.requestId, { active: stateRead.data?.isStreaming === true }); } catch { /* best-effort runtime resume */ }
+      markAccepted(record, { entryId: tx.evidence.userMessageId, leafId: leaf, text: tx.sendText }, 'event');
+      return;
+    }
+    /* 只在 Pi 真正执行/压缩/排队中时等待；缺失 model 不阻断空闲历史核对。 */
+    if (busyCode(stateRead.data, io, { requireModel: false })) {
+      if (canRestore) {
+        /* 显式同步时做短暂有界等待：若刚发出的 prompt 正在落盘，自动完成收口。 */
+        const waitDeadline = now() + Math.min(pollTimeoutMs, 1500);
+        while (!disposed && now() < waitDeadline) {
+          await sleep(pollIntervalMs);
+          const nextEntries = await read(io, 'get_entries');
+          if (nextEntries.ok) {
+            entries = Array.isArray(nextEntries.data?.entries) ? nextEntries.data.entries : [];
+            leaf = nextEntries.data?.leafId ?? null;
+            const found = findAccepted(entries, leaf, tx);
+            if (found) {
+              found.leafId = leaf;
+              try { io.onLateAccepted?.(tx.requestId, { active: stateRead.data?.isStreaming === true }); } catch { /* best-effort runtime resume */ }
+              markAccepted(record, found, 'reconcile');
+              return;
+            }
+          }
+          const nextState = await read(io, 'get_state');
+          if (nextState.ok) {
+            if (nextState.data?.sessionId !== record.sessionId) {
+              await requireIsolation(io, record, 'stale_session', canRestore);
+              return;
+            }
+            stateRead = nextState;
+            if (!busyCode(stateRead.data, io, { requireModel: false })) break;
+          }
+        }
+      }
+      if (busyCode(stateRead.data, io, { requireModel: false })) {
+        keepUnresolved(record, 'acceptance_unknown');
+        return;
+      }
+    }
+
+    if (tx.guardNeeded && !tx.guardId) {
+      const guard = guardEntry(entries, tx.requestId, tx.oldLeafId);
+      if (guard) tx.guardId = guard.id;
+    }
     if (leaf === tx.oldLeafId || (tx.guardId && leaf === tx.guardId)) {
       markFailed(record, tx.phase === 'navigating' ? 'navigate_failed' : 'prompt_unconfirmed', { restored: true });
       return;
     }
-    if (leaf === tx.expectedLeaf) {
-      if (!canRestore) { keepUnresolved(record, tx.phase === 'navigating' ? 'navigate_unverified' : 'acceptance_unknown'); return; }
-      const restored = await restoreAfterFailure(io, tx, leaf);
-      if (restored.ok) {
-        markFailed(record, tx.phase === 'navigating' ? 'navigate_failed' : 'prompt_unconfirmed', { restored: true });
-      } else {
-        keepUnresolved(record, 'restore_unconfirmed', 'recovery_pending');
-      }
-      return;
-    }
-    if (leaf === tx.targetParentId) {
+    const byId = indexEntries(entries);
+    if (leaf === tx.targetParentId || connectsToTargetParent(byId, leaf, tx.targetParentId, tx.beforeIds)) {
       /* 导航已执行、但 prompt 没有被接受：历史停在导航点。只有显式 recover
        * 才回滚；普通 status 查询保持未确认，不擅自改动会话。 */
-      if (!canRestore) { keepUnresolved(record, 'acceptance_unknown'); return; }
-      /* guard 是恢复原 leaf 的唯一锚点。回读成功却找不到它，说明会话文件
-       * 已被外部改写/压缩，继续发恢复命令只会永远停在 recovery_pending；
-       * 按无法恢复收口并释放锁，明确要求用户刷新检查历史。 */
-      if (tx.guardNeeded && !tx.guardId) {
-        markRecoveryRequired(record, 'restore_unavailable');
+      if (!canRestore) { keepUnresolved(record, tx.phase === 'navigating' ? 'navigate_unverified' : 'acceptance_unknown'); return; }
+      const restoreTargetId = tx.guardNeeded ? tx.guardId : tx.oldLeafId;
+      /* 缺少恢复锚点时不盲目导航；先隔离旧通道，再要求重载权威历史。 */
+      if (!restoreTargetId || !byId.has(restoreTargetId)) {
+        await isolateRecovery(io, record, 'restore_unavailable');
         return;
       }
       const restored = await restoreAfterFailure(io, tx, leaf);
       if (restored.ok) {
         markFailed(record, tx.phase === 'navigating' ? 'navigate_failed' : 'prompt_unconfirmed', { restored: true });
       } else {
-        keepUnresolved(record, 'restore_unconfirmed', 'recovery_pending');
+        tx.restoreAttempts = (tx.restoreAttempts || 0) + 1;
+        if (tx.restoreAttempts >= MAX_RECOVER_RESTORE_ATTEMPTS) {
+          /* 重试上限只触发安全隔离，不是解锁证据；清理确认后才收口。 */
+          await isolateRecovery(io, record, 'restore_unconfirmed');
+        } else {
+          keepUnresolved(record, 'restore_unconfirmed', 'recovery_pending');
+        }
       }
+      return;
+    }
+    /* 未能归属当前 leaf：不认领其它分支，也不凭一次 idle 快照放行迟到请求。 */
+    if (canRestore) {
+      await isolateRecovery(io, record, 'history_diverged');
       return;
     }
     keepUnresolved(record, 'recovery_pending', 'recovery_pending');
@@ -977,7 +1139,7 @@ export function createMessageEditService({
       if (sessionId && record.sessionId && sessionId !== record.sessionId) continue;
       const tx = record.tx;
       if (event.type === 'message_start' && event.message?.role === 'user') {
-        if (textOfContent(event.message.content) !== tx.sendText) continue;
+        if (!sameUserText(textOfContent(event.message.content), tx.sendText)) continue;
         if (!sameImages(imagesOfContent(event.message.content), tx.images)) continue;
         if (event.message.id && tx.beforeIds.has(event.message.id)) continue;
         tx.evidence.userMessages++;

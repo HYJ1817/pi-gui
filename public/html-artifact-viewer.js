@@ -1,4 +1,5 @@
 import { readHtmlArtifact } from './api.js';
+import { logRendererEvent } from './log-client.js';
 import { onThemeChange } from './theme.js';
 import { projectHtmlArtifactReference, HTML_ARTIFACT_MAX_BYTES } from './html-artifact-model.js';
 import { captureReadingPosition, restoreReadingPosition, findScrollContainer } from './reading-position.js';
@@ -11,9 +12,32 @@ import { createArtifactInteractions, validArtifactMessage } from './html-artifac
 const viewers = new WeakMap(); // DOM resource ownership, never an HTML/message cache.
 const REGISTER_TIMEOUT_MS = 3000;
 const READY_TIMEOUT_MS = 8000;
-const READ_TIMEOUT_MS = 10000;
+const READ_TIMEOUT_MS = 12000;
 const PENDING_RETRIES = 3;
 const PRESENTATION_TIMEOUT_MS = 1200;
+const TRANSIENT_READ_CODES = new Set(['reference_pending', 'html_artifact_storage_busy']);
+
+function reportArtifactFailure(phase, code, count = 0) {
+  try {
+    logRendererEvent('ui.html_artifact_failed', {
+      phase,
+      code: typeof code === 'string' && code ? code : 'unknown',
+      ...(Number.isSafeInteger(count) && count > 0 ? { count } : {}),
+    });
+  } catch { /* logging is observation only */ }
+}
+
+function artifactFailureText(result) {
+  if (!result) return '可视化加载超时，请重试。';
+  if (result.network === true) return '可视化读取失败，请重试。';
+  if (result.code === 'reference_pending') return '可视化仍在保存，请重试。';
+  if (result.code === 'html_artifact_storage_busy') return '可视化存储繁忙，请重试。';
+  if (result.code === 'stale_runtime') return '会话状态已变化，请重试。';
+  if (result.code === 'html_artifact_not_found') return '可视化文件已缺失，无法加载。';
+  if (result.code === 'html_artifact_storage_corrupt') return '可视化文件已损坏，无法加载。';
+  if (result.code === 'html_artifact_storage_unsafe') return '可视化文件无法安全读取。';
+  return '可视化暂时无法加载。';
+}
 
 function randomNonce(view) {
   const bytes = new Uint8Array(16);
@@ -30,7 +54,7 @@ function captureScope(scope) {
 const sameReference = (left, right) => right && Object.keys(left).every(key => left[key] === right[key]);
 
 export function createHtmlArtifactViewer(reference, {
-  scope, isCurrent = () => true, document: doc = globalThis.document,
+  scope, deferred = false, unavailableCode = null, isCurrent = () => true, document: doc = globalThis.document,
   fetcher = readHtmlArtifact, preserveLayout = null,
 } = {}) {
   const artifact = projectHtmlArtifactReference(reference);
@@ -133,13 +157,14 @@ export function createHtmlArtifactViewer(reference, {
     if (registered) releaseRegistration(); // Removal MUST precede release.
     registered = false; nonce = null;
   };
-  const fail = text => {
+  const fail = (text, { phase = 'read', code = 'unavailable', retryable = true, attempts = 0 } = {}) => {
     if (!current()) return;
+    reportArtifactFailure(phase, code, attempts);
     clearTimer('ready');
     controller?.abort();
     layout(() => {
       removeFrame(); wrapper.dataset.state = 'error'; wrapper.setAttribute('aria-busy', 'false');
-      status.hidden = false; caption.textContent = text; retry.hidden = false; retry.disabled = false;
+      status.hidden = false; caption.textContent = text; retry.hidden = !retryable; retry.disabled = !retryable;
     });
   };
   const sendTheme = (force = false) => {
@@ -208,17 +233,25 @@ export function createHtmlArtifactViewer(reference, {
     return true;
   }
   async function read(signal) {
+    let attempts = 0;
     for (let index = 0; index <= PENDING_RETRIES; index++) {
       if (!current() || signal.aborted) return null;
+      attempts = index + 1;
       const result = await fetcher(artifact.id, capturedScope, { signal });
       if (!current() || signal.aborted) return null;
-      if (result?.ok === true || result?.code !== 'reference_pending' || index === PENDING_RETRIES) return result;
+      const transient = result?.ok !== true && (TRANSIENT_READ_CODES.has(result?.code)
+        || (result?.network === true && result?.aborted !== true));
+      if (result?.ok === true || !transient || index === PENDING_RETRIES) return { result, attempts };
       if (!await delay(120 * (index + 1))) return null;
     }
     return null;
   }
   async function load() {
-    if (!current() || inFlight) return false;
+    if (!current() || inFlight || deferred) return false;
+    if (!capturedScope && unavailableCode) {
+      fail(artifactFailureText({ code: unavailableCode }), { phase: 'scope', code: unavailableCode, retryable: true });
+      return false;
+    }
     inFlight = true;
     const generation = ++attempt;
     try {
@@ -228,16 +261,28 @@ export function createHtmlArtifactViewer(reference, {
       });
       registered = await register(generation);
       if (!current() || generation !== attempt) return false;
-      if (!registered) { fail('可视化安全环境不可用。'); return false; }
+      if (!registered) { fail('可视化安全环境不可用。', { phase: 'register', code: 'security_unavailable' }); return false; }
       controller = new AbortController();
-      const result = await bounded('read', read(controller.signal), READ_TIMEOUT_MS);
+      const fetched = await bounded('read', read(controller.signal), READ_TIMEOUT_MS);
       if (!current() || generation !== attempt || controller.signal.aborted) return false;
-      if (!result) { fail('可视化加载超时，请重试。'); return false; }
+      if (!fetched || !fetched.result) { fail('可视化加载超时，请重试。', { phase: 'read', code: 'read_timeout' }); return false; }
+      const { result, attempts } = fetched;
       const returned = projectHtmlArtifactReference(result.artifact);
-      if (result.ok !== true || !sameReference(artifact, returned) || typeof result.html !== 'string'
+      if (result.ok !== true) {
+        const permanent = ['html_artifact_not_found', 'html_artifact_storage_corrupt', 'html_artifact_storage_unsafe'].includes(result.code);
+        fail(artifactFailureText(result), {
+          phase: 'read',
+          code: result.network ? 'network' : (result.code || 'html_store_unavailable'),
+          retryable: !permanent,
+          attempts,
+        });
+        return false;
+      }
+      if (!sameReference(artifact, returned) || typeof result.html !== 'string'
         || new TextEncoder().encode(result.html).length !== artifact.bytes
         || artifact.bytes > HTML_ARTIFACT_MAX_BYTES) {
-        fail(result.code === 'reference_pending' ? '可视化仍在保存，请重试。' : '可视化暂时无法加载。'); return false;
+        fail('可视化内容校验未通过，无法加载。', { phase: 'verify', code: 'integrity_mismatch', retryable: true, attempts });
+        return false;
       }
       nonce = randomNonce(view); lastTheme = '';
       frame.setAttribute('sandbox', 'allow-scripts');
@@ -245,14 +290,15 @@ export function createHtmlArtifactViewer(reference, {
       // ordinary state, tool details, diagnostics and caches never own it.
       frame.srcdoc = htmlArtifactDocument(result.html, { id: artifact.id, nonce,
         hostOrigin: view.location.origin, theme: readHtmlArtifactTheme(doc) });
-      later('ready', READY_TIMEOUT_MS, () => fail('可视化未能显示，请重试。'));
+      later('ready', READY_TIMEOUT_MS, () => fail('可视化未能显示，请重试。', { phase: 'handshake', code: 'ready_timeout' }));
       return true;
-    } catch { if (current()) fail('可视化暂时无法加载。'); return false; }
+    } catch { if (current()) fail('可视化暂时无法加载。', { phase: 'load', code: 'unexpected_error' }); return false; }
     finally { inFlight = false; clearTimer('read'); }
   }
   function mount() {
     if (!current() || started) return;
     started = true;
+    if (deferred) return;
     view.addEventListener('message', onMessage);
     view.addEventListener('pagehide', dispose, { once: true });
     unsubscribeTheme = onThemeChange(sendTheme);

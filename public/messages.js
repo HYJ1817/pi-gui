@@ -45,7 +45,7 @@ import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { bindDetailsMotion } from './ui/disclosure-motion.js';
 import { thinkingPreview } from './ui/work-presentation.js';
-import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, clearPendingMessageEdit, readPendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
+import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { messageEditPreflight, messageEditResend, messageEditStatus, messageEditRecover } from './api.js';
@@ -896,9 +896,10 @@ function showClassicEditRecovery(requestId, pending) {
       return;
     }
     if (status?.state === 'failed' || status?.state === 'recovery_required' || status?.state === 'stale_session') {
-      clearPendingMessageEdit(requestId);
+      if (status.result?.isolated === true) retainMessageEditDraft(requestId);
+      else clearPendingMessageEdit(requestId);
       if (pending && !pending.eventApplied && pendingEdit === pending) pendingEdit = null;
-      if (!pending) reload();
+      if (!pending || status.state === 'recovery_required' || status.state === 'stale_session') reload();
       toast(messageEditErrorText(status.result?.code || status.state), 'error');
       return;
     }
@@ -1087,8 +1088,9 @@ function openClassicEditor(article, msg, userIndex) {
         if (pendingRef) applyClassicEditResult({ ...(status.result || {}), ok: true }, pendingRef);
         else reload();
       } else if (status?.state === 'failed' || status?.state === 'recovery_required' || status?.state === 'stale_session') {
+        if (status.result?.isolated === true) retainMessageEditDraft(requestId);
         if (pendingRef && !pendingRef.eventApplied && pendingEdit === pendingRef) pendingEdit = null;
-        if (!pendingRef) reload();
+        if (!pendingRef || status.state === 'recovery_required' || status.state === 'stale_session') reload();
       }
       return status;
     },

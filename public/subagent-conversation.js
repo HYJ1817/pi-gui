@@ -45,7 +45,7 @@ export function createSubagentConversations({ openSurface = openSecondarySurface
         hint: status?.state === 'execution_unavailable' ? '这条旧任务缺少可用于续聊的工具权限记录。'
           : status?.state === 'task_running' ? '原任务结束后可继续发送；现在可以先写草稿。'
           : status?.state === 'cleanup_pending' || status?.state === 'unknown' ? '执行或清理尚未确认，请刷新状态。'
-            : 'Enter 发送 · Shift+Enter 换行',
+            : '',
       });
       async function refresh() {
         if (!current()) { view?.draw(); return; }

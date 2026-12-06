@@ -1330,8 +1330,10 @@ export function createRpcBridge({
    *   - kill 是异步的、exit 还没到 → 交给 onStopped 的维护分支去 start
    * 失败路径也必须调它（见 pi-update 的 finally），否则 GUI 会永久停在维护态。
    */
-  function resumeFromMaintenance() {
+  function resumeFromMaintenance({ sessionPath = null } = {}) {
     if (!maintenance) return { ok: false, code: 'not-paused' };
+    /* 仅供后端已核验的恢复目标使用；默认维护恢复行为不变。 */
+    if (typeof sessionPath === 'string' && sessionPath) restartSession = { cwd: runtime.getCurrentCwd(), path: sessionPath };
     maintenance = null;
     if (restartTimer) {
       clearTimeout(restartTimer);

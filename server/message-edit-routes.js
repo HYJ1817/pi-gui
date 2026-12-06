@@ -59,6 +59,7 @@ export function createMessageEditRoutes({
   captureCommandGuard = () => null,
   afterPrompt = null,
   beforeNavigation = null,
+  isolateForRecovery = null,
 } = {}) {
   async function ownerOk(req) {
     return sameOwner(parseOwner(req), getOwner());
@@ -76,9 +77,16 @@ export function createMessageEditRoutes({
     return {
       scope: 'classic',
       sessionId,
+      conversationId: owner?.conversationId,
+      recoveryKey: JSON.stringify(RECOVERY_OWNER_KEYS.map(key => owner?.[key])),
       commandName,
       editToken,
       getBridgeRun,
+      async isolateForRecovery(transaction) {
+        if (getWorkspaceGeneration() !== workspaceGeneration || getCwd() !== cwd
+          || getBridgeRun() !== bridgeRun || !sameOwner(owner, getOwner())) return false;
+        return await isolateForRecovery?.(transaction) === true;
+      },
       async request(cmd) {
         /* 导航命令只移动 leaf，不开 run；真正的重发 prompt 必须走与普通
          * prompt 相同的工具闸门、变更采集闸门与互斥写入闸门。
@@ -96,7 +104,7 @@ export function createMessageEditRoutes({
         if (nav) {
           try { beforeNavigation?.(); } catch { /* observation only */ }
         }
-        const result = await request(wire);
+        const result = await request(wire, { nav });
         if (!result) return { ok: false, code: 'pi_timeout', unknown: true };
         if (result.ok !== true) return { ok: false, code: result.code || 'pi_request_failed', unknown: result.unknown === true };
         /* 只把**真正开跑**的 prompt 记成活动；导航命令的 handled 应答不算。 */

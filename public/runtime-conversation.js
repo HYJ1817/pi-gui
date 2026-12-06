@@ -58,7 +58,7 @@ import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { userBody } from './ui/user-message-body.js';
-import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
+import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml } from './markdown.js';
@@ -644,7 +644,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const composer = el('div', 'rtc-composer ds-composer-field');
   const composerBar = el('div', 'rtc-composer-bar');
   const composerActions = el('div', 'rtc-composer-actions');
-  const composerNote = el('div', 'rtc-composer-note', 'Enter 发送 · Shift+Enter 换行');
+  /* 常用发送/换行快捷键不再在普通会话输入区常驻占位；子代理会话继续保留
+   * 执行权限与恢复状态提示节点，内容为空时自动隐藏。 */
+  const composerNote = channel ? el('div', 'rtc-composer-note') : null;
+  if (composerNote) composerNote.hidden = true;
   const attach = el('button', 'icon-btn rtc-attach');
   attach.type = 'button'; attach.innerHTML = iconMarkup('plus');
   const fileInput = el('input'); fileInput.type = 'file'; fileInput.multiple = true; fileInput.hidden = true;
@@ -871,7 +874,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   /* P1 自动备用的按会话状态：与 Classic 的 fallbackStatus 同一个交互形状
    * （details/summary + 转移明细），但数据源是逐会话协调器的快照。 */
   const fallbackStatus = el('details', 'rtc-fallback fallback-status'); fallbackStatus.hidden = true;
-  composer.append(input, composerBar, modelNotice, fallbackStatus, draftNotice, composerNote); root.append(composer);
+  modelNotice.hidden = true;
+  composer.append(input, composerBar, modelNotice, fallbackStatus, draftNotice, ...(composerNote ? [composerNote] : [])); root.append(composer);
   function drawFallbackStatus() {
     if (!fallback) { fallbackStatus.hidden = true; fallbackStatus.replaceChildren(); return; }
     const state = id ? fallback.snapshot(id) : null;
@@ -1530,6 +1534,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return item?.conversationId === locator.conversationId && item.nativeSessionId === locator.nativeSessionId
       && ['projectId', 'workspaceId', 'workspaceEpoch'].every(key => item.workspace?.[key] === locator[key]);
   }
+  /* 仅在输入区展示真正需要用户关注或处理的模型/思考异常状态；同步中与常规
+   * 无档位说明已由模型芯片及弹层内「同步中…」承载，不在输入区底部重复占位。 */
+  const COMPOSER_MODEL_NOTICE_STATES = new Set(['read-failed', 'stale', 'invalid', 'unknown']);
+
   function drawModels(record, view) {
     const blockingHistory = isBlockingHistory(view);
     const liveModels = Boolean(models && record?.owner && !blockingHistory);
@@ -1542,6 +1550,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!liveModels) {
       modelSelect.disabled = thinkingSelect.disabled = true;
       modelNotice.textContent = '';
+      modelNotice.hidden = true;
       modelPicker.sync();
       return;
     }
@@ -1569,9 +1578,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const disabled = !record?.owner || record.item.lifecycle !== 'ready' || view.pending || data?.pending || blockingHistory;
     modelSelect.disabled = disabled || !options.length;
     thinkingSelect.disabled = disabled || availability.state !== 'ready';
-    // Keep native availability explanations visible beside the selector;
-    // actionable operation failures are additive when both are present.
-    modelNotice.textContent = [data?.notice, availability.detail].filter(Boolean).join(' ');
+    const detail = COMPOSER_MODEL_NOTICE_STATES.has(availability.state) ? availability.detail : '';
+    modelNotice.textContent = [data?.notice, detail].filter(Boolean).join(' ');
+    modelNotice.hidden = !modelNotice.textContent;
     modelPicker.sync();
   }
 
@@ -1616,19 +1625,26 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * accepted 才应用新消息；failed 才释放 UI 里的 pending；其余保持未确认，
    * 不伪造“已发送”或“已恢复”。 */
   async function recoverRuntimeEdit(owner, conversationId, requestId, pending) {
+    const activeOwner = runtimeOwnerOf(store.get(conversationId)) || owner;
     let status = null;
-    try { status = await runtimeEditRecover(owner, requestId); } catch { return null; }
+    try { status = await runtimeEditRecover(activeOwner, requestId); } catch { return null; }
     if (status?.state === 'accepted') {
       clearPendingMessageEdit(requestId);
       if (pending) {
         const text = pending?.editText ?? pending?.target?.text ?? '';
-        store.applyUserEdit(conversationId, owner, pending, { text, entryId: status.result?.newEntryId });
+        store.applyUserEdit(conversationId, activeOwner, pending, { text, entryId: status.result?.newEntryId });
+      } else if (hydrate && activeOwner?.sessionId) {
+        void hydrate(conversationId, activeOwner).catch(() => {});
       }
       refreshRuntimeViews();
     } else if (status?.state === 'failed' || status?.state === 'recovery_required' || status?.state === 'stale_session') {
-      clearPendingMessageEdit(requestId);
-      if (pending) store.cancelUserEdit(conversationId, owner, pending);
-      if (!pending) refreshRuntimeViews();
+      if (status.result?.isolated === true) retainMessageEditDraft(requestId);
+      else clearPendingMessageEdit(requestId);
+      if (pending) store.cancelUserEdit(conversationId, activeOwner, pending);
+      if ((!pending || status.state === 'recovery_required' || status.state === 'stale_session') && hydrate && activeOwner?.sessionId) {
+        void hydrate(conversationId, activeOwner).catch(() => {});
+      }
+      if (!pending || status.state === 'recovery_required' || status.state === 'stale_session') refreshRuntimeViews();
     }
     return status;
   }
@@ -1736,8 +1752,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         refreshRuntimeViews();
         return result;
       },
-      readStatus: requestId => runtimeEditStatus(owner, requestId),
-      recover: requestId => recoverRuntimeEdit(owner, conversationId, requestId, pendingRef),
+      readStatus: requestId => runtimeEditStatus(runtimeOwnerOf(store.get(conversationId)) || owner, requestId),
+      recover: requestId => recoverRuntimeEdit(runtimeOwnerOf(store.get(conversationId)) || owner, conversationId, requestId, pendingRef),
+      onRecovered: () => {
+        const latest = runtimeOwnerOf(store.get(conversationId)) || owner;
+        if (!pendingRef && hydrate && latest?.sessionId) void hydrate(conversationId, latest).catch(() => {});
+        refreshRuntimeViews();
+      },
     });
   }
 
@@ -1794,6 +1815,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         requestId,
         text: target.text,
         userIndex,
+        entryId: pre.entryId,
         kind: 'regenerate',
         scope: { kind: 'runtime', conversationId, sessionId: pre.sessionId, backendInstance: owner.backendInstance },
         at: Date.now(),
@@ -1839,6 +1861,49 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } finally {
       if (button?.isConnected) button.disabled = false;
     }
+  }
+
+  function resolveHtmlArtifactScope(record, view, history) {
+    const conversationId = record?.item?.conversationId;
+    if (!conversationId) return null;
+    const liveOwner = runtimeOwnerOf(record);
+    const lifecycle = record?.item?.lifecycle || 'dormant';
+    const branchEpoch = record?.item?.execution?.branchEpoch ?? '';
+    /* 只在真正处于启动/两阶段 native sessionId 绑定期间暂缓读取；
+     * error / exited / disposing 等终态/异常态绝不能退化成无限加载中，
+     * 否则已加载的可视化会被销毁并永久卡在“正在加载可视化…”。 */
+    const awaitingBinding = Boolean(liveOwner) && (lifecycle === 'starting' || (lifecycle === 'ready' && !liveOwner.sessionId));
+    if (history) {
+      const historySessionId = view?.history?.sessionId || null;
+      if (liveOwner) {
+        if (awaitingBinding) {
+          return { scope: null, deferred: true, key: `pending:${conversationId}:${liveOwner.runtimeId}:${liveOwner.runtimeGeneration}` };
+        }
+        if (historySessionId && liveOwner.sessionId && historySessionId !== liveOwner.sessionId) {
+          return { scope: null, deferred: false, unavailableCode: 'stale_runtime', key: `mismatch:${conversationId}:${historySessionId}` };
+        }
+        return {
+          scope: { conversationId, owner: liveOwner },
+          deferred: false,
+          key: `live:${conversationId}:${liveOwner.runtimeId}:${liveOwner.runtimeGeneration}:${liveOwner.sessionId}:${branchEpoch}`,
+        };
+      }
+      if (view?.autoResuming) {
+        return { scope: null, deferred: true, key: `resuming:${conversationId}` };
+      }
+      return { scope: { conversationId }, deferred: false, key: `dormant:${conversationId}:${historySessionId || ''}` };
+    }
+    if (liveOwner) {
+      if (awaitingBinding) {
+        return { scope: null, deferred: true, key: `pending:${conversationId}:${liveOwner.runtimeId}:${liveOwner.runtimeGeneration}` };
+      }
+      return {
+        scope: { conversationId, owner: liveOwner },
+        deferred: false,
+        key: `live:${conversationId}:${liveOwner.runtimeId}:${liveOwner.runtimeGeneration}:${liveOwner.sessionId}:${branchEpoch}`,
+      };
+    }
+    return { scope: { conversationId }, deferred: false, key: `dormant:${conversationId}` };
   }
 
   function createTimelineBlockNode(block, view, record, history, options = {}) {
@@ -1947,13 +2012,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const artifact = projectHtmlArtifactReference(block.artifact);
       const conversationId = record?.item?.conversationId;
       if (!artifact || !conversationId) return null;
-      const owner = history ? null : runtimeOwnerOf(record);
+      const binding = resolveHtmlArtifactScope(record, view, history);
+      if (!binding) return null;
       const historyRef = history ? view.history : null;
       const viewer = createHtmlArtifactViewer(artifact, {
-        scope: owner ? { conversationId, owner } : { conversationId },
+        scope: binding.scope,
+        deferred: binding.deferred,
+        unavailableCode: binding.unavailableCode || null,
         isCurrent: () => alive && active && id === conversationId
           && store.get(conversationId) === record
-          && (history ? view.history === historyRef : !view.history && (owner ? same(owner, record.owner) : !record.owner)),
+          && (history ? view.history === historyRef : !view.history)
+          && resolveHtmlArtifactScope(record, view, history)?.key === binding.key,
         preserveLayout(change) {
           const reading = output.clientHeight > 0
             ? captureReadingPosition(output, output, { isPinned: !history && shouldFollow(output) }) : null;
@@ -1961,7 +2030,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (reading) restoreReadingPosition(output, output, reading);
         },
       });
-      return viewer && { node: viewer.node, update() {}, dispose: viewer.dispose };
+      return viewer && { node: viewer.node, artifactScopeKey: binding.key, update() {}, dispose: viewer.dispose };
     }
     if (block.kind === 'thinking') {
       /* 只有带真实历史 usage 的 Thinking 才包一层，用来在折叠区外显示用量；
@@ -2682,10 +2751,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       else if (block.kind === 'tools') { pendingText.forEach(key => workText.add(key)); pendingText = []; }
       else if (block.kind !== 'thinking') pendingText = [];
     }
+    const artifactScopeKey = resolveHtmlArtifactScope(record, view, history)?.key || 'none';
     for (const block of blocks) {
       if (!block || typeof block.id !== 'string') continue;
       let info = view.timeline.nodes.get(block.id);
-      if (info && info.block !== block) {
+      if (info && (info.block !== block || (block.kind === 'html_artifact' && info.artifactScopeKey !== artifactScopeKey))) {
         info.dispose?.();
         info.node.remove();
         view.timeline.nodes.delete(block.id);
@@ -2870,8 +2940,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       retryResume.hidden = !view.autoResumeFailed || Boolean(r?.owner) || view.autoResuming;
       retryResume.disabled = !active || view.autoResuming;
     }
-    composerNote.textContent = child.hint || 'Enter 发送 · Shift+Enter 换行';
-    composerNote.hidden = !channel && isBlockingHistory(view);
+    if (composerNote) {
+      composerNote.textContent = child.hint || '';
+      composerNote.hidden = !composerNote.textContent;
+    }
     locateNotice.textContent = view.locateNotice || '';
     const thinkingNow = isSessionThinking(r?.item, r, view);
     if (!channel) {

@@ -36,8 +36,13 @@ export default function messageEditExtension(pi) {
   pi.registerCommand(name, {
     description: 'Internal: move the active branch for message edit.',
     handler: async (args, ctx) => {
+      /* 校验不通过或导航失败时直接返回（no-op），**不抛异常**：
+       * Pi 1.8 的 `_tryExecuteExtensionCommand` 捕获异常后仍会返回 `handled`，
+       * 但会额外广播 `extension_error(extensionPath: "command:<name>")`，
+       * 触发 tool-guard 吊销整条会话的工具通道。后端始终以 `get_entries`
+       * 回读到的真实 leafId 为唯一判据，不依赖命令异常文本。 */
       const parsed = splitArgs(args);
-      if (!parsed) throw new Error('invalid_edit_request');
+      if (!parsed) return;
       const [targetId, expectedLeaf, expectedParent, expectedSession, requestId, suppliedToken] = parsed;
       if (!/^[A-Za-z0-9._:-]{1,128}$/.test(targetId)
         || !/^[A-Za-z0-9._:-]{1,128}$/.test(expectedSession)
@@ -45,27 +50,27 @@ export default function messageEditExtension(pi) {
         || !/^[A-Za-z0-9-]{8,128}$/.test(suppliedToken)
         || !/^[A-Za-z0-9-]{8,128}$/.test(String(token || ''))
         || suppliedToken !== token) {
-        throw new Error('invalid_edit_request');
+        return;
       }
       const expectedLeafId = nullableId(expectedLeaf);
       const expectedParentId = nullableId(expectedParent);
       if ((expectedLeafId !== null && !/^[A-Za-z0-9._:-]{1,128}$/.test(expectedLeafId))
         || (expectedParentId !== null && !/^[A-Za-z0-9._:-]{1,128}$/.test(expectedParentId))) {
-        throw new Error('invalid_edit_request');
+        return;
       }
-      if (typeof ctx.navigateTree !== 'function') throw new Error('navigate_unavailable');
-      if (ctx.isIdle && !ctx.isIdle()) throw new Error('session_busy');
+      if (typeof ctx.navigateTree !== 'function') return;
+      if (ctx.isIdle && !ctx.isIdle()) return;
 
       const manager = ctx.sessionManager;
       if (!manager || typeof manager.getSessionId !== 'function' || typeof manager.getLeafId !== 'function') {
-        throw new Error('session_identity_unavailable');
+        return;
       }
-      if (manager.getSessionId() !== expectedSession) throw new Error('stale_edit_session');
-      if ((manager.getLeafId() ?? null) !== expectedLeafId) throw new Error('stale_edit_leaf');
+      if (manager.getSessionId() !== expectedSession) return;
+      if ((manager.getLeafId() ?? null) !== expectedLeafId) return;
 
       const target = manager.getEntry(targetId);
-      if (!target) throw new Error('target_not_found');
-      if ((target.parentId ?? null) !== expectedParentId) throw new Error('stale_edit_target');
+      if (!target) return;
+      if ((target.parentId ?? null) !== expectedParentId) return;
 
       const oldLeafId = manager.getLeafId();
       if (oldLeafId) {
@@ -75,13 +80,20 @@ export default function messageEditExtension(pi) {
          * 所以先追加 guard，把 old leaf 变成普通节点。 */
         if (oldLeaf && (oldLeaf.type === 'custom_message'
           || oldLeaf.type === 'message' && oldLeaf.message?.role === 'user')) {
-          if (typeof pi.appendEntry !== 'function') throw new Error('restore_unavailable');
-          pi.appendEntry(GUARD_TYPE, { requestId });
-          if (manager.getLeafId() === oldLeafId) throw new Error('restore_unavailable');
+          if (typeof pi.appendEntry !== 'function') return;
+          try {
+            pi.appendEntry(GUARD_TYPE, { requestId });
+          } catch { return; }
+          if (manager.getLeafId() === oldLeafId) return;
         }
       }
 
-      await ctx.navigateTree(targetId, { summarize: false });
+      try {
+        await ctx.navigateTree(targetId, { summarize: false });
+      } catch {
+        /* 导航失败由后端通过 get_entries 回读真实 leafId 收口，不向上抛
+         * extension_error 污染会话或触发 tool-guard 吊销。 */
+      }
     },
   });
 }
