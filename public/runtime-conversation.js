@@ -52,7 +52,7 @@ import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
 import { runtimeStore as store, onRuntimeChange, respondToRuntimeApproval, refreshRuntimeViews, seedRuntimeSnapshot } from './runtime-state.js';
-import { launchRuntimeSession, runtimeActionNotice } from './runtime-resources.js';
+import { launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction, runtimeLifecyclePending } from './runtime-resources.js';
 import { createRuntimeDisplay, shouldFollow } from './runtime-display.js';
 import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
@@ -66,7 +66,7 @@ import { createRuntimeModelPicker } from './runtime-picker.js';
 import { bindComposerPointerFocus, playSendFlight } from './composer.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
-import { startThinkingDotsCycle, stopThinkingDotsCycle, thinkingDots } from './thinking-dots.js';
+import { createThinkingFloat } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
 import { usageProjection } from './runtime-timeline.js';
 import { projectHtmlArtifactReference } from './html-artifact-model.js';
@@ -245,7 +245,7 @@ function el(tag, cls, text) {
   return node;
 }
 const same = (a, b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
-const EMPTY = { pending: false, notice: '', locateNotice: '', history: null, pendingHistory: false, historyToken: 0, draftRestored: false };
+const EMPTY = { pending: false, notice: '', locateNotice: '', history: null, pendingHistory: false, historyToken: 0, draftRestored: false, autoResuming: false, autoResumeFailed: false, autoResumeFlight: null, autoResumeNotice: '' };
 const HISTORY_TARGET_TRIMMED = '搜索命中位于已裁剪的只读历史之外，当前仅保留最近内容，无法定位。';
 const HISTORY_TARGET_MISSING = '当前只读历史中找不到这次搜索命中的内容（可能已被改写或删除）。';
 /* 执行时间线的 DOM 节点与展开状态是**每个会话自己的视图态**。节点缓存让流式
@@ -331,11 +331,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!view.history && !view.pendingHistory) continue;
       const record = store.get(target);
       if (record === view.historyRecord && historyStamp(record) === view.historyStamp) continue;
-      if (!channel && view.pendingHistory && record === view.autoHistoryRecord && !record?.owner && view.historyLocator
-        && matchesLocator(record?.item, view.historyLocator)) continue;
+      if (!channel && view.pendingHistory && view.autoHistoryOrdinary && view.historyLocator
+        && matchesLocator(record?.item, view.historyLocator) && (!record?.owner || record.needsNativeHistory)) continue;
       if (!channel && view.history && view.history === view.nativeHistory?.payload
         && nativeHistoryFor(record, view) && (record.owner || record === view.nativeHistory.record)) {
-        if (record.owner && !record.needsNativeHistory) view.history = null;
+        if (record.owner && !record.needsNativeHistory) {
+          if (view.history.match) view.pendingLiveLocate = view.history.match;
+          view.history = null;
+        }
         continue;
       }
       // Child history is an explicit read-only snapshot, not an alternate
@@ -361,6 +364,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         reconcileTextDraftKey(target, view);
         if (view.restoreFlight && !restoreOwnerIsCurrent(target, view.restoreFlight)) cancelAttachmentRestore(view);
         if (view.submitOwner && !same(view.submitOwner, store.get(target)?.owner)) view.submitController?.abort();
+        const latest = store.get(target);
+        if (latest?.owner && latest.item.lifecycle === 'ready' && (view.autoResumeFailed || view.autoResumeNotice)) {
+          view.autoResumeFailed = false;
+          view.autoResumeNotice = '';
+        }
       }
     }
     if (!channel && frame?.type === 'runtime_event' && frame.owner?.conversationId !== id) return;
@@ -380,26 +388,30 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (active) onTitle(next, store.get(id)?.item?.workspace?.cwd || '');
   };
   document.addEventListener('pi-gui:runtime-title', onTitleEvent);
-  function ensureModels() {
-    const record = store.get(id);
-    if (!active || !models || current().history || record?.item.lifecycle !== 'ready' || !record.owner?.sessionId) return;
+  function isBlockingHistory(view) {
+    return Boolean(view?.history && (channel || view.history !== view.nativeHistory?.payload));
+  }
+  function ensureModels(target = id) {
+    if (!target || !models) return;
+    if (target === id && !active) return;
+    const record = store.get(target);
+    const view = views.get(target);
+    if (isBlockingHistory(view) || record?.item.lifecycle !== 'ready' || !record.owner?.sessionId) return;
     const key = JSON.stringify(record.owner);
-    if (modelOwners.get(id) === key) return;
-    modelOwners.set(id, key);
-    void models.refresh(id);
+    if (modelOwners.get(target) === key) return;
+    modelOwners.set(target, key);
+    void models.refresh(target);
   }
   const head = channel ? el('div', 'rtc-head') : null;
   const title = el('div', 'rtc-title');
   title.setAttribute('role', 'heading'); title.setAttribute('aria-level', '2');
   const state = el('div', 'rtc-state');
   state.setAttribute('role', 'status');
-  /* 状态行 = 动画 + 文本。点组是**稳定子节点**，不能每次 draw 用 textContent
-   * 重写整行 —— 那会把动画元素一起删掉，每来一个 delta 动画就从头开始。
-   * 形态由点组自己的长节奏交替；切到另一条会话时从开场形态重新开始。 */
-  const stateDots = thinkingDots();
-  stateDots.hidden = true;
   const stateText = document.createTextNode('');
-  state.append(stateDots, stateText);
+  state.append(stateText);
+  /* 正文思考状态浮字动画（UI Moments `rising-words`）：仅在当前会话处于真实
+   * 思考态时挂载到会话输出尾部，与底部回到底部按钮内的原有思考动画完全分离。 */
+  const thinkingFloat = createThinkingFloat(document);
   const controls = channel ? el('div', 'rtc-controls') : null;
   if (channel) { head.append(title, state, controls); root.append(head); }
   else root.append(state);
@@ -432,7 +444,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         && (model.modelId || model.id) === data.model.modelId)) options.unshift(data.model);
       return { models: options, current: data?.model || null, levels: data?.levels || [],
         currentLevel: data?.thinkingLevel || null, readStatus: data?.readStatus || 'success', pending: Boolean(data?.pending),
-        available: Boolean(alive && active && models && record?.owner && record.item.lifecycle === 'ready' && !view?.pending && !view?.history) };
+        available: Boolean(alive && active && models && record?.owner && record.item.lifecycle === 'ready' && !view?.pending && !isBlockingHistory(view)) };
     },
     onSelect: choice => models?.setModel(id, choice),
     onSelectThinking: level => models?.setThinking(id, level),
@@ -449,11 +461,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   modelRow.append(modelSelect, thinkingSelect, modelPicker.button, draftModelButton); root.append(modelRow);
 
   const notice = el('p', 'rtc-notice'); notice.setAttribute('role', 'status');
+  const retryResume = channel ? null : el('button', 'btn ghost tiny rtc-retry-resume', '重试恢复');
+  if (retryResume) {
+    retryResume.type = 'button';
+    retryResume.hidden = true;
+    retryResume.onclick = () => { if (alive && active && id) void autoResumeOrdinarySession(id, { force: true }); };
+  }
   /* 历史搜索定位的独立状态行：与读取/身份错误分开，避免一次定位失败
    * 覆盖掉真正的错误，也避免把「历史已打开」误当成「目标已定位」。 */
   const locateNotice = el('p', 'rtc-notice rtc-history-locate');
   locateNotice.setAttribute('role', 'status');
-  root.append(notice, locateNotice);
+  if (retryResume) root.append(notice, retryResume, locateNotice);
+  else root.append(notice, locateNotice);
   /* 类名**故意与 modal 的 `.runtime-output` 不同**：官方 modal 用的是全局选择器
    * （测试也这么取），中央再挂一个同名元素会让 `document.querySelector('.runtime-output')`
    * 命中中央那个（它在 DOM 里更靠前），看起来像「modal 的输出不更新」。
@@ -878,7 +897,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const scrollButton = createScrollButton({
     host: composer,
     scroller: output,
-    running: () => showsWorkingDots(store.get(id)?.item, store.get(id), current()),
+    running: () => isSessionThinking(store.get(id)?.item, store.get(id), current()),
     label: '回到最新输出',
   });
   async function childAction(kind, text = '') {
@@ -1031,13 +1050,120 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (still.item.projectDraft === true) clearRuntimeDraft(projectRuntimeDraftKey(still.item), draft);
   }
 
+  const AUTO_RESUME_NOTICES = [
+    '该历史会话正在其他视图中使用，历史内容与草稿已保留。',
+    '会话历史文件已变化或不可用，历史内容与草稿已保留。',
+    '会话运行实例恢复失败，历史内容与草稿已保留，可重试恢复。',
+    '会话运行实例未能就绪，历史内容与草稿已保留，可重试恢复。',
+  ];
+
+  function autoResumeFailureNotice(result) {
+    if (result?.code === 'session_in_use') return AUTO_RESUME_NOTICES[0];
+    if (result?.code === 'session_unavailable') return AUTO_RESUME_NOTICES[1];
+    return runtimeActionNotice(result) || AUTO_RESUME_NOTICES[2];
+  }
+
+  function autoResumeOrdinarySession(target, { force = false } = {}) {
+    if (channel || !alive || !target) return null;
+    const record = store.get(target);
+    if (!record || record.owner || record.item.lifecycle !== 'dormant' || record.item.provisional === true
+      || record.item.error === 'cleanup_pending') return null;
+    const workspace = resumeWorkspace(record.item);
+    if (!workspace) return null;
+    const view = viewOf(target);
+    if (view.autoResumeFlight) return view.autoResumeFlight;
+    if (!force && view.autoResumeAttemptRecord === record && view.autoResumeAttemptEpoch === focusEpoch) return null;
+    const locator = extractStableLocator(record.item, null);
+    const controller = new AbortController();
+    view.autoResumeController = controller;
+    view.autoResumeAttemptRecord = record;
+    view.autoResumeAttemptEpoch = focusEpoch;
+    view.autoResuming = true;
+    view.autoResumeFailed = false;
+    view.autoResumeNotice = '';
+    if (alive && id === target) draw();
+    const flight = (async () => {
+      try {
+        // If a sidebar/command lifecycle action (e.g. close or resume) is already
+        // in flight for this conversation, wait for it to finish cleanly before
+        // re-evaluating whether this conversation still needs auto-resume.
+        if (runtimeLifecyclePending(target)) {
+          await runRuntimeLifecycleAction(target, () => {});
+          if (!alive || controller.signal.aborted) return { ok: false, owner: null };
+        }
+        const currentRecord = store.get(target);
+        if (!alive || controller.signal.aborted || !currentRecord || resumeWorkspace(currentRecord.item) !== workspace
+          || (locator && !sameStableLocator(locator, extractStableLocator(currentRecord.item, currentRecord.owner)))) {
+          return { ok: false, owner: null };
+        }
+        if (currentRecord.owner) {
+          const existing = currentRecord.item.lifecycle === 'ready' && currentRecord.owner.sessionId
+            ? { ...currentRecord.owner }
+            : await waitForReadyOwner(target, currentRecord.owner, workspace, locator, view);
+          if (existing) {
+            view.autoResumeFailed = false;
+            view.autoResumeNotice = '';
+            return { ok: true, owner: existing };
+          }
+          return { ok: false, owner: null };
+        }
+        if (currentRecord.item.lifecycle !== 'dormant') return { ok: false, owner: null };
+        // Only the short HTTP resume + readback holds runRuntimeLifecycleAction;
+        // waitForReadyOwner runs outside so explicit close/restart stay responsive.
+        const result = await runRuntimeLifecycleAction(target, () =>
+          launchRuntimeSession({ action: 'resume', conversationId: target }, { signal: controller.signal }));
+        if (!alive || controller.signal.aborted) return { ok: false, owner: null };
+        if (result?.ok !== true) {
+          view.autoResumeFailed = true;
+          view.autoResumeNotice = autoResumeFailureNotice(result);
+          return { ok: false, result, owner: null };
+        }
+        const readyOwner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
+        if (!alive || controller.signal.aborted) return { ok: false, owner: null };
+        if (!readyOwner) {
+          const latest = store.get(target);
+          if (!latest?.owner || latest.item.lifecycle !== 'ready') {
+            view.autoResumeFailed = true;
+            view.autoResumeNotice = AUTO_RESUME_NOTICES[3];
+          }
+          return { ok: false, owner: null };
+        }
+        view.autoResumeFailed = false;
+        view.autoResumeNotice = '';
+        const readyRecord = store.get(target);
+        if (hydrate && readyRecord && (readyRecord.needsNativeHistory || hasRuntimeStartupGap(readyRecord))
+          && same(readyRecord.owner, readyOwner)) {
+          view.hydrationRecord = readyRecord;
+          view.hydrationCursor = readyRecord.cursor;
+          void hydrate(target, { ...readyOwner }).catch(() => {});
+        }
+        ensureModels(target);
+        return { ok: true, owner: readyOwner };
+      } catch {
+        if (alive && !controller.signal.aborted) {
+          view.autoResumeFailed = true;
+          view.autoResumeNotice = AUTO_RESUME_NOTICES[2];
+        }
+        return { ok: false, owner: null };
+      } finally {
+        if (view.autoResumeController === controller) view.autoResumeController = null;
+        if (view.autoResumeFlight === flight) view.autoResumeFlight = null;
+        view.autoResuming = false;
+        if (alive && id === target) draw();
+      }
+    })();
+    view.autoResumeFlight = flight;
+    return flight;
+  }
+
   async function submitOrdinary(target, record, text, attachments) {
     if (pendingDraftFor(record)) return;
     const firstProjectSend = record.item.projectDraft === true && projectRuntimeDraftKey(record.item);
     const view = viewOf(target), draft = input.value, revision = record.draftRevision;
     const locator = extractStableLocator(record.item, record.owner), selection = focusEpoch;
     const workspace = resumeWorkspace(record.item);
-    const fromDormant = !record.owner;
+    const fromDormant = !record.owner || Boolean(view.autoResumeFlight);
+    const inFlightRestore = view.autoResumeFlight;
     const scope = view.uploadScope;
     const controller = new AbortController();
     view.submitController = controller;
@@ -1051,19 +1177,37 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     fallback?.cancel?.(target, { dropSnapshot: true });
     playSendFlight(send); draw();
     try {
-      let owner = record.owner && { ...record.owner };
+      let owner = record.owner?.sessionId ? { ...record.owner } : null;
       if (fromDormant) {
         await view.autoHistory;
-        const dormant = store.get(target);
-        if (!alive || dormant !== record || dormant.owner || dormant.item.lifecycle !== 'dormant'
-          || resumeWorkspace(dormant.item) !== workspace
-          || (locator && !sameStableLocator(locator, extractStableLocator(dormant.item, null)))) return;
-        const result = await launchRuntimeSession({ action: 'resume', conversationId: target });
-        if (!result.ok) {
-          view.notice = runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
-          return;
+        if (inFlightRestore) {
+          const resumed = await inFlightRestore;
+          if (!alive) return;
+          if (!resumed?.ok || !resumed.owner?.sessionId) return;
+          owner = { ...resumed.owner };
+        } else if (!owner?.sessionId) {
+          if (runtimeLifecyclePending(target)) {
+            await runRuntimeLifecycleAction(target, () => {});
+            if (!alive) return;
+          }
+          const dormant = store.get(target);
+          if (!alive || !dormant || resumeWorkspace(dormant.item) !== workspace
+            || (locator && !sameStableLocator(locator, extractStableLocator(dormant.item, dormant.owner)))) return;
+          if (dormant.owner) {
+            owner = dormant.item.lifecycle === 'ready' && dormant.owner.sessionId
+              ? { ...dormant.owner }
+              : await waitForReadyOwner(target, dormant.owner, workspace, locator, view);
+          } else if (dormant.item.lifecycle === 'dormant' && !inFlightRestore) {
+            const result = await runRuntimeLifecycleAction(target, () => launchRuntimeSession({ action: 'resume', conversationId: target }));
+            if (!result?.ok) {
+              view.notice = runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
+              return;
+            }
+            owner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
+          } else {
+            return;
+          }
         }
-        owner = await waitForReadyOwner(target, result.owner, workspace, locator, view);
       }
       if (owner && store.get(target)?.needsNativeHistory) await hydrate?.(target, owner);
       const currentRecord = store.get(target);
@@ -1219,7 +1363,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!base || !matchesLocator(record?.item, base.locator)) return null;
     if (!record.owner) return record === base.record ? base : null;
     const branchEpoch = record.item.execution?.branchEpoch;
-    if (!base.owner && record.item.lifecycle === 'ready') {
+    if (!base.owner && record.item.lifecycle === 'ready' && record.owner.sessionId) {
       base.owner = record.owner;
       base.branchEpoch = branchEpoch;
     }
@@ -1241,6 +1385,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.hydrationCursor = record.cursor;
         void hydrate(id, { ...owner }).catch(() => {});
       }
+      // While a resumed historical session is still starting, keep displaying
+      // its verified native history immediately so switching back never flashes blank.
+      if (record.item.lifecycle !== 'starting' || !record.needsNativeHistory || view.history || view.pendingHistory
+        || view.autoHistoryRecord === record
+        || (view.autoHistoryAttemptRecord === record && view.autoHistoryAttemptEpoch === focusEpoch)) return;
+      const locator = extractStableLocator(record.item, record.owner);
+      if (!locator) return;
+      view.autoHistoryAttemptRecord = record;
+      view.autoHistoryAttemptEpoch = focusEpoch;
+      view.autoHistoryRecord = record;
+      view.autoHistory = loadHistory(locator, null, { ordinary: true });
       return;
     }
     if (record.item.lifecycle !== 'dormant' || view.pendingHistory || view.autoHistoryRecord === record
@@ -1274,20 +1429,24 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const record = store.get(target), stamp = historyStamp(record);
     view.historyRecord = record; view.historyStamp = stamp;
     view.historyLocator = expectedLocator && { ...expectedLocator };
+    view.autoHistoryOrdinary = ordinary === true;
     const token = ++view.historyToken;
     let succeeded = false;
     view.pendingHistory = true; if (id === target) draw();
     try {
       const result = await fetchRuntimeHistory(target);
       /* 代次对不上（同一会话又发了一次）或已销毁 → 丢弃这个响应。 */
-      if (!alive || !channelCurrent() || view.historyToken !== token || store.get(target) !== record
-        || (ordinary ? record.owner || !matchesLocator(record.item, expectedLocator) : historyStamp(record) !== stamp)) return;
+      const latest = store.get(target);
+      if (!alive || !channelCurrent() || view.historyToken !== token || !latest
+        || (ordinary
+          ? !matchesLocator(latest.item, expectedLocator) || (latest.owner && !latest.needsNativeHistory)
+          : latest !== record || historyStamp(latest) !== stamp)) return;
       if (result?.ok === false) {
         if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
         else view.notice = result.code === 'history_unavailable' ? '这条会话没有可读的历史（原生记录已失效），只能新建会话。' : '读取历史失败。';
         return;
       }
-      if (expectedLocator && (!matchesLocator(store.get(target)?.item, expectedLocator)
+      if (expectedLocator && (!matchesLocator(latest.item, expectedLocator)
         || !result.locator || Object.keys(expectedLocator).some(key => result.locator[key] !== expectedLocator[key]))) {
         view.history = null; view.notice = '会话历史身份已变化，请重新搜索。'; return;
       }
@@ -1301,15 +1460,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
        * 丢掉的附件从未存在过。 */
       if (HISTORY_READ_NOTICES.includes(view.notice)) view.notice = '';
       view.historyPosition = null;
-      if (!channel && expectedLocator && !record?.owner) {
+      if (!channel && expectedLocator && (!latest.owner || latest.needsNativeHistory)) {
         // A successful explicit search read is the same proven dormant cache;
         // returning to its row must not discard it and issue another read.
-        view.autoHistoryRecord = record;
+        view.autoHistoryRecord = latest;
         const timeline = payload.execution?.timeline;
         const blocks = Array.isArray(timeline) && timeline.length ? timeline : payload.messages
           .filter(message => message.role === 'user' || message.role === 'assistant')
           .map(message => ({ ...message, kind: message.role, state: 'complete' }));
-        view.nativeHistory = { record, payload, locator: expectedLocator,
+        view.nativeHistory = { record: latest, payload, locator: expectedLocator,
           blocks: blocks.map((block, index) => ({ ...block, id: 'native-prefix:' + index })) };
       }
       if (channel) {
@@ -1341,26 +1500,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return `${life}${act ? ' · ' + act : ''}${reason}`;
   }
 
-  /* 只有「真的在执行」才让四点动：空闲、正在停止、报错、待审批、历史视图都停。
-   * 判定每次都从 store 现读当前会话，不存模块级开关 —— 切换会话时另一条会话
-   * 的状态不会被覆盖，切回来时动画仍由它自己的 activity 决定。 */
-  function showsWorkingDots(item, record, view) {
-    if ((!!channel && (view.history || view.pendingHistory)) || !item || item.error) return false;
+  /* 仅以当前会话真实的思考协议状态为依据：工具执行、审批等待、正文生成、
+   * 启动/恢复连接、停止、错误、历史视图和空闲均返回 false。 */
+  function isSessionThinking(item, record, view) {
+    if (!alive || !active || !channelCurrent()) return false;
+    if (view?.history || view?.pendingHistory || !item || item.error) return false;
     if (record?.approvals?.length) return false;
-    return item.lifecycle === 'starting'
-      || (item.lifecycle === 'ready' && item.activity === 'running');
+    if (item.lifecycle !== 'ready' || item.activity !== 'running') return false;
+    if (record?.tools?.some(t => t.state === 'running' || t.state === 'waiting')) return false;
+    return record?.thinkingActive === true;
   }
 
-  function setState(text, showDots, immediate = false) {
-    const wasHidden = stateDots.hidden;
+  function setState(text) {
     stateText.nodeValue = text;
-    if (!channel) state.hidden = !text && !showDots;
-    stateDots.hidden = !showDots;
-    if (!showDots) { stopThinkingDotsCycle(stateDots); return; }
-    /* 切到另一条会话 / 刚从隐藏恢复：从开场形态重新开始，不接着上一条会话的
-     * 进度。同一条会话的普通重画只确保节奏在跑，不重置。 */
-    const restart = immediate || wasHidden;
-    startThinkingDotsCycle(stateDots, { immediate: restart, restart });
+    if (!channel) state.hidden = !text;
   }
 
   function saveScroll() {
@@ -1378,7 +1531,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       && ['projectId', 'workspaceId', 'workspaceEpoch'].every(key => item.workspace?.[key] === locator[key]);
   }
   function drawModels(record, view) {
-    const liveModels = Boolean(models && record?.owner && !view.history);
+    const blockingHistory = isBlockingHistory(view);
+    const liveModels = Boolean(models && record?.owner && !blockingHistory);
     const canConfigure = Boolean(models && !record?.owner && record?.item.provisional === true
       && record.item.lifecycle === 'dormant' && !pendingDraftFor(record));
     modelRow.hidden = !liveModels && !canConfigure;
@@ -1412,7 +1566,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     thinkingSelect.value = levels.includes(data?.thinkingLevel) ? data.thinkingLevel : '';
     thinkingSelect.options[0].textContent = availability.label || '暂不可用';
     thinkingSelect.title = availability.detail;
-    const disabled = !record?.owner || record.item.lifecycle !== 'ready' || view.pending || data?.pending || Boolean(view.history);
+    const disabled = !record?.owner || record.item.lifecycle !== 'ready' || view.pending || data?.pending || blockingHistory;
     modelSelect.disabled = disabled || !options.length;
     thinkingSelect.disabled = disabled || availability.state !== 'ready';
     // Keep native availability explanations visible beside the selector;
@@ -2107,7 +2261,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     let bar = anchorNode.querySelector?.(':scope > .message-actions') || null;
     if (!bar) {
       bar = anchorNode._usageBar;
-      if (!bar || !anchorNode.contains(bar)) {
+      const workHost = anchorNode.closest?.('[data-conversation-work]') || null;
+      if (!bar || (!anchorNode.contains(bar) && (!workHost || bar.parentElement !== workHost))) {
         if (!records.length) return;
         bar = messageActions('', { usage: records, usageOptions: options });
         bar._usageOnly = true;
@@ -2618,7 +2773,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       get: key => view.timeline.workOpen.get(prefix + key),
       set: (key, value) => view.timeline.workOpen.set(prefix + key, value),
     } });
-    view.timeline.flow.render(output, nodes);
+    const thinkingNow = !history && isSessionThinking(record?.item, record, view);
+    thinkingFloat.setActive(thinkingNow);
+    const renderedNodes = thinkingNow ? [...nodes, thinkingFloat.element] : nodes;
+    view.timeline.flow.render(output, renderedNodes);
     mountHtmlArtifacts(output);
     /* 只有工作记录的回合没有助手正文可挂动作条；把统计入口放到折叠头
      * 所属的工作记录外层，避免入口随折叠列表一起藏掉。 */
@@ -2678,7 +2836,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const r = store.get(id), view = current(), child = channelState();
     if (channel && !channelCurrent()) {
       browserPreview.leave();
-      setState(child.statusText || '子聊天身份已失效，请重新打开', false);
+      thinkingFloat.setActive(false);
+      scrollButton.setRunning(false);
+      setState(child.statusText || '子聊天身份已失效，请重新打开');
       input.disabled = send.disabled = stop.disabled = historyBtn.disabled = true;
       return; // Never project a replacement native identity into an old tab.
     }
@@ -2698,32 +2858,39 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const reading = !entered && !wasNearBottom && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
-    if (!id) { subagentTasks?.setParent(null); browserPreview.leave(); return; }
+    if (!id) { thinkingFloat.setActive(false); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); return; }
     title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
     drawModels(r, view);
     const awaitingDraftReview = !channel && Boolean(pendingDraftFor(r));
-    notice.textContent = view.notice || child.notice || (awaitingDraftReview && !view.pending ? '发送结果待确认，请查看会话。' : '');
+    const notices = [view.notice, !r?.owner ? view.autoResumeNotice : '', child.notice].filter(Boolean);
+    notice.textContent = notices.length ? notices.join(' ') : (awaitingDraftReview && !view.pending ? '发送结果待确认，请查看会话。' : '');
+    if (retryResume) {
+      retryResume.hidden = !view.autoResumeFailed || Boolean(r?.owner) || view.autoResuming;
+      retryResume.disabled = !active || view.autoResuming;
+    }
     composerNote.textContent = child.hint || 'Enter 发送 · Shift+Enter 换行';
-    composerNote.hidden = !channel && (Boolean(view.history) || (!r?.owner && r?.item.provisional !== true));
+    composerNote.hidden = !channel && isBlockingHistory(view);
     locateNotice.textContent = view.locateNotice || '';
+    const thinkingNow = isSessionThinking(r?.item, r, view);
     if (!channel) {
-      const working = showsWorkingDots(r?.item, r, view);
       let status = '';
       if (r?.item?.error || r?.item?.lifecycle === 'disposing' || r?.item?.activity === 'stopping') status = statusLine(r.item);
       else if (view.pendingHistory) status = '读取会话记录…';
+      else if (view.autoResuming && !r?.owner) status = '正在恢复会话…';
       else if (r?.item?.lifecycle === 'starting') status = '启动会话…';
       else if (r?.timelineTruncated || view.history?.execution?.truncated) status = '仅显示最近输出与执行记录';
       else if (r?.truncated || view.history?.truncated) status = '仅显示最近输出';
-      setState(status, working, entered);
-    } else setState(child.statusText || '读取子聊天状态…', showsWorkingDots(r?.item, r, view), entered);
+      setState(status);
+    } else setState(child.statusText || '读取子聊天状态…');
 
     // History remains a read-only native snapshot. Its evidence limits belong
     // to the transcript's accessible description, not a second management bar.
     if (view.history) output.setAttribute('aria-description', formatHistoryState(view.history, r?.owner));
     else output.removeAttribute('aria-description');
     if (view.history) {
+      thinkingFloat.setActive(false);
       const executionBlocks = Array.isArray(view.history.execution?.timeline) ? view.history.execution.timeline : [];
       if (executionBlocks.length) {
         if (renderedHistory !== view.history || renderedId !== id) {
@@ -2834,6 +3001,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             appendRuntimeContent(output, curText, { isBlock: true, fileLinks: fileLinksForRecord(r) });
           }
         }
+        thinkingFloat.setActive(thinkingNow);
+        if (thinkingNow) {
+          if (thinkingFloat.element.parentElement !== output) output.append(thinkingFloat.element);
+        } else if (thinkingFloat.element.parentElement === output) {
+          thinkingFloat.element.remove();
+        }
       }
     }
 
@@ -2866,8 +3039,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     draftReviewButton.hidden = !awaitingDraftReview;
     draftReviewButton.disabled = view.pending;
     input.placeholder = channel ? '给子代理发送消息…'
-      : r?.item.provisional === true ? '输入第一条消息…'
-        : !r?.owner && r?.item.lifecycle === 'dormant' ? '输入消息以恢复会话…' : '给当前会话发送任务…';
+      : r?.item.provisional === true ? '输入第一条消息…' : '给当前会话发送任务…';
 
     /* 这些判据全部来自**当前会话自己的**视图态 —— A 的 pending 不会禁用 B 的控件。 */
     const live = Boolean(r?.owner), busy = view.pending || view.pendingStop;
@@ -2878,9 +3050,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || blocked && a.kind === 'image'));
       const fallbackActive = fallback?.active?.(id) === true;
       // Bridge readiness can arrive before Pi's native session ID is bound.
-      send.disabled = busy || awaitingDraftReview || Boolean(attachmentsInvalid) || (live
+      // During automatic background restore of an opened historical session,
+      // allow submitting so submitOrdinary joins the in-flight restore flight.
+      const restoringInFlight = Boolean(view.autoResumeFlight) && r?.item?.lifecycle === 'starting';
+      send.disabled = busy || awaitingDraftReview || Boolean(attachmentsInvalid) || (live && !restoringInFlight
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle'
-        : r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true));
+        : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
       attach.disabled = busy || awaitingDraftReview || !uploadScope(id);
       attach.title = blocked ? '添加文件：当前模型不支持图片，普通文件仍可用' : '添加文件：图片 / PDF / Word / 文本';
       attach.setAttribute('aria-label', attach.title);
@@ -2951,6 +3126,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
       }
       updateHistoryLocate(view, active);
+    } else if (view.pendingLiveLocate && active) {
+      const match = view.pendingLiveLocate;
+      view.pendingLiveLocate = null;
+      const rows = [...output.querySelectorAll('.rtc-history-message')];
+      const row = match.messageId ? rows.find(item => item.dataset.historyMessageId === match.messageId)
+        : Number.isInteger(match.userIndex) && match.userIndex >= 0
+          ? rows.find(item => item.dataset.historyUserIndex === String(match.userIndex)) : null;
+      if (row) {
+        for (const execution of view.timeline.execution.values()) {
+          if (execution.node.contains(row)) { execution.reveal(row); break; }
+        }
+        view.timeline.flow?.reveal(row);
+        scrollRowIntoView(output, row, 'center');
+      } else if (reading) {
+        restoreReadingPosition(output, output, reading);
+      }
     } else if (entered) {
       const bookmark = scrollTops.get(id);
       if (!restoreOutput(bookmark)) output.scrollTop = output.scrollHeight;
@@ -2959,17 +3150,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     } else if (reading && !view.history?.match) {
       restoreReadingPosition(output, output, reading);
     }
-    /* 回到底部按钮：滚的是 output 自己；运行态复用四点动画。切会话后
-     * 可见性/位置都由当前会话的 scrollTop 重新算。 */
-    scrollButton.setRunning(showsWorkingDots(r?.item, r, view));
+    /* 回到底部按钮：滚的是 output 自己；仅在真实思考态展示原有思考动画，
+     * 非思考态恢复向下箭头。切会话后根据新会话状态决定展示内容。 */
+    scrollButton.setRunning(thinkingNow, { restart: entered });
     scrollButton.update();
   }
 
   return {
     element: root,
     get conversationId() { return id; },
-    /** 会话选择只影响显示。普通会话可读取已绑定的历史。 */
-    show(next, { automaticHistory = true } = {}) {
+    /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
+    show(next, { automaticHistory = true, autoResume = true } = {}) {
       focusEpoch++;
       renderedAttachments = null;
       modelPicker.close();
@@ -2981,7 +3172,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         Object.assign(a, { restore: 'pending', loading: true, uploadFailed: false, error: '' });
         nextView.attachmentRevision++;
       }
-      if (next === id) { ensureModels(); draw(); if (!channel && automaticHistory) loadOrdinaryHistory(); void resumeRuntimePendingEdit(id); return; }
+      if (next === id) {
+        ensureModels();
+        draw();
+        if (!channel && automaticHistory) loadOrdinaryHistory();
+        if (!channel && autoResume && !nextView?.autoResumeFailed) void autoResumeOrdinarySession(id);
+        void resumeRuntimePendingEdit(id);
+        return;
+      }
       flushCurrentDraft(id);
       saveScroll();
       if (id) disposeTimelineArtifacts(viewOf(id).timeline);
@@ -2991,6 +3189,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       approvalKey = ''; renderedId = null; renderedLocatorKey = null;
       draw();
       if (!channel && automaticHistory) loadOrdinaryHistory();
+      if (!channel && autoResume) void autoResumeOrdinarySession(id);
       void resumeRuntimePendingEdit(id);
     },
     draw,
@@ -3004,7 +3203,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     async openHistory(locator, match = null) {
       if (!matchesLocator(store.get(locator?.conversationId)?.item, locator)) return false;
-      this.show(locator.conversationId, { automaticHistory: false });
+      this.show(locator.conversationId, { automaticHistory: false, autoResume: false });
       if (!channel) await current().autoHistory;
       if (!alive || id !== locator.conversationId) return false;
       await loadHistory(locator, match);
@@ -3014,6 +3213,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /** 离开中央视图时记下滚动位置。 */
     leave() {
       active = false;
+      thinkingFloat.setActive(false);
+      scrollButton.setRunning(false);
       browserPreview.leave();
       modelPicker.close();
       composing = false;
@@ -3024,6 +3225,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     dispose() {
       alive = false;
+      thinkingFloat.dispose();
       modelPicker.dispose();
       composing = false;
       flushCurrentDraft(id);
@@ -3037,7 +3239,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       window.removeEventListener('pagehide', attachmentPageHide);
       window.removeEventListener('pageshow', attachmentPageShow);
       for (const view of views.values()) {
-        view.cancelReady?.(); view.submitController?.abort(); discardDraftAttachments(view); clearExecutionViews(view.timeline);
+        view.autoResumeController?.abort(); view.cancelReady?.(); view.submitController?.abort(); discardDraftAttachments(view); clearExecutionViews(view.timeline);
       }
       unsubscribe(); root.remove();
       document.removeEventListener('pi-gui:runtime-title', onTitleEvent);

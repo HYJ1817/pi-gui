@@ -755,6 +755,8 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       },
       reveal() {
         if (!disclosure.body.hidden) return false;
+        chosen = true;
+        choice = true;
         disclosure.setOpen(true);
         renderRows();
         alignWork();

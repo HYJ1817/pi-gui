@@ -102,6 +102,7 @@ export const S = {
    * 这两个边界上把它关掉，而 messages.js 不能 import tools.js（会成环）。 */
   tlGroup: null,
   working: null,
+  thinkingActive: false,
   models: [],
   thinkingLevels: [],
   thinkingReadStatus: 'unconfirmed',

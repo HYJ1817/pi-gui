@@ -14,7 +14,7 @@ import { sendCommand, downloadSessionHtml, getClassicExecutionHistory } from './
 import { toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
-  saveClassicReadingPosition, setStreaming } from './messages.js';
+  saveClassicReadingPosition, setClassicThinking, setStreaming } from './messages.js';
 import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
 import { invalidateSessionStats, requestSessionStats, takeSessionStatsRequest } from './session-stats.js';
@@ -457,6 +457,7 @@ export function onStopState(evt) {
   if (evt?._replay) return;
   if (evt?.pending === true || evt?.state === 'stopping') {
     S.stopping = true;
+    setClassicThinking(false);
     updateSendState();
     setStatus('正在停止…');
     return;
@@ -475,6 +476,7 @@ export async function stop() {
 
   const generation = ++S.stopGeneration;
   S.stopping = true;
+  setClassicThinking(false);
   /* 这一轮 run 期间用户点过 Stop：之后 provider 报回的 cancelled / aborted
    * 只有在这个标记还在时才按「用户停止」呈现（见 messages.js 的说明）。 */
   S.stopOwnedTurn = true;

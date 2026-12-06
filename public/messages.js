@@ -33,7 +33,7 @@ import { requestSessionStats } from './session-stats.js';
 import { updateSendState } from './composer.js';
 import { textOf, userBody } from './ui/user-message-body.js';
 import { clearLiveEntries, hasRunning, settleRunning } from './tool-model.js';
-import { startThinkingDotsCycle, stopThinkingDotsCycle, thinkingDots } from './thinking-dots.js';
+import { createThinkingFloat } from './thinking-float.js';
 import { planHistory } from './tool-history.js';
 import { addToGroup, createGroup, groupCount, renderEntry, setEntryExpanded, setGroupExpanded } from './tool-view.js';
 import { collectPlanTurns, isPlanTool } from './plan-model.js';
@@ -584,32 +584,47 @@ function finalizeTurn() {
   scrollBottom();
 }
 
-/* ---------- 「正在处理」指示 ---------- */
+/* ---------- 真实思考状态浮字指示 ---------- */
+
+export function setClassicThinking(active) {
+  const next = active === true && S.streaming === true && !S.stopping && !hasRunning();
+  const changed = S.thinkingActive !== next;
+  S.thinkingActive = next;
+  if (S.working) {
+    S.working._thinkingFloat?.setActive(next);
+    S.working.hidden = !next;
+  } else if (next) {
+    showWorking();
+  }
+  if (changed) document.dispatchEvent(new window.Event('pi-gui:classic-activity'));
+}
 
 export function showWorking() {
   finishClassicHistoryBeforeLive();
-  hideWorking();
+  hideWorking({ preserveThinking: true });
   const t = ensureThread();
   const w = document.createElement('div');
   w.className = 'working';
-  const label = document.createElement('span');
-  label.className = 'working-label';
-  label.textContent = 'Pi 正在处理…';
-  /* 录屏从三点轨道的尾段开始，这里也一样：先露三点，之后自己交替到方阵。 */
-  const dots = thinkingDots('', 'triangle');
-  w.append(dots, label);
+  const float = createThinkingFloat(document);
+  w._thinkingFloat = float;
+  w.append(float.element);
+  w.hidden = !S.thinkingActive;
+  float.setActive(S.thinkingActive === true);
   t.appendChild(w);
   S.working = w;
-  startThinkingDotsCycle(dots, { immediate: true });
   syncToolWorking();
 }
 
-export function hideWorking() {
+export function hideWorking({ preserveThinking = false } = {}) {
   if (S.working) {
-    const dots = S.working.querySelector('.thinking-dots');
-    if (dots) stopThinkingDotsCycle(dots);
+    S.working._thinkingFloat?.dispose();
+    S.working._thinkingFloat = null;
     S.working.remove();
     S.working = null;
+  }
+  if (!preserveThinking && S.thinkingActive) {
+    S.thinkingActive = false;
+    document.dispatchEvent(new window.Event('pi-gui:classic-activity'));
   }
 }
 
@@ -617,28 +632,18 @@ export function moveWorkingToEnd() {
   if (S.working && S.thread) S.thread.appendChild(S.working);
 }
 
-/* 有工具在跑时收起「Pi 正在处理…」的**文案**（§14）。
- *
- * 时间线上的 running 条目本身已经把「正在工作」说清楚了，再挂一句
- * 「Pi 正在处理…」就是同一句话说两遍；更糟的是它会夹在工具条目之间反复出现，
- * 看起来像状态在横跳。
- *
- * 但等待指示器不能整个消失：调用工具本来就是 Agent 执行的一部分，动画应该
- * 一直保持。所以这里只给 working 行加 `is-tool-active`，由 CSS 隐藏文案。
- * 形态由 thinking-dots.js 按录屏节奏自己交替，工具起停不打断它 —— 录屏里
- * 同一个「Checking pull request」既出现过三点也出现过方阵。
- *
- * 不碰 streaming 状态机 —— setStreaming / showWorking / hideWorking 的时序
- * 一行没改。用 class 而不是 remove：working 元素会被 moveWorkingToEnd 反复
- * 搬位置，删掉它就得在每条路径上判断「要不要重建」，反而更容易漏。 */
 export function syncToolWorking() {
+  const running = hasRunning();
+  if (running && S.thinkingActive) setClassicThinking(false);
   if (!S.working) return;
-  S.working.classList.toggle('is-tool-active', hasRunning());
+  S.working.classList.toggle('is-tool-active', running);
+  S.working.hidden = !S.thinkingActive || running;
 }
 
 export function setStreaming(on) {
-  const changed = S.streaming !== on;
+  const changed = S.streaming !== on || S.thinkingActive !== false;
   S.streaming = on;
+  S.thinkingActive = false;
   if (changed) document.dispatchEvent(new window.Event('pi-gui:classic-activity'));
   el.btnStop.hidden = !on;
   /* 新的一轮开始了：上一轮那次「用户停止」的归属到此结束。
@@ -1184,6 +1189,7 @@ export function onMessageStart(evt) {
     return;
   }
   if (msg.role !== 'assistant') return;
+  setClassicThinking(false);
 
   /* 新的 assistant 消息开始 = 上一批工具调用已经跑完了（实测的事件顺序是
    * message_end → tool_execution_start，所以组在这里关掉正好）。
@@ -1268,34 +1274,48 @@ export function onMessageUpdate(evt) {
 
   switch (d.type) {
     case 'text_start':
+      setClassicThinking(false);
       ensureBlock(idx, 'text');
       break;
     case 'text_delta':
+      setClassicThinking(false);
       appendBlock(idx, 'text', d.delta || '');
       scrollBottom();
       break;
     case 'text_end':
+      setClassicThinking(false);
       if (typeof d.content === 'string') setBlockText(idx, 'text', d.content);
       break;
 
     case 'thinking_start':
       ensureBlock(idx, 'think');
+      setClassicThinking(true);
       break;
     case 'thinking_delta':
+      setClassicThinking(true);
       appendBlock(idx, 'think', d.delta || '');
       break;
     case 'thinking_end': {
+      setClassicThinking(false);
       if (typeof d.content === 'string') setBlockText(idx, 'think', d.content);
       const block = S.blocks.get(idx);
       if (block?.kind === 'think') setThinkingState(block.node, 'returned');
       break;
     }
+    case 'toolcall_start':
+    case 'toolcall_delta':
+    case 'toolcall_end':
+    case 'done':
+    case 'error':
+      setClassicThinking(false);
+      break;
     default:
       break;
   }
 }
 
 export function onMessageEnd(evt) {
+  setClassicThinking(false);
   const msg = evt.message;
   if (msg?.role === 'assistant') {
     ++historyFence;

@@ -19,7 +19,15 @@ export async function assertSharedSessionTools(workspace, others, primary = null
   const proofs = [];
   for (const other of others) if (rootsOverlap(other.workspace.root, workspace.root)) {
     if (!isProjectWorkspace(other.workspace)) fail('workspace_in_use');
-    const adapter = other.waitForStart ? await other.waitForStart() : other.adapter;
+    let adapter = other.adapter;
+    if (other.waitForStart) {
+      try { adapter = await other.waitForStart(); }
+      catch (error) {
+        if (typeof other.isRetiredClean === 'function' && other.isRetiredClean()) continue;
+        throw error;
+      }
+      if (adapter === null && typeof other.isRetiredClean === 'function' && other.isRetiredClean()) continue;
+    }
     if (!adapter?.assertToolGuardReady) fail('tool_guard_unavailable');
     const proof = await adapter.assertToolGuardReady();
     if (typeof proof !== 'function') fail('tool_guard_unavailable');

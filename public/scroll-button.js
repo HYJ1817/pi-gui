@@ -92,9 +92,12 @@ export function createScrollButton({ host, scroller, running = () => false, labe
     });
   }
 
-  function setRunning(value) {
+  function setRunning(value, { restart = false } = {}) {
     const next = value === true;
-    if (next === isRunning) return;
+    if (next === isRunning) {
+      if (next && restart) startThinkingDotsCycle(dots, { immediate: true, restart: true });
+      return;
+    }
     isRunning = next;
     button.dataset.running = String(next);
     if (next) startThinkingDotsCycle(dots, { immediate: true, restart: true });

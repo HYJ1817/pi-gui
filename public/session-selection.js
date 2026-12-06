@@ -4,6 +4,7 @@ export function createSessionSelection({ lookup, register, present, failed = () 
   let intent = 0;
   let selected = null;
   const pendingDrafts = new Map();
+  const pendingOpens = new Map();
 
   function show(id, userIndex = null, focusComposer = false) {
     selected = id;
@@ -24,8 +25,17 @@ export function createSessionSelection({ lookup, register, present, failed = () 
   }
 
   async function open(project, session, userIndex, token, readOnly = false) {
-    const args = session ? { project: project.path, session: session.id, readOnly: true }
-      : { project: project.path, requestId: requestId(), ...(readOnly ? { readOnly: true } : {}) };
+    if (session) {
+      const key = `${project.path}\u0000${session.id}`;
+      let pending = pendingOpens.get(key);
+      if (!pending) {
+        pending = registerSession({ project: project.path, session: session.id, readOnly: true })
+          .finally(() => { if (pendingOpens.get(key) === pending) pendingOpens.delete(key); });
+        pendingOpens.set(key, pending);
+      }
+      return presentRegistered(await pending, userIndex, token);
+    }
+    const args = { project: project.path, requestId: requestId(), ...(readOnly ? { readOnly: true } : {}) };
     return presentRegistered(await registerSession(args), userIndex, token);
   }
 

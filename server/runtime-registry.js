@@ -46,6 +46,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const reusableDrafts = new WeakSet();
   // In-flight request coalescing only; lives/leases remain the lifetime owners.
   const reservedLaunches = new Map();
+  const pendingResumes = new Map();
   const pendingNativeAdmissions = new Map();
   let revision = 0, contextRevision = 0;
   const details = executionValidation === true ? createExecutionDetailIndex({
@@ -534,11 +535,23 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const sharedPeers = projectWorkspace(record.workspace) ? [...lives.values()] : null;
     let sharedProof = null;
     const proveShared = async () => {
-      const sharedCurrent = await sharedAdmission(record.workspace, sharedPeers.map(peer => ({
-        workspace: peer.record.workspace,
-        adapter: peer.adapter,
-        ...(peer.started ? { waitForStart: () => peer.started } : {}),
-      })));
+      const sharedCurrent = await sharedAdmission(record.workspace, sharedPeers.map(peer => {
+        const isRetiredClean = () => peer.retired && lives.get(peer.record.conversationId) !== peer
+          && !leases.get(peer.key)?.has(peer);
+        return {
+          workspace: peer.record.workspace,
+          adapter: peer.adapter,
+          isRetiredClean,
+          ...(peer.started ? {
+            waitForStart: () => peer.started.catch(async error => {
+              if (peer.retirePromise) await peer.retirePromise.catch(() => {});
+              else if (peer.retired && lives.get(peer.record.conversationId) === peer) await retire(peer).catch(() => {});
+              if (isRetiredClean()) return null;
+              throw error;
+            }),
+          } : {}),
+        };
+      }));
       // Startup/hello waits may outlive workspace, native-session or maintenance authority.
       await validateWorkspace(record.workspace, record.sessionId);
       guardStore();
@@ -780,19 +793,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // Overlapping peers need the adapter to have begun startup before they can
     // ask for its native tool proof. Unrelated peers never wait on this.
     live.started = prepared.then(async () => {
-      try {
-        await live.adapter.start();
-        if (!belongs(live)) throw fail('stale_runtime');
-        return live.adapter;
-      } catch (error) {
-        if (belongs(live)) {
-          live.lifecycle = 'error'; live.error = 'runtime_start_failed';
-          safeLog('runtime.start_failed', { phase: 'start', code: error?.code || 'runtime_start_failed' });
-          changed(live);
-          void retire(live).catch(() => {});
-        }
-        throw error;
+      await live.adapter.start();
+      if (!belongs(live)) throw fail('stale_runtime');
+      return live.adapter;
+    }).catch(async error => {
+      if (belongs(live)) {
+        live.lifecycle = 'error'; live.error = 'runtime_start_failed';
+        safeLog('runtime.start_failed', { phase: 'start', code: error?.code || 'runtime_start_failed' });
+        changed(live);
       }
+      await retire(live).catch(() => {});
+      throw error;
     });
     void live.started.catch(() => {});
     return { live, prepared, fresh };
@@ -860,7 +871,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     return readOnly ? reserve() : withNativeAdmission(sessionId, () => reserve().then(completeProjectLaunch));
   }
   function resume(id) {
-    return withNativeAdmission(records.get(id)?.sessionId, () => serialize(async () => {
+    try { guardStore(); } catch (error) { return Promise.reject(error); }
+    const existingRecord = records.get(id);
+    const canCoalesce = Boolean(existingRecord && projectWorkspace(existingRecord.workspace)
+      && !isSubagentRequestId(existingRecord.requestId) && !lives.get(id)?.retired);
+    if (canCoalesce && pendingResumes.has(id)) return pendingResumes.get(id);
+    const promise = withNativeAdmission(existingRecord?.sessionId, () => serialize(async () => {
+      guardStore();
       const record = records.get(id); if (!record) throw fail('unknown_conversation');
       const project = projectWorkspace(record.workspace);
       const live = lives.get(id);
@@ -878,7 +895,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         return project && !isSubagentRequestId(record.requestId) ? reserveProjectLaunch(record, { workspaceChecked })
           : launchRecord(record, { workspaceChecked });
       }, { workspace: { ...record.workspace }, sessionId: record.sessionId });
-    }).then(completeProjectLaunch));
+    }).then(completeProjectLaunch)).finally(() => {
+      if (pendingResumes.get(id) === promise) pendingResumes.delete(id);
+    });
+    if (canCoalesce) pendingResumes.set(id, promise);
+    return promise;
   }
   async function branch(expected, command) {
     const fork = command?.type === 'fork';
@@ -1272,6 +1293,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     settleResources(live); changed(live); return { ok: true };
   }); }
   function retire(live) {
+    pendingResumes.delete(live.record.conversationId);
     if (live.retirePromise) return live.retirePromise;
     live.executionCapture?.reset();
     live.closedOwner ||= owner(live);
@@ -1308,6 +1330,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
      * 生命周期已经不是 ready（bridge 已退出，或身份回读失败）时，通道无法
      * 继续核对事务，允许用户显式关闭/重启；事务保持未确认，不会伪造成功。 */
     if (live.lifecycle === 'ready' && (live.editing || live.editTurn || live.editUnresolved)) throw fail('edit_in_progress');
+    pendingResumes.delete(live.record.conversationId);
     live.retired = true;
     return serialize(() => retire(live));
   }
@@ -1315,6 +1338,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   async function invalidateWorkspace(id) {
     const targets = [...lives.values()].filter(l => l.record.workspace.workspaceId === id);
     if (targets.some(l => l.editing || l.editTurn || l.editUnresolved)) throw fail('edit_in_progress');
+    for (const target of targets) pendingResumes.delete(target.record.conversationId);
     const results = await Promise.allSettled(targets.map(l => retire(l)));
     if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending');
   }
@@ -1325,7 +1349,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       try { await validateWorkspace(live.record.workspace); } catch { await retire(live).catch(() => {}); }
     }
   }
-  async function dispose() { disposed = true; await queue.catch(() => {}); const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); }
+  async function dispose() { disposed = true; pendingResumes.clear(); await queue.catch(() => {}); const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); }
   function providerSyncTargets() {
     return [...lives.values()].filter(belongs).map(live => {
       const adapter = live.adapter;

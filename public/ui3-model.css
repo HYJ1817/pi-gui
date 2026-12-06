@@ -339,10 +339,11 @@
 .pop.model-mode .ui3-model-item:disabled { opacity: .5; cursor: default; }
 .pop.model-mode .ui3-model-item:disabled:hover { background: transparent; }
 
-/* ---------- 底部分段滑杆 ---------- */
+/* ---------- 底部：思考等级档位滑块（UI Moments Notch Slider） ---------- */
 
 .model-thinking {
-  padding: 7px 10px 10px;
+  --notch-spring: cubic-bezier(.3, 1.45, .5, 1);
+  padding: 8px 10px 10px;
   border-top: 1px solid var(--ds-border-default);
 }
 .model-thinking-head {
@@ -350,14 +351,14 @@
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
   color: var(--ds-text-muted);
   font-size: 11.5px;
 }
 .model-thinking-label { font-weight: 600; color: var(--ds-text-secondary); }
 .model-thinking-current { font: 11px var(--mono); color: var(--ds-text-primary); }
 .model-thinking .ui3-think-state {
-  margin: 0 0 5px;
+  margin: 0 0 6px;
   padding: 0;
   border: 0;
   font-size: 11px;
@@ -365,56 +366,119 @@
   color: var(--ds-text-muted);
 }
 .model-thinking-slider {
+  --stop-count: 1;
+  --v: 0;
+  --thumb-base-w: clamp(26px, calc(100% / var(--stop-count, 1) - 10px), 38px);
+  --thumb-w: var(--thumb-base-w);
   --thinking-thumb-radius: 7px;
-  --thinking-gutter: 2px;
   --thinking-inset: calc(100% / (2 * var(--stop-count, 1)) - var(--thinking-thumb-radius));
-}
-.model-thinking-rail {
   position: relative;
-  height: 28px;
-  border-radius: var(--radius-full);
-  background: var(--ds-bg-inset);
-}
-.model-thinking-thumb {
-  position: absolute;
-  z-index: 1;
-  top: var(--thinking-gutter);
-  bottom: var(--thinking-gutter);
-  left: calc(var(--thinking-progress, 0%) + var(--thinking-gutter));
-  width: calc(100% / var(--stop-count, 1) - 2 * var(--thinking-gutter));
-  border: 1px solid var(--ds-border-strong);
-  border-radius: var(--radius-full);
-  background: var(--ds-bg-elevated-opaque);
-  box-shadow: var(--ds-shadow-model-menu);
-  pointer-events: none;
-  transition: left var(--ui-duration-snap) var(--ui-ease-out);
+  user-select: none;
+  -webkit-user-select: none;
 }
 .model-thinking-ticks {
-  position: absolute;
-  z-index: 2;
-  inset: 0;
   display: grid;
   grid-template-columns: repeat(var(--stop-count, 1), minmax(0, 1fr));
-  pointer-events: none;
+  align-items: end;
+  margin-bottom: 5px;
 }
 .model-thinking-tick.ui3-think-item {
+  position: relative;
   min-width: 0;
   overflow: hidden;
-  padding: 0 2px;
+  padding: 3px 2px 1px;
   border: 0;
   background: transparent;
   color: var(--ds-text-muted);
   font: inherit;
   font-size: var(--text-xs);
-  line-height: 28px;
+  line-height: 16px;
   text-align: center;
   text-overflow: ellipsis;
   white-space: nowrap;
   cursor: pointer;
   opacity: 1;
+  transition: color .25s, translate .35s var(--notch-spring), font-weight .25s;
 }
-.model-thinking-tick.ui3-think-item.on { color: var(--ds-text-primary); font-weight: var(--font-weight-medium); background: transparent; }
-.model-thinking-tick.ui3-think-item:disabled { opacity: .45; cursor: default; }
+.model-thinking-tick.ui3-think-item:hover:not(:disabled) {
+  color: var(--ds-text-secondary);
+}
+.model-thinking-tick.ui3-think-item:is(.on, [data-on]) {
+  color: var(--ds-text-primary);
+  font-weight: 600;
+  translate: 0 -3px;
+  background: transparent;
+}
+.model-thinking-tick.ui3-think-item:disabled {
+  opacity: .45;
+  cursor: default;
+}
+.model-thinking-rail {
+  position: relative;
+  height: 30px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--ds-text-primary) 10%, transparent);
+}
+:root[data-theme="light"] .model-thinking-rail {
+  background: color-mix(in srgb, var(--ds-text-primary) 9%, transparent);
+}
+.model-thinking-fill {
+  position: absolute;
+  z-index: 0;
+  inset: 0 auto 0 0;
+  width: min(100%, calc((var(--v, 0) + 0.5) * 100% / var(--stop-count, 1) + var(--thumb-w) / 2 + 3px));
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--ds-text-primary) 11%, transparent);
+  pointer-events: none;
+  transition: width .45s var(--notch-spring);
+}
+:root[data-theme="light"] .model-thinking-fill {
+  background: color-mix(in srgb, var(--ds-text-primary) 8%, transparent);
+}
+.model-thinking-dot {
+  position: absolute;
+  z-index: 1;
+  top: 50%;
+  left: calc((var(--n, 0) + 0.5) * 100% / var(--stop-count, 1));
+  width: 4px;
+  height: 4px;
+  margin: -2px;
+  border-radius: 50%;
+  background: var(--ds-text-muted);
+  opacity: .55;
+  pointer-events: none;
+}
+.model-thinking-thumb {
+  position: absolute;
+  z-index: 2;
+  top: 3px;
+  left: clamp(3px, calc((var(--v, 0) + 0.5) * 100% / var(--stop-count, 1) - var(--thumb-w) / 2), calc(100% - var(--thumb-w) - 3px));
+  width: var(--thumb-w);
+  height: 24px;
+  border: 1px solid var(--ds-border-strong);
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--ds-bg-elevated-opaque) 82%, var(--ds-text-primary) 18%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .5), 0 6px 18px rgb(0 0 0 / .35);
+  pointer-events: none;
+  transition: left .45s var(--notch-spring), width .3s var(--notch-spring), transform .3s var(--notch-spring);
+}
+:root[data-theme="light"] .model-thinking-thumb {
+  background: var(--ds-bg-elevated-opaque);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .12), 0 6px 18px rgb(0 0 0 / .09);
+}
+.model-thinking-slider[data-drag] {
+  --thumb-w: clamp(34px, calc(var(--thumb-base-w) + 10px), 48px);
+}
+.model-thinking-slider[data-drag] .model-thinking-thumb {
+  transform: scale(.96);
+  transition: width .3s var(--notch-spring), transform .3s var(--notch-spring);
+}
+.model-thinking-slider[data-drag] .model-thinking-fill {
+  transition: none;
+}
+.model-thinking-slider[data-disabled="true"] .model-thinking-thumb {
+  opacity: .6;
+}
 .model-thinking-range {
   position: absolute;
   z-index: 3;
@@ -423,10 +487,22 @@
   height: 100%;
   margin: 0;
   padding: 0 var(--thinking-inset);
+  opacity: 0;
   appearance: none;
   -webkit-appearance: none;
   background: transparent;
-  cursor: pointer;
+  cursor: grab;
+  touch-action: pan-y;
+}
+.model-thinking-slider[data-drag] .model-thinking-range {
+  cursor: grabbing;
+}
+.model-thinking-range:disabled {
+  cursor: default;
+}
+.model-thinking-rail:has(.model-thinking-range:focus-visible) {
+  outline: 2px solid var(--ds-focus);
+  outline-offset: 2px;
 }
 .model-thinking-range:focus-visible {
   border-radius: var(--radius-full);
@@ -451,7 +527,10 @@
 
 @media (prefers-reduced-motion: reduce) {
   .model-thinking-thumb,
+  .model-thinking-fill,
+  .model-thinking-tick.ui3-think-item,
   .model-chip-chevron { transition: none; }
+  .model-thinking-tick.ui3-think-item:is(.on, [data-on]) { translate: none; }
 }
 
 @media (max-width: 760px) {
