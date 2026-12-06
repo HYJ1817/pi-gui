@@ -58,7 +58,7 @@ P14-E 统一了灰阶控件：Send 用较亮的中性背景表达主操作，Sto
 
 展开状态只存在 `app.js` 的运行期集合中：初次打开仅当前 Provider 展开，其余收起；后续保留用户操作，但每次打开都确保当前模型所在组展开。已消失的 Provider 在下次构造 picker 时清理。`model-mode` 单独约束高度至 Composer 上方的可用视口，模型浮层内部滚动、无横向溢出；关闭及切换模式会清除专用 class 和高度。
 
-选择模型时立即清空候选并标记 `modelSwitchPending`。Pi 确认 `set_model` 后，无论成功还是失败，都重新获取 `get_state` 与 `get_available_thinking_levels`；两份结果到齐才同步模型、有效思考档位和候选。等待时点击 Thinking 只提示正在读取，不展示旧档位。具体档位完全来自 Pi，不按 `reasoning` 推断。
+选择模型时立即清空候选并标记 `modelSwitchPending`。Pi 确认 `set_model` 后，无论成功还是失败，都重新获取 `get_state` 与 `get_available_thinking_levels`；两份结果到齐才同步模型、有效思考档位和候选。等待时点击 Thinking 只提示正在读取，不展示旧档位。具体档位完全来自 Pi，不按 `reasoning` 推断。底部的思考等级控件采用 UI Moments 风格档位滑块（`Notch Slider`，见 `public/ui3-model-picker.js` 与 `public/ui3-model.css`）：根据 Pi 返回的可用等级动态渲染等分标签、刻度点、进度填充与可拖动圆囊滑块，支持点击标签、连续指针拖动（拖动帧不发 RPC，松手弹性吸附后仅提交一次最终档位）与键盘操作，并在同模型/同档位刷新时复用 DOM 节点以完整播放弹性过渡及失败恢复回弹；不同会话的模型与思考等级状态完全独立。
 
 命令沿用 Pi 原生请求 `id`；前端以 generation 和 workspace generation 关联响应，丢弃旧切换与旧回读（含思考设置的 state 回读）。连续选择时等待在途 `set_model` 确认，再发送最后一次选择，避免异步模型设置反序完成。读取失败不会恢复旧候选；再次点击 Thinking 可重试。未收到 Pi 响应时保持等待，不以定时器伪造完成。
 

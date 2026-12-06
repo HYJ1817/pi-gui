@@ -1,0 +1,498 @@
+{
+  "startedAt": "2026-12-06T14:28:06.196Z",
+  "platform": "win32",
+  "electronVersion": "44.4.3",
+  "checks": [
+    {
+      "name": "packaged Windows Electron runs with normal sandbox",
+      "pass": true,
+      "detail": {
+        "sandbox": true,
+        "contextIsolation": true,
+        "nodeIntegration": false
+      }
+    },
+    {
+      "name": "cold start loads on demand (<=1 active) and sends zero unsolicited model prompts",
+      "pass": true,
+      "detail": {
+        "liveCount": 0,
+        "requests": 0
+      }
+    },
+    {
+      "name": "P0: historical session has no obsolete restore placeholder",
+      "pass": true,
+      "detail": {
+        "placeholder": "给当前会话发送任务…"
+      }
+    },
+    {
+      "name": "P0: auto-restore completes to ready + models usable with zero unsolicited prompts",
+      "pass": true,
+      "detail": {
+        "alpha1ConvId": "94db9c75-8150-4cb2-9945-75841a6b376d",
+        "requests": 0
+      }
+    },
+    {
+      "name": "P0: rapid triple-click deduplicates to exactly one runtime instance",
+      "pass": true,
+      "detail": {
+        "beforeLive": 2,
+        "afterLive": 3
+      }
+    },
+    {
+      "name": "P0: switching back to live session reuses existing runtime",
+      "pass": true,
+      "detail": {
+        "liveCount": 3
+      }
+    },
+    {
+      "name": "P1-A: Notch Slider dynamically generates stops & notch dots",
+      "pass": true,
+      "detail": {
+        "dots": 5,
+        "ticks": [
+          "off",
+          "minimal",
+          "low",
+          "medium",
+          "high"
+        ],
+        "thumbWidth": 36.47998046875,
+        "stopCount": "5",
+        "v": "3"
+      }
+    },
+    {
+      "name": "p1a-notch-slider-dark-1320 no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1a-notch-slider-drag-1320 no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "video p1a-notch-slider recorded cleanly",
+      "pass": true,
+      "detail": {
+        "bytes": 52802,
+        "frames": 81,
+        "width": 678,
+        "height": 698
+      }
+    },
+    {
+      "name": "P1-A: real Electron pointer drag widens thumb, tracks continuously, and lifts active label",
+      "pass": true,
+      "detail": {
+        "hadDragAttr": true,
+        "widened": true,
+        "lifted": true,
+        "intermediateV": true,
+        "finalLevel": "high"
+      }
+    },
+    {
+      "name": "p1a-notch-slider-light-1320 no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "P1-A: non-reasoning model keeps thinking slider disabled",
+      "pass": true,
+      "detail": {
+        "state": "unavailable",
+        "rangeDisabled": true
+      }
+    },
+    {
+      "name": "P1-A: switching model dynamically updates Notch Slider stop count",
+      "pass": true,
+      "detail": {
+        "think3Dots": 3
+      }
+    },
+    {
+      "name": "p1a-notch-slider-dark-700 no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 701,
+        "height": 602,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 701
+      }
+    },
+    {
+      "name": "p1a-notch-slider-light-700 no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 701,
+        "height": 602,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 701
+      }
+    },
+    {
+      "name": "P1-B: real Electron renders staggered 3-char floating「思考中」with zero old body dots & stable 24px height",
+      "pass": true,
+      "detail": {
+        "text": "思考中",
+        "chars": [
+          "思",
+          "考",
+          "中"
+        ],
+        "runningAnims": 3,
+        "height": 24,
+        "bg": "rgba(0, 0, 0, 0)",
+        "border": "0px",
+        "bodyDots": 0
+      }
+    },
+    {
+      "name": "p1b-floating-thinking-dark no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1b-floating-thinking-light no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "video p1b-floating-thinking recorded cleanly",
+      "pass": true,
+      "detail": {
+        "bytes": 122110,
+        "frames": 34,
+        "width": 1140,
+        "height": 390
+      }
+    },
+    {
+      "name": "P1-C: scrolled-up circular jump button runs untouched 4-dot original animation while thinking, zero duplicates in body",
+      "pass": true,
+      "detail": {
+        "visible": true,
+        "running": "true",
+        "phase": "triangle",
+        "dotCount": 4,
+        "runningAnims": 4,
+        "dotColor": "rgb(217, 119, 87)",
+        "bodyDots": 0,
+        "ariaLabel": "回到最新输出"
+      }
+    },
+    {
+      "name": "p1c-scroll-button-thinking-dark no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1c-scroll-button-thinking-light no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "P1-C: switching to idle Beta-1 immediately stops scroll button thinking animation",
+      "pass": true
+    },
+    {
+      "name": "P0 + P1-C: Alpha-1 kept thinking seamlessly across cross-project parallel Beta-1 run & Settings navigation",
+      "pass": true
+    },
+    {
+      "name": "p1c-scroll-button-arrow-dark no horizontal overflow",
+      "pass": true,
+      "detail": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "video p1c-scroll-button-thinking recorded cleanly",
+      "pass": true,
+      "detail": {
+        "bytes": 421691,
+        "frames": 73,
+        "width": 630,
+        "height": 360
+      }
+    },
+    {
+      "name": "P0: completed session stays ready & idle (never auto-retired)",
+      "pass": true,
+      "detail": {
+        "conversationId": "94db9c75-8150-4cb2-9945-75841a6b376d",
+        "workspace": {
+          "projectId": "a95d030e42b16b426ea0eede",
+          "workspaceId": "project-a95d030e42b16b426ea0eede",
+          "workspaceEpoch": "27b60e44c8e10a7ec8211195",
+          "cwd": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-slm-world-OhLSgT\\project-alpha",
+          "repoId": "a95d030e42b16b426ea0eede",
+          "root": "C:\\Users\\21022\\AppData\\Local\\Temp\\pi-slm-world-OhLSgT\\project-alpha",
+          "branch": ""
+        },
+        "kind": "project",
+        "createdAt": "2026-12-06T14:27:04.554Z",
+        "nativeSessionId": "6a611de0-2755-488d-ac5e-bc8f2dd3cd48",
+        "hasHistory": true,
+        "provisional": false,
+        "sessionName": "核心历史会话 Alpha-1",
+        "title": "核心历史会话 Alpha-1",
+        "titleSource": "manual",
+        "titleRevision": 1,
+        "revision": 95,
+        "owner": {
+          "backendInstance": "14c1400a-4aba-4e8c-9a70-7c2c1129f490",
+          "projectId": "a95d030e42b16b426ea0eede",
+          "repoId": "a95d030e42b16b426ea0eede",
+          "workspaceId": "project-a95d030e42b16b426ea0eede",
+          "workspaceEpoch": "27b60e44c8e10a7ec8211195",
+          "conversationId": "94db9c75-8150-4cb2-9945-75841a6b376d",
+          "runtimeId": "4b9df8f4-b75e-466f-8a3a-b155257e23be",
+          "runtimeGeneration": "af6b8400-afc1-4f9c-aaac-0ee5a9049679",
+          "sessionId": "6a611de0-2755-488d-ac5e-bc8f2dd3cd48"
+        },
+        "lifecycle": "ready",
+        "activity": "idle",
+        "attention": false,
+        "focused": true,
+        "historyRequired": false,
+        "outcome": null,
+        "error": null,
+        "stop": null,
+        "execution": {
+          "startSequence": 0,
+          "observedAt": 1796567331270,
+          "branchEpoch": 0,
+          "sessionBound": true,
+          "previousSessionId": null,
+          "sessionBoundAtSequence": 2
+        }
+      }
+    },
+    {
+      "name": "P1-B: floating thinking text stopped immediately after completion",
+      "pass": true
+    },
+    {
+      "name": "Electron renderer has zero uncaught errors",
+      "pass": true,
+      "detail": []
+    },
+    {
+      "name": "Zero HierarchyRequestError / DOM ordering forensics",
+      "pass": true,
+      "detail": []
+    }
+  ],
+  "shots": [
+    {
+      "name": "p1a-notch-slider-dark-1320",
+      "file": "p1a-notch-slider-dark-1320.png",
+      "bytes": 857515,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1a-notch-slider-drag-1320",
+      "file": "p1a-notch-slider-drag-1320.png",
+      "bytes": 852867,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1a-notch-slider-light-1320",
+      "file": "p1a-notch-slider-light-1320.png",
+      "bytes": 792193,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1a-notch-slider-dark-700",
+      "file": "p1a-notch-slider-dark-700.png",
+      "bytes": 458506,
+      "metrics": {
+        "width": 701,
+        "height": 602,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 701
+      }
+    },
+    {
+      "name": "p1a-notch-slider-light-700",
+      "file": "p1a-notch-slider-light-700.png",
+      "bytes": 417041,
+      "metrics": {
+        "width": 701,
+        "height": 602,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 701
+      }
+    },
+    {
+      "name": "p1b-floating-thinking-dark",
+      "file": "p1b-floating-thinking-dark.png",
+      "bytes": 860398,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1b-floating-thinking-light",
+      "file": "p1b-floating-thinking-light.png",
+      "bytes": 797302,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1c-scroll-button-thinking-dark",
+      "file": "p1c-scroll-button-thinking-dark.png",
+      "bytes": 860425,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1c-scroll-button-thinking-light",
+      "file": "p1c-scroll-button-thinking-light.png",
+      "bytes": 797282,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "light",
+        "scrollWidth": 1320
+      }
+    },
+    {
+      "name": "p1c-scroll-button-arrow-dark",
+      "file": "p1c-scroll-button-arrow-dark.png",
+      "bytes": 869865,
+      "metrics": {
+        "width": 1320,
+        "height": 820,
+        "dpr": 1.5,
+        "theme": "dark",
+        "scrollWidth": 1320
+      }
+    }
+  ],
+  "videos": [
+    {
+      "name": "p1a-notch-slider",
+      "file": "p1a-notch-slider.webm",
+      "bytes": 52802,
+      "frames": 81,
+      "width": 678,
+      "height": 698,
+      "mime": "video/webm;codecs=vp9"
+    },
+    {
+      "name": "p1b-floating-thinking",
+      "file": "p1b-floating-thinking.webm",
+      "bytes": 122110,
+      "frames": 34,
+      "width": 1140,
+      "height": 390,
+      "mime": "video/webm;codecs=vp9"
+    },
+    {
+      "name": "p1c-scroll-button-thinking",
+      "file": "p1c-scroll-button-thinking.webm",
+      "bytes": 421691,
+      "frames": 73,
+      "width": 630,
+      "height": 360,
+      "mime": "video/webm;codecs=vp9"
+    }
+  ],
+  "facts": {},
+  "rendererErrors": [],
+  "orderForensics": [],
+  "completedAt": "2026-12-06T14:28:51.279Z"
+}

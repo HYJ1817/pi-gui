@@ -67,7 +67,7 @@ Runtime 与 Classic 共用工作记录：连续过程按真实 block 顺序合�
 
 ## 回到底部
 
-`public/scroll-button.js` 给 Classic 的 `#stream` 与 Runtime 的 `.rtc-output` 各建一个按钮，只对传入的滚动容器写 `scrollTop`，从不调用 `document` / `window` 的通用滚动。离底超过 160px 出现，回到 8px 以内消失（两段阈值防抖）。运行中复用 `thinking-dots` 的四点/三点动画，悬停或键盘聚焦时换成下箭头，两个图标叠在同一网格，按钮尺寸不变；闲置时直接显示下箭头。点击后平滑回到底部，并在短 follow 窗口结束时再补一次到底，覆盖流式连续追加；用户滚轮 / 触摸 / 方向键会立即退出 follow。`prefers-reduced-motion` 下改为瞬时滚动并关闭过渡。Runtime 切会话时按钮跟随该会话自己的 `scrollTops`，不共享其他会话的位置。
+`public/scroll-button.js` 给 Classic 的 `#stream` 与 Runtime 的 `.rtc-output` 各建一个按钮，只对传入的滚动容器写 `scrollTop`，从不调用 `document` / `window` 的通用滚动。离底超过 160px 出现，回到 8px 以内消失（两段阈值防抖）。按钮内部是原有 `thinking-dots`（`public/thinking-dots.js` / `public/thinking-dots.css` 源码、形态、曲线与周期原样保护）的唯一挂载位置：仅当用户向上翻阅历史且当前会话处于真实思考协议态（`thinking_start` / `thinking_delta`）时展示原四点/三点动画，悬停或键盘聚焦时换成下箭头，两个图标叠在同一网格，按钮尺寸不变；非思考态（空闲、正文回复、工具执行、审批等待、连接恢复、历史视图或离开视图）立即恢复下箭头。会话正文区域改由 `public/thinking-float.js` 呈现 UI Moments「浮字」动画（「思考中」/ `Thinking`），不再重复展示两套思考动画。点击后平滑回到底部，并在短 follow 窗口结束时再补一次到底，覆盖流式连续追加；用户滚轮 / 触摸 / 方向键会立即退出 follow。`prefers-reduced-motion` 下改为瞬时滚动并关闭过渡。Runtime 切会话时按钮跟随该会话自己的 `scrollTops` 与真实思考态，不共享其他会话的位置或相位。
 
 ## 附件与 Minimap
 
