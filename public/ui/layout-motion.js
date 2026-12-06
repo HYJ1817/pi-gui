@@ -115,8 +115,10 @@ export function createLayoutMotion(container, {
     }
     if (view?.ResizeObserver) {
       observedWidth = container.getBoundingClientRect().width;
-      resizeObserver = new view.ResizeObserver(entries => {
-        const width = entries[0]?.contentRect?.width;
+      resizeObserver = new view.ResizeObserver(() => {
+        // Compare the same painted border box on both sides. A padded tray's
+        // initial contentRect delivery is narrower without any actual resize.
+        const width = container.getBoundingClientRect().width;
         if (Number.isFinite(width) && Number.isFinite(observedWidth) && Math.abs(width - observedWidth) > 1) cancel();
         if (Number.isFinite(width)) observedWidth = width;
       });

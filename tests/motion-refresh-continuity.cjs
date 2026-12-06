@@ -161,3 +161,16 @@ test('loss of identity or visibility releases the affected handle after a DOM mu
   const second = f.entry('b'); second.row.hidden = true;
   await new Promise(resolve => f.w.setTimeout(resolve, 0)); assert.equal(second.a.cancelled, true); f.close();
 });
+
+test('a padded tray first ResizeObserver notification does not confuse content and border box widths', () => {
+  const f = world(); let notify;
+  f.w.ResizeObserver = class { constructor(callback) { notify = callback; } observe() {} disconnect() {} };
+  f.list.style.padding = '0 20px';
+  const { a } = f.entry();
+  notify([{ target: f.list, contentRect: { width: 160 } }]);
+  assert.equal(a.cancelled, false, 'initial content-box delivery is not a real resize');
+  const rect = f.list.getBoundingClientRect.bind(f.list);
+  f.list.getBoundingClientRect = () => ({ ...rect(), width: 240 });
+  notify([{ target: f.list, contentRect: { width: 200 } }]);
+  assert.equal(a.cancelled, true, 'a real border-box width change still releases the handle'); f.close();
+});

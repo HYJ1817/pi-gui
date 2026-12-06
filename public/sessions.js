@@ -738,6 +738,10 @@ function paintList({ animate = false } = {}) {
   if (area.dataset.view === 'search') renderSearchResults(area, { onPick: pickResult });
   area.dataset.view = 'list';
   area.removeAttribute('aria-busy');
+  return listMotion(area).update(() => paintOrdinaryRows(area), { animate, animateExits: animate });
+}
+
+function paintOrdinaryRows(area) {
   const all = currentProjectRows();
   const live = all.filter(s => !s.archived && !s.withoutHistory);
   const arch = all.filter(s => s.archived);
@@ -775,7 +779,7 @@ function paintList({ animate = false } = {}) {
   }
   rows.push(...rowsWithoutHistory(area, withoutHistory, currentProject.path, paintList,
     session => cachedRow(area, session, null, currentProject?.path)));
-  reconcileRows(area, rows, { animate });
+  reconcileRows(area, rows);
   searchRowCaches.delete(area);
 }
 
@@ -859,17 +863,25 @@ function cachedRow(area, session, onPick, project, refresh = null) {
   return row;
 }
 
-function reconcileRows(area, rows, { animate = false } = {}) {
+function reconcileRows(area, rows) {
   // A status/selection refresh with the same nodes and order is not a layout
   // transaction, and must not cancel an entry before its first painted frame.
   if (rows.length === area.children.length && rows.every((row, index) => area.children[index] === row)) return;
-  const active = document.activeElement?.closest?.('.pj-sess');
+  const focused = document.activeElement;
+  const active = focused?.closest?.('.pj-sess');
   const activeKey = active?.parentElement === area ? active.dataset.rowKey : null;
-  listMotion(area).update(() => {
-    const keep = new Set(rows);
-    for (const node of [...area.children]) if (!keep.has(node)) node.remove();
-    rows.forEach((node, index) => { if (area.children[index] !== node) area.insertBefore(node, area.children[index] || null); });
-    if (activeKey && !active.isConnected) {
+  const keep = new Set(rows);
+  for (const node of [...area.children]) if (!keep.has(node)) node.remove();
+  rows.forEach((node, index) => {
+    const at = area.children[index] || null;
+    if (at === node) return;
+    if (typeof area.moveBefore === 'function' && node.parentElement === area) area.moveBefore(node, at);
+    else area.insertBefore(node, at);
+  });
+  if (activeKey) {
+    if (focused?.isConnected && area.contains(focused)) {
+      if (document.activeElement !== focused) focused.focus({ preventScroll: true });
+    } else {
       let replacement = rows.find(row => row.dataset.rowKey === activeKey);
       if (!replacement && active.dataset.sessionId) {
         // Registration replaces the history row's key with a conversation ID.
@@ -878,16 +890,18 @@ function reconcileRows(area, rows, { animate = false } = {}) {
       }
       replacement?.querySelector('.pj-sess-primary')?.focus({ preventScroll: true });
     }
-  }, { animate, animateExits: animate });
+  }
 }
 
 export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false } = {}) {
-  const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
-  const render = session => cachedRow(area, session, pick, project, refresh);
-  const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
-  rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
-    () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
-  reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')], { animate });
+  return listMotion(area).update(() => {
+    const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
+    const render = session => cachedRow(area, session, pick, project, refresh);
+    const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
+    rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
+      () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
+    reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')]);
+  }, { animate, animateExits: animate });
 }
 
 export function createSidebarPreviewRow(s, onPick, project = '') {

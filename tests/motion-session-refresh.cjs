@@ -96,3 +96,35 @@ test('ordinary history metadata refresh preserves row identity, current selectio
   assert.match(row.title, /8 条消息/);
   primary.click(); assert.equal(x.picks.at(-1).messageCount, 8);
 });
+
+for (const control of ['.pj-sess-primary', '.pj-sess-menu-trigger']) {
+  test(`legacy history update reorders its retained row without losing ${control} focus`, async t => {
+    const x = await world(); t.after(() => x.dom.window.close());
+    const old = session('old', { createdAt: null, updatedAt: 1700000000000 }); delete old.conversationId;
+    const recent = session('new', { createdAt: null, updatedAt: 1700000001000 }); delete recent.conversationId;
+    x.paint([recent, old]);
+    const row = x.area.lastElementChild, button = row.querySelector(control); button.focus();
+    x.paint([recent, { ...old, messageCount: 3, updatedAt: 1700000002000 }], true);
+    assert.equal(x.area.firstElementChild, row);
+    assert.equal(row.querySelector(control), button);
+    assert.equal(x.w.document.activeElement, button, 'moving an existing node must retain its actual focused control');
+  });
+}
+
+test('session content measurement precedes metadata mutation so real size changes retarget an active sibling', async t => {
+  const x = await world(); t.after(() => x.dom.window.close());
+  x.w.HTMLElement.prototype.getBoundingClientRect = function () {
+    const heightOf = row => row.textContent.includes('换行') ? 56 : 28;
+    const siblings = [...(this.parentElement?.children || [])];
+    const top = siblings.slice(0, siblings.indexOf(this)).reduce((sum, row) => sum + heightOf(row), 0);
+    return { left: 20, top, width: 220, height: heightOf(this), right: 240, bottom: top + heightOf(this) };
+  };
+  x.paint([session('new')]); x.paint([session('new'), session('old')], true);
+  const row = x.area.lastElementChild, entry = x.animations.find(a => a.node === row);
+  assert.ok(entry); entry.currentTime = 96;
+  x.paint([session('new', { title: '换行描述' }), session('old')]);
+  const next = x.animations.filter(a => a.node === row).at(-1);
+  assert.equal(entry.cancelled, true); assert.notEqual(next, entry);
+  assert.equal(next.frames[0].transform, 'translate(0px, -28px)');
+  assert.equal(next.options.duration, 320);
+});
