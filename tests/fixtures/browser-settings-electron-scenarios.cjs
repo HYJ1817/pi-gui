@@ -213,7 +213,7 @@ module.exports = async function browserSettingsScenarios({
     check('Agent reveal, first tab title and favicon use the existing native page', await read(
       "document.querySelector('.runtime-browser-tab-title').textContent==='Local preview'"));
     check('selected Profile is shown and login uses it', (await profileCookie(profile.id)).length === 1 &&
-      await read(`document.querySelector('.runtime-browser-profile').value===${JSON.stringify(profile.id)}`));
+      await read(`document.querySelector('.runtime-browser-profile-trigger').dataset.value===${JSON.stringify(profile.id)}`));
     await click('#browserAgentControl');
     await until(async () => (await status()).control === 'user','manual takeover');
     check('takeover fences actual Pi tool actions', (await call('snapshot')).code === 'user_control');
@@ -245,7 +245,7 @@ module.exports = async function browserSettingsScenarios({
     await until(async () => (await status()).activeTabId===agentOpen.tabId,'tab selection');
     check('selection restores the same WebContents and navigation history',
       first.controller.getWebContents().id===firstContents.id && (await status()).browserState.url.endsWith('/two'));
-    await read(`{const select=${by('select.runtime-browser-profile')};select.value=${JSON.stringify(temporary.id)};select.dispatchEvent(new Event('change',{bubbles:true}))}`);
+    await pick('.runtime-browser-profile .ds-picker-trigger', temporary.id);
     await until(async () => (await status()).tabs.some(tab=>tab.profileId===temporary.id),'select other Profile');
     const temporaryTab = native('A').tabs.getTab();
     await until(() => !temporaryTab.controller.getState().loading && temporaryTab.controller.getState().url.endsWith('/two'),'temporary page ready');

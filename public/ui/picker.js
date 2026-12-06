@@ -98,6 +98,7 @@ export function createPicker({
   let destroyed = false;
   let pointerOpened = false;
   let menuEl = null;
+  let operationGeneration = 0;
 
   const currentOption = () => items.find((option) => option.value === current) || null;
   const triggerDisabled = () => blocked || busy || !items.length;
@@ -232,9 +233,11 @@ export function createPicker({
 
   async function choose(next) {
     if (items.find((option) => option.value === next)?.disabled) return;
+    const operation = ++operationGeneration;
+    const pickerHadFocus = document.activeElement === trigger
+      || Boolean(menuEl?.contains(document.activeElement));
     closeMenu();
     if (next === current) return;
-    const hadFocus = document.activeElement === trigger;
     const previous = current;
     current = next;
     busy = true;
@@ -245,18 +248,20 @@ export function createPicker({
     } catch {
       accepted = false;
     }
+    if (destroyed || operation !== operationGeneration) return;
     busy = false;
-    if (destroyed) return;
     if (accepted === false) {
       current = previous;
       paintTrigger();
-      if (hadFocus) trigger.focus();
+      if (pickerHadFocus && (document.activeElement === document.body || document.activeElement === null)) {
+        trigger.focus();
+      }
       return;
     }
     paintTrigger();
     /* Native disabled during a switch can drop focus to body in a real
      * browser. Only reclaim it if the picker had it and nobody moved on. */
-    if (hadFocus && (document.activeElement === document.body || document.activeElement === null)) {
+    if (pickerHadFocus && (document.activeElement === document.body || document.activeElement === null)) {
       trigger.focus();
     }
   }
@@ -289,6 +294,8 @@ export function createPicker({
     /** Replace the option set and (optionally) the current value. */
     setOptions(nextOptions, { value: nextValue = current, disabled: nextDisabled = blocked } = {}) {
       if (destroyed) return;
+      operationGeneration++;
+      busy = false;
       items = normalizeOptions(nextOptions);
       current = nextValue === null || nextValue === undefined ? '' : String(nextValue);
       blocked = Boolean(nextDisabled);
@@ -302,6 +309,8 @@ export function createPicker({
     },
     setValue(next) {
       if (destroyed) return;
+      operationGeneration++;
+      busy = false;
       current = next === null || next === undefined ? '' : String(next);
       paintTrigger();
       if (menu.isOpen()) paintOptions();
@@ -318,6 +327,7 @@ export function createPicker({
     destroy() {
       if (destroyed) return;
       destroyed = true;
+      operationGeneration++;
       menu.destroy();
       root.remove();
     },

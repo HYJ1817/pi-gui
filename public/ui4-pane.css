@@ -465,10 +465,13 @@
   color: var(--ds-text-secondary);
 }
 .runtime-browser-profile {
+  width: min(100%, 12rem);
   max-width: min(100%, 12rem);
-  height: 28px;
   margin-inline-start: auto;
-  text-overflow: ellipsis;
+}
+.runtime-browser-profile .ds-picker-trigger {
+  height: 28px;
+  min-height: 28px;
 }
 .runtime-browser-tabs {
   display: flex;

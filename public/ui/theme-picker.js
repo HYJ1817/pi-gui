@@ -34,6 +34,7 @@ export function createThemePicker({
   let listEl = null;
   let emptyEl = null;
   let destroyed = false;
+  let composing = false;
 
   function paintTrigger() {
     triggerLabel.textContent = THEME_OPTIONS.find((option) => option.value === current)?.label || current;
@@ -97,12 +98,24 @@ export function createThemePicker({
     paintActive();
   }
 
+  function moveToBoundary(boundary) {
+    const options = visibleOptions();
+    if (!options.length) return;
+    active = options[boundary === 'start' ? 0 : options.length - 1].value;
+    paintActive();
+  }
+
   function onKeyDown(event) {
     // Never commit or move the highlight while an IME is composing a query.
     if (event.isComposing || event.keyCode === 229) return;
     if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
       event.preventDefault();
       moveActive(event.key === 'ArrowDown' ? 1 : -1);
+      return;
+    }
+    if (event.key === 'Home' || event.key === 'End') {
+      event.preventDefault();
+      moveToBoundary(event.key === 'Home' ? 'start' : 'end');
       return;
     }
     if (event.key === 'Enter') {
@@ -150,12 +163,21 @@ export function createThemePicker({
     menuEl.append(search, listEl, emptyEl);
     listEl.id = `${menuEl.id}-list`;
     inputEl.setAttribute('aria-controls', listEl.id);
-    inputEl.addEventListener('input', () => {
+    const applyInput = () => {
       query = inputEl.value;
       const options = visibleOptions();
       if (!options.some((option) => option.value === active)) active = options[0]?.value || current;
       renderOptions();
       if (menu.isOpen()) menu.reposition();
+    };
+    inputEl.addEventListener('input', (event) => {
+      if (composing || event.isComposing) return;
+      applyInput();
+    });
+    inputEl.addEventListener('compositionstart', () => { composing = true; });
+    inputEl.addEventListener('compositionend', () => {
+      composing = false;
+      if (inputEl) applyInput();
     });
     inputEl.addEventListener('keydown', onKeyDown);
     listEl.addEventListener('keydown', onKeyDown);
@@ -169,6 +191,7 @@ export function createThemePicker({
     role: 'dialog',
     align: 'end',
     initialFocus: 'input',
+    tabBehavior: 'advance',
     build: ensureMenu
   });
 

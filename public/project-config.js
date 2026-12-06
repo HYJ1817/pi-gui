@@ -32,6 +32,7 @@ import { runtimeStore } from './runtime-state.js';
 import { projectDisplayName } from './util.js';
 import { openModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
+import { createPicker } from './ui/picker.js';
 import { setModel } from './rpc.js';
 import { createFallbackSettings } from './ui/fallback-settings.js';
 import { whenModels } from './usage.js';
@@ -216,6 +217,9 @@ export async function openProjectSettings() {
   }
   const modelValue = cfg.model ? String(choices.findIndex((c) => c.value && c.value.provider === cfg.model.provider && c.value.id === cfg.model.id)) : '0';
 
+  let modelPicker = null;
+  let thinkingPicker = null;
+  let fallbackEditor = null;
   openModal((card, close) => {
     card.classList.add('wide');
 
@@ -255,57 +259,42 @@ export async function openProjectSettings() {
     const fModel = field('默认模型', target.kind === 'runtime'
       ? '此项目的新会话会使用这个模型。'
       : '切换到这个项目时自动使用。模型失效时会沿用当前模型并提示一次，不会让项目打不开。');
-    const selModel = document.createElement('select');
-    /* 按 choices 的顺序渲染，`group` 相同的连续项收进同一个 <optgroup>。
-     * 关键：option 的 value 是它在 choices 里的**下标**，而这里也是顺序渲染的，
-     * 所以「扁平化之后的顺序」与 choices 完全一致 —— 取值直接 selModel.value 即可。 */
-    let openGroup = null;
-    let openGroupName = '';
-    choices.forEach((c, i) => {
-      const opt = document.createElement('option');
-      opt.value = String(i);
-      opt.textContent = c.label;
-      if (c.stale) opt.title = '当前不可用';
-      if (!c.group) {
-        openGroup = null;
-        openGroupName = '';
-        selModel.appendChild(opt);
-        return;
-      }
-      if (openGroupName !== c.group) {
-        openGroup = document.createElement('optgroup');
-        openGroup.label = c.group;
-        selModel.appendChild(openGroup);
-        openGroupName = c.group;
-      }
-      openGroup.appendChild(opt);
+    modelPicker = createPicker({
+      value: modelValue,
+      options: choices.map((choice, index) => ({
+        value: String(index),
+        label: choice.group ? `${choice.group} · ${choice.label}` : choice.label,
+        title: choice.stale ? '当前不可用' : '',
+      })),
+      label: '默认模型',
+      fallbackLabel: '（不指定，跟随 pi 的默认）',
+      tabBehavior: 'advance',
+      className: 'project-config-picker',
+      onSelect: () => { fallbackEditor.refresh(); },
     });
-    selModel.value = modelValue;
-    fModel.insertBefore(selModel, fModel.querySelector('.hint'));
+    fModel.insertBefore(modelPicker.element, fModel.querySelector('.hint'));
     card.appendChild(fModel);
     if (!S.models.length) {
       card.appendChild(note('可用模型列表还没到手，下拉里暂时只有「不指定」—— 稍后重新打开这个窗口就有完整列表了。', 'dim'));
     }
 
-    const fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(selModel.value)]?.value || cur.model);
+    fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(modelPicker._state().value)]?.value || cur.model);
     card.appendChild(fallbackEditor.element);
-    selModel.addEventListener('change', fallbackEditor.refresh);
 
     /* ---- 思考强度 ---- */
     // 用 pi 的**完整**档位列表，而不是当前模型支持的那几个 ——
     // 这是项目偏好，换个模型还要用；具体落到哪一档由 pi 按当时的模型决定。
     const fThink = field('思考强度', '不同模型支持的档位不同，pi 会把它夹到该模型支持的档位；实际生效值看界面上的「思考 …」。');
-    const selThink = document.createElement('select');
     const thinkOpts = [{ v: '', t: '（不指定，跟随 pi 的默认）' }];
     for (const lv of j.thinkingLevels || []) thinkOpts.push({ v: lv, t: lv });
-    for (const o of thinkOpts) {
-      const opt = document.createElement('option');
-      opt.value = o.v;
-      opt.textContent = o.t;
-      selThink.appendChild(opt);
-    }
-    selThink.value = cfg.thinking || '';
-    fThink.insertBefore(selThink, fThink.querySelector('.hint'));
+    thinkingPicker = createPicker({
+      value: cfg.thinking || '',
+      options: thinkOpts.map(option => ({ value: option.v, label: option.t })),
+      label: '思考强度',
+      tabBehavior: 'advance',
+      className: 'project-config-picker',
+    });
+    fThink.insertBefore(thinkingPicker.element, fThink.querySelector('.hint'));
     card.appendChild(fThink);
 
     /* ---- 项目指令 ---- */
@@ -393,9 +382,9 @@ export async function openProjectSettings() {
     btnReset.onclick = () => {
       // 只改表单，不直接写盘 —— 「恢复默认」误点的代价太大，多一步确认
       const d = j.defaults || { model: null, thinking: null, instructions: '', ignore: [], commands: [] };
-      selModel.value = '0';
+      modelPicker.setValue('0');
       fallbackEditor.reset(d.fallback);
-      selThink.value = d.thinking || '';
+      thinkingPicker.setValue(d.thinking || '');
       taInstr.value = d.instructions || '';
       syncInstrHint();
       taIgnore.value = (d.ignore || []).join('\n');
@@ -418,7 +407,7 @@ export async function openProjectSettings() {
     fallbackEditor.onChange(valid => { btnSave.disabled = !valid; });
     btnSave.onclick = async () => {
       if (!fallbackEditor.valid()) return toast('请先修正备用模型配置。', 'warn');
-      const picked = choices[Number(selModel.value)] || choices[0];
+      const picked = choices[Number(modelPicker._state().value)] || choices[0];
 
       const commands = [];
       for (const row of cmdBox.querySelectorAll('.cfg-cmd')) {
@@ -430,7 +419,7 @@ export async function openProjectSettings() {
       const payload = {
         fallback: fallbackEditor.value(),
         model: picked.value,
-        thinking: selThink.value || null,
+        thinking: thinkingPicker._state().value || null,
         instructions: taInstr.value,
         ignore: taIgnore.value
           .split('\n')
@@ -475,5 +464,10 @@ export async function openProjectSettings() {
 
     actions.append(btnReset, btnCancel, btnSave);
     card.appendChild(actions);
+  }, () => {
+    active = false;
+    modelPicker?.destroy();
+    thinkingPicker?.destroy();
+    fallbackEditor?.dispose();
   });
 }

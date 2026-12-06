@@ -293,6 +293,14 @@ async function run() {
       await send('Input.dispatchKeyEvent', { type: 'rawKeyDown', key, code: key, windowsVirtualKeyCode: codes[key] || 0 });
       await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: codes[key] || 0 });
     };
+    const waitForPickerRemoval = async () => {
+      for (let attempt = 0; attempt < 40; attempt++) {
+        if (!await evaluate(`Boolean(document.querySelector('.ds-picker-menu[role="listbox"]'))`)) return;
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
+      assert.fail('the retiring picker node must be removed after the P1 exit animation');
+    };
+    const closingPickerState = async triggerSelector => evaluate(`(()=>{const trigger=document.querySelector(${JSON.stringify(triggerSelector)}),menu=document.querySelector('.ds-picker-menu[role="listbox"]');return {expanded:trigger?.getAttribute('aria-expanded'),controls:trigger?.getAttribute('aria-controls'),menuInert:menu?.inert===true,menuHidden:menu?.getAttribute('aria-hidden'),activeElementId:document.activeElement?.id||null}})()`);
     const clickByPointer = async selector => {
       const point = await evaluate(`(()=>{const rect=document.querySelector(${JSON.stringify(selector)})?.getBoundingClientRect();return rect?{x:rect.left+rect.width/2,y:rect.top+rect.height/2}:null})()`);
       assert.ok(point, `pointer target not found: ${selector}`);
@@ -402,8 +410,10 @@ async function run() {
         assert.equal(await evaluate(`Boolean(document.querySelector('.ds-picker-menu[role="listbox"]'))`), true, `shared picker listbox must be open before capture: ${JSON.stringify(pickerState)}`);
         await capture(name, { width, height });
         await pressKey('Escape');
-        assert.equal(await evaluate(`Boolean(document.querySelector('.ds-picker-menu[role="listbox"]'))`), false, 'Escape must close the shared picker');
-        assert.equal(await evaluate("document.activeElement?.id"), 'browserSettingsLivePreviewSize', 'closing the picker must restore focus to its trigger');
+        assert.deepEqual(await closingPickerState('#browserSettingsLivePreviewSize'), {
+          expanded: 'false', controls: null, menuInert: true, menuHidden: 'true', activeElementId: 'browserSettingsLivePreviewSize',
+        }, 'Escape must logically close the picker, hide its retiring visual, and restore focus before the exit finishes');
+        await waitForPickerRemoval();
       }
     } else if (REQUIRE_CUSTOM_PICKER) {
       assert.fail('the requested shared picker trigger is missing');
@@ -416,9 +426,10 @@ async function run() {
     assert.equal(await evaluate("Boolean(document.querySelector('.ds-picker-menu[role=\"listbox\"]'))"), true,
       'keyboard activation opens the project picker before Tab navigation');
     await pressKey('Tab');
-    const tabExit = await evaluate(`(()=>({menuOpen:Boolean(document.querySelector('.ds-picker-menu[role="listbox"]')),activeElementId:document.activeElement?.id||null,focusVisible:Boolean(document.activeElement?.matches?.(':focus-visible'))}))()`);
-    assert.deepEqual(tabExit, { menuOpen: false, activeElementId: 'browserSettingsProjectAccess', focusVisible: true },
+    const tabExit = await evaluate(`(()=>{const trigger=document.querySelector('#browserSettingsProject'),menu=document.querySelector('.ds-picker-menu[role="listbox"]');return {logicalOpen:trigger?.getAttribute('aria-expanded')==='true',controls:trigger?.getAttribute('aria-controls'),menuInert:menu?.inert===true,menuHidden:menu?.getAttribute('aria-hidden'),activeElementId:document.activeElement?.id||null,focusVisible:Boolean(document.activeElement?.matches?.(':focus-visible'))}})()`);
+    assert.deepEqual(tabExit, { logicalOpen: false, controls: null, menuInert: true, menuHidden: 'true', activeElementId: 'browserSettingsProjectAccess', focusVisible: true },
       'Tab closes the portaled picker and visibly focuses the next setting in logical order');
+    await waitForPickerRemoval();
     await capture('browser-light-700x600-tab-next', { width: 700, height: 600 });
     const dialogViewport = { width: 1320, height: 820 };
     await theme('light');

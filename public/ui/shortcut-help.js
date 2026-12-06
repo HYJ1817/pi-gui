@@ -298,7 +298,7 @@ export function openShortcutHelp({ present = openModal, storage = null } = {}) {
   }
 
   function createRow(item) {
-    const row = node('div', 'shortcut-row');
+    const row = node('div', 'shortcut-row ds-settings-row ds-settings-row-flat ds-settings-row-flat-no-divider');
     row.dataset.shortcutId = item.id;
 
     const copy = node('div', 'shortcut-row-copy');
@@ -394,7 +394,7 @@ export function openShortcutHelp({ present = openModal, storage = null } = {}) {
       ['列表与面板内移动', [{ text: '↑ ↓' }, { text: 'Tab', sep: '·' }]],
       ['危险确认框', [{ text: 'Tab' }, { text: 'Enter' }]],
     ]) {
-      const row = node('div', 'shortcut-context-row');
+      const row = node('div', 'shortcut-context-row ds-settings-row ds-settings-row-flat ds-settings-row-flat-no-divider');
       row.append(node('span', '', label), contextKeys(keys));
       contextRows.append(row);
     }
