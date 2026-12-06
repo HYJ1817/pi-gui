@@ -408,8 +408,77 @@ const path = require('node:path');
     assert.equal(await waitFor(() => /没有接受/.test(host.querySelector('.message-edit-status').textContent)), true);
     assert.equal(textarea.value, 'must survive recovery');
     assert.equal(host.querySelector('.message-edit-submit').disabled, false);
+    assert.equal(host.querySelector('.message-edit-recover'), null, 'settled recovery removes stale recover button');
     assert.ok(host.querySelector('.message-edit'));
     assert.equal(calls.accepted, null);
+  });
+
+  await pass('retry after failed recovery succeeds even when rollback guard updated leafId', async () => {
+    let leaf = 'a1';
+    let resendCalls = 0;
+    const { host, calls } = await makeEditor({
+      preflight: async () => ({ ok: true, canEdit: true, sessionId: 'native-1', userIndex: 0, entryId: 'u1', parentId: null, leafId: leaf, text: 'old message', hasImages: false, hasToolsAfter: false }),
+      resend: async payload => {
+        resendCalls++;
+        if (resendCalls === 1) return { ok: false, code: 'recovery_pending', unresolved: true, state: 'recovery_pending' };
+        assert.equal(payload.expectedLeafId, 'guard-1', 'second submit uses refreshed guard leafId for the same entryId');
+        assert.equal(payload.expectedEntryId, 'u1');
+        return { ok: true, accepted: true, userIndex: 0, kind: 'edit', text: payload.text, newEntryId: 'u-new' };
+      },
+      recover: async () => {
+        leaf = 'guard-1';
+        return { ok: true, state: 'failed', result: { ok: false, code: 'prompt_unconfirmed', restored: true } };
+      },
+    });
+    const textarea = host.querySelector('.message-edit-input');
+    textarea.value = 'retry after guard';
+    textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    host.querySelector('.message-edit-submit').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover')), true);
+    host.querySelector('.message-edit-recover').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover') === null), true);
+    host.querySelector('.message-edit-submit').click();
+    assert.equal(await waitFor(() => calls.accepted !== null), true);
+    assert.equal(calls.accepted.newEntryId, 'u-new');
+    assert.equal(host.querySelector('.message-edit'), null);
+  });
+
+  await pass('confirmed isolation releases the editor and preserves a draft across timeline remount', async () => {
+    const { host, editor } = await makeEditor({
+      resend: async () => ({ ok: false, code: 'recovery_pending', unresolved: true, state: 'recovery_pending' }),
+      recover: async () => ({ ok: true, state: 'recovery_required', result: { ok: false, code: 'history_diverged', isolated: true } }),
+    });
+    host.querySelector('.message-edit-input').value = 'KEEP_ISOLATED_DRAFT';
+    host.querySelector('.message-edit-submit').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover')), true);
+    host.querySelector('.message-edit-recover').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover') === null), true);
+    assert.equal(readPendingMessageEdit().draft, true);
+    host.querySelector('.message-edit-cancel').click();
+    assert.equal(editor.isClosed(), true);
+    const reopened = await makeEditor();
+    assert.equal(reopened.host.querySelector('.message-edit-input').value, 'KEEP_ISOLATED_DRAFT');
+    reopened.editor.close();
+    clearPendingMessageEdit();
+  });
+
+  await pass('starting or stale owner errors preserve the only recovery handle and never permit a second send', async () => {
+    for (const code of ['runtime_not_ready', 'stale_runtime', 'unavailable']) {
+      const { host, editor, calls } = await makeEditor({
+        resend: async () => ({ ok: false, code: 'recovery_pending', unresolved: true, state: 'recovery_pending' }),
+        recover: async () => ({ ok: false, code }),
+      });
+      host.querySelector('.message-edit-submit').click();
+      assert.equal(await waitFor(() => host.querySelector('.message-edit-recover')), true);
+      const requestId = readPendingMessageEdit().requestId;
+      host.querySelector('.message-edit-recover').click();
+      assert.equal(await waitFor(() => !host.querySelector('.message-edit-recover').disabled), true);
+      assert.equal(readPendingMessageEdit().requestId, requestId);
+      assert.equal(host.querySelector('.message-edit-submit').disabled, true);
+      assert.equal(calls.accepted, null);
+      editor.close();
+      clearPendingMessageEdit();
+    }
   });
 
   await pass('failure keeps the editor open with the typed text intact', async () => {

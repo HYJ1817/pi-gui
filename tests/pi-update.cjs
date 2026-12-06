@@ -708,6 +708,24 @@ function fakeChild() {
       (snap.phase === 'latest' && snap.updateAvailable === false && snap.running === false) || JSON.stringify(snap));
   }
 
+  {
+    const children = [], launches = [];
+    const runtime = createRuntime({ initialCwd: process.cwd() });
+    const bridge = createRpcBridge({ runtime, publish: () => {}, piBin: 'fixture-pi', isWin: false,
+      env: { PI_NO_CONTINUE: '1' }, spawnProcess: (command, args) => {
+        launches.push([command, ...args]); const child = fakeChild(); children.push(child); return child;
+      }, killProcessTree: child => child.kill() });
+    bridge.start(); children[0].emit('spawn');
+    const paused = await bridge.pauseForMaintenance('message-edit-recovery');
+    check('C-recovery1. 旧执行通道确实退出后才提供隔离证明', paused.ok === true);
+    const sessionPath = path.resolve('fixture-session.jsonl');
+    bridge.resumeFromMaintenance({ sessionPath }); await tick();
+    const args = launches[1] || [];
+    check('C-recovery2. 恢复精确 native 文件而非 --continue 或新会话',
+      args[args.indexOf('--session') + 1] === sessionPath && !args.includes('--continue'));
+    runtime.setShuttingDown(true); bridge.stop();
+  }
+
   /* ================= H. maintenance 超时（blocker 2） ================= */
   section('H. pauseForMaintenance：超时不算「已停止」');
 

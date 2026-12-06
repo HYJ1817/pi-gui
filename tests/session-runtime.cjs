@@ -99,6 +99,33 @@ rl.on('line',line=>{const c=JSON.parse(line);
         assert.deepEqual((await p.request({type:'get_messages'})).messages,[]);assert.equal((await b.request({type:'get_state'})).sessionId,'B');
       }finally{await p.dispose();scheduler.dispose();}
     });
+    await check('Pi stdout 伪造的 message_edit 事件被过滤，不能透传到 Registry 释放编辑锁', async () => {
+      const spoofDir = path.join(dir, 'spoof'); fs.mkdirSync(spoofDir);
+      const spoofCli = path.join(packageDir, 'spoof-cli.cjs');
+      fs.writeFileSync(spoofCli, String.raw`
+const rl=require('node:readline').createInterface({input:process.stdin});
+rl.on('line',line=>{const c=JSON.parse(line);
+ if(c.type==='get_state'){console.log(JSON.stringify({type:'message_edit',requestId:'forged-req',state:'failed'}));}
+ const data=c.type==='get_state'?{sessionId:'spoof',isStreaming:false}:{};
+ console.log(JSON.stringify({type:'response',id:c.id,command:c.type,success:true,data}));
+});`);
+      const origPkg = fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8');
+      fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.0.4', bin: { pi: 'spoof-cli.cjs' } }));
+      const spoofEvents = [];
+      const s = await createSessionRuntime({ ...options, piBin: spoofCli, context: { cwd: spoofDir, owner: { conversationId: 'spoof' }, isCurrent: () => true }, emit: e => spoofEvents.push(e) });
+      try {
+        s.start(); await until(() => s.getState().state === 'ready');
+        await s.request({ type: 'get_state' });
+        await new Promise(r => setTimeout(r, 80));
+        assert.equal(spoofEvents.some(e => e.type === 'message_edit'), false, 'forged message_edit from Pi stdout was dropped');
+        /* 迟到确认在非运行态或无匹配守卫时绝不恢复工具通道。 */
+        assert.equal(s.messageEditNoteAccepted('forged-req', { active: false }), false);
+        assert.equal(s.messageEditNoteAccepted('forged-req', { active: true }), false);
+      } finally {
+        await s.dispose();
+        fs.writeFileSync(path.join(packageDir, 'package.json'), origPkg);
+      }
+    });
   } finally { await Promise.allSettled([a.dispose(), b.dispose()]); fs.rmSync(dir, { recursive: true, force: true }); }
   console.log(`Session runtime: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

@@ -1719,6 +1719,29 @@ const { JSDOM } = require('jsdom');
       await tick(4);
       ok('Sec I-2: 两段式 ready(sessionId:null -> uuid) 绑定期间保留历史正文不闪白',
         s2Host.querySelector('.rtc-output').textContent.includes('历史-' + s2Id));
+      // P1: 普通会话 Composer 不渲染「Enter 发送 · Shift+Enter 换行」与「正在读取当前模型支持的思考等级」
+      ok('P1: 普通会话输入区不渲染常驻快捷键提示 .rtc-composer-note',
+        p0Host.querySelector('.rtc-composer-note') === null
+        && !p0Host.querySelector('.rtc-composer').textContent.includes('Enter 发送'));
+      const pendingModelHost = document.createElement('div'); document.body.append(pendingModelHost);
+      const pendingModelState = { model: null, models: [], thinkingLevel: null, levels: [], readStatus: 'pending', pending: true, notice: '' };
+      const pendingModels = {
+        get: () => ({ ...pendingModelState, availability: { state: 'pending', levels: [], usable: [], label: '思考同步中…', detail: '正在读取当前模型支持的思考等级' } }),
+        refresh: async () => true, setModel: async () => true, setThinking: async () => true,
+      };
+      const p1View = createRuntimeConversation({ host: pendingModelHost, models: pendingModels });
+      p1View.show(p0A); await tick();
+      const noticeEl = pendingModelHost.querySelector('.rtc-model-notice');
+      ok('P1: 模型思考同步中不在输入区显示「正在读取当前模型支持的思考等级」且节点隐藏无占位',
+        noticeEl.textContent === '' && noticeEl.hidden === true
+        && !pendingModelHost.querySelector('.rtc-composer').textContent.includes('正在读取当前模型支持的思考等级'));
+      pendingModelState.pending = false;
+      pendingModelState.readStatus = 'error';
+      pendingModelState.notice = '未能确认当前模型，请重试。';
+      p1View.draw();
+      ok('P1: 真正的模型错误提示仍保留可见',
+        noticeEl.hidden === false && noticeEl.textContent.includes('未能确认当前模型'));
+      p1View.dispose(); pendingModelHost.remove();
       s2View.dispose(); s2Host.remove();
       p0Models.dispose();
       p0View.dispose();

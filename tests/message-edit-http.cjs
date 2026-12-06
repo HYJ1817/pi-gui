@@ -276,5 +276,24 @@ function requestFor({ method = 'POST', url = '/api/message-edit', body = null, o
     assert.deepEqual(sent.filter(cmd => cmd.type === 'prompt').map(cmd => cmd.message), [input]);
   });
 
+  await pass('Classic isolation requires the captured owner, workspace and bridge to remain current', async () => {
+    let io, bridgeRun = 1, workspaceGeneration = 1, isolated = 0, owner = { ...OWNER };
+    const fixture = createMessageEditRoutes({
+      service: { async recover(captured) { io = captured; return { ok: true, state: 'recovery_pending' }; } },
+      getOwner: () => owner, getSessionId: () => 'native-1', getBridgeRun: () => bridgeRun,
+      getWorkspaceGeneration: () => workspaceGeneration, getCwd: () => '/fixture/project',
+      isolateForRecovery: async () => { isolated++; return true; },
+    });
+    await fixture.handle(requestFor({ body: { action: 'recover', requestId: 'isolate-classic-1' } }), response(), new URL('/api/message-edit', 'http://localhost'));
+    assert.equal(await io.isolateForRecovery({ requestId: 'isolate-classic-1', sessionId: 'native-1' }), true);
+    bridgeRun++;
+    assert.equal(await io.isolateForRecovery({}), false); bridgeRun--;
+    workspaceGeneration++;
+    assert.equal(await io.isolateForRecovery({}), false); workspaceGeneration--;
+    owner = { ...owner, workspaceEpoch: 'other' };
+    assert.equal(await io.isolateForRecovery({}), false);
+    assert.equal(isolated, 1);
+  });
+
   console.log(`Message edit HTTP: ${checks}/${checks}`);
 })().catch(error => { console.error(error); process.exitCode = 1; });
