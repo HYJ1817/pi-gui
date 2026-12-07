@@ -186,10 +186,17 @@ async function runUiChecks() {
   await check('current-model Pi-only levels allow only that selection and await state', () => {
     w.onThinkingLevels({ levels: ['off', 'low'] }); const before = calls.filter(c => c.type === 'set_thinking_level').length;
     w.setThinkingLevel('high'); assert.equal(calls.filter(c => c.type === 'set_thinking_level').length, before);
+    const stateReads = calls.filter(c => c.type === 'get_state').length;
     w.setThinkingLevel('low'); assert.equal(calls.filter(c => c.type === 'set_thinking_level').length, before + 1);
     assert.ok(!w.document.getElementById('thinkText').textContent.endsWith('low'));
+    assert.equal(calls.filter(c => c.type === 'get_state').length, stateReads);
+    const write = calls.filter(c => c.type === 'set_thinking_level').at(-1);
+    w.onResponse({ command: 'set_thinking_level', id: write.id, success: true });
     const st = calls.filter(c => c.type === 'get_state').at(-1);
+    const lv = calls.filter(c => c.type === 'get_available_thinking_levels').at(-1);
     w.onResponse({ command: 'get_state', id: st.id, success: true, data: { model: { provider: 'a', id: 'm' }, thinkingLevel: 'off' } });
+    assert.equal(w.S.modelSwitchPending, true); assert.equal(w.document.getElementById('btnThink').disabled, true);
+    w.onResponse({ command: 'get_available_thinking_levels', id: lv.id, success: true, data: { levels: ['off', 'low'] } });
     assert.equal(w.document.getElementById('thinkText').textContent, '思考 off');
   });
   await check('workspace generation rejects prior-model readback', () => {
@@ -231,7 +238,10 @@ async function runUiChecks() {
   });
   await check('Classic initial native refresh uses pending without inventing levels', () => {
     w.refreshModelState({ pending: false });
-    assert.equal(w.document.getElementById('thinkText').textContent, '思考同步中…'); assert.equal(w.document.getElementById('btnThink').disabled, true);
+    assert.equal(w.document.getElementById('thinkText').textContent, '思考'); assert.equal(w.document.getElementById('btnThink').disabled, true);
+    assert.equal(w.document.getElementById('btnThink').getAttribute('aria-busy'), 'true');
+    assert.equal(w.document.getElementById('btnModel').getAttribute('aria-busy'), 'true');
+    assert.equal(w.S.thinkingLevels.length, 0);
   });
   dom.window.close();
 }

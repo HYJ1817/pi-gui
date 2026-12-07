@@ -920,7 +920,7 @@ const providerCredentialBridge = createProviderCredentialBridge({ sdk: providerC
   mutationBlocked: providerMutationBlocked, maintenanceLocked: () => updateMaintenance.locked(),
   enabled: providerKeyInputEnabled && providerManagementEnabled });
 const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey, authPath: providerAuthPath, modelsPath: MODELS_JSON });
-const draftModelOptions = createDraftModelOptions({ catalog: () => authSdk.catalog(), identityKey: piLaunch.identityKey,
+const draftModelOptions = createDraftModelOptions({ catalog: options => authSdk.catalog(options), identityKey: piLaunch.identityKey,
   settingsPath: path.join(path.dirname(MODELS_JSON), 'settings.json'), modelsPath: MODELS_JSON, authPath: providerAuthPath });
 const quota = createQuotaManager({ readModelsConfig: providers.readModelsConfig, nativeAdapter: authSdk });
 const uploads = createUploads({ dataDir: DATA_DIR });

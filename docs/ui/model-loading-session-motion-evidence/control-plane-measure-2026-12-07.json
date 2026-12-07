@@ -1,0 +1,23 @@
+{
+  "command": "node tests/fixtures/model-loading-measure.cjs",
+  "measuredOn": "2026-12-07",
+  "piVersion": "1.8.0",
+  "transport": "local stdio, no HTTP",
+  "scope": "13 refresh reads (1 cold + 12 warm), zero prompts, zero session files",
+  "baseline": {
+    "commit": "6a02a5e6e1642cf05df8371a4b73d11583e664b5",
+    "coldMs": 2.199,
+    "warmMedianMs": 0.601,
+    "warmMaxMs": 1.425,
+    "rpcCount": 39,
+    "catalogReadCount": 13
+  },
+  "workingTree": {
+    "coldMs": 0.973,
+    "warmMedianMs": 0.371,
+    "warmMaxMs": 0.995,
+    "rpcCount": 27,
+    "catalogReadCount": 1
+  },
+  "qualification": "Control-plane only. Do not use these numbers as Electron first-paint, user-perceived latency, or external provider performance evidence."
+}

@@ -1150,7 +1150,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope;
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId;
+    let armedId, modelIntent;
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
@@ -1162,6 +1162,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     try {
       if (!record.owner && record.item.provisional === true) await models?.prepareDraft?.(target);
       if (!alive || controller.signal.aborted || resumeWorkspace(store.get(target)?.item) !== workspace) return;
+      modelIntent = models?.captureSendIntent?.(target);
       let owner = record.owner?.sessionId ? { ...record.owner } : null;
       if (fromDormant) {
         await view.autoHistory;
@@ -1206,7 +1207,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '历史尚未同步，草稿已保留。请重试发送。';
         return;
       }
-      if (fromDormant && record.item.provisional === true && models?.applyDraft && !await models.applyDraft(target)) {
+      if (modelIntent ? !await modelIntent.confirm(owner) : models?.applyDraft && !await models.applyDraft(target)) {
         view.notice = '模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。';
         return;
       }
@@ -1230,7 +1231,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const currentOwner = () => {
         const current = store.get(target);
-        return alive && same(current?.owner, owner) && same(owner, current?.owner)
+        return alive && (!modelIntent || modelIntent.current(owner)) && same(current?.owner, owner) && same(owner, current?.owner)
           && current.item.lifecycle === 'ready' && current.item.activity === 'idle';
       };
       const images = [];

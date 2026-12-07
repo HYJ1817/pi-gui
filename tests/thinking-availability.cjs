@@ -107,6 +107,11 @@ const assert = require('node:assert/strict');
       const setting = controller.setModel('B', { provider: 'fixture', id: 'ignored' }), p = lastCommand(); respond(p);
       assert.equal(await setting, false); assert.equal(controller.get('B').model.id, 'reason-conflict');
     });
+    await check('failed model preference blocks thinking on the unconfirmed native model', async () => {
+      const before = posts.length; assert.equal(await controller.setThinking('B', 'low'), false); assert.equal(posts.length, before);
+      const settling = controller.setModel('B', { provider: 'fixture', id: 'reason-conflict' }), p = lastCommand(); respond(p);
+      assert.equal(await settling, true);
+    });
     await check('thinking confirmation requires the model captured before writing', async () => {
       const setting = controller.setThinking('B', 'low'), p = lastCommand();
       native.B = { model: { provider: 'fixture', id: 'external-change' }, thinkingLevel: 'low' }; respond(p);

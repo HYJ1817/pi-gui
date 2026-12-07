@@ -1599,6 +1599,64 @@ const { JSDOM } = require('jsdom');
     previewView.dispose(); previewModels.dispose(); draftHost.remove();
   }
 
+  {
+    const { createRuntimeModels } = await import('../public/runtime-models.js');
+    const intentId = 'first-model-intent', intentOwner = owner(intentId);
+    const intentHost = document.createElement('div'); document.body.append(intentHost);
+    const dormant = { conversationId: intentId, owner: null, provisional: true, lifecycle: 'dormant', activity: 'idle', workspace: workspace(intentId), hasHistory: false };
+    const ready = { ...dormant, owner: intentOwner, nativeSessionId: intentOwner.sessionId, lifecycle: 'ready', revision: 2 };
+    const native = { model: { provider: 'demo', id: 'a', reasoning: true }, thinkingLevel: 'low' };
+    const catalog = ['a', 'b', 'c'].map(id => ({ provider: 'demo', id, reasoning: true }));
+    const modelWrites = [], prompts = [];
+    let intentView, started = false, rejectModel = true, eventSequence = 0;
+    const priorFetch = global.fetch;
+    global.fetch = async (url, opts = {}) => ({ json: async () => {
+      if (!opts.body) {
+        const cid = new URL(String(url), 'http://fixture.invalid').searchParams.get('conversationId');
+        return cid ? { ok: true, sessionId: intentOwner.sessionId, locator: locator(intentId), messages: [], truncated: false }
+          : { ok: true, backendInstance: 'backend', items: [started ? ready : dormant] };
+      }
+      const body = JSON.parse(opts.body);
+      if (body.action === 'resume') { started = true; return { ok: true, owner: intentOwner }; }
+      if (body.command?.type === 'prompt') { prompts.push({ ...body, model: native.model.id }); return { ok: true }; }
+      return { ok: true };
+    } });
+    const intentModels = createRuntimeModels({ onChange: () => intentView?.draw(), draftRequest: async scope => ({
+      ok: true, scope, models: catalog, defaultModel: catalog[0], modelOverride: false,
+    }), request: async payload => {
+      if (payload.action === 'read') return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(native)
+        : payload.command.type === 'get_available_models' ? { models: catalog } : { levels: ['off', 'low', 'high'] } };
+      modelWrites.push(payload);
+      if (!rejectModel) native.model = catalog.find(model => model.id === payload.command.modelId);
+      queueMicrotask(() => observeRuntimeFrame({ type: 'runtime_event', owner: payload.owner, eventSequence: ++eventSequence,
+        event: { type: 'response', id: payload.command.id, command: payload.command.type, success: !rejectModel } }));
+      return { ok: true };
+    } });
+    try {
+      seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant] });
+      intentView = createRuntimeConversation({ host: intentHost, models: intentModels, hydrate: async (cid, captured) => {
+        runtimeStore.history(cid, [], captured, runtimeStore.get(cid).cursor); refreshRuntimeViews();
+      } });
+      intentView.show(intentId); await tick();
+      await intentModels.setModel(intentId, { providerId: 'demo', modelId: 'b' });
+      const composer = intentHost.querySelector('textarea'), send = intentHost.querySelector('.rtc-send');
+      composer.value = '保留首次模型意图'; composer.dispatchEvent(new dom.window.Event('input'));
+      send.click(); await tick(16);
+      ok('首发原生模型失败只保留 ready Runtime 与原草稿，绝不发送 prompt', started && modelWrites.length === 1
+        && native.model.id === 'a' && prompts.length === 0 && composer.value === '保留首次模型意图');
+      send.click(); await tick(16);
+      console.log('  first-send failure retry probe ' + JSON.stringify({ modelWrites: modelWrites.length, prompts: prompts.length, nativeModel: native.model.id }));
+      ok('ready Runtime 上重试仍确认草稿选中的 B，失败时不以 A 发送', modelWrites.length === 2 && prompts.length === 0
+        && composer.value === '保留首次模型意图');
+      rejectModel = false;
+      send.click(); await tick(16);
+      ok('故障解除后仅一次 prompt 使用原生确认的 B 与完整 owner', prompts.length === 1 && prompts[0].model === 'b'
+        && JSON.stringify(prompts[0].owner) === JSON.stringify(intentOwner) && composer.value === '');
+    } finally {
+      intentView?.dispose(); intentModels.dispose(); intentHost.remove(); global.fetch = priorFetch;
+    }
+  }
+
   /* ---- P0：多历史会话并行自动恢复、恢复后直接切模型/思考、失败隔离、不抢焦点 ---- */
   {
     const { createRuntimeModels } = await import('../public/runtime-models.js');

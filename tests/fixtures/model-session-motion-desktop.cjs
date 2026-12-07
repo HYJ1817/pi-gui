@@ -1,7 +1,7 @@
 'use strict';
 const fs = require('node:fs'), path = require('node:path');
 const { app, BrowserWindow } = require('electron');
-const world = process.env.MOTION_WORLD, ROOT = process.env.MOTION_ROOT, baseline = process.env.MOTION_BASELINE === '1';
+const world = process.env.MOTION_WORLD, ROOT = process.env.MOTION_ROOT, baseline = process.env.MOTION_BASELINE === '1', closeout = process.env.MOTION_CLOSEOUT === '1';
 if (!world || !path.basename(world).startsWith('pi-model-motion-')) throw Error('invalid_world');
 const out = path.join(world, 'evidence');
 app.setPath('userData', path.join(world, 'profile')); app.setPath('logs', path.join(world, 'logs'));
@@ -12,10 +12,10 @@ childProcess.spawn = function(command, args, options) {
   return originalSpawn.call(this, command, args, options);
 };
 require(process.env.MOTION_MAIN);
-const report = { baseline, checks: [], rpc: [], samples: [], shots: [], videos: [], timings: {}, errors: [] };
+const report = { baseline, closeout, checks: [], rpc: [], http: [], injections: [], native: [], samples: [], shots: [], videos: [], timings: {}, errors: [] };
 const save = () => fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify(report, null, 2));
 const sleep = delay => new Promise(resolve => setTimeout(resolve, delay));
-let win, recorder, stage = 'boot', phase = 'boot';
+let win, recorder, agentSettingsFile, stage = 'boot', phase = 'boot';
 const read = source => win.webContents.executeJavaScript(source, true);
 const check = (pass, name, detail) => { report.checks.push({ pass: !!pass, name, detail }); save(); console.log((pass ? 'PASS ' : 'FAIL ') + name); if (!pass) throw Error(name); };
 const until = async (predicate, name, timeout = 60000) => { const end = Date.now() + timeout; while (Date.now() < end) { if (await predicate()) return true; await sleep(65); } throw Error('timeout:' + name); };
@@ -118,22 +118,208 @@ async function choose(modelId) {
   await click('#composerPopover .ui3-model-item[data-model-id=' + JSON.stringify(modelId) + ']');
   await until(() => read(`(()=>{const button=document.querySelector('#runtimeView .rtc-model-trigger');return button&&!button.disabled&&button.getAttribute('aria-busy')!=='true'})()`), 'model-confirmation');
 }
+const facts = () => fetch(process.env.MOTION_MODEL_ORIGIN + '/facts').then(response => response.json());
+const inputValue = () => read(`document.querySelector('#runtimeView .rtc-composer textarea')?.value||''`);
+const trayCount = () => read(`document.querySelector('#runtimeView .rtc-attachment-tray')?.querySelectorAll('[role="listitem"]').length||0`);
+async function nativeState(conversationId) {
+  const item = (await api()).items.find(item => item.conversationId === conversationId);
+  if (!item?.owner?.sessionId) return null;
+  const result = await api({ action: 'read', owner: item.owner, command: { type: 'get_state' } });
+  const data = result?.data;
+  return result?.ok ? { conversationId, lifecycle: item.lifecycle, activity: item.activity, model: data?.model && { provider: data.model.provider, id: data.model.id }, thinkingLevel: data?.thinkingLevel, sessionId: data?.sessionId } : null;
+}
+async function observeNative() {
+  await read(`(async()=>{window.__motionNativeUnsubscribe?.();window.__motionNative=[];const {onRuntimeChange}=await import('/runtime-state.js');window.__motionNativeUnsubscribe=onRuntimeChange(frame=>{if(frame.type==='runtime_event'&&frame.event?.type==='response')window.__motionNative.push({time:Date.now(),conversationId:frame.owner?.conversationId,id:frame.event.id,command:frame.event.command,success:frame.event.success===true});});return true})()`);
+}
+async function collectNative() {
+  const events = await read(`window.__motionNative?.splice(0)||[]`);
+  report.native.push(...events); save(); return events;
+}
+async function attachFixture() {
+  const file = path.join(world, 'closeout-attachment.txt'); fs.writeFileSync(file, 'Isolated closeout attachment retained across model confirmation failures.\n');
+  await win.webContents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: true });
+  try {
+    await click('#runtimeView .rtc-attach:enabled');
+    const { root } = await win.webContents.debugger.sendCommand('DOM.getDocument');
+    const { nodeId } = await win.webContents.debugger.sendCommand('DOM.querySelector', { nodeId: root.nodeId, selector: '#runtimeView input[type="file"]' });
+    await win.webContents.debugger.sendCommand('DOM.setFileInputFiles', { nodeId, files: [file] });
+    await until(() => read(`(()=>{const tray=document.querySelector('#runtimeView .rtc-attachment-tray');return tray&&!tray.hidden&&tray.textContent.includes('closeout-attachment.txt')&&!tray.querySelector('[aria-busy="true"]')})()`), 'fixture-upload');
+    await until(() => visible('#runtimeView .rtc-send:enabled'), 'attachment-send-ready');
+  } finally { await win.webContents.debugger.sendCommand('Page.setInterceptFileChooserDialog', { enabled: false }); }
+}
+async function interceptModel(mode, perform) {
+  let captured = null, resolveSeen, resolveRelease;
+  const seen = new Promise(resolve => { resolveSeen = resolve; }), released = new Promise(resolve => { resolveRelease = resolve; });
+  const pending = new Set(), tasks = new Set();
+  const handler = (_event, method, data) => {
+    if (method !== 'Fetch.requestPaused') return;
+    let body; try { body = JSON.parse(data.request.postData || '{}'); } catch { body = {}; }
+    if (captured || body.action !== 'command' || body.command?.type !== 'set_model') {
+      void win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId }).catch(() => {}); return;
+    }
+    captured = { mode, time: Date.now(), commandId: body.command.id, conversationId: body.owner?.conversationId, requestedModel: body.command.modelId };
+    report.injections.push(captured); pending.add(data.requestId); save(); resolveSeen(captured);
+    const task = (async () => {
+      if (mode === 'native-reject') {
+        body.command.modelId = 'motion-fixture-model-does-not-exist'; captured.deliveredModel = body.command.modelId;
+        await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId, postData: Buffer.from(JSON.stringify(body)).toString('base64') });
+      } else {
+        await released; captured.releaseTime = Date.now(); captured.heldMs = captured.releaseTime - captured.time;
+        await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId: data.requestId });
+      }
+      pending.delete(data.requestId); save();
+    })();
+    tasks.add(task); void task.finally(() => tasks.delete(task)).catch(error => { captured.transportError = error.message; save(); });
+  };
+  win.webContents.debugger.on('message', handler);
+  await win.webContents.debugger.sendCommand('Fetch.enable', { patterns: [{ urlPattern: '*/api/runtime-sessions', requestStage: 'Request' }] });
+  try { await perform({ seen, release: resolveRelease }); check(Boolean(captured), 'real Pi command interception ' + mode, captured); }
+  finally {
+    resolveRelease(); await Promise.allSettled([...tasks]);
+    for (const requestId of pending) await win.webContents.debugger.sendCommand('Fetch.continueRequest', { requestId }).catch(() => {});
+    win.webContents.debugger.removeListener('message', handler); await win.webContents.debugger.sendCommand('Fetch.disable');
+  }
+}
+async function measuredDraft(label, { requireModel = true } = {}) {
+  phase = stage = label;
+  const start = Date.now(), before = report.http.filter(item => item.route === '/api/project-config/model-options').length;
+  const id = await newChat();
+  await until(async () => (requireModel ? /Motion/.test(await modelText()) : Boolean(await modelText()))
+    && await read(`document.querySelector('#runtimeView .rtc-model-trigger')?.getAttribute('aria-busy')!=='true'`), label + '-model-visible');
+  const result = { label, conversationId: id, modelVisibleMs: Date.now() - start, modelOptionsGets: report.http.filter(item => item.route === '/api/project-config/model-options').length - before, displayedModel: await modelText() };
+  (report.timings.drafts ||= []).push(result); save(); return id;
+}
+async function measuredSend(conversationId, tag, expectedModel, expectedThinking = null) {
+  await type('MOTION_' + tag);
+  const start = Date.now(); await click('#runtimeView .rtc-send:enabled');
+  let readyAt = null;
+  await until(async () => { const item = (await api()).items.find(item => item.conversationId === conversationId); if (item?.owner?.sessionId && item.lifecycle === 'ready') readyAt ||= Date.now(); return (await facts()).some(item => item.tag === tag); }, tag + '-request', 90000);
+  await settled(conversationId);
+  await until(() => outputHas('MOTION_DONE ' + tag), tag + '-reply');
+  const completedAt = Date.now(), requests = (await facts()).filter(item => item.tag === tag), state = await nativeState(conversationId);
+  const result = { tag, conversationId, clickToReadyMs: readyAt === null ? null : readyAt - start, clickToRequestMs: requests[0].start - start,
+    clickToFirstDeltaMs: requests[0].firstDelta ? requests[0].firstDelta - start : null, clickToCompleteMs: completedAt - start, requests, state };
+  (report.timings.sends ||= []).push(result); save();
+  check(requests.length === 1 && requests[0].model === expectedModel && state?.model?.id === expectedModel
+    && (!expectedThinking || requests[0].thinking === expectedThinking && state.thinkingLevel === expectedThinking), 'real first send confirms exact model and thinking ' + tag, result);
+  return result;
+}
+async function runCloseout() {
+  await observeNative();
+  const first = await measuredDraft('closeout-cold-app');
+  const initialGetCount = report.http.filter(item => item.route === '/api/project-config/model-options').length;
+  await type('UNSENT_CLOSEOUT_DRAFT'); await newChat(); await newChat();
+  check(await selected() === first && await inputValue() === 'UNSENT_CLOSEOUT_DRAFT'
+    && report.http.filter(item => item.route === '/api/project-config/model-options').length === initialGetCount, 'repeated New reuses one draft directory and preserves text');
+  await measuredSend(first, 'CLOSEOUT_COLD', 'reasoner', 'medium');
+  const warm = await measuredDraft('closeout-warm-backend');
+  await measuredSend(warm, 'CLOSEOUT_WARM', 'reasoner', 'medium');
+  phase = stage = 'closeout-renderer-reload'; await collectNative();
+  const reloadStart = Date.now(), reloadedPage = new Promise(resolve => win.webContents.once('did-finish-load', resolve)); win.webContents.reload();
+  await reloadedPage; await until(() => visible('#navNew'), 'reload-new-button'); await observeNative();
+  report.timings.rendererReloadMs = Date.now() - reloadStart;
+  report.timings.reloadKind = 'same Electron process and backend; renderer reload; profile reopen not exercised';
+  const reloaded = await measuredDraft('closeout-after-renderer-reload');
+  await measuredSend(reloaded, 'CLOSEOUT_RELOAD', 'reasoner', 'medium');
+  const rejected = await measuredDraft('closeout-reject-draft'); await choose('small'); await closePicker(); await type('MOTION_CLOSEOUT_REJECT'); await attachFixture();
+  phase = stage = 'closeout-native-reject';
+  const attachments = await trayCount(), rejectRequestCount = (await facts()).length; check(attachments > 0, 'real upload fixture is ready before rejected model write');
+  await interceptModel('native-reject', async ({ seen }) => {
+    await click('#runtimeView .rtc-send:enabled'); const injection = await Promise.race([seen, sleep(20000).then(() => { throw Error('native-reject-command-not-observed'); })]);
+    await until(async () => { await collectNative(); return report.native.some(event => event.id === injection.commandId && event.command === 'set_model' && event.success === false); }, 'native-model-rejection');
+    await until(() => visible('#runtimeView .rtc-send:enabled'), 'rejected-send-settled');
+    const state = await nativeState(rejected);
+    check((await facts()).length === rejectRequestCount && state?.lifecycle === 'ready' && state.model.id === 'reasoner'
+      && await inputValue() === 'MOTION_CLOSEOUT_REJECT' && await trayCount() === attachments, 'native rejection retains draft and attachment with zero prompts and native default', state);
+    await shot('closeout-native-rejected');
+  });
+  await click('#runtimeView .rtc-send:enabled'); await settled(rejected);
+  await until(() => outputHas('MOTION_DONE CLOSEOUT_REJECT'), 'rejected-retry-reply');
+  const retried = (await facts()).filter(item => item.tag === 'CLOSEOUT_REJECT');
+  check(retried.length === 1 && (await facts()).length === rejectRequestCount + 1 && retried[0].model === 'small' && (await nativeState(rejected))?.model.id === 'small', 'retry of rejected first send confirms selected model and sends exactly once', retried);
+  await shot('closeout-native-reject-recovered');
+  agentSettingsFile = path.join(world, 'agent/settings.json');
+  const agentSettings = JSON.parse(fs.readFileSync(agentSettingsFile, 'utf8'));
+  fs.writeFileSync(agentSettingsFile, JSON.stringify({ ...agentSettings, defaultProvider: 'motion-local', defaultModel: 'reasoner', defaultThinkingLevel: 'medium' }));
+  const late = await measuredDraft('closeout-late-draft'); await choose('small'); await closePicker(); await type('MOTION_CLOSEOUT_LATE');
+  phase = stage = 'closeout-late-response';
+  const lateRequestCount = (await facts()).length;
+  await interceptModel('hold-native-command', async ({ seen, release }) => {
+    await click('#runtimeView .rtc-send:enabled'); const injection = await Promise.race([seen, sleep(20000).then(() => { throw Error('late-command-not-observed'); })]);
+    await sleep(11000);
+    await until(() => read(`!!document.querySelector('#runtimeView .rtc-notice')?.textContent.trim()`), 'native-command-timeout');
+    const before = (await facts()).filter(item => item.tag === 'CLOSEOUT_LATE').length;
+    await read(`document.querySelector('#runtimeView .rtc-send')?.click()`); await key('Enter');
+    await collectNative();
+    check(before === 0 && (await facts()).length === lateRequestCount && await inputValue() === 'MOTION_CLOSEOUT_LATE'
+      && !report.native.some(event => event.id === injection.commandId), 'real ten-second timeout blocks prompt and preserves current text');
+    await shot('closeout-native-timeout');
+    release();
+    await until(async () => { await collectNative(); return report.native.some(event => event.id === injection.commandId && event.success === true); }, 'late-native-success');
+    await until(() => visible('#runtimeView .rtc-model-trigger:enabled'), 'late-readback-ready');
+    check((await nativeState(late))?.model.id === 'small' && (await facts()).length === lateRequestCount, 'late native success is read back without automatically sending old intent');
+  });
+  await choose('plain'); await closePicker(); await click('#runtimeView .rtc-send:enabled'); await settled(late);
+  await until(() => outputHas('MOTION_DONE CLOSEOUT_LATE'), 'replacement-intent-reply');
+  const replacement = (await facts()).filter(item => item.tag === 'CLOSEOUT_LATE');
+  check(replacement.length === 1 && (await facts()).length === lateRequestCount + 1 && replacement[0].model === 'plain', 'new selection replaces timed-out model intent before explicit retry', replacement);
+  await closeoutConcurrentAndScope();
+}
+async function closeoutConcurrentAndScope() {
+  phase = stage = 'closeout-two-conversations';
+  const concurrent = [];
+  for (const [tag, model] of [['HOLDCLOSEA', 'small'], ['HOLDCLOSEB', 'plain']]) {
+    const id = await measuredDraft('closeout-parallel-' + tag); await choose(model); await closePicker(); await send('MOTION_' + tag);
+    await until(async () => (await facts()).some(item => item.tag === tag), 'parallel-native-request-' + tag);
+    concurrent.push({ id, tag, model });
+  }
+  for (const item of concurrent) {
+    await focus(item.id);
+    const state = await nativeState(item.id), requests = (await facts()).filter(request => request.tag === item.tag);
+    check(state?.activity === 'running' && state.model.id === item.model && requests.length === 1 && requests[0].model === item.model,
+      'concurrent conversation retains its native model after focus ' + item.tag, { state, requests });
+  }
+  await fetch(process.env.MOTION_MODEL_ORIGIN + '/release'); await Promise.all(concurrent.map(item => settled(item.id)));
+  phase = stage = 'closeout-project-scope';
+  const settings = { defaultProvider: 'motion-local', defaultModel: 'reasoner', enabledModels: ['motion-local/small:low'], defaultThinkingLevel: 'high', modelThinkingLevels: { 'motion-local/small': 'low' } };
+  fs.mkdirSync(path.join(world, 'project/.pi'), { recursive: true }); fs.writeFileSync(path.join(world, 'project/.pi/settings.json'), JSON.stringify(settings));
+  const currentSettings = JSON.parse(fs.readFileSync(agentSettingsFile, 'utf8'));
+  fs.writeFileSync(agentSettingsFile, JSON.stringify({ ...currentSettings, defaultProjectTrust: 'never' }));
+  report.projectScopeFixture = { settings, scope: 'single temporary project changed before a fresh Runtime; forced untrusted and no GUI model/thinking override', evidence: 'unknown preview default plus native global model and actual loopback request' };
+  const scoped = await measuredDraft('closeout-scoped-native-default', { requireModel: false });
+  const scopedPreview = await modelText();
+  check(!/Motion/.test(scopedPreview), 'unresolved project model settings do not claim a preview default', { displayedModel: scopedPreview });
+  const before = report.rpc.filter(item => item.command === 'set_model').length;
+  await measuredSend(scoped, 'CLOSEOUT_SCOPED', 'reasoner', 'medium');
+  check(report.rpc.filter(item => item.command === 'set_model').length === before, 'unknown preview never writes over the native untrusted project default');
+  report.hiddenMetadata = await read(`(()=>{const nodes=[...document.querySelectorAll('.tl-subagent-model[hidden],.tl-subagent-task[hidden]')];return{count:nodes.length,qualified:nodes.length>0,items:nodes.map(node=>({text:node.textContent,display:getComputedStyle(node).display,rects:node.getClientRects().length,animations:node.getAnimations({subtree:true}).filter(animation=>animation.playState==='running').length}))}})()`);
+  if (report.hiddenMetadata.qualified) check(report.hiddenMetadata.items.every(item => !item.text && item.display === 'none' && item.rects === 0 && item.animations === 0), 'actual hidden child metadata occupies no layout and plays no animation');
+  report.hiddenMetadata.limit = report.hiddenMetadata.qualified ? null : 'No native subagent metadata rows in closeout fixture; physical hidden-row qualification not claimed';
+  await collectNative(); await shot('closeout-project-scope'); report.completed = true; save();
+}
 async function run() {
   const deadline = setTimeout(() => { report.failure = { stage, reason: 'deadline' }; save(); app.exit(1); }, 390000); deadline.unref();
   try {
     await app.whenReady(); await until(() => { win = BrowserWindow.getAllWindows().find(window => window.webContents.getURL().startsWith('http://127.0.0.1:')); return win; }, 'production-window');
     win.show(); win.focus(); win.setContentSize(1320, 820); win.webContents.debugger.attach('1.3'); await win.webContents.debugger.sendCommand('Network.enable');
-    const requests = new Map();
+    const requests = new Map(), httpRequests = new Map();
     win.webContents.debugger.on('message', (_event, method, data) => {
-      if (method === 'Network.requestWillBeSent' && data.request.postData) {
-        try { const body = JSON.parse(data.request.postData), command = body.command?.type || (body.type && body.type.startsWith('get_') ? body.type : null);
-          if (command) requests.set(data.requestId, { phase, command, start: Date.now() }); } catch {}
+      if (method === 'Network.requestWillBeSent') {
+        const route = new URL(data.request.url).pathname;
+        if (route === '/api/project-config/model-options') {
+          const item = { phase, route, method: data.request.method, start: Date.now() }; report.http.push(item); httpRequests.set(data.requestId, item);
+        }
+        if (data.request.postData) try { const body = JSON.parse(data.request.postData), command = body.command?.type || (body.type && body.type.startsWith('get_') ? body.type : null);
+          if (command) requests.set(data.requestId, { phase, command, conversationId: body.owner?.conversationId, commandId: body.command?.id, start: Date.now() }); } catch {}
       }
+      if (method === 'Network.responseReceived' && httpRequests.has(data.requestId)) httpRequests.get(data.requestId).status = data.response.status;
       if (method === 'Network.loadingFinished' || method === 'Network.loadingFailed') { const item = requests.get(data.requestId); if (item) { report.rpc.push({ ...item, elapsedMs: Date.now() - item.start, failed: method.endsWith('Failed') }); requests.delete(data.requestId); } }
+      if ((method === 'Network.loadingFinished' || method === 'Network.loadingFailed') && httpRequests.has(data.requestId)) { Object.assign(httpRequests.get(data.requestId), { elapsedMs: Date.now() - httpRequests.get(data.requestId).start, failed: method.endsWith('Failed') }); httpRequests.delete(data.requestId); save(); }
     });
     win.webContents.on('console-message', (_event, level, message) => { if (level === 3) report.errors.push(String(message).slice(0, 200)); });
     const preferences = win.webContents.getLastWebPreferences(); check(preferences.sandbox && preferences.contextIsolation && !preferences.nodeIntegration && !app.commandLine.hasSwitch('no-sandbox'), 'production normal sandbox');
     await until(() => visible('#navNew'), 'new-button');
+    if (closeout) { await runCloseout(); return; }
     stage = phase = 'cold-draft'; const started = Date.now(), first = await newChat();
     const shown = await until(async () => /Motion/.test(await modelText()), 'default-model', baseline ? 2500 : 45000).then(() => true, () => false);
     report.timings.firstModelMs = shown ? Date.now() - started : null; report.timings.firstModelObservationMs = Date.now() - started;

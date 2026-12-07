@@ -331,13 +331,15 @@ const { JSDOM } = require('jsdom');
   const row = id => rows().find(entry => entry.dataset.conversationId === id);
   const primary = id => row(id).querySelector('.pj-sess-primary');
   const hasStatus = (id, kind, text) => row(id).dataset.outcome === kind
-    && row(id).querySelector('.pj-sess-time').textContent === text && primary(id).getAttribute('aria-label').endsWith('，' + text);
+    && row(id).querySelector('.pj-sess-time').textContent === text
+    && primary(id).getAttribute('aria-label').split('，').includes(text);
   const modal = document.querySelector('#modal');
   const modalRow = id => modal.querySelector(`.runtime-list [data-conversation-id="${id}"]`);
   const modalButton = text => [...modal.querySelectorAll('button')].find(entry => entry.textContent === text);
 
   ok('完成/失败/中断/休眠各占统一列表一行', rows().length === 4);
-  ok('完成终态有独立文案和可访问名称', hasStatus('A', 'completed', '已完成'));
+  ok('完成终态有独立文案和可访问名称', hasStatus('A', 'completed', '已完成')
+    && primary('A').getAttribute('aria-label').includes('，未读'));
   ok('失败与中断分别由统一行状态和可访问名称表达', hasStatus('B', 'failed', '失败') && hasStatus('C', 'interrupted', '已中断'));
   ok('dormant 行不冒充终态且仍能打开', !row('D').dataset.outcome && primary('D').matches('button:not([disabled])'));
   ok('载入不抢焦点、不选中会话、不发送资源 focus', document.activeElement === outside

@@ -31,7 +31,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const scope = { conversationId: id, workspaceId: workspace.workspaceId, workspaceEpoch: workspace.workspaceEpoch, owner: null };
     let draft = drafts.get(id);
     if (!draft || draft.record !== record || JSON.stringify(draft.scope) !== JSON.stringify(scope)) {
-      draft = { record, scope, value: { ...empty(), preview: true }, valid: false, flight: null, token: 0, selected: false };
+      draft = { record, scope, value: { ...empty(), preview: true }, valid: false, flight: null, token: 0, selected: false, selection: 0, owner: null, confirmedOwner: null };
       drafts.set(id, draft);
     }
     return draft;
@@ -50,7 +50,8 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         const models = result.models.map(safeModel).filter(Boolean);
         const preferred = modelIdentity(result.defaultModel);
         const selected = draft.selected ? draft.value.model : models.find(model => model.providerId === preferred.providerId && model.modelId === preferred.modelId) || null;
-        draft.value = { ...draft.value, models, model: selected, preferredThinking: text(result.thinkingOverride), modelOverride: result.modelOverride === true, catalogRevision: text(result.catalogRevision) };
+        draft.value = { ...draft.value, models, model: selected, preferredThinking: text(result.thinkingOverride), modelOverride: result.modelOverride === true,
+          notice: text(result.notice) || '', catalogRevision: text(result.catalogRevision) };
         draft.valid = true;
         draft.loadedAt = Date.now();
         return true;
@@ -70,20 +71,21 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
   function setDraftModel(id, identity) {
     const draft = alive && draftFor(id), model = draft?.value.models.find(candidate => candidate.providerId === identity.providerId && candidate.modelId === identity.modelId);
     if (!model) return Promise.resolve(false);
-    draft.selected = true; draft.value.model = model; draft.value.notice = ''; notify(id);
+    draft.selection++; draft.selected = true; draft.confirmedOwner = null; draft.value.model = model; draft.value.notice = ''; notify(id);
     return Promise.resolve(true);
   }
   function retire(entry) { entry.token++; entry.cancel?.(); entry.cancel = null; }
   function entryFor(id) {
     const record = store.get(id), owner = record?.owner;
     let entry = entries.get(id);
-    if (!owner || !OWNER_KEYS.every(k => Object.hasOwn(owner, k) && (typeof owner[k] === 'string' || k === 'sessionId' && owner[k] === null))) {
+    if (!owner || owner.conversationId !== id || ['projectId', 'workspaceId', 'workspaceEpoch'].some(key => record.item.workspace?.[key] && record.item.workspace[key] !== owner[key])
+      || !OWNER_KEYS.every(k => Object.hasOwn(owner, k) && (typeof owner[k] === 'string' || k === 'sessionId' && owner[k] === null))) {
       if (entry) { retire(entry); entries.delete(id); }
       return null;
     }
     if (!entry || !same(entry.owner, owner)) {
       if (entry) retire(entry);
-      entry = { owner: { ...owner }, token: 0, value: empty(), cancel: null, waiter: null, refresh: null, catalogValid: false, catalogEpoch: 0, writeTail: null, intent: 0 };
+      entry = { owner: { ...owner }, token: 0, value: empty(), cancel: null, waiter: null, refresh: null, catalogValid: false, catalogEpoch: 0, writeTail: null, intent: 0, selection: 0, requested: null, confirmedIntent: null };
       entries.set(id, entry);
     }
     return entry;
@@ -129,6 +131,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       // Native availability is independent of the static three-valued metadata.
       // A no-model Pi may return every level; the policy discards that evidence.
       levels, readStatus: 'success' };
+    entry.confirmedIntent = entry.intent;
     return true;
   }
   function refresh(id, { signal, force = false } = {}) {
@@ -177,14 +180,22 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         success = entry.value.model?.providerId === command.provider && entry.value.model?.modelId === command.modelId;
       }
       success = success && result[0]?.ok === true;
+      if (success && entry.requested === command) entry.requested = null;
       return success;
     } catch { return false; }
-    finally { clearTimeout(timer); if (intent === entry.intent || entry.blocked) finish(id, entry, token, success ? '' : 'Pi 未能确认模型操作，请重试或检查模型配置。'); }
+    finally {
+      clearTimeout(timer);
+      if (!success && current(id, entry, token) && intent === entry.intent) {
+        entry.confirmedIntent = null;
+      }
+      if (intent === entry.intent || entry.blocked) finish(id, entry, token, success ? '' : 'Pi 未能确认模型操作，请重试或检查模型配置。');
+    }
   }
   function mutate(id, command) {
     const entry = alive && entryFor(id); if (!entry) return Promise.resolve(false);
     if (entry.blocked) return Promise.resolve(false);
     const intent = ++entry.intent, previous = entry.writeTail;
+    entry.confirmedIntent = null;
     const run = () => mutateNow(id, entry, command, intent);
     const flight = previous ? previous.then(run, run) : run();
     entry.writeTail = flight;
@@ -192,7 +203,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     return flight;
   }
   function invalidate() {
-    for (const entry of entries.values()) { entry.catalogValid = false; entry.catalogEpoch++; }
+    for (const entry of entries.values()) { entry.catalogValid = false; entry.catalogEpoch++; entry.confirmedIntent = null; }
     for (const [id, draft] of drafts) { draft.valid = false; draft.token++; draft.flight = null; notify(id); }
   }
   const catalogChanged = () => invalidate();
@@ -203,35 +214,101 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     }
     if (frame?.type !== 'runtime_event' || frame.event?.type !== 'response') return;
     const id = frame.owner?.conversationId, entry = entries.get(id), waiter = entry?.waiter;
-    if (!waiter || !same(entry.owner, frame.owner) || !same(store.get(id)?.owner, frame.owner)) return;
-    if (frame.event.id === waiter.id && frame.event.command === waiter.command) {
+    if (!entry || !same(entry.owner, frame.owner) || !same(store.get(id)?.owner, frame.owner)) return;
+    if (waiter && frame.event.id === waiter.id && frame.event.command === waiter.command) {
       entry.waiter = null; waiter.resolve({ success: frame.event.success === true });
       if (entry.blocked === waiter.id) { entry.blocked = null; void refresh(id); }
+    } else if (frame.event.success === true && ['set_model', 'cycle_model', 'set_thinking_level', 'cycle_thinking_level'].includes(frame.event.command)) {
+      entry.confirmedIntent = null; entry.value.readStatus = 'stale'; notify(id);
     }
   });
+  function captureSendIntent(id) {
+    const record = store.get(id), initialEntry = entryFor(id), draft = drafts.get(id);
+    const scopeOf = currentRecord => JSON.stringify([id, ...['projectId', 'workspaceId', 'workspaceEpoch'].map(key => currentRecord?.item.workspace?.[key] || currentRecord?.owner?.[key])]);
+    const scope = scopeOf(record);
+    const selection = initialEntry?.selection || 0, draftSelection = draft?.selection;
+    let bound = initialEntry, confirmedToken = null;
+    const matches = owner => {
+      const currentRecord = store.get(id), entry = entryFor(id);
+      return alive && owner?.sessionId && same(currentRecord?.owner, owner)
+        && scopeOf(currentRecord) === scope
+        && entry && (!bound || entry === bound) && entry.selection === selection
+        && (!draft || drafts.get(id) === draft && draft.selection === draftSelection);
+    };
+    const confirmed = owner => matches(owner) && bound && !bound.blocked && !bound.value.pending && !bound.writeTail
+      && bound.value.readStatus === 'success' && bound.confirmedIntent === bound.intent && bound.token === confirmedToken;
+    return {
+      current: confirmed,
+      async confirm(owner) {
+        if (!matches(owner)) return false;
+        bound = entryFor(id);
+        if (bound.blocked) return false;
+        if (draft && (!draft.owner || !same(draft.owner, owner))) draft.owner = { ...owner };
+        const confirmedForOwner = draft && draft.confirmedOwner && same(draft.confirmedOwner, owner) && draft.confirmedSelection === draft.selection;
+        const ownsDraft = draft && same(draft.owner, owner) && !selection && !confirmedForOwner && scopeOf(draft.record) === scope;
+        const preferred = ownsDraft && (draft.selected || draft.value.modelOverride) ? draft.value.model : null;
+        if (ownsDraft && draft.value.modelOverride && !preferred) return false;
+        const level = ownsDraft ? draft.value.preferredThinking : null;
+        const requested = bound.requested;
+        const modelMatches = model => !model || bound.value.model?.providerId === model.providerId && bound.value.model?.modelId === model.modelId;
+        if (bound.confirmedIntent !== bound.intent || bound.value.readStatus !== 'success' || bound.value.pending || bound.writeTail) {
+          if (!await refresh(id) || !matches(owner)) return false;
+        }
+        if (preferred && !modelMatches(preferred)) {
+          if (!await mutate(id, { type: 'set_model', provider: preferred.providerId, modelId: preferred.modelId }) || !matches(owner)) return false;
+        }
+        if (requested && (requested.type === 'set_model'
+          ? !modelMatches({ providerId: requested.provider, modelId: requested.modelId }) : bound.value.thinkingLevel !== requested.level)) {
+          if (!await mutate(id, requested) || !matches(owner)) return false;
+        }
+        if (level && bound.value.levels?.includes(level) && bound.value.thinkingLevel !== level) {
+          if (!await mutate(id, { type: 'set_thinking_level', level }) || !matches(owner)) return false;
+        }
+        confirmedToken = bound.token;
+        if (ownsDraft) { draft.confirmedOwner = { ...owner }; draft.confirmedSelection = draft.selection; }
+        return confirmed(owner);
+      },
+    };
+  }
   return {
     get(id) { if (!alive) return null; const entry = entryFor(id) || draftFor(id); return entry ? { ...entry.value, writeUnconfirmed: Boolean(entry.blocked), catalogValid: entry.catalogValid, models: [...entry.value.models], levels: entry.value.levels && [...entry.value.levels], availability: thinkingAvailability(entry.value) } : null; },
     refresh,
     prepareDraft,
-    async applyDraft(id) {
-      const draft = drafts.get(id), record = store.get(id), workspace = record?.item.workspace;
-      if (!record?.owner || draft && (draft.scope.workspaceId !== workspace?.workspaceId || draft.scope.workspaceEpoch !== workspace?.workspaceEpoch)) return false;
-      const owner = { ...record.owner };
-      if (!await refresh(id) || !same(store.get(id)?.owner, owner)) return false;
-      const preferred = draft?.selected || draft?.value.modelOverride ? draft.value.model : null;
-      const value = entryFor(id)?.value;
-      if (preferred && (value?.model?.providerId !== preferred.providerId || value?.model?.modelId !== preferred.modelId)
-        && !await mutate(id, { type: 'set_model', provider: preferred.providerId, modelId: preferred.modelId })) return false;
-      if (!same(store.get(id)?.owner, owner)) return false;
-      const level = draft?.value.preferredThinking, currentValue = entryFor(id)?.value;
-      if (level && currentValue?.levels?.includes(level) && currentValue.thinkingLevel !== level) {
-        return mutate(id, { type: 'set_thinking_level', level });
-      }
-      return true;
-    },
+    captureSendIntent,
+    applyDraft(id) { return captureSendIntent(id).confirm(store.get(id)?.owner); },
     invalidate,
-    setModel(id, identity) { const model = modelIdentity(identity); return model.providerId && model.modelId ? store.get(id)?.owner ? mutate(id, { type: 'set_model', provider: model.providerId, modelId: model.modelId }) : setDraftModel(id, model) : Promise.resolve(false); },
-    setThinking(id, level) { const entry = alive && entryFor(id); const availability = entry && thinkingAvailability(entry.value); return availability?.state === 'ready' && availability.levels.includes(level) ? mutate(id, { type: 'set_thinking_level', level }) : Promise.resolve(false); },
+    setModel(id, identity) {
+      const model = modelIdentity(identity);
+      if (!alive || !model.providerId || !model.modelId) return Promise.resolve(false);
+      const entry = entryFor(id);
+      if (!entry) return setDraftModel(id, model);
+      const draft = drafts.get(id);
+      if (draft) {
+        const selected = draft.value.models.find(candidate => candidate.providerId === model.providerId && candidate.modelId === model.modelId);
+        draft.selected = true;
+        draft.value.model = selected || { ...model, provider: model.providerId, id: model.modelId };
+        draft.confirmedOwner = null;
+        draft.confirmedSelection = undefined;
+      }
+      entry.selection++; entry.requested = { type: 'set_model', provider: model.providerId, modelId: model.modelId };
+      return mutate(id, entry.requested);
+    },
+    setThinking(id, level) {
+      const entry = alive && entryFor(id), availability = entry && thinkingAvailability(entry.value);
+      if (availability?.state !== 'ready' || !availability.levels.includes(level)) return Promise.resolve(false);
+      if (entry.requested?.type === 'set_model' && (entry.value.model?.providerId !== entry.requested.provider
+        || entry.value.model?.modelId !== entry.requested.modelId)) return Promise.resolve(false);
+      const command = { type: 'set_thinking_level', level };
+      const draft = drafts.get(id);
+      if (draft) {
+        draft.value.preferredThinking = level;
+        draft.confirmedOwner = null;
+        draft.confirmedSelection = undefined;
+      }
+      entry.selection++;
+      if (entry.requested?.type !== 'set_model') entry.requested = command;
+      return mutate(id, command);
+    },
     dispose() { alive = false; unsubscribe(); globalThis.document?.removeEventListener('pi-gui:model-catalog-change', catalogChanged); for (const entry of entries.values()) retire(entry); entries.clear(); drafts.clear(); },
   };
 }

@@ -20,7 +20,8 @@ async function main() {
     TEMP: path.join(world, 'tmp'), TMP: path.join(world, 'tmp'), TMPDIR: path.join(world, 'tmp'), PI_CODING_AGENT_DIR: path.join(world, 'agent'), PI_GUI_DATA: path.join(world, 'data'),
     PI_GUI_RUNTIME_DIR: path.join(world, 'runtime'), PI_GUI_LOG_DIR: path.join(world, 'logs'), PI_OFFLINE: '1', PI_GUI_OFFLINE: '1', PI_TELEMETRY: '0', PI_GUI_OPEN: '0',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(world, 'no-global'), GIT_TERMINAL_PROMPT: '0', MOTION_WORLD: world, MOTION_ROOT: ROOT,
-    MOTION_BASELINE: process.env.MODEL_MOTION_BASELINE === '1' ? '1' : '0' });
+    MOTION_BASELINE: process.env.MODEL_MOTION_BASELINE === '1' ? '1' : '0',
+    MOTION_CLOSEOUT: process.env.MODEL_MOTION_CLOSEOUT === '1' ? '1' : '0' });
   const project = path.join(world, 'project'); fs.writeFileSync(path.join(project, 'sample.txt'), 'Original fixture input\n');
   execFileSync('git', ['init', '-b', 'main'], { cwd: project, env, windowsHide: true, stdio: 'ignore' });
   fs.writeFileSync(path.join(world, 'data/projects.json'), JSON.stringify({ active: project, items: [{ path: project, name: '模型与运行状态验收' }] }));
@@ -28,7 +29,7 @@ async function main() {
   const requests = [], holds = new Map();
   const textOf = value => typeof value === 'string' ? value : (value || []).filter(part => part.type === 'text').map(part => part.text).join('');
   const modelServer = http.createServer(async (req, res) => {
-    if (req.url === '/facts') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(requests.map(({ tag, model, thinking, toolResults, start, end }) => ({ tag, model, thinking, toolResults, start, end })))); return; }
+    if (req.url === '/facts') { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(requests.map(({ tag, model, thinking, toolResults, start, firstDelta, end }) => ({ tag, model, thinking, toolResults, start, firstDelta, end })))); return; }
     if (req.url === '/release') { for (const release of holds.values()) release(); holds.clear(); res.end('ok'); return; }
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     let body; try { body = JSON.parse(Buffer.concat(chunks)); } catch { res.writeHead(400); res.end(); return; }
@@ -39,8 +40,8 @@ async function main() {
     const fact = { tag, model: body.model, thinking: body.reasoning_effort || null, toolResults, start: Date.now(), tools: (body.tools || []).map(tool => tool.function.name) }; requests.push(fact);
     if (tag === 'ERROR') { res.writeHead(500, { 'content-type': 'application/json' }); res.end(JSON.stringify({ error: { message: 'Synthetic isolated failure' } })); return; }
     res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' });
-    const delta = (value, finish = null) => { if (!res.destroyed) res.write('data: ' + JSON.stringify({ id: 'motion-' + requests.length, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model,
-      choices: [{ index: 0, delta: value, finish_reason: finish }] }) + '\n\n'); };
+    const delta = (value, finish = null) => { if (!res.destroyed) { if (!fact.firstDelta && (value.content || value.reasoning_content)) fact.firstDelta = Date.now(); res.write('data: ' + JSON.stringify({ id: 'motion-' + requests.length, object: 'chat.completion.chunk', created: Math.floor(Date.now() / 1000), model: body.model,
+      choices: [{ index: 0, delta: value, finish_reason: finish }] }) + '\n\n'); } };
     const finish = (text = 'MOTION_DONE ' + tag) => { if (res.destroyed) return; delta({ content: text }); delta({}, 'stop'); fact.end = Date.now(); res.end('data: [DONE]\n\n'); };
     delta({ role: 'assistant' });
     const calls = values => {
@@ -125,7 +126,7 @@ async function main() {
   manifest.main = 'motion-observer.cjs'; fs.writeFileSync(path.join(appDir, manifest.main), 'require(' + JSON.stringify(OBSERVER) + ');\n'); fs.writeFileSync(manifestPath, JSON.stringify(manifest));
   const reserve = http.createServer(); await new Promise(resolve => reserve.listen(0, '127.0.0.1', resolve)); env.PORT = String(reserve.address().port); await new Promise(resolve => reserve.close(resolve));
   console.log('MODEL_MOTION_EVIDENCE=' + path.join(world, 'evidence'));
-  fs.writeFileSync(path.join(world, 'evidence/identity.json'), JSON.stringify({ root: ROOT, piVersion: entry.version, hashes, publicDigest, drivers: { launcher: sha(__filename), observer: sha(OBSERVER) }, sandbox: 'normal', layer: 'packaged production bytes with observation bootstrap; real Pi; loopback deterministic model' }, null, 2));
+  fs.writeFileSync(path.join(world, 'evidence/identity.json'), JSON.stringify({ root: ROOT, piVersion: entry.version, hashes, backendSha256: sha(path.join(appDir, 'server.cjs')), publicDigest, mode: env.MOTION_CLOSEOUT === '1' ? 'closeout' : env.MOTION_BASELINE === '1' ? 'baseline' : 'full-motion', drivers: { launcher: sha(__filename), observer: sha(OBSERVER) }, sandbox: 'normal', layer: 'packaged production bytes with observation bootstrap; real Pi; loopback deterministic model' }, null, 2));
   proxy = http.createServer((_req, res) => { res.writeHead(502); res.end(); });
   proxy.on('connect', (_req, socket) => socket.end('HTTP/1.1 502 Offline fixture\r\n\r\n'));
   await new Promise(resolve => proxy.listen(0, '127.0.0.1', resolve));

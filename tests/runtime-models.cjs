@@ -183,6 +183,87 @@ const assert = require('node:assert/strict');
   draftStore.seed({ backendInstance: 'backend', items: [{ ...draftItem('draft-A'), owner: owner('draft-A'), lifecycle: 'ready', revision: 2 }] });
   ok('first draft send confirms both selected model and prepared thinking preference', await draftController.applyDraft('draft-A') && draftController.get('draft-A').model.id === 'b' && draftController.get('draft-A').thinkingLevel === 'high'
     && draftWrites.filter(payload => payload.action === 'command').map(payload => payload.command.type).join(',') === 'set_model,set_thinking_level');
+  const warmDraftReads = draftWrites.length;
+  const warmIntent = draftController.captureSendIntent('draft-A');
+  ok('same owner confirmed send intent reuses state and levels without any RPC', await warmIntent.confirm(owner('draft-A'))
+    && warmIntent.current(owner('draft-A')) && draftWrites.length === warmDraftReads);
+  await draftController.setModel('draft-A', { providerId: 'fixture', modelId: 'a' });
+  ok('new explicit Runtime selection cancels previously captured send intent', !warmIntent.current(owner('draft-A')));
+  const replacementDraftReads = draftWrites.length;
+  ok('new Runtime model supersedes consumed draft preference without restoring old B', await draftController.applyDraft('draft-A')
+    && draftController.get('draft-A').model.id === 'a' && draftWrites.length === replacementDraftReads);
+  const explicitReplacementOwner = { ...owner('draft-A'), runtimeId: 'rt-replacement-explicit', runtimeGeneration: 'two', sessionId: 'session-replacement-explicit' };
+  draftStore.seed({ backendInstance: 'backend', items: [{ ...draftItem('draft-A'), owner: explicitReplacementOwner, lifecycle: 'ready', revision: 3 }] });
+  const explicitReplacementCommands = draftWrites.filter(payload => payload.action === 'command').length;
+  ok('owner replacement preserves the latest explicit Runtime model over stale draft B', await draftController.captureSendIntent('draft-A').confirm(explicitReplacementOwner)
+    && draftController.get('draft-A').model.id === 'a' && draftController.get('draft-A').thinkingLevel === 'high'
+    && draftWrites.filter(payload => payload.action === 'command').length === explicitReplacementCommands);
+  await draftController.setThinking('draft-A', 'low');
+  const explicitThinkingOwner = { ...explicitReplacementOwner, runtimeId: 'rt-replacement-thinking', runtimeGeneration: 'three', sessionId: 'session-replacement-thinking' };
+  draftStore.seed({ backendInstance: 'backend', items: [{ ...draftItem('draft-A'), owner: explicitThinkingOwner, lifecycle: 'ready', revision: 4 }] });
+  const explicitThinkingCommands = draftWrites.filter(payload => payload.action === 'command').length;
+  ok('owner replacement preserves the latest explicit Runtime thinking over stale draft high', await draftController.captureSendIntent('draft-A').confirm(explicitThinkingOwner)
+    && draftController.get('draft-A').model.id === 'a' && draftController.get('draft-A').thinkingLevel === 'low'
+    && draftWrites.filter(payload => payload.action === 'command').length === explicitThinkingCommands);
+  {
+    const store = createRuntimeStore(), id = 'draft-unavailable';
+    store.seed({ backendInstance: 'backend', items: [draftItem(id)] });
+    const writes = [], nativeState = { model: model('a'), thinkingLevel: 'low' }; let accept;
+    const scoped = createRuntimeModels({ store, subscribe: listener => { accept = listener; return () => { accept = null; }; },
+      draftRequest: async scope => ({
+        ok: true, scope, models: [model('a'), model('b')], defaultModel: null, modelOverride: true, notice: '模型偏好当前不可用，请重新选择模型。',
+      }), request: async payload => {
+        writes.push(payload);
+        if (payload.action === 'read') return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(nativeState)
+          : payload.command.type === 'get_available_models' ? { models: [model('a'), model('b')] } : { levels } };
+        if (payload.command.type === 'set_model') nativeState.model = model(payload.command.modelId);
+        queueMicrotask(() => accept?.({ type: 'runtime_event', owner: payload.owner,
+          event: { type: 'response', id: payload.command.id, command: payload.command.type, success: true } }));
+        return { ok: true };
+      } });
+    try {
+      await scoped.prepareDraft(id);
+      store.seed({ backendInstance: 'backend', items: [{ ...draftItem(id), owner: owner(id), lifecycle: 'ready', revision: 2 }] });
+      ok('unresolved explicit draft preference blocks send without silently using a native model',
+        !await scoped.applyDraft(id) && scoped.get(id).model === null && writes.length === 0);
+      ok('manual replacement resolves the blocked draft preference', await scoped.setModel(id, { providerId: 'fixture', modelId: 'b' })
+        && scoped.get(id).model.id === 'b' && !scoped.get(id).notice);
+    } finally { scoped.dispose(); }
+  }
+  {
+    const store = createRuntimeStore(), id = 'draft-owner-replacement';
+    store.seed({ backendInstance: 'backend', items: [draftItem(id)] });
+    const writes = [], nativeState = { model: model('a'), thinkingLevel: 'low' };
+    let accept, failModel = true;
+    const scoped = createRuntimeModels({ store, timeoutMs: 50, subscribe: listener => { accept = listener; return () => { accept = null; }; },
+      draftRequest: async scope => ({ ok: true, scope, models: [model('a'), model('b')], defaultModel: { provider: 'fixture', id: 'a' },
+        thinkingLevel: 'low', thinkingOverride: 'high', modelOverride: false }),
+      request: async payload => {
+        writes.push(payload);
+        if (payload.action === 'read') return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(nativeState)
+          : payload.command.type === 'get_available_models' ? { models: [model('a'), model('b')] } : { levels } };
+        const success = payload.command.type !== 'set_model' || !failModel;
+        if (success && payload.command.type === 'set_model') nativeState.model = model(payload.command.modelId);
+        if (success && payload.command.type === 'set_thinking_level') nativeState.thinkingLevel = payload.command.level;
+        queueMicrotask(() => accept?.({ type: 'runtime_event', owner: payload.owner,
+          event: { type: 'response', id: payload.command.id, command: payload.command.type, success } }));
+        return { ok: true };
+      } });
+    try {
+      await scoped.prepareDraft(id);
+      await scoped.setModel(id, { providerId: 'fixture', modelId: 'b' });
+      store.seed({ backendInstance: 'backend', items: [{ ...draftItem(id), owner: owner(id), lifecycle: 'ready', revision: 2 }] });
+      ok('failed model write on the first owner is blocked before send', !await scoped.captureSendIntent(id).confirm(owner(id)));
+      const replacementOwner = { ...owner(id), runtimeId: 'rt-replacement', runtimeGeneration: 'two', sessionId: 'session-replacement' };
+      store.seed({ backendInstance: 'backend', items: [{ ...draftItem(id), owner: replacementOwner, lifecycle: 'ready', revision: 3 }] });
+      failModel = false;
+      const replacementIntent = scoped.captureSendIntent(id);
+      ok('owner replacement reconfirms the unconsumed draft model and thinking preference',
+        await replacementIntent.confirm(replacementOwner) && replacementIntent.current(replacementOwner)
+        && nativeState.model.id === 'b' && nativeState.thinkingLevel === 'high'
+        && writes.filter(payload => payload.action === 'command' && payload.command.type === 'set_model').length === 2);
+    } finally { scoped.dispose(); }
+  }
   const lateDraftGate = {}; draftGate = lateDraftGate; const lateDraft = draftController.prepareDraft('draft-B'); await until(() => lateDraftGate.resolve);
   draftStore.seed({ backendInstance: 'replacement', items: [draftItem('draft-B')] });
   lateDraftGate.resolve({ ok: true, scope: draftScope('draft-B'), models: [model('a')], defaultModel: { provider: 'fixture', id: 'a' } });
@@ -214,6 +295,80 @@ const assert = require('node:assert/strict');
     ok(scenario.name, await scoped.applyDraft(scopedId) && scoped.get(scopedId).model.id === (scenario.selected || scenario.nativeId)
       && scoped.get(scopedId).thinkingLevel === 'low' && commands.join(',') === (scenario.selected ? 'set_model' : ''));
     scoped.dispose();
+  }
+  {
+    const intentStore = createRuntimeStore(), id = 'send-intent', peer = 'send-peer';
+    const intentItem = target => ({ ...item(target), workspace: { projectId: 'project', workspaceId: 'ws-' + target, workspaceEpoch: 'epoch' } });
+    intentStore.seed({ backendInstance: 'backend', items: [intentItem(id), intentItem(peer)] });
+    const nativeState = { model: model('a'), thinkingLevel: 'low' }, calls = [], pending = [];
+    let accept, gate = null, commandReply = true, sequence = 0;
+    const emitResponse = (payload, success = true, captured = payload.owner) => {
+      const frame = { type: 'runtime_event', owner: captured, eventSequence: ++sequence,
+        event: { type: 'response', id: payload.command.id, command: payload.command.type, success } };
+      if (intentStore.apply(frame)) accept(frame);
+    };
+    const scoped = createRuntimeModels({ store: intentStore, timeoutMs: 35,
+      subscribe: listener => { accept = listener; return () => {}; }, request: async payload => {
+        calls.push(payload);
+        if (payload.action === 'read') {
+          if (payload.command.type === 'get_state' && gate) {
+            const held = gate; gate = null; return new Promise(resolve => { held.resolve = resolve; });
+          }
+          return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(nativeState)
+            : payload.command.type === 'get_available_models' ? { models: [model('a'), model('b'), model('c')] } : { levels } };
+        }
+        pending.push(payload);
+        if (commandReply !== null) queueMicrotask(() => {
+          if (commandReply === true && payload.command.type === 'set_model') nativeState.model = model(payload.command.modelId);
+          if (commandReply === true && payload.command.type === 'set_thinking_level') nativeState.thinkingLevel = payload.command.level;
+          emitResponse(payload, commandReply === true || commandReply === 'mismatch');
+        });
+        return { ok: true };
+      } });
+    try {
+      const initial = scoped.captureSendIntent(id);
+      ok('captured send requires an authoritative state and levels pair', !initial.current(owner(id)) && await initial.confirm(owner(id)) && initial.current(owner(id)));
+      const cachedCalls = calls.length;
+      ok('repeated confirmed ready sends perform zero additional reads', await scoped.captureSendIntent(id).confirm(owner(id)) && calls.length === cachedCalls);
+      scoped.invalidate(); const readGate = {}; gate = readGate;
+      const superseded = scoped.captureSendIntent(id), confirming = superseded.confirm(owner(id));
+      await until(() => readGate.resolve);
+      await scoped.setModel(id, { providerId: 'fixture', modelId: 'c' });
+      readGate.resolve({ ok: true, data: { model: model('a'), thinkingLevel: 'low' } });
+      ok('manual selection during old send readback prevents confirmation and retains C', await confirming === false && !superseded.current(owner(id)) && scoped.get(id).model.id === 'c');
+      commandReply = false;
+      ok('native model failure rejects manual requested B', await scoped.setModel(id, { providerId: 'fixture', modelId: 'b' }) === false);
+      const failedModelCalls = calls.length;
+      ok('failed model B cannot be silently replaced by a thinking selection on old C', await scoped.setThinking(id, 'high') === false
+        && calls.length === failedModelCalls);
+      const failed = scoped.captureSendIntent(id), failureCommands = pending.length;
+      ok('explicit send retries the latest failed B command instead of authorizing old C', await failed.confirm(owner(id)) === false
+        && pending.length === failureCommands + 1 && !failed.current(owner(id)) && scoped.get(id).model.id === 'c');
+      commandReply = 'mismatch';
+      const mismatch = scoped.captureSendIntent(id);
+      ok('native success with mismatched model readback never authorizes send', await mismatch.confirm(owner(id)) === false
+        && !mismatch.current(owner(id)) && scoped.get(id).model.id === 'c');
+      commandReply = null;
+      const uncertain = scoped.setModel(id, { providerId: 'fixture', modelId: 'b' });
+      const delayed = pending.at(-1);
+      ok('ACK without native response leaves model operation unconfirmed', await uncertain === false && scoped.get(id).writeUnconfirmed);
+      const blockedCalls = calls.length;
+      ok('unknown mutation barrier rejects send confirmation without replaying B', await scoped.captureSendIntent(id).confirm(owner(id)) === false && calls.length === blockedCalls);
+      ok('unknown mutation in A does not block another conversation', await scoped.captureSendIntent(peer).confirm(owner(peer)));
+      emitResponse(delayed, true, { ...owner(id), runtimeGeneration: 'old' });
+      ok('stale native response cannot unlock a pending send model', scoped.get(id).writeUnconfirmed);
+      nativeState.model = model('b'); emitResponse(delayed);
+      await until(() => !scoped.get(id).pending && scoped.get(id).readStatus === 'success');
+      const late = scoped.captureSendIntent(id), lateCalls = calls.length;
+      ok('late native response permits only a new explicit intent after state and levels readback', await late.confirm(owner(id)) && late.current(owner(id)) && calls.length === lateCalls);
+      const external = { owner: owner(id), command: { type: 'cycle_model', id: 'external-model-cycle' } };
+      nativeState.model = model('c'); emitResponse(external);
+      ok('external native model success revokes an older send confirmation', !late.current(owner(id)) && scoped.get(id).readStatus === 'stale');
+      const replaced = scoped.captureSendIntent(id);
+      intentStore.seed({ backendInstance: 'backend', items: [{ ...intentItem(id), owner: { ...owner(id), sessionId: 'replacement-session' }, nativeSessionId: 'replacement-session', revision: 4 }] });
+      const replacementCalls = calls.length;
+      ok('native session replacement rejects the captured full owner before any RPC', await replaced.confirm(owner(id)) === false && calls.length === replacementCalls);
+    } finally { scoped.dispose(); }
   }
   // Real RPC child fixtures prove native error data is not wrapped as a
   // successful model read, and the registry admits the native levels read.
