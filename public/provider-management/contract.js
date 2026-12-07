@@ -58,6 +58,7 @@ const errors = Object.freeze({
   redirect_rejected: [422, '供应商返回了重定向，已停止发现。'],
   too_large: [422, '供应商目录响应超过大小限制。'],
   not_json: [422, '供应商返回的模型目录格式不受支持。'],
+  invalid_inference_response: [422, '供应商未返回有效的推理结果。'],
   http_401: [422, '供应商拒绝了认证请求。'],
   http_403: [422, '供应商拒绝了目录访问权限。'],
   http_404: [422, '授权目标没有模型目录。'],
@@ -120,12 +121,20 @@ function uniqueList(value, check, max, field) {
   need(Array.isArray(value) && value.length <= max && value.every(check) && new Set(value).size === value.length, field);
 }
 export function validateConnection(value) {
-  fields(value, ['baseUrl','api'], [], 'connection');
+  fields(value, ['baseUrl','api'], ['modelsUrl'], 'connection');
   need(safeText(value.baseUrl, 2048) && !/[\\?#]/u.test(value.baseUrl) && PROVIDER_API_TYPES.includes(value.api), 'connection');
   let url;
   try { url = new URL(value.baseUrl); } catch { providerFailure('invalid_request', 'connection'); }
   need(/^https?:\/\//iu.test(value.baseUrl) && !url.username && !url.password, 'connection');
-  return { baseUrl: url.pathname === '/' ? url.origin : url.href, api: value.api };
+  const result = { baseUrl: url.pathname === '/' ? url.origin : url.href, api: value.api };
+  if (has(value, 'modelsUrl')) {
+    need(safeText(value.modelsUrl, 2048) && !/[\\?#]/u.test(value.modelsUrl), 'modelsUrl');
+    let models;
+    try { models = new URL(value.modelsUrl); } catch { providerFailure('invalid_request', 'modelsUrl'); }
+    need(/^https?:\/\//iu.test(value.modelsUrl) && !models.username && !models.password, 'modelsUrl');
+    result.modelsUrl = models.href;
+  }
+  return result;
 }
 export function validateModelValues(value) {
   fields(value, [], EDITABLE_MODEL_FIELDS, 'modelPatches');
@@ -160,10 +169,11 @@ export function isNativeOAuthMetadataDraft(value) {
 
 function draft(value) {
   fields(value, ['providerId','authMode','displayName','connection','modelPatches','selectedModelIds','modelOrder','enabled'],
-    ['serviceId','catalogId','piRegistrationReference','confirmBuiltinOverride'], 'draft');
+    ['serviceId','catalogId','piRegistrationReference','confirmBuiltinOverride','environmentReference'], 'draft');
   need(isProviderId(value.providerId) && safeText(value.displayName, 200) && bool(value.enabled), 'draft');
   for (const key of ['serviceId','catalogId']) if (has(value,key)) need(isOpaqueId(value[key]), 'draft');
   need(['environment','pi-credential','oauth','none'].includes(value.authMode), 'authMode');
+  if (has(value, 'environmentReference')) need(value.authMode === 'environment' && isEnvReference(value.environmentReference), 'environmentReference');
   if (has(value,'piRegistrationReference')) need(value.authMode === 'none' && isEnvReference(value.piRegistrationReference), 'piRegistrationReference');
   if (has(value,'confirmBuiltinOverride')) need(value.confirmBuiltinOverride === true, 'confirmBuiltinOverride');
   need(Array.isArray(value.modelPatches) && value.modelPatches.length <= 3000, 'modelPatches');
@@ -194,8 +204,9 @@ const requests = Object.freeze({
   commit: [['requestId','expectedRevision','action'], ['draftId','draftRevision','serviceId','credentialAction']],
   authorize: [['requestId','draftId','draftRevision','confirm','rememberTarget'], ['allowLocalEndpoint']],
   revoke: [['requestId','consentId'], []],
-  discover: [['requestId','draftId','draftRevision','consentId','dialogGeneration','requestSeq','force'], []],
-  test: [['requestId','draftId','draftRevision','consentId','dialogGeneration','requestSeq','force'], []],
+  discover: [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force'], ['consentId','confirm','allowLocalEndpoint']],
+  test: [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force'], ['consentId','confirm','allowLocalEndpoint']],
+  'model-test': [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force','modelId','confirm'], ['allowLocalEndpoint']],
   cancel: [['requestId'], []], sync: [['requestId','revision'], []],
 });
 export function validateProviderRequest(kind, value) {
@@ -229,7 +240,13 @@ export function validateProviderRequest(kind, value) {
   }
   if (kind === 'authorize') need(value.confirm === true && bool(value.rememberTarget) &&
     (!has(value, 'allowLocalEndpoint') || bool(value.allowLocalEndpoint)), 'confirm');
-  if (['discover','test'].includes(kind)) need(counter(value.dialogGeneration) && counter(value.requestSeq) && bool(value.force), 'operation');
+  if (['discover','test','model-test'].includes(kind)) {
+    need(counter(value.dialogGeneration) && counter(value.requestSeq) && bool(value.force), 'operation');
+    need(has(value, 'consentId') || value.confirm === true, 'confirm');
+    if (has(value, 'confirm')) need(value.confirm === true, 'confirm');
+    if (has(value, 'allowLocalEndpoint')) need(bool(value.allowLocalEndpoint), 'allowLocalEndpoint');
+    if (kind === 'model-test') need(isModelId(value.modelId) && !/(?:^|\/)\.{1,2}(?:\/|$)|[?#\\%]/u.test(value.modelId), 'modelId');
+  }
   return value;
 }
 

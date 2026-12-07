@@ -108,6 +108,24 @@ test('Pi 1.6 private public contract qualifies and round-trips literal input wit
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other });
 });
 
+test('reviewed Pi 1.8 credential contract supports staging, persistence and clear without exposing the key', async t => {
+  const { sdk, authPath } = await setup(t, { version: '1.8.0' });
+  assert.equal(await sdk.qualified(), true);
+  assert.equal(fs.existsSync(authPath), false, 'qualification remains offline and does not create storage');
+  const sentinel = 'sk-provider-overhaul-fixture-180';
+  const staged = await stage(sdk, sentinel);
+  assert.equal(staged.credentialState, 'staged');
+  assert.equal(fs.existsSync(authPath), false, 'staging must remain memory only');
+  const saved = await sdk.persistNative(binding, staged.stagedRevision);
+  assert.equal(saved.credentialSaved, true);
+  assert.equal(JSON.parse(fs.readFileSync(authPath)).fixture.key, sentinel);
+  assert.equal(JSON.stringify([staged, saved, await sdk.inspect('fixture')]).includes(sentinel), false);
+  const beforeClear = await sdk.inspect('fixture');
+  const clear = await sdk.stageClear(binding, { confirmed: true, expectedCredentialRevision: beforeClear.credentialRevision });
+  assert.equal((await sdk.clearNative(binding, clear.stagedRevision)).credentialState, 'cleared');
+  assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), {});
+});
+
 for (const version of ['1.4.9', '1.6.1', '1.6.0-beta.1', '2.0.0']) {
   test('unreviewed credential SDK version cannot start a private worker: ' + version, async t => {
     let workers = 0;

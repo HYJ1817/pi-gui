@@ -1,0 +1,162 @@
+/* Opt-in UI/layout proof. Production renderer/CSS; declared API doubles.
+ * Contains no key input, native-credential or genuine supplier proof. */
+'use strict';
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const http = require('node:http');
+const assert = require('node:assert/strict');
+const { spawn, execFileSync } = require('node:child_process');
+const ROOT = path.resolve(__dirname, '..');
+const before = process.argv.includes('--before');
+const pub = process.env.PROVIDER_OVERHAUL_PUBLIC || path.join(ROOT, 'public');
+const out = path.join(process.env.PROVIDER_OVERHAUL_EVIDENCE || path.join(ROOT, '.shots/provider-overhaul'), before ? 'before' : 'after');
+const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+if (!process.versions.electron) {
+  const env = { ...process.env };
+  const world = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-overhaul-ui-'));
+  fs.mkdirSync(out, { recursive: true });
+  if (process.platform === 'win32') {
+    // The desktop runner has a low-integrity token. Only task-created fixture
+    // and evidence directories receive this label; no user data is touched.
+    for (const dir of [world, out]) execFileSync('icacls.exe', [dir, '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true, stdio: 'ignore' });
+  }
+  env.PROVIDER_OVERHAUL_WORLD = world;
+  delete env.ELECTRON_RUN_AS_NODE;
+  const child = spawn(require('electron'), [__filename, ...process.argv.slice(2)], { env, stdio: 'inherit', windowsHide: true });
+  child.on('exit', code => { process.exitCode = code || 0; });
+  child.on('error', error => { console.error(error.code); process.exitCode = 1; });
+} else main().catch(error => { console.error(error); require('electron').app.exit(1); });
+
+async function main() {
+  const { app, BrowserWindow } = require('electron');
+  app.on('window-all-closed', () => {});
+  app.setPath('userData', process.env.PROVIDER_OVERHAUL_WORLD);
+  app.setPath('sessionData', process.env.PROVIDER_OVERHAUL_WORLD);
+  await app.whenReady();
+  fs.mkdirSync(out, { recursive: true });
+  const mark = state => fs.writeFileSync(path.join(out, 'driver-state.json'), JSON.stringify({ state }));
+  mark('ready');
+  const script = require('./esm-bundle.cjs').bundle(path.join(pub, 'provider-management/dialog.js')).code;
+  const fixture = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests/fixtures/provider-management-scenarios.json'), 'utf8')).live.snapshot;
+  fixture.readbackFresh = true;
+  fixture.auth.readbackFresh = true;
+  fixture.capabilities.discoveryModes = ['none'];
+  const models = Array.from({ length: 450 }, (_, i) => ({ modelId: `fixture-${String(i).padStart(3, '0')}`, configSource: 'configured', effectiveValues: { name: `Model ${i}`, contextWindow: 32768, maxTokens: 1024 }, editableOverrides: {} }));
+  const service = { serviceId: 'relay-fixture', providerId: 'relay-fixture', displayName: 'My Relay', connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' },
+    credentialState: { state: 'none', source: 'none' }, authMode: 'none', models, selectedModelIds: models.slice(0, 4).map(m => m.modelId), modelOrder: models.slice(0, 4).map(m => m.modelId), enabled: true };
+  fixture.services = [service];
+  const server = http.createServer((req, res) => {
+    if (req.url.startsWith('/api/')) { res.setHeader('content-type', 'application/json'); res.end('{}'); return; }
+    const pathname = new URL(req.url, 'http://fixture').pathname;
+    let file = path.resolve(pub, `.${pathname === '/' ? '/index.html' : pathname}`);
+    if (!file.startsWith(path.resolve(pub) + path.sep)) { res.writeHead(403).end(); return; }
+    if (pathname === '/fixture.js') { res.setHeader('content-type', 'text/javascript'); res.end(script); return; }
+    if (!fs.existsSync(file) || !fs.statSync(file).isFile()) { res.writeHead(404).end(); return; }
+    const ext = path.extname(file);
+    res.setHeader('content-type', ({ '.css': 'text/css', '.js': 'text/javascript', '.woff2': 'font/woff2', '.html': 'text/html' })[ext] || 'application/octet-stream');
+    if (pathname === '/') res.end(fs.readFileSync(file, 'utf8').replace('<script type="module" src="/app.js"></script>', '<script src="/fixture.js"></script>'));
+    else fs.createReadStream(file).pipe(res);
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  mark('server-listening');
+  const win = new BrowserWindow({ show: false, width: 1320, height: 820, useContentSize: true,
+    webPreferences: { sandbox: true, contextIsolation: true, nodeIntegration: false, offscreen: true, backgroundThrottling: false } });
+  win.webContents.on('will-navigate', event => event.preventDefault());
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const evaluate = code => win.webContents.executeJavaScript(code, true);
+  const captures = [];
+  let checks = 0;
+  try {
+    await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
+    mark('page-loaded');
+    await evaluate(`window.__fixture = ${JSON.stringify(fixture)}; window.__service = ${JSON.stringify(service)};
+      window.__calls = []; window.__draftRev = 0; window.__operations = {};
+      window.__api = {
+        fetchProviderManagement: async () => window.__fixture,
+        fetchProviderServiceCache: async () => ({ok:true, serviceId:'relay-fixture', cachedModels:[]}),
+        saveProviderDraft: async request => { window.__calls.push({kind:'draft', request}); return {ok:true, draftId:'fixture-draft', draftRevision:++window.__draftRev, connectionRevision:1, targetFingerprint:'target'}; },
+        discoverProviderModels: async request => { window.__calls.push({kind:'discover',request}); return {ok:true,models:[{modelId:'fixture-000',configSource:'remote'}],sourceKind:'remote'}; },
+        testProviderConnection: async request => { window.__calls.push({kind:'test',request}); return {ok:true,reachability:true,modelListAccess:true,elapsedMs:7,inferenceVerified:false}; },
+        testProviderModel: async request => { window.__calls.push({kind:'model-test',request}); return {ok:true,inferenceVerified:true,evidence:'inference',modelId:request.modelId,elapsedMs:9}; },
+        revokeProviderDiscovery: async () => ({ok:true}), cancelProviderOperation:async()=>({ok:true})
+      }; void 0;`);
+    const open = async () => {
+      await evaluate(`window.openProviderDialog({snapshot:window.__fixture,mode:'edit',service:window.__service,api:window.__api});`);
+      await tick(350);
+    };
+    const capture = async id => {
+      const file = `${id}.png`;
+      win.webContents.invalidate();
+      await tick(180);
+      fs.writeFileSync(path.join(out, file), (await win.webContents.capturePage()).toPNG());
+      const geometry = await evaluate(`(() => {
+        const card=document.querySelector('.pm-dialog-card'), save=document.querySelector('.pm-primary');
+        const rect=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}};
+        return {card:rect(card),save:rect(save),width:innerWidth,height:innerHeight,overflow:card.scrollWidth>card.clientWidth+1,
+          modelRows:document.querySelectorAll('[data-model-row]').length,focused:document.activeElement?.tagName};
+      })()`);
+      assert.equal(geometry.overflow, false, `${id}: horizontal overflow`); checks++;
+      assert.ok(geometry.save.bottom <= geometry.height && geometry.save.y >= 0, `${id}: reachable save`); checks++;
+      captures.push({ id, file, geometry });
+    };
+    for (const theme of ['dark', 'light']) {
+      await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)};`);
+      await open();
+      mark(`opened-${theme}`);
+      await capture(`wide-${theme}`);
+      if (!before) {
+        await evaluate(`document.querySelector('.ds-picker-trigger').click()`);
+        await tick(300);
+        assert.equal(await evaluate(`document.querySelectorAll('[role="listbox"]').length`), 1); checks++;
+        await capture(`picker-${theme}`);
+        assert.equal(await evaluate(`(() => { const r=document.querySelector('[role="listbox"]').getBoundingClientRect();return r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight })()`), true); checks++;
+        await evaluate(`document.querySelector('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
+        await tick(240);
+        assert.equal(await evaluate(`document.querySelectorAll('[role="listbox"]').length`), 0); checks++;
+        await evaluate(`document.querySelector('.ds-picker-trigger').click(); document.querySelector('.ds-picker-trigger').click();`);
+        await tick(240);
+        assert.equal(await evaluate(`document.querySelectorAll('[role="listbox"]').length`), 0); checks++;
+        await evaluate(`document.querySelector('.ds-picker-trigger').click(); document.querySelector('.pm-dialog-head').dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));`);
+        await tick(240);
+        assert.equal(await evaluate(`document.querySelectorAll('[role="listbox"]').length`), 0); checks++;
+        await evaluate(`document.querySelector('.ds-picker-trigger').dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));`);
+        assert.equal(await evaluate(`document.querySelectorAll('[role="listbox"]').length`), 1); checks++;
+        await evaluate(`document.querySelector('[role="listbox"]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));`);
+        await tick(240);
+        await evaluate(`document.querySelector('[data-refresh-models]').click()`);
+        await tick(500);
+        assert.equal(await evaluate(`window.__calls.filter(c=>c.kind==='discover').at(-1).request.confirm`), true); checks++;
+        await evaluate(`document.querySelector('[data-test-model]').click()`);
+        await tick(500);
+        assert.ok(await evaluate(`window.__calls.some(c=>c.kind==='model-test')`)); checks++;
+        await capture(`refreshed-${theme}`);
+      }
+      win.setContentSize(700, 600);
+      await tick(250);
+      await capture(`narrow-${theme}`);
+      await evaluate(`document.documentElement.style.setProperty('--font-scale','1.5')`);
+      await tick(150);
+      await capture(`narrow-large-${theme}`);
+      await evaluate(`document.documentElement.style.removeProperty('--font-scale'); window.closeModal();`);
+      win.setContentSize(1320, 820);
+    }
+    if (!before) {
+      await open();
+      win.webContents.setZoomFactor(1.25);
+      await tick(240);
+      await capture('zoom-light');
+      await evaluate(`document.documentElement.style.setProperty('--ds-glass-opacity','40%'); document.documentElement.dataset.surfaceOpacity='40';`);
+      await capture('glass-light');
+      const scroll = await evaluate(`(() => {const list=document.querySelector('[data-model-list="candidates"]');const body=document.querySelector('.pm-dialog-body');const before=body.scrollTop;list.scrollTop=200;return {list:list.scrollTop,bodyBefore:before,bodyAfter:body.scrollTop};})()`);
+      assert.ok(scroll.list > 0); checks++;
+      assert.equal(scroll.bodyBefore, scroll.bodyAfter); checks++;
+      await evaluate(`window.closeModal();`);
+      win.webContents.setZoomFactor(1);
+    }
+    fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({ head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
+      kind: 'production-renderer-with-api-doubles', before, sandboxSwitchDisabled: app.commandLine.hasSwitch('no-sandbox'), checks, captures }, null, 2));
+    console.log(JSON.stringify({ checks, captures: captures.length, evidence: out }));
+  } finally { win.destroy(); await new Promise(resolve => server.close(resolve)); app.quit(); }
+}

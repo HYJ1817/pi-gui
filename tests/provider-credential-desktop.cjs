@@ -602,8 +602,15 @@ async function electronMain() {
     check('sheet navigation to app origin is prevented',
       navigationEvent.defaultPrevented && sheet.webContents.getURL() === SHEET_URL);
     fs.writeFileSync(path.join(out, 'sheet-dark.png'), (await sheet.webContents.capturePage()).toPNG());
-    // 绕过页面 DOM：直接经桥提交（同一生产链路 submit → IPC → backend stage）。
-    await read(sheet, `window.piGuiCredentialSheet.submit({ input: 'sentinel-key-E2E-1', allowDiscovery: false, rememberTarget: false }).then(v => JSON.stringify(v)).catch(e => 'submit_failed:' + (e && e.message || e))`);
+    // 真实页面控件：粘贴测试格式 Key，显示/隐藏后应用到草稿。
+    check('trusted sheet starts with a password input and no separate discovery approval', await read(sheet,
+      `document.getElementById('sheet-key').type === 'password' && !document.getElementById('allow-discovery') && !document.getElementById('remember-target')`));
+    await read(sheet, `(document.getElementById('sheet-key').value = 'sk-fixture-E2E-1', document.getElementById('sheet-reveal').click(), true)`);
+    check('trusted sheet reveals only the newly pasted test key on request', await read(sheet,
+      `document.getElementById('sheet-key').type === 'text' && document.getElementById('sheet-reveal').getAttribute('aria-pressed') === 'true'`));
+    await read(sheet, `(document.getElementById('sheet-reveal').click(), true)`);
+    check('trusted sheet can hide the newly pasted test key again', await read(sheet, `document.getElementById('sheet-key').type === 'password'`));
+    await read(sheet, `(document.getElementById('sheet-apply').click(), true)`);
     const stagedState = await waitFor(() => {
       try { return states.find(s => s.state === 'staged') && !sheetWindow() ? { staged: true } : null; }
       catch { return null; }
@@ -614,9 +621,9 @@ async function electronMain() {
      * 原生写入不会继承宽松 ACL。暂存阶段仍不得把 secret 写进这个文件。 */
     const stagedNative = fs.existsSync(authFile) ? fs.readFileSync(authFile, 'utf8') : null;
     check('staging never writes the staged secret into the native credential file',
-      stagedNative === null || (stagedNative.trim() === '{}' && !stagedNative.includes('sentinel-key-E2E-1')), stagedNative);
+      stagedNative === null || (stagedNative.trim() === '{}' && !stagedNative.includes('sk-fixture-E2E-1')), stagedNative);
     const mainWindowText = await read(win, `document.documentElement.innerHTML`);
-    check('main window never contains the staged secret', !mainWindowText.includes('sentinel-key-E2E-1'));
+    check('main window never contains the staged secret', !mainWindowText.includes('sk-fixture-E2E-1'));
     await win.focus();
     /* 受限测试宿主（隐藏窗口/非交互会话）不保证原生焦点事件可观察；这里
      * 验证 sheet 已销毁且主窗口可用，原生 focus 行为在视觉验收里另行核对。 */
@@ -638,12 +645,12 @@ async function electronMain() {
     } else {
       check('P3-A stores the staged key through the native SDK and confirms it',
         saved.saved === true && saved.credentialSaved === true && saved.credentialState === 'saved' &&
-        saved.sync?.state === 'pending' && native()['fixture-provider']?.key === 'sentinel-key-E2E-1', saved);
+        saved.sync?.state === 'pending' && native()['fixture-provider']?.key === 'sk-fixture-E2E-1', saved);
       const repeated = await nativeCommit(draft, 'desktop-native-set', 'apply-staged');
       const persisted = ['models.json','models.json.pi-gui-operations.json'].map(name => path.join(agentDir, name));
       check('P3-A replays the safe receipt without leaking the staged key', JSON.stringify(saved) === JSON.stringify(repeated) &&
-        !JSON.stringify(repeated).includes('sentinel-key-E2E-1') && persisted.every(file => fs.existsSync(file) &&
-          !fs.readFileSync(file, 'utf8').includes('sentinel-key-E2E-1')));
+        !JSON.stringify(repeated).includes('sk-fixture-E2E-1') && persisted.every(file => fs.existsSync(file) &&
+          !fs.readFileSync(file, 'utf8').includes('sk-fixture-E2E-1')));
 
       const removeDraft = await createDraft('fixture-provider', undefined, undefined, 'fixture-provider');
       const openRemove = await read(win, `window.piGuiDesktop.providerCredentials.open({ draftId: ${JSON.stringify(removeDraft.draftId)}, draftRevision: ${removeDraft.draftRevision}, action: 'clear' })`);

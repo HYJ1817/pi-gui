@@ -10,6 +10,15 @@ const safeModelFields = new Set(['id','name','api','reasoning','input','contextW
 const safeOverrideFields = new Set(EDITABLE_MODEL_FIELDS);
 const unsupportedModelFlags = new Set(['toolCalling','streaming','textInput','imageInput','reasoning']);
 
+// Pi requires a configured API-key method even for an unauthenticated local
+// server. This fixed compatibility value has no authority or secret material.
+export const LOCAL_NO_AUTH_KEY = 'pi-gui-local-no-auth';
+const literalLoopback = baseUrl => {
+  try { return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(baseUrl).hostname); } catch { return false; }
+};
+export const localNoAuthConfig = (config, meta) => meta?.localNoAuth === true &&
+  config?.apiKey === LOCAL_NO_AUTH_KEY && literalLoopback(config?.baseUrl);
+
 export function targetChanged(previous, next) {
   if (!previous) return false;
   try {
@@ -37,7 +46,9 @@ export function guardExistingTarget(providerId, previous, next, credential) {
 }
 
 export function guardNativeCredentialTarget({ config, metadata }, draft, credential, action) {
-  const previous = own(config.providers, draft.providerId);
+  const existing = own(config.providers, draft.providerId);
+  const previous = localNoAuthConfig(existing, own(metadata.services, draft.providerId)) ? { ...existing } : existing;
+  if (previous !== existing) delete previous.apiKey;
   if (credential?.builtIn !== false || own(metadata.services, draft.providerId)?.kind === 'builtin') providerFailure('unsupported');
   if (action === 'clear-native') return;
   if (!draft.connection.baseUrl.startsWith('https://') || (previous && (
@@ -219,6 +230,8 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
     const service = { ...previousMeta, providerId: id, displayName: draft.displayName,
       ...(draft.catalogId ? { catalogId: draft.catalogId } : {}), enabled: draft.enabled,
       selectedModelIds: draft.selectedModelIds, modelOrder: draft.modelOrder, kind: builtin ? 'builtin' : 'custom' };
+    if (draft.connection.modelsUrl) service.modelsUrl = draft.connection.modelsUrl;
+    else delete service.modelsUrl;
     if (builtin) {
       if (cloning || draft.piRegistrationReference) providerFailure('unsupported');
       /* P6：内置供应商的环境变量引用与旧入口一致地允许写入——目录卡片预填的
@@ -259,7 +272,13 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
       applyBuiltin(config, service, draft);
     } else {
       if (!previous) checkNewId(id, credential);
-      else guardExistingTarget(id, previous, draft.connection, credential);
+      else {
+        // The non-secret local compatibility value must never be forwarded
+        // when this service is moved to another target.
+        const guarded = localNoAuthConfig(previous, previousMeta) ? { ...previous } : previous;
+        if (guarded !== previous) delete guarded.apiKey;
+        guardExistingTarget(id, guarded, draft.connection, credential);
+      }
       if (draft.authMode === 'oauth') providerFailure('unsupported');
       const source = cloning ? own(config.providers, request.serviceId) : previous;
       if (cloning && !source && !own(metadata.services, request.serviceId)) providerFailure('not_found');
@@ -275,13 +294,19 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
         else models.set(patch.modelId, editModel(models.get(patch.modelId) ?? { id: patch.modelId }, patch));
       }
       if (models.size > 3000 || draft.selectedModelIds.some(modelId => !models.has(modelId))) providerFailure('invalid_request', 'selectedModelIds');
-      const next = { ...previous, ...draft.connection, models: [...models.values()] };
+      const next = { ...previous, baseUrl: draft.connection.baseUrl, api: draft.connection.api, models: [...models.values()] };
       if (previous && !targetChanged(previous, draft.connection)) preserveTarget(next, previous);
       if (action === 'env') next.apiKey = request.credentialAction.reference;
       if (action === 'none') delete next.apiKey;
+      if (localNoAuthConfig(previous, previousMeta) && action === 'keep') delete next.apiKey;
+      if (draft.authMode === 'none' && literalLoopback(draft.connection.baseUrl) && credential?.present === false && !next.apiKey) {
+        next.apiKey = LOCAL_NO_AUTH_KEY;
+        service.localNoAuth = true;
+      } else delete service.localNoAuth;
       if (draft.piRegistrationReference) {
         if (action !== 'keep' || !['127.0.0.1','localhost','[::1]'].includes(new URL(draft.connection.baseUrl).hostname)) providerFailure('invalid_request', 'piRegistrationReference');
         next.apiKey = draft.piRegistrationReference;
+        delete service.localNoAuth;
       }
       config.providers[id] = next;
     }

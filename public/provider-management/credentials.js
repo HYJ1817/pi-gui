@@ -10,6 +10,8 @@
  *   - 管理弹窗关闭或换目标时调用 closeDraft，撤销该草稿的暂存与授权。 */
 
 export const CREDENTIAL_REASON = Object.freeze({
+  sdk_unqualified: '当前 Pi 版本不支持安全密钥存储，请在环境设置中更新 Pi 后重试。',
+  storage_unqualified: '凭据目录的 Windows 权限允许其他账户修改文件。请收紧目录权限，或在系统设置中迁移到仅当前账户可写的目录后重试。',
   web: '网页版没有 Electron 安全凭据窗口；API Key 只能在桌面版的受限输入窗中录入。',
   unqualified: '当前桌面环境未通过安全资格检查，安全凭据窗口已禁用。',
   debug_port: '检测到远程调试端口（--remote-debugging-port），安全凭据窗口已禁用。',
@@ -131,6 +133,7 @@ export function createCredentialController({
         return notify({ available: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
       }
       return notify({ available: true, nativePersistence: status.nativeCredentialPersistence === true,
+        reason: status.nativeCredentialPersistence === true ? '' : CREDENTIAL_REASON[status.reason] || CREDENTIAL_REASON.unsupported,
         ...(status.hasFlow && status.action ? { phase: 'open', action: status.action, expiresAt: status.expiresAt ?? null } : {}) });
     } catch {
       return notify({ available: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
@@ -207,11 +210,12 @@ export function createCredentialController({
 
   function cancel() {
     if (disposed) return state;
+    const wasActive = opening || Boolean(waiter) || state.phase === 'open' || state.phase === 'opening';
     // 同时使 bridge.open() 尚未返回的请求过期；否则它返回后会重新挂起等待。
     openAttempt += 1;
     try { bridge?.cancel?.(); } catch { /* 主进程会自行清理 */ }
     settle('cancelled');
-    return notify({ phase: 'cancelled', reason: CREDENTIAL_REASON.cancelled });
+    return wasActive ? notify({ phase: 'cancelled', reason: CREDENTIAL_REASON.cancelled }) : state;
   }
 
   return {

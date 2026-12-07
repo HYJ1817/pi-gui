@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { PROVIDER_CATALOG, isLiteralKeyInput, isModelId, isOpaqueId, providerContractError, providerFailure } from '../public/provider-management/contract.js';
 import { createDiscoveryConsentStore } from './provider-discovery-consent.js';
 import { classifyAddress, createDiscoveryTransport, parseTarget } from './provider-network.js';
+import localEndpoints from '../lib/local-endpoint-policy.cjs';
 
 const operationTtl = 15 * 60_000;
 const cacheTtl = 60_000;
@@ -18,7 +19,8 @@ const liveStates = new Set(['pending', 'running']);
 const statusCodes = new Set([401, 403, 404, 429]);
 
 function targetMatches(grant, draft) {
-  const target = parseTarget(draft?.connection.baseUrl);
+  const connection = draft?.connection;
+  const target = parseTarget(grant.purpose === 'model-test' ? connection?.baseUrl : connection?.modelsUrl ?? connection?.baseUrl);
   return target && grant.providerId === draft.providerId && grant.connectionRevision === draft.connectionRevision &&
     grant.api === draft.connection.api && grant.target.protocol === target.protocol && grant.target.host === target.host &&
     grant.target.port === target.port && grant.target.basePath === target.basePath;
@@ -33,7 +35,7 @@ function modelsFrom(models, providerId) {
 export function createProviderManagementDiscovery({ draftLookup, draftFrozen = () => false, now = Date.now,
   monotonicNow = () => performance.now(), consentStore = createDiscoveryConsentStore({ strict: true, now }),
   env = process.env, io, executeNative, nativeCurrent, verifyNative, launchIdentity = () => 'default',
-  storedEvidence = null }) {
+  storedEvidence = null, authorizeNative = null }) {
   const discover = createDiscoveryTransport({ consentStore: {
     get(id) {
       const grant = consentStore.get(id);
@@ -58,7 +60,11 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
   function environment(draft) {
     const preset = PROVIDER_CATALOG.find(item => item.id === draft.providerId && item.connection?.baseUrl === draft.connection.baseUrl &&
       item.connection.api === draft.connection.api);
-    const reference = preset?.suggestedEnvReference?.slice(1);
+    // Saving a renderer-authored reference also cannot elevate it into
+    // process.env read permission. Only reviewed preset variable/target pairs
+    // can select an environment secret for these management requests.
+    const rawReference = preset?.suggestedEnvReference;
+    const reference = rawReference?.replace(/^\$\{?|\}$/gu, '');
     const key = reference && Object.hasOwn(env, reference) ? env[reference] : null;
     if (!isLiteralKeyInput(key)) return null;
     return { key, revision: createHmac('sha256', envKey).update(JSON.stringify([reference, key])).digest('hex') };
@@ -67,7 +73,7 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
   function current(grant, draft) {
     if (consentStore.get(grant.consentId) !== grant || !targetMatches(grant, draft) || draftFrozen(grant.draftId)) return false;
     if (grant.credentialSource === 'environment') return draft.authMode === 'environment' && environment(draft)?.revision === grant.credentialRevision;
-    if (grant.credentialSource === 'none') return draft.authMode === 'none' ||
+    if (grant.credentialSource === 'none') return grant.crossOrigin === true || draft.authMode === 'none' ||
       (draft.authMode === 'pi-credential' && nativeCurrent?.(grant, draft) === true);
     return draft.authMode === 'pi-credential' && nativeCurrent?.(grant, draft) === true;
   }
@@ -121,7 +127,7 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
 
   function cacheTarget(grant, models) {
     const key = targetKeyFor(grant);
-    if (!key || !Array.isArray(models) || !models.length) return;
+    if (!key || !Array.isArray(models)) return;
     const bytes = Buffer.byteLength(JSON.stringify(models));
     if (bytes > maxCacheBytes) return;
     const time = now();
@@ -134,6 +140,7 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
    * 未知/不可读/OAuth/暂存来源一律不匹配（宁可不显示缓存）。 */
   async function credentialContext(draft) {
     if (!draft) return null;
+    if (draft.connection.modelsUrl && new URL(draft.connection.modelsUrl).origin !== new URL(draft.connection.baseUrl).origin) return { source: 'none', revision: null };
     if (draft.authMode === 'environment') {
       const secret = environment(draft);
       return secret ? { source: 'environment', revision: secret.revision } : null;
@@ -152,7 +159,7 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
 
   async function cachedForDraft(draft) {
     try {
-      const target = parseTarget(draft?.connection?.baseUrl);
+      const target = parseTarget(draft?.connection?.modelsUrl ?? draft?.connection?.baseUrl);
       const context = await credentialContext(draft);
       if (!target || !context) return null;
       const key = targetKeyFor({ providerId: draft.providerId, target, api: draft.connection.api,
@@ -188,14 +195,21 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
     return draft;
   }
 
-  function authorize(request) {
+  async function authorize(request, purpose = 'discover') {
     const draft = checkedDraft(request);
-    const target = parseTarget(draft.connection.baseUrl);
+    const targetUrl = purpose === 'model-test' ? draft.connection.baseUrl : draft.connection.modelsUrl ?? draft.connection.baseUrl;
+    const target = parseTarget(targetUrl);
     if (!target) providerFailure('invalid_target');
-    const targetSummary = { providerId: draft.providerId, baseUrl: draft.connection.baseUrl, api: draft.connection.api };
-    if (draft.authMode === 'pi-credential') return { ok: true, requiresDesktopConfirmation: true, targetSummary };
+    const targetSummary = { providerId: draft.providerId, baseUrl: targetUrl, api: draft.connection.api };
+    if (draft.authMode === 'pi-credential') {
+      if (request.confirm !== true || typeof authorizeNative !== 'function') return { ok: true, requiresDesktopConfirmation: true, targetSummary };
+      const result = await authorizeNative(draft, { purpose, modelId: request.modelId });
+      if (result?.ok !== true || !result.consent?.consentId) providerFailure(result?.code ?? 'unsupported');
+      return { ok: true, ...result.consent, requiresDesktopConfirmation: false, targetSummary };
+    }
     if (!['none', 'environment'].includes(draft.authMode)) providerFailure('unsupported');
-    const credentialSource = draft.authMode;
+    const crossOrigin = new URL(targetUrl).origin !== new URL(draft.connection.baseUrl).origin;
+    const credentialSource = crossOrigin ? 'none' : draft.authMode;
     const secret = credentialSource === 'environment' ? environment(draft) : null;
     if (credentialSource === 'environment' && !secret) {
       /* FIX-02：区分「目标不是审核过的预设端点」与「变量缺失/取值不可用」，
@@ -207,7 +221,9 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
     }
     const loopback = target.isLoopbackName || classifyAddress(target.host) === 'loopback';
     const result = consentStore.issue({ ...draft, api: draft.connection.api, credentialSource, credentialRevision: secret?.revision,
-      rememberTarget: request.rememberTarget, loopback, localEndpoint: request.allowLocalEndpoint === true });
+      rememberTarget: request.rememberTarget, loopback,
+      localEndpoint: request.allowLocalEndpoint === true && !loopback && localEndpoints.eligible(localEndpoints.endpoint(targetUrl)),
+      purpose, modelId: request.modelId });
     if (!result.ok) providerFailure(result.code);
     return { ok: true, consentId: result.consentId, expiresAt: result.expiresAt, targetSummary, requiresDesktopConfirmation: false };
   }
@@ -229,9 +245,9 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
     cacheBytes += bytes;
   }
 
-  function projectModels(operation, models, sourceKind, stale = false) {
+  function projectModels(operation, models, sourceKind, stale = false, change = null) {
     return { models: sourceKind === 'cache' ? models.map(model => ({ ...model, configSource: 'cache' })) : models,
-      sourceKind, stale, count: models.length, ...operation.binding };
+      sourceKind, stale, count: models.length, change, ...operation.binding };
   }
 
   function closeOperation(operation, state, fields = {}) {
@@ -256,23 +272,31 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
     if (controller.signal.aborted || !await confirmed(grant, draft) || controller.signal.aborted ||
         operation.launch !== launchIdentity() || !current(grant, draftLookup(grant.draftId))) return;
     operation.state = 'running';
-    const cached = cache.get(grant.consentId);
+    const cached = cache.get(grant.consentId) ?? targetCache.get(targetKeyFor(grant));
     if (kind === 'discover' && !operation.force && cached && cached.expires > now()) {
       closeOperation(operation, 'success', { result: projectModels(operation, cached.models, 'cache') });
       return;
     }
     const secret = grant.credentialSource === 'environment' ? environment(draft) : null;
+    const started = monotonicNow();
     const params = { consentId: grant.consentId, url: grant.candidatePaths[0], credentialRevision: grant.credentialRevision,
-      signal: controller.signal, deadline };
+      signal: controller.signal, deadline, kind, modelId: operation.modelId };
     const result = grant.credentialSource === 'stored' || grant.credentialSource === 'staged' ?
       await executeNative?.(grant, draft, params) : await discover({ ...params, key: secret?.key });
     if (controller.signal.aborted || !liveStates.has(operation.state) || !await confirmed(grant, draftLookup(grant.draftId)) || controller.signal.aborted ||
         operation.launch !== launchIdentity() || !current(grant, draftLookup(grant.draftId))) return;
     const code = statusCodes.has(result?.status) ? `http_${result.status}` : result?.code === 'http_status' ? 'network_failed' : result?.code ?? 'unsupported';
-    if (kind === 'test') {
+    const elapsedMs = Math.max(0, Math.round(monotonicNow() - started));
+    if (kind === 'test' || kind === 'model-test') {
       const httpEvidence = Number.isInteger(result?.status) && result.status >= 100 && result.status < 600;
-      const facts = { reachability: httpEvidence ? true : null, modelListAccess: result?.ok === true ? true : httpEvidence ? false : null,
-        credentialAccepted: null, inferenceVerified: false, evidence: result?.ok === true ? 'model-list' : httpEvidence ? 'http-status' : 'none',
+      const facts = { reachability: httpEvidence ? true : null,
+        modelListAccess: kind === 'model-test' ? null : result?.ok === true ? true : httpEvidence ? false : null,
+        // A public /models can ignore a bad key: HTTP 200 alone cannot prove
+        // authentication. Only a real inference or explicit auth rejection is evidence.
+        credentialAccepted: grant.credentialAttached ? kind === 'model-test' && result?.ok === true ? true : [401,403].includes(result?.status) ? false : null : null,
+        inferenceVerified: kind === 'model-test' && result?.inferenceVerified === true,
+        evidence: result?.ok === true ? kind === 'model-test' ? 'inference' : 'model-list' : httpEvidence ? 'http-status' : 'none',
+        elapsedMs, ...(kind === 'model-test' ? { modelId: operation.modelId } : {}),
         checkedAt: now(), ...(Number.isFinite(result?.retryAt) ? { retryAt: result.retryAt } : {}), ...operation.binding };
       closeOperation(operation, result?.ok === true ? 'success' : 'failed', { result: facts,
         ...(result?.ok === true ? {} : { error: providerContractError(code) }) });
@@ -284,46 +308,61 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
       return;
     }
     const models = modelsFrom(result.models, grant.providerId);
+    const previous = targetCache.get(targetKeyFor(grant));
+    const before = new Set(previous?.models.map(model => model.modelId));
+    const after = new Set(models.map(model => model.modelId));
+    const change = previous ? { added: [...after].filter(id => !before.has(id)), removed: [...before].filter(id => !after.has(id)) } : null;
     cacheResult(grant, models);
     cacheTarget(grant, models);
-    closeOperation(operation, 'success', { result: projectModels(operation, models, 'remote') });
+    closeOperation(operation, 'success', { result: { ...projectModels(operation, models, 'remote', false, change), elapsedMs } });
   }
 
-  function start(kind, request) {
+  async function start(kind, request) {
     const draft = checkedDraft(request);
-    const grant = consentStore.get(request.consentId);
-    if (!grant || grant.draftId !== draft.draftId || !current(grant, draft)) providerFailure('invalid_target');
-    if (superseded(grant, request)) providerFailure('config_conflict');
-    if (active.size >= maxActive || active.has(grant.providerId)) providerFailure('config_busy');
-    const { dialogGeneration, requestSeq, force } = request;
-    const launch = launchIdentity();
-    if (!generations.has(grant)) generations.set(grant, ++sequence);
-    const controller = new AbortController();
-    const duration = Math.max(0, Math.min(30_000, grant.expires - now()));
-    const operationId = randomUUID();
-    const operation = { kind, launch, force, grant, controller, state: 'pending', revision: draft.revision,
-      deadline: monotonicNow() + duration,
-      binding: { dialogGeneration, requestSeq, connectionRevision: draft.connectionRevision, targetFingerprint: draft.targetFingerprint,
-        credentialGeneration: generations.get(grant) } };
-    operations.set(operationId, operation);
-    active.set(grant.providerId, operation);
-    latest.set(grant, operation.binding);
-    const consentSignal = consentStore.signalFor(grant.consentId);
-    const revoke = () => { removeCache(grant.consentId); stop(operation); };
-    consentSignal?.addEventListener('abort', revoke, { once: true });
-    const timeout = setTimeout(() => stop(operation, true), duration);
-    timeout.unref?.();
-    operation.done = Promise.resolve().then(() => run(operation)).catch(() => {
-      if (!controller.signal.aborted) closeOperation(operation, 'failed', { error: providerContractError('unavailable') });
-    }).finally(() => {
-      clearTimeout(timeout);
-      clearTimeout(operation.stopTimer);
-      consentSignal?.removeEventListener('abort', revoke);
-      closeOperation(operation, 'cancelled');
-      if (active.get(grant.providerId) === operation) active.delete(grant.providerId);
-      prune();
-    });
-    return { ok: true, operationId };
+    if (active.size >= maxActive || active.has(draft.providerId)) providerFailure('config_busy');
+    // A click is the authorization for this request. The backend still issues
+    // and checks the same target/credential-bound permit before any I/O.
+    const accepted = request.consentId ? null : request.confirm === true ? await authorize(request, kind) : null;
+    try {
+      const grant = consentStore.get(request.consentId ?? accepted?.consentId);
+      if (draftLookup(request.draftId) !== draft && draftLookup(request.draftId)?.draftRevision !== draft.draftRevision) providerFailure('draft_conflict');
+      if (!grant || grant.draftId !== draft.draftId || !current(grant, draft)) providerFailure('invalid_target');
+      if ((kind === 'model-test') !== (grant.purpose === 'model-test') || kind === 'model-test' && grant.modelId !== request.modelId) providerFailure('invalid_target');
+      if (superseded(grant, request)) providerFailure('config_conflict');
+      if (active.size >= maxActive || active.has(grant.providerId)) providerFailure('config_busy');
+      const { dialogGeneration, requestSeq, force } = request;
+      const launch = launchIdentity();
+      if (!generations.has(grant)) generations.set(grant, ++sequence);
+      const controller = new AbortController();
+      const duration = Math.max(0, Math.min(30_000, grant.expires - now()));
+      const operationId = randomUUID();
+      const operation = { kind, modelId: request.modelId, launch, force, grant, controller, state: 'pending', revision: draft.revision,
+        deadline: monotonicNow() + duration,
+        binding: { dialogGeneration, requestSeq, connectionRevision: draft.connectionRevision, targetFingerprint: draft.targetFingerprint,
+          credentialGeneration: generations.get(grant) } };
+      operations.set(operationId, operation);
+      active.set(grant.providerId, operation);
+      latest.set(grant, operation.binding);
+      const consentSignal = consentStore.signalFor(grant.consentId);
+      const revoke = () => { removeCache(grant.consentId); stop(operation); };
+      consentSignal?.addEventListener('abort', revoke, { once: true });
+      const timeout = setTimeout(() => stop(operation, true), duration);
+      timeout.unref?.();
+      operation.done = Promise.resolve().then(() => run(operation)).catch(() => {
+        if (!controller.signal.aborted) closeOperation(operation, 'failed', { error: providerContractError('unavailable') });
+      }).finally(() => {
+        clearTimeout(timeout);
+        clearTimeout(operation.stopTimer);
+        consentSignal?.removeEventListener('abort', revoke);
+        closeOperation(operation, 'cancelled');
+        if (active.get(grant.providerId) === operation) active.delete(grant.providerId);
+        prune();
+      });
+      return { ok: true, operationId, consentId: grant.consentId };
+    } catch (error) {
+      if (accepted?.consentId) consentStore.revokeAndForget(accepted.consentId);
+      throw error;
+    }
   }
 
   async function get(id) {

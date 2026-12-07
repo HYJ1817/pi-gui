@@ -74,6 +74,7 @@ async function fixture(t) {
   }, payload);
   return {
     open: () => invoke('open', request),
+    status: () => invoke('status'),
     cancel: () => invoke('cancel'),
     get backend() { return current; },
     get peak() { return peak - 1; },
@@ -185,4 +186,89 @@ test('FIX-09: destroying the parent during prepare drops the backend nonce', asy
   assert.equal((await pending).ok, false);
   assert.equal(f.backend.bridge.activeFlows, 0);
   assert.equal(f.peak, 0);
+});
+
+test('a failed qualification can recover on the same backend without restarting the desktop', async t => {
+  const f = await fixture(t);
+  f.backend.sdk.qualified = async () => false;
+  const first = f.status();
+  await replyTo(f.backend, 'capability');
+  assert.equal((await first).nativeCredentialPersistence, false);
+  f.backend.sdk.qualified = async () => true;
+  const retried = f.open();
+  await nextTurn();
+  const refresh = f.backend.calls.filter(item => item.frame.action === 'capability');
+  assert.equal(refresh.length, 2, 'a negative handshake must be requalified on the next user action');
+  await refresh[1].reply();
+  await replyTo(f.backend, 'prepare');
+  assert.equal((await retried).ok, true);
+});
+
+test('credential status distinguishes storage safety from SDK qualification without exposing internal paths', async t => {
+  const f = await fixture(t);
+  f.backend.sdk.qualified = async () => false;
+  const pending = f.status();
+  await replyTo(f.backend, 'capability');
+  const status = await pending;
+  assert.equal(status.reason, 'sdk_unqualified');
+  assert.equal(JSON.stringify(status).includes(process.env.USERPROFILE), false);
+});
+
+test('the trusted sheet can reveal only the newly typed key and clears it after applying', async () => {
+  const { JSDOM } = require('jsdom');
+  const { credentialSheetPage } = require('../electron/provider-credential-page.cjs');
+  let submitted;
+  const dom = new JSDOM(credentialSheetPage.html, { runScripts: 'dangerously', beforeParse(window) {
+    window.piGuiCredentialSheet = {
+      initial: { theme: 'dark', oauthConflict: false }, getTarget: () => 'https://fixture.invalid/v1',
+      getPurpose: () => 'set', onState: () => {}, cancel: () => {},
+      submit: async payload => { submitted = payload; return { ok: true }; },
+    };
+  } });
+  try {
+    const { document } = dom.window;
+    const key = document.getElementById('sheet-key');
+    assert.equal(key.type, 'password');
+    key.value = 'sk-fixture-trusted-sheet';
+    const toggle = document.getElementById('sheet-reveal');
+    assert.ok(toggle, 'visible newly typed input is an explicit user action');
+    toggle.click();
+    assert.equal(key.type, 'text');
+    assert.equal(toggle.getAttribute('aria-pressed'), 'true');
+    toggle.click();
+    assert.equal(key.type, 'password');
+    assert.equal(document.getElementById('allow-discovery'), null, 'model fetch owns its per-request authorization');
+    assert.equal(document.getElementById('remember-target'), null);
+    document.getElementById('sheet-apply').click();
+    await nextTurn();
+    assert.deepEqual(JSON.parse(JSON.stringify(submitted)), { input: 'sk-fixture-trusted-sheet' });
+    assert.equal(key.value, '');
+  } finally { dom.window.close(); }
+});
+
+test('a single explicit model request authorizes only its current draft and stored target', async () => {
+  const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
+  const { createDiscoveryConsentStore } = await import('../server/provider-discovery-consent.js');
+  let current = { draftId: 'draft-explicit-fetch', draftRevision: 1, connectionRevision: 1, providerId: 'fixture',
+    authMode: 'pi-credential', connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' }, expires: Infinity };
+  let match = true;
+  const consentStore = createDiscoveryConsentStore({ strict: true, identityKey: () => 'fixture-install' });
+  const bridge = createProviderCredentialBridge({ enabled: true, consentStore, nativePersistence: () => true,
+    draftLookup: () => current, storedDiscoveryTarget: () => match,
+    sdk: { qualified: async () => true, inspectDiscovery: async () => ({present:true,literal:true,credentialRevision:'revision-a',workerEpoch:'epoch-a'}), disposeDraft: async () => {} } });
+  try {
+    assert.equal((await bridge.authorizeDiscovery(current)).ok, false, 'ordinary web cannot activate the private credential authority');
+    await bridge.handle({type:'provider-credential',action:'capability',requestId:'handshake-a',backendEpoch:'handshake'});
+    const result = await bridge.authorizeDiscovery(current, { purpose: 'discover' });
+    assert.equal(result.ok, true);
+    const grant = consentStore.get(result.consent.consentId);
+    assert.equal(grant.credentialSource, 'stored');
+    assert.equal(grant.credentialRevision, 'revision-a');
+    match = false;
+    assert.equal((await bridge.authorizeDiscovery(current)).code, 'policy_rejected', 'an endpoint change cannot reuse saved credentials');
+    match = true;
+    const old = current;
+    current = { ...current, draftRevision: 2 };
+    assert.equal((await bridge.authorizeDiscovery(old)).code, 'draft_conflict');
+  } finally { bridge.dispose(); }
 });

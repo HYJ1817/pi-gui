@@ -48,21 +48,19 @@ __SHEET_CSS__
     且旧 OAuth 登录无法从 GUI 恢复，需要重新登录。
   </div>
   <div class="clear-warn hidden" id="clear-warn" role="alert">
-    将清除该服务在本机（Pi）已保存的 API 密钥。这是受限窗内的显式确认动作，
-    配置里的环境变量引用与模型列表不受影响。
+    保存服务后清除已保存的 API Key。模型配置将继续保留。
   </div>
   <div class="authorize-warn hidden" id="authorize-warn" role="alert">
     授权后自动读取模型列表即被允许：仅限对该目标发起<strong>只读</strong>的
     模型目录请求（GET），不调用推理、不产生对话计费。
   </div>
   <label class="key-label" for="sheet-key">API 密钥</label>
-  <input id="sheet-key" type="password" autocomplete="off" spellcheck="false"
-         aria-describedby="key-hint" placeholder="粘贴密钥；应用后立即关闭">
-  <p class="hint" id="key-hint">密钥只在本次输入期间存在于本窗口，应用后进入待保存状态；旧密钥不会回显。</p>
-  <label class="check"><input type="checkbox" id="allow-discovery">
-    允许向此目标发送密钥以自动读取模型列表（只读模型目录，不调用推理）</label>
-  <label class="check"><input type="checkbox" id="remember-target">
-    记住此目标，下次打开时自动重新确认</label>
+  <div class="key-field">
+    <input id="sheet-key" type="password" autocomplete="off" spellcheck="false"
+           aria-describedby="key-hint" placeholder="粘贴 API Key">
+    <button type="button" id="sheet-reveal" aria-label="显示本次输入的密钥" aria-pressed="false">显示</button>
+  </div>
+  <p class="hint" id="key-hint">保存服务后生效。已保存的密钥不会回显。</p>
   <p class="status" id="sheet-status" role="status"></p>
   <div class="actions">
     <button type="button" class="secondary" id="sheet-cancel">取消</button>
@@ -97,16 +95,14 @@ body {
 }
 .sheet {
   flex: 1; display: flex; flex-direction: column; gap: 8px;
-  padding: 20px; background: var(--sheet-panel);
-  margin: 12px; border-radius: 12px; border: 1px solid var(--sheet-line);
+  padding: 24px; background: var(--sheet-panel);
   min-width: 0; overflow-y: auto;
 }
 h1 { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
 .target-label { color: var(--sheet-muted); font-size: 12px; }
 .target {
   font-family: ui-monospace, Consolas, monospace; font-size: 12px;
-  background: var(--sheet-field); border: 1px solid var(--sheet-line);
-  border-radius: 8px; padding: 8px 10px; word-break: break-all;
+  padding: 0 0 8px; word-break: break-all;
 }
 .oauth-warn {
   background: var(--sheet-warn-bg); color: var(--sheet-warn-ink);
@@ -118,18 +114,15 @@ h1 { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
 }
 .hidden { display: none; }
 .key-label { font-size: 12px; color: var(--sheet-muted); }
-input[type="password"] {
+.key-field { display: flex; align-items: center; gap: 6px; }
+#sheet-key {
   width: 100%; background: var(--sheet-field); color: var(--sheet-ink);
   border: 1px solid var(--sheet-line); border-radius: 8px;
   padding: 9px 10px; font-size: 13px; outline: none;
 }
-input[type="password"]:focus { border-color: var(--sheet-ink); }
+#sheet-key:focus { border-color: var(--sheet-ink); }
+#sheet-reveal { flex: none; padding: 6px 10px; }
 .hint { color: var(--sheet-muted); font-size: 11px; }
-.check {
-  display: flex; gap: 8px; align-items: flex-start;
-  font-size: 12px; color: var(--sheet-ink);
-}
-.check input { margin-top: 2px; accent-color: var(--sheet-ink); }
 .status { min-height: 16px; font-size: 12px; color: var(--sheet-muted); }
 .status.error { color: var(--sheet-danger); }
 .actions {
@@ -169,18 +162,16 @@ window.addEventListener('pi-gui-credential-target', showTarget);
 
 const KEYS_REQUIRED = new Set(['set', 'replace']);
 const APPLY_LABELS = {
-  set: '应用到草稿', replace: '替换并暂存（覆盖旧凭据）',
+  set: '应用到草稿', replace: '更换密钥',
   clear: '确认清除已存密钥', 'authorize-target': '确认模型目录授权',
 };
 const purposes = new Set();
 const key = document.getElementById('sheet-key');
-const allow = document.getElementById('allow-discovery');
-const remember = document.getElementById('remember-target');
+const reveal = document.getElementById('sheet-reveal');
 const status = document.getElementById('sheet-status');
 const apply = document.getElementById('sheet-apply');
 const cancel = document.getElementById('sheet-cancel');
-const keyGroup = [key, document.querySelector('.key-label'), document.getElementById('key-hint'),
-  ...(allow ? [allow.closest('.check')] : [])];
+const keyGroup = [key, reveal, document.querySelector('.key-label'), document.getElementById('key-hint')];
 let mode = null;
 function applyMode(purpose) {
   if (!purpose || purposes.has(purpose)) return;
@@ -191,8 +182,6 @@ function applyMode(purpose) {
     key.value = '';
     document.getElementById('sheet-title').textContent = purpose === 'clear' ? '清除已保存的密钥' : '授权模型目录读取';
     document.getElementById(purpose === 'clear' ? 'clear-warn' : 'authorize-warn').classList.remove('hidden');
-    // clear 不带发现；authorize-target 的确认即是授权本身。
-    if (purpose === 'clear' && allow) allow.closest('.check').classList.add('hidden');
   }
   apply.textContent = APPLY_LABELS[purpose] ?? APPLY_LABELS.set;
 }
@@ -210,8 +199,15 @@ function note(text, isError) {
   status.classList.toggle('error', isError === true);
 }
 function busy(flag) {
-  apply.disabled = flag === true; cancel.disabled = flag === true; key.disabled = flag === true;
+  apply.disabled = flag === true; cancel.disabled = flag === true; key.disabled = flag === true; reveal.disabled = flag === true;
 }
+reveal.addEventListener('click', () => {
+  const visible = key.type === 'password';
+  key.type = visible ? 'text' : 'password';
+  reveal.textContent = visible ? '隐藏' : '显示';
+  reveal.setAttribute('aria-pressed', String(visible));
+  reveal.setAttribute('aria-label', visible ? '隐藏本次输入的密钥' : '显示本次输入的密钥');
+});
 (key.classList.contains('hidden') ? apply : key).focus();
 apply.addEventListener('click', async () => {
   const intended = mode ?? 'set';
@@ -219,10 +215,9 @@ apply.addEventListener('click', async () => {
   const value = key.value;
   if (wantsKey && !value) { note('请输入密钥，或选择取消。', true); return; }
   busy(true); note(intended === 'authorize-target' ? '正在确认授权…' : intended === 'clear' ? '正在确认清除…' : '正在校验并暂存…');
-  const result = await window.piGuiCredentialSheet.submit({
-    ...(wantsKey ? { input: value } : {}),
-    allowDiscovery: allow.checked, rememberTarget: remember.checked,
-  });
+  let result;
+  try { result = await window.piGuiCredentialSheet.submit(wantsKey ? { input: value } : {}); }
+  catch { result = { ok: false, code: 'unavailable' }; }
   if (result && result.ok === true) { key.value = ''; note(intended === 'authorize-target' ? '已确认授权。' : intended === 'clear' ? '待清除状态已记录。' : '已应用到草稿。'); return; }
   /* 可信文案优先（backend 随应答回传固定句子）；没有再用页面闭集。 */
   const text = (result && result.message) || (result && result.code === 'oauth_conflict'
@@ -244,7 +239,7 @@ window.piGuiCredentialSheet.onState(stateUpdate => {
 });
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape') { event.preventDefault(); window.piGuiCredentialSheet.cancel(); }
-  if (event.key === 'Enter' && document.activeElement !== allow && document.activeElement !== remember) {
+  if (event.key === 'Enter' && document.activeElement !== reveal && document.activeElement !== cancel) {
     event.preventDefault(); apply.click();
   }
 });

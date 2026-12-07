@@ -132,7 +132,14 @@ async function main() {
     const custom = [...card.querySelectorAll('.pm-service-tile')].find(tile => tile.dataset.serviceId === 'custom');
     assert.ok(custom, 'custom service tile must exist');
     custom.click(); await wait();
-    assert.ok(card.textContent.includes('供应商标识') && card.textContent.includes('Base URL'));
+    assert.ok(card.querySelector('[aria-label="服务名称"]'));
+    assert.ok(card.querySelector('[aria-label="Base URL"]'));
+    assert.ok(card.querySelector('.ds-picker-trigger'));
+    assert.ok(card.querySelector('[data-credential-trigger]'));
+    assert.equal(card.querySelector('.pm-provider-id'), null, 'provider identity belongs to advanced settings');
+    card.querySelector('.pm-advanced-entry').click();
+    assert.ok(card.querySelector('.pm-provider-id'));
+    [...card.querySelectorAll('.pm-advanced-foot button')].find(button => button.textContent === '返回服务配置').click();
     [...card.querySelectorAll('.pm-dialog-actions .pm-btn')].find(button => button.textContent === '取消').click(); await wait();
     assert.equal(modal.hidden, true);
   });

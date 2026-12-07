@@ -896,6 +896,7 @@ const providerManagement = createProviderManagement({ store: providers.store, in
   runtimeSync: providerConfigSync,
   invalidateDraft: id => providerCredentialBridge.invalidateDraft(id),
   discovery: providerManagementEnabled ? { consentStore: providerDiscoveryConsents, launchIdentity: piLaunch.identityKey,
+    authorizeNative: (draft, options) => providerCredentialBridge.authorizeDiscovery(draft, options),
     nativeCurrent: (grant, draft) => providerCredentialBridge.currentDiscovery(grant, draft),
     verifyNative: (grant, draft) => providerCredentialBridge.verifyDiscovery(grant, draft),
     executeNative: (grant, draft, options) => providerCredentialBridge.runDiscovery(grant, draft, options),

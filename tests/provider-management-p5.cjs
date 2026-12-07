@@ -26,6 +26,19 @@ const fixture = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures/provid
 const appBundle = bundle(path.join(pub, 'providers.js'));
 const clone = value => JSON.parse(JSON.stringify(value));
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+function advancedField(card, selector) {
+  if (!card.querySelector('[data-advanced-view]')) card.querySelector('.pm-advanced-entry').click();
+  const field = card.querySelector(selector);
+  assert.ok(field, `advanced field ${selector} is available`);
+  return field;
+}
+function backToConfiguration(card) {
+  const back = [...card.querySelectorAll('.pm-advanced-foot button')].find(node => node.textContent === '返回服务配置');
+  assert.ok(back, 'return to configuration is available');
+  back.click();
+}
+
 const deferred = () => {
   let resolve;
   let reject;
@@ -257,7 +270,7 @@ function openPage({ snapshot, management = null, legacyData = null, fetchImpl = 
 
 /* ---------- 控制器：发现 ---------- */
 
-test('discovery controller authorizes, polls a 202 operation, and merges remote candidates', async () => {
+test('discovery controller confirms one request, polls 202, and merges candidates without separate authorization', async () => {
   const { createDiscoveryController } = await import('../public/provider-management/discovery.js');
   const calls = { authorize: [], discover: [], operations: [], cancels: [] };
   let merged = null;
@@ -291,11 +304,11 @@ test('discovery controller authorizes, polls a 202 operation, and merges remote 
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  await controller.authorize({ rememberTarget: false });
-  assert.equal(calls.authorize.length, 1);
-  assert.equal(calls.authorize[0].consentId, undefined, 'authorization must be issued by the server first');
+  await controller.refresh({ immediate: true, force: true });
+  assert.equal(calls.authorize.length, 0, 'the explicit pull must not request a second authorization');
   assert.equal(calls.discover.length, 1);
-  assert.equal(calls.discover[0].consentId, 'consent-1');
+  assert.equal(calls.discover[0].confirm, true);
+  assert.equal(calls.discover[0].consentId, undefined);
   assert.equal(controller.getState().status, 'ready');
   assert.deepEqual(merged.models.map(model => model.modelId), ['remote-a', 'remote-b']);
   assert.equal(merged.meta.sourceKind, 'remote');
@@ -334,7 +347,7 @@ test('discovery target change cancels the in-flight operation and drops its late
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
   // 授权后会自动发现一次；让这次操作卡在轮询里，再切换目标。
-  const pending = controller.authorize({ rememberTarget: false });
+  const pending = controller.refresh({ immediate: true, force: true });
   await discoverCalled;
   await waitFor(() => typeof releaseOperation === 'function');
   controller.configure({ supported: true, draftId: 'draft-2', draftRevision: 1, connectionRevision: 1,
@@ -348,17 +361,18 @@ test('discovery target change cancels the in-flight operation and drops its late
   controller.dispose();
 });
 
-test('a desktop authorization handle without revision fields does not reset discovered models', async () => {
+test('pulling with native credentials uses no desktop authorization sheet and retains the prior directory on failure', async () => {
   const { createDiscoveryController } = await import('../public/provider-management/discovery.js');
+  let desktopOpens = 0;
   const api = {
-    authorizeProviderDiscovery: async () => ({ ok: true, requiresDesktopConfirmation: true }),
+    authorizeProviderDiscovery: async () => { throw Error('separate authorization must not be called'); },
     discoverProviderModels: async () => ({ ok: false, code: 'network_failed' }),
     cancelProviderOperation: async () => ({ ok: true }),
   };
   const controller = createDiscoveryController({
     api, supported: true, debounceMs: 1, pollIntervalMs: 1, operationTimeoutMs: 500,
     ensureDraft: async () => ({ ok: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1, targetFingerprint: 'fp-1' }),
-    authorizeDesktop: async () => ({ ok: true, draftId: 'draft-1', draftRevision: 1, consentId: 'consent-desktop' }),
+    authorizeDesktop: async () => { desktopOpens++; return { ok: false, code: 'unsupported' }; },
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'pi-credential', modes: ['none', 'environment', 'pi-credential'] });
@@ -366,10 +380,11 @@ test('a desktop authorization handle without revision fields does not reset disc
     targetFingerprint: 'fp-1', authMode: 'pi-credential', modes: ['none', 'environment', 'pi-credential'],
     models: [{ modelId: 'keep-me', configSource: 'remote' }], source: 'remote' });
   assert.deepEqual(controller.getState().models.map(model => model.modelId), ['keep-me']);
-  await controller.authorize({ rememberTarget: false });
-  assert.equal(controller.getState().consentId, 'consent-desktop');
+  await controller.refresh({ immediate: true, force: true });
+  assert.equal(desktopOpens, 0);
+  assert.equal(controller.getState().consentId, null);
   assert.deepEqual(controller.getState().models.map(model => model.modelId), ['keep-me'],
-    'a missing revision on the desktop handle must not be treated as a target change');
+    'a failed pull must preserve the last successful model directory');
   controller.dispose();
 });
 
@@ -391,7 +406,7 @@ test('a discover 202 that arrives after cancel is cancelled with a fresh request
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  const pending = controller.authorize({ rememberTarget: false });
+  const pending = controller.refresh({ immediate: true, force: true });
   await waitFor(() => calls.discover.length === 1);
   controller.cancel();
   // 取消时还没有 operationId；202 在取消之后才返回。
@@ -429,7 +444,7 @@ test('a test 202 that arrives after the discovery controller is disposed is canc
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  await controller.authorize({ rememberTarget: false });
+  await controller.refresh({ immediate: true, force: true });
   const pending = controller.test();
   await waitFor(() => calls.test.length === 1);
   controller.dispose();
@@ -453,8 +468,8 @@ test('closing the dialog while a connection test is pending cancels the late 202
     return late.promise;
   };
   const { window, card } = openDialog({ snapshot, api });
-  await waitFor(() => card.querySelector('[data-authorize-discovery]'));
-  card.querySelector('[data-authorize-discovery]').click();
+  await waitFor(() => card.querySelector('[data-refresh-models]'));
+  card.querySelector('[data-refresh-models]').click();
   const test = await waitFor(() => {
     const node = card.querySelector('[data-test-connection]');
     return node && node.disabled === false ? node : null;
@@ -476,7 +491,7 @@ test('closing the dialog while a connection test is pending cancels the late 202
     'a cancelled late test 202 must never be polled after the dialog closes');
 });
 
-test('revoking discovery authorization while a test request is pending cancels the late 202', async () => {
+test('revoking a draft while its confirmed test request is pending cancels the late 202', async () => {
   const { createDiscoveryController } = await import('../public/provider-management/discovery.js');
   const late = deferred();
   const calls = { test: [], cancels: [], revokes: [] };
@@ -496,11 +511,11 @@ test('revoking discovery authorization while a test request is pending cancels t
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  await controller.authorize({ rememberTarget: false });
+  await controller.refresh({ immediate: true, force: true });
   const pending = controller.test();
   await waitFor(() => calls.test.length === 1);
   await controller.revoke();
-  assert.equal(calls.revokes.length, 1, 'the user-facing revoke must reach the backend');
+  assert.equal(calls.revokes.length, 0, 'single-request confirmation creates no reusable authorization to revoke');
   assert.equal(controller.getState().test.status, 'idle', 'revoking must not leave a stale running test state');
   late.resolve({ ok: true, operationId: 'op-late-test-after-revoke' });
   await pending;
@@ -530,7 +545,7 @@ test('changing the authentication source while a test request is pending cancels
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  await controller.authorize({ rememberTarget: false });
+  await controller.refresh({ immediate: true, force: true });
   const pending = controller.test();
   await waitFor(() => calls.test.length === 1);
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
@@ -574,7 +589,7 @@ test('a new discovery during a pending connection test cancels the test and clea
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  await controller.authorize({ rememberTarget: false });
+  await controller.refresh({ immediate: true, force: true });
   const pendingTest = controller.test();
   await waitFor(() => calls.tests.length === 1);
   assert.equal(controller.getState().test.status, 'running');
@@ -621,7 +636,7 @@ test('cancel followed immediately by a new discovery isolates the old late opera
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  const firstRun = controller.authorize({ rememberTarget: false });
+  const firstRun = controller.refresh({ immediate: true, force: true });
   await waitFor(() => calls.discovers.length === 1);
   controller.cancel();
   const secondRun = controller.refresh({ force: true, immediate: true });
@@ -661,7 +676,7 @@ test('cancelling after the 202 cancels the running operation and drops its late 
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  const pending = controller.authorize({ rememberTarget: false });
+  const pending = controller.refresh({ immediate: true, force: true });
   await started;
   controller.cancel();
   releasePoll();
@@ -765,11 +780,11 @@ test('a staged key is committed through apply-staged and closes only on a confir
   assert.equal(card.querySelectorAll('input[type=password]').length, 0);
   trigger.click();
   await waitFor(() => bridge.calls.open.length === 1);
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   assert.equal(bridge.calls.open[0].action, 'set');
   assert.deepEqual(Object.keys(bridge.calls.open[0]).sort(), ['action', 'draftId', 'draftRevision'],
     'the page only asks the sheet to open; it never receives or forwards a key');
-  assert.equal(card.querySelector('.pm-credential-status').textContent, '新密钥已暂存；保存时写入 Pi 本机凭据槽');
+  assert.equal(card.querySelector('.pm-credential-status').textContent, '新密钥已就绪，保存后生效');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 1);
   assert.deepEqual(api.calls.commits[0].credentialAction, { type: 'apply-staged' });
@@ -801,12 +816,12 @@ test('config saved with an unconfirmed credential keeps the draft, blocks auto r
     return node && node.disabled === false ? node : null;
   });
   trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => card.querySelector('.pm-status-banner')?.textContent.includes('配置已保存，凭据结果待确认'));
   assert.equal(window.document.getElementById('modal').hidden, false, 'the dialog must stay open');
   // 提交已经消费了暂存批准；状态文案不能继续声称「已暂存」。
-  assert.ok(!card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'),
+  assert.ok(!card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'),
     'a consumed stage must not remain advertised as staged');
   assert.equal(api.calls.commits.length, 1);
   // 不做任何操作，确认不会自动重发。
@@ -821,7 +836,7 @@ test('config saved with an unconfirmed credential keeps the draft, blocks auto r
   await waitFor(() => bridge.calls.open.length === 2);
   const restaged = await waitFor(() => {
     const text = card.querySelector('.pm-credential-status')?.textContent || '';
-    return text.includes('新密钥已暂存') ? text : null;
+    return text.includes('新密钥已就绪') ? text : null;
   });
   assert.ok(restaged, 'the reopened credential sheet must stage a new key before saving');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
@@ -912,7 +927,9 @@ test('unqualified storage disables native key input without blocking ordinary co
   const trigger = await waitFor(() => card.querySelector('[data-credential-trigger]'));
   assert.ok(trigger, 'the credential row must stay visible so the reason is discoverable');
   assert.equal(trigger.disabled, true, 'an unqualified store must not expose key input');
-  assert.ok(trigger.title.includes('本机凭据存储通过安全资格检查'), trigger.title);
+  assert.ok(trigger.title.includes('存储'), trigger.title);
+  assert.ok(card.querySelector('#pmCredentialNote details, details#pmCredentialNote'), 'the failure details remain available');
+  assert.doesNotMatch(card.querySelector('.pm-credential-status').textContent, /SDK|PI_GUI|私有凭据桥/, 'normal credential status stays concise');
   assert.equal(card.querySelectorAll('input[type=password]').length, 0);
   assert.equal(bridge.calls.open.length, 0);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
@@ -932,7 +949,7 @@ test('discarding a staged key forgets the deleted draft before the next save', a
     return node && node.disabled === false ? node : null;
   });
   trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   const before = api.calls.drafts.length;
   findButton(card, '放弃暂存').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
@@ -979,7 +996,7 @@ test('closing the dialog revokes the staged draft', async () => {
     return node && node.disabled === false ? node : null;
   });
   trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   findButton(card, '取消').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
   confirmButton(window, '放弃更改').click();
@@ -1000,10 +1017,11 @@ test('changing the authentication target discards the staged approval', async ()
     return node && node.disabled === false ? node : null;
   });
   trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
-  const env = card.querySelector('.pm-env-input');
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await waitFor(() => bridge.calls.closeDraft.length === 1);
   assert.equal(bridge.calls.closeDraft[0].draftId, 'p5-draft');
   await waitFor(() => card.querySelector('.pm-credential-status')?.textContent === '未配置凭据');
@@ -1027,7 +1045,7 @@ test('a commit conflict revokes the stale staged draft before retry', async () =
     return node && node.disabled === false ? node : null;
   });
   trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => bridge.calls.closeDraft.length === 1);
   assert.equal(bridge.calls.closeDraft[0].draftId, 'p5-draft');
@@ -1092,9 +1110,10 @@ test('changing the authentication target while the draft request is pending cann
   trigger.click();
   await waitFor(() => api.calls.drafts.length === 1);
   // 认证来源属于凭据目标的一部分；修改它必须让旧草稿响应过期。
-  const env = await waitFor(() => card.querySelector('.pm-env-input'));
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new card.ownerDocument.defaultView.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   late.resolve({ ok: true, draftId: 'late-old-target', draftRevision: 2, connectionRevision: 1,
     targetFingerprint: 'p5-target', credentialState: 'none', consentState: 'unapproved',
     cachedModels: [], sourceKind: 'none' });
@@ -1144,7 +1163,7 @@ test('a late draft cleanup never revokes the draft a newer dialog is using', asy
   });
   triggerB.click();
   await waitFor(() => apiB.calls.drafts.length === 1 && bridge.calls.open.length === 1);
-  await waitFor(() => cardB.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => cardB.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   const before = bridge.calls.closeDraft.filter(call => call.draftId === 'p5-draft').length;
   late.resolve({ ok: true, draftId: 'p5-draft', draftRevision: 2, connectionRevision: 1,
     targetFingerprint: 'p5-target', credentialState: 'none', consentState: 'unapproved',
@@ -1171,7 +1190,7 @@ test('rapid credential trigger clicks open only one restricted window', async ()
   });
   trigger.click();
   trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已暂存'));
+  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
   await tick(30);
   assert.equal(bridge.calls.open.length, 1, 'the controller and dialog share a single-flight gate');
 });
@@ -1190,9 +1209,10 @@ test('a save response that arrives after the target changed is not shown as the 
   });
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 1);
-  const env = await waitFor(() => card.querySelector('.pm-env-input'));
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new card.ownerDocument.defaultView.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   commit.resolve({ ok: true, serviceId: 'example-ai', saved: true, credentialSaved: null,
     credentialState: 'saved', sync: { state: 'pending', reason: 'runtime_sync_pending' }, revision: 'config-rev-2' });
   await waitFor(() => card.querySelector('.pm-status-banner')?.textContent.includes('保存结果未应用到当前草稿'));
@@ -1263,7 +1283,7 @@ test('cancelling the controller while the window open request is pending settles
 
 /* ---------- 弹窗：发现 ---------- */
 
-test('authorized discovery merges remote candidates and saves only the selected candidate', async () => {
+test('one explicit pull merges candidates and saves only the selected model', async () => {
   const snapshot = p5Snapshot();
   const api = dialogApi({
     snapshot,
@@ -1280,13 +1300,13 @@ test('authorized discovery merges remote candidates and saves only the selected 
       credentialSaved: null, credentialState: 'saved', sync: { state: 'idle', reason: null }, revision: 'config-rev-2' }),
   });
   const { window, card } = openDialog({ snapshot, api });
-  await waitFor(() => card.querySelector('[data-authorize-discovery]'));
-  card.querySelector('[data-authorize-discovery]').click();
+  await waitFor(() => card.querySelector('[data-refresh-models]'));
+  card.querySelector('[data-refresh-models]').click();
   await waitFor(() => api.calls.discover.length === 1, 6000);
   await waitFor(() => card.querySelector('[data-model-row="remote-fresh"]'), 6000);
-  assert.equal(api.calls.authorize.length, 1);
-  assert.equal(api.calls.authorize[0].confirm, true);
-  assert.equal(api.calls.discover[0].consentId, 'consent-1');
+  assert.equal(api.calls.authorize.length, 0);
+  assert.equal(api.calls.discover[0].confirm, true);
+  assert.equal(api.calls.discover[0].consentId, undefined);
   const row = card.querySelector('[data-model-row="remote-fresh"]');
   assert.ok(row.querySelector('.pm-model-source').textContent.includes('远端候选'));
   assert.deepEqual([...card.querySelectorAll('[data-chosen-model]')].map(node => node.dataset.chosenModel), ['vision', 'fast'],
@@ -1305,25 +1325,23 @@ test('authorized discovery merges remote candidates and saves only the selected 
   assert.equal(window.document.getElementById('modal').hidden, true);
 });
 
-test('leaving the setup view revokes discovery authorization even without the desktop bridge', async () => {
+test('leaving setup cancels its in-flight directory request without creating an authorization', async () => {
   const snapshot = p5Snapshot();
-  const api = dialogApi({
-    snapshot,
-    authorize: async () => ({ ok: true, consentId: 'consent-web', expiresAt: Date.now() + 60_000 }),
-    operation: async () => {
-      const request = api.calls.discover.at(-1);
-      return { ok: true, state: 'success', result: { models: [], sourceKind: 'remote',
-        dialogGeneration: request.dialogGeneration, requestSeq: request.requestSeq, connectionRevision: 1 } };
-    },
-  });
+  const late = deferred();
+  const api = dialogApi({ snapshot, operation: () => late.promise });
   const { card } = openDialog({ snapshot, api });
-  await waitFor(() => card.querySelector('[data-authorize-discovery]'));
-  card.querySelector('[data-authorize-discovery]').click();
-  await waitFor(() => api.calls.discover.length === 1, 6000);
-  await waitFor(() => api.calls.discover[0].consentId === 'consent-web');
+  await waitFor(() => card.querySelector('[data-refresh-models]'));
+  card.querySelector('[data-refresh-models]').click();
+  await waitFor(() => api.calls.operations.length === 1, 6000);
+  assert.equal(api.calls.authorize.length, 0);
+  assert.equal(api.calls.discover[0].confirm, true);
   card.querySelector('.pm-advanced-entry').click();
-  await waitFor(() => api.calls.revoke.length === 1);
-  assert.equal(api.calls.revoke[0].consentId, 'consent-web');
+  await waitFor(() => api.calls.cancels.length === 1);
+  assert.equal(api.calls.cancels[0].id, 'discover-op-1');
+  late.resolve({ ok: true, state: 'success', result: { models: [{ modelId: 'late-secret-target' }] } });
+  await tick(20);
+  backToConfiguration(card);
+  assert.equal(card.querySelector('[data-model-row="late-secret-target"]'), null);
 });
 
 test('dialog polls operations through its production API wiring', async () => {
@@ -1360,8 +1378,8 @@ test('dialog polls operations through its production API wiring', async () => {
   // 不注入 api：这里要验证的是弹窗默认接线，而不是测试替身自己实现了轮询。
   window.openProviderDialog({ snapshot, mode: 'edit', service: snapshot.services[0] });
   const card = window.document.getElementById('modalCard');
-  await waitFor(() => card.querySelector('[data-authorize-discovery]'));
-  card.querySelector('[data-authorize-discovery]').click();
+  await waitFor(() => card.querySelector('[data-refresh-models]'));
+  card.querySelector('[data-refresh-models]').click();
   const row = await waitFor(() => card.querySelector('[data-model-row="remote-wired"]'), 6000);
   assert.ok(row, 'the dialog must poll /operations through the production API map');
   assert.ok(calls.some(call => call.method === 'GET' && call.route === '/operations/op-1'),
@@ -1725,14 +1743,13 @@ test('management-disabled pages keep the legacy provider list without sync or cr
 test('environment authorization failure stays retryable and recovers after the variable is provided', async () => {
   const { createDiscoveryController } = await import('../public/provider-management/discovery.js');
   let missing = true;
-  let authorizations = 0;
+  let pulls = 0;
   const api = {
-    authorizeProviderDiscovery: async () => {
-      authorizations += 1;
+    discoverProviderModels: async () => {
+      pulls += 1;
       if (missing) return { ok: false, code: 'environment_missing', message: '后端进程缺少该供应商所需的环境变量（或取值不可用）。', fieldErrors: { environmentReference: 'invalid' } };
-      return { ok: true, consentId: 'consent-1', expiresAt: Date.now() + 60_000 };
+      return { ok: true, operationId: 'op-1' };
     },
-    discoverProviderModels: async () => ({ ok: true, operationId: 'op-1' }),
     fetchProviderOperation: async () => ({ ok: true, state: 'success', kind: 'discover', result: {
       models: [{ modelId: 'm1', configSource: 'remote', effectiveValues: {} }], sourceKind: 'remote',
       dialogGeneration: 1, requestSeq: 1, connectionRevision: 1 } }),
@@ -1744,16 +1761,16 @@ test('environment authorization failure stays retryable and recovers after the v
   });
   controller.configure({ supported: true, draftId: 'draft-1', draftRevision: 1, connectionRevision: 1,
     targetFingerprint: 'fp-1', authMode: 'environment', modes: ['none', 'environment'] });
-  await controller.authorize({ rememberTarget: false });
+  await controller.refresh({ immediate: true, force: true });
   let state = controller.getState();
-  assert.equal(state.status, 'unapproved', 'missing environment stays retryable, not a terminal unsupported state');
+  assert.equal(state.status, 'error-stale', 'missing environment is a recoverable pull failure');
   assert.match(state.reason, /环境变量/);
-  assert.equal(authorizations, 1);
+  assert.equal(pulls, 1);
   missing = false;
-  await controller.authorize({ rememberTarget: false });
+  await controller.refresh({ immediate: true, force: true });
   state = controller.getState();
-  assert.equal(authorizations, 2);
-  assert.equal(state.consentId, 'consent-1');
+  assert.equal(pulls, 2);
+  assert.equal(state.consentId, null, 'pull confirmation grants only that request');
   assert.notEqual(state.status, 'unsupported');
   controller.dispose();
 });

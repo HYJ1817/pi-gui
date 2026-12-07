@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { json, readBody } from './http-utils.js';
 import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './providers.js';
-import { applyProviderCommit, guardNativeCredentialTarget, own } from './provider-config-records.js';
+import { applyProviderCommit, guardNativeCredentialTarget, localNoAuthConfig, own } from './provider-config-records.js';
 import { createNativeCommit } from './provider-management-commit.js';
 import { createProviderManagementDiscovery } from './provider-management-discovery.js';
 import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, PROVIDER_MANAGEMENT_SCHEMA_VERSION, isModelId, isOpaqueId, isProviderId, isRecord,
@@ -80,7 +80,8 @@ function projectService(id, config, meta, auth) {
   });
   const selected = Array.isArray(meta?.selectedModelIds) ? [...new Set(meta.selectedModelIds.filter(isModelId))].slice(0, 3000) : null;
   const ordered = Array.isArray(meta?.modelOrder) ? [...new Set(meta.modelOrder.filter(isModelId))].slice(0, 3000) : selected;
-  const key = apiKeyState(config?.apiKey);
+  const localNoAuth = localNoAuthConfig(config, meta);
+  const key = apiKeyState(localNoAuth ? undefined : config?.apiKey);
   /* 只回传环境变量**引用名**（$NAME / ${NAME}），用于编辑既有服务时原样显示。
    * 字面量 Key、!command 以及其他 apiKey 写法一律不进入投影。 */
   const envReference = key.kind === 'env' && isEnvKeyReference(config?.apiKey) ? String(config.apiKey).trim() : null;
@@ -98,7 +99,8 @@ function projectService(id, config, meta, auth) {
     { credentialStored: null, configured: null, remoteVerified: null };
   return { serviceId: id, providerId: id, catalogId: isOpaqueId(meta?.catalogId) ? meta.catalogId : null,
     displayName: safeText(meta?.displayName, 200) ?? auth?.displayName ?? id, enabled: meta?.enabled !== false,
-    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api } : null, credentialState, authentication,
+    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api,
+      ...(typeof meta?.modelsUrl === 'string' ? { modelsUrl: meta.modelsUrl } : {}) } : null, credentialState, authentication,
     source: nativeOAuth ? 'native-oauth' : 'configuration', envReference,
     authMode: auth?.authType === 'oauth' || nativeOAuth ? 'oauth' : key.kind === 'env' ? 'environment' : key.kind !== 'none' || credentialState.state === 'saved' ? 'pi-credential' : 'none',
     models, selectedModelIds: selected, modelOrder: ordered,
@@ -182,7 +184,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       ? ['none', 'environment', ...(desktop?.privateDesktopBridge === true ? ['pi-credential'] : [])]
       : [];
     return { ok: true, schemaVersion: PROVIDER_MANAGEMENT_SCHEMA_VERSION, revision, readbackFresh: auth.readbackFresh,
-      capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0'].includes(auth.piVersion) ? true : null, desktop,
+      capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0', '1.8.0'].includes(auth.piVersion) ? true : null, desktop,
         runtimeSync: Boolean(runtimeSync), discoveryModes }),
       catalog: [...PROVIDER_CATALOG, ...oauthCatalog], services, auth,
       sync: runtimeSync ? runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
@@ -196,7 +198,8 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     if (!item) return null;
     return { draftId, draftRevision: item.draftRevision, connectionRevision: item.connectionRevision,
       serviceId: item.serviceId, providerId: item.draft.providerId, connection: item.draft.connection, expires: item.expires,
-      authMode: item.draft.authMode, revision: item.revision, targetFingerprint: item.targetFingerprint };
+      authMode: item.draft.authMode, environmentReference: item.draft.environmentReference,
+      revision: item.revision, targetFingerprint: item.targetFingerprint };
   }
 
   function saveDraft(request) {
@@ -217,7 +220,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const draftRevision = (prior?.draftRevision ?? 0) + 1;
     const draft = request.draft;
     if (draft.serviceId !== undefined && draft.serviceId !== request.serviceId) providerFailure('invalid_request', 'serviceId');
-    const targetFingerprint = digest([draft.providerId, draft.connection, draft.authMode, draft.piRegistrationReference ?? null]);
+    const targetFingerprint = digest([draft.providerId, draft.connection, draft.authMode, draft.piRegistrationReference ?? null, draft.environmentReference ?? null]);
     const connectionRevision = prior ? prior.connectionRevision + Number(prior.targetFingerprint !== targetFingerprint) : 1;
     const expires = now() + draftTtlMs;
     drafts.set(draftId, { draft, draftRevision, connectionRevision, targetFingerprint, expires, serviceId: request.serviceId, revision: request.expectedRevision });
@@ -307,14 +310,15 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const auth = await authProjection();
     const service = projectService(serviceId, config, meta, auth.providers.find(item => item.providerId === serviceId));
     if (!service.connection) providerFailure('unsupported');
-    const cached = await discoveryService.cachedForDraft({ providerId: serviceId, connection: service.connection, authMode: service.authMode });
+    const cached = await discoveryService.cachedForDraft({ serviceId, providerId: serviceId, connection: service.connection, authMode: service.authMode,
+      environmentReference: service.envReference });
     return { ok: true, serviceId, ...(cached
       ? { sourceKind: 'cache', cachedModels: cached.models, cacheStale: cached.stale, cachedAt: cached.discoveredAt }
       : { sourceKind: 'none', cachedModels: [] }) };
   }
 
   const post = new Map([['/drafts','drafts'], ['/commit','commit'], ['/discovery-authorizations','authorize'],
-    ['/discovery-authorizations/revoke','revoke'], ['/discover','discover'], ['/test','test'], ['/sync','sync']]);
+    ['/discovery-authorizations/revoke','revoke'], ['/discover','discover'], ['/test','test'], ['/model-test','model-test'], ['/sync','sync']]);
   async function handle(req, res, url) {
     try {
       if (!enabled) providerFailure('unsupported');
@@ -359,7 +363,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
         try { persisted = own(store.read().metadata.receipts, request.requestId); }
         catch (error) { if (kind !== 'cancel' && kind !== 'revoke') throw error; }
         if (receipts.has(request.requestId) || persisted) providerFailure('request_id_conflict');
-        return json(res, kind === 'discover' || kind === 'test' ? 202 : 200, await discoveryService.post(kind, operation?.[1], request));
+        return json(res, ['discover','test','model-test'].includes(kind) ? 202 : 200, await discoveryService.post(kind, operation?.[1], request));
       }
       providerFailure('unsupported');
     } catch (error) {

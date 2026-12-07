@@ -15,6 +15,9 @@ import {
   projectModelVisibility,
 } from './model-visibility.js';
 import { h, icon, iconButton, field } from './dom.js';
+import { createPicker } from '../ui/picker.js';
+
+const MODEL_BATCH_SIZE = 120;
 
 const SOURCE_LABEL = Object.freeze({
   configured: '已配置',
@@ -48,9 +51,7 @@ function capabilityBadges(model) {
   if (model.reasoning === true) chips.push('推理');
   if (Array.isArray(model.input) && model.input.includes('image')) chips.push('图像');
   if (model.contextWindow) chips.push(`${formatCompact(model.contextWindow)} 上下文`);
-  else if (model.source === 'remote' || model.source === 'cache') chips.push('上下文未知');
   if (model.maxTokens) chips.push(`${formatCompact(model.maxTokens)} 输出`);
-  else if (model.source === 'remote' || model.source === 'cache') chips.push('输出未知');
   if (model.toolCalling === true) chips.push('工具');
   if (model.streaming === true) chips.push('流式');
   return chips;
@@ -75,6 +76,7 @@ function displayOf(model) {
 }
 
 function sourceBadge(model) {
+  if (model.remoteMissing === true) return h('span', { class: 'pm-model-source is-missing', text: '远端未列出', title: '保留已选配置；远端目录变化不会删除模型。' });
   const label = model.source === 'cache' && model.cachedStale ? '缓存已过期' : SOURCE_LABEL[model.source] || '模型';
   return h('span', { class: `pm-model-source is-${model.source}`, text: label });
 }
@@ -84,6 +86,7 @@ function errorText(errors, modelId, fieldName) {
 }
 
 function testSummary(test) {
+  if (test?.modelId) return '';
   if (!test || test.status === 'idle') return '';
   if (test.status === 'running') return '连接测试进行中…';
   if (test.status === 'failed') return `连接测试失败：${test.reason || test.error || '未知原因'}`;
@@ -93,14 +96,14 @@ function testSummary(test) {
   else if (facts.reachability === false) parts.push('端点不可达');
   if (facts.modelListAccess === true) parts.push('模型目录可读');
   else if (facts.modelListAccess === false) parts.push('模型目录不可读');
-  // 合同只能证明目录访问；认证是否被接受与推理调用都不可由这里断言。
-  parts.push('认证是否被接受：未知');
-  parts.push('未验证推理调用');
+  if (facts.credentialAccepted === true) parts.push('认证通过');
+  else if (facts.credentialAccepted === false) parts.push('认证失败');
+  if (Number.isFinite(facts.elapsedMs ?? facts.latencyMs)) parts.push(`${Math.round(facts.elapsedMs ?? facts.latencyMs)} ms`);
   if (Number.isFinite(facts.retryAt)) parts.push(`可重试时间 ${new Date(facts.retryAt).toLocaleTimeString('zh-CN', { hour12: false })}`);
   return `连接测试：${parts.join(' · ')}`;
 }
 
-function discoveryNote(state, { onRefresh, onAuthorize, onTest, onCancel }) {
+function discoveryNote(state, { onRefresh, onTest, onCancel }) {
   const status = state?.status || DISCOVERY_STATUS.UNSUPPORTED;
   const unsupported = status === DISCOVERY_STATUS.UNSUPPORTED;
   const busy = status === DISCOVERY_STATUS.DEBOUNCING || status === DISCOVERY_STATUS.REFRESHING;
@@ -108,43 +111,38 @@ function discoveryNote(state, { onRefresh, onAuthorize, onTest, onCancel }) {
   const testing = state?.test?.status === 'running';
   let text = '';
   if (unsupported) text = state?.reason || DISCOVERY_REASON.discovery_transport_pending;
-  else if (status === DISCOVERY_STATUS.UNAPPROVED) text = state?.reason || DISCOVERY_REASON.network_not_approved;
-  else if (busy) text = '正在发现模型，已选模型保持不变…';
+  else if (status === DISCOVERY_STATUS.UNAPPROVED) text = '';
+  else if (busy) text = '正在拉取模型…';
   else if (error) text = state?.reason || '发现失败，保留上次结果';
-  else if (status === DISCOVERY_STATUS.READY) text = `${state.models.length} 个候选 · ${state.source === 'cache' ? '缓存' : '远端'}`;
-  else if (status === DISCOVERY_STATUS.EMPTY) text = state?.reason || '没有发现模型';
-  else text = '已授权，等待刷新';
+  else if (status === DISCOVERY_STATUS.READY || status === DISCOVERY_STATUS.EMPTY) {
+    const changes = state?.changes;
+    text = changes
+      ? `${changes.currentCount} 个模型 · 新增 ${changes.addedCount} · 移除 ${changes.removedCount}`
+      : `${state.models?.length || 0} 个模型${state.source === 'cache' ? ' · 缓存' : ''}`;
+  }
   const testText = testSummary(state?.test);
   if (testText) text = `${text} · ${testText}`;
   const actions = [];
-  if (status === DISCOVERY_STATUS.UNAPPROVED) {
-    actions.push(h('button', {
-      type: 'button',
-      class: 'pm-btn pm-btn-small',
-      'data-authorize-discovery': 'true',
-      on: { click: () => onAuthorize?.() },
-    }, '授权并发现'));
-  } else {
-    const refresh = h('button', {
+  const refresh = h('button', {
       type: 'button',
       class: 'pm-btn pm-btn-small pm-refresh-models',
       'data-refresh-models': 'true',
-      disabled: unsupported || busy,
+      'data-authorize-discovery': 'true',
+      disabled: unsupported || busy || testing,
+      'aria-busy': busy ? 'true' : 'false',
       title: unsupported ? text : '重新读取候选模型；不会清除已选模型',
       on: { click: () => onRefresh?.({ force: true }) },
-    }, icon('refresh', 14), busy ? '发现中…' : '刷新');
+    }, icon('refresh', 14), busy ? '拉取中…' : '拉取模型');
     actions.push(refresh);
-    if (state?.consentId) {
       actions.push(h('button', {
         type: 'button',
         class: 'pm-btn pm-btn-small pm-test-connection',
         'data-test-connection': 'true',
-        disabled: testing || busy,
-        title: '只检查授权目标的模型目录访问；不会把目录访问说成推理已验证',
+        disabled: unsupported || testing || busy,
+        'aria-busy': testing && !state?.test?.modelId ? 'true' : 'false',
+        title: '检查网络、认证与模型目录访问',
         on: { click: () => onTest?.() },
-      }, testing ? '测试中…' : '测试连接'));
-    }
-  }
+      }, testing && !state?.test?.modelId ? '测试中…' : '测试连接'));
   if (busy || testing) {
     actions.push(h('button', {
       type: 'button',
@@ -193,7 +191,7 @@ function candidateRow(model, draft, dispatch, errors) {
   ));
 }
 
-function advancedPanel(model, draft, dispatch, errors, onRemove) {
+function advancedPanel(model, draft, dispatch, errors, onRemove, registerPicker) {
   const setField = (fieldName, value) => dispatch({ type: 'model-field', modelId: model.modelId, field: fieldName, value });
   /* 未知 ≠ 继承：发现/缓存候选若目录没给容量，输入框必须说“未知”；配置里
    * 留空才是“继承 Pi 默认”。两者都不写入补丁，也不在界面上显示成 0。 */
@@ -237,17 +235,14 @@ function advancedPanel(model, draft, dispatch, errors, onRemove) {
   });
   maxInput.addEventListener('input', () => setField('maxTokens', maxInput.value));
 
-  const reasoning = h('select', {
-    class: 'pm-select ds-input pm-select-small',
-    'aria-label': '推理能力',
-    'data-model-field': `${model.modelId}:reasoning`,
-    'data-focus-key': `advanced:${model.modelId}:reasoning`,
-  },
-  h('option', { value: '', text: '继承 Pi 默认', selected: model.reasoning === null }),
-  h('option', { value: 'true', text: '支持推理', selected: model.reasoning === true }),
-  h('option', { value: 'false', text: '不支持推理', selected: model.reasoning === false }),
-  );
-  reasoning.addEventListener('change', () => setField('reasoning', reasoning.value === '' ? null : reasoning.value === 'true'));
+  const reasoning = createPicker({ value: model.reasoning == null ? '' : String(model.reasoning), label: '推理能力',
+    tabBehavior: 'advance', triggerClassName: 'pm-select-small',
+    options: [{ value: '', label: '继承 Pi 默认' }, { value: 'true', label: '支持推理' }, { value: 'false', label: '不支持推理' }],
+    onSelect: value => setField('reasoning', value === '' ? null : value === 'true'),
+  });
+  reasoning.trigger.dataset.modelField = `${model.modelId}:reasoning`;
+  reasoning.trigger.dataset.focusKey = `advanced:${model.modelId}:reasoning`;
+  registerPicker(reasoning);
 
   const inputTypes = ['text', 'image'];
   const inputBoxes = inputTypes.map(kind => {
@@ -278,7 +273,7 @@ function advancedPanel(model, draft, dispatch, errors, onRemove) {
         field('上下文窗口', contextInput, { hint: 'tokens', error: errorText(errors, model.modelId, 'contextWindow') }),
         field('最大输出', maxInput, { hint: 'tokens', error: errorText(errors, model.modelId, 'maxTokens') }),
       ),
-      field('推理能力', reasoning),
+      field('推理能力', reasoning.element),
       h('div', { class: 'pm-field' },
         h('div', { class: 'pm-field-label', text: '输入类型' }),
         h('div', { class: 'pm-check-row' }, ...inputBoxes),
@@ -318,6 +313,7 @@ function chosenRow(model, index, total, draft, dispatch, errors, expanded, reord
     'aria-expanded': expanded ? 'true' : 'false',
     'aria-controls': `pmModelAdvanced-${model.modelId}`,
     'data-model-advanced-toggle': model.modelId,
+    'data-focus-key': `parameters:${model.modelId}`,
     on: { click: () => actions.toggleAdvanced(model.modelId) },
   }, expanded ? '收起参数' : '参数');
 
@@ -342,6 +338,17 @@ function chosenRow(model, index, total, draft, dispatch, errors, expanded, reord
     });
     actions.announce(`模型 ${shown.name || model.modelId} 已移动到第 ${event.key === 'Home' ? 1 : event.key === 'End' ? total : Math.max(1, Math.min(total, index + (event.key === 'ArrowUp' ? 0 : 2)))} 位`);
   });
+  const test = actions.testFor(model.modelId);
+  const testButton = h('button', { type: 'button', class: 'pm-btn pm-btn-ghost pm-btn-small pm-test-model',
+    'data-test-model': model.modelId, 'data-focus-key': `test:${model.modelId}`,
+    disabled: actions.testDisabled(), 'aria-busy': test?.status === 'running' ? 'true' : 'false',
+    title: '向这个模型发送一次低消耗推理请求，可能计费',
+    on: { click: () => actions.onTestModel(model.modelId) },
+  }, test?.status === 'running' ? '测试中…' : '测试');
+  let testText = '';
+  if (test?.status === 'ready') testText = test.facts?.inferenceVerified === true
+    ? `推理成功${Number.isFinite(test.facts.elapsedMs ?? test.facts.latencyMs) ? ` · ${Math.round(test.facts.elapsedMs ?? test.facts.latencyMs)} ms` : ''}` : '推理未验证';
+  else if (test?.status === 'failed') testText = `测试失败：${test.reason || '请求未成功'}`;
   const row = h('div', {
     class: `pm-chosen-row${expanded ? ' is-expanded' : ''}${errors?.[model.modelId] ? ' has-error' : ''}`,
     draggable: !reorderLocked,
@@ -359,8 +366,9 @@ function chosenRow(model, index, total, draft, dispatch, errors, expanded, reord
       ...badges.map(text => h('span', { class: 'pm-model-chip', text })),
     ),
     errors?.[model.modelId] ? h('div', { class: 'pm-model-inline-error', text: Object.values(errors[model.modelId])[0] }) : null,
+    testText ? h('div', { class: `pm-model-test-result${test.status === 'failed' ? ' is-error' : ''}`, role: 'status', text: testText }) : null,
   ),
-  h('div', { class: 'pm-chosen-actions' }, advancedToggle, remove));
+  h('div', { class: 'pm-chosen-actions' }, testButton, advancedToggle, remove));
   row.addEventListener('dragstart', event => {
     if (reorderLocked) { event.preventDefault(); return; }
     actions.startDrag(model.modelId);
@@ -384,7 +392,7 @@ function chosenRow(model, index, total, draft, dispatch, errors, expanded, reord
   });
   const wrap = h('div', { class: 'pm-chosen-item' }, row);
   if (expanded) {
-    const panel = advancedPanel(model, draft, dispatch, errors, actions.onRemove);
+    const panel = advancedPanel(model, draft, dispatch, errors, actions.onRemove, actions.registerPicker);
     panel.id = `pmModelAdvanced-${model.modelId}`;
     wrap.appendChild(panel);
   }
@@ -399,8 +407,8 @@ export function renderModelPanes({
   discovery,
   recommendation = null,
   onRefresh = () => {},
-  onAuthorize = () => {},
   onTest = () => {},
+  onTestModel = () => {},
   onCancel = () => {},
   onRemove = () => {},
   onCustomError = () => {},
@@ -415,6 +423,24 @@ export function renderModelPanes({
   const chosenQuery = { value: '' };
   const expanded = new Set();
   let dragging = null;
+  let destroyed = false;
+  let composing = false;
+  const pickers = new Set();
+  const modelTests = new Map();
+  const visibleLimits = { candidates: MODEL_BATCH_SIZE, chosen: MODEL_BATCH_SIZE };
+  const evidenceIdentity = value => JSON.stringify([value?.providerId || '', value?.connection || null,
+    value?.authMode || '', value?.envReference || '', value?.piRegistrationReference || '',
+    value?.nativeStage || null, value?.credentialAction || null]);
+  let currentEvidenceIdentity = evidenceIdentity(draft);
+  let invalidatedTest = null;
+
+  function collectModelTest() {
+    const test = currentDiscovery?.test;
+    for (const [id, prior] of modelTests) {
+      if (prior.status === 'running' && (test?.modelId !== id || test?.status !== 'running')) modelTests.delete(id);
+    }
+    if (test?.modelId && test !== invalidatedTest) modelTests.set(test.modelId, test);
+  }
 
   const announce = text => {
     if (statusLine) statusLine.textContent = text;
@@ -479,6 +505,11 @@ export function renderModelPanes({
   };
 
   const actions = {
+    registerPicker(picker) { pickers.add(picker); },
+    testFor(id) { return modelTests.get(id) || null; },
+    testDisabled() { return currentDiscovery?.status === DISCOVERY_STATUS.UNSUPPORTED ||
+      [DISCOVERY_STATUS.DEBOUNCING, DISCOVERY_STATUS.REFRESHING].includes(currentDiscovery?.status) || currentDiscovery?.test?.status === 'running'; },
+    onTestModel,
     dragging: () => dragging,
     startDrag(id) { dragging = id; },
     endDrag() {
@@ -543,12 +574,20 @@ export function renderModelPanes({
         h('div', { class: 'pm-empty-text', text: container.dataset.modelList === 'candidates'
           ? currentDiscovery?.status === DISCOVERY_STATUS.UNSUPPORTED
             ? '可以手动添加模型 ID；当前环境不支持自动发现。'
-            : '可以手动添加模型 ID，或用“授权并发现”读取供应商目录。'
+            : '可以手动添加模型 ID，或拉取供应商模型目录。'
           : '不选也可以保存；保存后该服务不会出现在模型选择器。' }),
       ));
       return;
     }
-    for (const model of models) container.appendChild(render(model));
+    const kind = container.dataset.modelList;
+    const shown = models.slice(0, visibleLimits[kind]);
+    const fragment = document.createDocumentFragment();
+    for (const model of shown) fragment.appendChild(render(model));
+    if (models.length > shown.length) fragment.appendChild(h('button', {
+      type: 'button', class: 'pm-btn pm-btn-ghost pm-btn-small', 'data-more-models': kind,
+      on: { click: () => { visibleLimits[kind] += MODEL_BATCH_SIZE; renderLists(); } },
+    }, `显示更多（还有 ${models.length - shown.length} 个）`));
+    container.appendChild(fragment);
   }
 
   function renderFoot() {
@@ -591,12 +630,13 @@ export function renderModelPanes({
       input.value = '';
       if (next) {
         expanded.add(id);
+        visibleLimits.chosen = Math.max(visibleLimits.chosen, currentDraft.order.indexOf(id) + 1);
         renderLists();
         root.querySelector(`[data-model-advanced-toggle="${escapeSelector(id)}"]`)?.focus();
       }
     };
     input.addEventListener('keydown', event => {
-      if (event.key === 'Enter') { event.preventDefault(); submit(); }
+      if (event.key === 'Enter' && !event.isComposing && event.keyCode !== 229) { event.preventDefault(); submit(); }
     });
     rightFoot.append(
       recommendationHost,
@@ -627,7 +667,13 @@ export function renderModelPanes({
   }
 
   function renderLists() {
+    if (destroyed) return;
+    if (composing) return;
+    collectModelTest();
     const savedFocus = captureFocus();
+    const scrolls = [leftList.scrollTop, rightList.scrollTop];
+    for (const picker of pickers) picker.destroy();
+    pickers.clear();
     const projection = projectModelVisibility({
       models: currentDraft.models,
       order: currentDraft.order,
@@ -641,12 +687,14 @@ export function renderModelPanes({
       const index = currentDraft.order.indexOf(model.modelId);
       return chosenRow(model, index, currentDraft.order.length, currentDraft, fineDispatch, currentErrors, expanded.has(model.modelId), reorderLocked, actions);
     });
-    const note = discoveryNote(currentDiscovery, { onRefresh, onAuthorize, onTest, onCancel });
+    const note = discoveryNote(currentDiscovery, { onRefresh, onTest, onCancel });
     const existing = root.querySelector('.pm-discovery-note');
     if (existing) existing.replaceWith(note);
     else root.insertBefore(note, left);
     renderRecommendation();
     restoreFocus(savedFocus);
+    leftList.scrollTop = scrolls[0];
+    rightList.scrollTop = scrolls[1];
   }
 
   const fineDispatch = action => {
@@ -661,19 +709,38 @@ export function renderModelPanes({
 
   const candidateInput = leftSearch.querySelector('input');
   candidateInput.addEventListener('input', event => {
-    if (event.isComposing) return;
+    if (event.isComposing || composing) return;
     candidateQuery.value = candidateInput.value;
+    visibleLimits.candidates = MODEL_BATCH_SIZE;
     renderLists();
   });
   const chosenInput = rightSearch.querySelector('input');
   chosenInput.addEventListener('input', event => {
-    if (event.isComposing) return;
+    if (event.isComposing || composing) return;
     chosenQuery.value = chosenInput.value;
+    visibleLimits.chosen = MODEL_BATCH_SIZE;
     renderLists();
   });
+  root.addEventListener('compositionstart', () => { composing = true; }, true);
+  root.addEventListener('compositionend', () => {
+      composing = false;
+      candidateQuery.value = candidateInput.value;
+      chosenQuery.value = chosenInput.value;
+      visibleLimits.candidates = MODEL_BATCH_SIZE;
+      visibleLimits.chosen = MODEL_BATCH_SIZE;
+      // Final input is dispatched after compositionend. Preserve its live node
+      // until that event has committed the final characters to the draft.
+      queueMicrotask(renderLists);
+  }, true);
 
   function update(nextDraft, { errors: nextErrors = currentErrors, discovery: nextDiscovery = currentDiscovery,
     recommendation: nextRecommendation = currentRecommendation } = {}) {
+    const nextIdentity = evidenceIdentity(nextDraft);
+    if (nextIdentity !== currentEvidenceIdentity) {
+      modelTests.clear();
+      invalidatedTest = currentDiscovery?.test;
+      currentEvidenceIdentity = nextIdentity;
+    }
     currentDraft = nextDraft;
     currentErrors = nextErrors || {};
     currentDiscovery = nextDiscovery || currentDiscovery;
@@ -692,13 +759,20 @@ export function renderModelPanes({
     },
     setDiscovery(nextDiscovery) {
       currentDiscovery = nextDiscovery;
-      const note = discoveryNote(currentDiscovery, { onRefresh, onAuthorize, onTest, onCancel });
-      const existing = root.querySelector('.pm-discovery-note');
-      if (existing) existing.replaceWith(note);
+      renderLists();
     },
     focusFirst() {
       const target = root.querySelector('.pm-model-row input, .pm-chosen-row button, .pm-custom-model-input');
       target?.focus();
+    },
+    destroy() {
+      if (destroyed) return;
+      destroyed = true;
+      for (const picker of pickers) picker.destroy();
+      pickers.clear();
+      actions.endDrag();
+      modelTests.clear();
+      root.remove();
     },
   };
 }

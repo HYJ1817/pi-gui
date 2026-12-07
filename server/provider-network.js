@@ -2,7 +2,7 @@
  *
  * 设计边界（provider-management-rebuild-plan.md §5.3，P2 只提供 transport 与
  * 能力接口；/discover、/test 的业务状态机由 P3 接线）：
- *   - 只允许读模型目录的 GET；不发推理消息，不产生付费调用。
+ *   - 目录/连接测试只发 GET；单模型显式测试才按对应协议发一次最多16输出token的POST。
  *   - 公共服务必须 HTTPS；URL 禁凭据、query、hash；初版拒绝一切重定向。
  *   - DNS 与实际连接地址绑定：先解析、逐地址校验、再把已校验地址钉进请求，
  *     阻断私网 / 链路本地 / 云元数据 / IPv4 映射 IPv6 绕过。
@@ -40,6 +40,7 @@ const FAILURES = Object.freeze({
   aborted: ['aborted', '请求已取消。'],
   too_large: ['too_large', '模型目录响应超过大小上限。'],
   not_json: ['not_json', '模型目录返回的不是 JSON。'],
+  invalid_inference_response: ['invalid_inference_response', '供应商未返回有效的推理结果。'],
   http_status: ['http_status', '模型目录请求被拒绝。'],
   network_failed: ['network_failed', '模型目录请求失败。'],
 });
@@ -126,8 +127,12 @@ export function planCandidates(connection, api) {
 }
 
 export function planScopedCandidates(connection) {
+  if (connection.modelsUrl) return parseTarget(connection.modelsUrl) && !/%(?:2f|5c|2e|25|00)|\/\//i.test(parseTarget(connection.modelsUrl).basePath)
+    ? [new URL(connection.modelsUrl).href] : [];
   const root = parseTarget(connection.baseUrl);
   if (!root || /%(?:2f|5c|2e|25|00)/i.test(root.basePath) || /\/\//.test(root.basePath)) return [];
+  if (/\/models$/iu.test(root.basePath)) return [new URL(connection.baseUrl).href];
+  if (connection.api === 'google-generative-ai' && root.basePath === '') return [`${new URL(connection.baseUrl).origin}/v1beta/models`];
   return planCandidates(connection, connection.api).filter(candidate => {
     const target = parseTarget(candidate);
     return target && target.protocol === root.protocol && target.host === root.host && target.port === root.port &&
@@ -136,7 +141,36 @@ export function planScopedCandidates(connection) {
 }
 
 function insideBasePath(target, root) {
-  return target.basePath.startsWith(`${root.basePath}/`) && !/%(?:2f|5c|2e|25|00)|\/\//i.test(target.basePath);
+  return (target.basePath === root.basePath || target.basePath.startsWith(`${root.basePath}/`)) && !/%(?:2f|5c|2e|25|00)|\/\//i.test(target.basePath);
+}
+
+/** The same four native protocols supported by Pi. No gateway translation,
+ * protocol guessing, follow-up request or model-name capability inference. */
+export function planModelTest(connection, modelId) {
+  if (typeof modelId !== 'string' || !modelId || modelId.length > 300 || /(?:^|\/)\.{1,2}(?:\/|$)|[?#\\%\u0000-\u001f\u007f]/u.test(modelId)) return null;
+  const target = parseTarget(connection?.baseUrl);
+  if (!target || /%(?:2f|5c|2e|25|00)|\/\//i.test(target.basePath)) return null;
+  const base = connection.baseUrl.replace(/\/+$/u, '');
+  const messages = [{ role: 'user', content: 'Reply OK.' }];
+  if (connection.api === 'openai-completions') return { url: `${base}/chat/completions`,
+    body: { model: modelId, messages, [target.host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens']: 16 } };
+  if (connection.api === 'openai-responses') return { url: `${base}/responses`,
+    body: { model: modelId, input: 'Reply OK.', max_output_tokens: 16 } };
+  if (connection.api === 'anthropic-messages') return { url: `${base}${/\/v1$/u.test(base) ? '' : '/v1'}/messages`,
+    body: { model: modelId, messages, max_tokens: 16 } };
+  if (connection.api === 'google-generative-ai') return { url: `${base}${target.basePath ? '' : '/v1beta'}/models/${modelId.split('/').map(encodeURIComponent).join('/')}:generateContent`,
+    body: { contents: [{ role: 'user', parts: [{ text: 'Reply OK.' }] }], generationConfig: { maxOutputTokens: 16 } } };
+  return null;
+}
+
+function validInference(json, api) {
+  if (!isRecord(json) || json.error) return false;
+  if (api === 'openai-completions') return Array.isArray(json.choices) && json.choices.some(choice => isRecord(choice) && isRecord(choice.message));
+  if (api === 'openai-responses') return Array.isArray(json.output) && ['completed', 'incomplete'].includes(json.status);
+  if (api === 'anthropic-messages') return json.type === 'message' && Array.isArray(json.content) && typeof json.stop_reason === 'string';
+  if (api === 'google-generative-ai') return Array.isArray(json.candidates) && json.candidates.some(candidate =>
+    isRecord(candidate) && (Array.isArray(candidate.content?.parts) || candidate.finishReason === 'MAX_TOKENS'));
+  return false;
 }
 
 /** 目标是否允许本次凭据来源。核心策略：
@@ -164,7 +198,7 @@ function pickRequester(protocol) { return protocol === 'https:' ? https.request 
  * - 重定向一律拒绝（不跟随、不跨源携带任何头）。
  * - signal 贯穿到 socket destroy；超时同样走 abort。
  * - 响应体边读边计数，超限即断。 */
-function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxBytes = MAX_BYTES, io = {}, admit }) {
+function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxBytes = MAX_BYTES, io = {}, admit, body = null }) {
   const target = parseTarget(url);
   if (!target || !Array.isArray(addresses) || addresses.length === 0) return Promise.resolve(fail('invalid_target'));
   const controller = new AbortController();
@@ -195,7 +229,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
       host: target.host,
       port: target.port,
       path: `${parsed.pathname}${parsed.search || ''}`,
-      method: 'GET',
+      method: body === null ? 'GET' : 'POST',
       agent: false, // 独立直连，避免全局代理或已有 socket 绕过本次 lookup 钉桩。
       servername: target.protocol === 'https:' && !/^\d/.test(target.host) && !target.host.includes(':') ? target.host : undefined,
       headers: { accept: 'application/json', connection: 'close', ...headers },
@@ -248,7 +282,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
           ...(res.statusCode === 429 ? { retryAt: retryAt(res.headers['retry-after']) } : {}) });
       });
     });
-    try { req.end(); }
+    try { req.end(body === null ? undefined : body); }
     catch { finish(fail('network_failed')); }
   });
 }
@@ -386,6 +420,37 @@ export function pickModelList(json, secrets = [], api) {
     let ignored = false;
     if (api && isRecord(item)) {
       entry = { ...item };
+      // Known, non-authoritative catalog metadata may be ignored only after
+      // shape checks. The closed sanitizer still rejects unexpected fields
+      // such as credentials/headers and never forwards these ignored values.
+      if (api.startsWith('openai-')) {
+        for (const field of ['description', 'canonical_slug', 'hugging_face_id']) {
+          if (entry[field] === null || typeof entry[field] === 'string' && entry[field].length <= 16_384) delete entry[field];
+        }
+        for (const field of ['pricing', 'per_request_limits']) {
+          const value = entry[field];
+          if (value === null || isRecord(value) && Object.keys(value).every(key =>
+            /^(prompt|completion|request|image|web_search|internal_reasoning|input_cache_read|input_cache_write|audio|input_audio|output_audio|discount|input_tokens|output_tokens)$/u.test(key) &&
+            (typeof value[key] === 'number' && Number.isFinite(value[key]) || typeof value[key] === 'string' && /^\d+(?:\.\d+)?$/u.test(value[key])))) delete entry[field];
+        }
+        if (isRecord(entry.top_provider)) {
+          entry.top_provider = { ...entry.top_provider };
+          if (typeof entry.top_provider.is_moderated === 'boolean') delete entry.top_provider.is_moderated;
+        }
+        if (isRecord(entry.architecture)) {
+          entry.architecture = { ...entry.architecture };
+          for (const field of ['modality', 'tokenizer', 'instruct_type']) if (entry.architecture[field] === null ||
+            typeof entry.architecture[field] === 'string' && entry.architecture[field].length <= 200) delete entry.architecture[field];
+          const modalities = entry.architecture.input_modalities;
+          if (Array.isArray(modalities) && modalities.length > 0 && modalities.length <= 16 && modalities.every(value =>
+            typeof value === 'string' && /^[a-z-]{1,30}$/u.test(value))) {
+            const input = modalities.filter(value => value === 'text' || value === 'image');
+            if (input.length) entry.input = [...new Set(input)];
+            delete entry.architecture.input_modalities;
+          }
+        }
+        if (Array.isArray(entry.supported_parameters) && entry.supported_parameters.includes('reasoning') && typeof entry.reasoning !== 'boolean') entry.reasoning = true;
+      }
       const scalarMetadata = api === 'anthropic-messages' ? ['type','created_at'] :
         api.startsWith('openai-') ? ['object','created','owned_by'] : ['version','description','temperature','maxTemperature','topP','topK','thinking'];
       for (const field of scalarMetadata) {
@@ -447,12 +512,16 @@ function verifyConsent(consentStore, consentId, url, credentialRevision) {
 
 export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = MAX_BYTES,
   maxTotalMs = MAX_TOTAL_MS, io = {}, lookup, now = () => performance.now() } = {}) {
-  return async function discover({ consentId, url, key = null, credentialRevision, signal, deadline: acceptedDeadline, admit }) {
+  return async function discover({ consentId, url, key = null, credentialRevision, signal, deadline: acceptedDeadline, admit, kind = 'discover', modelId }) {
     const deadline = Number.isFinite(acceptedDeadline) ? Math.min(acceptedDeadline, now() + maxTotalMs) : now() + maxTotalMs;
     if (signal?.aborted) return fail('aborted');
     const initial = verifyConsent(consentStore, consentId, url, credentialRevision);
     if (initial.error) return initial.error;
     const { consent, target } = initial;
+    const inference = kind === 'model-test';
+    if (inference !== (consent.purpose === 'model-test') || inference && consent.modelId !== modelId) return fail('policy_rejected');
+    const probe = inference ? planModelTest(consent.connection, modelId) : null;
+    if (inference && (!probe || probe.url !== url)) return fail('policy_rejected');
     const credentialAttached = typeof key === 'string' && key.length > 0;
     if (credentialAttached && !consent.credentialAttached) return fail('policy_rejected');
     if (consent.credentialAttached && !credentialAttached) return fail('policy_rejected');
@@ -486,12 +555,14 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
       const policy = targetPolicy({ target: { ...target, protocol: target.protocol }, addressClass: resolved.addressClass,
         credentialAttached, loopbackAuthorized: consent.loopback === true, endpointAuthorized: Boolean(endpoint) });
       if (policy) return fail(policy);
-      const headers = {};
+      const headers = consent.api === 'anthropic-messages' ? { 'anthropic-version': '2023-06-01' } : {};
       if (credentialAttached) {
         if (consent.api === 'anthropic-messages') { headers['anthropic-version'] = '2023-06-01'; headers['x-api-key'] = key; }
         else if (consent.api === 'google-generative-ai') headers['x-goog-api-key'] = key;
         else headers.authorization = `Bearer ${key}`;
       }
+      const body = probe ? JSON.stringify(probe.body) : null;
+      if (body !== null) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(body); }
       let lastStatus = null;
       const attempts = consent.candidatePaths.slice(consent.candidatePaths.indexOf(url));
       for (const candidate of attempts) {
@@ -502,7 +573,7 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
         /* 严格 30s：单次请求的超时截到总时限剩余，不得靠最后一次请求突破总上限。 */
         const attemptTimeout = Math.min(timeoutMs, Math.ceil(remaining));
         const result = await restrictedFetch({ url: candidate, headers, addresses: resolved.addresses,
-          timeoutMs: attemptTimeout, signal: operationSignal, maxBytes, io, admit });
+          timeoutMs: attemptTimeout, signal: operationSignal, maxBytes: inference ? Math.min(maxBytes, 256 * 1024) : maxBytes, io, admit, body });
         const afterRequest = check(candidate);
         if (afterRequest) return afterRequest;
         if (!result.ok) {
@@ -515,7 +586,12 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
         }
         if (result.status < 200 || result.status >= 300) { lastStatus = result.status; continue; }
         let json;
-        try { json = JSON.parse(result.body.toString('utf8')); } catch { return check(candidate) ?? fail('not_json', result.status); }
+        try { json = JSON.parse(result.body.toString('utf8')); } catch { return check(candidate) ?? fail(inference ? 'invalid_inference_response' : 'not_json', result.status); }
+        if (inference) {
+          const beforeReturn = check(candidate);
+          if (beforeReturn) return beforeReturn;
+          return validInference(json, consent.api) ? { ok: true, status: result.status, inferenceVerified: true } : fail('invalid_inference_response', result.status);
+        }
         /* 密钥（以及原始请求头值）传入白名单：出现在任何模型字段里的
          * 哨兵即整条丢弃，供应商回显头不会进普通前端。 */
         const picked = pickModelList(json, [...(credentialAttached ? [key] : []), ...Object.values(headers).filter(header => typeof header === 'string' && header.length > 8)],

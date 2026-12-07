@@ -300,7 +300,7 @@ test('connection evidence distinguishes HTTP outcomes without proving authentica
     assert.equal(result.error?.code, code);
     assert.equal(result.result.reachability, true);
     assert.equal(result.result.modelListAccess, !code);
-    assert.equal(result.result.credentialAccepted, null);
+    assert.equal(result.result.credentialAccepted, [401, 403].includes(status) ? false : null);
     assert.equal(result.result.inferenceVerified, false);
     assert.equal(Number.isFinite(result.result.retryAt), status === 429);
     assert.ok(!JSON.stringify(result).includes('fixture-env-only'));

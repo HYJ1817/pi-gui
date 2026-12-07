@@ -114,6 +114,19 @@ function boot({
 
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
 
+function advancedField(card, selector) {
+  if (!card.querySelector('[data-advanced-view]')) card.querySelector('.pm-advanced-entry').click();
+  const field = card.querySelector(selector);
+  assert.ok(field, `advanced field ${selector} is available`);
+  return field;
+}
+function backToConfiguration(card) {
+  const back = [...card.querySelectorAll('.pm-advanced-foot button')].find(node => node.textContent === '返回服务配置');
+  assert.ok(back, 'return to configuration is available');
+  back.click();
+}
+
+
 test('field labels and descriptions stay valid through errors, rerender and disabled states', () => {
   const { dom, window } = boot();
   window.eval(bundle(path.join(pub, 'provider-management', 'dom.js')).code);
@@ -412,7 +425,7 @@ test('configured OAuth account reuses the existing real model editor', async () 
     window.document.querySelector('[data-account-action="edit-models"]').click(); await tick(20);
     assert.ok(window.document.querySelector('.pm-model-panes'));
     window.document.querySelector('.pm-advanced-entry').click();
-    assert.ok(window.document.querySelector('[data-advanced-view]').textContent.includes(service.connection.baseUrl));
+    assert.ok(window.document.querySelector('[data-advanced-field="providerId"]'));
     assert.equal(window.document.querySelector('.provider-auth'), null);
     assert.equal(window.document.querySelector('.pm-oauth-dialog'), null);
   } finally { dom.window.close(); }
@@ -724,9 +737,10 @@ test('chooser filters, keeps subscription disabled, and opens setup without secr
   pick(window, card, 'deepseek');
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '添加 AI 服务');
   assert.ok(card.querySelector('.pm-dialog-subtitle').textContent.includes('DeepSeek'));
-  assert.ok(card.querySelector('.pm-service-chip-detail').textContent.includes('api.deepseek.com'));
-  assert.equal(card.querySelector('[data-connection-base-url]'), null, 'known service endpoint lives in the catalog card, not a duplicate field');
-  assert.equal(card.querySelector('.pm-env-input').value, '$DEEPSEEK_API_KEY');
+  assert.equal(card.querySelector('[data-connection-base-url]').value, 'https://api.deepseek.com');
+  assert.equal(card.querySelector('.pm-env-input'), null, 'environment authentication lives in advanced settings');
+  assert.equal(advancedField(card, '.pm-env-input').value, '', 'presets use the trusted key channel by default');
+  backToConfiguration(card);
   assert.equal(card.querySelectorAll('input[type=password]').length, 0);
   assert.equal(card.querySelector('[data-credential-trigger]').disabled, true);
   assert.ok(card.querySelector('[data-model-pane=candidates]'));
@@ -866,7 +880,7 @@ test('custom model add rejects duplicates and exposes advanced parameters', asyn
   assert.ok(card.querySelector('[data-model-advanced=custom-model]'));
   assert.ok(card.querySelector('[data-model-field="custom-model:contextWindow"]'));
   for (const [fieldName, label] of [['name', '显示名'], ['contextWindow', '上下文窗口'], ['maxTokens', '最大输出'], ['reasoning', '推理能力']]) {
-    assert.equal(card.querySelector(`[data-model-field="custom-model:${fieldName}"]`).getAttribute('aria-label'), label);
+    assert.ok(card.querySelector(`[data-model-field="custom-model:${fieldName}"]`).getAttribute('aria-label').startsWith(label));
   }
   toggle.click();
   assert.equal(card.querySelector('[data-model-advanced=custom-model]'), null);
@@ -874,20 +888,18 @@ test('custom model add rejects duplicates and exposes advanced parameters', asyn
   assert.ok(card.querySelector('[data-model-advanced=custom-model]'));
 });
 
-test('custom service chip follows the typed name and endpoint', async () => {
+test('custom service fields preserve the typed name and endpoint', async () => {
   const { window, snapshot, api } = boot();
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'custom');
-  const chipName = card.querySelector('.pm-service-chip-name');
-  const chipDetail = card.querySelector('.pm-service-chip-detail');
   const name = card.querySelector('[aria-label="服务名称"]');
   name.value = '我的中转';
   name.dispatchEvent(new window.Event('input', { bubbles: true }));
-  assert.equal(chipName.textContent, '我的中转');
+  assert.ok(card.querySelector('.pm-dialog-subtitle').textContent.includes('我的中转'));
   const base = card.querySelector('[data-connection-base-url]');
   base.value = 'https://relay.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  assert.equal(chipDetail.textContent, 'relay.example.test/v1');
+  assert.equal(card.querySelector('[data-connection-base-url]').value, 'https://relay.example.test/v1');
 });
 
 test('Pi native credential clear is disabled with an accurate reason and never sends none', async () => {
@@ -1006,11 +1018,9 @@ test('inherited model selection asks before an unrelated edit pins it', async ()
   const { window, api, calls } = boot();
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   assert.ok(card.querySelector('.pm-status-banner').textContent.includes('当前模型集是继承的'));
-  card.querySelector('.pm-advanced-entry').click();
-  const name = card.querySelector('[data-advanced-field="displayName"]');
+  const name = card.querySelector('[aria-label="服务名称"]');
   name.value = '只改名称';
   name.dispatchEvent(new window.Event('input', { bubbles: true }));
-  card.querySelector('.pm-advanced-foot button').click();
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(20);
   assert.equal(calls.drafts.length, 0, 'no write before the inheritance decision');
@@ -1050,16 +1060,18 @@ test('management-off add uses the P4 UI over the legacy API without fake fields'
   const tile = [...card.querySelectorAll('.pm-service-tile')].find(node => node.dataset.serviceId === 'custom');
   tile.click();
   await tick(10);
-  assert.equal(card.querySelector('[aria-label="服务名称"]'), null, 'legacy API has no display-name field to persist');
-  const id = card.querySelector('.pm-provider-id');
+  assert.equal(card.querySelector('[aria-label="服务名称"]').readOnly, true, 'legacy display name cannot claim an independent metadata save');
+  const id = advancedField(card, '.pm-provider-id');
   id.value = 'legacy-new';
   id.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   const base = card.querySelector('[data-connection-base-url]');
   base.value = 'https://legacy.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$LEGACY_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   addCustom(card, 'legacy-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(40);
@@ -1103,9 +1115,9 @@ test('management-off edit reuses the same model panes and preserves an existing 
   card.querySelector('.pm-advanced-entry').click();
   assert.equal(card.querySelector('[data-advanced-field="displayName"]'), null);
   assert.equal(card.querySelector('[data-advanced-field="enabled"]'), null);
-  assert.equal(card.querySelector('[data-advanced-field="piRegistrationReference"]').disabled, true);
-  assert.ok(card.querySelector('[data-advanced-view]').textContent.includes('兼容模式直接写入 Pi 模型配置'));
-  card.querySelector('.pm-advanced-foot button').click();
+  assert.equal(card.querySelector('[data-advanced-field="piRegistrationReference"]'), null);
+  assert.equal(card.querySelector('.pm-env-input').disabled, false, 'legacy mode retains non-secret environment references');
+  backToConfiguration(card);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(40);
   assert.equal(calls.legacyPosts.length, 1);
@@ -1256,7 +1268,7 @@ test('clone setup shows a neutral credential state and no credential controls', 
   const { card } = openCreate(window, snapshot, api, 'clone', snapshot.services[0]);
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '复制 AI 服务');
   assert.ok(card.querySelector('.pm-clone-credential').textContent.includes('复制不携带凭据'));
-  assert.ok(card.querySelector('.pm-service-chip-detail').textContent.includes('不携带凭据'));
+  assert.equal(card.querySelector('[data-connection-base-url]').value, snapshot.services[0].connection.baseUrl);
   assert.equal(card.querySelector('.pm-env-input'), null);
   assert.equal(card.querySelector('[data-credential-trigger]'), null);
   assert.equal(card.querySelector('.pm-clear-credential'), null);
@@ -1264,8 +1276,9 @@ test('clone setup shows a neutral credential state and no credential controls', 
   assert.equal(card.querySelectorAll('input[type=password]').length, 0);
   card.querySelector('.pm-advanced-entry').click();
   const localReference = card.querySelector('[data-advanced-field="piRegistrationReference"]');
-  assert.equal(localReference.disabled, true);
-  assert.ok(card.querySelector('[data-advanced-view]').textContent.includes('复制不会携带本机注册引用'));
+  assert.equal(localReference, null, 'clone carries no local registration reference');
+  assert.equal(card.querySelector('.pm-env-input').value, '');
+  assert.equal(card.querySelector('.pm-env-input').disabled, true);
 });
 
 test('raw key in the env field is blocked before any write', async () => {
@@ -1274,9 +1287,10 @@ test('raw key in the env field is blocked before any write', async () => {
   pick(window, card, 'custom');
   card.querySelector('[data-connection-base-url]').value = 'https://example.invalid/v1';
   card.querySelector('[data-connection-base-url]').dispatchEvent(new window.Event('input', { bubbles: true }));
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = 'raw-secret-key';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   addCustom(card, 'demo-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(20);
@@ -1300,12 +1314,12 @@ test('save sends the frozen draft/commit payload and closes on success', async (
   assert.equal(calls.drafts.length, 1);
   assert.equal(calls.commits.length, 1);
   const draft = calls.drafts[0].draft;
-  assert.equal(draft.providerId, 'deepseek');
-  assert.equal(draft.authMode, 'environment');
+  assert.equal(draft.providerId, 'deepseek-api');
+  assert.equal(draft.authMode, 'none');
   assert.equal(draft.connection.baseUrl, 'https://api.deepseek.com');
   assert.deepEqual(draft.selectedModelIds, ['deepseek-chat']);
   assert.ok(!JSON.stringify(calls).includes('raw-secret'));
-  assert.deepEqual(calls.commits[0].credentialAction, { type: 'env', reference: '$DEEPSEEK_API_KEY' });
+  assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
   assert.equal(calls.commits[0].action, 'create');
   assert.equal(saved.length, 1);
   assert.equal(window.document.getElementById('modal').hidden, true);
@@ -1396,12 +1410,16 @@ test('create credential conflict does not offer a clone with no source service',
   pick(window, card, 'custom');
   card.querySelector('[aria-label="服务名称"]').value = 'Fixture';
   card.querySelector('[aria-label="服务名称"]').dispatchEvent(new window.Event('input', { bubbles: true }));
-  card.querySelector('.pm-provider-id').value = 'fixture-create';
-  card.querySelector('.pm-provider-id').dispatchEvent(new window.Event('input', { bubbles: true }));
+  const providerId = advancedField(card, '.pm-provider-id');
+  providerId.value = 'fixture-create';
+  providerId.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   card.querySelector('[data-connection-base-url]').value = 'https://example.invalid/v1';
   card.querySelector('[data-connection-base-url]').dispatchEvent(new window.Event('input', { bubbles: true }));
-  card.querySelector('.pm-env-input').value = '$FIXTURE_KEY';
-  card.querySelector('.pm-env-input').dispatchEvent(new window.Event('input', { bubbles: true }));
+  const env = advancedField(card, '.pm-env-input');
+  env.value = '$FIXTURE_KEY';
+  env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   addCustom(card, 'fixture-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(30);
@@ -1431,7 +1449,7 @@ test('advanced view returns on Escape and cancel respects dirty drafts', async (
   const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
   card.querySelector('.pm-advanced-entry').click();
   assert.ok(card.querySelector('[data-advanced-view]'));
-  assert.ok(card.querySelector('[data-advanced-view]').textContent.includes('https://example.invalid/v1'));
+  assert.ok(card.querySelector('[data-advanced-field="providerId"]'));
   window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await tick(0);
   assert.equal(card.querySelector('[data-advanced-view]'), null);
@@ -1710,7 +1728,8 @@ test('service menu clones without copying credentials and deletes only after con
   row.querySelector('[data-service-action="复制"]').click();
   await tick(10);
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '复制 AI 服务');
-  assert.equal(card.querySelector('.pm-provider-id').value, 'example-ai-copy');
+  assert.equal(advancedField(card, '.pm-provider-id').value, 'example-ai-copy');
+  backToConfiguration(card);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(30);
   assert.equal(calls.drafts.length, 1);
@@ -1942,7 +1961,7 @@ test('stale cache is explicitly marked and can be re-authorized', async () => {
   assert.ok(row);
   assert.ok(row.textContent.includes('缓存已过期'));
   assert.ok(card.textContent.includes('显示已过期的匹配缓存'));
-  assert.ok(card.querySelector('[data-authorize-discovery]'), 're-authorize entry remains available');
+  assert.ok(card.querySelector('[data-refresh-models]'), 're-authorize entry remains available');
 });
 
 test('a late cache response after switching services never merges into the new draft', async () => {
@@ -1952,20 +1971,19 @@ test('a late cache response after switching services never merges into the new d
   let requests = 0;
   api.fetchProviderServiceCache = () => {
     requests += 1;
-    return new Promise(resolve => { resolveCache = resolve; });
+    return new Promise(resolve => { if (requests === 1) resolveCache = resolve; });
   };
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   await uiWaitFor(() => requests === 1, 2000);
   assert.equal(requests, 1, 'edit setup requests the service cache once');
   // 更换服务 → 开始新草稿 → 选择另一个服务；旧请求仍挂在服务 A 上。
-  card.querySelector('.pm-change-service').click();
+  [...card.querySelectorAll('.pm-dialog-actions button')].find(button => button.textContent === '取消').click();
   await tick(5);
-  const confirm = window.document.getElementById('confirmCard');
-  [...confirm.querySelectorAll('button')].find(button => button.textContent === '开始新草稿').click();
+  openCreate(window, snapshot, api);
   await tick(10);
   pick(window, card, 'deepseek');
   await tick(10);
-  assert.ok(card.querySelector('.pm-service-chip-name')?.textContent.includes('DeepSeek'), 'new setup rendered');
+  assert.equal(card.querySelector('[aria-label="服务名称"]').value, 'DeepSeek', 'new setup rendered');
   resolveCache({ ok: true, serviceId: service.serviceId, sourceKind: 'cache', cacheStale: false, cachedAt: Date.now(),
     cachedModels: [{ modelId: 'leaked-cache', providerId: service.providerId, configSource: 'cache', cacheStale: false,
       effectiveValues: { name: 'Leaked Model', contextWindow: 32000 }, editableOverrides: {} }] });
@@ -1982,14 +2000,15 @@ test('a late cache response after changing the credential reference never merges
   let requests = 0;
   api.fetchProviderServiceCache = () => {
     requests += 1;
-    return new Promise(resolve => { resolveCache = resolve; });
+    return new Promise(resolve => { if (requests === 1) resolveCache = resolve; });
   };
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   await uiWaitFor(() => requests === 1, 2000);
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   assert.ok(env, 'edit setup exposes the env reference field');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await tick(10);
   resolveCache({ ok: true, serviceId: service.serviceId, sourceKind: 'cache', cacheStale: false, cachedAt: Date.now(),
     cachedModels: [{ modelId: 'target-leak', providerId: service.providerId, configSource: 'cache', cacheStale: false,
@@ -2052,9 +2071,10 @@ test('changing the credential reference after removal does not resurrect the cac
   await tick(10);
   assert.equal(card.querySelector('[data-model-row=gone-b]'), null);
   // 改凭据引用会让缓存身份键变化；保存响应里的同一缓存列表不得复活已移除候选。
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await tick(5);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(60);
@@ -2189,8 +2209,7 @@ test('unknown capacities stay unknown instead of zero or inheritance', async () 
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   await tick(10);
   const row = card.querySelector('[data-model-row=unknown-model]');
-  assert.ok(row.textContent.includes('上下文未知'));
-  assert.ok(row.textContent.includes('输出未知'));
+  assert.doesNotMatch(row.textContent, /上下文未知|输出未知/, 'unknown metadata belongs in the parameter editor');
   assert.ok(!/\b0\b/.test(row.querySelector('.pm-model-row-sub').textContent), 'missing sizes must not render as 0');
   card.querySelector('[data-model-advanced-toggle=unknown-model]').click();
   await tick(5);
@@ -2261,7 +2280,7 @@ test('first fresh remote discovery auto-selects at most three capable models onc
   };
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'deepseek');
-  const authorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(authorize, 'discovery authorization entry rendered');
   authorize.click();
   const chosen = await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 3);
@@ -2297,7 +2316,7 @@ test('discovery never auto-selects in an edit draft or after the user touched th
     ] };
   };
   const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
-  const editAuthorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const editAuthorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(editAuthorize);
   editAuthorize.click();
   await uiWaitFor(() => calls.discovery.length === 1, 5000);
@@ -2312,7 +2331,7 @@ test('discovery never auto-selects in an edit draft or after the user touched th
   pick(window, created.card, 'deepseek');
   addCustom(created.card, 'mine-first');
   await tick(10);
-  const createAuthorize = await uiWaitFor(() => created.card.querySelector('[data-authorize-discovery]'));
+  const createAuthorize = await uiWaitFor(() => created.card.querySelector('[data-refresh-models]'));
   assert.ok(createAuthorize);
   createAuthorize.click();
   await uiWaitFor(() => calls.discovery.length === 2, 5000);
@@ -2339,7 +2358,7 @@ test('insufficient capability evidence keeps the selection empty and says so', a
   };
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'deepseek');
-  const authorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(authorize);
   authorize.click();
   await uiWaitFor(() => calls.discovery.length === 1, 5000);
@@ -2372,13 +2391,14 @@ test('changing the discovery target drops old candidates and recommends only the
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'custom');
   await tick(10);
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$CUSTOM_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   const base = card.querySelector('[data-connection-base-url]');
   base.value = 'https://first.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const authorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(authorize, 'custom draft can authorize discovery');
   authorize.click();
   await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 1, 5000);
@@ -2394,7 +2414,7 @@ test('changing the discovery target drops old candidates and recommends only the
     'the previous target candidates must not remain in the new target draft');
   assert.equal(card.querySelector('[data-recommendation]').dataset.recommendation, 'idle');
 
-  const authorizeSecond = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorizeSecond = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   authorizeSecond.click();
   await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 1, 5000);
   assert.ok(card.querySelector('[data-chosen-model="second-1"]'),
@@ -2405,12 +2425,14 @@ test('changing the discovery target drops old candidates and recommends only the
   // 认证来源同样是推荐上下文：换 env 引用后，旧目标的自动选择必须撤销。
   base.value = 'https://first.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const authorizeAgain = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorizeAgain = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   authorizeAgain.click();
   await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 1, 5000);
   assert.ok(card.querySelector('[data-chosen-model="auto-1"]'));
-  env.value = '$OTHER_CUSTOM_KEY';
-  env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  const nextEnv = advancedField(card, '.pm-env-input');
+  nextEnv.value = '$OTHER_CUSTOM_KEY';
+  nextEnv.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await tick(30);
   assert.equal(card.querySelectorAll('[data-chosen-model]').length, 0,
     'an auto-picked selection must leave the view when the credential reference changes');

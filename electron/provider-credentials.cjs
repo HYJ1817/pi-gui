@@ -100,14 +100,18 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
 
   async function ensureHandshake(signal) {
     const child = getBackend();
-    if (handshake && handshake.child === child && child && child.connected) return handshake;
+    // Negative capability evidence is transient (SDK installation or storage
+    // qualification can recover while the backend stays alive). Re-probe on
+    // the next user action instead of requiring an application restart.
+    if (handshake?.stagingEnabled && handshake.nativePersistence && handshake.child === child && child && child.connected) return handshake;
     handshake = null;
     const reply = await backendCall({ action: 'capability', requestId: `cap-${++sequence}`, backendEpoch: 'handshake' },
       { child, signal });
     if (signal.aborted || child !== getBackend() || !child?.connected ||
         reply?.ok !== true || typeof reply.epoch !== 'string') return null;
     if (handshake?.child === child && handshake.epoch === reply.epoch) return handshake;
-    handshake = { epoch: reply.epoch, stagingEnabled: reply.stagingEnabled === true, nativePersistence: reply.nativePersistence === true, child };
+    handshake = { epoch: reply.epoch, stagingEnabled: reply.stagingEnabled === true, sdkQualified: reply.sdkQualified === true,
+      nativePersistence: reply.nativePersistence === true, child };
     return handshake;
   }
 
@@ -294,7 +298,7 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
     // 存储资格不合格 = 不允许任何原生密钥输入/清除；主进程在开窗前就拒绝，
     // 后端 prepare 还会再验一次，避免陈旧握手把密钥带进受限窗。
     if (request.action !== 'authorize-target' && handshakeNow?.nativePersistence !== true) {
-      return { ok: false, code: 'unsupported', reason: 'key_input_unqualified' };
+      return { ok: false, code: 'unsupported', reason: handshakeNow.sdkQualified ? 'storage_unqualified' : 'sdk_unqualified' };
     }
     if (!qualified()) return { ok: false, code: 'unsupported', reason: qualificationReason() };
     const purpose = request.action;
@@ -349,7 +353,9 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
     const current = qualified() ? await ensureHandshake(new AbortController().signal) : null;
     if (!mainWindowAllowed(event)) return { ok: false, code: 'forbidden' };
     return { ok: true, open: Boolean(sheet), hasFlow: Boolean(flow),
-      action: flow?.purpose ?? null, expiresAt: flow?.expires ?? null, nativeCredentialPersistence: current?.nativePersistence === true && qualified() };
+      action: flow?.purpose ?? null, expiresAt: flow?.expires ?? null, nativeCredentialPersistence: current?.nativePersistence === true && qualified(),
+      reason: !qualified() ? qualificationReason() : !current ? 'bridge_unavailable' : !current.stagingEnabled ? 'key_input_disabled' :
+        !current.sdkQualified ? 'sdk_unqualified' : !current.nativePersistence ? 'storage_unqualified' : null };
   }
 
   /* P5：管理弹窗关闭/换目标时撤销该草稿的暂存凭据与授权。

@@ -225,7 +225,8 @@ async function withNativeRuntime(binding, signal, run) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-native-'));
   const modelsPath = path.join(directory, 'models.json');
   try {
-    fs.writeFileSync(modelsPath, JSON.stringify({ providers: { [binding.providerId]: { ...binding.connection, models: [] } } }), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(modelsPath, JSON.stringify({ providers: { [binding.providerId]: {
+      baseUrl: binding.connection.baseUrl, api: binding.connection.api, models: [] } } }), { flag: 'wx', mode: 0o600 });
     return await run(await runtime({ modelsPath, signal }));
   } finally {
     try { fs.unlinkSync(modelsPath); } finally { fs.rmdirSync(directory); }
@@ -247,7 +248,7 @@ async function inspectDiscovery(providerId, signal) {
 }
 
 async function discoverWithCredential(message, signal) {
-  const { binding, grant, permit, deadline } = message;
+  const { binding, grant, permit, deadline, kind = 'discover', modelId } = message;
   const refused = () => ({ ok: false, code: 'invalid_target' });
   if (!(permit instanceof Int32Array) || !(permit.buffer instanceof SharedArrayBuffer) || permit.length !== 1 ||
       !Number.isFinite(deadline) || binding.draftId !== grant.draftId || binding.providerId !== grant.providerId ||
@@ -278,7 +279,7 @@ async function discoverWithCredential(message, signal) {
   };
   const result = await createDiscoveryTransport({ consentStore: view,
     io: { createSystemAgent: options => createPinnedSystemAgent({ ...options, proxy: systemProxy }) } })({ consentId: grant.consentId,
-    url: grant.candidatePaths[0], key, credentialRevision: grant.credentialRevision, signal, deadline, admit });
+    url: grant.candidatePaths[0], key, credentialRevision: grant.credentialRevision, signal, deadline, admit, kind, modelId });
   return !current() ? refused() : performance.now() >= deadline ? { ok: false, code: 'timeout' } : result;
 }
 

@@ -331,6 +331,37 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     return { ok: true, consent: { consentId: issued.consentId, expiresAt: issued.expiresAt, targetSummary: issued.targetSummary } };
   }
 
+  /* Server-only authority for an authenticated, explicit fetch/test action.
+   * The ordinary renderer supplies no credential evidence. The same private
+   * stage/store witness is re-read here, and the operation's consent remains
+   * bound to draft, connection, credential generation and the request target. */
+  async function authorizeDiscovery(draft, { purpose = 'discover', modelId } = {}) {
+    if (!enabled || !handshakeSeen) return fail('unsupported');
+    const busy = guardBusy();
+    if (busy) return busy;
+    if (!draft || !draftCurrent(draft) || draftFrozen(draft.draftId)) return fail('draft_conflict');
+    const requestTarget = purpose === 'model-test' ? draft.connection.baseUrl : draft.connection.modelsUrl ?? draft.connection.baseUrl;
+    let crossOrigin;
+    try { crossOrigin = new URL(requestTarget).origin !== new URL(draft.connection.baseUrl).origin; }
+    catch { return fail('invalid_request'); }
+    const stage = approved.get(draft.draftId);
+    const staged = !crossOrigin && stage?.kind === 'set' && currentApproval(stage) ? stage : null;
+    const inspection = crossOrigin || staged ? null : await sdk.inspectDiscovery(draft.providerId);
+    if (!draftCurrent(draft) || draftFrozen(draft.draftId) || guardBusy()) return fail('draft_conflict');
+    const credentialSource = crossOrigin ? 'none' : staged ? 'staged' : inspection?.present === true ? 'stored' : inspection?.present === false ? 'none' : null;
+    if (!credentialSource) return fail('credential_conflict');
+    if (credentialSource === 'stored' && (inspection.literal !== true || storedDiscoveryTarget?.(draft) !== true)) return fail('policy_rejected');
+    const target = parseTarget(requestTarget);
+    const issued = consentStore?.issue({ draftId: draft.draftId, draftRevision: draft.draftRevision,
+      connectionRevision: draft.connectionRevision, providerId: draft.providerId, connection: draft.connection,
+      api: draft.connection.api, credentialSource, purpose, ...(modelId ? { modelId } : {}),
+      credentialRevision: staged ? staged.revision : credentialSource === 'stored' ? inspection.credentialRevision : null,
+      workerEpoch: staged ? staged.workerEpoch : inspection?.workerEpoch,
+      loopback: credentialSource === 'none' && (target?.isLoopbackName === true || classifyAddress(target?.host) === 'loopback') });
+    return issued?.ok === true ? { ok: true, consent: { consentId: issued.consentId, expiresAt: issued.expiresAt, targetSummary: issued.targetSummary } } :
+      fail(issued?.code ?? 'policy_rejected');
+  }
+
   function status(frame) {
     prune();
     const flow = flows.get(frame.flowId);
@@ -392,6 +423,6 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
   }
 
   return { handle, dispose, epoch, desktopCapability, authorizeNative, persistApproved, qualifyAfterNative,
-    currentDiscovery, verifyDiscovery, runDiscovery,
+    currentDiscovery, verifyDiscovery, runDiscovery, authorizeDiscovery,
     invalidateDraft: draftId => closeDraft({ draftId }), get activeFlows() { prune(); return flows.size; } };
 }

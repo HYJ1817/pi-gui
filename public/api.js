@@ -426,6 +426,7 @@ export const authorizeProviderDiscovery = payload => providerManagementPost('/di
 export const revokeProviderDiscovery = payload => providerManagementPost('/discovery-authorizations/revoke', 'revoke', payload);
 export const discoverProviderModels = payload => providerManagementPost('/discover', 'discover', payload);
 export const testProviderConnection = payload => providerManagementPost('/test', 'test', payload);
+export const testProviderModel = payload => providerManagementPost('/model-test', 'model-test', payload);
 export const syncProviderConfiguration = payload => providerManagementPost('/sync', 'sync', payload);
 export const fetchProviderOperation = id => isOpaqueId(id) ? getJSON(providerManagementRoot + '/operations/' + id) : Promise.resolve(providerContractError('invalid_request'));
 export const cancelProviderOperation = (id, payload) => isOpaqueId(id) ? providerManagementPost('/operations/' + id + '/cancel', 'cancel', payload) : Promise.resolve(providerContractError('invalid_request'));

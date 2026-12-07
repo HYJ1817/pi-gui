@@ -13,7 +13,7 @@ const fail = (code, credentialSaved = false) => ({ ok: false, code, credentialSa
   credentialState: credentialSaved === null ? 'credential-unconfirmed' : code === 'expired' ? 'expired' : 'none' });
 const unknown = () => ({ ok: false, present: null, type: null, builtIn: null, credentialRevision: null });
 // Fixed, reviewed public contracts only; no semver range or method-only grant.
-const CREDENTIAL_SDK_VERSIONS = new Set(['1.5.0', '1.6.0']);
+const CREDENTIAL_SDK_VERSIONS = new Set(['1.5.0', '1.6.0', '1.8.0']);
 
 function authPathAbsent(authPath) {
   const chain = [];
@@ -149,7 +149,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     if (authPathAbsent(location)) return { ...unknown(), ok: true, present: false };
     return unknown();
   }
-  function discoverNative(inputBinding, grant, { deadline, signal }) {
+  function discoverNative(inputBinding, grant, { deadline, signal, kind = 'discover', modelId }) {
     const binding = normalizeBinding(inputBinding);
     if (!enabled || !binding || !grant?.credentialAttached || signal?.aborted) return Promise.resolve(fail('invalid_target'));
     if (pending.size >= 32 || !ensure()) return Promise.resolve(fail('unsupported'));
@@ -173,7 +173,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
       }
       pending.set(id, { worker: current, discovery: true, finish, revoke, revoked: () => Atomics.load(permit, 0) === 2 });
       signal?.addEventListener('abort', abort, { once: true });
-      try { current.postMessage({ id, action: 'discover', binding, grant, permit, deadline }); }
+      try { current.postMessage({ id, action: 'discover', binding, grant, permit, deadline, kind, modelId }); }
       catch { finish(fail('unavailable')); }
     });
   }
@@ -216,7 +216,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     discardStage: (draftId, stagedRevision) => isOpaqueId(draftId) && isOpaqueId(stagedRevision) && worker ?
       call('discard-stage', { draftId, stagedRevision }) : Promise.resolve({ ok: true }),
     disposeDraft: draftId => isOpaqueId(draftId) && worker ? call('dispose-draft', { draftId }) : Promise.resolve({ ok: true }),
-    /* Private capability probe for the explicit 1.5.0/1.6.0 allowlist.
+    /* Private capability probe for the explicitly reviewed SDK versions.
      * The worker proves the offline memory-runtime and list shapes; it never
      * resolves credentials or writes disk. Storage authorization stays separate. */
     qualified: async () => {
