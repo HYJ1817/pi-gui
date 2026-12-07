@@ -1,5 +1,13 @@
 # 架构
 
+## 模型目录预览与会话确认
+
+草稿的 `GET /api/project-config/model-options` 复用 `createProjectConfigScope` 的 captured conversation/workspace/epoch/owner 校验，并在异步读取结束后再次验证。`draft-model-options.js` 仅提供本地 Pi 公共 SDK 的可用目录和默认偏好，缓存绑定 launch identity 与配置/认证/设置文件指纹；不启动 Pi、不创建原生会话、不持有当前模型或可用思考等级事实。目录由既有 `provider-auth-sdk` 私有 worker 白名单投影，凭据与原始 SDK 对象不跨 worker 边界。
+
+没有显式默认配置时，目录 worker 复用同一 `ModelRuntime`，通过 Pi 公开 `createAgentSession`、内存 settings/session、固定空资源加载器及空工具解析隐式默认身份，随后 dispose；不复制 Pi 的默认模型表、不导入私有 resolver、不执行 prompt 或扩展。新增内存解析阶段不写会话文件、不启动进程；既有认证可用性读取仍保留 SDK 的临时文件锁语义。captured 项目的 `.pi/settings.json` 与全局设置合并，逐模型 thinking 优先于全局 thinking。展示偏好与写入 override 分离：只有用户主动选择或显式环境/项目偏好可请求写入，普通默认预览不覆盖 Pi 的实际初始选择；首发必须再经对应原生会话确认。
+
+`public/runtime-models.js` 继续按完整 owner 隔离当前模型与思考等级：同作用域读取合并，写入串行并等待原生命令响应，随后并行 `get_state` / `get_available_thinking_levels`。普通切换复用有效目录，配置/认证/重载事件失效目录；迟到结果不得覆盖新 owner 或用户意图，未确认写入保持保护。草稿可以先显示偏好，首发前仍经相同 Runtime 的权威回读与必要设置确认。界面动画只消费现有真实执行状态，详见会话与动效文档。
+
 本文负责系统结构、模块职责与状态归属。开发规则见 [AGENTS.md](../AGENTS.md)，
 代码审查见 [REVIEW.md](../REVIEW.md)，按任务选择文档见 [文档导航](README.md)。
 文中的阶段记录须结合当前代码阅读，不替代测试执行政策或正式发布流程。
