@@ -273,6 +273,7 @@ export function createRouter({
       return uploads[uploadOperation](req, res, url, { current: () => currentUploadConversation(uploadScope) });
     }
     if (url.pathname === '/api/project-config/scoped') return projectConfig.handleScoped(req, res);
+    if (url.pathname === '/api/project-config/model-options') return projectConfig.handleModelOptions(req, res);
     if (['/api/mcp', '/api/mcp/servers', '/api/mcp/status', '/api/mcp/config',
       '/api/mcp/market', '/api/mcp/market/sources', '/api/mcp/import'].includes(url.pathname)
       && Object.hasOwn(req.headers, 'x-pi-gui-mcp-workspace')) {

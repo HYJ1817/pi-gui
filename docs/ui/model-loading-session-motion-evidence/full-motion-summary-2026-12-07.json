@@ -1,0 +1,95 @@
+{
+  "run": "pi-model-motion-rp2pY7",
+  "mode": "full-motion",
+  "completed": true,
+  "passed": 37,
+  "failed": 0,
+  "errors": 0,
+  "checks": 37,
+  "timings": {
+    "firstModelMs": 2462,
+    "firstModelObservationMs": 2462,
+    "firstSendMs": 6741,
+    "switch-plain": 667,
+    "switch-small": 476,
+    "switch-reasoner": 467
+  },
+  "publicDigest": {
+    "files": 744,
+    "source": "baa38fbc7fefc458e7c9d34fea39d8833c946c3bd4078ce0f04765d007a8ea16",
+    "packaged": "baa38fbc7fefc458e7c9d34fea39d8833c946c3bd4078ce0f04765d007a8ea16",
+    "match": true
+  },
+  "cleanup": {
+    "confirmed": true,
+    "residual": 0,
+    "unknown": 0,
+    "terminated": 0,
+    "errors": 0,
+    "trackingError": null,
+    "observed": 45
+  },
+  "videos": [
+    {
+      "file": "model-level-switches.webm",
+      "bytes": 303605,
+      "frames": 84,
+      "elapsedMs": 5107,
+      "decodeExit": 0
+    },
+    {
+      "file": "execution-steps.webm",
+      "bytes": 721694,
+      "frames": 328,
+      "elapsedMs": 19206,
+      "decodeExit": 0
+    },
+    {
+      "file": "parallel-tools.webm",
+      "bytes": 428415,
+      "frames": 133,
+      "elapsedMs": 7781,
+      "decodeExit": 0
+    },
+    {
+      "file": "approval-static.webm",
+      "bytes": 497507,
+      "frames": 125,
+      "elapsedMs": 7462,
+      "decodeExit": 0
+    },
+    {
+      "file": "long-stream-scroll.webm",
+      "bytes": 930879,
+      "frames": 201,
+      "elapsedMs": 12003,
+      "decodeExit": 0
+    },
+    {
+      "file": "three-background-orbits.webm",
+      "bytes": 437797,
+      "frames": 126,
+      "elapsedMs": 7355,
+      "decodeExit": 0
+    },
+    {
+      "file": "background-lifecycle.webm",
+      "bytes": 202991,
+      "frames": 52,
+      "elapsedMs": 3590,
+      "decodeExit": 0
+    }
+  ],
+  "shots": [
+    "cold-draft-dark.png",
+    "models-light.png",
+    "steps-completed-light.png",
+    "approval-light.png",
+    "background-dark.png",
+    "background-light-narrow.png",
+    "project-collapsed-light.png",
+    "reduced-motion-light.png",
+    "background-completed-light.png"
+  ],
+  "qualification": "Packaged production bytes with observation bootstrap; real Pi 1.8.0; deterministic loopback model. Timings include concurrent unrelated provider-acceptance load on this machine."
+}

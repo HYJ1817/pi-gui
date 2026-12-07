@@ -148,13 +148,15 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   deep(activity(wf).subagents.rows.map(row => row.key), ['ui', 'api', 'db', 'edge'], 'workflow 以 childId 作为稳定身份');
   equal(n1.querySelector('.tl-subagent-meta').textContent, '子代理 · 4 项 · 运行 1 · 成功 1 · 失败 1', '父行只统计真实运行/成功/失败');
   deep(rows(n1).map(row => row.dataset.state), ['completed', 'failed', 'running', 'stopped'], '子项状态逐项保留');
-  equal(n1.querySelectorAll('.tl-subagent-model').length, 1, '缺失 model 直接省略，不补 Model unknown');
+  equal(n1.querySelectorAll('.tl-subagent-model:not([hidden])').length, 1, '缺失 model 不展示，不补 Model unknown');
+  equal(n1.querySelectorAll('.tl-subagent-model[hidden]').length, 3, '缺失 model 的稳定节点确实存在且隐藏');
+  ok('缺失 model 的稳定节点不携带文字或 title', [...n1.querySelectorAll('.tl-subagent-model[hidden]')].every(node => !node.textContent && !node.title));
   ok('子项不伪造模型名', !n1.textContent.includes('Model unknown'));
   ok('workflow 脚本路径不进入卡片', !n1.textContent.includes('PRIVATE_SCRIPT_PATH'));
   ok('stopped 使用真实安全状态文案', rowText(n1)[3].includes('已停止'));
   n1.querySelector('.tl-toggle').click();
   equal(n1.querySelector('.tl-more').hidden, false, '并行 workflow 可展开');
-  const models = [...n1.querySelectorAll('.tl-subagent-model')].map(node => node.textContent);
+  const models = [...n1.querySelectorAll('.tl-subagent-model:not([hidden])')].map(node => node.textContent);
   deep(models, ['provider/very-long-model-name-2026-11-16'], '多模型场景保留每个真实模型');
 
   const multiDetails = {
@@ -168,7 +170,9 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
   const n2 = mount(multi);
   deep([...n2.querySelectorAll('.tl-subagent-model')].map(node => node.textContent), ['provider/model-a', 'provider/model-b'], '两条实际结果的多模型都展示');
   deep(activity(multi).subagents.rows.map(row => row.key), ['run-multi/0', 'run-multi/1'], '有 runId 时 producer index 作为身份');
-  equal(n2.querySelectorAll('.tl-subagent-task').length, 1, '缺失 task 的行直接省略任务摘要');
+  equal(n2.querySelectorAll('.tl-subagent-task:not([hidden])').length, 1, '缺失 task 的行不展示任务摘要');
+  equal(n2.querySelectorAll('.tl-subagent-task[hidden]').length, 1, '缺失 task 的稳定节点确实存在且隐藏');
+  ok('缺失 task 的稳定节点不播放动画', [...n2.querySelectorAll('.tl-subagent-task[hidden]')].every(node => !node.textContent && node.dataset.tfActive !== 'true' && !node.querySelector('.thinking-float-ch')));
   equal(n2.querySelectorAll('.tl-subagent-metrics').length, 2, '有 progress 的行展示实际数字');
 
   const mixed = finish(entry({}, 'mixed'), {

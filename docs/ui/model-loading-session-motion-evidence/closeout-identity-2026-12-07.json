@@ -1,0 +1,33 @@
+{
+  "root": "C:\\Users\\21022\\.codex\\worktrees\\model-loading-session-motion\\pi-GUI",
+  "piVersion": "1.8.0",
+  "hashes": {
+    "runtime-models.js": "be2d4defcee958589fd3a492ea892ca8587a214829db5e7eab0278adde9d7485",
+    "runtime-conversation.js": "455033e769abcb7852b5f3904cd83b6003616fc9f9ab82602903ccc5898baec8",
+    "runtime-picker.js": "0e3dcd7c4977eedd0da5805c086374325a22f5bc360fac0e34cea14e9ac40a5a",
+    "ui3-model-picker.js": "c177cdf06df1dce93ab03aef6558e09028ba6baa5d72f3bdd571e86d176a3fe8",
+    "thinking-float.js": "56b129ec0d24d5604f0bc128750a80ce5f045e6a743de62b0d297193ece8e05b",
+    "thinking-float.css": "4b0dc955102e84f9b5272f9b4427fd70d32bbae7d6783f79f829e4205abf8af8",
+    "thinking-dots.js": "e38d9a69fce2db53bf8db22f9fa2d0b4c42a1c1331aeb72a7f5183263a837e03",
+    "thinking-dots.css": "29c72645a4a9f6cfc81f77dbd0f83682c017ba800b9cb0927c6279c8a15f722c",
+    "sessions.js": "bf1d258ee777ee97a038eb73b508cb7ea15f8aafbd68514748fd2374c11b9681",
+    "tool-view.js": "24fa0b61fe29a903987e5aaa951789c2cd889315a84f33568ddf758135e5e178",
+    "execution-timeline-view.js": "78b7bf0742fb522969844227fe057bd97c329513d783f42ff2abb8d1668e2281",
+    "app-shell.css": "36aa390eaf3861cec910ab275170b08883d92f148897edcafbc4431b0345cc2e",
+    "ui/session-orbit.js": "1f70d35d4b9082c6651ae806101595388e81d388f22d5bf5fa8362d9ec0cdf08"
+  },
+  "backendSha256": "0ea7e7b457cd733d1bad37630b9ae897bc14ff83edfed3b27f6167aa520a3713",
+  "publicDigest": {
+    "files": 744,
+    "source": "baa38fbc7fefc458e7c9d34fea39d8833c946c3bd4078ce0f04765d007a8ea16",
+    "packaged": "baa38fbc7fefc458e7c9d34fea39d8833c946c3bd4078ce0f04765d007a8ea16",
+    "match": true
+  },
+  "mode": "closeout",
+  "drivers": {
+    "launcher": "21b3d8794a9915b7604196473cb70de4743e9e232e16f7aadced4f5c6d860003",
+    "observer": "ec937b34e2a9d745b10c9cb139544cb8a7b00e579c1ccb3e355ac28de15a562f"
+  },
+  "sandbox": "normal",
+  "layer": "packaged production bytes with observation bootstrap; real Pi; loopback deterministic model"
+}

@@ -14,6 +14,20 @@ import { isOpaqueId, providerContractError, validateProviderRequest } from './pr
 /* 日志模块不直接 import 本文件（会成环）。由装配层注入一个只读报告器，
  * 只传 /api/... 路由与状态码，不传 URL 查询串或错误正文。 */
 let requestFailureReporter = null;
+let modelCatalogAuthRevision = '';
+function observeModelCatalogResponse(url, result, mutation = false) {
+  if (result?.ok !== true) return;
+  const route = requestRoute(url);
+  const flow = result.flow;
+  let changed = mutation && (['/api/project-config', '/api/project-config/scoped', '/api/restart', '/api/provider-management/commit', '/api/provider-management/sync'].includes(route)
+    || /^\/api\/providers(?:\/[^/]+)?$/.test(route));
+  if (route === '/api/provider-auth' && result.readbackFresh === true && flow?.state === 'success') {
+    const revision = JSON.stringify([flow.id, flow.revision]);
+    changed = revision !== modelCatalogAuthRevision;
+    modelCatalogAuthRevision = revision;
+  }
+  if (changed && globalThis.document) document.dispatchEvent(new window.CustomEvent('pi-gui:model-catalog-change'));
+}
 export function setRequestFailureReporter(fn) { requestFailureReporter = typeof fn === 'function' ? fn : null; }
 function requestRoute(url) {
   try {
@@ -63,7 +77,9 @@ export async function getJSON(url, headers, { signal } = {}) {
     if (signal) init.signal = signal;
     const r = await fetch(url, init);
     if (r.status >= 500) reportRequestFailure(url, r.status);
-    return await r.json();
+    const result = await r.json();
+    if (r.ok !== false) observeModelCatalogResponse(url, result);
+    return result;
   } catch (err) {
     const aborted = err?.name === 'AbortError';
     if (!aborted) reportRequestFailure(url, 0);
@@ -89,7 +105,9 @@ export async function sendJSON(url, { method = 'POST', body, contentType, header
   try {
     const r = await fetch(url, opts);
     if (r.status >= 500) reportRequestFailure(url, r.status);
-    return await r.json();
+    const result = await r.json();
+    if (r.ok !== false) observeModelCatalogResponse(url, result, true);
+    return result;
   } catch (err) {
     // Intentional cancellation (pagehide, removal, switch) is not a network fault.
     const aborted = err?.name === 'AbortError';
@@ -356,6 +374,9 @@ export const restartBackend = () => sendJSON('/api/restart');
 export const fetchProjectConfig = (target = null, { signal } = {}) => target?.kind === 'runtime'
   ? getJSON('/api/project-config/scoped', { 'X-Pi-Gui-Project-Scope': JSON.stringify(target.scope) }, { signal })
   : getJSON('/api/project-config', target?.owner ? { 'X-Pi-Gui-Owner': JSON.stringify(target.owner) } : undefined);
+
+export const fetchDraftModelOptions = (scope, { signal } = {}) =>
+  getJSON('/api/project-config/model-options', { 'X-Pi-Gui-Project-Scope': JSON.stringify(scope) }, { signal });
 
 export const saveProjectConfig = (config, target = null) => target?.kind === 'runtime'
   ? sendJSON('/api/project-config/scoped', { method: 'PUT', body: config, applicationScoped: true,

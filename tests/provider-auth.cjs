@@ -347,6 +347,10 @@ export class ModelRuntime {
  }
  constructor(){this.stored=stored;}
  getProviders(){return [...providerIds.map(id=>({id,name:id,auth:{oauth:{name:'Subscription',isSubscription:true,login(){}}}})),{id:'key-only',name:'API Key',auth:{apiKey:{name:'API Key',login(){}}}},{id:'env-only',name:'Environment',auth:{apiKey:{name:'Environment'}}}];}
+ async getAvailable(){this.available=[{provider:'catalog-provider',id:'catalog-model',name:'Catalog model',reasoning:true,input:['text','image'],headers:{Authorization:secret},apiKey:secret,baseUrl:'https://private.invalid',unknown:secret},{provider:'catalog-provider',id:'native-default',reasoning:true}];return this.available;}
+ getAvailableSnapshot(){return this.available||[];}
+ getModels(){return this.available||[];}
+ getModel(provider,id){return this.available?.find(model=>model.provider===provider&&model.id===id);}
  async listCredentials(){if(fs.existsSync(new URL('./list-timeout',import.meta.url)))await new Promise(()=>{});return [...this.stored].map(providerId=>({providerId,type:'oauth',access:secret,refresh:secret,account:secret})).concat([{providerId:'key-only',type:'api_key',key:secret}]);}
  async checkAuth(id){if(id==='key-only')throw Error('stored API key must not be resolved'); return this.stored.has(id)?{type:'oauth',access:secret,refresh:secret}:id==='env-only'?{type:'api_key',key:secret}:null;}
  getProviderAuthStatus(id){return {source:id==='env-only'?'environment':'pi',apiKey:secret};}
@@ -363,6 +367,23 @@ export class ModelRuntime {
   signal.throwIfAborted();this.stored.add(id);if(fs.existsSync(new URL('./timeout-after-write',import.meta.url)))fs.writeFileSync(new URL('./list-timeout',import.meta.url),'fixture');return {access:secret,refresh:secret};
  }
  async logout(id,{signal}){signal.throwIfAborted();console.log(secret);console.error(secret);if(id==='failure')throw Error(secret);this.stored.delete(id);if(fs.existsSync(new URL('./timeout-after-write',import.meta.url)))fs.writeFileSync(new URL('./list-timeout',import.meta.url),'fixture');return {oldCredential:secret};}
+}
+const settingsManager=settings=>({memory:true,settings,getDefaultProvider:()=>settings.defaultProvider,getDefaultModel:()=>settings.defaultModel,getEnabledModels:()=>settings.enabledModels});
+export const SettingsManager={inMemory(settings){return settingsManager(settings);},fromStorage(storage,options={}){let global,project={};storage.withLock('global',value=>{global=JSON.parse(value||'{}');});if(options.projectTrusted!==false)storage.withLock('project',value=>{project=JSON.parse(value||'{}');});return settingsManager({...global,...project,modelThinkingLevels:{...global.modelThinkingLevels,...project.modelThinkingLevels}});}};
+export async function resolveModelScopeWithDiagnostics(patterns,runtime){return {scopedModels:patterns.flatMap(pattern=>{const [reference,thinkingLevel]=pattern.split(':');const model=runtime.getAvailableSnapshot().find(item=>reference===item.provider+'/'+item.id);return model?[{model,thinkingLevel}]:[];}),diagnostics:[]};}
+export function resolveCliModel({cliProvider,cliModel,modelRuntime}){const [reference,thinkingLevel]=cliModel.split(':');const matches=modelRuntime.getModels().filter(model=>(!cliProvider||model.provider===cliProvider)&&(reference===model.provider+'/'+model.id||model.id.includes(reference)));return matches.length===1?{model:matches[0],thinkingLevel}:{error:'invalid fixture model'};}
+export const SessionManager={inMemory(){return {memory:true};}};
+export function createExtensionRuntime(){return {empty:true};}
+export async function createAgentSession(options){
+ if(!options.settingsManager.memory||!options.sessionManager.memory||options.noTools!=='all'||options.tools.length)throw Error('unsafe default preview');
+ const loader=options.resourceLoader,extensions=loader.getExtensions();
+ if(extensions.extensions.length||extensions.errors.length||!extensions.runtime.empty||loader.getSkills().skills.length||loader.getPrompts().prompts.length||loader.getAgentsFiles().agentsFiles.length||loader.getAppendSystemPrompt().length||loader.getSystemPrompt()!==undefined)throw Error('resources must stay empty');
+ let reloaded=false;try{await loader.reload();reloaded=true;}catch{}if(reloaded)throw Error('resource reload allowed');
+ if(options.modelRuntime.getAvailableSnapshot().length!==2)throw Error('catalog must be ready before preview');
+ fs.appendFileSync(new URL('./preview.log',import.meta.url),'created\\n');
+ const model=options.model||options.modelRuntime.getModel(options.settingsManager.settings.defaultProvider,options.settingsManager.settings.defaultModel)||options.modelRuntime.getModel('catalog-provider','native-default');
+ const thinkingLevel=options.thinkingLevel||options.settingsManager.settings.modelThinkingLevels?.[model.provider+'/'+model.id]||options.settingsManager.settings.defaultThinkingLevel||'medium';
+ return {session:{model,thinkingLevel,async setModel(next){this.model=next;this.thinkingLevel=options.settingsManager.settings.modelThinkingLevels?.[next.provider+'/'+next.id]||options.settingsManager.settings.defaultThinkingLevel||this.thinkingLevel;},setThinkingLevel(next){this.thinkingLevel=this.model.reasoning?next:'off';},dispose(){fs.appendFileSync(new URL('./preview.log',import.meta.url),'disposed\\n');}}};
 }
 `);
   const privateStreams = []; const wireMessages = []; let workerEnv;
@@ -382,6 +403,59 @@ export class ModelRuntime {
     process.stdout.write = function(chunk, ...args) { parentOutput.push(String(chunk)); return stdoutWrite.call(this, chunk, ...args); };
     process.stderr.write = function(chunk, ...args) { parentOutput.push(String(chunk)); return stderrWrite.call(this, chunk, ...args); };
     listed = await adapter.list();
+    const catalog = await adapter.catalog();
+    check('draft catalog uses the public SDK and projects before the worker boundary', () => {
+      assert.equal(catalog.ok, true); assert.equal(catalog.models[0].id, 'catalog-model'); assert.equal(catalog.models[0].reasoning, true);
+      assert.ok(!JSON.stringify(catalog).includes(SECRET)); assert.ok(!JSON.stringify(wireMessages).includes(SECRET));
+      assert.ok(!JSON.stringify(wireMessages).includes('private.invalid'));
+    });
+    check('implicit preview uses the public in-memory factory result and always disposes it', () => {
+      assert.deepEqual(catalog.implicitDefaultModel, { provider: 'catalog-provider', id: 'native-default' });
+      assert.equal(fs.readFileSync(path.join(packageDir, 'preview.log'), 'utf8'), 'created\ndisposed\n');
+    });
+    const scoped = await adapter.catalog({ globalSettings: { defaultProvider: 'catalog-provider', defaultModel: 'native-default', defaultThinkingLevel: 'low', enabledModels: ['catalog-provider/catalog-model:high'] } });
+    check('native CLI scope excludes a saved default and preserves its thinking suffix', () => {
+      assert.deepEqual(scoped.implicitDefaultModel, { provider: 'catalog-provider', id: 'catalog-model' });
+      assert.equal(scoped.thinkingLevel, 'high');
+    });
+    const savedInScope = await adapter.catalog({ globalSettings: { defaultProvider: 'catalog-provider', defaultModel: 'native-default', enabledModels: ['catalog-provider/catalog-model:high', 'catalog-provider/native-default:low'] } });
+    check('native CLI keeps a saved default inside its enabled scope', () => {
+      assert.equal(savedInScope.implicitDefaultModel.id, 'native-default'); assert.equal(savedInScope.thinkingLevel, 'low');
+    });
+    const projectScope = await adapter.catalog({ globalSettings: { defaultProvider: 'catalog-provider', defaultModel: 'native-default', enabledModels: ['catalog-provider/native-default:low'] }, projectSettings: { enabledModels: ['catalog-provider/catalog-model:high'] } });
+    check('untrusted project settings cannot replace the global enabled scope', () => {
+      assert.equal(projectScope.implicitDefaultModel.id, 'native-default'); assert.equal(projectScope.thinkingLevel, 'low');
+    });
+    const unresolvedProjectScope = await adapter.catalog({ globalSettings: { defaultProvider: 'catalog-provider', defaultModel: 'native-default', enabledModels: ['catalog-provider/native-default:low'] }, projectModelSettingsUnknown: true });
+    const unresolvedProjectModelOnly = await adapter.catalog({ preferredModel: { provider: 'catalog-provider', id: 'catalog-model' }, projectModelSettingsUnknown: true });
+    const unresolvedProjectExplicit = await adapter.catalog({ preferredModel: { provider: 'catalog-provider', id: 'catalog-model' }, preferredThinking: 'high', projectModelSettingsUnknown: true });
+    const unresolvedProjectCliSuffix = await adapter.catalog({ cli: { model: 'native-def:high' }, projectModelSettingsUnknown: true });
+    check('unresolved project model settings suppress only the implicit preview default', () => {
+      assert.equal(unresolvedProjectScope.implicitDefaultModel, null); assert.equal(unresolvedProjectScope.thinkingLevel, null); assert.equal(unresolvedProjectScope.modelOverride, false);
+      assert.equal(unresolvedProjectModelOnly.implicitDefaultModel.id, 'catalog-model'); assert.equal(unresolvedProjectModelOnly.thinkingLevel, null);
+      assert.equal(unresolvedProjectExplicit.implicitDefaultModel.id, 'catalog-model'); assert.equal(unresolvedProjectExplicit.thinkingLevel, 'high');
+      assert.equal(unresolvedProjectCliSuffix.implicitDefaultModel.id, 'native-default'); assert.equal(unresolvedProjectCliSuffix.thinkingLevel, 'high');
+    });
+    const cliModel = await adapter.catalog({ cli: { model: 'native-def:high' } });
+    const cliThinking = await adapter.catalog({ cli: { model: 'native-def:high', thinking: 'low' } });
+    check('public CLI resolver handles fuzzy model and thinking suffix before explicit thinking', () => {
+      assert.equal(cliModel.implicitDefaultModel.id, 'native-default'); assert.equal(cliModel.thinkingLevel, 'high'); assert.equal(cliModel.modelOverride, true);
+      assert.equal(cliThinking.thinkingLevel, 'low'); assert.equal(cliThinking.thinkingOverride, 'low');
+    });
+    for (const cli of [{ provider: 'catalog-provider' }, { model: 'missing' }, { provider: 'unknown-provider', model: 'native-default' }]) {
+      const invalid = await adapter.catalog({ cli, globalSettings: { defaultProvider: 'catalog-provider', defaultModel: 'native-default' } });
+      check('invalid CLI selection stays unknown: ' + JSON.stringify(cli), () => {
+        assert.equal(invalid.implicitDefaultModel, null); assert.equal(invalid.thinkingLevel, null); assert.equal(invalid.modelOverride, true);
+      });
+    }
+    const preferred = await adapter.catalog({ globalSettings: { enabledModels: ['catalog-provider/catalog-model:high'], modelThinkingLevels: { 'catalog-provider/native-default': 'low' } }, preferredModel: { provider: 'catalog-provider', id: 'native-default' } });
+    const explicitThinking = await adapter.catalog({ preferredModel: { provider: 'catalog-provider', id: 'catalog-model' }, preferredThinking: 'high' });
+    const missingPreferred = await adapter.catalog({ globalSettings: { defaultProvider: 'catalog-provider', defaultModel: 'native-default' }, preferredModel: { provider: 'catalog-provider', id: 'missing' } });
+    check('GUI preference follows native switch thinking and explicit thinking stays a separate override', () => {
+      assert.equal(preferred.implicitDefaultModel.id, 'native-default'); assert.equal(preferred.thinkingLevel, 'low'); assert.equal(preferred.modelOverride, true);
+      assert.equal(explicitThinking.implicitDefaultModel.id, 'catalog-model'); assert.equal(explicitThinking.thinkingLevel, 'high'); assert.equal(explicitThinking.thinkingOverride, 'high');
+      assert.equal(missingPreferred.implicitDefaultModel, null); assert.equal(missingPreferred.modelOverride, true);
+    });
     const seenAuthPaths = fs.readFileSync(path.join(packageDir, 'authpaths.log'), 'utf8').trim().split('\n');
     check('actual worker passes the configured auth and models paths to every native runtime', () => {
       assert.ok(seenAuthPaths.length >= 2, 'primary and list runtimes both created');

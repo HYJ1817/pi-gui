@@ -10,7 +10,7 @@ export function thinkingAvailability({ model = null, levels = [], pending = fals
   const list = Array.isArray(levels)
     ? [...new Set(levels.filter(level => typeof level === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(level)))] : [];
   const result = (state, label, detail, options = list) => ({ state, levels: options, usable: [], label, detail });
-  if (pending || readStatus === 'pending') return result('pending', '思考同步中…', '正在读取当前模型支持的思考等级');
+  if (pending || readStatus === 'pending') return result('pending', '', '');
   const identity = modelIdentity(model);
   if (!identity.providerId || !identity.modelId) return result('no-model', '思考不可用', '还没有读到当前模型', []);
   if (readStatus === 'error') return result('read-failed', '思考等级读取失败', '未能读取当前模型的思考等级，请刷新重试', []);

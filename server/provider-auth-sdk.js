@@ -108,7 +108,7 @@ const WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
 const { createHash } = require('node:crypto');
 ` + nativeQuotaWorkerSource() + String.raw`
-let sdk, runtime, initialization;
+let sdk, runtime, initialization, runtimeInitialization, sdkReady=false;
 const operations = new Map(); const answers = new Map(); let promptSequence = 0;
 const quotaCache = new Map(), quotaInFlight = new Map();
 function createRuntime(){
@@ -162,9 +162,10 @@ async function initialize() {
   const M = sdk.ModelRuntime;
   const required = ['getProviders', 'listCredentials', 'checkAuth', 'login', 'logout'];
   if (!M || typeof M.create !== 'function' || required.some(k => typeof M.prototype[k] !== 'function')) throw Error('unsupported');
-  runtime = await createRuntime();
+  sdkReady=true;
 }
 function ready() { return initialization || (initialization = initialize()); }
+async function authRuntime() { return runtime || (runtimeInitialization ||= createRuntime().then(value=>runtime=value)); }
 function methods(p) {
   const out=[];
   if (p.auth?.oauth) out.push({type:'oauth',label:p.auth.oauth.name,canLogin:typeof p.auth.oauth.login==='function',isSubscription:typeof p.auth.oauth.isSubscription==='boolean'?p.auth.oauth.isSubscription:null});
@@ -205,6 +206,76 @@ async function list(signal) {
   }
   return providers;
 }
+async function catalog(signal, options={}) {
+  const snapshot = await createRuntime();
+  if (typeof snapshot.getAvailable !== 'function') throw Error('unsupported');
+  const models = await snapshot.getAvailable(undefined, {signal});
+  signal.throwIfAborted();
+  const preferredRequested=Boolean((options.preferredModel?.provider&&options.preferredModel?.id)||options.cli?.model||options.cli?.provider);
+  let implicitDefaultModel=null, thinkingLevel=null, thinkingOverride=null, thinkingExplicit=false, session;
+  if(typeof sdk.createAgentSession==='function'&&typeof sdk.createExtensionRuntime==='function'
+    &&typeof sdk.SettingsManager?.fromStorage==='function'&&typeof sdk.SessionManager?.inMemory==='function') {
+    try {
+      // RPC sessions default to untrusted when project-local resources exist. Do not
+      // read .pi/settings.json here: a preview must not claim a project default that
+      // the real Pi startup may ignore before trust is resolved.
+      const values=new Map([['global',JSON.stringify(options.globalSettings||{})]]);
+      const settingsManager=sdk.SettingsManager.fromStorage({withLock(scope,update){const next=update(values.get(scope));if(next!==undefined)values.set(scope,next);}}, {projectTrusted:false});
+      const cli=options.cli||{};
+      let model, level, scopedModels=[], explicitTarget=null;
+      if(cli.provider&&!cli.model)throw Error('preview-invalid-cli');
+      if(cli.model) {
+        if(typeof sdk.resolveCliModel!=='function')throw Error('preview-cli-unsupported');
+        const resolved=sdk.resolveCliModel({cliProvider:cli.provider,cliModel:cli.model,cliThinking:cli.thinking,modelRuntime:snapshot});
+        if(resolved.error||!models.some(item=>item.provider===resolved.model?.provider&&item.id===resolved.model?.id))throw Error('preview-invalid-cli');
+        model=resolved.model;level=resolved.thinkingLevel;explicitTarget=resolved.model;
+        thinkingExplicit=Boolean(cli.thinking||resolved.thinkingLevel);
+      } else {
+        const patterns=settingsManager.getEnabledModels();
+        if(patterns?.length) {
+          if(typeof sdk.resolveModelScopeWithDiagnostics!=='function')throw Error('preview-scope-unsupported');
+          ({scopedModels}=await sdk.resolveModelScopeWithDiagnostics(patterns,snapshot,{signal}));
+          const saved=scopedModels.find(item=>item.model.provider===settingsManager.getDefaultProvider()&&item.model.id===settingsManager.getDefaultModel());
+          const scoped=saved||scopedModels[0];
+          if(scoped){model=scoped.model;level=scoped.thinkingLevel;}
+        }
+      }
+      if(cli.thinking)level=cli.thinking;
+      const extensions={extensions:[],errors:[],runtime:sdk.createExtensionRuntime()};
+      const resourceLoader={getExtensions:()=>extensions,getSkills:()=>({skills:[],diagnostics:[]}),
+        getPrompts:()=>({prompts:[],diagnostics:[]}),getAgentsFiles:()=>({agentsFiles:[]}),
+        getSystemPrompt:()=>undefined,getAppendSystemPrompt:()=>[],reload:()=>{throw Error('preview-resources-disabled');}};
+      const result=await sdk.createAgentSession({modelRuntime:snapshot,settingsManager,model,thinkingLevel:level,scopedModels,
+        sessionManager:sdk.SessionManager.inMemory(),resourceLoader,tools:[],noTools:'all'});
+      session=result.session;
+      const preferred=!cli.provider&&!cli.model&&models.find(item=>item.provider===options.preferredModel?.provider&&item.id===options.preferredModel?.id);
+      if(preferred) {
+        if(preferred.provider!==session.model?.provider||preferred.id!==session.model?.id)await session.setModel(preferred);
+        explicitTarget=preferred;
+      }
+      thinkingOverride=cli.thinking||options.preferredThinking||(thinkingExplicit?level:null);
+      if(thinkingOverride&&thinkingOverride!==session.thinkingLevel)session.setThinkingLevel(thinkingOverride);
+      const selected=models.find(model=>model.provider===session?.model?.provider&&model.id===session?.model?.id);
+      const explicitSatisfied=!preferredRequested||Boolean(explicitTarget&&selected?.provider===explicitTarget.provider&&selected?.id===explicitTarget.id);
+      if(selected&&explicitSatisfied){implicitDefaultModel={provider:selected.provider,id:selected.id};thinkingLevel=session.thinkingLevel;}
+    } catch {} finally { session?.dispose(); }
+  }
+  signal.throwIfAborted();
+  const projected=models.map(model => {
+    const out = {};
+    for (const key of ['id','provider','name','api']) if (typeof model[key] === 'string') out[key] = model[key].replace(/[\u0000-\u001f\u007f]/g,'').slice(0,300);
+    if (typeof model.reasoning === 'boolean') out.reasoning = model.reasoning;
+    for (const key of ['contextWindow','maxTokens']) if (Number.isFinite(model[key])) out[key] = model[key];
+    if (Array.isArray(model.input)) out.input = model.input.filter(value => value === 'text' || value === 'image');
+    return out;
+  });
+  const implicit=projected.find(model=>model.provider===implicitDefaultModel?.provider&&model.id===implicitDefaultModel?.id);
+  const suppressImplicit=options.projectModelSettingsUnknown===true&&!preferredRequested;
+  const suppressThinking=options.projectModelSettingsUnknown===true&&!thinkingOverride;
+  const level=value=>['off','minimal','low','medium','high','xhigh','max'].includes(value)?value:null;
+  return {models:projected,implicitDefaultModel:implicit&&!suppressImplicit?{provider:implicit.provider,id:implicit.id}:null,thinkingLevel:implicit&&!suppressImplicit&&!suppressThinking?level(thinkingLevel):null,
+    modelOverride:preferredRequested,thinkingOverride:level(thinkingOverride)};
+}
 parentPort.on('message', async m => {
   if (m.type==='answer') {
     const pending=answers.get(m.promptId);
@@ -223,7 +294,10 @@ parentPort.on('message', async m => {
       parentPort.postMessage({id:m.id,type:'result',ok:true});
     } else if (m.type==='list') {
       parentPort.postMessage({id:m.id,type:'result',ok:true,providers:await list(signal)});
+    } else if (m.type==='catalog') {
+      parentPort.postMessage({id:m.id,type:'result',ok:true,...await catalog(signal,m.options)});
     } else if (m.type==='login') {
+      await authRuntime();
       await runtime.login(m.providerId,'oauth',{
         signal,
         notify(event) {
@@ -252,10 +326,11 @@ parentPort.on('message', async m => {
       }, typeof sdk.SettingsManager?.create==='function' && typeof sdk.getAgentDir==='function' ? {getDeviceId:()=>sdk.SettingsManager.create(sdk.getAgentDir(),sdk.getAgentDir()).getOrCreateDeviceId()} : undefined);
       parentPort.postMessage({id:m.id,type:'result',ok:true});
     } else if (m.type==='logout') {
+      await authRuntime();
       await runtime.logout(m.providerId,{signal}); parentPort.postMessage({id:m.id,type:'result',ok:true});
     }
   } catch (error) {
-    const code=signal.aborted?'cancelled':error?.message==='secret-input-not-supported'?'secret-input-not-supported':!runtime?'unsupported':'native-auth-failed';
+    const code=signal.aborted?'cancelled':error?.message==='secret-input-not-supported'?'secret-input-not-supported':!sdkReady?'unsupported':'native-auth-failed';
     parentPort.postMessage({id:m.id,type:'result',ok:false,code});
   } finally { operations.delete(m.id); }
 });
@@ -316,7 +391,7 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
       const finish = result => { clearTimeout(timer); signal?.removeEventListener('abort', abort); pending.delete(id); resolve(result); };
       const mutation = type === 'login' || type === 'logout';
       pending.set(id, { finish, abortedPrompts: new Set(), ...callbacks, mutation });
-      if (type === 'list' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : listTimeoutMs); timer.unref?.(); }
+      if (type === 'list' || type === 'catalog' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : listTimeoutMs); timer.unref?.(); }
       if (signal?.aborted) { finish({ ok: false, code: 'cancelled' }); return; }
       try { worker.postMessage({ id, type, ...args }); }
       catch { finish({ ok: false, code: 'unavailable' }); return; }
@@ -325,6 +400,14 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
   }
   return {
     identityKey,
+    async catalog(options = {}) {
+      const result = await call('catalog', { options });
+      const models = result.ok && Array.isArray(result.models) ? result.models.map(model => publicModel(model)).filter(Boolean) : [];
+      const implicit = models.find(model => model.provider === result.implicitDefaultModel?.provider && model.id === result.implicitDefaultModel?.id);
+      const level = value => ['off','minimal','low','medium','high','xhigh','max'].includes(value) ? value : null;
+      return { ok: result.ok === true, models, implicitDefaultModel: implicit ? { provider: implicit.provider, id: implicit.id } : null,
+        thinkingLevel: implicit ? level(result.thinkingLevel) : null, modelOverride: result.modelOverride === true, thinkingOverride: level(result.thinkingOverride) };
+    },
     async quota(providerId, { force = false, ttlMs = 60_000, signal } = {}) {
       const result = await call('quota', { providerId, options: { force: force === true, ttlMs: Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 60_000 } }, { signal });
       if (result.ok && result.result) return publicNativeQuota(result.result, providerId);

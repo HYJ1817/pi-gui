@@ -26,6 +26,7 @@ import { showChat } from './ui/workspace-surface.js';
 import { clearDraft, draftSync } from './draft.js';
 import { closePop, currentAnchor } from './ui/popover.js';
 import { thinkingAvailability } from './thinking-availability.js';
+import { modelIdentity } from './model-capabilities.js';
 import { startFallbackRequest, cancelFallback, setFallbackModelSwitcher } from './fallback.js';
 import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { activeMessageEditor } from './ui/message-edit.js';
@@ -37,6 +38,10 @@ export function boot() {
   cancelHistoryLoad();
   cancelFallback('boot');
   activeModelSwitch = null;
+  activeThinkingSwitch?.resolve?.(false);
+  clearTimeout(activeThinkingSwitch?.timer);
+  activeThinkingSwitch = null;
+  S.modelWriteUnconfirmed = false;
   queuedModelSwitch = null;
   const stateId = refreshModelState({ pending: false });
   const load = historyLoad = {
@@ -50,12 +55,13 @@ export function boot() {
   sendCommand({ type: 'get_messages', id: load.messagesId }, { notify: false }).then(result => {
     if (!result?.ok && isCurrentHistoryLoad(load)) historyReadFailed(result?.error);
   });
-  sendCommand({ type: 'get_available_models' });
+  refreshModelCatalog();
 }
 
 // Pi 原生回传 request id。仅在前端关联，不改变 RPC 或后端发现来源。
 let modelGeneration = 0;
 let activeModelSwitch = null;
+let activeThinkingSwitch = null;
 let queuedModelSwitch = null;
 let modelRefresh = null;
 const modelRequestPrefix = 'composer-model-';
@@ -64,8 +70,20 @@ let stateReadSequence = 0;
 let historyLoad = null;
 let historySequence = 0;
 let sessionBootTimer = null;
+let modelCatalog = null;
+let modelCatalogRevision = 0;
 let reconnectRead = null;
 const HISTORY_SUPPLEMENT_TIMEOUT = 650;
+
+export function refreshModelCatalog() {
+  const owner = JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
+  if (modelCatalog?.owner === owner && (modelCatalog.pending || modelCatalog.valid)) return;
+  const catalog = modelCatalog = { owner, id: 'composer-catalog-' + (++modelCatalogRevision), pending: true, valid: false };
+  sendCommand({ type: 'get_available_models', id: catalog.id }).then(result => {
+    if (!result?.ok && modelCatalog === catalog) catalog.pending = false;
+  });
+}
+document.addEventListener('pi-gui:model-catalog-change', () => { modelCatalog = null; });
 
 function cancelHistoryLoad() {
   clearTimeout(historyLoad?.timer);
@@ -221,6 +239,7 @@ export function refreshModelState({ pending = true, completion = null } = {}) {
   stateReads.clear();
   const prefix = modelRequestPrefix + generation;
   const refresh = modelRefresh = { generation, workspace: S.workspaceGeneration, stateId: prefix + '-state', levelsId: prefix + '-levels', completion };
+  refresh.bridgeRun = S.bridgeRun; refresh.bridgeInstance = S.bridgeInstance;
   for (const [type, id] of [['get_state', refresh.stateId], ['get_available_thinking_levels', refresh.levelsId]]) {
     sendCommand({ type, id }).then((result) => {
       if (!result?.ok && (modelRefresh === refresh || historyLoad?.stateId === id)) {
@@ -239,6 +258,28 @@ function sendModelSwitch(request) {
 }
 
 function acceptModelResponse(evt) {
+  if (typeof evt.id === 'string' && evt.id.startsWith('composer-catalog-')) {
+    if (evt.command !== 'get_available_models' || !modelCatalog || evt.id !== modelCatalog.id
+      || modelCatalog.owner !== JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun])) return true;
+    modelCatalog.pending = false;
+    if (evt.success && Array.isArray(evt.data?.models)) { modelCatalog.valid = true; onModels(evt.data); renderModelControls(); }
+    return true;
+  }
+  if (evt.command === 'set_thinking_level' && activeThinkingSwitch) {
+    const request = activeThinkingSwitch;
+    if (evt.id !== request.id) return true;
+    clearTimeout(request.timer);
+    activeThinkingSwitch = null;
+    S.modelWriteUnconfirmed = false;
+    if (request.workspace !== S.workspaceGeneration || request.bridgeRun !== S.bridgeRun || request.bridgeInstance !== S.bridgeInstance) { request.resolve(false); return true; }
+    if (queuedModelSwitch) {
+      request.resolve(false);
+      const next = queuedModelSwitch; queuedModelSwitch = null; sendModelSwitch(next);
+      return true;
+    }
+    refreshModelState({ completion: { ...request, success: evt.success === true } });
+    return true;
+  }
   if (typeof evt.id === 'string' && evt.id.startsWith('composer-state-')) {
     const read = stateReads.get(evt.id);
     stateReads.delete(evt.id);
@@ -269,7 +310,8 @@ function acceptModelResponse(evt) {
   }
   if (typeof evt.id === 'string' && evt.id.startsWith(modelRequestPrefix)) {
     const refresh = modelRefresh;
-    if (!refresh || refresh.generation !== modelGeneration || refresh.workspace !== S.workspaceGeneration) return true;
+    if (!refresh || refresh.generation !== modelGeneration || refresh.workspace !== S.workspaceGeneration
+      || refresh.bridgeRun !== S.bridgeRun || refresh.bridgeInstance !== S.bridgeInstance) return true;
     if (evt.id === refresh.stateId && evt.command === 'get_state') refresh.stateResult = evt;
     else if (evt.id === refresh.levelsId && evt.command === 'get_available_thinking_levels') refresh.levelsResult = evt;
     else return true;
@@ -281,8 +323,10 @@ function acceptModelResponse(evt) {
       modelRefresh = null;
       renderModelControls();
       const c = refresh.completion;
+      const confirmed = modelIdentity(S.state?.model);
       c?.resolve?.(c.success && refresh.stateResult.success && refresh.levelsResult.success
-        && S.state?.model?.providerId === c.provider && S.state?.model?.modelId === c.modelId);
+        && confirmed.providerId === c.provider && confirmed.modelId === c.modelId
+        && (!c.level || S.state?.thinkingLevel === c.level && S.thinkingLevels.includes(c.level)));
     }
     return true;
   }
@@ -308,7 +352,7 @@ export function onResponse(evt) {
     }
     // 设置类命令失败后，之前乐观更新的显示会与 pi 不一致，回读一次纠正
     if (evt.command === 'set_model') refreshModelState();
-    if (evt.command === 'set_thinking_level') readState();
+    if (evt.command === 'set_thinking_level') refreshModelState();
     if (evt.command === 'get_available_thinking_levels') {
       S.thinkingLevels = []; S.thinkingReadStatus = 'error'; renderModelControls();
     }
@@ -560,6 +604,10 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   ++modelGeneration;
   stateReads.clear();
   activeModelSwitch = null;
+  activeThinkingSwitch?.resolve?.(false);
+  clearTimeout(activeThinkingSwitch?.timer);
+  activeThinkingSwitch = null;
+  S.modelWriteUnconfirmed = false;
   queuedModelSwitch = null;
   showChat({ focusComposer: true });
   clearThread();
@@ -596,6 +644,7 @@ export function compactNow() {
 
 /* 模型与思考档位完全由 Pi 确认后回读。 */
 export function setModel(provider, modelId, options = null) {
+  if (S.modelWriteUnconfirmed) return Promise.resolve(false);
   const fallbackOwner = options && typeof options === 'object' ? options.fallbackOwner : null;
   if (!fallbackOwner) cancelFallback('manual-model');
   modelRefresh?.completion?.resolve?.(false);
@@ -615,7 +664,7 @@ export function setModel(provider, modelId, options = null) {
       else refreshModelState();
     } else if (modelRefresh?.completion?.resolve === resolve) refreshModelState();
   }, 30000);
-  if (activeModelSwitch && activeModelSwitch.workspace === S.workspaceGeneration) queuedModelSwitch = request;
+  if (activeModelSwitch && activeModelSwitch.workspace === S.workspaceGeneration || activeThinkingSwitch && activeThinkingSwitch.workspace === S.workspaceGeneration) queuedModelSwitch = request;
   else {
     queuedModelSwitch = null;
     sendModelSwitch(request);
@@ -629,6 +678,23 @@ export function setThinkingLevel(level) {
   const availability = thinkingAvailability({ model: S.state?.model, levels: S.thinkingLevels,
     pending: S.modelSwitchPending, readStatus: S.thinkingReadStatus });
   if (availability.state !== 'ready' || !availability.levels.includes(level)) return;
-  sendCommand({ type: 'set_thinking_level', level });
-  readState();
+  const identity = modelIdentity(S.state?.model);
+  let resolve;
+  const completed = new Promise(done => { resolve = done; });
+  const request = activeThinkingSwitch = { id: modelRequestPrefix + (++modelGeneration) + '-thinking',
+    provider: identity.providerId, modelId: identity.modelId, level, resolve, workspace: S.workspaceGeneration, bridgeRun: S.bridgeRun, bridgeInstance: S.bridgeInstance };
+  pendingModel();
+  request.timer = setTimeout(() => {
+    if (activeThinkingSwitch !== request || request.workspace !== S.workspaceGeneration
+      || request.bridgeRun !== S.bridgeRun || request.bridgeInstance !== S.bridgeInstance) return;
+    request.resolve(false);
+    S.modelWriteUnconfirmed = true;
+    S.thinkingReadStatus = 'stale';
+    renderModelControls();
+    toast('Pi 尚未确认思考等级操作，请等待原生确认或重启 Pi。', 'error', { important: true });
+  }, 10000);
+  sendCommand({ type: 'set_thinking_level', id: request.id, level }).then(result => {
+    if (!result?.ok && !result?.network && activeThinkingSwitch === request) onResponse({ command: 'set_thinking_level', id: request.id, success: false });
+  });
+  return completed;
 }

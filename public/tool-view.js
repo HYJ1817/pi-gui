@@ -1,5 +1,6 @@
 import { iconMarkup } from './ui/icons.js';
 import { workIconName } from './ui/work-presentation.js';
+import { updateThinkingFloatText } from './thinking-float.js';
 /* Tool Timeline 的视图层。
  *
  * 只做一件事：把一条 ToolEntry 画成 DOM，以及在它变化时**就地更新**。
@@ -193,43 +194,43 @@ function subagentProgressText(progress) {
   return bits.join(' · ');
 }
 
-function subagentRowNode(row) {
-  const state = Object.hasOwn(SUBAGENT_STATE_TEXT, row.state) ? row.state : 'unknown';
+function subagentRowNode() {
   const item = document.createElement('div');
   item.className = 'tl-subagent-row';
   item.setAttribute('role', 'listitem');
-  item.dataset.state = state;
-
   const line = sub(item, 'tl-subagent-line');
-  /* 名称和状态优先；模型在其后，窄屏由 CSS 换到第二行。缺失字段直接省略。 */
-  if (row.agent) {
-    const agent = sub(line, 'tl-subagent-agent', 'span');
-    agent.textContent = row.agent;
-  }
+  const agent = sub(line, 'tl-subagent-agent', 'span');
   const stateText = sub(line, 'tl-subagent-state', 'span');
-  stateText.textContent = SUBAGENT_STATE_TEXT[state];
-  if (row.model) {
-    const model = sub(line, 'tl-subagent-model', 'span');
-    model.textContent = row.model;
-    model.title = row.model;
-  }
-  if (row.task) {
-    const task = sub(item, 'tl-subagent-task', 'div');
-    task.textContent = row.task;
-  }
-  const progress = subagentProgressText(row.progress);
-  if (progress) {
-    const metrics = sub(item, 'tl-subagent-metrics', 'div');
-    metrics.textContent = progress;
-  }
+  const model = sub(line, 'tl-subagent-model', 'span');
+  const task = sub(item, 'tl-subagent-task', 'div');
+  const metrics = sub(item, 'tl-subagent-metrics', 'div');
+  item._subagent = { agent, stateText, model, task, metrics };
   return item;
 }
 
+function updateSubagentRow(item, row, moving) {
+  const state = Object.hasOwn(SUBAGENT_STATE_TEXT, row.state) ? row.state : 'unknown';
+  item.dataset.state = state;
+  const { agent, stateText, model, task, metrics } = item._subagent;
+  updateThinkingFloatText(agent, row.agent, moving && state === 'running');
+  agent.hidden = !row.agent;
+  setText(stateText, SUBAGENT_STATE_TEXT[state]);
+  setText(model, row.model);
+  model.title = row.model || '';
+  model.hidden = !row.model;
+  updateThinkingFloatText(task, row.task, moving && state === 'running');
+  task.hidden = !row.task;
+  const progress = subagentProgressText(row.progress);
+  setText(metrics, progress);
+  metrics.hidden = !progress;
+}
+
 /** 结构化列表只由 tool-view 懒创建；没有可绑定子项时完全退回原 facts 文本。 */
-function syncSubagents(p, subagents) {
+function syncSubagents(p, subagents, moving) {
   if (!subagents) {
     if (p.subMeta) { setText(p.subMeta, ''); p.subMeta.hidden = true; }
     if (p.subList) { p.subList.replaceChildren(); p.subList.hidden = true; }
+    p.subRows?.clear();
     p.subKey = '';
     p.subagents = null;
     return;
@@ -250,12 +251,25 @@ function syncSubagents(p, subagents) {
     list.setAttribute('aria-label', '子代理');
     p.more.insertBefore(list, p.more.firstChild);
     p.subList = list;
+    p.subRows = new Map();
   }
-  const key = JSON.stringify(subagents);
+  const key = JSON.stringify([subagents, moving]);
   if (key !== p.subKey) {
     p.subKey = key;
-    p.subList.replaceChildren();
-    for (const row of subagents.rows) p.subList.appendChild(subagentRowNode(row));
+    const wanted = new Set(subagents.rows.map(row => row.key));
+    for (const [key, item] of p.subRows) {
+      if (wanted.has(key)) continue;
+      item.remove();
+      p.subRows.delete(key);
+    }
+    let cursor = p.subList.firstChild;
+    for (const row of subagents.rows) {
+      let item = p.subRows.get(row.key);
+      if (!item) { item = subagentRowNode(); p.subRows.set(row.key, item); }
+      updateSubagentRow(item, row, moving);
+      if (item === cursor) cursor = cursor.nextSibling;
+      else p.subList.insertBefore(item, cursor);
+    }
   }
   p.subList.hidden = false;
 }
@@ -302,11 +316,14 @@ export function updateEntry(node, entry) {
     p.dot.title = STATUS_TEXT[status] || status;
   }
 
-  setText(p.label, entry.label + (entry.known ? '' : ' ' + entry.name));
+  const moving = entry.fromHistory !== true && entry.nativeReadOnly !== true && status === 'running' && entry.waiting !== true
+    && (!subagents || subagents.rows.some(row => row.state === 'running'))
+    && (!entry.nativeTask || entry.nativeTask.state === 'running');
+  updateThinkingFloatText(p.label, entry.label + (entry.known ? '' : ' ' + entry.name), moving);
   setText(p.statusText, native?.nativeState || (status==='running'&&entry.waiting ? '等待写入' : STATUS_TEXT[status] || STATUS_TEXT.unknown));
   node.classList.toggle('tl-native-subagent', Boolean(native));
   if (native) syncNativeActions(node, entry);
-  setText(p.arg, entry.summary);
+  updateThinkingFloatText(p.arg, entry.summary, moving);
   p.arg.title = String(entry.summary || '');
 
   /* +N −M：Git 的数字优先，退回工具自己给的（见 tool-model.statOf） */
@@ -335,7 +352,7 @@ export function updateEntry(node, entry) {
   setText(p.result, entry.resultLine || '');
   p.result.hidden = !entry.resultLine;
   p.toggleLabel = subagents ? '子代理' : '';
-  syncSubagents(p, subagents);
+  syncSubagents(p, subagents, moving);
 
   const output = String(entry.output || '');
   const hasOutput = Boolean(output.trim());

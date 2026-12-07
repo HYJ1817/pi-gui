@@ -66,7 +66,7 @@ import { createRuntimeModelPicker } from './runtime-picker.js';
 import { bindComposerPointerFocus, playSendFlight } from './composer.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
-import { createThinkingFloat } from './thinking-float.js';
+import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { normalizePlan } from './plan-model.js';
 import { usageProjection } from './runtime-timeline.js';
 import { projectHtmlArtifactReference } from './html-artifact-model.js';
@@ -396,6 +396,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (target === id && !active) return;
     const record = store.get(target);
     const view = views.get(target);
+    if (!record?.owner && record?.item.provisional === true && record.item.lifecycle === 'dormant') {
+      void models.prepareDraft?.(target);
+      return;
+    }
     if (isBlockingHistory(view) || record?.item.lifecycle !== 'ready' || !record.owner?.sessionId) return;
     const key = JSON.stringify(record.owner);
     if (modelOwners.get(target) === key) return;
@@ -409,9 +413,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   state.setAttribute('role', 'status');
   const stateText = document.createTextNode('');
   state.append(stateText);
-  /* 正文思考状态浮字动画（UI Moments `rising-words`）：仅在当前会话处于真实
-   * 思考态时挂载到会话输出尾部，与底部回到底部按钮内的原有思考动画完全分离。 */
-  const thinkingFloat = createThinkingFloat(document);
   const controls = channel ? el('div', 'rtc-controls') : null;
   if (channel) { head.append(title, state, controls); root.append(head); }
   else root.append(state);
@@ -444,21 +445,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         && (model.modelId || model.id) === data.model.modelId)) options.unshift(data.model);
       return { models: options, current: data?.model || null, levels: data?.levels || [],
         currentLevel: data?.thinkingLevel || null, readStatus: data?.readStatus || 'success', pending: Boolean(data?.pending),
-        available: Boolean(alive && active && models && record?.owner && record.item.lifecycle === 'ready' && !view?.pending && !isBlockingHistory(view)) };
+        preview: data?.preview === true, preparing: data?.preparing === true,
+        available: Boolean(alive && active && models && !view?.pending && !isBlockingHistory(view)
+          && (record?.owner && record.item.lifecycle === 'ready' || !record?.owner && record?.item.provisional === true && record.item.lifecycle === 'dormant' && !pendingDraftFor(record))) };
     },
     onSelect: choice => models?.setModel(id, choice),
     onSelectThinking: level => models?.setThinking(id, level),
     onOpen: () => {
       const data = models?.get(id);
-      if (!data?.pending && (!data?.models?.length || data?.readStatus && data.readStatus !== 'success')) void models?.refresh(id);
+      if (data?.preview) void models?.prepareDraft?.(id);
+      else if (!data?.pending && (data?.catalogValid === false || !data?.models?.length || data?.readStatus && data.readStatus !== 'success')) void models?.refresh(id);
     },
-    onOpenSettings: onModelSettings,
+    onOpenSettings: () => { models?.invalidate?.(); onModelSettings?.(); },
   });
-  const draftModelButton = el('button', 'btn ghost tiny', '选择模型…');
-  draftModelButton.type = 'button';
-  draftModelButton.hidden = true;
-  draftModelButton.onclick = configureDraftModel;
-  modelRow.append(modelSelect, thinkingSelect, modelPicker.button, draftModelButton); root.append(modelRow);
+  modelRow.append(modelSelect, thinkingSelect, modelPicker.button); root.append(modelRow);
 
   const notice = el('p', 'rtc-notice'); notice.setAttribute('role', 'status');
   const retryResume = channel ? null : el('button', 'btn ghost tiny rtc-retry-resume', '重试恢复');
@@ -1017,27 +1017,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
-  async function configureDraftModel() {
-    const target = id, record = store.get(target), view = current(), selection = focusEpoch;
-    if (!active || view.pending || record?.owner || record?.item.provisional !== true
-      || record.item.lifecycle !== 'dormant' || pendingDraftFor(record)) return;
-    const workspace = resumeWorkspace(record.item);
-    view.pending = true; view.notice = ''; draw();
-    let owner = null;
-    try {
-      const result = await launchRuntimeSession({ action: 'resume', conversationId: target });
-      if (result.ok) owner = await waitForReadyOwner(target, result.owner, workspace, null, view);
-      if (!owner) view.notice = runtimeActionNotice(result) || '会话未能就绪，草稿已保留。';
-    } catch { view.notice = '会话未能就绪，草稿已保留。'; }
-    finally {
-      view.pending = false;
-      if (alive && active && id === target && focusEpoch === selection) {
-        draw();
-        if (owner && same(store.get(target)?.owner, owner)) modelPicker.open();
-      }
-    }
-  }
-
   function clearSubmittedDraft(target, owner, loc, draft, revision) {
     const still = store.get(target);
     const stillLoc = extractStableLocator(still?.item, still?.owner);
@@ -1171,7 +1150,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const scope = view.uploadScope;
     const controller = new AbortController();
     view.submitController = controller;
-    let armedId;
+    let armedId, modelIntent;
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
@@ -1181,6 +1160,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     fallback?.cancel?.(target, { dropSnapshot: true });
     playSendFlight(send); draw();
     try {
+      if (!record.owner && record.item.provisional === true) await models?.prepareDraft?.(target);
+      if (!alive || controller.signal.aborted || resumeWorkspace(store.get(target)?.item) !== workspace) return;
+      modelIntent = models?.captureSendIntent?.(target);
       let owner = record.owner?.sessionId ? { ...record.owner } : null;
       if (fromDormant) {
         await view.autoHistory;
@@ -1225,6 +1207,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '历史尚未同步，草稿已保留。请重试发送。';
         return;
       }
+      if (modelIntent ? !await modelIntent.confirm(owner) : models?.applyDraft && !await models.applyDraft(target)) {
+        view.notice = '模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。';
+        return;
+      }
+      if (!alive || !same(store.get(target)?.owner, owner)) return;
       view.submitOwner = owner;
       if (fromDormant && active && target === id && selection === focusEpoch) onResume?.(target, owner);
       if (view.history !== view.nativeHistory?.payload) view.history = null;
@@ -1244,7 +1231,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const currentOwner = () => {
         const current = store.get(target);
-        return alive && same(current?.owner, owner) && same(owner, current?.owner)
+        return alive && (!modelIntent || modelIntent.current(owner)) && same(current?.owner, owner) && same(owner, current?.owner)
           && current.item.lifecycle === 'ready' && current.item.activity === 'idle';
       };
       const images = [];
@@ -1534,8 +1521,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return item?.conversationId === locator.conversationId && item.nativeSessionId === locator.nativeSessionId
       && ['projectId', 'workspaceId', 'workspaceEpoch'].every(key => item.workspace?.[key] === locator[key]);
   }
-  /* 仅在输入区展示真正需要用户关注或处理的模型/思考异常状态；同步中与常规
-   * 无档位说明已由模型芯片及弹层内「同步中…」承载，不在输入区底部重复占位。 */
+  /* 仅在输入区展示真正需要用户关注或处理的模型/思考异常状态。 */
   const COMPOSER_MODEL_NOTICE_STATES = new Set(['read-failed', 'stale', 'invalid', 'unknown']);
 
   function drawModels(record, view) {
@@ -1544,13 +1530,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const canConfigure = Boolean(models && !record?.owner && record?.item.provisional === true
       && record.item.lifecycle === 'dormant' && !pendingDraftFor(record));
     modelRow.hidden = !liveModels && !canConfigure;
-    modelPicker.button.hidden = !liveModels;
-    draftModelButton.hidden = !canConfigure;
-    draftModelButton.disabled = !active || view.pending;
+    modelPicker.button.hidden = !liveModels && !canConfigure;
     if (!liveModels) {
       modelSelect.disabled = thinkingSelect.disabled = true;
-      modelNotice.textContent = '';
-      modelNotice.hidden = true;
+      modelNotice.textContent = canConfigure ? models.get(id)?.notice || '' : '';
+      modelNotice.hidden = !modelNotice.textContent;
       modelPicker.sync();
       return;
     }
@@ -2071,6 +2055,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       });
       return {
         node: wrap || details,
+        setMotion(enabled) {
+          updateThinkingFloatText(preview, preview.textContent, enabled && details.dataset.state === 'streaming'
+            && record?.thinkingBlock?.id === block.id);
+        },
         update(next, _, recovered) {
           /* 当前 assistant 消息的思考仍经过展示投影的 maxThinkingBytes 上限；
            * 更早的消息已由 store / 历史投影各自按 64KiB 有界，不再二次裁剪。 */
@@ -2081,7 +2069,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           const stateLabel = THINKING_LABEL[state] || '';
           details.dataset.state = state || '';
           if (body.textContent !== text) preserveTextSelection(body, () => { body.textContent = text; });
-          preview.textContent = String(text ?? '').trim() ? thinkingPreview(text) : '思考中…';
+          updateThinkingFloatText(preview, String(text ?? '').trim() ? thinkingPreview(text) : '思考中…',
+            !history && !recovered && isSessionThinking(record?.item, record, view)
+              && record?.thinkingBlock?.id === next.id && state === 'streaming');
           stateText.textContent = (truncated ? '（已截断）' : '') + (stateLabel ? ' · ' + stateLabel : '');
         },
       };
@@ -2795,6 +2785,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         info.signature = signature;
         info.update(block, regenerateUserIndex, recoveredBlock);
       }
+      info.setMotion?.(active && !history && !recoveredBlock && isSessionThinking(record?.item, record, view));
       const row = rows && { block, info, outcome: null };
       if (row) rows.push(row);
       wanted.add(info.node);
@@ -2852,10 +2843,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       get: key => view.timeline.workOpen.get(prefix + key),
       set: (key, value) => view.timeline.workOpen.set(prefix + key, value),
     } });
-    const thinkingNow = !history && isSessionThinking(record?.item, record, view);
-    thinkingFloat.setActive(thinkingNow);
-    const renderedNodes = thinkingNow ? [...nodes, thinkingFloat.element] : nodes;
-    view.timeline.flow.render(output, renderedNodes);
+    view.timeline.flow.render(output, nodes);
     mountHtmlArtifacts(output);
     /* 只有工作记录的回合没有助手正文可挂动作条；把统计入口放到折叠头
      * 所属的工作记录外层，避免入口随折叠列表一起藏掉。 */
@@ -2913,9 +2901,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function draw() {
     if (!host || !alive) return;
     const r = store.get(id), view = current(), child = channelState();
+    setThinkingFloatPaused(output, !active || Boolean(view.history) || view.pendingHistory || view.pendingStop
+      || r?.item?.lifecycle !== 'ready' || r?.item?.activity !== 'running' || Boolean(r?.item?.error)
+      || (r?.approvals?.length || 0) > 0);
     if (channel && !channelCurrent()) {
       browserPreview.leave();
-      thinkingFloat.setActive(false);
+      setThinkingFloatPaused(output, true);
       scrollButton.setRunning(false);
       setState(child.statusText || '子聊天身份已失效，请重新打开');
       input.disabled = send.disabled = stop.disabled = historyBtn.disabled = true;
@@ -2937,7 +2928,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const reading = !entered && !wasNearBottom && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
-    if (!id) { thinkingFloat.setActive(false); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); return; }
+    if (!id) { setThinkingFloatPaused(output, true); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); return; }
     title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
@@ -2971,7 +2962,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (view.history) output.setAttribute('aria-description', formatHistoryState(view.history, r?.owner));
     else output.removeAttribute('aria-description');
     if (view.history) {
-      thinkingFloat.setActive(false);
+      setThinkingFloatPaused(output, true);
       const executionBlocks = Array.isArray(view.history.execution?.timeline) ? view.history.execution.timeline : [];
       if (executionBlocks.length) {
         if (renderedHistory !== view.history || renderedId !== id) {
@@ -3082,12 +3073,6 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             appendRuntimeContent(output, curText, { isBlock: true, fileLinks: fileLinksForRecord(r) });
           }
         }
-        thinkingFloat.setActive(thinkingNow);
-        if (thinkingNow) {
-          if (thinkingFloat.element.parentElement !== output) output.append(thinkingFloat.element);
-        } else if (thinkingFloat.element.parentElement === output) {
-          thinkingFloat.element.remove();
-        }
       }
     }
 
@@ -3130,11 +3115,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const attachmentsInvalid = view.attachments.length && (!ownsUpload(id, view.uploadScope)
         || view.attachments.some(a => a.loading || attachmentSendBlocked(a) || blocked && a.kind === 'image'));
       const fallbackActive = fallback?.active?.(id) === true;
+      const modelState = models?.get(id), modelBlocked = modelState?.pending || modelState?.writeUnconfirmed;
       // Bridge readiness can arrive before Pi's native session ID is bound.
       // During automatic background restore of an opened historical session,
       // allow submitting so submitOrdinary joins the in-flight restore flight.
       const restoringInFlight = Boolean(view.autoResumeFlight) && r?.item?.lifecycle === 'starting';
-      send.disabled = busy || awaitingDraftReview || Boolean(attachmentsInvalid) || (live && !restoringInFlight
+      send.disabled = busy || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || (live && !restoringInFlight
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle'
         : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
       attach.disabled = busy || awaitingDraftReview || !uploadScope(id);
@@ -3294,7 +3280,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /** 离开中央视图时记下滚动位置。 */
     leave() {
       active = false;
-      thinkingFloat.setActive(false);
+      setThinkingFloatPaused(output, true);
       scrollButton.setRunning(false);
       browserPreview.leave();
       modelPicker.close();
@@ -3306,7 +3292,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     dispose() {
       alive = false;
-      thinkingFloat.dispose();
+      setThinkingFloatPaused(output, true);
       modelPicker.dispose();
       composing = false;
       flushCurrentDraft(id);

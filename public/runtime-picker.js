@@ -32,8 +32,9 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
       isCurrent: () => isCurrent() && openedScope === capturedScope,
       onSelect: (providerId, modelId) => {
         if (!current() || getState().pending) return;
+        const preview = getState().preview === true;
         Promise.resolve(onSelect({ providerId, modelId })).then(ok => {
-          if (ok === true) rememberRecentModel(providerId, modelId);
+          if (ok === true && !preview) rememberRecentModel(providerId, modelId);
         }).catch(() => {});
       },
       onSelectThinking: level => {
@@ -69,8 +70,10 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
       badge.textContent = known && state.currentLevel !== 'off' ? state.currentLevel : '';
       badge.hidden = !badge.textContent;
       button.disabled = !state.available || state.pending;
-      button.title = `模型与思考等级：${label.textContent} · ${known ? state.currentLevel : availability.label}`;
+      const thinking = known ? state.currentLevel : availability.label;
+      button.title = state.preview ? `模型偏好：${label.textContent}，发送时由 Pi 确认` : `模型与思考等级：${label.textContent}${thinking ? ' · ' + thinking : ''}`;
       button.setAttribute('aria-label', button.title);
+      button.setAttribute('aria-busy', String(availability.state === 'pending' || Boolean(state.preparing)));
       applyChipState(button, availability.state);
       if (ownsMenu()) {
         if (!isCurrent()) close();

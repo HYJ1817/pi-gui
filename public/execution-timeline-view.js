@@ -8,6 +8,7 @@ import { orderConversationNodes as order } from './conversation-work-log.js';
 import { iconMarkup } from './ui/icons.js';
 import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, turnFoldLabel } from './ui/turn-fold.js';
 import { workIconName, workSummary, workSummaryIcon } from './ui/work-presentation.js';
+import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 
 const ACTIVITY_PAGE = 40;
 const MAX_OPEN_ACTIVITIES = 200;
@@ -496,7 +497,8 @@ function makeActivityRow(make, item, expanded, onToggle) {
       native = detail || null;
       row.node.dataset.status = value.status;
       row.node.dataset.anchorId = 'activity-' + value.id;
-      write(row.title, value.kind === 'compaction' ? '压缩上下文' : value.title);
+      const moving = value.position?.domain === 'live' && value.status === 'running';
+      updateThinkingFloatText(row.title, value.kind === 'compaction' ? '压缩上下文' : value.title, moving);
       const iconName = workIconName({
         kind: value.kind === 'tool' ? undefined : value.kind,
         name: value.toolName,
@@ -506,7 +508,7 @@ function makeActivityRow(make, item, expanded, onToggle) {
         icon.dataset.icon = iconName;
         icon.innerHTML = iconMarkup(iconName); // local constant only
       }
-      write(facts, summaryText(value.summary, row.title.textContent));
+      updateThinkingFloatText(facts, summaryText(value.summary, row.title.textContent), moving);
       if (facts.title !== facts.textContent) facts.title = facts.textContent;
       write(status, label(value.status));
       tick(now);
@@ -797,6 +799,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
   }) {
     node.dataset.executionTurn = turn.id;
     node.dataset.status = turn.status;
+    setThinkingFloatPaused(node, turn.position?.domain !== 'live' || turn.status !== 'running');
     render(taskContent, input ? [input] : []);
     preview.update();
     render(planSlot, plan ? [plan] : []);

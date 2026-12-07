@@ -1,0 +1,1478 @@
+{
+  "baseline": false,
+  "closeout": true,
+  "checks": [
+    {
+      "pass": true,
+      "name": "production normal sandbox"
+    },
+    {
+      "pass": true,
+      "name": "repeated New reuses one draft directory and preserves text"
+    },
+    {
+      "pass": true,
+      "name": "real first send confirms exact model and thinking CLOSEOUT_COLD",
+      "detail": {
+        "tag": "CLOSEOUT_COLD",
+        "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+        "clickToReadyMs": 12266,
+        "clickToRequestMs": 16179,
+        "clickToFirstDeltaMs": 16179,
+        "clickToCompleteMs": 21040,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_COLD",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649786638,
+            "firstDelta": 1796649786638,
+            "end": 1796649791258
+          }
+        ],
+        "state": {
+          "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ab-f126-72f9-9109-29dd5001acba"
+        }
+      }
+    },
+    {
+      "pass": true,
+      "name": "real first send confirms exact model and thinking CLOSEOUT_WARM",
+      "detail": {
+        "tag": "CLOSEOUT_WARM",
+        "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+        "clickToReadyMs": 3670,
+        "clickToRequestMs": 4914,
+        "clickToFirstDeltaMs": 4914,
+        "clickToCompleteMs": 5244,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_WARM",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649802629,
+            "firstDelta": 1796649802629,
+            "end": 1796649802893
+          }
+        ],
+        "state": {
+          "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ac-54a7-7146-9267-3d4b4c138f6b"
+        }
+      }
+    },
+    {
+      "pass": true,
+      "name": "real first send confirms exact model and thinking CLOSEOUT_RELOAD",
+      "detail": {
+        "tag": "CLOSEOUT_RELOAD",
+        "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+        "clickToReadyMs": 3852,
+        "clickToRequestMs": 4768,
+        "clickToFirstDeltaMs": 4768,
+        "clickToCompleteMs": 5160,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_RELOAD",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649810595,
+            "firstDelta": 1796649810595,
+            "end": 1796649810859
+          }
+        ],
+        "state": {
+          "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ac-7437-7414-9e41-4ab9542cd3c2"
+        }
+      }
+    },
+    {
+      "pass": true,
+      "name": "real upload fixture is ready before rejected model write"
+    },
+    {
+      "pass": true,
+      "name": "native rejection retains draft and attachment with zero prompts and native default",
+      "detail": {
+        "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+        "lifecycle": "ready",
+        "activity": "idle",
+        "model": {
+          "provider": "motion-local",
+          "id": "reasoner"
+        },
+        "thinkingLevel": "medium",
+        "sessionId": "01a250ac-9243-703d-a75a-8a421b216ec2"
+      }
+    },
+    {
+      "pass": true,
+      "name": "real Pi command interception native-reject",
+      "detail": {
+        "mode": "native-reject",
+        "time": 1796649817183,
+        "commandId": "134e8a3e-9e2b-4340-b280-cbddf8b28848",
+        "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+        "requestedModel": "small",
+        "deliveredModel": "motion-fixture-model-does-not-exist"
+      }
+    },
+    {
+      "pass": true,
+      "name": "retry of rejected first send confirms selected model and sends exactly once",
+      "detail": [
+        {
+          "tag": "CLOSEOUT_REJECT",
+          "model": "small",
+          "thinking": "high",
+          "toolResults": 0,
+          "start": 1796649821508,
+          "firstDelta": 1796649821508,
+          "end": 1796649821771
+        }
+      ]
+    },
+    {
+      "pass": true,
+      "name": "real ten-second timeout blocks prompt and preserves current text"
+    },
+    {
+      "pass": true,
+      "name": "late native success is read back without automatically sending old intent"
+    },
+    {
+      "pass": true,
+      "name": "real Pi command interception hold-native-command",
+      "detail": {
+        "mode": "hold-native-command",
+        "time": 1796649828926,
+        "commandId": "9aa720d0-a80d-44e6-83cd-1ae94e435c80",
+        "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+        "requestedModel": "small",
+        "releaseTime": 1796649841679,
+        "heldMs": 12753
+      }
+    },
+    {
+      "pass": true,
+      "name": "new selection replaces timed-out model intent before explicit retry",
+      "detail": [
+        {
+          "tag": "CLOSEOUT_LATE",
+          "model": "plain",
+          "thinking": null,
+          "toolResults": 0,
+          "start": 1796649845525,
+          "firstDelta": 1796649845525,
+          "end": 1796649845778
+        }
+      ]
+    },
+    {
+      "pass": true,
+      "name": "concurrent conversation retains its native model after focus HOLDCLOSEA",
+      "detail": {
+        "state": {
+          "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+          "lifecycle": "ready",
+          "activity": "running",
+          "model": {
+            "provider": "motion-local",
+            "id": "small"
+          },
+          "thinkingLevel": "high",
+          "sessionId": "01a250ad-158e-737c-8fd3-b799d93d3e98"
+        },
+        "requests": [
+          {
+            "tag": "HOLDCLOSEA",
+            "model": "small",
+            "thinking": "high",
+            "toolResults": 0,
+            "start": 1796649853548,
+            "firstDelta": 1796649853548
+          }
+        ]
+      }
+    },
+    {
+      "pass": true,
+      "name": "concurrent conversation retains its native model after focus HOLDCLOSEB",
+      "detail": {
+        "state": {
+          "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+          "lifecycle": "ready",
+          "activity": "running",
+          "model": {
+            "provider": "motion-local",
+            "id": "plain"
+          },
+          "thinkingLevel": "off",
+          "sessionId": "01a250ad-3574-7784-a3a6-ea37397856f5"
+        },
+        "requests": [
+          {
+            "tag": "HOLDCLOSEB",
+            "model": "plain",
+            "thinking": null,
+            "toolResults": 0,
+            "start": 1796649861352,
+            "firstDelta": 1796649861352
+          }
+        ]
+      }
+    },
+    {
+      "pass": true,
+      "name": "unresolved project model settings do not claim a preview default",
+      "detail": {
+        "displayedModel": "模型"
+      }
+    },
+    {
+      "pass": true,
+      "name": "real first send confirms exact model and thinking CLOSEOUT_SCOPED",
+      "detail": {
+        "tag": "CLOSEOUT_SCOPED",
+        "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+        "clickToReadyMs": 4350,
+        "clickToRequestMs": 6066,
+        "clickToFirstDeltaMs": 6066,
+        "clickToCompleteMs": 6421,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_SCOPED",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649869539,
+            "firstDelta": 1796649869539,
+            "end": 1796649869793
+          }
+        ],
+        "state": {
+          "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ad-5816-74be-9206-9232c84c5ceb"
+        }
+      }
+    },
+    {
+      "pass": true,
+      "name": "unknown preview never writes over the native untrusted project default"
+    }
+  ],
+  "rpc": [
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_state",
+      "start": 1796649766687,
+      "elapsedMs": 157,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_available_thinking_levels",
+      "start": 1796649766687,
+      "elapsedMs": 195,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_session_stats",
+      "start": 1796649766688,
+      "elapsedMs": 198,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_tree",
+      "start": 1796649766688,
+      "elapsedMs": 236,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_messages",
+      "start": 1796649766688,
+      "elapsedMs": 239,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_available_models",
+      "start": 1796649766689,
+      "elapsedMs": 340,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_session_stats",
+      "start": 1796649766940,
+      "elapsedMs": 136,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_state",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649776687,
+      "elapsedMs": 1524,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_session_stats",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649776688,
+      "elapsedMs": 2121,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_available_thinking_levels",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649776688,
+      "elapsedMs": 2121,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_available_models",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649776688,
+      "elapsedMs": 2229,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "prompt",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649780677,
+      "elapsedMs": 5757,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_session_stats",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649791331,
+      "elapsedMs": 1482,
+      "failed": false
+    },
+    {
+      "phase": "closeout-cold-app",
+      "command": "get_state",
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "start": 1796649795476,
+      "elapsedMs": 474,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "get_state",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649801126,
+      "elapsedMs": 254,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "get_available_thinking_levels",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649801126,
+      "elapsedMs": 265,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "get_available_models",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649801126,
+      "elapsedMs": 299,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "get_session_stats",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649801126,
+      "elapsedMs": 330,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "prompt",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649801664,
+      "elapsedMs": 892,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "get_session_stats",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649802934,
+      "elapsedMs": 243,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "command": "get_state",
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "start": 1796649802966,
+      "elapsedMs": 224,
+      "failed": false
+    },
+    {
+      "phase": "closeout-renderer-reload",
+      "command": "get_state",
+      "start": 1796649803670,
+      "elapsedMs": 10,
+      "failed": false
+    },
+    {
+      "phase": "closeout-renderer-reload",
+      "command": "get_available_thinking_levels",
+      "start": 1796649803670,
+      "elapsedMs": 19,
+      "failed": false
+    },
+    {
+      "phase": "closeout-renderer-reload",
+      "command": "get_session_stats",
+      "start": 1796649803670,
+      "elapsedMs": 24,
+      "failed": false
+    },
+    {
+      "phase": "closeout-renderer-reload",
+      "command": "get_tree",
+      "start": 1796649803671,
+      "elapsedMs": 26,
+      "failed": false
+    },
+    {
+      "phase": "closeout-renderer-reload",
+      "command": "get_messages",
+      "start": 1796649803671,
+      "elapsedMs": 35,
+      "failed": false
+    },
+    {
+      "phase": "closeout-renderer-reload",
+      "command": "get_available_models",
+      "start": 1796649803671,
+      "elapsedMs": 38,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_session_stats",
+      "start": 1796649804642,
+      "elapsedMs": 35,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_state",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649809187,
+      "elapsedMs": 276,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_available_thinking_levels",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649809187,
+      "elapsedMs": 305,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_available_models",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649809187,
+      "elapsedMs": 307,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_session_stats",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649809187,
+      "elapsedMs": 314,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "prompt",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649809734,
+      "elapsedMs": 807,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_session_stats",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649810899,
+      "elapsedMs": 297,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "command": "get_state",
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "start": 1796649810994,
+      "elapsedMs": 299,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_state",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649816866,
+      "elapsedMs": 282,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_available_thinking_levels",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649816866,
+      "elapsedMs": 295,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_available_models",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649816866,
+      "elapsedMs": 312,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_session_stats",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649816866,
+      "elapsedMs": 357,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "set_model",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "commandId": "134e8a3e-9e2b-4340-b280-cbddf8b28848",
+      "start": 1796649817182,
+      "elapsedMs": 261,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_state",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649817510,
+      "elapsedMs": 257,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_state",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649818299,
+      "elapsedMs": 286,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_available_thinking_levels",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649818299,
+      "elapsedMs": 299,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "set_model",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "commandId": "368fb773-daf6-492b-9fd1-0d8df06c33af",
+      "start": 1796649818600,
+      "elapsedMs": 300,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_state",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649818900,
+      "elapsedMs": 243,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_available_thinking_levels",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649818900,
+      "elapsedMs": 300,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "prompt",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649819476,
+      "elapsedMs": 916,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_session_stats",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649821823,
+      "elapsedMs": 207,
+      "failed": false
+    },
+    {
+      "phase": "closeout-native-reject",
+      "command": "get_state",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "start": 1796649821841,
+      "elapsedMs": 218,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_state",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649828612,
+      "elapsedMs": 276,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_available_models",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649828612,
+      "elapsedMs": 308,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_available_thinking_levels",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649828612,
+      "elapsedMs": 311,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_session_stats",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649828612,
+      "elapsedMs": 328,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "set_model",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "commandId": "9aa720d0-a80d-44e6-83cd-1ae94e435c80",
+      "start": 1796649828926,
+      "elapsedMs": 12985,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_state",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649841910,
+      "elapsedMs": 219,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_available_thinking_levels",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649841911,
+      "elapsedMs": 233,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_state",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649842238,
+      "elapsedMs": 319,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "set_model",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "commandId": "9385b855-5354-4444-9a48-1080e29739e7",
+      "start": 1796649842598,
+      "elapsedMs": 238,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_state",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649842838,
+      "elapsedMs": 246,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_available_thinking_levels",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649842838,
+      "elapsedMs": 276,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "prompt",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649843540,
+      "elapsedMs": 886,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-response",
+      "command": "get_session_stats",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "start": 1796649845814,
+      "elapsedMs": 264,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "get_available_thinking_levels",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649850486,
+      "elapsedMs": 253,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "get_state",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649850486,
+      "elapsedMs": 276,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "get_available_models",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649850487,
+      "elapsedMs": 321,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "get_session_stats",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649850487,
+      "elapsedMs": 346,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "set_model",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "commandId": "eaf920f0-d979-408b-b5f1-12aafd726dea",
+      "start": 1796649850812,
+      "elapsedMs": 243,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "get_state",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649851056,
+      "elapsedMs": 239,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "get_available_thinking_levels",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649851056,
+      "elapsedMs": 265,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "command": "prompt",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649851554,
+      "elapsedMs": 861,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_state",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649858619,
+      "elapsedMs": 271,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_available_thinking_levels",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649858619,
+      "elapsedMs": 304,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_available_models",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649858620,
+      "elapsedMs": 327,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_session_stats",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649858620,
+      "elapsedMs": 358,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "set_model",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "commandId": "fc661f46-c49d-4650-9148-16691fe4b3e8",
+      "start": 1796649858951,
+      "elapsedMs": 251,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_state",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649859203,
+      "elapsedMs": 317,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_available_thinking_levels",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649859203,
+      "elapsedMs": 330,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "prompt",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649859801,
+      "elapsedMs": 931,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_session_stats",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649861443,
+      "elapsedMs": 296,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_state",
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "start": 1796649861527,
+      "elapsedMs": 262,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_session_stats",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649861809,
+      "elapsedMs": 264,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_state",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649862024,
+      "elapsedMs": 274,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "command": "get_session_stats",
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "start": 1796649862378,
+      "elapsedMs": 290,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "get_state",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649867503,
+      "elapsedMs": 316,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "get_available_thinking_levels",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649867503,
+      "elapsedMs": 329,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "get_available_models",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649867503,
+      "elapsedMs": 336,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "get_session_stats",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649867503,
+      "elapsedMs": 367,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "prompt",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649868057,
+      "elapsedMs": 871,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "get_session_stats",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649869873,
+      "elapsedMs": 218,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "command": "get_state",
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "start": 1796649869903,
+      "elapsedMs": 218,
+      "failed": false
+    }
+  ],
+  "http": [
+    {
+      "phase": "closeout-cold-app",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649769104,
+      "status": 200,
+      "elapsedMs": 1046,
+      "failed": false
+    },
+    {
+      "phase": "closeout-warm-backend",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649796981,
+      "status": 200,
+      "elapsedMs": 611,
+      "failed": false
+    },
+    {
+      "phase": "closeout-after-renderer-reload",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649805128,
+      "status": 200,
+      "elapsedMs": 575,
+      "failed": false
+    },
+    {
+      "phase": "closeout-reject-draft",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649811860,
+      "status": 200,
+      "elapsedMs": 549,
+      "failed": false
+    },
+    {
+      "phase": "closeout-late-draft",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649822960,
+      "status": 200,
+      "elapsedMs": 512,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEA",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649846393,
+      "status": 200,
+      "elapsedMs": 482,
+      "failed": false
+    },
+    {
+      "phase": "closeout-parallel-HOLDCLOSEB",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649854217,
+      "status": 200,
+      "elapsedMs": 474,
+      "failed": false
+    },
+    {
+      "phase": "closeout-scoped-native-default",
+      "route": "/api/project-config/model-options",
+      "method": "GET",
+      "start": 1796649862975,
+      "status": 200,
+      "elapsedMs": 419,
+      "failed": false
+    }
+  ],
+  "injections": [
+    {
+      "mode": "native-reject",
+      "time": 1796649817183,
+      "commandId": "134e8a3e-9e2b-4340-b280-cbddf8b28848",
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "requestedModel": "small",
+      "deliveredModel": "motion-fixture-model-does-not-exist"
+    },
+    {
+      "mode": "hold-native-command",
+      "time": 1796649828926,
+      "commandId": "9aa720d0-a80d-44e6-83cd-1ae94e435c80",
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "requestedModel": "small",
+      "releaseTime": 1796649841679,
+      "heldMs": 12753
+    }
+  ],
+  "native": [
+    {
+      "time": 1796649786479,
+      "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "id": "1d07a0ed-a6b7-43d3-93c3-6708561f699c",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649802580,
+      "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "id": "bc150d16-e875-4594-a748-d3923d80bfc3",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649810565,
+      "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "id": "7c2a9494-f3f4-4333-b670-af062de25f3d",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649817442,
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "id": "134e8a3e-9e2b-4340-b280-cbddf8b28848",
+      "command": "set_model",
+      "success": false
+    },
+    {
+      "time": 1796649818897,
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "id": "368fb773-daf6-492b-9fd1-0d8df06c33af",
+      "command": "set_model",
+      "success": true
+    },
+    {
+      "time": 1796649820412,
+      "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "id": "e3f8fda7-fca7-4c27-9453-7adf62aab71e",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649841909,
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "id": "9aa720d0-a80d-44e6-83cd-1ae94e435c80",
+      "command": "set_model",
+      "success": true
+    },
+    {
+      "time": 1796649842834,
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "id": "9385b855-5354-4444-9a48-1080e29739e7",
+      "command": "set_model",
+      "success": true
+    },
+    {
+      "time": 1796649844446,
+      "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "id": "1e9f9544-cc28-49a2-802a-f4498be4f73c",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649851052,
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "id": "eaf920f0-d979-408b-b5f1-12aafd726dea",
+      "command": "set_model",
+      "success": true
+    },
+    {
+      "time": 1796649852428,
+      "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "id": "a4cc5108-9653-4bbc-9e76-8d9cfd2548ba",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649859197,
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "id": "fc661f46-c49d-4650-9148-16691fe4b3e8",
+      "command": "set_model",
+      "success": true
+    },
+    {
+      "time": 1796649860748,
+      "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "id": "0ee214d9-9d4c-4d17-a6bc-ce05f0fb3846",
+      "command": "prompt",
+      "success": true
+    },
+    {
+      "time": 1796649868944,
+      "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "id": "c54db6bf-1efd-4052-8559-163f1a7ee6c5",
+      "command": "prompt",
+      "success": true
+    }
+  ],
+  "samples": [],
+  "shots": [
+    "closeout-native-rejected.png",
+    "closeout-native-reject-recovered.png",
+    "closeout-native-timeout.png",
+    "closeout-project-scope.png"
+  ],
+  "videos": [],
+  "timings": {
+    "drafts": [
+      {
+        "label": "closeout-cold-app",
+        "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+        "modelVisibleMs": 4908,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-warm-backend",
+        "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+        "modelVisibleMs": 1682,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-after-renderer-reload",
+        "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+        "modelVisibleMs": 1609,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-reject-draft",
+        "conversationId": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+        "modelVisibleMs": 1177,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-late-draft",
+        "conversationId": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+        "modelVisibleMs": 998,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-parallel-HOLDCLOSEA",
+        "conversationId": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+        "modelVisibleMs": 1069,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-parallel-HOLDCLOSEB",
+        "conversationId": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+        "modelVisibleMs": 1117,
+        "modelOptionsGets": 1,
+        "displayedModel": "Motion Reasoner"
+      },
+      {
+        "label": "closeout-scoped-native-default",
+        "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+        "modelVisibleMs": 912,
+        "modelOptionsGets": 1,
+        "displayedModel": "模型"
+      }
+    ],
+    "sends": [
+      {
+        "tag": "CLOSEOUT_COLD",
+        "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+        "clickToReadyMs": 12266,
+        "clickToRequestMs": 16179,
+        "clickToFirstDeltaMs": 16179,
+        "clickToCompleteMs": 21040,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_COLD",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649786638,
+            "firstDelta": 1796649786638,
+            "end": 1796649791258
+          }
+        ],
+        "state": {
+          "conversationId": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ab-f126-72f9-9109-29dd5001acba"
+        }
+      },
+      {
+        "tag": "CLOSEOUT_WARM",
+        "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+        "clickToReadyMs": 3670,
+        "clickToRequestMs": 4914,
+        "clickToFirstDeltaMs": 4914,
+        "clickToCompleteMs": 5244,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_WARM",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649802629,
+            "firstDelta": 1796649802629,
+            "end": 1796649802893
+          }
+        ],
+        "state": {
+          "conversationId": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ac-54a7-7146-9267-3d4b4c138f6b"
+        }
+      },
+      {
+        "tag": "CLOSEOUT_RELOAD",
+        "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+        "clickToReadyMs": 3852,
+        "clickToRequestMs": 4768,
+        "clickToFirstDeltaMs": 4768,
+        "clickToCompleteMs": 5160,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_RELOAD",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649810595,
+            "firstDelta": 1796649810595,
+            "end": 1796649810859
+          }
+        ],
+        "state": {
+          "conversationId": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ac-7437-7414-9e41-4ab9542cd3c2"
+        }
+      },
+      {
+        "tag": "CLOSEOUT_SCOPED",
+        "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+        "clickToReadyMs": 4350,
+        "clickToRequestMs": 6066,
+        "clickToFirstDeltaMs": 6066,
+        "clickToCompleteMs": 6421,
+        "requests": [
+          {
+            "tag": "CLOSEOUT_SCOPED",
+            "model": "reasoner",
+            "thinking": "medium",
+            "toolResults": 0,
+            "start": 1796649869539,
+            "firstDelta": 1796649869539,
+            "end": 1796649869793
+          }
+        ],
+        "state": {
+          "conversationId": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+          "lifecycle": "ready",
+          "activity": "idle",
+          "model": {
+            "provider": "motion-local",
+            "id": "reasoner"
+          },
+          "thinkingLevel": "medium",
+          "sessionId": "01a250ad-5816-74be-9206-9232c84c5ceb"
+        }
+      }
+    ],
+    "rendererReloadMs": 944,
+    "reloadKind": "same Electron process and backend; renderer reload; profile reopen not exercised"
+  },
+  "errors": [],
+  "drafts": [
+    {
+      "previous": "",
+      "selected": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "time": 1796649769202
+    },
+    {
+      "previous": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "selected": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "time": 1796649770333
+    },
+    {
+      "previous": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "selected": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "time": 1796649770357
+    },
+    {
+      "previous": "f89a0b72-417d-427a-a2f1-b6b3dbda24c7",
+      "selected": "b674ca88-3ecb-437b-ada7-a42aeeb8f8dc",
+      "time": 1796649797023
+    },
+    {
+      "previous": "",
+      "selected": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "time": 1796649805204
+    },
+    {
+      "previous": "525d558e-48eb-4140-91bb-6cde2e8ff919",
+      "selected": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "time": 1796649811930
+    },
+    {
+      "previous": "8a8bc364-3dd9-4ae6-af1a-7b5aa7946b98",
+      "selected": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "time": 1796649823019
+    },
+    {
+      "previous": "a28aa8de-d61f-4533-bb42-1516813ef77c",
+      "selected": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "time": 1796649846433
+    },
+    {
+      "previous": "ed5e7320-c581-4bf4-80e8-577b4641fd35",
+      "selected": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "time": 1796649854274
+    },
+    {
+      "previous": "d46258a8-8fe7-486b-bdc3-062b92c56881",
+      "selected": "87162c47-caeb-4c79-9040-b3e9e49547bd",
+      "time": 1796649863013
+    }
+  ],
+  "picker": {
+    "hidden": false,
+    "html": "最近使用\n2\nmotion-local\n3\n最近使用\n2\nmotion-local\nMotion Reasoner\nmotion-local · 推理 · 128K\nMotion Plain\nmotion-local · 64K",
+    "button": "<button type=\"button\" class=\"chip model-chip rtc-model-trigger\" aria-haspopup=\"dialog\" aria-controls=\"composerPopover\" aria-expanded=\"true\" title=\"模型偏好：Motion Reasoner，发送时由 Pi 确认\" aria-label=\"模型偏好：Motion Reasoner，发送时由 Pi 确认\" aria-busy=\"false\" data-ui3-state=\"unconfirmed\"><span class=\"chip-dot\"></span><span class=\"model-chip-text\">Motion Reasoner</span><span class=\"model-chip-badge\" hidden=\"\"></span><svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\" focusable=\"false\" data-icon=\"chevronDown\" class=\"model-chip-chevron\"><path d=\"M6 9l6 6 6-6\"></path></svg></button>"
+  },
+  "projectScopeFixture": {
+    "settings": {
+      "defaultProvider": "motion-local",
+      "defaultModel": "reasoner",
+      "enabledModels": [
+        "motion-local/small:low"
+      ],
+      "defaultThinkingLevel": "high",
+      "modelThinkingLevels": {
+        "motion-local/small": "low"
+      }
+    },
+    "scope": "single temporary project changed before a fresh Runtime; forced untrusted and no GUI model/thinking override",
+    "evidence": "unknown preview default plus native global model and actual loopback request"
+  },
+  "hiddenMetadata": {
+    "count": 0,
+    "qualified": false,
+    "items": [],
+    "limit": "No native subagent metadata rows in closeout fixture; physical hidden-row qualification not claimed"
+  },
+  "completed": true,
+  "passed": 18,
+  "failed": 0
+}
