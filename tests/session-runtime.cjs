@@ -85,6 +85,38 @@ rl.on('line',line=>{const c=JSON.parse(line);
     });
     await a.dispose();
     await check('A清理整树后 B继续RPC', async () => { assert.equal(a.cleanupConfirmed(), true); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
+    await check('清理失败后只重试失败资源；并发 dispose 共用一次尝试且 B 保持可读', async () => {
+      const { createPiSupervisor } = await import('../server/pi-supervisor.js');
+      let supervisorCalls = 0, browserCalls = 0, changesCalls = 0, writerReleases = 0;
+      const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+      const retry = await createSessionRuntime({ ...options,
+        supervisorFactory: config => {
+          const actual = createPiSupervisor(config);
+          return { ...actual, async dispose() { supervisorCalls++; await actual.dispose(); } };
+        },
+        browser: { invalidate() {}, async dispose() {
+          if (++browserCalls === 1) throw Error('injected_cleanup_failure');
+          entered.resolve(); await finish.promise;
+        } },
+        createChanges: () => ({ async invalidate() {}, async dispose() { changesCalls++; }, confirmWritersStopped() { writerReleases++; } }),
+        context: { cwd: bDir, owner: { conversationId: 'retry-cleanup' }, isCurrent: () => true }, emit: () => {},
+      });
+      try {
+        await assert.rejects(retry.dispose(), error => error.code === 'cleanup_pending');
+        assert.equal(retry.cleanupState(), 'failed'); assert.equal(retry.cleanupConfirmed(), false);
+        assert.equal(writerReleases, 0, 'writers stay leased while any cleanup is unconfirmed');
+        const second = retry.dispose(); await entered.promise;
+        const duplicate = retry.dispose();
+        assert.equal(second, duplicate); assert.equal(retry.cleanupState(), 'cleaning');
+        assert.equal(supervisorCalls, 1); assert.equal(changesCalls, 1); assert.equal(browserCalls, 2);
+        assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B');
+        finish.resolve(); await second;
+        assert.equal(retry.cleanupState(), 'completed'); assert.equal(retry.cleanupConfirmed(), true);
+        assert.equal(writerReleases, 1);
+        await retry.dispose();
+        assert.equal(browserCalls, 2); assert.equal(supervisorCalls, 1); assert.equal(changesCalls, 1);
+      } finally { finish.resolve(); await retry.dispose(); }
+    });
     await check('扩展错误公开投影只含固定文案，不含来源路径或原始错误',async()=>{
       const {projectRuntimeEvent}=await import('../server/session-runtime.js');
       assert.deepEqual(projectRuntimeEvent({type:'extension_error',extensionPath:path.join(dir,'private-extension.js'),event:'tool_call',error:'private fixture payload',bridgeRun:4}),

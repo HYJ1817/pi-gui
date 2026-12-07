@@ -167,7 +167,9 @@ function createHarness(options = {}) {
   return harness;
 }
 
-(async () => {
+module.exports = { createHarness, identity, user, assistant };
+
+if (require.main === module) (async () => {
   const { createMessageEditService } = await import('../server/message-edit.js');
   let checks = 0;
   const pass = async (name, fn) => {
@@ -513,9 +515,14 @@ function createHarness(options = {}) {
     h.navNoop = true;
     const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'nav-lost-noop' });
     assert.equal(result.ok, false);
-    assert.equal(result.code, 'pi_timeout');
+    assert.equal(result.code, 'navigate_unverified');
+    assert.equal(result.unresolved, true);
+    assert.equal(s.busyForSession('native-1'), true, 'lost navigation reply cannot prove no execution');
     assert.equal(h.sends().length, 0);
     assert.equal(h.leafId, 'a2');
+    h.isolationConfirmed = true;
+    assert.equal((await s.recover(h.io, 'nav-lost-noop')).state, 'recovery_required');
+    assert.equal(s.busyForSession('native-1'), false);
     s.dispose();
   });
 
@@ -563,7 +570,7 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('guard + unexecuted nav + failed readback resolves without a restore command', async () => {
+  await pass('guard + unexecuted unknown navigation requires isolation before unlocking', async () => {
     const h = createHarness({ entries: [user('u1', null, 'first'), assistant('a1', 'u1', 'reply'), user('u2', 'a1', 'second')], leafId: 'u2' });
     const s = service();
     h.dropNavResponse = true;
@@ -576,9 +583,11 @@ function createHarness(options = {}) {
     assert.equal(result.unresolved, true);
     assert.equal(result.state, 'recovery_pending');
     h.entriesFailAfterNav = false;
+    h.isolationConfirmed = true;
     const recovered = await s.recover(h.io, 'guard-readback-noop');
-    assert.equal(recovered.state, 'failed');
-    assert.equal(recovered.result.restored, true);
+    assert.equal(recovered.state, 'recovery_required');
+    assert.equal(recovered.result.isolated, true);
+    assert.equal(s.busyForSession('native-1'), false);
     assert.equal(h.leafId, h.guard.id);
     assert.equal(h.nav().length, 1, 'reconcile recognized the guard instead of issuing a restore');
     s.dispose();
@@ -619,14 +628,18 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('validation failure after navigation restores the old path', async () => {
+  await pass('validation failure after navigation protects the old writer until isolation', async () => {
     const h = createHarness(), s = service();
     h.validateAfterNav = true;
     const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'validate-after-nav' });
     assert.equal(result.ok, false);
-    assert.equal(result.restored, true);
+    assert.equal(result.unresolved, true);
+    assert.equal(s.busyForSession('native-1'), true);
     assert.equal(h.sends().length, 0);
-    assert.equal(h.leafId, 'a2');
+    assert.equal(h.leafId, 'a1', 'stale owner must not navigate any runtime');
+    h.isolationConfirmed = true;
+    assert.equal((await s.recover(h.io, 'validate-after-nav')).state, 'recovery_required');
+    assert.equal(h.nav().length, 1, 'recovery never uses the revoked writer');
     s.dispose();
   });
 
@@ -665,17 +678,21 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('prompt accepted with lost response is confirmed by event evidence', async () => {
+  await pass('message_start alone holds protection until active history confirms acceptance', async () => {
     const h = createHarness(), s = service();
     h.dropPromptResponse = true;
     h.entriesFailAfterPrompt = true;
     h.onPrompt = entry => {
-      s.observe({ type: 'message_start', message: { role: 'user', id: entry.id, content: entry.message.content } }, 'native-1');
+      s.observe({ type: 'message_start', bridgeRun: 1, message: { role: 'user', id: entry.id, content: entry.message.content } }, 'native-1');
     };
     const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'prompt-event' });
-    assert.equal(result.ok, true);
-    assert.equal(result.accepted, true);
-    assert.equal(result.newEntryId, h.lastPromptEntry.id);
+    assert.equal(result.unresolved, true);
+    assert.equal(s.busyForSession('native-1'), true);
+    h.entriesFailAfterPrompt = false;
+    const status = await s.status(h.io, 'prompt-event');
+    assert.equal(status.state, 'accepted');
+    assert.equal(status.result.newEntryId, h.lastPromptEntry.id);
+    assert.equal(s.busyForSession('native-1'), false);
     assert.equal(h.sends().length, 1);
     s.dispose();
   });
