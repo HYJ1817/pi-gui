@@ -4,7 +4,7 @@
 
 - 目标与范围：优化模型读取和切换；新草稿预先展示模型偏好；真实执行步骤原位浮字；侧栏真实运行会话双星。计划见 [model-loading-session-motion-plan.md](model-loading-session-motion-plan.md)。
 - 身份：before HEAD `6a02a5e6e1642cf05df8371a4b73d11583e664b5`（PR #137 已合并）；分支 `feat/model-loading-session-motion`；工作树 `C:\Users\21022\.codex\worktrees\model-loading-session-motion\pi-GUI`。
-- after HEAD：生产实现 `5b061f9f0f68980db4c6b4a1b6e9ed1a03f1c4a4`；回归与驱动 `9b508bf72515646a6dc0a67269975cfadb16630a`。本地运行和第三次产物对应这两个提交的文件字节；后续报告/规范提交不改变行为文件。包含本报告的交付提交用 `git log -1 --format=%H -- docs/model-loading-session-motion-acceptance.md` 解析；最终 PR HEAD 与 CI 在交付消息固定。
+- after HEAD：生产实现 `5b061f9f0f68980db4c6b4a1b6e9ed1a03f1c4a4`；回归与驱动 `9b508bf72515646a6dc0a67269975cfadb16630a`，之后补齐旧集成断言适配。本地运行和第三次产物对应该生产提交的文件字节；后续报告/规范及测试断言提交不改变行为文件。包含本报告的交付提交用 `git log -1 --format=%H -- docs/model-loading-session-motion-acceptance.md` 解析；最终 PR HEAD 与 CI 在交付消息固定。
 - 风险：按 [REVIEW.md](../REVIEW.md) 取高风险，涉及模型命令确认、首发前置校验与会话 owner 隔离；UI 动画只消费现有状态，不新增执行通道。
 - 未交付：其他模型/Provider 功能、Pi 本体改造、真实安装升级、外部供应商性能资格、合并和发布。
 
@@ -36,6 +36,7 @@
 | 新增离线链 | `npm run test:model-session-motion` | 草稿 11/11；浮字 57/57；双星 28/28；Chromium driver 1/1；measurement driver 1/1；Electron driver 2/2 | `%TEMP%/model-motion-alias-final.log`；driver 检查不代表实际浏览器/桌面已通过 |
 | 模型与 SDK | `node tests/runtime-models.cjs`；`node tests/thinking-availability.cjs`；`node tests/provider-auth.cjs` | 72/72；40/40；137/137 | `C:\Users\21022\.codex\tmp\model-loading-session-motion\20261207-model-final-fixes-evidence.json`；thinking 最终重跑另见 `%TEMP%/model-motion-thinking-final.log` |
 | 最终 UI/会话/装配 | `node tests/ui3-model.cjs`；`node tests/runtime-conversation.cjs`；`node tests/smoke.cjs` | 70/70；196/196；1343/1343 | `%TEMP%/model-motion-busy-green.log`、`model-motion-conversation-final.log`、`model-motion-smoke-final.log` |
+| CI 暴露的旧集成断言 | `node tests/ui3-integration.cjs` | 先 22/23，再 23/23，skip 0；退出码 1→0 | `%TEMP%/model-motion-ci-integration-{red,green}.log`；保留禁用/发送防护，并增加实际请求数不变与 ARIA 断言 |
 | 相邻回归 | `node tests/model-fallback.cjs`；`node tests/runtime-fallback.cjs`；`node tests/global-motion-model.cjs`；`node tests/motion-session-refresh.cjs` | 77/77；69/69；30/30；6/6，后者 skip 0 | `%TEMP%/model-motion-final-{model-fallback,runtime-fallback,global-motion-model,motion-session-refresh}.log` |
 | 会话隔离与清理 | `npm run test:session-concurrency`；`node tests/runtime-resource-cleanup.cjs`；`node tests/runtime-draft.cjs` | parallel integration 50/50、project-config scope 14 cases/91 assertions、session-scoped mutations 70 cases/582 assertions；cleanup 18/18；draft 42/42，未合成总数 | `%TEMP%/model-motion-session-concurrency.log`、`model-motion-runtime-resource-cleanup.log`、`model-motion-runtime-draft.log` |
 | 真实 Chromium DOM 顺序 | `node tests/execution-view-dom-ordering.cjs` | 7/7 suites；4397 updates；10394 保持状态移动；185265 invariant checks；58.3s；Chrome 152.0.7977.130 | `%TEMP%/model-motion-execution-view-dom-ordering.log`；不替代最终视觉矩阵 |
@@ -96,11 +97,13 @@ HTTP observer 样本与上述 UI 完成、本地 stdio 分开解释：plain 切�
 
 红/绿历史：UI 状态精简最初为 67/69，修复后 69/69；新增 UI-I2 回归先为 69/70，再到 70/70，日志 `%TEMP%/model-motion-{status,busy}-{red,green}.log`。`motion-session-refresh` 最初仍要求可见「运行中」而失败，更新为新双星行为并保留行/控制/WAAPI 身份断言后 6/6；首次失败见 `%TEMP%/model-motion-target-motion.log`，重跑见 `model-motion-final-motion-session-refresh.log`。F02、F03 和公开 SDK 默认解析的失败保留在 fixes JSON 的 `redEvidence`；未通过降低断言、删除失败场景或缩小真实矩阵取得通过。
 
+首次 PR CI [47796249349](https://github.com/HYJ1817/pi-gui/actions/runs/47796249349) 绑定 `544257d43a215ccc17f71aeaf0b47be8075f55b5`。UI 组在第 13/28 个 leaf 的 `ui3-integration` 退出 1（22/23），原因是旧测试直接访问已按产品要求删除的 `.ui3-think-state.dataset`；未执行的 15 个 UI leaf 不算通过。更新断言验证无过程占位、pop/chip busy、range/思考/发送禁用，并实际点击/派发事件确认请求数不变；本地重跑 23/23，其他 Provider 身份、IME、焦点恢复及普通发送断言保留。仅修改测试与报告，第三次生产包及已验收动效字节不变；最终资格必须使用更新 HEAD 的新 CI，不能沿用该失败运行。
+
 ## 限制、回滚与结论
 
 - `enabledModels`、CLI scope 与原生启动规则可能使草稿隐式默认预览与 native startup 不同，不能宣称任意配置完全一致。无 override 时首发接受真实 scoped Pi 模型的权威确认，默认预览不能写回覆盖它。该边界只有独立源码审查与 probe 证据；最终桌面矩阵未取得覆盖全部 CLI scope 组合的资格。
 - 原始日志、逐尺寸截图、视频与阶段 JSON 保留唯一 TEMP；仓库只保留本报告、必要代表图/视频及最小失败摘要。TEMP 是本机短期证据，不视为永久归档；最终交付须固定必要摘要与提交身份。
 - 原始 `background-completed-light.png` 可见「子任务读取失败」通知；原因及是否基线存在尚未确定，完整子代理链不在本次资格范围。保留原图，不将自动报告 `errors:[]` 解释为整页没有错误，也不将此通知无证据归因于本轮改动。
 - 完整 canonical 资格仅随 PR 精确 HEAD 的实际 CI 结论成立，不从上述本地结果推定。其他平台/DPI/安装升级与外部供应商未验证；离线回归、包后端检查或 loopback 模型不构成这些资格。
-- 回滚：交付后仅 revert 本任务行为/测试/规范提交，重跑 `npm run fixtures` 和 `npm run build:app -- --rebuild` 并检查产物；不改 Pi session schema，无新增迁移，不回写或删除用户会话/项目配置。当前未提交阶段不使用整树 reset/clean，按任务 diff 恢复并保留其他工作。
+- 回滚：交付后仅 revert 本任务行为/测试/规范提交，重跑 `npm run fixtures` 和 `npm run build:app -- --rebuild` 并检查产物；不改 Pi session schema，无新增迁移，不回写或删除用户会话/项目配置。不使用整树 reset/clean，按任务提交恢复并保留其他工作。
 - 当前结论：开发四项、约定本地定向/桌面检查及独立复审通过；独立 [PR #139](https://github.com/HYJ1817/pi-gui/pull/139) 已创建，完整代码验收还需对应精确 HEAD 的 canonical 证据。用户已授权独立分支提交和 PR，未授权合并或发布。
