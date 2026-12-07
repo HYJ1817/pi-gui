@@ -7,6 +7,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const http = require('node:http');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const { once } = require('node:events');
@@ -17,8 +18,26 @@ const ROOT = path.resolve(__dirname, '..');
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
 const fail = code => { throw Object.assign(Error(code), { code }); };
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
-const keyA = 'pc-fixture-never-valid-A';
-const keyB = 'pc-fixture-never-valid-B';
+const fixtureKey = purpose => `pc-fixture-${purpose}-${crypto.randomBytes(18).toString('base64url')}`;
+const keyA = fixtureKey('A');
+const keyB = fixtureKey('B');
+const REQUIRED_CHECKPOINTS = Object.freeze([
+  'normal-sandbox',
+  'credential-capability',
+  'direct-key-entry',
+  'key-reveal-toggle',
+  'draft-model-fetch',
+  'model-selection-save',
+  'pi-auth-storage',
+  'model-selector-sync',
+  'controlled-inference',
+  'restart-persistence',
+  'credential-replace',
+  'credential-clear',
+  'draft-cancel-no-persist',
+  'endpoint-key-isolation',
+  'no-auth-local-service',
+]);
 const protectedPath = (value, root) => {
   if (!path.isAbsolute(value || '') || !path.isAbsolute(root || '')) fail('absolute_output_and_named_root_required');
   const target = path.resolve(value), expected = path.resolve(root);
@@ -28,6 +47,59 @@ const protectedPath = (value, root) => {
   }
   return target;
 };
+function scanFilesForSecrets({ roots, sentinels, allowed = new Set(), out }) {
+  const findings = [], unreadable = [];
+  let scanned = 0;
+  const needles = sentinels.filter(value => typeof value === 'string' && value.length > 0).map(value => Buffer.from(value));
+  const tailSize = Math.max(0, ...needles.map(value => value.length - 1));
+  const scan = file => {
+    const target = path.resolve(file);
+    if (allowed.has(target)) return;
+    let fd;
+    try {
+      if (!fs.lstatSync(file).isFile()) return;
+      fd = fs.openSync(file, 'r');
+      let tail = Buffer.alloc(0), found = false;
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      for (;;) {
+        const length = fs.readSync(fd, chunk, 0, chunk.length, null);
+        if (!length) break;
+        const current = Buffer.concat([tail, chunk.subarray(0, length)]);
+        if (needles.some(needle => current.includes(needle))) {
+          found = true;
+          break;
+        }
+        tail = tailSize ? current.subarray(Math.max(0, current.length - tailSize)) : Buffer.alloc(0);
+      }
+      scanned += 1;
+      if (found) findings.push(path.relative(out, file).replaceAll(path.sep, '/'));
+    } catch (error) {
+      unreadable.push({
+        file: path.relative(out, file).replaceAll(path.sep, '/'),
+        code: error?.code || 'read_failed',
+      });
+    } finally {
+      if (fd !== undefined) {
+        try { fs.closeSync(fd); } catch { /* already released */ }
+      }
+    }
+  };
+  const walk = directory => {
+    let entries;
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); }
+    catch (error) {
+      unreadable.push({ file: path.relative(out, directory).replaceAll(path.sep, '/'), code: error?.code || 'read_failed' });
+      return;
+    }
+    for (const entry of entries) {
+      if (entry.isSymbolicLink()) fail('secret_scan_reparse_rejected');
+      const full = path.join(directory, entry.name);
+      if (entry.isDirectory()) walk(full); else scan(full);
+    }
+  };
+  for (const root of roots) walk(root);
+  return { scanned, findings, unreadable, pass: findings.length === 0 && unreadable.length === 0 };
+}
 function files(directory, prefix = '') {
   return fs.readdirSync(directory, { withFileTypes: true }).flatMap(entry => {
     if (entry.isSymbolicLink()) fail('package_reparse_rejected');
@@ -129,23 +201,61 @@ async function prepare({ exe, out, outputRoot = os.tmpdir(), baseline = false, c
   await new Promise((resolve, reject) => model.once('error', reject).listen(0, '127.0.0.1', resolve));
   const origin = 'http://127.0.0.1:' + model.address().port;
   fs.writeFileSync(path.join(out, 'fixture-input.json'), JSON.stringify({ providerId: 'closeout-fixture', displayName: 'Closeout Local', baseUrl: origin + '/v1', otherBaseUrl: origin + '/v1-other', keyASha256: hash(keyA), keyBSha256: hash(keyB) }, null, 2));
+  const keyPipes = new Set();
+  async function serveKey(purpose) {
+    if (process.platform !== 'win32') fail('windows_named_pipe_required');
+    const key = purpose === 'a' ? keyA : purpose === 'b' ? keyB : null;
+    if (!key) fail('invalid_key_purpose');
+    const pipe = '\\\\.\\pipe\\pi-gui-closeout-' + crypto.randomBytes(12).toString('hex');
+    const server = net.createServer({ allowHalfOpen: false }, socket => {
+      socket.once('error', () => {});
+      socket.end(key + '\n', () => {
+        try { server.close(); } catch { /* already closed */ }
+      });
+    });
+    keyPipes.add(server);
+    await new Promise((resolve, reject) => {
+      server.once('error', reject);
+      server.listen(pipe, resolve);
+    });
+    server.once('close', () => keyPipes.delete(server));
+    const timer = setTimeout(() => {
+      try { server.close(); } catch { /* already closed */ }
+    }, 30_000);
+    timer.unref?.();
+    server.once('close', () => clearTimeout(timer));
+    return { pipe, purpose, sha256Prefix: hash(key).slice(0, 12) };
+  }
+  function closeKeyPipes() {
+    for (const server of keyPipes) {
+      try { server.close(); } catch { /* already closed */ }
+    }
+    keyPipes.clear();
+  }
   let child, tracker;
   const capture = () => {
     if (!tracker) return [];
+    if (child && launchCleanupState(report, { exitCode: child.exitCode, signalCode: child.signalCode }).confirmed) return [];
+    const run = report.launches.at(-1);
     try {
       const family = tracker.capture();
       const evidence = sandboxEvidence(family);
+      if (run) run.sandboxEvidence = evidence;
+      report.sandboxEvidence = evidence;
       if (evidence.verified) {
-        report.sandboxEvidence = evidence;
         report.normalSandbox = true;
       } else if (evidence.unsafeSwitchCount > 0) {
-        report.sandboxEvidence = evidence;
         report.normalSandbox = false;
         fail('unsafe_sandbox_switch_observed');
+      } else {
+        report.normalSandbox = false;
       }
       save();
       return family;
     } catch (error) {
+      if (run) run.sandboxEvidence = null;
+      report.sandboxEvidence = null;
+      report.normalSandbox = false;
       report.trackingError = error.safeCode || error.code || 'unknown';
       save();
       return [];
@@ -153,11 +263,18 @@ async function prepare({ exe, out, outputRoot = os.tmpdir(), baseline = false, c
   };
   function start() {
     if (child && child.exitCode === null && child.signalCode === null) fail('previous_application_running');
+    report.cleanup = null;
+    report.normalSandbox = null;
+    report.sandboxEvidence = null;
+    report.completed = false;
+    delete report.completedAt;
+    delete report.secretScan;
+    delete report.trackingError;
     const args = ['--disable-background-networking', '--force-renderer-accessibility', '--enable-logging=file', '--log-file=' + env.ELECTRON_LOG_FILE, '--user-data-dir=' + locations.profile];
     // This is the interactive product window, not a background helper.
     child = spawn(exe, args, { cwd: out, env, windowsHide: false, stdio: ['ignore', 'pipe', 'pipe'] });
     tracker = createTracker({ pid: child.pid, marker: exe });
-    const run = { pid: child.pid, exe, args, startedAt: new Date().toISOString(), exitCode: null }; report.launches.push(run); save();
+    const run = { pid: child.pid, exe, args, startedAt: new Date().toISOString(), exitCode: null, cleanup: null }; report.launches.push(run); save();
     const output = fs.createWriteStream(path.join(locations.evidence, 'application-' + report.launches.length + '.log'));
     child.stdout.pipe(output, { end: false }); child.stderr.pipe(output, { end: false });
     child.once('exit', (code, signal) => { run.exitCode = code; run.signal = signal; run.exitedAt = new Date().toISOString(); output.end(); save(); });
@@ -170,39 +287,34 @@ async function prepare({ exe, out, outputRoot = os.tmpdir(), baseline = false, c
     if (child && child.exitCode === null && child.signalCode === null) {
       await Promise.race([once(child, 'exit'), wait(10_000)]);
     }
-    report.cleanup = cleanup; save(); return cleanup;
+    const run = report.launches.at(-1);
+    const boundCleanup = { ...cleanup, launchPid: run?.pid ?? null };
+    if (run) run.cleanup = boundCleanup;
+    report.cleanup = boundCleanup; save(); return boundCleanup;
   }
-  async function close() { const cleanup = await stop(); model.closeAllConnections(); await new Promise(resolve => model.close(resolve)); save(); return cleanup; }
+  async function close() {
+    closeKeyPipes();
+    const cleanup = await stop();
+    model.closeAllConnections();
+    await new Promise(resolve => model.close(resolve));
+    save();
+    return cleanup;
+  }
   function checkpoint(name, pass, detail) { report.checks.push({ name, pass: pass === true, detail, at: new Date().toISOString() }); save(); if (pass !== true) fail('checkpoint_failed:' + name); }
   function scanSecretSentinels() {
-    const roots = [locations.logs, locations.data, locations.evidence, locations.agent];
+    const roots = secretScanRoots(locations);
     const allowed = new Set([path.join(locations.agent, 'auth.json')]);
-    const findings = [];
-    let scanned = 0;
-    const visit = file => {
-      if (allowed.has(path.resolve(file)) || !fs.statSync(file).isFile()) return;
-      const stat = fs.statSync(file);
-      if (stat.size > 10 * 1024 * 1024) return;
-      let bytes; try { bytes = fs.readFileSync(file); } catch { return; }
-      scanned++;
-      if (bytes.includes(Buffer.from(keyA)) || bytes.includes(Buffer.from(keyB))) {
-        findings.push(path.relative(out, file).replaceAll(path.sep, '/'));
-      }
-    };
-    const walk = directory => {
-      for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (entry.isSymbolicLink()) fail('secret_scan_reparse_rejected');
-        const full = path.join(directory, entry.name);
-        if (entry.isDirectory()) walk(full); else visit(full);
-      }
-    };
-    for (const root of roots) if (fs.existsSync(root)) walk(root);
-    return { scanned, findings, pass: findings.length === 0 };
+    return scanFilesForSecrets({ roots, sentinels: [keyA, keyB], allowed, out });
   }
   function complete() {
     capture();
-    if (!report.sandboxEvidence?.verified || report.normalSandbox !== true) fail('normal_sandbox_unverified');
+    const latest = report.launches.at(-1);
+    if (!latest?.sandboxEvidence?.verified || report.normalSandbox !== true) fail('normal_sandbox_unverified');
     if (!report.checks.length || report.checks.some(check => check.pass !== true)) fail('all_checkpoints_must_pass');
+    const missing = REQUIRED_CHECKPOINTS.filter(name => !report.checks.some(check => check.name === name));
+    if (missing.length) fail('required_checkpoints_missing:' + missing.join(','));
+    const cleanup = launchCleanupState(report, child && { exitCode: child.exitCode, signalCode: child.signalCode });
+    if (!latest || cleanup.confirmed !== true) fail('confirmed_cleanup_before_complete_required');
     const secretScan = scanSecretSentinels();
     report.secretScan = secretScan;
     if (!secretScan.pass) fail('secret_sentinel_found_outside_auth_storage');
@@ -219,10 +331,26 @@ async function prepare({ exe, out, outputRoot = os.tmpdir(), baseline = false, c
       providers: Object.entries(models.providers || {}).map(([id, value]) => ({ id, modelIds: (value.models || []).map(model => model.id) })), modelsContainFixtureKey: modelText.includes(keyA) || modelText.includes(keyB) };
   }
   save();
-  return { out, env, report, origin, start, stop, close, capture, checkpoint, complete, scanSecretSentinels,
+  return { out, env, report, origin, start, stop, close, capture, checkpoint, complete, scanSecretSentinels, serveKey,
     persisted, save, get child() { return child; } };
 }
-module.exports = { prepare, packageIdentity, protectedPath };
+function secretScanRoots(locations) {
+  return [...new Set(Object.values(locations).filter(value => typeof value === 'string' && value.length > 0))];
+}
+function launchCleanupState(report, childState = null) {
+  const latest = Array.isArray(report?.launches) ? report.launches.at(-1) : null;
+  const cleanup = latest?.cleanup;
+  const exited = childState
+    ? childState.exitCode !== null && childState.exitCode !== undefined
+      || childState.signalCode !== null && childState.signalCode !== undefined
+    : latest?.exitCode !== null && latest?.exitCode !== undefined
+      || latest?.signal !== null && latest?.signal !== undefined;
+  return {
+    confirmed: Boolean(latest && exited && cleanup?.confirmed === true && cleanup.launchPid === latest.pid),
+    launchPid: latest?.pid ?? null,
+  };
+}
+module.exports = { prepare, packageIdentity, protectedPath, scanFilesForSecrets, REQUIRED_CHECKPOINTS, launchCleanupState, secretScanRoots };
 if (require.main === module) {
   const args = process.argv.slice(2), value = name => args[args.indexOf(name) + 1];
   if (args.includes('--check-driver')) {
@@ -234,12 +362,32 @@ if (require.main === module) {
       let escaped = false;
       try { protectedPath(path.join(namedRoot, '..', 'escaped'), namedRoot); } catch { escaped = true; }
       if (!escaped) fail('protected_path_accepted_escape');
+      const scanRoot = path.join(namedRoot, 'scan');
+      fs.mkdirSync(scanRoot);
+      const sentinel = 'scanner-' + crypto.randomBytes(18).toString('base64url');
+      fs.writeFileSync(path.join(scanRoot, 'large.platform'), Buffer.concat([
+        Buffer.alloc(11 * 1024 * 1024, 32),
+        Buffer.from(sentinel),
+      ]));
+      fs.writeFileSync(path.join(scanRoot, 'allowed.platform'), sentinel);
+      const scan = scanFilesForSecrets({
+        roots: [scanRoot],
+        sentinels: [sentinel],
+        allowed: new Set([path.join(scanRoot, 'allowed.platform')]),
+        out: scanRoot,
+      });
+      if (scan.pass || scan.scanned !== 1 || !scan.findings.includes('large.platform') || scan.unreadable.length) {
+        fail('large_file_secret_scan_failed');
+      }
     } finally { fs.rmSync(namedRoot, { recursive: true, force: true }); }
     const sandbox = sandboxEvidence([{ command: 'Pi GUI.exe --type=renderer --enable-sandbox' }]);
     if (!sandbox.verified || sandbox.rendererCount !== 1 || sandbox.protectedRendererCount !== 1) fail('sandbox_evidence_rejected_valid_renderer');
     const unsafe = sandboxEvidence([{ command: 'Pi GUI.exe --type=renderer --no-sandbox' }]);
     if (unsafe.verified || unsafe.unsafeSwitchCount !== 1) fail('sandbox_evidence_accepted_unsafe_renderer');
-    console.log('provider-closeout-packaged driver checks: 4/4; actual desktop acceptance remains opt-in');
+    if (REQUIRED_CHECKPOINTS.length < 10 || new Set(REQUIRED_CHECKPOINTS).size !== REQUIRED_CHECKPOINTS.length) {
+      fail('required_checkpoint_set_invalid');
+    }
+    console.log('provider-closeout-packaged driver checks: 6/6; actual desktop acceptance remains opt-in');
   } else if (process.env.PI_GUI_PROVIDER_CLOSEOUT !== '1') console.log('SKIP: set PI_GUI_PROVIDER_CLOSEOUT=1; use --exe ABS --out fresh-absolute-subdirectory [--output-root ABS] [--baseline] [--copy-application] [--probe|--interactive]');
   else prepare({ exe: value('--exe'), out: value('--out'), outputRoot: args.includes('--output-root') ? value('--output-root') : os.tmpdir(), baseline: args.includes('--baseline'), copyApplication: args.includes('--copy-application') }).then(async harness => {
     const pid = harness.start(); console.log(JSON.stringify({ pid, out: harness.out, supplier: harness.origin, evidence: harness.report.locations.evidence }));
@@ -283,6 +431,9 @@ if (require.main === module) {
             }
             harness.checkpoint(name, verdict === 'pass', rest.join(' ') || null);
             console.log(JSON.stringify({ command: 'checkpoint', name, verdict }));
+          } else if (command.startsWith('serve-key ')) {
+            const [, purpose] = line.trim().toLowerCase().split(/\s+/);
+            console.log(JSON.stringify({ command: 'serve-key', ...await harness.serveKey(purpose) }));
           } else if (command === 'complete') {
             console.log(JSON.stringify({ command, ...harness.complete() }));
           } else if (command === 'secrets') {
@@ -295,7 +446,7 @@ if (require.main === module) {
             await harness.close();
             process.exit();
           } else {
-            console.log('commands: status | checkpoint <slug> <pass|fail> [detail] | complete | secrets | stop | start | restart | quit');
+            console.log('commands: status | checkpoint <slug> <pass|fail> [detail] | serve-key <a|b> | complete | secrets | stop | start | restart | quit');
           }
         } catch (error) {
           console.error(JSON.stringify({ command, error: error.code || error.message }));
