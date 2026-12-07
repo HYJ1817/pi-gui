@@ -347,6 +347,8 @@ export class ModelRuntime {
  }
  constructor(){this.stored=stored;}
  getProviders(){return [...providerIds.map(id=>({id,name:id,auth:{oauth:{name:'Subscription',isSubscription:true,login(){}}}})),{id:'key-only',name:'API Key',auth:{apiKey:{name:'API Key',login(){}}}},{id:'env-only',name:'Environment',auth:{apiKey:{name:'Environment'}}}];}
+ async getAvailable(){this.available=[{provider:'catalog-provider',id:'catalog-model',name:'Catalog model',reasoning:true,input:['text','image'],headers:{Authorization:secret},apiKey:secret,baseUrl:'https://private.invalid',unknown:secret},{provider:'catalog-provider',id:'native-default',reasoning:true}];return this.available;}
+ getAvailableSnapshot(){return this.available||[];}
  async listCredentials(){if(fs.existsSync(new URL('./list-timeout',import.meta.url)))await new Promise(()=>{});return [...this.stored].map(providerId=>({providerId,type:'oauth',access:secret,refresh:secret,account:secret})).concat([{providerId:'key-only',type:'api_key',key:secret}]);}
  async checkAuth(id){if(id==='key-only')throw Error('stored API key must not be resolved'); return this.stored.has(id)?{type:'oauth',access:secret,refresh:secret}:id==='env-only'?{type:'api_key',key:secret}:null;}
  getProviderAuthStatus(id){return {source:id==='env-only'?'environment':'pi',apiKey:secret};}
@@ -363,6 +365,18 @@ export class ModelRuntime {
   signal.throwIfAborted();this.stored.add(id);if(fs.existsSync(new URL('./timeout-after-write',import.meta.url)))fs.writeFileSync(new URL('./list-timeout',import.meta.url),'fixture');return {access:secret,refresh:secret};
  }
  async logout(id,{signal}){signal.throwIfAborted();console.log(secret);console.error(secret);if(id==='failure')throw Error(secret);this.stored.delete(id);if(fs.existsSync(new URL('./timeout-after-write',import.meta.url)))fs.writeFileSync(new URL('./list-timeout',import.meta.url),'fixture');return {oldCredential:secret};}
+}
+export const SettingsManager={inMemory(settings){return {memory:true,settings};}};
+export const SessionManager={inMemory(){return {memory:true};}};
+export function createExtensionRuntime(){return {empty:true};}
+export async function createAgentSession(options){
+ if(!options.settingsManager.memory||!options.sessionManager.memory||options.noTools!=='all'||options.tools.length)throw Error('unsafe default preview');
+ const loader=options.resourceLoader,extensions=loader.getExtensions();
+ if(extensions.extensions.length||extensions.errors.length||!extensions.runtime.empty||loader.getSkills().skills.length||loader.getPrompts().prompts.length||loader.getAgentsFiles().agentsFiles.length||loader.getAppendSystemPrompt().length||loader.getSystemPrompt()!==undefined)throw Error('resources must stay empty');
+ let reloaded=false;try{await loader.reload();reloaded=true;}catch{}if(reloaded)throw Error('resource reload allowed');
+ if(options.modelRuntime.getAvailableSnapshot().length!==2)throw Error('catalog must be ready before preview');
+ fs.appendFileSync(new URL('./preview.log',import.meta.url),'created\\n');
+ return {session:{model:{provider:'catalog-provider',id:'native-default',headers:{Authorization:secret}},dispose(){fs.appendFileSync(new URL('./preview.log',import.meta.url),'disposed\\n');}}};
 }
 `);
   const privateStreams = []; const wireMessages = []; let workerEnv;
@@ -382,6 +396,16 @@ export class ModelRuntime {
     process.stdout.write = function(chunk, ...args) { parentOutput.push(String(chunk)); return stdoutWrite.call(this, chunk, ...args); };
     process.stderr.write = function(chunk, ...args) { parentOutput.push(String(chunk)); return stderrWrite.call(this, chunk, ...args); };
     listed = await adapter.list();
+    const catalog = await adapter.catalog();
+    check('draft catalog uses the public SDK and projects before the worker boundary', () => {
+      assert.equal(catalog.ok, true); assert.equal(catalog.models[0].id, 'catalog-model'); assert.equal(catalog.models[0].reasoning, true);
+      assert.ok(!JSON.stringify(catalog).includes(SECRET)); assert.ok(!JSON.stringify(wireMessages).includes(SECRET));
+      assert.ok(!JSON.stringify(wireMessages).includes('private.invalid'));
+    });
+    check('implicit preview uses the public in-memory factory result and always disposes it', () => {
+      assert.deepEqual(catalog.implicitDefaultModel, { provider: 'catalog-provider', id: 'native-default' });
+      assert.equal(fs.readFileSync(path.join(packageDir, 'preview.log'), 'utf8'), 'created\ndisposed\n');
+    });
     const seenAuthPaths = fs.readFileSync(path.join(packageDir, 'authpaths.log'), 'utf8').trim().split('\n');
     check('actual worker passes the configured auth and models paths to every native runtime', () => {
       assert.ok(seenAuthPaths.length >= 2, 'primary and list runtimes both created');

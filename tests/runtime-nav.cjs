@@ -153,7 +153,9 @@ const { JSDOM } = require('jsdom');
   state(A, { focused: true, attention: false });
   ok('点击正确会话，再由后端回帧清除该会话未读', requests.at(-1).owner.conversationId === A && projected(A).attention === false && onlyCurrent(A));
   state(B, { activity: 'running' });
-  ok('运行中的统一行显示运行态', row(B).dataset.activity === 'running' && row(B).textContent.includes('运行中'));
+  ok('运行中的统一行显示双星并保留可访问运行态', row(B).dataset.activity === 'running'
+    && row(B).querySelector('.session-orbit')?.children.length === 2 && !row(B).textContent.includes('运行中')
+    && primary(B).getAttribute('aria-label').includes('运行中'));
   state(B, { lifecycle: 'error', activity: 'idle' });
   ok('错误状态仍由真实统一行及可访问名称区分', row(B).textContent.includes('错误') && primary(B).getAttribute('aria-label').includes('错误'));
 

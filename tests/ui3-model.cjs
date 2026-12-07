@@ -83,6 +83,8 @@ async function main() {
   await check('thinkingAvailability 区分五种状态，不把它们压成一句', () => {
     const base = { levels: ['off', 'low', 'high'], model: { provider: 'p', id: 'm', reasoning: true } };
     assert.equal(view.thinkingAvailability({ ...base, pending: true }).state, 'pending');
+    assert.equal(view.thinkingAvailability({ ...base, pending: true }).label, '');
+    assert.equal(view.thinkingAvailability({ ...base, pending: true }).detail, '');
     assert.equal(view.thinkingAvailability({ model: null, levels: [] }).state, 'no-model');
     assert.equal(view.thinkingAvailability({ model: { provider: 'p', id: 'm', reasoning: false }, levels: [] }).state, 'unsupported');
     /* reasoning=true 但 Pi 没给档位 —— 是「没给」不是「不支持」 */
@@ -300,10 +302,12 @@ async function main() {
     assert.deepEqual(Object.keys(capped[0]).sort(), ['modelId', 'providerId'], '不得保存凭据或元数据');
     w.localStorage.clear();
   });
-  await check('pending 显示切换状态；连点仍交给 setModel 的既有队列', () => {
+  await check('pending 保留忙碌语义；连点仍交给 setModel 的既有队列', () => {
     picked = [];
     openModels(currentModel, MODELS, { pending: true });
-    assert.equal(pop().querySelector('.model-menu-pending').textContent, '正在切换模型…');
+    assert.equal(pop().querySelector('.model-menu-pending'), null);
+    assert.equal(pop().querySelector('.model-pane-list').getAttribute('aria-busy'), 'true');
+    assert.ok(!/正在切换|同步中/.test(pop().textContent));
     assert.equal(pop().querySelector('.model-pane-list').getAttribute('aria-busy'), 'true');
     selectSection('provider:deepseek');
     const next = rows().find((n) => !n.classList.contains('on'));
@@ -316,6 +320,14 @@ async function main() {
     pop().querySelector('.model-menu-settings').click();
     assert.equal(opened, 1);
     assert.equal(pop().hidden, true);
+  });
+  await check('初始原生读取保留忙碌语义且没有过程文字占位', () => {
+    openModels(currentModel, MODELS, { pending: false, readStatus: 'pending', levels: [] });
+    for (const node of [pop(), pop().querySelector('.model-pane-list'), pop().querySelector('.model-thinking')]) {
+      assert.equal(node.getAttribute('aria-busy'), 'true');
+    }
+    assert.equal(pop().querySelector('.ui3-think-state'), null);
+    assert.ok(!/正在切换|同步中|正在读取/.test(pop().textContent));
   });
 
   /* ---------- 长名 / 大量模型 / 注入 ---------- */
@@ -546,7 +558,8 @@ async function main() {
     assert.equal(pop().querySelector('.model-thinking-range').disabled, true);
     assert.ok([...pop().querySelectorAll('.ui3-think-item')].every((n) => n.disabled));
     const state = pop().querySelector('.ui3-think-state');
-    assert.equal(state.dataset.state, 'pending');
+    assert.equal(state, null);
+    assert.equal(pop().querySelector('.model-thinking').getAttribute('aria-busy'), 'true');
   });
   await check('未知 / 重复档位被过滤，不污染渲染', () => {
     openModels(currentModel, MODELS, { levels: ['off', 'off', null, 42, '', 'high'], currentLevel: 'off' });
@@ -641,7 +654,7 @@ async function main() {
     range.dispatchEvent(new w.Event('blur', { bubbles: false }));
     range.dispatchEvent(new w.Event('change', { bubbles: true }));
     assert.deepEqual(pickedThinking, ['high']);
-    assert.equal(pop().querySelector('.model-thinking-current').textContent, '同步中…', 'pending 同步期间应显示同步中而非不可用');
+    assert.equal(pop().querySelector('.model-thinking-current').textContent, '', 'pending 同步期间不重复显示可见状态文案');
     assert.equal(slider.style.getPropertyValue('--v'), '3', '同步中滑块保持在松手目标位，不得倒弹回旧档位');
     // 拖动中被外部禁用后解除 data-drag，恢复就绪后能正常同步权威档位
     openModels(currentModel, MODELS, { levels: ['off', 'low', 'medium', 'high'], currentLevel: 'high', pending: false, preserve: true });
@@ -698,7 +711,8 @@ async function main() {
   });
   await check('pending 优先于其它一切判断', () => {
     openThink({ levels: ['off', 'low'], current: 'low', model: { provider: 'p', id: 'm', reasoning: true }, pending: true });
-    assert.equal(pop().querySelector('.ui3-think-state').dataset.state, 'pending');
+    assert.equal(pop().querySelector('.ui3-think-state'), null);
+    assert.equal(pop().getAttribute('aria-busy'), 'true');
     assert.ok([...pop().querySelectorAll('.ui3-think-item')].every((n) => n.disabled));
   });
   await check('pending 时点击档位不产生回调', () => {

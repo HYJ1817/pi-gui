@@ -9,6 +9,22 @@ const assert = require('node:assert/strict');
   const item = id => ({ conversationId: id, owner: owner(id), lifecycle: 'ready', activity: 'idle', revision: 1 });
   const store = createRuntimeStore(); store.seed({ backendInstance: 'backend', items: ['A', 'B'].map(item) });
   const model = (id, reasoning = true) => ({ provider: 'fixture', id, name: id, reasoning, input: ['text'] });
+  const measuredReads = [];
+  const measured = createRuntimeModels({ store, subscribe: () => () => {}, request: async payload => {
+    measuredReads.push({ type: payload.command.type, at: performance.now() });
+    await new Promise(resolve => setTimeout(resolve, 35));
+    return { ok: true, data: payload.command.type === 'get_state' ? { model: model('a'), thinkingLevel: 'low' }
+      : payload.command.type === 'get_available_models' ? { models: [model('a')] } : { levels: ['off', 'low'] } };
+  } });
+  const measuredStart = performance.now();
+  await measured.refresh('A');
+  const coldMs = performance.now() - measuredStart;
+  const warmStart = performance.now();
+  for (let attempt = 0; attempt < 3; attempt++) await measured.refresh('A');
+  console.log('  fixture model timing ' + JSON.stringify({ delayMs: 35, coldMs: Math.round(coldMs), warmThreeMs: Math.round(performance.now() - warmStart), reads: measuredReads.length, catalogReads: measuredReads.filter(read => read.type === 'get_available_models').length }));
+  measured.dispose();
+  ok('state and levels start in the same read round', measuredReads.find(read => read.type === 'get_available_thinking_levels').at - measuredReads[0].at < 20);
+  ok('successful owner catalog is reused by three warm refreshes', measuredReads.length === 9 && measuredReads.filter(read => read.type === 'get_available_models').length === 1);
   const native = { A: { model: model('a'), thinkingLevel: 'low', sessionName: 'Native A' }, B: { model: model('b'), thinkingLevel: 'high', sessionName: 'Native B' } };
   const listeners = new Set(), posts = [], changes = [];
   let readFailure = null, deferredState = null, deferredAck = null, unsupported = false, writeFailure = false;
@@ -38,6 +54,30 @@ const assert = require('node:assert/strict');
   ok('native thinking levels and values are per conversation', controller.get('A').thinkingLevel === 'low' && controller.get('B').thinkingLevel === 'high' && controller.get('A').levels.join(',') === levels.join(','));
   ok('capability projection uses shared reasoning evidence', controller.get('A').reasoning === true && controller.get('A').capability.evidence.reasoning === 'pi-runtime');
   ok('native sessionName is projected', controller.get('A').sessionName === 'Native A');
+  const joinedGate = {}; deferredState = joinedGate;
+  const joinedStart = posts.length, joinedFirst = controller.refresh('A'), joinedSecond = controller.refresh('A');
+  await until(() => joinedGate.resolve);
+  joinedGate.resolve({ ok: true, data: structuredClone(native.A) });
+  ok('same owner refreshes join one state and levels read', await joinedFirst && await joinedSecond && posts.length === joinedStart + 2);
+  const reloadStart = posts.length;
+  await controller.refresh('A', { force: true });
+  ok('explicit refresh invalidates the owner catalog', posts.slice(reloadStart).some(post => post.command.type === 'get_available_models'));
+  let releaseCatalog, heldCatalogReads = 0;
+  const heldCatalog = createRuntimeModels({ store, subscribe: () => () => {}, request: async payload => {
+    if (payload.command.type === 'get_available_models') {
+      heldCatalogReads++;
+      if (heldCatalogReads === 1) return new Promise(resolve => { releaseCatalog = resolve; });
+      return { ok: true, data: { models: [model('fresh-directory')] } };
+    }
+    return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(native.A) : { levels } };
+  } });
+  const invalidatedFlight = heldCatalog.refresh('A');
+  await until(() => releaseCatalog);
+  document.dispatchEvent(new window.CustomEvent('pi-gui:model-catalog-change'));
+  releaseCatalog({ ok: true, data: { models: [model('old-directory')] } }); await invalidatedFlight;
+  await heldCatalog.refresh('A');
+  ok('catalog invalidation rejects a directory that was already in flight', heldCatalogReads === 2 && heldCatalog.get('A').models[0].modelId === 'fresh-directory');
+  heldCatalog.dispose();
   const count = posts.length; const setting = controller.setModel('A', { providerId: 'fixture', modelId: 'next' }); await until(() => mutation()); const first = mutation();
   ok('model command captures complete A owner and unique string ID', first.command.provider === 'fixture' && first.command.modelId === 'next' && typeof first.command.id === 'string' && Object.keys(first.owner).length === 9 && first.owner.conversationId === 'A');
   ok('HTTP ack keeps old selection pending without optimistic reads', controller.get('A').model.id === 'a' && controller.get('A').pending && posts.length === count + 1);
@@ -71,17 +111,30 @@ const assert = require('node:assert/strict');
   ok('failed native levels never become guessed defaults', controller.get('B').reasoning === null && controller.get('B').availability.state === 'read-failed'); unsupported = false;
   const readStart = posts.length; const readRejected = controller.setModel('A', { providerId: 'fixture', modelId: 'a' }); await until(() => posts.length > readStart); readFailure = 'pi_request_failed'; respond(mutation());
   ok('failed native readback does not confirm selection', await readRejected === false && controller.get('A').model.id === 'next'); readFailure = null;
-  const gate = {}; deferredState = gate; const oldRefresh = controller.refresh('A'); await until(() => gate.resolve); native.A.model = model('latest'); await controller.refresh('A'); gate.resolve({ ok: true, data: { model: model('stale'), thinkingLevel: 'off' } });
+  const gate = {}; deferredState = gate; const oldRefresh = controller.refresh('A'); await until(() => gate.resolve); native.A.model = model('latest'); await controller.refresh('A', { force: true }); gate.resolve({ ok: true, data: { model: model('stale'), thinkingLevel: 'off' } });
   ok('same-owner late refresh cannot overwrite newer readback', await oldRefresh === false && controller.get('A').model.id === 'latest');
   let start = posts.length; const oldMutation = controller.setModel('A', { providerId: 'fixture', modelId: 'old' }); await until(() => posts.length > start); const oldCommand = mutation();
-  start = posts.length; const newMutation = controller.setModel('A', { providerId: 'fixture', modelId: 'new' }); await until(() => posts.length > start); const newCommand = mutation();
-  respond(oldCommand); native.A.model = model('new'); respond(newCommand);
-  ok('same-owner concurrent mutations invalidate older waiter', await oldMutation === false && await newMutation === true && controller.get('A').model.id === 'new' && oldCommand.command.id !== newCommand.command.id);
+  start = posts.length; const newMutation = controller.setModel('A', { providerId: 'fixture', modelId: 'new' });
+  await new Promise(resolve => setImmediate(resolve));
+  ok('same-owner model writes wait for the preceding native response', posts.length === start && mutation() === oldCommand);
+  respond(oldCommand); await until(() => posts.length > start); const newCommand = mutation(); native.A.model = model('new'); respond(newCommand);
+  ok('same-owner concurrent mutations reject superseded confirmation', await oldMutation === false && await newMutation === true && controller.get('A').model.id === 'new' && oldCommand.command.id !== newCommand.command.id);
   const ackGate = {}; deferredAck = ackGate; start = posts.length; const beforeAck = controller.setModel('A', { providerId: 'fixture', modelId: 'after-ack' }); await until(() => ackGate.resolve); const ackCommand = mutation(); respond(ackCommand);
   await new Promise(r => setImmediate(r)); ok('native success before delayed transport ack waits for both', posts.length === start + 1 && controller.get('A').pending);
   native.A.model = model('after-ack'); deferredAck = null; ackGate.resolve({ ok: true }); ok('delayed HTTP ack then native readback succeeds', await beforeAck && controller.get('A').model.id === 'after-ack');
+  const lostAck = {}; deferredAck = lostAck; start = posts.length;
+  const acceptedWithoutAck = controller.setModel('A', { providerId: 'fixture', modelId: 'native-after-lost-ack' }); await until(() => lostAck.resolve);
+  const lostAckCommand = mutation(); native.A.model = model('native-after-lost-ack'); respond(lostAckCommand);
+  deferredAck = null; lostAck.resolve({ ok: false, network: true });
+  ok('native success after unknown HTTP ack still reads the authoritative selection', await acceptedWithoutAck === false && controller.get('A').model.id === 'native-after-lost-ack' && posts.slice(start + 1).some(post => post.command.type === 'get_state'));
   const hangGate = {}; deferredAck = hangGate; const timed = controller.setModel('A', { providerId: 'fixture', modelId: 'timeout' }); await until(() => hangGate.resolve); respond(mutation());
-  ok('combined ack/native wait timeout clears pending without success', await timed === false && !controller.get('A').pending && controller.get('A').model.id === 'after-ack'); deferredAck = null; hangGate.resolve({ ok: true });
+  ok('combined ack/native wait timeout clears pending without success', await timed === false && !controller.get('A').pending && controller.get('A').model.id === 'native-after-lost-ack'); deferredAck = null; hangGate.resolve({ ok: true });
+  const nativeTimeout = controller.setModel('A', { providerId: 'fixture', modelId: 'late-after-timeout' }); const timedCommand = mutation();
+  ok('missing native response never confirms the timed out write', await nativeTimeout === false);
+  const protectedCount = posts.length;
+  ok('unconfirmed native write blocks later model commands and refreshes', await controller.setModel('A', { providerId: 'fixture', modelId: 'blocked' }) === false && await controller.refresh('A') === false && posts.length === protectedCount);
+  native.A.model = model('late-after-timeout'); respond(timedCommand); await until(() => !controller.get('A').pending && controller.get('A').model.id === 'late-after-timeout');
+  ok('late matching native response releases the write barrier through authoritative readback', controller.get('A').readStatus === 'success');
   start = posts.length; const stalePending = controller.setModel('A', { providerId: 'fixture', modelId: 'lost-owner' }); await until(() => posts.length > start);
   store.seed({ backendInstance: 'backend', items: [{ ...item('A'), owner: null, lifecycle: 'dormant', revision: 20 }] }); for (const listener of [...listeners]) listener();
   ok('owner retirement cancels pending and clears model UI', await stalePending === false && controller.get('A') === null);
@@ -95,6 +148,73 @@ const assert = require('node:assert/strict');
   ok('incomplete owner cannot render active model controls', controller.get('B') === null);
   ok('incomplete owner never issues model reads', await controller.refresh('B') === false && posts.length === partialBefore);
   controller.dispose(); ok('dispose unsubscribes accepted frame observer', listeners.size === 0);
+  const draftStore = createRuntimeStore(), draftScope = id => ({ conversationId: id, workspaceId: 'ws-' + id, workspaceEpoch: 'epoch', owner: null });
+  const draftItem = id => ({ conversationId: id, owner: null, provisional: true, lifecycle: 'dormant', workspace: { projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'epoch' } });
+  draftStore.seed({ backendInstance: 'backend', items: [draftItem('draft-A'), draftItem('draft-B')] });
+  let draftGate = null, draftListener; const draftRequests = [], draftWrites = [];
+  const draftNative = { model: model('a'), thinkingLevel: 'low' };
+  const draftController = createRuntimeModels({ store: draftStore, subscribe: listener => { draftListener = listener; return () => {}; }, request: async payload => {
+    draftWrites.push(payload);
+    if (payload.action === 'read') return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(draftNative)
+      : payload.command.type === 'get_available_models' ? { models: [model('a'), model('b')] } : { levels } };
+    if (payload.command.type === 'set_model') draftNative.model = model(payload.command.modelId);
+    if (payload.command.type === 'set_thinking_level') draftNative.thinkingLevel = payload.command.level;
+    queueMicrotask(() => draftListener({ type: 'runtime_event', owner: payload.owner, event: { type: 'response', id: payload.command.id, command: payload.command.type, success: true } }));
+    return { ok: true };
+  }, draftRequest: async scope => {
+    draftRequests.push(scope);
+    if (draftGate) { const gate = draftGate; draftGate = null; return new Promise(resolve => { gate.resolve = resolve; }); }
+    return { ok: true, scope, models: [model('a'), model('b')], defaultModel: { provider: 'fixture', id: 'a' }, thinkingLevel: 'high', thinkingOverride: 'high', modelOverride: true, catalogRevision: 'one' };
+  } });
+  await Promise.all([draftController.prepareDraft('draft-A'), draftController.prepareDraft('draft-A')]);
+  ok('new draft prepares one scoped directory without Runtime reads or writes', draftRequests.length === 1 && draftWrites.length === 0 && JSON.stringify(draftRequests[0]) === JSON.stringify(draftScope('draft-A')));
+  ok('new draft default is a preference without native levels', draftController.get('draft-A').preview === true && draftController.get('draft-A').model.id === 'a' && draftController.get('draft-A').levels === null && draftController.get('draft-A').thinkingLevel === null);
+  ok('manual draft model selection needs no Pi and retains no fake native authority', await draftController.setModel('draft-A', { providerId: 'fixture', modelId: 'b' }) && draftWrites.length === 0 && draftController.get('draft-A').readStatus === 'unconfirmed');
+  draftController.invalidate(); const preferenceGate = {}; draftGate = preferenceGate;
+  const preferenceRefresh = draftController.prepareDraft('draft-A'); await until(() => preferenceGate.resolve);
+  await draftController.setModel('draft-A', { providerId: 'fixture', modelId: 'b' });
+  preferenceGate.resolve({ ok: true, scope: draftScope('draft-A'), models: [model('a'), model('b')], defaultModel: { provider: 'fixture', id: 'a' }, thinkingLevel: 'high', thinkingOverride: 'high', modelOverride: true, catalogRevision: 'two' });
+  await preferenceRefresh;
+  ok('late initialization cannot replace a user selected draft preference', draftController.get('draft-A').model.id === 'b');
+  const eventStart = draftRequests.length;
+  document.dispatchEvent(new window.CustomEvent('pi-gui:model-catalog-change'));
+  await draftController.prepareDraft('draft-A');
+  ok('catalog change event invalidates cached draft directory while preserving user preference', draftRequests.length === eventStart + 1 && draftController.get('draft-A').model.id === 'b');
+  draftStore.seed({ backendInstance: 'backend', items: [{ ...draftItem('draft-A'), owner: owner('draft-A'), lifecycle: 'ready', revision: 2 }] });
+  ok('first draft send confirms both selected model and prepared thinking preference', await draftController.applyDraft('draft-A') && draftController.get('draft-A').model.id === 'b' && draftController.get('draft-A').thinkingLevel === 'high'
+    && draftWrites.filter(payload => payload.action === 'command').map(payload => payload.command.type).join(',') === 'set_model,set_thinking_level');
+  const lateDraftGate = {}; draftGate = lateDraftGate; const lateDraft = draftController.prepareDraft('draft-B'); await until(() => lateDraftGate.resolve);
+  draftStore.seed({ backendInstance: 'replacement', items: [draftItem('draft-B')] });
+  lateDraftGate.resolve({ ok: true, scope: draftScope('draft-B'), models: [model('a')], defaultModel: { provider: 'fixture', id: 'a' } });
+  ok('late draft catalog is rejected after backend identity replacement', await lateDraft === false && !draftController.get('draft-B')?.model);
+  draftController.dispose();
+  for (const scenario of [
+    { name: 'native preview remains a preference and never overwrites the actual project default', preferred: 'a', nativeId: 'b', nativeLevel: 'low' },
+    { name: 'unknown initial default waits for native confirmation without an arbitrary model write', preferred: null, nativeId: 'b', nativeLevel: 'low' },
+    { name: 'manually selected model keeps its own native thinking instead of the preview model preference', preferred: 'a', nativeId: 'a', nativeLevel: 'high', selected: 'b' },
+  ]) {
+    const scopedStore = createRuntimeStore(), scopedId = 'draft-native', commands = [];
+    scopedStore.seed({ backendInstance: 'backend', items: [draftItem(scopedId)] });
+    let acceptResponse; const scopedNative = { model: model(scenario.nativeId), thinkingLevel: scenario.nativeLevel };
+    const scoped = createRuntimeModels({ store: scopedStore, subscribe: listener => { acceptResponse = listener; return () => {}; }, draftRequest: async scope => ({
+      ok: true, scope, models: [model('a'), model('b')], defaultModel: scenario.preferred ? { provider: 'fixture', id: scenario.preferred } : null,
+      thinkingLevel: 'high', thinkingOverride: null, modelOverride: false,
+    }), request: async payload => {
+      if (payload.action === 'read') return { ok: true, data: payload.command.type === 'get_state' ? structuredClone(scopedNative)
+        : payload.command.type === 'get_available_models' ? { models: [model('a'), model('b')] } : { levels } };
+      commands.push(payload.command.type);
+      if (payload.command.type === 'set_model') { scopedNative.model = model(payload.command.modelId); scopedNative.thinkingLevel = 'low'; }
+      if (payload.command.type === 'set_thinking_level') scopedNative.thinkingLevel = payload.command.level;
+      queueMicrotask(() => acceptResponse({ type: 'runtime_event', owner: payload.owner, event: { type: 'response', id: payload.command.id, command: payload.command.type, success: true } }));
+      return { ok: true };
+    } });
+    await scoped.prepareDraft(scopedId);
+    if (scenario.selected) await scoped.setModel(scopedId, { providerId: 'fixture', modelId: scenario.selected });
+    scopedStore.seed({ backendInstance: 'backend', items: [{ ...draftItem(scopedId), owner: owner(scopedId), lifecycle: 'ready', revision: 2 }] });
+    ok(scenario.name, await scoped.applyDraft(scopedId) && scoped.get(scopedId).model.id === (scenario.selected || scenario.nativeId)
+      && scoped.get(scopedId).thinkingLevel === 'low' && commands.join(',') === (scenario.selected ? 'set_model' : ''));
+    scoped.dispose();
+  }
   // Real RPC child fixtures prove native error data is not wrapped as a
   // successful model read, and the registry admits the native levels read.
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
