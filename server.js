@@ -62,6 +62,7 @@ import { createDiscoveryConsentStore } from './server/provider-discovery-consent
 import { createAuthSdk, sanitizeModelEvent } from './server/provider-auth-sdk.js';
 import { createModelGeneration } from './server/model-generation.js';
 import { createProviderAuth } from './server/provider-auth.js';
+import { createDraftModelOptions } from './server/draft-model-options.js';
 import { createProviderConfigSync, runtimeSessionWitness, runtimeWitnessCurrent } from './server/provider-config-sync.js';
 import { createQuotaManager } from './server/quota.js';
 import { createRouter } from './server/router.js';
@@ -331,6 +332,7 @@ const projectConfig = createProjectConfig({
     getRegistry: () => runtimeRegistryRef,
     withWorkspace: withWorkspaceIdentity,
   }),
+  readModelOptions: options => draftModelOptions.read(options),
   restartPi: () => {
     /* 配置保存触发的自动重启同样要服从编辑事务锁：事务的 RPC 通道被换掉
      * 之后，导航/prompt 的应答就再也无法核对。 */
@@ -919,6 +921,8 @@ const providerCredentialBridge = createProviderCredentialBridge({ sdk: providerC
   mutationBlocked: providerMutationBlocked, maintenanceLocked: () => updateMaintenance.locked(),
   enabled: providerKeyInputEnabled && providerManagementEnabled });
 const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey, authPath: providerAuthPath, modelsPath: MODELS_JSON });
+const draftModelOptions = createDraftModelOptions({ catalog: options => authSdk.catalog(options), identityKey: piLaunch.identityKey,
+  settingsPath: path.join(path.dirname(MODELS_JSON), 'settings.json'), modelsPath: MODELS_JSON, authPath: providerAuthPath });
 const quota = createQuotaManager({ readModelsConfig: providers.readModelsConfig, nativeAdapter: authSdk });
 const uploads = createUploads({ dataDir: DATA_DIR });
 const gitRoutes = createGitRoutes({

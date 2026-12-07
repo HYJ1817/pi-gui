@@ -268,7 +268,7 @@ function transformOf(decl) {
   }
 
   /* ---------- 2B. 浮字思考动画契约（UI Moments rising-words） + 迁移边界 ---------- */
-  console.log('thinking-float CSS 与国际文案契约');
+  console.log('thinking-float CSS 与原步骤文字契约');
   const floatCss = fs.readFileSync(path.join(PUB, 'thinking-float.css'), 'utf8');
   ok('index.html 加载 thinking-float.css', html.includes('href="/thinking-float.css"'));
   ok('浮字周期 1.8s、曲线 cubic-bezier(.3, .7, .3, 1)、错峰 .07',
@@ -276,35 +276,28 @@ function transformOf(decl) {
     && /cubic-bezier\(\.3,\s*\.7,\s*\.3,\s*1\)/.test(floatCss)
     && /\*\s*\.07/.test(floatCss));
   ok('浮字关键帧还原 UI Moments rising-words 升起(-22%)/回落(4%)/透明度(.4->1->.85)',
-    /0%,\s*50%,\s*100%\s*\{[^}]*translateY\(0\)[^}]*opacity:\s*\.4/s.test(floatCss)
-    && /20%\s*\{[^}]*translateY\(-22%\)[^}]*opacity:\s*1/s.test(floatCss)
-    && /32%\s*\{[^}]*translateY\(4%\)[^}]*opacity:\s*\.85/s.test(floatCss));
-  ok('浮字无背景框/边框/发光且固定占位高度、支持 reduced-motion',
-    /background:\s*transparent/.test(floatCss) && /border:\s*0/.test(floatCss) && /box-shadow:\s*none/.test(floatCss)
-    && /height:\s*24px/.test(floatCss)
-    && /prefers-reduced-motion:\s*reduce[\s\S]*?\.thinking-float\[data-active="true"\]\s*\.thinking-float-ch[\s\S]*?animation:\s*none/.test(floatCss));
-  const { createThinkingFloat, thinkingFloatLabel } = await import(pathToFileURL(path.join(PUB, 'thinking-float.js')).href);
-  d.documentElement.lang = 'zh-CN';
-  ok('中文界面使用「思考中」逐字浮字', thinkingFloatLabel(d) === '思考中');
-  const sampleFloat = createThinkingFloat(d);
-  sampleFloat.setActive(true);
-  ok('浮字 DOM 拆分为逐字节点并保留完整无障碍整句',
-    sampleFloat.element.querySelector('.thinking-float-sr').textContent === '思考中'
-    && [...sampleFloat.element.querySelectorAll('.thinking-float-ch')].map(n => n.textContent).join('') === '思考中'
-    && sampleFloat.element.dataset.active === 'true');
-  d.documentElement.lang = 'en';
-  sampleFloat.updateLabel();
-  ok('英文界面遵循国际化使用 Thinking',
-    thinkingFloatLabel(d) === 'Thinking'
-    && sampleFloat.element.querySelector('.thinking-float-sr').textContent === 'Thinking'
-    && sampleFloat.element.querySelectorAll('.thinking-float-ch').length === 8);
-  d.documentElement.lang = 'zh-CN';
-  sampleFloat.dispose();
+    /0%,\s*50%,\s*100%\s*\{[^}]*top:\s*0[^}]*opacity:\s*\.4/s.test(floatCss)
+    && /20%\s*\{[^}]*top:\s*-\.22lh[^}]*opacity:\s*1/s.test(floatCss)
+    && /32%\s*\{[^}]*top:\s*\.04lh[^}]*opacity:\s*\.85/s.test(floatCss));
+  ok('浮字不引入占位/尺寸/背景且支持 reduced-motion',
+    !/\b(?:height|width|margin|padding|background|border|box-shadow)\s*:/.test(floatCss)
+    && /prefers-reduced-motion:\s*reduce[\s\S]*?animation:\s*none/.test(floatCss));
+  const { updateThinkingFloatText } = await import(pathToFileURL(path.join(PUB, 'thinking-float.js')).href);
+  const sampleFloat = d.createElement('span');
+  updateThinkingFloatText(sampleFloat, '读取真实文件', true);
+  ok('中文原步骤文案逐字显示且不替换成思考中', sampleFloat.textContent === '读取真实文件');
+  ok('逐字节点保留完整原文且不复制无障碍文本',
+    [...sampleFloat.querySelectorAll('.thinking-float-ch')].map(node => node.textContent).join('') === '读取真实文件'
+    && !sampleFloat.querySelector('[aria-hidden], .thinking-float-sr') && sampleFloat.dataset.tfActive === 'true');
+  updateThinkingFloatText(sampleFloat, 'Read file', true);
+  ok('英文原步骤文案不被统一替换成 Thinking', sampleFloat.textContent === 'Read file'
+    && sampleFloat.querySelectorAll('.thinking-float-ch').length === 9);
 
   const M = await import(pathToFileURL(path.join(PUB, 'messages.js')).href);
   const { createScrollButton } = await import(pathToFileURL(path.join(PUB, 'scroll-button.js')).href);
   const { S } = await import(pathToFileURL(path.join(PUB, 'state.js')).href);
   const row = () => d.querySelector('#stream .working');
+  const classicStep = () => d.querySelector('#stream .think-preview[data-tf-active="true"]');
   const classicScrollHost = d.createElement('div'); d.body.appendChild(classicScrollHost);
   const classicScrollBtn = createScrollButton({
     host: classicScrollHost, scroller: d.getElementById('stream'),
@@ -318,9 +311,9 @@ function transformOf(decl) {
   ok('Classic 正文区域不再挂载旧 thinking-dots，初始未思考时不显示浮字',
     Boolean(workRow) && !workRow.querySelector('.thinking-dots') && workRow.hidden === true && classicScrollBtn.element.dataset.running === 'false');
   M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 } });
-  ok('Classic 真实 thinking_start 触发正文浮字动画与底部按钮内原有四点动画',
-    workRow.hidden === false
-    && workRow.querySelector('.thinking-float')?.dataset.active === 'true'
+  ok('Classic 真实 thinking_start 只触发原步骤浮字与底部按钮内原有四点动画',
+    workRow.hidden === true && Boolean(classicStep())
+    && !workRow.querySelector('.thinking-float')
     && !d.querySelector('#stream .thinking-dots')
     && classicScrollBtn.element.dataset.running === 'true'
     && classicScrollBtn.element.querySelector('.thinking-dots')?.dataset.phase === 'triangle');
@@ -332,8 +325,8 @@ function transformOf(decl) {
   TM.clearLiveEntries();
   M.syncToolWorking();
   M.onMessageUpdate({ assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: '推演中' } });
-  ok('Classic 再次收到 thinking_delta 重新激活浮字与底部按钮动画',
-    workRow.hidden === false && classicScrollBtn.element.dataset.running === 'true');
+  ok('Classic 再次收到 thinking_delta 重新激活原步骤浮字与底部按钮动画',
+    workRow.hidden === true && Boolean(classicStep()) && classicScrollBtn.element.dataset.running === 'true');
   M.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: '正文回答' } });
   ok('Classic 转为正文回复生成时立即停止思考浮字与底部动画',
     workRow.hidden === true && classicScrollBtn.element.dataset.running === 'false');
@@ -383,7 +376,7 @@ function transformOf(decl) {
   const host = d.createElement('div'); host.id = 'dots-runtime-host'; d.body.appendChild(host);
   view = createRuntimeConversation({ host });
   const stateLine = () => host.querySelector('.rtc-state');
-  const floatNode = () => host.querySelector('.rtc-output .thinking-float');
+  const floatNode = () => host.querySelector('.rtc-output .ui2-runtime-thinking-preview[data-tf-active="true"]');
   const scrollBtn = () => host.querySelector('.rtc-composer .scroll-bottom');
   const scrollDots = () => scrollBtn()?.querySelector('.thinking-dots');
   const tick = async (n = 8) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
@@ -394,14 +387,15 @@ function transformOf(decl) {
     !host.querySelector('.rtc-state .thinking-dots') && !host.querySelector('.rtc-output .thinking-dots')
     && !floatNode() && scrollBtn().dataset.running === 'false');
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 1,
-    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_start' } } });
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '分析' } } });
   const stableFloat = floatNode();
-  ok('Runtime 真实 thinking_start：正文显示浮字「思考中」，底部圆形按钮内展示原有思考动画',
-    Boolean(stableFloat) && stableFloat.dataset.active === 'true' && stableFloat.textContent.includes('思考中')
+  ok('Runtime 真实思考文本：原步骤显示浮字，底部圆形按钮内展示原有思考动画',
+    Boolean(stableFloat) && stableFloat.dataset.tfActive === 'true' && stableFloat.textContent === '分析'
+    && !host.querySelector('.rtc-output > .thinking-float')
     && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle'
     && scrollDots().children.length === 4);
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 2,
-    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '分析架构边界' } } });
+    event: { type: 'message_update', assistantMessageEvent: { type: 'thinking_delta', delta: '架构边界' } } });
   ok('思考流式增量保留同一浮字节点不重建动画，且折叠思考正文保留原样',
     floatNode() === stableFloat && host.querySelector('.ui2-runtime-thinking-body')?.textContent === '分析架构边界');
   observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: 3,
@@ -421,7 +415,7 @@ function transformOf(decl) {
   setThinkingDotsPhase(scrollDots(), 'square', { immediate: true });
   show('G');
   ok('切到另一条思考中的会话 G：底部按钮从 G 自己的开场三点重新开始，不继承 A 的方阵',
-    Boolean(floatNode()) && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle');
+    !floatNode() && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle');
   show('A');
   ok('切回思考中的 A：正文浮字与底部按钮动画均恢复',
     Boolean(floatNode()) && scrollBtn().dataset.running === 'true' && scrollDots().dataset.phase === 'triangle');

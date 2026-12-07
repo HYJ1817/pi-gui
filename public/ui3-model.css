@@ -274,7 +274,6 @@
 }
 .model-pane-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; color: var(--ds-text-secondary); }
 .model-pane-count { font: 11px var(--mono); color: var(--ds-text-muted); }
-.model-menu-pending { margin-left: auto; font-size: 11px; color: var(--ds-text-muted); }
 .model-pane-list {
   flex: 1 1 auto;
   min-height: 0;

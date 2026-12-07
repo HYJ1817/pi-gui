@@ -24,6 +24,7 @@
 | 代码规范与开发验收材料 | [代码规范](coding-style.md)、[验收材料](acceptance.md) | [开发约束](../AGENTS.md)、[审查规则](../REVIEW.md)、[测试政策](testing.md#测试执行政策) |
 | 日常交付工具 | [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md)、[EditorConfig](../.editorconfig)、[文件规模报告](../scripts/report-file-size.mjs) | [代码规范](coding-style.md)、[验收材料](acceptance.md)、[审查规则](../REVIEW.md) |
 | UI 开发与审查 | [全局 UI/UX 设计规范](ui/design-system.md)，唯一全局视觉与交互规范，含实际渲染验收 | [工作区与生命周期](work-surfaces.md)、[应用外壳](app-shell.md)、[会话界面](conversation-ui.md)、[输入区](composer-ui.md)、[能力展示](capability-ux.md)、[六处局部动效](ui/ui-moments-effects.md) |
+| 模型加载与会话运行动效 | [实施计划](model-loading-session-motion-plan.md)、[验收材料与待验证项](model-loading-session-motion-acceptance.md)、[代表证据](ui/model-loading-session-motion-evidence/README.md) | [架构](architecture.md#模型目录预览与会话确认)、[全局 UI](ui/design-system.md)、[局部动效](ui/ui-moments-effects.md)、[测试政策](testing.md#测试执行政策) |
 | 侧栏调宽与统一材质（开发验收中） | [T3 固定源码对照](sidebar-surface-reference.md)、[设计与验收记录](sidebar-surface-acceptance.md) | [全局 UI/UX 设计规范](ui/design-system.md)、[应用外壳](app-shell.md)、[测试政策](testing.md#测试执行政策)；状态按实际证据更新，不代表允许合并或发布 |
 | Visual Replies P2（集成验收中） | [逐项覆盖、真实样例矩阵与未验证索引](visual-replies-p2-coverage.md) | [E 规范链与准确 CI 证据](visual-replies-p2-e-acceptance.md)、[测试政策](testing.md#测试执行政策)；模拟、真实 Pi/模型、正常沙箱与产物分别证明，索引不代表整体通过 |
 | 会话内文件引用、工作区外访问与外部编辑器 | [功能与安全边界](file-links.md) | [验收材料](file-links-acceptance.md)、[截图证据](file-links-evidence/README.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策) |

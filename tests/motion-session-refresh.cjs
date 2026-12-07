@@ -67,7 +67,15 @@ test('activity and title refresh retain the in-flight session row, controls, WAA
   assert.equal(x.animations.length, count);
   assert.equal(row.dataset.activity, 'running');
   assert.equal(row.querySelector('.pj-sess-title').textContent, '更新后的标题');
-  assert.equal(row.querySelector('.pj-sess-time').textContent, '运行中');
+  assert.equal(row.querySelector('.pj-sess-time').textContent, '');
+  const orbit = row.querySelector('.session-orbit');
+  assert.ok(orbit, 'real activity uses the compact orbit indicator');
+  assert.equal(orbit.children.length, 2);
+  assert.match(primary.getAttribute('aria-label'), /运行中/);
+  x.paint([session('new', { activity: 'running', title: '更新后的标题', messageCount: 4 }), session('old')]);
+  assert.equal(row.querySelector('.session-orbit'), orbit, 'activity refresh retains the running animation');
+  assert.equal(entry.currentTime, 96);
+  assert.equal(entry.cancelled, false);
   primary.click(); assert.equal(x.picks.at(-1).title, '更新后的标题'); assert.equal(x.picks.at(-1).activity, 'running');
   entry.finish(); assert.equal(entry.cancelled, true, 'the original completion cleanup remains valid');
 });

@@ -38,7 +38,7 @@ steer。界面用 `S.stopping`：点击那一刻置真（发送键禁用、Enter
 
 ## 弹层、键盘和窄屏
 
-Model、Thinking 和 Context 共用 `ui/popover.js`，优先放在 Composer 上方。选项是可聚焦的 button；触发按钮维护 `aria-expanded` 和 `aria-controls`，当前项有 `aria-current`。Escape 关闭选择器并把焦点还给触发按钮。输入框原有的 Enter 发送、Shift+Enter 换行、IME 合成时不发送、Escape 停止行为不变。普通会话输入区底部不渲染常驻快捷键提示（`Enter 发送 · Shift+Enter 换行`），也不在输入区重复渲染「正在读取当前模型支持的思考等级」等同步说明，对应空/隐藏节点不占布局高度与间距；模型选择弹层保留简洁的「同步中…」状态，真正的模型错误与子代理会话的执行权限/恢复状态提示按需显示。700px 下各控件仍在同一行，通过缩小间距和模型名截断保持可用；700×600 下 textarea 高度受视口约束。
+Model、Thinking 和 Context 共用 `ui/popover.js`，优先放在 Composer 上方。选项是可聚焦的 button；触发按钮维护 `aria-expanded` 和 `aria-controls`，当前项有 `aria-current`。Escape 关闭选择器并把焦点还给触发按钮。输入框原有的 Enter 发送、Shift+Enter 换行、IME 合成时不发送、Escape 停止行为不变。普通会话输入区底部不渲染常驻快捷键提示（`Enter 发送 · Shift+Enter 换行`），也不在输入区重复渲染「正在读取当前模型支持的思考等级」等同步说明，对应空/隐藏节点不占布局高度与间距；模型选择弹层保留忙碌语义和请求保护，真正的模型错误与子代理会话的执行权限/恢复状态提示按需显示。700px 下各控件仍在同一行，通过缩小间距和模型名截断保持可用；700×600 下 textarea 高度受视口约束。
 
 阶段 D 修复了 Context 焦点仍在触发按钮时 Escape 无法关闭的问题，继续使用同一个 Popover。Runtime 保留自己的 owner、原生选择器及草稿通道，只统一表面、字体和动作尺寸；只读历史中的发送保护不变。详细源码与实测证据见 [阶段 D 记录](ui/pi-desktop-reference/14-phase-d-implementation.md)。
 
@@ -58,7 +58,9 @@ P14-E 统一了灰阶控件：Send 用较亮的中性背景表达主操作，Sto
 
 展开状态只存在 `app.js` 的运行期集合中：初次打开仅当前 Provider 展开，其余收起；后续保留用户操作，但每次打开都确保当前模型所在组展开。已消失的 Provider 在下次构造 picker 时清理。`model-mode` 单独约束高度至 Composer 上方的可用视口，模型浮层内部滚动、无横向溢出；关闭及切换模式会清除专用 class 和高度。
 
-选择模型时立即清空候选并标记 `modelSwitchPending`。Pi 确认 `set_model` 后，无论成功还是失败，都重新获取 `get_state` 与 `get_available_thinking_levels`；两份结果到齐才同步模型、有效思考档位和候选。等待时点击 Thinking 只提示正在读取，不展示旧档位。具体档位完全来自 Pi，不按 `reasoning` 推断。底部的思考等级控件采用 UI Moments 风格档位滑块（`Notch Slider`，见 `public/ui3-model-picker.js` 与 `public/ui3-model.css`）：根据 Pi 返回的可用等级动态渲染等分标签、刻度点、进度填充与可拖动圆囊滑块，支持点击标签、连续指针拖动（拖动帧不发 RPC，松手弹性吸附后仅提交一次最终档位）与键盘操作，并在同模型/同档位刷新时复用 DOM 节点以完整播放弹性过渡及失败恢复回弹；不同会话的模型与思考等级状态完全独立。
+模型操作保留真实 pending、请求保护和 ARIA，移除「正在切换」「同步中」「正在读取思考等级」等重复过程文字及其占位。Pi 原生设置响应后并行读取 `get_state` 与 `get_available_thinking_levels`，确认对应会话当前模型及档位，不能以 HTTP ack 或缓存判成功。同一 owner 的重复读取合并，普通模型/思考切换复用有效目录，配置、认证、重载与 owner 变化时失效。具体档位完全来自 Pi，不按 `reasoning` 推断；不支持推理、读取失败和配置错误仍可见。档位滑块（`Notch Slider`，`public/ui3-model-picker.js` 与 `public/ui3-model.css`）的既有视觉、曲线、周期、拖动和键盘行为保持：动态等分标签/刻度、进度、圆囊、拖动零 RPC、松手一次提交与失败回弹，刷新复用 DOM。
+
+新草稿通过 captured 项目作用域自动读取本地目录和默认偏好，立即显示可用默认模型；不要求打开弹层、不提前创建 Runtime/空会话文件。用户选择优先于迟到初始化，输入、焦点和未发送草稿不丢。首次发送前由真正创建的 Runtime 确认模型与思考等级，之后才发 prompt；目录只是预览，不能提供原生可用等级或冒充当前模型成功状态。
 
 命令沿用 Pi 原生请求 `id`；前端以 generation 和 workspace generation 关联响应，丢弃旧切换与旧回读（含思考设置的 state 回读）。连续选择时等待在途 `set_model` 确认，再发送最后一次选择，避免异步模型设置反序完成。读取失败不会恢复旧候选；再次点击 Thinking 可重试。未收到 Pi 响应时保持等待，不以定时器伪造完成。
 

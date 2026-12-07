@@ -3151,7 +3151,7 @@ staticCheck();
   check('Pi 确认前不回读状态', () => commands.filter((c) => c.type === 'get_state').length === gsBefore);
   check('切模型立即清理档位并阻止旧选择', () => window.S.thinkingLevels.length === 0 && window.S.modelSwitchPending);
   await new Promise((r) => setTimeout(r, 0));
-  check('pending 状态写回菜单而不丢当前来源', () => !!pop().querySelector('.model-menu-pending') && pop().querySelector('.model-pane-title').textContent === 'deepseek');
+  check('pending 不重复显示切换文案且不丢当前来源', () => !pop().querySelector('.model-menu-pending') && pop().querySelector('.model-pane-title').textContent === 'deepseek');
   check('pending 时列表标记 aria-busy', () => pop().querySelector('.model-pane-list').getAttribute('aria-busy') === 'true');
   check('切模型期间思考入口不可用', () => $('btnThink').disabled === true);
   $('btnThink').click();
@@ -3179,13 +3179,14 @@ staticCheck();
   check('统一菜单的思考档位来自 Pi，没有多出来的 max', () => [...pop().querySelectorAll('.ui3-think-item')].map((n) => n.dataset.level).join(',') === 'off,low,high');
   pop().querySelector('.ui3-think-item[data-level="off"]').click();
   check('点档位发出 set_thinking_level', () => commands.some((c) => c.type === 'set_thinking_level' && c.level === 'off'));
-  check('切档位后回读状态', () => commands.filter((c) => c.type === 'get_state').length === gsBefore + 2);
+  check('切档位后等待原生设置应答再回读状态', () => commands.filter((c) => c.type === 'get_state').length === gsBefore + 1);
   check('回读前不乐观改选中态', () => pop().querySelector('.ui3-think-item.on')?.dataset.level === 'high' && pop().querySelector('.model-thinking-range').disabled === true);
 
   // pi 对非法档位也回 ok（实测 medium 被静默映射成 high），失败分支要能纠正显示
-  es.emit({ type: 'response', command: 'set_thinking_level', success: false, error: '不支持的档位' });
-  check('设置失败后再次回读状态', () => commands.filter((c) => c.type === 'get_state').length === gsBefore + 3);
-  es.emit({ type: 'response', command: 'get_state', success: true, data: { model: { provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }, thinkingLevel: 'high', sessionName: 'pi-gui-work' } });
+  es.emit({ type: 'response', command: 'set_thinking_level', id: commands.filter(command => command.type === 'set_thinking_level').at(-1).id, success: false, error: '不支持的档位' });
+  check('设置失败后回读状态与可选档位', () => commands.filter((c) => c.type === 'get_state').length === gsBefore + 2);
+  replyLatest('get_state', { model: { provider: 'deepseek', id: 'deepseek-chat', name: 'DeepSeek Chat' }, thinkingLevel: 'high', sessionName: 'pi-gui-work' });
+  replyLatest('get_available_thinking_levels', { levels: ['off', 'low', 'high'] });
   await new Promise((r) => setTimeout(r, 0));
   check('回读后档位被纠正', () => $('thinkText').textContent === '思考 high');
   check('失败回读后滑杆解除锁定', () => pop().querySelector('.model-thinking-range').disabled === false);

@@ -242,6 +242,8 @@ function closeSurface(entry) {
 let pendingButton = null;
 function refreshPendingEntry() {
   if (typeof document === 'undefined') return;
+  const count = [...pending.values()].filter(item => !item.expired && !item.settled).length;
+  document.dispatchEvent(new window.CustomEvent('pi-gui:classic-approval', { detail: { pending: count > 0 } }));
   const host = document.getElementById('btnMore');
   if (!host) return;
   if (!pendingButton?.isConnected) {
@@ -254,7 +256,6 @@ function refreshPendingEntry() {
     };
     host.before(pendingButton);
   }
-  const count = [...pending.values()].filter(item => !item.expired && !item.settled).length;
   pendingButton.hidden = count === 0;
   pendingButton.textContent = `主会话待审批 ${count}`;
   pendingButton.setAttribute('aria-label', `返回主会话处理 ${count} 条待审批请求`);

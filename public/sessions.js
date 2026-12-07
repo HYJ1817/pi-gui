@@ -78,6 +78,8 @@ import {
 import { runtimeSessionAction } from './api.js';
 import { onRuntimeChange } from './runtime-state.js';
 import { createLayoutMotion } from './ui/layout-motion.js';
+import { createSessionOrbit } from './ui/session-orbit.js';
+import { approvalSnapshot } from './approval.js';
 
 /* P32.4：并行会话与经典会话共用同一块列表区，两边都要能独立决定这块存不存在。
  * runtime 状态变化由 runtime-nav 自己订阅（它不该依赖本模块替它接线）。 */
@@ -353,7 +355,7 @@ function runtimeStatus(s) {
   if (!s.conversationId) return '';
   if (s.approval) return '待审批';
   if (s.activity === 'stopping') return '正在停止';
-  if (s.activity === 'running') return '运行中';
+  if (s.activity === 'running' && !s.error) return '运行中';
   const outcome = ({ completed: '已完成', failed: '失败', interrupted: '已中断', unknown: '已结束' })[s.outcome] || '';
   const lifecycle = ({ error: '错误', starting: '启动中', disposing: '清理中' })[s.lifecycle];
   return outcome && lifecycle ? `${outcome} · ${lifecycle}` : outcome || lifecycle || (s.error ? '错误' : s.provisional ? '未发送' : '');
@@ -853,9 +855,13 @@ function cachedRow(area, session, onPick, project, refresh = null) {
       if (session.current) previous.setAttribute('aria-current', 'true');
       else previous.removeAttribute('aria-current');
     }
+    paintSessionActivity(previous, session);
     return previous;
   }
-  if (previous?.querySelector('.pj-sess-input')) return previous;
+  if (previous?.querySelector('.pj-sess-input')) {
+    paintSessionActivity(previous, session);
+    return previous;
+  }
   const row = makeRow(session, onPick, project, refresh, previous);
   row.dataset.rowKey = key;
   row._rowSignature = signature;
@@ -912,6 +918,48 @@ export async function openSidebarPreviewSession(s) {
   return doSwitch(s);
 }
 
+function paintSessionActivity(row, session) {
+  const classic = session.current && !session.conversationId;
+  const approval = classic ? approvalSnapshot().pending.length > 0 : session.approval;
+  const activity = classic ? S.stopping ? 'stopping' : S.streaming ? 'running' : 'idle' : session.activity;
+  const status = classic ? approval ? '待审批' : S.stopping ? '正在停止' : S.streaming ? '运行中' : '' : runtimeStatus(session);
+  const running = activity === 'running' && !approval && !session.error
+    && (!session.conversationId || session.lifecycle === 'ready');
+  const primary = row.querySelector('.pj-sess-primary');
+  const time = primary?.querySelector('.pj-sess-time');
+  if (!primary || !time) return;
+  if (activity) row.dataset.activity = activity;
+  row.dataset.attention = String(session.attention === true);
+  row.toggleAttribute('data-status', Boolean(status) && !running);
+  time.textContent = running ? '' : status || time.dataset.idleLabel || '';
+  time.hidden = running;
+  const title = primary.querySelector('.pj-sess-title')?.textContent || session.title || '（无标题）';
+  primary.setAttribute('aria-label', `切换会话：${title}${status ? '，' + status : ''}${session.attention ? '，未读' : ''}`);
+  if (running) {
+    if (session.attention === true) {
+      if (!primary.querySelector('.pj-sess-dot')) {
+        const dot = el('span', 'pj-sess-dot');
+        dot.setAttribute('aria-hidden', 'true');
+        primary.prepend(dot);
+      }
+    } else primary.querySelector('.pj-sess-dot')?.remove();
+    if (!row._sessionOrbit || row._sessionOrbit.disposed) {
+      row._sessionOrbit?.element.remove();
+      row._sessionOrbit = createSessionOrbit(row.ownerDocument);
+    }
+    if (primary.lastElementChild !== row._sessionOrbit.element) primary.append(row._sessionOrbit.element);
+  } else {
+    row._sessionOrbit?.dispose();
+    row._sessionOrbit?.element.remove();
+    row._sessionOrbit = null;
+    if (!primary.querySelector('.pj-sess-dot')) {
+      const dot = el('span', 'pj-sess-dot');
+      dot.setAttribute('aria-hidden', 'true');
+      primary.prepend(dot);
+    }
+  }
+}
+
 function makeRow(s, onPick = null, project = '', refresh = null, retained = null) {
   const row = retained || el('div');
   const focused = row.contains(document.activeElement) ? document.activeElement : null;
@@ -950,9 +998,12 @@ function makeRow(s, onPick = null, project = '', refresh = null, retained = null
   time.textContent = status || (s.current && S.streaming && !s.conversationId ? '运行中' : fmtTime(s.updatedAt));
   if (status) primary.setAttribute('aria-label', `切换会话：${s.title || '（无标题）'}，${status}`);
   time.dataset.idleLabel = fmtTime(s.updatedAt);
-  primary.replaceChildren(dot, title, time);
+  const orbit = row._sessionOrbit?.element;
+  primary.replaceChildren(dot, title, time, ...(orbit ? [orbit] : []));
   if (previousPrimary && previousPrimary !== primary) previousPrimary.replaceWith(primary);
   else if (primary.parentElement !== row) row.prepend(primary);
+  row._rowSession = s;
+  paintSessionActivity(row, s);
 
   const acts = makeRowMenu(s, row, title, Boolean(onPick), project || currentProject?.path || '', refresh);
   if (acts) { if (acts.parentElement !== row) row.append(acts); }
@@ -1053,8 +1104,10 @@ function startRename(row, titleEl, s, project) {
 
 let busy = false;
 document.addEventListener('pi-gui:classic-activity', () => {
-  for (const row of document.querySelectorAll('[data-classic-current]')) row.dataset.activity = S.streaming ? 'running' : 'idle';
-  for (const time of document.querySelectorAll('[data-classic-current] .pj-sess-time')) time.textContent = S.streaming ? '运行中' : time.dataset.idleLabel || '';
+  for (const row of document.querySelectorAll('[data-classic-current]')) paintSessionActivity(row, row._rowSession);
+});
+document.addEventListener('pi-gui:classic-approval', () => {
+  for (const row of document.querySelectorAll('[data-classic-current]')) paintSessionActivity(row, row._rowSession);
 });
 
 /* AI / 手动标题落地后就地更新这一行与顶部标题。

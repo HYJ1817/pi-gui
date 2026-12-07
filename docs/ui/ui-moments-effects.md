@@ -1,6 +1,14 @@
 # 六处局部动效
 
-这些效果只呈现已有状态。不开新的发送、通知、更新或扫描通道，不需要 Motion、图标服务或外部字体。共用[设计系统](design-system.md)的按钮、焦点、主题和字体；思考动画、流式回复与历史重建不播放逐字效果。
+这些效果只呈现已有状态。不开新的发送、通知、更新或扫描通道，不需要 Motion、图标服务或外部字体。共用[设计系统](design-system.md)的按钮、焦点、主题和字体。当前执行步骤的原文字可播放下述浮字，流式回复正文和历史重建不播放逐字效果。
+
+## 当前执行步骤与侧栏运行状态
+
+浮字复用 UI Moments `rising-words` 的 1.8s、`.07` 字序错峰和 `cubic-bezier(.3,.7,.3,1)`；原位挂载由 `thinking-float.js/css` 的 `updateThinkingFloatText()` 持有，直接服务 Classic/Runtime 的真实思考摘要、工具动作标签/摘要、P5 活动与当前原生子任务。`Intl.Segmenter` 按字素拆分并增量复用节点，已有动画相位、选择、单行截断、展开、文件链接和详情保留。只动文字，不动图标、箭头、整行或工作记录容器；删除输出尾部独立「思考中」。真实步骤运行时播放，完成、失败、取消、暂停、审批、历史和离开视图立即静止；真实并行工具可同时播放。减少动态效果显示原文。
+
+侧栏 `session-orbit.js` 由 `sessions.js` 的原 activity/approval/outcome 投影驱动：运行条目右侧仅有 16px 双星，删除旧左点及可见「运行中」，ARIA 状态保留。`orbit-pair` 采用原 1.4s、`cubic-bezier(.45,.05,.55,.95)`、反向绕行及半周期缩放，使用现有前景/次级 Token，省去原样例轨道边框以符合侧栏规范。多个前后台会话分别播放，空闲选择不触发；审批、未读和终态标记保留。共享可见性 owner 管理离屏、折叠、页面隐藏、节点移除及最后 owner 销毁，减少动态效果为静态双点。
+
+两个组件来源均固定为 [UI Moments a82d4693](https://github.com/guanmo-ai/ui-moments/blob/a82d4693aa965034e676f0abf3bd4fcbdac8243c/gallery/loaders/motifs.mjs)，原创 loader 的许可由同 SHA 的 `CREDITS.md` 与 `LICENSE` 确认为 MIT；完整声明随包携带在 `public/ui/UI-MOMENTS-MIT-LICENSE.txt`。既有 Notch Slider 和底部按钮内 thinking-dots 的动画及挂载不变。旧记录以下按当时范围保留，不能替代本轮验收。
 
 | 在哪里试 | 看到什么 | 状态由谁决定 |
 | --- | --- | --- |

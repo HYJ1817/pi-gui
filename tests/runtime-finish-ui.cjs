@@ -128,7 +128,14 @@ const { JSDOM } = require('jsdom');
   ok('failed read cannot enable stale options and explains retry', thinking().disabled && thinking().options.length === 1 && thinking().title.includes('未能读取'));
   ok('failed read selects its reason instead of an absent old value', thinking().selectedIndex === 0 && thinking().selectedOptions[0].textContent.includes('读取失败'));
   Object.assign(values.get('B'), { readStatus: 'success', pending: true }); view.draw();
-  ok('native read pending is explicit in Runtime UI', thinking().disabled && thinking().title.includes('正在读取'));
+  ok('native read pending retains busy semantics and operation guards without process text',
+    thinking().disabled && select().disabled && modelTrigger().disabled && modelTrigger().getAttribute('aria-busy') === 'true'
+    && button('发送').disabled && !/正在切换模型|同步中|正在读取当前模型支持的思考等级|正在读取/.test(host.textContent + thinking().title));
+  const pendingModelCalls = modelCalls.length, pendingRequests = requests.length;
+  button('发送').click();
+  thinking().value = 'low'; thinking().dispatchEvent(new dom.window.Event('change'));
+  await tick();
+  ok('unconfirmed native read rejects send and thinking mutations', requests.length === pendingRequests && modelCalls.length === pendingModelCalls);
   Object.assign(values.get('B'), { pending: false, model: null }); view.draw();
   ok('no-model UI discards even valid levels', thinking().disabled && thinking().options.length === 1 && thinking().title.includes('当前模型'));
   Object.assign(values.get('B'), { model: catalogue[1], levels: null });
