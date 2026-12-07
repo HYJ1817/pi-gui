@@ -284,7 +284,7 @@ test('connection evidence distinguishes HTTP outcomes without proving authentica
     draftRevision: custom.draftRevision, confirm: true, rememberTarget: false })).body.code, 'environment_target_unsupported');
   assert.equal(requester.mock.callCount(), 0);
   const { body: form } = await http(handle, 'POST', root + '/drafts', { requestId: 'test-preset', expectedRevision,
-    draft: { ...draft('openai', 'https://api.openai.com/v1'), authMode: 'environment',
+    draft: { ...draft('openai', 'https://api.openai.com/v1'), authMode: 'environment', environmentReference: '$OPENAI_API_KEY',
       connection: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' } } });
   const { draftId, draftRevision } = form;
   const { body: grant } = await http(handle, 'POST', root + '/discovery-authorizations', { requestId: 'test-preset-auth',
@@ -684,7 +684,7 @@ test('service cache endpoint is target/credential bound and never triggers netwo
   const snapshot = (await http(handle, 'GET', root)).body;
   const openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' };
   const draft = (await http(handle, 'POST', root + '/drafts', { requestId: 'cache-draft', expectedRevision: snapshot.revision,
-    draft: { providerId: 'openai', displayName: 'OpenAI', authMode: 'environment', connection: openai, enabled: true,
+    draft: { providerId: 'openai', displayName: 'OpenAI', authMode: 'environment', environmentReference: '$OPENAI_API_KEY', connection: openai, enabled: true,
       modelPatches: [], selectedModelIds: [], modelOrder: [] } })).body;
   const grant = (await http(handle, 'POST', root + '/discovery-authorizations', { requestId: 'cache-auth', draftId: draft.draftId,
     draftRevision: draft.draftRevision, confirm: true, rememberTarget: false })).body;
@@ -719,7 +719,7 @@ test('service cache endpoint is target/credential bound and never triggers netwo
 
   time += 1_000;
   const freshDraft = (await http(handle, 'POST', root + '/drafts', { requestId: 'cache-draft-2', expectedRevision: snapshot.revision,
-    draft: { providerId: 'openai', displayName: 'OpenAI', authMode: 'environment', connection: openai, enabled: true,
+    draft: { providerId: 'openai', displayName: 'OpenAI', authMode: 'environment', environmentReference: '$OPENAI_API_KEY', connection: openai, enabled: true,
       modelPatches: [], selectedModelIds: [], modelOrder: [] } })).body;
   const grant2 = (await http(handle, 'POST', root + '/discovery-authorizations', { requestId: 'cache-auth-2', draftId: freshDraft.draftId,
     draftRevision: freshDraft.draftRevision, confirm: true, rememberTarget: false })).body;
@@ -819,7 +819,7 @@ test('environment authorization distinguishes missing variables and unsupported 
   const openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' };
   const draftForm = async (providerId, connection, requestId) => (await http(handle, 'POST', root + '/drafts', {
     requestId, expectedRevision: snapshot.revision,
-    draft: { providerId, displayName: providerId, authMode: 'environment', connection, enabled: true,
+    draft: { providerId, displayName: providerId, authMode: 'environment', environmentReference: '$OPENAI_API_KEY', connection, enabled: true,
       modelPatches: [], selectedModelIds: [], modelOrder: [] },
   })).body;
   const form = await draftForm('openai', openai, 'env-missing-draft');

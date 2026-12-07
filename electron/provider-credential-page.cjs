@@ -124,9 +124,10 @@ h1 { font-size: 15px; font-weight: 600; letter-spacing: .2px; }
 #sheet-reveal { flex: none; padding: 6px 10px; }
 .hint { color: var(--sheet-muted); font-size: 11px; }
 .status { min-height: 16px; font-size: 12px; color: var(--sheet-muted); }
+.status:empty { display: none; }
 .status.error { color: var(--sheet-danger); }
 .actions {
-  margin-top: auto; display: flex; gap: 10px; justify-content: flex-end;
+  margin-top: 20px; display: flex; gap: 10px; justify-content: flex-end;
   padding-top: 8px;
 }
 button {

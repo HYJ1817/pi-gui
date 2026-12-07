@@ -207,10 +207,17 @@ test('no-key loopback services register with the Pi-compatible non-secret placeh
   assert.equal(snapshot.config.providers['local-fixture'].apiKey, LOCAL_NO_AUTH_KEY);
   assert.equal(typeof LOCAL_NO_AUTH_KEY, 'string');
   assert.equal(snapshot.metadata.services['local-fixture'].localNoAuth, true);
-  const management = createProviderManagement({ store: { read: () => snapshot }, inspectCredential: async () => ({ present: false, builtIn: false }), enabled: true });
+  const compatibilityAuth = {
+    capability: { sdkAvailable: true, piVersion: '1.8.0' },
+    readbackFresh: true,
+    providers: [{ providerId: 'local-fixture', displayName: 'Local', authType: 'api-key', credentialStored: false }],
+  };
+  const management = createProviderManagement({ store: { read: () => snapshot }, inspectCredential: async () => ({ present: false, builtIn: false }),
+    readAuth: () => compatibilityAuth, refreshAuth: async () => compatibilityAuth, enabled: true });
   const result = await new Promise(resolve => management.handle({ method: 'GET' }, { writeHead() {}, end: text => resolve(JSON.parse(text)) }, new URL('http://localhost/api/provider-management')));
   assert.equal(result.services[0].authMode, 'none');
-  assert.equal(result.services[0].credentialState.state, 'none');
+  assert.deepEqual(result.services[0].credentialState, { state: 'none', source: 'none' },
+    'an authoritative absent native credential must remain editable as a credentialless service');
   assert.equal(JSON.stringify(result).includes(LOCAL_NO_AUTH_KEY), false);
   const moved = { ...draft, connection: { ...draft.connection, baseUrl: 'https://remote.fixture.invalid/v1' } };
   applyProviderCommit(snapshot, { action: 'update', serviceId: draft.providerId, credentialAction: { type: 'keep' } }, moved, { present: false, builtIn: false });
@@ -273,6 +280,7 @@ test('a renderer-authored environment reference cannot exfiltrate an arbitrary p
 test('public explicit pulls ignore a local-endpoint compatibility flag and use protocol headers', async () => {
   const { discovery } = await modules();
   const draft = { draftId: 'draft-public', draftRevision: 1, connectionRevision: 1, providerId: 'anthropic', authMode: 'environment',
+    environmentReference: '$ANTHROPIC_API_KEY',
     connection: { baseUrl: 'https://api.anthropic.com', api: 'anthropic-messages' }, expires: Date.now() + 60_000 };
   const requests = [];
   const service = discovery.createProviderManagementDiscovery({ draftLookup: () => draft,
@@ -285,6 +293,96 @@ test('public explicit pulls ignore a local-endpoint compatibility flag and use p
   assert.equal(requests[0].headers['x-api-key'], 'fixture-public-key');
   assert.equal(requests[0].headers['anthropic-version'], '2023-06-01');
   assert.equal(JSON.stringify(result).includes('fixture-public-key'), false);
+});
+
+test('preset service ID collisions preserve the finite API-service identity', async () => {
+  const { contract } = await modules();
+  const state = await import('../public/provider-management/state.js');
+  const preset = contract.PROVIDER_CATALOG.find(item => item.id === 'openai');
+  const draft = state.draftFromCatalog({}, preset, { existingIds: ['openai-api', 'openai-api-2'] });
+  assert.equal(draft.providerId, 'openai-api-3');
+  const payload = state.toDraftPayload(state.setEnvReference(draft, '$OPENAI_API_KEY'));
+  assert.equal(payload.catalogId, 'openai');
+  assert.equal(payload.environmentReference, '$OPENAI_API_KEY');
+  assert.equal(state.draftFromCatalog({}, { id: 'custom', name: 'Relay' }, { existingIds: ['custom'] }).providerId, 'relay');
+  assert.equal(state.draftFromCatalog({}, { id: 'openai-subscription', providerId: 'openai', name: 'Account', authMode: 'oauth' },
+    { existingIds: ['openai'] }).providerId, 'account');
+});
+
+test('reviewed presets support explicit environment references with independent API service IDs', async () => {
+  const { contract, discovery } = await modules();
+  for (const preset of contract.PROVIDER_CATALOG.filter(item => item.suggestedEnvReference)) {
+    for (const suffix of ['-api', '-api-2', '-api-999']) {
+      const variable = preset.suggestedEnvReference.slice(1);
+      const draft = { draftId: 'draft-preset', draftRevision: 1, connectionRevision: 1,
+        providerId: preset.id + suffix, catalogId: preset.id, authMode: 'environment',
+        environmentReference: `\${${variable}}`, connection: preset.connection, expires: Date.now() + 60_000 };
+      const requests = [];
+      const service = discovery.createProviderManagementDiscovery({ draftLookup: () => draft,
+        env: { [variable]: 'env-binding-fixture-value' }, io: controlledIo(preset.connection.api === 'google-generative-ai' ? { models: [] } : { data: [] }, requests) });
+      const accepted = await service.post('discover', null, { requestId: 'preset-pull', draftId: draft.draftId,
+        draftRevision: 1, dialogGeneration: 1, requestSeq: 1, force: true, confirm: true });
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal((await service.get(accepted.operationId)).state, 'success', `${draft.providerId} should discover`);
+      const header = preset.connection.api === 'anthropic-messages' ? 'x-api-key' : preset.connection.api === 'google-generative-ai' ? 'x-goog-api-key' : 'authorization';
+      assert.equal(requests[0].headers[header], header === 'authorization' ? 'Bearer env-binding-fixture-value' : 'env-binding-fixture-value');
+    }
+  }
+});
+
+test('environment authority requires the trusted preset identity, exact target, API and explicit reference together', async () => {
+  const { discovery } = await modules();
+  const valid = { draftId: 'draft-env-binding', draftRevision: 1, connectionRevision: 1, providerId: 'openai-api', catalogId: 'openai',
+    authMode: 'environment', environmentReference: '$OPENAI_API_KEY',
+    connection: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' }, expires: Date.now() + 60_000 };
+  for (const change of [
+    { catalogId: 'anthropic' }, { catalogId: 'custom' }, { catalogId: 'unknown' }, { catalogId: undefined },
+    { providerId: 'arbitrary-renamed-service' }, { providerId: 'anthropic-api' },
+    { providerId: 'openai-api-1' }, { providerId: 'openai-api-1000' }, { providerId: 'openai-api-extra' },
+    { connection: { ...valid.connection, baseUrl: connection.baseUrl } },
+    { connection: { ...valid.connection, api: 'openai-completions' } },
+    { environmentReference: '$PRIVATE_FIXTURE_KEY' }, { environmentReference: undefined },
+  ]) {
+    const draft = { ...valid, ...change };
+    const requests = [];
+    const reads = [];
+    const env = new Proxy({ OPENAI_API_KEY: 'unselected-env-fixture-value', PRIVATE_FIXTURE_KEY: 'private-env-fixture-value' }, {
+      get(target, key) { reads.push(key); return target[key]; },
+    });
+    const service = discovery.createProviderManagementDiscovery({ draftLookup: () => draft, env, io: controlledIo({ data: [] }, requests) });
+    await assert.rejects(service.post('discover', null, { requestId: 'binding-denied', draftId: draft.draftId,
+      draftRevision: 1, dialogGeneration: 1, requestSeq: 1, force: true, confirm: true }), { code: 'environment_target_unsupported' }, JSON.stringify(change));
+    assert.deepEqual(reads, [], 'untrusted bindings must not read any process variable');
+    assert.equal(requests.length, 0);
+  }
+});
+
+test('legacy preset IDs without catalog metadata retain explicit approved environment references', async () => {
+  const { discovery } = await modules();
+  const draft = { draftId: 'draft-env-legacy', draftRevision: 1, connectionRevision: 1, providerId: 'openai', authMode: 'environment',
+    environmentReference: '$OPENAI_API_KEY', connection: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' }, expires: Date.now() + 60_000 };
+  const requests = [];
+  const service = discovery.createProviderManagementDiscovery({ draftLookup: () => draft,
+    env: { OPENAI_API_KEY: 'legacy-env-fixture-value' }, io: controlledIo({ data: [] }, requests) });
+  const accepted = await service.post('discover', null, { requestId: 'legacy-pull', draftId: draft.draftId,
+    draftRevision: 1, dialogGeneration: 1, requestSeq: 1, force: true, confirm: true });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await service.get(accepted.operationId)).state, 'success');
+  assert.equal(requests[0].headers.authorization, 'Bearer legacy-env-fixture-value');
+});
+
+test('legacy preset IDs cannot silently substitute the preset environment variable for a missing or different choice', async () => {
+  const { discovery } = await modules();
+  for (const environmentReference of [undefined, '$PRIVATE_FIXTURE_KEY']) {
+    const draft = { draftId: 'draft-env-choice', draftRevision: 1, connectionRevision: 1, providerId: 'openai', authMode: 'environment',
+      environmentReference, connection: { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' }, expires: Date.now() + 60_000 };
+    const requests = [];
+    const service = discovery.createProviderManagementDiscovery({ draftLookup: () => draft,
+      env: { OPENAI_API_KEY: 'unselected-env-fixture-value', PRIVATE_FIXTURE_KEY: 'private-env-fixture-value' }, io: controlledIo({ data: [] }, requests) });
+    await assert.rejects(service.post('discover', null, { requestId: 'choice-denied', draftId: draft.draftId,
+      draftRevision: 1, dialogGeneration: 1, requestSeq: 1, force: true, confirm: true }), { code: 'environment_target_unsupported' });
+    assert.equal(requests.length, 0);
+  }
 });
 
 test('a real inference response proves no fact about a failing Models URL', async t => {
@@ -344,6 +442,52 @@ function managementRequest(handler, method, route, data) {
       new URL(`http://localhost/api/provider-management${route}`));
   });
 }
+
+test('independent preset environment identity survives draft projection, save, reopen and service cache', async t => {
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const { createProviderConfigStore } = await import('../server/provider-config-store.js');
+  const state = await import('../public/provider-management/state.js');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'provider-env-preset-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const modelsJson = path.join(directory, 'models.json');
+  fs.writeFileSync(modelsJson, JSON.stringify({ providers: {} }));
+  const store = createProviderConfigStore({ modelsJson, metadataPath: path.join(directory, 'provider-management.json') });
+  const requests = [];
+  const management = createProviderManagement({ store, enabled: true, inspectCredential: async () => ({ present: false, builtIn: false }),
+    discovery: { env: { OPENAI_API_KEY: 'preset-chain-fixture-value' }, io: controlledIo({ data: [{ id: 'preset-model' }] }, requests) } });
+  const snapshot = (await managementRequest(management.handle, 'GET', '')).body;
+  const preset = snapshot.catalog.find(item => item.id === 'openai');
+  const local = state.setEnvReference(state.draftFromCatalog(snapshot, preset), '$OPENAI_API_KEY');
+  const draft = state.toDraftPayload(local);
+  const form = (await managementRequest(management.handle, 'POST', '/drafts', { requestId: 'preset-chain-draft', expectedRevision: snapshot.revision, draft })).body;
+  assert.equal(management.draftSnapshot(form.draftId).catalogId, 'openai');
+  const accepted = await managementRequest(management.handle, 'POST', '/discover', { requestId: 'preset-chain-discover', draftId: form.draftId,
+    draftRevision: form.draftRevision, dialogGeneration: 1, requestSeq: 1, force: true, confirm: true });
+  assert.equal(accepted.status, 202, JSON.stringify(accepted.body));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await managementRequest(management.handle, 'GET', `/operations/${accepted.body.operationId}`)).body.state, 'success');
+  const saved = await managementRequest(management.handle, 'POST', '/commit', { requestId: 'preset-chain-save', expectedRevision: snapshot.revision,
+    action: 'create', draftId: form.draftId, draftRevision: form.draftRevision,
+    credentialAction: { type: 'env', reference: '$OPENAI_API_KEY' } });
+  assert.equal(saved.body.saved, true, JSON.stringify(saved.body));
+  assert.equal(store.read().metadata.services['openai-api'].catalogId, 'openai');
+  const fresh = (await managementRequest(management.handle, 'GET', '')).body;
+  const service = fresh.services.find(item => item.providerId === 'openai-api');
+  assert.equal(service.envReference, '$OPENAI_API_KEY');
+  const cached = (await managementRequest(management.handle, 'GET', '/services/openai-api/cache')).body;
+  assert.equal(cached.sourceKind, 'cache');
+  assert.equal(cached.cachedModels[0].modelId, 'preset-model');
+  const reopened = (await managementRequest(management.handle, 'POST', '/drafts', { requestId: 'preset-chain-reopen', serviceId: 'openai-api',
+    expectedRevision: fresh.revision, draft: state.toDraftPayload(state.draftFromService(service, fresh)) })).body;
+  assert.equal(reopened.sourceKind, 'cache');
+  assert.equal(reopened.cachedModels[0].modelId, 'preset-model');
+  const rebound = await managementRequest(management.handle, 'POST', '/drafts', { requestId: 'preset-chain-rebind', serviceId: 'openai-api',
+    expectedRevision: fresh.revision, draftId: reopened.draftId, expectedDraftRevision: reopened.draftRevision,
+    draft: { ...draft, catalogId: 'anthropic' } });
+  assert.equal(rebound.body.connectionRevision, reopened.connectionRevision + 1);
+  assert.equal(rebound.body.cachedModels.length, 0);
+  assert.equal(requests.length, 1, 'save, reopen, cache and identity changes are offline');
+});
 
 test('saving and reopening a custom environment reference cannot elevate it into network authority', async t => {
   const { createProviderManagement } = await import('../server/provider-management.js');

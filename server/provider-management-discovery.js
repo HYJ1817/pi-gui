@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { PROVIDER_CATALOG, isLiteralKeyInput, isModelId, isOpaqueId, providerContractError, providerFailure } from '../public/provider-management/contract.js';
+import { PROVIDER_CATALOG, isEnvReference, isLiteralKeyInput, isModelId, isOpaqueId, providerContractError, providerFailure } from '../public/provider-management/contract.js';
 import { createDiscoveryConsentStore } from './provider-discovery-consent.js';
 import { classifyAddress, createDiscoveryTransport, parseTarget } from './provider-network.js';
 import localEndpoints from '../lib/local-endpoint-policy.cjs';
@@ -57,14 +57,24 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
   let sequence = 0;
   let cacheBytes = 0;
 
+  function environmentReference(draft) {
+    // catalogId is a renderer-authored hint. Both it and the finite service
+    // identity must agree with the reviewed target/API/variable tuple. Older
+    // configurations without catalog metadata retain only their exact ID.
+    const preset = PROVIDER_CATALOG.find(item => item.id === (draft.catalogId ?? draft.providerId));
+    if (!preset?.suggestedEnvReference || preset.connection?.baseUrl !== draft.connection?.baseUrl ||
+      preset.connection.api !== draft.connection.api || !isEnvReference(draft.environmentReference)) return null;
+    const suffix = draft.providerId?.slice(`${preset.id}-api-`.length);
+    const independent = draft.catalogId === preset.id && (draft.providerId === `${preset.id}-api` ||
+      draft.providerId?.startsWith(`${preset.id}-api-`) && /^[2-9]$|^[1-9][0-9]{1,2}$/u.test(suffix));
+    if (draft.providerId !== preset.id && !independent) return null;
+    const reference = draft.environmentReference.replace(/^\$\{?|\}$/gu, '');
+    if (reference !== preset.suggestedEnvReference.replace(/^\$\{?|\}$/gu, '')) return null;
+    return reference;
+  }
+
   function environment(draft) {
-    const preset = PROVIDER_CATALOG.find(item => item.id === draft.providerId && item.connection?.baseUrl === draft.connection.baseUrl &&
-      item.connection.api === draft.connection.api);
-    // Saving a renderer-authored reference also cannot elevate it into
-    // process.env read permission. Only reviewed preset variable/target pairs
-    // can select an environment secret for these management requests.
-    const rawReference = preset?.suggestedEnvReference;
-    const reference = rawReference?.replace(/^\$\{?|\}$/gu, '');
+    const reference = environmentReference(draft);
     const key = reference && Object.hasOwn(env, reference) ? env[reference] : null;
     if (!isLiteralKeyInput(key)) return null;
     return { key, revision: createHmac('sha256', envKey).update(JSON.stringify([reference, key])).digest('hex') };
@@ -214,9 +224,7 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
     if (credentialSource === 'environment' && !secret) {
       /* FIX-02：区分「目标不是审核过的预设端点」与「变量缺失/取值不可用」，
        * 让界面给出可操作的原因并允许在修复后重试（不要求重建供应商）。 */
-      const preset = PROVIDER_CATALOG.find(item => item.id === draft.providerId
-        && item.connection?.baseUrl === draft.connection.baseUrl && item.connection.api === draft.connection.api);
-      if (!preset || !preset.suggestedEnvReference) providerFailure('environment_target_unsupported');
+      if (!environmentReference(draft)) providerFailure('environment_target_unsupported');
       providerFailure('environment_missing', 'environmentReference');
     }
     const loopback = target.isLoopbackName || classifyAddress(target.host) === 'loopback';

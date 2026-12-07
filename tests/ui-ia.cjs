@@ -277,6 +277,7 @@ const tick = () => new Promise(r => setTimeout(r, 40));
   });
   await check('Late provider save cannot reopen its page after newer navigation', async () => {
     const before = w.fetch; let release;
+    const chat = $('chatView'); $('input').value = 'late provider save draft';
     const snapshot = {
       ok: true, schemaVersion: 1, revision: 'ui-ia-revision',
       capabilities: { rawKeyInput: false, keyStaging: false, nativeCredentialPersistence: false, privateDesktopBridge: false, oauthLogin: false, discoveryModes: [], modelOverrides: null, syncMode: 'unsupported', reasons: {} },
@@ -308,31 +309,100 @@ const tick = () => new Promise(r => setTimeout(r, 40));
         return before(url, options);
       };
       $('navGlobalMore').click(); $('navProviders').click(); await tick();
+      const providerPage = d.querySelector('.settings-detail-card');
       const addService = d.querySelector('.settings-detail-card .prov-btn-main');
       assert.ok(addService, 'provider add button must exist');
       addService.click(); await tick();
       const modalCard = $('modalCard');
       [...modalCard.querySelectorAll('.pm-service-tile')].find(tile => tile.dataset.serviceId === 'custom').click(); await tick();
       input(modalCard.querySelector('[aria-label="服务名称"]'), 'Fixture UI');
-      input(modalCard.querySelector('.pm-provider-id'), 'fixture-ui');
       input(modalCard.querySelector('[data-connection-base-url]'), 'http://127.0.0.1:7788');
+      modalCard.querySelector('.pm-advanced-entry').click();
+      assert.ok(modalCard.querySelector('[data-advanced-view]'), 'provider identifiers and environment references live in advanced settings');
+      input(modalCard.querySelector('.pm-provider-id'), 'fixture-ui');
       input(modalCard.querySelector('.pm-env-input'), '$FIXTURE_KEY');
+      modalCard.querySelector('.pm-advanced-entry').click();
+      assert.ok(modalCard.querySelector('.pm-setup'), 'save from the ordinary configuration page');
       modalCard.querySelector('.pm-dialog-actions .pm-primary').click(); await tick();
       assert.equal(typeof release, 'function');
       $('navAppearance').click(); const current = d.querySelector('.settings-detail-card');
+      const focus = d.activeElement;
+      assert.equal(providerPage.isConnected, false, 'new navigation disposes the provider page owner');
       release(); await tick(); await tick();
       assert.equal(d.querySelector('.settings-detail-card'), current);
       assert.equal(current.querySelector('h3').textContent, '外观与主题');
+      assert.equal($('navAppearance').getAttribute('aria-current'), 'page');
       assert.equal($('modal').hidden, true);
-    } finally { w.fetch = before; $('settingsReturn').click(); }
+      assert.equal(d.activeElement, focus, 'late save must not steal focus from the newer page');
+      assert.equal($('chatView'), chat); assert.equal($('input').value, 'late provider save draft');
+    } finally {
+      // A failed setup assertion must not leave a provider dialog or in-flight
+      // commit intercepting Escape in the next assembled-page check.
+      w.closeModal();
+      if (!$('confirmLayer').hidden) d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      release?.();
+      try { await tick(); await tick(); }
+      finally { w.fetch = before; $('settingsReturn').click(); }
+    }
   });
   await check('Settings leaf Escape returns to settings without losing chat draft', () => {
-    $('input').value = 'page escape draft'; $('navGlobalMore').click(); $('navAppearance').click();
-    d.querySelector('.settings-detail-card .settings-theme-trigger').focus();
-    d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-    assert.ok(d.querySelector('#workSurface .settings-section'));
-    assert.equal(d.activeElement, $('navAppearance'));
-    $('settingsReturn').click(); assert.equal($('input').value, 'page escape draft');
+    const chat = $('chatView');
+    try {
+      assert.equal($('modal').hidden, true, 'a previous check must not leave a modal over settings');
+      assert.equal($('confirmLayer').hidden, true);
+      $('input').value = 'page escape draft'; $('navGlobalMore').click(); $('navAppearance').click();
+      d.querySelector('.settings-detail-card .settings-theme-trigger').focus();
+      d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      assert.ok(d.querySelector('#workSurface .settings-section'));
+      assert.equal(d.activeElement, $('navAppearance'));
+      $('settingsReturn').click();
+      assert.equal($('chatView'), chat); assert.equal($('input').value, 'page escape draft');
+    } finally { w.closeModal(); $('settingsReturn').click(); }
+  });
+  await check('Model lists reserve source labels for useful provenance and keep configured details on demand', () => {
+    const isolated = new JSDOM('', { url: 'http://localhost:7788', runScripts: 'outside-only', pretendToBeVisual: true });
+    let panes;
+    try {
+      const module = isolated.window.eval(bundle(path.join(pub, 'provider-management/model-panes.js')).code);
+      panes = module.renderModelPanes({ draft: {
+        models: [{ modelId: 'configured', name: 'Configured Model', source: 'configured' },
+          { modelId: 'manual', source: 'manual' }, { modelId: 'cached', source: 'cache', cachedStale: true },
+          { modelId: 'missing', source: 'configured', remoteMissing: true }],
+        order: ['configured'], touchedSelection: true,
+      }, discovery: { status: 'unapproved' } });
+      isolated.window.document.body.append(panes.node);
+      const row = panes.node.querySelector('[data-model-row="configured"]');
+      const chosen = panes.node.querySelector('[data-chosen-model="configured"]');
+      assert.ok(row.textContent.includes('Configured Model')); assert.ok(chosen.textContent.includes('Configured Model'));
+      assert.equal(row.textContent.includes('已配置'), false, 'routine configured labels add no selection information');
+      assert.equal(chosen.textContent.includes('已配置'), false);
+      assert.ok(panes.node.querySelector('[data-model-row="manual"]').textContent.includes('手动添加'));
+      assert.ok(panes.node.querySelector('[data-model-row="cached"]').textContent.includes('缓存已过期'));
+      assert.ok(panes.node.querySelector('[data-model-row="missing"]').textContent.includes('远端未列出'));
+      panes.node.querySelector('[data-model-advanced-toggle="configured"]').click();
+      assert.ok(panes.node.querySelector('[data-model-advanced="configured"]').textContent.includes('已配置'));
+    } finally { panes?.destroy(); isolated.window.close(); }
+  });
+  await check('Discovery idle shows available actions without progress and clears its busy indication after completion', () => {
+    const isolated = new JSDOM('', { url: 'http://localhost:7788', runScripts: 'outside-only', pretendToBeVisual: true });
+    let panes;
+    try {
+      const module = isolated.window.eval(bundle(path.join(pub, 'provider-management/model-panes.js')).code);
+      panes = module.renderModelPanes({ draft: { models: [], order: [], touchedSelection: true }, discovery: { status: 'unapproved' } });
+      isolated.window.document.body.append(panes.node);
+      const note = () => panes.node.querySelector('[data-discovery-status]');
+      assert.equal(note().getAttribute('aria-busy'), 'false');
+      assert.equal(note().querySelector(':scope > svg'), null, 'an idle action row must not resemble active progress');
+      assert.equal(note().querySelector('[data-refresh-models]').disabled, false);
+      panes.setDiscovery({ status: 'refreshing' });
+      assert.equal(note().getAttribute('aria-busy'), 'true');
+      assert.ok(note().textContent.includes('正在拉取模型'));
+      assert.ok(note().querySelector('[data-cancel-discovery]'));
+      panes.setDiscovery({ status: 'ready', models: [] });
+      assert.equal(note().getAttribute('aria-busy'), 'false');
+      assert.equal(note().querySelector('[data-cancel-discovery]'), null);
+      assert.equal(note().querySelector('[data-refresh-models]').disabled, false);
+    } finally { panes?.destroy(); isolated.window.close(); }
   });
   await check('Ordinary modal cannot invalidate the central provider render owner', async () => {
     const before = w.fetch; let removed = false;

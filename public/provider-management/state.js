@@ -237,8 +237,9 @@ export function draftFromCatalog(snapshot, item, { mode = 'create', existingIds 
   // Preset API services get their own native credential slot; built-in slots
   // can also own OAuth/environment credentials and must never be overwritten.
   const presetId = item?.providerId || item?.id || 'provider';
-  const requestedId = item?.authMode !== 'oauth' && item?.id !== 'custom' ? `${presetId}-api` : presetId;
-  const providerId = existingIds.includes(requestedId)
+  const independentApi = item?.authMode !== 'oauth' && item?.id !== 'custom';
+  const requestedId = independentApi ? `${presetId}-api` : presetId;
+  const providerId = existingIds.includes(requestedId) && !independentApi
     ? suggestProviderId(item?.name || requestedId, existingIds, requestedId)
     : suggestProviderId(requestedId, existingIds, requestedId);
   // Manual desktop credentials are the normal path. References remain opt-in.

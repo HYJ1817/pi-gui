@@ -177,6 +177,8 @@ export function openProviderDialog({
   let autoPickedIds = new Set();
   let currentErrors = { errors: {}, modelErrors: {} };
   let lastSnapshotRead = 0;
+  let snapshotReadAttempt = 0;
+  let capabilityRefresh = null;
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
   let credentialBusy = false;
@@ -200,6 +202,7 @@ export function openProviderDialog({
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    window.removeEventListener('focus', onDesktopFocus);
     connectionView?.dispose?.();
     panes?.destroy?.();
     // 关闭弹窗后，所有在途的草稿保存、凭据窗口与发现请求都失效。
@@ -618,7 +621,8 @@ export function openProviderDialog({
     }
     const capabilities = snapshotState?.capabilities || {};
     if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
-        capabilities.nativeCredentialPersistence !== true) {
+        capabilities.nativeCredentialPersistence !== true || credentials.getState().nativePersistence !== true ||
+        credentials.getState().available !== true) {
       errorState = {
         title: '安全凭据窗口尚未开放',
         message: credentials?.getState()?.reason || '暂时无法输入 API Key。请检查桌面连接及凭据存储权限后重试。',
@@ -693,12 +697,10 @@ export function openProviderDialog({
     renderStatus();
   }
 
-  function rebuildConnection() {
+  function rebuildConnection({ credentialsOnly = false } = {}) {
     if (!connectionHost || !draft) return;
-    connectionView?.dispose?.();
-    connectionHost.innerHTML = '';
     const item = catalogForDraft(snapshotState, draft);
-    connectionView = renderConnectionFields({
+    const next = renderConnectionFields({
       draft,
       snapshot: snapshotState,
       item,
@@ -711,9 +713,31 @@ export function openProviderDialog({
         showAuth(providerId, item?.name || draft.displayName || providerId);
       },
       onCredentialTrigger: () => openCredentialSheet(),
+      onRetryCredentials: () => refreshDesktopCapabilities(),
       onClearCredential: intent => clearCredential(intent),
       onDiscardStage: () => discardNativeStage(),
     });
+    const previousCredential = connectionHost.querySelector('.pm-credential-block');
+    const nextCredential = next.querySelector('.pm-credential-block');
+    if (credentialsOnly && previousCredential && nextCredential) {
+      const active = document.activeElement;
+      const restoreFocus = previousCredential.contains(active);
+      const focusedControl = ['pm-credential-trigger', 'pm-credential-retry', 'pm-clear-credential', 'pm-discard-stage']
+        .find(name => active?.classList?.contains(name));
+      const detailsOpen = previousCredential.querySelector('details')?.open;
+      previousCredential.replaceWith(nextCredential);
+      next.dispose?.();
+      if (restoreFocus) {
+        const details = nextCredential.querySelector('details');
+        if (details && detailsOpen) details.open = true;
+        const counterpart = focusedControl && nextCredential.querySelector(`.${focusedControl}:not([disabled])`);
+        (counterpart || nextCredential.querySelector('.pm-credential-trigger:not([disabled]), .pm-credential-retry, summary'))?.focus();
+      }
+      return;
+    }
+    connectionView?.dispose?.();
+    connectionHost.innerHTML = '';
+    connectionView = next;
     connectionHost.appendChild(connectionView);
   }
 
@@ -1417,12 +1441,18 @@ export function openProviderDialog({
     renderStatus();
   }
 
-  async function readLatestSnapshot() {
+  async function readLatestSnapshot({ capabilitiesOnly = false } = {}) {
+    const attempt = ++snapshotReadAttempt;
     try {
       const result = await managementApi.fetchProviderManagement();
-      if (disposed) return null;
+      if (disposed || attempt !== snapshotReadAttempt) return null;
       if (result?.ok && typeof result.revision === 'string' && result.revision) {
-        snapshotState = result;
+        // An automatic capability refresh cannot acknowledge configuration
+        // changes on behalf of an existing draft. Its CAS base only advances
+        // through the explicit conflict/reload paths below.
+        snapshotState = capabilitiesOnly && draft && snapshotState
+          ? { ...snapshotState, capabilities: result.capabilities }
+          : result;
         lastSnapshotRead += 1;
         return result;
       }
@@ -1661,12 +1691,35 @@ export function openProviderDialog({
       if (snapshotState) start(); else loadSnapshot();
       return;
     }
-    credentials.probe().catch(() => {}).then(() => {
-      if (disposed || view !== 'loading') return;
-      if (!snapshotState) { loadSnapshot(); return; }
-      if (snapshotState.capabilities?.privateDesktopBridge === true) { start(); return; }
-      readLatestSnapshot().then(() => { if (!disposed && view === 'loading') start(); });
-    });
+    void refreshDesktopCapabilities();
+  }
+
+  function onDesktopFocus() {
+    if (!disposed && !credentialBusy && !saving && ['setup', 'advanced'].includes(view)) void refreshDesktopCapabilities();
+  }
+
+  function refreshDesktopCapabilities() {
+    if (disposed || legacy || !credentials?.getState().bridge) return Promise.resolve();
+    if (capabilityRefresh) return capabilityRefresh;
+    capabilityRefresh = (async () => {
+      const evidence = () => JSON.stringify([snapshotState?.capabilities, credentials.getState().available,
+        credentials.getState().nativePersistence, credentials.getState().reason]);
+      const before = evidence();
+      // status requalifies the private handshake first; the ordinary snapshot
+      // must then reflect its current SDK/storage evidence, including recovery.
+      await credentials.probe();
+      if (disposed) return;
+      const latest = await readLatestSnapshot({ capabilitiesOnly: true });
+      if (disposed) return;
+      if (!latest && !snapshotState) { loadSnapshotFailure(); return; }
+      if (view === 'loading') start();
+      else if (view === 'setup' && before !== evidence()) {
+        rebuildConnection({ credentialsOnly: true });
+        configureDiscovery(discovery);
+      }
+      // Advanced/import views and their in-progress edits keep ownership.
+    })().finally(() => { capabilityRefresh = null; });
+    return capabilityRefresh;
   }
 
   function start() {
@@ -1741,6 +1794,7 @@ export function openProviderDialog({
     bodyHost = h('div', { class: 'pm-dialog-body' });
     alertHost = h('div', { class: 'pm-alert-host' });
     statusHost = alertHost;
+    if (credentials?.getState().bridge) window.addEventListener('focus', onDesktopFocus);
     card.append(h('div', { class: 'pm-dialog' }, header, alertHost, bodyHost));
     primeDesktopCapabilities();
   }, () => {

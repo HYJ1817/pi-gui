@@ -87,6 +87,7 @@ export function createCredentialController({
   // 进入 180 秒的等待，把弹窗的 credentialBusy 一直占住。
   let openAttempt = 0;
   let disposed = false;
+  let probeAttempt = 0;
 
   const notify = patch => {
     state = { ...state, ...patch };
@@ -123,20 +124,24 @@ export function createCredentialController({
   }
 
   async function probe() {
+    if (disposed) return state;
+    const attempt = ++probeAttempt;
     if (!bridge) {
       return notify({ bridge: false, available: false, phase: 'unsupported', reason: CREDENTIAL_REASON.web });
     }
     if (typeof bridge.status !== 'function') return notify({ available: true });
     try {
       const status = await bridge.status();
+      if (disposed || attempt !== probeAttempt) return state;
       if (!status || status.ok !== true) {
-        return notify({ available: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
+        return notify({ available: false, nativePersistence: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
       }
       return notify({ available: true, nativePersistence: status.nativeCredentialPersistence === true,
         reason: status.nativeCredentialPersistence === true ? '' : CREDENTIAL_REASON[status.reason] || CREDENTIAL_REASON.unsupported,
         ...(status.hasFlow && status.action ? { phase: 'open', action: status.action, expiresAt: status.expiresAt ?? null } : {}) });
     } catch {
-      return notify({ available: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
+      if (disposed || attempt !== probeAttempt) return state;
+      return notify({ available: false, nativePersistence: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
     }
   }
 

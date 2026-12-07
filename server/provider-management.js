@@ -90,7 +90,11 @@ function projectService(id, config, meta, auth) {
    * and persisted GUI source hints cannot confer credential authority. */
   const stored = auth?.credentialStored === true;
   const credentialState = ['env','literal','command'].includes(key.kind) ? { state: key.ok ? 'saved' : 'none', source: key.kind } :
-    { state: stored ? 'saved' : 'none', source: stored ? 'pi-credential' : auth?.authType === 'oauth' ? 'pi-credential' : 'unknown' };
+    { state: stored ? 'saved' : 'none',
+      // Pi requires a non-secret API-key placeholder for credentialless
+      // loopback providers. The accompanying GUI metadata, not the raw auth
+      // row, is authoritative for that compatibility case.
+      source: localNoAuth ? 'none' : stored || auth?.authType === 'oauth' ? 'pi-credential' : auth ? 'unknown' : 'none' };
   // Metadata is GUI-owned projection, not a Pi provider registration. A
   // native OAuth row therefore remains native-oauth even after its label or
   // model order has been persisted to provider-management.json.
@@ -197,7 +201,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const item = drafts.get(draftId);
     if (!item) return null;
     return { draftId, draftRevision: item.draftRevision, connectionRevision: item.connectionRevision,
-      serviceId: item.serviceId, providerId: item.draft.providerId, connection: item.draft.connection, expires: item.expires,
+      serviceId: item.serviceId, providerId: item.draft.providerId, catalogId: item.draft.catalogId, connection: item.draft.connection, expires: item.expires,
       authMode: item.draft.authMode, environmentReference: item.draft.environmentReference,
       revision: item.revision, targetFingerprint: item.targetFingerprint };
   }
@@ -220,7 +224,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const draftRevision = (prior?.draftRevision ?? 0) + 1;
     const draft = request.draft;
     if (draft.serviceId !== undefined && draft.serviceId !== request.serviceId) providerFailure('invalid_request', 'serviceId');
-    const targetFingerprint = digest([draft.providerId, draft.connection, draft.authMode, draft.piRegistrationReference ?? null, draft.environmentReference ?? null]);
+    const targetFingerprint = digest([draft.providerId, draft.catalogId ?? null, draft.connection, draft.authMode, draft.piRegistrationReference ?? null, draft.environmentReference ?? null]);
     const connectionRevision = prior ? prior.connectionRevision + Number(prior.targetFingerprint !== targetFingerprint) : 1;
     const expires = now() + draftTtlMs;
     drafts.set(draftId, { draft, draftRevision, connectionRevision, targetFingerprint, expires, serviceId: request.serviceId, revision: request.expectedRevision });
@@ -310,7 +314,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const auth = await authProjection();
     const service = projectService(serviceId, config, meta, auth.providers.find(item => item.providerId === serviceId));
     if (!service.connection) providerFailure('unsupported');
-    const cached = await discoveryService.cachedForDraft({ serviceId, providerId: serviceId, connection: service.connection, authMode: service.authMode,
+    const cached = await discoveryService.cachedForDraft({ serviceId, providerId: serviceId, catalogId: service.catalogId, connection: service.connection, authMode: service.authMode,
       environmentReference: service.envReference });
     return { ok: true, serviceId, ...(cached
       ? { sourceKind: 'cache', cachedModels: cached.models, cacheStale: cached.stale, cachedAt: cached.discoveredAt }

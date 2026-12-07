@@ -37,7 +37,8 @@ function credentialCapability(snapshot, { legacy = false, credentialStatus = nul
     return { available: false, reason: CREDENTIAL_REASON.web };
   }
   if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
-      capabilities.nativeCredentialPersistence !== true) {
+      capabilities.nativeCredentialPersistence !== true || (credentialStatus &&
+        (credentialStatus.available !== true || credentialStatus.nativePersistence !== true))) {
     return {
       available: false,
       nativePersistence: false,
@@ -62,7 +63,7 @@ function cloneCredentialRow() {
   );
 }
 
-function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCredentialTrigger, onClearCredential, onDiscardStage, error }) {
+function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCredentialTrigger, onRetryCredentials, onClearCredential, onDiscardStage, error }) {
   const capability = credentialCapability(snapshot, { legacy, credentialStatus });
   const source = draft.credentialState?.source || 'none';
   const configOwned = ['env', 'literal', 'command'].includes(source);
@@ -150,7 +151,9 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
       ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '不使用密钥的本地服务可留空。' })
       : h('details', { class: 'pm-credential-note', id: 'pmCredentialNote' },
         h('summary', { text: 'API Key 输入暂不可用 · 查看详情' }),
-        h('div', { text: capability.reason })),
+        h('div', { text: capability.reason }),
+        !legacy && globalThis.window?.piGuiDesktop?.providerCredentials
+          ? button('重试', 'pm-btn-ghost pm-btn-small pm-credential-retry', () => onRetryCredentials?.()) : null),
   );
 }
 
@@ -164,6 +167,7 @@ export function renderConnectionFields({
   onDispatch = () => {},
   onOpenAuth = () => {},
   onCredentialTrigger = () => {},
+  onRetryCredentials = () => {},
   onClearCredential = () => {},
   onDiscardStage = () => {},
 }) {
@@ -210,7 +214,7 @@ export function renderConnectionFields({
     h('div', { class: 'pm-config-primary' },
       field('服务名称', nameInput, { error: errors.displayName }),
       draft.mode === 'clone' ? cloneCredentialRow() : credentialRow({ draft, snapshot, legacy, credentialStatus,
-        onCredentialTrigger, onClearCredential, onDiscardStage, error: errors.envReference })),
+        onCredentialTrigger, onRetryCredentials, onClearCredential, onDiscardStage, error: errors.envReference })),
     h('div', { class: 'pm-connection-grid' },
       field('Base URL', baseInput, { error: errors.connection }),
       field('API 类型', picker.element, { error: errors.connectionApi })),

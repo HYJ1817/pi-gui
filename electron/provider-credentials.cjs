@@ -196,7 +196,7 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
       parent,
       modal: true,
       width: Math.min(460, Math.max(320, parentWidth - 32)),
-      height: 380,
+      height: 340,
       useContentSize: true,
       resizable: false,
       minimizable: false,

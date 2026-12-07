@@ -77,6 +77,7 @@ function displayOf(model) {
 
 function sourceBadge(model) {
   if (model.remoteMissing === true) return h('span', { class: 'pm-model-source is-missing', text: '远端未列出', title: '保留已选配置；远端目录变化不会删除模型。' });
+  if (model.source === 'configured') return null;
   const label = model.source === 'cache' && model.cachedStale ? '缓存已过期' : SOURCE_LABEL[model.source] || '模型';
   return h('span', { class: `pm-model-source is-${model.source}`, text: label });
 }
@@ -109,6 +110,7 @@ function discoveryNote(state, { onRefresh, onTest, onCancel }) {
   const busy = status === DISCOVERY_STATUS.DEBOUNCING || status === DISCOVERY_STATUS.REFRESHING;
   const error = status === DISCOVERY_STATUS.ERROR_STALE;
   const testing = state?.test?.status === 'running';
+  const progress = busy || (testing && !state?.test?.modelId);
   let text = '';
   if (unsupported) text = state?.reason || DISCOVERY_REASON.discovery_transport_pending;
   else if (status === DISCOVERY_STATUS.UNAPPROVED) text = '';
@@ -121,7 +123,7 @@ function discoveryNote(state, { onRefresh, onTest, onCancel }) {
       : `${state.models?.length || 0} 个模型${state.source === 'cache' ? ' · 缓存' : ''}`;
   }
   const testText = testSummary(state?.test);
-  if (testText) text = `${text} · ${testText}`;
+  if (testText) text = [text, testText].filter(Boolean).join(' · ');
   const actions = [];
   const refresh = h('button', {
       type: 'button',
@@ -152,10 +154,12 @@ function discoveryNote(state, { onRefresh, onTest, onCancel }) {
     }, '取消'));
   }
   return h('div', {
-    class: `pm-discovery-note${unsupported ? ' is-unsupported' : ''}${error ? ' is-error' : ''}${busy ? ' is-busy' : ''}`,
+    class: `pm-discovery-note${unsupported ? ' is-unsupported' : ''}${error ? ' is-error' : ''}${progress ? ' is-busy' : ''}`,
     'data-discovery-status': status,
     'data-test-status': state?.test?.status || 'idle',
-  }, icon(unsupported ? 'info' : busy ? 'refresh' : error ? 'alert' : 'spark', 14), h('span', { class: 'pm-discovery-text', text }), ...actions);
+    'aria-busy': progress ? 'true' : 'false',
+  }, unsupported || progress || error ? icon(unsupported ? 'info' : progress ? 'refresh' : 'alert', 14) : null,
+  h('span', { class: 'pm-discovery-text', text }), ...actions);
 }
 
 function candidateRow(model, draft, dispatch, errors) {
@@ -184,7 +188,7 @@ function candidateRow(model, draft, dispatch, errors) {
       modelError ? h('span', { class: 'pm-model-error-dot', title: '该模型参数有误', text: '!' }) : null,
     ),
     h('span', { class: 'pm-model-row-sub' },
-      h('span', { class: 'pm-model-id', text: shown.name ? model.modelId : '' }),
+      shown.name ? h('span', { class: 'pm-model-id', text: model.modelId }) : null,
       ...badges.map(text => h('span', { class: 'pm-model-chip', text })),
     ),
     modelError ? h('span', { class: 'pm-model-inline-error', text: Object.values(modelError)[0] }) : null,
@@ -362,7 +366,7 @@ function chosenRow(model, index, total, draft, dispatch, errors, expanded, reord
       sourceBadge(model),
     ),
     h('div', { class: 'pm-chosen-sub' },
-      h('span', { class: 'pm-model-id', text: shown.name ? model.modelId : '' }),
+      shown.name ? h('span', { class: 'pm-model-id', text: model.modelId }) : null,
       ...badges.map(text => h('span', { class: 'pm-model-chip', text })),
     ),
     errors?.[model.modelId] ? h('div', { class: 'pm-model-inline-error', text: Object.values(errors[model.modelId])[0] }) : null,
@@ -559,7 +563,7 @@ export function renderModelPanes({
         h('span', { text: '已选模型' }),
         h('span', { class: 'pm-pane-count', text: `${currentDraft.order.length}` }),
       ),
-      h('span', { class: 'pm-pane-hint', text: currentDraft.order.length ? '顺序即 GUI 展示顺序' : '可以一个都不选' }),
+      h('span', { class: 'pm-pane-hint', text: currentDraft.order.length ? '仅调整展示顺序' : '可不选模型' }),
     );
     if (projection.chosenFiltered) {
       rightHead.appendChild(h('div', { class: 'pm-reorder-lock', text: '清空右侧搜索后可排序' }));
@@ -641,7 +645,7 @@ export function renderModelPanes({
     rightFoot.append(
       recommendationHost,
       h('div', { class: 'pm-custom-model-row' }, input, add),
-      h('div', { class: 'pm-field-hint', text: '手动添加的 ID 会写入 Pi 配置；重复 ID 不会被覆盖。' }),
+      h('div', { class: 'pm-field-hint', text: '模型 ID 将写入 Pi 配置。' }),
       error,
     );
   }
