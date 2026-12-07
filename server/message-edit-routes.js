@@ -59,6 +59,7 @@ export function createMessageEditRoutes({
   captureCommandGuard = () => null,
   afterPrompt = null,
   beforeNavigation = null,
+  isolateForRecovery = null,
 } = {}) {
   async function ownerOk(req) {
     return sameOwner(parseOwner(req), getOwner());
@@ -73,13 +74,29 @@ export function createMessageEditRoutes({
     const workspaceGeneration = getWorkspaceGeneration();
     const cwd = getCwd();
     const owner = getOwner();
+    function validate() {
+      if (getWorkspaceGeneration() !== workspaceGeneration || getCwd() !== cwd
+        || !sameOwner(owner, getOwner())) throw fail('stale_runtime');
+      if (bindBridge && getBridgeRun() !== bridgeRun) throw fail('stale_runtime');
+    }
     return {
       scope: 'classic',
       sessionId,
+      conversationId: owner?.conversationId,
+      recoveryKey: JSON.stringify(RECOVERY_OWNER_KEYS.map(key => owner?.[key])),
       commandName,
       editToken,
       getBridgeRun,
+      captureCommandGuard,
+      async isolateForRecovery(transaction) {
+        if (getWorkspaceGeneration() !== workspaceGeneration || getCwd() !== cwd
+          || getBridgeRun() !== bridgeRun || !sameOwner(owner, getOwner())) return false;
+        return await isolateForRecovery?.(transaction) === true;
+      },
       async request(cmd) {
+        validate();
+        if (getBridgeRun() !== bridgeRun) throw fail('stale_runtime');
+        let admissionGuard = null;
         /* 导航命令只移动 leaf，不开 run；真正的重发 prompt 必须走与普通
          * prompt 相同的工具闸门、变更采集闸门与互斥写入闸门。
          * 导航标记由事务服务显式携带，不靠命令名猜 —— bridge 换代时命令名
@@ -88,7 +105,7 @@ export function createMessageEditRoutes({
         const nav = __messageEditNav === true;
         if (!nav && wire?.type === 'prompt' && typeof beforePrompt === 'function') {
           try {
-            const admissionGuard = captureCommandGuard(wire);
+            admissionGuard = captureCommandGuard(wire);
             await beforePrompt(wire);
             admissionGuard?.();
           } catch (error) { return { ok: false, code: error?.code || 'edit_unavailable' }; }
@@ -96,20 +113,21 @@ export function createMessageEditRoutes({
         if (nav) {
           try { beforeNavigation?.(); } catch { /* observation only */ }
         }
-        const result = await request(wire);
+        validate();
+        if (getBridgeRun() !== bridgeRun) throw fail('stale_runtime');
+        admissionGuard?.();
+        const result = await request(wire, { nav });
+        validate();
+        if (getBridgeRun() !== bridgeRun) throw fail('stale_runtime');
         if (!result) return { ok: false, code: 'pi_timeout', unknown: true };
         if (result.ok !== true) return { ok: false, code: result.code || 'pi_request_failed', unknown: result.unknown === true };
         /* 只把**真正开跑**的 prompt 记成活动；导航命令的 handled 应答不算。 */
         if (!nav && wire?.type === 'prompt' && result.data?.disposition === 'started') {
-          try { afterPrompt?.(wire, edit); } catch { /* observation only */ }
+          try { admissionGuard?.(); afterPrompt?.(wire, edit); } catch { /* Stop revoked the original prompt guard */ }
         }
         return result;
       },
-      validate() {
-        if (getWorkspaceGeneration() !== workspaceGeneration || getCwd() !== cwd
-          || !sameOwner(owner, getOwner())) throw fail('stale_runtime');
-        if (bindBridge && getBridgeRun() !== bridgeRun) throw fail('stale_runtime');
-      },
+      validate,
       busyReason,
     };
   }

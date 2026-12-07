@@ -354,6 +354,117 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
       } finally { await f.instance.dispose(); }
     });
 
+    await check('未确认事务在 agent_settled 到达时自动核对并释放孤儿编辑锁', async () => {
+      let statusChecks = 0;
+      let statusState = 'acceptance_unknown';
+      const f = controlled('edit-settled-reconcile', {
+        adapterExtra: {
+          messageEditCommand: () => 'pi-gui-edit-fixture',
+          messageEditToken: () => 'edit-token-fixture',
+          messageEdit: {
+            preflight: async () => ({ ok: true, canEdit: true }),
+            resend: async () => ({ ok: false, unresolved: true, state: 'acceptance_unknown' }),
+            status: async () => { statusChecks++; return { ok: true, state: statusState, result: statusState === 'accepted' ? { ok: true, accepted: true } : { ok: false, unresolved: true } }; },
+            recover: async () => ({ ok: true, state: statusState }),
+            busyForSession: () => statusState === 'acceptance_unknown',
+          },
+          messageEditRequest: async () => null,
+        },
+      });
+      try {
+        const started = await f.instance.start({ id: 'A', epoch: 'epoch-A' });
+        await tick();
+        const owner = f.instance.getOwner(started.conversationId);
+        const res = await f.instance.editResend(owner, {
+          userIndex: 0, kind: 'edit', text: 'edited',
+          expectedEntryId: 'e1', expectedParentId: null, expectedLeafId: 'l1',
+          expectedSessionId: 'native-controlled-A', requestId: 'runtime-edit-settle-1',
+        });
+        assert.equal(res.unresolved, true);
+        f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+        /* agent_start 期间尚未确认，不能提前释放 live.editing。 */
+        await reject(() => f.instance.command(owner, { type: 'prompt', message: 'still locked' }), 'edit_in_progress');
+        statusState = 'accepted';
+        f.children[0].emit({ type: 'agent_settled', bridgeRun: 1 });
+        await tick();
+        await tick();
+        assert.ok(statusChecks >= 1, 'agent_settled triggered automatic status reconciliation');
+        await f.instance.command(owner, { type: 'prompt', message: 'usable after settled reconcile', id: 'after-reconcile' });
+        await f.instance.close(owner);
+      } finally { await f.instance.dispose(); }
+    });
+
+    await check('editStatus 返回 unknown 且服务无锁时释放残留编辑锁，error 态 editRecover 收敛', async () => {
+      let serviceBusy = false;
+      const f = controlled('edit-unknown-release', {
+        adapterExtra: {
+          messageEditCommand: () => 'pi-gui-edit-fixture',
+          messageEditToken: () => 'edit-token-fixture',
+          messageEdit: {
+            preflight: async () => ({ ok: true, canEdit: true }),
+            resend: async () => ({ ok: false, unresolved: true, state: 'recovery_pending' }),
+            status: async () => ({ ok: true, state: 'unknown' }),
+            recover: async io => {
+              try { io.validate(); } catch (e) { return { ok: true, state: 'recovery_required', result: { ok: false, code: e.code } }; }
+              return { ok: true, state: 'unknown' };
+            },
+            busyForSession: () => serviceBusy,
+          },
+          messageEditRequest: async () => null,
+        },
+      });
+      try {
+        const started = await f.instance.start({ id: 'A', epoch: 'epoch-A' });
+        await tick();
+        const owner = f.instance.getOwner(started.conversationId);
+        await f.instance.editResend(owner, {
+          userIndex: 0, kind: 'edit', text: 'edited',
+          expectedEntryId: 'e1', expectedParentId: null, expectedLeafId: 'l1',
+          expectedSessionId: 'native-controlled-A', requestId: 'runtime-edit-unknown-1',
+        });
+        const st = await f.instance.editStatus(owner, 'runtime-edit-unknown-1');
+        assert.equal(st.state, 'unknown');
+        await f.instance.command(owner, { type: 'prompt', message: 'usable after unknown release', id: 'after-unknown' });
+        await f.instance.close(owner);
+      } finally { await f.instance.dispose(); }
+    });
+
+    await check('不可确认编辑复用整树清理屏障，旧 owner 立即失效且确认清理前不能恢复第二个 writer', async () => {
+      let releaseCleanup;
+      const cleanupGate = new Promise(resolve => { releaseCleanup = resolve; });
+      const requestId = 'isolated-runtime-edit';
+      const f = controlled('edit-isolation', {
+        cleanup: () => cleanupGate,
+        adapterExtra: {
+          messageEdit: {
+            resend: async () => ({ ok: false, unresolved: true, state: 'recovery_pending' }),
+            recover: async io => {
+              const isolated = await io.isolateForRecovery({ requestId, sessionId: 'native-controlled-A' });
+              return { ok: true, state: isolated ? 'recovery_required' : 'recovery_pending' };
+            },
+          },
+        },
+      });
+      let recovering;
+      try {
+        const started = await f.instance.start({ id: 'A', epoch: 'epoch-A' }); await tick();
+        const owner = f.instance.getOwner(started.conversationId);
+        await f.instance.editResend(owner, { userIndex: 0, requestId });
+        recovering = f.instance.editRecover(owner, requestId);
+        for (let i = 0; i < 5; i++) await tick();
+        assert.equal(f.children[0].disposeCalls, 1);
+        await reject(() => f.instance.command(owner, { type: 'prompt', message: 'must not enter old channel' }), 'stale_runtime');
+        let resumed = false;
+        const resuming = f.instance.resume(started.conversationId).then(() => { resumed = true; }, () => {});
+        await tick();
+        assert.equal(resumed, false);
+        assert.equal(f.children.length, 1, 'no second writer before cleanup proof');
+        releaseCleanup();
+        assert.equal((await recovering).state, 'recovery_required');
+        await resuming;
+      } finally { releaseCleanup(); await recovering?.catch(() => {}); await f.instance.dispose(); }
+    });
+
     await registry.dispose(); registry = createRuntimeRegistry(options);
     await check('应用重启只重发现记录，不 spawn、不认旧child', () => { assert.equal(registry.snapshot().liveCount, 0); assert.equal(registry.snapshot().items.length, 3); assert.equal(spawnCount, 4); });
     blocked = true;

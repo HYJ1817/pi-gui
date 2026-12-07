@@ -7,7 +7,22 @@ const closed = (value, keys) => value && typeof value === 'object' && !Array.isA
 const equal = (a, b) => Boolean(a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.hasOwn(b, key) && a[key] === b[key]));
 const fail = code => { throw Object.assign(Error('HTML visualization unavailable.'), { code }); };
 const identityOf = value => JSON.stringify([value?.sessionId, value?.sessionLocator, value?.sessionIdentity, value?.cwd, value?.locator]);
-const cut = (entries, branchEpoch, leafId) => ({ entries, key: JSON.stringify([branchEpoch, leafId]) });
+const cut = (entries, branchEpoch, leafId) => ({ entries, branchEpoch, leafId, key: JSON.stringify([branchEpoch, leafId]) });
+
+function sameBranchAdvance(first, last) {
+  if (!first || !last) return false;
+  if (first.key === last.key) return true;
+  /* 同一分支（branchEpoch 未变）上的严格前向追加（例如模型调用 html_render 后
+   * 紧接着流式追加总结消息）不改变已发布引用的分支归属；任何 branch 导航、
+   * 编辑分叉或会话切换都会改变 branchEpoch 或破坏前缀关系，继续 fail-closed。 */
+  if (first.branchEpoch !== last.branchEpoch) return false;
+  if (!Array.isArray(first.entries) || !Array.isArray(last.entries)
+    || last.entries.length < first.entries.length) return false;
+  for (let index = 0; index < first.entries.length; index++) {
+    if (first.entries[index]?.id !== last.entries[index]?.id) return false;
+  }
+  return true;
+}
 
 // All paths/owners are resolved on the server. A caller's reference is never
 // evidence: only a native typed result on the verified requested branch grants
@@ -77,27 +92,39 @@ export function createHtmlArtifactAuthority({ registry, sessions, getClassicOwne
   };
 }
 
-export function createHtmlArtifactHttp({ store, resolveScope } = {}) {
+const READ_ERROR_CODES = new Set([
+  'invalid_request', 'stale_runtime', 'reference_pending',
+  'html_artifact_storage_busy', 'html_artifact_not_found',
+  'html_artifact_storage_corrupt', 'html_artifact_storage_unsafe',
+]);
+
+export function createHtmlArtifactHttp({ store, resolveScope, logEvent = null } = {}) {
+  const safeLog = (event, details) => {
+    try { logEvent?.(event, details); } catch { /* observation only */ }
+  };
   return { async handle(req, res) {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
+    let scopeKind = 'unknown';
     try {
       let body;
       try { body = JSON.parse((await readRawBody(req, 8192)).toString('utf8')); }
       catch { fail('invalid_request'); }
       if (!closed(body, ['id', 'scope']) || !isHtmlArtifactId(body.id)) fail('invalid_request');
+      scopeKind = body.scope?.owner ? 'live' : body.scope?.conversationId ? 'dormant' : body.scope?.sessionId ? 'classic_history' : 'unknown';
       const readPath = await resolveScope(body.scope), first = await readPath();
       const reference = htmlReferencesInPath(first.entries).find(ref => ref.id === body.id);
       // Same non-oracular code for absent, foreign and not-yet-native results.
       if (!reference) fail('reference_pending');
       const snapshot = await store.read(body.id);
-      if (!sameHtmlReference(reference, snapshot?.artifact)) fail('html_store_unavailable');
+      if (!sameHtmlReference(reference, snapshot?.artifact)) fail('html_artifact_storage_corrupt');
       const last = await readPath();
-      if (first.key !== last.key || !htmlReferencesInPath(last.entries).some(ref => sameHtmlReference(ref, reference))) fail('reference_pending');
+      if (!sameBranchAdvance(first, last) || !htmlReferencesInPath(last.entries).some(ref => sameHtmlReference(ref, reference))) fail('reference_pending');
       return json(res, 200, { ok: true, artifact: snapshot.artifact, html: snapshot.html });
     } catch (error) {
-      const code = ['invalid_request', 'stale_runtime', 'reference_pending'].includes(error?.code) ? error.code : 'html_store_unavailable';
+      const code = READ_ERROR_CODES.has(error?.code) ? error.code : 'html_store_unavailable';
+      safeLog('runtime.html_artifact_read_failed', { kind: scopeKind, code });
       return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code });
     }
   } };

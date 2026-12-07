@@ -11,7 +11,7 @@ const path = require('node:path');
 
 (async () => {
   const { JSDOM } = require('jsdom');
-  const dom = new JSDOM('<!doctype html><html><body><div id="stream" style="overflow:auto"><article id="host"></article></div><textarea id="input"></textarea></body></html>', { url: 'http://127.0.0.1/' });
+  const dom = new JSDOM('<!doctype html><html><body><div id="stream" style="overflow:auto"><article id="host"></article></div><textarea id="input"></textarea><div class="toasts" id="toasts"></div></body></html>', { url: 'http://127.0.0.1/' });
   global.document = dom.window.document;
   global.window = dom.window;
   Object.defineProperty(global, 'navigator', { value: dom.window.navigator, configurable: true });
@@ -19,6 +19,7 @@ const path = require('node:path');
   global.KeyboardEvent = dom.window.KeyboardEvent;
   global.HTMLElement = dom.window.HTMLElement;
   global.sessionStorage = dom.window.sessionStorage;
+  global.localStorage = dom.window.localStorage;
 
   const { messageActions } = await import('../public/ui/message-actions.js');
   const {
@@ -31,6 +32,7 @@ const path = require('node:path');
     rememberPendingMessageEdit,
     clearPendingMessageEdit,
     resumePendingMessageEdit,
+    offerCleanupRetry,
   } = await import('../public/ui/message-edit.js');
   const { S } = await import('../public/state.js');
   const { messageEditStatus } = await import('../public/api.js');
@@ -408,8 +410,98 @@ const path = require('node:path');
     assert.equal(await waitFor(() => /没有接受/.test(host.querySelector('.message-edit-status').textContent)), true);
     assert.equal(textarea.value, 'must survive recovery');
     assert.equal(host.querySelector('.message-edit-submit').disabled, false);
+    assert.equal(host.querySelector('.message-edit-recover'), null, 'settled recovery removes stale recover button');
     assert.ok(host.querySelector('.message-edit'));
     assert.equal(calls.accepted, null);
+  });
+
+  await pass('retry after failed recovery succeeds even when rollback guard updated leafId', async () => {
+    let leaf = 'a1';
+    let resendCalls = 0;
+    const { host, calls } = await makeEditor({
+      preflight: async () => ({ ok: true, canEdit: true, sessionId: 'native-1', userIndex: 0, entryId: 'u1', parentId: null, leafId: leaf, text: 'old message', hasImages: false, hasToolsAfter: false }),
+      resend: async payload => {
+        resendCalls++;
+        if (resendCalls === 1) return { ok: false, code: 'recovery_pending', unresolved: true, state: 'recovery_pending' };
+        assert.equal(payload.expectedLeafId, 'guard-1', 'second submit uses refreshed guard leafId for the same entryId');
+        assert.equal(payload.expectedEntryId, 'u1');
+        return { ok: true, accepted: true, userIndex: 0, kind: 'edit', text: payload.text, newEntryId: 'u-new' };
+      },
+      recover: async () => {
+        leaf = 'guard-1';
+        return { ok: true, state: 'failed', result: { ok: false, code: 'prompt_unconfirmed', restored: true } };
+      },
+    });
+    const textarea = host.querySelector('.message-edit-input');
+    textarea.value = 'retry after guard';
+    textarea.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    host.querySelector('.message-edit-submit').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover')), true);
+    host.querySelector('.message-edit-recover').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover') === null), true);
+    host.querySelector('.message-edit-submit').click();
+    assert.equal(await waitFor(() => calls.accepted !== null), true);
+    assert.equal(calls.accepted.newEntryId, 'u-new');
+    assert.equal(host.querySelector('.message-edit'), null);
+  });
+
+  await pass('confirmed isolation releases the editor and preserves a draft across timeline remount', async () => {
+    const { host, editor } = await makeEditor({
+      resend: async () => ({ ok: false, code: 'recovery_pending', unresolved: true, state: 'recovery_pending' }),
+      recover: async () => ({ ok: true, state: 'recovery_required', result: { ok: false, code: 'history_diverged', isolated: true } }),
+    });
+    host.querySelector('.message-edit-input').value = 'KEEP_ISOLATED_DRAFT';
+    host.querySelector('.message-edit-submit').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover')), true);
+    host.querySelector('.message-edit-recover').click();
+    assert.equal(await waitFor(() => host.querySelector('.message-edit-recover') === null), true);
+    assert.equal(readPendingMessageEdit().draft, true);
+    host.querySelector('.message-edit-cancel').click();
+    assert.equal(editor.isClosed(), true);
+    const reopened = await makeEditor();
+    assert.equal(reopened.host.querySelector('.message-edit-input').value, 'KEEP_ISOLATED_DRAFT');
+    reopened.editor.close();
+    clearPendingMessageEdit();
+  });
+
+  await pass('local recovery records migrate and keep a reopened draft through a second restart', async () => {
+    clearPendingMessageEdit();
+    const scope = { kind: 'runtime', conversationId: 'restart-conversation', sessionId: 'native-1', backendInstance: 'old-backend' };
+    sessionStorage.setItem('pi-gui:message-edit-pending', JSON.stringify([{ requestId: 'restart-draft', text: 'first draft', entryId: 'u1', userIndex: 0, scope }]));
+    assert.equal(readPendingMessageEdit().text, 'first draft');
+    assert.equal(sessionStorage.getItem('pi-gui:message-edit-pending'), null);
+    assert.ok(localStorage.getItem('pi-gui:message-edit-pending'));
+    let reads = 0;
+    await resumePendingMessageEdit({ scope: { ...scope, backendInstance: 'new-backend' }, status: async () => { reads++; } });
+    assert.equal(reads, 0, 'a vanished backend is not queried as the old transaction');
+    sessionStorage.clear();
+    const reopened = await makeEditor({ pendingScope: { kind: 'runtime', conversationId: 'restart-conversation', backendInstance: 'new-backend' } });
+    const textarea = reopened.host.querySelector('.message-edit-input');
+    assert.equal(textarea.value, 'first draft');
+    textarea.value = 'second draft'; textarea.dispatchEvent(new Event('input', { bubbles: true }));
+    reopened.editor.close();
+    assert.equal(readPendingMessageEdit().text, 'second draft');
+    assert.equal(readPendingMessageEdit().draft, true);
+    clearPendingMessageEdit();
+  });
+
+  await pass('starting or stale owner errors preserve the only recovery handle and never permit a second send', async () => {
+    for (const code of ['runtime_not_ready', 'stale_runtime', 'unavailable']) {
+      const { host, editor, calls } = await makeEditor({
+        resend: async () => ({ ok: false, code: 'recovery_pending', unresolved: true, state: 'recovery_pending' }),
+        recover: async () => ({ ok: false, code }),
+      });
+      host.querySelector('.message-edit-submit').click();
+      assert.equal(await waitFor(() => host.querySelector('.message-edit-recover')), true);
+      const requestId = readPendingMessageEdit().requestId;
+      host.querySelector('.message-edit-recover').click();
+      assert.equal(await waitFor(() => !host.querySelector('.message-edit-recover').disabled), true);
+      assert.equal(readPendingMessageEdit().requestId, requestId);
+      assert.equal(host.querySelector('.message-edit-submit').disabled, true);
+      assert.equal(calls.accepted, null);
+      editor.close();
+      clearPendingMessageEdit();
+    }
   });
 
   await pass('failure keeps the editor open with the typed text intact', async () => {
@@ -680,12 +772,110 @@ const path = require('node:path');
     clearPendingMessageEdit();
   });
 
-  await pass('resumePendingMessageEdit settles accepted/failed and drops records from an older backend', async () => {
+  await pass('a preflight on a new backend downgrades the old transaction to a draft instead of deleting it', async () => {
+    clearPendingMessageEdit();
+    rememberPendingMessageEdit({ requestId: 'old-backend-1', text: 'kept draft text', userIndex: 0, entryId: 'u1', kind: 'edit',
+      scope: { kind: 'runtime', conversationId: 'conv-1', sessionId: 'native-1', backendInstance: 'be-old' } });
+    const editor = await makeEditor({
+      pendingScope: { kind: 'runtime', conversationId: 'conv-1', backendInstance: 'be-new' },
+      preflight: async () => ({ ok: true, canEdit: true, sessionId: 'native-1', userIndex: 0, entryId: 'u1', parentId: null, leafId: 'a1', text: 'old message', hasImages: false, hasToolsAfter: false }),
+    });
+    const record = readPendingMessageEdit({ kind: 'runtime', conversationId: 'conv-1' });
+    assert.equal(record?.requestId, 'old-backend-1', 'the only copy of the draft is not deleted by a backend that never saw it');
+    assert.equal(record?.draft, true);
+    assert.equal(record?.scope.backendInstance, 'be-new');
+    assert.equal(editor.host.querySelector('.message-edit-input').value, 'kept draft text');
+    editor.editor.close({ restore: true });
+    clearPendingMessageEdit();
+  });
+
+  await pass('adopting another message\'s transaction keeps that draft intact', async () => {
+    clearPendingMessageEdit();
+    rememberPendingMessageEdit({ requestId: 'other-message-draft', text: 'original draft text', userIndex: 0, entryId: 'u1', kind: 'edit',
+      scope: { kind: 'classic', sessionId: 'native-1', backendInstance: 'be-1' } });
+    const editor = await makeEditor({
+      userIndex: 1,
+      pendingScope: { kind: 'classic', backendInstance: 'be-1' },
+      preflight: async () => ({ ok: false, code: 'edit_in_progress' }),
+      recover: async () => ({ state: 'recovery_pending' }),
+    });
+    assert.ok(editor.host.querySelector('.message-edit-recover'), 'the session-wide recovery handle is exposed');
+    assert.equal(editor.host.querySelector('.message-edit-input').value, 'old message', 'the other message keeps its own text');
+    editor.editor.close({ restore: true });
+    const record = readPendingMessageEdit({ kind: 'classic', sessionId: 'native-1' });
+    assert.equal(record?.text, 'original draft text', 'closing another message never overwrites the original draft');
+    clearPendingMessageEdit();
+  });
+
+  await pass('cleanup failure keeps a retry entry after the old timeline is unmounted', async () => {
+    const toasts = document.getElementById('toasts');
+    toasts.innerHTML = '';
+    let retries = 0;
+    assert.equal(offerCleanupRetry({ state: 'recovery_pending', cleanupState: 'cleaning' }, () => { retries++; }), false,
+      'an in-flight cleanup is not a failure entry');
+    assert.equal(offerCleanupRetry({ state: 'recovery_required', cleanupState: 'completed' }, () => { retries++; }), false,
+      'completed isolation needs no cleanup retry');
+    assert.equal(offerCleanupRetry({ state: 'recovery_pending', cleanupState: 'failed' }, () => { retries++; }), true);
+    const action = toasts.querySelector('.ui4-feedback-toast-action');
+    assert.equal(action?.textContent, '重试清理');
+    action.click();
+    assert.equal(retries, 1, 'the entry retries the same transaction');
+  });
+
+  await pass('a submitted transaction persists the original owner for post-refresh recovery', async () => {
+    clearPendingMessageEdit();
+    const owner = { backendInstance: 'be-1', runtimeId: 'rt-1', runtimeGeneration: 'gen-1', sessionId: 'native-1', conversationId: 'conv-1' };
+    const editor = await makeEditor({
+      pendingScope: { kind: 'runtime', conversationId: 'conv-1', backendInstance: 'be-1' },
+      pendingOwner: owner,
+      resend: async () => ({ ok: false, unresolved: true, state: 'acceptance_unknown' }),
+      recover: async () => ({ state: 'recovery_pending' }),
+    });
+    const input = editor.host.querySelector('.message-edit-input');
+    input.value = 'edited after reload';
+    input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    editor.host.querySelector('.message-edit-submit').click();
+    assert.ok(await waitFor(() => editor.host.querySelector('.message-edit-recover')));
+    const record = readPendingMessageEdit({ kind: 'runtime', conversationId: 'conv-1' });
+    assert.deepEqual(record?.owner, owner, 'retirement rotates the live generation; the record keeps the original identity');
+    editor.editor.close({ restore: true });
+    clearPendingMessageEdit();
+  });
+
+  await pass('a persistent cleanup retry survives a focus change while ordinary actions become historical', async () => {
+    const { configureFeedbackContext, refreshFeedbackContext, toast } = await import('../public/ui/toast.js');
+    const toasts = document.getElementById('toasts');
+    let scope = 'A';
+    configureFeedbackContext(() => scope);
+    try {
+      toasts.innerHTML = '';
+      let retries = 0;
+      offerCleanupRetry({ state: 'recovery_pending', cleanupState: 'failed' }, () => { retries++; });
+      scope = 'B'; refreshFeedbackContext();
+      const recovery = toasts.querySelector('.ui4-feedback-toast-action');
+      assert.equal(recovery.disabled, false, 'the only retry entry for an unmounted timeline stays usable');
+      recovery.click();
+      assert.equal(retries, 1);
+
+      toasts.innerHTML = '';
+      let ordinary = 0;
+      toast('普通通知', 'error', { action: { label: '重试', run: () => { ordinary++; } } });
+      scope = 'C'; refreshFeedbackContext();
+      const other = toasts.querySelector('.ui4-feedback-toast-action');
+      assert.equal(other.disabled, true, 'ordinary notices still become historical');
+      other.click();
+      assert.equal(ordinary, 0);
+    } finally { configureFeedbackContext(() => null); toasts.innerHTML = ''; }
+  });
+
+  await pass('resumePendingMessageEdit settles accepted/failed and preserves only a draft after backend restart', async () => {
     clearPendingMessageEdit();
     rememberPendingMessageEdit({ requestId: 'be-old-1', text: 'x', userIndex: 0, scope: { kind: 'classic', sessionId: 'native-1', backendInstance: 'be-1' } });
     const stale = await resumePendingMessageEdit({ scope: { kind: 'classic', sessionId: 'native-1', backendInstance: 'be-2' }, status: async () => ({ state: 'accepted' }) });
     assert.equal(stale.state, 'stale');
-    assert.equal(readPendingMessageEdit(), null, 'an older backend instance cannot own the transaction');
+    assert.equal(readPendingMessageEdit()?.draft, true, 'the old transaction is not replayed; its text remains a draft');
+    assert.equal(readPendingMessageEdit()?.scope.backendInstance, 'be-2');
+    assert.equal(readPendingMessageEdit()?.text, 'x');
 
     rememberPendingMessageEdit({ requestId: 'resume-1', text: 'x', userIndex: 0, scope: { kind: 'classic', sessionId: 'native-1', backendInstance: 'be-2' } });
     const pending = await resumePendingMessageEdit({ scope: { kind: 'classic', sessionId: 'native-1', backendInstance: 'be-2' }, status: async () => ({ state: 'recovery_pending' }) });

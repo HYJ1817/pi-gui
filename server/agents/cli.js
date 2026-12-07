@@ -152,7 +152,42 @@ export function resolveEntry({ pkgName, binName, env = process.env }) {
  * Windows 上 `child.kill()` 只结束直接子进程；agent 拉起的 `npm test` 会活下来。
  * `taskkill /T` 才是收整棵树的做法（与 lib/git.js 同一套）。
  */
-export function killTree(child, { signal = 'SIGTERM' } = {}) {
+const confirmedTrees = new WeakMap();
+export function killTree(child, { signal = 'SIGTERM', confirm = false } = {}) {
+  if (confirm) {
+    if (child && confirmedTrees.has(child)) return confirmedTrees.get(child);
+    // A wrapper's exit is not proof that taskkill has finished its /T work.
+    // Keep the original live child as the target and require taskkill's own result.
+    if (!child || child.exitCode !== null || child.signalCode || !child.pid) return Promise.resolve(false);
+    if (process.platform !== 'win32') {
+      // POSIX: the child is a process-group leader; ESRCH proves the group is gone.
+      const pending = new Promise(resolve => {
+        try { process.kill(-child.pid, signal); } catch { resolve(false); return; }
+        const deadline = Date.now() + 5000;
+        const check = () => {
+          try { process.kill(-child.pid, 0); } catch (error) {
+            if (error?.code === 'ESRCH') { resolve(true); return; }
+          }
+          if (Date.now() >= deadline) { resolve(false); return; }
+          setTimeout(check, 50);
+        };
+        check();
+      });
+      confirmedTrees.set(child, pending);
+      pending.then(confirmed => { if (!confirmed && confirmedTrees.get(child) === pending) confirmedTrees.delete(child); });
+      return pending;
+    }
+    const pending = new Promise(resolve => {
+      let killer;
+      try { killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true }); }
+      catch { resolve(false); return; }
+      killer.once('error', () => resolve(false));
+      killer.once('close', code => resolve(code === 0));
+    });
+    confirmedTrees.set(child, pending);
+    pending.then(confirmed => { if (!confirmed && confirmedTrees.get(child) === pending) confirmedTrees.delete(child); });
+    return pending;
+  }
   if (!child || child.exitCode !== null || child.signalCode) return;
   if (process.platform === 'win32' && child.pid) {
     try {

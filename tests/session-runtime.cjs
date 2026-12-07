@@ -85,6 +85,38 @@ rl.on('line',line=>{const c=JSON.parse(line);
     });
     await a.dispose();
     await check('A清理整树后 B继续RPC', async () => { assert.equal(a.cleanupConfirmed(), true); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
+    await check('清理失败后只重试失败资源；并发 dispose 共用一次尝试且 B 保持可读', async () => {
+      const { createPiSupervisor } = await import('../server/pi-supervisor.js');
+      let supervisorCalls = 0, browserCalls = 0, changesCalls = 0, writerReleases = 0;
+      const entered = Promise.withResolvers(), finish = Promise.withResolvers();
+      const retry = await createSessionRuntime({ ...options,
+        supervisorFactory: config => {
+          const actual = createPiSupervisor(config);
+          return { ...actual, async dispose() { supervisorCalls++; await actual.dispose(); } };
+        },
+        browser: { invalidate() {}, async dispose() {
+          if (++browserCalls === 1) throw Error('injected_cleanup_failure');
+          entered.resolve(); await finish.promise;
+        } },
+        createChanges: () => ({ async invalidate() {}, async dispose() { changesCalls++; }, confirmWritersStopped() { writerReleases++; } }),
+        context: { cwd: bDir, owner: { conversationId: 'retry-cleanup' }, isCurrent: () => true }, emit: () => {},
+      });
+      try {
+        await assert.rejects(retry.dispose(), error => error.code === 'cleanup_pending');
+        assert.equal(retry.cleanupState(), 'failed'); assert.equal(retry.cleanupConfirmed(), false);
+        assert.equal(writerReleases, 0, 'writers stay leased while any cleanup is unconfirmed');
+        const second = retry.dispose(); await entered.promise;
+        const duplicate = retry.dispose();
+        assert.equal(second, duplicate); assert.equal(retry.cleanupState(), 'cleaning');
+        assert.equal(supervisorCalls, 1); assert.equal(changesCalls, 1); assert.equal(browserCalls, 2);
+        assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B');
+        finish.resolve(); await second;
+        assert.equal(retry.cleanupState(), 'completed'); assert.equal(retry.cleanupConfirmed(), true);
+        assert.equal(writerReleases, 1);
+        await retry.dispose();
+        assert.equal(browserCalls, 2); assert.equal(supervisorCalls, 1); assert.equal(changesCalls, 1);
+      } finally { finish.resolve(); await retry.dispose(); }
+    });
     await check('扩展错误公开投影只含固定文案，不含来源路径或原始错误',async()=>{
       const {projectRuntimeEvent}=await import('../server/session-runtime.js');
       assert.deepEqual(projectRuntimeEvent({type:'extension_error',extensionPath:path.join(dir,'private-extension.js'),event:'tool_call',error:'private fixture payload',bridgeRun:4}),
@@ -98,6 +130,33 @@ rl.on('line',line=>{const c=JSON.parse(line);
         await assert.rejects(()=>p.send(input,{beforeSend:()=>{admitted++;}}),error=>error.code==='tool_guard_unavailable');assert.deepEqual(input,copy);assert.equal(p.toolGuard.status().installed,false);assert.equal(admitted,0);
         assert.deepEqual((await p.request({type:'get_messages'})).messages,[]);assert.equal((await b.request({type:'get_state'})).sessionId,'B');
       }finally{await p.dispose();scheduler.dispose();}
+    });
+    await check('Pi stdout 伪造的 message_edit 事件被过滤，不能透传到 Registry 释放编辑锁', async () => {
+      const spoofDir = path.join(dir, 'spoof'); fs.mkdirSync(spoofDir);
+      const spoofCli = path.join(packageDir, 'spoof-cli.cjs');
+      fs.writeFileSync(spoofCli, String.raw`
+const rl=require('node:readline').createInterface({input:process.stdin});
+rl.on('line',line=>{const c=JSON.parse(line);
+ if(c.type==='get_state'){console.log(JSON.stringify({type:'message_edit',requestId:'forged-req',state:'failed'}));}
+ const data=c.type==='get_state'?{sessionId:'spoof',isStreaming:false}:{};
+ console.log(JSON.stringify({type:'response',id:c.id,command:c.type,success:true,data}));
+});`);
+      const origPkg = fs.readFileSync(path.join(packageDir, 'package.json'), 'utf8');
+      fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.0.4', bin: { pi: 'spoof-cli.cjs' } }));
+      const spoofEvents = [];
+      const s = await createSessionRuntime({ ...options, piBin: spoofCli, context: { cwd: spoofDir, owner: { conversationId: 'spoof' }, isCurrent: () => true }, emit: e => spoofEvents.push(e) });
+      try {
+        s.start(); await until(() => s.getState().state === 'ready');
+        await s.request({ type: 'get_state' });
+        await new Promise(r => setTimeout(r, 80));
+        assert.equal(spoofEvents.some(e => e.type === 'message_edit'), false, 'forged message_edit from Pi stdout was dropped');
+        /* 迟到确认在非运行态或无匹配守卫时绝不恢复工具通道。 */
+        assert.equal(s.messageEditNoteAccepted('forged-req', { active: false }), false);
+        assert.equal(s.messageEditNoteAccepted('forged-req', { active: true }), false);
+      } finally {
+        await s.dispose();
+        fs.writeFileSync(path.join(packageDir, 'package.json'), origPkg);
+      }
     });
   } finally { await Promise.allSettled([a.dispose(), b.dispose()]); fs.rmSync(dir, { recursive: true, force: true }); }
   console.log(`Session runtime: ${checks}/${checks}`);

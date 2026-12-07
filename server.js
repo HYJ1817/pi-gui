@@ -90,6 +90,7 @@ import { createPlanBridge } from './server/plan-bridge.js';
 import { createMessageEditLaunch } from './server/message-edit-launch.js';
 import { createMessageEditService } from './server/message-edit.js';
 import { createMessageEditRoutes } from './server/message-edit-routes.js';
+import { createClassicEditRecovery } from './server/message-edit-recovery.js';
 import { createOrdinarySessions, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
 import { createSessionRevertAuthority, createSessionRevertMutationAuthority } from './server/session-revert-authority.js';
 import { createSessionRevertAdmission } from './server/session-revert-admission.js';
@@ -698,7 +699,7 @@ function observeForStructuredLog(event) {
  * `get_state` / `get_entries` 这类 request 应答不会广播给 Renderer。 */
 const messageEditService = createMessageEditService({
   publish: event => publishClassicExecution({ ...event, bridgeRun: rpc.getState().bridgeRun }),
-  logEvent: (event, details) => logging.log('message-edit', event, details),
+  logEvent: (event, details) => logging.log('runtime', event, details),
 });
 
 const rpc = createRpcBridge({
@@ -1734,6 +1735,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
       createSubagentParent: options => nativeSubagentsRef.createParent({...options,
         readPersisted:()=>{const target=runtimeRegistryRef.historyTarget(context.owner.conversationId);return readSubagentNativeHistory(target?.sessionLocator,target);}}),
       captureProviderLaunch, htmlArtifactStore, htmlPublication, previewHtml, prepareHtml,
+      logEvent: (source, event, details) => logging.log(source, event, details),
       candidateAudit: context.workspace.branch?.startsWith('pi-gui/t4b/') ? event => candidateRunsRef?.audit(context.getOwner(),event) : null,
       createChanges: ({ launch, context, requestState }) => createSessionChangeBridge({ store: getEvidenceStore, launch,
         admission: mutationAdmission, inspectFileMetadata, inspectObjectEvidence:observeFileObject,
@@ -1776,7 +1778,7 @@ const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
 const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
   getClassicCwd: () => runtime.getCurrentCwd(), readClassicBranch: classicExecutionBranch,
-}) });
+}), logEvent: (event, details) => logging.log('runtime', event, details) });
 const htmlArtifactRoots = () => {
   const snapshot = runtimeRegistry.snapshot();
   if (!snapshot.ok) throw Error('registry_unavailable');
@@ -2032,11 +2034,23 @@ const candidateRuns=candidateRunsRef=createCandidateRuns({dataDir:DATA_DIR,workt
   projectFor:cwd=>worktrees.projectFor(cwd)||projects.read().items.find(p=>samePath(p.path,cwd))?.path,
   admission:externalMutationAdmission,contextGeneration:()=>runtime.getWorkspaceGeneration(),busy:(ownAdmission=false)=>Boolean(piBusyReason()||rpc.stopState()?.pending||rpc.maintenanceState()||toolScheduler.busy()||!ownAdmission&&mutationAdmission.busy()),
   protectedRoots:resolveStoreProtectedRoots});
+const isolateClassicEdit = createClassicEditRecovery({
+  resolveSession: sessionId => sessions.resolveByUuid(sessionId),
+  ownsSession: sessionId => runtimeRegistry.ownsNativeSession(sessionId),
+  captureScope: () => ({ cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration(), bridgeRun: rpc.getState().bridgeRun }),
+  scopeCurrent: scope => scope.cwd === runtime.getCurrentCwd() && scope.generation === runtime.getWorkspaceGeneration()
+    && scope.bridgeRun === rpc.getState().bridgeRun,
+  pause: () => rpc.pauseForMaintenance('message-edit-recovery', { confirmTree: true }),
+  resume: options => rpc.resumeFromMaintenance(options),
+  resources: [() => managedProcesses.invalidate(), () => sessionChanges.invalidate(), () => primaryToolGuard.invalidate()],
+  releaseLeases: [() => sessionChanges.confirmWritersStopped(), () => primaryToolGuard.confirmCleanup()],
+});
 const messageEditRoutes = createMessageEditRoutes({
   service: messageEditService,
   getOwner: primaryOwner,
-  request: async cmd => {
-    const result = await rpc.request(cmd);
+  request: async (cmd, { nav = false } = {}) => {
+    const timeoutMs = !nav && cmd?.type === 'prompt' ? 30000 : undefined;
+    const result = await rpc.request(cmd, timeoutMs ? { timeoutMs } : undefined);
     /* null 只代表“没等到应答”，不能证明命令没执行；__error 是 Pi 明确拒绝。 */
     if (result === null) return { ok: false, code: 'pi_timeout', unknown: true };
     if (Object.hasOwn(result, '__error')) return { ok: false, code: result.__code || 'pi_request_failed', unknown: false };
@@ -2069,6 +2083,7 @@ const messageEditRoutes = createMessageEditRoutes({
     classicExecutionTools = createExecutionToolProjection();
     classicExecutionCapture.reset();
   },
+  isolateForRecovery: isolateClassicEdit,
 });
 const route = createRouter({
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,

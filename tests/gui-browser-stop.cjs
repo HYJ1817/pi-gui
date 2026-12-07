@@ -64,6 +64,7 @@ async function main() {
   const { createCollabRoutes } = await import('../server/collab-routes.js');
   const { createMessageEditRoutes } = await import('../server/message-edit-routes.js');
   const { createMessageEditService } = await import('../server/message-edit.js');
+  const { createClassicEditRecovery } = await import('../server/message-edit-recovery.js');
   const { createSessionToolScheduler } = await import('../server/session-tool-scheduler.js');
   const { createSubagentMutationAdmission } = await import('../server/subagents/mutation-admission.js');
   const { createSubagentStore } = await import('../server/subagents/store.js');
@@ -144,6 +145,7 @@ async function main() {
      * 不进入编辑或 collab 生成，但用真实服务与真实路由工厂保持生产形状，
      * 不用隐式全局或空对象掩盖装配引用漂移。 */
     createMessageEditRoutes,
+    createClassicEditRecovery,
     messageEditService: createMessageEditService(),
     messageEditLaunch: { command: () => null, token: () => null },
     primaryNativeSession: null,

@@ -78,7 +78,8 @@ function projectRuntimeTreeDisplay(rawTree, projectedTree) {
 }
 // This narrow surface projects tool activity. Raw args/result/worker diagnostics
 // stay in Pi; message text is intentional conversation content, not diagnostics.
-const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop']);
+// `message_edit` is also backend-authored only (never admitted from Pi stdout).
+const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop', 'message_edit']);
 
 function existingPreferences(file, expected) {
   if (!file) return { model: false, thinking: false };
@@ -255,7 +256,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   piBin = 'pi', env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
-  captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null } = {}) {
+  captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
   const childBrowser = restricted && typeof browser?.extensionPath === 'string' && path.isAbsolute(browser.extensionPath) ? browser : null;
@@ -276,8 +277,22 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const supervisor = supervisorFactory({ node });
   const activity = createPiActivity(), generation = createModelGeneration(), approvals = new Map();
   const executionTools = createExecutionToolProjection();
-  let rpc, disposed = false, cleanup = false, disposal = null;
+  let rpc, disposed = false, cleanup = false, disposal = null, cleanupFailed = false;
+  const cleanedResources = new Map();
+  function cleanResource(key, action) {
+    if (!cleanedResources.has(key)) {
+      const pending = Promise.resolve().then(action).catch(error => {
+        cleanedResources.delete(key);
+        throw error;
+      });
+      cleanedResources.set(key, pending);
+    }
+    return cleanedResources.get(key);
+  }
   let taskSelectionReady = !restricted, taskSelectionWitness = null, taskSelectionRevision = 0;
+  /* 迟到确认编辑 prompt 时恢复 toolGuard 的命令守卫：绑定发送时的 stopSeq/bridge，
+   * 一旦中途触发过 Stop 或本轮已 settled / bridge 非 ready，立即作废，绝不解开 Stop 暂停。 */
+  let lateEditAcceptGuard = null;
   const ownerSnapshot = () => ({ ...(context.getOwner?.() || context.owner || {}) });
   const sameOwner = (a, b) => Object.keys(a).length === Object.keys(b).length
     && Object.entries(a).every(([key, value]) => b[key] === value);
@@ -347,7 +362,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   }) : null;
   const planBridge = restricted ? null : createPlanBridge();
   const editLaunch = restricted ? null : createMessageEditLaunch();
-  const messageEdit = restricted ? null : createMessageEditService({ publish: event => emit(event) });
+  const messageEdit = restricted ? null : createMessageEditService({
+    publish: event => emit(event),
+    ...(typeof logEvent === 'function' ? { logEvent: (event, details) => logEvent('runtime', event, details) } : {}),
+  });
   const managed = restricted ? null : createProcessBridge({ runtime, launch, getRpcState: () => rpc?.getState() || {}, guiPort, processAdmission, mutationAdmission });
   const changes = !restricted ? createChanges?.({ runtime, launch, context, requestState: () => rpc.request({ type: 'get_state' }) }) || null : null;
   // Another session may be writing this same project. Its launch must not
@@ -423,10 +441,13 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       managed?.observe?.(event); changes?.observe(event); activity.observe(event);
       toolGuard?.observe(event);
       /* 编辑事务的接受证据：request 应答不广播，事件是超时后确认归属的补充。 */
-      try { messageEdit.observe(event, rpc.getState()?.sessionId || null); } catch { /* observation only */ }
+      try { messageEdit?.observe(event, context.getOwner?.()?.sessionId || null); } catch { /* observation only */ }
       if (event.type === 'extension_ui_request' && typeof event.id === 'string') {
         if (approvals.size >= 32) approvals.delete(approvals.keys().next().value);
         approvals.set(event.id, event.method);
+      }
+      if (event.type === 'agent_settled' || event.type === 'stop_state' || event.type === 'bridge_status' && event.state !== 'ready') {
+        lateEditAcceptGuard = null;
       }
       if (event.type === 'agent_settled' || event.type === 'bridge_status' && event.state !== 'ready') approvals.clear();
       // Ownership fields are generated on this side of the child protocol.
@@ -656,6 +677,36 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     messageEdit,
     messageEditCommand: () => restricted ? null : editLaunch.command(),
     messageEditToken: () => restricted ? null : editLaunch.token(),
+    async messageEditPrepareSend() {
+      if (restricted) return { ok: false, code: 'execution_profile_unavailable' };
+      if (disposed || !context.isCurrent()) return { ok: false, code: 'stale_runtime' };
+      try {
+        if (context.workspace?.workspaceId?.startsWith('project-') && toolGuard) await assertToolGuardReady();
+        if (context.workspace?.workspaceId?.startsWith('project-') && !toolGuard) return { ok: false, code: 'tool_guard_unavailable' };
+        await changes?.assertReady?.();
+        if (disposed || !context.isCurrent()) throw fail('stale_runtime');
+        mutationAdmission?.assertAllowed(context.cwd);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, code: error?.code || 'edit_unavailable' };
+      }
+    },
+    messageEditNoteAccepted(requestId, { active = false } = {}) {
+      /* 仅当该次编辑 prompt 仍在运行（active===true）、当前没有 Stop 屏障、
+       * 且发送时捕获的命令守卫仍有效（中间未发生过 Stop / bridge 换代）时，
+       * 才恢复 toolGuard；已 settled 或经历过 Stop 时绝不解除暂停。 */
+      const entry = lateEditAcceptGuard;
+      if (!entry || entry.requestId !== requestId || !active || disposed || !context.isCurrent()) return false;
+      if (rpc.getState().stop?.pending) { lateEditAcceptGuard = null; return false; }
+      try {
+        entry.guard?.();
+      } catch {
+        lateEditAcceptGuard = null;
+        return false;
+      }
+      lateEditAcceptGuard = null;
+      try { return toolGuard?.resume() === true; } catch { return false; }
+    },
     async messageEditRequest(cmd, executionEdit = null) {
       if (restricted) return { ok: false, code: 'execution_profile_unavailable' };
       if (disposed || !context.isCurrent()) return { ok: false, code: 'stale_runtime', unknown: true };
@@ -685,16 +736,28 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         executionTools.observe(boundary);
         emit(boundary);
       }
-      const result = await rpc.request(wire);
+      if (!nav && wire?.type === 'prompt' && executionEdit?.requestId) {
+        lateEditAcceptGuard = { requestId: executionEdit.requestId, guard: admissionGuard };
+      }
+      /* 重发 prompt 在真实 Pi 1.8 里会执行 auth 校验与 before_agent_start 钩子，
+       * 给足 30s 超时（与 collab 生成一致），避免正常冷认证误超时进入 acceptance_unknown。 */
+      const timeoutMs = !nav && wire?.type === 'prompt' ? 30000 : undefined;
+      const result = await rpc.request(wire, timeoutMs ? { timeoutMs } : undefined);
       if (disposed || !context.isCurrent()) return { ok: false, code: 'stale_runtime', unknown: true };
       if (result === null) return { ok: false, code: 'pi_timeout', unknown: true };
-      if (Object.hasOwn(result, '__error')) return { ok: false, code: result.__code || 'pi_request_failed', unknown: false };
+      if (Object.hasOwn(result, '__error')) {
+        if (lateEditAcceptGuard?.requestId === executionEdit?.requestId) lateEditAcceptGuard = null;
+        return { ok: false, code: result.__code || 'pi_request_failed', unknown: false };
+      }
       if (!nav && wire?.type === 'prompt' && result.disposition === 'started') {
+        if (lateEditAcceptGuard?.requestId === executionEdit?.requestId) lateEditAcceptGuard = null;
         const submission = executionSubmission({ ...wire, id: executionEdit?.requestId }, executionEdit?.targetEntryId);
         if (submission) emit({ ...submission, bridgeRun: rpc.getState().bridgeRun });
         generation.noteCommandAccepted(wire);
         activity.noteCommandAccepted(wire);
-        toolGuard?.resume();
+        if (!rpc.getState().stop?.pending) {
+          try { admissionGuard?.(); toolGuard?.resume(); } catch { /* Stop occurred during prompt reply */ }
+        }
       }
       return { ok: true, data: result };
     },
@@ -723,19 +786,40 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       return { state: after };
     },
     cleanupConfirmed: () => cleanup,
+    cleanupState: () => cleanup ? 'completed' : disposal ? 'cleaning' : cleanupFailed ? 'failed' : 'idle',
     updateBusy: () => rpc.updateBusy(),
     dispose() {
       if (disposal) return disposal;
-      disposed = true; taskSelectionRevision++; taskSelectionReady = false; taskSelectionWitness = null;
-      runtime.setShuttingDown(true); const rpcCleanup = rpc.stop();
-      try { messageEdit.dispose(); } catch { /* observation only */ }
+      if (!disposed) {
+        disposed = true; taskSelectionRevision++; taskSelectionReady = false; taskSelectionWitness = null;
+        runtime.setShuttingDown(true);
+        // The original transaction remains the only recovery authority after owner revocation.
+        messageEdit?.dispose?.({ preserveTransactions: true });
+      }
+      cleanupFailed = false;
       disposal = (async () => {
-        await Promise.all([supervisor.dispose(), rpcCleanup, managed?.dispose?.(), restricted ? null : browser?.dispose?.(), changes?.dispose(), toolGuard?.dispose(), htmlBridge?.dispose()]);
-        changes?.confirmWritersStopped();
-        toolGuard?.confirmCleanup();
-        if (promptFile) { try { fs.rmSync(promptFile,{force:true});fs.rmdirSync(promptDir); } catch { /* only owned temporary prompt files */ } }
+        // Wait for every sibling before permitting a retry; never overlap two cleanup attempts.
+        const results = await Promise.allSettled([
+          cleanResource('rpc', () => rpc.stop()),
+          cleanResource('supervisor', () => supervisor.dispose()),
+          cleanResource('managed', () => managed?.dispose?.()),
+          cleanResource('browser', () => restricted ? null : browser?.dispose?.()),
+          cleanResource('changes', () => changes?.dispose()),
+          cleanResource('toolGuard', () => toolGuard?.dispose()),
+          cleanResource('html', () => htmlBridge?.dispose()),
+        ]);
+        if (results.some(result => result.status === 'rejected')) throw fail('cleanup_pending');
+        await cleanResource('writers', () => changes?.confirmWritersStopped());
+        await cleanResource('toolLeases', () => toolGuard?.confirmCleanup());
+        await cleanResource('prompt', () => {
+          if (promptFile) { fs.rmSync(promptFile, { force: true }); fs.rmdirSync(promptDir); }
+        });
         cleanup = true;
-      })(); return disposal;
+      })().catch(() => {
+        cleanupFailed = true; disposal = null;
+        throw fail('cleanup_pending');
+      });
+      return disposal;
     },
   };
 }

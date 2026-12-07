@@ -131,6 +131,22 @@ Electron 的 `openWebUrl` 是独立 http/https IPC；Release 外链白名单不�
 面向维护者。这份文档回答「系统是怎么组成的、状态放在哪、为什么这么切」。
 用户视角的功能说明在 [README](../README.md)，安全边界在 [security.md](security.md)。
 
+## 原会话编辑与 HTML 资源读取
+
+消息编辑继续由 `server/message-edit.js` 独占事务事实源：稳定 native 目标、幂等 requestId、
+导航/接受证据与恢复锁集中持有；Registry 只核验 owner/workspace 并投影互斥状态。
+Pi 1.8 `_recordSelection()` 新增的非消息元数据链可连接到目标父节点，但不能跨越旧条目或
+其它消息认领接受。无法确认时不重发 prompt；有界恢复失败必须经宿主确认隔离后才收口，
+Runtime 复用整树清理与 lease 屏障，Classic 复用维护暂停与精确 session 文件恢复，
+不修改原生历史文件。前端仅持有恢复句柄/失败草稿，不成为历史事实源。
+
+HTML 查看器的资源归属来自 `html-artifact-http` 的 authority 与原生分支引用，不来自
+页面传入的 artifact id。历史展示在两阶段 owner/nativeSessionId 绑定期间暂缓读取，
+身份或 branchEpoch 改变即卸载旧 viewer、取消请求并按新作用域重建；同分支严格前向追加
+可继续授权既有引用。存储忙/未落盘与永久缺失分别处理，诊断只记阶段/错误码，完整性、
+CSP、iframe sandbox 与 Electron frame 注册边界保持不变。行为细节见
+[历史消息编辑与重新生成](conversation-ui.md#历史消息编辑与重新生成)。
+
 ## 一、三个进程，两条边界
 
 ```

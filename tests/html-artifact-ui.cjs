@@ -537,3 +537,171 @@ test('Runtime production renderer wires multiple live artifacts, isolates sessio
   assert.equal(s.reads.length, 4, 'reopening reads explicitly; no HTML state cache');
   view.leave(); assert.equal(host.querySelectorAll('.html-artifact iframe').length, 0); assert.equal(s.released.length, 4);
 });
+
+test('transient storage busy and network errors retry within bounds; missing file surfaces permanent error', async t => {
+  let busyReads = 0;
+  const s1 = surface(t, undefined, { read: async () => ++busyReads <= 2
+    ? ({ ok: false, code: 'html_artifact_storage_busy' })
+    : ({ ok: true, artifact: reference(), html }) });
+  const v1 = mounted(s1);
+  await new Promise(resolve => setTimeout(resolve, 480));
+  assert.equal(busyReads, 3);
+  assert.ok(v1.node.querySelector('iframe')?.srcdoc);
+  message(s1, v1.node.querySelector('iframe'), 'ready');
+  assert.equal(v1.node.dataset.state, 'ready');
+
+  for (const [code, text] of [['html_artifact_not_found', /缺失/], ['html_artifact_storage_corrupt', /损坏/], ['html_artifact_storage_unsafe', /无法安全读取/]]) {
+    const s2 = surface(t, undefined, { read: async () => ({ ok: false, code }) });
+    const v2 = mounted(s2); await tick(); await tick();
+    assert.equal(v2.node.dataset.state, 'error');
+    assert.match(v2.node.querySelector('.html-artifact-loading').textContent, text);
+    assert.equal(v2.node.querySelector('.html-artifact-retry').hidden, true);
+    assert.equal(s2.reads.length, 1, 'permanent failures do not auto-retry');
+  }
+});
+
+test('historical auto-resume defers ownerless read during starting and loads with bound owner once ready', async t => {
+  const a = reference();
+  const s = surface(t, 'runtime-conversation.js', { artifacts: [a] });
+  const convId = 'hist-auto-1';
+  const baseWs = { projectId: 'p1', repoId: 'r1', workspaceId: 'project-1', workspaceEpoch: 'e1', cwd: '/repo', root: '/repo', branch: '' };
+  const dormantItem = {
+    conversationId: convId, nativeSessionId: a.sessionId, hasHistory: true, workspace: baseWs,
+    owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1,
+  };
+  const startingOwner = { backendInstance: 'fixture', ...baseWs, conversationId: convId, runtimeId: 'rt-1', runtimeGeneration: 'gen-1', sessionId: null };
+  const boundOwner = { ...startingOwner, sessionId: a.sessionId };
+  const prevFetch = s.w.fetch;
+  let resumeResolve;
+  s.w.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.startsWith('/api/runtime-sessions?')) {
+      return {
+        status: 200,
+        json: async () => ({
+          ok: true, sessionId: a.sessionId,
+          locator: { projectId: 'p1', workspaceId: 'project-1', workspaceEpoch: 'e1', conversationId: convId, nativeSessionId: a.sessionId },
+          messages: [{ role: 'user', text: 'make chart' }],
+          execution: {
+            timeline: [
+              { id: 'h1', kind: 'user', text: 'make chart', userIndex: 0 },
+              { id: 'h2', kind: 'html_artifact', artifact: a },
+            ],
+            truncated: false,
+          },
+        }),
+      };
+    }
+    if (href === '/api/runtime-sessions' && init?.method === 'POST') {
+      const body = JSON.parse(init.body);
+      if (body.action === 'resume') {
+        return {
+          status: 200,
+          json: () => new Promise(resolve => { resumeResolve = resolve; }),
+        };
+      }
+      return { status: 200, json: async () => ({ ok: true }) };
+    }
+    if (href === '/api/runtime-sessions') {
+      return { status: 200, json: async () => ({ ok: true, backendInstance: 'fixture', items: [dormantItem] }) };
+    }
+    return prevFetch(url, init);
+  };
+  s.w.runtimeStore.seed({ backendInstance: 'fixture', items: [dormantItem] });
+  const host = s.d.createElement('div'); s.d.body.append(host);
+  const view = s.w.createRuntimeConversation({ host }); s.cleanups.push(() => view.dispose());
+  view.show(convId);
+  await tick(); await tick();
+  /* 恢复进行中（autoResuming=true）期间，不得发出注定 409 stale_runtime 的无 owner 请求。 */
+  assert.equal(s.reads.length, 0, 'deferred while auto-resume is in flight');
+  assert.equal(host.querySelectorAll('.html-artifact').length, 1);
+
+  /* 后端创建 starting(sessionId:null) 实例后仍保持等待，不发无 owner 或 sessionId:null 请求。 */
+  s.w.observeRuntimeFrame({ type: 'runtime_state', owner: startingOwner, item: { ...dormantItem, owner: startingOwner, lifecycle: 'starting', revision: 2 } });
+  resumeResolve?.({ ok: true, conversationId: convId, owner: startingOwner });
+  await tick(); await tick();
+  assert.equal(s.reads.length, 0, 'still deferred during two-phase sessionId:null startup');
+
+  /* 两阶段绑定完成（ready + sessionId）后，自动用完整匹配的 owner 读取并渲染。 */
+  s.w.observeRuntimeFrame({ type: 'runtime_state', owner: boundOwner, item: { ...dormantItem, owner: boundOwner, lifecycle: 'ready', revision: 3 } });
+  await tick(); await tick();
+  assert.equal(s.reads.length, 1, 'fires exactly one read once owner is ready and bound');
+  assert.deepEqual(s.reads[0].scope, { conversationId: convId, owner: boundOwner });
+  const frame = host.querySelector('.html-artifact iframe');
+  assert.ok(frame?.srcdoc, 'artifact iframe loads after auto-resume completes');
+
+  /* 自动恢复失败退回 dormant 时，自动切回无 owner 的休眠读取并加载成功。 */
+  const failId = 'hist-auto-fail';
+  const failItem = {
+    conversationId: failId, nativeSessionId: a.sessionId, hasHistory: true, workspace: baseWs,
+    owner: null, lifecycle: 'dormant', activity: 'idle', revision: 1,
+  };
+  const s2 = surface(t, 'runtime-conversation.js', { artifacts: [a] });
+  const prevFetch2 = s2.w.fetch;
+  s2.w.fetch = async (url, init) => {
+    const href = String(url);
+    if (href.startsWith('/api/runtime-sessions?')) {
+      return {
+        status: 200,
+        json: async () => ({
+          ok: true, sessionId: a.sessionId,
+          locator: { projectId: 'p1', workspaceId: 'project-1', workspaceEpoch: 'e1', conversationId: failId, nativeSessionId: a.sessionId },
+          messages: [{ role: 'user', text: 'make chart' }],
+          execution: { timeline: [{ id: 'h1', kind: 'user', text: 'make chart', userIndex: 0 }, { id: 'h2', kind: 'html_artifact', artifact: a }], truncated: false },
+        }),
+      };
+    }
+    if (href === '/api/runtime-sessions' && init?.method === 'POST') {
+      return { status: 409, json: async () => ({ ok: false, code: 'runtime_start_failed' }) };
+    }
+    if (href === '/api/runtime-sessions') return { status: 200, json: async () => ({ ok: true, backendInstance: 'fixture', items: [failItem] }) };
+    return prevFetch2(url, init);
+  };
+  s2.w.runtimeStore.seed({ backendInstance: 'fixture', items: [failItem] });
+  const host2 = s2.d.createElement('div'); s2.d.body.append(host2);
+  const view2 = s2.w.createRuntimeConversation({ host: host2 }); s2.cleanups.push(() => view2.dispose());
+  view2.show(failId);
+  await tick(); await tick(); await tick();
+  assert.equal(s2.reads.length, 1, 'falls back to dormant read once auto-resume fails');
+  assert.deepEqual(s2.reads[0].scope, { conversationId: failId });
+  assert.ok(host2.querySelector('.html-artifact iframe')?.srcdoc);
+});
+
+test('runtime ready -> error preserves loaded visualization and session mismatch reports stale_runtime', async t => {
+  const a = reference();
+  const s = surface(t, 'runtime-conversation.js', { artifacts: [a] });
+  const convId = 'err-keep-1';
+  const baseWs = { projectId: 'p1', repoId: 'r1', workspaceId: 'project-1', workspaceEpoch: 'e1', cwd: '/repo', root: '/repo', branch: '' };
+  const liveOwner = { backendInstance: 'fixture', ...baseWs, conversationId: convId, runtimeId: 'rt-e1', runtimeGeneration: 'gen-e1', sessionId: a.sessionId };
+  const liveItem = { conversationId: convId, nativeSessionId: a.sessionId, hasHistory: false, workspace: baseWs, owner: liveOwner, lifecycle: 'ready', activity: 'idle', revision: 1 };
+  s.w.runtimeStore.seed({ backendInstance: 'fixture', items: [liveItem] });
+  const host = s.d.createElement('div'); s.d.body.append(host);
+  const view = s.w.createRuntimeConversation({ host }); s.cleanups.push(() => view.dispose());
+  view.show(convId);
+  let seq = 0;
+  const emit = event => s.w.observeRuntimeFrame({ type: 'runtime_event', owner: liveOwner, eventSequence: ++seq, event });
+  emit({ type: 'agent_start' });
+  emit({ type: 'tool_execution_start', toolCallId: a.toolCallId, toolName: 'html_render' });
+  emit({ type: 'tool_execution_end', toolCallId: a.toolCallId, result: result(a) });
+  emit({ type: 'agent_settled' });
+  await tick(); await tick();
+  const frame = host.querySelector('.html-artifact iframe');
+  assert.ok(frame?.srcdoc, 'artifact loads while ready');
+  message(s, frame, 'ready');
+  assert.equal(host.querySelector('.html-artifact').dataset.state, 'ready');
+
+  /* Runtime 崩溃进入 error（owner 不变、无自动重启）时，已加载的可视化保持可见，不退化成无限 loading。 */
+  s.w.observeRuntimeFrame({ type: 'runtime_state', owner: liveOwner, item: { ...liveItem, lifecycle: 'error', error: 'runtime_unavailable', revision: 2 } });
+  await tick(); await tick();
+  assert.equal(host.querySelector('.html-artifact').dataset.state, 'ready');
+  assert.equal(host.querySelector('.html-artifact iframe'), frame);
+
+  /* 历史快照 sessionId 与当前 live owner 不一致时，显示会话状态变化而非安全环境不可用。 */
+  const s3 = surface(t, undefined, { read: async () => ({ ok: true, artifact: a, html }) });
+  const mismatch = s3.w.createHtmlArtifactViewer(a, { scope: null, deferred: false, unavailableCode: 'stale_runtime', document: s3.d, fetcher: s3.read });
+  s3.d.body.append(mismatch.node); mismatch.mount(); await tick(); await tick();
+  assert.equal(mismatch.node.dataset.state, 'error');
+  assert.match(mismatch.node.querySelector('.html-artifact-loading').textContent, /会话状态已变化/);
+  assert.equal(s3.reads.length, 0);
+  mismatch.dispose();
+});

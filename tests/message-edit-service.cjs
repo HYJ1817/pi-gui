@@ -62,6 +62,9 @@ function createHarness(options = {}) {
     guard: null,
     lastPromptEntry: null,
     onPrompt: null,
+    isolationConfirmed: false,
+    isolationCalls: 0,
+    onIsolation: null,
     initialLeaf: leafId,
     nav() { return calls.filter(call => call.__messageEditNav === true); },
     sends() { return calls.filter(call => call.type === 'prompt' && call.__messageEditNav !== true); },
@@ -89,6 +92,12 @@ function createHarness(options = {}) {
     commandName: () => 'edit-cmd',
     editToken: () => 'token-1',
     getBridgeRun: () => 1,
+    async isolateForRecovery(transaction) {
+      assert.equal(transaction.sessionId, state.sessionId);
+      harness.isolationCalls++;
+      await harness.onIsolation?.();
+      return harness.isolationConfirmed;
+    },
     busyReason: () => options.busyReason?.() || null,
     validate() {
       if (harness.stale) throw Object.assign(Error('stale_runtime'), { code: 'stale_runtime' });
@@ -158,7 +167,9 @@ function createHarness(options = {}) {
   return harness;
 }
 
-(async () => {
+module.exports = { createHarness, identity, user, assistant };
+
+if (require.main === module) (async () => {
   const { createMessageEditService } = await import('../server/message-edit.js');
   let checks = 0;
   const pass = async (name, fn) => {
@@ -504,9 +515,14 @@ function createHarness(options = {}) {
     h.navNoop = true;
     const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'nav-lost-noop' });
     assert.equal(result.ok, false);
-    assert.equal(result.code, 'pi_timeout');
+    assert.equal(result.code, 'navigate_unverified');
+    assert.equal(result.unresolved, true);
+    assert.equal(s.busyForSession('native-1'), true, 'lost navigation reply cannot prove no execution');
     assert.equal(h.sends().length, 0);
     assert.equal(h.leafId, 'a2');
+    h.isolationConfirmed = true;
+    assert.equal((await s.recover(h.io, 'nav-lost-noop')).state, 'recovery_required');
+    assert.equal(s.busyForSession('native-1'), false);
     s.dispose();
   });
 
@@ -554,7 +570,7 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('guard + unexecuted nav + failed readback resolves without a restore command', async () => {
+  await pass('guard + unexecuted unknown navigation requires isolation before unlocking', async () => {
     const h = createHarness({ entries: [user('u1', null, 'first'), assistant('a1', 'u1', 'reply'), user('u2', 'a1', 'second')], leafId: 'u2' });
     const s = service();
     h.dropNavResponse = true;
@@ -567,9 +583,11 @@ function createHarness(options = {}) {
     assert.equal(result.unresolved, true);
     assert.equal(result.state, 'recovery_pending');
     h.entriesFailAfterNav = false;
+    h.isolationConfirmed = true;
     const recovered = await s.recover(h.io, 'guard-readback-noop');
-    assert.equal(recovered.state, 'failed');
-    assert.equal(recovered.result.restored, true);
+    assert.equal(recovered.state, 'recovery_required');
+    assert.equal(recovered.result.isolated, true);
+    assert.equal(s.busyForSession('native-1'), false);
     assert.equal(h.leafId, h.guard.id);
     assert.equal(h.nav().length, 1, 'reconcile recognized the guard instead of issuing a restore');
     s.dispose();
@@ -578,6 +596,7 @@ function createHarness(options = {}) {
   await pass('a needed guard missing after successful readback converges to recovery_required', async () => {
     const h = createHarness({ entries: [user('u1', null, 'first'), assistant('a1', 'u1', 'reply'), user('u2', 'a1', 'second')], leafId: 'u2' });
     h.guardNoop = true;
+    h.isolationConfirmed = true;
     const s = service();
     const result = await s.resend(h.io, {
       ...identity({ userIndex: 0, expectedEntryId: 'u1', expectedParentId: null, expectedLeafId: 'u2' }),
@@ -609,14 +628,18 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('validation failure after navigation restores the old path', async () => {
+  await pass('validation failure after navigation protects the old writer until isolation', async () => {
     const h = createHarness(), s = service();
     h.validateAfterNav = true;
     const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'validate-after-nav' });
     assert.equal(result.ok, false);
-    assert.equal(result.restored, true);
+    assert.equal(result.unresolved, true);
+    assert.equal(s.busyForSession('native-1'), true);
     assert.equal(h.sends().length, 0);
-    assert.equal(h.leafId, 'a2');
+    assert.equal(h.leafId, 'a1', 'stale owner must not navigate any runtime');
+    h.isolationConfirmed = true;
+    assert.equal((await s.recover(h.io, 'validate-after-nav')).state, 'recovery_required');
+    assert.equal(h.nav().length, 1, 'recovery never uses the revoked writer');
     s.dispose();
   });
 
@@ -655,17 +678,21 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('prompt accepted with lost response is confirmed by event evidence', async () => {
+  await pass('message_start alone holds protection until active history confirms acceptance', async () => {
     const h = createHarness(), s = service();
     h.dropPromptResponse = true;
     h.entriesFailAfterPrompt = true;
     h.onPrompt = entry => {
-      s.observe({ type: 'message_start', message: { role: 'user', id: entry.id, content: entry.message.content } }, 'native-1');
+      s.observe({ type: 'message_start', bridgeRun: 1, message: { role: 'user', id: entry.id, content: entry.message.content } }, 'native-1');
     };
     const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'prompt-event' });
-    assert.equal(result.ok, true);
-    assert.equal(result.accepted, true);
-    assert.equal(result.newEntryId, h.lastPromptEntry.id);
+    assert.equal(result.unresolved, true);
+    assert.equal(s.busyForSession('native-1'), true);
+    h.entriesFailAfterPrompt = false;
+    const status = await s.status(h.io, 'prompt-event');
+    assert.equal(status.state, 'accepted');
+    assert.equal(status.result.newEntryId, h.lastPromptEntry.id);
+    assert.equal(s.busyForSession('native-1'), false);
     assert.equal(h.sends().length, 1);
     s.dispose();
   });
@@ -729,7 +756,7 @@ function createHarness(options = {}) {
     s.dispose();
   });
 
-  await pass('status from another native session marks recovery_required and releases the lock', async () => {
+  await pass('status from another native session cannot release the original transaction lock', async () => {
     const h = createHarness();
     h.dropNavResponse = true;
     h.entriesFailAfterNav = true;
@@ -738,7 +765,67 @@ function createHarness(options = {}) {
     const other = createHarness({ sessionId: 'native-2' });
     const status = await s.status(other.io, 'cross-session-status');
     assert.equal(status.state, 'stale_session');
+    assert.equal(s.busyForSession('native-1'), true);
+    assert.equal(other.isolationCalls, 0, 'a foreign query never isolates a different native session');
+    s.dispose();
+  });
+
+  for (const failure of ['validate', 'readback-session', 'validate-after-read-timeout']) {
+    await pass(`status remains read-only on ${failure}; only explicit recover may isolate`, async () => {
+      const h = createHarness(), s = service();
+      h.dropNavResponse = true; h.entriesFailAfterNav = true;
+      const requestId = 'readonly-' + failure;
+      await s.resend(h.io, { ...identity(), text: 'edited', requestId });
+      h.entriesFailAfterNav = false;
+      h.isolationConfirmed = true;
+      if (failure === 'validate') h.stale = true;
+      else {
+        const inner = h.io.request;
+        h.io.request = async cmd => {
+          if (cmd.type === 'get_state') {
+            if (failure === 'readback-session') return { ok: true, data: { ...h.state, sessionId: 'native-2' } };
+            h.stale = true;
+            return { ok: false, code: 'pi_timeout', unknown: true };
+          }
+          return inner(cmd);
+        };
+      }
+      const before = h.nav().length;
+      const status = await s.status(h.io, requestId);
+      assert.equal(status.state, 'recovery_pending');
+      assert.equal(s.busyForSession('native-1'), true);
+      assert.equal(h.isolationCalls, 0, 'GET/status never retires or pauses the execution channel');
+      assert.equal(h.nav().length, before, 'GET/status never navigates history');
+      const recovered = await s.recover(h.io, requestId);
+      assert.equal(recovered.state, 'recovery_required');
+      assert.equal(recovered.result.isolated, true);
+      assert.equal(h.isolationCalls, 1);
+      assert.equal(s.busyForSession('native-1'), false);
+      assert.equal(h.sends().length, 0, 'reconciliation never replays the lost command');
+      s.dispose();
+    });
+  }
+
+  await pass('foreign recover cannot isolate unless the stable recovery owner matches', async () => {
+    const h = createHarness(), s = service();
+    h.io.recoveryKey = 'verified-workspace-and-conversation';
+    h.dropNavResponse = true; h.entriesFailAfterNav = true;
+    await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'foreign-recover' });
+    const other = createHarness({ sessionId: 'native-2' });
+    other.io.recoveryKey = 'another-workspace-and-conversation';
+    other.isolationConfirmed = true;
+    const foreign = await s.recover(other.io, 'foreign-recover');
+    assert.equal(foreign.state, 'stale_session');
+    assert.equal(other.isolationCalls, 0);
+    assert.equal(s.busyForSession('native-1'), true);
+    other.io.recoveryKey = h.io.recoveryKey;
+    let isolatedSession = null;
+    other.io.isolateForRecovery = async tx => { isolatedSession = tx.sessionId; return true; };
+    const recovered = await s.recover(other.io, 'foreign-recover');
+    assert.equal(isolatedSession, 'native-1', 'isolation targets the transaction, not the new native session');
+    assert.equal(recovered.state, 'recovery_required');
     assert.equal(s.busyForSession('native-1'), false);
+    assert.equal(other.sends().length, 0);
     s.dispose();
   });
 
@@ -785,6 +872,175 @@ function createHarness(options = {}) {
     assert.equal(result.ok, true);
     assert.equal(s.busy('native-1', 1), false);
     assert.equal(s.blocksCommand('native-1', 'prompt', { bridgeRun: 1 }), false);
+    s.dispose();
+  });
+
+  await pass('Pi 1.8 metadata entries between targetParentId and new user entry are accepted on send and reconcile', async () => {
+    const h = createHarness(), s = service();
+    const inner = h.io.request;
+    let blockEntries = false;
+    const lateCalls = [];
+    h.io.onLateAccepted = (reqId, opts) => { lateCalls.push({ reqId, opts }); };
+    h.io.request = async cmd => {
+      if (cmd.type === 'get_entries' && blockEntries) return { ok: false, code: 'pi_timeout', unknown: true };
+      if (cmd.type === 'prompt' && cmd.__messageEditNav !== true) {
+        const meta = { type: 'thinking_level_change', id: 'meta-think-1', parentId: h.leafId, thinkingLevel: 'high' };
+        const modelMeta = { type: 'model_change', id: 'meta-model-1', parentId: meta.id, provider: 'p', modelId: 'm' };
+        h.entries.push(meta, modelMeta);
+        h.leafId = modelMeta.id;
+        const entry = user('user-after-meta', modelMeta.id, cmd.message);
+        h.entries.push(entry);
+        const reply = assistant('assistant-after-meta', entry.id, 'ok');
+        h.entries.push(reply);
+        h.leafId = reply.id;
+        h.calls.push({ ...cmd });
+        /* 模拟 prompt 应答超时丢失。 */
+        return { ok: false, code: 'pi_timeout', unknown: true };
+      }
+      return inner(cmd);
+    };
+    const result = await s.resend(h.io, { ...identity(), text: 'edited with thinking change', requestId: 'meta-bridge-1' });
+    assert.equal(result.ok, true);
+    assert.equal(result.accepted, true);
+    assert.equal(result.newEntryId, 'user-after-meta');
+    assert.equal(s.busyForSession('native-1'), false);
+    assert.equal(lateCalls.at(-1)?.opts?.active, false, 'idle settled run passes active=false to onLateAccepted');
+
+    /* 同样覆盖 reconcile 路径：首次回读也超时进入 acceptance_unknown，随后 status/reconcile 经元数据链确认 accepted。 */
+    const h2 = createHarness(), s2 = service();
+    const inner2 = h2.io.request;
+    const lateCalls2 = [];
+    h2.io.onLateAccepted = (reqId, opts) => { lateCalls2.push({ reqId, opts }); };
+    let failEntries2 = false;
+    h2.io.request = async cmd => {
+      if (cmd.type === 'get_entries' && failEntries2) return { ok: false, code: 'pi_timeout', unknown: true };
+      if (cmd.type === 'prompt' && cmd.__messageEditNav !== true) {
+        const meta = { type: 'thinking_level_change', id: 'meta-think-2', parentId: h2.leafId, thinkingLevel: 'high' };
+        h2.entries.push(meta);
+        const entry = user('user-reconcile-meta', meta.id, cmd.message);
+        h2.entries.push(entry);
+        h2.leafId = entry.id;
+        failEntries2 = true;
+        return { ok: false, code: 'pi_timeout', unknown: true };
+      }
+      return inner2(cmd);
+    };
+    const unresolved = await s2.resend(h2.io, { ...identity(), text: 'edited reconcile meta', requestId: 'meta-bridge-2' });
+    assert.equal(unresolved.unresolved, true);
+    assert.equal(unresolved.state, 'acceptance_unknown');
+    failEntries2 = false;
+    h2.state.isStreaming = false;
+    const settled = await s2.status(h2.io, 'meta-bridge-2');
+    assert.equal(settled.state, 'accepted');
+    assert.equal(settled.result.newEntryId, 'user-reconcile-meta');
+    assert.equal(s2.busyForSession('native-1'), false);
+    assert.equal(lateCalls2.at(-1)?.opts?.active, false, 'settled reconcile never passes active=true');
+    s.dispose();
+    s2.dispose();
+  });
+
+  await pass('prepareSend failure aborts before touching history leaf', async () => {
+    const h = createHarness(), s = service();
+    h.io.prepareSend = async () => ({ ok: false, code: 'tool_guard_unavailable' });
+    const result = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'prep-fail-1' });
+    assert.equal(result.ok, false);
+    assert.equal(result.code, 'tool_guard_unavailable');
+    assert.equal(h.nav().length, 0, 'navigation was never issued');
+    assert.equal(h.sends().length, 0);
+    assert.equal(h.leafId, 'a2');
+    assert.equal(s.busyForSession('native-1'), false);
+    s.dispose();
+  });
+
+  await pass('missing model does not trap idle reconcile in acceptance_unknown', async () => {
+    const h = createHarness(), s = service();
+    h.dropNavResponse = true;
+    h.entriesFailAfterNav = true;
+    const first = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'no-model-reconcile' });
+    assert.equal(first.unresolved, true);
+    h.entriesFailAfterNav = false;
+    h.state.model = null;
+    const recovered = await s.recover(h.io, 'no-model-reconcile');
+    assert.equal(recovered.state, 'failed');
+    assert.equal(recovered.result.restored, true);
+    assert.equal(h.leafId, 'a2');
+    assert.equal(s.busyForSession('native-1'), false);
+    s.dispose();
+  });
+
+  await pass('diverged idle leaf requires confirmed isolation before releasing the lock', async () => {
+    const h = createHarness(), s = service();
+    h.isolationConfirmed = true;
+    h.dropNavResponse = true;
+    h.entriesFailAfterNav = true;
+    const first = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'diverged-leaf-1' });
+    assert.equal(first.unresolved, true);
+    h.entriesFailAfterNav = false;
+    const external = user('external-u', 'a1', 'completely different external message');
+    h.entries.push(external);
+    h.leafId = external.id;
+    const status = await s.status(h.io, 'diverged-leaf-1');
+    assert.equal(status.state, 'recovery_pending');
+    const recovered = await s.recover(h.io, 'diverged-leaf-1');
+    assert.equal(recovered.state, 'recovery_required');
+    assert.equal(recovered.result.code, 'history_diverged');
+    assert.equal(s.busyForSession('native-1'), false);
+    s.dispose();
+  });
+
+  await pass('persistent restore failure converges through confirmed isolation after bounded recover attempts', async () => {
+    const h = createHarness(), s = service();
+    h.isolationConfirmed = true;
+    h.rejectPrompt = true;
+    h.restoreNoop = true;
+    const first = await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'restore-bound-1' });
+    assert.equal(first.unresolved, true);
+    assert.equal(first.state, 'recovery_pending');
+    assert.equal((await s.recover(h.io, 'restore-bound-1')).state, 'recovery_pending');
+    assert.equal((await s.recover(h.io, 'restore-bound-1')).state, 'recovery_pending');
+    const third = await s.recover(h.io, 'restore-bound-1');
+    assert.equal(third.state, 'recovery_required');
+    assert.equal(third.result.code, 'restore_unconfirmed');
+    assert.equal(s.busyForSession('native-1'), false);
+    s.dispose();
+  });
+
+  await pass('exhausted restore retries never unlock without confirmed execution isolation', async () => {
+    const h = createHarness(), s = service();
+    h.rejectPrompt = true; h.restoreNoop = true;
+    await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'cleanup-proof-1' });
+    for (let i = 0; i < 3; i++) await s.recover(h.io, 'cleanup-proof-1');
+    assert.equal(s.busyForSession('native-1'), true);
+    assert.equal((await s.status('cleanup-proof-1')).result.code, 'cleanup_pending');
+    assert.equal(h.isolationCalls, 1);
+    let finish;
+    h.onIsolation = () => new Promise(resolve => { finish = resolve; });
+    h.isolationConfirmed = true;
+    const recovering = s.recover(h.io, 'cleanup-proof-1');
+    while (!finish) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(s.busyForSession('native-1'), true, 'cleanup is still in flight');
+    const blocked = await s.resend(h.io, { ...identity(), text: 'do not duplicate', requestId: 'cleanup-proof-2' });
+    assert.equal(blocked.code, 'edit_in_progress');
+    finish();
+    const result = await recovering;
+    assert.equal(result.state, 'recovery_required');
+    assert.equal(result.result.isolated, true);
+    assert.equal(s.busyForSession('native-1'), false);
+    assert.equal(h.sends().length, 1, 'neither recovery nor a blocked edit resends the prompt');
+    s.dispose();
+  });
+
+  await pass('persistent read failures have a bounded isolation path and no prompt replay', async () => {
+    const h = createHarness(), s = service();
+    h.dropNavResponse = true; h.entriesFailAfterNav = true;
+    h.isolationConfirmed = true;
+    await s.resend(h.io, { ...identity(), text: 'edited', requestId: 'read-bound-1' });
+    assert.equal((await s.recover(h.io, 'read-bound-1')).state, 'recovery_pending');
+    assert.equal((await s.recover(h.io, 'read-bound-1')).state, 'recovery_pending');
+    const isolated = await s.recover(h.io, 'read-bound-1');
+    assert.equal(isolated.state, 'recovery_required');
+    assert.equal(h.isolationCalls, 1);
+    assert.equal(h.sends().length, 0);
     s.dispose();
   });
 

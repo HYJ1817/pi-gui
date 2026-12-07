@@ -103,6 +103,29 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
       readHook = () => { owner = { ...owner, runtimeGeneration: 'next-generation' }; };
       assert.equal((await request(payload())).body.code, 'stale_runtime'); readHook = null;
     });
+    await t.test('same-branch monotonic forward append during storage read preserves valid artifact authorization', async () => {
+      const followUp = { type: 'message', id: 'summary-after-html', parentId: result.id, message: { role: 'assistant', content: [{ type: 'text', text: '一句话总结' }] } };
+      readHook = () => {
+        entries = [assistant, result, followUp];
+        leafId = followUp.id;
+        readHook = null;
+      };
+      const value = await request(payload());
+      assert.equal(value.status, 200);
+      assert.equal(value.body.ok, true);
+      assert.equal(value.body.html, input.html);
+      entries = [assistant, result];
+      leafId = result.id;
+    });
+    await t.test('busy, missing, corrupt and unsafe storage failures preserve safe codes without raw payloads', async () => {
+      for (const code of ['html_artifact_storage_busy', 'html_artifact_not_found', 'html_artifact_storage_corrupt', 'html_artifact_storage_unsafe']) {
+        readHook = () => { throw Object.assign(Error('PRIVATE_ERROR_CANARY'), { code }); };
+        const value = await request(payload());
+        assert.deepEqual(value.body, { ok: false, code });
+        assert.ok(!JSON.stringify(value.body).includes('PRIVATE_ERROR_CANARY'));
+      }
+      readHook = null;
+    });
     await t.test('reused call IDs and duplicate native results do not authorize a foreign assistant', () => {
       assert.deepEqual(htmlReferencesInPath([assistant, { ...result, message: { ...result.message, details: { ...details, artifact: { ...artifact, messageId: 'different-assistant' } } } }]), []);
       assert.deepEqual(htmlReferencesInPath([assistant, result, { ...result, id: 'duplicate' }]), []);

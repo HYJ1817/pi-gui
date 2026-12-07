@@ -10,7 +10,7 @@ const CODES = new Set(['stale_runtime', 'stale_workspace', 'unknown_workspace', 
   'attachments_unsupported', 'empty_message', 'message_too_large', 'prompt_rejected', 'prompt_handled', 'pi_request_failed',
   'pi_timeout', 'stale_session', 'session_streaming', 'session_compacting', 'session_queued', 'model_unavailable',
   'missing_target_identity', 'prompt_unconfirmed', 'acceptance_unknown', 'recovery_pending', 'recovery_required',
-  'invalid_user_index', 'unavailable', 'branch_unconfirmed', 'branch_unavailable']);
+  'history_diverged', 'invalid_user_index', 'unavailable', 'branch_unconfirmed', 'branch_unavailable']);
 const closed = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 const fail = () => { throw Object.assign(Error('invalid_request'), { code: 'invalid_request' }); };
 export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, openSession = null, beforeAction = () => {} } = {}) {

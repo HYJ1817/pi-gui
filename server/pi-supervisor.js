@@ -134,6 +134,16 @@ export function createPiSupervisor({ launch = launchOwnedProcess, assets = proce
   }
   return {spawnProcess,
     async killProcessTree(child){const r=byChild.get(child);if(!r)throw safeError('foreign_process');await stop(r);},
-    dispose(){if(disposal)return disposal;disposed=true;disposal=(async()=>{await Promise.all([...records].map(stop));await listening?.catch(()=>{});if(server?.listening)await new Promise(resolve=>server.close(resolve));})();return disposal;},
+    dispose() {
+      if (disposal) return disposal;
+      disposed = true;
+      disposal = (async () => {
+        const results = await Promise.allSettled([...records].map(stop));
+        if (results.some(result => result.status === 'rejected')) throw safeError('stop_unconfirmed');
+        await listening?.catch(() => {});
+        if (server?.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+      })().catch(error => { disposal = null; throw error; });
+      return disposal;
+    },
   };
 }
