@@ -632,6 +632,13 @@ export function openProviderDialog({
     }
     credentialBusy = true;
     errorState = null;
+    const previousAuth = { authMode: draft.authMode, envReference: draft.envReference };
+    const restoreUnfinishedInput = () => {
+      if (action !== 'set') return;
+      if (previousAuth.envReference) draftStore.dispatch({ type: 'env-reference', value: previousAuth.envReference });
+      draftStore.dispatch({ type: 'auth-mode', authMode: previousAuth.authMode });
+      draft = draftStore.get();
+    };
     try {
       if (action === 'set') {
         // 原生凭据槽要求草稿先切到 pi-credential，并放弃配置内的环境变量引用。
@@ -645,6 +652,7 @@ export function openProviderDialog({
       const handle = await ensureDraftHandle();
       if (disposed || lifecycleEpoch !== epoch || targetSignature !== target) return;
       if (!handle.ok) {
+        restoreUnfinishedInput();
         errorState = { title: action === 'clear' ? '无法准备清除凭据' : '无法准备凭据输入', message: handle.message || '草稿没有保存成功。' };
         if (isConflict(handle) || handle.code === 'draft_conflict') await handleConflict(handle);
         else renderStatus();
@@ -658,6 +666,7 @@ export function openProviderDialog({
         return;
       }
       if (!opened.ok) {
+        restoreUnfinishedInput();
         if (!opened.cancelled) {
           errorState = { title: '安全凭据窗口没有完成', message: opened.reason || '凭据输入已取消。' };
           renderStatus();

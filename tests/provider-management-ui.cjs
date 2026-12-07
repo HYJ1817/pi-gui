@@ -661,6 +661,278 @@ test('credential clear support distinguishes config references from Pi native cr
   assert.equal(credentialSourceLabel({ state: 'saved', source: 'pi-credential' }), 'Pi 本机凭据');
 });
 
+test('discarding a staged key restores no-auth mode for a credentialless draft', async () => {
+  const s = await import('../public/provider-management/state.js');
+  const draft = s.draftFromCatalog(clone(fixture.live.snapshot),
+    { id: 'custom', name: '本地无密钥服务', category: 'api-key', authMode: 'none', connection: null });
+  const configured = {
+    ...draft,
+    connection: {
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      api: 'openai-completions',
+    },
+  };
+  const staged = s.reduceDraft(configured, { type: 'auth-mode', authMode: 'pi-credential' });
+  const withStage = s.reduceDraft(staged, { type: 'native-stage', stage: {
+    action: 'set', draftId: 'staged-draft', connectionRevision: 1,
+  } });
+  assert.equal(s.toDraftPayload(withStage).authMode, 'pi-credential');
+  const discarded = s.reduceDraft(withStage, { type: 'native-stage-clear' });
+  assert.equal(discarded.nativeStage, null);
+  assert.equal(discarded.authMode, 'none');
+  assert.equal(s.toDraftPayload(discarded).authMode, 'none',
+    'a credentialless local service must save as no-auth after the staged key is discarded');
+});
+
+test('discarding a replacement key preserves an existing Pi credential mode', async () => {
+  const s = await import('../public/provider-management/state.js');
+  const existing = s.draftFromService(clone(fixture.live.snapshot.services[0]), clone(fixture.live.snapshot));
+  const staged = s.reduceDraft({
+    ...existing,
+    authMode: 'pi-credential',
+    credentialState: { state: 'saved', source: 'pi-credential' },
+  }, { type: 'native-stage', stage: { action: 'set', draftId: 'replacement-draft', connectionRevision: 1 } });
+  const discarded = s.reduceDraft(staged, { type: 'native-stage-clear' });
+  assert.equal(discarded.authMode, 'pi-credential');
+  assert.equal(discarded.nativeStage, null);
+});
+
+for (const action of [
+  { type: 'connection-field', field: 'baseUrl', value: 'http://127.0.0.1:11435/v1' },
+  { type: 'connection-field', field: 'api', value: 'openai-responses' },
+  { type: 'connection', connection: { baseUrl: 'http://127.0.0.1:11435/v1', api: 'openai-completions' } },
+]) test(`revoking a staged key after ${action.field || action.type} changes restores no-auth`, async () => {
+  const s = await import('../public/provider-management/state.js');
+  const initial = s.draftFromCatalog({}, { id: 'custom', name: 'Local',
+    connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' } });
+  for (const existing of [false, true]) {
+    const draft = { ...initial, authMode: 'pi-credential', nativeStage: { action: 'set', draftId: 'old-draft' },
+      credentialState: existing ? { state: 'saved', source: 'pi-credential' } : { state: 'none', source: 'none' } };
+    const changed = s.reduceDraft(draft, action);
+    assert.equal(changed.nativeStage, null);
+    assert.equal(s.toDraftPayload(changed).authMode, existing ? 'pi-credential' : 'none',
+      'revoking the only key returns to no-auth; an existing native credential keeps its mode');
+    assert.deepEqual(s.commitCredentialAction(changed), { type: 'keep' });
+  }
+});
+
+function credentialReadySnapshot() {
+  const snapshot = clone(fixture.live.snapshot);
+  Object.assign(snapshot.capabilities, { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true });
+  return snapshot;
+}
+
+for (const outcome of ['cancelled', 'load_failed', 'open_failed', 'draft_failed']) {
+  test(`a key input ${outcome} before staging preserves the credentialless local registration`, async () => {
+    const snapshot = credentialReadySnapshot();
+    const { window, api, calls } = boot({ snapshot });
+    let listener;
+    window.piGuiDesktop = { providerCredentials: {
+      status: async () => ({ ok: true, nativeCredentialPersistence: true }),
+      onState: next => { listener = next; return () => { listener = null; }; },
+      open: async () => {
+        if (outcome === 'open_failed') return { ok: false, code: 'unavailable' };
+        setTimeout(() => listener?.({ state: outcome }), 0);
+        return { ok: true, state: { action: 'set' } };
+      },
+      cancel: async () => ({ ok: true }), closeDraft: async () => ({ ok: true }),
+    } };
+    if (outcome === 'draft_failed') {
+      const saveDraft = api.saveProviderDraft;
+      api.saveProviderDraft = async request => {
+        if (calls.drafts.length) return saveDraft(request);
+        calls.drafts.push(clone(request));
+        return { ok: false, code: 'network_failed' };
+      };
+    }
+    try {
+      const { card } = openCreate(window, snapshot, api, 'create', { id: 'custom', name: 'Local',
+        connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' } });
+      const trigger = await uiWaitFor(() => card.querySelector('[data-credential-trigger]:not([disabled])'));
+      trigger.click();
+      await uiWaitFor(() => calls.drafts.length === 1);
+      await tick(20);
+      addCustom(card, 'local-tiny');
+      card.querySelector('.pm-dialog-actions .pm-primary').click();
+      await uiWaitFor(() => calls.commits.length === 1);
+      const draft = calls.drafts.at(-1).draft;
+      assert.equal(draft.authMode, 'none', 'an unfinished key input cannot change the saved authentication mode');
+      assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+      const { applyProviderCommit, LOCAL_NO_AUTH_KEY } = await import('../server/provider-config-records.js');
+      const stored = { config: { providers: {} }, metadata: { services: {} } };
+      applyProviderCommit(stored, calls.commits[0], draft, { present: false, builtIn: false });
+      assert.equal(stored.config.providers[draft.providerId].apiKey, LOCAL_NO_AUTH_KEY,
+        'the real commit still registers a no-key local service for Pi');
+      assert.equal(stored.metadata.services[draft.providerId].localNoAuth, true);
+    } finally { window.closeModal(); window.close(); }
+  });
+}
+
+test('cancelling a replacement input preserves an existing Pi credential', async () => {
+  const snapshot = credentialReadySnapshot();
+  const service = { ...snapshot.services[0], serviceId: 'native-key', providerId: 'native-key',
+    authMode: 'pi-credential', credentialState: { state: 'saved', source: 'pi-credential' },
+    connection: { baseUrl: 'https://native.example/v1', api: 'openai-completions' }, selectedModelIds: [] };
+  snapshot.services = [service];
+  const { window, api, calls } = boot({ snapshot });
+  window.piGuiDesktop = { providerCredentials: {
+    status: async () => ({ ok: true, nativeCredentialPersistence: true }), onState: () => () => {},
+    open: async () => ({ ok: false, code: 'cancelled', cancelled: true }),
+    cancel: async () => ({ ok: true }), closeDraft: async () => ({ ok: true }),
+  } };
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', service);
+    const trigger = await uiWaitFor(() => card.querySelector('[data-credential-trigger]:not([disabled])'));
+    trigger.click();
+    await uiWaitFor(() => calls.drafts.length === 1);
+    await tick(20);
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    await uiWaitFor(() => calls.commits.length === 1);
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'pi-credential');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('a late cancelled key input cannot restore authentication onto a changed target', async () => {
+  const snapshot = credentialReadySnapshot();
+  const { window, api, calls } = boot({ snapshot });
+  let release;
+  window.piGuiDesktop = { providerCredentials: {
+    status: async () => ({ ok: true, nativeCredentialPersistence: true }), onState: () => () => {},
+    open: () => new Promise(resolve => { release = resolve; }),
+    cancel: async () => ({ ok: true }), closeDraft: async () => ({ ok: true }),
+  } };
+  try {
+    const { card } = openCreate(window, snapshot, api, 'create', { id: 'custom', name: 'Local',
+      connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' } });
+    const trigger = await uiWaitFor(() => card.querySelector('[data-credential-trigger]:not([disabled])'));
+    trigger.click();
+    await uiWaitFor(() => release);
+    const endpoint = card.querySelector('[data-connection-base-url]');
+    endpoint.value = 'http://127.0.0.1:11435/v1';
+    endpoint.dispatchEvent(new window.Event('input', { bubbles: true }));
+    release({ ok: false, code: 'cancelled', cancelled: true });
+    await tick(20);
+    addCustom(card, 'changed-local');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    await uiWaitFor(() => calls.commits.length === 1);
+    const draft = calls.drafts.at(-1).draft;
+    assert.equal(draft.connection.baseUrl, endpoint.value);
+    assert.equal(draft.authMode, 'none');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('a key input resolving after close cannot change a replacement dialog', async () => {
+  const snapshot = credentialReadySnapshot();
+  const { window, api, calls } = boot({ snapshot });
+  let release;
+  window.piGuiDesktop = { providerCredentials: {
+    status: async () => ({ ok: true, nativeCredentialPersistence: true }), onState: () => () => {},
+    open: () => new Promise(resolve => { release = resolve; }),
+    cancel: async () => ({ ok: true }), closeDraft: async () => ({ ok: true }),
+  } };
+  try {
+    const target = name => ({ id: 'custom', name, connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' } });
+    const first = openCreate(window, snapshot, api, 'create', target('Old dialog'));
+    const trigger = await uiWaitFor(() => first.card.querySelector('[data-credential-trigger]:not([disabled])'));
+    trigger.click();
+    await uiWaitFor(() => release);
+    window.closeModal();
+    const second = openCreate(window, snapshot, api, 'create', target('Replacement dialog'));
+    await uiWaitFor(() => second.card.querySelector('[data-custom-model-input]'));
+    release({ ok: true, state: { action: 'set' } });
+    await tick(20);
+    assert.equal(second.card.querySelector('[aria-label="服务名称"]').value, 'Replacement dialog');
+    assert.equal(second.card.querySelector('.pm-discard-stage'), null);
+    addCustom(second.card, 'replacement-local');
+    second.card.querySelector('.pm-dialog-actions .pm-primary').click();
+    await uiWaitFor(() => calls.commits.length === 1);
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'none');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('dialog discards a staged key before saving a no-auth local service', async () => {
+  const snapshot = clone(fixture.live.snapshot);
+  snapshot.capabilities.privateDesktopBridge = true;
+  snapshot.capabilities.keyStaging = true;
+  snapshot.capabilities.nativeCredentialPersistence = true;
+  const { window, api, calls } = boot({ snapshot });
+  let stateListener = null;
+  const bridgeCalls = [];
+  window.piGuiDesktop = {
+    providerCredentials: {
+      status: async () => ({
+        ok: true,
+        nativeCredentialPersistence: true,
+        hasFlow: false,
+      }),
+      onState: listener => {
+        stateListener = listener;
+        return () => {
+          if (stateListener === listener) stateListener = null;
+        };
+      },
+      open: async request => {
+        bridgeCalls.push({ action: 'open', request });
+        setTimeout(() => stateListener?.({ state: 'staged' }), 0);
+        return { ok: true, state: { action: 'set', expiresAt: Date.now() + 60_000 } };
+      },
+      cancel: async () => {
+        bridgeCalls.push({ action: 'cancel' });
+        return { ok: true };
+      },
+      closeDraft: async request => {
+        bridgeCalls.push({ action: 'closeDraft', request });
+        return { ok: true };
+      },
+    },
+  };
+
+  const { card } = openCreate(window, snapshot, api);
+  const tile = await uiWaitFor(() => [...card.querySelectorAll('.pm-service-tile')]
+    .find(node => node.dataset.serviceId === 'custom'));
+  assert.ok(tile, 'custom service tile is available after capability priming');
+  tile.click();
+  card.querySelector('[aria-label="服务名称"]').value = 'Local no-auth fixture';
+  card.querySelector('[aria-label="服务名称"]').dispatchEvent(new window.Event('input', { bubbles: true }));
+  const baseUrl = card.querySelector('[data-connection-base-url]');
+  baseUrl.value = 'http://127.0.0.1:11434/v1';
+  baseUrl.dispatchEvent(new window.Event('input', { bubbles: true }));
+
+  const trigger = card.querySelector('[data-credential-trigger]');
+  assert.equal(trigger.disabled, false, 'the real capability snapshot enables the trusted key channel');
+  trigger.click();
+  const discard = await uiWaitFor(() => card.querySelector('.pm-discard-stage'));
+  assert.ok(discard, 'the staged key can be discarded explicitly');
+  assert.ok(card.textContent.includes('密钥已暂存'));
+
+  discard.click();
+  const confirm = await uiWaitFor(() => {
+    const layer = window.document.getElementById('confirmLayer');
+    if (layer.hidden) return null;
+    return [...window.document.getElementById('confirmCard').querySelectorAll('button')]
+      .find(button => button.textContent === '放弃暂存');
+  });
+  assert.ok(confirm, 'discarding requires confirmation');
+  confirm.click();
+  await uiWaitFor(() => !card.querySelector('.pm-discard-stage'));
+
+  addCustom(card, 'closeout-tiny');
+  card.querySelector('.pm-dialog-actions .pm-primary').click();
+  await uiWaitFor(() => calls.commits.length === 1);
+  const draft = calls.drafts.at(-1).draft;
+  assert.equal(draft.authMode, 'none',
+    'discarding an unstored key must not leave the local service in pi-credential mode');
+  assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  assert.equal(bridgeCalls.filter(call => call.action === 'open').length, 1);
+  assert.ok(bridgeCalls.some(call => call.action === 'cancel'));
+  assert.ok(bridgeCalls.some(call => call.action === 'closeDraft'));
+  const serialized = JSON.stringify(calls);
+  assert.equal(serialized.includes('fixture-secret'), false, 'no key material enters ordinary API calls');
+});
+
 test('inherited selection requires explicit confirmation for unrelated edits', async () => {
   const s = await import('../public/provider-management/state.js');
   const snapshot = clone(fixture.live.snapshot);

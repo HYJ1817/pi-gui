@@ -675,6 +675,14 @@ function withoutPendingRemoval(draft, ids) {
   return { ...draft, removed: draft.removed.filter(id => !drop.has(id)), removedModels };
 }
 
+function withoutNativeStage(draft) {
+  // A pending input is not an existing native credential. Revoking its target
+  // must also discard the temporary mode, including before staging completes.
+  const temporaryCredential = draft.authMode === 'pi-credential' &&
+    draft.credentialState?.source !== 'pi-credential';
+  return { ...draft, nativeStage: null, authMode: temporaryCredential ? 'none' : draft.authMode };
+}
+
 function reduce(draft, action) {
   switch (action.type) {
     case 'field': {
@@ -682,16 +690,15 @@ function reduce(draft, action) {
       if (!allowed.includes(action.field)) return draft;
       // 换供应商标识/本机注册引用等于换凭据目标，暂存批准不再适用。
       const dropStage = action.field === 'providerId' || action.field === 'piRegistrationReference';
-      return finish({ ...draft, [action.field]: action.value, ...(dropStage ? { nativeStage: null } : {}), requestIds: {} });
+      return finish({ ...(dropStage ? withoutNativeStage(draft) : draft), [action.field]: action.value, requestIds: {} });
     }
     case 'connection': {
-      return finish({ ...draft, connection: copyConnection(action.connection), nativeStage: null, requestIds: {} });
+      return finish({ ...withoutNativeStage(draft), connection: copyConnection(action.connection), requestIds: {} });
     }
     case 'connection-field': {
       return finish({
-        ...draft,
+        ...withoutNativeStage(draft),
         connection: { ...(draft.connection || { baseUrl: '', api: 'openai-completions' }), [action.field]: action.value },
-        nativeStage: null,
         requestIds: {},
       });
     }
@@ -711,8 +718,7 @@ function reduce(draft, action) {
       }, requestIds: {} });
     }
     case 'native-stage-clear': {
-      if (!draft.nativeStage) return draft;
-      return finish({ ...draft, nativeStage: null, requestIds: {} });
+      return finish({ ...withoutNativeStage(draft), requestIds: {} });
     }
     case 'toggle-model': {
       /* P6：重新勾选一个曾经移除、又被刷新重新带回候选的模型时，必须撤销

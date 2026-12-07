@@ -3029,21 +3029,41 @@ staticCheck();
   check('选择器搜索只显示匹配服务', () => dialog.querySelectorAll('.pm-service-tile').length === 1 && dialog.querySelector('.pm-service-tile').dataset.serviceId === 'deepseek');
   dialog.querySelector('.pm-service-tile[data-service-id="deepseek"]').click();
   dialog = $('modalCard');
-  const env = dialog.querySelector('.pm-env-input');
-  check('DeepSeek 配置页带入端点与环境变量引用', () => dialog.querySelector('.pm-service-chip-detail').textContent.includes('api.deepseek.com') && env.value === '$DEEPSEEK_API_KEY');
-  check('P25 主页面没有原文密钥输入，凭据触发器待 P2', () => dialog.querySelectorAll('input[type="password"]').length === 0 && dialog.querySelector('[data-credential-trigger]').disabled);
+  const enterAdvanced = () => {
+    dialog.querySelector('.pm-advanced-entry').click();
+    return dialog.querySelector('[data-advanced-view]');
+  };
+  const leaveAdvanced = () => {
+    dialog.querySelector('.pm-advanced-entry').click();
+    return dialog.querySelector('.pm-setup');
+  };
+  check('DeepSeek 普通配置页带入端点并把环境变量引用留在高级设置', () =>
+    dialog.querySelector('[data-connection-base-url]').value === 'https://api.deepseek.com' &&
+    !dialog.querySelector('.pm-env-input'));
+  const advanced = enterAdvanced();
+  const env = advanced.querySelector('.pm-env-input');
+  check('新建 API 预设默认走普通 API Key 输入，高级环境变量保持未选择', () =>
+    env.value === '' && env.placeholder.includes('${OPENAI_API_KEY}'));
+  leaveAdvanced();
+  check('凭据能力未接通时普通页没有密码框且可信凭据入口禁用', () =>
+    dialog.querySelectorAll('input[type="password"]').length === 0 && dialog.querySelector('[data-credential-trigger]').disabled);
   const customInput = dialog.querySelector('[data-custom-model-input]');
   setInput(customInput, 'smoke-model');
   dialog.querySelector('[data-add-custom-model]').click();
   const beforeRawKey = providerManagementCalls.length;
   const beforeLegacyWrites = providerConfigCalls.length;
-  setInput(env, 'raw-fixture-key');
+  enterAdvanced();
+  setInput(dialog.querySelector('.pm-env-input'), 'raw-fixture-key');
+  leaveAdvanced();
   dialog.querySelector('.pm-dialog-actions .pm-primary').click();
   await new Promise((r) => setTimeout(r, 10));
-  check('P25 原文密钥被表单拦截，不发送配置写请求', () => providerManagementCalls.length === beforeRawKey && providerConfigCalls.length === beforeLegacyWrites);
-  check('P25 表单只提示环境变量引用与官方登录', () => env.placeholder.includes('${') && dialog.querySelector('.pm-status-banner').textContent.includes('环境变量引用') && !dialog.textContent.includes('API Key 已保存'));
-  // 校验失败会重画连接字段，必须重新取当前输入节点再输入。
+  check('高级设置中的原文密钥仍被表单拦截，不发送配置写请求', () => providerManagementCalls.length === beforeRawKey && providerConfigCalls.length === beforeLegacyWrites);
+  check('校验失败明确要求环境变量引用，不显示虚假的凭据保存成功', () =>
+    dialog.querySelector('.pm-status-banner').textContent.includes('环境变量引用') && !dialog.textContent.includes('API Key 已保存'));
+  // 校验失败会重画连接字段，必须重新进入高级设置并取当前输入节点再输入。
+  enterAdvanced();
   setInput(dialog.querySelector('.pm-env-input'), '$NEW_KEY');
+  leaveAdvanced();
   dialog.querySelector('.pm-dialog-actions .pm-primary').click();
   await new Promise((r) => setTimeout(r, 40));
   check('保存只发送环境变量引用，请求体不含原文密钥', () => {
