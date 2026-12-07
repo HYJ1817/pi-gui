@@ -20,6 +20,13 @@ Pi 1.0.0 作为当前版本事实。聊天 RPC 没有 login/logout 命令；GUI 
 `pi` 的 `/login <provider>`、`/logout` 说明；普通 renderer 和 HTTP 不读取 `auth.json` 原文。
 方法存在不代表所有版本的凭据写入、存储资格或 Runtime 同步均已合格；这些门控分别核验。
 
+2026-12-07 供应商专项把凭据适配和管理页 modelOverrides 的固定版本资格扩展至
+Pi 1.8.0（保留 1.5.0、1.6.0），不按方法存在或 semver 范围放行任意版本。
+OAuth SDK 是否可用、凭据适配是否合格、Windows 存储权限、桌面隔离和 Runtime 同步仍各自门控。
+桌面私有桥不永久缓存 SDK/存储失败的握手；下次输入或状态检查重新探测，并区分
+`sdk_unqualified`、`storage_unqualified`、桥不可用与功能关闭。修复资格不要求重启应用，
+也不代表 GUI 会修改用户真实目录的 ACL。
+
 OAuth 登录资格来自当前 Runtime descriptor 实际公开的 `auth.oauth` 方法及其 `canLogin`，
 不是由供应商名称、存储槽、metadata marker 或 `isSubscription` 推断。`isSubscription`
 仅作分类：`true` 为 subscription，`false` 为 oauth-account，缺失/未知保持 oauth 中性分类；
@@ -110,6 +117,17 @@ token 与 SDK 返回凭据只存在私有 worker，worker stdout/stderr 丢弃�
 传 Key。自定义模型配置的非秘密编辑仍可使用环境变量引用。既有磁盘密钥保留，但不回显；
 专用窗的暂存/写入资格不由 OAuth 可用性推导。
 
+新建 API 预设默认使用手工密钥入口及独立 `-api` 身份，避免占用内置 OAuth/环境认证槽。
+可信桌面输入窗可显示/隐藏本次新输入，不能读回旧 Key；应用仅形成内存暂存，主“保存服务”才
+经 Pi 原生登录接口落盘。普通页面只展示未配置、已暂存、已保存、未确认等状态；
+Web、复用后端、无私有桥、调试/无沙箱或存储资格不合格时保留禁用原因和非秘密配置入口。
+
+自定义环境变量引用可以保存给 Pi 使用，但不授予 GUI 任意读取环境秘密的能力。GUI 自己的目录和
+测试请求只读取审核过的固定预设变量，并要求 provider ID、Base URL、API 精确匹配；输入或已保存的
+自定义变量名不能扩大范围。`modelsUrl` 只存 GUI metadata，不改变推理地址；跨 origin 的目录请求
+不携带推理 Key。literal loopback 无 Key 服务使用非秘密 Pi 注册占位值与 `localNoAuth` 标记，
+GUI 网络不发送这个占位值。具体 DTO 及限制见[前端合同](provider-management-frontend-contract.md)。
+
 登录、退出、取消或失败后都重新读 Pi 状态，不能凭 Promise 成功推断凭据已保存；
 freshness false/unknown 不代表未落盘，也不回滚 Pi 的原生写入。生产 `server.js` 注入的是
 `providerConfigSync.oauthSnapshot/retry/observe`，不是 `provider-auth-runtime.js` 中带重启的
@@ -125,8 +143,12 @@ Pi 全局默认。**模型、当前选择与思考档位继续由聊天 RPC 回�
 版本资格以同步实现的独立门控为准，不能由 SDK 方法存在放宽。
 
 Pi 更新、扩展安装或受控 CLI 已在进行时不启动新认证；认证在飞时也不允许开始更新或安装。
-聊天任务本身不阻止登录，只读同步核验需等待目标空闲。API Key 与 OAuth 的远端有效性
-均未主动验证。
+聊天任务本身不阻止登录，只读同步核验需等待目标空闲。登录与只读同步不会主动验证
+API Key 或 OAuth 的远端有效性。管理页的“测试连接”只读目录，目录 200 不能证明 Key 有效；
+用户显式点击单模型“测试”才发一次最多 16 输出 token 的原生协议推理请求，可能产生用量，
+其成功仅证明该次目标模型请求得到合格响应，不升级 OAuth、本地凭据或其他模型的全局状态。
+拉取与测试会先更新内存草稿并直接携 `confirm:true`，无须另开目录授权窗；
+后端的精确目标、凭据代次、私有桥和有界 permit 检查仍须成立。
 
 退出只由 Pi 删除目标 provider 的原生凭据槽，不删除 models/config、GUI metadata、环境变量
 或其他 provider 的凭据，也不强制改变当前/默认模型；环境变量或自定义配置仍可能提供认证。
@@ -161,6 +183,8 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 | 范围 | 文件 |
 |---|---|
 | 原生认证与回读 | `server/provider-auth-sdk.js`、`server/provider-auth.js`；生产只读同步为 `server/provider-config-sync.js`，`server/provider-auth-runtime.js` 为历史/测试辅助 |
+| API Key 专用链路 | `electron/provider-credentials.cjs`、`electron/provider-credential-page.cjs`、专属 preload；`server/provider-credential-bridge.js`、`server/provider-credential-sdk.js`、`server/provider-credentials.js`。普通 HTTP 不接原文 |
+| 目录与显式单模型测试 | `server/provider-management-discovery.js`、`server/provider-discovery-consent.js`、`server/provider-network.js`；安全事实与页面/打包验收分开 |
 | 后端接线与安全出口 | `server.js`、`server/router.js`、`server/providers.js`、`server/rpc-bridge.js` |
 | 前端 | 目标化流程：`public/provider-management/oauth-session.js`、`oauth-login.js`、`oauth-login.css`；调用：`public/api.js`；兼容入口：`public/providers.js` 的 `openProviderAuthPanel()`；安全 URL helper：`public/provider-auth.js`（旧通用 renderer 已移除）；任务文案：`public/provider-auth-copy.js` |
 | 离线认证测试 | `tests/provider-auth.cjs`、`tests/provider-auth-runtime.cjs`、`tests/provider-oauth-session.cjs`、`tests/provider-oauth-login.cjs`；实测范围见本次验收，不由文件存在推定通过 |
@@ -168,3 +192,7 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 | 测试入口 | `package.json` |
 | 文档 | `README.md`、`docs/architecture.md`、`docs/security.md`、`docs/testing.md`、`docs/provider-auth.md` |
 | 实施记录 | `docs/superpowers/specs/2026-10-03-provider-auth-design.md`、`docs/superpowers/plans/2026-10-03-provider-auth.md` |
+
+本次供应商专项的源码对照和验证限制见[重构方案](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
+受控 socket 与 UI fixture 只证明对应受控路径；本机普通 Windows 沙箱出现 `0x80000003`，
+无沙箱 Electron 仅有开发辅助证据，真实用户目录 ACL 未放宽，均不构成正常桌面或真实账户验收通过。

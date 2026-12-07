@@ -2,7 +2,7 @@
 
 HTTP 入口为 `/api/provider-management`。自 P6 起该入口默认开启；管理员可在启动后端前设置 `PI_GUI_PROVIDER_MANAGEMENT=0` 显式关闭。关闭时该路由返回 `unsupported`，旧路由继续使用同一仓储。请求通过 [public/api.js](../public/api.js)，校验和状态枚举见 [contract.js](../public/provider-management/contract.js)。页面使用应用级鉴权，无须传 Runtime owner，但仍受 token、Host、Origin 访问控制。示例包含供应商、模型、认证、冲突和降级状态。[非秘密 UI fixture](../tests/fixtures/provider-management-scenarios.json)
 
-2026-11-28 provider-auth 重构的[源码参考](provider-auth-rebuild-reference.md)与[验收材料](provider-auth-rebuild-acceptance.md)分别记录参考依据和实际证据。本合同说明 DTO/操作边界，不代表最终页面、原生凭据窗或完整 canonical 已通过；旧 fixture 也不替代新增 native-only 路径的验证。
+2026-11-28 provider-auth 重构的[源码参考](provider-auth-rebuild-reference.md)与[验收材料](provider-auth-rebuild-acceptance.md)分别记录参考依据和实际证据。2026-12-07 供应商专项的当前源码映射、根因与验证限制见[重构方案的本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。本合同说明 DTO/操作边界，不代表正常 Windows 沙箱、真实账户或完整 canonical 已通过；受控 socket 与 UI fixture 不能替代这些验证。
 
 ## 当前可用接口
 
@@ -32,7 +32,7 @@ Runtime 是否生效另看 `sync`；认证 freshness 与 Runtime sync 是不同�
 
 ### 草稿与提交
 
-- `Draft` 包含 `{providerId,authMode,displayName,connection,modelPatches,selectedModelIds,modelOrder,enabled,serviceId?,catalogId?,piRegistrationReference?,confirmBuiltinOverride?}`。`authMode` 为 `environment/pi-credential/oauth/none`。普通配置的 `connection` 为 `{baseUrl,api}`（native metadata-only 的 null 例外见下条），API 枚举为 `openai-completions/openai-responses/anthropic-messages/google-generative-ai`。连接为无用户信息、查询或片段的 HTTP(S) URL。`piRegistrationReference` 仅用于 `none` 的回环注册占位，值为 `$NAME` 或 `${NAME}`。
+- `Draft` 包含 `{providerId,authMode,displayName,connection,modelPatches,selectedModelIds,modelOrder,enabled,serviceId?,catalogId?,environmentReference?,piRegistrationReference?,confirmBuiltinOverride?}`。`authMode` 为 `environment/pi-credential/oauth/none`。普通配置的 `connection` 为 `{baseUrl,api,modelsUrl?}`（native metadata-only 的 null 例外见下条），API 枚举为 `openai-completions/openai-responses/anthropic-messages/google-generative-ai`。两个 URL 都须为无用户信息、查询或片段的 HTTP(S) 地址；`modelsUrl` 是完整目录地址，只存 GUI metadata，不进入 Pi provider 配置，不改变推理 `baseUrl`。跨 origin 的目录不携带推理 Key。`environmentReference` 仅在 environment 模式允许，值为 `$NAME` 或 `${NAME}`；可保存给 Pi 使用，不授予 GUI 读取任意进程环境变量的能力。GUI 网络只读取审核过的目录预设固定变量，并要求 provider ID、Base URL 和 API 精确匹配。`piRegistrationReference` 保留为 `none` 模式回环注册的兼容引用；新的 literal loopback 无 Key 配置可由后端写入固定非秘密 Pi 占位值，并以 metadata 的 `localNoAuth:true` 识别，GUI 网络不发送该占位值。
 - native OAuth 元数据编辑是单独的窄合同：`authMode:'oauth'`、`connection:null`、`modelPatches:[]`，外层 `serviceId` 与 `providerId` 相同，提交只允许 `action:'update'` 与 `credentialAction:{type:'keep'}`。不携带 `piRegistrationReference/confirmBuiltinOverride`；后端在配置/metadata 存在性判断之前，必须经私有 fresh inspect 确认目标槽 `present:true/type:'oauth'`，否则拒绝。metadata 的 `source:'native-oauth'` 只是跨重启身份 hint，无授权力，不能单独产生 OAuth method、连接态、凭据真值或写入资格。此路径只改 GUI 名称、启用、选择与排序，不建伪 models/config provider、不更换凭据、不克隆账户、不提供虚构 Endpoint；`null` 连接不能用于 create/clone 或凭据写入。首轮 native-only commit 缺陷已修并有作者回归，不再作为待修项；合同仍不充当整体验收通过证明。
 - 每个模型 patch 为 `{modelId,operation:'upsert',set?,unsetFields?}` 或 `{modelId,operation:'remove'}`。允许 `name/contextWindow/maxTokens/reasoning/input`，两个 token 参数为正安全整数，输出上限不得超过上下文，`input` 为由 `text/image` 组成的非空去重数组。`unsetFields` 移除覆盖并恢复继承。未提交的字段原样保留。模型 ID 唯一且最长 300 字符，最多 3000 项。`selectedModelIds` 和 `modelOrder` 包含相同 ID，顺序由后者决定。首次建立内置覆盖需 `confirmBuiltinOverride:true`，且以后端确认的能力为准。
 - 创建草稿省略 `draftId/expectedDraftRevision`。编辑草稿同时提交两者。更新与复制传外层 `serviceId` 作为来源，复制的 `draft.providerId` 填新 ID。若草稿内含 `serviceId`，须与外层一致。仅连接身份或认证来源改变时递增 `connectionRevision`。草稿响应中的 `credentialState/consentState/cachedModels/sourceKind` 描述这份草稿，服务的已有凭据状态仍从快照读取。授权完成后，同一草稿的投影会带上与当前草稿、目标和认证代次绑定的 `consentId/consentExpiresAt`；它只是不透明句柄，不含凭据。`close-draft` 或换目标后该句柄失效。没有当前草稿授权时，投影可返回**目标缓存**：`sourceKind:'cache'`、`cachedModels`（候选模型，`configSource:'cache'`，过期条目带 `cacheStale:true`）与 `cachedAt`。缓存严格绑定 providerId、规范化目标（协议/host/port/basePath）、API、认证来源与凭据代次；只用于首屏候选展示，不联网、不改变既有选择/顺序。60 秒内为新鲜，过期后最多保留 15 分钟并明确标记；目标/认证/凭据代次变化即不再命中。显式撤销授权只撤销联网读取（此后该句柄不能再发起发现/测试请求），已缓存的目标级元数据仍可只按 `sourceKind:'cache'` 展示，绝不作为最新结果，也绝不自动选择。迟到的缓存响应必须仍属于发起请求时的服务与目标，否则丢弃。
@@ -48,8 +48,9 @@ P0＋P1 曾对以下有效请求返回 HTTP 422 `{ok:false,code:'unsupported',me
 | --- | --- | --- | --- |
 | POST `/discovery-authorizations` | `authorizeProviderDiscovery(body)` | `{requestId,draftId,draftRevision,confirm:true,rememberTarget}` | `{ok:true,consentId?,expiresAt?,targetSummary,requiresDesktopConfirmation}` |
 | POST `/discovery-authorizations/revoke` | `revokeProviderDiscovery(body)` | `{requestId,consentId}` | `{ok:true,revoked:true}` |
-| POST `/discover` | `discoverProviderModels(body)` | `{requestId,draftId,draftRevision,consentId,dialogGeneration,requestSeq,force}` | HTTP 202 `{ok:true,operationId}`，结果由 operation 读取 |
-| POST `/test` | `testProviderConnection(body)` | 同 `/discover` | HTTP 202 `{ok:true,operationId}`，结果含 `reachability/modelListAccess/credentialAccepted` 三值、`inferenceVerified:false`、`evidence/checkedAt` |
+| POST `/discover` | `discoverProviderModels(body)` | `{requestId,draftId,draftRevision,dialogGeneration,requestSeq,force,consentId?,confirm?,allowLocalEndpoint?}`；需有效 `consentId` 或 `confirm:true` | HTTP 202 `{ok:true,operationId,consentId}`，结果由 operation 读取；含 `models/sourceKind/stale/count/change/elapsedMs` 及请求绑定版本，`change` 为与同目标前次目录相比的 `{added,removed}` 或 null |
+| POST `/test` | `testProviderConnection(body)` | 同 `/discover` | HTTP 202 `{ok:true,operationId,consentId}`；仅请求目录 GET。结果含 `reachability/modelListAccess/credentialAccepted` 三值、`inferenceVerified:false`、`evidence/elapsedMs/checkedAt`。目录 200 不证明 Key 有效；携认证请求的 401/403 可证明该次认证被拒绝。 |
+| POST `/model-test` | `testProviderModel(body)` | `{requestId,draftId,draftRevision,dialogGeneration,requestSeq,force,modelId,confirm:true,allowLocalEndpoint?}` | HTTP 202 `{ok:true,operationId,consentId}`；对该模型发一次当前协议的最小推理 POST，最多 16 输出 token。结果含 `modelId/inferenceVerified/reachability/credentialAccepted/evidence/elapsedMs/checkedAt`，`modelListAccess:null`；不返回模型正文。 |
 | GET `/operations/:id` | `fetchProviderOperation(id)` | 无 | `{ok:true,kind,state,revision,result?,error?}`。发现结果含归一化 `models/sourceKind/stale/count` 和请求绑定版本 |
 | POST `/operations/:id/cancel` | `cancelProviderOperation(id,body)` | `{requestId}` | `{ok:true,state:'cancelled'}` |
 | POST `/sync` | `syncProviderConfiguration(body)` | `{requestId,revision}` | HTTP 202 `{ok:true,operationId,sync}`。同一请求标识可重取受理回执；在 `/operations/:id` 读取 `kind:'sync'` 和 `result.sync`。重试仅核验已运行进程。 |
@@ -57,6 +58,8 @@ P0＋P1 曾对以下有效请求返回 HTTP 422 `{ok:false,code:'unsupported',me
 `capabilities.syncMode:'deferred'` 表示可以读取同步状态和发起只读重试。`sync.runtimes` 只包含活动目标的 `{id,kind,state,reason}`，其中 `kind` 为 `classic` 或 `runtime`。操作完成后 `sync.state` 仍可能是 `pending`，例如进程启动时尚未加载本次变更。旧配置 revision 的新重试返回 409。
 
 管理接口错误为 `{ok:false,code,message,retryable,fieldErrors?}`。400 `invalid_request` 的 `fieldErrors` 只含字段名和 `invalid`。409 包含 `config_conflict/draft_conflict/request_id_conflict/provider_exists/credential_target_conflict/credential_conflict`。423 为 `config_busy`。422 还包含 `config_invalid/config_unsupported/config_unsafe`。503 覆盖不可读、写入失败和待恢复。管理 API 客户端沿用 `{ok:false,network:true,error}` 的传输错误形状。
+
+点击“拉取模型”“测试连接”或单模型“测试”会先建立/更新内存草稿，再提交本次操作的 `confirm:true`，无须先保存服务或另开目标授权弹窗。后端仍重读目标、凭据来源与代次，并签发有界 permit；`confirm:true` 不绕过桌面私有桥、SDK、已存凭据目标绑定或网络策略，也不授予密钥输入/写入资格。旧 `/discovery-authorizations` 与撤销接口保留兼容。单模型测试 permit 另绑定 `purpose:'model-test'` 与 `modelId`，不能拿目录许可发推理请求；测试会产生供应商用量，不因目录可读而自动执行，也不批量遍历模型。四种协议分别使用 chat/completions、responses、messages 和 generateContent 的原生请求形状；正常响应还须符合对应协议结构，HTTP 200 或任意 JSON 不算推理成功。
 
 ## OAuth 和专用输入面
 
@@ -76,7 +79,9 @@ P2/P5 的普通 preload 入口为 `providerCredentials.open({draftId,draftRevisi
 | `status` / `cancel` | `flowId` |
 | `close-draft` | `draftId` |
 
-私有 SDK 适配可在测试中验证暂存、保存和清除。`providerKeyInputEnabled` 自 P6 起默认开启；存储资格不合格或管理员显式设为 `0` 时，快照能力、主进程开窗与后端 `prepare` 都会关闭原生密钥输入（含暂存），相关按钮禁用并说明原因。成功保存区分 `saved` 和 `credentialSaved`，后者允许 `true/false/null`。配置已保存但凭据失败时保持草稿与右栏，显示 `saved-credential-error`。凭据结果不确定时显示 `credential-unconfirmed`：回读只描述 Pi 的当前状态，不能证明本次写入或清除成功，只有提交回执的 `credentialSaved/credentialState` 才是本轮结果的依据；GUI 不自动重发；凭据已保存但待同步时展示 `saved-pending-sync`。[安全边界与绑定规则](provider-management-rebuild-plan.md#52-electron-专用秘密链路与生命周期)
+私有 SDK 适配可在测试中验证暂存、保存和清除；凭据与 modelOverrides 的明确版本门控现包含 1.5.0、1.6.0、1.8.0，不采用任意 semver 范围。SDK 方法资格、存储权限资格和桌面隔离资格分别判定。负握手不永久缓存，下次操作/status 会重新探测；可返回 `sdk_unqualified/storage_unqualified/bridge_unavailable/key_input_disabled` 等原因。`providerKeyInputEnabled` 自 P6 起默认开启；存储资格不合格或管理员显式设为 `0` 时，快照能力、主进程开窗与后端 `prepare` 都会关闭原生密钥输入（含暂存），相关按钮禁用并说明原因。成功保存区分 `saved` 和 `credentialSaved`，后者允许 `true/false/null`。配置已保存但凭据失败时保持草稿与右栏，显示 `saved-credential-error`。凭据结果不确定时显示 `credential-unconfirmed`：回读只描述 Pi 的当前状态，不能证明本次写入或清除成功，只有提交回执的 `credentialSaved/credentialState` 才是本轮结果的依据；GUI 不自动重发；凭据已保存但待同步时展示 `saved-pending-sync`。[安全边界与绑定规则](provider-management-rebuild-plan.md#52-electron-专用秘密链路与生命周期)
+
+受限窗只允许显示/隐藏本次新输入，始终不读回旧 Key；提交或取消后清空该输入。新建 API 预设默认走手工输入，使用独立的 `-api` 服务 ID（冲突时生成新 ID），避免占用内置 OAuth/环境凭据槽。环境变量引用改为用户显式选择。
 
 ## P4 界面与 P5 集成状态
 
@@ -85,3 +90,7 @@ P2/P5 的普通 preload 入口为 `providerCredentials.open({draftId,draftRevisi
 采用 [合同状态枚举](../public/provider-management/contract.js) 区分对话框、凭据、发现、操作和同步状态。授权之后的效果绑定 `connectionRevision/targetFingerprint/dialogGeneration/requestSeq`，过期响应不得覆盖草稿。失败保留右栏、已编辑参数和选择，旧缓存标 stale。示例 `fixturesOnly` 中的已保存、自动发现和受限输入只用于练习状态切换，运行页面通过 `capabilities` 判断实际可用性。
 
 P5 已把 P4 的界面入口接到真实实现：受限输入窗暂存后由 `/commit` 映射 `apply-staged`/`clear-native`；授权句柄随草稿投影返回，`/discover` 与 `/test` 走 202 ＋ 操作轮询，迟到或换目标的结果丢弃；`/sync` 只读核验并展示逐目标事实；关闭弹窗、换服务或改认证来源调用 `closeDraft`。主页面始终只持有草稿标识和不透明句柄，不持有密钥，也不直接读写 `auth.json`。
+
+候选与已选列表各按 120 行分批呈现，搜索或更换草稿重置批次；“显示更多”只改变呈现数量，全选仍作用于当前筛选集合。成功拉取更新目录数量和增减统计，远端不再列出的已选/已配置模型保留并标“远端未列出”；失败、空结果和取消不删除右栏或已编辑参数。协议与模型推理能力选择复用共享 `createPicker`，表单显式使用 `tabBehavior:'advance'`。
+
+“导入服务配置”只在本地把无密钥 JSON 填入新草稿，不联网、不保存、不覆盖已有服务。顶层白名单为 `displayName/name/providerId/baseUrl/api/modelsUrl/models`，模型为字符串 ID 或仅含 `id/name/contextWindow/maxTokens/reasoning/input` 的对象；未知字段（含 key、token、headers、command）整体拒绝，模型参数继续经过同一合同校验。输入上限 1,000,000 字符、3000 模型，同 ID 去重，服务 ID 冲突生成新 ID。导入后仍由用户检查并显式保存；当前不解析 curl/env 原文、带凭据链接或外部 deep link。

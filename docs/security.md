@@ -34,8 +34,8 @@ worker 不继承 `PI_GUI_TOKEN`，stdout/stderr 丢弃。Pi 返回 token、API K
 checkAuth 结果原值在 worker 内投影为本地状态与方法摘要，不能进入日志、诊断或 SSE。
 原始错误与进度字符串也不传出，失败采用闭合错误码与固定文案。
 
-GUI 仅接受 OAuth 的非秘密授权回复和方法选择；需要秘密输入时停止并提供官方
-`/login` 降级。自定义配置不接收新的原文 API Key，仅允许环境变量引用；原有磁盘
+普通 GUI/HTTP 仅接受 OAuth 的非秘密授权回复和方法选择；该流程需要秘密输入时停止并提供官方
+`/login` 降级。自定义配置 HTTP 不接收新的原文 API Key，仅允许环境变量引用；原有磁盘
 密钥保留但不回显。模型 RPC 和供应商配置通过白名单投影，避免扩展凭据字段泄露。
 授权 URL 在后端与 renderer 双重检查；系统浏览器入口仍受 Electron 的 URL 校验。
 flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时传到 Pi 原生流程。
@@ -47,9 +47,26 @@ flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时�
 一次性草稿绑定与原生存储权限验收；Web、普通 renderer、调试/无沙箱桌面与 OAuth `respond`
 均无该权限。存储资格不合格时输入面整体关闭（快照能力、主进程开窗与后端 `prepare`
 三处 fail-closed），不接受“先暂存、保存时再拒绝”的密钥。SDK 受信任存储使用 Pi 自己的
-本机明文凭据文件，因此仍受该文件权限和同一系统用户的信任边界约束；Windows 上由 GUI
-在首次使用前建立受保护的单用户 DACL。
+本机明文凭据文件，因此仍受该文件权限和同一系统用户的信任边界约束；Windows 需验证文件所有者、
+受保护的单用户 DACL 与可信祖先。资格不合格时拒绝输入和保存，不能通过放宽用户真实目录 ACL、
+继承宽权限或只检查 mode 位来获得资格。凭据适配器明确允许的 SDK 版本为 1.5.0、1.6.0、1.8.0；
+版本/方法探针不等于存储资格。桌面端只复用完整正握手，负资格会在下次操作重新探测。
 [供应商管理设计](provider-management-rebuild-plan.md#5-api-key-与-oauth-安全方案)
+
+### 供应商目录、测试与导入
+
+- 主页面的 API Key 区域是状态与可信桌面输入窗的触发器；普通 DOM 不持有 Key。专用窗使用 password 输入，允许显示/隐藏本次新输入，不提供旧 Key 回读。输入只经过专属 preload、当前直属后端私有 IPC 和凭据 worker；Web、reused 后端、调试/无沙箱环境继续禁用，不经 HTTP 回退。
+- 明确点击拉取/测试可携 `confirm:true` 直接请求，无须另开目录授权窗。后端仍核验内存草稿、连接、启动身份、凭据来源/代次和私有桥，再签发限时 permit；该布尔值不允许普通页面指定秘密或把既有 Key 改绑到任意目标。携认证服务跨推理目标修改仍须新 provider ID 的无凭据复制。
+- `connection.modelsUrl` 是 GUI metadata 的完整目录地址，既不写入 Pi provider 配置，也不改变推理地址。目录地址跨 origin 时使用无认证来源，不能携带推理 Key；同 origin 仍受精确目标/路径、DNS 钉定、拒绝重定向、请求时限/响应上限和取消守卫约束。
+- 自定义 `$NAME`/`${NAME}` 可保存为 Pi 配置引用；保存引用不是 GUI 读取 `process.env` 的权限。GUI 目录/测试网络只允许已审核预设的固定变量，并精确匹配 provider ID、Base URL、API。任意输入或已保存的变量名不扩大此白名单；目录跨 origin 时同样不读取/转发该变量。
+- literal loopback 的无 Key 服务可由后端使用固定非秘密 Pi 注册占位值，metadata 以 `localNoAuth:true` 识别；GUI 网络保持无认证，不发占位头。该例外不是对 LAN、公网、解析后才成为回环的任意域名或控制端口的免检许可；变更目标时移除占位资格并重新校验。
+- `/discover` 与 `/test` 只发目录 GET；`/model-test` 才在用户显式操作后对单个 model ID 发一次原生协议推理 POST，输出上限 16 token，可能消耗供应商用量。permit 另绑定 `purpose/modelId`，不能互换目录/推理许可；不批量探测、不自动降协议或重试推理。响应只回阶段事实、耗时与固定错误，不返回正文；HTTP 200 还须通过对应协议结构校验。目录 200 不证明 Key 有效。
+- JSON 导入只接受无密钥字段白名单并创建本地草稿；未知字段整体拒绝，不提取 key/token/headers/command，不解析含凭据 curl/env 或 deep link。导入不联网、不自动保存，ID 冲突创建新身份；用户仍须检查并显式提交。远端目录中的模型元数据继续白名单化，不能因支持更多公开目录字段而透出原始 payload。
+
+当前实现记录只包含受控 socket、离线 UI fixture 等有限证据。普通 Windows 沙箱在本机出现
+`0x80000003`，`--no-sandbox` 的 Electron 结果仅属开发辅助证据；不因此开放生产秘密输入。
+真实用户目录的 ACL 不安全且未放宽，正常沙箱、真实存储、真实账户与打包验收仍需分别取得证据。
+详见[本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
 
 ## P23 升级安全与 schema 漂移边界
 
@@ -602,14 +619,15 @@ renderer 与 Electron main 分别校验 http/https、credentials、控制字符�
 
 ## 二、渲染进程拿不到什么
 
-渲染进程是「展示层」，它**不需要**知道任何秘密，所以它一个都拿不到：
+普通应用渲染进程是展示层，以下能力不投影给它；专用凭据输入窗的狭窄例外与限制见上方
+[P25 原生认证边界](#p25-原生认证边界)，不能套用到聊天、Markdown、扩展或普通设置页：
 
 - 令牌（在 Electron 主进程里，经请求头注入）
 - 会话文件的绝对路径（只有路径的 sha1 前 16 位当 ID）
 - Skill 文件的绝对路径（同上，只给哈希 ID）
 - 项目的绝对路径（除了用户自己选的那个，那是必要信息）
 
-Electron 与渲染进程之间**只有一个桥**（`electron/preload.cjs`），
+Electron 与普通应用渲染进程之间的桥为 `electron/preload.cjs`，
 只暴露具名的转发动作：`openPath` 打开项目内文件、`openExternal` 打开 Release / 下载链接、
 `openWebUrl` 打开 Web Activity 的 HTTP(S) 来源，以及文件链接的打开/定位/复制、
 外部编辑器、工作区外授权、设置、升级、环境安装等固定接口。**不暴露整个
@@ -959,10 +977,12 @@ Agent 必须来自内置 registry。
 
 ## 六、密钥与用户数据
 
-### 密钥只存在一个地方
+### 密钥持久化由 Pi 管理
 
-`API Key` 存在 `~/.pi/agent/models.json`（pi 自己的配置）。Pi GUI 只是代写，
-**不额外存一份**。
+供应商原生 API Key 通过 Pi SDK 保存于 Pi 自己的 `auth.json`；已有
+`~/.pi/agent/models.json` 中的字面量/引用配置保留，但不回显。GUI 不另建秘密库。
+`provider-management.json` 仅含服务偏好、Models URL、无认证回环标记等非秘密 metadata；
+新输入在主保存前只暂存于专用 worker 内存。Pi 原生凭据文件为明文，权限与同用户风险仍适用。
 
 - **项目配置不保存任何密钥**：`<项目>/.pi-gui/config.json` 的字段白名单里根本
   没有这些名字，模型只存 `provider` + `id` 两个键

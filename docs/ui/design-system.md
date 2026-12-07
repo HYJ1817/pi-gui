@@ -172,6 +172,14 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 
 常用行为入口位于 [public/ui](../../public/ui/)。 [动作菜单](../../public/ui/action-menu.js) · [浮层](../../public/ui/popover.js) · [弹窗](../../public/ui/modal.js) · [Toast](../../public/ui/toast.js) · [Notice](../../public/ui/notice.js) · [工作区](../../public/ui/workspace-surface.js)
 
+### 双栏选择与长列表
+
+候选与已选双栏共享一份选择和排序状态，搜索只过滤呈现，不删除选择；候选刷新、空结果或失败保留已选项和用户编辑。来源不再列出的已选项应保留并明确标注，移除须由用户操作。数量与增减统计描述本次成功读取的来源集合，首次读取和无法比较时不虚构历史变化；错误和旧缓存按既有状态语义表达。
+
+长列表采用有界分批呈现，保留总数和可操作的“加载更多”，不把未渲染行当作不存在；搜索、全选和排序仍依据完整的当前业务集合。增加批次不触发网络，不使已有选择、键盘焦点或滚动位置跳回起点。字段枚举继续使用共享 `createPicker`，表单显式设置 `tabBehavior:'advance'`，重绘时由调用方销毁旧 Picker 监听和浮层。
+
+当前供应商双栏在 [model-panes.js](../../public/provider-management/model-panes.js) 使用两栏各 120 行的批次，在 [state.js](../../public/provider-management/state.js) 保留远端消失项；协议与模型推理能力字段复用公共 Picker。具体筛选、测试、目录变化和草稿导入语义见[供应商前端合同](../provider-management-frontend-contract.md#p4-界面与-p5-集成状态)。这些规则仍须按下方矩阵实际渲染验收；该专项的 UI fixture 和有限开发 Electron 证据不代表正常 Windows 沙箱已通过。
+
 ### 侧栏项目行与会话搜索
 
 项目行是导航层级，不是工作区切换按钮。箭头、文件夹图标、名称及名称后的空白属于同一个 `.pj-select` 按钮；按钮持有 `aria-expanded`、`aria-controls` 和当前项目标记，箭头是不可单独命中的装饰。指针点击、Enter 与 Space 只展开或折叠该项目自己的会话块，不切换工作区、不打开或关闭对话、不清空聊天、不新建会话、不重启 Pi、不打断后台任务。当前项目标记与展开状态相互独立。多个项目可同时展开；展开状态按项目路径索引，仅在当前页面运行期间保留，不写入磁盘或跨重启恢复。列表重画不得丢失仍存在项目的展开状态。

@@ -1,0 +1,333 @@
+{
+  "head": "6a02a5e6e1642cf05df8371a4b73d11583e664b5",
+  "kind": "production-renderer-with-api-doubles",
+  "before": false,
+  "sandboxSwitchDisabled": true,
+  "checks": 42,
+  "captures": [
+    {
+      "id": "wide-dark",
+      "file": "wide-dark.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 51,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 771
+        },
+        "save": {
+          "x": 1085,
+          "y": 68,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 100
+        },
+        "width": 1320,
+        "height": 822,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "picker-dark",
+      "file": "picker-dark.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 51,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 771
+        },
+        "save": {
+          "x": 1085,
+          "y": 68,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 100
+        },
+        "width": 1320,
+        "height": 822,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "refreshed-dark",
+      "file": "refreshed-dark.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 51,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 771
+        },
+        "save": {
+          "x": 1085,
+          "y": 68,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 100
+        },
+        "width": 1320,
+        "height": 822,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "narrow-dark",
+      "file": "narrow-dark.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 607,
+          "y": 21,
+          "width": 72,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "narrow-large-dark",
+      "file": "narrow-large-dark.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 581,
+          "y": 21,
+          "width": 98,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "wide-light",
+      "file": "wide-light.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "picker-light",
+      "file": "picker-light.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "refreshed-light",
+      "file": "refreshed-light.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "narrow-light",
+      "file": "narrow-light.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 607,
+          "y": 21,
+          "width": 72,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "narrow-large-light",
+      "file": "narrow-large-light.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 581,
+          "y": 21,
+          "width": 98,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "zoom-light",
+      "file": "zoom-light.png",
+      "geometry": {
+        "card": {
+          "x": 24,
+          "y": 32,
+          "width": 1008,
+          "height": 592.7999877929688,
+          "right": 1032,
+          "bottom": 624.7999877929688
+        },
+        "save": {
+          "x": 937.6000366210938,
+          "y": 48.79999923706055,
+          "width": 77.5999984741211,
+          "height": 32,
+          "right": 1015.2000350952148,
+          "bottom": 80.79999923706055
+        },
+        "width": 1056,
+        "height": 657,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "glass-light",
+      "file": "glass-light.png",
+      "geometry": {
+        "card": {
+          "x": 24,
+          "y": 32,
+          "width": 1008,
+          "height": 592.7999877929688,
+          "right": 1032,
+          "bottom": 624.7999877929688
+        },
+        "save": {
+          "x": 937.6000366210938,
+          "y": 48.79999923706055,
+          "width": 77.5999984741211,
+          "height": 32,
+          "right": 1015.2000350952148,
+          "bottom": 80.79999923706055
+        },
+        "width": 1056,
+        "height": 657,
+        "overflow": false,
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    }
+  ]
+}
