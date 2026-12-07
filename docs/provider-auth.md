@@ -123,7 +123,7 @@ token 与 SDK 返回凭据只存在私有 worker，worker stdout/stderr 丢弃�
 Web、复用后端、无私有桥、调试/无沙箱或存储资格不合格时保留禁用原因和非秘密配置入口。
 
 自定义环境变量引用可以保存给 Pi 使用，但不授予 GUI 任意读取环境秘密的能力。GUI 自己的目录和
-测试请求只读取审核过的固定预设变量，并要求 provider ID、Base URL、API 精确匹配；输入或已保存的
+测试请求只读取审核过且用户明确选中的固定预设变量，并校验预设身份、Base URL、API 与引用名。旧服务兼容原预设 ID；新服务要求匹配的 `catalogId` 与该预设的 `-api` / `-api-2` 至 `-api-999` 独立 ID。输入或已保存的
 自定义变量名不能扩大范围。`modelsUrl` 只存 GUI metadata，不改变推理地址；跨 origin 的目录请求
 不携带推理 Key。literal loopback 无 Key 服务使用非秘密 Pi 注册占位值与 `localNoAuth` 标记，
 GUI 网络不发送这个占位值。具体 DTO 及限制见[前端合同](provider-management-frontend-contract.md)。
@@ -194,5 +194,8 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 | 实施记录 | `docs/superpowers/specs/2026-10-03-provider-auth-design.md`、`docs/superpowers/plans/2026-10-03-provider-auth.md` |
 
 本次供应商专项的源码对照和验证限制见[重构方案](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
-受控 socket 与 UI fixture 只证明对应受控路径；本机普通 Windows 沙箱出现 `0x80000003`，
-无沙箱 Electron 仅有开发辅助证据，真实用户目录 ACL 未放宽，均不构成正常桌面或真实账户验收通过。
+受控 socket 与 UI fixture 只证明对应受控路径；本机曾出现普通 Windows 沙箱
+`0x80000003` 与 `--no-sandbox` 开发回退，均保留。后续正式 Electron 副本已在正常沙箱完成
+CredentialSheet 暂存、Pi AuthStorage 保存、重启、替换、清除、取消及端点变更阻断验收，且密钥
+哨兵未出现在固定日志/配置扫描面。该证据使用隔离目录与无价值测试 Key，不升级为真实用户目录、
+真实账户或商业远端通过。

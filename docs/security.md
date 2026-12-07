@@ -58,14 +58,16 @@ flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时�
 - 主页面的 API Key 区域是状态与可信桌面输入窗的触发器；普通 DOM 不持有 Key。专用窗使用 password 输入，允许显示/隐藏本次新输入，不提供旧 Key 回读。输入只经过专属 preload、当前直属后端私有 IPC 和凭据 worker；Web、reused 后端、调试/无沙箱环境继续禁用，不经 HTTP 回退。
 - 明确点击拉取/测试可携 `confirm:true` 直接请求，无须另开目录授权窗。后端仍核验内存草稿、连接、启动身份、凭据来源/代次和私有桥，再签发限时 permit；该布尔值不允许普通页面指定秘密或把既有 Key 改绑到任意目标。携认证服务跨推理目标修改仍须新 provider ID 的无凭据复制。
 - `connection.modelsUrl` 是 GUI metadata 的完整目录地址，既不写入 Pi provider 配置，也不改变推理地址。目录地址跨 origin 时使用无认证来源，不能携带推理 Key；同 origin 仍受精确目标/路径、DNS 钉定、拒绝重定向、请求时限/响应上限和取消守卫约束。
-- 自定义 `$NAME`/`${NAME}` 可保存为 Pi 配置引用；保存引用不是 GUI 读取 `process.env` 的权限。GUI 目录/测试网络只允许已审核预设的固定变量，并精确匹配 provider ID、Base URL、API。任意输入或已保存的变量名不扩大此白名单；目录跨 origin 时同样不读取/转发该变量。
+- 自定义 `$NAME`/`${NAME}` 可保存为 Pi 配置引用；保存引用不是 GUI 读取 `process.env` 的权限。GUI 目录/测试只允许审核预设的固定变量，且用户必须明确选择该同名引用。授权同时绑定可信预设、Base URL、API 和服务身份：旧配置无 `catalogId` 时只接受原预设 ID；独立 API 服务须携匹配的 `catalogId`，ID 仅接受该预设的 `-api` 或 `-api-2` 至 `-api-999`。`catalogId` 本身不授予环境读取权，变量缺失、不同引用、任意重命名或目标变化均不读取其他变量来替代；跨 origin 目录不读取或转发变量。
 - literal loopback 的无 Key 服务可由后端使用固定非秘密 Pi 注册占位值，metadata 以 `localNoAuth:true` 识别；GUI 网络保持无认证，不发占位头。该例外不是对 LAN、公网、解析后才成为回环的任意域名或控制端口的免检许可；变更目标时移除占位资格并重新校验。
 - `/discover` 与 `/test` 只发目录 GET；`/model-test` 才在用户显式操作后对单个 model ID 发一次原生协议推理 POST，输出上限 16 token，可能消耗供应商用量。permit 另绑定 `purpose/modelId`，不能互换目录/推理许可；不批量探测、不自动降协议或重试推理。响应只回阶段事实、耗时与固定错误，不返回正文；HTTP 200 还须通过对应协议结构校验。目录 200 不证明 Key 有效。
 - JSON 导入只接受无密钥字段白名单并创建本地草稿；未知字段整体拒绝，不提取 key/token/headers/command，不解析含凭据 curl/env 或 deep link。导入不联网、不自动保存，ID 冲突创建新身份；用户仍须检查并显式提交。远端目录中的模型元数据继续白名单化，不能因支持更多公开目录字段而透出原始 payload。
 
-当前实现记录只包含受控 socket、离线 UI fixture 等有限证据。普通 Windows 沙箱在本机出现
-`0x80000003`，`--no-sandbox` 的 Electron 结果仅属开发辅助证据；不因此开放生产秘密输入。
-真实用户目录的 ACL 不安全且未放宽，正常沙箱、真实存储、真实账户与打包验收仍需分别取得证据。
+当前实现记录保留本机普通 Windows 沙箱的 `0x80000003` 失败，以及此后使用
+`--no-sandbox` 的开发辅助结果，两者都不开放生产秘密输入。重建后的正式 Electron 副本随后在
+实测正常沙箱中完成 CredentialSheet 暂存、Pi AuthStorage、重启、替换、清除、取消、模型目录/推理
+受控请求及已存 Key 端点变更阻断；日志与普通配置面的测试 Key 哨兵扫描为零命中。证据仍使用隔离
+目录和 fixture，不证明真实用户目录、真实账户或商业远端；ACL 不合格时继续拒绝写入且未放宽。
 详见[本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
 
 ## P23 升级安全与 schema 漂移边界

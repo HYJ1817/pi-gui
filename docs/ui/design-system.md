@@ -178,7 +178,11 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 
 长列表采用有界分批呈现，保留总数和可操作的“加载更多”，不把未渲染行当作不存在；搜索、全选和排序仍依据完整的当前业务集合。增加批次不触发网络，不使已有选择、键盘焦点或滚动位置跳回起点。字段枚举继续使用共享 `createPicker`，表单显式设置 `tabBehavior:'advance'`，重绘时由调用方销毁旧 Picker 监听和浮层。
 
-当前供应商双栏在 [model-panes.js](../../public/provider-management/model-panes.js) 使用两栏各 120 行的批次，在 [state.js](../../public/provider-management/state.js) 保留远端消失项；协议与模型推理能力字段复用公共 Picker。具体筛选、测试、目录变化和草稿导入语义见[供应商前端合同](../provider-management-frontend-contract.md#p4-界面与-p5-集成状态)。这些规则仍须按下方矩阵实际渲染验收；该专项的 UI fixture 和有限开发 Electron 证据不代表正常 Windows 沙箱已通过。
+常规“已配置”是双栏列表的基线状态，不重复显示徽标；只为手动添加、缓存过期、远端未列出等具有
+区分价值的来源或异常提供短标签，详细来源留在按需展开的模型编辑区。空闲操作行不显示进度图标，
+也不设置 `aria-busy:true`；只有真实刷新、测试或取消状态才使用加载语义。
+
+当前供应商双栏在 [model-panes.js](../../public/provider-management/model-panes.js) 使用两栏各 120 行的批次，在 [state.js](../../public/provider-management/state.js) 保留远端消失项；协议与模型推理能力字段复用公共 Picker。具体筛选、测试、目录变化和草稿导入语义见[供应商前端合同](../provider-management-frontend-contract.md#p4-界面与-p5-集成状态)。布局矩阵由正常沙箱 UI doubles 覆盖；后续正式打包副本补齐了 CredentialSheet、Pi 凭据、模型目录/推理与端点变更阻断链，证据边界见[重构记录](../provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
 
 ### 侧栏项目行与会话搜索
 
