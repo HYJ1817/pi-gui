@@ -90,6 +90,7 @@ import { createPlanBridge } from './server/plan-bridge.js';
 import { createMessageEditLaunch } from './server/message-edit-launch.js';
 import { createMessageEditService } from './server/message-edit.js';
 import { createMessageEditRoutes } from './server/message-edit-routes.js';
+import { createClassicEditRecovery } from './server/message-edit-recovery.js';
 import { createOrdinarySessions, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
 import { createSessionRevertAuthority, createSessionRevertMutationAuthority } from './server/session-revert-authority.js';
 import { createSessionRevertAdmission } from './server/session-revert-admission.js';
@@ -2033,6 +2034,17 @@ const candidateRuns=candidateRunsRef=createCandidateRuns({dataDir:DATA_DIR,workt
   projectFor:cwd=>worktrees.projectFor(cwd)||projects.read().items.find(p=>samePath(p.path,cwd))?.path,
   admission:externalMutationAdmission,contextGeneration:()=>runtime.getWorkspaceGeneration(),busy:(ownAdmission=false)=>Boolean(piBusyReason()||rpc.stopState()?.pending||rpc.maintenanceState()||toolScheduler.busy()||!ownAdmission&&mutationAdmission.busy()),
   protectedRoots:resolveStoreProtectedRoots});
+const isolateClassicEdit = createClassicEditRecovery({
+  resolveSession: sessionId => sessions.resolveByUuid(sessionId),
+  ownsSession: sessionId => runtimeRegistry.ownsNativeSession(sessionId),
+  captureScope: () => ({ cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration(), bridgeRun: rpc.getState().bridgeRun }),
+  scopeCurrent: scope => scope.cwd === runtime.getCurrentCwd() && scope.generation === runtime.getWorkspaceGeneration()
+    && scope.bridgeRun === rpc.getState().bridgeRun,
+  pause: () => rpc.pauseForMaintenance('message-edit-recovery', { confirmTree: true }),
+  resume: options => rpc.resumeFromMaintenance(options),
+  resources: [() => managedProcesses.invalidate(), () => sessionChanges.invalidate(), () => primaryToolGuard.invalidate()],
+  releaseLeases: [() => sessionChanges.confirmWritersStopped(), () => primaryToolGuard.confirmCleanup()],
+});
 const messageEditRoutes = createMessageEditRoutes({
   service: messageEditService,
   getOwner: primaryOwner,
@@ -2071,16 +2083,7 @@ const messageEditRoutes = createMessageEditRoutes({
     classicExecutionTools = createExecutionToolProjection();
     classicExecutionCapture.reset();
   },
-  isolateForRecovery: async transaction => {
-    /* 只恢复后端按 native id + 当前 cwd 核验过的原文件，不接受前端路径。
-     * 复用维护暂停的整树退出确认；超时绝不解锁，也不另开第二个 writer。 */
-    const target = sessions.resolveByUuid(transaction.sessionId);
-    if (!target?.file || runtimeRegistry.ownsNativeSession(transaction.sessionId)) return false;
-    const paused = await rpc.pauseForMaintenance('message-edit-recovery');
-    if (paused.ok !== true) return false;
-    rpc.resumeFromMaintenance({ sessionPath: target.file });
-    return true;
-  },
+  isolateForRecovery: isolateClassicEdit,
 });
 const route = createRouter({
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,

@@ -277,7 +277,18 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const supervisor = supervisorFactory({ node });
   const activity = createPiActivity(), generation = createModelGeneration(), approvals = new Map();
   const executionTools = createExecutionToolProjection();
-  let rpc, disposed = false, cleanup = false, disposal = null;
+  let rpc, disposed = false, cleanup = false, disposal = null, cleanupFailed = false;
+  const cleanedResources = new Map();
+  function cleanResource(key, action) {
+    if (!cleanedResources.has(key)) {
+      const pending = Promise.resolve().then(action).catch(error => {
+        cleanedResources.delete(key);
+        throw error;
+      });
+      cleanedResources.set(key, pending);
+    }
+    return cleanedResources.get(key);
+  }
   let taskSelectionReady = !restricted, taskSelectionWitness = null, taskSelectionRevision = 0;
   /* 迟到确认编辑 prompt 时恢复 toolGuard 的命令守卫：绑定发送时的 stopSeq/bridge，
    * 一旦中途触发过 Stop 或本轮已 settled / bridge 非 ready，立即作废，绝不解开 Stop 暂停。 */
@@ -775,19 +786,40 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       return { state: after };
     },
     cleanupConfirmed: () => cleanup,
+    cleanupState: () => cleanup ? 'completed' : disposal ? 'cleaning' : cleanupFailed ? 'failed' : 'idle',
     updateBusy: () => rpc.updateBusy(),
     dispose() {
       if (disposal) return disposal;
-      disposed = true; taskSelectionRevision++; taskSelectionReady = false; taskSelectionWitness = null;
-      runtime.setShuttingDown(true); const rpcCleanup = rpc.stop();
-      try { messageEdit.dispose(); } catch { /* observation only */ }
+      if (!disposed) {
+        disposed = true; taskSelectionRevision++; taskSelectionReady = false; taskSelectionWitness = null;
+        runtime.setShuttingDown(true);
+        // The original transaction remains the only recovery authority after owner revocation.
+        messageEdit?.dispose?.({ preserveTransactions: true });
+      }
+      cleanupFailed = false;
       disposal = (async () => {
-        await Promise.all([supervisor.dispose(), rpcCleanup, managed?.dispose?.(), restricted ? null : browser?.dispose?.(), changes?.dispose(), toolGuard?.dispose(), htmlBridge?.dispose()]);
-        changes?.confirmWritersStopped();
-        toolGuard?.confirmCleanup();
-        if (promptFile) { try { fs.rmSync(promptFile,{force:true});fs.rmdirSync(promptDir); } catch { /* only owned temporary prompt files */ } }
+        // Wait for every sibling before permitting a retry; never overlap two cleanup attempts.
+        const results = await Promise.allSettled([
+          cleanResource('rpc', () => rpc.stop()),
+          cleanResource('supervisor', () => supervisor.dispose()),
+          cleanResource('managed', () => managed?.dispose?.()),
+          cleanResource('browser', () => restricted ? null : browser?.dispose?.()),
+          cleanResource('changes', () => changes?.dispose()),
+          cleanResource('toolGuard', () => toolGuard?.dispose()),
+          cleanResource('html', () => htmlBridge?.dispose()),
+        ]);
+        if (results.some(result => result.status === 'rejected')) throw fail('cleanup_pending');
+        await cleanResource('writers', () => changes?.confirmWritersStopped());
+        await cleanResource('toolLeases', () => toolGuard?.confirmCleanup());
+        await cleanResource('prompt', () => {
+          if (promptFile) { fs.rmSync(promptFile, { force: true }); fs.rmdirSync(promptDir); }
+        });
         cleanup = true;
-      })(); return disposal;
+      })().catch(() => {
+        cleanupFailed = true; disposal = null;
+        throw fail('cleanup_pending');
+      });
+      return disposal;
     },
   };
 }

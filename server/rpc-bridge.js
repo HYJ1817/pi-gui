@@ -186,6 +186,13 @@ export function createRpcBridge({
   };
 
   let pi = null;
+  /* The last child that actually existed, and whether its whole tree was ever
+   * confirmed gone. A wrapper exit alone must not become a cleanup receipt. */
+  let lastTree = null;
+  const confirmedTrees = new WeakSet();
+  /* Stdio close is a separate fact from exit: a retry may only report a
+   * confirmed cleanup after the child actually closed. */
+  const closedChildren = new WeakSet();
   let restartTimer = null;
   let restartRequested = false;
   let retiringChild = null;
@@ -362,8 +369,12 @@ export function createRpcBridge({
     catch (error) { subagentLaunchDisposal = Promise.reject(error); }
     // Legacy callers may ignore stop()'s result. Observe the failure without
     // converting it into confirmed cleanup for Runtime's awaiting caller.
-    subagentLaunchDisposal.catch(() => safeLog('bridge.subagent_dispose_failed', { bridgeRun }));
-    return subagentLaunchDisposal;
+    const pending = subagentLaunchDisposal;
+    pending.catch(() => {
+      if (subagentLaunchDisposal === pending) subagentLaunchDisposal = null;
+      safeLog('bridge.subagent_dispose_failed', { bridgeRun });
+    });
+    return pending;
   }
   async function start() {
     if (runtime.isShuttingDown() || pi || starting) return;
@@ -513,6 +524,7 @@ export function createRpcBridge({
       }
       child = spawnPi(launchBin, [...args,...(browser?.args||[]),...(managed?.args||[]),...(changes?.args||[]),...(tools?.args||[]),...(plans?.args||[]),...(edit?.args||[]),...(html?.args||[]),...(subagents?.args||[])], {env:{...(browser?.env||{}),...(managed?.env||{}),...(changes?.env||{}),...(tools?.env||{}),...(plans?.env||{}),...(edit?.env||{}),...(html?.env||{}),...(subagents?.env||{})}});
       pi = child;
+      child.once('close', () => closedChildren.add(child));
     } catch (err) {
       starting = false;
       browserLaunch?.invalidate({disable:true,revoke:true});
@@ -686,6 +698,7 @@ export function createRpcBridge({
       editLaunch?.invalidate();
       htmlLaunch?.invalidate();
       invalidateSubagentLaunch();
+      lastTree = { child, confirmed: confirmedTrees.has(child) };
       pi = null;
       /* 进程没了：旧 run 不可能还在跑，停止屏障随之作废
        * （否则一次没等到应答的停止会把界面永久锁死）。 */
@@ -1242,7 +1255,11 @@ export function createRpcBridge({
    *
    * @returns {Promise<{ok:boolean, code?:string, stopped?:boolean}>} 只有确认退出才 ok:true
    */
-  function pauseForMaintenance(reason = 'pi-update', { graceful = false } = {}) {
+  function pauseForMaintenance(reason = 'pi-update', { graceful = false, confirmTree = false } = {}) {
+    if (maintenance) {
+      if (confirmTree && maintenance.reason === reason && maintenance.cleanup) return maintenance.cleanup.retry();
+      return Promise.resolve({ ok: false, code: 'already-in-maintenance' });
+    }
     launchGeneration++;
     starting = false;
     htmlLaunch?.invalidate();
@@ -1252,7 +1269,6 @@ export function createRpcBridge({
       sessionChangeLaunch?.invalidate().catch(()=>{});
     /* 维护会把进程停掉 —— 旧 run 就此消失，屏障跟着作废。 */
     releaseStop('bridge-reset');
-    if (maintenance) return Promise.resolve({ ok: false, code: 'already-in-maintenance' });
     const cwd = runtime.getCurrentCwd();
     const previousState = snapshot.state;
     maintenance = { reason: String(reason).slice(0, 80), at: Date.now() };
@@ -1273,10 +1289,61 @@ export function createRpcBridge({
     });
 
     /* 没有 child（本来就没起来 / 没有项目）→ 已经处于「停着」的状态。
-     * 这时 start() 已经被 maintenance 挡住，直接算停好了。 */
-    if (!pi) return Promise.resolve({ ok: true, stopped: false });
+     * 但曾经存在过的 child 若没有整树确认凭证，就不能把它当成已经停干净。 */
+    if (!pi) {
+      if (!confirmTree || !lastTree?.child || lastTree.confirmed) return Promise.resolve({ ok: true, stopped: false });
+      const previous = lastTree;
+      const cleanup = { confirmed: false, pending: null, retry };
+      maintenance.cleanup = cleanup;
+      function retry() {
+        if (cleanup.confirmed) return Promise.resolve({ ok: true, stopped: true });
+        if (cleanup.pending) return cleanup.pending;
+        cleanup.pending = Promise.resolve().then(() => killProcessTree?.(previous.child, { confirm: true }))
+          .then(confirmed => {
+            if (confirmed !== true) return { ok: false, code: 'cleanup_pending' };
+            confirmedTrees.add(previous.child); previous.confirmed = true; cleanup.confirmed = true;
+            return { ok: true, stopped: true };
+          }, () => ({ ok: false, code: 'cleanup_pending' }))
+          .finally(() => { cleanup.pending = null; });
+        return cleanup.pending;
+      }
+      return retry();
+    }
 
     const child = pi;
+    if (confirmTree) {
+      // Recovery retains this original child and maintenance barrier on failure.
+      // A later !pi (wrapper exit) must never become a false cleanup receipt.
+      const cleanup = { confirmed: false, pending: null, retry };
+      maintenance.cleanup = cleanup;
+      function retry() {
+        if (cleanup.confirmed) return Promise.resolve({ ok: true, stopped: true });
+        if (cleanup.pending) return cleanup.pending;
+        cleanup.pending = new Promise(resolve => {
+          let closed = closedChildren.has(child), tree = false, done = false;
+          const finish = result => {
+            if (done) return;
+            done = true; clearTimeout(timer); child.removeListener('close', onClose);
+            cleanup.confirmed = result.ok === true; resolve(result);
+          };
+          const onClose = () => { closed = true; if (tree) finish({ ok: true, stopped: true }); };
+          const timer = setTimeout(() => finish({ ok: false, code: 'cleanup_pending' }), pauseTimeoutMs);
+          child.once('close', onClose);
+          try {
+            // Do not end stdin first: it can let the wrapper exit before the
+            // identity-bearing tree termination operation has acquired it.
+            Promise.resolve(killProcessTree?.(child, { confirm: true })).then(confirmed => {
+              if (confirmed !== true) return finish({ ok: false, code: 'cleanup_pending' });
+              confirmedTrees.add(child);
+              tree = true;
+              if (closed) finish({ ok: true, stopped: true });
+            }, () => finish({ ok: false, code: 'cleanup_pending' }));
+          } catch { finish({ ok: false, code: 'cleanup_pending' }); }
+        }).finally(() => { cleanup.pending = null; });
+        return cleanup.pending;
+      }
+      return retry();
+    }
     return new Promise((resolve) => {
       let done = false;
       const finish = (result) => {
@@ -1332,6 +1399,7 @@ export function createRpcBridge({
    */
   function resumeFromMaintenance({ sessionPath = null } = {}) {
     if (!maintenance) return { ok: false, code: 'not-paused' };
+    if (maintenance.cleanup && !maintenance.cleanup.confirmed) return { ok: false, code: 'cleanup_pending' };
     /* 仅供后端已核验的恢复目标使用；默认维护恢复行为不变。 */
     if (typeof sessionPath === 'string' && sessionPath) restartSession = { cwd: runtime.getCurrentCwd(), path: sessionPath };
     maintenance = null;

@@ -48,6 +48,22 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   const reservedLaunches = new Map();
   const pendingResumes = new Map();
   const pendingNativeAdmissions = new Map();
+  // Completed edit isolation receipts survive removal of the old live. They
+  // authorize only status/recover for that exact transaction, never execution.
+  const editRecoveryResults = new Map();
+  // Keyed by conversation AND requestId: two sessions may legitimately reuse a
+  // client-supplied id, and one receipt must never answer the other's query.
+  const recoveryKey = (expected, requestId) => `${expected?.conversationId}\u0000${requestId}`;
+  const sameClosedOwner = (receipt, expected) => Boolean(receipt) && OWNER_KEYS.every(key => receipt[key] === expected[key]);
+  function recoveredEdit(expected, requestId) {
+    if (!closed(expected, OWNER_KEYS) || OWNER_KEYS.some(key => !Object.hasOwn(expected, key))) throw fail('stale_runtime');
+    const receipt = editRecoveryResults.get(recoveryKey(expected, requestId));
+    if (!receipt) return null;
+    // A receipt belongs to the exact retired owner. A different generation or
+    // native session cannot reuse it to read or release that transaction.
+    if (!sameClosedOwner(receipt.owner, expected)) throw fail('stale_runtime');
+    return receipt.result;
+  }
   let revision = 0, contextRevision = 0;
   const details = executionValidation === true ? createExecutionDetailIndex({
     isCurrent: async (scope, branchEpoch) => {
@@ -174,13 +190,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (live.branching) throw fail('runtime_busy');
     return live;
   }
-  function resolveRecovery(expected) {
+  function resolveRecovery(expected, requestId = null) {
     if (!closed(expected, OWNER_KEYS) || OWNER_KEYS.some(k => !Object.hasOwn(expected, k))) {
       safeLog('runtime.owner_rejected', { operation: 'resolve_recovery', reason: 'owner_shape' });
       throw fail('stale_runtime');
     }
     const live = lives.get(expected.conversationId);
-    if (!live || live.retired || RECOVERY_OWNER_KEYS.some(k => owner(live)[k] !== expected[k])) {
+    if (!live || (live.retired && (!requestId || live.editCleanupRequest !== requestId
+      || !sameClosedOwner(live.closedOwner, expected)))
+      || RECOVERY_OWNER_KEYS.some(k => owner(live)[k] !== expected[k])) {
       safeLog('runtime.owner_rejected', { operation: 'resolve_recovery', reason: 'owner_stale' });
       throw fail('stale_runtime');
     }
@@ -312,6 +330,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       attention: live?.attention === true, focused: focused === record.conversationId, historyRequired: live?.historyRequired === true,
       outcome: live?.outcome ? { kind: live.outcome.kind, reason: live.outcome.reason, sequence: live.outcome.sequence } : null,
       error: live?.error || null, stop: live?.adapter?.getState().stop || null,
+      ...(live?.cleanupState ? { cleanupState: live.cleanupState } : {}),
       ...(live ? { execution: executionMetadata(live) } : {}) };
   }
   function snapshot() { return { ok: !invalid, backendInstance, focusedConversationId: focused, liveCount: lives.size,
@@ -1152,6 +1171,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       commandName: () => live.adapter?.messageEditCommand?.() || null,
       editToken: () => live.adapter?.messageEditToken?.() || null,
       getBridgeRun: () => live.bridgeRun,
+      captureCommandGuard: cmd => live.adapter?.captureCommandGuard?.(cmd),
       prepareSend: () => live.adapter?.messageEditPrepareSend?.() || null,
       onLateAccepted: (reqId, opts) => live.adapter?.messageEditNoteAccepted?.(reqId, opts),
       request: cmd => live.adapter.messageEditRequest(cmd, { requestId, targetEntryId }),
@@ -1176,17 +1196,24 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     return {
       ...editIo(live, expected, requestId),
       validate: () => {
-        const current = resolveRecovery(expected);
+        const current = resolveRecovery(expected, requestId);
         if (current !== live || live.retired || ['error', 'exited', 'disposing'].includes(live.lifecycle)) throw fail('stale_runtime');
       },
       async isolateForRecovery(transaction) {
-        if (transaction.requestId !== requestId || live.editing !== requestId || resolveRecovery(expected) !== live) return false;
+        if (transaction.requestId !== requestId || live.editing !== requestId || resolveRecovery(expected, requestId) !== live) return false;
         await validateWorkspace(live.record.workspace);
-        if (live.editing !== requestId || resolveRecovery(expected) !== live) return false;
-        /* 复用既有 retire 的 owner 失效、资源撤销、整树清理与 lease 屏障。
-         * 清理未确认时仍占有工作区，resume 不能创建第二个 writer。 */
-        await serialize(() => retire(live));
-        return live.adapter?.cleanupConfirmed?.() === true;
+        if (live.editing !== requestId || resolveRecovery(expected, requestId) !== live) return false;
+        // Revoke once; only this request may subsequently retry cleanup of this live.
+        live.editCleanupRequest = requestId;
+        await retire(live);
+        const confirmed = !lives.has(live.record.conversationId) && !leases.get(live.key)?.has(live)
+          && live.adapter?.cleanupConfirmed?.() === true;
+        if (confirmed) {
+          editRecoveryResults.set(recoveryKey(live.closedOwner, requestId), { owner: live.closedOwner, result: { ok: true, state: 'recovery_required', cleanupState: 'completed',
+            result: { ok: false, code: 'recovery_required', isolated: true, recoveryRequired: true } } });
+          if (editRecoveryResults.size > 32) editRecoveryResults.delete(editRecoveryResults.keys().next().value);
+        }
+        return confirmed;
       },
     };
   }
@@ -1282,10 +1309,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
 
   async function editStatus(expected, requestId) {
-    let live = resolveRecovery(expected);
+    const completed = recoveredEdit(expected, requestId);
+    if (completed) return completed;
+    let live = resolveRecovery(expected, requestId);
     await validateWorkspace(live.record.workspace);
-    live = resolveRecovery(expected);
-    if (live.retired || live.lifecycle === 'disposing') throw fail('stale_runtime');
+    live = resolveRecovery(expected, requestId);
     if (typeof requestId !== 'string') throw fail('invalid_request');
     if (typeof live.adapter?.messageEdit?.status !== 'function') throw fail('edit_unavailable');
     const result = await live.adapter.messageEdit.status(recoveryEditIo(live, expected, requestId), requestId);
@@ -1294,14 +1322,17 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
 
   async function editRecover(expected, requestId) {
-    let live = resolveRecovery(expected);
+    const completed = recoveredEdit(expected, requestId);
+    if (completed) return completed;
+    let live = resolveRecovery(expected, requestId);
     await validateWorkspace(live.record.workspace);
-    live = resolveRecovery(expected);
-    if (live.retired) throw fail('stale_runtime');
+    live = resolveRecovery(expected, requestId);
     if (live.lifecycle === 'starting') throw fail('runtime_not_ready');
     if (typeof requestId !== 'string') throw fail('invalid_request');
     if (typeof live.adapter?.messageEdit?.recover !== 'function') throw fail('edit_unavailable');
     const result = await live.adapter.messageEdit.recover(recoveryEditIo(live, expected, requestId), requestId);
+    const receipt = editRecoveryResults.get(recoveryKey(expected, requestId));
+    if (receipt && sameClosedOwner(receipt.owner, expected)) receipt.result = result;
     applyEditStatus(live, requestId, result);
     return result;
   }
@@ -1339,23 +1370,27 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       details?.invalidate({ kind: 'runtime', owner: owner(live) });
       live.retired = true; live.generation = randomUUID();
     }
-    live.lifecycle = 'disposing';
+    live.lifecycle = 'disposing'; live.cleanupState = 'cleaning'; live.error = null;
     live.retirePromise = (async () => {
       // Invalidation can arrive while the factory is still acquiring resources.
       const disposeAdapter = async () => {
         await live.adapterReady.catch(() => {});
-        await live.adapter?.dispose();
+        if (!live.adapterDisposed) {
+          await live.adapter?.dispose();
+          if (live.adapter?.cleanupConfirmed && !live.adapter.cleanupConfirmed()) throw fail('cleanup_pending');
+          live.adapterDisposed = true;
+        }
       };
       const cleanup = await Promise.allSettled([invalidateResources(live), disposeAdapter()]);
       if (cleanup.some(result => result.status === 'rejected')) throw fail('cleanup_pending');
-      if (live.adapter?.cleanupConfirmed && !live.adapter.cleanupConfirmed()) throw fail('cleanup_pending');
+      live.cleanupState = 'completed';
       leases.get(live.key)?.delete(live); if (!leases.get(live.key)?.size) leases.delete(live.key);
       if (lives.get(live.record.conversationId) === live) lives.delete(live.record.conversationId);
       if (focused === live.record.conversationId && !lives.has(live.record.conversationId)) { focused = null; contextRevision++; }
       touch(live);
       publish({ type: 'runtime_closed', backendInstance, owner: live.closedOwner, conversationId: live.record.conversationId, item: summary(live.record) });
       providerLifecycle();
-    })().catch(e => { live.retirePromise = null; live.error = 'cleanup_pending';
+    })().catch(e => { live.retirePromise = null; live.cleanupState = 'failed'; live.error = 'cleanup_pending';
       safeLog('runtime.cleanup_failed', { phase: 'retire', reason: 'cleanup_pending' });
       touch(live);
       publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); throw fail('cleanup_pending'); });

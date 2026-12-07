@@ -49,7 +49,10 @@ function markHistorical(node) {
   label.className = 'ui4-feedback-context'; label.textContent = '此前会话通知';
   node.querySelector('.ui4-feedback-toast-body')?.prepend(label);
   const action = node.querySelector('.ui4-feedback-toast-action');
-  if (action) { action.disabled = true; action.onclick = null; }
+  /* A persistent recovery entry keeps its action: it is the only way back for a
+   * session whose timeline was unmounted, and the backend re-verifies the
+   * owner on every attempt. */
+  if (action && node.dataset.persistentAction !== 'true') { action.disabled = true; action.onclick = null; }
 }
 
 function contextChanged() {
@@ -132,12 +135,14 @@ export function toast(msg, kind = 'info', options = {}) {
 
   const action = opts.action;
   if (action && action.label && typeof action.run === 'function') {
+    if (opts.persistent === true) node.dataset.persistentAction = 'true';
     const actionBtn = document.createElement('button');
     actionBtn.type = 'button';
     actionBtn.className = 'ui4-feedback-toast-action';
     actionBtn.textContent = String(action.label);
     if (action.title) actionBtn.title = String(action.title);
-    actionBtn.onclick = () => { if (!node.isConnected) return; if (context === feedbackContext()) action.run(); else markHistorical(node); };
+    actionBtn.onclick = () => { if (!node.isConnected) return;
+      if (context === feedbackContext() || node.dataset.persistentAction === 'true') action.run(); else markHistorical(node); };
     node.append(actionBtn);
   }
 

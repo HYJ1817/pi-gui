@@ -16,6 +16,7 @@
  */
 let active = null;
 let editorSeq = 0;
+import { toast } from './toast.js';
 
 const ERROR_TEXT = {
   session_streaming: '当前会话正在生成，完成后再试。',
@@ -30,7 +31,7 @@ const ERROR_TEXT = {
   stale_session: '会话已经切换，请刷新后重新操作。',
   stale_history: '会话历史已经变化，请关闭编辑器后重新打开这条消息。',
   history_diverged: '会话历史已变化，旧执行通道已隔离；请重新打开会话核对历史。',
-  cleanup_pending: '旧执行通道的清理尚未确认，发送仍被保护；请先完成会话清理后重试。',
+  cleanup_pending: '旧执行通道清理失败，发送仍被保护；点击“重新同步会话状态”可安全重试。',
   missing_target_identity: '无法确认要编辑的原始消息，请关闭编辑器后重新打开。',
   unknown_user_message: '这条消息已不在当前对话路径上，请刷新后重试。',
   history_unparsable: '无法解析当前会话历史，未发送。',
@@ -77,24 +78,24 @@ export function messageEditRequestId() {
   return 'edit-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 12);
 }
 
-/* 未解决事务的 requestId 只存在内存里的话，渲染器一刷新就再也查不到结果，
- * 服务端的锁却不会因此释放。用 sessionStorage 按标签页保留记录：
- * 刷新/重连后仍能用原 requestId 调 status / recover；应用重启时 storage
- * 自然清空，后端内存事务也已消失，不伪造“已恢复”。
- *
- * 存储是一个**按作用域区分的小数组**，不是单槽：Classic 与多个独立
- * Runtime 会话可以同时各有一个未解决事务，后写入的记录不能把前一个
- * 会话唯一的恢复句柄覆盖掉。 */
+/* 按会话保留恢复句柄和编辑草稿，活过渲染器刷新及应用重启。重启后的
+ * backendInstance 变化只把旧事务降为草稿；必须重新读取权威历史及预检目标，
+ * 不把本地记录当成发送证明或自动重放。旧 sessionStorage 记录首次读取时迁移。 */
 const PENDING_KEY = 'pi-gui:message-edit-pending';
 const MAX_PENDING_RECORDS = 8;
 
 function pendingStore() {
-  try { return globalThis.sessionStorage || null; } catch { return null; }
+  try { return globalThis.localStorage || globalThis.sessionStorage || null; } catch { return null; }
 }
 
 function readPendingRecords() {
   try {
-    const raw = pendingStore()?.getItem(PENDING_KEY);
+    const storage = pendingStore();
+    let raw = storage?.getItem(PENDING_KEY);
+    if (!raw && globalThis.sessionStorage && storage !== globalThis.sessionStorage) {
+      raw = globalThis.sessionStorage.getItem(PENDING_KEY);
+      if (raw) { storage?.setItem(PENDING_KEY, raw); globalThis.sessionStorage.removeItem(PENDING_KEY); }
+    }
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     const list = Array.isArray(parsed) ? parsed : [parsed];
@@ -104,7 +105,11 @@ function readPendingRecords() {
 
 function writePendingRecords(records) {
   try {
-    if (!records.length) { pendingStore()?.removeItem(PENDING_KEY); return; }
+    if (!records.length) {
+      pendingStore()?.removeItem(PENDING_KEY);
+      if (globalThis.sessionStorage !== pendingStore()) globalThis.sessionStorage?.removeItem(PENDING_KEY);
+      return;
+    }
     pendingStore()?.setItem(PENDING_KEY, JSON.stringify(records.slice(-MAX_PENDING_RECORDS)));
   } catch { /* storage unavailable */ }
 }
@@ -140,10 +145,30 @@ export function rememberPendingMessageEdit(record) {
   writePendingRecords(records);
 }
 
+/* 同一会话/对话的上一条记录，不看 backendInstance：后端换代后旧记录可能
+ * 持有唯一的草稿副本，不能因为实例不同就当作不存在。 */
+export function readPendingMessageEditAcrossBackends(scope = null) {
+  if (!scope) return readPendingMessageEdit();
+  const records = readPendingRecords();
+  return records.filter(record => samePendingScope(record.scope, scope)).at(-1) || null;
+}
+
 /* 安全隔离会卸载旧时间线；保留失败文本为草稿，但不再把它当成待发送事务。 */
 export function retainMessageEditDraft(requestId) {
   writePendingRecords(readPendingRecords().map(record => record.requestId === requestId
     ? { ...record, draft: true } : record));
+}
+
+/* 清理失败后旧时间线会被卸载，编辑器自己的重试按钮随之消失。这里复用既有
+ * 通知动作，为同一 requestId 保留一个会话级重试入口；是否真的可以重试仍由
+ * 后端在每次恢复时重新核对 owner、工作区与 native session。 */
+export function offerCleanupRetry(status, retry) {
+  if (status?.state !== 'recovery_pending' || status.cleanupState !== 'failed' || typeof retry !== 'function') return false;
+  const node = toast(messageEditErrorText('cleanup_pending'), 'error', {
+    persistent: true,
+    action: { label: '重试清理', run: () => { try { void retry(); } catch { /* backend re-checks on every attempt */ } } },
+  });
+  return Boolean(node);
 }
 
 export function clearPendingMessageEdit(requestId = null) {
@@ -156,21 +181,27 @@ export function clearPendingMessageEdit(requestId = null) {
 /* 渲染器刷新 / 重连后，用持久化的 requestId 查一次权威状态。
  * - accepted / failed / recovery_required：事务已收口，清记录并让调用方刷新；
  * - acceptance_unknown / recovery_pending：保留记录，返回状态供调用方展示恢复入口；
- * - backendInstance 已经变化：后端内存事务随进程消失，清掉本地记录，不伪造结果。
+ * - backendInstance 已经变化：旧事务仅降为草稿，重载权威历史后重新预检目标。
  * 作用域不匹配（用户切到了另一个会话）时原样保留，等回到目标会话再处理。 */
 export async function resumePendingMessageEdit({ scope = null, status, onSettled } = {}) {
   let record = readPendingMessageEdit(scope);
   if (!record && scope) {
-    /* 同一会话但 backendInstance 已换代：后端内存事务随旧进程消失，清掉
-     * 这条旧记录，不把新进程的“unknown”伪装成未确认。 */
+    /* 同一会话的后端换代只使事务证据失效；按 native session 保留草稿。 */
     const stale = readPendingRecords().filter(candidate => samePendingScope(candidate.scope, scope)).at(-1);
-    if (stale) { clearPendingMessageEdit(stale.requestId); return { record: stale, state: 'stale' }; }
+    if (stale) {
+      if (scope.sessionId && stale.scope?.sessionId === scope.sessionId) {
+        rememberPendingMessageEdit({ ...stale, draft: true, scope: { ...stale.scope, ...scope } });
+      }
+      return { record: stale, state: 'stale' };
+    }
     return null;
   }
   if (!record) return null;
   if (record.scope?.backendInstance && scope?.backendInstance
     && record.scope.backendInstance !== scope.backendInstance) {
-    clearPendingMessageEdit(record.requestId);
+    if (scope.sessionId && record.scope?.sessionId === scope.sessionId) {
+      rememberPendingMessageEdit({ ...record, draft: true, scope: { ...record.scope, ...scope } });
+    }
     return { record, state: 'stale' };
   }
   if (!pendingScopeMatches(record.scope, scope)) return null;
@@ -193,8 +224,8 @@ export async function resumePendingMessageEdit({ scope = null, status, onSettled
     return { record, state: result.state, result };
   }
   if (result.ok === false && ['stale_runtime', 'stale_session', 'unavailable'].includes(result.code)) {
-    clearPendingMessageEdit(record.requestId);
-    return { record, state: 'stale', result };
+    // A temporary owner change is not a transaction outcome. Keep its recovery handle.
+    return { record, state: 'unknown', result };
   }
   return { record, state: 'unknown', result };
 }
@@ -246,7 +277,7 @@ function sameTarget(baseline, result) {
 }
 
 function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateKnown = true, textTruncated = false,
-  mount, originals, preflight, resend, readStatus, recover, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null }) {
+  mount, originals, preflight, resend, readStatus, recover, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null }) {
   let hasImages = initialHasImages === true;
   const initialText = typeof text === 'string' ? text : '';
   const wrap = document.createElement('div');
@@ -303,6 +334,19 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   let lastRequest = null;
   let recoverButton = null;
   let preflightState = 'pending'; // pending | ready | blocked | failed
+  let preserveDraft = false;
+  /* 只有本编辑器真正持有的草稿才能回写。刷新后在同会话另一条消息上打开
+   * 编辑器时，它会接回原 requestId 以便恢复，但那不等于接管原草稿：关闭
+   * 或恢复时不能用当前消息的文本覆盖它。 */
+  let draftBound = false;
+  const saveDraft = () => {
+    if (!lastRequest || !pendingScope || !draftBound) return;
+    const previous = readPendingMessageEdit(pendingScope);
+    if (!previous || previous.requestId !== lastRequest.requestId) return;
+    lastRequest.text = textarea.value;
+    rememberPendingMessageEdit({ ...previous, text: textarea.value,
+      ...(unresolved ? {} : { draft: true }) });
+  };
 
   const setStatus = (textValue, state) => {
     status.textContent = textValue || '';
@@ -324,7 +368,8 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
    * 一致，避免把 A 的编辑文本塞进 B。 */
   const adoptPending = record => {
     lastRequest = { requestId: record.requestId, text: record.text, userIndex: record.userIndex };
-    if (typeof record.text === 'string' && record.userIndex === userIndex) textarea.value = record.text;
+    draftBound = record.userIndex === userIndex && typeof record.text === 'string';
+    if (draftBound) textarea.value = record.text;
     unresolved = true;
     preflightState = 'blocked';
     setStatus(errorText('edit_in_progress'), 'error');
@@ -334,7 +379,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
 
   const captureBaseline = result => {
     baselineSettled = true;
-    /* 刷新后原 requestId 仍在 sessionStorage 里。后端说明锁还没释放时，
+    /* 刷新后原 requestId 仍在持久化记录里。后端说明锁还没释放时，
      * 把它接回编辑器，提供“重新同步会话状态”入口，而不是让用户面对
      * 一个无法解除的忙状态。Classic 与 Runtime 的 preflight 形状不同，
      * isEditInProgress 统一识别。 */
@@ -353,9 +398,17 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     }
     /* preflight 成功 = 当前目标会话没有未解决事务；只清理**同一作用域**
      * 上次刷新遗留的记录，不能把另一个会话仍在进行的事务记录抹掉。 */
-    const leftover = readPendingMessageEdit(pendingScope);
-    const sameLeftoverScope = leftover && pendingScopeMatches(leftover.scope, { ...(pendingScope || {}), sessionId: result.sessionId });
-    if (sameLeftoverScope && leftover.draft !== true) clearPendingMessageEdit(leftover.requestId);
+    const leftover = readPendingMessageEditAcrossBackends(pendingScope);
+    const sameLeftoverScope = Boolean(leftover) && (!leftover.scope?.sessionId || leftover.scope.sessionId === result.sessionId);
+    /* 另一个后端实例没有这条 requestId 的记录，不能据此证明事务已经结束。
+     * 它只能把旧记录降为草稿，不能删掉用户的唯一副本。 */
+    const sameBackend = !leftover?.scope?.backendInstance || !pendingScope?.backendInstance
+      || leftover.scope.backendInstance === pendingScope.backendInstance;
+    if (sameLeftoverScope && leftover.draft !== true) {
+      if (sameBackend) clearPendingMessageEdit(leftover.requestId);
+      else rememberPendingMessageEdit({ ...leftover, draft: true,
+        scope: { ...leftover.scope, ...pendingScope, sessionId: result.sessionId } });
+    }
     /* 首次预检必须对应**被点击的那条消息**，而不是一个可能已经变化的
      * DOM 序号。文本/图片是点击时前端独立持有的证据。Runtime 的 block 可能
      * 被截断、也不携带图片投影，此时只核对“完整文本以已显示文本开头”。 */
@@ -370,10 +423,13 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       return false;
     }
     baseline = { ...result };
-    if (sameLeftoverScope && leftover.draft === true && leftover.entryId === result.entryId
-      && leftover.userIndex === userIndex && textarea.value === initialText && typeof leftover.text === 'string') {
-      textarea.value = leftover.text;
-      clearPendingMessageEdit(leftover.requestId);
+    const draftLeftover = sameLeftoverScope ? readPendingMessageEditAcrossBackends(pendingScope) : null;
+    if (draftLeftover?.draft === true && draftLeftover.entryId === result.entryId
+      && draftLeftover.userIndex === userIndex && textarea.value === initialText && typeof draftLeftover.text === 'string') {
+      textarea.value = draftLeftover.text;
+      lastRequest = { requestId: draftLeftover.requestId, text: draftLeftover.text, userIndex: draftLeftover.userIndex };
+      draftBound = true;
+      preserveDraft = true;
     }
     if (result.hasImages === true) hasImages = true;
     setWarning(result.hasToolsAfter === true);
@@ -417,6 +473,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
 
   const close = ({ restore = true, focus = true } = {}) => {
     if (closed) return;
+    if (unresolved || preserveDraft) saveDraft();
     closed = true;
     wrap.remove();
     for (const node of originals) node.hidden = false;
@@ -434,6 +491,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       setStatus(errorText('acceptance_unknown'), 'error');
       return;
     }
+    preserveDraft = false;
     close({ restore: true });
   };
 
@@ -452,12 +510,18 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     recoverButton.addEventListener('click', async () => {
       if (!lastRequest || recoverButton.disabled) return;
       recoverButton.disabled = true;
+      busy = true;
+      saveDraft();
+      syncSubmit();
       setStatus('正在重新同步…', 'pending');
       let result = null;
       try { result = await recover(lastRequest.requestId); } catch { result = null; }
+      busy = false;
       if (closed) return;
+      syncSubmit();
       if (result?.state === 'accepted') {
         const accepted = { ...(result.result || {}), ok: true, accepted: true, duplicate: true };
+        preserveDraft = false;
         unresolved = false;
         needsBaselineRefresh = false;
         clearPendingMessageEdit(lastRequest.requestId);
@@ -483,6 +547,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         return;
       }
       if (result?.state === 'recovery_required' || result?.state === 'stale_session') {
+        preserveDraft = true;
         unresolved = false;
         needsBaselineRefresh = false;
         preflightState = 'blocked';
@@ -566,6 +631,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         }
       }
       lastRequest = { requestId, text: value, userIndex: baseline.userIndex };
+      draftBound = true;
       /* 在真正发出前落盘：渲染器可能在应答回来之前刷新/崩溃，requestId
        * 必须活过这次刷新，才能在后端锁未释放时重新查询并恢复。 */
       rememberPendingMessageEdit({
@@ -575,6 +641,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         entryId: baseline.entryId,
         kind,
         scope: { ...(pendingScope || {}), sessionId: baseline.sessionId },
+        ...(pendingOwner ? { owner: { ...pendingOwner } } : {}),
         at: Date.now(),
       });
       sendAttempted = true;
@@ -622,6 +689,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         }
       }
       /* 普通失败（含已确认恢复）代表事务已经收口，requestId 不再需要。 */
+      if (result?.restored === true) needsBaselineRefresh = true;
       clearPendingMessageEdit(requestId);
       setStatus(errorText(result?.code), 'error');
       /* 失败时文本原样保留，编辑器不关闭。 */
@@ -635,6 +703,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   };
 
   textarea.addEventListener('input', () => {
+    if (unresolved || preserveDraft) saveDraft();
     autoGrow(textarea);
     if (status.dataset.state === 'error' && status.textContent === '消息不能为空。') setStatus('', '');
     syncSubmit();

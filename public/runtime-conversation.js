@@ -58,7 +58,7 @@ import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { userBody } from './ui/user-message-body.js';
-import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress } from './ui/message-edit.js';
+import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress, offerCleanupRetry } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml } from './markdown.js';
@@ -1625,9 +1625,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * accepted 才应用新消息；failed 才释放 UI 里的 pending；其余保持未确认，
    * 不伪造“已发送”或“已恢复”。 */
   async function recoverRuntimeEdit(owner, conversationId, requestId, pending) {
+    /* The captured owner, not the live store owner: retirement rotates
+     * runtimeGeneration, and the receipt belongs to the pre-retire identity the
+     * editor was opened with. The backend re-verifies workspace and session. */
     const activeOwner = runtimeOwnerOf(store.get(conversationId)) || owner;
     let status = null;
-    try { status = await runtimeEditRecover(activeOwner, requestId); } catch { return null; }
+    try { status = await runtimeEditRecover(owner, requestId); } catch { return null; }
     if (status?.state === 'accepted') {
       clearPendingMessageEdit(requestId);
       if (pending) {
@@ -1646,6 +1649,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (!pending || status.state === 'recovery_required' || status.state === 'stale_session') refreshRuntimeViews();
     }
+    /* 隔离卸载旧时间线后编辑器已不在，清理重试入口不能跟着消失。 */
+    offerCleanupRetry(status, () => recoverRuntimeEdit(owner, conversationId, requestId, pending));
     return status;
   }
 
@@ -1672,7 +1677,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (channel || !conversationId) return;
     const record = readPendingMessageEdit({ kind: 'runtime', conversationId });
     if (!record || record.scope?.kind !== 'runtime' || record.scope.conversationId !== conversationId) return;
-    const owner = runtimeOwnerOf(store.get(conversationId));
+    /* The persisted transaction owner, not the live snapshot: retirement
+     * rotates runtimeGeneration, and only the original owner may retry the
+     * cleanup that already started. */
+    const owner = record.owner || runtimeOwnerOf(store.get(conversationId));
     if (!owner) return;
     const resumed = await resumePendingMessageEdit({
       scope: { kind: 'runtime', conversationId, sessionId: owner.sessionId, backendInstance: owner.backendInstance },
@@ -1726,6 +1734,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       originals: [textEl, actions].filter(Boolean),
       returnFocus: actions?.querySelector('.message-edit'),
       pendingScope: { kind: 'runtime', conversationId, backendInstance: owner.backendInstance },
+      pendingOwner: owner,
       preflight: ({ kind }) => preflightRuntimeMessage(record, owner, block, kind),
       resend: async payload => {
         if (!currentEditBlock(record, owner, block)) return { ok: false, code: 'stale_history' };
@@ -1752,8 +1761,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         refreshRuntimeViews();
         return result;
       },
-      readStatus: requestId => runtimeEditStatus(runtimeOwnerOf(store.get(conversationId)) || owner, requestId),
-      recover: requestId => recoverRuntimeEdit(runtimeOwnerOf(store.get(conversationId)) || owner, conversationId, requestId, pendingRef),
+      readStatus: requestId => runtimeEditStatus(owner, requestId),
+      recover: requestId => recoverRuntimeEdit(owner, conversationId, requestId, pendingRef),
       onRecovered: () => {
         const latest = runtimeOwnerOf(store.get(conversationId)) || owner;
         if (!pendingRef && hydrate && latest?.sessionId) void hydrate(conversationId, latest).catch(() => {});
