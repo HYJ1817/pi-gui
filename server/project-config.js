@@ -357,7 +357,7 @@ export function createProjectConfigScope({ getRegistry, withWorkspace }) {
  * @param env       环境变量来源，默认 process.env。用来判断哪些开关被环境变量钉住了。
  * @param restartPi 需要重启 pi 时的回调（注入而不是 import，避免与 rpc-bridge 成环）
  */
-export function createProjectConfig({ runtime, env = process.env, restartPi = null, instructionsFile = null, withScopedProject = null }) {
+export function createProjectConfig({ runtime, env = process.env, restartPi = null, instructionsFile = null, withScopedProject = null, readModelOptions = null }) {
   /** 环境变量钉住了哪些开关。只回布尔，绝不回值 —— 免得把模型名甚至密钥漏到前端。 */
   function envPins() {
     const has = (k) => Boolean(String(env[k] || '').trim());
@@ -697,9 +697,26 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     }
   }
 
+  async function handleModelOptions(req, res) {
+    if (req.method !== 'GET') return json(res, 405, { ok: false, code: 'invalid_request' });
+    try {
+      if (!withScopedProject || !readModelOptions) scopeFailure('stale_workspace');
+      const captured = await withScopedProject(req, ({ cwd, scope }) => ({ cwd, scope }));
+      const store = createProjectConfig({ runtime: { getCurrentCwd: () => captured.cwd }, env });
+      const result = await readModelOptions({ config: store.read().config || defaultConfig(), cwd: captured.cwd });
+      await withScopedProject(req, ({ cwd }) => { if (cwd !== captured.cwd) scopeFailure('stale_workspace'); });
+      if (!result?.ok) return json(res, 409, { ok: false, code: 'model_options_unavailable' });
+      return json(res, 200, { ...result, scope: captured.scope });
+    } catch (error) {
+      const code = error?.code === 'stale_runtime' ? 'stale_runtime' : 'stale_workspace';
+      return json(res, 409, { ok: false, code });
+    }
+  }
+
   return {
     handle,
     handleScoped,
+    handleModelOptions,
     read,
     write,
     launchArgs,

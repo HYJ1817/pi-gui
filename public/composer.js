@@ -34,10 +34,11 @@ export function renderModelControls() {
   applyChipState(el.btnModel, availability.state);
   const level = S.state?.thinkingLevel;
   const knownLevel = available && levels.includes(level);
-  const label = availability.state === 'pending' ? '思考同步中…' : !available ? '思考不可用' : knownLevel ? '思考 ' + level : '思考 —';
+  const label = availability.state === 'pending' ? '思考' : !available ? '思考不可用' : knownLevel ? '思考 ' + level : '思考 —';
   el.thinkText.textContent = label;
   el.btnThink.title = availability.detail || `思考强度：${level || '—'}`;
   el.btnThink.setAttribute('aria-label', el.btnThink.title);
+  el.btnThink.setAttribute('aria-busy', String(availability.state === 'pending'));
 
   /* 统一入口：模型名 + 思考徽标 + chevron。徽标只在实际有档位且不是 off 时出现
    * （与上游一致）；完整状态仍写在按钮的 title / aria-label 里。 */
@@ -49,9 +50,10 @@ export function renderModelControls() {
   if (el.btnModel) {
     const modelName = S.state?.model?.name || S.state?.model?.id || '模型';
     const thinking = availability.state === 'ready' ? (knownLevel ? level : '—') : availability.label;
-    const chipLabel = `模型与思考等级：${modelName} · ${thinking}`;
+    const chipLabel = `模型与思考等级：${modelName}${thinking ? ' · ' + thinking : ''}`;
     el.btnModel.title = chipLabel;
     el.btnModel.setAttribute('aria-label', chipLabel);
+    el.btnModel.setAttribute('aria-busy', String(availability.state === 'pending'));
   }
   const imageBlocked = imageInputBlocked();
   el.btnAttach.title = imageBlocked ? '添加文件：当前模型不支持图片，普通文件仍可用' : '添加文件：图片 / PDF / Word / 文本';

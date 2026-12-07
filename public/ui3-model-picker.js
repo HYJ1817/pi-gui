@@ -60,7 +60,7 @@ let activeOptions = null;
  * 用户重新打开菜单时从空状态开始。 */
 let menuState = null;
 let activeMenuOptions = null;
-/* 滑动提交后紧接着会重绘（滑杆短暂禁用并显示「同步中…」）。如果用户是用
+/* 滑动提交后紧接着会重绘（滑杆短暂禁用）。如果用户是用
  * 键盘/拖动操作的，回读完成后的那次重绘要把焦点还给滑杆，否则下一次方向键
  * 会落到模型行上。它只影响焦点，不持有任何档位状态。 */
 let focusThinkingSliderOnNextReady = false;
@@ -542,6 +542,8 @@ export function renderModelPicker({
   pending = false,
   levels = [],
   currentLevel = null,
+  preview = false,
+  preparing = false,
   readStatus = 'success',
   onSelect = () => {},
   onSelectThinking = () => {},
@@ -560,6 +562,9 @@ export function renderModelPicker({
 } = {}) {
   if (!isCurrent()) return;
   const targetAnchor = anchor || anchorFor('model');
+  const availability = thinkingAvailability({ model: current, levels, pending, readStatus });
+  const modelBusy = availability.state === 'pending' || Boolean(preparing);
+  pop.setAttribute('aria-busy', String(modelBusy));
   activeExpanded = expanded;
   activeOptions = { model: true };
 
@@ -583,7 +588,7 @@ export function renderModelPicker({
   if (thinkingBusy && !keepDragHold) clearThinkingBusy(false);
 
   activeMenuOptions = {
-    models, current, pending, levels, currentLevel, readStatus,
+    models, current, pending, levels, currentLevel, readStatus, preview, preparing,
     onSelect, onSelectThinking, onClose, onOpenSettings, onRefresh,
     capabilitySummary, title, anchor: targetAnchor, isCurrent,
   };
@@ -705,7 +710,7 @@ export function renderModelPicker({
   listWrap.className = 'model-pane-list';
   listWrap.setAttribute('role', 'menu');
   listWrap.setAttribute('aria-label', '模型列表');
-  listWrap.setAttribute('aria-busy', String(Boolean(pending)));
+  listWrap.setAttribute('aria-busy', String(modelBusy));
 
   const addGroupLabel = (provider) => {
     const label = document.createElement('div');
@@ -764,11 +769,13 @@ export function renderModelPicker({
 
   if (!list.length) {
     paneTitle.textContent = '模型';
-    paneCount.textContent = '0';
-    const empty = document.createElement('div');
-    empty.className = 'model-menu-empty';
-    empty.textContent = '还没有可用的模型';
-    listWrap.appendChild(empty);
+    paneCount.textContent = preparing || pending ? '' : '0';
+    if (!preparing && !pending) {
+      const empty = document.createElement('div');
+      empty.className = 'model-menu-empty';
+      empty.textContent = '还没有可用的模型';
+      listWrap.appendChild(empty);
+    }
   } else if (query) {
     paneTitle.textContent = '搜索结果';
     paneCount.textContent = String(matches.length);
@@ -806,14 +813,6 @@ export function renderModelPicker({
     for (const model of providerModels) addRow(model, { showProvider: false });
   }
 
-  if (pending) {
-    const status = document.createElement('div');
-    status.className = 'model-menu-pending';
-    status.setAttribute('role', 'status');
-    status.textContent = '正在切换模型…';
-    paneHead.appendChild(status);
-  }
-
   if (!paneHead.parentElement) pane.append(paneHead, listWrap);
   if (previousPane) {
     body.querySelector('.model-rail').replaceWith(rail);
@@ -824,10 +823,11 @@ export function renderModelPicker({
   if (!body.parentElement) pop.appendChild(body);
 
   /* ---------- 底部：思考等级档位滑块（UI Moments Notch Slider） ---------- */
-  const availability = thinkingAvailability({ model: current, levels, pending, readStatus });
   const canSelectThinking = availability.state === 'ready' && !pending && !thinkingBusy;
   const thinkSection = pop.querySelector(':scope > .model-thinking') || document.createElement('div');
   thinkSection.className = 'model-thinking';
+  thinkSection.hidden = preview;
+  thinkSection.setAttribute('aria-busy', String(modelBusy || Boolean(thinkingBusy)));
 
   const sliderLevels = availability.levels;
   const levelsKey = sliderLevels.join('\u0000');
@@ -854,13 +854,14 @@ export function renderModelPicker({
     thinkSection.appendChild(thinkHead);
   }
   thinkCurrent.textContent = (thinkingBusy || availability.state === 'pending')
-    ? '同步中…'
+    ? ''
     : availability.state === 'ready'
       ? (currentLevel || '—')
       : '不可用';
+  thinkCurrent.hidden = !thinkCurrent.textContent;
 
   let stateBanner = thinkSection.querySelector(':scope > .ui3-think-state');
-  if (availability.state !== 'ready') {
+  if (availability.state !== 'ready' && availability.state !== 'pending') {
     if (!stateBanner) {
       stateBanner = document.createElement('div');
       stateBanner.className = 'ui3-think-state';
@@ -1250,10 +1251,11 @@ export function renderThinkingPicker({
   const availability = thinkingAvailability({ model, levels, pending, readStatus });
 
   pop.innerHTML = '';
+  pop.setAttribute('aria-busy', String(availability.state === 'pending'));
   pop.appendChild(popTitle(title));
 
   /* 有档位时不画状态行 —— 「有 4 个档位」不是信息。不可用时才解释原因。 */
-  if (availability.state !== 'ready') {
+  if (availability.state !== 'ready' && availability.state !== 'pending') {
     const state = document.createElement('div');
     state.className = 'ui3-think-state';
     state.dataset.state = availability.state;

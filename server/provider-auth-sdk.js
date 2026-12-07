@@ -205,6 +205,38 @@ async function list(signal) {
   }
   return providers;
 }
+async function catalog(signal) {
+  const snapshot = await createRuntime();
+  if (typeof snapshot.getAvailable !== 'function') throw Error('unsupported');
+  const models = await snapshot.getAvailable(undefined, {signal});
+  signal.throwIfAborted();
+  let implicitDefaultModel=null, session;
+  if(typeof sdk.createAgentSession==='function'&&typeof sdk.createExtensionRuntime==='function'
+    &&typeof sdk.SettingsManager?.inMemory==='function'&&typeof sdk.SessionManager?.inMemory==='function') {
+    try {
+      const extensions={extensions:[],errors:[],runtime:sdk.createExtensionRuntime()};
+      const resourceLoader={getExtensions:()=>extensions,getSkills:()=>({skills:[],diagnostics:[]}),
+        getPrompts:()=>({prompts:[],diagnostics:[]}),getAgentsFiles:()=>({agentsFiles:[]}),
+        getSystemPrompt:()=>undefined,getAppendSystemPrompt:()=>[],reload:()=>{throw Error('preview-resources-disabled');}};
+      const result=await sdk.createAgentSession({modelRuntime:snapshot,settingsManager:sdk.SettingsManager.inMemory({}),
+        sessionManager:sdk.SessionManager.inMemory(),resourceLoader,tools:[],noTools:'all'});
+      session=result.session;
+      const selected=models.find(model=>model.provider===session?.model?.provider&&model.id===session?.model?.id);
+      if(selected)implicitDefaultModel={provider:selected.provider,id:selected.id};
+    } catch {} finally { session?.dispose(); }
+  }
+  signal.throwIfAborted();
+  const projected=models.map(model => {
+    const out = {};
+    for (const key of ['id','provider','name','api']) if (typeof model[key] === 'string') out[key] = model[key].replace(/[\u0000-\u001f\u007f]/g,'').slice(0,300);
+    if (typeof model.reasoning === 'boolean') out.reasoning = model.reasoning;
+    for (const key of ['contextWindow','maxTokens']) if (Number.isFinite(model[key])) out[key] = model[key];
+    if (Array.isArray(model.input)) out.input = model.input.filter(value => value === 'text' || value === 'image');
+    return out;
+  });
+  const implicit=projected.find(model=>model.provider===implicitDefaultModel?.provider&&model.id===implicitDefaultModel?.id);
+  return {models:projected,implicitDefaultModel:implicit?{provider:implicit.provider,id:implicit.id}:null};
+}
 parentPort.on('message', async m => {
   if (m.type==='answer') {
     const pending=answers.get(m.promptId);
@@ -223,6 +255,8 @@ parentPort.on('message', async m => {
       parentPort.postMessage({id:m.id,type:'result',ok:true});
     } else if (m.type==='list') {
       parentPort.postMessage({id:m.id,type:'result',ok:true,providers:await list(signal)});
+    } else if (m.type==='catalog') {
+      parentPort.postMessage({id:m.id,type:'result',ok:true,...await catalog(signal)});
     } else if (m.type==='login') {
       await runtime.login(m.providerId,'oauth',{
         signal,
@@ -316,7 +350,7 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
       const finish = result => { clearTimeout(timer); signal?.removeEventListener('abort', abort); pending.delete(id); resolve(result); };
       const mutation = type === 'login' || type === 'logout';
       pending.set(id, { finish, abortedPrompts: new Set(), ...callbacks, mutation });
-      if (type === 'list' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : listTimeoutMs); timer.unref?.(); }
+      if (type === 'list' || type === 'catalog' || type === 'quota') { timer = setTimeout(() => { worker?.postMessage({ type: 'abort', id }); finish({ ok: false, code: 'unavailable' }); }, type === 'quota' ? quotaTimeoutMs : listTimeoutMs); timer.unref?.(); }
       if (signal?.aborted) { finish({ ok: false, code: 'cancelled' }); return; }
       try { worker.postMessage({ id, type, ...args }); }
       catch { finish({ ok: false, code: 'unavailable' }); return; }
@@ -325,6 +359,12 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
   }
   return {
     identityKey,
+    async catalog() {
+      const result = await call('catalog');
+      const models = result.ok && Array.isArray(result.models) ? result.models.map(model => publicModel(model)).filter(Boolean) : [];
+      const implicit = models.find(model => model.provider === result.implicitDefaultModel?.provider && model.id === result.implicitDefaultModel?.id);
+      return { ok: result.ok === true, models, implicitDefaultModel: implicit ? { provider: implicit.provider, id: implicit.id } : null };
+    },
     async quota(providerId, { force = false, ttlMs = 60_000, signal } = {}) {
       const result = await call('quota', { providerId, options: { force: force === true, ttlMs: Number.isFinite(ttlMs) ? Math.max(0, ttlMs) : 60_000 } }, { signal });
       if (result.ok && result.result) return publicNativeQuota(result.result, providerId);

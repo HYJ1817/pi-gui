@@ -63,6 +63,7 @@ import {
   setSessionListRefresh,
   setThinkingLevel,
   refreshModelState,
+  refreshModelCatalog,
   stop,
   submit,
 } from './rpc.js';
@@ -1082,11 +1083,7 @@ setModelControlsHook(scheduleModelMenuRefresh);
 
 function openModelPicker() {
   inlineCommandMenu?.close();
-  if (!S.models.length) {
-    sendCommand({ type: 'get_available_models' });
-    toast('正在获取模型列表…', 'info');
-    return;
-  }
+  refreshModelCatalog();
   renderModelPicker(modelPickerOptions());
 }
 setProviderModelPicker(() => {

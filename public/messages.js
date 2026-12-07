@@ -33,7 +33,7 @@ import { requestSessionStats } from './session-stats.js';
 import { updateSendState } from './composer.js';
 import { textOf, userBody } from './ui/user-message-body.js';
 import { clearLiveEntries, hasRunning, settleRunning } from './tool-model.js';
-import { createThinkingFloat } from './thinking-float.js';
+import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 import { planHistory } from './tool-history.js';
 import { addToGroup, createGroup, groupCount, renderEntry, setEntryExpanded, setGroupExpanded } from './tool-view.js';
 import { collectPlanTurns, isPlanTool } from './plan-model.js';
@@ -584,18 +584,33 @@ function finalizeTurn() {
   scrollBottom();
 }
 
-/* ---------- 真实思考状态浮字指示 ---------- */
+let classicApprovalPending = false;
+let activeThinkingBlock = null;
+
+function syncClassicStepMotion() {
+  setThinkingFloatPaused(S.thread, !S.streaming || S.stopping || classicApprovalPending);
+  for (const block of S.blocks.values()) {
+    if (block.kind !== 'think' || !block.headEl) continue;
+    updateThinkingFloatText(block.headEl, block.headEl.textContent,
+      S.thinkingActive === true && block === activeThinkingBlock && block.node.dataset.state === 'streaming');
+  }
+}
+
+document.addEventListener('pi-gui:classic-approval', event => {
+  classicApprovalPending = event.detail?.pending === true;
+  syncClassicStepMotion();
+});
 
 export function setClassicThinking(active) {
   const next = active === true && S.streaming === true && !S.stopping && !hasRunning();
   const changed = S.thinkingActive !== next;
   S.thinkingActive = next;
   if (S.working) {
-    S.working._thinkingFloat?.setActive(next);
-    S.working.hidden = !next;
+    S.working.hidden = true;
   } else if (next) {
     showWorking();
   }
+  syncClassicStepMotion();
   if (changed) document.dispatchEvent(new window.Event('pi-gui:classic-activity'));
 }
 
@@ -605,11 +620,7 @@ export function showWorking() {
   const t = ensureThread();
   const w = document.createElement('div');
   w.className = 'working';
-  const float = createThinkingFloat(document);
-  w._thinkingFloat = float;
-  w.append(float.element);
-  w.hidden = !S.thinkingActive;
-  float.setActive(S.thinkingActive === true);
+  w.hidden = true;
   t.appendChild(w);
   S.working = w;
   syncToolWorking();
@@ -617,8 +628,6 @@ export function showWorking() {
 
 export function hideWorking({ preserveThinking = false } = {}) {
   if (S.working) {
-    S.working._thinkingFloat?.dispose();
-    S.working._thinkingFloat = null;
     S.working.remove();
     S.working = null;
   }
@@ -637,13 +646,16 @@ export function syncToolWorking() {
   if (running && S.thinkingActive) setClassicThinking(false);
   if (!S.working) return;
   S.working.classList.toggle('is-tool-active', running);
-  S.working.hidden = !S.thinkingActive || running;
+  S.working.hidden = true;
+  syncClassicStepMotion();
 }
 
 export function setStreaming(on) {
   const changed = S.streaming !== on || S.thinkingActive !== false;
   S.streaming = on;
   S.thinkingActive = false;
+  activeThinkingBlock = null;
+  syncClassicStepMotion();
   if (changed) document.dispatchEvent(new window.Event('pi-gui:classic-activity'));
   el.btnStop.hidden = !on;
   /* 新的一轮开始了：上一轮那次「用户停止」的归属到此结束。
@@ -738,13 +750,17 @@ function setThinkingState(wrap, state) {
   wrap.dataset.state = state;
   const labels = { streaming: '生成中', returned: '已返回', complete: '已完成', error: '发生错误', interrupted: '已中断' };
   wrap.querySelector('.ui2-think-status').textContent = ' · ' + labels[state];
+  const preview = wrap.querySelector('.think-preview');
+  updateThinkingFloatText(preview, preview.textContent, state === 'streaming' && S.thinkingActive === true
+    && activeThinkingBlock?.node === wrap);
 }
 
 function updateThinking(wrap, text) {
   const body = wrap.querySelector('.think-body');
   if (body.textContent !== text) preserveTextSelection(body, () => { body.textContent = text; });
   const preview = wrap.querySelector('.think-preview');
-  if (preview) preview.textContent = String(text ?? '').trim() ? thinkingPreview(text) : '思考中…';
+  if (preview) updateThinkingFloatText(preview, String(text ?? '').trim() ? thinkingPreview(text) : '思考中…',
+    S.thinkingActive === true && activeThinkingBlock?.node === wrap && wrap.dataset.state === 'streaming');
 }
 
 function syncMessageChildren(body, nodes) {
@@ -1228,7 +1244,8 @@ function paint(b) {
     preserveTextSelection(b.node, () => { b.node.innerHTML = md(b.text, { fileLinks: classicFileLinks() }); });
   } else if (b.bodyEl) {
     preserveTextSelection(b.bodyEl, () => { b.bodyEl.textContent = b.text; });
-    if (b.headEl) b.headEl.textContent = b.text.trim() ? thinkingPreview(b.text) : '思考中…';
+    if (b.headEl) updateThinkingFloatText(b.headEl, b.text.trim() ? thinkingPreview(b.text) : '思考中…',
+      S.thinkingActive === true && b === activeThinkingBlock && b.node.dataset.state === 'streaming');
   }
 }
 
@@ -1290,10 +1307,11 @@ export function onMessageUpdate(evt) {
       break;
 
     case 'thinking_start':
-      ensureBlock(idx, 'think');
+      activeThinkingBlock = ensureBlock(idx, 'think');
       setClassicThinking(true);
       break;
     case 'thinking_delta':
+      activeThinkingBlock = ensureBlock(idx, 'think');
       setClassicThinking(true);
       appendBlock(idx, 'think', d.delta || '');
       break;
