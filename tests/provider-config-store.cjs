@@ -8,8 +8,14 @@ const { pathToFileURL } = require('node:url');
 const { test } = require('node:test');
 
 const entry = pathToFileURL(path.resolve(__dirname, '../server/provider-config-store.js')).href;
-async function fixture(t, { fault, io, ...storeOptions } = {}) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-store-'));
+async function fixture(t, { fault, io, nativeStorage = false, ...storeOptions } = {}) {
+  // A hosted runner's general TEMP may inherit unrelated deletion rights.
+  // The real ACL cases need a disposable directory inside the runner's
+  // profile itself, not a looser policy or changes to shared ancestors.
+  const base = nativeStorage && process.platform === 'win32' &&
+    process.env.GITHUB_ACTIONS === 'true' && process.env.RUNNER_ENVIRONMENT === 'github-hosted'
+    ? os.homedir() : os.tmpdir();
+  const root = fs.mkdtempSync(path.join(base, 'pi-provider-store-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const options = { modelsJson: path.join(root, 'agent', 'models.json'), metadataPath: path.join(root, 'gui', 'provider-management.json') };
   fs.mkdirSync(path.dirname(options.modelsJson), { mode: 0o700 });
@@ -404,10 +410,12 @@ function readDacl(target) {
 }
 
 test('prepareCredentialStorage creates a protected single-user native credential file', { skip: process.platform !== 'win32' }, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { nativeStorage: true });
   const directory = path.dirname(f.modelsJson);
   const authPath = path.join(directory, 'auth.json');
   assert.equal(fs.existsSync(authPath), false);
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), true,
+    'the real Windows fixture ancestry must qualify before creating auth.json');
   assert.equal((await f.store.prepareCredentialStorage({ authPath })), true, 'normal machine must qualify for native key input');
   assert.equal(fs.readFileSync(authPath, 'utf8'), '{}\n', 'Pi-compatible empty credential file, never a secret');
   assert.deepEqual(fs.readdirSync(directory).filter(name => name.startsWith('.pi-gui-credential-')), [],
@@ -429,7 +437,7 @@ test('prepareCredentialStorage creates a protected single-user native credential
 });
 
 test('prepareCredentialStorage replaces an existing permissive file with a private copy on a new inode', { skip: process.platform !== 'win32' }, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { nativeStorage: true });
   const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
   const original = '{"fixture":"not-a-real-secret"}\n';
   fs.writeFileSync(authPath, original);
@@ -454,28 +462,72 @@ test('prepareCredentialStorage replaces an existing permissive file with a priva
   assert.ok(!acl.rules.some(rule => rule.identity === 'S-1-1-0'), 'the world-readable rule is removed');
 });
 
+// Node's Windows open may share deletion. A real sharing-denial fixture
+// must explicitly omit FileShare.Delete and wait until the handle is held.
+async function holdWithoutDeleteSharing(authPath) {
+  const script = [
+    "$ErrorActionPreference='Stop'",
+    "$f=[IO.File]::Open($env:PI_GUI_ACL_TEST_TARGET,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)",
+    "try { [Console]::WriteLine('held'); [Console]::Out.Flush(); [Console]::ReadLine() | Out-Null } finally { $f.Dispose() }",
+  ].join(';');
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const child = spawn(shell, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    env: { ...process.env, PI_GUI_ACL_TEST_TARGET: authPath },
+    windowsHide: true, stdio: ['pipe', 'pipe', 'ignore'],
+  });
+  child.stdin.on('error', () => {});
+  const closed = new Promise(resolve => child.once('close', resolve));
+  const timer = setTimeout(() => child.kill(), 30_000);
+  try {
+    await new Promise((resolve, reject) => {
+      let output = '';
+      child.stdout.on('data', chunk => {
+        output += chunk;
+        if (output.trim() === 'held') resolve();
+      });
+      child.once('error', reject);
+      child.once('close', () => reject(new Error('Windows handle holder closed before handshake')));
+    });
+  } catch (error) {
+    child.kill();
+    await closed;
+    clearTimeout(timer);
+    throw error;
+  }
+  return async () => {
+    child.stdin.end('\n');
+    const code = await closed;
+    clearTimeout(timer);
+    assert.equal(code, 0, 'the test handle must remain held until explicitly released');
+  };
+}
+
 test('prepareCredentialStorage fails closed when an existing file cannot be replaced atomically', { skip: process.platform !== 'win32' }, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { nativeStorage: true });
   const authPath = path.join(path.dirname(f.modelsJson), 'auth.json');
   const original = '{"fixture":"not-a-real-secret"}\n';
+  assert.equal(await f.store.qualifyCredentialStorage({ authPath }), true,
+    'this case must reach the held-file guard, not fail on an unsafe temp ancestor');
   fs.writeFileSync(authPath, original);
   const { execFileSync } = require('node:child_process');
   execFileSync('icacls', [authPath, '/grant', '*S-1-1-0:R'], { stdio: 'ignore', windowsHide: true });
   // 不共享删除的旧句柄会阻止原子替换；此时必须 fail-closed，而不是退回
   // 原位改 ACL（旧句柄仍能读到之后写入的密钥）。
-  const handle = fs.openSync(authPath, 'r');
+  const release = await holdWithoutDeleteSharing(authPath);
   try {
     assert.equal((await f.store.prepareCredentialStorage({ authPath })), false);
   } finally {
-    fs.closeSync(handle);
+    await release();
   }
   assert.equal(fs.readFileSync(authPath, 'utf8'), original);
   assert.ok(readDacl(authPath).rules.some(rule => rule.identity === 'S-1-1-0'),
     'the unqualified DACL must not be presented as repaired');
+  assert.equal(await f.store.prepareCredentialStorage({ authPath }), true,
+    'after the independent handle closes the same fixture must permit private replacement');
 });
 
 test('prepareCredentialStorage never overwrites a credential file created concurrently', { skip: process.platform !== 'win32' }, async t => {
-  const f = await fixture(t);
+  const f = await fixture(t, { nativeStorage: true });
   const directory = path.dirname(f.modelsJson);
   const authPath = path.join(directory, 'auth.json');
   const sentinel = '{"fixture-provider":{"type":"api_key","key":"concurrent"}}\n';

@@ -730,19 +730,16 @@ test('API Key is entered inline, staged on save, and omitted from provider draft
   const snapshot = credentialReadySnapshot();
   const { window, api, calls } = boot({ snapshot });
   let opened = 0;
-  window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: true }),
-    onState: () => () => {},
-    open: async () => { opened += 1; return { ok: false, code: 'unexpected' }; },
-    cancel: async () => ({ ok: true }), closeDraft: async () => ({ ok: true }),
-  } };
+  inlineBridge(window);
+  window.piGuiDesktop.providerCredentials.open = async () => { opened += 1; return { ok: false, code: 'unexpected' }; };
   const sentinel = 'ui-inline-key-fixture';
   try {
     const { card } = openCreate(window, snapshot, api);
     const custom = await uiWaitFor(() => [...card.querySelectorAll('.pm-service-tile')]
       .find(node => node.dataset.serviceId === 'custom'));
     custom.click();
-    const key = await uiWaitFor(() => card.querySelector('[data-provider-api-key]'));
+    const key = await uiWaitFor(() => card.querySelector('[data-provider-api-key]:not([disabled])'));
+    assert.ok(key, 'the private desktop status has qualified inline staging');
     assert.equal(key.type, 'password');
     key.value = sentinel;
     key.dispatchEvent(new window.Event('input', { bubbles: true }));
@@ -773,9 +770,11 @@ test('API Key is entered inline, staged on save, and omitted from provider draft
 
 function inlineBridge(window) {
   window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: true }), onState: () => () => {},
+    // Mirror the current preload status, not the management snapshot DTO.
+    status: async () => ({ ok: true, epoch: 'desktop-fixture', stagingEnabled: true,
+      sdkQualified: true, keyStaging: true, nativePersistence: true }),
     open: async () => { throw new Error('inline input must not open a window'); },
-    cancel: async () => ({ ok: true }), closeDraft: async () => ({ ok: true }),
+    closeDraft: async () => ({ ok: true }),
   } };
 }
 
