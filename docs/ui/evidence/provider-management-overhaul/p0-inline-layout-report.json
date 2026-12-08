@@ -1,0 +1,505 @@
+{
+  "head": "41e298ece781ade920a44c56827c79fca1e49aa6",
+  "kind": "credential-repair-production-renderer-with-api-and-native-confirmation-doubles",
+  "provesNativeConfirmation": false,
+  "provesDefaultCredentialStorage": false,
+  "sandboxSwitchDisabled": false,
+  "checks": 72,
+  "captures": [
+    {
+      "id": "key-wide-dark-repair",
+      "file": "inline-key-wide-dark-repair.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "key": {
+          "x": 582.484375,
+          "y": 143.84375,
+          "width": 538.5,
+          "height": 38.296875,
+          "right": 1120.984375,
+          "bottom": 182.140625
+        },
+        "visibility": {
+          "x": 1124.984375,
+          "y": 148.984375,
+          "width": 28,
+          "height": 28,
+          "right": 1152.984375,
+          "bottom": 176.984375
+        },
+        "candidates": {
+          "x": 157,
+          "y": 401.890625,
+          "width": 492,
+          "height": 351.609375,
+          "right": 649,
+          "bottom": 753.5
+        },
+        "chosen": {
+          "x": 661,
+          "y": 401.890625,
+          "width": 492,
+          "height": 351.609375,
+          "right": 1153,
+          "bottom": 753.5
+        },
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "key-wide-dark-ready",
+      "file": "inline-key-wide-dark-ready.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "key": {
+          "x": 582.484375,
+          "y": 143.84375,
+          "width": 538.5,
+          "height": 38.296875,
+          "right": 1120.984375,
+          "bottom": 182.140625
+        },
+        "visibility": {
+          "x": 1124.984375,
+          "y": 148.984375,
+          "width": 28,
+          "height": 28,
+          "right": 1152.984375,
+          "bottom": 176.984375
+        },
+        "candidates": {
+          "x": 157,
+          "y": 368.890625,
+          "width": 492,
+          "height": 384.609375,
+          "right": 649,
+          "bottom": 753.5
+        },
+        "chosen": {
+          "x": 661,
+          "y": 368.890625,
+          "width": 492,
+          "height": 384.609375,
+          "right": 1153,
+          "bottom": 753.5
+        },
+        "modelRows": 120,
+        "focused": "INPUT"
+      }
+    },
+    {
+      "id": "key-narrow-dark-repair",
+      "file": "inline-key-narrow-dark-repair.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 607,
+          "y": 21,
+          "width": 72,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "key": {
+          "x": 21,
+          "y": 162.34375,
+          "width": 616,
+          "height": 38.296875,
+          "right": 637,
+          "bottom": 200.640625
+        },
+        "visibility": {
+          "x": 641,
+          "y": 167.484375,
+          "width": 28,
+          "height": 28,
+          "right": 669,
+          "bottom": 195.484375
+        },
+        "candidates": {
+          "x": 21,
+          "y": 487.390625,
+          "width": 318,
+          "height": 260,
+          "right": 339,
+          "bottom": 747.390625
+        },
+        "chosen": {
+          "x": 351,
+          "y": 487.390625,
+          "width": 318,
+          "height": 260,
+          "right": 669,
+          "bottom": 747.390625
+        },
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "key-narrow-dark-ready",
+      "file": "inline-key-narrow-dark-ready.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 607,
+          "y": 21,
+          "width": 72,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "key": {
+          "x": 21,
+          "y": 162.34375,
+          "width": 616,
+          "height": 38.296875,
+          "right": 637,
+          "bottom": 200.640625
+        },
+        "visibility": {
+          "x": 641,
+          "y": 167.484375,
+          "width": 28,
+          "height": 28,
+          "right": 669,
+          "bottom": 195.484375
+        },
+        "candidates": {
+          "x": 21,
+          "y": 454.390625,
+          "width": 318,
+          "height": 260,
+          "right": 339,
+          "bottom": 714.390625
+        },
+        "chosen": {
+          "x": 351,
+          "y": 454.390625,
+          "width": 318,
+          "height": 260,
+          "right": 669,
+          "bottom": 714.390625
+        },
+        "modelRows": 120,
+        "focused": "INPUT"
+      }
+    },
+    {
+      "id": "key-wide-light-repair",
+      "file": "inline-key-wide-light-repair.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "key": {
+          "x": 582.484375,
+          "y": 143.84375,
+          "width": 538.5,
+          "height": 38.296875,
+          "right": 1120.984375,
+          "bottom": 182.140625
+        },
+        "visibility": {
+          "x": 1124.984375,
+          "y": 148.984375,
+          "width": 28,
+          "height": 28,
+          "right": 1152.984375,
+          "bottom": 176.984375
+        },
+        "candidates": {
+          "x": 157,
+          "y": 401.890625,
+          "width": 492,
+          "height": 351.609375,
+          "right": 649,
+          "bottom": 753.5
+        },
+        "chosen": {
+          "x": 661,
+          "y": 401.890625,
+          "width": 492,
+          "height": 351.609375,
+          "right": 1153,
+          "bottom": 753.5
+        },
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "key-wide-light-ready",
+      "file": "inline-key-wide-light-ready.png",
+      "geometry": {
+        "card": {
+          "x": 140,
+          "y": 50.5,
+          "width": 1040,
+          "height": 720,
+          "right": 1180,
+          "bottom": 770.5
+        },
+        "save": {
+          "x": 1085,
+          "y": 67.5,
+          "width": 78,
+          "height": 32,
+          "right": 1163,
+          "bottom": 99.5
+        },
+        "width": 1320,
+        "height": 821,
+        "overflow": false,
+        "key": {
+          "x": 582.484375,
+          "y": 143.84375,
+          "width": 538.5,
+          "height": 38.296875,
+          "right": 1120.984375,
+          "bottom": 182.140625
+        },
+        "visibility": {
+          "x": 1124.984375,
+          "y": 148.984375,
+          "width": 28,
+          "height": 28,
+          "right": 1152.984375,
+          "bottom": 176.984375
+        },
+        "candidates": {
+          "x": 157,
+          "y": 368.890625,
+          "width": 492,
+          "height": 384.609375,
+          "right": 649,
+          "bottom": 753.5
+        },
+        "chosen": {
+          "x": 661,
+          "y": 368.890625,
+          "width": 492,
+          "height": 384.609375,
+          "right": 1153,
+          "bottom": 753.5
+        },
+        "modelRows": 120,
+        "focused": "INPUT"
+      }
+    },
+    {
+      "id": "key-narrow-light-repair",
+      "file": "inline-key-narrow-light-repair.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 607,
+          "y": 21,
+          "width": 72,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "key": {
+          "x": 21,
+          "y": 162.34375,
+          "width": 616,
+          "height": 38.296875,
+          "right": 637,
+          "bottom": 200.640625
+        },
+        "visibility": {
+          "x": 641,
+          "y": 167.484375,
+          "width": 28,
+          "height": 28,
+          "right": 669,
+          "bottom": 195.484375
+        },
+        "candidates": {
+          "x": 21,
+          "y": 487.390625,
+          "width": 318,
+          "height": 260,
+          "right": 339,
+          "bottom": 747.390625
+        },
+        "chosen": {
+          "x": 351,
+          "y": 487.390625,
+          "width": 318,
+          "height": 260,
+          "right": 669,
+          "bottom": 747.390625
+        },
+        "modelRows": 120,
+        "focused": "BUTTON"
+      }
+    },
+    {
+      "id": "key-narrow-light-ready",
+      "file": "inline-key-narrow-light-ready.png",
+      "geometry": {
+        "card": {
+          "x": 8,
+          "y": 8,
+          "width": 684,
+          "height": 585,
+          "right": 692,
+          "bottom": 593
+        },
+        "save": {
+          "x": 607,
+          "y": 21,
+          "width": 72,
+          "height": 32,
+          "right": 679,
+          "bottom": 53
+        },
+        "width": 700,
+        "height": 601,
+        "overflow": false,
+        "key": {
+          "x": 21,
+          "y": 162.34375,
+          "width": 616,
+          "height": 38.296875,
+          "right": 637,
+          "bottom": 200.640625
+        },
+        "visibility": {
+          "x": 641,
+          "y": 167.484375,
+          "width": 28,
+          "height": 28,
+          "right": 669,
+          "bottom": 195.484375
+        },
+        "candidates": {
+          "x": 21,
+          "y": 454.390625,
+          "width": 318,
+          "height": 260,
+          "right": 339,
+          "bottom": 714.390625
+        },
+        "chosen": {
+          "x": 351,
+          "y": 454.390625,
+          "width": 318,
+          "height": 260,
+          "right": 669,
+          "bottom": 714.390625
+        },
+        "modelRows": 120,
+        "focused": "INPUT"
+      }
+    }
+  ],
+  "sources": [
+    {
+      "file": "public/provider-management.css",
+      "sha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6"
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "sha256": "a3d09f7616dab786123a33c11d7c459f2ebaf8380255dfcad2299db3c3b50492"
+    },
+    {
+      "file": "public/provider-management/connection-fields.js",
+      "sha256": "b098e451d788692f4b956f3ca291a0fb13a39e733062114bc66df794aa0e5c07"
+    },
+    {
+      "file": "public/provider-management/credentials.js",
+      "sha256": "45991acd5ce434d05f20bdec42e16d2fb3c5c5fe889d1f4fc3a51e5069946c03"
+    },
+    {
+      "file": "tests/provider-overhaul-electron.cjs",
+      "sha256": "8190314037b89d50837c38a1265235d0636b5f3bb6bb45b9bc4a7ab698de3a29"
+    }
+  ],
+  "sourceState": "41e298ec plus final inline working-tree diff; synthetic input and API/native confirmation doubles"
+}

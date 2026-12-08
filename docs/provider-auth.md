@@ -71,8 +71,9 @@ poller。独立 management GET 是退出终态的一次性核验，不是另一�
 不能套用到新 OAuth 对话框。SDK prompt 自行取消时，GUI 清除相应旧输入并等待 Pi 回调。
 
 前端核对 `providerId/operation/flowId/generation/revision/promptId`，拒绝旧流程、旧问题及
-倒序快照；普通 renderer 不持有原生凭据或 API Key，只支持 `text/manual_code/select` 三种
-Pi OAuth 交互，不接受 `secret`。prompt 回答不是凭据存储，也不改变 Pi/AuthStorage owner。
+倒序快照；OAuth 页面不持有原生 token，只支持 `text/manual_code/select` 三种
+Pi OAuth 交互，不接受 `secret`。API Key 的内联输入走下述独立管理合同，不经过 OAuth
+`/respond`；prompt 回答不是凭据存储，也不改变 Pi/AuthStorage owner。
 
 ### 必须满足的 fresh-readback 成功资格
 
@@ -110,23 +111,38 @@ Pi 的 `tool_execution_end` / tool result 可将其作为普通工具输出返�
 输出做通用 secret redaction。
 SDK worker 的秘密隔离不改变 Pi 工具对继承环境的访问权限。
 
-token 与 SDK 返回凭据只存在私有 worker，worker stdout/stderr 丢弃，
-不进入 HTTP、SSE、DOM、诊断、日志或草稿。授权链接必须通过安全 URL 检查。
-秘密输入不进入普通应用 renderer；API Key 可在官方 Pi `/login` 配置，或经能力与存储资格
-均成立的 Electron 专用受限输入窗进入既有私有凭据链路，不能通过普通 HTTP `/respond`
-传 Key。自定义模型配置的非秘密编辑仍可使用环境变量引用。既有磁盘密钥保留，但不回显；
-专用窗的暂存/写入资格不由 OAuth 可用性推导。
+OAuth token、SDK 返回的 Credential 与旧 Key 原值只在私有 worker 内处理，worker
+stdout/stderr 丢弃，不向 HTTP 响应、SSE、DOM、诊断、日志或草稿投影。授权链接必须通过
+安全 URL 检查。2026-12-08 用户明确撤销“完整 Key 不进入普通 renderer”的限制：合格桌面的
+供应商表单直接接收本次新 Key，经应用认证的 `POST /api/provider-management/credential-stage`
+送入原有私有 worker 暂存；不再打开独立粘贴窗。该 HTTP 请求体是明确授权的新收集面，
+不能继续宣称普通 renderer/HTTP 与完整 Key 隔离。OAuth `/respond` 和普通配置写入仍不接收
+原文 Key。自定义模型配置的非秘密编辑仍可使用环境变量引用；既有磁盘密钥保留但没有读回接口。
 
 新建 API 预设默认使用手工密钥入口及独立 `-api` 身份，避免占用内置 OAuth/环境认证槽。
-可信桌面输入窗可显示/隐藏本次新输入，不能读回旧 Key；应用仅形成内存暂存，主“保存服务”才
-经 Pi 原生登录接口落盘。普通页面只展示未配置、已暂存、已保存、未确认等状态；
-Web、复用后端、无私有桥、调试/无沙箱或存储资格不合格时保留禁用原因和非秘密配置入口。
+表单的新 Key 只放当前对话框的输入 DOM 与局部内存状态，不放配置草稿、快照或持久缓存。
+显示/隐藏只作用于这个新值；编辑时输入为空表示保留旧 Key。点击“拉取模型”“测试连接”、
+单模型“测试”或“保存服务”时先建立草稿并即时暂存非空新值，成功后清空页面输入；只在
+“保存服务”时经 Pi 原生登录接口落盘。`set/clear/discard` 分别表示暂存新值、暂存清除、
+丢弃本次暂存；清除须明确确认，遇同槽 OAuth 替换/清除还须确认该影响。取消输入不删除
+已存 Key，关闭/换草稿撤销内存暂存与发现授权。
+
+输入继续要求 Electron 主窗资格、直属后端私有 IPC handshake、正常沙箱、无调试入口及
+Pi SDK/存储 ACL 资格。Web、远程/复用后端、无私有桥、调试/无沙箱或存储资格不合格时
+保留禁用原因和非秘密配置入口；OAuth 可用不推出密钥输入资格。新流程扩大了普通 renderer
+脚本/XSS 的信任范围，原输入窗的隔离与 CSP 不能当作内联表单的保证。认证与 CSP 的实际
+边界见[安全说明](security.md#p25-原生认证边界)，当前实测状态见[本轮变更记录](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)。
 
 自定义环境变量引用可以保存给 Pi 使用，但不授予 GUI 任意读取环境秘密的能力。GUI 自己的目录和
 测试请求只读取审核过且用户明确选中的固定预设变量，并校验预设身份、Base URL、API 与引用名。旧服务兼容原预设 ID；新服务要求匹配的 `catalogId` 与该预设的 `-api` / `-api-2` 至 `-api-999` 独立 ID。输入或已保存的
 自定义变量名不能扩大范围。`modelsUrl` 只存 GUI metadata，不改变推理地址；跨 origin 的目录请求
 不携带推理 Key。literal loopback 无 Key 服务使用非秘密 Pi 注册占位值与 `localNoAuth` 标记，
 GUI 网络不发送这个占位值。具体 DTO 及限制见[前端合同](provider-management-frontend-contract.md)。
+
+原生 Key 的暂存/保存目标限 HTTPS 或 `http://127.0.0.1`、`http://localhost`、
+`http://[::1]`；其余明文 HTTP 返回 `credential_transport_unsupported`，不是端点改绑冲突。
+保存资格不等于 GUI 网络发送许可：目录/单模型测试仍要求回环目标显式授权且不携秘密，
+因此本机 HTTP Key 可保存不代表能通过 GUI 目录或测试请求发送。已有认证服务跨目标仍须无凭据复制。
 
 登录、退出、取消或失败后都重新读 Pi 状态，不能凭 Promise 成功推断凭据已保存；
 freshness false/unknown 不代表未落盘，也不回滚 Pi 的原生写入。生产 `server.js` 注入的是
@@ -183,7 +199,7 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 | 范围 | 文件 |
 |---|---|
 | 原生认证与回读 | `server/provider-auth-sdk.js`、`server/provider-auth.js`；生产只读同步为 `server/provider-config-sync.js`，`server/provider-auth-runtime.js` 为历史/测试辅助 |
-| API Key 专用链路 | `electron/provider-credentials.cjs`、`electron/provider-credential-page.cjs`、专属 preload；`server/provider-credential-bridge.js`、`server/provider-credential-sdk.js`、`server/provider-credentials.js`。普通 HTTP 不接原文 |
+| API Key 内联收集与原生链路 | `public/provider-management/connection-fields.js`、`dialog.js`、`public/api.js` → `server/provider-management.js` 的 `/credential-stage` → `server/provider-credential-bridge.js`、`provider-credential-sdk.js`、`provider-credentials.js`。`electron/provider-credentials.cjs` 保留桌面资格、状态、草稿撤销与原生 ACL 修复确认；旧 CredentialSheet 文件保留兼容实现，不是当前表单入口 |
 | 目录与显式单模型测试 | `server/provider-management-discovery.js`、`server/provider-discovery-consent.js`、`server/provider-network.js`；安全事实与页面/打包验收分开 |
 | 后端接线与安全出口 | `server.js`、`server/router.js`、`server/providers.js`、`server/rpc-bridge.js` |
 | 前端 | 目标化流程：`public/provider-management/oauth-session.js`、`oauth-login.js`、`oauth-login.css`；调用：`public/api.js`；兼容入口：`public/providers.js` 的 `openProviderAuthPanel()`；安全 URL helper：`public/provider-auth.js`（旧通用 renderer 已移除）；任务文案：`public/provider-auth-copy.js` |
@@ -200,3 +216,6 @@ CredentialSheet 暂存、Pi AuthStorage 保存、重启、替换、清除、取�
 哨兵未出现在固定日志/配置扫描面。该证据使用隔离目录与无价值测试 Key，不升级为真实用户目录、
 真实账户或商业远端通过。
 上述完整链属于历史 r4/r5 副本，须与含后续修复的最终组合包分别核对；当前部分验收及最终组合包状态以[实现记录的证据分层](provider-management-rebuild-plan.md#验证记录与证据层)为准。
+这些历史 CredentialSheet 结果不证明新内联流程通过。旧窗口真实 DeepSeek 目录及推理应答的
+历史证据另见 [P0 记录](provider-key-p0-remediation.md)；新内联尚未完成正式桌面实测，当前
+桌面控制的两个入口均报告 `native pipe unavailable`，不将其记为产品链路通过或产品失败。

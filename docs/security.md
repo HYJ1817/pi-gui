@@ -42,34 +42,59 @@ worker 不继承 `PI_GUI_TOKEN`，stdout/stderr 丢弃。Pi 返回 token、API K
 checkAuth 结果原值在 worker 内投影为本地状态与方法摘要，不能进入日志、诊断或 SSE。
 原始错误与进度字符串也不传出，失败采用闭合错误码与固定文案。
 
-普通 GUI/HTTP 仅接受 OAuth 的非秘密授权回复和方法选择；该流程需要秘密输入时停止并提供官方
-`/login` 降级。自定义配置 HTTP 不接收新的原文 API Key，仅允许环境变量引用；原有磁盘
+OAuth GUI/HTTP 仅接受非秘密授权回复和方法选择；该流程需要秘密输入时停止并提供官方
+`/login` 降级。普通配置写入 HTTP 不接收新的原文 API Key，仅允许环境变量引用；原有磁盘
 密钥保留但不回显。模型 RPC 和供应商配置通过白名单投影，避免扩展凭据字段泄露。
 授权 URL 在后端与 renderer 双重检查；系统浏览器入口仍受 Electron 的 URL 校验。
 flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时传到 Pi 原生流程。
 「本机凭据已确认」不等于远端有效性。详见 [provider-auth.md](provider-auth.md)。
 
-供应商管理 P0＋P1 保留上述页面和 HTTP 限制。后端私有适配器仅接受受信任调用；自 P6 起
-`providerKeyInputEnabled` 默认开启，管理员可显式设 `PI_GUI_PROVIDER_KEY_INPUT=0` 关闭。
-唯一新增收集面是 Electron 专用输入窗，须通过主进程窗口身份校验、直属后端私有 IPC、
-一次性草稿绑定与原生存储权限验收；Web、普通 renderer、调试/无沙箱桌面与 OAuth `respond`
-均无该权限。存储资格不合格时输入面整体关闭（快照能力、主进程开窗与后端 `prepare`
-三处 fail-closed），不接受“先暂存、保存时再拒绝”的密钥。SDK 受信任存储使用 Pi 自己的
+2026-12-08 用户明确撤销“完整 Key 不进入普通 renderer”的限制，并要求直接内联输入。
+当前新增收集面是供应商主表单及受应用认证保护的
+`POST /api/provider-management/credential-stage` 请求体：`set` 携新输入，`clear/discard`
+不携输入，响应只返回状态或固定错误。新值短暂存在于输入 DOM、对话框局部内存、HTTP
+解析/转发内存和原有私有 worker；草稿 DTO、配置、快照、SSE、日志、持久收据与 journal
+不含新 Key。旧 `auth.json` 无原值读回接口；旧 Key 与 OAuth token 不回填页面。
+该变更明确扩大了普通 renderer 的 XSS 信任风险，不能把密码遮罩、contextIsolation、
+Electron sandbox 或仍然存在的 CredentialSheet 文件当作同页脚本读不到新 Key 的证明。
+
+自 P6 起 `providerKeyInputEnabled` 默认开启，管理员可显式设
+`PI_GUI_PROVIDER_KEY_INPUT=0` 关闭。内联入口仍需当前 Electron 主窗的桌面 status、
+直属后端私有 IPC handshake、正常沙箱/无调试资格、SDK 固定版本资格与原生存储 ACL
+见证。Web、远程/复用后端、无私有桥、调试/无沙箱环境不开放输入；后端无直属 IPC 或
+无成功握手时拒绝 staging。存储不合格时快照、前端输入及后端 `stageInline` 均拒绝，
+保存时仍 fresh 复检；资格失败不应被描述为“先收下再拒绝保存”。用户目录 ACL 修复继续
+由独立原生对话框展示实际 scope 后明确确认，不由 HTTP `confirmOAuth` 或内联输入授权。
+SDK 受信任存储使用 Pi 自己的
 本机明文凭据文件，因此仍受该文件权限和同一系统用户的信任边界约束；Windows 需验证文件所有者、
 受保护的单用户 DACL 与可信祖先。资格不合格时拒绝输入和保存，不能通过放宽用户真实目录 ACL、
 继承宽权限或只检查 mode 位来获得资格。凭据适配器明确允许的 SDK 版本为 1.5.0、1.6.0、1.8.0；
 版本/方法探针不等于存储资格。桌面端只复用完整正握手，负资格会在下次操作重新探测。
-[供应商管理设计](provider-management-rebuild-plan.md#5-api-key-与-oauth-安全方案)
+[当前供应商管理设计](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)
+
+应用 token 仍由 Electron 主进程注入，管理接口仍受回环监听、Host/Origin 和应用认证
+约束；这防止未授权来源直接调用接口，不隔离已取得同源脚本执行权的 XSS。
+HTTP staging 检查的是后端实例已有的握手与存储见证，不携 Electron `senderFrame` 证明；
+不能据此声称每个 HTTP 调用者都经过一次独立桌面窗口身份验证。当前源码中
+CredentialSheet 的 nonce CSP 与 `connect-src 'none'` 只施加于旧独立窗口；文件/HTML
+预览的 CSP 同样只覆盖各自文档。主应用 `public/index.html` 与静态资源出口未配置可继承
+这些限制的主页面 CSP，因此不能宣称旧 CSP 已保护内联 Key。继续沿用安全 DOM 构造、
+不可信内容隔离、固定错误与窄接口，但本轮并未提供抵御主页面 XSS 的新隔离保证。
+清 DOM/丢引用不能保证 JavaScript 字符串内存清零；同用户进程、调试器、剪贴板及系统
+截屏风险仍保留。安全审查需按新的 renderer/HTTP 收集面评估，旧隔离结论不自动有效。
 
 ### 供应商目录、测试与导入
 
-- 主页面的 API Key 区域是状态与可信桌面输入窗的触发器；普通 DOM 不持有 Key。专用窗使用 password 输入，允许显示/隐藏本次新输入，不提供旧 Key 回读。输入只经过专属 preload、当前直属后端私有 IPC 和凭据 worker；Web、reused 后端、调试/无沙箱环境继续禁用，不经 HTTP 回退。
+- 主页面直接内联输入新 Key，显示/隐藏仅作用于本次新值；编辑空输入保留旧 Key。点击拉取、连接/单模型测试或保存时即时 stage，成功后清空输入，不再打开独立粘贴窗；清除、同槽 OAuth 替换/清除仍明确确认。`discard` 仅放弃本次暂存，不删除旧 Key。
 - 明确点击拉取/测试可携 `confirm:true` 直接请求，无须另开目录授权窗。后端仍核验内存草稿、连接、启动身份、凭据来源/代次和私有桥，再签发限时 permit；该布尔值不允许普通页面指定秘密或把既有 Key 改绑到任意目标。携认证服务跨推理目标修改仍须新 provider ID 的无凭据复制。
 - `connection.modelsUrl` 是 GUI metadata 的完整目录地址，既不写入 Pi provider 配置，也不改变推理地址。目录地址跨 origin 时使用无认证来源，不能携带推理 Key；同 origin 仍受精确目标/路径、DNS 钉定、拒绝重定向、请求时限/响应上限和取消守卫约束。
 - 自定义 `$NAME`/`${NAME}` 可保存为 Pi 配置引用；保存引用不是 GUI 读取 `process.env` 的权限。GUI 目录/测试只允许审核预设的固定变量，且用户必须明确选择该同名引用。授权同时绑定可信预设、Base URL、API 和服务身份：旧配置无 `catalogId` 时只接受原预设 ID；独立 API 服务须携匹配的 `catalogId`，ID 仅接受该预设的 `-api` 或 `-api-2` 至 `-api-999`。`catalogId` 本身不授予环境读取权，变量缺失、不同引用、任意重命名或目标变化均不读取其他变量来替代；跨 origin 目录不读取或转发变量。
 - literal loopback 的无 Key 服务可由后端使用固定非秘密 Pi 注册占位值，metadata 以 `localNoAuth:true` 识别；GUI 网络保持无认证，不发占位头。该例外不是对 LAN、公网、解析后才成为回环的任意域名或控制端口的免检许可；变更目标时移除占位资格并重新校验。
+- `guardNativeCredentialTarget` 与 `stageInline` 允许 HTTPS，以及 hostname 精确为 `127.0.0.1/localhost/[::1]` 的本机 HTTP 原生 Key 暂存/保存；其他明文 HTTP 返回 `credential_transport_unsupported`。这不放宽 GUI 目录/测试的 `targetPolicy`：回环目标仍需显式授权且 `credentialAttached:false`，不能据“保存成功”向回环发送秘密；DNS、控制端口与已存凭据跨目标复制限制继续适用。
+- `provider-network` 将 RFC 2544 `198.18.0.0/15` 与 `2001:2::/48` 单列为 `benchmark`，公网 HTTPS 解析可包含 public/benchmark；其余私网、链路本地、元数据、保留地址或与这些地址混合仍拒绝。TUN 直连固定到已核验的合成 IP，TLS 仍校验原域名；Electron 系统代理及网络测试只有已证实的代理线路加显式 `relaxed` 才将原域名交上游解析，unknown 线路不因 fake-IP 获得放行。不把 benchmark 称作真实公网 IP，不跟随重定向。
 - `/discover` 与 `/test` 只发目录 GET；`/model-test` 才在用户显式操作后对单个 model ID 发一次原生协议推理 POST，输出上限 16 token，可能消耗供应商用量。permit 另绑定 `purpose/modelId`，不能互换目录/推理许可；不批量探测、不自动降协议或重试推理。响应只回阶段事实、耗时与固定错误，不返回正文；HTTP 200 还须通过对应协议结构校验。目录 200 不证明 Key 有效。
 - JSON 导入只接受无密钥字段白名单并创建本地草稿；未知字段整体拒绝，不提取 key/token/headers/command，不解析含凭据 curl/env 或 deep link。导入不联网、不自动保存，ID 冲突创建新身份；用户仍须检查并显式提交。远端目录中的模型元数据继续白名单化，不能因支持更多公开目录字段而透出原始 payload。
+- OpenAI 兼容目录新增 DeepSeek 形状的 `max_output_tokens`、`input_modalities/output_modalities`、`effort` 和 `api_capabilities` 归一化：只投影既有安全模型字段，effort 不产生 GUI 自造的 thinking 档位，协议 capability 对象校验后丢弃；未知字段或错误形状仍整条拒绝。供应商 HTTP 402/5xx 保留 `http_error/status`，与 DNS/传输失败分开；402 不证明 Key 无效，也不证明推理通过。
 
 当前实现记录保留本机普通 Windows 沙箱的 `0x80000003` 失败，以及此后使用
 `--no-sandbox` 的开发辅助结果，两者都不开放生产秘密输入。重建后的正式 Electron 副本随后在
@@ -78,6 +103,8 @@ flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时�
 目录和 fixture，不证明真实用户目录、真实账户或商业远端；ACL 不合格时继续拒绝写入且未放宽。
 上述完整链属于历史 r4/r5 副本，不能替代含后续修复的最终组合包验收；当前部分证据、用户目录 ACL 诊断及最终组合包状态以[实现记录的证据分层](provider-management-rebuild-plan.md#验证记录与证据层)为准。
 详见[本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
+这些是旧独立窗口的历史证据。新内联收集面的正式桌面实测尚未完成，当前桌面控制两个
+入口均为 `native pipe unavailable`；不从旧 DeepSeek、fixture 或 CI 结果推导新流程已通过。
 
 ## P23 升级安全与 schema 漂移边界
 
@@ -630,8 +657,9 @@ renderer 与 Electron main 分别校验 http/https、credentials、控制字符�
 
 ## 二、渲染进程拿不到什么
 
-普通应用渲染进程是展示层，以下能力不投影给它；专用凭据输入窗的狭窄例外与限制见上方
-[P25 原生认证边界](#p25-原生认证边界)，不能套用到聊天、Markdown、扩展或普通设置页：
+以下能力不投影给普通应用渲染进程；经用户授权的供应商内联 Key 输入例外与风险见上方
+[P25 原生认证边界](#p25-原生认证边界)。旧凭据/token 仍不读回，不能把新值输入能力
+扩展为聊天、Markdown、扩展或其他设置页的秘密接口：
 
 - 令牌（在 Electron 主进程里，经请求头注入）
 - 会话文件的绝对路径（只有路径的 sha1 前 16 位当 ID）
@@ -993,7 +1021,9 @@ Agent 必须来自内置 registry。
 供应商原生 API Key 通过 Pi SDK 保存于 Pi 自己的 `auth.json`；已有
 `~/.pi/agent/models.json` 中的字面量/引用配置保留，但不回显。GUI 不另建秘密库。
 `provider-management.json` 仅含服务偏好、Models URL、无认证回环标记等非秘密 metadata；
-新输入在主保存前只暂存于专用 worker 内存。Pi 原生凭据文件为明文，权限与同用户风险仍适用。
+新输入先由当前表单局部内存持有，经唯一的 `/credential-stage` 请求体进入专用 worker
+内存，暂存成功后清空表单；主保存才由 Pi SDK 写入原生凭据文件。该文件为明文，权限与
+同用户风险仍适用；请求体及内联输入均不得进入草稿持久化、日志、收据或 journal。
 
 - **项目配置不保存任何密钥**：`<项目>/.pi-gui/config.json` 的字段白名单里根本
   没有这些名字，模型只存 `provider` + `id` 两个键

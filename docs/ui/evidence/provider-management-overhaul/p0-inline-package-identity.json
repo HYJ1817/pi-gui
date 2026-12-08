@@ -1,0 +1,83 @@
+{
+  "base": "41e298ece781ade920a44c56827c79fca1e49aa6",
+  "sourceState": "final inline working-tree diff with F-1 and I-1 review fixes",
+  "matches": 14,
+  "total": 14,
+  "results": [
+    {
+      "file": "electron/system-network-test.cjs",
+      "sha256": "9c02868dea9a91eee3d3772e49a5cb6c68921dbdb95de75e549be173ecf4d2f1",
+      "equal": true
+    },
+    {
+      "file": "electron/system-proxy.cjs",
+      "sha256": "34e7f8c109a6a4e451a3e38fb1bd61f585eafe93c175d15c395913ad997c53f1",
+      "equal": true
+    },
+    {
+      "file": "public/api.js",
+      "sha256": "3b6ce128f387eaf93451312a55ed244df5e83070e55ee61bc52a2ed6420440da",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management.css",
+      "sha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/connection-fields.js",
+      "sha256": "b098e451d788692f4b956f3ca291a0fb13a39e733062114bc66df794aa0e5c07",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/contract.js",
+      "sha256": "895f2ca3035f13dedaed075bd7c105faf4413e557b164fc142311a42c112e3dc",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/credentials.js",
+      "sha256": "45991acd5ce434d05f20bdec42e16d2fb3c5c5fe889d1f4fc3a51e5069946c03",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "sha256": "a3d09f7616dab786123a33c11d7c459f2ebaf8380255dfcad2299db3c3b50492",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/discovery.js",
+      "sha256": "10774c1806db261c37a0c97cd736b7d1d2fc1a4138773ab81eadd48c55bd0243",
+      "equal": true
+    },
+    {
+      "file": "electron/main.cjs",
+      "sha256": "0dff1606016915f6a3cca890d658d9f484ee6f6538bf458565946f1c73e36da4",
+      "equal": true
+    },
+    {
+      "file": "electron/preload.cjs",
+      "sha256": "1bc919aca9a038925d80f8c0380ce2b2e65bbc2c097bc9803f99612ab64bc06c",
+      "equal": true
+    },
+    {
+      "file": "electron/provider-credentials.cjs",
+      "sha256": "f20a69b67efef2e3d2eefc4e6efad6b19b51771e1c5239d82029719ef75511c5",
+      "equal": true
+    },
+    {
+      "file": "backend",
+      "sha256": "79db7d62b3dc297d78bcf3c7c403af30a06ba66ece7ac42218a9c973d63274c5",
+      "equal": true
+    },
+    {
+      "file": "private-worker",
+      "sha256": "6be3e6601e1a8929afed48184a9c5791a5c4aaf727d7d2b2b1a7d679ef6c0034",
+      "equal": true
+    }
+  ],
+  "exe": {
+    "bytes": 246324736,
+    "sha256": "af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d"
+  },
+  "packageBytes": 393335380
+}
