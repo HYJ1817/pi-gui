@@ -900,12 +900,7 @@ async function electronPhase() {
     child.on('error', error => { console.error('electron spawn error: ' + error.message); resolve(1); });
     child.once('exit', code => resolve(code ?? 1));
   });
-  // 正常沙箱优先；受限执行环境（无法启动 Chromium 沙箱）按仓库既有 live 测试
-  // 的惯例退到 --no-sandbox。生产资格检查会拒绝 --no-sandbox，这里只影响测试宿主。
-  let code = await run([]);
-  if (code === 0x80000003 || code === 2147483651 || code === -1073741819) {
-    console.log('phase B: normal sandbox failed to start in this environment; retrying with --no-sandbox');
-    code = await run(['--no-sandbox']);
-  }
+  // 凭据输入的验收必须保留生产沙箱；启动失败按失败报告，不能安全降级重跑。
+  const code = await run([]);
   process.exitCode = code === 0 ? 0 : 1;
 }

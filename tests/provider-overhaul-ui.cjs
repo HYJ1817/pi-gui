@@ -328,3 +328,225 @@ test('IPC reconnect refreshes a live draft and a failed probe cannot use a posit
   assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, false);
   dom.window.closeModal(); dom.window.close();
 });
+
+test('storage permission recovery is visible beside a concise error and keeps key input private', async () => {
+  const s = await load('state.js');
+  const draft = s.draftFromCatalog(snapshot, { id: 'custom', name: 'Relay' });
+  const dom = page('connection-fields.js');
+  let repaired = 0;
+  try {
+    dom.window.piGuiDesktop = { providerCredentials: { open() {}, repairStorage() {} } };
+    const node = dom.window.renderConnectionFields({ draft, snapshot,
+      credentialStatus: { available: true, nativePersistence: false, reasonCode: 'storage_unqualified',
+        reason: '凭据存储权限需要修复。', storageRepairAvailable: true },
+      onRepairCredentials: () => { repaired++; },
+    });
+    dom.window.document.body.append(node);
+    const repair = node.querySelector('.pm-credential-repair');
+    assert.ok(repair, 'storage failure must provide an in-app recovery action');
+    assert.equal(repair.closest('details'), null, 'the actionable recovery cannot be hidden in diagnostics');
+    assert.equal(node.querySelector('.pm-credential-trigger').disabled, true);
+    assert.ok(node.querySelector('.pm-credential-problem').textContent.length < 40);
+    assert.equal(node.querySelector('#pmCredentialNote').open, false);
+    repair.click();
+    assert.equal(repaired, 1);
+    assert.equal(node.querySelector('input[type=password]'), null);
+    assert.equal(node.querySelector('.pm-env-input'), null);
+  } finally { dom.window.close(); }
+});
+
+test('storage repair controller requires native capability, has no payload and treats cancellation as neutral', async () => {
+  const { createCredentialController } = await load('credentials.js');
+  let attempts = 0;
+  const calls = [];
+  const bridge = { open() {}, status: async () => ({ ok: true, nativeCredentialPersistence: false,
+    reason: 'storage_unqualified', storageRepairAvailable: attempts > 0 }),
+    repairStorage: async (...args) => { calls.push(args); return { ok: false, code: 'cancelled' }; } };
+  const controller = createCredentialController({ bridge });
+  try {
+    await controller.probe();
+    assert.equal((await controller.repairStorage()).code, 'unsupported');
+    assert.equal(calls.length, 0, 'renderer must not guess repair availability');
+    attempts++;
+    await controller.probe();
+    assert.equal(controller.getState().storageRepairAvailable, true);
+    const result = await controller.repairStorage();
+    assert.equal(result.cancelled, true);
+    assert.deepEqual(calls, [[]], 'repair paths and ACL plans stay in the private bridge');
+    assert.equal(controller.getState().lastError, '');
+    assert.equal(controller.getState().nativePersistence, false);
+  } finally { controller.dispose(); }
+});
+
+test('successful storage repair requalifies the live draft without replacing its name field', async () => {
+  const dom = page('dialog.js');
+  let ready = false, repairs = 0;
+  const current = () => ({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true,
+    keyStaging: ready, nativeCredentialPersistence: ready } });
+  dom.window.piGuiDesktop = { providerCredentials: {
+    open() {}, cancel() {}, onState: () => () => {},
+    status: async () => ({ ok: true, nativeCredentialPersistence: ready,
+      reason: ready ? null : 'storage_unqualified', storageRepairAvailable: !ready }),
+    repairStorage: async () => { repairs++; ready = true; return { ok: true }; },
+  } };
+  try {
+    dom.window.openProviderDialog({ snapshot: current(), item: { id: 'custom', name: 'Relay' }, api: {
+      fetchProviderManagement: async () => current(),
+    } });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const name = dom.window.document.querySelector('[aria-label="服务名称"]');
+    name.value = 'Preserve this draft'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    const repair = dom.window.document.querySelector('.pm-credential-repair');
+    assert.ok(repair);
+    repair.focus(); repair.click(); repair.click();
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(repairs, 1, 'a native confirmation must be single flight');
+    const trigger = dom.window.document.querySelector('.pm-credential-trigger');
+    assert.equal(trigger.disabled, false);
+    assert.equal(dom.window.document.activeElement, trigger);
+    assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
+    assert.equal(name.value, 'Preserve this draft');
+    assert.equal(dom.window.document.querySelector('.pm-credential-repair'), null);
+    assert.equal(dom.window.document.querySelector('input[type=password]'), null);
+  } finally { dom.window.closeModal(); dom.window.close(); }
+});
+
+for (const outcome of ['cancelled', 'failed', 'unqualified-success']) test(`storage repair ${outcome} preserves edits and never enables an unqualified key entry`, async () => {
+  const dom = page('dialog.js');
+  let repairs = 0;
+  const current = { ...snapshot, ok: true, capabilities: { privateDesktopBridge: true,
+    keyStaging: false, nativeCredentialPersistence: false } };
+  dom.window.piGuiDesktop = { providerCredentials: {
+    open() {}, cancel() {}, onState: () => () => {},
+    status: async () => ({ ok: true, nativeCredentialPersistence: false,
+      reason: 'storage_unqualified', storageRepairAvailable: true }),
+    repairStorage: async () => { repairs++; return outcome === 'unqualified-success' ? { ok: true }
+      : { ok: false, code: outcome === 'cancelled' ? 'cancelled' : 'storage_unqualified', message: 'raw diagnostic must stay private' }; },
+  } };
+  try {
+    dom.window.openProviderDialog({ snapshot: current, item: { id: 'custom', name: 'Relay' }, api: {
+      fetchProviderManagement: async () => current,
+    } });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    const name = dom.window.document.querySelector('[aria-label="服务名称"]');
+    name.value = 'Unchanged service'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    dom.window.document.querySelector('.pm-credential-repair').click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(repairs, 1);
+    assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, true);
+    assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
+    assert.equal(name.value, 'Unchanged service');
+    assert.equal(dom.window.document.querySelector('.pm-credential-repair').disabled, false);
+    assert.doesNotMatch(dom.window.document.querySelector('.pm-credential-block').textContent, /raw diagnostic/);
+    if (outcome === 'failed') assert.match(dom.window.document.querySelector('.pm-credential-problem').textContent, /未完成/);
+    else assert.doesNotMatch(dom.window.document.querySelector('.pm-credential-problem').textContent, /未完成/);
+  } finally { dom.window.closeModal(); dom.window.close(); }
+});
+
+test('native storage repair blocks provider save and network actions until confirmation ends', async () => {
+  const dom = page('dialog.js');
+  let finishRepair, finishCache, drafts = 0, discovers = 0, tests = 0;
+  const service = { serviceId: 'relay', providerId: 'relay', displayName: 'Relay', authMode: 'none', enabled: true,
+    connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' },
+    models: [{ modelId: 'fixture', source: 'configured' }], selectedModelIds: ['fixture'], modelOrder: ['fixture'],
+    credentialState: { state: 'none', source: 'none' } };
+  const current = { ...snapshot, ok: true, services: [service], capabilities: { privateDesktopBridge: true,
+    keyStaging: false, nativeCredentialPersistence: false, discoveryModes: ['none'] } };
+  dom.window.piGuiDesktop = { providerCredentials: {
+    open() {}, cancel() {}, onState: () => () => {},
+    status: async () => ({ ok: true, nativeCredentialPersistence: false,
+      reason: 'storage_unqualified', storageRepairAvailable: true }),
+    repairStorage: () => new Promise(resolve => { finishRepair = resolve; }),
+  } };
+  try {
+    dom.window.openProviderDialog({ snapshot: current, mode: 'edit', service, api: {
+      fetchProviderManagement: async () => current,
+      fetchProviderServiceCache: () => new Promise(resolve => { finishCache = resolve; }),
+      saveProviderDraft: async () => { drafts++; return { ok: true, draftId: 'fixture', draftRevision: 1, connectionRevision: 1 }; },
+      discoverProviderModels: async () => { discovers++; return { ok: true, models: [] }; },
+      testProviderConnection: async () => { tests++; return { ok: true }; },
+    } });
+    await new Promise(resolve => setTimeout(resolve, 25));
+    const save = dom.window.document.querySelector('.pm-dialog-actions .pm-primary');
+    let refresh = dom.window.document.querySelector('[data-refresh-models]');
+    let connection = dom.window.document.querySelector('[data-test-connection]');
+    let model = dom.window.document.querySelector('[data-test-model]');
+    assert.ok(model, 'configured model inference action is present');
+    assert.equal(save.disabled, false);
+    assert.equal(refresh.disabled, false);
+    assert.equal(connection.disabled, false);
+    assert.equal(model.disabled, false);
+    dom.window.document.querySelector('.pm-credential-repair').click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    finishCache({ ok: true, serviceId: 'relay', cachedModels: [{ modelId: 'cached-model', configSource: 'cache' }] });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    refresh = dom.window.document.querySelector('[data-refresh-models]');
+    connection = dom.window.document.querySelector('[data-test-connection]');
+    model = dom.window.document.querySelector('[data-test-model]');
+    for (const button of [save, refresh, connection, model]) {
+      assert.equal(button.disabled, true, 'provider actions are visibly disabled during the native confirmation');
+      // dispatchEvent intentionally reaches the listener even on a disabled
+      // button, proving the handler also rejects queued/programmatic actions.
+      button.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    }
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(drafts, 0);
+    assert.equal(discovers, 0);
+    assert.equal(tests, 0);
+    finishRepair({ ok: false, code: 'cancelled' });
+    await new Promise(resolve => setTimeout(resolve, 20));
+    for (const button of [save, refresh, connection, model]) assert.equal(button.disabled, false, 'cancelling restores the previous action state');
+    save.click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.equal(drafts, 1, 'normal save resumes after the confirmation closes');
+  } finally { if (finishRepair) finishRepair({ ok: false, code: 'cancelled' }); dom.window.closeModal(); dom.window.close(); }
+});
+
+for (const action of ['refresh-models', 'test-connection', 'test-model']) {
+  for (const draftReturnsAfterCancel of [false, true]) test(`storage repair invalidates pending ${action} preparation${draftReturnsAfterCancel ? ' even after cancellation' : ''}`, async () => {
+    const dom = page('dialog.js');
+    let finishDraft, finishRepair, requests = 0;
+    const service = { serviceId: 'relay', providerId: 'relay', displayName: 'Relay', authMode: 'none', enabled: true,
+      connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' },
+      models: [{ modelId: 'fixture', source: 'configured' }], selectedModelIds: ['fixture'], modelOrder: ['fixture'],
+      credentialState: { state: 'none', source: 'none' } };
+    const current = { ...snapshot, ok: true, services: [service], capabilities: { privateDesktopBridge: true,
+      keyStaging: false, nativeCredentialPersistence: false, discoveryModes: ['none'] } };
+    const network = async () => { requests++; return { ok: true, models: [] }; };
+    dom.window.piGuiDesktop = { providerCredentials: {
+      open() {}, cancel() {}, onState: () => () => {},
+      status: async () => ({ ok: true, nativeCredentialPersistence: false,
+        reason: 'storage_unqualified', storageRepairAvailable: true }),
+      repairStorage: () => new Promise(resolve => { finishRepair = resolve; }),
+    } };
+    try {
+      dom.window.openProviderDialog({ snapshot: current, mode: 'edit', service, api: {
+        fetchProviderManagement: async () => current,
+        saveProviderDraft: () => new Promise(resolve => { finishDraft = resolve; }),
+        discoverProviderModels: network, testProviderConnection: network, testProviderModel: network,
+      } });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      dom.window.document.querySelector(`[data-${action}]`).click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal(typeof finishDraft, 'function', 'the original action is waiting for its draft');
+      dom.window.document.querySelector('.pm-credential-repair').click();
+      await new Promise(resolve => setTimeout(resolve, 0));
+      assert.equal(typeof finishRepair, 'function', 'native scope confirmation is pending');
+      if (draftReturnsAfterCancel) {
+        finishRepair({ ok: false, code: 'cancelled' });
+        await new Promise(resolve => setTimeout(resolve, 0));
+      }
+      finishDraft({ ok: true, draftId: 'fixture-draft', draftRevision: 1, connectionRevision: 1 });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(requests, 0, 'an action queued before repair must not start a late provider request');
+      finishRepair({ ok: false, code: 'cancelled' });
+      await new Promise(resolve => setTimeout(resolve, 0));
+      dom.window.document.querySelector(`[data-${action}]`).click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.equal(requests, 1, 'a fresh click after cancellation may resume normally');
+    } finally {
+      finishRepair?.({ ok: false, code: 'cancelled' });
+      dom.window.closeModal(); dom.window.close();
+    }
+  });
+}

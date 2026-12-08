@@ -257,11 +257,12 @@ const frames = Object.freeze({
   capability: [], prepare: ['draftId','draftRevision','purpose'], stage: [...flowFields,'input','allowDiscovery','rememberTarget'],
   'clear-stage': [...flowFields,'confirmed'], 'authorize-target': [...flowFields,'confirmed','rememberTarget'],
   status: ['flowId'], cancel: ['flowId'], 'close-draft': ['draftId'],
+  'plan-storage-repair': [], 'repair-storage': ['planId'],
 });
 export function validateCredentialFrame(value) {
   need(isRecord(value) && value.type === 'provider-credential' && Object.hasOwn(frames, value.action), 'frame');
   fields(value, ['type','action','requestId','backendEpoch', ...frames[value.action]], value.action === 'prepare' ? ['flowId'] : [], 'frame');
-  for (const key of ['requestId','backendEpoch','draftId', ...flowFields]) if (has(value,key)) need(isOpaqueId(value[key]), 'frame');
+  for (const key of ['requestId','backendEpoch','draftId','planId', ...flowFields]) if (has(value,key)) need(isOpaqueId(value[key]), 'frame');
   if (value.action === 'prepare') need(positive(value.draftRevision) && ['set','replace','clear','authorize-target'].includes(value.purpose), 'frame');
   if (value.action === 'stage') need(isLiteralKeyInput(value.input) && bool(value.allowDiscovery), 'frame');
   if (has(value,'confirmed')) need(value.confirmed === true, 'frame');

@@ -182,6 +182,8 @@ export function openProviderDialog({
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
   let credentialBusy = false;
+  let storageRepairBusy = false;
+  const repairActionStates = new Map();
   // 草稿写请求串行化：同一时刻只能有一个在途保存，避免两个调用互相覆盖
   // draftHandle、用旧 revision 写同一个草稿。
   let draftSaveChain = Promise.resolve();
@@ -332,6 +334,7 @@ export function openProviderDialog({
     draftStore.dispatch({ type: 'merge-models', models: incoming });
     draft = draftStore.get();
     panes?.update(draft, { errors: currentErrors.modelErrors, discovery: discovery?.getState() });
+    syncStorageRepairActions();
     cacheNote = { count: incoming.length, stale, at: Number.isFinite(handle.cachedAt) ? handle.cachedAt : null };
     renderStatus();
   }
@@ -373,7 +376,7 @@ export function openProviderDialog({
     if (advancedButton) advancedButton.hidden = false;
     if (saveButton) {
       saveButton.hidden = false;
-      saveButton.disabled = saving || draft.readOnly;
+      saveButton.disabled = saving || storageRepairBusy || draft.readOnly;
       saveButton.textContent = saving ? '保存中…' : '保存服务';
       saveButton.title = draft.readOnly ? '该服务由 Pi 内置配置管理，只读' : '';
     }
@@ -592,14 +595,14 @@ export function openProviderDialog({
   }
 
   async function pullModels() {
-    if (!discovery || !discoverySupported(snapshotState)) return;
+    if (storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
     errorState = null;
     renderStatus();
     await discovery.refresh({ force: true, immediate: true });
   }
 
   async function testConnection(modelId = null) {
-    if (!discovery || !discoverySupported(snapshotState)) return;
+    if (storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
     await discovery.test({ modelId });
   }
 
@@ -613,7 +616,7 @@ export function openProviderDialog({
   }
 
   async function openCredentialSheet({ action = 'set' } = {}) {
-    if (disposed || !draft || draft.readOnly || credentialBusy || saving) return;
+    if (disposed || !draft || draft.readOnly || credentialBusy || storageRepairBusy || saving) return;
     if (legacy || !credentials || !desktopCredentialBridge()) {
       errorState = { title: '安全凭据窗口不可用', message: '网页版或兼容模式没有 Electron 安全凭据窗口；这里只写入 $NAME 环境变量引用。' };
       renderStatus();
@@ -706,6 +709,54 @@ export function openProviderDialog({
     renderStatus();
   }
 
+  async function repairCredentialStorage() {
+    if (disposed || legacy || credentialBusy || storageRepairBusy || saving || !credentials?.getState().storageRepairAvailable) return;
+    storageRepairBusy = true;
+    // Invalidate requests already awaiting a draft as well as running work.
+    // The discovery owner checks its request sequence after prepare resolves.
+    discovery?.cancel();
+    refreshHeader();
+    syncStorageRepairActions();
+    const control = connectionHost?.querySelector('.pm-credential-repair');
+    const restoreFocus = control === document.activeElement;
+    if (control) { control.disabled = true; control.setAttribute('aria-busy', 'true'); }
+    try {
+      const result = await credentials.repairStorage();
+      if (disposed) return;
+      // A cancelled native confirmation preserves the draft and its current
+      // status. Requalify after any completed attempt; no renderer-supplied
+      // success claim enables the credential entry by itself.
+      if (!result.cancelled) {
+        await refreshDesktopCapabilities();
+        if (!disposed && view === 'setup') rebuildConnection({ credentialsOnly: true });
+      }
+    } finally {
+      storageRepairBusy = false;
+      if (!disposed) refreshHeader();
+      syncStorageRepairActions();
+      if (control?.isConnected) { control.disabled = false; control.removeAttribute('aria-busy'); }
+      // Chromium blurs a disabled button; the native confirmation therefore
+      // returns to the body, even if the repair button itself was preserved.
+      if (!disposed && restoreFocus && [control, document.body, document.documentElement].includes(document.activeElement)) {
+        connectionHost?.querySelector('.pm-credential-trigger:not([disabled]), .pm-credential-repair:not([disabled])')?.focus();
+      }
+    }
+  }
+
+  function syncStorageRepairActions() {
+    if (!storageRepairBusy) {
+      for (const [control, disabled] of repairActionStates) if (control.isConnected) control.disabled = disabled;
+      repairActionStates.clear();
+      return;
+    }
+    // Only this dialog's provider actions pause while the native scope
+    // confirmation is pending. Other sessions retain their existing owners.
+    for (const control of modelHost?.querySelectorAll('[data-refresh-models], [data-test-connection], [data-test-model]') || []) {
+      if (!repairActionStates.has(control)) repairActionStates.set(control, control.disabled);
+      control.disabled = true;
+    }
+  }
+
   function rebuildConnection({ credentialsOnly = false } = {}) {
     if (!connectionHost || !draft) return;
     const item = catalogForDraft(snapshotState, draft);
@@ -723,6 +774,7 @@ export function openProviderDialog({
       },
       onCredentialTrigger: () => openCredentialSheet(),
       onRetryCredentials: () => refreshDesktopCapabilities(),
+      onRepairCredentials: () => repairCredentialStorage(),
       onClearCredential: intent => clearCredential(intent),
       onDiscardStage: () => discardNativeStage(),
     });
@@ -731,7 +783,7 @@ export function openProviderDialog({
     if (credentialsOnly && previousCredential && nextCredential) {
       const active = document.activeElement;
       const restoreFocus = previousCredential.contains(active);
-      const focusedControl = ['pm-credential-trigger', 'pm-credential-retry', 'pm-clear-credential', 'pm-discard-stage']
+      const focusedControl = ['pm-credential-trigger', 'pm-credential-retry', 'pm-credential-repair', 'pm-clear-credential', 'pm-discard-stage']
         .find(name => active?.classList?.contains(name));
       const detailsOpen = previousCredential.querySelector('details')?.open;
       previousCredential.replaceWith(nextCredential);
@@ -740,7 +792,7 @@ export function openProviderDialog({
         const details = nextCredential.querySelector('details');
         if (details && detailsOpen) details.open = true;
         const counterpart = focusedControl && nextCredential.querySelector(`.${focusedControl}:not([disabled])`);
-        (counterpart || nextCredential.querySelector('.pm-credential-trigger:not([disabled]), .pm-credential-retry, summary'))?.focus();
+        (counterpart || nextCredential.querySelector('.pm-credential-trigger:not([disabled]), .pm-credential-repair:not([disabled]), .pm-credential-retry, summary'))?.focus();
       }
       return;
     }
@@ -765,6 +817,7 @@ export function openProviderDialog({
         // 首次可信结果可以自动推荐；其余情况候选只进入候选列表，选择不变。
         recommendFromFirstTrustedResult(meta, models);
         panes?.update(draft, { errors: currentErrors.modelErrors, discovery: controller.getState(), recommendation });
+        syncStorageRepairActions();
         if (meta?.sourceKind === 'remote' && cacheNote) { cacheNote = null; renderStatus(); }
         if (meta?.stale) {
           successState = {
@@ -780,6 +833,7 @@ export function openProviderDialog({
     controller.subscribe(state => {
       if (!panes) return;
       panes.setDiscovery(state);
+      syncStorageRepairActions();
     });
     return controller;
   }
@@ -844,6 +898,7 @@ export function openProviderDialog({
     modelHost.appendChild(panes.node);
     discovery = createDiscovery();
     panes.setDiscovery(discovery.getState());
+    syncStorageRepairActions();
     syncChrome();
     renderStatus();
     maybeRunIntent();
@@ -951,6 +1006,7 @@ export function openProviderDialog({
           discovery: discovery?.getState(),
           recommendation,
         });
+        syncStorageRepairActions();
       }
       // mark-saved 也会清掉 nativeStage：配置已保存但凭据失败/未确认时，
       // 必须立刻收回「已暂存」的状态文案，否则页面会继续声称暂存仍有效。
@@ -1129,6 +1185,7 @@ export function openProviderDialog({
       if (!ok) return;
       draftStore.dispatch({ type: 'remove-model', modelId: model.modelId });
       panes?.update(draftStore.get(), { errors: currentErrors.modelErrors, discovery: discovery?.getState() });
+      syncStorageRepairActions();
       syncChrome();
     });
   }
@@ -1149,7 +1206,7 @@ export function openProviderDialog({
   }
 
   async function save() {
-    if (disposed || !draft || saving) return;
+    if (disposed || !draft || saving || storageRepairBusy) return;
     if (draft.readOnly) return;
     saving = true;
     errorState = null;
@@ -1704,7 +1761,7 @@ export function openProviderDialog({
   }
 
   function onDesktopFocus() {
-    if (!disposed && !credentialBusy && !saving && ['setup', 'advanced'].includes(view)) void refreshDesktopCapabilities();
+    if (!disposed && !credentialBusy && !storageRepairBusy && !saving && ['setup', 'advanced'].includes(view)) void refreshDesktopCapabilities();
   }
 
   function refreshDesktopCapabilities() {
@@ -1712,7 +1769,7 @@ export function openProviderDialog({
     if (capabilityRefresh) return capabilityRefresh;
     capabilityRefresh = (async () => {
       const evidence = () => JSON.stringify([snapshotState?.capabilities, credentials.getState().available,
-        credentials.getState().nativePersistence, credentials.getState().reason]);
+        credentials.getState().nativePersistence, credentials.getState().reason, credentials.getState().storageRepairAvailable]);
       const before = evidence();
       // status requalifies the private handshake first; the ordinary snapshot
       // must then reflect its current SDK/storage evidence, including recovery.

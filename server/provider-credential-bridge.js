@@ -24,6 +24,7 @@ const fail = (code, extra = {}) => ({ ok: false, code, ...extra });
 
 export function createProviderCredentialBridge({ sdk, draftLookup, consentStore, mutationBlocked = () => false,
   maintenanceLocked = () => false, draftFrozen = () => false, forgetDraft = () => {}, nativePersistence = () => false,
+  planStorageRepair = null, repairStorage = null,
   enabled = false, flowTtlMs = NONCE_TTL_MS, now = Date.now, storedDiscoveryTarget = null } = {}) {
   const epoch = randomUUID();
   const flows = new Map();
@@ -48,7 +49,9 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     handshakeSeen = true;
     const stagingEnabled = enabled === true;
     const sdkQualified = stagingEnabled ? await sdk.qualified().catch(() => false) : false;
-    return { ok: true, epoch, stagingEnabled, sdkQualified, nativePersistence: sdkQualified && persistentStorage(), flowTtlMs, nonceTtlMs: flowTtlMs };
+    return { ok: true, epoch, stagingEnabled, sdkQualified, nativePersistence: sdkQualified && persistentStorage(),
+      storageRepairAvailable: sdkQualified && typeof planStorageRepair === 'function' && typeof repairStorage === 'function',
+      flowTtlMs, nonceTtlMs: flowTtlMs };
   }
 
   /* 给 /api/provider-management 快照的后端侧能力：私桥握手 + 联调开关 + SDK 资格
@@ -390,6 +393,20 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     return closeDraft(frame);
   }
 
+  async function storageRepair(frame) {
+    if (!enabled || !handshakeSeen || typeof planStorageRepair !== 'function' || typeof repairStorage !== 'function') return fail('unsupported');
+    prune();
+    const busy = guardBusy();
+    if (busy) return busy;
+    if (inFlight || flows.size || preparing.size || approved.size) return fail('config_busy');
+    inFlight = true;
+    try {
+      // The only caller is the main process private channel. Paths are fixed by
+      // the store; only its opaque, one-use plan may be applied after confirmation.
+      return await (frame.action === 'plan-storage-repair' ? planStorageRepair() : repairStorage(frame.planId));
+    } finally { inFlight = false; }
+  }
+
   const actions = new Map([
     ['capability', frame => capability()],
     ['prepare', frame => prepare(frame)],
@@ -399,6 +416,8 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     ['status', frame => status(frame)],
     ['cancel', frame => cancel(frame)],
     ['close-draft', frame => closeForm(frame)],
+    ['plan-storage-repair', frame => storageRepair(frame)],
+    ['repair-storage', frame => storageRepair(frame)],
   ]);
 
   /** server.js 的 IPC 入口：先按冻结合同校验帧形，再验 epoch，再分发。 */

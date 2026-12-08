@@ -63,7 +63,7 @@ function cloneCredentialRow() {
   );
 }
 
-function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCredentialTrigger, onRetryCredentials, onClearCredential, onDiscardStage, error }) {
+function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCredentialTrigger, onRetryCredentials, onRepairCredentials, onClearCredential, onDiscardStage, error }) {
   const capability = credentialCapability(snapshot, { legacy, credentialStatus });
   const source = draft.credentialState?.source || 'none';
   const configOwned = ['env', 'literal', 'command'].includes(source);
@@ -103,6 +103,9 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
       : unknownSource ? '凭据来源未知，无法安全判断要替换哪个槽位；请先确认 Pi 中的认证来源。'
         : '';
   const triggerDisabled = Boolean(triggerBlockedReason);
+  const repairAvailable = !legacy && !capability.available && credentialStatus?.storageRepairAvailable === true;
+  const problemText = credentialStatus?.storageRepairError || (credentialStatus?.reasonCode === 'storage_unqualified'
+    ? '凭据存储权限需要修复' : 'API Key 输入暂不可用');
 
   const trigger = h('button', {
     type: 'button',
@@ -119,10 +122,10 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
 
   return h('div', { class: 'pm-credential-block' },
     h('div', { class: 'pm-credential-head' },
-      h('div', {},
-        h('div', { class: 'pm-field-label', text: 'API Key' }),
-        h('div', { class: 'pm-credential-status', text: statusText }),
-      ),
+      h('div', { class: 'pm-field-label', text: 'API Key' }),
+      h('div', { class: 'pm-credential-status', text: statusText, title: statusText }),
+    ),
+    h('div', { class: 'pm-credential-controls' },
       h('div', { class: 'pm-credential-actions' },
         draft.nativeStage && !legacy
           ? button('放弃暂存', 'pm-btn-ghost pm-btn-small pm-discard-stage', () => onDiscardStage?.())
@@ -136,24 +139,26 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
         trigger,
       ),
     ),
-    // 环境变量凭据不显示假掩码：它本来就没有密钥值可遮。
-    hasCredential && draft.credentialState?.source !== 'env'
-      ? h('div', { class: 'pm-mask-line', 'aria-hidden': 'true' }, '••••••••••••••••')
-      : null,
     error ? h('div', { class: 'pm-field-error', role: 'alert', text: error }) : null,
-    hasCredential && !canClear
-      ? h('div', { class: 'pm-credential-note pm-clear-note' },
+    hasCredential && !canClear && capability.available
+      ? h('details', { class: 'pm-credential-note pm-clear-note' },
+        h('summary', { text: '凭据清除说明' }),
+        h('div', { class: 'pm-credential-detail' },
         icon('info', 14),
-        h('span', { text: clearReason }),
+        h('span', { text: clearReason })),
       )
       : null,
     capability.available
       ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '不使用密钥的本地服务可留空。' })
-      : h('details', { class: 'pm-credential-note', id: 'pmCredentialNote' },
-        h('summary', { text: 'API Key 输入暂不可用 · 查看详情' }),
-        h('div', { text: capability.reason }),
-        !legacy && globalThis.window?.piGuiDesktop?.providerCredentials
-          ? button('重试', 'pm-btn-ghost pm-btn-small pm-credential-retry', () => onRetryCredentials?.()) : null),
+      : [h('div', { class: 'pm-credential-recovery' },
+        h('span', { class: 'pm-credential-problem', role: 'status', text: problemText }),
+        repairAvailable ? button('修复存储权限', 'pm-btn pm-btn-small pm-credential-repair', () => onRepairCredentials?.()) : null),
+      h('details', { class: `pm-credential-note${hasCredential && !canClear ? ' pm-clear-note' : ''}`, id: 'pmCredentialNote' },
+        h('summary', { text: '查看详情' }),
+        h('div', { class: 'pm-credential-detail' },
+          h('span', { text: capability.reason }),
+          !legacy && globalThis.window?.piGuiDesktop?.providerCredentials
+            ? button('重试', 'pm-btn-ghost pm-btn-small pm-credential-retry', () => onRetryCredentials?.()) : null))],
   );
 }
 
@@ -168,6 +173,7 @@ export function renderConnectionFields({
   onOpenAuth = () => {},
   onCredentialTrigger = () => {},
   onRetryCredentials = () => {},
+  onRepairCredentials = () => {},
   onClearCredential = () => {},
   onDiscardStage = () => {},
 }) {
@@ -214,7 +220,7 @@ export function renderConnectionFields({
     h('div', { class: 'pm-config-primary' },
       field('服务名称', nameInput, { error: errors.displayName }),
       draft.mode === 'clone' ? cloneCredentialRow() : credentialRow({ draft, snapshot, legacy, credentialStatus,
-        onCredentialTrigger, onRetryCredentials, onClearCredential, onDiscardStage, error: errors.envReference })),
+        onCredentialTrigger, onRetryCredentials, onRepairCredentials, onClearCredential, onDiscardStage, error: errors.envReference })),
     h('div', { class: 'pm-connection-grid' },
       field('Base URL', baseInput, { error: errors.connection }),
       field('API 类型', picker.element, { error: errors.connectionApi })),

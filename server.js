@@ -918,6 +918,8 @@ const providerCredentialBridge = createProviderCredentialBridge({ sdk: providerC
   storedDiscoveryTarget,
   draftFrozen: providerManagement.draftFrozen, forgetDraft: providerManagement.forgetDraft,
   nativePersistence: () => providerManagementEnabled && providerStorageQualified(),
+  planStorageRepair: process.platform === 'win32' ? () => providers.store.planCredentialStorageRepair({ authPath: providerAuthPath }) : null,
+  repairStorage: process.platform === 'win32' ? planId => providers.store.repairCredentialStorage({ authPath: providerAuthPath, planId }) : null,
   mutationBlocked: providerMutationBlocked, maintenanceLocked: () => updateMaintenance.locked(),
   enabled: providerKeyInputEnabled && providerManagementEnabled });
 const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey, authPath: providerAuthPath, modelsPath: MODELS_JSON });

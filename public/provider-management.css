@@ -224,14 +224,17 @@
 .pm-identity-grid > :only-child { grid-column: 1 / -1; }
 .pm-connection-grid { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 10px; }
 .pm-custom-fields { display: flex; flex-direction: column; gap: 10px; }
-.pm-credential-block { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
-.pm-credential-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
-.pm-credential-status { margin-top: 3px; font-size: 11px; color: var(--ds-text-secondary); }
-.pm-credential-actions { display: flex; align-items: center; gap: 6px; flex: 0 0 auto; }
+.pm-credential-block { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.pm-credential-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--ui-space-2, 8px); min-width: 0; }
+.pm-credential-status { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11px; color: var(--ds-text-secondary); }
+.pm-credential-controls { display: flex; align-items: center; min-height: var(--ds-field-height, 34px); min-width: 0; }
+.pm-credential-actions { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-2, 8px); min-width: 0; }
 .pm-credential-trigger {
   flex: 0 0 auto;
 }
 .pm-credential-trigger.is-disabled { opacity: .55; cursor: not-allowed; }
+.pm-credential-recovery { display: flex; align-items: center; flex-wrap: wrap; gap: var(--ui-space-2, 8px); min-width: 0; }
+.pm-credential-problem { font-size: 11px; color: var(--ds-text-warning); overflow-wrap: anywhere; }
 .pm-mask-line {
   height: 31px;
   display: flex;
@@ -258,6 +261,9 @@
   color: var(--ds-text-muted);
 }
 .pm-credential-note svg { flex: 0 0 auto; margin-top: 1px; }
+details.pm-credential-note { display: block; }
+.pm-credential-note summary { width: fit-content; cursor: pointer; }
+.pm-credential-detail { display: flex; align-items: flex-start; flex-wrap: wrap; gap: var(--ui-space-2, 8px); max-height: 96px; overflow: auto; padding-top: 5px; overflow-wrap: anywhere; }
 .pm-oauth-panel {
   display: flex;
   flex-direction: column;

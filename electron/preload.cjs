@@ -298,6 +298,7 @@ try {
       }),
       cancel: () => ipcRenderer.invoke('pi-gui:provider-credential-cancel'),
       status: () => ipcRenderer.invoke('pi-gui:provider-credential-status'),
+      repairStorage: () => ipcRenderer.invoke('pi-gui:provider-credential-repair-storage'),
       closeDraft: (request) => ipcRenderer.invoke('pi-gui:provider-credential-close-draft', {
         draftId: typeof request?.draftId === 'string' ? request.draftId : '',
       }),

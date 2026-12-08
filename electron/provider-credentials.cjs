@@ -29,7 +29,7 @@ function opaqueId(value) {
   return typeof value === 'string' && /^[A-Za-z0-9._-]{1,128}$/.test(value) && !['__proto__', 'prototype', 'constructor'].includes(value) && value !== '.' && value !== '..';
 }
 
-function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol, session, nativeTheme,
+function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol, session, nativeTheme, dialog,
   getMainWindow, getBackend, isDesktopQualified, page, preloadPath, logEvent = () => {}, now = Date.now }) {
   let sheet = null;
   let flow = null; // { flowId, promptId, nonce, purpose, expires, consumed, action }
@@ -39,6 +39,7 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
   let disposed = false;
   let sessionReady = false;
   let sequence = 0;
+  let repairing = false;
   const stateListeners = new Set();
   const handlers = new Map();
 
@@ -111,7 +112,7 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
         reply?.ok !== true || typeof reply.epoch !== 'string') return null;
     if (handshake?.child === child && handshake.epoch === reply.epoch) return handshake;
     handshake = { epoch: reply.epoch, stagingEnabled: reply.stagingEnabled === true, sdkQualified: reply.sdkQualified === true,
-      nativePersistence: reply.nativePersistence === true, child };
+      nativePersistence: reply.nativePersistence === true, storageRepairAvailable: reply.storageRepairAvailable === true, child };
     return handshake;
   }
 
@@ -259,6 +260,7 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
     /* openForTest（诊断/测试直调）不携带真实 webContents；任何经 IPC 到达的
      * 调用仍必须通过 mainWindowAllowed 的 sender/frame/origin 校验。 */
     const trusted = event && event.testBypass === true ? true : mainWindowAllowed(event);
+    if (trusted && repairing) return { ok: false, code: 'config_busy' };
     if (!trusted) return { ok: false, code: 'forbidden' };
     if (disposed) return { ok: false, code: 'unavailable' };
     if (!qualified()) return { ok: false, code: 'unsupported', reason: qualificationReason() };
@@ -354,8 +356,38 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
     if (!mainWindowAllowed(event)) return { ok: false, code: 'forbidden' };
     return { ok: true, open: Boolean(sheet), hasFlow: Boolean(flow),
       action: flow?.purpose ?? null, expiresAt: flow?.expires ?? null, nativeCredentialPersistence: current?.nativePersistence === true && qualified(),
+      storageRepairAvailable: current?.storageRepairAvailable === true && qualified() && typeof dialog?.showMessageBox === 'function',
       reason: !qualified() ? qualificationReason() : !current ? 'bridge_unavailable' : !current.stagingEnabled ? 'key_input_disabled' :
         !current.sdkQualified ? 'sdk_unqualified' : !current.nativePersistence ? 'storage_unqualified' : null };
+  }
+
+  async function repairStorageHandler(event, payload) {
+    if (!mainWindowAllowed(event)) return { ok: false, code: 'forbidden' };
+    if (payload !== undefined && payload !== null) return { ok: false, code: 'invalid_request' };
+    if (!qualified() || typeof dialog?.showMessageBox !== 'function' || disposed) return { ok: false, code: 'unsupported' };
+    if (repairing || opening || sheet || flow) return { ok: false, code: 'config_busy' };
+    repairing = true;
+    try {
+      const parent = getMainWindow();
+      const current = await ensureHandshake(new AbortController().signal);
+      if (!current?.storageRepairAvailable || !current.sdkQualified || !current.stagingEnabled) return { ok: false, code: 'unsupported' };
+      const plan = await backendCall({ action: 'plan-storage-repair', requestId: `repair-plan-${++sequence}`, backendEpoch: current.epoch }, { child: current.child });
+      if (plan?.ok !== true || !opaqueId(plan.planId) || !Number.isFinite(plan.expiresAt) || plan.expiresAt <= now() ||
+          !Array.isArray(plan.targets) || plan.targets.length > 64 || !mainWindowAllowed(event)) return { ok: false, code: 'storage_unqualified' };
+      const details = plan.targets.map(target => `${String(target.path)}\n  ${target.principals?.join('、') || ''}\n  限制：${target.rights?.join('、') || ''}`).join('\n\n');
+      const answer = await dialog.showMessageBox(parent, { type: 'warning', title: '修复凭据存储权限',
+        message: '仅限制下列目录节点的其他账户危险权限。是否继续？',
+        detail: `${details}\n\n凭据文件：${String(plan.authPath || '')}\n将保留 Pi 格式与原有凭据，通过原生文件锁加固该文件的私有权限；必要时更换文件身份。\n不递归修改用户目录、不改变子项继承规则、不移动 Pi 会话。目录节点上的删除/权限更改能力会对列出的账户受限，可能影响这些账户管理该节点。\n权限修复不撤销历史已打开的句柄；若怀疑旧 Key 已暴露，请更换。`,
+        buttons: ['取消', '修复权限'], defaultId: 0, cancelId: 0, noLink: true });
+      if (answer.response !== 1) return { ok: false, code: 'cancelled' };
+      if (!mainWindowAllowed(event) || getMainWindow() !== parent || !qualified() || handshake !== current ||
+          current.child !== getBackend() || !current.child.connected || plan.expiresAt <= now()) return { ok: false, code: 'unavailable' };
+      const result = await backendCall({ action: 'repair-storage', requestId: `repair-${++sequence}`, backendEpoch: current.epoch, planId: plan.planId }, { child: current.child });
+      handshake = null;
+      // The ordinary renderer only sees fixed outcomes, never paths, SIDs or ACLs.
+      return result?.ok === true ? { ok: true } : { ok: false, code: 'storage_unqualified' };
+    } catch { return { ok: false, code: 'unavailable' }; }
+    finally { repairing = false; }
   }
 
   /* P5：管理弹窗关闭/换目标时撤销该草稿的暂存凭据与授权。
@@ -442,6 +474,7 @@ function createProviderCredentialDesktop({ app, BrowserWindow, ipcMain, protocol
     install('pi-gui:provider-credential-open', openHandler);
     install('pi-gui:provider-credential-cancel', cancelHandler);
     install('pi-gui:provider-credential-status', statusHandler);
+    install('pi-gui:provider-credential-repair-storage', repairStorageHandler);
     install('pi-gui:provider-credential-close-draft', closeDraftHandler);
     install('pi-gui:provider-credential-submit', submitHandler);
     install('pi-gui:provider-credential-cancel-sheet', sheetCancelHandler);

@@ -11,7 +11,8 @@
 
 export const CREDENTIAL_REASON = Object.freeze({
   sdk_unqualified: '当前 Pi 版本不支持安全密钥存储，请在环境设置中更新 Pi 后重试。',
-  storage_unqualified: '凭据目录的 Windows 权限允许其他账户修改文件。请收紧目录权限，或在系统设置中迁移到仅当前账户可写的目录后重试。',
+  storage_unqualified: '凭据存储权限需要修复。修复前会显示影响范围，并由你确认。',
+  storage_repair_failed: '权限修复未完成，请重试。',
   web: '网页版没有 Electron 安全凭据窗口；API Key 只能在桌面版的受限输入窗中录入。',
   unqualified: '当前桌面环境未通过安全资格检查，安全凭据窗口已禁用。',
   debug_port: '检测到远程调试端口（--remote-debugging-port），安全凭据窗口已禁用。',
@@ -74,6 +75,9 @@ export function createCredentialController({
     lastError: '',
     expiresAt: null,
     nativePersistence: false,
+    reasonCode: null,
+    storageRepairAvailable: false,
+    storageRepairError: '',
   };
   const listeners = new Set();
   let waiter = null;
@@ -88,6 +92,7 @@ export function createCredentialController({
   let openAttempt = 0;
   let disposed = false;
   let probeAttempt = 0;
+  let repairing = false;
 
   const notify = patch => {
     state = { ...state, ...patch };
@@ -127,22 +132,52 @@ export function createCredentialController({
     if (disposed) return state;
     const attempt = ++probeAttempt;
     if (!bridge) {
-      return notify({ bridge: false, available: false, phase: 'unsupported', reason: CREDENTIAL_REASON.web });
+      return notify({ bridge: false, available: false, phase: 'unsupported', reasonCode: 'web',
+        storageRepairAvailable: false, reason: CREDENTIAL_REASON.web });
     }
     if (typeof bridge.status !== 'function') return notify({ available: true });
     try {
       const status = await bridge.status();
       if (disposed || attempt !== probeAttempt) return state;
       if (!status || status.ok !== true) {
-        return notify({ available: false, nativePersistence: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
+        return notify({ available: false, nativePersistence: false, phase: 'unsupported', reasonCode: 'bridge_unavailable',
+          storageRepairAvailable: false, reason: CREDENTIAL_REASON.bridge_unavailable });
       }
       return notify({ available: true, nativePersistence: status.nativeCredentialPersistence === true,
+        reasonCode: status.nativeCredentialPersistence === true ? null : status.reason || 'unsupported',
+        storageRepairAvailable: status.nativeCredentialPersistence !== true && status.storageRepairAvailable === true &&
+          typeof bridge.repairStorage === 'function',
+        ...(status.nativeCredentialPersistence === true ? { storageRepairError: '' } : {}),
         reason: status.nativeCredentialPersistence === true ? '' : CREDENTIAL_REASON[status.reason] || CREDENTIAL_REASON.unsupported,
         ...(status.hasFlow && status.action ? { phase: 'open', action: status.action, expiresAt: status.expiresAt ?? null } : {}) });
     } catch {
       if (disposed || attempt !== probeAttempt) return state;
-      return notify({ available: false, nativePersistence: false, phase: 'unsupported', reason: CREDENTIAL_REASON.bridge_unavailable });
+      return notify({ available: false, nativePersistence: false, phase: 'unsupported', reasonCode: 'bridge_unavailable',
+        storageRepairAvailable: false, reason: CREDENTIAL_REASON.bridge_unavailable });
     }
+  }
+
+  async function repairStorage() {
+    if (disposed) return { ok: false, code: 'closed', cancelled: true };
+    if (repairing || opening || waiter) return { ok: false, code: 'busy' };
+    if (!state.storageRepairAvailable || typeof bridge?.repairStorage !== 'function') return { ok: false, code: 'unsupported' };
+    repairing = true;
+    try {
+      // The native process owns the paths, scope preview and confirmation.
+      // The ordinary renderer sends no path, ACL or confirmation decision.
+      const result = await bridge.repairStorage();
+      if (disposed) return { ok: false, code: 'closed', cancelled: true };
+      if (result?.ok === true) {
+        notify({ lastError: '', storageRepairError: '' });
+        return { ok: true };
+      }
+      if (result?.code === 'cancelled') return { ok: false, code: 'cancelled', cancelled: true };
+      notify({ lastError: 'storage_repair_failed', storageRepairError: CREDENTIAL_REASON.storage_repair_failed });
+      return { ok: false, code: 'storage_repair_failed' };
+    } catch {
+      if (!disposed) notify({ lastError: 'storage_repair_failed', storageRepairError: CREDENTIAL_REASON.storage_repair_failed });
+      return { ok: false, code: 'storage_repair_failed' };
+    } finally { repairing = false; }
   }
 
   async function open({ draftId, draftRevision, action = 'set' } = {}) {
@@ -150,7 +185,7 @@ export function createCredentialController({
     if (!bridge) {
       return { ok: false, code: 'unsupported', reason: CREDENTIAL_REASON.web };
     }
-    if (opening || waiter) return { ok: false, code: 'busy', reason: CREDENTIAL_REASON.busy };
+    if (repairing || opening || waiter) return { ok: false, code: 'busy', reason: CREDENTIAL_REASON.busy };
     if (!draftId || !Number.isSafeInteger(draftRevision) || draftRevision < 1) {
       return { ok: false, code: 'invalid_request', reason: '草稿尚未保存，无法打开凭据窗口' };
     }
@@ -230,6 +265,7 @@ export function createCredentialController({
       return () => listeners.delete(listener);
     },
     probe,
+    repairStorage,
     open,
     closeDraft,
     cancel,

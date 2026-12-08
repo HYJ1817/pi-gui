@@ -1318,7 +1318,7 @@ if (!app.requestSingleInstanceLock()) {
      * 显式关闭沙箱的异常环境（Web、reused backend 在这里自然不满足）。 */
     try {
       credentialDesktop = createProviderCredentialDesktop({
-        app, BrowserWindow, ipcMain, protocol, session, nativeTheme,
+        app, BrowserWindow, ipcMain, protocol, session, nativeTheme, dialog,
         getMainWindow: () => win,
         getBackend: () => server,
         /* FIX-04：保守资格判定（含 remote-debugging-pipe / inspect / 单进程 /

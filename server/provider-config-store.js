@@ -4,6 +4,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { isModelId, isOpaqueId, isProviderId } from '../public/provider-management/contract.js';
 import { defaultMetadata, safeReceipt, validateMetadata, RECEIPT_LIMIT } from '../lib/provider-management-metadata.mjs';
+import { createWindowsStorageAcl, WINDOWS_STORAGE_ACL_POLICY } from './provider-storage-acl.js';
 
 const LIMIT = 16 * 1024 * 1024;
 const OPERATIONS_LIMIT = 128 * 1024;
@@ -29,8 +30,8 @@ const knownCodes = new Set(['config_conflict','request_id_conflict','config_inva
 //
 // 凭据文件的机密性由**文件自身**的 protected DACL 保证；但父目录的
 // DeleteChild / ChangePermissions / TakeOwnership 能让另一个本地用户删掉
-// 并替换整个文件或 agent 目录，因此祖先与目录还必须检查「非继承的危险
-// Allow ACE」。正常用户目录只含当前用户/SYSTEM/Administrators；不把
+// 并替换整个文件或 agent 目录，因此祖先与目录必须检查实际适用于本节点的
+// 危险 Allow ACE（包括继承的 Allow）。正常用户目录只含当前用户/SYSTEM/Administrators；不把
 // S-1-15-* 整体当成可信——ALL APPLICATION PACKAGES 不是单包隔离，任何
 // 打包应用都可能落入该组。凭据目录还额外拒绝不可信的写/建文件权限，
 // 避免他人在暂存与发布之间抢占文件名。不要求目录自身是 protected（那会
@@ -39,16 +40,23 @@ const PRIVATE_ACL = String.raw`
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.UTF8Encoding]::new($false)
 $request = [Console]::In.ReadToEnd() | ConvertFrom-Json
-$sid = [Security.Principal.WindowsIdentity]::GetCurrent().User
-$trusted = @($sid.Value, 'S-1-5-18', 'S-1-5-32-544', 'S-1-5-80-956008885-3418522649-1831038044-1853292631-2271478464')
-function Trusted([string]$value) {
-  return ($value -in $trusted)
-}
+${WINDOWS_STORAGE_ACL_POLICY}
 function Deny([string]$reason) {
   if ($env:PI_GUI_ACL_DEBUG) { [Console]::Error.WriteLine("acl: $reason") }
   exit 1
 }
+if (@($request.targets | Where-Object { $_.create }).Count) {
+Add-Type -TypeDefinition @'
+using System;using System.IO;using System.Security.AccessControl;using System.Security.Principal;using System.Runtime.InteropServices;
+public static class ProviderPrivateDirectory {
+ [StructLayout(LayoutKind.Sequential)] struct Attributes {public int Length;public IntPtr Descriptor;[MarshalAs(UnmanagedType.Bool)]public bool Inherit;}
+ [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool CreateDirectoryW(string path,ref Attributes attributes);
+ public static void Create(string path,string sid){var acl=new DirectorySecurity();var owner=new SecurityIdentifier(sid);acl.SetOwner(owner);acl.SetAccessRuleProtection(true,false);acl.AddAccessRule(new FileSystemAccessRule(owner,FileSystemRights.FullControl,InheritanceFlags.ContainerInherit|InheritanceFlags.ObjectInherit,PropagationFlags.None,AccessControlType.Allow));byte[] descriptor=acl.GetSecurityDescriptorBinaryForm();var pinned=GCHandle.Alloc(descriptor,GCHandleType.Pinned);try{var attributes=new Attributes{Length=Marshal.SizeOf(typeof(Attributes)),Descriptor=pinned.AddrOfPinnedObject(),Inherit=false};if(!CreateDirectoryW(path,ref attributes))throw new IOException("private_directory_create_refused");}finally{pinned.Free();}}
+}
+'@
+}
 foreach ($item in @($request.targets)) {
+  if ($item.create) { [ProviderPrivateDirectory]::Create($item.path,$sid.Value) }
   $info = if ($item.directory) { [IO.DirectoryInfo]::new($item.path) } else { [IO.FileInfo]::new($item.path) }
   if (-not $info.Exists -or ($info.Attributes -band [IO.FileAttributes]::ReparsePoint)) { Deny "missing-or-reparse $($item.path)" }
   if (-not $request.verifyOnly -and $item.prepare) {
@@ -67,22 +75,9 @@ foreach ($item in @($request.targets)) {
   if ($item.ancestor -or $item.credentialDirectory) {
     if ([IO.DriveInfo]::new([IO.Path]::GetPathRoot($item.path)).DriveType -ne 'Fixed') { Deny "not-fixed $($item.path)" }
     if (-not (Trusted $ownerSid.Value)) { Deny "owner $($item.path) $($ownerSid.Value)" }
-    # 文件自身的 protected DACL 挡住读取/改写；但父目录的 DeleteChild /
-    # ChangePermissions / TakeOwnership 仍能让另一个本地用户删掉并替换
-    # 整个 auth.json（或 agent 目录）。正常用户目录只有当前用户/SYSTEM/
-    # Administrators；AppContainer（S-1-15-*）是系统包沙箱，不授予其他
-    # 本地用户访问。其余非继承的危险 ACE 一律 fail-closed。
-    $danger = [Security.AccessControl.FileSystemRights]'DeleteSubdirectoriesAndFiles, Delete, ChangePermissions, TakeOwnership'
-    if ($item.credentialDirectory) {
-      $danger = $danger -bor [Security.AccessControl.FileSystemRights]'Write, AppendData, CreateDirectories'
-    }
-    foreach ($rule in $rules) {
-      if ($rule.AccessControlType -eq 'Allow' -and -not (Trusted $rule.IdentityReference.Value) -and
-          -not ($rule.PropagationFlags -band [Security.AccessControl.PropagationFlags]::InheritOnly) -and
-          ($rule.FileSystemRights -band $danger)) {
-        Deny "ancestor-danger $($item.path) $($rule.IdentityReference.Value) $($rule.FileSystemRights)"
-      }
-    }
+    try {
+      if (@(DirectoryAnalysis ($check.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]'Owner,Access')) ([bool]$item.credentialDirectory) $false).Count) { Deny "ancestor-danger $($item.path)" }
+    } catch { Deny "unsupported-directory-acl $($item.path)" }
     continue
   }
   if ((($item.directory -or $item.requireProtected) -and -not $check.AreAccessRulesProtected) -or -not $owned -or $rules.Count -ne 1 -or $rules[0].IdentityReference.Value -ne $sid.Value -or $rules[0].AccessControlType -ne 'Allow') {
@@ -106,6 +101,40 @@ function windowsAcl(targets, verifyOnly = false) {
   }
 }
 
+export function createPrivateWindowsDirectory(directory) {
+  windowsAcl([{ path: directory, directory: true, nativeStorage: true, requireProtected: true, create: true }]);
+}
+
+// Pi 1.8.0 AuthStorage uses proper-lockfile's default realpath(auth)+'.lock'
+// directory (minimum stale interval 10 seconds). Cooperate with that protocol
+// for the one-time Windows private-copy migration; never steal stale locks.
+// A five-second publication deadline stays below Pi's minimum stale interval.
+export function withPiAuthFileLock(authPath, io, operation, now = Date.now, createDirectory = file => io.mkdirSync(file, { mode: 0o700 })) {
+  const lock = io.realpathSync(authPath) + '.lock';
+  const started = now();
+  createDirectory(lock);
+  // A slow native creation/probe must not claim a lock that Pi could already
+  // have retired. Leave unknown ownership untouched, rather than removing it.
+  if (now() - started >= 5000) fail('config_conflict');
+  const owned = io.lstatSync(lock, { bigint: true });
+  const stillOwned = () => {
+    try {
+      const current = io.lstatSync(lock, { bigint: true });
+      return current.isDirectory() && !current.isSymbolicLink() && identity(current) === identity(owned);
+    } catch { return false; }
+  };
+  try {
+    if (!owned.isDirectory() || owned.isSymbolicLink()) fail('config_unsafe');
+    const assertHeld = () => { if (now() - started >= 5000 || !stillOwned()) fail('config_conflict'); };
+    assertHeld();
+    return operation(assertHeld);
+  } finally {
+    if (stillOwned()) {
+      try { io.rmdirSync(lock); } catch { /* Another writer/unknown contents: do not recurse. */ }
+    }
+  }
+}
+
 export function createProviderConfigStore({ modelsJson, metadataPath, fault = () => {}, io = fs }) {
   const files = { models: path.resolve(modelsJson), metadata: path.resolve(metadataPath) };
   const lockPath = files.models + '.pi-gui-lock';
@@ -114,6 +143,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
   const authority = hash(JSON.stringify(files));
   const revisionKey = randomBytes(32);
   const pins = new Map();
+  const storageAcl = createWindowsStorageAcl();
 
   function stat(file) {
     try { return io.lstatSync(file, { bigint: true }); }
@@ -403,6 +433,25 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
     return ancestors;
   }
+  function planCredentialStorageRepair({ authPath } = {}) {
+    const directory = path.dirname(files.models);
+    if (process.platform !== 'win32' || path.resolve(String(authPath)) !== path.join(directory, 'auth.json')) {
+      return { ok: false, code: 'storage_repair_unsupported' };
+    }
+    try {
+      if (!parents(directory)) return { ok: false, code: 'storage_repair_unsupported' };
+      plain(authPath); // Metadata only: planning never opens the credential file.
+      const plan = storageAcl.plan([...storageAncestors(directory).map(p => ({ path: p, directory: true, ancestor: true })),
+        { path: directory, directory: true, credentialDirectory: true }], path.resolve(authPath));
+      return plan.ok ? { ...plan, authPath: path.join(directory, 'auth.json') } : plan;
+    } catch { return { ok: false, code: 'storage_repair_unsupported' }; }
+  }
+  function repairCredentialStorage({ authPath, planId } = {}) {
+    const expected = path.join(path.dirname(files.models), 'auth.json');
+    if (process.platform !== 'win32' || path.resolve(String(authPath)) !== expected) return { ok: false, code: 'storage_repair_unsupported' };
+    try { return storageAcl.repair(planId, expected); }
+    catch { return { ok: false, code: 'storage_repair_unsupported' }; }
+  }
   function authorizeCredentialStorage({ authPath }) {
     const directory = path.dirname(files.models);
     if (path.resolve(authPath) !== path.join(directory, 'auth.json')) return false;
@@ -442,7 +491,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
    * 普通机器都拒绝原生保存。这里补齐缺失的安全存储步骤：在凭据文件第一次
    * 使用前，由 GUI 以当前用户为所有者建立 **受保护的** 单用户 DACL；不修改
    * 父目录（它可能是用户沙箱工具正常写入的位置，且目录权限不授予文件读取）。
-   * 已存在的文件只改 ACL、不改内容；新建文件先在随机暂存目录里完成加固，
+   * 已存在的文件保留字节、复制到新私有 inode；新建文件先在随机私有暂存目录创建，
    * 再用同卷 rename 落到 auth.json，避免出现「文件已存在但 ACL 尚未收紧」的
    * 窗口。任何一步失败都返回 false，调用方继续 fail-closed。 */
   /* 暂存目录必须先收紧 DACL，再写入任何文件。否则另一本地用户可以在
@@ -450,13 +499,10 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
    * 以原位 writeFileSync 写入同一 inode，旧句柄就能读到新密钥。 */
   function privateStaging(directory) {
     const staging = path.join(directory, `.pi-gui-credential-${randomUUID()}`);
-    io.mkdirSync(staging, { mode: 0o700 });
-    try {
-      windowsAcl([{ path: staging, directory: true, nativeStorage: true, requireProtected: true, prepare: true }]);
-    } catch (error) {
-      try { io.rmSync(staging, { recursive: true, force: true }); } catch { /* best effort */ }
-      throw error;
-    }
+    // CreateDirectoryW receives the protected DACL in SECURITY_ATTRIBUTES.
+    // No inherited-write interval exists, and an occupied name fails rather
+    // than re-ACLing a pre-existing directory.
+    createPrivateWindowsDirectory(staging);
     return staging;
   }
 
@@ -468,14 +514,20 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     const staging = privateStaging(directory);
     try {
       const staged = path.join(staging, 'auth.json');
-      const before = plain(source);
-      if (!before || before.size > 8n * 1024n * 1024n) return false;
-      io.copyFileSync(source, staged, fs.constants.COPYFILE_EXCL);
-      const after = plain(source);
-      if (!after || stamp(after) !== stamp(before)) return false;
-      windowsAcl([{ path: staged, directory: false, nativeStorage: true, requireProtected: true, prepare: true }]);
-      io.renameSync(staged, source);
-      return true;
+      return withPiAuthFileLock(source, io, assertHeld => {
+        const before = plain(source);
+        if (!before || before.size > 8n * 1024n * 1024n) return false;
+        io.copyFileSync(source, staged, fs.constants.COPYFILE_EXCL);
+        const after = plain(source);
+        if (!after || stamp(after) !== stamp(before)) return false;
+        windowsAcl([{ path: staged, directory: false, nativeStorage: true, requireProtected: true, prepare: true }]);
+        // Recheck after the ACL subprocess as well: an external writer must
+        // not be overwritten between the initial copy and publication.
+        assertHeld();
+        if (stamp(plain(source)) !== stamp(before)) return false;
+        io.renameSync(staged, source);
+        return true;
+      }, Date.now, createPrivateWindowsDirectory);
     } finally {
       try { io.rmSync(staging, { recursive: true, force: true }); } catch { /* 已原子移走 */ }
     }
@@ -826,5 +878,6 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     if (!stat(txPath)) return;
     return withLock(() => recover());
   }
-  return { read, transact, recoverPending, withCredentialOperation, acquireOAuthWrite, readAuthSyncIntent, readSyncEvidence, authorizeCredentialStorage, prepareCredentialStorage };
+  return { read, transact, recoverPending, withCredentialOperation, acquireOAuthWrite, readAuthSyncIntent, readSyncEvidence, authorizeCredentialStorage, prepareCredentialStorage,
+    planCredentialStorageRepair, repairCredentialStorage };
 }

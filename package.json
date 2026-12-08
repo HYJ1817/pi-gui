@@ -70,7 +70,7 @@
     "test:provider-oauth": "node --test tests/provider-oauth-session.cjs tests/provider-oauth-login.cjs",
     "test:provider-auth-rebuild": "node --test tests/provider-auth-rebuild-integration.cjs tests/provider-auth-rebuild-ui.cjs",
     "test:provider-auth-rebuild:chromium": "node tests/provider-auth-rebuild-chromium.cjs --run",
-    "test:provider-p2": "node --test tests/provider-network-policy.cjs && node --test tests/provider-credential-opening.cjs && node tests/provider-credential-desktop.cjs",
+    "test:provider-p2": "node --test tests/provider-network-policy.cjs && node --test tests/provider-credential-opening.cjs tests/provider-storage-repair-ipc.cjs tests/provider-storage-acl.cjs && node tests/provider-credential-desktop.cjs",
     "test:auth": "node tests/provider-auth.cjs",
     "test:ui": "node tests/smoke.cjs",
     "test:session-background:electron": "node tests/session-background-electron.cjs",
