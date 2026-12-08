@@ -111,7 +111,7 @@ function packageIdentity(exe) {
   const app = path.join(path.dirname(exe), 'resources/app');
   const manifest = JSON.parse(fs.readFileSync(path.join(app, 'package.json')));
   if (manifest.main !== 'main.cjs') fail('original_package_main_required');
-  const names = ['main.cjs', 'preload.cjs', 'provider-credentials.cjs', 'provider-credential-preload.cjs', 'desktop-qualification.cjs'];
+  const names = ['main.cjs', 'preload.cjs', 'provider-credentials.cjs', 'desktop-qualification.cjs'];
   const entries = names.map(name => {
     const actual = fs.readFileSync(path.join(app, name)), source = fs.readFileSync(path.join(ROOT, 'electron', name));
     return { name, sha256: hash(actual), sourceSha256: hash(source), matchesWorkingTree: actual.equals(source) };

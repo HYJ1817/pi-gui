@@ -25,11 +25,14 @@ async function fixture(t, response = 1) {
   const desktop = createProviderCredentialDesktop({
     BrowserWindow: { getAllWindows: () => [] }, ipcMain: { handle: (name, fn) => handlers.set(name, fn), removeHandler() {} },
     getMainWindow: () => main, getBackend: () => child, isDesktopQualified: () => true,
-    dialog: { async showMessageBox(parent, options) { prompts.push({ parent, options }); return { response }; } },
+    dialog: { async showMessageBox(parent, options) {
+      prompts.push({ parent, options });
+      return typeof response === 'function' ? response() : { response };
+    } },
   });
   t.after(() => { desktop.dispose(); bridge.dispose(); });
   const event = { sender: main.webContents, senderFrame: main.webContents.mainFrame };
-  return { calls, prompts, bridge, event,
+  return { calls, prompts, bridge, event, main, child, desktop,
     invoke: (eventOverride = event, payload) => handlers.get('pi-gui:provider-credential-repair-storage')?.(eventOverride, payload),
     status: () => handlers.get('pi-gui:provider-credential-status')(event) };
 }
@@ -72,19 +75,54 @@ test('the private repair contract rejects stale epochs and unexpected target pat
   assert.deepEqual(f.calls, []);
 });
 
-test('expired credential flows do not reserve the storage repair gate indefinitely', async t => {
+for (const invalidation of ['window', 'backend']) test(`repair confirmation cannot authorize a changed ${invalidation}`, async t => {
+  const answer = Promise.withResolvers();
+  const f = await fixture(t, () => answer.promise);
+  const pending = f.invoke();
+  while (!f.prompts.length) await new Promise(resolve => setImmediate(resolve));
+  assert.equal((await f.invoke()).code, 'config_busy', 'one native confirmation owns the repair gate');
+  if (invalidation === 'window') f.main.isDestroyed = () => true;
+  else f.desktop.resetHandshake('fixture_restart');
+  answer.resolve({ response: 1 });
+  assert.equal((await pending).code, 'unavailable');
+  assert.deepEqual(f.calls, [], 'the approved plan is not forwarded after its owner changes');
+});
+
+test('memory stages reserve the repair gate only until expiry', async t => {
   const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
   let clock = 1000;
-  const draft = { draftId: 'ttl-draft', draftRevision: 1, connectionRevision: 1, providerId: 'fixture', expires: Infinity,
+  const draft = { draftId: 'ttl-draft', draftRevision: 1, connectionRevision: 1, providerId: 'fixture', authMode: 'pi-credential', expires: Infinity,
     connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' } };
-  const bridge = createProviderCredentialBridge({ enabled: true, now: () => clock, flowTtlMs: 10, draftLookup: () => draft,
-    sdk: { qualified: async () => true, inspect: async () => ({ present: false }), disposeDraft() {} },
+  const bridge = createProviderCredentialBridge({ enabled: true, now: () => clock, draftLookup: () => draft,
+    sdk: { qualified: async () => true, inspect: async () => ({ present: false, credentialRevision: 'credential-revision' }),
+      currentWorkerEpoch: () => 'worker-epoch',
+      stageNativeLogin: async () => ({ ok: true, stagedRevision: 'stage-revision', workerEpoch: 'worker-epoch', expires: clock + 10 }), disposeDraft() {} },
     planStorageRepair: () => ({ ok: true }), repairStorage: () => ({ ok: true }) });
   t.after(() => bridge.dispose());
   const frame = { type: 'provider-credential', requestId: 'ttl-request', backendEpoch: bridge.epoch };
   await bridge.handle({ ...frame, action: 'capability' });
-  assert.equal((await bridge.handle({ ...frame, action: 'prepare', draftId: draft.draftId, draftRevision: 1, purpose: 'authorize-target' })).ok, true);
+  assert.equal((await bridge.stageInline({ draftId: draft.draftId, draftRevision: 1, mode: 'set', input: 'fixture-key' })).ok, true);
   assert.equal((await bridge.handle({ ...frame, action: 'plan-storage-repair' })).code, 'config_busy');
   clock += 11;
+  assert.equal((await bridge.handle({ ...frame, action: 'plan-storage-repair' })).ok, true);
+});
+
+test('pending inline staging blocks repair until cancellation cleanup settles', async t => {
+  const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
+  const draft = { draftId: 'pending-draft', draftRevision: 1, connectionRevision: 1, providerId: 'fixture', authMode: 'pi-credential', expires: Infinity,
+    connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' } };
+  const inspection = Promise.withResolvers();
+  const signal = new AbortController();
+  const bridge = createProviderCredentialBridge({ enabled: true, draftLookup: () => draft,
+    sdk: { qualified: async () => true, inspect: () => inspection.promise, disposeDraft() {} },
+    planStorageRepair: () => ({ ok: true }), repairStorage: () => ({ ok: true }) });
+  t.after(() => bridge.dispose());
+  const frame = { type: 'provider-credential', requestId: 'pending-request', backendEpoch: bridge.epoch };
+  await bridge.handle({ ...frame, action: 'capability' });
+  const pending = bridge.stageInline({ draftId: draft.draftId, draftRevision: 1, mode: 'set', input: 'fixture-key' }, { signal: signal.signal });
+  assert.equal((await bridge.handle({ ...frame, action: 'plan-storage-repair' })).code, 'config_busy');
+  signal.abort();
+  inspection.resolve({ credentialRevision: 'fixture-revision' });
+  assert.equal((await pending).ok, false);
   assert.equal((await bridge.handle({ ...frame, action: 'plan-storage-repair' })).ok, true);
 });

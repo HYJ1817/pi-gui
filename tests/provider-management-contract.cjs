@@ -43,9 +43,12 @@ test('native OAuth metadata drafts allow null connection only for the matching e
 
 test('only explicit credential staging inputs may carry literal key material', async () => {
   const { validateCredentialFrame, validateProviderRequest, providerManagementCapabilities } = await import('../public/provider-management/contract.js');
-  const frame = { type: 'provider-credential', action: 'stage', requestId: 'r', backendEpoch: 'b', flowId: 'f', promptId: 'p', nonce: 'n', input: '$SECRET', allowDiscovery: false, rememberTarget: false };
-  assert.equal(validateCredentialFrame(frame).input, '$SECRET');
-  assert.throws(() => validateCredentialFrame({ ...frame, action: 'clear-stage' }), { code: 'invalid_request' });
+  const frame = { type: 'provider-credential', action: 'capability', requestId: 'r', backendEpoch: 'b' };
+  assert.deepEqual(validateCredentialFrame(frame), frame);
+  assert.throws(() => validateCredentialFrame({ ...frame, input: '$SECRET' }), { code: 'invalid_request' });
+  for (const action of ['prepare', 'stage', 'clear-stage', 'authorize-target', 'status', 'cancel']) {
+    assert.throws(() => validateCredentialFrame({ ...frame, action }), { code: 'invalid_request' });
+  }
   assert.throws(() => validateProviderRequest('commit', { requestId: 'r', expectedRevision: 'e', action: 'delete', serviceId: 'fixture', input: '$SECRET' }), { code: 'invalid_request' });
   const caps = providerManagementCapabilities({ rawKeyInput: true, privateDesktopBridge: true });
   assert.equal(caps.rawKeyInput, false);

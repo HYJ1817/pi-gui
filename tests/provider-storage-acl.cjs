@@ -9,6 +9,16 @@ const { pathToFileURL } = require('node:url');
 const storeEntry = pathToFileURL(path.resolve(__dirname, '../server/provider-config-store.js')).href;
 const aclEntry = pathToFileURL(path.resolve(__dirname, '../server/provider-storage-acl.js')).href;
 const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+
+test('native ACL work yields to unrelated event-loop work', { skip: process.platform !== 'win32' }, async () => {
+  const { createWindowsStorageAcl } = await import(aclEntry);
+  const pending = createWindowsStorageAcl().verify([]);
+  assert.equal(typeof pending?.then, 'function', 'ACL subprocesses must be asynchronous');
+  let ticked = false;
+  await new Promise(resolve => setImmediate(() => { ticked = true; resolve(); }));
+  assert.equal(ticked, true);
+  await pending;
+});
 function ps(script, fixturePath) {
   const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop';" + script], {
     env: { ...process.env, PI_GUI_ACL_FIXTURE: fixturePath }, encoding: 'utf8', windowsHide: true,
@@ -47,7 +57,7 @@ test('the native credential store exposes a bounded application repair, never ar
   const store = createProviderConfigStore({ modelsJson: path.join(os.tmpdir(), 'unused-models.json'), metadataPath: path.join(os.tmpdir(), 'unused-meta.json') });
   assert.equal(typeof store.planCredentialStorageRepair, 'function');
   assert.equal(typeof store.repairCredentialStorage, 'function');
-  assert.deepEqual(store.planCredentialStorageRepair({ authPath: path.join(os.tmpdir(), 'wrong-auth.json') }), { ok: false, code: 'storage_repair_unsupported' });
+  assert.deepEqual((await store.planCredentialStorageRepair({ authPath: path.join(os.tmpdir(), 'wrong-auth.json') })), { ok: false, code: 'storage_repair_unsupported' });
 });
 
 test('ACL fixture setup and reads survive an inherited Core-only Security module search path', { skip: process.platform !== 'win32' }, t => {
@@ -75,15 +85,15 @@ test('repair denies only dangerous rights on confirmed nodes and preserves desce
   add(f.root, 'Modify, DeleteSubdirectoriesAndFiles', { inherit: 'ContainerInherit, ObjectInherit' });
   const childBefore = descriptor(f.child).sddl, siblingBefore = descriptor(f.sibling).sddl;
   const acl = createWindowsStorageAcl();
-  const plan = acl.plan(f.targets, 'fixture-authority');
+  const plan = (await acl.plan(f.targets, 'fixture-authority'));
   assert.equal(plan.ok, true);
   assert.equal(plan.targets.length, 2);
   assert.ok(plan.targets.every(item => item.principals.length === 1));
   assert.ok(!JSON.stringify(plan).includes('sddl'));
-  const result = acl.repair(plan.planId, 'fixture-authority');
+  const result = (await acl.repair(plan.planId, 'fixture-authority'));
   assert.equal(result.ok, true);
   assert.equal(result.changedCount, 2);
-  assert.equal(acl.verify(f.targets), true);
+  assert.equal((await acl.verify(f.targets)), true);
   assert.equal(descriptor(f.child).sddl, childBefore);
   assert.equal(descriptor(f.sibling).sddl, siblingBefore);
   for (const target of [f.root, f.directory]) {
@@ -94,7 +104,7 @@ test('repair denies only dangerous rights on confirmed nodes and preserves desce
     assert.equal(denies[0].inherit, 0);
     assert.equal(denies[0].propagation, 0);
   }
-  assert.equal(acl.repair(plan.planId, 'fixture-authority').ok, false, 'plans are single use');
+  assert.equal((await acl.repair(plan.planId, 'fixture-authority')).ok, false, 'plans are single use');
 });
 
 test('repair rejects current group and owner special identities rather than locking out the application user', { skip: process.platform !== 'win32' }, async t => {
@@ -103,7 +113,7 @@ test('repair rejects current group and owner special identities rather than lock
     const f = fixture(t);
     add(f.directory, 'Write', { sid });
     const before = descriptor(f.directory).sddl;
-    assert.equal(createWindowsStorageAcl().plan(f.targets, 'fixture').ok, false, sid);
+    assert.equal((await createWindowsStorageAcl().plan(f.targets, 'fixture')).ok, false, sid);
     assert.equal(descriptor(f.directory).sddl, before);
   }
 });
@@ -113,11 +123,11 @@ test('same SID explicit denies qualify, but inherit-only and other SID denies do
   const f = fixture(t), acl = createWindowsStorageAcl();
   add(f.directory, 'Write');
   add(f.directory, 'Write', { type: 'Deny', inherit: 'ContainerInherit', propagation: 'InheritOnly' });
-  assert.equal(acl.verify(f.targets), false);
+  assert.equal((await acl.verify(f.targets)), false);
   add(f.directory, 'Write', { type: 'Deny', sid: 'S-1-5-21-111111-222222-333333-5555' });
-  assert.equal(acl.verify(f.targets), false);
+  assert.equal((await acl.verify(f.targets)), false);
   add(f.directory, 'Write', { type: 'Deny' });
-  assert.equal(acl.verify(f.targets), true);
+  assert.equal((await acl.verify(f.targets)), true);
 });
 
 test('changed ACLs, authority mismatch, expired plans and directory replacement cannot apply an old approval', { skip: process.platform !== 'win32' }, async t => {
@@ -126,20 +136,20 @@ test('changed ACLs, authority mismatch, expired plans and directory replacement 
   const acl = createWindowsStorageAcl({ now: () => clock, ttlMs: 1000 });
   const f = fixture(t);
   add(f.directory, 'Write');
-  let plan = acl.plan(f.targets, 'fixture');
+  let plan = (await acl.plan(f.targets, 'fixture'));
   assert.equal(plan.ok, true);
-  assert.equal(acl.repair(plan.planId, 'other-authority').ok, false);
-  plan = acl.plan(f.targets, 'fixture');
+  assert.equal((await acl.repair(plan.planId, 'other-authority')).ok, false);
+  plan = (await acl.plan(f.targets, 'fixture'));
   clock += 1001;
-  assert.equal(acl.repair(plan.planId, 'fixture').ok, false);
-  plan = acl.plan(f.targets, 'fixture');
+  assert.equal((await acl.repair(plan.planId, 'fixture')).ok, false);
+  plan = (await acl.plan(f.targets, 'fixture'));
   add(f.directory, 'Read', { sid: 'S-1-5-21-111111-222222-333333-5555' });
-  assert.equal(acl.repair(plan.planId, 'fixture').ok, false);
-  plan = acl.plan(f.targets, 'fixture');
+  assert.equal((await acl.repair(plan.planId, 'fixture')).ok, false);
+  plan = (await acl.plan(f.targets, 'fixture'));
   fs.renameSync(f.directory, f.directory + '-old');
   fs.mkdirSync(f.directory);
   const replacement = descriptor(f.directory).sddl;
-  assert.equal(acl.repair(plan.planId, 'fixture').ok, false);
+  assert.equal((await acl.repair(plan.planId, 'fixture')).ok, false);
   assert.equal(descriptor(f.directory).sddl, replacement);
 });
 
@@ -151,21 +161,21 @@ test('Pi auth-file lock refuses existing CLI locks, bounds stale time and never 
   const authPath = path.join(root, 'auth.json'), lock = authPath + '.lock';
   fs.writeFileSync(authPath, '{}\n');
   fs.mkdirSync(lock);
-  assert.throws(() => withPiAuthFileLock(authPath, fs, () => assert.fail('CLI lock ignored')));
+  await assert.rejects(async () => (await withPiAuthFileLock(authPath, fs, () => assert.fail('CLI lock ignored'))));
   fs.rmdirSync(lock);
   let called = false;
-  withPiAuthFileLock(authPath, fs, assertHeld => { called = true; assertHeld(); });
+  (await withPiAuthFileLock(authPath, fs, assertHeld => { called = true; assertHeld(); }));
   assert.equal(called, true);
   assert.equal(fs.existsSync(lock), false);
-  assert.throws(() => withPiAuthFileLock(authPath, fs, assertHeld => {
+  await assert.rejects(async () => (await withPiAuthFileLock(authPath, fs, assertHeld => {
     fs.renameSync(lock, lock + '-retired');
     fs.mkdirSync(lock);
     assertHeld();
-  }));
+  })));
   assert.equal(fs.existsSync(lock), true, 'a replacement lock belongs to the other writer');
   fs.rmdirSync(lock);
   let clock = 100;
-  assert.throws(() => withPiAuthFileLock(authPath, fs, assertHeld => { clock += 5001; assertHeld(); }, () => clock));
+  await assert.rejects(async () => (await withPiAuthFileLock(authPath, fs, assertHeld => { clock += 5001; assertHeld(); }, () => clock)));
   assert.equal(fs.existsSync(lock), false);
 });
 
@@ -175,10 +185,10 @@ test('private staging is created exclusively with its DACL, even beneath inherit
   const f = fixture(t);
   add(f.directory, 'FullControl', { inherit: 'ContainerInherit, ObjectInherit' });
   const staging = path.join(f.directory, 'new-private-staging');
-  createPrivateWindowsDirectory(staging);
+  (await createPrivateWindowsDirectory(staging));
   const rules = descriptor(staging).rules;
   assert.equal(rules.length, 1);
   assert.equal(rules[0].type, 'Allow');
-  assert.throws(() => createPrivateWindowsDirectory(staging), 'exclusive creation must reject an existing name');
+  await assert.rejects(async () => (await createPrivateWindowsDirectory(staging)), 'exclusive creation must reject an existing name');
   assert.deepEqual(descriptor(staging).rules, rules, 'existing objects must not be re-ACLed');
 });

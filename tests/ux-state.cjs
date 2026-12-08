@@ -135,7 +135,14 @@ async function main() {
     assert.ok(card.querySelector('[aria-label="服务名称"]'));
     assert.ok(card.querySelector('[aria-label="Base URL"]'));
     assert.ok(card.querySelector('.ds-picker-trigger'));
-    assert.ok(card.querySelector('[data-credential-trigger]'));
+    const keyInput = card.querySelector('[data-provider-api-key]');
+    assert.ok(keyInput, 'normal setup retains the inline credential field');
+    assert.equal(keyInput.getAttribute('type'), 'password');
+    assert.equal(keyInput.value, '', 'saved credential values never enter the form');
+    assert.equal(keyInput.disabled, true, 'web capability keeps raw input disabled');
+    assert.equal(card.querySelector('[data-toggle-api-key-visibility]').disabled, true);
+    assert.ok(card.querySelector('#pmCredentialNote'), 'the unavailable reason remains reachable');
+    assert.equal(card.querySelector('[data-credential-trigger]'), null);
     assert.equal(card.querySelector('.pm-provider-id'), null, 'provider identity belongs to advanced settings');
     card.querySelector('.pm-advanced-entry').click();
     assert.ok(card.querySelector('.pm-provider-id'));

@@ -420,7 +420,7 @@ scenario('timeout releases prompt and native write authority, then explicit retr
   await post(f, 'respond', { flowId: second.flow.id, promptId: second.flow.prompt.id, value: 'fixture-code' });
   const retry = await f.settled();
   assert.equal(retry.flow.state, 'success');
-  assert.equal(f.store.readAuthSyncIntent().unconfirmed, false);
+  assert.equal((await f.store.readAuthSyncIntent()).unconfirmed, false);
   noLeaks(f);
 });
 
@@ -444,7 +444,7 @@ scenario('logout deletes only native target slot and preserves other credentials
     control: { environment: ['openai'] }, config: { providers: { openai: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-responses', apiKey: '$FIXTURE_KEY', models: [{ id: 'current-model' }] } } } });
   const bytes = fs.readFileSync(f.modelsPath);
   const other = f.readCredentials().deepseek;
-  f.runtime({ fresh: false, model: { provider: 'openai', id: 'current-model' } });
+  (await f.runtime({ fresh: false, model: { provider: 'openai', id: 'current-model' } }));
   await post(f, 'logout', { providerId: 'openai' });
   const done = await f.settled();
   assert.equal(done.flow.state, 'success');
@@ -470,15 +470,15 @@ scenario('sync retry is read-only, distinguishes failure/pending and never repai
   const pending = await f.state('waiting-input');
   await post(f, 'respond', { flowId: pending.flow.id, promptId: pending.flow.prompt.id, value: 'fixture-code' });
   await f.settled();
-  f.runtime({ fresh: false });
+  (await f.runtime({ fresh: false }));
   assert.equal((await post(f, 'sync')).body.sync.state, 'pending');
   assert.equal(f.runtimeCalls.length, 0, 'old launch is not claimed as loaded');
-  f.runtime({ fail: true });
+  (await f.runtime({ fail: true }));
   assert.equal((await post(f, 'sync')).body.sync.state, 'error');
-  f.runtime({ model: { provider: 'openai', id: 'removed-model' }, availableModels: [] });
+  (await f.runtime({ model: { provider: 'openai', id: 'removed-model' }, availableModels: [] }));
   assert.equal((await post(f, 'sync')).body.sync.state, 'error');
   assert.ok(f.runtimeCalls.every(type => ['get_state', 'get_available_models', 'get_available_thinking_levels'].includes(type)));
-  f.runtime({ model: null, availableModels: [] });
+  (await f.runtime({ model: null, availableModels: [] }));
   assert.equal((await post(f, 'sync')).body.sync.state, 'synced');
   assert.equal((await managementGet(f)).body.sync.state, 'applied');
   noLeaks(f);

@@ -201,10 +201,10 @@ test('real provider-store metadata cold-migrates byte-exactly; Pi models/auth an
   const w = await fixture(t, { metadata: false });
   const owner = await w.provider();
   const fields = document();
-  owner.transact({ expectedRevision: owner.read().revision, requestId: 'save-fixture', fingerprint: hash('request'), apply({ metadata }) {
+  (await owner.transact({ expectedRevision: owner.read().revision, requestId: 'save-fixture', fingerprint: hash('request'), apply({ metadata }) {
     Object.assign(metadata, { services: fields.services, syncRequired: true, syncRemoved: fields.syncRemoved });
     return safeFields();
-  } });
+  } }));
   const before = await witness(w.metadataPath), models = await witness(w.modelsJson), auth = await witness(w.auth);
   const actual = JSON.parse(before.bytes);
   assert.equal(actual.schemaVersion, 1); assert.equal(actual.syncRequired, true);
@@ -231,9 +231,9 @@ test('real provider-store metadata cold-migrates byte-exactly; Pi models/auth an
   assert.equal(reopened.state().dataDirectory, w.target); assert.equal(reopened.state().reason, 'start_failed');
   const movedOwner = await w.provider(copied);
   assert.deepEqual(movedOwner.read().metadata, actual);
-  movedOwner.transact({ expectedRevision: movedOwner.read().revision, apply({ metadata }) {
+  (await movedOwner.transact({ expectedRevision: movedOwner.read().revision, apply({ metadata }) {
     metadata.services.fixture.displayName = 'Only the new root writes'; return safeFields();
-  } });
+  } }));
   assert.equal((await w.open()).state().dataDirectory, w.target);
   assert.equal(movedOwner.read().metadata.services.fixture.displayName, 'Only the new root writes');
   await unchanged(w.metadataPath, before); await unchanged(w.modelsJson, models); await unchanged(w.auth, auth);
@@ -260,13 +260,13 @@ test('real prepared, dispatching, finished and authGeneration ledgers all block 
   for (const phase of ['prepared', 'dispatching', 'finished', 'authGeneration']) await t.test(phase, async sub => {
     const w = await fixture(sub, { metadata: false }), owner = await w.provider();
     if (phase === 'authGeneration') {
-      const release = owner.acquireOAuthWrite('fixture'); release(true, true);
+      const release = (await owner.acquireOAuthWrite('fixture')); await release(true, true);
     } else await owner.withCredentialOperation(async operation => {
-      operation.prepare({ requestId: 'credential-fixture', fingerprint: hash('credential'), providerId: 'fixture', action: 'apply-staged' });
+      (await operation.prepare({ requestId: 'credential-fixture', fingerprint: hash('credential'), providerId: 'fixture', action: 'apply-staged' }));
       if (phase !== 'prepared') {
-        operation.transact({ requestId: 'credential-fixture', fingerprint: hash('credential'), apply() { return safeFields(); } });
-        operation.dispatch('credential-fixture');
-        if (phase === 'finished') operation.finish('credential-fixture', 'saved');
+        (await operation.transact({ requestId: 'credential-fixture', fingerprint: hash('credential'), apply() { return safeFields(); } }));
+        (await operation.dispatch('credential-fixture'));
+        if (phase === 'finished') (await operation.finish('credential-fixture', 'saved'));
       }
     });
     const file = w.modelsJson + '.pi-gui-operations.json', ledger = await witness(file);

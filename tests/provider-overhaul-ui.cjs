@@ -8,6 +8,8 @@ const { bundle } = require('./esm-bundle.cjs');
 const pub = path.resolve(__dirname, '../public');
 const load = async file => import(require('node:url').pathToFileURL(path.join(pub, 'provider-management', file)));
 const snapshot = { revision: 'r1', services: [], capabilities: { discoveryModes: ['none'] } };
+const desktopStatus = (nativePersistence = true, extra = {}) => ({ ok: true, epoch: 'desktop-fixture',
+  stagingEnabled: true, sdkQualified: true, keyStaging: true, nativePersistence, nativeCredentialPersistence: nativePersistence, ...extra });
 function page(file) {
   const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { runScripts: 'outside-only', pretendToBeVisual: true, url: 'http://127.0.0.1:7788/' });
   dom.window.eval(bundle(path.join(pub, 'provider-management', file)).code);
@@ -57,6 +59,176 @@ test('normal setup uses shared API picker, exposes saved endpoints and moves env
   dom.window.close();
 });
 
+test('an existing draft renders before a slow desktop probe and focus or ordinary input performs no extra reads', async () => {
+  const dom = page('dialog.js');
+  let finishStatus, probes = 0, reads = 0;
+  dom.window.piGuiDesktop = { providerCredentials: {
+    open() {}, status: () => { probes++; return new Promise(resolve => { finishStatus = resolve; }); },
+    closeDraft: async () => ({ ok: true }),
+  } };
+  try {
+    dom.window.openProviderDialog({ snapshot, item: { id: 'custom', name: 'Relay' }, api: {
+      fetchProviderManagement: async () => { reads++; return snapshot; },
+    } });
+    const name = dom.window.document.querySelector('[aria-label="服务名称"]');
+    assert.ok(name, 'the supplied snapshot renders synchronously while desktop status is pending');
+    name.value = 'Keep immediate draft'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    dom.window.dispatchEvent(new dom.window.Event('focus'));
+    finishStatus(desktopStatus(false));
+    await new Promise(resolve => setTimeout(resolve, 15));
+    assert.equal(probes, 1);
+    assert.equal(reads, 0, 'capability evidence does not re-read the complete provider snapshot');
+    assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
+    assert.equal(name.value, 'Keep immediate draft');
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false,
+      'desktop SDK staging is independent of native storage qualification');
+  } finally { dom.window.closeModal(); dom.window.close(); }
+});
+
+for (const action of ['refresh-models', 'test-connection']) test(`initial backend capabilities allow inline-key ${action} after the desktop handshake without a snapshot reread`, async () => {
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const management = createProviderManagement({
+    enabled: true,
+    store: { read: () => ({ revision: 'initial-connection', config: { providers: { relay: {
+      baseUrl: 'https://relay.example/v1', api: 'openai-completions', models: [{ id: 'fixture' }],
+    } } }, metadata: { services: { relay: { displayName: 'Relay' } } } }) },
+    desktopCapabilities: () => ({ privateDesktopBridge: false, keyStaging: false, nativeCredentialPersistence: false }),
+    discovery: { authorizeNative() {}, executeNative() {}, nativeCurrent() {}, verifyNative() {} },
+  });
+  const initial = await new Promise(resolve => management.handle({ method: 'GET' },
+    { writeHead() {}, end: text => resolve(JSON.parse(text)) }, new URL('http://localhost/api/provider-management')));
+  const service = initial.services.find(item => item.serviceId === 'relay');
+  const dom = page('dialog.js'), calls = [];
+  let finishStatus, reads = 0;
+  dom.window.piGuiDesktop = { providerCredentials: {
+    status: () => new Promise(resolve => { finishStatus = resolve; }), closeDraft: async () => ({ ok: true }),
+  } };
+  const operation = kind => async request => { calls.push({ kind, request }); return { ok: true, models: [] }; };
+  try {
+    dom.window.openProviderDialog({ snapshot: initial, mode: 'edit', service, api: {
+      fetchProviderManagement: async () => { reads++; return initial; },
+      fetchProviderServiceCache: async () => ({ ok: true, serviceId: 'relay', cachedModels: [] }),
+      saveProviderDraft: async request => { calls.push({ kind: 'draft', request }); return { ok: true, draftId: 'initial-handshake', draftRevision: 1, connectionRevision: 1 }; },
+      stageProviderCredential: operation('stage'), discoverProviderModels: operation('discover'), testProviderConnection: operation('test'),
+      revokeProviderDiscovery: async () => ({ ok: true }), cancelProviderOperation: async () => ({ ok: true }),
+    } });
+    let input = dom.window.document.querySelector('[data-provider-api-key]');
+    const name = dom.window.document.querySelector('[aria-label="服务名称"]');
+    assert.equal(input.disabled, true, 'the initial snapshot alone does not authorize credential input');
+    finishStatus(desktopStatus(false));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
+    input = dom.window.document.querySelector('[data-provider-api-key]');
+    assert.equal(input.disabled, false, 'memory staging becomes available independently of native persistence');
+    const value = `fixture-${require('node:crypto').randomUUID()}`;
+    input.value = value; input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    dom.window.document.querySelector(`[data-${action}]`).click();
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(calls.map(call => call.kind), ['draft', 'stage', action === 'refresh-models' ? 'discover' : 'test']);
+    assert.equal(reads, 0, 'handshake capability updates do not need a full management GET');
+    for (const call of calls.filter(call => call.kind !== 'stage')) assert.equal(JSON.stringify(call.request).includes(value), false);
+  } finally { dom.window.closeModal(); dom.window.close(); }
+});
+
+test('inline input and clear intent stay available during native storage recovery', async () => {
+  const s = await load('state.js');
+  const service = { serviceId: 'relay', providerId: 'relay', displayName: 'Relay',
+    credentialState: { state: 'saved', source: 'pi-credential' }, models: [] };
+  const dom = page('connection-fields.js');
+  try {
+    dom.window.piGuiDesktop = { providerCredentials: { status() {}, repairStorage() {} } };
+    const node = dom.window.renderConnectionFields({ draft: s.draftFromService(service, snapshot),
+      snapshot: { ...snapshot, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: false } },
+      credentialStatus: { available: true, stagingEnabled: true, sdkQualified: true, keyStaging: true,
+        nativePersistence: false, storageRepairAvailable: true, reasonCode: 'storage_unqualified', reason: '凭据存储权限需要修复。' },
+    });
+    dom.window.document.body.append(node);
+    assert.equal(node.querySelector('[data-provider-api-key]').disabled, false);
+    assert.equal(node.querySelector('.pm-clear-credential').disabled, false, 'clear only stages intent; save still checks storage');
+    assert.equal(node.querySelector('.pm-credential-status').textContent, 'Pi 本机凭据');
+    assert.ok(node.querySelector('.pm-credential-repair'));
+    assert.match(node.querySelector('.pm-credential-problem').textContent, /存储权限/);
+  } finally { dom.window.close(); }
+});
+
+for (const statusFirst of [false, true]) test(`initial provider loading shares one snapshot and preserves desktop evidence when ${statusFirst ? 'status' : 'snapshot'} finishes first`, async () => {
+  const dom = page('dialog.js');
+  let finishStatus, finishSnapshot, reads = 0;
+  dom.window.piGuiDesktop = { providerCredentials: {
+    status: () => new Promise(resolve => { finishStatus = resolve; }), closeDraft: async () => ({ ok: true }),
+  } };
+  try {
+    dom.window.openProviderDialog({ item: { id: 'custom', name: 'Relay' }, api: {
+      fetchProviderManagement: () => { reads++; return new Promise(resolve => { finishSnapshot = resolve; }); },
+    } });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(reads, 1);
+    if (statusFirst) finishStatus(desktopStatus(false));
+    else finishSnapshot({ ...snapshot, ok: true });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    if (!statusFirst) assert.ok(dom.window.document.querySelector('[aria-label="服务名称"]'),
+      'provider configuration becomes editable while the desktop probe is pending');
+    if (statusFirst) finishSnapshot({ ...snapshot, ok: true });
+    else finishStatus(desktopStatus(false));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(reads, 1);
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
+  } finally { dom.window.closeModal(); dom.window.close(); }
+});
+
+for (const action of ['refresh-models', 'test-connection']) test(`repeated ${action} shares draft preparation and the pending network request`, async () => {
+  const dom = page('dialog.js');
+  let finishDraft, finishOperation, drafts = 0, requests = 0;
+  const request = () => { requests++; return new Promise(resolve => { finishOperation = resolve; }); };
+  try {
+    dom.window.openProviderDialog({ snapshot, item: { id: 'custom', name: 'Relay',
+      connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' } }, api: {
+      saveProviderDraft: () => { drafts++; return new Promise(resolve => { finishDraft = resolve; }); },
+      discoverProviderModels: request, testProviderConnection: request,
+      revokeProviderDiscovery: async () => ({ ok: true }),
+    } });
+    const control = dom.window.document.querySelector(`[data-${action}]`);
+    control.click(); control.click();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(drafts, 1);
+    finishDraft({ ok: true, draftId: 'single-flight', draftRevision: 1, connectionRevision: 1 });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(requests, 1);
+    control.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(requests, 1, 'queued or programmatic duplicate activation cannot restart an active request');
+    assert.equal(drafts, 1);
+    finishOperation({ ok: true, models: [] });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } finally { dom.window.closeModal(); dom.window.close(); }
+});
+
+test('a different model test supersedes a pending connection test instead of sharing its request', async () => {
+  const dom = page('dialog.js'), calls = [];
+  const service = { serviceId: 'relay', providerId: 'relay', displayName: 'Relay', authMode: 'none', enabled: true,
+    connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' },
+    models: [{ modelId: 'fixture', source: 'configured' }], selectedModelIds: ['fixture'], modelOrder: ['fixture'],
+    credentialState: { state: 'none', source: 'none' } };
+  let finishConnection;
+  try {
+    dom.window.openProviderDialog({ snapshot: { ...snapshot, services: [service] }, mode: 'edit', service, api: {
+      fetchProviderServiceCache: async () => ({ ok: true, serviceId: 'relay', cachedModels: [] }),
+      saveProviderDraft: async () => ({ ok: true, draftId: 'test-target', draftRevision: 1, connectionRevision: 1 }),
+      testProviderConnection: () => { calls.push('connection'); return new Promise(resolve => { finishConnection = resolve; }); },
+      testProviderModel: async request => { calls.push(request.modelId); return { ok: true, facts: { inferenceVerified: true } }; },
+      revokeProviderDiscovery: async () => ({ ok: true }),
+    } });
+    dom.window.document.querySelector('[data-test-connection]').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, ['connection']);
+    dom.window.document.querySelector('[data-test-model="fixture"]').dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(calls, ['connection', 'fixture'], 'only identical test targets share the pending request');
+    finishConnection({ ok: true });
+    await new Promise(resolve => setTimeout(resolve, 0));
+  } finally { if (finishConnection) finishConnection({ ok: false }); dom.window.closeModal(); dom.window.close(); }
+});
+
 test('a saved credentialless service can add its first API Key from the normal edit flow', async () => {
   const s = await load('state.js');
   const service = { providerId: 'relay', serviceId: 'relay', displayName: 'Relay', authMode: 'none',
@@ -65,10 +237,10 @@ test('a saved credentialless service can add its first API Key from the normal e
   const draft = s.draftFromService(service, snapshot);
   const dom = page('connection-fields.js');
   try {
-    dom.window.piGuiDesktop = { providerCredentials: { status: async () => ({ ok: true, nativeCredentialPersistence: true }) } };
+    dom.window.piGuiDesktop = { providerCredentials: { status: async () => desktopStatus() } };
     const ready = { ...snapshot, capabilities: { privateDesktopBridge: true, keyStaging: true,
       nativeCredentialPersistence: true, discoveryModes: ['none'] } };
-    const node = dom.window.renderConnectionFields({ draft, snapshot: ready, credentialStatus: { available: true, nativePersistence: true } });
+    const node = dom.window.renderConnectionFields({ draft, snapshot: ready, credentialStatus: { available: true, keyStaging: true, nativePersistence: true } });
     dom.window.document.body.append(node);
     const keyInput = node.querySelector('[data-provider-api-key]');
     assert.ok(keyInput);
@@ -92,7 +264,7 @@ test('inline key visibility and cancellation preserve the local input without ch
     dom.window.piGuiDesktop = { providerCredentials: { status() {} } };
     const ready = { ...snapshot, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } };
     const node = dom.window.renderConnectionFields({ draft, snapshot: ready,
-      credentialStatus: { available: true, nativePersistence: true }, keyInputState: inputState,
+      credentialStatus: { available: true, keyStaging: true, nativePersistence: true }, keyInputState: inputState,
       onKeyInput: next => { inputState.value = next; received.push(next); },
       onDispatch: () => { throw new Error('inline input must not dispatch a draft field'); },
     });
@@ -136,7 +308,7 @@ for (const action of ['refresh-models', 'test-connection', 'save']) {
       keyStaging: true, nativeCredentialPersistence: true, discoveryModes: ['none', 'pi-credential'] } };
     let finishStage, revision = 0, legacyOpens = 0;
     dom.window.piGuiDesktop = { providerCredentials: {
-      status: async () => ({ ok: true, nativeCredentialPersistence: true }), onState: () => () => {},
+      status: async () => desktopStatus(), onState: () => () => {},
       closeDraft: async () => ({ ok: true }), cancel() {}, open() { legacyOpens++; },
     } };
     const operation = kind => async request => { calls.push({ kind, request }); return { ok: true, models: [], credentialSaved: true }; };
@@ -249,7 +421,7 @@ test('a delayed desktop capability probe cannot replace an open import view or i
   dom.window.document.querySelector('.pm-import-entry').click();
   const text = dom.window.document.querySelector('.pm-import-json');
   text.value = '{"displayName":"keep pasted data"}';
-  resolveStatus({ ok: true, nativeCredentialPersistence: true });
+  resolveStatus(desktopStatus());
   await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(text.isConnected, true);
   assert.equal(text.value, '{"displayName":"keep pasted data"}');
@@ -275,11 +447,11 @@ for (const kind of ['discover', 'test']) test(`a late ${kind} receipt is cancell
   assert.deepEqual(calls, [['cancel', 'late-operation'], ['revoke', 'late-permit']]);
 });
 
-for (const reason of ['backend_unavailable', 'sdk_unqualified', 'storage_unqualified']) test(`desktop recovery refreshes all management capabilities after ${reason}`, async () => {
+for (const reason of ['backend_unavailable', 'sdk_unqualified', 'storage_unqualified']) test(`desktop status recovers credential capability without a full snapshot after ${reason}`, async () => {
   const dom = page('dialog.js');
   let reads = 0;
   dom.window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: true }),
+    status: async () => desktopStatus(),
     onState: () => () => {}, open: async () => ({ ok: false }), cancel: () => {},
   } };
   const stale = { ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: false, nativeCredentialPersistence: false } };
@@ -287,7 +459,7 @@ for (const reason of ['backend_unavailable', 'sdk_unqualified', 'storage_unquali
     fetchProviderManagement: async () => { reads++; return { ...stale, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } }; },
   } });
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(reads, 1, 'a true bridge bit cannot substitute for a fresh management snapshot');
+  assert.equal(reads, 0, 'credential status must not reload the complete provider snapshot');
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]')?.disabled, false);
   dom.window.closeModal(); dom.window.close();
 });
@@ -295,9 +467,9 @@ for (const reason of ['backend_unavailable', 'sdk_unqualified', 'storage_unquali
 test('retrying credential capability in an open draft recovers without replacing edits', async () => {
   const dom = page('dialog.js');
   let ready = false, reads = 0;
-  const current = () => ({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: ready, nativeCredentialPersistence: ready, discoveryModes: ready ? ['none'] : [] } });
+  const current = () => ({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: ready, nativeCredentialPersistence: ready, discoveryModes: ['none'] } });
   dom.window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: ready, reason: 'storage_unqualified' }),
+    status: async () => desktopStatus(ready, { sdkQualified: ready, keyStaging: ready, reason: ready ? null : 'sdk_unqualified' }),
     onState: () => () => {}, open: async () => ({ ok: false }), cancel: () => {},
   } };
   dom.window.openProviderDialog({ snapshot: current(), item: { id: 'custom', name: 'Relay' }, api: {
@@ -307,13 +479,13 @@ test('retrying credential capability in an open draft recovers without replacing
   const name = dom.window.document.querySelector('[aria-label="服务名称"]');
   name.value = 'Keep my draft'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
-  assert.equal(dom.window.document.querySelector('.pm-refresh-models').disabled, true);
+  assert.equal(dom.window.document.querySelector('.pm-refresh-models').disabled, false);
   ready = true;
   const retry = dom.window.document.querySelector('.pm-credential-retry');
   assert.ok(retry, 'unavailable credential input offers a local recovery action'); retry.click();
   name.focus(); name.setSelectionRange(4, 7);
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(reads, 2);
+  assert.equal(reads, 0);
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
   assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]').value, 'Keep my draft');
   assert.equal(name.isConnected, true, 'capability refresh preserves the existing name/IME node');
@@ -330,7 +502,7 @@ test('credential recovery moves keyboard focus from retry to the newly available
   let ready = false;
   const current = () => ({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: ready, nativeCredentialPersistence: ready } });
   dom.window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: ready, reason: 'storage_unqualified' }),
+    status: async () => desktopStatus(ready, { sdkQualified: ready, keyStaging: ready, reason: ready ? null : 'sdk_unqualified' }),
     onState: () => () => {}, open: async () => ({ ok: false }), cancel: () => {},
   } };
   try {
@@ -359,10 +531,10 @@ for (const advanced of [false, true]) test(`capability refresh preserves an edit
     connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' }, models: [], selectedModelIds: [],
     credentialState: { state: 'none', source: 'none' } };
   const initial = { ...snapshot, ok: true, services: [service], capabilities: { privateDesktopBridge: true, keyStaging: false, nativeCredentialPersistence: false } };
-  let latest = initial;
+  let latest = initial, finishStatus;
   const drafts = [], commits = [];
   dom.window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: latest.capabilities.nativeCredentialPersistence }),
+    status: () => new Promise(resolve => { finishStatus = resolve; }),
     onState: () => () => {}, open: async () => ({ ok: false }), cancel: () => {},
   } };
   try {
@@ -378,7 +550,7 @@ for (const advanced of [false, true]) test(`capability refresh preserves an edit
     if (advanced) dom.window.document.querySelector('.pm-advanced-entry').click();
     latest = { ...initial, revision: 'r2', services: [{ ...service, displayName: 'External edit' }],
       capabilities: { ...initial.capabilities, keyStaging: true, nativeCredentialPersistence: true } };
-    dom.window.dispatchEvent(new dom.window.Event('focus'));
+    finishStatus(desktopStatus());
     await new Promise(resolve => setTimeout(resolve, 15));
     if (advanced) dom.window.document.querySelector('.pm-advanced-entry').click();
     assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false, 'capability evidence still recovers');
@@ -394,34 +566,33 @@ for (const advanced of [false, true]) test(`capability refresh preserves an edit
   } finally { dom.window.closeModal(); dom.window.close(); }
 });
 
-test('credential probes discard out-of-order and disposed results', async () => {
+test('credential probes share a pending status call and discard disposed results', async () => {
   const { createCredentialController } = await load('credentials.js');
   const pending = [];
-  const controller = createCredentialController({ bridge: { open() {}, status: () => new Promise(resolve => pending.push(resolve)) } });
+  const controller = createCredentialController({ bridge: { status: () => new Promise(resolve => pending.push(resolve)) } });
   const first = controller.probe(), second = controller.probe();
-  pending[1]({ ok: true, nativeCredentialPersistence: true }); await second;
-  pending[0]({ ok: true, nativeCredentialPersistence: false, reason: 'sdk_unqualified' }); await first;
+  assert.equal(pending.length, 1, 'concurrent probes share the desktop call');
+  assert.equal(first, second);
+  pending[0](desktopStatus()); await Promise.all([first, second]);
   assert.equal(controller.getState().nativePersistence, true);
   const third = controller.probe(); controller.dispose();
-  pending[2]({ ok: false }); await third;
+  pending[1]({ ok: false }); await third;
   assert.equal(controller.getState().nativePersistence, true, 'disposed probe does not publish a late failure');
 });
 
-test('a capability snapshot arriving after closing cannot reopen the dialog', async () => {
+test('a capability result arriving after closing cannot reopen the dialog', async () => {
   const dom = page('dialog.js');
-  let reply;
+  let reply, reads = 0;
   dom.window.piGuiDesktop = { providerCredentials: {
-    status: async () => ({ ok: true, nativeCredentialPersistence: true }),
-    onState: () => () => {}, open: async () => ({ ok: false }), cancel: () => {},
+    status: () => new Promise(resolve => { reply = resolve; }), closeDraft: async () => ({ ok: true }),
   } };
   dom.window.openProviderDialog({ snapshot, item: { id: 'custom', name: 'Relay' }, api: {
-    fetchProviderManagement: () => new Promise(resolve => { reply = resolve; }),
+    fetchProviderManagement: async () => { reads++; return snapshot; },
   } });
+  assert.equal(typeof reply, 'function');
+  dom.window.closeModal(); reply(desktopStatus());
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.ok(reply);
-  dom.window.closeModal();
-  reply({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } });
-  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(reads, 0);
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]'), null);
   assert.equal(dom.window.document.querySelector('.pm-dialog-card'), null);
   dom.window.close();
@@ -432,28 +603,28 @@ test('IPC reconnect refreshes a live draft and a failed probe cannot use a posit
   let connected = false;
   const ready = { ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } };
   dom.window.piGuiDesktop = { providerCredentials: {
-    status: async () => connected ? { ok: true, nativeCredentialPersistence: true } : { ok: false },
+    status: async () => connected ? desktopStatus() : { ok: false },
     onState: () => () => {}, open: async () => ({ ok: false }), cancel: () => {},
   } };
   dom.window.openProviderDialog({ snapshot: ready, item: { id: 'custom', name: 'Relay' }, api: { fetchProviderManagement: async () => ready } });
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
   connected = true;
-  dom.window.dispatchEvent(new dom.window.Event('focus'));
+  dom.window.document.querySelector('.pm-credential-retry').click();
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
   dom.window.closeModal(); dom.window.close();
 });
 
-test('storage permission recovery is visible beside a concise error and disables inline key input', async () => {
+test('storage permission recovery stays visible beside a concise error while staging remains available', async () => {
   const s = await load('state.js');
   const draft = s.draftFromCatalog(snapshot, { id: 'custom', name: 'Relay' });
   const dom = page('connection-fields.js');
   let repaired = 0;
   try {
-    dom.window.piGuiDesktop = { providerCredentials: { open() {}, repairStorage() {} } };
-    const node = dom.window.renderConnectionFields({ draft, snapshot,
-      credentialStatus: { available: true, nativePersistence: false, reasonCode: 'storage_unqualified',
+    dom.window.piGuiDesktop = { providerCredentials: { status() {}, repairStorage() {} } };
+    const node = dom.window.renderConnectionFields({ draft, snapshot: { ...snapshot, capabilities: { privateDesktopBridge: true, keyStaging: true } },
+      credentialStatus: { available: true, keyStaging: true, nativePersistence: false, reasonCode: 'storage_unqualified',
         reason: '凭据存储权限需要修复。', storageRepairAvailable: true },
       onRepairCredentials: () => { repaired++; },
     });
@@ -461,7 +632,7 @@ test('storage permission recovery is visible beside a concise error and disables
     const repair = node.querySelector('.pm-credential-repair');
     assert.ok(repair, 'storage failure must provide an in-app recovery action');
     assert.equal(repair.closest('details'), null, 'the actionable recovery cannot be hidden in diagnostics');
-    assert.equal(node.querySelector('[data-provider-api-key]').disabled, true);
+    assert.equal(node.querySelector('[data-provider-api-key]').disabled, false);
     assert.ok(node.querySelector('.pm-credential-problem').textContent.length < 40);
     assert.equal(node.querySelector('#pmCredentialNote').open, false);
     repair.click();
@@ -476,8 +647,7 @@ test('storage repair controller requires native capability, has no payload and t
   const { createCredentialController } = await load('credentials.js');
   let attempts = 0;
   const calls = [];
-  const bridge = { open() {}, status: async () => ({ ok: true, nativeCredentialPersistence: false,
-    reason: 'storage_unqualified', storageRepairAvailable: attempts > 0 }),
+  const bridge = { open() {}, status: async () => desktopStatus(false, { reason: 'storage_unqualified', storageRepairAvailable: attempts > 0 }),
     repairStorage: async (...args) => { calls.push(args); return { ok: false, code: 'cancelled' }; } };
   const controller = createCredentialController({ bridge });
   try {
@@ -502,8 +672,7 @@ test('successful storage repair requalifies the live draft without replacing its
     keyStaging: ready, nativeCredentialPersistence: ready } });
   dom.window.piGuiDesktop = { providerCredentials: {
     open() {}, cancel() {}, onState: () => () => {},
-    status: async () => ({ ok: true, nativeCredentialPersistence: ready,
-      reason: ready ? null : 'storage_unqualified', storageRepairAvailable: !ready }),
+    status: async () => desktopStatus(ready, { reason: ready ? null : 'storage_unqualified', storageRepairAvailable: !ready }),
     repairStorage: async () => { repairs++; ready = true; return { ok: true }; },
   } };
   try {
@@ -529,15 +698,14 @@ test('successful storage repair requalifies the live draft without replacing its
   } finally { dom.window.closeModal(); dom.window.close(); }
 });
 
-for (const outcome of ['cancelled', 'failed', 'unqualified-success']) test(`storage repair ${outcome} preserves edits and never enables an unqualified key entry`, async () => {
+for (const outcome of ['cancelled', 'failed', 'unqualified-success']) test(`storage repair ${outcome} preserves edits and storage failure evidence without disabling staging`, async () => {
   const dom = page('dialog.js');
   let repairs = 0;
   const current = { ...snapshot, ok: true, capabilities: { privateDesktopBridge: true,
     keyStaging: false, nativeCredentialPersistence: false } };
   dom.window.piGuiDesktop = { providerCredentials: {
     open() {}, cancel() {}, onState: () => () => {},
-    status: async () => ({ ok: true, nativeCredentialPersistence: false,
-      reason: 'storage_unqualified', storageRepairAvailable: true }),
+    status: async () => desktopStatus(false, { reason: 'storage_unqualified', storageRepairAvailable: true }),
     repairStorage: async () => { repairs++; return outcome === 'unqualified-success' ? { ok: true }
       : { ok: false, code: outcome === 'cancelled' ? 'cancelled' : 'storage_unqualified', message: 'raw diagnostic must stay private' }; },
   } };
@@ -551,7 +719,7 @@ for (const outcome of ['cancelled', 'failed', 'unqualified-success']) test(`stor
     dom.window.document.querySelector('.pm-credential-repair').click();
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(repairs, 1);
-    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
     assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
     assert.equal(name.value, 'Unchanged service');
     assert.equal(dom.window.document.querySelector('.pm-credential-repair').disabled, false);
@@ -572,8 +740,7 @@ test('native storage repair blocks provider save and network actions until confi
     keyStaging: false, nativeCredentialPersistence: false, discoveryModes: ['none'] } };
   dom.window.piGuiDesktop = { providerCredentials: {
     open() {}, cancel() {}, onState: () => () => {},
-    status: async () => ({ ok: true, nativeCredentialPersistence: false,
-      reason: 'storage_unqualified', storageRepairAvailable: true }),
+    status: async () => desktopStatus(false, { reason: 'storage_unqualified', storageRepairAvailable: true }),
     repairStorage: () => new Promise(resolve => { finishRepair = resolve; }),
   } };
   try {
@@ -633,8 +800,7 @@ for (const action of ['refresh-models', 'test-connection', 'test-model']) {
     const network = async () => { requests++; return { ok: true, models: [] }; };
     dom.window.piGuiDesktop = { providerCredentials: {
       open() {}, cancel() {}, onState: () => () => {},
-      status: async () => ({ ok: true, nativeCredentialPersistence: false,
-        reason: 'storage_unqualified', storageRepairAvailable: true }),
+      status: async () => desktopStatus(false, { reason: 'storage_unqualified', storageRepairAvailable: true }),
       repairStorage: () => new Promise(resolve => { finishRepair = resolve; }),
     } };
     try {

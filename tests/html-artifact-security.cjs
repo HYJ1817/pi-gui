@@ -329,5 +329,6 @@ test('production wiring retains one composed request policy and explicit host pr
   assert.match(main, /ipcMain\.handle\(channel, htmlArtifactSecurity\.guardHandler\(handler\)\)/);
   for (const [key, value] of Object.entries(preferences)) assert.match(main, new RegExp(key + ': ' + value));
   assert.match(main, /if \(isBrowserWebContents\(wc\)\) return/);
-  assert.match(main, /session\.fromPartition\(CREDENTIAL_SHEET_PARTITION\)/);
+  assert.doesNotMatch(main, /CREDENTIAL_SHEET_PARTITION|credentialSheet|registerCredentialScheme/);
+  assert.match(main, /createProviderCredentialDesktop\(\{/);
 });

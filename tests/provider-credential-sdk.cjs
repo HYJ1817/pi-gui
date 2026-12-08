@@ -126,6 +126,39 @@ test('reviewed Pi 1.8 credential contract supports staging, persistence and clea
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), {});
 });
 
+test('successful SDK probes are shared per worker identity without qualifying persistence', async t => {
+  let probes = 0;
+  const { sdk } = await setup(t, { authorizeStorage: () => { throw Error('not a read capability'); },
+    workerFactory(entry, options) {
+      const worker = new Worker(entry, options);
+      const post = worker.postMessage.bind(worker);
+      worker.postMessage = value => { if (value.action === 'probe') probes++; return post(value); };
+      return worker;
+    } });
+  assert.deepEqual(await Promise.all([sdk.qualified(), sdk.qualified(), sdk.qualified()]), [true, true, true]);
+  assert.equal(await sdk.qualified(), true);
+  assert.equal(probes, 1);
+  await sdk.dispose();
+  assert.equal(await sdk.qualified(), true);
+  assert.equal(probes, 2, 'a retired worker cannot lend qualification to its replacement');
+});
+
+test('fresh storage preparation may replace an unchanged auth file before native persistence', async t => {
+  let authFile;
+  const { sdk, authPath } = await setup(t, { authorizeStorage: () => {
+    const old = fs.existsSync(authFile) ? fs.readFileSync(authFile) : Buffer.from('{}\n');
+    fs.writeFileSync(authFile + '.private', old, { mode: 0o600 });
+    fs.renameSync(authFile + '.private', authFile);
+    return true;
+  } });
+  authFile = authPath;
+  const other = { type: 'api_key', key: 'fixture-other-preserved' };
+  fs.writeFileSync(authPath, JSON.stringify({ other }), { mode: 0o600 });
+  await stage(sdk, 'fixture-after-private-copy');
+  assert.equal((await sdk.persistNative(binding)).credentialSaved, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other, fixture: { type: 'api_key', key: 'fixture-after-private-copy' } });
+});
+
 for (const version of ['1.4.9', '1.6.1', '1.6.0-beta.1', '2.0.0']) {
   test('unreviewed credential SDK version cannot start a private worker: ' + version, async t => {
     let workers = 0;
@@ -280,6 +313,98 @@ test('commit can use only the exact private stage generation, including clear', 
   assert.equal((await sdk.clearNative(binding, cleared.stagedRevision)).credentialState, 'cleared');
 });
 
+for (const action of ['persistNative', 'clearNative']) {
+  test(`an already cancelled ${action} confirms no dispatch without preparing storage`, async t => {
+    let preparations = 0, workers = 0, stopped = 0;
+    const { sdk, authPath } = await setup(t, { authorizeStorage: () => { preparations++; return true; },
+      workerFactory(entry, options) { workers++; return new Worker(entry, options); } });
+    const controller = new AbortController(); controller.abort();
+    const result = await sdk[action](binding, 'fixture-staged-revision', { signal: controller.signal, onQuiesced() { stopped++; } });
+    assert.equal(result.code, 'cancelled'); assert.equal(result.credentialSaved, false);
+    assert.equal(stopped, 1); assert.equal(preparations, 0); assert.equal(workers, 0);
+    assert.equal(fs.existsSync(authPath), false);
+  });
+}
+
+for (const action of ['persist', 'clear']) for (const preparation of ['qualified', 'refused', 'rejected']) {
+  test(`commit deadline during ${action} storage preparation converges without worker mutation (${preparation})`, async t => {
+    const entered = Promise.withResolvers(), storage = Promise.withResolvers();
+    let signal, eventual, recovery, workerMutations = 0, quiescenceChecks = 0;
+    const { sdk, authPath } = await setup(t, {
+      authorizeStorage: async ({ prepare }) => {
+        if (!prepare) return true;
+        entered.resolve();
+        return storage.promise;
+      },
+      workerFactory(entry, options) {
+        const worker = new Worker(entry, options), post = worker.postMessage.bind(worker);
+        worker.postMessage = message => {
+          if (['persist', 'clear'].includes(message.action)) workerMutations++;
+          return post(message);
+        };
+        return worker;
+      },
+    });
+    if (action === 'clear') fs.writeFileSync(authPath, '{"fixture":{"type":"api_key","key":"fixture-preserved-key"}}\n', { mode: 0o600 });
+    const before = fs.existsSync(authPath) ? fs.readFileSync(authPath) : null;
+    const state = await sdk.inspect(binding.providerId);
+    const staged = action === 'persist' ? await stage(sdk, 'fixture-must-never-dispatch') :
+      await sdk.stageClear(binding, { confirmed: true, expectedCredentialRevision: state.credentialRevision });
+    assert.equal(staged.ok, true);
+    const { createProviderConfigStore } = await import('../server/provider-config-store.js');
+    const { createNativeCommit } = await import('../server/provider-management-commit.js');
+    const modelsJson = path.join(path.dirname(authPath), 'models.json');
+    const store = createProviderConfigStore({ modelsJson, metadataPath: path.join(path.dirname(authPath), 'provider-management.json') });
+    const request = { requestId: `delayed-${action}-${preparation}`, draftId: binding.draftId,
+      expectedRevision: store.read().revision };
+    const commit = createNativeCommit({ store, mutationBlocked: () => false, credentials: {
+      authorize: () => ({}),
+      persist(_approval, options) {
+        signal = options.signal;
+        eventual = (action === 'persist' ? sdk.persistNative : sdk.clearNative)(binding, staged.stagedRevision, {
+          ...options, onQuiesced() { recovery = options.onQuiesced(); return recovery; },
+        });
+        return eventual;
+      },
+      async qualifyAfter() {
+        quiescenceChecks++;
+        return (await sdk.readback(binding.providerId)).ok === true && await sdk.canPersist(binding, action === 'persist' ? 'set' : 'clear');
+      },
+    } });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const pending = commit.commit({ request, fingerprint: 'a'.repeat(64),
+      binding: () => ({ ...binding, action: action === 'persist' ? 'apply-staged' : 'clear-native' }),
+      inspect: () => ({ present: action === 'clear', builtIn: false }),
+      apply({ config, metadata }) {
+        config.providers.fixture = { ...binding.connection, models: [] };
+        metadata.services.fixture = { displayName: 'Fixture' };
+        return { ok: true, serviceId: 'fixture', saved: true, credentialSaved: null, credentialState: 'none', operationId: null,
+          sync: { state: 'pending', reason: 'runtime_sync_pending' } };
+      },
+    });
+    await entered.promise;
+    t.mock.timers.tick(30_000);
+    assert.equal(signal.aborted, true);
+    assert.equal((await pending).credentialState, 'credential-unconfirmed');
+    assert.equal(workerMutations, 0);
+    const change = () => store.transact({ apply({ config }) { config.providers.fixture.baseUrl = 'https://changed.invalid/v1'; } });
+    await assert.rejects(change(), { code: 'config_busy' });
+    if (preparation === 'rejected') storage.reject(Error('fixture preparation failed'));
+    else storage.resolve(preparation === 'qualified');
+    assert.equal((await eventual).credentialSaved, false);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.ok(recovery, 'the SDK must provide stop evidence for an operation never sent to its worker');
+    await recovery;
+    assert.equal(quiescenceChecks, 1);
+    const ledger = JSON.parse(fs.readFileSync(modelsJson + '.pi-gui-operations.json'));
+    assert.equal(ledger.operations.find(item => item.requestId === request.requestId).outcome, 'credential-unconfirmed-stopped');
+    await change();
+    assert.equal(store.read().config.providers.fixture.baseUrl, 'https://changed.invalid/v1');
+    assert.equal(workerMutations, 0, 'late storage preparation must never dispatch the cancelled native operation');
+    assert.deepEqual(fs.existsSync(authPath) ? fs.readFileSync(authPath) : null, before);
+  });
+}
+
 test('a cancelled native worker reports uncertainty before its matching stop proof', async t => {
   const { sdk, authPath } = await setup(t);
   const staged = await stage(sdk, 'fixture-cooperative-stop');
@@ -322,14 +447,14 @@ test('private bridge staging reaches config-first save and clear through the rea
   const createDraft = (id, serviceId) => post('drafts', { requestId: id, expectedRevision: store.read().revision, serviceId,
     draft: { providerId: 'fixture', authMode: 'pi-credential', displayName: 'Fixture', connection: binding.connection,
       modelPatches: [], selectedModelIds: [], modelOrder: [], enabled: true } });
-  const prepare = (draft, purpose) => bridge.handle({ ...frame, action: 'prepare', purpose, draftId: draft.draftId, draftRevision: draft.draftRevision });
-  const submit = (response, payload) => bridge.handle({ ...frame, flowId: response.flowId, promptId: response.promptId, nonce: response.nonce, ...payload });
+  await bridge.handle({ ...frame, action: 'capability' });
+  const submit = (draft, payload) => bridge.stageInline({ draftId: draft.draftId, draftRevision: draft.draftRevision, ...payload });
   const commit = (draft, action, type, serviceId) => post('commit', { requestId: `commit-${type}`, action, serviceId,
     expectedRevision: store.read().revision, draftId: draft.draftId, draftRevision: draft.draftRevision, credentialAction: { type } });
 
   const created = await createDraft('create-draft');
   const secret = 'only-the-fake-sdk-stores-this-fixture';
-  const staged = await submit(await prepare(created, 'set'), { action: 'stage', input: secret, allowDiscovery: false, rememberTarget: false });
+  const staged = await submit(created, { mode: 'set', input: secret });
   assert.equal(staged.credentialState, 'staged');
   assert.equal(fs.existsSync(authPath), false);
   const saved = await commit(created, 'create', 'apply-staged');
@@ -340,7 +465,7 @@ test('private bridge staging reaches config-first save and clear through the rea
   for (const file of [modelsJson, metadataPath, modelsJson + '.pi-gui-operations.json']) assert.ok(!fs.readFileSync(file, 'utf8').includes(secret));
 
   const clearDraft = await createDraft('clear-draft', 'fixture');
-  assert.equal((await submit(await prepare(clearDraft, 'clear'), { action: 'clear-stage', confirmed: true })).credentialState, 'clear-staged');
+  assert.equal((await submit(clearDraft, { mode: 'clear' })).credentialState, 'clear-staged');
   assert.equal(JSON.parse(fs.readFileSync(authPath)).fixture.key, secret);
   const cleared = await commit(clearDraft, 'update', 'clear-native', 'fixture');
   assert.equal(cleared.credentialState, 'cleared');
@@ -358,22 +483,19 @@ test('a cancelled replacement cannot take over the last accepted private stage',
     if (args[1] === 'cancelled-replacement') { arrived(); await pendingReply; }
     return result;
   } };
-  const draft = { ...binding, draftRevision: 1, expires: Infinity };
+  const draft = { ...binding, authMode: 'pi-credential', draftRevision: 1, expires: Infinity };
   const bridge = createProviderCredentialBridge({ sdk: staging, draftLookup: () => draft, nativePersistence: () => true, enabled: true });
   const base = { type: 'provider-credential', backendEpoch: bridge.epoch, requestId: 'fixture' };
-  const prepare = () => bridge.handle({ ...base, action: 'prepare', draftId: binding.draftId, draftRevision: 1, purpose: 'replace' });
-  const submit = ({ flowId, promptId, nonce }, input) => bridge.handle({ ...base, action: 'stage', flowId, promptId, nonce, input,
-    allowDiscovery: false, rememberTarget: false });
-  assert.equal((await submit(await prepare(), 'last-accepted')).ok, true);
-  const replacement = await prepare();
-  const late = submit(replacement, 'cancelled-replacement');
+  await bridge.handle({ ...base, action: 'capability' });
+  const submit = (input, options) => bridge.stageInline({ draftId: draft.draftId, draftRevision: draft.draftRevision, mode: 'set', input }, options);
+  assert.equal((await submit('last-accepted')).ok, true);
+  const cancellation = new AbortController();
+  const late = submit('cancelled-replacement', { signal: cancellation.signal });
   await atBoundary;
-  await bridge.handle({ ...base, action: 'cancel', flowId: replacement.flowId });
+  cancellation.abort();
   release();
   assert.equal((await late).ok, false);
-  const staleFlow = await prepare();
-  draft.draftRevision = 2;
-  assert.equal((await submit(staleFlow, 'old-form-fixture')).ok, false);
+  assert.equal((await bridge.stageInline({ draftId: draft.draftId, draftRevision: 0, mode: 'set', input: 'old-form-fixture' })).ok, false);
   const approval = await bridge.authorizeNative({ ...binding, action: 'apply-staged' });
   assert.ok(approval);
   assert.equal((await bridge.persistApproved(approval)).credentialSaved, true);
@@ -387,17 +509,16 @@ test('FIX-08: replacing a staged key revokes the old grant even when native revi
   const { createDiscoveryConsentStore } = await import('../server/provider-discovery-consent.js');
   const { createDiscoveryTransport } = await import('../server/provider-network.js');
   const store = createDiscoveryConsentStore();
-  const draft = { ...binding, draftRevision: 1, expires: Infinity };
+  const draft = { ...binding, authMode: 'pi-credential', draftRevision: 1, expires: Infinity };
   const bridge = createProviderCredentialBridge({ sdk, consentStore: store, draftLookup: () => draft, nativePersistence: () => true, enabled: true });
   t.after(() => bridge.dispose());
   const frame = { type: 'provider-credential', backendEpoch: bridge.epoch, requestId: 'fixture' };
+  await bridge.handle({ ...frame, action: 'capability' });
   const stageThroughBridge = async (input, allowDiscovery) => {
-    const prepared = await bridge.handle({ ...frame, action: 'prepare', draftId: draft.draftId, draftRevision: 1, purpose: 'set' });
-    assert.equal(prepared.ok, true);
-    const { flowId, promptId, nonce } = prepared;
-    const result = await bridge.handle({ ...frame, action: 'stage', flowId, promptId, nonce, input, allowDiscovery, rememberTarget: false });
+    const result = await bridge.stageInline({ draftId: draft.draftId, draftRevision: 1, mode: 'set', input });
     assert.equal(result.ok, true);
-    return result;
+    const authorization = allowDiscovery ? await bridge.authorizeDiscovery(draft) : null;
+    return { ...result, consent: authorization?.consent ?? null };
   };
 
   const native = await sdk.inspect(binding.providerId);

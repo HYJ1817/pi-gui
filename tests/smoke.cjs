@@ -3045,8 +3045,38 @@ staticCheck();
   check('新建 API 预设默认走普通 API Key 输入，高级环境变量保持未选择', () =>
     env.value === '' && env.placeholder.includes('${OPENAI_API_KEY}'));
   leaveAdvanced();
-  check('凭据能力未接通时普通页没有密码框且可信凭据入口禁用', () =>
-    dialog.querySelectorAll('input[type="password"]').length === 0 && dialog.querySelector('[data-credential-trigger]').disabled);
+  check('Unavailable credential capability preserves an empty disabled inline key field and visibility control', () => {
+    const input = dialog.querySelector('[data-provider-api-key]');
+    return input?.getAttribute('type') === 'password' && input.value === '' && input.disabled &&
+      dialog.querySelector('[data-toggle-api-key-visibility]').disabled &&
+      !dialog.querySelector('[data-credential-trigger]');
+  });
+  check('Qualified inline key visibility toggles locally without disclosing the value in configuration or markup', () => {
+    const previousDesktop = window.piGuiDesktop;
+    let fields;
+    try {
+      window.piGuiDesktop = { providerCredentials: { status() {} } };
+      const fixtureDraft = window.draftFromCatalog(providerManagementSnapshot, providerManagementSnapshot.catalog[1]);
+      const inputState = { value: '', revealed: false };
+      fields = window.renderConnectionFields({ draft: fixtureDraft,
+        snapshot: { ...providerManagementSnapshot, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } },
+        credentialStatus: { available: true, keyStaging: true, nativePersistence: true }, keyInputState: inputState,
+        onKeyInput: value => { inputState.value = value; },
+      });
+      const input = fields.querySelector('[data-provider-api-key]');
+      const reveal = fields.querySelector('[data-toggle-api-key-visibility]');
+      const sentinel = 'SMOKE_INLINE_KEY_SENTINEL';
+      const original = JSON.stringify(fixtureDraft);
+      input.value = sentinel;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      reveal.click();
+      const shown = input.type === 'text' && input.value === sentinel;
+      reveal.click();
+      return shown && input.getAttribute('type') === 'password' && input.value === sentinel &&
+        JSON.stringify(fixtureDraft) === original && !JSON.stringify(window.toDraftPayload(fixtureDraft)).includes(sentinel) &&
+        !fields.innerHTML.includes(sentinel);
+    } finally { fields?.dispose?.(); window.piGuiDesktop = previousDesktop; }
+  });
   const customInput = dialog.querySelector('[data-custom-model-input]');
   setInput(customInput, 'smoke-model');
   dialog.querySelector('[data-add-custom-model]').click();

@@ -19,6 +19,29 @@ const bodyFor = api => api === 'openai-completions' ? { choices: [{ message: { c
   api === 'anthropic-messages' ? { type: 'message', content: [{ type: 'text', text: 'OK' }], stop_reason: 'end_turn' } :
   { candidates: [{ content: { parts: [{ text: 'OK' }] }, finishReason: 'STOP' }] };
 
+test('snapshot native discovery modes require every wired transport hook and do not depend on the desktop handshake', async () => {
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const hooks = ['authorizeNative', 'executeNative', 'nativeCurrent', 'verifyNative'];
+  let calls = 0;
+  const wired = Object.fromEntries(hooks.map(name => [name, () => { calls++; }]));
+  const snapshot = async (discovery, desktop) => {
+    const management = createProviderManagement({ enabled: true,
+      store: { read: () => ({ revision: 'mode-fixture', config: { providers: {} }, metadata: { services: {} } }) },
+      discovery, desktopCapabilities: () => ({ privateDesktopBridge: desktop, keyStaging: desktop }),
+    });
+    return (await managementRequest(management.handle, 'GET', '')).body;
+  };
+  for (const desktop of [false, true]) {
+    assert.deepEqual((await snapshot(wired, desktop)).capabilities.discoveryModes, ['none', 'environment', 'pi-credential']);
+    for (const missing of hooks) {
+      const partial = { ...wired }; delete partial[missing];
+      assert.deepEqual((await snapshot(partial, desktop)).capabilities.discoveryModes, ['none', 'environment'], missing);
+    }
+    assert.deepEqual((await snapshot(null, desktop)).capabilities.discoveryModes, [], 'unwired discovery remains unavailable');
+  }
+  assert.equal(calls, 0, 'capability projection does not authorize or execute credential requests');
+});
+
 test('Models URL validates separately and does not alter the inference Base URL', async () => {
   const { contract, net } = await modules();
   const value = { ...connection, modelsUrl: 'https://catalog.fixture.invalid/list' };
@@ -528,7 +551,7 @@ test('Models URL and no-key local configuration persist without changing Pi infe
   const draft = { providerId: 'local-persist', displayName: 'Local', authMode: 'none', enabled: true,
     connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions', modelsUrl: 'https://catalog.fixture.invalid/list' },
     selectedModelIds: ['one'], modelOrder: ['one'], modelPatches: [{ modelId: 'one', operation: 'upsert' }] };
-  store.transact({ apply(snapshot) { return applyProviderCommit(snapshot, { action: 'create' }, draft, { present: false, builtIn: false }); } });
+  (await store.transact({ apply(snapshot) { return applyProviderCommit(snapshot, { action: 'create' }, draft, { present: false, builtIn: false }); } }));
   const reopened = createProviderConfigStore({ modelsJson, metadataPath }).read();
   assert.equal(reopened.metadata.services[draft.providerId].modelsUrl, draft.connection.modelsUrl);
   assert.equal(reopened.metadata.services[draft.providerId].localNoAuth, true);

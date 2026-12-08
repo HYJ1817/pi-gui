@@ -25,8 +25,12 @@ if (!process.versions.electron) {
   }
   env.PROVIDER_OVERHAUL_WORLD = world;
   delete env.ELECTRON_RUN_AS_NODE;
-  const child = spawn(require('electron'), [__filename, ...process.argv.slice(2)], { env, stdio: 'inherit', windowsHide: true });
-  child.on('exit', code => { process.exitCode = code || 0; });
+  delete env.NODE_OPTIONS;
+  const child = spawn(process.env.PROVIDER_OVERHAUL_ELECTRON || require('electron'), [__filename, ...process.argv.slice(2)], { env, stdio: 'inherit', windowsHide: true });
+  child.on('exit', (code, signal) => {
+    if (code !== 0) console.error(`provider UI Electron exited: code=${code} signal=${signal || 'none'} fixture=${world}`);
+    process.exitCode = code ?? 1;
+  });
   child.on('error', error => { console.error(error.code); process.exitCode = 1; });
 } else main().catch(error => { console.error(error); require('electron').app.exit(1); });
 
@@ -70,6 +74,7 @@ async function main() {
   const captures = [];
   let checks = 0;
   try {
+    assert.equal(app.commandLine.hasSwitch('no-sandbox'), false, 'real-render proof requires the Chromium sandbox'); checks++;
     await win.loadURL(`http://127.0.0.1:${server.address().port}/`);
     mark('page-loaded');
     await evaluate(`window.__fixture = ${JSON.stringify(fixture)}; window.__service = ${JSON.stringify(service)};
@@ -119,22 +124,24 @@ async function main() {
     };
     if (credentialRepair) {
       await evaluate(`window.__credentialReady=false; window.__finishRepair=null;
-        window.piGuiDesktop={providerCredentials:{open:async()=>({ok:false}),cancel(){},onState:()=>()=>{},
-          status:async()=>({ok:true,nativeCredentialPersistence:window.__credentialReady,
+        window.piGuiDesktop={providerCredentials:{
+          status:async()=>({ok:true,epoch:'fixture-desktop-epoch',stagingEnabled:true,sdkQualified:true,
+            keyStaging:true,nativePersistence:window.__credentialReady,
             reason:window.__credentialReady?null:'storage_unqualified',storageRepairAvailable:!window.__credentialReady}),
+          closeDraft:async()=>({ok:true}),
           repairStorage:()=>new Promise(resolve=>{window.__finishRepair=resolve;})}};
         window.__fixture.capabilities.privateDesktopBridge=true;
-        window.__fixture.capabilities.keyStaging=false;
+        window.__fixture.capabilities.keyStaging=true;
         window.__fixture.capabilities.nativeCredentialPersistence=false;`);
       for (const theme of ['dark', 'light']) for (const narrow of [false, true]) {
         win.setContentSize(narrow ? 700 : 1320, narrow ? 600 : 820);
         await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)};
-          window.__credentialReady=false;window.__fixture.capabilities.keyStaging=false;
+          window.__credentialReady=false;window.__fixture.capabilities.keyStaging=true;
           window.__fixture.capabilities.nativeCredentialPersistence=false;`);
         await open();
         const id = `key-${narrow ? 'narrow' : 'wide'}-${theme}`;
         assert.equal(await evaluate(`document.querySelector('.pm-credential-repair').closest('details')===null &&
-          document.querySelector('[data-provider-api-key]').disabled && !document.querySelector('#pmCredentialNote').open`), true); checks++;
+          !document.querySelector('[data-provider-api-key]').disabled && !document.querySelector('#pmCredentialNote').open`), true); checks++;
         await capture(`${id}-repair`);
         await evaluate(`document.querySelector('.pm-credential-repair').focus();document.querySelector('.pm-credential-repair').click();`);
         await tick(80);
@@ -142,8 +149,8 @@ async function main() {
           document.querySelector('[data-test-connection]').disabled && document.querySelector('[data-test-model]').disabled`), true); checks++;
         await evaluate(`window.__finishRepair({ok:false,code:'cancelled'});`);
         await tick(100);
-        assert.equal(await evaluate(`document.activeElement===document.querySelector('.pm-credential-repair') &&
-          !document.querySelector('.pm-primary').disabled && document.querySelector('[data-provider-api-key]').disabled`), true); checks++;
+        assert.equal(await evaluate(`document.activeElement===document.querySelector('[data-provider-api-key]') &&
+          !document.querySelector('.pm-primary').disabled && !document.querySelector('[data-provider-api-key]').disabled`), true); checks++;
         await evaluate(`document.querySelector('.pm-credential-repair').click();`);
         await tick(80);
         await evaluate(`window.__credentialReady=true;window.__fixture.capabilities.keyStaging=true;

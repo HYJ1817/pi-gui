@@ -100,8 +100,18 @@ test('inline stage rejects pre-cancelled calls and cancellation during inspectio
   assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 0);
 });
 
-test('inline stage rechecks storage and frozen state after qualification and cleans cancelled late results', async t => {
-  for (const gate of ['storage', 'frozen']) {
+test('inline stage is independent of persistence qualification and still rechecks frozen state', async t => {
+  const memory = await inlineFixture(t, { canPersist: async () => false });
+  memory.storage(false);
+  assert.equal((await memory.set()).ok, true, 'unsafe persistent storage does not prevent memory-only input');
+  await memory.bridge.desktopCapability();
+  await tick();
+  const capability = await memory.bridge.desktopCapability();
+  assert.equal(capability.keyStaging, true);
+  assert.equal(capability.nativeCredentialPersistence, null, 'management projection leaves storage qualification to private status');
+  assert.equal((await memory.bridge.handle({ type: 'provider-credential', action: 'capability', requestId: 'unsafe-storage', backendEpoch: 'initial' })).nativePersistence, false);
+  assert.equal(memory.sdk.stageNativeLogin.mock.callCount(), 1);
+  for (const gate of ['frozen']) {
     const f = await inlineFixture(t);
     f.sdk.qualified.mock.mockImplementation(async () => { gate === 'storage' ? f.storage(false) : f.freeze(true); return true; });
     assert.equal((await f.set()).ok, false, gate);
@@ -115,6 +125,49 @@ test('inline stage rechecks storage and frozen state after qualification and cle
   assert.equal((await pending).ok, false);
   assert.deepEqual(f.sdk.discardStage.mock.calls[0].arguments, ['inline-draft', 'late-stage']);
   assert.equal(f.consentStore.revokeDraft.mock.callCount(), 0);
+});
+
+test('desktop capability publishes completed asynchronous storage evidence on the first probe', async t => {
+  const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
+  const storage = deferred(), entered = deferred();
+  const bridge = createProviderCredentialBridge({ enabled: true, sdk: { qualified: async () => true },
+    nativePersistence: () => { entered.resolve(); return storage.promise; } });
+  t.after(() => bridge.dispose());
+  let published = false;
+  const first = bridge.handle({ type: 'provider-credential', action: 'capability', requestId: 'cold-capability', backendEpoch: 'initial' })
+    .then(result => { published = true; return result; });
+  await entered.promise;
+  await tick();
+  assert.equal(published, false, 'pending storage evidence must not become a false failure');
+  storage.resolve(true);
+  assert.equal((await first).nativePersistence, true, 'first completed probe reports the healthy verdict');
+  assert.equal((await bridge.desktopCapability()).nativeCredentialPersistence, null, 'management projection never grants write qualification');
+});
+
+test('management snapshot renders while private storage status is pending without repeating ACL qualification', async t => {
+  const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const storage = deferred(), entered = deferred();
+  const qualify = t.mock.fn(() => { entered.resolve(); return storage.promise; });
+  const bridge = createProviderCredentialBridge({ enabled: true, sdk: { qualified: async () => true }, nativePersistence: qualify });
+  t.after(() => bridge.dispose());
+  const status = bridge.handle({ type: 'provider-credential', action: 'capability', requestId: 'pending-status', backendEpoch: 'initial' });
+  await entered.promise;
+  const management = createProviderManagement({ enabled: true,
+    store: { read: () => ({ revision: 'pending-fixture', config: { providers: {} }, metadata: { services: {} } }) },
+    desktopCapabilities: () => bridge.desktopCapability(),
+  });
+  let result;
+  const snapshot = new Promise(resolve => management.handle({ method: 'GET' }, { writeHead() {},
+    end(text) { result = JSON.parse(text); resolve(result); } }, new URL('http://localhost/api/provider-management')));
+  try {
+    await tick();
+    assert.equal(result?.ok, true, 'the existing configuration is available before storage status settles');
+    assert.equal(result.capabilities.keyStaging, true);
+    assert.equal(result.capabilities.nativeCredentialPersistence, null, 'a management projection does not claim storage qualification');
+    assert.equal(qualify.mock.callCount(), 1, 'only the private status probe checks ACL');
+  } finally { storage.resolve(true); await Promise.all([status, snapshot]); }
+  assert.equal((await status).nativePersistence, true, 'the private status still waits for the actual storage verdict');
 });
 
 test('inline discard protects frozen commits and serializes worker cleanup with new stages', async t => {
@@ -173,7 +226,7 @@ test('inline stage binds native approvals, OAuth confirmation and consent to the
   assert.equal(f.consentStore.revokeDraft.mock.callCount(), 2);
 });
 
-test('inline SDK qualification is strict, exceptions stay private and late ACL changes fail closed', async t => {
+test('inline SDK qualification is strict and ACL changes do not change the memory-only boundary', async t => {
   for (const qualify of [async () => false, async () => ({ sdk: true }), async () => { throw Error('INLINE_SENTINEL'); }]) {
     const f = await inlineFixture(t);
     f.sdk.qualified.mock.mockImplementation(qualify);
@@ -190,9 +243,9 @@ test('inline SDK qualification is strict, exceptions stay private and late ACL c
       return point === 'inspection' ? { credentialRevision: 'native-revision' } :
         { ok: true, stagedRevision: 'late-acl-stage', expires: Date.now() + 60_000, workerEpoch: 'worker-epoch' };
     });
-    assert.equal((await f.set()).ok, false);
-    assert.equal(f.sdk.stageNativeLogin.mock.callCount(), point === 'inspection' ? 0 : 1);
-    if (point === 'staging') assert.deepEqual(f.sdk.discardStage.mock.calls[0].arguments, ['inline-draft', 'late-acl-stage']);
+    assert.equal((await f.set()).ok, true);
+    assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 1);
+    assert.equal(f.sdk.discardStage.mock.callCount(), 0);
   }
 });
 
@@ -279,7 +332,7 @@ function plainService(snapshot, overrides = {}) {
   return clone(service);
 }
 
-function fakeCredentialBridge({ behavior = 'staged' } = {}) {
+function fakeCredentialBridge({ behavior = 'staged', nativePersistence = true } = {}) {
   const listeners = new Set();
   const calls = { open: [], closeDraft: [], status: 0, cancel: 0 };
   const emit = update => { for (const listener of [...listeners]) listener(update); };
@@ -287,7 +340,9 @@ function fakeCredentialBridge({ behavior = 'staged' } = {}) {
     calls,
     async status() {
       calls.status += 1;
-      return { ok: true, open: false, hasFlow: false, nativeCredentialPersistence: true };
+      return { ok: true, epoch: 'p5-desktop-fixture', stagingEnabled: true, sdkQualified: true,
+        keyStaging: true, nativePersistence, storageRepairAvailable: !nativePersistence,
+        reason: nativePersistence ? null : 'storage_unqualified' };
     },
     async open(request) {
       calls.open.push(clone(request));
@@ -300,6 +355,7 @@ function fakeCredentialBridge({ behavior = 'staged' } = {}) {
       calls.closeDraft.push(clone(request));
       return { ok: true };
     },
+    async repairStorage() { return { ok: false, code: 'cancelled' }; },
     onState(listener) {
       listeners.add(listener);
       return () => listeners.delete(listener);
@@ -956,24 +1012,18 @@ test('late sync results cannot overwrite a new snapshot generation', async () =>
 
 /* ---------- 弹窗：凭据 ---------- */
 
-test('a failed credential sheet load settles the open wait with an actionable reason', async () => {
+test('a failed credential capability probe leaves inline staging disabled with an actionable reason', async () => {
   const { createCredentialController } = await import('../public/provider-management/credentials.js');
-  const listeners = new Set();
-  const bridge = {
-    async status() { return { ok: true, hasFlow: false }; },
-    async open() {
-      setTimeout(() => { for (const listener of [...listeners]) listener({ state: 'load_failed' }); }, 5);
-      return { ok: true, state: { action: 'set' } };
-    },
-    cancel() {},
-    onState(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-  };
-  const controller = createCredentialController({ bridge, waitTimeoutMs: 1000 });
-  const result = await controller.open({ draftId: 'draft-1', draftRevision: 1 });
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'load_failed');
-  assert.ok(result.reason.includes('加载失败'));
-  assert.equal(result.cancelled, false, 'a load failure is not a user cancellation');
+  const controller = createCredentialController({ bridge: { status: async () => { throw Error('fixture unavailable'); } } });
+  await controller.probe();
+  const state = controller.getState();
+  assert.equal(state.available, false);
+  assert.equal(state.keyStaging, false);
+  assert.equal(state.nativePersistence, false);
+  assert.equal(state.reasonCode, 'bridge_unavailable');
+  assert.ok(state.reason.length > 0);
+  assert.equal(controller.open, undefined);
+  assert.equal(controller.cancel, undefined);
   controller.dispose();
 });
 
@@ -1062,10 +1112,13 @@ test('storage-unqualified desktop explains native clear as a storage reason, not
       authMode: 'pi-credential',
     });
   }
-  const bridge = fakeCredentialBridge();
+  const bridge = fakeCredentialBridge({ nativePersistence: false });
   const api = dialogApi({ snapshot });
   const { card } = openDialog({ snapshot, api, bridge, service });
-  const clear = await waitFor(() => card.querySelector('.pm-clear-credential'));
+  const clear = await waitFor(() => {
+    const node = card.querySelector('.pm-clear-credential');
+    return node?.title.includes('存储') ? node : null;
+  });
   assert.ok(clear);
   assert.equal(clear.disabled, true);
   assert.ok(clear.title.includes('存储'), clear.title);
@@ -1121,20 +1174,25 @@ test('a failed native clear is not reported as a successful save just because ol
   assert.equal(bridge.calls.open.length, 0);
 });
 
-test('unqualified storage disables native key input without blocking ordinary config save', async () => {
+test('unqualified storage preserves SDK staging and ordinary config save with visible storage details', async () => {
   const snapshot = p5Snapshot(value => {
     value.capabilities.keyStaging = false;
     value.capabilities.nativeCredentialPersistence = false;
   });
   const service = plainService(snapshot);
-  const bridge = fakeCredentialBridge();
+  const bridge = fakeCredentialBridge({ nativePersistence: false });
   const api = dialogApi({ snapshot });
   const { card } = openDialog({ snapshot, api, bridge, service });
-  const input = await waitFor(() => card.querySelector('[data-provider-api-key]'));
+  const input = await waitFor(() => {
+    const node = card.querySelector('[data-provider-api-key]');
+    return node && !node.disabled ? node : null;
+  });
   assert.ok(input, 'the credential row must stay visible so the reason is discoverable');
-  assert.equal(input.disabled, true, 'an unqualified store must not accept Key input');
-  assert.ok(input.title.includes('存储'), input.title);
-  assert.ok(card.querySelector('#pmCredentialNote details, details#pmCredentialNote'), 'the failure details remain available');
+  assert.equal(input.disabled, false, 'SDK staging does not require a qualified persistent store');
+  assert.equal(input.title, '');
+  assert.equal(input.getAttribute('type'), 'password');
+  assert.ok(card.querySelector('details#pmCredentialNote'), 'storage details stay available without blocking SDK staging');
+  assert.match(card.querySelector('.pm-credential-problem').textContent, /存储权限/);
   assert.doesNotMatch(card.querySelector('.pm-credential-status').textContent, /SDK|PI_GUI|私有凭据桥/, 'normal credential status stays concise');
   assert.equal(input.value, '');
   assert.equal(api.calls.stages.length, 0);
@@ -1404,64 +1462,46 @@ test('a save response that arrives after the target changed is not shown as the 
   assert.ok(!card.textContent.includes('服务已保存'), 'the old commit must not be reported as the current success');
 });
 
-test('disposing the credential controller settles a pending open and refuses a new window', async () => {
+test('disposing the credential controller ignores a late probe and never invokes a window API', async () => {
   const { createCredentialController } = await import('../public/provider-management/credentials.js');
-  const listeners = new Set();
-  let resolveOpen = null;
-  let cancelled = 0;
-  const bridge = {
-    async status() { return { ok: true, hasFlow: false }; },
-    open() { return new Promise(resolve => { resolveOpen = resolve; }); },
-    cancel() { cancelled += 1; },
-    async closeDraft() { return { ok: true }; },
-    onState(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-  };
-  const controller = createCredentialController({ bridge, waitTimeoutMs: 5000 });
-  const first = controller.open({ draftId: 'draft-1', draftRevision: 1 });
-  const second = await controller.open({ draftId: 'draft-1', draftRevision: 1 });
-  assert.equal(second.code, 'busy', 'a window open request must be single-flight before bridge.open resolves');
+  let resolveStatus, statusCalls = 0, events = 0;
+  const controller = createCredentialController({ bridge: {
+    status() { statusCalls++; return new Promise(resolve => { resolveStatus = resolve; }); },
+  } });
+  controller.subscribe(() => events++);
+  const first = controller.probe(), second = controller.probe();
+  assert.equal(statusCalls, 1, 'concurrent capability requests share one probe');
   controller.dispose();
-  resolveOpen({ ok: true, state: { action: 'set' } });
-  const result = await first;
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'closed');
-  assert.ok(cancelled >= 1, 'dispose must cancel a restricted window that was still opening');
-  const after = await controller.open({ draftId: 'draft-1', draftRevision: 1 });
-  assert.equal(after.code, 'closed', 'a disposed controller must never open another window');
+  resolveStatus({ ok: true, epoch: 'fixture', stagingEnabled: true, sdkQualified: true, keyStaging: true, nativePersistence: true });
+  await first; await second;
+  assert.equal(events, 0, 'disposed probes do not publish a late capability');
+  assert.equal(controller.getState().keyStaging, false);
+  await controller.probe();
+  assert.equal(statusCalls, 1, 'a disposed controller cannot probe again');
+  assert.equal(controller.open, undefined);
+  assert.equal(controller.cancel, undefined);
 });
 
-test('cancelling the controller while the window open request is pending settles as cancelled', async () => {
+test('credential controller recovers after probe failure and forwards only a draft identity for cleanup', async () => {
   const { createCredentialController } = await import('../public/provider-management/credentials.js');
-  const listeners = new Set();
-  let resolveOpen = null;
-  let cancelCalls = 0;
-  let opens = 0;
-  const bridge = {
-    async status() { return { ok: true, hasFlow: false }; },
-    open() {
-      opens += 1;
-      if (opens === 1) return new Promise(resolve => { resolveOpen = resolve; });
-      setTimeout(() => { for (const listener of listeners) listener({ state: 'staged', action: 'set' }); }, 0);
-      return Promise.resolve({ ok: true, state: { action: 'set' } });
-    },
-    cancel() { cancelCalls += 1; },
-    async closeDraft() { return { ok: true }; },
-    onState(listener) { listeners.add(listener); return () => listeners.delete(listener); },
-  };
-  const controller = createCredentialController({ bridge, waitTimeoutMs: 5000 });
-  const first = controller.open({ draftId: 'draft-1', draftRevision: 1 });
-  assert.equal((await controller.open({ draftId: 'draft-1', draftRevision: 1 })).code, 'busy');
-  controller.cancel();
-  resolveOpen({ ok: true, state: { action: 'set' } });
-  const result = await first;
-  assert.equal(result.ok, false);
-  assert.equal(result.code, 'cancelled');
-  assert.equal(result.cancelled, true);
-  assert.ok(cancelCalls >= 1);
-  // 取消不能让控制器永久卡在旧打开请求上；下一次打开仍须能完成。
-  const next = await controller.open({ draftId: 'draft-2', draftRevision: 1 });
-  assert.equal(next.ok, true);
-  assert.equal(opens, 2);
+  const closed = [];
+  let calls = 0;
+  const controller = createCredentialController({ bridge: {
+    status: async () => ++calls === 1 ? { ok: false } : { ok: true, epoch: 'fixture', stagingEnabled: true,
+      sdkQualified: true, keyStaging: true, nativePersistence: false, reason: 'storage_unqualified' },
+    closeDraft: async request => { closed.push(request); return { ok: true }; },
+  } });
+  await controller.probe();
+  assert.equal(controller.getState().available, false);
+  await controller.probe();
+  assert.equal(controller.getState().available, true);
+  assert.equal(controller.getState().keyStaging, true, 'memory staging recovers without persistent ACL qualification');
+  assert.equal(controller.getState().nativePersistence, false);
+  assert.deepEqual(await controller.closeDraft('draft-fixture'), { ok: true });
+  assert.deepEqual(closed, [{ draftId: 'draft-fixture' }]);
+  assert.equal((await controller.closeDraft('')).code, 'unsupported');
+  assert.equal(closed.length, 1);
+  controller.dispose();
 });
 
 /* ---------- 弹窗：发现 ---------- */

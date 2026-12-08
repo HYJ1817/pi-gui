@@ -181,7 +181,7 @@ test('management snapshot does not mix configuration revisions across desktop qu
   }, () => { entered.resolve(); return desktop.promise; });
   const pending = http(handle, 'GET', root);
   await entered.promise;
-  const saved = f.legacy.store.transact({ apply({ config }) { config.providers.example.models[0].name = 'Changed'; } });
+  const saved = (await f.legacy.store.transact({ apply({ config }) { config.providers.example.models[0].name = 'Changed'; } }));
   desktop.resolve(null);
   const snapshot = await pending;
   assert.equal(snapshot.body.revision, saved.revision);
@@ -829,12 +829,12 @@ test('service cache endpoint is target/credential bound and never triggers netwo
     return req;
   });
   const env = { OPENAI_API_KEY: 'fixture-env-key', DEEPSEEK_API_KEY: 'fixture-env-key-2' };
-  f.legacy.store.transact({ apply: current => {
+  (await f.legacy.store.transact({ apply: current => {
     current.config.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', apiKey: '$OPENAI_API_KEY', models: [] };
     current.config.providers.deepseek = { baseUrl: 'https://api.deepseek.com', api: 'openai-completions', apiKey: '$DEEPSEEK_API_KEY', models: [] };
     current.metadata.services.openai = { providerId: 'openai', displayName: 'OpenAI', enabled: true, kind: 'builtin' };
     current.metadata.services.deepseek = { providerId: 'deepseek', displayName: 'DeepSeek', enabled: true, kind: 'builtin' };
-  } });
+  } }));
   const { handle } = f.make(true, null, null, { now: () => time, io: { requester, lookup: async () => [{ address: '93.184.216.34' }] }, env });
   const snapshot = (await http(handle, 'GET', root)).body;
   const openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' };
@@ -911,10 +911,10 @@ test('service cache partitions on provider target api host port and protocol; ex
     return req;
   };
   const base = { baseUrl: 'https://fixture.invalid/tenant-a/v1', api: 'openai-completions' };
-  f.legacy.store.transact({ apply: current => {
+  (await f.legacy.store.transact({ apply: current => {
     current.config.providers['no-key-fixture'] = { ...base, models: [] };
     current.metadata.services['no-key-fixture'] = { providerId: 'no-key-fixture', displayName: 'No key', enabled: true, kind: 'custom' };
-  } });
+  } }));
   const { handle } = f.make(true, null, null, { now: () => time, io: { requester, lookup: async () => [{ address: '93.184.216.34' }] } });
   const snapshot = (await http(handle, 'GET', root)).body;
   const cache = serviceId => http(handle, 'GET', `${root}/services/${serviceId}/cache`);
@@ -930,25 +930,25 @@ test('service cache partitions on provider target api host port and protocol; ex
   assert.equal(sockets, 1);
   assert.deepEqual((await cache('no-key-fixture')).body.cachedModels.map(model => model.modelId), ['partition-model']);
 
-  const patch = connection => f.legacy.store.transact({ apply: current => {
+  const patch = async connection => (await f.legacy.store.transact({ apply: current => {
     current.config.providers['no-key-fixture'] = { ...current.config.providers['no-key-fixture'], ...connection };
-  } });
+  } }));
   // 同 provider 下每个维度都必须单独分区；恢复原值后必须重新命中。
-  patch({ api: 'openai-responses' });
+  (await patch({ api: 'openai-responses' }));
   assert.equal((await cache('no-key-fixture')).body.sourceKind, 'none', 'different API never shares cache');
-  patch({ api: base.api });
-  patch({ baseUrl: 'https://fixture.invalid/tenant-b/v1' });
+  (await patch({ api: base.api }));
+  (await patch({ baseUrl: 'https://fixture.invalid/tenant-b/v1' }));
   assert.equal((await cache('no-key-fixture')).body.sourceKind, 'none', 'different base path never shares cache');
-  patch({ baseUrl: base.baseUrl });
-  patch({ baseUrl: 'https://other.invalid/tenant-a/v1' });
+  (await patch({ baseUrl: base.baseUrl }));
+  (await patch({ baseUrl: 'https://other.invalid/tenant-a/v1' }));
   assert.equal((await cache('no-key-fixture')).body.sourceKind, 'none', 'different host never shares cache');
-  patch({ baseUrl: base.baseUrl });
-  patch({ baseUrl: 'https://fixture.invalid:8443/tenant-a/v1' });
+  (await patch({ baseUrl: base.baseUrl }));
+  (await patch({ baseUrl: 'https://fixture.invalid:8443/tenant-a/v1' }));
   assert.equal((await cache('no-key-fixture')).body.sourceKind, 'none', 'different port never shares cache');
-  patch({ baseUrl: base.baseUrl });
-  patch({ baseUrl: 'http://fixture.invalid/tenant-a/v1' });
+  (await patch({ baseUrl: base.baseUrl }));
+  (await patch({ baseUrl: 'http://fixture.invalid/tenant-a/v1' }));
   assert.equal((await cache('no-key-fixture')).body.sourceKind, 'none', 'different protocol never shares cache');
-  patch({ baseUrl: base.baseUrl });
+  (await patch({ baseUrl: base.baseUrl }));
   assert.equal((await cache('no-key-fixture')).body.sourceKind, 'cache', 'restoring the exact target hits the original entry');
   assert.equal(sockets, 1, 'partition checks never request the provider');
 
@@ -1008,10 +1008,10 @@ test('builtin updates reject endpoint changes explicitly and keep same-target ed
   const { handle } = f.make(true);
   const legacy = f.legacy;
   const snapshot = (await http(handle, 'GET', root)).body;
-  legacy.store.transact({ apply: current => {
+  (await legacy.store.transact({ apply: current => {
     current.config.providers.openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses', models: [] };
     current.metadata.services.openai = { providerId: 'openai', displayName: 'OpenAI', enabled: true, kind: 'builtin' };
-  } });
+  } }));
   const openai = { baseUrl: 'https://api.openai.com/v1', api: 'openai-responses' };
   const draftFor = async (connection, requestId, providerId = 'openai', displayName = 'OpenAI') => (await http(handle, 'POST', root + '/drafts', {
     requestId, serviceId: providerId, expectedRevision: legacy.store.read().revision,
@@ -1036,9 +1036,9 @@ test('builtin updates reject endpoint changes explicitly and keep same-target ed
   // 只有模型覆盖、没有端点字段的内置记录：有效目标等于目录预设，
   // 同目标改名/换环境变量引用必须放行，换端点必须显式拒绝。
   f.native.set('anthropic', { present: false, builtIn: true });
-  legacy.store.transact({ apply: current => {
+  (await legacy.store.transact({ apply: current => {
     current.metadata.services.anthropic = { providerId: 'anthropic', displayName: 'Anthropic', enabled: true, kind: 'builtin' };
-  } });
+  } }));
   const overrideDraft = (await http(handle, 'POST', root + '/drafts', { requestId: 'builtin-override-draft',
     serviceId: 'anthropic', expectedRevision: legacy.store.read().revision,
     draft: { providerId: 'anthropic', displayName: 'Anthropic', catalogId: 'anthropic', authMode: 'environment',
@@ -1069,7 +1069,7 @@ test('builtin updates reject endpoint changes explicitly and keep same-target ed
 test('management resolves a stored native API key before the auth page has ever been read', async t => {
   const f = await setup(t);
   const { createProviderManagement } = await import('../server/provider-management.js');
-  f.legacy.store.transact({ apply: current => { delete current.config.providers.example.apiKey; } });
+  (await f.legacy.store.transact({ apply: current => { delete current.config.providers.example.apiKey; } }));
   let refreshes = 0;
   let current = { capability: { sdkAvailable: true, piVersion: '1.5.0' }, providers: [] };
   const management = createProviderManagement({
@@ -1095,11 +1095,11 @@ test('management resolves a stored native API key before the auth page has ever 
 
 test('management projects environment references but never literal API keys', async t => {
   const f = await setup(t);
-  f.legacy.store.transact({ apply: current => {
+  (await f.legacy.store.transact({ apply: current => {
     current.config.providers['env-service'] = {
       baseUrl: 'https://env.invalid/v1', api: 'openai-completions', apiKey: '$FIXTURE_ENV_KEY', models: [],
     };
-  } });
+  } }));
   const { handle } = f.make(true);
   const body = (await http(handle, 'GET', root)).body;
   const env = body.services.find(item => item.serviceId === 'env-service');
@@ -1114,7 +1114,7 @@ const nativeDraft = (id = 'native-fixture') => ({ providerId: id, displayName: '
   connection: null, enabled: true, selectedModelIds: [], modelOrder: [], modelPatches: [] });
 async function nativeManagement(t, extra = {}, methods = [{ type: 'oauth', canLogin: true, isSubscription: true }]) {
   const f = await setup(t);
-  f.legacy.store.transact({ apply: ({ config }) => { config.providers = {}; } });
+  (await f.legacy.store.transact({ apply: ({ config }) => { config.providers = {}; } }));
   const { createProviderManagement } = await import('../server/provider-management.js');
   const { createProviderAuth } = await import('../server/provider-auth.js');
   const { authDescriptor } = await import('../server/provider-auth-sdk.js');
@@ -1239,7 +1239,7 @@ test('native inspector independently confirms presence and rejects failures or c
   f.setMode('absent');
   inspected = { present: true, type: 'oauth' };
   // Persisted identity is needed to keep the row once the auth read says absent.
-  f.legacy.store.transact({ apply: ({ metadata }) => { metadata.services['native-fixture'] = { source: 'native-oauth' }; } });
+  (await f.legacy.store.transact({ apply: ({ metadata }) => { metadata.services['native-fixture'] = { source: 'native-oauth' }; } }));
   assert.equal((await f.get()).services[0].authentication.credentialStored, null);
   inspected = { present: false, type: null };
   const absent = await f.get();
@@ -1279,13 +1279,13 @@ test('native metadata commit is idle, byte-preserving and source hint stays non-
   assert.deepEqual(fs.readFileSync(f.modelsJson), bytes);
   await f.get();
   assert.deepEqual(fs.readFileSync(f.metadataPath), storedMetadata, 'GET never upgrades the hint');
-  f.legacy.store.transact({ apply: ({ config }) => { config.providers['native-fixture'] = { baseUrl: 'https://fixture.invalid/v1', models: [] }; } });
+  (await f.legacy.store.transact({ apply: ({ config }) => { config.providers['native-fixture'] = { baseUrl: 'https://fixture.invalid/v1', models: [] }; } }));
   assert.equal((await f.get()).services[0].source, 'configuration');
 });
 
 test('a valid or forged source hint cannot grant OAuth mutation authority or methods', async t => {
   const f = await nativeManagement(t);
-  f.legacy.store.transact({ apply: ({ metadata }) => { metadata.services['native-fixture'] = { source: 'native-oauth' }; } });
+  (await f.legacy.store.transact({ apply: ({ metadata }) => { metadata.services['native-fixture'] = { source: 'native-oauth' }; } }));
   const bytes = fs.readFileSync(f.modelsJson);
   for (const present of [false, null]) {
     f.setMode(present === false ? 'absent' : 'unknown'); f.native.set('native-fixture', { present, type: null });
