@@ -185,16 +185,18 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
         isSubscription: method.isSubscription, authMode: 'oauth', connection: null,
         enabled: p.canLogin, disabledReason: p.canLogin ? null : 'oauth_unavailable' };
     });
-    /* P5：发现传输已由 P3-B 接通。无凭据与环境变量模式总是可用；
-     * pi-credential 需要私有桌面桥完成了握手（在快照生成前已 await）。 */
+    /* 支持的发现模式来自传输接线，与本窗口是否已完成桌面握手无关。
+     * 私有凭据仍在每次请求时由桥校验授权；快照不授予凭据访问权限。 */
+    const nativeDiscovery = ['authorizeNative', 'executeNative', 'nativeCurrent', 'verifyNative']
+      .every(name => typeof discovery?.[name] === 'function');
     const discoveryModes = discoveryService
-      ? ['none', 'environment', ...(desktop?.privateDesktopBridge === true ? ['pi-credential'] : [])]
+      ? ['none', 'environment', ...(nativeDiscovery ? ['pi-credential'] : [])]
       : [];
     return { ok: true, schemaVersion: PROVIDER_MANAGEMENT_SCHEMA_VERSION, revision, readbackFresh: auth.readbackFresh,
       capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0', '1.8.0'].includes(auth.piVersion) ? true : null, desktop,
         runtimeSync: Boolean(runtimeSync), discoveryModes }),
       catalog: [...PROVIDER_CATALOG, ...oauthCatalog], services, auth,
-      sync: runtimeSync ? runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
+      sync: runtimeSync ? await runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
   }
 
   /* P2 私有桥用：读取草稿的非秘密绑定（不含任何凭据值）。
@@ -267,7 +269,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     if (mutationBlocked() || nativeCommit?.hasDraft(request.draftId)) providerFailure('config_busy');
     const providerId = staged?.draft.providerId ?? request.serviceId;
     const credential = providerId ? await inspectCredential(providerId) : null;
-    const saved = store.transact({ expectedRevision: request.expectedRevision, requestId: request.requestId, fingerprint, apply(current) {
+    const saved = await store.transact({ expectedRevision: request.expectedRevision, requestId: request.requestId, fingerprint, apply(current) {
       assertDraft();
       return applyProviderCommit(current, request, staged?.draft, credential);
     } });
@@ -275,13 +277,13 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     return saved;
   }
 
-  function retrySync(request) {
+  async function retrySync(request) {
     const { requestId, revision } = request;
     const fingerprint = digest(['sync', request]);
     const prior = receipts.get(requestId);
     if (prior) {
       if (prior.fingerprint !== fingerprint) providerFailure('request_id_conflict');
-      return prior.result;
+      return prior.promise ?? prior.result;
     }
     const current = store.read();
     if (own(current.metadata.receipts, requestId) || discoveryService?.hasRequest(requestId)) providerFailure('request_id_conflict');
@@ -290,20 +292,30 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const operationId = randomUUID();
     const operation = { revision, state: 'running', expires: now() + draftTtlMs };
     syncOperations.set(operationId, operation);
-    const result = { ok: true, operationId, sync: runtimeSync.snapshot(current.metadata, revision) };
-    receipts.set(requestId, { fingerprint, result, expires: operation.expires, sync: true });
-    void Promise.resolve().then(async () => {
-      try {
-        const sync = await runtimeSync.retry({ revision });
-        if (store.read().revision !== revision) providerFailure('config_conflict');
-        operation.state = 'success';
-        operation.result = { sync };
-      } catch (error) {
-        operation.state = 'failed';
-        operation.error = providerContractError(error?.code);
-      }
+    const receipt = { fingerprint, expires: operation.expires, sync: true };
+    receipts.set(requestId, receipt);
+    receipt.promise = Promise.resolve().then(async () => {
+      const result = { ok: true, operationId, sync: await runtimeSync.snapshot(current.metadata, revision) };
+      receipt.result = result;
+      delete receipt.promise;
+      void Promise.resolve().then(async () => {
+        try {
+          const sync = await runtimeSync.retry({ revision });
+          if (store.read().revision !== revision) providerFailure('config_conflict');
+          operation.state = 'success';
+          operation.result = { sync };
+        } catch (error) {
+          operation.state = 'failed';
+          operation.error = providerContractError(error?.code);
+        }
+      });
+      return result;
+    }).catch(error => {
+      receipts.delete(requestId);
+      syncOperations.delete(operationId);
+      throw error;
     });
-    return result;
+    return receipt.promise;
   }
 
   function stageCredential(request, { signal }) {
@@ -419,7 +431,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
         if (saved.saved && saved.sync?.state !== 'idle') runtimeSync?.observe?.();
         return json(res, 200, saved);
       }
-      if (kind === 'sync' && runtimeSync) return json(res, 202, retrySync(request));
+      if (kind === 'sync' && runtimeSync) return json(res, 202, await retrySync(request));
       if (discoveryService && kind !== 'sync') {
         let persisted;
         try { persisted = own(store.read().metadata.receipts, request.requestId); }

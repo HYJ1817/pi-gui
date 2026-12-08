@@ -1,10 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { isModelId, isOpaqueId, isProviderId } from '../public/provider-management/contract.js';
 import { defaultMetadata, safeReceipt, validateMetadata, RECEIPT_LIMIT } from '../lib/provider-management-metadata.mjs';
-import { createWindowsStorageAcl, WINDOWS_STORAGE_ACL_POLICY } from './provider-storage-acl.js';
+import { createWindowsStorageAcl, runWindowsStorageScript, WINDOWS_STORAGE_ACL_POLICY } from './provider-storage-acl.js';
 
 const LIMIT = 16 * 1024 * 1024;
 const OPERATIONS_LIMIT = 128 * 1024;
@@ -90,29 +90,23 @@ foreach ($item in @($request.targets)) {
   }
 }
 `;
-function windowsAcl(targets, verifyOnly = false) {
-  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const result = spawnSync(shell, ['-NoLogo','-NoProfile','-NonInteractive','-Command',PRIVATE_ACL], {
-    input: JSON.stringify({ targets, verifyOnly }), windowsHide: true, stdio: ['pipe','ignore','pipe'], timeout: 10000,
-  });
-  if (result.status !== 0) {
-    if (process.env.PI_GUI_ACL_DEBUG) console.error('acl check failed:', String(result.stderr || result.error || ''));
-    fail('config_unsafe');
-  }
+async function windowsAcl(targets, verifyOnly = false) {
+  const result = await runWindowsStorageScript(PRIVATE_ACL, { targets, verifyOnly }, { timeoutMs: 10000 });
+  if (!result.ok) fail('config_unsafe');
 }
 
-export function createPrivateWindowsDirectory(directory) {
-  windowsAcl([{ path: directory, directory: true, nativeStorage: true, requireProtected: true, create: true }]);
+export async function createPrivateWindowsDirectory(directory) {
+  await windowsAcl([{ path: directory, directory: true, nativeStorage: true, requireProtected: true, create: true }]);
 }
 
 // Pi 1.8.0 AuthStorage uses proper-lockfile's default realpath(auth)+'.lock'
 // directory (minimum stale interval 10 seconds). Cooperate with that protocol
 // for the one-time Windows private-copy migration; never steal stale locks.
 // A five-second publication deadline stays below Pi's minimum stale interval.
-export function withPiAuthFileLock(authPath, io, operation, now = Date.now, createDirectory = file => io.mkdirSync(file, { mode: 0o700 })) {
+export async function withPiAuthFileLock(authPath, io, operation, now = Date.now, createDirectory = file => io.mkdirSync(file, { mode: 0o700 })) {
   const lock = io.realpathSync(authPath) + '.lock';
   const started = now();
-  createDirectory(lock);
+  await createDirectory(lock);
   // A slow native creation/probe must not claim a lock that Pi could already
   // have retired. Leave unknown ownership untouched, rather than removing it.
   if (now() - started >= 5000) fail('config_conflict');
@@ -127,7 +121,7 @@ export function withPiAuthFileLock(authPath, io, operation, now = Date.now, crea
     if (!owned.isDirectory() || owned.isSymbolicLink()) fail('config_unsafe');
     const assertHeld = () => { if (now() - started >= 5000 || !stillOwned()) fail('config_conflict'); };
     assertHeld();
-    return operation(assertHeld);
+    return await operation(assertHeld);
   } finally {
     if (stillOwned()) {
       try { io.rmdirSync(lock); } catch { /* Another writer/unknown contents: do not recurse. */ }
@@ -135,7 +129,8 @@ export function withPiAuthFileLock(authPath, io, operation, now = Date.now, crea
   }
 }
 
-export function createProviderConfigStore({ modelsJson, metadataPath, fault = () => {}, io = fs }) {
+export function createProviderConfigStore({ modelsJson, metadataPath, fault = () => {}, io = fs,
+  runStorageScript = runWindowsStorageScript, now = Date.now, qualificationTtlMs = 5000 }) {
   const files = { models: path.resolve(modelsJson), metadata: path.resolve(metadataPath) };
   const lockPath = files.models + '.pi-gui-lock';
   const txPath = files.models + '.pi-gui-transaction';
@@ -144,6 +139,39 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
   const revisionKey = randomBytes(32);
   const pins = new Map();
   const storageAcl = createWindowsStorageAcl();
+  const readAclChecks = new Map();
+  let storageQualification = null, qualificationGeneration = 0;
+
+  function invalidateStorageQualification() {
+    qualificationGeneration++;
+    storageQualification = null;
+    readAclChecks.clear();
+  }
+  async function windowsAcl(targets, verifyOnly = false) {
+    const result = await runStorageScript(PRIVATE_ACL, { targets, verifyOnly }, { timeoutMs: 10000 });
+    if (!result.ok) fail('config_unsafe');
+  }
+  function aclWitness(targets) {
+    return JSON.stringify(targets.map(target => [target, (() => {
+      const current = stat(target.path);
+      return current ? stamp(current) : null;
+    })()]));
+  }
+  async function readOnlyWindowsAcl(targets) {
+    const witness = aclWitness(targets);
+    const prior = readAclChecks.get(witness);
+    if (prior && (prior.pending || prior.expiresAt > now())) return prior.promise;
+    if (readAclChecks.size >= 4) readAclChecks.delete(readAclChecks.keys().next().value);
+    const entry = { pending: true, expiresAt: 0 };
+    entry.promise = (async () => {
+      await windowsAcl(targets, true);
+      if (aclWitness(targets) !== witness) fail('config_conflict');
+      entry.pending = false;
+      entry.expiresAt = now() + Math.min(Math.max(qualificationTtlMs, 0), 5000);
+    })().catch(error => { if (readAclChecks.get(witness) === entry) readAclChecks.delete(witness); throw error; });
+    readAclChecks.set(witness, entry);
+    return entry.promise;
+  }
 
   function stat(file) {
     try { return io.lstatSync(file, { bigint: true }); }
@@ -218,14 +246,14 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     const fd = io.openSync(directory, 'r');
     try { io.fsyncSync(fd); } finally { io.closeSync(fd); }
   }
-  function writeExclusive(file, data, privateFile = false) {
+  async function writeExclusive(file, data, privateFile = false) {
     if (data.length > LIMIT) fail('config_invalid');
     parents(path.dirname(file));
     const fd = io.openSync(file, 'wx', 0o600);
     const id = identity(io.fstatSync(fd, { bigint: true }));
     let ok = false;
     try {
-      if (privateFile && process.platform === 'win32') windowsAcl([{ path: file, directory: false, prepare: true }]);
+      if (privateFile && process.platform === 'win32') await windowsAcl([{ path: file, directory: false, prepare: true }]);
       parents(path.dirname(file));
       const s = plain(file);
       if (!s || identity(s) !== id) fail('config_unsafe');
@@ -241,10 +269,10 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       }
     }
   }
-  function acquireLock() {
+  async function acquireLock() {
     parents(path.dirname(lockPath), true);
-    function claim(file) {
-      try { writeExclusive(file, bytes({ pid: process.pid, token: randomUUID() })); }
+    async function claim(file) {
+      try { await writeExclusive(file, bytes({ pid: process.pid, token: randomUUID() })); }
       catch (e) { if (e.code === 'EEXIST') return null; throw e; }
       return snapshot(file, 4096).stamp;
     }
@@ -259,7 +287,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       try { process.kill(owner.pid, 0); fail('config_busy'); }
       catch (e) { if (e.code !== 'ESRCH') fail('config_busy'); }
     }
-    function reclaim(prior) {
+    async function reclaim(prior) {
       requireDead(prior);
       // Tickets belong to one exact dead lock. A dead reaper advances the
       // ticket index without deleting any live reaper's authority.
@@ -267,7 +295,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       const tickets = [];
       for (let index = 0; index < 16; index++) {
         const ticket = prefix + index;
-        const current = claim(ticket);
+        const current = await claim(ticket);
         if (!current) {
           const old = snapshot(ticket, 4096);
           requireDead(old);
@@ -285,17 +313,18 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       }
       fail('config_busy');
     }
-    let lock = claim(lockPath);
+    let lock = await claim(lockPath);
     if (!lock) {
       const prior = snapshot(lockPath, 4096);
-      lock = prior.data ? reclaim(prior) : claim(lockPath);
+      lock = prior.data ? await reclaim(prior) : await claim(lockPath);
       if (!lock) fail('config_busy');
     }
     return () => remove(lockPath, lock);
   }
-  function withLock(task) {
-    const release = acquireLock();
-    try { return task(); } finally { release(); }
+  async function withLock(task) {
+    invalidateStorageQualification();
+    const release = await acquireLock();
+    try { return await task(); } finally { release(); }
   }
 
   function validateOperations(value, expectedAuthority = authority) {
@@ -314,10 +343,14 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       ids.add(operation.requestId);
     }
   }
-  function readOperations({ mutable = false } = {}) {
+  async function readOperations({ mutable = false, readOnly = false } = {}) {
     let prior = snapshot(operationsPath, OPERATIONS_LIMIT);
     if (!prior.data) return { prior, value: { version: 1, authority, operations: [] } };
-    if (process.platform === 'win32') windowsAcl([{ path: operationsPath, directory: false, requireProtected: true }], true);
+    if (process.platform === 'win32') {
+      const targets = [{ path: operationsPath, directory: false, requireProtected: true }];
+      if (readOnly) await readOnlyWindowsAcl(targets);
+      else await windowsAcl(targets, true);
+    }
     else if (prior.uid !== BigInt(process.getuid()) || (prior.mode & 0o077n) !== 0n) fail('config_unsafe');
     const value = parse(prior.data);
     const foreign = record(value) && /^[a-f0-9]{64}$/.test(value.authority) && value.authority !== authority;
@@ -330,7 +363,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       /* 外来账本绑定另一份 models/metadata 身份，不驱动本配置恢复。只在
        * 持配置锁的写入口原子改名；只读轮询不修改文件。 */
       if (mutable) {
-        quarantineInvalidJournal(prior.stamp);
+        await quarantineInvalidJournal(prior.stamp);
         // 隔离完成后账本已经不存在；按缺失账本继续，写路径据此正常发布新账本。
         prior = { data: null, digest: null, stamp: null };
       }
@@ -339,7 +372,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     if (snapshot(operationsPath, OPERATIONS_LIMIT).stamp !== prior.stamp) fail('config_conflict');
     return { prior, value };
   }
-  function quarantineInvalidJournal(expectedStamp) {
+  async function quarantineInvalidJournal(expectedStamp) {
     const s = stat(operationsPath);
     if (!s) return;
     if (stamp(s) !== expectedStamp) fail('config_conflict');
@@ -353,14 +386,15 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       } catch (error) {
         if (error?.code === 'ENOENT') return; // 外部删除与"账本不存在"等价。
         if (!['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || ++attempts >= 8) throw error;
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        await delay(25);
       }
     }
     syncDirectory(path.dirname(operationsPath));
   }
-  function updateOperations(change, authGeneration) {
-    const { prior, value } = readOperations({ mutable: true });
-    change(value.operations);
+  async function updateOperations(change, authGeneration, assertCurrent = () => {}) {
+    const { prior, value } = await readOperations({ mutable: true });
+    await change(value.operations);
+    assertCurrent();
     if (authGeneration) value.authGeneration = authGeneration;
     validateOperations(value);
     if (value.operations.length === 0 && !value.authGeneration) {
@@ -374,9 +408,10 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     const data = bytes(value);
     if (data.length > OPERATIONS_LIMIT) fail('config_busy');
     const temporary = `${operationsPath}.${randomUUID()}.pending`;
-    writeExclusive(temporary, data, true);
+    await writeExclusive(temporary, data, true);
     const created = snapshot(temporary, OPERATIONS_LIMIT).stamp;
     try {
+      assertCurrent();
       if (snapshot(operationsPath, OPERATIONS_LIMIT).stamp !== prior.stamp ||
           snapshot(temporary, OPERATIONS_LIMIT).stamp !== created) fail('config_conflict');
       io.renameSync(temporary, operationsPath);
@@ -397,14 +432,15 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
     operations.push(operation);
   }
-  function acquireOAuthWrite(providerId) {
+  async function acquireOAuthWrite(providerId) {
     if (!isProviderId(providerId)) fail('config_busy');
-    const release = acquireLock();
+    const release = await acquireLock();
+    invalidateStorageQualification();
     const requestId = randomUUID();
     try {
-      recover();
-      recoverPreparedOperations();
-      updateOperations(operations => reserveOperation(operations, {
+      await recover();
+      await recoverPreparedOperations();
+      await updateOperations(operations => reserveOperation(operations, {
         requestId, fingerprint: hash(requestId), providerId, action: 'oauth', phase: 'oauth-writing',
       }));
     } catch (error) {
@@ -412,11 +448,11 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       throw error;
     }
     let active = true;
-    return (stopped, attempted) => {
+    return async (stopped, attempted) => {
       if (!active) return;
       active = false;
       try {
-        if (stopped === true) updateOperations(operations => {
+        if (stopped === true) await updateOperations(operations => {
           const index = operations.findIndex(item => item.requestId === requestId && item.phase === 'oauth-writing');
           if (index < 0) fail('config_recovery_required');
           operations.splice(index, 1);
@@ -424,15 +460,15 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       } finally { release(); }
     };
   }
-  function readAuthSyncIntent() {
-    const { value } = readOperations();
+  async function readAuthSyncIntent() {
+    const { value } = await readOperations({ readOnly: true });
     return { generation: value.authGeneration ?? null, unconfirmed: value.operations.some(item => item.phase === 'oauth-writing') };
   }
-  function readSyncEvidence() {
+  async function readSyncEvidence() {
     const auth = path.join(path.dirname(files.models), 'auth.json');
     if (stat(lockPath) || stat(txPath)) fail('config_busy');
     const { states, config, metadata, revision } = readPair();
-    const { prior, value } = readOperations();
+    const { prior, value } = await readOperations({ readOnly: true });
     const authFile = plain(auth);
     const authStamp = authFile ? stamp(authFile) : null;
     const expected = [];
@@ -467,7 +503,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
     return ancestors;
   }
-  function planCredentialStorageRepair({ authPath } = {}) {
+  async function planCredentialStorageRepair({ authPath } = {}) {
     const directory = path.dirname(files.models);
     if (process.platform !== 'win32' || path.resolve(String(authPath)) !== path.join(directory, 'auth.json')) {
       return { ok: false, code: 'storage_repair_unsupported' };
@@ -475,18 +511,19 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     try {
       if (!parents(directory)) return { ok: false, code: 'storage_repair_unsupported' };
       plain(authPath); // Metadata only: planning never opens the credential file.
-      const plan = storageAcl.plan([...storageAncestors(directory).map(p => ({ path: p, directory: true, ancestor: true })),
+      const plan = await storageAcl.plan([...storageAncestors(directory).map(p => ({ path: p, directory: true, ancestor: true })),
         { path: directory, directory: true, credentialDirectory: true }], path.resolve(authPath));
       return plan.ok ? { ...plan, authPath: path.join(directory, 'auth.json') } : plan;
     } catch { return { ok: false, code: 'storage_repair_unsupported' }; }
   }
-  function repairCredentialStorage({ authPath, planId } = {}) {
+  async function repairCredentialStorage({ authPath, planId } = {}) {
+    invalidateStorageQualification();
     const expected = path.join(path.dirname(files.models), 'auth.json');
     if (process.platform !== 'win32' || path.resolve(String(authPath)) !== expected) return { ok: false, code: 'storage_repair_unsupported' };
-    try { return storageAcl.repair(planId, expected); }
+    try { return await storageAcl.repair(planId, expected); }
     catch { return { ok: false, code: 'storage_repair_unsupported' }; }
   }
-  function authorizeCredentialStorage({ authPath }) {
+  async function checkCredentialStorage({ authPath }, allowMissing = false) {
     const directory = path.dirname(files.models);
     if (path.resolve(authPath) !== path.join(directory, 'auth.json')) return false;
     try {
@@ -495,11 +532,12 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       const auth = plain(authPath);
       // Windows 没有「创建即 0600」：文件缺失时不能假设 Pi 会把它建成私有
       // DACL。prepareCredentialStorage 负责先创建，再按同一见证复核。
-      if (process.platform === 'win32' && !auth) return false;
+      if (process.platform === 'win32' && !auth && !allowMissing) return false;
       if (auth?.size > 8n * 1024n * 1024n) return false;
       const ancestors = storageAncestors(directory);
+      const witnesses = ancestors.map(p => [p, stamp(stat(p))]);
       if (process.platform === 'win32') {
-        windowsAcl([...ancestors.map(p => ({ path: p, directory: true, ancestor: true })),
+        await windowsAcl([...ancestors.map(p => ({ path: p, directory: true, ancestor: true })),
           { path: directory, directory: true, credentialDirectory: true },
           ...(auth ? [{ path: authPath, directory: false, nativeStorage: true, requireProtected: true }] : [])], true);
       } else {
@@ -517,8 +555,42 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       }
       const after = plain(authPath);
       return Boolean(parents(directory)) && stamp(stat(directory)) === stamp(parent) &&
-        (after ? stamp(after) : null) === (auth ? stamp(auth) : null);
+        (after ? stamp(after) : null) === (auth ? stamp(auth) : null) &&
+        witnesses.every(([p, before]) => stamp(stat(p)) === before);
     } catch { return false; }
+  }
+  async function authorizeCredentialStorage({ authPath }) {
+    return checkCredentialStorage({ authPath });
+  }
+  function credentialStorageWitness(authPath) {
+    const directory = path.dirname(files.models);
+    if (path.resolve(String(authPath)) !== path.join(directory, 'auth.json') || !parents(directory)) return null;
+    return JSON.stringify([qualificationGeneration, ...[...storageAncestors(directory), directory, authPath,
+      files.models, files.metadata].map(file => {
+      const current = stat(file);
+      return [file, current ? stamp(current) : null];
+    })]);
+  }
+  async function qualifyCredentialStorage({ authPath } = {}) {
+    let witness;
+    try { witness = credentialStorageWitness(authPath); } catch { return false; }
+    if (!witness) return false;
+    if (storageQualification?.witness === witness && (storageQualification.pending || storageQualification.expiresAt > now())) return storageQualification.promise;
+    const entry = { witness, pending: true, expiresAt: 0 };
+    entry.promise = (async () => {
+      // Read-only capability also describes a safe first-use location. An
+      // absent auth file must stay absent throughout this directory probe;
+      // actual authorization still requires the file and bypasses this cache.
+      const qualified = await checkCredentialStorage({ authPath }, true);
+      let current = false;
+      try { current = qualified && credentialStorageWitness(authPath) === witness; } catch { /* Replacement stays unqualified. */ }
+      entry.pending = false;
+      entry.expiresAt = now() + Math.min(Math.max(qualificationTtlMs, 0), 5000);
+      if (!current && storageQualification === entry) storageQualification = null;
+      return current;
+    })();
+    storageQualification = entry;
+    return entry.promise;
   }
   /* 正常 Windows 上 Pi 只用 mode 0600 写 auth.json —— 该参数在 Windows 上
    * 不设置 DACL，文件继承用户目录的规则，因此「只校验既有 ACL」会让每一台
@@ -531,12 +603,12 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
   /* 暂存目录必须先收紧 DACL，再写入任何文件。否则另一本地用户可以在
    * 目录仍继承父级权限时打开 staged auth.json 的句柄；之后 Pi 的 login
    * 以原位 writeFileSync 写入同一 inode，旧句柄就能读到新密钥。 */
-  function privateStaging(directory) {
+  async function privateStaging(directory) {
     const staging = path.join(directory, `.pi-gui-credential-${randomUUID()}`);
     // CreateDirectoryW receives the protected DACL in SECURITY_ATTRIBUTES.
     // No inherited-write interval exists, and an occupied name fails rather
     // than re-ACLing a pre-existing directory.
-    createPrivateWindowsDirectory(staging);
+    await createPrivateWindowsDirectory(staging);
     return staging;
   }
 
@@ -544,17 +616,17 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
    * 可能已经持有旧文件的读句柄，DACL 收紧不会撤销它。这里把内容复制到
    * 新 inode（先加固目录/文件），再原子替换路径；旧句柄只能看到旧内容。
    * 复制前后核对源文件身份，写入竞态时 fail-closed。 */
-  function publishPrivateCopy(source, directory) {
-    const staging = privateStaging(directory);
+  async function publishPrivateCopy(source, directory) {
+    const staging = await privateStaging(directory);
     try {
       const staged = path.join(staging, 'auth.json');
-      return withPiAuthFileLock(source, io, assertHeld => {
+      return await withPiAuthFileLock(source, io, async assertHeld => {
         const before = plain(source);
         if (!before || before.size > 8n * 1024n * 1024n) return false;
         io.copyFileSync(source, staged, fs.constants.COPYFILE_EXCL);
         const after = plain(source);
         if (!after || stamp(after) !== stamp(before)) return false;
-        windowsAcl([{ path: staged, directory: false, nativeStorage: true, requireProtected: true, prepare: true }]);
+        await windowsAcl([{ path: staged, directory: false, nativeStorage: true, requireProtected: true, prepare: true }]);
         // Recheck after the ACL subprocess as well: an external writer must
         // not be overwritten between the initial copy and publication.
         assertHeld();
@@ -567,29 +639,33 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
   }
 
-  function prepareCredentialStorage({ authPath } = {}) {
+  async function prepareCredentialStorage({ authPath } = {}) {
+    invalidateStorageQualification();
     const directory = path.dirname(files.models);
     if (path.resolve(String(authPath)) !== path.join(directory, 'auth.json')) return false;
     // 非 Windows 平台由 Pi 自己的 mkdir(0700)/mode(0600) 保证；只做复核。
     if (process.platform !== 'win32') return authorizeCredentialStorage({ authPath });
     try {
+      // The common case needs one fresh combined directory/file check. A
+      // successful read-only cache entry never authorizes a native write.
+      if (await authorizeCredentialStorage({ authPath })) return true;
       if (!parents(directory)) {
         try { io.mkdirSync(directory, { recursive: true, mode: 0o700 }); }
         catch (error) { if (error.code !== 'EEXIST') throw error; }
         if (!parents(directory)) return false;
       }
       // 先确认祖先/目录本身不会被不可信主体改写安全描述符，再动凭据文件。
-      windowsAcl([...storageAncestors(directory).map(p => ({ path: p, directory: true, ancestor: true })),
+      await windowsAcl([...storageAncestors(directory).map(p => ({ path: p, directory: true, ancestor: true })),
         { path: directory, directory: true, credentialDirectory: true }], true);
       const auth = plain(authPath);
       if (auth?.size > 8n * 1024n * 1024n) return false;
       if (!auth) {
-        const staging = privateStaging(directory);
+        const staging = await privateStaging(directory);
         try {
           const staged = path.join(staging, 'auth.json');
           // 与 Pi 的初始形状一致：合法 JSON、无任何秘密。
           io.writeFileSync(staged, '{}\n', { flag: 'wx', mode: 0o600 });
-          windowsAcl([{ path: staged, directory: false, nativeStorage: true, requireProtected: true, prepare: true }]);
+          await windowsAcl([{ path: staged, directory: false, nativeStorage: true, requireProtected: true, prepare: true }]);
           try {
             /* 不能 rename 覆盖：Pi 可能在这几毫秒里刚创建并写入真实凭据。
              * 硬链接是原子“仅当目标不存在”的发布，且沿用已加固文件的同一
@@ -598,7 +674,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
           } catch (error) {
             if (error.code !== 'EEXIST') throw error;
             // 并发创建者赢了：复制到新 inode 后替换，绝不改写其内容。
-            if (!publishPrivateCopy(authPath, directory)) return false;
+            if (!await publishPrivateCopy(authPath, directory)) return false;
           }
         } finally {
           try { io.rmSync(staging, { recursive: true, force: true }); } catch { /* 已原子移走 */ }
@@ -606,12 +682,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       } else {
         // 已经合格就不要再 Set-AccessControl：重复写 ACL 会改 ctime，使 worker
         // 在同一保存流程里的 inspect 误判为“文件在读取期间变化”。
-        let qualified = false;
-        try {
-          windowsAcl([{ path: authPath, directory: false, nativeStorage: true, requireProtected: true }], true);
-          qualified = true;
-        } catch { /* 需要迁移到新 inode */ }
-        if (!qualified && !publishPrivateCopy(authPath, directory)) return false;
+        if (!await publishPrivateCopy(authPath, directory)) return false;
       }
       return authorizeCredentialStorage({ authPath });
     } catch (error) {
@@ -619,10 +690,14 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       return false;
     }
   }
-  function recoverPreparedOperations() {
-    if (!readOperations().value.operations.some(item => item.phase === 'prepared')) return;
-    const { metadata: { receipts } } = readPair();
-    updateOperations(operations => {
+  async function recoverPreparedOperations() {
+    if (!(await readOperations()).value.operations.some(item => item.phase === 'prepared')) return;
+    const { states, metadata: { receipts } } = readPair();
+    const assertCurrent = () => {
+      if (keys.some(key => snapshot(files[key]).stamp !== states[key].stamp)) fail('config_conflict');
+    };
+    await updateOperations(operations => {
+      assertCurrent();
       for (let index = operations.length - 1; index >= 0; index--) {
         const operation = operations[index];
         if (operation.phase !== 'prepared') continue;
@@ -634,7 +709,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
         if (fingerprint !== operation.fingerprint || result.serviceId !== operation.providerId) fail('config_recovery_required');
         operations[index] = { ...operation, phase: 'finished', outcome: 'saved-credential-error', revision: result.revision };
       }
-    });
+    }, undefined, assertCurrent);
   }
   function cleanup() {
     parents(txPath);
@@ -649,7 +724,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     pins.delete(txPath);
     syncDirectory(path.dirname(txPath));
   }
-  function install(key, data, installId, guard) {
+  async function install(key, data, installId, guard) {
     const target = files[key];
     const temp = key === 'models' ? path.join(txPath, 'models.install') : target + `.pi-gui-${installId}.tmp`;
     // The published journal owns this installation path across restarts.
@@ -657,7 +732,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     let staged;
     try {
       // The names are private/random. Exclusive creation prevents path reuse.
-      writeExclusive(temp, data, key === 'models');
+      await writeExclusive(temp, data, key === 'models');
       staged = snapshot(temp);
       if (staged.digest !== hash(data)) fail('config_unsafe');
       guard();
@@ -667,7 +742,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       syncDirectory(path.dirname(target));
     } finally { if (staged && snapshot(temp).stamp === staged.stamp) io.unlinkSync(temp); }
   }
-  function recover(checkpoints = false) {
+  async function recover(checkpoints = false) {
     if (!stat(txPath)) return;
     parents(txPath);
     const names = io.readdirSync(txPath);
@@ -678,7 +753,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       if (!s || (process.platform !== 'win32' && (s.uid !== BigInt(process.getuid()) || (s.mode & 0o077n) !== 0n))) fail('config_unsafe');
       return stamp(s);
     });
-    if (process.platform === 'win32') windowsAcl(targets, true);
+    if (process.platform === 'win32') await windowsAcl(targets, true);
     if (targets.some((target, index) => stamp(stat(target.path)) !== witnesses[index])) fail('config_unsafe');
     const journal = snapshot(path.join(txPath, 'journal.json'));
     if (!journal.data) { cleanup(); return; }
@@ -705,7 +780,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       for (const key of keys) {
         if (current()[key] === 'after') continue;
         if (checkpoints) fault(`before-${key}`);
-        install(key, staged[key].data, manifest.installId, () => {
+        await install(key, staged[key].data, manifest.installId, () => {
           if (current()[key] !== 'before') fail('config_recovery_required');
         });
         if (checkpoints) fault(`after-${key}`);
@@ -724,13 +799,14 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       return result;
     } catch (e) { if (knownCodes.has(e.code)) throw e; return fail('config_unreadable'); }
   }
-  function transactUnderLock({ expectedRevision, requestId, fingerprint, apply }, credentialOperation = false) {
+  async function transactUnderLock({ expectedRevision, requestId, fingerprint, apply }, credentialOperation = false) {
     try {
-      recover();
+      await recover();
       parents(path.dirname(files.metadata), true);
       const { states, ...current } = readPair();
       const receipts = current.metadata.receipts;
-      const { value: { operations } } = readOperations();
+      const { value: { operations } } = await readOperations();
+      if (keys.some(key => snapshot(files[key]).stamp !== states[key].stamp)) fail('config_conflict');
       const operation = operations.find(item => item.requestId === requestId);
       if (operation && (!credentialOperation || operation.fingerprint !== fingerprint)) fail('request_id_conflict');
       if (credentialOperation && operation?.phase !== 'prepared') fail('config_recovery_required');
@@ -791,26 +867,26 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       }
       io.mkdirSync(txPath, { mode: 0o700 });
       parents(txPath);
-      if (process.platform === 'win32') windowsAcl([{ path: txPath, directory: true, prepare: true }]);
+      if (process.platform === 'win32') await windowsAcl([{ path: txPath, directory: true, prepare: true }]);
       let published = false;
       try {
         const entries = {};
         for (const key of keys) {
           const before = states[key];
-          if (before.data) writeExclusive(path.join(txPath, `${key}.before`), before.data);
-          if (next[key]) writeExclusive(path.join(txPath, `${key}.after`), next[key]);
+          if (before.data) await writeExclusive(path.join(txPath, `${key}.before`), before.data);
+          if (next[key]) await writeExclusive(path.join(txPath, `${key}.after`), next[key]);
           entries[key] = { directory: parents(path.dirname(files[key])), before: before.digest, stamp: before.stamp, after: next[key] === null ? null : hash(next[key]) };
         }
         fault('before-publish');
         for (const key of keys) if (snapshot(files[key]).stamp !== states[key].stamp) fail('config_conflict');
         const pending = path.join(txPath, 'journal.pending');
-        writeExclusive(pending, bytes({ version: 1, installId: randomUUID(), files: { models: hash(files.models), metadata: hash(files.metadata) }, entries }));
+        await writeExclusive(pending, bytes({ version: 1, installId: randomUUID(), files: { models: hash(files.models), metadata: hash(files.metadata) }, entries }));
         parents(txPath);
         io.renameSync(pending, path.join(txPath, 'journal.json'));
         published = true;
         syncDirectory(txPath);
         syncDirectory(path.dirname(txPath));
-        recover(true);
+        await recover(true);
       } catch (e) {
         if (published) fail('config_recovery_required');
         cleanup();
@@ -823,8 +899,8 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       return fail('config_write_failed');
     }
   }
-  function transact(options) {
-    try { return withLock(() => transactUnderLock(options)); }
+  async function transact(options) {
+    try { return await withLock(() => transactUnderLock(options)); }
     catch (e) {
       if (knownCodes.has(e.code) || e?.providerMutation === true) throw e;
       if (['EACCES','EPERM'].includes(e.code)) fail('config_unreadable');
@@ -832,38 +908,53 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
   }
   async function withCredentialOperation(run) {
-    const release = acquireLock();
+    const release = await acquireLock();
+    invalidateStorageQualification();
     let active = true;
     function guard() { if (!active) fail('config_busy'); }
-    function lookup(requestId, fingerprint) {
-      guard();
-      const { metadata } = readPair();
-      const operation = readOperations().value.operations.find(item => item.requestId === requestId);
+    function receiptFor(requestId, fingerprint, operation, metadata) {
       const stored = Object.hasOwn(metadata.receipts, requestId) ? metadata.receipts[requestId] : null;
       if ((operation && operation.fingerprint !== fingerprint) || (stored && stored.fingerprint !== fingerprint)) fail('request_id_conflict');
       if (operation && stored && stored.result.serviceId !== operation.providerId) fail('config_recovery_required');
-      return { operation, receipt: stored && safeReceipt(stored.result) };
+      return stored && safeReceipt(stored.result);
     }
-    function prepare({ requestId, fingerprint, providerId, action }) {
-      const prior = lookup(requestId, fingerprint);
-      if (prior.operation || prior.receipt) fail('request_id_conflict');
-      updateOperations(operations => reserveOperation(operations, { requestId, fingerprint, providerId, action, phase: 'prepared' }));
-    }
-    function update(requestId, change) {
+    async function lookup(requestId, fingerprint) {
       guard();
-      updateOperations(operations => {
+      const { states, metadata } = readPair();
+      const operation = (await readOperations()).value.operations.find(item => item.requestId === requestId);
+      guard();
+      if (keys.some(key => snapshot(files[key]).stamp !== states[key].stamp)) fail('config_conflict');
+      return { operation, receipt: receiptFor(requestId, fingerprint, operation, metadata) };
+    }
+    async function prepare({ requestId, fingerprint, providerId, action }) {
+      const prior = await lookup(requestId, fingerprint);
+      if (prior.operation || prior.receipt) fail('request_id_conflict');
+      await updateOperations(operations => reserveOperation(operations, { requestId, fingerprint, providerId, action, phase: 'prepared' }));
+    }
+    async function update(requestId, change) {
+      guard();
+      let states;
+      await updateOperations(operations => {
+        guard();
         const index = operations.findIndex(item => item.requestId === requestId);
         if (index < 0) fail('config_recovery_required');
         const operation = operations[index];
-        const { receipt } = lookup(requestId, operation.fingerprint);
+        // updateOperations just qualified this exact journal. Reuse its entry,
+        // and bind the receipt's config files through replacement publication.
+        const current = readPair();
+        states = current.states;
+        const receipt = receiptFor(requestId, operation.fingerprint, operation, current.metadata);
         const next = change(operation, receipt);
         if (next) operations[index] = next;
         else operations.splice(index, 1);
+      }, undefined, () => {
+        guard();
+        if (keys.some(key => snapshot(files[key]).stamp !== states[key].stamp)) fail('config_conflict');
       });
     }
     try {
-      recover();
-      recoverPreparedOperations();
+      await recover();
+      await recoverPreparedOperations();
       return await run({ lookup, prepare,
         transact(options) { guard(); return transactUnderLock(options, true); },
         isCurrent(revision) {
@@ -871,15 +962,15 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
           const current = readPair();
           return current.revision === revision && keys.every(key => snapshot(files[key]).stamp === current.states[key].stamp);
         },
-        dispatch(requestId) {
-          update(requestId, (operation, receipt) => {
+        async dispatch(requestId) {
+          await update(requestId, (operation, receipt) => {
             if (!receipt || operation.phase !== 'prepared') fail('config_recovery_required');
             fault('before-credential-dispatch');
             return { ...operation, phase: 'dispatching' };
           });
         },
-        finish(requestId, outcome) {
-          update(requestId, (operation, receipt) => {
+        async finish(requestId, outcome) {
+          await update(requestId, (operation, receipt) => {
             if (!receipt || operation.phase === 'finished' || !credentialOutcomes.has(outcome) ||
                 (operation.phase === 'prepared' && outcome !== 'saved-credential-error') ||
                 (outcome === 'saved' && operation.action !== 'apply-staged') ||
@@ -888,16 +979,16 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
             return { ...operation, phase: 'finished', outcome, revision: receipt.revision };
           });
         },
-        confirmStopped(requestId) {
-          update(requestId, (operation, receipt) => {
+        async confirmStopped(requestId) {
+          await update(requestId, (operation, receipt) => {
             if (operation.phase !== 'dispatching' && operation.outcome !== 'credential-unconfirmed') fail('config_recovery_required');
             const revision = operation.revision ?? receipt?.revision;
             if (!revision) fail('config_recovery_required');
             return { ...operation, phase: 'finished', outcome: 'credential-unconfirmed-stopped', revision };
           });
         },
-        abandon(requestId) {
-          update(requestId, (operation, receipt) => {
+        async abandon(requestId) {
+          await update(requestId, (operation, receipt) => {
             if (receipt || operation.phase !== 'prepared') fail('config_recovery_required');
             return null;
           });
@@ -908,10 +999,10 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       release();
     }
   }
-  function recoverPending() {
+  async function recoverPending() {
     if (!stat(txPath)) return;
     return withLock(() => recover());
   }
-  return { read, transact, recoverPending, withCredentialOperation, acquireOAuthWrite, readAuthSyncIntent, readSyncEvidence, authorizeCredentialStorage, prepareCredentialStorage,
+  return { read, transact, recoverPending, withCredentialOperation, acquireOAuthWrite, readAuthSyncIntent, readSyncEvidence, authorizeCredentialStorage, qualifyCredentialStorage, prepareCredentialStorage,
     planCredentialStorageRepair, repairCredentialStorage };
 }

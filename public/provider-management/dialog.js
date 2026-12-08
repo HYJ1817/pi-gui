@@ -181,6 +181,9 @@ export function openProviderDialog({
   let lastSnapshotRead = 0;
   let snapshotReadAttempt = 0;
   let capabilityRefresh = null;
+  let desktopCapabilitiesReady = false;
+  let snapshotFetch = null;
+  let connectionActionFlight = null;
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
   let credentialBusy = false;
@@ -210,7 +213,6 @@ export function openProviderDialog({
     disposed = true;
     keyInputState.value = '';
     keyInputState.revealed = false;
-    window.removeEventListener('focus', onDesktopFocus);
     connectionView?.dispose?.();
     panes?.destroy?.();
     // 关闭弹窗后，所有在途的草稿保存、凭据窗口与发现请求都失效。
@@ -349,12 +351,12 @@ export function openProviderDialog({
    * 发现授权都不再适用。这里同时通知后端撤销，避免只清本地状态而服务端仍可
    * 用旧批准写入。 */
   function revokeDraftArtifacts() {
-    // 先让所有跨 await 的旧流程过期，再取消可能正在等待输入的受限窗。
+    // 先让所有跨 await 的旧流程过期，再撤销绑定到旧目标的暂存与网络操作。
     lifecycleEpoch += 1;
+    if (!stagingInlineKey) connectionActionFlight = null;
     // 句柄可能先被重置，而暂存仍绑定在旧草稿上；两个标识都要撤销。
     const ids = new Set([draftHandle?.draftId, draft?.nativeStage?.draftId].filter(Boolean));
     draftHandle = null;
-    try { credentials?.cancel(); } catch { /* 主进程会自行清理 */ }
     for (const id of ids) {
       releaseLiveDraft(id);
       closeLateDraft(id);
@@ -524,6 +526,7 @@ export function openProviderDialog({
   }
 
   function disposeDiscovery() {
+    connectionActionFlight = null;
     if (!discovery) return;
     const controller = discovery;
     discovery = null;
@@ -600,18 +603,32 @@ export function openProviderDialog({
     return next;
   }
 
-  async function pullModels() {
-    if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
-    errorState = null;
-    renderStatus();
-    if (!await stageInlineKeyIfNeeded()) return;
-    await discovery.refresh({ force: true, immediate: true });
+  function runConnectionAction(key, run) {
+    if (connectionActionFlight?.key === key) return connectionActionFlight.promise;
+    const flight = { key, promise: null };
+    connectionActionFlight = flight;
+    flight.promise = run().finally(() => {
+      if (connectionActionFlight === flight) connectionActionFlight = null;
+    });
+    return flight.promise;
   }
 
-  async function testConnection(modelId = null) {
-    if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
-    if (!await stageInlineKeyIfNeeded()) return;
-    await discovery.test({ modelId });
+  function pullModels() {
+    return runConnectionAction('models', async () => {
+      if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+      errorState = null;
+      renderStatus();
+      if (!await stageInlineKeyIfNeeded()) return;
+      await discovery.refresh({ force: true, immediate: true });
+    });
+  }
+
+  function testConnection(modelId = null) {
+    return runConnectionAction(`test:${modelId || ''}`, async () => {
+      if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+      if (!await stageInlineKeyIfNeeded()) return;
+      await discovery.test({ modelId });
+    });
   }
 
   async function runConnectionTest() { await testConnection(); }
@@ -637,8 +654,7 @@ export function openProviderDialog({
     if (disposed || !draft || draft.readOnly || credentialBusy || storageRepairBusy) return false;
     const capabilities = snapshotState?.capabilities || {};
     if (legacy || capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
-        capabilities.nativeCredentialPersistence !== true || credentials?.getState().nativePersistence !== true ||
-        credentials?.getState().available !== true) {
+        credentials?.getState().keyStaging !== true) {
       errorState = { title: 'API Key 暂不可用', message: credentials?.getState()?.reason || '请检查桌面连接及凭据存储权限。' };
       renderStatus();
       return false;
@@ -767,6 +783,7 @@ export function openProviderDialog({
   async function repairCredentialStorage() {
     if (disposed || legacy || credentialBusy || storageRepairBusy || saving || !credentials?.getState().storageRepairAvailable) return;
     storageRepairBusy = true;
+    connectionActionFlight = null;
     // Invalidate requests already awaiting a draft as well as running work.
     // The discovery owner checks its request sequence after prepare resolves.
     discovery?.cancel();
@@ -950,7 +967,7 @@ export function openProviderDialog({
       onRefresh: () => pullModels(),
       onTest: () => testConnection(),
       onTestModel: modelId => testConnection(modelId),
-      onCancel: () => discovery?.cancel(),
+      onCancel: () => { connectionActionFlight = null; discovery?.cancel(); },
       onRemove: model => confirmRemoveModel(model),
       onDraftChange: () => syncChrome(),
     });
@@ -1217,12 +1234,9 @@ export function openProviderDialog({
     const source = draft.credentialState?.source;
     const nativeCapable = capabilities.privateDesktopBridge === true && capabilities.keyStaging === true;
     const wantsNative = intent?.native === true || (source === 'pi-credential' && nativeCapable);
-    const persistence = capabilities.nativeCredentialPersistence === true;
-    const support = credentialClearSupport(draft, { native: wantsNative && persistence });
+    const support = credentialClearSupport(draft, { native: wantsNative && nativeCapable });
     if (!support.supported) {
-      toast(source === 'pi-credential' && wantsNative && !persistence
-        ? '本机凭据存储未通过安全资格检查；GUI 无法在这里清除 Pi 本机凭据。'
-        : support.reason, 'warn', { important: true });
+      toast(support.reason, 'warn', { important: true });
       return;
     }
     const epoch = lifecycleEpoch;
@@ -1281,6 +1295,7 @@ export function openProviderDialog({
     conflictState = null;
     successState = null;
     // 保存期间迟到的发现结果不能改写正在提交的模型集合。
+    connectionActionFlight = null;
     if (discovery) discovery.cancel();
     refreshHeader();
     dialogCard?.setAttribute('aria-busy', 'true');
@@ -1341,18 +1356,6 @@ export function openProviderDialog({
             title: '凭据暂存已失效',
             message: '草稿绑定已变化，请重新输入 API Key。',
             actions: [button('重新配置凭据', 'pm-btn pm-btn-small', focusCredentialInput)],
-          };
-          renderStatus();
-          return;
-        }
-        if (snapshotState?.capabilities?.nativeCredentialPersistence !== true) {
-          saving = false;
-          dialogCard?.removeAttribute('aria-busy');
-          refreshHeader();
-          errorState = {
-            title: '无法保存本机凭据',
-            message: '本机凭据存储未通过安全资格检查（auth.json 的所有者/权限见证不足），保存不会写入凭据。可以放弃暂存后仅保存配置，或修复存储资格后重新输入 API Key。',
-            actions: [button('放弃暂存', 'pm-btn pm-btn-small', () => discardNativeStage())],
           };
           renderStatus();
           return;
@@ -1581,18 +1584,13 @@ export function openProviderDialog({
     renderStatus();
   }
 
-  async function readLatestSnapshot({ capabilitiesOnly = false } = {}) {
+  async function readLatestSnapshot() {
     const attempt = ++snapshotReadAttempt;
     try {
-      const result = await managementApi.fetchProviderManagement();
+      const result = await fetchSnapshot();
       if (disposed || attempt !== snapshotReadAttempt) return null;
       if (result?.ok && typeof result.revision === 'string' && result.revision) {
-        // An automatic capability refresh cannot acknowledge configuration
-        // changes on behalf of an existing draft. Its CAS base only advances
-        // through the explicit conflict/reload paths below.
-        snapshotState = capabilitiesOnly && draft && snapshotState
-          ? { ...snapshotState, capabilities: result.capabilities }
-          : result;
+        snapshotState = applyDesktopCapabilities(result);
         lastSnapshotRead += 1;
         return result;
       }
@@ -1794,7 +1792,7 @@ export function openProviderDialog({
       h('div', { class: 'pm-spinner', 'aria-hidden': 'true' }),
       h('div', { text: '正在读取供应商配置…' }),
     ));
-    managementApi.fetchProviderManagement().then(result => {
+    fetchSnapshot().then(result => {
       if (disposed) return;
       if (!result?.ok) {
         bodyHost.innerHTML = '';
@@ -1806,11 +1804,27 @@ export function openProviderDialog({
         }));
         return;
       }
-      snapshotState = result;
+      snapshotState = applyDesktopCapabilities(result);
       if (view === 'loading') start();
     }).catch(() => {
       if (!disposed) loadSnapshotFailure();
     });
+  }
+
+  function fetchSnapshot() {
+    if (!snapshotFetch) snapshotFetch = Promise.resolve().then(() => managementApi.fetchProviderManagement())
+      .finally(() => { snapshotFetch = null; });
+    return snapshotFetch;
+  }
+
+  function applyDesktopCapabilities(value) {
+    if (!desktopCapabilitiesReady || !value) return value;
+    const status = credentials.getState();
+    return { ...value, capabilities: { ...value.capabilities,
+      privateDesktopBridge: status.available === true,
+      keyStaging: status.keyStaging === true,
+      nativeCredentialPersistence: status.nativePersistence === true,
+    } };
   }
 
   function loadSnapshotFailure() {
@@ -1823,19 +1837,10 @@ export function openProviderDialog({
     }));
   }
 
-  /* 桌面私有桥只有在 main ↔ backend 完成 capability 握手后才会报告能力。
-   * 页面拿到的快照可能早于握手；打开弹窗时先探测一次，再重读快照，
-   * 让发现模式与凭据资格显示真实值。网页版没有桥，保持同步启动。 */
+  /* 已有配置立即呈现；桌面能力只在后台更新凭据区域，不重读整份配置。 */
   function primeDesktopCapabilities() {
-    if (legacy || !credentials || credentials.getState().bridge !== true) {
-      if (snapshotState) start(); else loadSnapshot();
-      return;
-    }
-    void refreshDesktopCapabilities();
-  }
-
-  function onDesktopFocus() {
-    if (!disposed && !credentialBusy && !storageRepairBusy && !saving && ['setup', 'advanced'].includes(view)) void refreshDesktopCapabilities();
+    if (snapshotState) start(); else loadSnapshot();
+    if (!legacy && credentials?.getState().bridge) void refreshDesktopCapabilities();
   }
 
   function refreshDesktopCapabilities() {
@@ -1845,15 +1850,11 @@ export function openProviderDialog({
       const evidence = () => JSON.stringify([snapshotState?.capabilities, credentials.getState().available,
         credentials.getState().nativePersistence, credentials.getState().reason, credentials.getState().storageRepairAvailable]);
       const before = evidence();
-      // status requalifies the private handshake first; the ordinary snapshot
-      // must then reflect its current SDK/storage evidence, including recovery.
       await credentials.probe();
       if (disposed) return;
-      const latest = await readLatestSnapshot({ capabilitiesOnly: true });
-      if (disposed) return;
-      if (!latest && !snapshotState) { loadSnapshotFailure(); return; }
-      if (view === 'loading') start();
-      else if (view === 'setup' && before !== evidence()) {
+      desktopCapabilitiesReady = true;
+      snapshotState = applyDesktopCapabilities(snapshotState);
+      if (view === 'setup' && before !== evidence()) {
         rebuildConnection({ credentialsOnly: true });
         configureDiscovery(discovery);
       }
@@ -1934,7 +1935,6 @@ export function openProviderDialog({
     bodyHost = h('div', { class: 'pm-dialog-body' });
     alertHost = h('div', { class: 'pm-alert-host' });
     statusHost = alertHost;
-    if (credentials?.getState().bridge) window.addEventListener('focus', onDesktopFocus);
     card.append(h('div', { class: 'pm-dialog' }, header, alertHost, bodyHost));
     primeDesktopCapabilities();
   }, () => {

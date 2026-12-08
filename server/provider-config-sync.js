@@ -44,9 +44,9 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
   const evidence = () => store.readSyncEvidence?.();
   const status = (state, reason = null) => ({ state, reason });
 
-  function capture(binding) {
+  async function capture(binding) {
     try {
-      const source = evidence();
+      const source = await evidence();
       return source && !source.unconfirmed && binding?.identity && READONLY_RUNTIME_VERSIONS.has(binding.version) && binding.agent
         ? { binding, native: source.native } : null;
     } catch { return null; }
@@ -66,9 +66,9 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
     });
   }
 
-  function snapshot(metadata, revision) {
+  async function snapshot(metadata, revision) {
     try {
-      const source = evidence();
+      const source = await evidence();
       if (source) {
         if (revision !== undefined && source.revision !== revision) return status('pending', 'runtime_sync_pending');
         if (source.unconfirmed) return authMutationActive() ? status('pending', 'runtime_sync_pending') : status('error', 'credential_unconfirmed');
@@ -80,7 +80,7 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
           : runtimes.every(item => item.state === 'applied') ? status('applied') : status('pending', 'runtime_sync_pending');
         return { ...state, runtimes };
       }
-      const intent = store.readAuthSyncIntent();
+      const intent = await store.readAuthSyncIntent();
       if (intent.unconfirmed) return authMutationActive() ? { state: 'pending', reason: 'runtime_sync_pending' }
         : { state: 'error', reason: 'credential_unconfirmed' };
       if (!intent.generation && (metadata ?? store.read().metadata).syncRequired !== true) return { state: 'idle', reason: null };
@@ -122,7 +122,7 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
             (after.model != null && (!modelKey(after.model) || !models.some(model => modelKey(model) === modelKey(after.model)))) ||
             (after.thinkingLevel != null && !levels.includes(after.thinkingLevel) &&
               !(after.model == null && after.thinkingLevel === 'off' && levels.length === 0))) throw Error('runtime_readback_failed');
-        const live = evidence();
+        const live = await evidence();
         if (!live || live.unconfirmed || live.native !== source.native || !current()) return;
         const indexed = new Map(models.map(model => [modelKey(model), model]));
         if (live.removed?.some(([provider, id]) => indexed.has(modelKey({ provider, id }))) || !live.expected.every(item => {
@@ -143,7 +143,7 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
 
   async function retry({ retryErrors = true, revision } = {}) {
     try {
-      const source = evidence();
+      const source = await evidence();
       if (source?.required && !source.unconfirmed && (revision === undefined || revision === source.revision))
         await Promise.all(targets().map(target => readback(target, source, retryErrors)));
     } catch { /* Snapshot projects unavailable evidence. */ }
@@ -156,8 +156,8 @@ export function createProviderConfigSync({ store, hasLiveRuntime = () => false, 
     setImmediate(() => { queued = false; void retry({ retryErrors: false }); });
   }
 
-  return { capture, retry, observe, snapshot, oauthSnapshot() {
-    const result = snapshot();
+  return { capture, retry, observe, snapshot, async oauthSnapshot() {
+    const result = await snapshot();
     return { state: result.state === 'applied' ? 'synced' : result.state, reason: oauthReasons[result.reason] ?? null };
   } };
 }

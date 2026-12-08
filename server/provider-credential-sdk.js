@@ -38,7 +38,7 @@ function normalizeBinding(binding) {
 export function createProviderCredentialSdk({ resolvePackageDir, identityKey, authPath, env = process.env, enabled = providerKeyInputEnabled,
   authorizeStorage = () => false, ttlMs = 15 * 60_000, timeoutMs = 15000, workerFactory = (entry, options) => new Worker(entry, options) } = {}) {
   const location = path.resolve(authPath);
-  let worker, workerIdentity, workerEpoch, sequence = 0;
+  let worker, workerIdentity, workerEpoch, qualification, sequence = 0;
   const pending = new Map();
   let draining = null;
   function dispose() {
@@ -46,6 +46,7 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     worker = null;
     workerIdentity = null;
     workerEpoch = null;
+    qualification = null;
     if (draining) clearTimeout(draining.timer);
     draining = null;
     const discoveries = [];
@@ -185,18 +186,28 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     return call(action, { binding, ...(action === 'stage' ? { input } : {}), expectedCredentialRevision: options.expectedCredentialRevision,
       confirmOAuthReplacement: options.confirmOAuthReplacement === true, retain: isOpaqueId(options.retain) ? options.retain : undefined });
   }
-  async function canPersist(binding, kind) {
+  async function canPersist(binding, kind, prepare = false) {
     if (!enabled || !binding || !['set', 'clear'].includes(kind)) return false;
-    try { return await authorizeStorage({ binding, authPath: location, action: kind === 'set' ? 'persist' : 'clear' }) === true; }
+    try { return await authorizeStorage({ binding, authPath: location, action: kind === 'set' ? 'persist' : 'clear', prepare }) === true; }
     catch { return false; }
   }
   async function persist(action, inputBinding, stagedRevision, { signal, onQuiesced } = {}) {
     if (!enabled) return fail('unsupported');
     const binding = normalizeBinding(inputBinding);
     if (!binding || (stagedRevision !== undefined && !isOpaqueId(stagedRevision))) return fail('invalid_request');
-    if (!await canPersist(binding, action === 'persist' ? 'set' : 'clear')) {
+    // The durable commit may time out while storage preparation is pending.
+    // No native mutation has been sent yet; once that preparation settles, the
+    // existing readback/recovery path can confirm this operation has stopped.
+    const stoppedBeforeDispatch = code => {
+      void Promise.resolve().then(() => onQuiesced?.()).catch(() => {});
+      return fail(code);
+    };
+    if (signal?.aborted) return stoppedBeforeDispatch('cancelled');
+    const qualified = await canPersist(binding, action === 'persist' ? 'set' : 'clear', true);
+    if (signal?.aborted) return stoppedBeforeDispatch('cancelled');
+    if (!qualified) {
       await call('dispose-draft', { draftId: binding.draftId });
-      return fail('storage_unqualified');
+      return stoppedBeforeDispatch(signal?.aborted ? 'cancelled' : 'storage_unqualified');
     }
     return call(action, { binding, stagedRevision }, true, signal, onQuiesced);
   }
@@ -219,10 +230,14 @@ export function createProviderCredentialSdk({ resolvePackageDir, identityKey, au
     /* Private capability probe for the explicitly reviewed SDK versions.
      * The worker proves the offline memory-runtime and list shapes; it never
      * resolves credentials or writes disk. Storage authorization stays separate. */
-    qualified: async () => {
-      if (!ensure()) return false;
-      const result = await call('probe', {});
-      return result?.sdk === true;
+    qualified: () => {
+      if (!ensure()) return Promise.resolve(false);
+      if (qualification) return qualification;
+      const current = worker;
+      const probe = call('probe', {}).then(result => worker === current && result?.sdk === true);
+      qualification = probe;
+      void probe.then(ok => { if (!ok && qualification === probe) qualification = null; });
+      return probe;
     },
     dispose,
   };

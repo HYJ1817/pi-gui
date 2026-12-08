@@ -89,7 +89,7 @@ export function providerManagementCapabilities({ oauthLogin = null, modelOverrid
     ? {
       rawKeyInput: desktop.rawKeyInput === true,
       keyStaging: desktop.keyStaging === true,
-      nativeCredentialPersistence: desktop.nativeCredentialPersistence === true,
+      nativeCredentialPersistence: desktop.nativeCredentialPersistence === null ? null : desktop.nativeCredentialPersistence === true,
       privateDesktopBridge: desktop.privateDesktopBridge === true,
     }
     : { rawKeyInput: false, keyStaging: false, nativeCredentialPersistence: false, privateDesktopBridge: false };
@@ -265,20 +265,13 @@ export function validateProviderRequest(kind, value) {
 
 const keyBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).length : 0;
 export const isLiteralKeyInput = value => typeof value === 'string' && keyBytes(value) >= 1 && keyBytes(value) <= 8192 && !/[\u0000\r\n]/u.test(value);
-const flowFields = ['flowId','promptId','nonce'];
 const frames = Object.freeze({
-  capability: [], prepare: ['draftId','draftRevision','purpose'], stage: [...flowFields,'input','allowDiscovery','rememberTarget'],
-  'clear-stage': [...flowFields,'confirmed'], 'authorize-target': [...flowFields,'confirmed','rememberTarget'],
-  status: ['flowId'], cancel: ['flowId'], 'close-draft': ['draftId'],
+  capability: [], 'close-draft': ['draftId'],
   'plan-storage-repair': [], 'repair-storage': ['planId'],
 });
 export function validateCredentialFrame(value) {
   need(isRecord(value) && value.type === 'provider-credential' && Object.hasOwn(frames, value.action), 'frame');
-  fields(value, ['type','action','requestId','backendEpoch', ...frames[value.action]], value.action === 'prepare' ? ['flowId'] : [], 'frame');
-  for (const key of ['requestId','backendEpoch','draftId','planId', ...flowFields]) if (has(value,key)) need(isOpaqueId(value[key]), 'frame');
-  if (value.action === 'prepare') need(positive(value.draftRevision) && ['set','replace','clear','authorize-target'].includes(value.purpose), 'frame');
-  if (value.action === 'stage') need(isLiteralKeyInput(value.input) && bool(value.allowDiscovery), 'frame');
-  if (has(value,'confirmed')) need(value.confirmed === true, 'frame');
-  if (has(value,'rememberTarget')) need(bool(value.rememberTarget), 'frame');
+  fields(value, ['type','action','requestId','backendEpoch', ...frames[value.action]], [], 'frame');
+  for (const key of ['requestId','backendEpoch','draftId','planId']) if (has(value,key)) need(isOpaqueId(value[key]), 'frame');
   return value;
 }

@@ -23,9 +23,10 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
   let generation = 0, active = null, current = null, revision = 0, readSequence = 0, disposed = false;
   let data = { capability: { sdkAvailable: false, reason: '正在读取 Pi 认证能力', piVersion: null }, providers: [] };
   let synchronization = { state: 'idle', reason: null }; let needsSync = false, syncPromise = null;
+  let runtimeSynchronization = { state: 'pending', reason: null };
   let readQueue = Promise.resolve(), dataIdentity = null, readbackFresh = false;
   const snapshot = () => structuredClone({ ok: true, ...data, readbackFresh: readbackFresh && dataIdentity === identity(), flow: current,
-    sync: !active && synchronization.state !== 'error' && runtimeSync ? runtimeSync() : synchronization });
+    sync: !active && synchronization.state !== 'error' && runtimeSync ? runtimeSynchronization : synchronization });
   const fail = code => ({ ok: false, code, error: ERRORS[code] || ERRORS['native-auth-failed'] });
   function update(flow, patch) {
     if (current !== flow || disposed) return;
@@ -48,6 +49,11 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
     try { result = await adapter.list(); } catch { result = { capability: { sdkAvailable: false, reason: '无法读取 Pi 认证状态（未知）', piVersion: null }, providers: [] }; }
     let models = null;
     try { models = await readModels(); } catch { /* model availability remains unknown */ }
+    let runtimeState;
+    if (runtimeSync) {
+      try { runtimeState = await runtimeSync(); }
+      catch { runtimeState = { state: 'error', reason: '暂时无法读取模型同步状态，请稍后重试' }; }
+    }
     if (disposed || seq !== readSequence || gen !== generation) return snapshot();
     if (sourceIdentity !== identity()) {
       dataIdentity = null;
@@ -82,6 +88,7 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
       p.modelAvailable = Array.isArray(models) ? p.models.length > 0 : null;
     }
     dataIdentity = sourceIdentity;
+    if (runtimeState) runtimeSynchronization = runtimeState;
     readbackFresh = result.capability?.sdkAvailable === true && (current
       ? typeof providers.get(current.providerId)?.credentialStored === 'boolean'
       : [...providers.values()].every(provider => typeof provider.credentialStored === 'boolean'));
@@ -141,8 +148,10 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
       const provider = data.providers.find(p => p.providerId === flow.providerId);
       if (!data.capability.sdkAvailable || !provider || (flow.operation === 'login' ? !provider.canLogin : !provider.canLogout)) { errorCode = 'unsupported'; return; }
       if (startBlocked()) { errorCode = 'busy'; return; }
-      try { release = acquireMutation(flow.providerId); }
+      try { release = await acquireMutation(flow.providerId); }
       catch { errorCode = 'busy'; return; }
+      if (!owns(flow)) return;
+      if (startBlocked()) { errorCode = 'busy'; return; }
       attempted = true;
       if (flow.operation === 'login') await adapter.login(flow.providerId, 'oauth', { signal: controller.signal, notify: e => notify(flow, e), prompt: p => prompt(flow, p), abortPrompt: id => abortPrompt(flow, id) });
       else await adapter.logout(flow.providerId, { signal: controller.signal });
@@ -150,7 +159,7 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
       stopped = error?.nativeUnconfirmed !== true;
       errorCode = !stopped ? 'unconfirmed' : Object.hasOwn(ERRORS, error?.code) ? error.code : 'native-auth-failed';
     } finally {
-      try { release?.(stopped, attempted); } catch { stopped = false; errorCode = 'unconfirmed'; }
+      try { await release?.(stopped, attempted); } catch { stopped = false; errorCode = 'unconfirmed'; }
       clearTimeout(op.timer);
       if (op.answer) { op.answer.reject(new Error('auth ended')); op.answer = null; }
       if (active === op && !disposed) {
@@ -194,7 +203,7 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
   function cancel(flowId) { if (!current || current.id !== flowId) return fail('stale'); return terminate(current, 'cancelled'); }
   async function sync() {
     if (disposed || active) return snapshot();
-    if (runtimeSync) { await retryRuntimeSync?.(); return snapshot(); }
+    if (runtimeSync) { await retryRuntimeSync?.(); await refresh(); return snapshot(); }
     if (!needsSync) return snapshot();
     if (syncPromise) { await syncPromise; return snapshot(); }
     if (busyReason()) { synchronization = { state: 'pending', reason: '当前 Pi 正在运行任务，空闲后同步认证和模型' }; return snapshot(); }

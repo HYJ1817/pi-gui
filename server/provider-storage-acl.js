@@ -1,6 +1,17 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { spawnSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
+
+export function runWindowsStorageScript(script, input, { timeoutMs = 20_000, maxBuffer = 1024 * 1024 } = {}) {
+  const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  return new Promise(resolve => {
+    const child = execFile(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+      encoding: 'utf8', windowsHide: true, timeout: timeoutMs, maxBuffer,
+    }, (error, stdout, stderr) => resolve({ ok: !error, stdout, stderr }));
+    child.stdin.on('error', () => {});
+    child.stdin.end(JSON.stringify(input));
+  });
+}
 
 // Both the ordinary qualifier and the confirmed repair use this conservative
 // policy. It deliberately does not attempt to emulate arbitrary AccessCheck:
@@ -141,22 +152,19 @@ const rights = [['DeleteSubdirectoriesAndFiles', 64], ['Delete', 65536], ['Chang
 
 export function createWindowsStorageAcl({ now = Date.now, ttlMs = 180_000 } = {}) {
   const plans = new Map();
-  function run(mode, targets, token) {
+  async function run(mode, targets, token) {
     if (process.platform !== 'win32') return { ok: false, code: 'storage_repair_unsupported' };
-    const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-    const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', NATIVE_REPAIR], {
-      input: JSON.stringify({ mode, targets, token }), encoding: 'utf8', windowsHide: true, timeout: 20_000, maxBuffer: 1024 * 1024,
-    });
-    try { return result.status === 0 ? JSON.parse(result.stdout) : { ok: false, code: 'storage_repair_unsupported' }; }
+    const result = await runWindowsStorageScript(NATIVE_REPAIR, { mode, targets, token });
+    try { return result.ok ? JSON.parse(result.stdout) : { ok: false, code: 'storage_repair_unsupported' }; }
     catch { return { ok: false, code: 'storage_repair_unsupported' }; }
   }
   return {
-    verify: targets => run('verify', targets).ok === true,
-    plan(targets, authority) {
+    verify: async targets => (await run('verify', targets)).ok === true,
+    async plan(targets, authority) {
       for (const [id, plan] of plans) if (plan.expiresAt <= now()) plans.delete(id);
       if (plans.size >= 4) plans.delete(plans.keys().next().value);
       const safeTargets = targets.map(target => ({ ...target, path: path.resolve(target.path) })).sort((a, b) => a.path.length - b.path.length);
-      const result = run('plan', safeTargets);
+      const result = await run('plan', safeTargets);
       if (!result.ok || !Array.isArray(result.nodes)) return { ok: false, code: 'storage_repair_unsupported' };
       const affected = result.nodes.filter(node => node.hazards.length);
       if (!affected.length) return { ok: false, code: 'storage_repair_not_needed' };
@@ -166,7 +174,7 @@ export function createWindowsStorageAcl({ now = Date.now, ttlMs = 180_000 } = {}
         rights: rights.filter(([, mask]) => node.hazards.some(hazard => hazard.mask & mask)).map(([name]) => name),
         principals: node.hazards.map(hazard => hazard.sid) })) };
     },
-    repair(planId, authority) {
+    async repair(planId, authority) {
       const plan = plans.get(planId);
       plans.delete(planId);
       if (!plan || plan.authority !== authority || plan.expiresAt <= now()) return { ok: false, code: 'storage_repair_stale' };

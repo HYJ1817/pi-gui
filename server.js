@@ -848,31 +848,29 @@ const providerManagementEnabled = enabledByDefault(process.env.PI_GUI_PROVIDER_M
 // 管理关闭时也不保留秘密输入面：没有管理草稿，密钥输入本身不可用，桥不必可达。
 const providerNativeCredentialEnabled = Boolean(process.send && process.connected && providerKeyInputEnabled && providerManagementEnabled);
 const providerAuthPath = path.join(path.dirname(MODELS_JSON), 'auth.json');
-/* 存储资格检查要起 PowerShell 做 ACL 见证。这里不做正向缓存：能力快照、
- * 开窗和暂存都必须基于**当前**文件/父目录见证；否则存储在这几秒内变成
- * 不合格（DACL 被改、文件被替换）时，仍可能把密钥送进受限窗和暂存区。
- * 真正写入路径（authorizeStorage）也会再次 fresh 复核。首次使用时由
- * prepareCredentialStorage 创建/加固 auth.json 的 protected 单用户 DACL。 */
-const providerStorageQualified = () => {
+/* Read-only qualification is cached and asynchronous. Input uses memory only;
+ * every native write prepares and qualifies storage afresh. */
+const providerStorageQualified = async () => {
   if (!(process.send && process.connected) || !providerKeyInputEnabled || !providerManagementEnabled) return false;
-  try { return providers.store.prepareCredentialStorage({ authPath: providerAuthPath }) === true; }
+  try { return await providers.store.qualifyCredentialStorage({ authPath: providerAuthPath }) === true; }
   catch { return false; }
 };
 const providerCredentials = createProviderCredentialSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey,
   authPath: providerAuthPath, enabled: providerKeyInputEnabled,
   // 实际写入/清除前必须重新见证，并把准备阶段创建的私有 auth.json 复核一遍。
-  authorizeStorage: () => providerStorageQualified({ fresh: true }) });
+  authorizeStorage: ({ prepare }) => prepare ? providers.store.prepareCredentialStorage({ authPath: providerAuthPath }) :
+    providers.store.authorizeCredentialStorage({ authPath: providerAuthPath }) });
 const providerMutationBlocked = () => providerAuthRef?.inFlight() || updateMaintenance.locked() ||
   piUpdate.isRunning() || capabilityInstall.isRunning() || cliInFlight > 0;
 const providers = createProviders({ modelsJson: MODELS_JSON, metadataPath: path.join(DATA_DIR, 'provider-management.json'),
   inspectCredential: providerCredentials.inspect, mutationBlocked: providerMutationBlocked, onChanged: () => providerConfigSync.observe() });
-try { providers.store.recoverPending(); } catch { /* Configuration endpoints surface the fixed recovery error. */ }
+void providers.store.recoverPending().catch(() => { /* Endpoints surface the fixed recovery error. */ });
 const providerConfigSync = createProviderConfigSync({ store: providers.store,
   targets: () => [...classicProviderTargets(), ...(runtimeRegistryRef?.providerSyncTargets() ?? [])],
   authMutationActive: () => providerAuthRef?.inFlight() === true,
   blocked: () => Boolean(runtime.isShuttingDown() || providerMutationBlocked() || rpc.maintenanceState() || plannerRef?.projectSwitchBlockReason()),
 });
-function captureProviderLaunch({ cwd, agentDir, args }, launch, entry) {
+async function captureProviderLaunch({ cwd, agentDir, args }, launch, entry) {
   if (!entry?.ok || args.some(arg => arg === '--agent-dir' || arg.startsWith('--agent-dir='))) return null;
   const agent = agentDir ? path.resolve(cwd, agentDir.replace(/^~(?=[\\/]|$)/, os.homedir())) : path.join(os.homedir(), '.pi', 'agent');
   if (path.relative(path.dirname(MODELS_JSON), agent)) return null;

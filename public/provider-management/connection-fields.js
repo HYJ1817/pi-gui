@@ -22,7 +22,7 @@ export const API_OPTIONS = Object.freeze([
   { value: 'google-generative-ai', label: 'Google Gemini' },
 ]);
 
-/* 输入只有在 Electron 握手、Pi SDK 与原生存储资格都成立时开放。 */
+/* 暂存只依赖桌面桥与 Pi SDK；写入本机凭据另由保存时的存储检查保护。 */
 function credentialCapability(snapshot, { legacy = false, credentialStatus = null } = {}) {
   if (legacy) {
     return { available: false, reason: '兼容模式不支持 API Key 输入；可在高级设置配置环境变量。' };
@@ -32,16 +32,17 @@ function credentialCapability(snapshot, { legacy = false, credentialStatus = nul
   if (!bridge || typeof bridge.status !== 'function') {
     return { available: false, reason: CREDENTIAL_REASON.web };
   }
-  if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
-      capabilities.nativeCredentialPersistence !== true || (credentialStatus &&
-        (credentialStatus.available !== true || credentialStatus.nativePersistence !== true))) {
+  if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true || (credentialStatus &&
+        (credentialStatus.available !== true || credentialStatus.keyStaging !== true))) {
     return {
       available: false,
       nativePersistence: false,
       reason: credentialStatus?.reason || '暂时无法输入 API Key。请检查桌面连接及凭据存储权限后重试。',
     };
   }
-  return { available: true, nativePersistence: true, storageReason: '' };
+  return { available: true,
+    nativePersistence: capabilities.nativeCredentialPersistence === true && credentialStatus?.nativePersistence === true,
+    storageReason: credentialStatus?.reason || '' };
 }
 
 function cloneCredentialRow() {
@@ -64,11 +65,10 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
   const source = draft.credentialState?.source || 'none';
   const configOwned = ['env', 'literal', 'command'].includes(source);
   const unknownSource = !configOwned && source !== 'pi-credential' && source !== 'none';
-  // 本机凭据的清除同样要经过私有桥与存储安全资格；资格不足时不能假装已清除。
+  // 清除按钮只暂存用户意图；实际保存仍复核私有存储，不能提前显示已清除。
   const persistenceReady = capability.available && capability.nativePersistence === true;
   const clear = credentialClearSupport(draft, {
-    native: persistenceReady && source === 'pi-credential',
-    // 桌面端存储资格不足时，不能把原因说成“网页版或私有桥不可用”。
+    native: capability.available && source === 'pi-credential',
     unavailableReason: source === 'pi-credential' && !capability.available ? capability.reason : '',
   });
   const hasCredential = draft.credentialState
@@ -96,7 +96,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
     : configOwned ? '请先清除现有配置凭据并保存；环境变量引用可在高级设置修改。'
     : unknownSource ? '凭据来源未知，无法安全替换；请先检查 Pi 中的认证来源。' : '';
   const inputDisabled = Boolean(inputBlockedReason) || draft.readOnly === true || keyInputState?.busy === true;
-  const repairAvailable = !legacy && !capability.available && credentialStatus?.storageRepairAvailable === true;
+  const repairAvailable = !legacy && !persistenceReady && credentialStatus?.storageRepairAvailable === true;
   const problemText = credentialStatus?.storageRepairError || (credentialStatus?.reasonCode === 'storage_unqualified'
     ? '凭据存储权限需要修复' : 'API Key 输入暂不可用');
   const key = keyInputState || { value: '', revealed: false };
@@ -174,7 +174,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyI
         h('span', { text: clearReason })),
       )
       : null,
-    capability.available
+    capability.available && !repairAvailable
       ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '本地无密钥服务可留空。' })
       : [h('div', { class: 'pm-credential-recovery' },
         h('span', { class: 'pm-credential-problem', role: 'status', text: problemText }),

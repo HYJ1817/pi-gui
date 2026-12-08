@@ -92,9 +92,8 @@ const { installEnvironmentSetup } = require('./environment-setup.cjs');
 const { installExternalFiles } = require('./external-files.cjs');
 const { installEditorSettings } = require('./editor-settings.cjs');
 const { installAppUpdate } = require('./app-update-desktop.cjs');
-/* P2：供应商凭据受限输入窗（CredentialSheet）。协议必须在 app ready 前注册。 */
-const { createProviderCredentialDesktop, registerCredentialScheme, PARTITION: CREDENTIAL_SHEET_PARTITION } = require('./provider-credentials.cjs');
-const { credentialSheetPage } = require('./provider-credential-page.cjs');
+/* Inline credential desktop qualification, draft cleanup and native storage repair. */
+const { createProviderCredentialDesktop } = require('./provider-credentials.cjs');
 const { desktopQualification } = require('./desktop-qualification.cjs');
 /* MCP 市场的系统代理桥。市场请求由后端 Node 进程发起，但系统代理 / PAC /
  * SOCKS5 / TUN 只有 Chromium 网络栈知道怎么判定与连接，所以后端经私有 IPC
@@ -103,7 +102,6 @@ const { createMarketNetworkBridge } = require('./market-network.cjs');
 const { createHtmlArtifactSecurity } = require('./html-artifact-security.cjs');
 const { createHtmlPreviewService } = require('./html-preview-service.cjs');
 
-registerCredentialScheme(protocol);
 
 const PORT = Number(process.env.PORT || 7788);
 const ORIGIN = `http://127.0.0.1:${PORT}`;
@@ -773,20 +771,6 @@ function hardenWebContents(wc) {
   // Preview windows install their own navigation policy and never open shell links.
   if (htmlPreviewService.ownsWebContents(wc)) return;
 
-  /* 凭据受限输入窗使用独立 session：它永远不参与「站外链接交给系统浏览器」
-   * 这一层（FIX-04）。导航与弹窗一律拒绝，且不会调用 shell.openExternal。
-   * Electron 的 Session 没有 getPartition 实例方法，只能按 Session 实例比较
-   * （与 browser-view.cjs 同一写法）；写成 getPartition 会让这个分支永不命中。 */
-  let credentialSheet = false;
-  try { credentialSheet = wc.session === session.fromPartition(CREDENTIAL_SHEET_PARTITION); } catch { credentialSheet = false; }
-  if (credentialSheet) {
-    wc.setWindowOpenHandler(() => ({ action: 'deny' }));
-    const deny = event => event.preventDefault();
-    wc.on('will-navigate', deny);
-    wc.on('will-redirect', deny);
-    return;
-  }
-
   // HandlerDetails does not identify the initiating frame. Never turn an
   // iframe's window.open into an out-of-sandbox shell.openExternal operation.
   // Host UI external links retain their exact-main-frame IPC entry points.
@@ -1318,7 +1302,7 @@ if (!app.requestSingleInstanceLock()) {
      * 显式关闭沙箱的异常环境（Web、reused backend 在这里自然不满足）。 */
     try {
       credentialDesktop = createProviderCredentialDesktop({
-        app, BrowserWindow, ipcMain, protocol, session, nativeTheme, dialog,
+        ipcMain, dialog,
         getMainWindow: () => win,
         getBackend: () => server,
         /* FIX-04：保守资格判定（含 remote-debugging-pipe / inspect / 单进程 /
@@ -1333,8 +1317,6 @@ if (!app.requestSingleInstanceLock()) {
           });
           return verdict.ok === true ? true : verdict.reason;
         },
-        page: credentialSheetPage,
-        preloadPath: path.join(__dirname, 'provider-credential-preload.cjs'),
         logEvent: (event, details) => mlog('electron', event, details),
       });
     } catch {

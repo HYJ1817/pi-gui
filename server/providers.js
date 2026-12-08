@@ -164,7 +164,7 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
         const before = store.read();
         if (!Object.hasOwn(before.config.providers, name)) providerFailure('not_found');
         const credential = await inspectCredential(name);
-        const result = store.transact({ expectedRevision: before.revision, apply(current) {
+        const result = await store.transact({ expectedRevision: before.revision, apply(current) {
           if (mutationBlocked()) providerFailure('config_busy');
           removeProviderRecord(current, name, { credential });
           return { ok: true, path: modelsJson, removed: name };
@@ -187,7 +187,7 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
       const before = store.read();
       const previous = own(before.config.providers, name);
       const credential = !previous || targetChanged(previous, connection) ? await inspectCredential(name) : null;
-      const result = store.transact({ expectedRevision: before.revision, apply(current) {
+      const result = await store.transact({ expectedRevision: before.revision, apply(current) {
         if (mutationBlocked()) providerFailure('config_busy');
         const saved = applyLegacyProvider(current, name, next, credential);
         const key = apiKeyState(saved.apiKey);
