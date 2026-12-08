@@ -2,7 +2,7 @@
 
 ## Windows 凭据权限的确认修复
 
-`storage_unqualified` 继续阻止完整 Key 输入与持久化；不以环境变量、关闭沙箱或另一密钥库存储规避。对于可证明安全修复的本地目录，Electron 主进程从直属后端取得固定路径计划，在原生确认中展示各节点、主体、危险权限及凭据文件加固影响。普通 renderer 只能无参数请求操作并接收固定结果，不能提供路径、SID、权限掩码或确认标记。没有用户确认不修改现有目录权限。
+`storage_unqualified` 阻止原生凭据持久化，不阻止已合格桌面的内联输入和私有 worker 内存暂存；暂存不写入 Pi 凭据文件，不授予保存资格，也不触发 ACL 修复。不得以关闭沙箱或另一密钥库存储规避持久化门控。对于可证明安全修复的本地目录，Electron 主进程从直属后端取得固定路径计划，在原生确认中展示各节点、主体、危险权限及凭据文件加固影响。普通 renderer 只能无参数请求操作并接收固定结果，不能提供路径、SID、权限掩码或确认标记。没有用户确认不修改现有目录权限，包括默认用户目录。
 
 后端计划一次性使用、有限期限，绑定真实目录身份、DACL 与当前 token。修复用不共享删除的原生句柄固定路径，拒绝 reparse/非固定磁盘/不支持的 ACL，同句柄写入本节点的精确 DENY，不递归、不传播、不删除原 Allow。当前用户及其 token 组、OWNER RIGHTS 等特殊身份不允许自动加 DENY。资格检测仅在 canonical DACL 中抵扣适用于本节点的显式同 SID DENY；继承危险 Allow、InheritOnly 与未知状态不能被当作安全。
 
@@ -56,29 +56,36 @@ flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时�
 解析/转发内存和原有私有 worker；草稿 DTO、配置、快照、SSE、日志、持久收据与 journal
 不含新 Key。旧 `auth.json` 无原值读回接口；旧 Key 与 OAuth token 不回填页面。
 该变更明确扩大了普通 renderer 的 XSS 信任风险，不能把密码遮罩、contextIsolation、
-Electron sandbox 或仍然存在的 CredentialSheet 文件当作同页脚本读不到新 Key 的证明。
+Electron sandbox 当作同页脚本读不到新 Key 的证明。独立 CredentialSheet、其页面/preload
+及凭据 `open/cancel`、flow/nonce 协议已移除；原隔离窗口的保证不再适用于当前收集面。
 
 自 P6 起 `providerKeyInputEnabled` 默认开启，管理员可显式设
 `PI_GUI_PROVIDER_KEY_INPUT=0` 关闭。内联入口仍需当前 Electron 主窗的桌面 status、
-直属后端私有 IPC handshake、正常沙箱/无调试资格、SDK 固定版本资格与原生存储 ACL
-见证。Web、远程/复用后端、无私有桥、调试/无沙箱环境不开放输入；后端无直属 IPC 或
-无成功握手时拒绝 staging。存储不合格时快照、前端输入及后端 `stageInline` 均拒绝，
-保存时仍 fresh 复检；资格失败不应被描述为“先收下再拒绝保存”。用户目录 ACL 修复继续
+直属后端私有 IPC handshake、正常沙箱/无调试资格与 SDK 固定版本资格。Web、远程/复用
+后端、无私有桥、调试/无沙箱环境不开放输入；后端无直属 IPC 或无成功握手时拒绝 staging。
+`keyStaging` 与 `nativeCredentialPersistence` 分开：存储不合格时前者仍可为 true，输入、
+暂存及被授权的网络测试可继续，后者为 false。保存前必须 fresh prepare 并复检原生存储，
+资格不足不能写入凭据。用户目录 ACL 修复继续
 由独立原生对话框展示实际 scope 后明确确认，不由 HTTP `confirmOAuth` 或内联输入授权。
 SDK 受信任存储使用 Pi 自己的
 本机明文凭据文件，因此仍受该文件权限和同一系统用户的信任边界约束；Windows 需验证文件所有者、
-受保护的单用户 DACL 与可信祖先。资格不合格时拒绝输入和保存，不能通过放宽用户真实目录 ACL、
+受保护的单用户 DACL 与可信祖先。存储资格不合格时拒绝原生写入，不能通过放宽用户真实目录 ACL、
 继承宽权限或只检查 mode 位来获得资格。凭据适配器明确允许的 SDK 版本为 1.5.0、1.6.0、1.8.0；
-版本/方法探针不等于存储资格。桌面端只复用完整正握手，负资格会在下次操作重新探测。
+版本/方法探针不等于存储资格。桌面 status 按当前直属后端身份短时复用并合并并发探测；
+存储仓储的异步只读检查仅缓存见证一致的正向结果，最长 5 秒，同一见证复用在飞检查。
+失败不成为成功缓存，身份/stamp 变化及写事务、修复、保存准备使旧资格失效；保存不消费
+只读缓存，而是 fresh prepare 后才把原生操作交给私有 worker/Pi。若此异步准备期间提交已
+超时，准备结束后的 abort 检查阻止迟到写入；既有停止通知、fresh 回读和资格核对可解除
+写入隔离，但不把旧 `credential-unconfirmed` 回执改成成功，证明不足时继续阻止后续写入。
 [当前供应商管理设计](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)
 
 应用 token 仍由 Electron 主进程注入，管理接口仍受回环监听、Host/Origin 和应用认证
 约束；这防止未授权来源直接调用接口，不隔离已取得同源脚本执行权的 XSS。
-HTTP staging 检查的是后端实例已有的握手与存储见证，不携 Electron `senderFrame` 证明；
-不能据此声称每个 HTTP 调用者都经过一次独立桌面窗口身份验证。当前源码中
-CredentialSheet 的 nonce CSP 与 `connect-src 'none'` 只施加于旧独立窗口；文件/HTML
-预览的 CSP 同样只覆盖各自文档。主应用 `public/index.html` 与静态资源出口未配置可继承
-这些限制的主页面 CSP，因此不能宣称旧 CSP 已保护内联 Key。继续沿用安全 DOM 构造、
+HTTP staging 检查的是后端实例已有的桌面握手、SDK 资格及草稿/凭据绑定，不携 Electron
+`senderFrame` 证明，也不要求持久存储 ACL 资格；不能据此声称每个 HTTP 调用者都经过一次
+独立桌面窗口身份验证。已删除凭据窗口的 nonce CSP 不保护当前页面；文件/HTML 预览的 CSP
+同样只覆盖各自文档。主应用 `public/index.html` 与静态资源出口未配置可继承这些限制的
+主页面 CSP，因此不能宣称旧 CSP 已保护内联 Key。继续沿用安全 DOM 构造、
 不可信内容隔离、固定错误与窄接口，但本轮并未提供抵御主页面 XSS 的新隔离保证。
 清 DOM/丢引用不能保证 JavaScript 字符串内存清零；同用户进程、调试器、剪贴板及系统
 截屏风险仍保留。安全审查需按新的 renderer/HTTP 收集面评估，旧隔离结论不自动有效。
@@ -87,6 +94,7 @@ CredentialSheet 的 nonce CSP 与 `connect-src 'none'` 只施加于旧独立窗�
 
 - 主页面直接内联输入新 Key，显示/隐藏仅作用于本次新值；编辑空输入保留旧 Key。点击拉取、连接/单模型测试或保存时即时 stage，成功后清空输入，不再打开独立粘贴窗；清除、同槽 OAuth 替换/清除仍明确确认。`discard` 仅放弃本次暂存，不删除旧 Key。
 - 明确点击拉取/测试可携 `confirm:true` 直接请求，无须另开目录授权窗。后端仍核验内存草稿、连接、启动身份、凭据来源/代次和私有桥，再签发限时 permit；该布尔值不允许普通页面指定秘密或把既有 Key 改绑到任意目标。携认证服务跨推理目标修改仍须新 provider ID 的无凭据复制。
+- 快照 `discoveryModes` 由真实 transport 接线决定：只有 `authorizeNative/executeNative/nativeCurrent/verifyNative` 四个 hook 都存在才声明 `pi-credential`，不依赖首次桌面握手或存储 ACL。模式声明不是秘密访问授权；每次带凭据请求仍须通过私有桥与精确绑定检查，前端不能自行添加模式。
 - `connection.modelsUrl` 是 GUI metadata 的完整目录地址，既不写入 Pi provider 配置，也不改变推理地址。目录地址跨 origin 时使用无认证来源，不能携带推理 Key；同 origin 仍受精确目标/路径、DNS 钉定、拒绝重定向、请求时限/响应上限和取消守卫约束。
 - 自定义 `$NAME`/`${NAME}` 可保存为 Pi 配置引用；保存引用不是 GUI 读取 `process.env` 的权限。GUI 目录/测试只允许审核预设的固定变量，且用户必须明确选择该同名引用。授权同时绑定可信预设、Base URL、API 和服务身份：旧配置无 `catalogId` 时只接受原预设 ID；独立 API 服务须携匹配的 `catalogId`，ID 仅接受该预设的 `-api` 或 `-api-2` 至 `-api-999`。`catalogId` 本身不授予环境读取权，变量缺失、不同引用、任意重命名或目标变化均不读取其他变量来替代；跨 origin 目录不读取或转发变量。
 - literal loopback 的无 Key 服务可由后端使用固定非秘密 Pi 注册占位值，metadata 以 `localNoAuth:true` 识别；GUI 网络保持无认证，不发占位头。该例外不是对 LAN、公网、解析后才成为回环的任意域名或控制端口的免检许可；变更目标时移除占位资格并重新校验。
@@ -103,8 +111,10 @@ CredentialSheet 的 nonce CSP 与 `connect-src 'none'` 只施加于旧独立窗�
 目录和 fixture，不证明真实用户目录、真实账户或商业远端；ACL 不合格时继续拒绝写入且未放宽。
 上述完整链属于历史 r4/r5 副本，不能替代含后续修复的最终组合包验收；当前部分证据、用户目录 ACL 诊断及最终组合包状态以[实现记录的证据分层](provider-management-rebuild-plan.md#验证记录与证据层)为准。
 详见[本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
-这些是旧独立窗口的历史证据。新内联收集面的正式桌面实测尚未完成，当前桌面控制两个
-入口均为 `native pipe unavailable`；不从旧 DeepSeek、fixture 或 CI 结果推导新流程已通过。
+这些是旧独立窗口的历史证据。新内联收集面、默认用户目录与最终组合产物的当前证据和
+未验证项以 [P0 整改记录](provider-key-p0-remediation.md) 为准；正常 sandbox 的生产 UI
+渲染/API doubles 也不证明真实原生确认、凭据落盘或商业远端，不从旧 DeepSeek、fixture 或
+CI 结果推导新流程已通过。
 
 ## P23 升级安全与 schema 漂移边界
 

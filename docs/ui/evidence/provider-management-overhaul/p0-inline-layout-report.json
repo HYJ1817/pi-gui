@@ -1,14 +1,14 @@
 {
-  "head": "41e298ece781ade920a44c56827c79fca1e49aa6",
+  "head": "fc22ee5783c92a4eeadd945d7c667b44318b4c30",
   "kind": "credential-repair-production-renderer-with-api-and-native-confirmation-doubles",
   "provesNativeConfirmation": false,
   "provesDefaultCredentialStorage": false,
   "sandboxSwitchDisabled": false,
-  "checks": 72,
+  "checks": 73,
   "captures": [
     {
       "id": "key-wide-dark-repair",
-      "file": "inline-key-wide-dark-repair.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-wide-dark-repair.png",
       "geometry": {
         "card": {
           "x": 140,
@@ -63,11 +63,13 @@
         },
         "modelRows": 120,
         "focused": "BUTTON"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-wide-dark-repair.png",
+      "sha256": "ba7f545bb68d59d14dcab644987e0ed7fe1d07979453f29d9c53d6141553cf80"
     },
     {
       "id": "key-wide-dark-ready",
-      "file": "inline-key-wide-dark-ready.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-wide-dark-ready.png",
       "geometry": {
         "card": {
           "x": 140,
@@ -122,11 +124,13 @@
         },
         "modelRows": 120,
         "focused": "INPUT"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-wide-dark-ready.png",
+      "sha256": "c64d59dd262b5650f01a7c358ec69817370ecbd1ea1f959f0ac7a82c186ec8e0"
     },
     {
       "id": "key-narrow-dark-repair",
-      "file": "inline-key-narrow-dark-repair.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-narrow-dark-repair.png",
       "geometry": {
         "card": {
           "x": 8,
@@ -181,11 +185,13 @@
         },
         "modelRows": 120,
         "focused": "BUTTON"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-narrow-dark-repair.png",
+      "sha256": "14ab9a16ef91d8753e4c708d23f27f0a05003fa8bf5b067a6a51e3025a121bca"
     },
     {
       "id": "key-narrow-dark-ready",
-      "file": "inline-key-narrow-dark-ready.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-narrow-dark-ready.png",
       "geometry": {
         "card": {
           "x": 8,
@@ -240,11 +246,13 @@
         },
         "modelRows": 120,
         "focused": "INPUT"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-narrow-dark-ready.png",
+      "sha256": "72c6adf5944283425a458e0a6306d2000c6286d45cb42656bc302402a8e8ee0f"
     },
     {
       "id": "key-wide-light-repair",
-      "file": "inline-key-wide-light-repair.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-wide-light-repair.png",
       "geometry": {
         "card": {
           "x": 140,
@@ -299,11 +307,13 @@
         },
         "modelRows": 120,
         "focused": "BUTTON"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-wide-light-repair.png",
+      "sha256": "ea81d00e2cf09b6943b1cd53fd216ba812e1dc575f0eea5d8aeb190a2980d524"
     },
     {
       "id": "key-wide-light-ready",
-      "file": "inline-key-wide-light-ready.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-wide-light-ready.png",
       "geometry": {
         "card": {
           "x": 140,
@@ -358,11 +368,13 @@
         },
         "modelRows": 120,
         "focused": "INPUT"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-wide-light-ready.png",
+      "sha256": "ef874043e1efcd41824d10c55488f62ee10b6201191d7e13eaa6ddb9240c1672"
     },
     {
       "id": "key-narrow-light-repair",
-      "file": "inline-key-narrow-light-repair.png",
+      "file": "../../../../.shots/provider-overhaul/final-packaged/after/key-narrow-light-repair.png",
       "geometry": {
         "card": {
           "x": 8,
@@ -417,7 +429,9 @@
         },
         "modelRows": 120,
         "focused": "BUTTON"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-narrow-light-repair.png",
+      "sha256": "6579ff42001739a27615f9f4911b2b66643c77d24fe2751889c0696b637d5e91"
     },
     {
       "id": "key-narrow-light-ready",
@@ -476,7 +490,9 @@
         },
         "modelRows": 120,
         "focused": "INPUT"
-      }
+      },
+      "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-narrow-light-ready.png",
+      "sha256": "bba74e46a275cb7749d267c4a119c9dda48eb7c32eef231db092d9f1d1eedfb1"
     }
   ],
   "sources": [
@@ -486,20 +502,78 @@
     },
     {
       "file": "public/provider-management/dialog.js",
-      "sha256": "a3d09f7616dab786123a33c11d7c459f2ebaf8380255dfcad2299db3c3b50492"
+      "sha256": "3610630c54dd63f9bb29d44c1b0bfd23d1dc7697889244679db4ea8246476274"
     },
     {
       "file": "public/provider-management/connection-fields.js",
-      "sha256": "b098e451d788692f4b956f3ca291a0fb13a39e733062114bc66df794aa0e5c07"
+      "sha256": "1cf126eb9ee82aba3d7ea09a162daeddaa490c4b65a06f3c3ec975aa4e195715"
     },
     {
       "file": "public/provider-management/credentials.js",
-      "sha256": "45991acd5ce434d05f20bdec42e16d2fb3c5c5fe889d1f4fc3a51e5069946c03"
+      "sha256": "dd307596d1ad75550db5677cb4cd39255590f0f1b9056ded72b798a9cf7b1d67"
     },
     {
       "file": "tests/provider-overhaul-electron.cjs",
-      "sha256": "8190314037b89d50837c38a1265235d0636b5f3bb6bb45b9bc4a7ab698de3a29"
+      "sha256": "60abed0d9e18f7bfa8871203efc97d6a79268e12a34b549d308b3b7bac9340ef"
     }
   ],
-  "sourceState": "41e298ec plus final inline working-tree diff; synthetic input and API/native confirmation doubles"
+  "base": "fc22ee5783c92a4eeadd945d7c667b44318b4c30",
+  "verifiedAt": "2026-12-08T18:38:56.851Z",
+  "sourceState": "Final packaged public assets verified byte-identical to current source; synthetic input and HTTP/native-confirmation doubles remain in use.",
+  "sourceReport": {
+    "file": ".shots/provider-overhaul/final-packaged/after/report.json",
+    "sha256": "a89367f2194d6c976a91edf37a7ec0574fac240253fc78de4f0880b3d344b24e"
+  },
+  "packageIdentityEvidence": "p0-inline-package-identity.json",
+  "servedAssetIdentity": {
+    "sourceRoot": "public",
+    "packageRoot": "dist-app/Pi GUI-win32-x64/resources/app/public",
+    "matches": 745,
+    "total": 745,
+    "sourceTreeSha256": "51ab21e96734836aa89588632020ba74f7de14aa1a1da510177fa77c2211eb02",
+    "packageTreeSha256": "51ab21e96734836aa89588632020ba74f7de14aa1a1da510177fa77c2211eb02"
+  },
+  "sourceChecks": [
+    {
+      "file": "public/provider-management.css",
+      "sha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6",
+      "currentSha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "sha256": "3610630c54dd63f9bb29d44c1b0bfd23d1dc7697889244679db4ea8246476274",
+      "currentSha256": "3610630c54dd63f9bb29d44c1b0bfd23d1dc7697889244679db4ea8246476274",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/connection-fields.js",
+      "sha256": "1cf126eb9ee82aba3d7ea09a162daeddaa490c4b65a06f3c3ec975aa4e195715",
+      "currentSha256": "1cf126eb9ee82aba3d7ea09a162daeddaa490c4b65a06f3c3ec975aa4e195715",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/credentials.js",
+      "sha256": "dd307596d1ad75550db5677cb4cd39255590f0f1b9056ded72b798a9cf7b1d67",
+      "currentSha256": "dd307596d1ad75550db5677cb4cd39255590f0f1b9056ded72b798a9cf7b1d67",
+      "equal": true
+    },
+    {
+      "file": "tests/provider-overhaul-electron.cjs",
+      "sha256": "60abed0d9e18f7bfa8871203efc97d6a79268e12a34b549d308b3b7bac9340ef",
+      "currentSha256": "60abed0d9e18f7bfa8871203efc97d6a79268e12a34b549d308b3b7bac9340ef",
+      "equal": true
+    }
+  ],
+  "captureFilePathsRelativeTo": "this report directory",
+  "representativeCapture": {
+    "id": "key-narrow-light-ready",
+    "file": "inline-key-narrow-light-ready.png",
+    "sourceFile": ".shots/provider-overhaul/final-packaged/after/key-narrow-light-ready.png",
+    "sha256": "bba74e46a275cb7749d267c4a119c9dda48eb7c32eef231db092d9f1d1eedfb1",
+    "manuallyViewed": true,
+    "visualInspection": "700x601 light theme: masked inline key, visibility control and save button visible; form uses internal vertical scrolling without horizontal overflow.",
+    "copiedCaptureCount": 1
+  },
+  "provesPackagedMainProcess": false
 }

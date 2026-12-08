@@ -51,7 +51,7 @@ Allo 使用官方完整变量 WOFF2：`font-weight` 驱动 `wght`、`font-optica
 
 终端关闭 `liga` / `calt` 和 CSS 连字，不加载 ligature joiner；普通 OpenMono 的双格符号不能代替 Nerd 版的单格符号进入终端。Nerd face 加载失败时保留完整 fallback，按真实中文字格、Powerline/图标、粗体/斜体与切换前后 buffer 内容验收，不能把字体 API 的完成状态当作布局证明。
 
-**不随 UI 默认替换的边界：**代码、Diff、命令、模型 ID、路径使用 `--font-mono` / `--ui-font-mono`，终端独立使用 `--font-terminal` / `--ui-font-terminal`；品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿及外部网页保留自身字体。隔离凭据窗口暂保安全系统字体栈，不为换字体扩 CSP、preload 或认证协议；原生菜单由系统持有。常规数值列按需用 `font-variant-numeric: tabular-nums`（`--numeric-ui`），不把整个界面改成等宽。
+**不随 UI 默认替换的边界：**代码、Diff、命令、模型 ID、路径使用 `--font-mono` / `--ui-font-mono`，终端独立使用 `--font-terminal` / `--ui-font-terminal`；品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿及外部网页保留自身字体。原生菜单由系统持有。常规数值列按需用 `font-variant-numeric: tabular-nums`（`--numeric-ui`），不把整个界面改成等宽。
 
 本轮仅改字体、必要行高和字体造成的对齐，不改颜色、总体几何、图标、业务交互或思考动画。空间紧张时复用现有换行/菜单机制；长路径或标识截断后保留键盘可获得的全文或复制入口。改动后的实际生效字重、字库命中、裁切、深浅主题、窄窗及缩放仍须按文末真实渲染要求验收，jsdom 不能代替。Allo + MiSans 阶段证据见[全局字体接入记录](global-typography-acceptance.md)，本轮代码/终端接入、产物重建及未验证项见 [OpenMono 验收记录](openmono-acceptance.md)。
 
@@ -182,7 +182,7 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 区分价值的来源或异常提供短标签，详细来源留在按需展开的模型编辑区。空闲操作行不显示进度图标，
 也不设置 `aria-busy:true`；只有真实刷新、测试或取消状态才使用加载语义。
 
-当前供应商双栏在 [model-panes.js](../../public/provider-management/model-panes.js) 使用两栏各 120 行的批次，在 [state.js](../../public/provider-management/state.js) 保留远端消失项；协议与模型推理能力字段复用公共 Picker。具体筛选、测试、目录变化和草稿导入语义见[供应商前端合同](../provider-management-frontend-contract.md#p4-界面与-p5-集成状态)。布局矩阵由正常沙箱 UI doubles 覆盖；历史正式打包副本的 CredentialSheet/Pi 凭据链证据仍只证明对应副本。2026-12-08 内联输入的授权边界及尚未完成的正式实测见[本轮记录](../provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)。
+当前供应商双栏在 [model-panes.js](../../public/provider-management/model-panes.js) 使用两栏各 120 行的批次，在 [state.js](../../public/provider-management/state.js) 保留远端消失项；协议与模型推理能力字段复用公共 Picker。具体筛选、测试、目录变化和草稿导入语义见[供应商前端合同](../provider-management-frontend-contract.md#p4-界面与-p5-集成状态)。供应商内联 Key、输入/内存暂存与持久化资格的区分、局部异步 status 更新属于业务合同，见[凭据合同](../provider-management-frontend-contract.md#oauth-和内联凭据输入)，不扩展为通用凭据控件规则。独立 CredentialSheet 已移除；布局矩阵与真实默认环境的证据范围分别见 [P0 整改记录](../provider-key-p0-remediation.md)，历史副本结果不继承为当前通过。
 
 ### 侧栏项目行与会话搜索
 
