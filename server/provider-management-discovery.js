@@ -293,7 +293,12 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
       await executeNative?.(grant, draft, params) : await discover({ ...params, key: secret?.key });
     if (controller.signal.aborted || !liveStates.has(operation.state) || !await confirmed(grant, draftLookup(grant.draftId)) || controller.signal.aborted ||
         operation.launch !== launchIdentity() || !current(grant, draftLookup(grant.draftId))) return;
-    const code = statusCodes.has(result?.status) ? `http_${result.status}` : result?.code === 'http_status' ? 'network_failed' : result?.code ?? 'unsupported';
+    /* 401/403/404/429 有专门的固定文案；其余 HTTP 状态（402 余额不足、5xx 等）必须
+     * 连同状态码透传，不能再折叠成网络失败——那是传输层的语义，会误导用户。 */
+    const rawStatus = Number.isInteger(result?.status) && result.status >= 100 && result.status < 600 ? result.status : null;
+    const code = statusCodes.has(rawStatus) ? `http_${rawStatus}`
+      : rawStatus && result?.code === 'http_status' ? 'http_error'
+      : result?.code ?? 'unsupported';
     const elapsedMs = Math.max(0, Math.round(monotonicNow() - started));
     if (kind === 'test' || kind === 'model-test') {
       const httpEvidence = Number.isInteger(result?.status) && result.status >= 100 && result.status < 600;
@@ -307,11 +312,11 @@ export function createProviderManagementDiscovery({ draftLookup, draftFrozen = (
         elapsedMs, ...(kind === 'model-test' ? { modelId: operation.modelId } : {}),
         checkedAt: now(), ...(Number.isFinite(result?.retryAt) ? { retryAt: result.retryAt } : {}), ...operation.binding };
       closeOperation(operation, result?.ok === true ? 'success' : 'failed', { result: facts,
-        ...(result?.ok === true ? {} : { error: providerContractError(code) }) });
+        ...(result?.ok === true ? {} : { error: { ...providerContractError(code), ...(code === 'http_error' ? { status: rawStatus } : {}) } }) });
       return;
     }
     if (result?.ok !== true) {
-      closeOperation(operation, 'failed', { error: providerContractError(code),
+      closeOperation(operation, 'failed', { error: { ...providerContractError(code), ...(code === 'http_error' ? { status: rawStatus } : {}) },
         ...(cached ? { result: projectModels(operation, cached.models, 'cache', true) } : {}) });
       return;
     }

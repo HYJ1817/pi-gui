@@ -42,6 +42,9 @@ const errors = Object.freeze({
   provider_exists: [409, '该供应商标识已被使用。'],
   credential_target_conflict: [409, '已有认证的服务需复制为新标识后才能更换端点。'],
   credential_conflict: [409, '无法证明目标没有存量凭据，请检查 Pi 认证或换用新标识。'],
+  oauth_conflict: [409, '该凭据槽已有 OAuth 登录，请确认是否替换或清除。'],
+  expired: [409, '凭据暂存已过期，请重新输入。'],
+  credential_transport_unsupported: [422, '明文 HTTP 目标不能保存密钥（本机回环服务除外）。请改用 HTTPS 端点，或确保服务仅在本机回环地址监听。'],
   config_busy: [423, '供应商配置正在被其他进程使用。'],
   config_invalid: [422, '配置已损坏，请先检查原文件。'],
   config_unsupported: [422, '配置版本不受支持。'],
@@ -63,6 +66,9 @@ const errors = Object.freeze({
   http_403: [422, '供应商拒绝了目录访问权限。'],
   http_404: [422, '授权目标没有模型目录。'],
   http_429: [503, '供应商限制了目录查询频率。'],
+  // 其余具体 HTTP 状态（402 余额不足、5xx 等）：前端用 status 组合出准确提示，
+  // 不得折叠成「网络请求失败」，传输失败与供应商应答是两回事。
+  http_error: [502, '供应商返回了 HTTP 错误。'],
   timeout: [503, '发现操作超时。'],
   dns_failed: [503, '发现目标的 DNS 解析失败。'],
   network_failed: [503, '无法读取供应商模型目录。'],
@@ -202,6 +208,7 @@ function credentialAction(action) {
 const requests = Object.freeze({
   drafts: [['requestId','expectedRevision','draft'], ['serviceId','draftId','expectedDraftRevision']],
   commit: [['requestId','expectedRevision','action'], ['draftId','draftRevision','serviceId','credentialAction']],
+  'credential-stage': [['requestId','draftId','draftRevision','mode'], ['input','confirmOAuth']],
   authorize: [['requestId','draftId','draftRevision','confirm','rememberTarget'], ['allowLocalEndpoint']],
   revoke: [['requestId','consentId'], []],
   discover: [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force'], ['consentId','confirm','allowLocalEndpoint']],
@@ -246,6 +253,12 @@ export function validateProviderRequest(kind, value) {
     if (has(value, 'confirm')) need(value.confirm === true, 'confirm');
     if (has(value, 'allowLocalEndpoint')) need(bool(value.allowLocalEndpoint), 'allowLocalEndpoint');
     if (kind === 'model-test') need(isModelId(value.modelId) && !/(?:^|\/)\.{1,2}(?:\/|$)|[?#\\%]/u.test(value.modelId), 'modelId');
+  }
+  if (kind === 'credential-stage') {
+    need(['set', 'clear', 'discard'].includes(value.mode), 'mode');
+    if (value.mode === 'set') need(isLiteralKeyInput(value.input), 'input');
+    else need(!has(value, 'input'), 'input');
+    if (has(value, 'confirmOAuth')) need(value.mode !== 'discard' && value.confirmOAuth === true, 'confirmOAuth');
   }
   return value;
 }

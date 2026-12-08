@@ -29,12 +29,16 @@ function lookupAnswers(host, timeoutMs, lookup = dns.lookup) {
     lookup(host, { all: true, verbatim: true }, (error, answers) => finish(error ? null : answers));
   });
 }
-function acceptableAnswers(answers, relaxed) {
+/* Fake-IP（benchmark 段）的放行边界与 lib/market-network-policy.cjs 一致：
+ * - 已证实的代理线路 + 显式 relaxed：上游代理按原域名解析，连接目标是 hostname；
+ * - 直连线路：fake-IP 网段本身不可路由，TUN 代理以合成地址作为本机拨号入口，
+ *   连接固定到本地已核验的合成地址，TLS 仍按原域名校验；线路 unknown 时一律拒绝。 */
+function acceptableAnswers(answers, fakeIpRoute) {
   if (!Array.isArray(answers) || !answers.length || answers.length > 32
       || !answers.every(item => item && typeof item.address === 'string' && net.isIP(item.address))) return false;
   const classes = answers.map(item => classifyAddress(item.address));
   return classes.every(kind => kind === 'public')
-    || relaxed && classes.some(kind => kind === 'benchmark') && classes.every(kind => kind === 'public' || kind === 'benchmark');
+    || fakeIpRoute && classes.some(kind => kind === 'benchmark') && classes.every(kind => kind === 'public' || kind === 'benchmark');
 }
 function publicProxyFallback(value) {
   if (typeof value !== 'string' || value.length > 4096) return null;
@@ -77,10 +81,14 @@ function createSystemProxy({ resolveProxy, timeoutMs = 10000, maxConnections = 3
     let routeKind;
     try { routeKind = classifyProxyRoute(raw); } catch { routeKind = 'unknown'; }
     const proxyRoute = routeKind === 'unknown' ? publicProxyFallback(raw) : raw;
-    if (!proxyRoute || routeKind === 'direct' && (net.isIP(host) ? classifyAddress(host) !== 'public' : false)) throw Error('invalid_target');
+    if (!proxyRoute || routeKind === 'direct' && (net.isIP(host) ? !['public', 'benchmark'].includes(classifyAddress(host)) : false)) throw Error('invalid_target');
     const answers = await lookupAnswers(host, timeoutMs, lookup);
-    if (!acceptableAnswers(answers, relaxedTarget && routeKind === 'proxied')) throw Error('invalid_target');
-    const targetHost = answers.some(({ address }) => classifyAddress(address) === 'benchmark') ? routeHost
+    const fakeIpRoute = routeKind === 'direct' || relaxedTarget && routeKind === 'proxied';
+    if (!acceptableAnswers(answers, fakeIpRoute)) throw Error('invalid_target');
+    /* 直连 fake-IP 必须固定到已核验的合成地址（TUN 本机拨号入口）；代理线路
+     * 则把原始域名交给上游代理解析，绝不把合成地址伪装成真实公网 IP。 */
+    const targetHost = answers.some(({ address }) => classifyAddress(address) === 'benchmark')
+      ? (routeKind === 'direct' ? answers[0].address : routeHost)
       : net.isIP(host) ? host : answers[0].address;
     const socket = await openTunnel({ host: targetHost, port, proxyRoute, timeoutMs, directLookup: guardedLookup,
       excludeProxyPort: server?.address()?.port });

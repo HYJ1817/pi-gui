@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { json, readBody } from './http-utils.js';
 import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './providers.js';
 import { applyProviderCommit, guardNativeCredentialTarget, localNoAuthConfig, own } from './provider-config-records.js';
@@ -117,6 +117,9 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
   const drafts = new Map();
   const receipts = new Map();
   const syncOperations = new Map();
+  // Inline request identity is process-local. A random HMAC key also prevents
+  // an in-memory receipt fingerprint from being an offline API-key verifier.
+  const credentialRequestKey = randomBytes(32);
   const nativeCommit = nativeCredentials && createNativeCommit({ store, credentials: nativeCredentials, mutationBlocked });
   const discoveryService = discovery && createProviderManagementDiscovery({ ...discovery, draftLookup: draftSnapshot,
     draftFrozen: id => nativeCommit?.hasDraft(id), now });
@@ -130,7 +133,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       drafts.delete(id);
       invalidate(id);
     }
-    for (const [id, item] of receipts) if (item.expires <= time) receipts.delete(id);
+    for (const [id, item] of receipts) if (!item.promise && item.expires <= time) receipts.delete(id);
     for (const [id, item] of syncOperations) if (item.expires <= time) syncOperations.delete(id);
   }
 
@@ -232,7 +235,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const result = { ok: true, draftId, draftRevision, connectionRevision, targetFingerprint,
       credentialState: 'none', consentState: 'unapproved', cachedModels: [], sourceKind: 'none' };
     receipts.set(request.requestId, { result, fingerprint, expires });
-    if (receipts.size > 128) receipts.delete([...receipts].find(([, receipt]) => !receipt.sync)[0]);
+    if (receipts.size > 128) receipts.delete([...receipts].find(([, receipt]) => !receipt.sync && !receipt.promise)[0]);
     return result;
   }
 
@@ -303,6 +306,43 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     return result;
   }
 
+  function stageCredential(request, { signal }) {
+    const fingerprint = createHmac('sha256', credentialRequestKey).update(digest(request)).digest('hex');
+    const prior = receipts.get(request.requestId);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) providerFailure('request_id_conflict');
+      return prior.promise ?? prior.result;
+    }
+    const current = store.read();
+    if (own(current.metadata.receipts, request.requestId) || discoveryService?.hasRequest(request.requestId)) providerFailure('request_id_conflict');
+    const method = request.mode === 'discard' ? 'discardInline' : 'stageInline';
+    if (typeof nativeCredentials?.[method] !== 'function') providerFailure('unsupported');
+    const form = drafts.get(request.draftId);
+    if (!form || form.expires <= now() || form.draftRevision !== request.draftRevision) providerFailure('draft_conflict');
+    if (mutationBlocked() || nativeCommit?.hasDraft(request.draftId)) providerFailure('config_busy');
+    if (signal.aborted) providerFailure('credential_conflict');
+    if (receipts.size >= 128) providerFailure('config_busy');
+    const receipt = { fingerprint, expires: now() + draftTtlMs };
+    // Reserve identity synchronously before the worker can yield. Neither the
+    // request nor its input is retained in the receipt or written to disk.
+    receipts.set(request.requestId, receipt);
+    receipt.promise = Promise.resolve().then(async () => {
+      try {
+        const binding = { draftId: request.draftId, draftRevision: request.draftRevision };
+        const outcome = await nativeCredentials[method](request.mode === 'discard' ? binding : { ...binding,
+          mode: request.mode, input: request.input, confirmOAuth: request.confirmOAuth === true }, { signal });
+        const expected = { set: 'staged', clear: 'clear-staged', discard: 'none' }[request.mode];
+        if (!signal.aborted && outcome?.ok === true && outcome.credentialState === expected) return { ok: true, credentialState: expected };
+        const error = providerContractError(signal.aborted ? 'credential_conflict' : outcome?.ok === true ? 'unavailable' : outcome?.code);
+        return { ...error, ...(error.code === 'oauth_conflict' ? { oauthConflict: true } : {}),
+          ...(outcome?.credentialState === 'expired' ? { credentialState: 'expired' } : {}) };
+      } catch (error) {
+        return providerContractError(error?.code);
+      }
+    }).then(result => { receipt.result = result; delete receipt.promise; return result; });
+    return receipt.promise;
+  }
+
   /* FIX-01：只读的首屏缓存查询。服务端按当前权威配置解析目标与认证来源，
    * 客户端不传目标；只查内存目标缓存，绝不触发网络。 */
   async function serviceCache(serviceId) {
@@ -321,7 +361,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       : { sourceKind: 'none', cachedModels: [] }) };
   }
 
-  const post = new Map([['/drafts','drafts'], ['/commit','commit'], ['/discovery-authorizations','authorize'],
+  const post = new Map([['/drafts','drafts'], ['/commit','commit'], ['/credential-stage','credential-stage'], ['/discovery-authorizations','authorize'],
     ['/discovery-authorizations/revoke','revoke'], ['/discover','discover'], ['/test','test'], ['/model-test','model-test'], ['/sync','sync']]);
   async function handle(req, res, url) {
     try {
@@ -355,6 +395,24 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       if (kind === 'drafts') {
         const result = saveDraft(request);
         return json(res, 200, discoveryService ? await discoveryService.projectDraft(result) : result);
+      }
+      if (kind === 'credential-stage') {
+        /* 表单内直接输入（用户明确撤销渲染进程边界后）：暂存/清除/放弃都经 nativeCredentials
+         * 的同一 worker 管道；不支持的环境（web、无直属后端、存储资格不足）一律 unsupported。
+         * 响应只有状态与错误码，密钥值从不回传。 */
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        const responseClosed = () => { if (!res.writableEnded) abort(); };
+        req.once('aborted', abort);
+        res.once?.('close', responseClosed);
+        if (req.aborted || res.destroyed) abort();
+        try {
+          const outcome = await stageCredential(request, { signal: controller.signal });
+          return json(res, outcome.ok ? 200 : providerErrorStatus(outcome.code), outcome);
+        } finally {
+          req.off('aborted', abort);
+          res.off?.('close', responseClosed);
+        }
       }
       if (kind === 'commit') {
         const saved = await commit(request);

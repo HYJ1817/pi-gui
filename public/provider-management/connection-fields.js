@@ -1,8 +1,7 @@
 /* 服务身份与凭据区。
  *
- * 关键边界：**主页面永远没有密钥输入框**。
- * 这里只展示凭据状态、固定的安全触发器（P5 接入前 disabled），
- * 以及非秘密的环境变量引用 $NAME。 */
+ * API Key 在这里直接录入，沿用 Pi 原生凭据槽。表单草稿和模型配置只保留
+ * 凭据状态，不保留输入值；环境变量引用仍由高级设置管理。 */
 
 import {
   credentialSourceLabel,
@@ -23,17 +22,14 @@ export const API_OPTIONS = Object.freeze([
   { value: 'google-generative-ai', label: 'Google Gemini' },
 ]);
 
-/* 凭据入口的真实可用性 = 私有桥 API 存在 + 快照能力（握手/SDK/存储资格）
- * 都成立。网页版、未握手、未开启输入或存储资格不足都必须禁用并说明原因，
- * 不能为了「按钮看起来能用」而放宽 P2/P3 的安全条件。存储不合格时连暂存
- * 都不允许——密钥不能先进入受限窗，再指望保存阶段拒绝。 */
+/* 输入只有在 Electron 握手、Pi SDK 与原生存储资格都成立时开放。 */
 function credentialCapability(snapshot, { legacy = false, credentialStatus = null } = {}) {
   if (legacy) {
-    return { available: false, reason: '兼容模式不提供安全凭据窗口；这里只写 $NAME 环境变量引用。' };
+    return { available: false, reason: '兼容模式不支持 API Key 输入；可在高级设置配置环境变量。' };
   }
   const capabilities = snapshot?.capabilities || {};
   const bridge = globalThis.window?.piGuiDesktop?.providerCredentials;
-  if (!bridge || typeof bridge.open !== 'function') {
+  if (!bridge || typeof bridge.status !== 'function') {
     return { available: false, reason: CREDENTIAL_REASON.web };
   }
   if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
@@ -63,7 +59,7 @@ function cloneCredentialRow() {
   );
 }
 
-function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCredentialTrigger, onRetryCredentials, onRepairCredentials, onClearCredential, onDiscardStage, error }) {
+function credentialRow({ draft, snapshot, legacy = false, credentialStatus, keyInputState, onKeyInput, onRetryCredentials, onRepairCredentials, onClearCredential, onDiscardStage, error }) {
   const capability = credentialCapability(snapshot, { legacy, credentialStatus });
   const source = draft.credentialState?.source || 'none';
   const configOwned = ['env', 'literal', 'command'].includes(source);
@@ -96,29 +92,56 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
       : clearing
         ? `保存后移除配置中的${clear.label || '凭据'}`
         : hasCredential ? serviceCredentialText({ credentialState: draft.credentialState }) : '未配置凭据';
-  // 配置内的 env/literal/command 凭据不能由本机凭据窗口替换；否则保存会
-  // 被后端以 credential_target_conflict 拒绝，界面必须先把原因说清楚。
-  const triggerBlockedReason = !capability.available ? capability.reason
-    : configOwned ? '请先清除现有配置凭据，再更换 API Key；环境变量引用可在高级设置修改。'
-      : unknownSource ? '凭据来源未知，无法安全判断要替换哪个槽位；请先确认 Pi 中的认证来源。'
-        : '';
-  const triggerDisabled = Boolean(triggerBlockedReason);
+  const inputBlockedReason = !capability.available ? capability.reason
+    : configOwned ? '请先清除现有配置凭据并保存；环境变量引用可在高级设置修改。'
+    : unknownSource ? '凭据来源未知，无法安全替换；请先检查 Pi 中的认证来源。' : '';
+  const inputDisabled = Boolean(inputBlockedReason) || draft.readOnly === true || keyInputState?.busy === true;
   const repairAvailable = !legacy && !capability.available && credentialStatus?.storageRepairAvailable === true;
   const problemText = credentialStatus?.storageRepairError || (credentialStatus?.reasonCode === 'storage_unqualified'
     ? '凭据存储权限需要修复' : 'API Key 输入暂不可用');
-
-  const trigger = h('button', {
-    type: 'button',
-    class: `pm-btn pm-credential-trigger${triggerDisabled ? ' is-disabled' : ''}`,
-    id: 'pmCredentialTrigger',
-    'data-credential-trigger': 'true',
-    disabled: triggerDisabled,
+  const key = keyInputState || { value: '', revealed: false };
+  const keyInput = h('input', {
+    class: 'pm-input ds-input pm-api-key-input',
+    type: key.revealed === true ? 'text' : 'password',
+    autocomplete: 'off', autocapitalize: 'off', spellcheck: 'false',
+    disabled: inputDisabled,
+    'aria-label': 'API Key',
     'aria-describedby': 'pmCredentialNote',
-    title: triggerDisabled ? triggerBlockedReason : '打开安全凭据输入',
-  }, icon('key', 15), h('span', { text: hasCredential || staged ? '更换 API Key' : '粘贴 API Key' }));
-
-  if (!triggerDisabled) trigger.addEventListener('click', () => onCredentialTrigger?.());
-  else trigger.addEventListener('click', event => event.preventDefault());
+    'data-provider-api-key': 'true',
+    placeholder: inputDisabled ? (inputBlockedReason || 'API Key') : hasCredential || staged ? '输入新的 API Key' : '输入 API Key',
+    title: inputBlockedReason,
+  });
+  keyInput.value = String(key.value || '');
+  keyInput.addEventListener('input', () => {
+    onKeyInput?.(keyInput.value);
+    reveal.disabled = inputDisabled || !keyInput.value;
+    cancelInput.hidden = !keyInput.value;
+    if (!keyInput.value) {
+      key.revealed = false;
+      keyInput.type = 'password';
+      reveal.setAttribute('aria-label', '显示 API Key');
+      reveal.title = '显示 API Key';
+    }
+  });
+  const reveal = h('button', {
+    type: 'button', class: 'pm-icon-btn pm-api-key-visibility',
+    'aria-label': key.revealed === true ? '隐藏 API Key' : '显示 API Key',
+    title: key.revealed === true ? '隐藏 API Key' : '显示 API Key',
+    disabled: inputDisabled || !keyInput.value,
+    'data-toggle-api-key-visibility': 'true',
+    on: { click: () => {
+      key.revealed = !key.revealed;
+      keyInput.type = key.revealed ? 'text' : 'password';
+      const label = key.revealed ? '隐藏 API Key' : '显示 API Key';
+      reveal.setAttribute('aria-label', label);
+      reveal.title = label;
+    } },
+  }, icon('eye', 15));
+  const cancelInput = button('取消输入', 'pm-btn-ghost pm-btn-small pm-cancel-key-input', () => {
+    keyInput.value = '';
+    keyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    keyInput.focus();
+  }, { hidden: !keyInput.value, disabled: inputDisabled });
 
   return h('div', { class: 'pm-credential-block' },
     h('div', { class: 'pm-credential-head' },
@@ -126,7 +149,11 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
       h('div', { class: 'pm-credential-status', text: statusText, title: statusText }),
     ),
     h('div', { class: 'pm-credential-controls' },
+      h('div', { class: 'pm-api-key-control' }, keyInput, reveal),
+    ),
+    h('div', { class: 'pm-credential-controls pm-credential-actions-row' },
       h('div', { class: 'pm-credential-actions' },
+        cancelInput,
         draft.nativeStage && !legacy
           ? button('放弃暂存', 'pm-btn-ghost pm-btn-small pm-discard-stage', () => onDiscardStage?.())
           : null,
@@ -136,7 +163,6 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
             title: clearReason,
           })
           : null,
-        trigger,
       ),
     ),
     error ? h('div', { class: 'pm-field-error', role: 'alert', text: error }) : null,
@@ -149,7 +175,7 @@ function credentialRow({ draft, snapshot, legacy = false, credentialStatus, onCr
       )
       : null,
     capability.available
-      ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '不使用密钥的本地服务可留空。' })
+      ? h('span', { id: 'pmCredentialNote', class: 'pm-field-hint', text: '本地无密钥服务可留空。' })
       : [h('div', { class: 'pm-credential-recovery' },
         h('span', { class: 'pm-credential-problem', role: 'status', text: problemText }),
         repairAvailable ? button('修复存储权限', 'pm-btn pm-btn-small pm-credential-repair', () => onRepairCredentials?.()) : null),
@@ -169,9 +195,10 @@ export function renderConnectionFields({
   legacy = false,
   credentialStatus = null,
   errors = {},
+  keyInputState = null,
   onDispatch = () => {},
   onOpenAuth = () => {},
-  onCredentialTrigger = () => {},
+  onKeyInput = () => {},
   onRetryCredentials = () => {},
   onRepairCredentials = () => {},
   onClearCredential = () => {},
@@ -220,7 +247,7 @@ export function renderConnectionFields({
     h('div', { class: 'pm-config-primary' },
       field('服务名称', nameInput, { error: errors.displayName }),
       draft.mode === 'clone' ? cloneCredentialRow() : credentialRow({ draft, snapshot, legacy, credentialStatus,
-        onCredentialTrigger, onRetryCredentials, onRepairCredentials, onClearCredential, onDiscardStage, error: errors.envReference })),
+        keyInputState, onKeyInput, onRetryCredentials, onRepairCredentials, onClearCredential, onDiscardStage, error: errors.envReference })),
     h('div', { class: 'pm-connection-grid' },
       field('Base URL', baseInput, { error: errors.connection }),
       field('API 类型', picker.element, { error: errors.connectionApi })),

@@ -13,7 +13,7 @@ export const CREDENTIAL_REASON = Object.freeze({
   sdk_unqualified: '当前 Pi 版本不支持安全密钥存储，请在环境设置中更新 Pi 后重试。',
   storage_unqualified: '凭据存储权限需要修复。修复前会显示影响范围，并由你确认。',
   storage_repair_failed: '权限修复未完成，请重试。',
-  web: '网页版没有 Electron 安全凭据窗口；API Key 只能在桌面版的受限输入窗中录入。',
+  web: 'API Key 输入仅在桌面版可用；网页版可在高级设置配置环境变量引用。',
   unqualified: '当前桌面环境未通过安全资格检查，安全凭据窗口已禁用。',
   debug_port: '检测到远程调试端口（--remote-debugging-port），安全凭据窗口已禁用。',
   debug_pipe: '检测到远程调试管道（--remote-debugging-pipe），安全凭据窗口已禁用。',

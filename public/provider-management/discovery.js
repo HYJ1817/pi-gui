@@ -89,6 +89,11 @@ export function discoverySupportsAuth(snapshot, authMode) {
 
 export function discoveryFailureReason(error) {
   if (!error || typeof error !== 'object') return '操作失败，请重试';
+  if (error.code === 'http_error' && Number.isInteger(error.status)) {
+    return error.status >= 500
+      ? `供应商服务暂时不可用（HTTP ${error.status}），请稍后重试`
+      : `供应商拒绝了请求（HTTP ${error.status}）`;
+  }
   return FAILURE_REASON[error.code] || (typeof error.message === 'string' && error.message) || '操作失败，请重试';
 }
 

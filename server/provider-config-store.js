@@ -298,9 +298,9 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     try { return task(); } finally { release(); }
   }
 
-  function validateOperations(value) {
+  function validateOperations(value, expectedAuthority = authority) {
     if (!record(value) || Object.keys(value).some(key => !['version','authority','operations','authGeneration'].includes(key)) ||
-        (Object.hasOwn(value, 'authGeneration') && !isOpaqueId(value.authGeneration)) || value.version !== 1 || value.authority !== authority ||
+        (Object.hasOwn(value, 'authGeneration') && !isOpaqueId(value.authGeneration)) || value.version !== 1 || value.authority !== expectedAuthority ||
         !Array.isArray(value.operations) || value.operations.length > RECEIPT_LIMIT) fail('config_recovery_required');
     const ids = new Set();
     for (const operation of value.operations) {
@@ -314,18 +314,52 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
       ids.add(operation.requestId);
     }
   }
-  function readOperations() {
-    const prior = snapshot(operationsPath, OPERATIONS_LIMIT);
+  function readOperations({ mutable = false } = {}) {
+    let prior = snapshot(operationsPath, OPERATIONS_LIMIT);
     if (!prior.data) return { prior, value: { version: 1, authority, operations: [] } };
     if (process.platform === 'win32') windowsAcl([{ path: operationsPath, directory: false, requireProtected: true }], true);
     else if (prior.uid !== BigInt(process.getuid()) || (prior.mode & 0o077n) !== 0n) fail('config_unsafe');
     const value = parse(prior.data);
-    validateOperations(value);
+    const foreign = record(value) && /^[a-f0-9]{64}$/.test(value.authority) && value.authority !== authority;
+    // 只有完整、可验证的外来账本可忽略。损坏或本 authority 的账本必须保留
+    // 未确认写入屏障；改名保留字节不能证明旧 worker 已停止。
+    validateOperations(value, foreign ? value.authority : authority);
+    if (snapshot(operationsPath, OPERATIONS_LIMIT).stamp !== prior.stamp) fail('config_conflict');
+    if (foreign) {
+      if (value.operations.some(unresolved)) fail('config_recovery_required');
+      /* 外来账本绑定另一份 models/metadata 身份，不驱动本配置恢复。只在
+       * 持配置锁的写入口原子改名；只读轮询不修改文件。 */
+      if (mutable) {
+        quarantineInvalidJournal(prior.stamp);
+        // 隔离完成后账本已经不存在；按缺失账本继续，写路径据此正常发布新账本。
+        prior = { data: null, digest: null, stamp: null };
+      }
+      return { prior, value: { version: 1, authority, operations: [] } };
+    }
     if (snapshot(operationsPath, OPERATIONS_LIMIT).stamp !== prior.stamp) fail('config_conflict');
     return { prior, value };
   }
+  function quarantineInvalidJournal(expectedStamp) {
+    const s = stat(operationsPath);
+    if (!s) return;
+    if (stamp(s) !== expectedStamp) fail('config_conflict');
+    const quarantine = `${operationsPath}.pi-gui-invalid-${randomUUID()}`;
+    // Windows 上防病毒扫描可能短暂持有句柄；配置锁内短重试，绝不覆盖字节。
+    let attempts = 0;
+    for (;;) {
+      try {
+        io.renameSync(operationsPath, quarantine);
+        break;
+      } catch (error) {
+        if (error?.code === 'ENOENT') return; // 外部删除与"账本不存在"等价。
+        if (!['EPERM', 'EACCES', 'EBUSY'].includes(error?.code) || ++attempts >= 8) throw error;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      }
+    }
+    syncDirectory(path.dirname(operationsPath));
+  }
   function updateOperations(change, authGeneration) {
-    const { prior, value } = readOperations();
+    const { prior, value } = readOperations({ mutable: true });
     change(value.operations);
     if (authGeneration) value.authGeneration = authGeneration;
     validateOperations(value);
@@ -419,7 +453,7 @@ export function createProviderConfigStore({ modelsJson, metadataPath, fault = ()
     }
     const currentAuth = plain(auth);
     if (keys.some(key => snapshot(files[key]).stamp !== states[key].stamp) ||
-        snapshot(operationsPath, OPERATIONS_LIMIT).stamp !== prior.stamp ||
+        (() => { const s = stat(operationsPath); return s ? stamp(s) : null; })() !== prior.stamp ||
         (currentAuth ? stamp(currentAuth) : null) !== authStamp || stat(lockPath) || stat(txPath)) fail('config_conflict');
     return { revision, required: metadata.syncRequired === true || Boolean(value.authGeneration),
       unconfirmed: value.operations.some(unresolved), expected, removed: metadata.syncRemoved ?? [],

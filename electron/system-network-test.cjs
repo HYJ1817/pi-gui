@@ -37,11 +37,14 @@ function createSystemConnectionTest({ createSession, lookup = dns.lookup,
         if (!Array.isArray(answers) || !answers.length || answers.length > 32) return { ok: false, code: 'dns_failed' };
         const publicOnly = answers.every(item => classifyAddress(item.address) === 'public');
         const fakeOnly = answers.every(item => ['public', 'benchmark'].includes(classifyAddress(item.address)));
-        if (!publicOnly && !(value.relaxed === true && fakeOnly && routeKind === 'proxied')) return { ok: false, code: 'target_blocked' };
+        const hasFake = answers.some(item => classifyAddress(item.address) === 'benchmark');
+        const fakeIpRoute = routeKind === 'direct' || value.relaxed === true && routeKind === 'proxied';
+        if (!publicOnly && !(fakeIpRoute && fakeOnly && hasFake)) return { ok: false, code: 'target_blocked' };
         if (finished) return { ok: false, code: 'timeout' };
-        // Strict requests use the checked IP even through a proxy. Only the
-        // explicit Fake-IP/proven-proxy case delegates original-host DNS.
-        const host = publicOnly ? answers[0].address : url.hostname;
+        // Strict requests use the checked IP even through a proxy. TUN 直连把连接
+        // 固定到本地已核验的 fake-IP 合成地址；只有显式 Fake-IP/已证实代理线路
+        // 才把原始域名交给上游代理解析。
+        const host = publicOnly || routeKind === 'direct' ? answers[0].address : url.hostname;
         socket = await openTunnel({ host, port: +(url.port || 443), proxyRoute, timeoutMs: Math.min(timeoutMs, 5000) });
         if (finished) { socket.destroy(); return { ok: false, code: 'timeout' }; }
         return await new Promise(resolve => {

@@ -51,12 +51,23 @@ export function guardNativeCredentialTarget({ config, metadata }, draft, credent
   if (previous !== existing) delete previous.apiKey;
   if (credential?.builtIn !== false || own(metadata.services, draft.providerId)?.kind === 'builtin') providerFailure('unsupported');
   if (action === 'clear-native') return;
-  if (!draft.connection.baseUrl.startsWith('https://') || (previous && (
+  /* 原生 Key 持久化只交付给 HTTPS 或本机回环明文目标：远程 HTTP 上 Key 以明文
+   * 经过不受控网络，回环明文不离开本机。URL 构造器已把协议归一化为小写。
+   * 非回环明文 HTTP 不是"端点更换冲突"，用独立错误码报告，界面不引导复制/清除。 */
+  const transportOk = (() => {
+    try {
+      const parsed = new URL(draft.connection.baseUrl);
+      if (parsed.protocol === 'https:') return true;
+      return parsed.protocol === 'http:' && literalLoopback(draft.connection.baseUrl);
+    } catch { return false; }
+  })();
+  if (!transportOk) providerFailure('credential_transport_unsupported');
+  if (previous && (
       !onlyKnownFields(previous, safeProviderFields) ||
       (Object.hasOwn(previous, 'models') && (!Array.isArray(previous.models) || previous.models.some(model =>
         !safeModelWithoutAuthentication(model, safeModelFields) || (model.api && model.api !== draft.connection.api)))) ||
       (Object.hasOwn(previous, 'modelOverrides') && (!isRecord(previous.modelOverrides) ||
-        Object.values(previous.modelOverrides).some(model => !safeModelWithoutAuthentication(model, safeOverrideFields))))))) {
+        Object.values(previous.modelOverrides).some(model => !safeModelWithoutAuthentication(model, safeOverrideFields)))))) {
     providerFailure('credential_target_conflict');
   }
 }

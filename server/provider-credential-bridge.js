@@ -2,7 +2,8 @@
  *
  * 通道与合同（前端合同「Electron 私有凭据合同」已冻结）：
  *   - 请求只来自 Electron 主进程的直属 IPC 子进程（server.js 的 process.on('message')），
- *     不存在 HTTP 路由；帧先过 validateCredentialFrame，再验 backendEpoch。
+ *     IPC 帧先过 validateCredentialFrame，再验 backendEpoch；已认证的管理 HTTP
+ *     可通过 stageInline/discardInline 复用相同的私有暂存与保存资格。
  *   - epoch 在本进程启动时生成、只经 capability 握手交给 main；backend 重启即换，
  *     旧 main 持有的 epoch 全部失效（对应设计「任何安装身份/后端 epoch 变化全部撤销」）。
  *   - flow 绑定 draft（draftId+draftRevision+connectionRevision+connection+providerId）；
@@ -16,7 +17,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { classifyAddress, parseTarget } from './provider-network.js';
-import { isOpaqueId, validateCredentialFrame } from '../public/provider-management/contract.js';
+import { isLiteralKeyInput, isOpaqueId, validateCredentialFrame } from '../public/provider-management/contract.js';
 
 const NONCE_TTL_MS = 2 * 60_000;
 const MAX_FLOWS = 8;
@@ -31,8 +32,8 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
   const preparing = new Map();
   const approved = new Map();
   let inFlight = false;
-  // 只有 Electron main 经私有 IPC 握手后才置位；HTTP/Web 侧的快照因此永远
-  // 看不到开启的桌面能力（open 时 main 还会再做一次自己的环境资格检查）。
+  // 只有 Electron main 经私有 IPC 握手后才置位；同一桌面后端的已认证管理
+  // HTTP 可看到该能力，独立 Web 后端不能自行开启；每次暂存仍 fresh 复核资格。
   let handshakeSeen = false;
 
   function prune() {
@@ -334,6 +335,86 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     return { ok: true, consent: { consentId: issued.consentId, expiresAt: issued.expiresAt, targetSummary: issued.targetSummary } };
   }
 
+  /* 表单内直接输入（2026-12 P0 整改，用户明确撤销「完整 Key 不进入普通 renderer」约束）：
+   * 与受限窗 stage/stageClear 同一套不变量——存储资格、草稿绑定、单飞、OAuth 槽确认、
+   * consent 撤销——只是收集面换成受认证的常规管理 HTTP。密钥只在这一个请求体里出现，
+   * 不进日志、收据或错误；响应不含密钥值。 */
+  async function stageInline(request, { signal } = {}) {
+    if (enabled !== true || !handshakeSeen) return fail('unsupported');
+    if (signal?.aborted) return fail('credential_conflict');
+    const busy = guardBusy();
+    if (busy) return busy;
+    prune();
+    const draft = draftLookup?.(request.draftId);
+    if (!draft || draft.draftRevision !== request.draftRevision || draft.expires <= now()) {
+      return fail('draft_conflict', { message: '草稿已变化，请重读后重试。' });
+    }
+    if (!['set', 'clear'].includes(request.mode) || request.mode === 'set' && !isLiteralKeyInput(request.input)) return fail('invalid_request');
+    if (!draft.connection || request.mode === 'set' && draft.authMode !== 'pi-credential') return fail('unsupported');
+    if (request.mode === 'set') {
+      let target;
+      try { target = new URL(draft.connection.baseUrl); } catch { return fail('invalid_request'); }
+      if (target.protocol !== 'https:' && !(target.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname))) {
+        return fail('credential_transport_unsupported');
+      }
+    }
+    if (draftFrozen(draft.draftId)) return fail('config_busy');
+    if (inFlight) return fail('config_busy', { message: '凭据操作进行中，请稍后重试。' });
+    const binding = { draftId: draft.draftId, providerId: draft.providerId,
+      connectionRevision: draft.connectionRevision, connection: draft.connection };
+    const current = () => !signal?.aborted && draftCurrent(draft) && !draftFrozen(draft.draftId) && !guardBusy() && persistentStorage();
+    // Qualification itself yields: reserve the same gate used by native flows
+    // before the first await, and retain it until cleanup has settled.
+    inFlight = true;
+    try {
+      if (await sdk.qualified() !== true || !persistentStorage()) return fail('unsupported');
+      if (!current()) return fail('credential_conflict');
+      const inspection = await sdk.inspect(draft.providerId);
+      if (!current() || !isOpaqueId(inspection?.credentialRevision)) return fail('credential_conflict');
+      const options = { expectedCredentialRevision: inspection.credentialRevision, confirmed: true,
+        confirmOAuthReplacement: request.confirmOAuth === true, retain: approved.get(draft.draftId)?.revision };
+      const result = request.mode === 'set' ? await sdk.stageNativeLogin(binding, request.input, options) : await sdk.stageClear(binding, options);
+      if (!current()) {
+        if (isOpaqueId(result?.stagedRevision)) await sdk.discardStage?.(draft.draftId, result.stagedRevision);
+        return fail('credential_conflict');
+      }
+      if (result?.ok !== true) return { ...fail(result?.code ?? 'credential_conflict'),
+        credentialState: result?.code === 'expired' ? 'expired' : 'none',
+        ...(result?.code === 'oauth_conflict' ? { oauthConflict: true } : {}) };
+      if (!isOpaqueId(result.stagedRevision) || !Number.isFinite(result.expires) || result.expires <= now() ||
+          !isOpaqueId(result.workerEpoch) || result.workerEpoch !== sdk.currentWorkerEpoch?.()) {
+        if (isOpaqueId(result.stagedRevision)) await sdk.discardStage?.(draft.draftId, result.stagedRevision);
+        return fail('credential_conflict');
+      }
+      acceptStage(draft, result, request.mode);
+      consentStore?.revokeDraft(draft.draftId);
+      return { ok: true, credentialState: request.mode === 'set' ? 'staged' : 'clear-staged', credentialSaved: null };
+    } catch {
+      return fail('unavailable');
+    } finally {
+      inFlight = false;
+    }
+  }
+
+  async function discardInline(request, { signal } = {}) {
+    if (enabled !== true || !handshakeSeen) return fail('unsupported');
+    if (signal?.aborted) return fail('credential_conflict');
+    const busy = guardBusy();
+    if (busy) return busy;
+    prune();
+    const draft = draftLookup?.(request.draftId);
+    if (!draft || !draftCurrent(draft) || draft.draftRevision !== request.draftRevision) return fail('draft_conflict');
+    if (inFlight || draftFrozen(draft.draftId)) return fail('config_busy');
+    inFlight = true;
+    try {
+      consentStore?.revokeDraft(draft.draftId);
+      approved.delete(draft.draftId);
+      const result = await sdk.disposeDraft(draft.draftId);
+      return result?.ok === true ? { ok: true, credentialState: 'none' } : fail('unavailable');
+    } catch { return fail('unavailable'); }
+    finally { inFlight = false; }
+  }
+
   /* Server-only authority for an authenticated, explicit fetch/test action.
    * The ordinary renderer supplies no credential evidence. The same private
    * stage/store witness is re-read here, and the operation's consent remains
@@ -441,7 +522,7 @@ export function createProviderCredentialBridge({ sdk, draftLookup, consentStore,
     consentStore?.dispose();
   }
 
-  return { handle, dispose, epoch, desktopCapability, authorizeNative, persistApproved, qualifyAfterNative,
+  return { handle, dispose, epoch, desktopCapability, authorizeNative, persistApproved, qualifyAfterNative, stageInline, discardInline,
     currentDiscovery, verifyDiscovery, runDiscovery, authorizeDiscovery,
     invalidateDraft: draftId => closeDraft({ draftId }), get activeFlows() { prune(); return flows.size; } };
 }

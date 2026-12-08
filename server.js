@@ -836,7 +836,8 @@ const worktrees = createWorktrees({
 });
 worktreesRef = worktrees;
 
-/* P2：供应商凭据私有桥。只在 Electron main 的直属 IPC 子进程里可达（无 HTTP 路由）。
+/* P2：供应商凭据桥。原生资格和权限修复经 Electron main 的直属 IPC 握手；
+ * 已认证的管理 HTTP 仅在该桌面资格下提供内联暂存/撤销入口。
  * 供应商管理与密钥输入自 P6 起默认开启；管理员可用 `PI_GUI_PROVIDER_MANAGEMENT=0`
  * 或 `PI_GUI_PROVIDER_KEY_INPUT=0` 显式关闭（兼容回滚）。关闭时管理路由返回
  * unsupported / 快照能力恒为 false，私桥动作与 SDK 暂存一律 unsupported。
@@ -907,6 +908,8 @@ const providerManagement = createProviderManagement({ store: providers.store, in
   } : null,
   nativeCredentials: providerNativeCredentialEnabled ? {
     authorize: (binding, options) => providerCredentialBridge.authorizeNative(binding, options),
+    stageInline: (request, options) => providerCredentialBridge.stageInline(request, options),
+    discardInline: (request, options) => providerCredentialBridge.discardInline(request, options),
     persist: (approval, options) => providerCredentialBridge.persistApproved(approval, options),
     qualifyAfter: (approval, options) => providerCredentialBridge.qualifyAfterNative(approval, options),
   } : null,

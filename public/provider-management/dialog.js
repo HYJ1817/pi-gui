@@ -7,6 +7,7 @@ import {
   fetchProviderManagement,
   fetchProviderServiceCache,
   saveProviderDraft,
+  stageProviderCredential,
   commitProviderDraft,
   revokeProviderDiscovery,
   discoverProviderModels,
@@ -53,7 +54,7 @@ import {
   discoverySupportsAuth,
   discoveryUnavailableReason,
 } from './discovery.js';
-import { createCredentialController, desktopCredentialBridge } from './credentials.js';
+import { createCredentialController } from './credentials.js';
 import { recommendModels } from './recommend.js';
 import { button, field, h, icon } from './dom.js';
 import { importProviderDraft } from './import-config.js';
@@ -62,6 +63,7 @@ const DEFAULT_API = Object.freeze({
   fetchProviderManagement,
   fetchProviderServiceCache,
   saveProviderDraft,
+  stageProviderCredential,
   commitProviderDraft,
   revokeProviderDiscovery,
   discoverProviderModels,
@@ -182,6 +184,8 @@ export function openProviderDialog({
   // P5：受限窗控制器与目标指纹。任何目标/认证来源变化都要撤销服务端暂存与授权。
   const credentials = legacy ? null : createCredentialController();
   let credentialBusy = false;
+  const keyInputState = { value: '', revealed: false, busy: false };
+  let stagingInlineKey = false;
   let storageRepairBusy = false;
   const repairActionStates = new Map();
   // 草稿写请求串行化：同一时刻只能有一个在途保存，避免两个调用互相覆盖
@@ -204,6 +208,8 @@ export function openProviderDialog({
   const cleanup = () => {
     if (disposed) return;
     disposed = true;
+    keyInputState.value = '';
+    keyInputState.revealed = false;
     window.removeEventListener('focus', onDesktopFocus);
     connectionView?.dispose?.();
     panes?.destroy?.();
@@ -376,7 +382,7 @@ export function openProviderDialog({
     if (advancedButton) advancedButton.hidden = false;
     if (saveButton) {
       saveButton.hidden = false;
-      saveButton.disabled = saving || storageRepairBusy || draft.readOnly;
+      saveButton.disabled = saving || credentialBusy || storageRepairBusy || draft.readOnly;
       saveButton.textContent = saving ? '保存中…' : '保存服务';
       saveButton.title = draft.readOnly ? '该服务由 Pi 内置配置管理，只读' : '';
     }
@@ -513,7 +519,7 @@ export function openProviderDialog({
 
   function focusSetup() {
     if (!panes && !connectionHost) return;
-    const target = document.querySelector('.pm-model-row input, [data-model-advanced-toggle], [data-custom-model-input], .pm-credential-trigger');
+    const target = document.querySelector('[data-provider-api-key]:not([disabled]), .pm-model-row input, [data-model-advanced-toggle], [data-custom-model-input]');
     target?.focus();
   }
 
@@ -595,14 +601,16 @@ export function openProviderDialog({
   }
 
   async function pullModels() {
-    if (storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+    if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
     errorState = null;
     renderStatus();
+    if (!await stageInlineKeyIfNeeded()) return;
     await discovery.refresh({ force: true, immediate: true });
   }
 
   async function testConnection(modelId = null) {
-    if (storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+    if (saving || credentialBusy || storageRepairBusy || !discovery || !discoverySupported(snapshotState)) return;
+    if (!await stageInlineKeyIfNeeded()) return;
     await discovery.test({ modelId });
   }
 
@@ -615,98 +623,145 @@ export function openProviderDialog({
     setTimeout(() => { if (!disposed) void runConnectionTest(); }, 0);
   }
 
-  async function openCredentialSheet({ action = 'set' } = {}) {
-    if (disposed || !draft || draft.readOnly || credentialBusy || storageRepairBusy || saving) return;
-    if (legacy || !credentials || !desktopCredentialBridge()) {
-      errorState = { title: '安全凭据窗口不可用', message: '网页版或兼容模式没有 Electron 安全凭据窗口；这里只写入 $NAME 环境变量引用。' };
-      renderStatus();
-      return;
-    }
+  function focusCredentialInput() {
+    if (view !== 'setup') renderSetup(draftStore.get());
+    connectionHost?.querySelector('[data-provider-api-key]:not([disabled])')?.focus();
+  }
+
+  async function stageInlineKeyIfNeeded() {
+    if (!keyInputState.value) return true;
+    return stageInlineCredential('set');
+  }
+
+  async function stageInlineCredential(action) {
+    if (disposed || !draft || draft.readOnly || credentialBusy || storageRepairBusy) return false;
     const capabilities = snapshotState?.capabilities || {};
-    if (capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
-        capabilities.nativeCredentialPersistence !== true || credentials.getState().nativePersistence !== true ||
-        credentials.getState().available !== true) {
-      errorState = {
-        title: '安全凭据窗口尚未开放',
-        message: credentials?.getState()?.reason || '暂时无法输入 API Key。请检查桌面连接及凭据存储权限后重试。',
-      };
+    if (legacy || capabilities.privateDesktopBridge !== true || capabilities.keyStaging !== true ||
+        capabilities.nativeCredentialPersistence !== true || credentials?.getState().nativePersistence !== true ||
+        credentials?.getState().available !== true) {
+      errorState = { title: 'API Key 暂不可用', message: credentials?.getState()?.reason || '请检查桌面连接及凭据存储权限。' };
       renderStatus();
-      return;
+      return false;
     }
-    credentialBusy = true;
-    errorState = null;
-    const previousAuth = { authMode: draft.authMode, envReference: draft.envReference };
-    const restoreUnfinishedInput = () => {
-      if (action !== 'set') return;
-      if (previousAuth.envReference) draftStore.dispatch({ type: 'env-reference', value: previousAuth.envReference });
-      draftStore.dispatch({ type: 'auth-mode', authMode: previousAuth.authMode });
-      draft = draftStore.get();
+    const source = draft.credentialState?.source;
+    if (action === 'set' && ['env', 'literal', 'command'].includes(source)) {
+      errorState = { title: '请先清除配置凭据', message: '保存清除操作后可输入 API Key；环境变量引用也可在高级设置修改。' };
+      renderStatus();
+      return false;
+    }
+    const input = keyInputState.value;
+    const priorStage = draft.nativeStage;
+    let requestEpoch = lifecycleEpoch;
+    const restoreUnstagedMode = () => {
+      if (priorStage) return;
+      stagingInlineKey = true;
+      try { draftStore.dispatch({ type: 'native-stage-clear' }); }
+      finally { stagingInlineKey = false; }
     };
+    credentialBusy = true;
+    keyInputState.busy = true;
+    rebuildConnection({ credentialsOnly: true });
+    refreshHeader();
+    stagingInlineKey = true;
+    errorState = null;
     try {
       if (action === 'set') {
-        // 原生凭据槽要求草稿先切到 pi-credential，并放弃配置内的环境变量引用。
         if (String(draft.envReference || '').trim()) draftStore.dispatch({ type: 'env-reference', value: '' });
         draftStore.dispatch({ type: 'auth-mode', authMode: 'pi-credential' });
       }
       draft = draftStore.get();
-      // auth-mode 切换本身可能改变目标并撤销旧句柄；代次必须在切换之后取。
+      stagingInlineKey = false;
       const epoch = lifecycleEpoch;
+      requestEpoch = epoch;
       const target = targetSignature;
+      const current = () => !disposed && lifecycleEpoch === epoch && targetSignature === target &&
+        (action !== 'set' || keyInputState.value === input);
       const handle = await ensureDraftHandle();
-      if (disposed || lifecycleEpoch !== epoch || targetSignature !== target) return;
+      if (!current()) return false;
       if (!handle.ok) {
-        restoreUnfinishedInput();
-        errorState = { title: action === 'clear' ? '无法准备清除凭据' : '无法准备凭据输入', message: handle.message || '草稿没有保存成功。' };
-        if (isConflict(handle) || handle.code === 'draft_conflict') await handleConflict(handle);
+        restoreUnstagedMode();
+        errorState = { title: '无法准备凭据', message: handle.message || '请检查服务地址后重试。' };
+        if (isConflict(handle)) await handleConflict(handle);
         else renderStatus();
-        return;
+        return false;
       }
-      const opened = await credentials.open({ draftId: handle.draftId, draftRevision: handle.draftRevision, action });
-      // 凭据窗等待期间关闭弹窗或换目标：即使窗口刚刚暂存成功，也不能把
-      // 这份暂存挂到新目标上；服务端草稿由 closeLateDraft 撤销（若仍无人持有）。
-      if (disposed || lifecycleEpoch !== epoch || targetSignature !== target) {
-        if (opened.ok) closeLateDraft(handle.draftId);
-        return;
-      }
-      if (!opened.ok) {
-        restoreUnfinishedInput();
-        if (!opened.cancelled) {
-          errorState = { title: '安全凭据窗口没有完成', message: opened.reason || '凭据输入已取消。' };
-          renderStatus();
+      const request = { requestId: newRequestId('credential'), draftId: handle.draftId,
+        draftRevision: handle.draftRevision, mode: action, ...(action === 'set' ? { input } : {}) };
+      let result = await managementApi.stageProviderCredential(request);
+      if (!current()) { closeLateDraft(handle.draftId); return false; }
+      if (result?.oauthConflict === true) {
+        const confirmed = await confirmModal({ title: '替换现有 OAuth 登录？',
+          message: '这个凭据槽已有订阅登录。保存会用 API Key 替换该登录。',
+          okText: '替换登录', cancelText: '取消', danger: true });
+        if (!current()) return false;
+        if (!confirmed) {
+          restoreUnstagedMode();
+          return false;
         }
-        return;
+        result = await managementApi.stageProviderCredential({ ...request, requestId: newRequestId('credential'), confirmOAuth: true });
       }
+      if (!current()) { closeLateDraft(handle.draftId); return false; }
+      if (!result?.ok) {
+        restoreUnstagedMode();
+        errorState = { title: '凭据暂存失败', message: result?.message || '请重试。' };
+        renderStatus();
+        return false;
+      }
+      keyInputState.value = '';
+      keyInputState.revealed = false;
+      discovery?.cancel();
       draftStore.dispatch({ type: 'native-stage', stage: { action, draftId: handle.draftId, connectionRevision: handle.connectionRevision } });
       draft = draftStore.get();
-      successState = {
-        tone: 'info',
-        title: action === 'clear' ? '已暂存清除' : '密钥已暂存',
-        message: action === 'clear'
-          ? '保存服务时会从 Pi 本机凭据槽移除；模型配置与环境变量不受影响。'
-          : '保存服务时会写入 Pi 本机凭据；密钥值没有进入主页面。',
-      };
+      successState = null;
       renderStatus();
-      refreshHeader();
+      return true;
+    } catch {
+      if (!disposed && lifecycleEpoch === requestEpoch) {
+        restoreUnstagedMode();
+        errorState = { title: '凭据暂存失败', message: '请求没有完成，请重试。' };
+        renderStatus();
+      }
+      return false;
     } finally {
       credentialBusy = false;
+      keyInputState.busy = false;
+      stagingInlineKey = false;
+      if (!disposed && view === 'setup') rebuildConnection({ credentialsOnly: true });
+      refreshHeader();
     }
   }
 
   async function discardNativeStage() {
-    if (!draft?.nativeStage) return;
+    if (!draft?.nativeStage || credentialBusy || saving || storageRepairBusy) return;
+    const stage = draft.nativeStage;
+    const startingEpoch = lifecycleEpoch;
     const ok = await confirmModal({
       title: '放弃已暂存的凭据？',
-      message: '暂存的密钥或清除操作不会用于保存，之后可以重新打开安全凭据窗口。发现授权也会一并失效。',
+      message: '保存会保留原凭据；本次暂存的输入或清除操作会丢弃。',
       okText: '放弃暂存',
       cancelText: '保留',
       danger: true,
     });
-    if (!ok) return;
-    // close-draft 会让后端删除草稿本身；本地句柄与 requestId 也必须一起作废，
-    // 否则下次保存会复用已删除的 draftId，被 draft_conflict 打回。
-    revokeDraftArtifacts();
-    successState = { tone: 'info', title: '已放弃暂存', message: '保存会保留现有凭据配置；需要时重新打开安全凭据窗口。' };
-    renderStatus();
+    if (!ok || disposed || lifecycleEpoch !== startingEpoch || draft?.nativeStage !== stage) return;
+    credentialBusy = true;
+    const epoch = lifecycleEpoch;
+    try {
+      const handle = await ensureDraftHandle();
+      if (disposed || lifecycleEpoch !== epoch || !handle.ok) return;
+      const result = await managementApi.stageProviderCredential({ requestId: newRequestId('credential'),
+        draftId: handle.draftId, draftRevision: handle.draftRevision, mode: 'discard' });
+      if (disposed || lifecycleEpoch !== epoch) return;
+      if (!result?.ok) {
+        errorState = { title: '暂存未放弃', message: result?.message || '请重试。' };
+      } else {
+        keyInputState.value = '';
+        keyInputState.revealed = false;
+        discovery?.cancel();
+        draftStore.dispatch({ type: 'native-stage-clear' });
+        successState = null;
+      }
+      renderStatus();
+    } finally { credentialBusy = false; refreshHeader(); }
   }
 
   async function repairCredentialStorage() {
@@ -738,7 +793,7 @@ export function openProviderDialog({
       // Chromium blurs a disabled button; the native confirmation therefore
       // returns to the body, even if the repair button itself was preserved.
       if (!disposed && restoreFocus && [control, document.body, document.documentElement].includes(document.activeElement)) {
-        connectionHost?.querySelector('.pm-credential-trigger:not([disabled]), .pm-credential-repair:not([disabled])')?.focus();
+        connectionHost?.querySelector('[data-provider-api-key]:not([disabled]), .pm-credential-repair:not([disabled])')?.focus();
       }
     }
   }
@@ -766,13 +821,17 @@ export function openProviderDialog({
       item,
       legacy,
       credentialStatus: credentials?.getState(),
+      keyInputState,
       errors: currentErrors.errors || {},
       onDispatch: action => draftStore.dispatch(action),
       onOpenAuth: () => {
         const providerId = item?.providerId || draft.providerId;
         showAuth(providerId, item?.name || draft.displayName || providerId);
       },
-      onCredentialTrigger: () => openCredentialSheet(),
+      onKeyInput: value => {
+        keyInputState.value = value;
+        refreshHeader();
+      },
       onRetryCredentials: () => refreshDesktopCapabilities(),
       onRepairCredentials: () => repairCredentialStorage(),
       onClearCredential: intent => clearCredential(intent),
@@ -783,7 +842,7 @@ export function openProviderDialog({
     if (credentialsOnly && previousCredential && nextCredential) {
       const active = document.activeElement;
       const restoreFocus = previousCredential.contains(active);
-      const focusedControl = ['pm-credential-trigger', 'pm-credential-retry', 'pm-credential-repair', 'pm-clear-credential', 'pm-discard-stage']
+      const focusedControl = ['pm-api-key-input', 'pm-api-key-visibility', 'pm-cancel-key-input', 'pm-credential-retry', 'pm-credential-repair', 'pm-clear-credential', 'pm-discard-stage']
         .find(name => active?.classList?.contains(name));
       const detailsOpen = previousCredential.querySelector('details')?.open;
       previousCredential.replaceWith(nextCredential);
@@ -792,7 +851,7 @@ export function openProviderDialog({
         const details = nextCredential.querySelector('details');
         if (details && detailsOpen) details.open = true;
         const counterpart = focusedControl && nextCredential.querySelector(`.${focusedControl}:not([disabled])`);
-        (counterpart || nextCredential.querySelector('.pm-credential-trigger:not([disabled]), .pm-credential-repair:not([disabled]), .pm-credential-retry, summary'))?.focus();
+        (counterpart || nextCredential.querySelector('[data-provider-api-key]:not([disabled]), .pm-credential-repair:not([disabled]), .pm-credential-retry, summary'))?.focus();
       }
       return;
     }
@@ -934,13 +993,15 @@ export function openProviderDialog({
   }
 
   function focusAfterSetup() {
-    const credential = document.querySelector('#pmCredentialTrigger:not([disabled])');
+    const credential = document.querySelector('[data-provider-api-key]:not([disabled])');
     if (credential) { credential.focus(); return; }
-    const first = document.querySelector('.pm-model-row input, [data-custom-model-input], .pm-credential-trigger');
+    const first = document.querySelector('.pm-model-row input, [data-custom-model-input], .pm-credential-repair');
     first?.focus();
   }
 
   function openDraft(nextDraft) {
+    keyInputState.value = '';
+    keyInputState.revealed = false;
     // 换草稿前先撤销上一个草稿的暂存批准与授权；它们不能跨草稿复用。
     revokeDraftArtifacts();
     if (unsubscribe) { unsubscribe(); unsubscribe = null; }
@@ -958,6 +1019,12 @@ export function openProviderDialog({
       const nextAuth = effectiveAuthMode(state);
       const targetContextChanged = nextTarget !== targetSignature || nextAuth !== authSignature;
       if (targetContextChanged) {
+        if (!stagingInlineKey && (credentialBusy || previous?.nativeStage || action?.field === 'providerId' ||
+            ['env-reference', 'auth-mode'].includes(action?.type))) {
+          keyInputState.value = '';
+          keyInputState.revealed = false;
+          if (view === 'setup') rebuildConnection({ credentialsOnly: true });
+        }
         targetSignature = nextTarget;
         authSignature = nextAuth;
         /* 端点/供应商标识变化：上一目标的发现/缓存候选不属于新目标，先从
@@ -989,7 +1056,7 @@ export function openProviderDialog({
           successState = {
             tone: 'info',
             title: '已放弃暂存凭据',
-            message: '目标或认证来源已变化，先前的暂存批准已撤销；需要时重新打开安全凭据窗口。',
+            message: '目标或认证来源已变化，请重新输入 API Key。',
           };
           if (view === 'setup') rebuildConnection();
           renderStatus();
@@ -1141,7 +1208,7 @@ export function openProviderDialog({
   }
 
   function clearCredential(intent = {}) {
-    if (!draft || draft.readOnly) return;
+    if (!draft || draft.readOnly || saving || credentialBusy || storageRepairBusy) return;
     if (legacy) {
       toast('兼容模式不会写入清除操作；请开启管理接口或在 Pi 配置中处理该凭据。', 'warn', { important: true });
       return;
@@ -1158,15 +1225,16 @@ export function openProviderDialog({
         : support.reason, 'warn', { important: true });
       return;
     }
+    const epoch = lifecycleEpoch;
     confirmModal({
       title: `清除${support.label}？`,
       message: support.message,
-      okText: support.native ? '打开安全窗口确认清除' : '保存时清除配置凭据',
+      okText: support.native ? '保存时清除密钥' : '保存时清除配置凭据',
       cancelText: '保留',
       danger: true,
     }).then(ok => {
-      if (!ok) return;
-      if (support.native) { void openCredentialSheet({ action: 'clear' }); return; }
+      if (!ok || disposed || lifecycleEpoch !== epoch) return;
+      if (support.native) { void stageInlineCredential('clear'); return; }
       draftStore.dispatch({ type: 'clear-credential' });
       rebuildConnection();
       renderStatus();
@@ -1206,7 +1274,7 @@ export function openProviderDialog({
   }
 
   async function save() {
-    if (disposed || !draft || saving || storageRepairBusy) return;
+    if (disposed || !draft || saving || credentialBusy || storageRepairBusy) return;
     if (draft.readOnly) return;
     saving = true;
     errorState = null;
@@ -1255,6 +1323,12 @@ export function openProviderDialog({
           return;
         }
       }
+      if (!await stageInlineKeyIfNeeded()) {
+        saving = false;
+        dialogCard?.removeAttribute('aria-busy');
+        refreshHeader();
+        return;
+      }
       const stage = draft.nativeStage;
       if (stage) {
         if (!draftHandle || stage.draftId !== draftHandle.draftId) {
@@ -1265,8 +1339,8 @@ export function openProviderDialog({
           draftStore.dispatch({ type: 'native-stage-clear' });
           errorState = {
             title: '凭据暂存已失效',
-            message: '草稿绑定已经变化，暂存的密钥不能用于这次保存。请重新打开安全凭据窗口。',
-            actions: [button('重新配置凭据', 'pm-btn pm-btn-small', () => openCredentialSheet())],
+            message: '草稿绑定已变化，请重新输入 API Key。',
+            actions: [button('重新配置凭据', 'pm-btn pm-btn-small', focusCredentialInput)],
           };
           renderStatus();
           return;
@@ -1277,7 +1351,7 @@ export function openProviderDialog({
           refreshHeader();
           errorState = {
             title: '无法保存本机凭据',
-            message: '本机凭据存储未通过安全资格检查（auth.json 的所有者/权限见证不足），保存不会写入凭据。可以放弃暂存后仅保存配置，或修复存储资格后重新打开安全凭据窗口。',
+            message: '本机凭据存储未通过安全资格检查（auth.json 的所有者/权限见证不足），保存不会写入凭据。可以放弃暂存后仅保存配置，或修复存储资格后重新输入 API Key。',
             actions: [button('放弃暂存', 'pm-btn pm-btn-small', () => discardNativeStage())],
           };
           renderStatus();
@@ -1408,13 +1482,13 @@ export function openProviderDialog({
         ? '配置已保存，凭据结果待确认'
         : clearing ? '配置已保存，但凭据清除失败' : '配置已保存，但凭据没有保存',
       message: unconfirmed
-        ? `配置事务已提交；凭据写入结果无法确认。${observed}为避免重复写入，GUI 不会自动重试。请稍后重新读取状态，或明确重新打开安全凭据窗口。`
-        : `配置事务已提交；凭据部分失败。${observed}草稿已保留为对该服务的更新，请重新打开安全凭据窗口后再保存。`,
+        ? `配置事务已提交；凭据写入结果无法确认。${observed}为避免重复写入，GUI 不会自动重试。请稍后重新读取状态，或明确重新输入 API Key。`
+        : `配置事务已提交；凭据部分失败。${observed}草稿已保留为对该服务的更新，请重新输入 API Key后再保存。`,
       actions: [
         button('重新读取状态', 'pm-btn pm-btn-small', () => refreshCredentialOutcome(serviceId, unconfirmed, clearing)),
         button(clearing ? '重新清除凭据' : '重新配置凭据', 'pm-btn pm-btn-small', () => {
           if (clearing) clearCredential({ native: true });
-          else openCredentialSheet();
+          else focusCredentialInput();
         }),
       ],
     };
@@ -1445,7 +1519,7 @@ export function openProviderDialog({
       actions: [
         button(clearing ? '重新清除凭据' : '重新配置凭据', 'pm-btn pm-btn-small', () => {
           if (clearing) clearCredential({ native: true });
-          else openCredentialSheet();
+          else focusCredentialInput();
         }),
       ],
     };
@@ -1703,7 +1777,7 @@ export function openProviderDialog({
     if (saving) return;
     if (view === 'advanced') { renderSetup(draftStore.get()); return; }
     if (view === 'chooser' && previousView === 'setup' && draft) { renderSetup(draft); return; }
-    if (!draft || !draft.dirty) { close(); return; }
+    if (!draft || (!draft.dirty && !keyInputState.value && !draft.nativeStage)) { close(); return; }
     confirmModal({
       title: '放弃未保存的更改？',
       message: '关闭后这些改动不会写入 Pi 配置。',

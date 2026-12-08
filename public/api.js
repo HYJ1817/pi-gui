@@ -443,6 +443,9 @@ export async function fetchProviderServiceCache(serviceId) {
 }
 export const saveProviderDraft = payload => providerManagementPost('/drafts', 'drafts', payload);
 export const commitProviderDraft = payload => providerManagementPost('/commit', 'commit', payload);
+/* 表单内直接输入 API Key（P0 整改）：暂存/清除/放弃都经同一受认证管理通道。
+ * 密钥只出现在这一个请求体里；请求体不写入访问日志（供应商管理路由从不记录 body）。 */
+export const stageProviderCredential = payload => providerManagementPost('/credential-stage', 'credential-stage', payload);
 export const authorizeProviderDiscovery = payload => providerManagementPost('/discovery-authorizations', 'authorize', payload);
 export const revokeProviderDiscovery = payload => providerManagementPost('/discovery-authorizations/revoke', 'revoke', payload);
 export const discoverProviderModels = payload => providerManagementPost('/discover', 'discover', payload);

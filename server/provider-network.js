@@ -65,7 +65,10 @@ const inCidr4 = (value, prefix, bits) => {
   const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
   return (addr & mask) === (prefix & mask);
 };
-/** 地址归类。返回 'loopback' | 'private' | 'linklocal' | 'unspecified' | 'public' | null(不识别)。 */
+/** 地址归类。返回 'loopback' | 'private' | 'linklocal' | 'unspecified' | 'benchmark' | 'public' | null(不识别)。
+ * 'benchmark' 与 lib/market-network-policy.cjs 的唯一权威分类一致：RFC 2544
+ * 198.18.0.0/15 与 2001:2::/48 是 Clash/Mihomo 等 TUN 代理常用的 fake-IP 合成段。
+ * 它不是公网地址，也不是「内网服务」；连接仍被固定到已核验地址，TLS 仍按原域名校验。 */
 export function classifyAddress(address) {
   if (typeof address !== 'string' || address.includes('%')) return null;
   const version = isIP(address);
@@ -77,12 +80,14 @@ export function classifyAddress(address) {
     if (inCidr4(host, 0x0A000000, 8) || inCidr4(host, 0xAC100000, 12) || inCidr4(host, 0xC0A80000, 16)) return 'private';
     if (inCidr4(host, 0xA9FE0000, 16)) return 'linklocal'; // 169.254/16（含云元数据 169.254.169.254）
     if (inCidr4(host, 0x64400000, 10)) return 'private'; // 100.64/10 CGNAT
-    // 其余 IANA 保留/特殊段（RFC 5737 文档、RFC 7526、RFC 2544 基准、
+    // RFC 2544 基准段（198.18.0.0/15）：TUN 代理 fake-IP 的合成地址段。
+    if (inCidr4(host, 0xC6120000, 15)) return 'benchmark';
+    // 其余 IANA 保留/特殊段（RFC 5737 文档、RFC 7526、
     // RFC 1112/3188 组播诊断、240/4 未分配、255.255.255.255）不是可达的
     // 模型目录目标；保守按「本地/保留」拒发，防止可路由误判。
     if (inCidr4(host, 0xC0000000, 24) || inCidr4(host, 0xC0000200, 24) ||
         inCidr4(host, 0xC6336400, 24) || inCidr4(host, 0xCB007100, 24) ||
-        inCidr4(host, 0xC0586300, 24) || inCidr4(host, 0xC6120000, 15) ||
+        inCidr4(host, 0xC0586300, 24) ||
         inCidr4(host, 0xE0000000, 4) || inCidr4(host, 0xF0000000, 4)) return 'private';
     return 'public';
   }
@@ -94,8 +99,10 @@ export function classifyAddress(address) {
   }
   if (host === '::') return 'unspecified';
   if (host === '::1') return 'loopback';
-  const [first, second] = host.split(':', 2).map(group => Number.parseInt(group || '0', 16));
+  const [first, second, third] = host.split(':', 3).map(group => Number.parseInt(group || '0', 16));
   if ((first & 0xffc0) === 0xfe80) return 'linklocal'; // fe80::/10
+  // RFC 2544 基准段 2001:2::/48：TUN 代理 fake-IP 的 IPv6 合成地址段。
+  if (first === 0x2001 && second === 0x0002 && third === 0) return 'benchmark';
   // 仅接受当前全球单播分配空间 2000::/3，并排除其中的特殊用途前缀。
   // 组播、旧 site-local、NAT64 特殊前缀等均在该空间之外。
   if ((first & 0xe000) !== 0x2000 ||
@@ -246,7 +253,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
     try {
       release = admit?.();
       if (admit && !release) return finish(fail('aborted'));
-      if (!io.requester && target.protocol === 'https' && classifyAddress(addresses[0]) === 'public') {
+      if (!io.requester && target.protocol === 'https' && ['public', 'benchmark'].includes(classifyAddress(addresses[0]))) {
         systemAgent = (io.createSystemAgent || createPinnedSystemAgent)({ host: target.host, port: target.port, address: addresses[0],
           signal: controller.signal, timeoutMs });
         if (systemAgent) options.agent = systemAgent;
@@ -308,8 +315,12 @@ export async function resolveTargetAddresses({ host, lookup = dns.promises.looku
       if (!localEndpoints.permitsAddresses(endpoint, list, { controlPorts })) return fail('private_address');
       return { ok: true, addresses: list, addressClass: loopback ? 'loopback' : classes.every(kind => kind === 'public') ? 'public' : 'private' };
     }
-    if (!loopback && classes.some(classOf => classOf !== 'public')) return { ok: false, ...fail('private_address') };
-    return { ok: true, addresses: list, addressClass: loopback ? 'loopback' : 'public' };
+    /* fake-IP（benchmark 段）与公网同列为可连接类别：TUN 代理把合成地址作为
+     * 本机拨号入口，连接仍被钉桩到已核验地址，TLS 仍按原域名校验。私网、链路
+     * 本地、文档段等其余类别维持整体拒绝；benchmark 混入私网同样拒绝。 */
+    if (!loopback && classes.some(classOf => classOf !== 'public' && classOf !== 'benchmark')) return { ok: false, ...fail('private_address') };
+    return { ok: true, addresses: list, addressClass: loopback ? 'loopback' : 'public',
+      ...(classes.some(classOf => classOf === 'benchmark') ? { fakeIp: true } : {}) };
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError') return { ok: false, ...fail('aborted') };
     return { ok: false, ...fail('dns_failed') };
@@ -330,6 +341,7 @@ const positiveCount = value => (typeof value === 'number' && Number.isFinite(val
  * 嵌套对象）都让整条被丢弃——不是静默删字段，而是整条不可信。 */
 const ENTRY_FIELDS = new Set(['id', 'name', 'displayName', 'display_name', 'label',
   'context_length', 'context_window', 'inputTokenLimit', 'max_tokens', 'max_completion_tokens',
+  'max_output_tokens',
   'outputTokenLimit', 'reasoning', 'input', 'top_provider', 'limit', 'supported_parameters',
   'supportedGenerationMethods', 'architecture', 'modalities', 'output_modalities', 'output',
   // 显式能力布尔值（部分聚合服务会返回）；只接受 boolean，绝不影响密钥纪律。
@@ -366,7 +378,7 @@ export function sanitizeModelEntry(item, secrets = []) {
   if (label && label !== out.id) out.name = label;
   const contextWindow = positiveCount(item.context_length ?? item.top_provider?.context_length ?? item.limit?.context ?? item.inputTokenLimit ?? item.context_window);
   if (contextWindow) out.contextWindow = contextWindow;
-  const maxTokens = positiveCount(item.top_provider?.max_completion_tokens ?? item.max_completion_tokens ?? item.max_tokens ?? item.limit?.output ?? item.outputTokenLimit);
+  const maxTokens = positiveCount(item.top_provider?.max_completion_tokens ?? item.max_completion_tokens ?? item.max_output_tokens ?? item.max_tokens ?? item.limit?.output ?? item.outputTokenLimit);
   if (maxTokens) out.maxTokens = maxTokens;
   if (typeof item.reasoning === 'boolean') out.reasoning = item.reasoning;
   if (Array.isArray(item.input) && item.input.length && item.input.every(x => x === 'text' || x === 'image')) {
@@ -450,6 +462,51 @@ export function pickModelList(json, secrets = [], api) {
           }
         }
         if (Array.isArray(entry.supported_parameters) && entry.supported_parameters.includes('reasoning') && typeof entry.reasoning !== 'boolean') entry.reasoning = true;
+        /* DeepSeek 等 OpenAI 兼容供应商在条目顶层返回更丰富的元数据。
+         * 保持封闭白名单姿势：这里只按已核实的真实形状归一化或形状校验后丢弃，
+         * 形状不符的条目仍然整条不可信（invalid++），不静默删键放行。 */
+        let openaiMetadataInvalid = false;
+        for (const field of ['input_modalities', 'output_modalities']) {
+          if (!Object.hasOwn(entry, field)) continue;
+          const values = entry[field];
+          if (!Array.isArray(values) || values.length === 0 || values.length > 16 ||
+              !values.every(value => typeof value === 'string' && /^[a-z-]{1,30}$/u.test(value))) {
+            openaiMetadataInvalid = true;
+            break;
+          }
+          if (field === 'input_modalities') {
+            const input = values.filter(value => value === 'text' || value === 'image');
+            if (input.length && !Array.isArray(entry.input)) entry.input = [...new Set(input)];
+          } else if (!isRecord(entry.modalities) && !(isRecord(entry.architecture) && Array.isArray(entry.architecture.output_modalities))) {
+            entry.modalities = { output: [...values] };
+          }
+          delete entry[field];
+        }
+        if (!openaiMetadataInvalid && Object.hasOwn(entry, 'effort')) {
+          const effort = entry.effort;
+          const keys = isRecord(effort) ? Object.keys(effort) : [];
+          const validLevels = value => Array.isArray(value) && value.length > 0 && value.length <= 8 &&
+            value.every(level => typeof level === 'string' && /^[a-z-]{1,30}$/u.test(level));
+          const valid = isRecord(effort) && keys.length > 0 && keys.length <= 8 &&
+            keys.every(key => /^(supported_levels|default_level)$/u.test(key)) &&
+            validLevels(effort.supported_levels) &&
+            (effort.default_level === undefined || typeof effort.default_level === 'string' && /^[a-z-]{1,30}$/u.test(effort.default_level));
+          if (!valid) openaiMetadataInvalid = true;
+          else {
+            if (typeof entry.reasoning !== 'boolean') entry.reasoning = true;
+            delete entry.effort;
+          }
+        }
+        if (!openaiMetadataInvalid && Object.hasOwn(entry, 'api_capabilities')) {
+          const capabilities = entry.api_capabilities;
+          const validLeaf = value => typeof value === 'string' && /^[a-z0-9-]{1,64}$/u.test(value);
+          const valid = isRecord(capabilities) && Object.keys(capabilities).length > 0 && Object.keys(capabilities).length <= 8 &&
+            Object.entries(capabilities).every(([scope, spec]) => /^[a-z_]{1,40}$/u.test(scope) && isRecord(spec) &&
+              Object.keys(spec).length <= 16 && Object.entries(spec).every(([key, value]) => /^[a-z_]{1,40}$/u.test(key) && validLeaf(value)));
+          if (!valid) openaiMetadataInvalid = true;
+          else delete entry.api_capabilities;
+        }
+        if (openaiMetadataInvalid) { invalid++; continue; }
       }
       const scalarMetadata = api === 'anthropic-messages' ? ['type','created_at'] :
         api.startsWith('openai-') ? ['object','created','owned_by'] : ['version','description','temperature','maxTemperature','topP','topK','thinking'];
