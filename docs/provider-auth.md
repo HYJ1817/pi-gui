@@ -25,7 +25,7 @@ Pi 1.8.0（保留 1.5.0、1.6.0），不按方法存在或 semver 范围放行�
 OAuth SDK 是否可用、凭据适配是否合格、Windows 存储权限、桌面隔离和 Runtime 同步仍各自门控。
 桌面私有桥不永久缓存 SDK/存储失败的握手；下次输入或状态检查重新探测，并区分
 `sdk_unqualified`、`storage_unqualified`、桥不可用与功能关闭。修复资格不要求重启应用，
-也不代表 GUI 会修改用户真实目录的 ACL。
+资格失败本身不会修改目录 ACL。2026-12-08 新增应用内修复：主进程私有 IPC 获取绑定真实路径与 DACL 的一次性计划，原生确认展示影响范围；仅用户确认后限制指定节点上其他账户的危险权限，不递归修改用户目录，不移动 Pi 凭据或会话。计划阶段不打开 auth.json 内容；后续加固和保存中的私有 Pi 读写不向普通 renderer 或诊断输出凭据。机制和待完成的默认环境验收见 [P0 整改记录](provider-key-p0-remediation.md)。
 
 OAuth 登录资格来自当前 Runtime descriptor 实际公开的 `auth.oauth` 方法及其 `canLogin`，
 不是由供应商名称、存储槽、metadata marker 或 `isSubscription` 推断。`isSubscription`
@@ -199,3 +199,4 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 CredentialSheet 暂存、Pi AuthStorage 保存、重启、替换、清除、取消及端点变更阻断验收，且密钥
 哨兵未出现在固定日志/配置扫描面。该证据使用隔离目录与无价值测试 Key，不升级为真实用户目录、
 真实账户或商业远端通过。
+上述完整链属于历史 r4/r5 副本，须与含后续修复的最终组合包分别核对；当前部分验收及最终组合包状态以[实现记录的证据分层](provider-management-rebuild-plan.md#验证记录与证据层)为准。

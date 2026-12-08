@@ -1,5 +1,13 @@
 # 安全
 
+## Windows 凭据权限的确认修复
+
+`storage_unqualified` 继续阻止完整 Key 输入与持久化；不以环境变量、关闭沙箱或另一密钥库存储规避。对于可证明安全修复的本地目录，Electron 主进程从直属后端取得固定路径计划，在原生确认中展示各节点、主体、危险权限及凭据文件加固影响。普通 renderer 只能无参数请求操作并接收固定结果，不能提供路径、SID、权限掩码或确认标记。没有用户确认不修改现有目录权限。
+
+后端计划一次性使用、有限期限，绑定真实目录身份、DACL 与当前 token。修复用不共享删除的原生句柄固定路径，拒绝 reparse/非固定磁盘/不支持的 ACL，同句柄写入本节点的精确 DENY，不递归、不传播、不删除原 Allow。当前用户及其 token 组、OWNER RIGHTS 等特殊身份不允许自动加 DENY。资格检测仅在 canonical DACL 中抵扣适用于本节点的显式同 SID DENY；继承危险 Allow、InheritOnly 与未知状态不能被当作安全。
+
+Pi AuthStorage 仍是持久化 owner，保留原文件格式与槽位。私有暂存目录创建即带单用户 protected DACL；既有 auth.json 加固与 Pi 文件锁协调，发布前再次核对源身份/stamp 与锁归属，拒绝已观察到的并发变化。这不构成任意外部写者的 OS 排斥。Windows DACL 复检与设置也没有原子的 CAS；具备历史 WRITE_DAC 句柄的主体仍可并发修改，权限收紧不撤销历史句柄或逆转既有泄漏。默认环境实测、已知限制和审查状态见 [P0 整改记录](provider-key-p0-remediation.md)；未完成最终默认环境验收前不宣称交付通过。
+
 ## UI-5 本地日志边界
 
 本地日志是**观察者**，不是新的业务事实源，也不改变 Pi RPC / Runtime / 审批 / Browser
@@ -68,6 +76,7 @@ flow/prompt ID 与 revision 防止旧交互覆盖当前阶段，取消与超时�
 实测正常沙箱中完成 CredentialSheet 暂存、Pi AuthStorage、重启、替换、清除、取消、模型目录/推理
 受控请求及已存 Key 端点变更阻断；日志与普通配置面的测试 Key 哨兵扫描为零命中。证据仍使用隔离
 目录和 fixture，不证明真实用户目录、真实账户或商业远端；ACL 不合格时继续拒绝写入且未放宽。
+上述完整链属于历史 r4/r5 副本，不能替代含后续修复的最终组合包验收；当前部分证据、用户目录 ACL 诊断及最终组合包状态以[实现记录的证据分层](provider-management-rebuild-plan.md#验证记录与证据层)为准。
 详见[本次实现记录](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
 
 ## P23 升级安全与 schema 漂移边界

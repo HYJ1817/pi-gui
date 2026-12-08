@@ -1,0 +1,57 @@
+{
+  "base": "779f2760ca94b70b9d9c823ab693818ccad2c379",
+  "sourceState": "P0 working-tree diff including Chromium focus recovery",
+  "matches": 9,
+  "total": 9,
+  "results": [
+    {
+      "file": "public/provider-management.css",
+      "sha256": "b149d90b42729ab2e2520a1dc08d70ea34771eff110e2ea227df810c3a3f54fd",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/connection-fields.js",
+      "sha256": "e9ebc3beb39aec55f0c695ad0228a0313c24f32b5fd0834bf2084faa219c58ab",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/credentials.js",
+      "sha256": "4a65a733ed2566dc9b30c542719ecf749f4ce9c430af9c619be6bf948323a16d",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "sha256": "827e147eefacb1a0f1fb40b768352f79ecfd22edd10fc916abd45b9bf0ce605b",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/contract.js",
+      "sha256": "04570c4a9cadf661c5e61725383aa7f51d82429b527fdca03dddfb78daad967d",
+      "equal": true
+    },
+    {
+      "file": "electron/main.cjs",
+      "sha256": "0dff1606016915f6a3cca890d658d9f484ee6f6538bf458565946f1c73e36da4",
+      "equal": true
+    },
+    {
+      "file": "electron/preload.cjs",
+      "sha256": "1bc919aca9a038925d80f8c0380ce2b2e65bbc2c097bc9803f99612ab64bc06c",
+      "equal": true
+    },
+    {
+      "file": "electron/provider-credentials.cjs",
+      "sha256": "f20a69b67efef2e3d2eefc4e6efad6b19b51771e1c5239d82029719ef75511c5",
+      "equal": true
+    },
+    {
+      "file": "backend",
+      "sha256": "dd272170454b5af2ea832febea3c0de329ece538eb59f4f4de3381369293eced",
+      "equal": true
+    }
+  ],
+  "exe": {
+    "bytes": 246324736,
+    "sha256": "af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d"
+  }
+}

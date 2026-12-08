@@ -69,10 +69,12 @@ P0＋P1 曾对以下有效请求返回 HTTP 422 `{ok:false,code:'unsupported',me
 
 `oauth-login.js` 导出 `openProviderOAuthLogin` 和无 modal 的 `startProviderOAuthLogout`，登录/退出共同使用 `oauth-session.js` 的同一个 session/poller，按 provider、operation、flow、prompt、generation、revision 防止迟到响应串线。终态后必须另行执行 auth GET；只接受严格 `readbackFresh === true` 且 `providerId/operation/flowId/generation/revision` 与当前 terminal 完全一致的结果，并核目标槽：login 为 `credentialStored:true`，logout 为 `false`。POST 的旧 success、缺失/false/异常/timeout/foreign/older/contrary/unknown GET 均不足以成功；只有登录真 success 才触发 `onAuthenticated`。账户 logout 还须额外通过独立 management GET，要求顶层与 `auth.readbackFresh` 均严格 true、同一 provider 的管理凭据事实为 false。失败不证明没有落盘；后续读回只更新新事实，不追认旧 failed flow，重试不重放原生 login/logout。关闭/取消须等待同一流程取消与回读，dispose 不是取消凭据。OAuth success 不等于 management sync applied；logout 不删除 config/env/其他凭据，也不自动改当前/默认模型或重启 Pi。普通应用页面的 API Key 区域只展示状态与专用输入入口。
 
-P2/P5 的普通 preload 入口为 `providerCredentials.open({draftId,draftRevision,action})`、`cancel`、`status`、`closeDraft({draftId})`，其中 `action` 为 `set/replace/clear/authorize-target`。页面只接收状态与能力，开放需通过主窗身份校验。`closeDraft` 只携带草稿标识，用于管理弹窗关闭或换目标时撤销该草稿的暂存与发现授权。独立输入窗的 `submit/cancel/status` 由受限预加载接线，普通页面无须构建其输入负载。私有帧的公共字段为 `{type:'provider-credential',action,requestId,backendEpoch}`，附加字段如下。[私有帧校验](../public/provider-management/contract.js)
+P2/P5 的普通 preload 入口为 `providerCredentials.open({draftId,draftRevision,action})`、`cancel`、`status`、`closeDraft({draftId})` 与无参数 `repairStorage()`，其中 `action` 为 `set/replace/clear/authorize-target`。页面只接收状态与能力，开放需通过主窗身份校验。`closeDraft` 只携带草稿标识，用于管理弹窗关闭或换目标时撤销该草稿的暂存与发现授权。`status.storageRepairAvailable` 显式为 true 时显示应用内修复动作，原生对话框负责路径范围预览及确认；普通页面仅收到 `{ok}` 或固定 `code`，不收到路径、SID、计划 ID 或 DACL。修复完成须重新读取资格与快照；取消保留草稿，确认等待期间暂停当前表单提交和模型网络动作，并作废已在等待草稿的发现/测试代次；取消后旧请求也不能自行继续，新的点击才启动新代次。来自该按钮的流程结束后仅在焦点未转移到其他控件时恢复到当前可用的凭据操作。独立输入窗的 `submit/cancel/status` 由受限预加载接线，普通页面无须构建其输入负载。私有帧的公共字段为 `{type:'provider-credential',action,requestId,backendEpoch}`，附加字段如下。[私有帧校验](../public/provider-management/contract.js)
 
 | 私有 action | 附加字段 |
 | --- | --- |
+| `plan-storage-repair` | 无。后端固定路径生成一次性计划，仅发送到主进程 |
+| `repair-storage` | `planId`。主进程原生确认后发送，绑定 epoch、期限、token、身份和 DACL |
 | `capability` | 无 |
 | `prepare` | `draftId,draftRevision,purpose`，purpose 取 `set/replace/clear/authorize-target` |
 | `stage` | `flowId,promptId,nonce,input,allowDiscovery,rememberTarget`。仅此帧携带输入，限 8192 UTF-8 字节，禁止空输入、NUL 和换行 |

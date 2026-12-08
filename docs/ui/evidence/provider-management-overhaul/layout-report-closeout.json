@@ -1,7 +1,6 @@
 {
   "head": "9834337a1d27d0a836b04e4e8234bda08ec9d4a8",
-  "supersedes": "layout-report.json for this head",
-  "temporaryEvidenceRoot": "C:\\pi-gui-provider-acceptance-750baeab462e4f0b820a5451061ea57e\\closeout",
+  "supersedes": "the earlier layout-report.json summary, which was removed to avoid two closeout records",
   "sourceIdentity": {
     "file": "source-identity.json",
     "head": "9834337a1d27d0a836b04e4e8234bda08ec9d4a8",
@@ -31,7 +30,7 @@
     "checks": 42,
     "captureMatrixCount": 12,
     "capturesIncludedInRepository": 8,
-    "completeMatrixReport": "ui-render/after/report.json under temporaryEvidenceRoot",
+    "completeMatrixReport": "The full 12-capture matrix is summarized here; selected captures are stored beside this report.",
     "captures": [
       {
         "phase": "before",
@@ -90,7 +89,7 @@
     "sandboxSwitchDisabled": false,
     "captureMatrixCount": 12,
     "capturesIncludedInRepository": 2,
-    "completeMatrixReport": "credential-render/after/report.json under temporaryEvidenceRoot",
+    "completeMatrixReport": "The full 12-capture matrix is summarized here; selected captures are stored beside this report.",
     "captures": [
       {
         "id": "dark-460-set",
@@ -113,15 +112,89 @@
     ],
     "packagedCredentialE2EProven": false
   },
+  "packagedAcceptanceR9Live": {
+    "kind": "external-finalized-packaged-acceptance-evidence",
+    "productAndDriverHead": "779f2760ca94b70b9d9c823ab693818ccad2c379",
+    "originalReportHead": "8ecc6d9a6bf924e0fee4005879f9dd2c140fe5cb",
+    "packagedBackendSha256": "834EB24FF0832644B9E8EF27C1194E7B785EBB736A2E4C7FC17A560AB7D2A8E5",
+    "piVersion": "1.8.0",
+    "completed": true,
+    "completedAt": "2026-12-07T18:23:46.995053Z",
+    "originalDriverCompleteInvoked": false,
+    "completionMechanism": "The original interactive stdin/stdout control handle was lost after the GUI checkpoints and cleanup were already recorded. Completion was written by external evidence finalization using the repository scanner; no original complete() output was fabricated.",
+    "checks": 15,
+    "requiredCheckpointsPass": true,
+    "normalSandbox": true,
+    "sandboxEvidence": {
+      "rendererCount": 1,
+      "protectedRendererCount": 1,
+      "unsafeSwitchCount": 0,
+      "verified": true
+    },
+    "latestLaunch": {
+      "pid": 90836,
+      "exitCode": 1,
+      "cleanupConfirmed": true,
+      "cleanupResidual": 0,
+      "cleanupUnknown": 0,
+      "cleanupBoundToPid": true
+    },
+    "secretScan": {
+      "initialFiles": 1548,
+      "finalFiles": 1550,
+      "findings": 0,
+      "unreadable": 0,
+      "pass": true,
+      "encodings": [
+        "UTF-8/ASCII",
+        "UTF-16LE"
+      ],
+      "exactException": "agent/auth.json",
+      "sentinelKind": "fixture-key necessary-prefix superset; the initial scan also covered two complete fixture values verified only by their fixture SHA-256 hashes",
+      "plaintextStoredInEvidence": false
+    },
+    "evidenceHashes": {
+      "reportJsonSha256": "043a7d00643c51d3c8a0ccab2fe1663c8a948602f7e273127c29158ed1dc30f6",
+      "externalFinalizationJsonSha256": "528f279e5ee988f0943146d26d06e657da61448f0ae7e9109824660bf72f251a",
+      "finalPrefixScanJsonSha256": "1fc2ae05165b836da4d50deca58186abd0412c05361f49e84ec497406007c40e"
+    },
+    "selectedCaptures": [
+      {
+        "id": "key-staged",
+        "file": "r9-key-staged.png",
+        "sha256": "F364EFA4B89D47A4F959F38D26042DC2969EFCC83C1A3C43ECB511CDEA569341"
+      },
+      {
+        "id": "controlled-inference",
+        "file": "r9-controlled-inference.png",
+        "sha256": "2AE18CEABD89FF8A3556AB33B7984CB21861FE6C32CACAE2EB50256407F06795"
+      },
+      {
+        "id": "endpoint-isolation",
+        "file": "r9-endpoint-isolation.png",
+        "sha256": "AD0C69105724EB5CEFB1C9A138BCE582E707B02C80D06211378BCA6F4875A268"
+      },
+      {
+        "id": "final-services",
+        "file": "r9-final-services.png",
+        "sha256": "15FD3D76DBC7FAE0B2E0BE6B4F206544F2A558A85BE0B9F78A6D7852EBB0DB7D"
+      }
+    ],
+    "limitations": [
+      "Controlled loopback fixture only; not a commercial provider, real account, real user credential directory, or installed-copy validation.",
+      "The original report head is earlier than the product fix commit because the fix was already frozen in the packaged bytes before it was committed; package identity is proven by source/package/backend hashes.",
+      "The final application exit code remains 1 as recorded and is not rewritten as a successful exit."
+    ]
+  },
   "apiDoubles": {
     "backend": true,
     "credentialPagePreload": true
   },
   "imageReview": {
-    "imageCount": 10,
+    "imageCount": 14,
     "decodedAndDimensionsChecked": true,
     "visuallyReviewed": true,
-    "result": "All included screenshots render normally; no visible clipping or capture artifacts."
+    "result": "All included screenshots render normally; no visible clipping or capture artifacts. The four r9 captures were visually inspected for absence of plaintext fixture keys."
   },
   "verification": {
     "performed": "File copy, JSON/report review, image presence, image decoding and dimensions, visual inspection.",

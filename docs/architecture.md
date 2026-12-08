@@ -88,6 +88,8 @@ Auth、Quota、Planner 与能力目录保持原职责。详见 [model-fallback.m
 **公开 ModelRuntime SDK**。`provider-auth-sdk` 在私有 worker 中读取认证元数据并
 调用原生 OAuth，`provider-auth` 管理用户级单航班流程与聊天同步；
 `public/provider-auth.js` 仅渲染安全快照。凭据不出 worker，模型仍由聊天 RPC 回读。
+
+Windows 凭据资格与确认修复由 `server/provider-config-store.js` / `server/provider-storage-acl.js` 持有。普通页面只能发出无参数 `repairStorage()`；Electron main 经直属后端 IPC 获取固定目录计划，在原生对话框展示路径、账户 SID、精确权限及 auth.json 加固影响。后端绑定计划 ID、期限、身份、DACL 和 token，原生句柄固定整条路径，同句柄写入仅本节点的 DENY；不继承、不遍历子目录、不把 SID 或路径返回普通 renderer。不能安全处理的 ACL 继续拒绝。修复完成后各层重新探测，原生确认成功不直接生成输入资格；Pi AuthStorage 仍是唯一持久凭据体系。详见 [P0 整改记录](provider-key-p0-remediation.md)。
 认证生命周期独立于项目与 Composer，身份改变会取消旧流程。详见
 [provider-auth.md](provider-auth.md)。
 
