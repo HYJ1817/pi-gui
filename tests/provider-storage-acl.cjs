@@ -10,21 +10,23 @@ const storeEntry = pathToFileURL(path.resolve(__dirname, '../server/provider-con
 const aclEntry = pathToFileURL(path.resolve(__dirname, '../server/provider-storage-acl.js')).href;
 const shell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 function ps(script, fixturePath) {
-  const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', script], {
+  const result = spawnSync(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', "$ErrorActionPreference='Stop';" + script], {
     env: { ...process.env, PI_GUI_ACL_FIXTURE: fixturePath }, encoding: 'utf8', windowsHide: true,
   });
   assert.equal(result.status, 0, result.stderr);
   return result.stdout.trim() ? JSON.parse(result.stdout.trim()) : null;
 }
 function descriptor(file) {
-  return ps("$a=Get-Acl -LiteralPath $env:PI_GUI_ACL_FIXTURE; [ordered]@{sddl=$a.Sddl;canonical=$a.AreAccessRulesCanonical;rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|%{[ordered]@{sid=$_.IdentityReference.Value;type=[string]$_.AccessControlType;rights=[int]$_.FileSystemRights;inherit=[int]$_.InheritanceFlags;propagation=[int]$_.PropagationFlags}})}|ConvertTo-Json -Compress -Depth 5", file);
+  // Use the same .NET ACL surface as add() and the product. A pwsh parent can
+  // export Core-only modules that Windows PowerShell cannot autoload.
+  return ps("$a=[IO.DirectoryInfo]::new($env:PI_GUI_ACL_FIXTURE).GetAccessControl(); [ordered]@{sddl=$a.GetSecurityDescriptorSddlForm([Security.AccessControl.AccessControlSections]'Owner,Group,Access');canonical=$a.AreAccessRulesCanonical;rules=@($a.GetAccessRules($true,$true,[Security.Principal.SecurityIdentifier])|%{[ordered]@{sid=$_.IdentityReference.Value;type=[string]$_.AccessControlType;rights=[int]$_.FileSystemRights;inherit=[int]$_.InheritanceFlags;propagation=[int]$_.PropagationFlags}})}|ConvertTo-Json -Compress -Depth 5", file);
 }
 function add(file, rights, { sid = 'S-1-5-21-111111-222222-333333-4444', type = 'Allow', inherit = 'None', propagation = 'None' } = {}) {
   ps(`$i=[IO.DirectoryInfo]::new($env:PI_GUI_ACL_FIXTURE);$a=$i.GetAccessControl([Security.AccessControl.AccessControlSections]'Owner,Access'); $a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new([Security.Principal.SecurityIdentifier]::new('${sid}'),'${rights}','${inherit}','${propagation}','${type}')); $i.SetAccessControl($a)`, file);
 }
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-acl-'));
-  ps("$s=[Security.Principal.WindowsIdentity]::GetCurrent().User; $a=[Security.AccessControl.DirectorySecurity]::new();$a.SetOwner($s);$a.SetAccessRuleProtection($true,$false);$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s,'FullControl','ContainerInherit, ObjectInherit','None','Allow'));Set-Acl -LiteralPath $env:PI_GUI_ACL_FIXTURE -AclObject $a", root);
+  ps("$s=[Security.Principal.WindowsIdentity]::GetCurrent().User; $a=[Security.AccessControl.DirectorySecurity]::new();$a.SetOwner($s);$a.SetAccessRuleProtection($true,$false);$a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($s,'FullControl','ContainerInherit, ObjectInherit','None','Allow'));[IO.DirectoryInfo]::new($env:PI_GUI_ACL_FIXTURE).SetAccessControl($a)", root);
   const directory = path.join(root, 'agent');
   const sibling = path.join(root, 'other-application');
   const child = path.join(directory, 'sessions');
@@ -46,6 +48,25 @@ test('the native credential store exposes a bounded application repair, never ar
   assert.equal(typeof store.planCredentialStorageRepair, 'function');
   assert.equal(typeof store.repairCredentialStorage, 'function');
   assert.deepEqual(store.planCredentialStorageRepair({ authPath: path.join(os.tmpdir(), 'wrong-auth.json') }), { ok: false, code: 'storage_repair_unsupported' });
+});
+
+test('ACL fixture setup and reads survive an inherited Core-only Security module search path', { skip: process.platform !== 'win32' }, t => {
+  const moduleFixture = fixture(t);
+  const modules = path.join(moduleFixture.root, 'core-modules');
+  const security = path.join(modules, 'Microsoft.PowerShell.Security');
+  fs.mkdirSync(security, { recursive: true });
+  fs.writeFileSync(path.join(security, 'Microsoft.PowerShell.Security.psd1'), "@{ModuleVersion='7.0.0.0';CompatiblePSEditions=@('Core');CmdletsToExport=@('Get-Acl','Set-Acl');NestedModules='unavailable-core-only.dll'}");
+  const previous = process.env.PSModulePath;
+  let f, observed;
+  try {
+    process.env.PSModulePath = modules;
+    f = fixture(t);
+    observed = descriptor(f.directory);
+  } finally {
+    if (previous === undefined) delete process.env.PSModulePath;
+    else process.env.PSModulePath = previous;
+  }
+  assert.deepEqual(observed, descriptor(f.directory), 'fixture evidence must not depend on parent PowerShell module resolution');
 });
 
 test('repair denies only dangerous rights on confirmed nodes and preserves descendant/sibling descriptors', { skip: process.platform !== 'win32' }, async t => {
