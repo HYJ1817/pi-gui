@@ -9,6 +9,7 @@ const assert = require('node:assert/strict');
 const { spawn, execFileSync } = require('node:child_process');
 const ROOT = path.resolve(__dirname, '..');
 const before = process.argv.includes('--before');
+const credentialRepair = process.argv.includes('--credential-repair');
 const pub = process.env.PROVIDER_OVERHAUL_PUBLIC || path.join(ROOT, 'public');
 const out = path.join(process.env.PROVIDER_OVERHAUL_EVIDENCE || path.join(ROOT, '.shots/provider-overhaul'), before ? 'before' : 'after');
 const tick = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -101,6 +102,56 @@ async function main() {
       assert.ok(geometry.save.bottom <= geometry.height && geometry.save.y >= 0, `${id}: reachable save`); checks++;
       captures.push({ id, file, geometry });
     };
+    if (credentialRepair) {
+      await evaluate(`window.__credentialReady=false; window.__finishRepair=null;
+        window.piGuiDesktop={providerCredentials:{open:async()=>({ok:false}),cancel(){},onState:()=>()=>{},
+          status:async()=>({ok:true,nativeCredentialPersistence:window.__credentialReady,
+            reason:window.__credentialReady?null:'storage_unqualified',storageRepairAvailable:!window.__credentialReady}),
+          repairStorage:()=>new Promise(resolve=>{window.__finishRepair=resolve;})}};
+        window.__fixture.capabilities.privateDesktopBridge=true;
+        window.__fixture.capabilities.keyStaging=false;
+        window.__fixture.capabilities.nativeCredentialPersistence=false;`);
+      for (const theme of ['dark', 'light']) for (const narrow of [false, true]) {
+        win.setContentSize(narrow ? 700 : 1320, narrow ? 600 : 820);
+        await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)};
+          window.__credentialReady=false;window.__fixture.capabilities.keyStaging=false;
+          window.__fixture.capabilities.nativeCredentialPersistence=false;`);
+        await open();
+        const id = `key-${narrow ? 'narrow' : 'wide'}-${theme}`;
+        assert.equal(await evaluate(`document.querySelector('.pm-credential-repair').closest('details')===null &&
+          document.querySelector('.pm-credential-trigger').disabled && !document.querySelector('#pmCredentialNote').open`), true); checks++;
+        await capture(`${id}-repair`);
+        await evaluate(`document.querySelector('.pm-credential-repair').focus();document.querySelector('.pm-credential-repair').click();`);
+        await tick(80);
+        assert.equal(await evaluate(`document.querySelector('.pm-primary').disabled && document.querySelector('[data-refresh-models]').disabled &&
+          document.querySelector('[data-test-connection]').disabled && document.querySelector('[data-test-model]').disabled`), true); checks++;
+        await evaluate(`window.__finishRepair({ok:false,code:'cancelled'});`);
+        await tick(100);
+        assert.equal(await evaluate(`document.activeElement===document.querySelector('.pm-credential-repair') &&
+          !document.querySelector('.pm-primary').disabled && document.querySelector('.pm-credential-trigger').disabled`), true); checks++;
+        await evaluate(`document.querySelector('.pm-credential-repair').click();`);
+        await tick(80);
+        await evaluate(`window.__credentialReady=true;window.__fixture.capabilities.keyStaging=true;
+          window.__fixture.capabilities.nativeCredentialPersistence=true;window.__finishRepair({ok:true});`);
+        await tick(150);
+        assert.equal(await evaluate(`!document.querySelector('.pm-credential-trigger').disabled &&
+          document.activeElement===document.querySelector('.pm-credential-trigger') && !document.querySelector('input[type=password]')`), true); checks++;
+        await capture(`${id}-ready`);
+        await evaluate(`window.closeModal();`);
+      }
+      const crypto = require('node:crypto');
+      const sources = ['public/provider-management.css', 'public/provider-management/dialog.js',
+        'public/provider-management/connection-fields.js', 'public/provider-management/credentials.js', 'tests/provider-overhaul-electron.cjs'];
+      fs.writeFileSync(path.join(out, 'report.json'), JSON.stringify({
+        head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: ROOT, encoding: 'utf8' }).trim(),
+        kind: 'credential-repair-production-renderer-with-api-and-native-confirmation-doubles',
+        provesNativeConfirmation: false, provesDefaultCredentialStorage: false,
+        sandboxSwitchDisabled: app.commandLine.hasSwitch('no-sandbox'), checks, captures,
+        sources: sources.map(file => ({ file, sha256: crypto.createHash('sha256').update(fs.readFileSync(path.join(ROOT, file))).digest('hex') })),
+      }, null, 2));
+      console.log(JSON.stringify({ checks, captures: captures.length, evidence: out }));
+      return;
+    }
     for (const theme of ['dark', 'light']) {
       await evaluate(`document.documentElement.dataset.theme=${JSON.stringify(theme)};`);
       await open();
