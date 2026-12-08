@@ -1,5 +1,5 @@
 /* Opt-in UI/layout proof. Production renderer/CSS; declared API doubles.
- * Contains no key input, native-credential or genuine supplier proof. */
+ * Covers inline key input with synthetic values; no native-credential or genuine supplier proof. */
 'use strict';
 const fs = require('node:fs');
 const os = require('node:os');
@@ -94,12 +94,27 @@ async function main() {
       fs.writeFileSync(path.join(out, file), (await win.webContents.capturePage()).toPNG());
       const geometry = await evaluate(`(() => {
         const card=document.querySelector('.pm-dialog-card'), save=document.querySelector('.pm-primary');
+        const key=document.querySelector('[data-provider-api-key]'),visibility=document.querySelector('[data-toggle-api-key-visibility]');
+        const candidates=document.querySelector('[data-model-pane="candidates"]'),chosen=document.querySelector('[data-model-pane="chosen"]');
         const rect=el=>{const r=el.getBoundingClientRect();return {x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom}};
         return {card:rect(card),save:rect(save),width:innerWidth,height:innerHeight,overflow:card.scrollWidth>card.clientWidth+1,
+          key:key?rect(key):null,visibility:visibility?rect(visibility):null,
+          candidates:candidates?rect(candidates):null,chosen:chosen?rect(chosen):null,
           modelRows:document.querySelectorAll('[data-model-row]').length,focused:document.activeElement?.tagName};
       })()`);
       assert.equal(geometry.overflow, false, `${id}: horizontal overflow`); checks++;
       assert.ok(geometry.save.bottom <= geometry.height && geometry.save.y >= 0, `${id}: reachable save`); checks++;
+      if (!before) {
+        assert.ok(geometry.key && geometry.key.width > 0 && geometry.key.x >= geometry.card.x && geometry.key.right <= geometry.card.right,
+          `${id}: inline key fits the dialog`); checks++;
+        assert.ok(geometry.visibility && geometry.visibility.width > 0 && geometry.visibility.x >= geometry.key.right &&
+          geometry.visibility.right <= geometry.card.right && geometry.visibility.y >= geometry.key.y && geometry.visibility.bottom <= geometry.key.bottom,
+          `${id}: visibility control stays beside the input without clipping`); checks++;
+        if (geometry.width >= 650) {
+          assert.ok(geometry.candidates && geometry.chosen && geometry.candidates.right <= geometry.chosen.x &&
+            Math.abs(geometry.candidates.y - geometry.chosen.y) <= 1, `${id}: model panes remain in two columns`); checks++;
+        }
+      }
       captures.push({ id, file, geometry });
     };
     if (credentialRepair) {
@@ -119,7 +134,7 @@ async function main() {
         await open();
         const id = `key-${narrow ? 'narrow' : 'wide'}-${theme}`;
         assert.equal(await evaluate(`document.querySelector('.pm-credential-repair').closest('details')===null &&
-          document.querySelector('.pm-credential-trigger').disabled && !document.querySelector('#pmCredentialNote').open`), true); checks++;
+          document.querySelector('[data-provider-api-key]').disabled && !document.querySelector('#pmCredentialNote').open`), true); checks++;
         await capture(`${id}-repair`);
         await evaluate(`document.querySelector('.pm-credential-repair').focus();document.querySelector('.pm-credential-repair').click();`);
         await tick(80);
@@ -128,15 +143,30 @@ async function main() {
         await evaluate(`window.__finishRepair({ok:false,code:'cancelled'});`);
         await tick(100);
         assert.equal(await evaluate(`document.activeElement===document.querySelector('.pm-credential-repair') &&
-          !document.querySelector('.pm-primary').disabled && document.querySelector('.pm-credential-trigger').disabled`), true); checks++;
+          !document.querySelector('.pm-primary').disabled && document.querySelector('[data-provider-api-key]').disabled`), true); checks++;
         await evaluate(`document.querySelector('.pm-credential-repair').click();`);
         await tick(80);
         await evaluate(`window.__credentialReady=true;window.__fixture.capabilities.keyStaging=true;
           window.__fixture.capabilities.nativeCredentialPersistence=true;window.__finishRepair({ok:true});`);
         await tick(150);
-        assert.equal(await evaluate(`!document.querySelector('.pm-credential-trigger').disabled &&
-          document.activeElement===document.querySelector('.pm-credential-trigger') && !document.querySelector('input[type=password]')`), true); checks++;
+        assert.equal(await evaluate(`!document.querySelector('[data-provider-api-key]').disabled &&
+          document.activeElement===document.querySelector('[data-provider-api-key]') && document.querySelector('[data-provider-api-key]').getAttribute('type')==='password' && document.querySelector('[data-provider-api-key]').value===''`), true); checks++;
+        await win.webContents.insertText('fixture-inline-layout');
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value.length>0 &&
+          !document.querySelector('[data-toggle-api-key-visibility]').disabled && !document.querySelector('.pm-cancel-key-input').hidden`), true); checks++;
         await capture(`${id}-ready`);
+        win.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Tab' });
+        win.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Tab' });
+        await tick(30);
+        assert.equal(await evaluate(`document.activeElement===document.querySelector('[data-toggle-api-key-visibility]')`), true); checks++;
+        await evaluate(`document.querySelector('[data-toggle-api-key-visibility]').click();`);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').type==='text' &&
+          document.querySelector('[data-toggle-api-key-visibility]').getAttribute('aria-label')==='隐藏 API Key'`), true); checks++;
+        await evaluate(`document.querySelector('.pm-cancel-key-input').click();`);
+        assert.equal(await evaluate(`document.querySelector('[data-provider-api-key]').value==='' &&
+          document.querySelector('[data-provider-api-key]').getAttribute('type')==='password' &&
+          document.activeElement===document.querySelector('[data-provider-api-key]') &&
+          document.querySelector('[data-toggle-api-key-visibility]').disabled && document.querySelector('.pm-cancel-key-input').hidden`), true); checks++;
         await evaluate(`window.closeModal();`);
       }
       const crypto = require('node:crypto');

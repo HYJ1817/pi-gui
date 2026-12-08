@@ -47,7 +47,13 @@ test('normal setup uses shared API picker, exposes saved endpoints and moves env
   assert.equal(node.querySelector('select'), null);
   assert.ok(node.querySelector('.ds-picker-trigger').textContent.includes('OpenAI Responses'));
   assert.equal(node.querySelector('.pm-env-input'), null);
-  assert.equal(node.querySelector('input[type="password"]'), null, 'ordinary renderer must not hold keys');
+  const keyInput = node.querySelector('[data-provider-api-key]');
+  assert.ok(keyInput, 'normal setup contains the inline API Key field');
+  assert.equal(keyInput.getAttribute('type'), 'password');
+  assert.equal(keyInput.value, '', 'saved credentials are never read back into the input');
+  assert.equal(keyInput.disabled, true, 'an unqualified desktop cannot accept a key');
+  assert.equal(node.querySelector('[data-toggle-api-key-visibility]').disabled, true);
+  assert.equal(node.querySelector('.pm-cancel-key-input').hidden, true);
   dom.window.close();
 });
 
@@ -59,19 +65,129 @@ test('a saved credentialless service can add its first API Key from the normal e
   const draft = s.draftFromService(service, snapshot);
   const dom = page('connection-fields.js');
   try {
-    dom.window.piGuiDesktop = { providerCredentials: { open: async () => ({ ok: true }) } };
+    dom.window.piGuiDesktop = { providerCredentials: { status: async () => ({ ok: true, nativeCredentialPersistence: true }) } };
     const ready = { ...snapshot, capabilities: { privateDesktopBridge: true, keyStaging: true,
       nativeCredentialPersistence: true, discoveryModes: ['none'] } };
     const node = dom.window.renderConnectionFields({ draft, snapshot: ready, credentialStatus: { available: true, nativePersistence: true } });
     dom.window.document.body.append(node);
-    const trigger = dom.window.document.querySelector('#pmCredentialTrigger');
-    assert.ok(trigger);
-    assert.equal(trigger.disabled, false);
-    assert.equal(trigger.textContent.includes('粘贴 API Key'), true);
+    const keyInput = node.querySelector('[data-provider-api-key]');
+    assert.ok(keyInput);
+    assert.equal(keyInput.disabled, false);
+    assert.equal(keyInput.getAttribute('type'), 'password');
+    assert.equal(keyInput.placeholder, '输入 API Key');
+    assert.equal(keyInput.value, '');
     assert.equal(dom.window.document.querySelector('.pm-clear-credential'), null,
       'a credentialless service must not expose a clear operation');
   } finally { dom.window.close(); }
 });
+
+test('inline key visibility and cancellation preserve the local input without changing the draft', async () => {
+  const s = await load('state.js');
+  const draft = s.draftFromCatalog(snapshot, { id: 'custom', name: 'Relay',
+    connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' } });
+  const original = JSON.stringify(draft), inputState = { value: '', revealed: false }, received = [];
+  const value = `fixture-${require('node:crypto').randomUUID()}`;
+  const dom = page('connection-fields.js');
+  try {
+    dom.window.piGuiDesktop = { providerCredentials: { status() {} } };
+    const ready = { ...snapshot, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } };
+    const node = dom.window.renderConnectionFields({ draft, snapshot: ready,
+      credentialStatus: { available: true, nativePersistence: true }, keyInputState: inputState,
+      onKeyInput: next => { inputState.value = next; received.push(next); },
+      onDispatch: () => { throw new Error('inline input must not dispatch a draft field'); },
+    });
+    dom.window.document.body.append(node);
+    const input = node.querySelector('[data-provider-api-key]');
+    const reveal = node.querySelector('[data-toggle-api-key-visibility]');
+    const cancel = node.querySelector('.pm-cancel-key-input');
+    input.value = value; input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    assert.ok(received.at(-1) === value, 'input reaches only its local owner');
+    assert.equal(reveal.disabled, false);
+    assert.equal(cancel.hidden, false);
+    reveal.click();
+    assert.equal(input.type, 'text');
+    assert.equal(reveal.getAttribute('aria-label'), '隐藏 API Key');
+    assert.ok(input.value === value, 'revealing preserves the entered value');
+    reveal.click();
+    assert.equal(input.getAttribute('type'), 'password');
+    assert.equal(reveal.getAttribute('aria-label'), '显示 API Key');
+    reveal.click(); cancel.click();
+    assert.equal(input.value, '');
+    assert.equal(inputState.value, '');
+    assert.equal(inputState.revealed, false);
+    assert.equal(input.getAttribute('type'), 'password');
+    assert.equal(reveal.disabled, true);
+    assert.equal(cancel.hidden, true);
+    assert.equal(dom.window.document.activeElement, input);
+    assert.equal(JSON.stringify(draft), original);
+    assert.equal(JSON.stringify(s.toDraftPayload(draft)).includes(value), false);
+  } finally { dom.window.close(); }
+});
+
+for (const action of ['refresh-models', 'test-connection', 'save']) {
+  for (const stageOk of [false, true]) test(`inline key staging ${stageOk ? 'precedes' : 'blocks'} ${action} without serializing the key into a draft`, async () => {
+    const dom = page('dialog.js'), calls = [];
+    const value = `fixture-${require('node:crypto').randomUUID()}`;
+    const service = { serviceId: 'relay', providerId: 'relay', displayName: 'Relay', authMode: 'none', enabled: true,
+      connection: { baseUrl: 'https://relay.example/v1', api: 'openai-completions' },
+      models: [{ modelId: 'fixture', source: 'configured' }], selectedModelIds: ['fixture'], modelOrder: ['fixture'],
+      credentialState: { state: 'none', source: 'none' } };
+    const ready = { ...snapshot, ok: true, services: [service], capabilities: { privateDesktopBridge: true,
+      keyStaging: true, nativeCredentialPersistence: true, discoveryModes: ['none', 'pi-credential'] } };
+    let finishStage, revision = 0, legacyOpens = 0;
+    dom.window.piGuiDesktop = { providerCredentials: {
+      status: async () => ({ ok: true, nativeCredentialPersistence: true }), onState: () => () => {},
+      closeDraft: async () => ({ ok: true }), cancel() {}, open() { legacyOpens++; },
+    } };
+    const operation = kind => async request => { calls.push({ kind, request }); return { ok: true, models: [], credentialSaved: true }; };
+    try {
+      dom.window.openProviderDialog({ snapshot: ready, mode: 'edit', service, api: {
+        fetchProviderManagement: async () => ready,
+        fetchProviderServiceCache: async () => ({ ok: true, serviceId: 'relay', cachedModels: [] }),
+        saveProviderDraft: async request => { calls.push({ kind: 'draft', request }); return { ok: true, draftId: 'inline-draft', draftRevision: ++revision, connectionRevision: 1 }; },
+        stageProviderCredential: request => { calls.push({ kind: 'stage', request }); return new Promise(resolve => { finishStage = resolve; }); },
+        discoverProviderModels: operation('discover'), testProviderConnection: operation('test'), commitProviderDraft: operation('commit'),
+        revokeProviderDiscovery: async () => ({ ok: true }), cancelProviderOperation: async () => ({ ok: true }),
+      } });
+      await new Promise(resolve => setTimeout(resolve, 20));
+      const input = dom.window.document.querySelector('[data-provider-api-key]');
+      assert.equal(input.disabled, false);
+      input.value = value; input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      assert.equal(calls.length, 0, 'typing has no network or draft side effects');
+      const control = dom.window.document.querySelector(action === 'save' ? '.pm-dialog-actions .pm-primary' : `[data-${action}]`);
+      assert.equal(control.disabled, false);
+      control.click();
+      await new Promise(resolve => setTimeout(resolve, 20));
+      assert.deepEqual(calls.map(call => call.kind), ['draft', 'stage']);
+      const staged = calls[1].request;
+      assert.equal(staged.draftId, 'inline-draft');
+      assert.equal(staged.draftRevision, 1);
+      assert.equal(staged.mode, 'set');
+      assert.equal(typeof staged.requestId, 'string');
+      assert.ok(staged.input === value, 'only credential staging receives the input');
+      finishStage(stageOk ? { ok: true } : { ok: false, code: 'storage_unqualified', message: 'Fixture stage unavailable' });
+      await new Promise(resolve => setTimeout(resolve, 30));
+      assert.equal(legacyOpens, 0, 'the inline flow never opens the legacy credential window');
+      for (const call of calls.filter(call => call.kind !== 'stage')) {
+        assert.equal(JSON.stringify(call.request).includes(value), false, `${call.kind} must not contain the key`);
+      }
+      if (stageOk) {
+        const expected = action === 'save' ? 'commit' : action === 'refresh-models' ? 'discover' : 'test';
+        assert.equal(calls.filter(call => call.kind === expected).length, 1);
+        assert.ok(calls.findIndex(call => call.kind === expected) > calls.findIndex(call => call.kind === 'stage'));
+        if (action === 'save') assert.equal(calls.find(call => call.kind === 'commit').request.credentialAction.type, 'apply-staged');
+        else {
+          assert.equal(dom.window.document.querySelector('[data-provider-api-key]').value, '');
+          assert.ok(dom.window.document.querySelector('.pm-discard-stage'));
+        }
+      } else {
+        assert.deepEqual(calls.map(call => call.kind), ['draft', 'stage'], 'failed staging must not run the requested operation');
+        assert.ok(dom.window.document.querySelector('[data-provider-api-key]').value === value, 'a failed request retains the input for retry');
+        assert.match(dom.window.document.querySelector('.pm-status-banner').textContent, /凭据暂存失败/);
+      }
+    } finally { if (finishStage) finishStage({ ok: false }); dom.window.closeModal(); dom.window.close(); }
+  });
+}
 test('JSON import validates model metadata, rejects secrets, deduplicates IDs and makes duplicate providers a new draft', async () => {
   const entry = path.join(pub, 'provider-management/import-config.js');
   assert.ok(fs.existsSync(entry), 'structured provider import must exist');
@@ -172,7 +288,7 @@ for (const reason of ['backend_unavailable', 'sdk_unqualified', 'storage_unquali
   } });
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(reads, 1, 'a true bridge bit cannot substitute for a fresh management snapshot');
-  assert.equal(dom.window.document.querySelector('.pm-credential-trigger')?.disabled, false);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]')?.disabled, false);
   dom.window.closeModal(); dom.window.close();
 });
 
@@ -190,7 +306,7 @@ test('retrying credential capability in an open draft recovers without replacing
   await new Promise(resolve => setTimeout(resolve, 15));
   const name = dom.window.document.querySelector('[aria-label="服务名称"]');
   name.value = 'Keep my draft'; name.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
-  assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, true);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
   assert.equal(dom.window.document.querySelector('.pm-refresh-models').disabled, true);
   ready = true;
   const retry = dom.window.document.querySelector('.pm-credential-retry');
@@ -198,7 +314,7 @@ test('retrying credential capability in an open draft recovers without replacing
   name.focus(); name.setSelectionRange(4, 7);
   await new Promise(resolve => setTimeout(resolve, 15));
   assert.equal(reads, 2);
-  assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, false);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
   assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]').value, 'Keep my draft');
   assert.equal(name.isConnected, true, 'capability refresh preserves the existing name/IME node');
   assert.equal(dom.window.document.activeElement, name);
@@ -209,7 +325,7 @@ test('retrying credential capability in an open draft recovers without replacing
   dom.window.closeModal(); dom.window.close();
 });
 
-test('credential recovery moves keyboard focus from retry to the newly available input trigger', async () => {
+test('credential recovery moves keyboard focus from retry to the newly available inline input', async () => {
   const dom = page('dialog.js');
   let ready = false;
   const current = () => ({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: ready, nativeCredentialPersistence: ready } });
@@ -229,7 +345,7 @@ test('credential recovery moves keyboard focus from retry to the newly available
     retry.focus(); ready = true; retry.click();
     assert.equal(dom.window.document.activeElement, retry);
     await new Promise(resolve => setTimeout(resolve, 15));
-    const trigger = dom.window.document.querySelector('.pm-credential-trigger');
+    const trigger = dom.window.document.querySelector('[data-provider-api-key]');
     assert.equal(trigger.disabled, false);
     assert.equal(dom.window.document.activeElement, trigger, 'replacing recovery controls must retain keyboard ownership');
     assert.equal(name.isConnected, true);
@@ -265,7 +381,7 @@ for (const advanced of [false, true]) test(`capability refresh preserves an edit
     dom.window.dispatchEvent(new dom.window.Event('focus'));
     await new Promise(resolve => setTimeout(resolve, 15));
     if (advanced) dom.window.document.querySelector('.pm-advanced-entry').click();
-    assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, false, 'capability evidence still recovers');
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false, 'capability evidence still recovers');
     assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]').value, 'Local draft');
     dom.window.document.querySelector('.pm-dialog-actions .pm-primary').click();
     await new Promise(resolve => setTimeout(resolve, 15));
@@ -306,7 +422,7 @@ test('a capability snapshot arriving after closing cannot reopen the dialog', as
   dom.window.closeModal();
   reply({ ...snapshot, ok: true, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } });
   await new Promise(resolve => setTimeout(resolve, 0));
-  assert.equal(dom.window.document.querySelector('.pm-credential-trigger'), null);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]'), null);
   assert.equal(dom.window.document.querySelector('.pm-dialog-card'), null);
   dom.window.close();
 });
@@ -321,15 +437,15 @@ test('IPC reconnect refreshes a live draft and a failed probe cannot use a posit
   } };
   dom.window.openProviderDialog({ snapshot: ready, item: { id: 'custom', name: 'Relay' }, api: { fetchProviderManagement: async () => ready } });
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, true);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
   connected = true;
   dom.window.dispatchEvent(new dom.window.Event('focus'));
   await new Promise(resolve => setTimeout(resolve, 15));
-  assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, false);
+  assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, false);
   dom.window.closeModal(); dom.window.close();
 });
 
-test('storage permission recovery is visible beside a concise error and keeps key input private', async () => {
+test('storage permission recovery is visible beside a concise error and disables inline key input', async () => {
   const s = await load('state.js');
   const draft = s.draftFromCatalog(snapshot, { id: 'custom', name: 'Relay' });
   const dom = page('connection-fields.js');
@@ -345,12 +461,13 @@ test('storage permission recovery is visible beside a concise error and keeps ke
     const repair = node.querySelector('.pm-credential-repair');
     assert.ok(repair, 'storage failure must provide an in-app recovery action');
     assert.equal(repair.closest('details'), null, 'the actionable recovery cannot be hidden in diagnostics');
-    assert.equal(node.querySelector('.pm-credential-trigger').disabled, true);
+    assert.equal(node.querySelector('[data-provider-api-key]').disabled, true);
     assert.ok(node.querySelector('.pm-credential-problem').textContent.length < 40);
     assert.equal(node.querySelector('#pmCredentialNote').open, false);
     repair.click();
     assert.equal(repaired, 1);
-    assert.equal(node.querySelector('input[type=password]'), null);
+    assert.equal(node.querySelector('[data-provider-api-key]').getAttribute('type'), 'password');
+    assert.equal(node.querySelector('[data-provider-api-key]').value, '');
     assert.equal(node.querySelector('.pm-env-input'), null);
   } finally { dom.window.close(); }
 });
@@ -401,13 +518,14 @@ test('successful storage repair requalifies the live draft without replacing its
     repair.focus(); repair.click(); repair.click();
     await new Promise(resolve => setTimeout(resolve, 30));
     assert.equal(repairs, 1, 'a native confirmation must be single flight');
-    const trigger = dom.window.document.querySelector('.pm-credential-trigger');
+    const trigger = dom.window.document.querySelector('[data-provider-api-key]');
     assert.equal(trigger.disabled, false);
     assert.equal(dom.window.document.activeElement, trigger);
     assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
     assert.equal(name.value, 'Preserve this draft');
     assert.equal(dom.window.document.querySelector('.pm-credential-repair'), null);
-    assert.equal(dom.window.document.querySelector('input[type=password]'), null);
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').getAttribute('type'), 'password');
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').value, '');
   } finally { dom.window.closeModal(); dom.window.close(); }
 });
 
@@ -433,7 +551,7 @@ for (const outcome of ['cancelled', 'failed', 'unqualified-success']) test(`stor
     dom.window.document.querySelector('.pm-credential-repair').click();
     await new Promise(resolve => setTimeout(resolve, 20));
     assert.equal(repairs, 1);
-    assert.equal(dom.window.document.querySelector('.pm-credential-trigger').disabled, true);
+    assert.equal(dom.window.document.querySelector('[data-provider-api-key]').disabled, true);
     assert.equal(dom.window.document.querySelector('[aria-label="服务名称"]'), name);
     assert.equal(name.value, 'Unchanged service');
     assert.equal(dom.window.document.querySelector('.pm-credential-repair').disabled, false);

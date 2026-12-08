@@ -28,20 +28,123 @@ async function setup(t) {
   } } }));
   return { make, legacy, native, modelsJson, metadataPath };
 }
-function http(handler, method, url, data, headers = {}) {
+function http(handler, method, url, data, headers = {}, transport = {}) {
   return new Promise(resolve => {
     const request = Readable.from(data === undefined ? [] : [Buffer.from(JSON.stringify(data))]);
     request.method = method;
     request.url = url;
     request.headers = { host: 'localhost:12345', ...headers };
+    Object.assign(request, transport.request);
     let status;
-    handler(request, { writeHead(code) { status = code; }, end(body) { resolve({ status, body: JSON.parse(body) }); } }, new URL(url, 'http://localhost:12345'));
+    const response = Object.assign(new EventEmitter(), { writeHead(code) { status = code; }, end(body) {
+      this.writableEnded = true; resolve({ status, body: JSON.parse(body) });
+    } });
+    transport.capture?.(request, response);
+    handler(request, response, new URL(url, 'http://localhost:12345'));
   });
 }
 const root = '/api/provider-management';
 const draft = (providerId = 'example', baseUrl = 'https://fixture.invalid/v1') => ({ providerId,
   displayName: 'Example', authMode: 'none', connection: { baseUrl, api: 'openai-completions' }, enabled: true,
   selectedModelIds: ['model-a'], modelOrder: ['model-a'], modelPatches: [{ modelId: 'model-a', operation: 'upsert', set: { name: 'After' } }] });
+
+async function inlineHttpFixture(t, nativeCredentials) {
+  const f = await setup(t);
+  const management = f.make(true, nativeCredentials);
+  const snapshot = (await http(management.handle, 'GET', root)).body;
+  const form = (await http(management.handle, 'POST', root + '/drafts', { requestId: 'inline-http-form', expectedRevision: snapshot.revision,
+    draft: { ...draft('inline-fixture'), authMode: 'pi-credential' } })).body;
+  return { ...f, management, request: { requestId: 'inline-http-stage', draftId: form.draftId, draftRevision: form.draftRevision,
+    mode: 'set', input: 'INLINE_HTTP_SENTINEL' }, revision: snapshot.revision };
+}
+
+test('inline HTTP staging coalesces request ids in memory, rejects cross-operation reuse and never persists Key', async t => {
+  const stage = Promise.withResolvers(), entered = Promise.withResolvers();
+  const native = { stageInline: t.mock.fn(() => { entered.resolve(); return stage.promise; }) };
+  const f = await inlineHttpFixture(t, native);
+  const first = http(f.management.handle, 'POST', root + '/credential-stage', f.request);
+  await entered.promise;
+  const retry = http(f.management.handle, 'POST', root + '/credential-stage', f.request);
+  stage.resolve({ ok: true, credentialState: 'staged', input: f.request.input });
+  const [a, b] = await Promise.all([first, retry]);
+  assert.equal(a.body.ok, true); assert.deepEqual(b, a);
+  assert.equal(native.stageInline.mock.callCount(), 1);
+  assert.deepEqual(await http(f.management.handle, 'POST', root + '/credential-stage', f.request), a);
+  assert.equal(native.stageInline.mock.callCount(), 1);
+  assert.equal((await http(f.management.handle, 'POST', root + '/credential-stage', { ...f.request, input: 'DIFFERENT_SENTINEL' })).body.code, 'request_id_conflict');
+  assert.equal((await http(f.management.handle, 'POST', root + '/drafts', { requestId: f.request.requestId,
+    expectedRevision: f.revision, draft: draft('another') })).body.code, 'request_id_conflict');
+  assert.equal(JSON.stringify(a).includes(f.request.input), false);
+  assert.equal(fs.readFileSync(f.modelsJson, 'utf8').includes(f.request.input), false);
+  assert.equal(fs.existsSync(f.metadataPath), false, 'inline receipt lives only in process memory');
+});
+
+test('inline HTTP replies whitelist stage outcomes and sanitize worker error messages', async t => {
+  let outcome = { ok: false, code: 'oauth_conflict', message: 'INLINE_HTTP_SENTINEL', credentialState: 'INLINE_HTTP_SENTINEL', oauthConflict: true };
+  const f = await inlineHttpFixture(t, { stageInline: async () => outcome });
+  const result = await http(f.management.handle, 'POST', root + '/credential-stage', f.request);
+  assert.equal(result.body.code, 'oauth_conflict'); assert.equal(result.body.oauthConflict, true);
+  assert.equal(result.status, 409);
+  assert.equal(JSON.stringify(result).includes(f.request.input), false);
+  outcome = { ok: true, credentialState: f.request.input, message: f.request.input };
+  const malformed = await http(f.management.handle, 'POST', root + '/credential-stage', { ...f.request, requestId: 'inline-malformed-outcome' });
+  assert.equal(malformed.body.ok, false);
+  assert.equal(JSON.stringify(malformed).includes(f.request.input), false);
+});
+
+test('inline HTTP discard waits for cleanup and passes the complete draft binding', async t => {
+  const cleanup = Promise.withResolvers(), entered = Promise.withResolvers();
+  const native = { stageInline: async () => ({ ok: true, credentialState: 'staged' }), discardInline: t.mock.fn(request => {
+    entered.resolve(request); return cleanup.promise;
+  }) };
+  const f = await inlineHttpFixture(t, native);
+  const { input, ...request } = { ...f.request, mode: 'discard' };
+  let finished = false;
+  const pending = http(f.management.handle, 'POST', root + '/credential-stage', request).then(result => { finished = true; return result; });
+  const binding = await entered.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(finished, false);
+  assert.deepEqual(binding, { draftId: request.draftId, draftRevision: request.draftRevision });
+  cleanup.resolve({ ok: true, credentialState: 'none' });
+  assert.equal((await pending).body.credentialState, 'none');
+});
+
+test('inline HTTP cancellation reaches private staging when a response closes early', async t => {
+  const stage = Promise.withResolvers(), entered = Promise.withResolvers();
+  let signal, response;
+  const f = await inlineHttpFixture(t, { stageInline: (_request, options) => {
+    signal = options?.signal; entered.resolve(); return stage.promise;
+  } });
+  const pending = http(f.management.handle, 'POST', root + '/credential-stage', f.request, {}, {
+    capture: (_request, res) => { response = res; },
+  });
+  await entered.promise;
+  response.emit('close');
+  stage.resolve({ ok: false, code: 'credential_conflict' });
+  assert.equal((await pending).body.ok, false);
+  assert.equal(signal?.aborted, true);
+});
+
+test('inline pending request identity survives bounded draft-receipt eviction', async t => {
+  const stage = Promise.withResolvers(), entered = Promise.withResolvers();
+  const native = { stageInline: t.mock.fn(() => { entered.resolve(); return stage.promise; }) };
+  const f = await inlineHttpFixture(t, native);
+  const first = http(f.management.handle, 'POST', root + '/credential-stage', f.request);
+  await entered.promise;
+  let revision = f.request.draftRevision;
+  for (let index = 0; index < 130; index++) {
+    const updated = await http(f.management.handle, 'POST', root + '/drafts', { requestId: 'receipt-pressure-' + index,
+      expectedRevision: f.revision, draftId: f.request.draftId, expectedDraftRevision: revision,
+      draft: { ...draft('inline-fixture'), authMode: 'pi-credential', displayName: 'Rename ' + index } });
+    assert.equal(updated.body.ok, true);
+    revision = updated.body.draftRevision;
+  }
+  const retry = http(f.management.handle, 'POST', root + '/credential-stage', f.request);
+  stage.resolve({ ok: false, code: 'credential_conflict' });
+  const [a, b] = await Promise.all([first, retry]);
+  assert.deepEqual(b, a, 'the pending operation retains its identity even while other receipts age out');
+  assert.equal(native.stageInline.mock.callCount(), 1);
+});
 
 test('management sync is revision-bound, idempotent and exposes a read-only operation receipt', async t => {
   const f = await setup(t);
@@ -290,7 +393,7 @@ test('connection evidence distinguishes HTTP outcomes without proving authentica
   const { body: grant } = await http(handle, 'POST', root + '/discovery-authorizations', { requestId: 'test-preset-auth',
     draftId, draftRevision, confirm: true, rememberTarget: false });
   let seq = 0;
-  for (const [status, code] of [[200, undefined], [401, 'http_401'], [403, 'http_403'], [404, 'http_404'], [429, 'http_429'], [200, 'not_json']]) {
+  for (const [status, code] of [[200, undefined], [401, 'http_401'], [403, 'http_403'], [404, 'http_404'], [429, 'http_429'], [402, 'http_error'], [200, 'not_json']]) {
     statusCode = status;
     payload = code ? 'untrusted raw response fixture-env-only' : '{"data":[]}';
     const { body: accepted } = await http(handle, 'POST', root + '/test', { requestId: `test-${++seq}`, draftId,
@@ -298,6 +401,7 @@ test('connection evidence distinguishes HTTP outcomes without proving authentica
     await new Promise(resolve => setImmediate(resolve));
     const { body: result } = await http(handle, 'GET', `${root}/operations/${accepted.operationId}`);
     assert.equal(result.error?.code, code);
+    if (code === 'http_error') assert.equal(result.error?.status, 402, '非标准映射的 HTTP 状态必须透传给前端');
     assert.equal(result.result.reachability, true);
     assert.equal(result.result.modelListAccess, !code);
     assert.equal(result.result.credentialAccepted, [401, 403].includes(status) ? false : null);
@@ -310,6 +414,57 @@ test('connection evidence distinguishes HTTP outcomes without proving authentica
   const stale = await http(handle, 'POST', root + '/test', { requestId: 'test-rotated', draftId, draftRevision,
     consentId: grant.consentId, dialogGeneration: 1, requestSeq: seq + 1, force: true });
   assert.equal(stale.body.code, 'invalid_target');
+});
+
+for (const loopback of ['http://127.0.0.1:3425/v1', 'http://localhost:3425/v1', 'http://[::1]:3425/v1']) {
+  test(`a loopback plaintext endpoint accepts native key persistence (${loopback})`, async t => {
+    const f = await setup(t);
+    let persisted = 0;
+    const nativeCredentials = { authorize: binding => binding, persist() {
+      persisted++;
+      return { ok: true, credentialSaved: true, credentialState: 'saved' };
+    } };
+    const { handle } = f.make(true, nativeCredentials);
+    const expectedRevision = (await http(handle, 'GET', root)).body.revision;
+    const d = await http(handle, 'POST', root + '/drafts', { requestId: `loop-draft-${persisted}-${loopback.includes('::1') ? 'v6' : loopback.includes('localhost') ? 'name' : 'v4'}`, expectedRevision,
+      draft: { ...draft(`loop-fixture-${loopback.includes('::1') ? 'v6' : loopback.includes('localhost') ? 'name' : 'v4'}`, loopback), authMode: 'pi-credential' } });
+    assert.equal(d.status, 200);
+    const saved = await http(handle, 'POST', root + '/commit', { requestId: `loop-commit-${loopback.includes('::1') ? 'v6' : loopback.includes('localhost') ? 'name' : 'v4'}`,
+      action: 'create', expectedRevision, draftId: d.body.draftId, draftRevision: d.body.draftRevision,
+      credentialAction: { type: 'apply-staged' } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.saved, true);
+    assert.equal(saved.body.credentialSaved, true);
+    assert.equal(saved.body.credentialState, 'saved');
+    assert.equal(persisted, 1);
+    const config = JSON.parse(fs.readFileSync(f.modelsJson, 'utf8'));
+    const entry = config.providers[`loop-fixture-${loopback.includes('::1') ? 'v6' : loopback.includes('localhost') ? 'name' : 'v4'}`];
+    assert.equal(entry.baseUrl, loopback);
+    assert.ok(!Object.hasOwn(entry, 'apiKey'));
+  });
+}
+
+test('a non-loopback plaintext endpoint still refuses native key persistence with a distinct code', async t => {
+  const f = await setup(t);
+  let persisted = 0;
+  const nativeCredentials = { authorize: binding => binding, persist() {
+    persisted++;
+    return { ok: true, credentialSaved: true, credentialState: 'saved' };
+  } };
+  const { handle } = f.make(true, nativeCredentials);
+  const expectedRevision = (await http(handle, 'GET', root)).body.revision;
+  for (const target of ['http://192.168.1.10:9999/v1', 'http://relay.example.internal/v1']) {
+    const id = `lan-fixture-${target.includes('192') ? 'ip' : 'name'}`;
+    const d = await http(handle, 'POST', root + '/drafts', { requestId: `lan-draft-${id}`, expectedRevision,
+      draft: { ...draft(id, target), authMode: 'pi-credential' } });
+    const refused = await http(handle, 'POST', root + '/commit', { requestId: `lan-commit-${id}`,
+      action: 'create', expectedRevision, draftId: d.body.draftId, draftRevision: d.body.draftRevision,
+      credentialAction: { type: 'apply-staged' } });
+    assert.equal(refused.body.code, 'credential_transport_unsupported');
+    assert.ok(!JSON.stringify(refused).includes('credential_target_conflict'));
+  }
+  assert.equal(persisted, 0);
+  assert.equal(fs.existsSync(f.modelsJson) && JSON.parse(fs.readFileSync(f.modelsJson, 'utf8')).providers['lan-fixture-ip'], undefined);
 });
 
 test('duplicate native commits share one config-first dispatch and a durable partial failure', async t => {

@@ -3,7 +3,8 @@
 /* P5 前后端集成验收：真实模块 + jsdom。
  *
  * 覆盖：
- *   - 受限窗暂存 → apply-staged 保存；关闭/换目标撤销暂存；
+ *   - 表单输入 → 内联暂存 → apply-staged 保存；关闭/换目标撤销暂存；
+ *   - 私有输入窗控制器独立取消、超时与清理合同；
  *   - 配置已保存但凭据失败/未确认：不自动重发，草稿转为 update；
  *   - 存储资格不足时禁止把暂存写入 auth.json；
  *   - 发现授权 → 202 → 轮询 → 候选合并 → 只保存用户选中的候选；
@@ -46,6 +47,194 @@ const deferred = () => {
   return { promise, resolve, reject };
 };
 
+async function inlineFixture(t, overrides = {}, suppliedConsents = null) {
+  const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
+  const draft = { draftId: 'inline-draft', draftRevision: 1, connectionRevision: 1, providerId: 'inline-fixture',
+    connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' }, authMode: 'pi-credential', expires: Date.now() + 60_000 };
+  let frozen = false, storage = true;
+  let generation = 0;
+  const sdk = {
+    qualified: t.mock.fn(async () => true), inspect: t.mock.fn(async () => ({ present: false, builtIn: false, credentialRevision: 'native-revision' })),
+    stageNativeLogin: t.mock.fn(async () => ({ ok: true, stagedRevision: 'stage-' + ++generation,
+      expires: Date.now() + 60_000, workerEpoch: 'worker-epoch', credentialState: 'staged' })),
+    stageClear: t.mock.fn(async () => ({ ok: true, stagedRevision: 'clear-' + ++generation,
+      expires: Date.now() + 60_000, workerEpoch: 'worker-epoch', credentialState: 'clear-staged' })),
+    discardStage: t.mock.fn(async () => ({ ok: true })), disposeDraft: t.mock.fn(async () => ({ ok: true })),
+    currentWorkerEpoch: () => 'worker-epoch', canPersist: async () => true, inspectStage: async () => ({ ok: true }),
+    ...overrides,
+  };
+  const consentStore = suppliedConsents ?? { revokeDraft: t.mock.fn(), dispose() {} };
+  const bridge = createProviderCredentialBridge({ sdk, draftLookup: () => draft, consentStore, enabled: true,
+    nativePersistence: () => storage, draftFrozen: () => frozen });
+  t.after(() => bridge.dispose());
+  await bridge.handle({ type: 'provider-credential', action: 'capability', requestId: 'inline-capability', backendEpoch: 'initial' });
+  return { bridge, sdk, draft, consentStore, freeze: value => { frozen = value; }, storage: value => { storage = value; },
+    set: (extra = {}, options) => bridge.stageInline({ draftId: draft.draftId, draftRevision: draft.draftRevision,
+      mode: 'set', input: 'INLINE_SENTINEL', ...extra }, options) };
+}
+
+test('inline stage reserves single flight before async SDK qualification', async t => {
+  const qualification = deferred(), entered = deferred();
+  const f = await inlineFixture(t);
+  f.sdk.qualified.mock.mockImplementation(() => { entered.resolve(); return qualification.promise; });
+  const first = f.set();
+  await entered.promise;
+  const second = f.set();
+  qualification.resolve(true);
+  const [a, b] = await Promise.all([first, second]);
+  assert.equal(a.ok, true);
+  assert.equal(b.code, 'config_busy');
+  assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 1);
+});
+
+test('inline stage rejects pre-cancelled calls and cancellation during inspection before forwarding Key', async t => {
+  const f = await inlineFixture(t);
+  const controller = new AbortController(); controller.abort();
+  assert.equal((await f.set({}, { signal: controller.signal })).ok, false);
+  assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 0);
+  const inspection = deferred(), entered = deferred(), active = new AbortController();
+  f.sdk.inspect.mock.mockImplementation(() => { entered.resolve(); return inspection.promise; });
+  const pending = f.set({}, { signal: active.signal });
+  await entered.promise; active.abort(); inspection.resolve({ present: false, credentialRevision: 'native-revision' });
+  assert.equal((await pending).ok, false);
+  assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 0);
+});
+
+test('inline stage rechecks storage and frozen state after qualification and cleans cancelled late results', async t => {
+  for (const gate of ['storage', 'frozen']) {
+    const f = await inlineFixture(t);
+    f.sdk.qualified.mock.mockImplementation(async () => { gate === 'storage' ? f.storage(false) : f.freeze(true); return true; });
+    assert.equal((await f.set()).ok, false, gate);
+    assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 0, gate);
+  }
+  const stage = deferred(), entered = deferred(), controller = new AbortController();
+  const f = await inlineFixture(t, { stageNativeLogin: t.mock.fn(() => { entered.resolve(); return stage.promise; }) });
+  const pending = f.set({}, { signal: controller.signal });
+  await entered.promise; controller.abort();
+  stage.resolve({ ok: true, stagedRevision: 'late-stage', expires: Date.now() + 60_000, workerEpoch: 'worker-epoch' });
+  assert.equal((await pending).ok, false);
+  assert.deepEqual(f.sdk.discardStage.mock.calls[0].arguments, ['inline-draft', 'late-stage']);
+  assert.equal(f.consentStore.revokeDraft.mock.callCount(), 0);
+});
+
+test('inline discard protects frozen commits and serializes worker cleanup with new stages', async t => {
+  const cleanup = deferred(), entered = deferred();
+  const f = await inlineFixture(t, { disposeDraft: t.mock.fn(() => { entered.resolve(); return cleanup.promise; }) });
+  await f.set(); f.freeze(true);
+  assert.equal((await f.bridge.discardInline({ draftId: f.draft.draftId, draftRevision: 1 })).code, 'config_busy');
+  assert.equal(f.sdk.disposeDraft.mock.callCount(), 0);
+  f.freeze(false);
+  const pending = f.bridge.discardInline({ draftId: f.draft.draftId, draftRevision: 1 });
+  await entered.promise;
+  assert.equal((await f.set()).code, 'config_busy');
+  cleanup.resolve({ ok: true });
+  assert.equal((await pending).credentialState, 'none');
+  assert.equal((await f.set()).ok, true);
+});
+
+test('inline set rejects non-loopback HTTP and invalid authentication targets before SDK receives Key', async t => {
+  const f = await inlineFixture(t);
+  for (const target of ['http://fixture.invalid/v1', 'http://192.168.1.2/v1']) {
+    f.draft.connection.baseUrl = target;
+    assert.equal((await f.set()).code, 'credential_transport_unsupported');
+  }
+  f.draft.connection.baseUrl = 'https://fixture.invalid/v1';
+  f.draft.authMode = 'oauth';
+  assert.equal((await f.set()).ok, false);
+  assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 0);
+  f.draft.authMode = 'pi-credential';
+  for (const target of ['https://fixture.invalid/v1', 'http://127.0.0.1:12345/v1', 'http://localhost:12345/v1', 'http://[::1]:12345/v1']) {
+    f.draft.connection.baseUrl = target;
+    assert.equal((await f.set()).ok, true);
+  }
+});
+
+test('inline stage binds native approvals, OAuth confirmation and consent to the current generation', async t => {
+  const f = await inlineFixture(t);
+  for (const mode of ['set', 'clear']) {
+    const method = mode === 'set' ? f.sdk.stageNativeLogin : f.sdk.stageClear;
+    const saved = method.mock.calls.length;
+    method.mock.mockImplementation(async (...args) => {
+      const options = args[mode === 'set' ? 2 : 1];
+      return options.confirmOAuthReplacement ? { ok: true, stagedRevision: mode + '-approved', expires: Date.now() + 60_000,
+        workerEpoch: 'worker-epoch', credentialState: mode === 'set' ? 'staged' : 'clear-staged' } : { ok: false, code: 'oauth_conflict' };
+    });
+    assert.equal((await f.set({ mode })).code, 'oauth_conflict');
+    assert.equal((await f.set({ mode, confirmOAuth: true })).ok, true);
+    assert.equal(method.mock.calls[saved].arguments[mode === 'set' ? 2 : 1].confirmOAuthReplacement, false);
+    const binding = { draftId: f.draft.draftId, providerId: f.draft.providerId, connectionRevision: 1,
+      connection: f.draft.connection, action: mode === 'set' ? 'apply-staged' : 'clear-native' };
+    assert.ok(await f.bridge.authorizeNative(binding));
+    assert.equal(await f.bridge.authorizeNative({ ...binding, connection: { ...binding.connection, baseUrl: 'https://other.invalid/v1' } }), null);
+    f.draft.connectionRevision++;
+    assert.equal(await f.bridge.authorizeNative(binding), null);
+    f.draft.connectionRevision = 1;
+  }
+  assert.equal(f.consentStore.revokeDraft.mock.callCount(), 2);
+});
+
+test('inline SDK qualification is strict, exceptions stay private and late ACL changes fail closed', async t => {
+  for (const qualify of [async () => false, async () => ({ sdk: true }), async () => { throw Error('INLINE_SENTINEL'); }]) {
+    const f = await inlineFixture(t);
+    f.sdk.qualified.mock.mockImplementation(qualify);
+    const result = await f.set();
+    assert.equal(result.ok, false);
+    assert.equal(f.sdk.stageNativeLogin.mock.callCount(), 0);
+    assert.equal(JSON.stringify(result).includes('INLINE_SENTINEL'), false);
+  }
+  for (const point of ['inspection', 'staging']) {
+    const f = await inlineFixture(t);
+    const method = point === 'inspection' ? f.sdk.inspect : f.sdk.stageNativeLogin;
+    method.mock.mockImplementation(async () => {
+      f.storage(false);
+      return point === 'inspection' ? { credentialRevision: 'native-revision' } :
+        { ok: true, stagedRevision: 'late-acl-stage', expires: Date.now() + 60_000, workerEpoch: 'worker-epoch' };
+    });
+    assert.equal((await f.set()).ok, false);
+    assert.equal(f.sdk.stageNativeLogin.mock.callCount(), point === 'inspection' ? 0 : 1);
+    if (point === 'staging') assert.deepEqual(f.sdk.discardStage.mock.calls[0].arguments, ['inline-draft', 'late-acl-stage']);
+  }
+});
+
+test('inline stage refuses malformed or stale worker evidence without replacing the prior approval', async t => {
+  const f = await inlineFixture(t);
+  assert.equal((await f.set()).ok, true);
+  for (const edit of [{ stagedRevision: null }, { expires: 0 }, { workerEpoch: 'retired-worker' }]) {
+    f.sdk.stageNativeLogin.mock.mockImplementation(async () => ({ ok: true, stagedRevision: 'bad-stage',
+      expires: Date.now() + 60_000, workerEpoch: 'worker-epoch', ...edit }));
+    assert.equal((await f.set()).ok, false);
+    const approval = await f.bridge.authorizeNative({ draftId: f.draft.draftId, providerId: f.draft.providerId,
+      connectionRevision: 1, connection: f.draft.connection, action: 'apply-staged' });
+    assert.equal(approval.revision, 'stage-1');
+  }
+  assert.equal(f.consentStore.revokeDraft.mock.callCount(), 1);
+});
+
+test('inline accepted generations invalidate real staged discovery consent while retaining target binding', async t => {
+  const { createDiscoveryConsentStore } = await import('../server/provider-discovery-consent.js');
+  const consents = createDiscoveryConsentStore({ strict: true });
+  const f = await inlineFixture(t, {}, consents);
+  assert.equal((await f.set()).ok, true);
+  const issued = await f.bridge.authorizeDiscovery(f.draft);
+  assert.equal(issued.ok, true);
+  const grant = consents.get(issued.consent.consentId);
+  assert.equal(grant.credentialSource, 'staged');
+  assert.equal(grant.credentialRevision, 'stage-1');
+  assert.equal(grant.target.basePath, '/v1');
+  assert.equal(await f.bridge.verifyDiscovery(grant, f.draft), true);
+  const other = { ...f.draft, connectionRevision: 2, connection: { ...f.draft.connection, baseUrl: 'https://other.invalid/v1' } };
+  f.draft.connectionRevision = other.connectionRevision;
+  assert.equal(f.bridge.currentDiscovery(grant, other), false);
+  f.draft.connectionRevision = 1;
+  assert.equal((await f.set()).ok, true);
+  assert.equal(consents.get(grant.consentId), null);
+  assert.equal(f.bridge.currentDiscovery(grant, f.draft), false);
+  const next = await f.bridge.authorizeDiscovery(f.draft);
+  assert.equal(consents.get(next.consent.consentId).credentialRevision, 'stage-2');
+  await f.bridge.discardInline({ draftId: f.draft.draftId, draftRevision: 1 });
+  assert.equal(consents.get(next.consent.consentId), null);
+});
+
 async function waitFor(check, timeoutMs = 4000) {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
@@ -59,6 +248,7 @@ async function waitFor(check, timeoutMs = 4000) {
 function p5Snapshot(mutator = null) {
   const snapshot = clone(fixture.live.snapshot);
   Object.assign(snapshot.capabilities, {
+    rawKeyInput: true,
     privateDesktopBridge: true,
     keyStaging: true,
     nativeCredentialPersistence: true,
@@ -117,13 +307,18 @@ function fakeCredentialBridge({ behavior = 'staged' } = {}) {
   };
 }
 
-function dialogApi({ snapshot, commit, authorize, discover, operation } = {}) {
-  const calls = { drafts: [], commits: [], authorize: [], revoke: [], discover: [], test: [], operations: [], cancels: [] };
+function dialogApi({ snapshot, commit, authorize, discover, operation, stageCredential } = {}) {
+  const calls = { drafts: [], stages: [], commits: [], authorize: [], revoke: [], discover: [], test: [], operations: [], cancels: [] };
   let revisions = 1;
   let discoverOperation = 0;
   let testOperation = 0;
   const api = {
     fetchProviderManagement: async () => clone(snapshot),
+    stageProviderCredential: async request => {
+      calls.stages.push(clone(request));
+      return stageCredential ? stageCredential(request, calls) : { ok: true,
+        credentialState: { set: 'staged', clear: 'clear-staged', discard: 'none' }[request.mode] };
+    },
     saveProviderDraft: async request => {
       calls.drafts.push(clone(request));
       revisions += 1;
@@ -211,6 +406,25 @@ function openDialog({ snapshot, api, bridge, service = snapshot.services[0] }) {
 
 function findButton(card, text) {
   return [...card.querySelectorAll('button')].find(button => button.textContent === text) || null;
+}
+
+async function enterInlineKey(window, card, value = 'P5_INLINE_KEY_SENTINEL') {
+  const input = await waitFor(() => {
+    const node = card.querySelector('[data-provider-api-key]');
+    return node && !node.disabled ? node : null;
+  });
+  assert.ok(input, 'qualified main form exposes its real API Key input');
+  input.value = value;
+  input.dispatchEvent(new window.Event('input', { bubbles: true }));
+  return input;
+}
+
+async function stageInlineFromPull(window, card, api, value) {
+  const before = api.calls.stages.length;
+  await enterInlineKey(window, card, value);
+  card.querySelector('[data-refresh-models]').click();
+  assert.ok(await waitFor(() => api.calls.stages.length > before), 'explicit pull stages the entered Key first');
+  assert.ok(await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪')));
 }
 
 function confirmButton(window, text) {
@@ -772,18 +986,15 @@ test('a staged key is committed through apply-staged and closes only on a confir
     credentialSaved: true, credentialState: 'saved', sync: { state: 'pending', reason: 'runtime_sync_pending' }, revision: 'config-rev-2',
   }) });
   const { window, card, saved } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  assert.ok(trigger, 'the credential trigger must be enabled once the bridge is qualified');
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
-  trigger.click();
-  await waitFor(() => bridge.calls.open.length === 1);
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
-  assert.equal(bridge.calls.open[0].action, 'set');
-  assert.deepEqual(Object.keys(bridge.calls.open[0]).sort(), ['action', 'draftId', 'draftRevision'],
-    'the page only asks the sheet to open; it never receives or forwards a key');
+  await stageInlineFromPull(window, card, api);
+  assert.equal(card.querySelectorAll('[data-provider-api-key]').length, 1);
+  assert.equal(card.querySelector('[data-credential-trigger]'), null);
+  assert.equal(bridge.calls.open.length, 0, 'main form staging uses the authenticated API');
+  assert.equal(api.calls.stages[0].mode, 'set');
+  assert.deepEqual(Object.keys(api.calls.stages[0]).sort(), ['draftId', 'draftRevision', 'input', 'mode', 'requestId']);
+  assert.equal(api.calls.stages[0].input, 'P5_INLINE_KEY_SENTINEL');
+  assert.equal(card.querySelector('[data-provider-api-key]').value, '', 'successful staging clears the DOM input');
+  assert.equal(JSON.stringify(api.calls.drafts).includes('P5_INLINE_KEY_SENTINEL'), false, 'draft payloads never contain the input');
   assert.equal(card.querySelector('.pm-credential-status').textContent, '新密钥已就绪，保存后生效');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 1);
@@ -793,6 +1004,7 @@ test('a staged key is committed through apply-staged and closes only on a confir
   await waitFor(() => window.document.getElementById('modal').hidden === true);
   assert.equal(saved.length, 1);
   assert.ok(!('apiKey' in api.calls.commits[0]) && !('secret' in api.calls.commits[0]));
+  assert.equal(JSON.stringify(api.calls.commits).includes('P5_INLINE_KEY_SENTINEL'), false);
 });
 
 test('config saved with an unconfirmed credential keeps the draft, blocks auto retry, and retries as update', async () => {
@@ -811,12 +1023,7 @@ test('config saved with an unconfirmed credential keeps the draft, blocks auto r
       sync: { state: 'pending', reason: 'runtime_sync_pending' }, revision: 'config-rev-3' };
   } });
   const { window, card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  await stageInlineFromPull(window, card, api);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => card.querySelector('.pm-status-banner')?.textContent.includes('配置已保存，凭据结果待确认'));
   assert.equal(window.document.getElementById('modal').hidden, false, 'the dialog must stay open');
@@ -833,12 +1040,9 @@ test('config saved with an unconfirmed credential keeps the draft, blocks auto r
   assert.equal(api.calls.commits.length, 1);
   // 明确重新配置并再次保存：commit 必须变成 update，并重新走 apply-staged。
   findButton(card, '重新配置凭据').click();
-  await waitFor(() => bridge.calls.open.length === 2);
-  const restaged = await waitFor(() => {
-    const text = card.querySelector('.pm-credential-status')?.textContent || '';
-    return text.includes('新密钥已就绪') ? text : null;
-  });
-  assert.ok(restaged, 'the reopened credential sheet must stage a new key before saving');
+  await stageInlineFromPull(window, card, api, 'P5_REPLACEMENT_KEY');
+  assert.equal(api.calls.stages.filter(request => request.mode === 'set').length, 2,
+    'explicit reconfiguration stages a newly entered Key');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 2);
   assert.equal(api.calls.commits[1].action, 'update');
@@ -894,10 +1098,11 @@ test('a failed native clear is not reported as a successful save just because ol
   assert.equal(clear.textContent, '清除本机凭据');
   clear.click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
-  confirmButton(window, '打开安全窗口确认清除').click();
-  await waitFor(() => bridge.calls.open.length === 1);
-  assert.equal(bridge.calls.open[0].action, 'clear');
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('已暂存清除'));
+  confirmButton(window, '保存时清除密钥').click();
+  await waitFor(() => api.calls.stages.length === 1);
+  assert.equal(api.calls.stages[0].mode, 'clear');
+  assert.ok(!Object.hasOwn(api.calls.stages[0], 'input'), 'clear never sends Key material');
+  assert.ok(await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('保存后清除密钥')));
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   const bannerText = () => card.querySelector('.pm-status-banner')?.textContent || '';
   await waitFor(() => bannerText().includes('配置已保存，但凭据清除失败'));
@@ -910,9 +1115,10 @@ test('a failed native clear is not reported as a successful save just because ol
   assert.ok(bannerText().includes('本次清除没有完成'), 'a freshly read old credential still must not confirm the clear');
   findButton(card, '重新清除凭据').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
-  confirmButton(window, '打开安全窗口确认清除').click();
-  await waitFor(() => bridge.calls.open.length === 2);
-  assert.equal(bridge.calls.open[1].action, 'clear', 'the retry must reopen the native clear flow');
+  confirmButton(window, '保存时清除密钥').click();
+  await waitFor(() => api.calls.stages.length === 2);
+  assert.equal(api.calls.stages[1].mode, 'clear', 'the retry must stage a fresh clear intent');
+  assert.equal(bridge.calls.open.length, 0);
 });
 
 test('unqualified storage disables native key input without blocking ordinary config save', async () => {
@@ -924,13 +1130,14 @@ test('unqualified storage disables native key input without blocking ordinary co
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
   const { card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => card.querySelector('[data-credential-trigger]'));
-  assert.ok(trigger, 'the credential row must stay visible so the reason is discoverable');
-  assert.equal(trigger.disabled, true, 'an unqualified store must not expose key input');
-  assert.ok(trigger.title.includes('存储'), trigger.title);
+  const input = await waitFor(() => card.querySelector('[data-provider-api-key]'));
+  assert.ok(input, 'the credential row must stay visible so the reason is discoverable');
+  assert.equal(input.disabled, true, 'an unqualified store must not accept Key input');
+  assert.ok(input.title.includes('存储'), input.title);
   assert.ok(card.querySelector('#pmCredentialNote details, details#pmCredentialNote'), 'the failure details remain available');
   assert.doesNotMatch(card.querySelector('.pm-credential-status').textContent, /SDK|PI_GUI|私有凭据桥/, 'normal credential status stays concise');
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+  assert.equal(input.value, '');
+  assert.equal(api.calls.stages.length, 0);
   assert.equal(bridge.calls.open.length, 0);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.commits.length === 1);
@@ -938,45 +1145,47 @@ test('unqualified storage disables native key input without blocking ordinary co
     'non-secret configuration must remain editable when native storage is unqualified');
 });
 
-test('discarding a staged key forgets the deleted draft before the next save', async () => {
+test('discarding an inline staged key forgets its old credential target before the next config save', async () => {
   const snapshot = p5Snapshot();
   const service = plainService(snapshot);
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
   const { window, card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  await stageInlineFromPull(window, card, api);
   const before = api.calls.drafts.length;
   findButton(card, '放弃暂存').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
   confirmButton(window, '放弃暂存').click();
-  await waitFor(() => bridge.calls.closeDraft.length === 1);
+  await waitFor(() => api.calls.stages.some(request => request.mode === 'discard'));
   await waitFor(() => !card.querySelector('.pm-discard-stage'));
+  assert.equal(bridge.calls.closeDraft.length, 1, 'restoring the original auth mode revokes the previous target');
+  assert.equal(bridge.calls.closeDraft[0].draftId, 'p5-draft');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
-  await waitFor(() => api.calls.drafts.length === before + 1);
-  const nextDraft = api.calls.drafts.at(-1);
-  assert.equal(nextDraft.draftId, undefined, 'close-draft deleted the server draft; its id must not be reused');
-  assert.ok(nextDraft.requestId, 'the new draft must rotate its request id');
   await waitFor(() => api.calls.commits.length === 1);
+  assert.equal(api.calls.drafts.length, before + 1, 'saving creates a new non-secret draft after restoring the original auth mode');
+  assert.equal(api.calls.drafts.at(-1).draftId, undefined, 'the discarded credential target must not be reused');
+  assert.equal(api.calls.drafts.at(-1).expectedDraftRevision, undefined);
+  assert.equal(bridge.calls.closeDraft.length, 2, 'confirmed save also closes its newly prepared draft');
+  assert.deepEqual(api.calls.stages.at(-1), { requestId: api.calls.stages.at(-1).requestId,
+    draftId: 'p5-draft', draftRevision: api.calls.stages[0].draftRevision, mode: 'discard' });
+  assert.equal(api.calls.commits[0].draftId, 'p5-draft');
+  assert.deepEqual(api.calls.commits[0].credentialAction, { type: 'keep' });
 });
 
-test('cancelling the restricted window leaves no staged state and no commit', async () => {
+test('cancelling inline input clears the local value without staging or committing it', async () => {
   const snapshot = p5Snapshot();
   const service = plainService(snapshot);
-  const bridge = fakeCredentialBridge({ behavior: 'cancelled' });
+  const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
   const { window, card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  await waitFor(() => bridge.calls.open.length === 1);
+  const input = await enterInlineKey(window, card);
+  findButton(card, '取消输入').click();
   await tick(30);
+  assert.equal(input.value, '');
+  assert.equal(api.calls.stages.length, 0);
+  assert.equal(api.calls.drafts.length, 0);
+  assert.equal(api.calls.commits.length, 0);
+  assert.equal(bridge.calls.open.length, 0);
   assert.equal(card.querySelector('.pm-credential-status').textContent, '未配置凭据');
   assert.equal(card.querySelector('.pm-discard-stage'), null);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
@@ -991,12 +1200,7 @@ test('closing the dialog revokes the staged draft', async () => {
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
   const { window, card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  await stageInlineFromPull(window, card, api);
   findButton(card, '取消').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
   confirmButton(window, '放弃更改').click();
@@ -1012,12 +1216,7 @@ test('changing the authentication target discards the staged approval', async ()
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
   const { window, card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  await stageInlineFromPull(window, card, api);
   const env = advancedField(card, '.pm-env-input');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
@@ -1039,13 +1238,8 @@ test('a commit conflict revokes the stale staged draft before retry', async () =
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot, commit: async () => ({ ok: false, code: 'config_conflict',
     message: '供应商配置已变化，请重读后保存。' }) });
-  const { card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  const { window, card } = openDialog({ snapshot, api, bridge, service });
+  await stageInlineFromPull(window, card, api);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => bridge.calls.closeDraft.length === 1);
   assert.equal(bridge.calls.closeDraft[0].draftId, 'p5-draft');
@@ -1055,9 +1249,9 @@ test('a commit conflict revokes the stale staged draft before retry', async () =
   assert.ok(banner && banner.textContent.includes('配置'), 'the conflict must stay visible after discarding the stale stage');
 });
 
-/* ---------- 弹窗：凭据窗口的异步生命周期（FIX-01） ---------- */
+/* ---------- 弹窗：内联凭据的异步生命周期（FIX-01） ---------- */
 
-test('closing the dialog while the draft request is pending never opens the credential window', async () => {
+test('closing the dialog while the draft request is pending never submits the inline Key', async () => {
   const snapshot = p5Snapshot();
   const service = plainService(snapshot);
   const bridge = fakeCredentialBridge();
@@ -1068,23 +1262,21 @@ test('closing the dialog while the draft request is pending never opens the cred
     return late.promise;
   };
   const { window, card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
+  await enterInlineKey(window, card);
+  card.querySelector('[data-refresh-models]').click();
   await waitFor(() => api.calls.drafts.length === 1);
   findButton(card, '取消').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
   confirmButton(window, '放弃更改').click();
   await waitFor(() => window.document.getElementById('modal').hidden === true);
-  // 草稿保存请求在弹窗关闭之后才返回：它只能被清理，不能打开受限窗。
+  // 草稿保存请求在弹窗关闭之后才返回：它只能被清理，不能转发已放弃的输入。
   late.resolve({ ok: true, draftId: 'late-after-close', draftRevision: 2, connectionRevision: 1,
     targetFingerprint: 'p5-target', credentialState: 'none', consentState: 'unapproved',
     cachedModels: [], sourceKind: 'none' });
   await waitFor(() => bridge.calls.closeDraft.some(call => call.draftId === 'late-after-close'));
   await tick(30);
-  assert.equal(bridge.calls.open.length, 0, 'a closed dialog must never open the restricted window');
+  assert.equal(api.calls.stages.length, 0, 'a closed dialog must never submit its abandoned Key');
+  assert.equal(bridge.calls.open.length, 0);
   assert.equal(api.calls.commits.length, 0);
 });
 
@@ -1102,12 +1294,9 @@ test('changing the authentication target while the draft request is pending cann
     api.calls.drafts.push(clone(request));
     return late.promise;
   };
-  const { card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
+  const { window, card } = openDialog({ snapshot, api, bridge, service });
+  await enterInlineKey(window, card);
+  card.querySelector('[data-refresh-models]').click();
   await waitFor(() => api.calls.drafts.length === 1);
   // 认证来源属于凭据目标的一部分；修改它必须让旧草稿响应过期。
   const env = advancedField(card, '.pm-env-input');
@@ -1119,7 +1308,9 @@ test('changing the authentication target while the draft request is pending cann
     cachedModels: [], sourceKind: 'none' });
   await waitFor(() => bridge.calls.closeDraft.some(call => call.draftId === 'late-old-target'));
   await tick(30);
-  assert.equal(bridge.calls.open.length, 0, 'the old target must not open a credential window');
+  assert.equal(api.calls.stages.length, 0, 'the old target must not receive the abandoned Key');
+  assert.equal(bridge.calls.open.length, 0);
+  assert.equal(card.querySelector('[data-provider-api-key]').value, '', 'target changes clear the local input');
   // 下一次保存必须创建新草稿，不能把迟到的旧 draftId 复活。
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await waitFor(() => api.calls.drafts.length === 2);
@@ -1142,11 +1333,8 @@ test('a late draft cleanup never revokes the draft a newer dialog is using', asy
   };
   window.openProviderDialog({ snapshot, api: apiA, mode: 'edit', service });
   const cardA = window.document.getElementById('modalCard');
-  const triggerA = await waitFor(() => {
-    const node = cardA.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  triggerA.click();
+  await enterInlineKey(window, cardA);
+  cardA.querySelector('[data-refresh-models]').click();
   await waitFor(() => apiA.calls.drafts.length === 1);
   findButton(cardA, '取消').click();
   await waitFor(() => window.document.getElementById('confirmLayer').hidden === false);
@@ -1157,13 +1345,9 @@ test('a late draft cleanup never revokes the draft a newer dialog is using', asy
   const apiB = dialogApi({ snapshot });
   window.openProviderDialog({ snapshot, api: apiB, mode: 'edit', service });
   const cardB = window.document.getElementById('modalCard');
-  const triggerB = await waitFor(() => {
-    const node = cardB.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  triggerB.click();
-  await waitFor(() => apiB.calls.drafts.length === 1 && bridge.calls.open.length === 1);
-  await waitFor(() => cardB.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  await stageInlineFromPull(window, cardB, apiB, 'P5_NEW_DIALOG_KEY');
+  assert.equal(apiB.calls.drafts.length, 1);
+  assert.equal(bridge.calls.open.length, 0);
   const before = bridge.calls.closeDraft.filter(call => call.draftId === 'p5-draft').length;
   late.resolve({ ok: true, draftId: 'p5-draft', draftRevision: 2, connectionRevision: 1,
     targetFingerprint: 'p5-target', credentialState: 'none', consentState: 'unapproved',
@@ -1178,21 +1362,20 @@ test('a late draft cleanup never revokes the draft a newer dialog is using', asy
   await waitFor(() => bridge.calls.closeDraft.filter(call => call.draftId === 'p5-draft').length > before);
 });
 
-test('rapid credential trigger clicks open only one restricted window', async () => {
+test('rapid explicit pulls submit the inline Key only once', async () => {
   const snapshot = p5Snapshot();
   const service = plainService(snapshot);
   const bridge = fakeCredentialBridge();
   const api = dialogApi({ snapshot });
-  const { card } = openDialog({ snapshot, api, bridge, service });
-  const trigger = await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
-    return node && node.disabled === false ? node : null;
-  });
-  trigger.click();
-  trigger.click();
-  await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪'));
+  const { window, card } = openDialog({ snapshot, api, bridge, service });
+  await enterInlineKey(window, card);
+  const pull = card.querySelector('[data-refresh-models]');
+  pull.click();
+  pull.click();
+  assert.ok(await waitFor(() => card.querySelector('.pm-credential-status')?.textContent.includes('新密钥已就绪')));
   await tick(30);
-  assert.equal(bridge.calls.open.length, 1, 'the controller and dialog share a single-flight gate');
+  assert.equal(api.calls.stages.length, 1, 'inline staging has a single-flight gate');
+  assert.equal(bridge.calls.open.length, 0);
 });
 
 test('a save response that arrives after the target changed is not shown as the new draft success', async () => {
@@ -1204,7 +1387,7 @@ test('a save response that arrives after the target changed is not shown as the 
   const { window, card } = openDialog({ snapshot, api, bridge, service });
   // 等弹窗完成初始化（草稿就绪）再点保存；否则点击落在 loading 壳上会被忽略。
   await waitFor(() => {
-    const node = card.querySelector('[data-credential-trigger]');
+    const node = card.querySelector('[data-provider-api-key]');
     return node && node.disabled === false ? node : null;
   });
   card.querySelector('.pm-dialog-actions .pm-primary').click();
@@ -1445,7 +1628,7 @@ test('subscription services keep the Pi login path and never show a key entry', 
   assert.ok(card.querySelector('[data-account-action="logout"]'));
   assert.equal(card.matches('.pm-oauth-dialog'), false, 'opening an existing account does not start another login');
   assert.equal(card.querySelector('[data-credential-trigger]'), null);
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+  assert.equal(card.querySelector('[data-provider-api-key]'), null);
   await tick(20);
   assert.equal(bridge.calls.open.length, 0);
   assert.equal(api.calls.drafts.length, 0);

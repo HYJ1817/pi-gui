@@ -346,6 +346,118 @@ test('first-file interruption recovers the same receipt after restart', async t 
   assert.notEqual(recovered.read().revision, receipt.revision); // A restarted process issues its own opaque revisions.
 });
 
+test('a foreign-authority operations journal is quarantined instead of blocking every save', async t => {
+  const f = await fixture(t);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  f.store.acquireOAuthWrite('fixture')(true, true);
+  fs.writeFileSync(operationsPath, JSON.stringify({
+    version: 1,
+    authority: 'f466513d1c14a9a9f58783c093797f63c3f8cae9771db26e76646dc7faab909f',
+    operations: [],
+    authGeneration: '41e2a230-a57c-457e-a508-a390db161d34',
+  }));
+  const receipt = write(f.store);
+  assert.equal(receipt.saved, true);
+  assert.equal(f.store.read().metadata.services.fixture.displayName, 'Fixture');
+  // 普通配置事务本就不执行账本里的操作，失效账本不得阻塞它；真正把账本改名
+  // 隔离的是下一个凭据写路径（持配置锁），这里用一次 OAuth 写入驱动。
+  assert.equal(fs.existsSync(operationsPath), true, 'plain config transactions must not rename files they never use');
+  f.store.acquireOAuthWrite('other')(true);
+  assert.equal(fs.existsSync(operationsPath), false);
+  const quarantined = fs.readdirSync(path.dirname(operationsPath)).filter(name => name.startsWith('models.json.pi-gui-operations.json.pi-gui-invalid-'));
+  assert.equal(quarantined.length, 1);
+  const preserved = JSON.parse(fs.readFileSync(path.join(path.dirname(operationsPath), quarantined[0])));
+  assert.equal(preserved.authGeneration, '41e2a230-a57c-457e-a508-a390db161d34');
+});
+
+test('a foreign authority with unresolved writes cannot release a shared native auth slot', async t => {
+  const f = await fixture(t);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  f.store.acquireOAuthWrite('fixture')(false, true);
+  const value = JSON.parse(fs.readFileSync(operationsPath, 'utf8'));
+  value.authority = 'f'.repeat(64);
+  fs.writeFileSync(operationsPath, JSON.stringify(value));
+  const before = fs.readFileSync(operationsPath);
+  assert.throws(() => f.store.readAuthSyncIntent(), { code: 'config_recovery_required' });
+  assert.throws(() => f.store.acquireOAuthWrite('fixture'), { code: 'config_recovery_required' });
+  assert.deepEqual(fs.readFileSync(operationsPath), before);
+});
+
+test('a malformed operations journal preserves recovery uncertainty and original bytes', async t => {
+  const f = await fixture(t);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  f.store.acquireOAuthWrite('fixture')(true, true);
+  fs.writeFileSync(operationsPath, '{"version":1,"authority":"not-a-hash","operations":"bad"}');
+  assert.throws(() => write(f.store), { code: 'config_recovery_required' });
+  const before = fs.readFileSync(operationsPath);
+  assert.throws(() => f.store.readAuthSyncIntent(), { code: 'config_recovery_required' });
+  assert.throws(() => f.store.acquireOAuthWrite('other'), { code: 'config_recovery_required' });
+  assert.deepEqual(fs.readFileSync(operationsPath), before);
+  const quarantined = fs.readdirSync(path.dirname(operationsPath)).filter(name => name.startsWith('models.json.pi-gui-operations.json.pi-gui-invalid-'));
+  assert.equal(quarantined.length, 0);
+});
+
+test('a valid same-authority operations journal is never quarantined', async t => {
+  const f = await fixture(t);
+  f.store.acquireOAuthWrite('fixture')(true, true);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  const before = fs.readFileSync(operationsPath);
+  const reopened = f.open();
+  assert.match(reopened.readAuthSyncIntent().generation, /^[a-f0-9-]{36}$/u);
+  write(reopened);
+  assert.deepEqual(fs.readFileSync(operationsPath), before);
+  assert.equal(fs.readdirSync(path.dirname(operationsPath)).filter(name => name.includes('pi-gui-invalid-')).length, 0);
+});
+
+test('a byte-corrupt operations journal cannot release unknown credential writes', async t => {
+  const f = await fixture(t);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  f.store.acquireOAuthWrite('fixture')(true, true);
+  // 非 UTF-8 / 非 JSON 字节：备份还原或拷贝截断的典型产物，与 11/29 用户账本同类来源。
+  const corrupt = Buffer.from([0xff, 0xfe, 0x00, 0x7b, 0x22, 0x76, 0x65, 0x72, 0x73]);
+  fs.writeFileSync(operationsPath, corrupt);
+  assert.throws(() => write(f.store), { code: 'config_invalid' });
+  assert.throws(() => f.store.readAuthSyncIntent(), { code: 'config_invalid' });
+  assert.throws(() => f.store.acquireOAuthWrite('other'), { code: 'config_invalid' });
+  const quarantined = fs.readdirSync(path.dirname(operationsPath)).filter(name => name.startsWith('models.json.pi-gui-operations.json.pi-gui-invalid-'));
+  assert.equal(quarantined.length, 0);
+  assert.deepEqual(fs.readFileSync(operationsPath), corrupt, 'original bytes preserved for audit');
+  assert.throws(() => write(f.store), { code: 'config_invalid' });
+});
+
+test('an oversized operations journal cannot erase an unresolved same-authority operation', async t => {
+  const f = await fixture(t);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  f.store.acquireOAuthWrite('fixture')(false, true);
+  const value = JSON.parse(fs.readFileSync(operationsPath, 'utf8'));
+  const fat = Buffer.from(JSON.stringify({ ...value, damagedTail: 'z'.repeat(129 * 1024) }));
+  fs.writeFileSync(operationsPath, fat);
+  assert.throws(() => write(f.store), { code: 'config_invalid' });
+  assert.throws(() => f.store.readAuthSyncIntent(), { code: 'config_invalid' });
+  assert.throws(() => f.store.acquireOAuthWrite('fixture'), { code: 'config_invalid' });
+  await assert.rejects(f.store.withCredentialOperation(tx => tx.prepare({ requestId: 'blocked-native',
+    fingerprint: 'a'.repeat(64), providerId: 'fixture', action: 'apply-staged' })), { code: 'config_invalid' });
+  const quarantined = fs.readdirSync(path.dirname(operationsPath)).filter(name => name.startsWith('models.json.pi-gui-operations.json.pi-gui-invalid-'));
+  assert.equal(quarantined.length, 0);
+  assert.deepEqual(fs.readFileSync(operationsPath), fat, 'bytes preserved for audit');
+});
+
+test('lock-free reads reject same-authority invalid journals without mutating files', async t => {
+  const f = await fixture(t);
+  const operationsPath = f.modelsJson + '.pi-gui-operations.json';
+  f.store.acquireOAuthWrite('fixture')(false, true);
+  const value = JSON.parse(fs.readFileSync(operationsPath, 'utf8'));
+  fs.writeFileSync(operationsPath, JSON.stringify({ ...value, damagedTail: true }));
+  const before = fs.readFileSync(operationsPath);
+  assert.throws(() => f.store.readAuthSyncIntent(), { code: 'config_recovery_required' });
+  const reopened = f.open();
+  assert.throws(() => reopened.readSyncEvidence(), { code: 'config_recovery_required' });
+  assert.throws(() => reopened.acquireOAuthWrite('fixture'), { code: 'config_recovery_required' });
+  assert.equal(fs.existsSync(operationsPath), true, 'a read path must not rename user files');
+  assert.deepEqual(fs.readFileSync(operationsPath), before, 'journal bytes untouched by reads');
+  assert.equal(fs.readdirSync(path.dirname(operationsPath)).filter(name => name.includes('pi-gui-invalid-')).length, 0);
+});
+
 test('recovery leaves an external edit intact and reports the conflict', async t => {
   const f = await fixture(t, { fault(stage) { if (stage === 'after-models') throw new Error('interrupted'); } });
   assert.throws(() => write(f.store), { code: 'config_recovery_required' });

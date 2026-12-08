@@ -41,7 +41,7 @@ test('native OAuth metadata drafts allow null connection only for the matching e
     'ordinary API-key/provider drafts cannot use a null connection');
 });
 
-test('only the private staging frame may carry literal key material', async () => {
+test('only explicit credential staging inputs may carry literal key material', async () => {
   const { validateCredentialFrame, validateProviderRequest, providerManagementCapabilities } = await import('../public/provider-management/contract.js');
   const frame = { type: 'provider-credential', action: 'stage', requestId: 'r', backendEpoch: 'b', flowId: 'f', promptId: 'p', nonce: 'n', input: '$SECRET', allowDiscovery: false, rememberTarget: false };
   assert.equal(validateCredentialFrame(frame).input, '$SECRET');
@@ -51,6 +51,30 @@ test('only the private staging frame may carry literal key material', async () =
   assert.equal(caps.rawKeyInput, false);
   assert.equal(caps.privateDesktopBridge, false);
   assert.deepEqual(caps.discoveryModes, []);
+});
+
+test('inline credential contract keeps secrets out of clear, discard and other operations', async () => {
+  const { validateProviderRequest } = await import('../public/provider-management/contract.js');
+  const request = { requestId: 'inline-request', draftId: 'inline-draft', draftRevision: 1, mode: 'set', input: '$INLINE_SENTINEL' };
+  assert.deepEqual(validateProviderRequest('credential-stage', request), request);
+  assert.equal(validateProviderRequest('credential-stage', { ...request, confirmOAuth: true }).confirmOAuth, true);
+  for (const mode of ['clear', 'discard']) {
+    const { input, ...safe } = { ...request, mode };
+    assert.deepEqual(validateProviderRequest('credential-stage', safe), safe);
+    assert.throws(() => validateProviderRequest('credential-stage', { ...safe, input }), { code: 'invalid_request' });
+  }
+  for (const edit of [
+    { mode: 'discard', input: undefined, confirmOAuth: true },
+    { mode: 'set', input: '' }, { input: 'x\nINLINE_SENTINEL' }, { input: 'x\0INLINE_SENTINEL' },
+    { input: '密'.repeat(2731) }, { input: 'x'.repeat(8193) }, { confirmOAuth: false },
+    { credentialState: 'saved' }, { requestId: '' }, { draftRevision: 0 },
+  ]) {
+    assert.throws(() => validateProviderRequest('credential-stage', { ...request, ...edit }), error =>
+      error.code === 'invalid_request' && !JSON.stringify(error).includes('INLINE_SENTINEL'));
+  }
+  const { input, ...discard } = { ...request, mode: 'discard', confirmOAuth: true };
+  assert.throws(() => validateProviderRequest('credential-stage', discard), { code: 'invalid_request' });
+  assert.equal(validateProviderRequest('credential-stage', { ...request, input: 'x'.repeat(8192) }).input.length, 8192);
 });
 
 test('connection validation preserves target path distinctions', async () => {
