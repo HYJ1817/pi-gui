@@ -41,7 +41,7 @@ Magpie 固定参考 `ffc2714e45f54068e6846f6d31301c90c313f4f1` 的输入/显隐�
 | 默认路径正式包操作 | 真实自定义服务表单显示短权限错误与修复按钮，真实原生弹窗列出与只读计划相同范围；点击取消后恢复表单。实际 renderer 带 `--enable-sandbox`，主/renderer 均无 no-sandbox、远程调试或 Web Security 降级开关。旧安装实例及其运行会话保留 |
 | 独立审查 | 功能审查发现 1 项 Important（等草稿的旧发现/测试继续请求），已修复并增量复核；安全审查无确认 Blocker/Important。最终未解决 Blocker 0 / Important 0，但交付验收仍不通过 |
 
-正式产物位于工作树 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`，exe 为 246324736 bytes，整包约 375.1 MB。后端 SHA-256 `dd272170454b5af2ea832febea3c0de329ece538eb59f4f4de3381369293eced`。仅 exe 的摘要不能证明前端相同，必须同时核对包身份记录。
+正式产物位于工作树 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`，exe 为 246324736 bytes，整包 393309493 bytes（约 375.1 MiB）。后端 SHA-256 `dd272170454b5af2ea832febea3c0de329ece538eb59f4f4de3381369293eced`。仅 exe 的摘要不能证明前端相同，必须同时核对包身份记录。后续在 `20271aed` 只读增量复核中，9/9 源文件、包文件和记录摘要一致；该复核没有启动应用，不增加实操验收结论。
 
 本轮没有输入新真实 Key，不能声称已完成默认目录 Key 泄漏扫描。变更源码、文档与结构记录 28 文件做有限的已知秘密前缀扫描，0 命中，未读取用户凭据文件；它不证明任意格式密钥不存在。已知测试哨兵、HTTP/DOM/固定错误隔离依旧由专项覆盖；历史 r9 扫描属于旧组合包的隔离证据。未扫描或输出用户真实凭据。
 
@@ -81,3 +81,16 @@ Magpie 固定参考 `ffc2714e45f54068e6846f6d31301c90c313f4f1` 的输入/显隐�
 Windows ACL 更改约束后续访问，不撤销别的进程已持有的历史句柄。已有泄漏不能靠 ACL 收紧逆转。调查不读取真实 auth 内容；产品正常保存/迁移中的私有原生读取与工具输出凭据是不同边界，验收报告须准确说明。
 
 本文件是整改计划和根因记录，当前不构成功能、默认环境或最终交付通过的声明。
+
+## CI 首次失败与后续复核
+
+`20271aed1bd27e05c2163ff912bd65b4b7927527` 的 [run 47975611857](https://github.com/HYJ1817/pi-gui/actions/runs/47975611857) 首次运行实际检出合成 merge `c22e3290bbe9663759665ac08fe1bfc61baeae67`。计划校验、UI、security、native 和 Electron build 已成功，但 core、faults 失败，不能作为完整 canonical 证明。
+
+- faults 的首个 Runtime 在测试的 25 秒截止时间内未完成 ready 和原生会话身份绑定，fixture 启动标记尚未落盘；后续 `stale_runtime`、`capture_unavailable` 和 undefined 为连锁结果。测试未保留可定位启动阶段的日志，具体原因未确定，不能称为已证实的基础设施波动。本地同 Node v24.22.1 复核 `node tests/html-artifact-process.cjs` 为 9/9、0 fail、0 skip，10831.55 ms。本轮相关 Runtime、guardian、fixture 及扩展没有 diff；已发起一次相同 SHA 的 faults 重跑，结果待记录。
+- core 已完成 216 个叶命令，新增 ACL 套件在准备 fixture 时失败：Windows PowerShell 无法加载 `Set-Acl` 所属模块，尚未进入该用例的 ACL 断言。失败命令为 `node --test tests/provider-credential-opening.cjs tests/provider-storage-repair-ipc.cjs tests/provider-storage-acl.cjs`，其后的 137 个叶命令未执行。
+
+core 根因已在本机复现：继承的 `PSModulePath` 优先匹配 PowerShell Core 的 `Microsoft.PowerShell.Security`，Windows PowerShell 无法加载该版本。夹具的 `Get-Acl` 非终止错误还可能产生空结构，不能作为可靠的 ACL 读取证据。测试基建修复提交 `a75df419f7f69cc7a9549ce6d7eeb2707b55daf0` 将夹具准备/读取改为与产品及既有 `add()` 相同的 .NET 接口，并令 PowerShell 脚本错误立即终止；没有修改产品策略。原有 7 项 ACL 用例保留，新增第 8 项 Core-only 模块路径回归。新增回归配旧 helper 为 0/1、exit 1，修复后为 1/1、exit 0。主控对最终稿复跑上列完整组合：**22/22、0 fail、0 skip、exit 0，29425.3051 ms**。未运行本地完整 `npm test`；新提交的完整 canonical 仍待 PR CI，不将本地组合结果写成完整通过。
+
+此次只改测试和验收记录，产品源码及构建输入未变，继续复用上述已核对的正式包；没有因测试基建修复重复构建。当前包仍在真实默认环境显示修复提示。只读进程核对发现该包 5 个进程、1 个 renderer，renderer 带 `--enable-sandbox`，全部 5 个进程的安全降级/远程调试开关计数为 0。只读计划复核仍为 profile 根、`.pi`、`.pi/agent` 三节点，各有 2 个外部主体；探针禁止凭据文件打开/读取及写入，仅检查文件元数据和目录 ACL，`applied:false`。实际权限变更、Key 输入和默认环境全链仍待用户范围确认。
+
+独立只读保护范围复核：`779f2760 → 20271aed` 的变更与 PR #139 文件集合交叉仅 `docs/architecture.md`、`docs/ui/design-system.md`、`package.json`、`server.js`，分别为凭据文档、测试链追加及两个修复回调；16 个显式核对的模型、思考及 Runtime 核心文件无 diff。此项仅证明变更范围，不代替当前 CI 或真实模型兼容验收。
