@@ -1,0 +1,255 @@
+{
+    "head":  "779f2760ca94b70b9d9c823ab693818ccad2c379",
+    "kind":  "credential-repair-production-renderer-with-api-and-native-confirmation-doubles",
+    "provesNativeConfirmation":  false,
+    "provesDefaultCredentialStorage":  false,
+    "sandboxSwitchDisabled":  false,
+    "checks":  32,
+    "captures":  [
+                     {
+                         "id":  "key-wide-dark-repair",
+                         "file":  "key-wide-dark-repair.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  140,
+                                                       "y":  50.5,
+                                                       "width":  1040,
+                                                       "height":  720,
+                                                       "right":  1180,
+                                                       "bottom":  770.5
+                                                   },
+                                          "save":  {
+                                                       "x":  1085,
+                                                       "y":  67.5,
+                                                       "width":  78,
+                                                       "height":  32,
+                                                       "right":  1163,
+                                                       "bottom":  99.5
+                                                   },
+                                          "width":  1320,
+                                          "height":  821,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-wide-dark-ready",
+                         "file":  "key-wide-dark-ready.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  140,
+                                                       "y":  50.5,
+                                                       "width":  1040,
+                                                       "height":  720,
+                                                       "right":  1180,
+                                                       "bottom":  770.5
+                                                   },
+                                          "save":  {
+                                                       "x":  1085,
+                                                       "y":  67.5,
+                                                       "width":  78,
+                                                       "height":  32,
+                                                       "right":  1163,
+                                                       "bottom":  99.5
+                                                   },
+                                          "width":  1320,
+                                          "height":  821,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-narrow-dark-repair",
+                         "file":  "key-narrow-dark-repair.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  8,
+                                                       "y":  8,
+                                                       "width":  684,
+                                                       "height":  585,
+                                                       "right":  692,
+                                                       "bottom":  593
+                                                   },
+                                          "save":  {
+                                                       "x":  607,
+                                                       "y":  21,
+                                                       "width":  72,
+                                                       "height":  32,
+                                                       "right":  679,
+                                                       "bottom":  53
+                                                   },
+                                          "width":  700,
+                                          "height":  601,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-narrow-dark-ready",
+                         "file":  "key-narrow-dark-ready.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  8,
+                                                       "y":  8,
+                                                       "width":  684,
+                                                       "height":  585,
+                                                       "right":  692,
+                                                       "bottom":  593
+                                                   },
+                                          "save":  {
+                                                       "x":  607,
+                                                       "y":  21,
+                                                       "width":  72,
+                                                       "height":  32,
+                                                       "right":  679,
+                                                       "bottom":  53
+                                                   },
+                                          "width":  700,
+                                          "height":  601,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-wide-light-repair",
+                         "file":  "key-wide-light-repair.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  140,
+                                                       "y":  50.5,
+                                                       "width":  1040,
+                                                       "height":  720,
+                                                       "right":  1180,
+                                                       "bottom":  770.5
+                                                   },
+                                          "save":  {
+                                                       "x":  1085,
+                                                       "y":  67.5,
+                                                       "width":  78,
+                                                       "height":  32,
+                                                       "right":  1163,
+                                                       "bottom":  99.5
+                                                   },
+                                          "width":  1320,
+                                          "height":  821,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-wide-light-ready",
+                         "file":  "key-wide-light-ready.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  140,
+                                                       "y":  50.5,
+                                                       "width":  1040,
+                                                       "height":  720,
+                                                       "right":  1180,
+                                                       "bottom":  770.5
+                                                   },
+                                          "save":  {
+                                                       "x":  1085,
+                                                       "y":  67.5,
+                                                       "width":  78,
+                                                       "height":  32,
+                                                       "right":  1163,
+                                                       "bottom":  99.5
+                                                   },
+                                          "width":  1320,
+                                          "height":  821,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-narrow-light-repair",
+                         "file":  "key-narrow-light-repair.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  8,
+                                                       "y":  8,
+                                                       "width":  684,
+                                                       "height":  585,
+                                                       "right":  692,
+                                                       "bottom":  593
+                                                   },
+                                          "save":  {
+                                                       "x":  607,
+                                                       "y":  21,
+                                                       "width":  72,
+                                                       "height":  32,
+                                                       "right":  679,
+                                                       "bottom":  53
+                                                   },
+                                          "width":  700,
+                                          "height":  601,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     },
+                     {
+                         "id":  "key-narrow-light-ready",
+                         "file":  "key-narrow-light-ready.png",
+                         "geometry":  {
+                                          "card":  {
+                                                       "x":  8,
+                                                       "y":  8,
+                                                       "width":  684,
+                                                       "height":  585,
+                                                       "right":  692,
+                                                       "bottom":  593
+                                                   },
+                                          "save":  {
+                                                       "x":  607,
+                                                       "y":  21,
+                                                       "width":  72,
+                                                       "height":  32,
+                                                       "right":  679,
+                                                       "bottom":  53
+                                                   },
+                                          "width":  700,
+                                          "height":  601,
+                                          "overflow":  false,
+                                          "modelRows":  120,
+                                          "focused":  "BUTTON"
+                                      }
+                     }
+                 ],
+    "sources":  [
+                    {
+                        "file":  "public/provider-management.css",
+                        "sha256":  "b149d90b42729ab2e2520a1dc08d70ea34771eff110e2ea227df810c3a3f54fd"
+                    },
+                    {
+                        "file":  "public/provider-management/dialog.js",
+                        "sha256":  "827e147eefacb1a0f1fb40b768352f79ecfd22edd10fc916abd45b9bf0ce605b"
+                    },
+                    {
+                        "file":  "public/provider-management/connection-fields.js",
+                        "sha256":  "e9ebc3beb39aec55f0c695ad0228a0313c24f32b5fd0834bf2084faa219c58ab"
+                    },
+                    {
+                        "file":  "public/provider-management/credentials.js",
+                        "sha256":  "4a65a733ed2566dc9b30c542719ecf749f4ce9c430af9c619be6bf948323a16d"
+                    },
+                    {
+                        "file":  "tests/provider-overhaul-electron.cjs",
+                        "sha256":  "723290bbc6eba703f780b4a86cee710c858f20cb46bc09badad7d941a1d53e1f"
+                    }
+                ],
+    "sourceState":  "779f2760 plus the P0 working-tree diff; source SHA-256 binds the rendered files",
+    "selectedEvidence":  [
+                             "p0-key-wide-dark-repair.png",
+                             "p0-key-wide-light-ready.png",
+                             "p0-key-narrow-dark-ready.png",
+                             "p0-key-narrow-light-repair.png"
+                         ]
+}

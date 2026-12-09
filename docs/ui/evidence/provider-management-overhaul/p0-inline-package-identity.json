@@ -1,0 +1,680 @@
+{
+  "base": "fc22ee5783c92a4eeadd945d7c667b44318b4c30",
+  "head": "fc22ee5783c92a4eeadd945d7c667b44318b4c30",
+  "verifiedAt": "2026-12-08T18:38:56.851Z",
+  "sourceState": "Final uncommitted working-tree source, after asynchronous storage/recovery and lightweight management capability review fixes; not the base commit alone.",
+  "packageRoot": "dist-app/Pi GUI-win32-x64",
+  "applicationPayloadRoot": "dist-app/Pi GUI-win32-x64/resources/app",
+  "comparisonScope": "Current source public files and copied Electron modules; fresh in-memory esbuild outputs using repository build recipes; final build staging payload and packaged resources/app.",
+  "matches": 16,
+  "total": 16,
+  "results": [
+    {
+      "file": "electron/system-network-test.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-network-test.cjs",
+      "sha256": "9c02868dea9a91eee3d3772e49a5cb6c68921dbdb95de75e549be173ecf4d2f1",
+      "packageSha256": "9c02868dea9a91eee3d3772e49a5cb6c68921dbdb95de75e549be173ecf4d2f1",
+      "equal": true
+    },
+    {
+      "file": "electron/system-proxy.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-proxy.cjs",
+      "sha256": "34e7f8c109a6a4e451a3e38fb1bd61f585eafe93c175d15c395913ad997c53f1",
+      "packageSha256": "34e7f8c109a6a4e451a3e38fb1bd61f585eafe93c175d15c395913ad997c53f1",
+      "equal": true
+    },
+    {
+      "file": "public/api.js",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/api.js",
+      "sha256": "3b6ce128f387eaf93451312a55ed244df5e83070e55ee61bc52a2ed6420440da",
+      "packageSha256": "3b6ce128f387eaf93451312a55ed244df5e83070e55ee61bc52a2ed6420440da",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management.css",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/provider-management.css",
+      "sha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6",
+      "packageSha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/connection-fields.js",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/provider-management/connection-fields.js",
+      "sha256": "1cf126eb9ee82aba3d7ea09a162daeddaa490c4b65a06f3c3ec975aa4e195715",
+      "packageSha256": "1cf126eb9ee82aba3d7ea09a162daeddaa490c4b65a06f3c3ec975aa4e195715",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/contract.js",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/provider-management/contract.js",
+      "sha256": "5144db9255a13e2d6fd904bd68d1866074bb478694415e9e3073204108dbca73",
+      "packageSha256": "5144db9255a13e2d6fd904bd68d1866074bb478694415e9e3073204108dbca73",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/credentials.js",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/provider-management/credentials.js",
+      "sha256": "dd307596d1ad75550db5677cb4cd39255590f0f1b9056ded72b798a9cf7b1d67",
+      "packageSha256": "dd307596d1ad75550db5677cb4cd39255590f0f1b9056ded72b798a9cf7b1d67",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/dialog.js",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/provider-management/dialog.js",
+      "sha256": "3610630c54dd63f9bb29d44c1b0bfd23d1dc7697889244679db4ea8246476274",
+      "packageSha256": "3610630c54dd63f9bb29d44c1b0bfd23d1dc7697889244679db4ea8246476274",
+      "equal": true
+    },
+    {
+      "file": "public/provider-management/discovery.js",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/public/provider-management/discovery.js",
+      "sha256": "10774c1806db261c37a0c97cd736b7d1d2fc1a4138773ab81eadd48c55bd0243",
+      "packageSha256": "10774c1806db261c37a0c97cd736b7d1d2fc1a4138773ab81eadd48c55bd0243",
+      "equal": true
+    },
+    {
+      "file": "electron/main.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/main.cjs",
+      "sha256": "fa4d7106dfd5331af86442795173850de2060b0e3db4987a0677c9868ad3d3ac",
+      "packageSha256": "fa4d7106dfd5331af86442795173850de2060b0e3db4987a0677c9868ad3d3ac",
+      "equal": true
+    },
+    {
+      "file": "electron/preload.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/preload.cjs",
+      "sha256": "6a7f333c0cb5db140cd7b0fa12c878530dd3d04302cc5e7023bf3c51bf6430ae",
+      "packageSha256": "6a7f333c0cb5db140cd7b0fa12c878530dd3d04302cc5e7023bf3c51bf6430ae",
+      "equal": true
+    },
+    {
+      "file": "electron/provider-credentials.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/provider-credentials.cjs",
+      "sha256": "ecb6a7a1886b8a7ec15e047aea99b42b3126ae6d9285a58e1786379622c5a019",
+      "packageSha256": "ecb6a7a1886b8a7ec15e047aea99b42b3126ae6d9285a58e1786379622c5a019",
+      "equal": true
+    },
+    {
+      "file": "backend",
+      "sourceEntry": "server.js",
+      "buildFile": "build/server.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/server.cjs",
+      "sha256": "ba245017ee5c9ce0f5497df017ae98d62da5e6e25a04722e4056dea74f26e7ab",
+      "buildSha256": "ba245017ee5c9ce0f5497df017ae98d62da5e6e25a04722e4056dea74f26e7ab",
+      "packageSha256": "ba245017ee5c9ce0f5497df017ae98d62da5e6e25a04722e4056dea74f26e7ab",
+      "equal": true
+    },
+    {
+      "file": "private-worker",
+      "sourceEntry": "server/provider-credentials.js",
+      "buildFile": "build/provider-credentials.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/private/provider-credentials.cjs",
+      "sha256": "76629b810f6c3b6c27548f2207c1ee8522c1c0c3cbec749028d5c148f1e47dcc",
+      "buildSha256": "76629b810f6c3b6c27548f2207c1ee8522c1c0c3cbec749028d5c148f1e47dcc",
+      "packageSha256": "76629b810f6c3b6c27548f2207c1ee8522c1c0c3cbec749028d5c148f1e47dcc",
+      "equal": true
+    },
+    {
+      "file": "main-metadata",
+      "sourceEntry": "lib/provider-management-metadata.mjs",
+      "buildFile": "build/electron-app/provider-management-metadata.cjs",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/provider-management-metadata.cjs",
+      "sha256": "d8b02d3d883dd8e5e1523704717f1065474f18247327d5a67ab843b8da76c6c6",
+      "buildSha256": "d8b02d3d883dd8e5e1523704717f1065474f18247327d5a67ab843b8da76c6c6",
+      "packageSha256": "d8b02d3d883dd8e5e1523704717f1065474f18247327d5a67ab843b8da76c6c6",
+      "equal": true
+    },
+    {
+      "file": "asset-manifest",
+      "buildFile": "build/asset-manifest.json",
+      "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/asset-manifest.json",
+      "sha256": "0dbc368ddcd43a5e30d0f320a9666b3f1ce31c44248583efae15875a940e38f3",
+      "packageSha256": "0dbc368ddcd43a5e30d0f320a9666b3f1ce31c44248583efae15875a940e38f3",
+      "equal": true
+    }
+  ],
+  "sourceToPackage": {
+    "public": {
+      "source": "public",
+      "packaged": "dist-app/Pi GUI-win32-x64/resources/app/public",
+      "matches": 745,
+      "total": 745,
+      "sourceBytes": 44792778,
+      "packageBytes": 44792778,
+      "sourceTreeSha256": "51ab21e96734836aa89588632020ba74f7de14aa1a1da510177fa77c2211eb02",
+      "packageTreeSha256": "51ab21e96734836aa89588632020ba74f7de14aa1a1da510177fa77c2211eb02",
+      "mismatches": [],
+      "extraPackageFiles": [],
+      "equal": true
+    },
+    "electron": {
+      "matches": 57,
+      "total": 57,
+      "mismatches": [],
+      "files": [
+        {
+          "file": "electron/app-update-desktop.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update-desktop.cjs",
+          "sourceSha256": "62c6e5afd32aa088dcdca5910aaa6e9c12743563f9129fca5248c7b5f0a5a66b",
+          "packageSha256": "62c6e5afd32aa088dcdca5910aaa6e9c12743563f9129fca5248c7b5f0a5a66b",
+          "equal": true
+        },
+        {
+          "file": "electron/app-update-fetch.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update-fetch.cjs",
+          "sourceSha256": "06e6fead42235811e253cab888ada38c53c5393a3042330509e99b59826ad92b",
+          "packageSha256": "06e6fead42235811e253cab888ada38c53c5393a3042330509e99b59826ad92b",
+          "equal": true
+        },
+        {
+          "file": "electron/app-update-manager.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update-manager.cjs",
+          "sourceSha256": "07bb96b07f885a72343d5dd4ada73ce7f0e89d92dcea2f68a2cf733774b85f3f",
+          "packageSha256": "07bb96b07f885a72343d5dd4ada73ce7f0e89d92dcea2f68a2cf733774b85f3f",
+          "equal": true
+        },
+        {
+          "file": "electron/app-update-policy.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update-policy.cjs",
+          "sourceSha256": "859f7e9b24248f6d2f8bdf081c999e0391127c40048efb475e457a84bfd23642",
+          "packageSha256": "859f7e9b24248f6d2f8bdf081c999e0391127c40048efb475e457a84bfd23642",
+          "equal": true
+        },
+        {
+          "file": "electron/app-update-quit.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update-quit.cjs",
+          "sourceSha256": "61ea3b74bea78ede00bf06cd183663cecf8de0ae2f4d841788c9e03c93657d84",
+          "packageSha256": "61ea3b74bea78ede00bf06cd183663cecf8de0ae2f4d841788c9e03c93657d84",
+          "equal": true
+        },
+        {
+          "file": "electron/app-update-recovery.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update-recovery.cjs",
+          "sourceSha256": "b00c1f41b71cd57696f579637653c5c91009907f72b84c56a953b0226dace6be",
+          "packageSha256": "b00c1f41b71cd57696f579637653c5c91009907f72b84c56a953b0226dace6be",
+          "equal": true
+        },
+        {
+          "file": "electron/app-update.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/app-update.cjs",
+          "sourceSha256": "06e46c878b787d6ecf0063f4ceb54407f301414296bdfc5ef3fa65307dd544df",
+          "packageSha256": "06e46c878b787d6ecf0063f4ceb54407f301414296bdfc5ef3fa65307dd544df",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-access-store.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-access-store.cjs",
+          "sourceSha256": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+          "packageSha256": "b4bf5b5c191eacfaa5f305cf3758e6ead6f07778c88b9139f5a42e18b0b0417d",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-agent-actions.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-agent-actions.cjs",
+          "sourceSha256": "e37e768ffa80062b0a55a0086766ec5aac6f23fe225e2137aed992d54c7fe894",
+          "packageSha256": "e37e768ffa80062b0a55a0086766ec5aac6f23fe225e2137aed992d54c7fe894",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-agent-bridge.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-agent-bridge.cjs",
+          "sourceSha256": "a3a25bbc9f79dff7d374a9d37e27800d99365995b538b9ddfd052a1d24f13578",
+          "packageSha256": "a3a25bbc9f79dff7d374a9d37e27800d99365995b538b9ddfd052a1d24f13578",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-agent-host.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-agent-host.cjs",
+          "sourceSha256": "4f6c605dc2dd5b06f7af92f975c749574fda7c5d4a239d3bea104fa19e4e1507",
+          "packageSha256": "4f6c605dc2dd5b06f7af92f975c749574fda7c5d4a239d3bea104fa19e4e1507",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-agent-policy.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-agent-policy.cjs",
+          "sourceSha256": "1dc5d38fe87de857cd0e47e49c83d6ba4d03b62184e490353eff89feabd0df83",
+          "packageSha256": "1dc5d38fe87de857cd0e47e49c83d6ba4d03b62184e490353eff89feabd0df83",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-agent.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-agent.cjs",
+          "sourceSha256": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+          "packageSha256": "bc59a0bf8bb5f7e561ff1380dd1ebcc1449d702b5dc4abbb728cba2b7d5a220a",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-live-stream.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-live-stream.cjs",
+          "sourceSha256": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+          "packageSha256": "1e15c3da861a245a462543c117be3cb0397fb0b683029c8440c4957d9b38ed82",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-network-boundary.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-network-boundary.cjs",
+          "sourceSha256": "db9ccb146c17582571f86a2fecd7216129d4774933c7baa85f61c0ee6f400560",
+          "packageSha256": "db9ccb146c17582571f86a2fecd7216129d4774933c7baa85f61c0ee6f400560",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-policy.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-policy.cjs",
+          "sourceSha256": "6ed8748301a59855f3f2af445bd3470cfb48964afbe9343e41fdc185df4a3b72",
+          "packageSha256": "6ed8748301a59855f3f2af445bd3470cfb48964afbe9343e41fdc185df4a3b72",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-profiles.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-profiles.cjs",
+          "sourceSha256": "828a2f7ceac427408a9b803688ada310474f760ddc0e1642ac20b30d17b08b8c",
+          "packageSha256": "828a2f7ceac427408a9b803688ada310474f760ddc0e1642ac20b30d17b08b8c",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-runtime-host.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-runtime-host.cjs",
+          "sourceSha256": "ec5115ee51dead0c9bc9d8879d5e0312bf76eccdc7e313626955679093bec853",
+          "packageSha256": "ec5115ee51dead0c9bc9d8879d5e0312bf76eccdc7e313626955679093bec853",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-runtime-tabs.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-runtime-tabs.cjs",
+          "sourceSha256": "7cfe7571164a93b33c75de57ca7154e5ae257842cb4ef0cfbd96a0f94f43b57d",
+          "packageSha256": "7cfe7571164a93b33c75de57ca7154e5ae257842cb4ef0cfbd96a0f94f43b57d",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-tool-contract.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-tool-contract.cjs",
+          "sourceSha256": "a7ae516936b40d18379fc1c30d3a945dd4799a921550de57b9a321b21b9a46d6",
+          "packageSha256": "a7ae516936b40d18379fc1c30d3a945dd4799a921550de57b9a321b21b9a46d6",
+          "equal": true
+        },
+        {
+          "file": "electron/browser-view.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/browser-view.cjs",
+          "sourceSha256": "3566bb94e375b0d5cdf74e4f651547efaf7cee56c015325595784765d1f7e0c4",
+          "packageSha256": "3566bb94e375b0d5cdf74e4f651547efaf7cee56c015325595784765d1f7e0c4",
+          "equal": true
+        },
+        {
+          "file": "electron/desktop-qualification.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/desktop-qualification.cjs",
+          "sourceSha256": "2a3a55fa5c56ee5aabecf124a79cd41d7078139dda689de01d1f846b9309684d",
+          "packageSha256": "2a3a55fa5c56ee5aabecf124a79cd41d7078139dda689de01d1f846b9309684d",
+          "equal": true
+        },
+        {
+          "file": "electron/editor-settings.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/editor-settings.cjs",
+          "sourceSha256": "18781744dc6f2fd8d51bd61e813c96ee15bb62a54fe31a43a511d146362810be",
+          "packageSha256": "18781744dc6f2fd8d51bd61e813c96ee15bb62a54fe31a43a511d146362810be",
+          "equal": true
+        },
+        {
+          "file": "electron/environment-setup.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/environment-setup.cjs",
+          "sourceSha256": "9f59d84ba97abf9123bd5633f7ad4209f451f05008d9a1ab2328c185c16c1048",
+          "packageSha256": "9f59d84ba97abf9123bd5633f7ad4209f451f05008d9a1ab2328c185c16c1048",
+          "equal": true
+        },
+        {
+          "file": "electron/external-files.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/external-files.cjs",
+          "sourceSha256": "625dbbc1d5ca1b36ca6a6e9d15d72df3ebb5ab71fa5a15c2f1e80680151540c9",
+          "packageSha256": "625dbbc1d5ca1b36ca6a6e9d15d72df3ebb5ab71fa5a15c2f1e80680151540c9",
+          "equal": true
+        },
+        {
+          "file": "electron/html-artifact-security.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/html-artifact-security.cjs",
+          "sourceSha256": "168ac4e660540ec629e1705035a289fd6d02a5f6b2b720328481e48cc2643d91",
+          "packageSha256": "168ac4e660540ec629e1705035a289fd6d02a5f6b2b720328481e48cc2643d91",
+          "equal": true
+        },
+        {
+          "file": "electron/html-preview-service.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/html-preview-service.cjs",
+          "sourceSha256": "69d467f9f731dd2a9b57bb15703ee2ccb2d3f3a1cd00448d2b7c8581dc6123f1",
+          "packageSha256": "69d467f9f731dd2a9b57bb15703ee2ccb2d3f3a1cd00448d2b7c8581dc6123f1",
+          "equal": true
+        },
+        {
+          "file": "electron/html-preview-static.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/html-preview-static.cjs",
+          "sourceSha256": "46416e130a60d2e6f1a7e048ad53e504d5de1f2199ef1a4c2511ed6603f532a2",
+          "packageSha256": "46416e130a60d2e6f1a7e048ad53e504d5de1f2199ef1a4c2511ed6603f532a2",
+          "equal": true
+        },
+        {
+          "file": "electron/logging.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/logging.cjs",
+          "sourceSha256": "b55a58f99c69b83a08cf6a7decee99fb20e908106f11c6a1c52131eb950ba5c7",
+          "packageSha256": "b55a58f99c69b83a08cf6a7decee99fb20e908106f11c6a1c52131eb950ba5c7",
+          "equal": true
+        },
+        {
+          "file": "electron/main.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/main.cjs",
+          "sourceSha256": "fa4d7106dfd5331af86442795173850de2060b0e3db4987a0677c9868ad3d3ac",
+          "packageSha256": "fa4d7106dfd5331af86442795173850de2060b0e3db4987a0677c9868ad3d3ac",
+          "equal": true
+        },
+        {
+          "file": "electron/market-network.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/market-network.cjs",
+          "sourceSha256": "a483aff78a3acd9e8df6871ea1fa06d1f72b7976b1f32c7f8fa6c4a6e47b1282",
+          "packageSha256": "a483aff78a3acd9e8df6871ea1fa06d1f72b7976b1f32c7f8fa6c4a6e47b1282",
+          "equal": true
+        },
+        {
+          "file": "electron/net-probe.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/net-probe.cjs",
+          "sourceSha256": "1e0e26c8ee07b182e440b883c09b39341cdf43e50cd380444885465df0a85bce",
+          "packageSha256": "1e0e26c8ee07b182e440b883c09b39341cdf43e50cd380444885465df0a85bce",
+          "equal": true
+        },
+        {
+          "file": "electron/preload.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/preload.cjs",
+          "sourceSha256": "6a7f333c0cb5db140cd7b0fa12c878530dd3d04302cc5e7023bf3c51bf6430ae",
+          "packageSha256": "6a7f333c0cb5db140cd7b0fa12c878530dd3d04302cc5e7023bf3c51bf6430ae",
+          "equal": true
+        },
+        {
+          "file": "electron/provider-credentials.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/provider-credentials.cjs",
+          "sourceSha256": "ecb6a7a1886b8a7ec15e047aea99b42b3126ae6d9285a58e1786379622c5a019",
+          "packageSha256": "ecb6a7a1886b8a7ec15e047aea99b42b3126ae6d9285a58e1786379622c5a019",
+          "equal": true
+        },
+        {
+          "file": "electron/system-cache-disk.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-cache-disk.cjs",
+          "sourceSha256": "821bfef66b59879d9e7449a3fc9611254153a3796d9f97624f59d74ff74192e7",
+          "packageSha256": "821bfef66b59879d9e7449a3fc9611254153a3796d9f97624f59d74ff74192e7",
+          "equal": true
+        },
+        {
+          "file": "electron/system-cache-p2.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-cache-p2.cjs",
+          "sourceSha256": "7558db48d282bf15466e30252b3228466f59a190dd88cdf565627b8f0463256e",
+          "packageSha256": "7558db48d282bf15466e30252b3228466f59a190dd88cdf565627b8f0463256e",
+          "equal": true
+        },
+        {
+          "file": "electron/system-cache.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-cache.cjs",
+          "sourceSha256": "2bee7b4f7b6da0c22a530328ee3f0e450d3f1632c1d01d975f355a6f607a722a",
+          "packageSha256": "2bee7b4f7b6da0c22a530328ee3f0e450d3f1632c1d01d975f355a6f607a722a",
+          "equal": true
+        },
+        {
+          "file": "electron/system-fonts.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-fonts.cjs",
+          "sourceSha256": "dfc6844f39c6aab92942520cfd326f19a54692a891fa2050ff0de0f580872c21",
+          "packageSha256": "dfc6844f39c6aab92942520cfd326f19a54692a891fa2050ff0de0f580872c21",
+          "equal": true
+        },
+        {
+          "file": "electron/system-maintenance.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-maintenance.cjs",
+          "sourceSha256": "600980f0848de5062894a9d6a3a8282bc2943df5349a558729c2f933c35c8aa3",
+          "packageSha256": "600980f0848de5062894a9d6a3a8282bc2943df5349a558729c2f933c35c8aa3",
+          "equal": true
+        },
+        {
+          "file": "electron/system-network-test.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-network-test.cjs",
+          "sourceSha256": "9c02868dea9a91eee3d3772e49a5cb6c68921dbdb95de75e549be173ecf4d2f1",
+          "packageSha256": "9c02868dea9a91eee3d3772e49a5cb6c68921dbdb95de75e549be173ecf4d2f1",
+          "equal": true
+        },
+        {
+          "file": "electron/system-network.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-network.cjs",
+          "sourceSha256": "2cdb9ce18948b7ce819c9d02a3ddfd72422e8e63b24482b1475c0ffb2902541c",
+          "packageSha256": "2cdb9ce18948b7ce819c9d02a3ddfd72422e8e63b24482b1475c0ffb2902541c",
+          "equal": true
+        },
+        {
+          "file": "electron/system-power.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-power.cjs",
+          "sourceSha256": "970f6a5f211318b39d397d0ea13d6c6eb9943037838aa204a10570c08dd5ad28",
+          "packageSha256": "970f6a5f211318b39d397d0ea13d6c6eb9943037838aa204a10570c08dd5ad28",
+          "equal": true
+        },
+        {
+          "file": "electron/system-proxy-transport.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-proxy-transport.cjs",
+          "sourceSha256": "e042474008da35f0914a59e799c00deecbe46e279e1cf1e758dffa61f4904bae",
+          "packageSha256": "e042474008da35f0914a59e799c00deecbe46e279e1cf1e758dffa61f4904bae",
+          "equal": true
+        },
+        {
+          "file": "electron/system-proxy.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-proxy.cjs",
+          "sourceSha256": "34e7f8c109a6a4e451a3e38fb1bd61f585eafe93c175d15c395913ad997c53f1",
+          "packageSha256": "34e7f8c109a6a4e451a3e38fb1bd61f585eafe93c175d15c395913ad997c53f1",
+          "equal": true
+        },
+        {
+          "file": "electron/system-settings-store.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-settings-store.cjs",
+          "sourceSha256": "5746f0fcdc7596dcf8663421cfddae24dd98a8c3a4fcd12279b6e0f701a4c105",
+          "packageSha256": "5746f0fcdc7596dcf8663421cfddae24dd98a8c3a4fcd12279b6e0f701a4c105",
+          "equal": true
+        },
+        {
+          "file": "electron/system-settings.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-settings.cjs",
+          "sourceSha256": "297deba67effe0dfa5af06523bb391992e5b19e5b5ac4e7fd0a5dc9bf46a3f67",
+          "packageSha256": "297deba67effe0dfa5af06523bb391992e5b19e5b5ac4e7fd0a5dc9bf46a3f67",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-boot.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-boot.cjs",
+          "sourceSha256": "1cdc5a05985d118e26706bba750ee0f41486fdfb2f0896f853fee4fd25a46f8a",
+          "packageSha256": "1cdc5a05985d118e26706bba750ee0f41486fdfb2f0896f853fee4fd25a46f8a",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-desktop.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-desktop.cjs",
+          "sourceSha256": "2583903cd8383803c025731b98a523f1629e84c9465068b5bd59cc32bcfafce5",
+          "packageSha256": "2583903cd8383803c025731b98a523f1629e84c9465068b5bd59cc32bcfafce5",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-fs.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-fs.cjs",
+          "sourceSha256": "2a6450cb73dea244e58f4616333a5636eabfd192346976e313ca81e2a7564ed5",
+          "packageSha256": "2a6450cb73dea244e58f4616333a5636eabfd192346976e313ca81e2a7564ed5",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-inventory.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-inventory.cjs",
+          "sourceSha256": "93d712e65dace5c833605f05a92de5d1417ba02853b1fa695e8eb923d7994292",
+          "packageSha256": "93d712e65dace5c833605f05a92de5d1417ba02853b1fa695e8eb923d7994292",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-migration.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-migration.cjs",
+          "sourceSha256": "3d7466c5ee89b657c7b63241f03a45694304765d6d4a740413647af7aafa0bb1",
+          "packageSha256": "3d7466c5ee89b657c7b63241f03a45694304765d6d4a740413647af7aafa0bb1",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-policy.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-policy.cjs",
+          "sourceSha256": "d29d630b45349a44330e2e9f733fe8fae4e4eb9227959dfb1e22112d2faebe07",
+          "packageSha256": "d29d630b45349a44330e2e9f733fe8fae4e4eb9227959dfb1e22112d2faebe07",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-startup.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-startup.cjs",
+          "sourceSha256": "e6cdd0c78223c8e595a466b9bf6a26d90e8457c02876de717aff37816f7250bf",
+          "packageSha256": "e6cdd0c78223c8e595a466b9bf6a26d90e8457c02876de717aff37816f7250bf",
+          "equal": true
+        },
+        {
+          "file": "electron/system-storage-windows.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-storage-windows.cjs",
+          "sourceSha256": "16ab2331bf661f29e4b8a9ac6aab1fd57fc878f93d567afbb0beef0f5718dd2f",
+          "packageSha256": "16ab2331bf661f29e4b8a9ac6aab1fd57fc878f93d567afbb0beef0f5718dd2f",
+          "equal": true
+        },
+        {
+          "file": "electron/system-tray.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/system-tray.cjs",
+          "sourceSha256": "92943aafe7a416e8a2741b12ff69dd805ee8958a72561b26b463e15641beb34d",
+          "packageSha256": "92943aafe7a416e8a2741b12ff69dd805ee8958a72561b26b463e15641beb34d",
+          "equal": true
+        },
+        {
+          "file": "electron/theme.cjs",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/theme.cjs",
+          "sourceSha256": "f2f33347a741e621ddf449b346304c95f50e34d8b8d555d4230414186aca1f69",
+          "packageSha256": "f2f33347a741e621ddf449b346304c95f50e34d8b8d555d4230414186aca1f69",
+          "equal": true
+        },
+        {
+          "file": "electron/update-helper.ps1",
+          "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/update-helper.ps1",
+          "sourceSha256": "8d8d2953ca580c1d6042b2a08900a25903f1f22b4b95e15acebe052479ed09c4",
+          "packageSha256": "8d8d2953ca580c1d6042b2a08900a25903f1f22b4b95e15acebe052479ed09c4",
+          "equal": true
+        }
+      ]
+    }
+  },
+  "bundleIdentity": {
+    "esbuildVersion": "0.28.2",
+    "method": "In-memory generation only; no product or build files written. SHA-256 compares fresh output against build/ and packaged app. Input manifest digest is SHA-256 of JSON-stringified path/sha256 records sorted by English locale file path.",
+    "bundles": [
+      {
+        "id": "backend",
+        "sourceEntry": "server.js",
+        "sourceEntrySha256": "741faf56adf1cad6c192f7051cf2788d236744b83169d451a512d7ee9c3f966f",
+        "sourceInputCount": 257,
+        "sourceInputManifestSha256": "cfbf074c4c05356587441293c06674de3b0c145fd5d85101b6de7db52f5d98ce",
+        "rebuiltInMemorySha256": "ba245017ee5c9ce0f5497df017ae98d62da5e6e25a04722e4056dea74f26e7ab",
+        "buildFile": "build/server.cjs",
+        "buildSha256": "ba245017ee5c9ce0f5497df017ae98d62da5e6e25a04722e4056dea74f26e7ab",
+        "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/server.cjs",
+        "packageSha256": "ba245017ee5c9ce0f5497df017ae98d62da5e6e25a04722e4056dea74f26e7ab",
+        "bytes": 4463752,
+        "equal": true,
+        "recipe": {
+          "bundle": true,
+          "platform": "node",
+          "format": "cjs",
+          "target": "node22",
+          "write": false,
+          "outfile": "build/server.cjs",
+          "define": {
+            "import.meta.url": "__SEA_URL__",
+            "__PI_GUI_VERSION__": "\"0.36.0\""
+          },
+          "banner": {
+            "js": "var __SEA_URL__=require(\"url\").pathToFileURL(__filename).href;"
+          }
+        }
+      },
+      {
+        "id": "private-worker",
+        "sourceEntry": "server/provider-credentials.js",
+        "sourceEntrySha256": "a12a279321ee4dcef3cb5e4bdc60bff71cf1bd26669d01e38cc9502a537b8fc5",
+        "sourceInputCount": 10,
+        "sourceInputManifestSha256": "b1e6716935d7681f981f314dcd2430f796983758381852c439fce149b47bc31d",
+        "rebuiltInMemorySha256": "76629b810f6c3b6c27548f2207c1ee8522c1c0c3cbec749028d5c148f1e47dcc",
+        "buildFile": "build/provider-credentials.cjs",
+        "buildSha256": "76629b810f6c3b6c27548f2207c1ee8522c1c0c3cbec749028d5c148f1e47dcc",
+        "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/private/provider-credentials.cjs",
+        "packageSha256": "76629b810f6c3b6c27548f2207c1ee8522c1c0c3cbec749028d5c148f1e47dcc",
+        "bytes": 84628,
+        "equal": true,
+        "recipe": {
+          "bundle": true,
+          "platform": "node",
+          "format": "cjs",
+          "target": "node22",
+          "write": false
+        }
+      },
+      {
+        "id": "main-metadata",
+        "sourceEntry": "lib/provider-management-metadata.mjs",
+        "sourceEntrySha256": "51974ada8f15fda31558ae6f10e806b0c750921afef47162213d356e1e9cb720",
+        "sourceInputCount": 2,
+        "sourceInputManifestSha256": "447af7fba3355c6901e53968ac3253f8c3fa32ac046ac5a0e92f16736531cc0f",
+        "rebuiltInMemorySha256": "d8b02d3d883dd8e5e1523704717f1065474f18247327d5a67ab843b8da76c6c6",
+        "buildFile": "build/electron-app/provider-management-metadata.cjs",
+        "buildSha256": "d8b02d3d883dd8e5e1523704717f1065474f18247327d5a67ab843b8da76c6c6",
+        "packageFile": "dist-app/Pi GUI-win32-x64/resources/app/provider-management-metadata.cjs",
+        "packageSha256": "d8b02d3d883dd8e5e1523704717f1065474f18247327d5a67ab843b8da76c6c6",
+        "bytes": 18238,
+        "equal": true,
+        "recipe": {
+          "bundle": true,
+          "platform": "node",
+          "format": "cjs",
+          "target": "node22",
+          "write": false
+        }
+      }
+    ]
+  },
+  "stageToPackage": {
+    "source": "build/electron-app",
+    "packaged": "dist-app/Pi GUI-win32-x64/resources/app",
+    "matches": 1044,
+    "total": 1045,
+    "sourceBytes": 57326925,
+    "packageBytes": 57326926,
+    "sourceTreeSha256": "b4122cfb233c7bc5519e5fee76b9e4f369093dd9fc1a0476915a3b1c7d63acd7",
+    "packageTreeSha256": "bc36e06c32655ec35d1797472ee637e9ecc3928eb436a1723a91226d1a15f843",
+    "mismatches": [
+      "package.json"
+    ],
+    "extraPackageFiles": [],
+    "equal": false,
+    "expectedManifestNormalization": {
+      "file": "package.json",
+      "build": {
+        "bytes": 94,
+        "sha256": "36824aa3c656f1b0c855b1c8b413a5605ad4916fb70a24a34dc96d52a822189a"
+      },
+      "packaged": {
+        "bytes": 95,
+        "sha256": "0421cfa0ea7b163927f9602153b521c1e926ad4356266605325cb12cd4635de2"
+      },
+      "semanticJsonEqual": true,
+      "difference": "One trailing LF appended in the packaged manifest; all other staging files are byte-identical."
+    },
+    "unexpectedDifferences": []
+  },
+  "packagePayload": {
+    "fileCount": 1045,
+    "bytes": 57326926,
+    "sha256": "bc36e06c32655ec35d1797472ee637e9ecc3928eb436a1723a91226d1a15f843"
+  },
+  "exe": {
+    "file": "dist-app/Pi GUI-win32-x64/Pi GUI.exe",
+    "bytes": 246324736,
+    "sha256": "af72f1525f37dc1d09a76834c7645a5684f6ae5937fb95991176b39d5c3ade6d",
+    "identityRole": "Electron launch shell only; its hash does not identify resources/app product contents."
+  },
+  "packageBytes": 393285572,
+  "packageTree": {
+    "fileCount": 1064,
+    "sha256": "75127aad438457cbd3275bba161a84d00ead38637533e22407490323d8b93d14",
+    "method": "SHA-256 of JSON-stringified records {file,bytes,sha256}, all regular files recursively sorted by English locale path; directories excluded."
+  },
+  "runtimeProofBoundary": "Byte identity evidence only. This record does not prove application launch, native confirmation, default-profile credential storage, supplier connectivity or Runtime synchronization."
+}

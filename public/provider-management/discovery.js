@@ -1,4 +1,4 @@
-/* 模型发现与连接测试的控制器（P5 接通 P3-B）。
+/* 模型目录、连接与单模型推理测试的控制器。
  *
  * 真实协议：POST /discover 或 /test 返回 HTTP 202 {operationId}，结果从
  * GET /operations/:id 轮询；取消走 POST /operations/:id/cancel。授权
@@ -6,13 +6,12 @@
  * 草稿/连接/请求代次——迟到的应答不能覆盖当前列表，也不能改变用户选择。
  *
  * 关键纪律：
- *   - 600ms 防抖后发请求；授权后自动发现同样经过防抖。
+ *   - 点击拉取或测试即确认当前请求；无需先提交供应商配置。
  *   - 每次操作都带 dialogGeneration/requestSeq；轮询结果还要核对连接代次
  *     与授权句柄，任何一个变化都丢弃。
  *   - 发现成功只把候选交给 onModels（只增不减）；失败保留草稿里已有的
  *     已配置/手动模型，旧缓存标注 stale。
- *   - 测试与发现共享授权与取消语义，但测试结果只描述合同可证明的事实：
- *     credentialAccepted 始终是未知，inferenceVerified 始终为 false。 */
+ *   - 目录访问与推理成功各自展示实际证据，不相互推断。 */
 
 import { newRequestId } from './state.js';
 
@@ -30,14 +29,14 @@ export const DISCOVERY_STATUS = Object.freeze({
 export const DISCOVERY_REASON = Object.freeze({
   discovery_transport_pending: '当前后端未提供自动发现能力',
   network_not_approved: '尚未授权本次网络访问',
-  draft_changed: '草稿已变化，需要重新授权',
+  draft_changed: '配置已变化，请重新拉取',
   unsupported: '当前后端未提供自动发现能力',
   network: '网络请求失败，保留上次结果',
   stale: '结果已过期，已丢弃',
   cancelled: '已取消本次发现',
   cancel_requested: '已请求取消本次发现；等待后端确认停止',
   cancel_unconfirmed: '取消已请求，但后端未确认停止；新操作可能仍被占用',
-  authorize_required: '请先保存草稿并授权目标',
+  authorize_required: '请求尚未确认，请重新拉取',
 });
 
 const FAILURE_REASON = Object.freeze({
@@ -58,8 +57,8 @@ const FAILURE_REASON = Object.freeze({
   dns_failed: '目标 DNS 解析失败',
   network_failed: '网络请求失败',
   unsupported: '当前认证来源不支持自动发现（授权/目标限制）',
-  environment_missing: '后端进程缺少该供应商所需的环境变量（或取值不可用）；设置环境变量并重启后端后，点击“授权并发现”可重试，不需要重建供应商',
-  environment_target_unsupported: '该目标不是目录审核过的预设端点，不能使用环境变量引用发现；请改用自定义端点或授权安全凭据',
+  environment_missing: '环境变量不可用，请配置 API Key 后重试',
+  environment_target_unsupported: '该地址不支持使用环境变量拉取模型，请配置 API Key 后重试',
 });
 
 export function discoverySupported(snapshot) {
@@ -90,6 +89,11 @@ export function discoverySupportsAuth(snapshot, authMode) {
 
 export function discoveryFailureReason(error) {
   if (!error || typeof error !== 'object') return '操作失败，请重试';
+  if (error.code === 'http_error' && Number.isInteger(error.status)) {
+    return error.status >= 500
+      ? `供应商服务暂时不可用（HTTP ${error.status}），请稍后重试`
+      : `供应商拒绝了请求（HTTP ${error.status}）`;
+  }
   return FAILURE_REASON[error.code] || (typeof error.message === 'string' && error.message) || '操作失败，请重试';
 }
 
@@ -109,7 +113,6 @@ export function createDiscoveryController({
   setTimeoutFn = (fn, ms) => setTimeout(fn, ms),
   clearTimeoutFn = timer => clearTimeout(timer),
   ensureDraft = null,
-  authorizeDesktop = null,
   onModels = null,
 } = {}) {
   let state = {
@@ -129,6 +132,8 @@ export function createDiscoveryController({
     targetFingerprint: '',
     authMode: 'none',
     modes: [],
+    changes: null,
+    remoteIds: null,
     operationId: null,
     updatedAt: null,
     test: { status: 'idle', facts: null, error: '', reason: '', operationId: null },
@@ -234,6 +239,23 @@ export function createDiscoveryController({
     catch { return null; }
   }
 
+  async function revokePermit(consentId) {
+    if (!consentId || typeof api.revokeProviderDiscovery !== 'function') return;
+    try { await api.revokeProviderDiscovery({ requestId: newRequestId('revoke'), consentId }); }
+    catch { /* Already invalidated by a new target or closed draft. */ }
+  }
+
+  async function discardAccepted(result) {
+    if (result?.operationId) await cancelOperation(result.operationId);
+    await revokePermit(result?.consentId);
+  }
+
+  function acceptPermit(snapshot, result) {
+    if (!result.consentId) return;
+    snapshot.consentId = result.consentId;
+    notify({ consentId: result.consentId });
+  }
+
   function applyHandle(handle) {
     if (!handle || !handle.ok) return false;
     // 首次绑定（state.draftId 为空）不是「目标变了」；只有已经有目标再换才算。
@@ -250,6 +272,7 @@ export function createDiscoveryController({
       ...(handle.targetFingerprint ? { targetFingerprint: handle.targetFingerprint } : {}),
     };
     if (targetChanged) {
+      void revokePermit(state.consentId);
       const oldOperationId = state.operationId;
       activeRequest += 1;
       clearTimer();
@@ -262,6 +285,8 @@ export function createDiscoveryController({
         status: supported ? DISCOVERY_STATUS.UNAPPROVED : DISCOVERY_STATUS.UNSUPPORTED,
         reason: supported ? DISCOVERY_REASON.network_not_approved : DISCOVERY_REASON.unsupported,
         models: [],
+        remoteIds: null,
+        changes: null,
         source: 'none',
         lastError: '',
         operationId: null,
@@ -327,12 +352,15 @@ export function createDiscoveryController({
         status: models.length ? DISCOVERY_STATUS.READY : DISCOVERY_STATUS.EMPTY,
         reason: models.length ? '' : '没有发现模型，请手动添加或检查目标',
         models,
+        changes: payload.change ? { currentCount: models.length, addedCount: payload.change.added.length, removedCount: payload.change.removed.length }
+          : { currentCount: models.length, addedCount: state.remoteIds ? models.filter(m => !state.remoteIds.includes(m.modelId)).length : 0, removedCount: state.remoteIds ? state.remoteIds.filter(id => !models.some(m => m.modelId === id)).length : 0 },
+        remoteIds: models.map(m => m.modelId),
         source: sourceKind,
         lastError: '',
         updatedAt: now(),
         operationId: null,
       });
-      if (models.length) onModels?.(models, { sourceKind, stale: false });
+      onModels?.(models, { sourceKind, stale: false, changes: state.changes });
       return state;
     }
     // 失败：若服务端保留了上次缓存，候选仍然展示，但必须标 stale。
@@ -361,7 +389,7 @@ export function createDiscoveryController({
     if (operation?.state === 'success') {
       notify({
         operationId: null,
-        test: { status: 'ready', facts: payload, error: '', reason: '', operationId: null },
+        test: { status: 'ready', modelId: state.test.modelId || null, facts: payload, error: '', reason: '', operationId: null },
       });
       return state;
     }
@@ -370,6 +398,7 @@ export function createDiscoveryController({
       operationId: null,
       test: {
         status: 'failed',
+        modelId: state.test.modelId || null,
         facts: payload,
         error: error?.code || 'failed',
         reason: discoveryFailureReason(error),
@@ -421,7 +450,6 @@ export function createDiscoveryController({
     if (!await prepare() || disposed || seq !== activeRequest) return state;
     const modeError = modeReason(state.authMode);
     if (modeError) return notify({ status: DISCOVERY_STATUS.UNSUPPORTED, reason: modeError });
-    if (!state.consentId) return notify({ status: DISCOVERY_STATUS.UNAPPROVED, reason: DISCOVERY_REASON.network_not_approved });
     await abortActiveOperations();
     if (disposed || seq !== activeRequest) return state;
     const snapshot = snapshotOf(seq);
@@ -432,7 +460,8 @@ export function createDiscoveryController({
         requestId: newRequestId('discover'),
         draftId: snapshot.draftId,
         draftRevision: snapshot.draftRevision,
-        consentId: snapshot.consentId,
+        confirm: true,
+        allowLocalEndpoint: true,
         dialogGeneration: snapshot.dialogGeneration,
         requestSeq: snapshot.seq,
         force: Boolean(force),
@@ -443,7 +472,7 @@ export function createDiscoveryController({
     if (!isCurrent(snapshot)) {
       // 202 在取消/换目标/关窗之后才返回：本地已经丢弃结果，但服务端操作
       // 可能仍在占用单飞槽，必须用新 requestId 明确取消。
-      if (result?.ok === true && result.operationId) void cancelOperation(result.operationId);
+      if (result?.ok === true) await discardAccepted(result);
       return state;
     }
     if (!result || result.ok !== true) {
@@ -451,6 +480,7 @@ export function createDiscoveryController({
       return notify(failurePatch(error));
     }
     if (result.operationId) {
+      acceptPermit(snapshot, result);
       notify({ operationId: result.operationId });
       return poll(snapshot, result.operationId, 'discover');
     }
@@ -483,7 +513,7 @@ export function createDiscoveryController({
       const supportedChanged = nextSupported !== supported;
       // 草稿句柄第一次绑定（null → draftId）是「准备同一个目标」，不是换目标。
       // 它由正在等待 prepare() 的授权/刷新自己触发；此时递增代次会把发起者
-      // 判成过期，表现为第一次点「授权并发现」毫无反应。与 applyHandle 同一口径。
+      // 判成过期，表现为第一次点「拉取模型」毫无反应。与 applyHandle 同一口径。
       const firstBinding = state.draftId == null && draftId != null;
       const changed = supportedChanged || identityChanged || authChanged
         || draftRevision !== state.draftRevision || dialogGeneration !== state.dialogGeneration
@@ -493,6 +523,7 @@ export function createDiscoveryController({
       // 目标或认证来源变化时，发现与测试两个槽都要撤；不能只因为发现状态
       // 不在 refreshing 就放过仍在运行的测试操作。
       if (!firstBinding && (identityChanged || authChanged || supportedChanged)) {
+        void revokePermit(state.consentId);
         const ids = [...new Set([state.operationId, state.test.operationId].filter(Boolean))];
         activeRequest += 1;
         clearTimer();
@@ -506,6 +537,8 @@ export function createDiscoveryController({
           status: nextSupported ? DISCOVERY_STATUS.UNAPPROVED : DISCOVERY_STATUS.UNSUPPORTED,
           reason: nextSupported ? DISCOVERY_REASON.network_not_approved : DISCOVERY_REASON.unsupported,
           models: identityChanged ? [] : models,
+          remoteIds: null,
+          changes: null,
           source: identityChanged ? 'none' : source,
           requestSeq: firstBinding ? state.requestSeq : ++activeRequest,
           consentId: null,
@@ -539,66 +572,6 @@ export function createDiscoveryController({
         ...(supportedChanged ? { test: { status: 'idle', facts: null, error: '', reason: '', operationId: null } } : {}),
       });
     },
-    async authorize({ rememberTarget = false, allowLocalEndpoint = false } = {}) {
-      clearTimer();
-      if (disposed) return state;
-      const seq = ++activeRequest;
-      if (!supported) return notify({ status: DISCOVERY_STATUS.UNSUPPORTED, reason: DISCOVERY_REASON.unsupported });
-      if (!await prepare() || disposed || seq !== activeRequest) return state;
-      const modeError = modeReason(state.authMode);
-      if (modeError) return notify({ status: DISCOVERY_STATUS.UNSUPPORTED, reason: modeError });
-      let result;
-      try {
-        result = await api.authorizeProviderDiscovery({
-          requestId: newRequestId('authorize'),
-          draftId: state.draftId,
-          draftRevision: state.draftRevision,
-          confirm: true,
-          rememberTarget: Boolean(rememberTarget),
-          ...(allowLocalEndpoint ? { allowLocalEndpoint: true } : {}),
-        });
-      } catch {
-        result = { ok: false, network: true, code: 'network_failed' };
-      }
-      if (disposed || seq !== activeRequest) return state;
-      if (!result || result.ok !== true) {
-        if (result?.code === 'unsupported') {
-          return notify({ status: DISCOVERY_STATUS.UNSUPPORTED, reason: discoveryFailureReason(result) });
-        }
-        return notify({ status: DISCOVERY_STATUS.UNAPPROVED,
-          reason: result?.network ? DISCOVERY_REASON.network : discoveryFailureReason(result),
-          lastError: result?.code || 'authorize_failed' });
-      }
-      if (result.requiresDesktopConfirmation === true) {
-        if (typeof authorizeDesktop !== 'function') {
-          return notify({ status: DISCOVERY_STATUS.UNAPPROVED,
-            reason: '该认证来源需要桌面安全凭据窗口确认授权；当前环境没有可用的私有桥' });
-        }
-        let desktop;
-        try { desktop = await authorizeDesktop({ draftId: state.draftId, draftRevision: state.draftRevision, rememberTarget }); }
-        catch { desktop = { ok: false, reason: '安全凭据窗口没有完成授权' }; }
-        if (disposed || seq !== activeRequest) return state;
-        if (!desktop?.ok) {
-          return notify({ status: DISCOVERY_STATUS.UNAPPROVED,
-            reason: desktop?.reason || '安全凭据窗口没有完成授权，请重试', lastError: desktop?.code || 'authorize_cancelled' });
-        }
-        if (desktop.draftId) applyHandle(desktop);
-        if (!desktop.consentId) {
-          return notify({ status: DISCOVERY_STATUS.UNAPPROVED,
-            reason: '授权已确认，但没能在草稿上读取到有效授权句柄；请重试', lastError: 'invalid_target' });
-        }
-        notify({ consentId: desktop.consentId, consentExpiresAt: desktop.consentExpiresAt || null,
-          consentState: 'authorized-idle', status: DISCOVERY_STATUS.AUTHORIZED_IDLE, reason: '' });
-      } else {
-        if (!result.consentId) {
-          return notify({ status: DISCOVERY_STATUS.UNAPPROVED, reason: '授权应答没有返回有效句柄，请重试', lastError: 'invalid_target' });
-        }
-        notify({ consentId: result.consentId, consentExpiresAt: result.expiresAt || null,
-          consentState: 'authorized-idle', status: DISCOVERY_STATUS.AUTHORIZED_IDLE, reason: '' });
-      }
-      // 授权后 600ms 防抖再自动读取一次；不越过用户的取消窗口。
-      return controller.refresh({ force: true });
-    },
     async revoke() {
       clearTimer();
       activeRequest += 1;
@@ -609,11 +582,7 @@ export function createDiscoveryController({
       state.operationId = null;
       state.test = { status: 'idle', facts: null, error: '', reason: '', operationId: null };
       for (const id of operationIds) void cancelOperation(id);
-      if (consentId && supported && typeof api.revokeProviderDiscovery === 'function') {
-        try {
-          await api.revokeProviderDiscovery({ requestId: newRequestId('revoke'), consentId });
-        } catch { /* 撤销失败也应回到未授权，避免界面假装仍被授权 */ }
-      }
+      await revokePermit(consentId);
       if (disposed) return state;
       return notify({ status: initialStatus(supported), consentState: 'unapproved', consentExpiresAt: null,
         reason: supported ? DISCOVERY_REASON.network_not_approved : DISCOVERY_REASON.unsupported });
@@ -639,7 +608,7 @@ export function createDiscoveryController({
       const seq = ++activeRequest;
       return runDiscover(seq, false);
     },
-    async test() {
+    async test({ modelId = null } = {}) {
       clearTimer();
       if (disposed) return state;
       const seq = ++activeRequest;
@@ -647,35 +616,37 @@ export function createDiscoveryController({
       if (!await prepare() || disposed || seq !== activeRequest) return state;
       const modeError = modeReason(state.authMode);
       if (modeError) return notify({ test: { ...state.test, status: 'failed', error: 'unsupported', reason: modeError } });
-      if (!state.consentId) return notify({ test: { ...state.test, status: 'failed', error: 'invalid_target', reason: '请先授权目标，再测试连接' } });
       await abortActiveOperations();
       if (disposed || seq !== activeRequest) return state;
       const snapshot = snapshotOf(seq);
-      notify({ operationId: null, test: { status: 'running', facts: null, error: '', reason: '正在测试连接…', operationId: null } });
+      notify({ operationId: null, test: { status: 'running', modelId, facts: null, error: '', reason: modelId ? '正在测试模型…' : '正在测试连接…', operationId: null } });
       let result;
       try {
-        result = await api.testProviderConnection({
+        result = await (modelId ? api.testProviderModel : api.testProviderConnection)({
           requestId: newRequestId('test'),
           draftId: snapshot.draftId,
           draftRevision: snapshot.draftRevision,
-          consentId: snapshot.consentId,
+          confirm: true,
+          allowLocalEndpoint: true,
           dialogGeneration: snapshot.dialogGeneration,
           requestSeq: snapshot.seq,
           force: true,
+          ...(modelId ? { modelId } : {}),
         });
       } catch {
         result = { ok: false, network: true, code: 'network_failed' };
       }
       if (!isCurrent(snapshot)) {
         // 与发现相同：迟到的测试 202 也必须取消，不能留下后台单飞槽。
-        if (result?.ok === true && result.operationId) void cancelOperation(result.operationId);
+        if (result?.ok === true) await discardAccepted(result);
         return state;
       }
       if (!result || result.ok !== true) {
         const error = result?.network ? { code: 'network_failed' } : result || { code: 'failed' };
-        return notify({ test: { status: 'failed', facts: null, error: error.code || 'failed', reason: discoveryFailureReason(error), operationId: null } });
+        return notify({ test: { status: 'failed', modelId, facts: null, error: error.code || 'failed', reason: discoveryFailureReason(error), operationId: null } });
       }
       if (result.operationId) {
+        acceptPermit(snapshot, result);
         notify({ test: { ...state.test, operationId: result.operationId } });
         return poll(snapshot, result.operationId, 'test');
       }
@@ -711,6 +682,7 @@ export function createDiscoveryController({
       return current;
     },
     dispose() {
+      void revokePermit(state.consentId);
       disposed = true;
       clearTimer();
       activeRequest += 1;

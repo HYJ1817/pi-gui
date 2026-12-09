@@ -209,7 +209,23 @@ test('connection test: Fake-IP requires independent opt-in AND proven proxy; pri
   assert.equal((await probe(config)).code, 'target_blocked'); assert.equal(proxy.seen.length, 0);
   assert.equal((await probe({ ...config, relaxed: true })).code, 'connected');
   assert.equal(proxy.seen.at(-1).authority, `public.example:${targetPort}`, 'Fake-IP is never misrepresented as a real pinned public IP');
-  proxyRoute = 'DIRECT'; assert.equal((await probe({ ...config, relaxed: true })).code, 'target_blocked');
+  // TUN 直连线路：连接必须固定到本地已核验的 fake-IP 合成地址（TUN 的本机拨号
+  // 入口），证书仍按原域名校验。fixture 把 fake-IP 网段的拨号重定向到回环目标，
+  // 与 TUN 拦截等价；拨号地址本身就是策略证据。
+  const dialed = [];
+  const nativeDial = net.connect;
+  t.mock.method(net, 'connect', function (options, ...args) {
+    if (typeof options === 'object' && options.host === '198.18.0.2') {
+      dialed.push(`${options.host}:${options.port}`);
+      return nativeDial.call(this, { ...options, host: '127.0.0.1' }, ...args);
+    }
+    return nativeDial.call(this, options, ...args);
+  });
+  proxyRoute = 'DIRECT'; assert.equal((await probe({ ...config, relaxed: true })).code, 'connected');
+  assert.deepEqual(dialed, [`198.18.0.2:${targetPort}`], 'direct Fake-IP must dial the locally witnessed pinned address');
+  assert.equal((await probe(config)).code, 'connected', 'strict direct Fake-IP does not require the relaxed LAN consent');
+  proxyRoute = `PROXY 127.0.0.1:${proxy.port}; DIRECT`;
+  assert.equal((await probe({ ...config, relaxed: true })).code, 'target_blocked', 'unknown mixed routes stay fail-closed for Fake-IP');
   answers = [{ address: '198.18.0.2', family: 4 }, { address: '127.0.0.1', family: 4 }];
   proxyRoute = `PROXY 127.0.0.1:${proxy.port}`;
   assert.equal((await probe({ ...config, relaxed: true })).code, 'target_blocked'); assert.equal(proxy.seen.length, 1);
@@ -247,7 +263,7 @@ test('even an authenticated bridge cannot forward to internal control services o
   assert.equal(hits, 0);
 });
 
-test('bridge checks every target DNS answer and permits Fake-IP only on an explicitly relaxed proxy route', async t => {
+test('bridge checks every target DNS answer; Fake-IP tunnels on relaxed proxy routes and pinned direct TUN routes', async t => {
   const connections = [];
   const upstream = http.createServer();
   upstream.on('connect', (req, socket) => {
@@ -292,8 +308,29 @@ test('bridge checks every target DNS answer and permits Fake-IP only on an expli
   });
   assert.ok(mixedFake.startsWith('HTTP/1.1 200'));
   assert.deepEqual(connections, ['93.184.216.34:443', 'fake.example:443', 'mixed-fake.example:443']);
+  answers = [{ address: '198.18.0.1', family: 4 }, { address: '10.0.0.8', family: 4 }];
   routeValue = 'DIRECT';
-  assert.ok((await connect('direct-fake.example', 443)).startsWith('HTTP/1.1 502'));
+  assert.ok((await connect('direct-mixed.example', 443)).startsWith('HTTP/1.1 502'), 'mixed private answers stay fail-closed on direct routes');
+  /* TUN 直连线路：fake-IP 网段本身不可路由，合成地址是 TUN 的本机拨号入口。
+   * fixture 把 fake-IP 网段的拨号重定向到本地 echo，与 TUN 拦截等价；断言拨号
+   * 目标确实是本地已核验的合成地址，而不是重新解析的域名或其他地址。 */
+  const echoPort = await echo(t);
+  const dialed = [];
+  const nativeDial = net.connect;
+  const fakeDialPort = echoPort;
+  t.mock.method(net, 'connect', function (options, ...args) {
+    if (typeof options === 'object' && typeof options.host === 'string' && options.host.startsWith('198.18.')) {
+      dialed.push(`${options.host}:${options.port}`);
+      return nativeDial.call(this, { ...options, host: '127.0.0.1', port: fakeDialPort }, ...args);
+    }
+    return nativeDial.call(this, options, ...args);
+  });
+  answers = [{ address: '198.18.0.1', family: 4 }];
+  const directFake = await connect('direct-fake.example', 443);
+  assert.ok(directFake.startsWith('HTTP/1.1 200'), 'strict direct Fake-IP tunnels through the pinned synthetic address');
+  assert.deepEqual(dialed, ['198.18.0.1:443']);
+  routeValue = `PROXY 127.0.0.1:${upstreamPort}; DIRECT`;
+  assert.ok((await connect('unknown-fake.example', 443)).startsWith('HTTP/1.1 502'), 'unknown mixed routes stay fail-closed for Fake-IP');
 });
 
 test('real Node HTTP, fetch and an explicitly initialized worker use the private gateway without child inheritance', async t => {

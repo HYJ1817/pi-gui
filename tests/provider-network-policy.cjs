@@ -95,15 +95,22 @@ test('IPv4-mapped IPv6 in hex notation is decoded and reclassified under IPv4 se
 
 test('other reserved v4/v6 ranges never classify as public', async () => {
   const { net } = await modules();
-  // RFC 5737 文档段、RFC 7526、RFC 2544、组播/保留/240/4 与全广播 ——
+  // RFC 5737 文档段、RFC 7526、组播/保留/240/4 与全广播 ——
   // 模型目录的可达公网目标里都不该出现；策略防线是「DNS 解析出任何
   // 非 public/loopback 地址即整体拒发」。
   const reserved = [
     ['192.0.0.9', 'private'], ['192.0.2.1', 'private'], ['198.51.100.7', 'private'],
-    ['203.0.113.5', 'private'], ['192.88.99.1', 'private'], ['198.18.0.4', 'private'],
+    ['203.0.113.5', 'private'], ['192.88.99.1', 'private'],
     ['240.0.0.1', 'private'], ['255.255.255.255', 'private'],
   ];
   for (const [address, expected] of reserved) assert.equal(net.classifyAddress(address), expected, address);
+  // RFC 2544 基准段与 lib/market-network-policy.cjs 的唯一权威分类一致：不是公网、
+  // 也不是「内网服务」；TUN 代理 fake-IP 的合成地址可经钉桩连接放行（见下方联动断言）。
+  for (const [address, expected] of [['198.18.0.4', 'benchmark'], ['198.19.255.255', 'benchmark'],
+    ['2001:2::1', 'benchmark'], ['2001:2:0:ffff::1', 'benchmark'], ['2001:2:1::1', 'private']]) {
+    assert.equal(net.classifyAddress(address), expected, address);
+  }
+  assert.equal(net.classifyAddress('198.17.255.255'), 'public', 'benchmark 段边界之外按常规分类');
   // 可路由公网不误伤。
   assert.equal(net.classifyAddress('8.8.8.8'), 'public');
   assert.equal(net.classifyAddress('93.184.216.34'), 'public');
@@ -112,6 +119,16 @@ test('other reserved v4/v6 ranges never classify as public', async () => {
   const resolved = await net.resolveTargetAddresses({ host: 'mixed-reserved.example.invalid', lookup });
   assert.equal(resolved.ok, false);
   assert.equal(resolved.code, 'private_address');
+  // fake-IP 段与公网同列为可连接类别并携带标记；混入私网/保留段仍整体拒发。
+  const fakeResolved = await net.resolveTargetAddresses({ host: 'fake-ip.example.invalid',
+    lookup: async () => [{ address: '198.18.0.4', family: 4 }] });
+  assert.equal(fakeResolved.ok, true);
+  assert.equal(fakeResolved.addressClass, 'public');
+  assert.equal(fakeResolved.fakeIp, true);
+  const fakeMixed = await net.resolveTargetAddresses({ host: 'fake-mixed.example.invalid',
+    lookup: async () => [{ address: '198.18.0.4', family: 4 }, { address: '10.0.0.1', family: 4 }] });
+  assert.equal(fakeMixed.ok, false);
+  assert.equal(fakeMixed.code, 'private_address');
 });
 
 const reportedReserved = [
@@ -439,6 +456,56 @@ test('model capability evidence comes only from declared fields, never from mode
   ] }, [], 'google-generative-ai');
   assert.deepEqual(google.models.map(model => [model.id, model.chatCapable]), [['gemini-chat', true]],
     'generateContent is the only Google chat capability witness');
+});
+
+test('openai-compatible catalog normalizes rich metadata shapes without weakening the closed whitelist', async () => {
+  const { net } = await modules();
+  // DeepSeek 真实目录形状（2026-12 实测快照，字段名与类型逐条核对过）：
+  // 顶层 object/created/owned_by 标量元数据 + context_window/max_output_tokens +
+  // input_modalities/output_modalities 数组 + effort/api_capabilities 形状受限对象。
+  const deepseekShape = { object: 'list', data: [
+    { id: 'deepseek-flash', object: 'model', created: 1680000000, owned_by: 'deepseek',
+      name: 'DeepSeek-V4.1-Flash', context_window: 1048576, max_output_tokens: 393216,
+      input_modalities: ['text', 'image'], output_modalities: ['text'],
+      effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+      api_capabilities: { anthropic_messages: { system_prompt_update: 'in-history', tool_update: 'addition-only' } } },
+    { id: 'deepseek-v4-pro', object: 'model', created: 1680000000, owned_by: 'deepseek',
+      name: 'DeepSeek-V4-Pro', context_window: 1048576, max_output_tokens: 393216,
+      input_modalities: ['text'], output_modalities: ['text'],
+      effort: { supported_levels: ['low', 'high', 'max'], default_level: 'high' },
+      api_capabilities: { anthropic_messages: { system_prompt_update: 'leading-only', tool_update: 'leading-only' } } },
+  ] };
+  const picked = net.pickModelList(deepseekShape, [], 'openai-completions');
+  assert.equal(picked.ok, true);
+  assert.equal(picked.models.length, 2, '形状合规的丰富元数据条目不再整条丢弃');
+  const flash = picked.models.find(model => model.id === 'deepseek-flash');
+  const pro = picked.models.find(model => model.id === 'deepseek-v4-pro');
+  assert.equal(flash.contextWindow, 1048576);
+  assert.equal(flash.maxTokens, 393216);
+  assert.deepEqual(flash.input, ['text', 'image'], 'image input evidence survives normalization');
+  assert.equal(pro.input, undefined, 'text-only models keep input unknown');
+  assert.equal(flash.reasoning, true, 'effort levels are positive reasoning evidence');
+  assert.equal(flash.chatCapable, true, 'text output modality is chat evidence');
+  for (const model of picked.models) {
+    const text = JSON.stringify(model);
+    for (const field of ['effort', 'api_capabilities', 'input_modalities', 'output_modalities', 'object', 'owned_by', 'created']) {
+      assert.equal(text.includes(field), false, `${field} never reaches the output projection`);
+    }
+  }
+
+  // 形状护栏仍然是封闭的：畸形数组、意外键、嵌套注入一律整条丢弃。
+  const malformed = net.pickModelList({ data: [
+    { id: 'bad-modalities', input_modalities: ['text', 7], output_modalities: ['text'] },
+    { id: 'bad-effort-extra', effort: { supported_levels: ['high'], injection: 'x' } },
+    { id: 'bad-effort-type', effort: 'high' },
+    { id: 'bad-caps-nested', api_capabilities: { anthropic_messages: { tool_update: { nested: true } } } },
+    { id: 'bad-caps-long', api_capabilities: { anthropic_messages: { tool_update: 'x'.repeat(200) } } },
+    { id: 'good-entry', max_output_tokens: 4096, context_window: 8192 },
+  ] }, [], 'openai-completions');
+  assert.deepEqual(malformed.models.map(model => model.id), ['good-entry'],
+    'malformed rich metadata still invalidates the whole entry');
+  assert.equal(malformed.models[0].maxTokens, 4096);
+  assert.equal(malformed.models[0].contextWindow, 8192);
 });
 
 test('transport strips credentials from discovery results and respects the total deadline', async t => {

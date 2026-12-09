@@ -1,188 +1,165 @@
-'use strict';
-
+﻿'use strict';
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { setImmediate: nextTurn } = require('node:timers/promises');
 const { test } = require('node:test');
 const { createProviderCredentialDesktop } = require('../electron/provider-credentials.cjs');
+const { desktopQualification, DEBUG_SWITCHES } = require('../electron/desktop-qualification.cjs');
 
-const request = { draftId: 'fixture-draft', draftRevision: 1, action: 'set' };
-
-async function fixture(t) {
-  const { createProviderCredentialBridge } = await import('../server/provider-credential-bridge.js');
-  const windows = new Set();
-  let peak = 0;
-  class Window extends EventEmitter {
-    constructor() {
-      super();
-      windows.add(this);
-      peak = Math.max(peak, windows.size);
-      this.webContents = Object.assign(new EventEmitter(), {
-        mainFrame: { url: 'https://fixture.invalid/' },
-        getURL: () => this.webContents.mainFrame.url,
-        setWindowOpenHandler() {},
-        loadURL: async url => { this.webContents.mainFrame.url = url; },
-        send() {},
-      });
-    }
-    static getAllWindows() { return [...windows]; }
-    isDestroyed() { return !windows.has(this); }
-    destroy() { windows.delete(this); this.emit('closed'); }
-    focus() {}
-    getContentBounds() { return { width: 800 }; }
+test('desktop qualification rejects native switches and both NODE_OPTIONS inspector variants', () => {
+  const qualify = extra => desktopQualification({ backendConnected: true, env: {}, argv: [], execArgv: [], ...extra });
+  for (const [name, reason] of DEBUG_SWITCHES) {
+    assert.equal(qualify({ hasSwitch: candidate => candidate === name }).reason, reason);
+    assert.equal(qualify({ execArgv: [`--${name}`] }).reason, reason);
   }
-  const main = new Window();
+  for (const flag of ['--inspect=9229', '--inspect-brk=9229']) {
+    assert.equal(qualify({ env: { NODE_OPTIONS: flag } }).reason, 'debug_inspector');
+  }
+});
+
+function fixture(t) {
   const handlers = new Map();
-  const session = { fromPartition: () => ({
-    setPermissionRequestHandler() {}, setPermissionCheckHandler() {}, on() {},
-    protocol: { handle() {} },
-  }) };
+  let destroyed = false, clock = 1_000, verdict = true;
+  const main = { isDestroyed: () => destroyed, webContents: { mainFrame: { url: 'https://fixture.invalid/' }, getURL: () => 'https://fixture.invalid/' } };
   function backend() {
-    const draft = { ...request, providerId: 'fixture', connectionRevision: 1, expires: Infinity,
-      connection: { baseUrl: 'https://fixture.invalid/v1', api: 'openai-completions' } };
-    const sdk = { qualified: async () => true,
-      inspect: async () => ({ present: false, type: null }),
-      disposeDraft: async () => {} };
-    const bridge = createProviderCredentialBridge({ sdk, draftLookup: () => draft, nativePersistence: () => true, enabled: true });
-    const child = new EventEmitter();
-    child.connected = true;
-    t.after(() => { child.connected = false; child.emit('disconnect'); });
+    const child = Object.assign(new EventEmitter(), { connected: true });
     const calls = [];
     child.send = ({ id, ...frame }, callback) => {
-      const result = bridge.handle(frame);
-      calls.push({ frame, result, reply: async () => {
-        const response = await result;
-        child.emit('message', { type: frame.type, id, ...response });
-        return response;
-      } });
-      if (frame.action === 'cancel') void calls.at(-1).reply();
+      calls.push({ frame, reply: result => child.emit('message', { type: 'provider-credential', id, ...result }) });
       callback(null);
     };
-    t.after(() => bridge.dispose());
-    return { child, bridge, sdk, calls };
+    return { child, calls };
   }
   let current = backend();
-  const desktop = createProviderCredentialDesktop({
-    BrowserWindow: Window, ipcMain: { handle: (channel, fn) => handlers.set(channel, fn),
-      removeHandler: channel => handlers.delete(channel) },
-    protocol: { handle() {} }, session, getMainWindow: () => main, getBackend: () => current.child,
-    isDesktopQualified: () => true,
-  });
+  const desktop = createProviderCredentialDesktop({ ipcMain: { handle: (name, handler) => handlers.set(name, handler), removeHandler: name => handlers.delete(name) },
+    getMainWindow: () => main, getBackend: () => current.child, isDesktopQualified: () => verdict, now: () => clock });
   t.after(() => desktop.dispose());
-  const invoke = (action, payload) => handlers.get(`pi-gui:provider-credential-${action}`)({
-    sender: main.webContents, senderFrame: main.webContents.mainFrame,
-  }, payload);
-  return {
-    open: () => invoke('open', request),
-    cancel: () => invoke('cancel'),
-    get backend() { return current; },
-    get peak() { return peak - 1; },
-    get sheets() { return [...windows].filter(window => window !== main); },
-    destroyMain: () => main.destroy(),
-    restart() {
-      const previous = current;
-      current = backend();
-      desktop.resetHandshake('fixture_restart');
-      return previous;
-    },
-  };
+  const event = { sender: main.webContents, senderFrame: main.webContents.mainFrame };
+  return { desktop, handlers, event, get backend() { return current; },
+    invoke: (action, payload, owner = event) => handlers.get(`pi-gui:provider-credential-${action}`)(owner, payload),
+    advance: value => { clock += value; }, qualify: value => { verdict = value; }, destroyMain: () => { destroyed = true; },
+    restart() { const previous = current; current = backend(); desktop.resetHandshake('fixture_restart'); return previous; } };
 }
+const capability = (extra = {}) => ({ ok: true, epoch: 'backend-fixture', stagingEnabled: true, sdkQualified: true,
+  nativePersistence: true, storageRepairAvailable: false, ...extra });
 
-async function replyTo(backend, action) {
-  await nextTurn();
-  const call = backend.calls.findLast(item => item.frame.action === action);
-  assert.ok(call, `expected ${action} on the selected backend`);
-  return call.reply();
-}
+test('desktop exposes only status, draft cleanup and native repair handlers', t => {
+  const f = fixture(t);
+  assert.deepEqual([...f.handlers.keys()].sort(), ['pi-gui:provider-credential-close-draft', 'pi-gui:provider-credential-repair-storage', 'pi-gui:provider-credential-status']);
+  assert.equal(f.desktop.openForTest, undefined);
+  assert.equal(f.desktop.flow, undefined);
+});
 
-test('FIX-09: cancel during handshake discards late capability without preparing', async t => {
-  const f = await fixture(t);
-  const pending = f.open();
-  assert.equal(f.cancel().ok, true);
-  await replyTo(f.backend, 'capability');
-  // Complete prepare if an unfixed controller wrongly sends it so the test stays bounded.
-  await nextTurn();
-  await f.backend.calls.find(call => call.frame.action === 'prepare')?.reply();
-  assert.equal((await pending).ok, false);
-  assert.deepEqual(f.backend.calls.map(call => call.frame.action), ['capability']);
-  assert.equal(f.peak, 0);
+test('concurrent status requests share one handshake and a bounded cache', async t => {
+  const f = fixture(t), first = f.invoke('status'), second = f.invoke('status');
+  assert.equal(f.backend.calls.length, 1);
+  f.backend.calls[0].reply(capability());
+  assert.equal((await first).keyStaging, true);
+  assert.equal((await second).nativePersistence, true);
+  assert.equal((await f.invoke('status')).epoch, 'backend-fixture');
+  assert.equal(f.backend.calls.length, 1);
+  f.advance(1_001);
+  const expired = f.invoke('status');
+  assert.equal(f.backend.calls.length, 2);
+  f.backend.calls[1].reply(capability({ nativePersistence: false }));
+  const result = await expired;
+  assert.equal(result.nativeCredentialPersistence, false);
+  assert.equal(result.keyStaging, true, 'ACL qualification does not block memory staging');
+  assert.equal(result.reason, 'storage_unqualified');
   assert.equal(f.backend.child.listenerCount('message'), 0);
 });
 
-test('FIX-09: cancelled prepare cannot reopen or clear the next opening', async t => {
-  const f = await fixture(t);
-  const old = f.open();
-  await replyTo(f.backend, 'capability');
-  await nextTurn();
-  const oldPrepare = f.backend.calls.at(-1);
-  assert.equal(oldPrepare.frame.action, 'prepare');
-  assert.equal((await oldPrepare.result).ok, true, 'a backend nonce already exists');
-  assert.equal(f.cancel().ok, true);
-  const next = f.open();
-  await oldPrepare.reply();
-  assert.equal((await old).ok, false);
-  assert.equal(f.peak, 0);
-  assert.equal((await f.open()).code, 'busy', 'the old finally cannot unlock the new opening');
-  const newPrepare = f.backend.calls.at(-1);
-  assert.equal(newPrepare.frame.action, 'prepare');
-  assert.notEqual(newPrepare, oldPrepare);
-  assert.equal((await newPrepare.result).ok, true);
-  assert.equal(f.backend.bridge.activeFlows, 1, 'only the new nonce survives');
-  await newPrepare.reply();
-  assert.equal((await next).ok, true);
-  assert.equal(f.peak, 1);
-  f.sheets[0].destroy();
-  assert.equal(f.backend.bridge.activeFlows, 0, 'window destruction invalidates its nonce');
+test('negative capability cache expires and recovers on the same backend', async t => {
+  const f = fixture(t), first = f.invoke('status');
+  f.backend.calls[0].reply(capability({ sdkQualified: false, nativePersistence: false }));
+  assert.equal((await first).reason, 'sdk_unqualified');
+  assert.equal((await f.invoke('status')).keyStaging, false);
+  assert.equal(f.backend.calls.length, 1);
+  f.advance(1_001);
+  const retry = f.invoke('status');
+  f.backend.calls[1].reply(capability());
+  assert.equal((await retry).keyStaging, true);
 });
 
-test('FIX-09: cancel and backend restart cannot install the old handshake', async t => {
-  const f = await fixture(t);
-  const old = f.open();
-  const oldBackend = f.restart();
-  assert.equal(f.cancel().ok, true);
-  const next = f.open();
-  await replyTo(oldBackend, 'capability');
-  await nextTurn();
-  await oldBackend.calls.find(call => call.frame.action === 'prepare')?.reply();
-  assert.equal((await Promise.race([old, nextTurn({ ok: 'pending' })])).ok, false);
-  assert.equal((await f.open()).code, 'busy');
-  await replyTo(f.backend, 'capability');
-  const prepared = await replyTo(f.backend, 'prepare');
-  assert.equal(prepared.ok, true);
-  assert.equal((await next).ok, true);
-  assert.equal(f.peak, 1);
-  assert.equal(oldBackend.bridge.activeFlows, 0);
-  assert.equal(oldBackend.child.listenerCount('message'), 0);
+test('backend restart discards a late capability and cannot replace the next handshake', async t => {
+  const f = fixture(t), old = f.invoke('status'), previous = f.restart(), next = f.invoke('status');
+  previous.calls[0].reply(capability({ epoch: 'old-backend' }));
+  assert.equal((await old).keyStaging, false);
+  f.backend.calls[0].reply(capability({ epoch: 'new-backend' }));
+  assert.equal((await next).epoch, 'new-backend');
+  assert.equal((await f.invoke('status')).epoch, 'new-backend');
+  assert.equal(previous.child.listenerCount('message'), 0);
 });
 
-test('FIX-09: prepare timeout while backend inspect is pending leaves no usable nonce', async t => {
-  const f = await fixture(t);
+test('capability timeout and disconnect remove listeners and permit a later retry', async t => {
+  const f = fixture(t);
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const inspect = Promise.withResolvers();
-  f.backend.sdk.inspect = () => inspect.promise;
-  const pending = f.open();
-  await replyTo(f.backend, 'capability');
-  await nextTurn();
-  const prepare = f.backend.calls.at(-1);
-  assert.equal(prepare.frame.action, 'prepare');
+  const timedOut = f.invoke('status');
   t.mock.timers.tick(25_000);
-  assert.equal((await pending).code, 'backend_timeout');
-  inspect.resolve({ present: false, type: null });
-  await prepare.reply();
-  assert.equal(f.backend.bridge.activeFlows, 0);
+  assert.equal((await timedOut).reason, 'bridge_unavailable');
   assert.equal(f.backend.child.listenerCount('message'), 0);
-  assert.equal(f.peak, 0);
+  const retry = f.invoke('status');
+  f.backend.child.emit('disconnect');
+  assert.equal((await retry).keyStaging, false);
+  assert.equal(f.backend.child.listenerCount('message'), 0);
+  const recovered = f.invoke('status');
+  f.backend.calls.at(-1).reply(capability());
+  assert.equal((await recovered).keyStaging, true);
 });
 
-test('FIX-09: destroying the parent during prepare drops the backend nonce', async t => {
-  const f = await fixture(t);
-  const pending = f.open();
-  await replyTo(f.backend, 'capability');
-  await nextTurn();
-  const prepare = f.backend.calls.at(-1);
+test('foreign windows, child frames and window destruction during a probe fail before exposing capabilities', async t => {
+  const f = fixture(t);
+  assert.equal((await f.invoke('status', undefined, { ...f.event, sender: {} })).code, 'forbidden');
+  assert.equal((await f.invoke('status', undefined, { ...f.event, senderFrame: { url: 'https://fixture.invalid/' } })).code, 'forbidden');
+  assert.equal(f.backend.calls.length, 0);
+  const pending = f.invoke('status');
   f.destroyMain();
-  await prepare.reply();
-  assert.equal((await pending).ok, false);
-  assert.equal(f.backend.bridge.activeFlows, 0);
-  assert.equal(f.peak, 0);
+  f.backend.calls[0].reply(capability());
+  assert.equal((await pending).code, 'forbidden');
+});
+
+test('unqualified desktops stay disabled and do not probe the backend', async t => {
+  const f = fixture(t);
+  for (const reason of ['no_sandbox', 'debug_port', 'debug_pipe', 'debug_inspector', 'backend_unavailable']) {
+    f.qualify(reason);
+    const status = await f.invoke('status');
+    assert.equal(status.reason, reason);
+    assert.equal(status.keyStaging, false);
+    assert.equal(status.nativePersistence, false);
+    assert.equal(status.epoch, null);
+  }
+  assert.equal(f.backend.calls.length, 0);
+});
+
+test('disabled staging is distinct from SDK and persistent storage capability', async t => {
+  const f = fixture(t), pending = f.invoke('status');
+  f.backend.calls[0].reply(capability({ stagingEnabled: false, nativePersistence: false, sdkQualified: false }));
+  const status = await pending;
+  assert.equal(status.reason, 'key_input_disabled');
+  assert.equal(status.keyStaging, false);
+  assert.equal(JSON.stringify(status).includes(process.env.USERPROFILE), false);
+});
+
+test('close-draft uses the current backend epoch and rejects arbitrary payloads', async t => {
+  const f = fixture(t);
+  assert.equal((await f.invoke('close-draft', { draftId: '../real' })).code, 'invalid_request');
+  assert.equal((await f.invoke('close-draft', { draftId: 'fixture', input: 'unwanted' })).code, 'invalid_request');
+  const pending = f.invoke('close-draft', { draftId: 'fixture-draft' });
+  f.backend.calls[0].reply(capability());
+  await nextTurn();
+  const call = f.backend.calls.at(-1);
+  assert.equal(call.frame.action, 'close-draft');
+  assert.equal(call.frame.backendEpoch, 'backend-fixture');
+  assert.equal(call.frame.draftId, 'fixture-draft');
+  call.reply({ ok: true });
+  assert.deepEqual(await pending, { ok: true });
+});
+
+test('dispose settles pending probes and unregisters every handler', async t => {
+  const f = fixture(t), pending = f.invoke('status');
+  f.desktop.dispose();
+  assert.equal((await pending).code, 'unavailable');
+  assert.equal(f.handlers.size, 0);
+  assert.equal(f.backend.child.listenerCount('message'), 0);
+  f.backend.calls[0].reply(capability());
 });

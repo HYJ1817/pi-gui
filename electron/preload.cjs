@@ -283,30 +283,14 @@ try {
       open: request => ipcRenderer.invoke('pi-gui:editors-open', fileRequest(request)),
     },
 
-    /* ---------- 供应商凭据受限输入面（P2/P5） ----------
-     *
-     * 这里只有「打开 / 取消 / 查状态 / 关闭草稿」四个具名入口和状态订阅——
-     * **没有** submit，没有任何能携带密钥的字段。真实输入发生在主进程拉起的
-     * 独立受限窗口里（见 provider-credentials.cjs / provider-credential-preload.cjs），
-     * 主页面永远只能收到状态与原因码。closeDraft 只携带草稿标识，用于关闭
-     * 管理弹窗/换目标时撤销该草稿的暂存凭据与发现授权。 */
+    /* Desktop qualification, native repair confirmation and draft cleanup.
+     * Inline Key input is owned by the provider form and credential-stage API. */
     providerCredentials: {
-      open: (request) => ipcRenderer.invoke('pi-gui:provider-credential-open', {
-        draftId: typeof request?.draftId === 'string' ? request.draftId : '',
-        draftRevision: typeof request?.draftRevision === 'number' ? request.draftRevision : 0,
-        action: typeof request?.action === 'string' ? request.action : '',
-      }),
-      cancel: () => ipcRenderer.invoke('pi-gui:provider-credential-cancel'),
       status: () => ipcRenderer.invoke('pi-gui:provider-credential-status'),
+      repairStorage: () => ipcRenderer.invoke('pi-gui:provider-credential-repair-storage'),
       closeDraft: (request) => ipcRenderer.invoke('pi-gui:provider-credential-close-draft', {
         draftId: typeof request?.draftId === 'string' ? request.draftId : '',
       }),
-      onState: (cb) => {
-        if (typeof cb !== 'function') return () => {};
-        const listener = (_event, state) => cb(state);
-        ipcRenderer.on('pi-gui:provider-credential-state', listener);
-        return () => ipcRenderer.removeListener('pi-gui:provider-credential-state', listener);
-      },
     },
 
     /**

@@ -315,7 +315,7 @@ export function createRpcBridge({
   let providerLaunch = null;
   let providerSessionEpoch = 0;
   const sessionMutation = type => ['new_session', 'switch_session', 'fork'].includes(type);
-  function spawnPi(bin, args, browser = null) {
+  function spawnPi(bin, args, browser = null, witness = null) {
     /* 把访问令牌从 pi 的环境里摘掉。
      *
      * pi 自带 bash 工具，环境变量对它（以及它跑的任何命令）都是可读的。
@@ -332,11 +332,7 @@ export function createRpcBridge({
     };
 
     const spec = formatLaunch(bin, args, isWin);
-    providerLaunch = null;
-    if (captureProviderLaunch) try {
-      const witness = captureProviderLaunch({ cwd: opts.cwd, agentDir: childEnv.PI_CODING_AGENT_DIR, args });
-      if (witness) providerLaunch = { bridgeRun, witness };
-    } catch { /* Unqualified provider launch does not affect Pi startup. */ }
+    providerLaunch = witness ? { bridgeRun, witness } : null;
     return spawnProcess(spec.command, spec.spawnArgs, { ...opts, shell: spec.shell });
   }
 
@@ -522,7 +518,22 @@ export function createRpcBridge({
         }
         starting = false;
       }
-      child = spawnPi(launchBin, [...args,...(browser?.args||[]),...(managed?.args||[]),...(changes?.args||[]),...(tools?.args||[]),...(plans?.args||[]),...(edit?.args||[]),...(html?.args||[]),...(subagents?.args||[])], {env:{...(browser?.env||{}),...(managed?.env||{}),...(changes?.env||{}),...(tools?.env||{}),...(plans?.env||{}),...(edit?.env||{}),...(html?.env||{}),...(subagents?.env||{})}});
+      const launchArgs = [...args,...(browser?.args||[]),...(managed?.args||[]),...(changes?.args||[]),...(tools?.args||[]),...(plans?.args||[]),...(edit?.args||[]),...(html?.args||[]),...(subagents?.args||[])];
+      const launchEnvironment = {env:{...(browser?.env||{}),...(managed?.env||{}),...(changes?.env||{}),...(tools?.env||{}),...(plans?.env||{}),...(edit?.env||{}),...(html?.env||{}),...(subagents?.env||{})}};
+      let providerWitness = null;
+      if (captureProviderLaunch) {
+        starting = true;
+        try {
+          providerWitness = await captureProviderLaunch({ cwd,
+            agentDir: launchEnvironment.env.PI_CODING_AGENT_DIR ?? env.PI_CODING_AGENT_DIR, args: launchArgs });
+        } catch { /* Provider qualification cannot prevent ordinary Pi startup. */ }
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) {
+          if (generation === launchGeneration) starting = false;
+          return;
+        }
+        starting = false;
+      }
+      child = spawnPi(launchBin, launchArgs, launchEnvironment, providerWitness);
       pi = child;
       child.once('close', () => closedChildren.add(child));
     } catch (err) {

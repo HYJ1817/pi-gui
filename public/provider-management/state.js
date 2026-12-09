@@ -28,7 +28,8 @@ import {
 
 const plainRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const copyConnection = connection => (plainRecord(connection)
-  ? { baseUrl: String(connection.baseUrl || ''), api: String(connection.api || 'openai-completions') }
+  ? { baseUrl: String(connection.baseUrl || ''), api: String(connection.api || 'openai-completions'),
+    ...(connection.modelsUrl ? { modelsUrl: String(connection.modelsUrl) } : {}) }
   : null);
 
 const tri = value => (typeof value === 'boolean' ? value : null);
@@ -158,6 +159,8 @@ function baseDraft(fields) {
     connection: null,
     enabled: true,
     models: [],
+    remoteModelIds: null,
+    remoteChanges: null,
     order: [],
     removed: [],
     removedModels: {},
@@ -231,11 +234,16 @@ export function draftFromService(service, snapshot, mode = 'edit') {
 }
 
 export function draftFromCatalog(snapshot, item, { mode = 'create', existingIds = [] } = {}) {
-  const requestedId = item?.providerId || item?.id || 'provider';
-  const providerId = existingIds.includes(requestedId)
+  // Preset API services get their own native credential slot; built-in slots
+  // can also own OAuth/environment credentials and must never be overwritten.
+  const presetId = item?.providerId || item?.id || 'provider';
+  const independentApi = item?.authMode !== 'oauth' && item?.id !== 'custom';
+  const requestedId = independentApi ? `${presetId}-api` : presetId;
+  const providerId = existingIds.includes(requestedId) && !independentApi
     ? suggestProviderId(item?.name || requestedId, existingIds, requestedId)
     : suggestProviderId(requestedId, existingIds, requestedId);
-  const envReference = typeof item?.suggestedEnvReference === 'string' ? item.suggestedEnvReference : '';
+  // Manual desktop credentials are the normal path. References remain opt-in.
+  const envReference = '';
   const connection = copyConnection(item?.connection)
     || (item?.id === 'custom' ? { baseUrl: '', api: 'openai-completions' } : null);
   return baseDraft({
@@ -243,7 +251,7 @@ export function draftFromCatalog(snapshot, item, { mode = 'create', existingIds 
     catalogId: item?.id || null,
     providerId,
     displayName: item?.name || providerId,
-    authMode: item?.authMode || (envReference ? 'environment' : 'none'),
+    authMode: item?.authMode === 'oauth' ? 'oauth' : 'none',
     connection,
     envReference,
     credentialAction: envReference ? { type: 'env', reference: envReference } : { type: 'keep' },
@@ -432,6 +440,7 @@ export function toDraftPayload(draft) {
   const connection = nativeMetadataOnly ? null : validateConnection({
     baseUrl: String(draft.connection?.baseUrl || '').trim(),
     api: draft.connection?.api || 'openai-completions',
+    ...(String(draft.connection?.modelsUrl || '').trim() ? { modelsUrl: draft.connection.modelsUrl.trim() } : {}),
   });
   const payload = {
     providerId: String(draft.providerId || '').trim(),
@@ -444,6 +453,7 @@ export function toDraftPayload(draft) {
     enabled: draft.enabled !== false,
   };
   if (draft.catalogId) payload.catalogId = draft.catalogId;
+  if (payload.authMode === 'environment' && String(draft.envReference || '').trim()) payload.environmentReference = draft.envReference.trim();
   if (draft.mode !== 'clone' && String(draft.piRegistrationReference || '').trim()) {
     payload.piRegistrationReference = String(draft.piRegistrationReference).trim();
   }
@@ -467,6 +477,7 @@ export function validateDraft(draft) {
       validateConnection({
         baseUrl: String(draft.connection?.baseUrl || '').trim(),
         api: draft.connection?.api || 'openai-completions',
+        ...(String(draft.connection?.modelsUrl || '').trim() ? { modelsUrl: draft.connection.modelsUrl.trim() } : {}),
       });
     } catch {
       errors.connection = 'Base URL 必须是 http(s) 地址，且不能包含凭据、查询参数或片段';
@@ -664,6 +675,14 @@ function withoutPendingRemoval(draft, ids) {
   return { ...draft, removed: draft.removed.filter(id => !drop.has(id)), removedModels };
 }
 
+function withoutNativeStage(draft) {
+  // A pending input is not an existing native credential. Revoking its target
+  // must also discard the temporary mode, including before staging completes.
+  const temporaryCredential = draft.authMode === 'pi-credential' &&
+    draft.credentialState?.source !== 'pi-credential';
+  return { ...draft, nativeStage: null, authMode: temporaryCredential ? 'none' : draft.authMode };
+}
+
 function reduce(draft, action) {
   switch (action.type) {
     case 'field': {
@@ -671,16 +690,15 @@ function reduce(draft, action) {
       if (!allowed.includes(action.field)) return draft;
       // 换供应商标识/本机注册引用等于换凭据目标，暂存批准不再适用。
       const dropStage = action.field === 'providerId' || action.field === 'piRegistrationReference';
-      return finish({ ...draft, [action.field]: action.value, ...(dropStage ? { nativeStage: null } : {}), requestIds: {} });
+      return finish({ ...(dropStage ? withoutNativeStage(draft) : draft), [action.field]: action.value, requestIds: {} });
     }
     case 'connection': {
-      return finish({ ...draft, connection: copyConnection(action.connection), nativeStage: null, requestIds: {} });
+      return finish({ ...withoutNativeStage(draft), connection: copyConnection(action.connection), requestIds: {} });
     }
     case 'connection-field': {
       return finish({
-        ...draft,
+        ...withoutNativeStage(draft),
         connection: { ...(draft.connection || { baseUrl: '', api: 'openai-completions' }), [action.field]: action.value },
-        nativeStage: null,
         requestIds: {},
       });
     }
@@ -700,8 +718,7 @@ function reduce(draft, action) {
       }, requestIds: {} });
     }
     case 'native-stage-clear': {
-      if (!draft.nativeStage) return draft;
-      return finish({ ...draft, nativeStage: null, requestIds: {} });
+      return finish({ ...withoutNativeStage(draft), requestIds: {} });
     }
     case 'toggle-model': {
       /* P6：重新勾选一个曾经移除、又被刷新重新带回候选的模型时，必须撤销
@@ -739,13 +756,25 @@ function reduce(draft, action) {
     case 'add-model': return addModel(draft, action.modelId);
     case 'remove-model': return removeModel(draft, action.modelId);
     case 'merge-models': return mergeFetchedModels(draft, action.models);
+    case 'remote-models': {
+      const ids = [...new Set((Array.isArray(action.models) ? action.models : []).map(m => m?.modelId || m?.id).filter(isModelId))];
+      const current = new Set(ids);
+      const previous = draft.remoteModelIds === null ? null : new Set(draft.remoteModelIds);
+      const merged = mergeFetchedModels(draft, action.models);
+      return { ...merged, remoteModelIds: ids,
+        remoteChanges: { currentCount: ids.length,
+          addedCount: previous ? ids.filter(id => !previous.has(id)).length : 0,
+          removedCount: previous ? [...previous].filter(id => !current.has(id)).length : 0 },
+        models: merged.models.map(model => ({ ...model, remoteMissing: !current.has(model.modelId) &&
+          (previous?.has(model.modelId) || model.remoteMissing === true || model.persisted === true) })) };
+    }
     /* FIX-A：端点/供应商标识变化后，上一目标发现/缓存的候选不能继续留在
      * 新目标的草稿里，否则会被重新推荐或随保存写入新目标。手动添加/配置
      * 里已有的记录保留；它们不是这次发现带来的。 */
     case 'drop-target-discovery': {
       const models = draft.models.filter(model => model.source !== 'remote' && model.source !== 'cache');
       const known = new Set(models.map(model => model.modelId));
-      return finish({ ...draft, models, order: draft.order.filter(id => known.has(id)), requestIds: {} });
+      return finish({ ...draft, models, order: draft.order.filter(id => known.has(id)), remoteModelIds: null, remoteChanges: null, requestIds: {} });
     }
     /* FIX-A：首次推荐只改选择，不把这次自动选择当成“用户改过选择”。
      * 用户之后的任何勾选/移除/排序都会把 touchedSelection 置为 true。 */

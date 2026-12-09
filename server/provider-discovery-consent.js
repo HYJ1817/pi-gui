@@ -11,7 +11,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import localEndpoints from '../lib/local-endpoint-policy.cjs';
-import { classifyAddress, parseTarget, planCandidates, planScopedCandidates } from './provider-network.js';
+import { classifyAddress, parseTarget, planCandidates, planScopedCandidates, planModelTest } from './provider-network.js';
 import { isOpaqueId, isProviderId, validateConnection } from '../public/provider-management/contract.js';
 
 const MAX_ACTIVE = 32;
@@ -39,15 +39,21 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
     if (active.size >= MAX_ACTIVE) return { ok: false, code: 'config_busy', message: '发现授权数量已达上限，请稍后重试。' };
     let connection;
     try { connection = validateConnection(request.connection); } catch { return { ok: false, code: 'invalid_request', message: '请求字段无效。' }; }
-    const target = parseTarget(connection.baseUrl);
+    const purpose = request.purpose === 'model-test' ? 'model-test' : 'discover';
+    const targetUrl = purpose === 'model-test' ? connection.baseUrl : connection.modelsUrl ?? connection.baseUrl;
+    const target = parseTarget(targetUrl);
     if (!target) return { ok: false, code: 'invalid_request', message: '请求字段无效。' };
     const credentialSource = ['staged', 'stored', 'environment', 'none'].includes(request.credentialSource) ? request.credentialSource : null;
     if (!credentialSource) return { ok: false, code: 'invalid_request', message: '请求字段无效。' };
     const credentialAttached = credentialSource !== 'none';
+    const crossOrigin = new URL(targetUrl).origin !== new URL(connection.baseUrl).origin;
+    // An independent catalog is useful, but typing its URL never delegates
+    // the inference key to it. A separate credential is outside this contract.
+    if (crossOrigin && credentialAttached) return { ok: false, code: 'policy_rejected' };
     const loopback = request.loopback === true;
     const policy = networkPolicy();
     const controlPorts = Object.freeze([...new Set([7788, ...(policy?.controlPorts || [])])]);
-    const endpoint = localEndpoints.endpoint(connection.baseUrl);
+    const endpoint = localEndpoints.endpoint(targetUrl);
     const localEndpoint = request.localEndpoint === true;
     if (localEndpoint && (policy?.relaxed !== true || credentialAttached || !localEndpoints.eligible(endpoint))) {
       return { ok: false, code: 'policy_rejected' };
@@ -61,7 +67,9 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
         (['staged', 'stored'].includes(credentialSource) && !isOpaqueId(request.workerEpoch)) ||
         (loopback && !target.isLoopbackName && classifyAddress(target.host) !== 'loopback') ||
         (target.protocol !== 'https' && !loopback && !localEndpoint))) return { ok: false, code: 'policy_rejected' };
-    const candidatePaths = (strict ? planScopedCandidates(connection) : planCandidates(connection, request.api)).slice(0, 8);
+    const modelProbe = purpose === 'model-test' ? planModelTest(connection, request.modelId) : null;
+    const candidatePaths = purpose === 'model-test' ? (modelProbe ? [modelProbe.url] : []) :
+      (strict ? planScopedCandidates(connection) : connection.modelsUrl ? [connection.modelsUrl] : planCandidates(connection, request.api)).slice(0, 8);
     if (!candidatePaths.length) return { ok: false, code: 'invalid_request', message: '请求字段无效。' };
     if (strict) revokeDraft(request.draftId);
     const consentId = randomUUID();
@@ -72,6 +80,7 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
       api: request.api, target: Object.freeze(target), candidatePaths: Object.freeze(candidatePaths), credentialSource, credentialAttached, loopback,
       credentialRevision: request.credentialRevision ?? null, expires, rememberTarget: request.rememberTarget === true,
       workerEpoch: request.workerEpoch ?? null,
+      purpose, modelId: purpose === 'model-test' ? request.modelId : null, connection: Object.freeze(connection), crossOrigin,
       launchIdentity: identityKey(),
       scoped: strict, localEndpoint, endpointGeneration: localEndpoint ? policy?.generation ?? 0 : null, controlPorts,
     };
@@ -88,7 +97,7 @@ export function createDiscoveryConsentStore({ ttlMs = DEFAULT_TTL_MS, now = Date
       });
     }
     return { ok: true, consentId, expiresAt: expires,
-      targetSummary: { providerId: request.providerId, baseUrl: connection.baseUrl, api: request.api },
+      targetSummary: { providerId: request.providerId, baseUrl: targetUrl, api: request.api },
       candidatePaths: [...candidatePaths], credentialAttached, loopback };
   }
 

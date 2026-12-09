@@ -357,10 +357,14 @@ scenario('mixed OAuth and API-key provider keeps its API-key tile on the existin
   await f.window.openAddProvider({ snapshot: f.window.JSON.parse(JSON.stringify(snapshot)) });
   const tile = f.doc.querySelector(`.pm-service-tile[data-service-id="${apiItem.id}"]`);
   assert.ok(tile); tile.click();
-  // Preset endpoints render the existing service/credential strip, not custom inputs.
-  await until(() => f.doc.querySelector('.pm-connection-fields .pm-setup-top'), 'mixed provider API-key configuration');
-  assert.equal(f.doc.querySelector('.pm-service-chip-detail').textContent, 'api.openai.com/v1');
-  assert.equal(f.doc.querySelector('.pm-env-input').value, '$OPENAI_API_KEY');
+  await until(() => f.doc.querySelector('.pm-connection-fields [aria-label="Base URL"]'), 'mixed provider API-key configuration');
+  assert.equal(f.doc.querySelector('[aria-label="服务名称"]').value, apiItem.name);
+  assert.equal(f.doc.querySelector('[aria-label="Base URL"]').value, apiItem.connection.baseUrl);
+  assert.match(f.doc.querySelector('.pm-connection-fields .ds-picker-trigger').textContent, /OpenAI Responses/u);
+  assert.equal(f.doc.querySelector('.pm-connection-fields .pm-env-input'), null, 'references are optional advanced settings');
+  f.doc.querySelector('.pm-advanced-entry').click();
+  assert.equal(f.doc.querySelector('[data-advanced-field="providerId"]').value, 'openai-api', 'the API service uses a separate slot from native OAuth');
+  assert.equal(f.doc.querySelector('[data-advanced-field="envReference"]').value, '', 'manual key setup does not assume an environment credential');
   assert.equal(f.doc.querySelector('.pm-oauth-dialog'), null);
   assert.equal(f.requests.some(call => call.route === '/api/provider-auth/login'), false);
   assert.equal(f.sdkEvents().some(event => event.kind === 'login'), false);
@@ -373,10 +377,15 @@ scenario('API-key service chooser still opens configuration fields, not native O
   await f.window.openAddProvider({ snapshot: f.window.JSON.parse(JSON.stringify((await f.request('/api/provider-management')).body)) });
   const tile = f.doc.querySelector('.pm-service-tile[data-service-id="deepseek"]');
   assert.ok(tile); tile.click();
-  await until(() => f.doc.querySelector('.pm-connection-fields .pm-setup-top'), 'existing API key configuration form');
+  await until(() => f.doc.querySelector('.pm-connection-fields [aria-label="Base URL"]'), 'existing API key configuration form');
   assert.equal(f.doc.querySelector('.pm-oauth-dialog'), null);
-  assert.equal(f.doc.querySelector('.pm-service-chip-detail').textContent, 'api.deepseek.com');
-  assert.equal(f.doc.querySelector('.pm-env-input').value, '$DEEPSEEK_API_KEY');
+  assert.equal(f.doc.querySelector('[aria-label="服务名称"]').value, 'DeepSeek');
+  assert.equal(f.doc.querySelector('[aria-label="Base URL"]').value, 'https://api.deepseek.com');
+  assert.match(f.doc.querySelector('.pm-connection-fields .ds-picker-trigger').textContent, /OpenAI Chat Completions/u);
+  assert.equal(f.doc.querySelector('.pm-connection-fields .pm-env-input'), null, 'references are optional advanced settings');
+  f.doc.querySelector('.pm-advanced-entry').click();
+  assert.equal(f.doc.querySelector('[data-advanced-field="providerId"]').value, 'deepseek-api');
+  assert.equal(f.doc.querySelector('[data-advanced-field="envReference"]').value, '', 'manual key setup does not assume an environment credential');
   assert.equal(f.doc.querySelector('#modalCard input[type="password"]'), null);
   assert.equal(f.requests.some(call => call.route === '/api/provider-auth/login'), false);
   assert.equal(f.sdkEvents().filter(event => event.kind === 'login').length, 0);

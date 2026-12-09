@@ -109,16 +109,17 @@ async function inspect(id, signal = new AbortController().signal) {
     await sdk();
     const before = pathState();
     if (before.stamp === null) return { present: false, type: null, builtIn: known, revision: fingerprint([id,before,null]), raw: null,
-      identity: null, parents: before.parents };
+      content: fingerprint({}), identity: null, parents: before.parents };
     const { readStoredCredential } = await sdk();
     const rt = await runtime({ signal });
     const listed = credentialList(await rt.listCredentials({ signal }));
     const matches = listed.filter(item => item.providerId === id);
     const raw = readStoredCredential(id, authPath);
+    const content = fingerprint(JSON.parse(fs.readFileSync(authPath, 'utf8')));
     if (!unchanged(before, pathState()) || matches.length > 1 || (matches.length === 0) !== (raw === undefined)) throw new Error('unknown');
     if (raw !== undefined && (!storedShape(raw) || raw.type !== matches[0]?.type)) throw new Error('unknown');
     return { present: Boolean(raw), type: raw?.type ?? null, builtIn: known, revision: fingerprint([id,before,raw ?? null]), raw: raw ?? null,
-      identity: before.file, parents: before.parents };
+      content, identity: before.file, parents: before.parents };
   } catch { return { present: null, type: null, builtIn: known, revision: null, raw: null }; }
 }
 const publicInspection = data => ({ ok: data.present !== null, present: data.present, type: data.type, builtIn: data.builtIn, credentialRevision: data.revision });
@@ -204,7 +205,7 @@ async function stage(message) {
     if (message.action === 'stage-clear') {
       if (!before.present) return failure('credential_conflict');
       return { ok: true, credentialState: 'clear-staged', credentialSaved: null,
-        ...stageFor(binding, { kind: 'clear', expectedCredentialRevision }, retain) };
+        ...stageFor(binding, { kind: 'clear', expectedCredentialRevision, content: before.content, parents: before.parents }, retain) };
     }
     const memory = memoryStore();
     await login(await runtime({ credentials: memory, signal }), binding, input, signal, true);
@@ -212,7 +213,7 @@ async function stage(message) {
     if (raw?.type !== 'api_key' || raw.key !== input) return failure('unsupported');
     cancelled(signal);
     return { ok: true, credentialState: 'staged', credentialSaved: null,
-      ...stageFor(binding, { kind: 'set', memory, expectedCredentialRevision }, retain) };
+      ...stageFor(binding, { kind: 'set', memory, expectedCredentialRevision, content: before.content, parents: before.parents }, retain) };
   } catch { return failure(signal.aborted ? 'cancelled' : 'unsupported'); }
   finally { active.delete(binding.draftId); }
 }
@@ -225,7 +226,8 @@ async function withNativeRuntime(binding, signal, run) {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-provider-native-'));
   const modelsPath = path.join(directory, 'models.json');
   try {
-    fs.writeFileSync(modelsPath, JSON.stringify({ providers: { [binding.providerId]: { ...binding.connection, models: [] } } }), { flag: 'wx', mode: 0o600 });
+    fs.writeFileSync(modelsPath, JSON.stringify({ providers: { [binding.providerId]: {
+      baseUrl: binding.connection.baseUrl, api: binding.connection.api, models: [] } } }), { flag: 'wx', mode: 0o600 });
     return await run(await runtime({ modelsPath, signal }));
   } finally {
     try { fs.unlinkSync(modelsPath); } finally { fs.rmdirSync(directory); }
@@ -247,7 +249,7 @@ async function inspectDiscovery(providerId, signal) {
 }
 
 async function discoverWithCredential(message, signal) {
-  const { binding, grant, permit, deadline } = message;
+  const { binding, grant, permit, deadline, kind = 'discover', modelId } = message;
   const refused = () => ({ ok: false, code: 'invalid_target' });
   if (!(permit instanceof Int32Array) || !(permit.buffer instanceof SharedArrayBuffer) || permit.length !== 1 ||
       !Number.isFinite(deadline) || binding.draftId !== grant.draftId || binding.providerId !== grant.providerId ||
@@ -278,7 +280,7 @@ async function discoverWithCredential(message, signal) {
   };
   const result = await createDiscoveryTransport({ consentStore: view,
     io: { createSystemAgent: options => createPinnedSystemAgent({ ...options, proxy: systemProxy }) } })({ consentId: grant.consentId,
-    url: grant.candidatePaths[0], key, credentialRevision: grant.credentialRevision, signal, deadline, admit });
+    url: grant.candidatePaths[0], key, credentialRevision: grant.credentialRevision, signal, deadline, admit, kind, modelId });
   return !current() ? refused() : performance.now() >= deadline ? { ok: false, code: 'timeout' } : result;
 }
 
@@ -291,7 +293,14 @@ async function persist(message, signal) {
   if (pending.expires <= Date.now()) return failure('expired', 'expired');
   const before = await inspect(binding.providerId, signal);
   if (signal.aborted) return failure('cancelled');
-  if (!before.revision || before.revision !== pending.expectedCredentialRevision) return failure('credential_conflict');
+  // Fresh storage preparation may create an empty auth file or atomically copy
+  // an existing file to a private inode. Only unchanged complete native content
+  // and the same existing ancestors can survive that transition. No key or
+  // OAuth entry (including another provider's) may change under a staged write.
+  const sameAncestors = Array.isArray(pending.parents) &&
+    unchanged(pending.parents, before.parents?.slice(0, pending.parents.length));
+  if (!before.revision || (before.revision !== pending.expectedCredentialRevision &&
+      (!sameAncestors || before.content !== pending.content))) return failure('credential_conflict');
   const key = (await pending.memory?.read(binding.providerId, { signal }))?.key;
   if (pending.kind === 'set' && typeof key !== 'string') return failure('credential_conflict');
   let threw = false, sdkSyncFailed = false;

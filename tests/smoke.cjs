@@ -3029,21 +3029,71 @@ staticCheck();
   check('选择器搜索只显示匹配服务', () => dialog.querySelectorAll('.pm-service-tile').length === 1 && dialog.querySelector('.pm-service-tile').dataset.serviceId === 'deepseek');
   dialog.querySelector('.pm-service-tile[data-service-id="deepseek"]').click();
   dialog = $('modalCard');
-  const env = dialog.querySelector('.pm-env-input');
-  check('DeepSeek 配置页带入端点与环境变量引用', () => dialog.querySelector('.pm-service-chip-detail').textContent.includes('api.deepseek.com') && env.value === '$DEEPSEEK_API_KEY');
-  check('P25 主页面没有原文密钥输入，凭据触发器待 P2', () => dialog.querySelectorAll('input[type="password"]').length === 0 && dialog.querySelector('[data-credential-trigger]').disabled);
+  const enterAdvanced = () => {
+    dialog.querySelector('.pm-advanced-entry').click();
+    return dialog.querySelector('[data-advanced-view]');
+  };
+  const leaveAdvanced = () => {
+    dialog.querySelector('.pm-advanced-entry').click();
+    return dialog.querySelector('.pm-setup');
+  };
+  check('DeepSeek 普通配置页带入端点并把环境变量引用留在高级设置', () =>
+    dialog.querySelector('[data-connection-base-url]').value === 'https://api.deepseek.com' &&
+    !dialog.querySelector('.pm-env-input'));
+  const advanced = enterAdvanced();
+  const env = advanced.querySelector('.pm-env-input');
+  check('新建 API 预设默认走普通 API Key 输入，高级环境变量保持未选择', () =>
+    env.value === '' && env.placeholder.includes('${OPENAI_API_KEY}'));
+  leaveAdvanced();
+  check('Unavailable credential capability preserves an empty disabled inline key field and visibility control', () => {
+    const input = dialog.querySelector('[data-provider-api-key]');
+    return input?.getAttribute('type') === 'password' && input.value === '' && input.disabled &&
+      dialog.querySelector('[data-toggle-api-key-visibility]').disabled &&
+      !dialog.querySelector('[data-credential-trigger]');
+  });
+  check('Qualified inline key visibility toggles locally without disclosing the value in configuration or markup', () => {
+    const previousDesktop = window.piGuiDesktop;
+    let fields;
+    try {
+      window.piGuiDesktop = { providerCredentials: { status() {} } };
+      const fixtureDraft = window.draftFromCatalog(providerManagementSnapshot, providerManagementSnapshot.catalog[1]);
+      const inputState = { value: '', revealed: false };
+      fields = window.renderConnectionFields({ draft: fixtureDraft,
+        snapshot: { ...providerManagementSnapshot, capabilities: { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true } },
+        credentialStatus: { available: true, keyStaging: true, nativePersistence: true }, keyInputState: inputState,
+        onKeyInput: value => { inputState.value = value; },
+      });
+      const input = fields.querySelector('[data-provider-api-key]');
+      const reveal = fields.querySelector('[data-toggle-api-key-visibility]');
+      const sentinel = 'SMOKE_INLINE_KEY_SENTINEL';
+      const original = JSON.stringify(fixtureDraft);
+      input.value = sentinel;
+      input.dispatchEvent(new window.Event('input', { bubbles: true }));
+      reveal.click();
+      const shown = input.type === 'text' && input.value === sentinel;
+      reveal.click();
+      return shown && input.getAttribute('type') === 'password' && input.value === sentinel &&
+        JSON.stringify(fixtureDraft) === original && !JSON.stringify(window.toDraftPayload(fixtureDraft)).includes(sentinel) &&
+        !fields.innerHTML.includes(sentinel);
+    } finally { fields?.dispose?.(); window.piGuiDesktop = previousDesktop; }
+  });
   const customInput = dialog.querySelector('[data-custom-model-input]');
   setInput(customInput, 'smoke-model');
   dialog.querySelector('[data-add-custom-model]').click();
   const beforeRawKey = providerManagementCalls.length;
   const beforeLegacyWrites = providerConfigCalls.length;
-  setInput(env, 'raw-fixture-key');
+  enterAdvanced();
+  setInput(dialog.querySelector('.pm-env-input'), 'raw-fixture-key');
+  leaveAdvanced();
   dialog.querySelector('.pm-dialog-actions .pm-primary').click();
   await new Promise((r) => setTimeout(r, 10));
-  check('P25 原文密钥被表单拦截，不发送配置写请求', () => providerManagementCalls.length === beforeRawKey && providerConfigCalls.length === beforeLegacyWrites);
-  check('P25 表单只提示环境变量引用与官方登录', () => env.placeholder.includes('${') && dialog.querySelector('.pm-status-banner').textContent.includes('环境变量引用') && !dialog.textContent.includes('API Key 已保存'));
-  // 校验失败会重画连接字段，必须重新取当前输入节点再输入。
+  check('高级设置中的原文密钥仍被表单拦截，不发送配置写请求', () => providerManagementCalls.length === beforeRawKey && providerConfigCalls.length === beforeLegacyWrites);
+  check('校验失败明确要求环境变量引用，不显示虚假的凭据保存成功', () =>
+    dialog.querySelector('.pm-status-banner').textContent.includes('环境变量引用') && !dialog.textContent.includes('API Key 已保存'));
+  // 校验失败会重画连接字段，必须重新进入高级设置并取当前输入节点再输入。
+  enterAdvanced();
   setInput(dialog.querySelector('.pm-env-input'), '$NEW_KEY');
+  leaveAdvanced();
   dialog.querySelector('.pm-dialog-actions .pm-primary').click();
   await new Promise((r) => setTimeout(r, 40));
   check('保存只发送环境变量引用，请求体不含原文密钥', () => {

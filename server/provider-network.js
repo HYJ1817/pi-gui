@@ -2,7 +2,7 @@
  *
  * 设计边界（provider-management-rebuild-plan.md §5.3，P2 只提供 transport 与
  * 能力接口；/discover、/test 的业务状态机由 P3 接线）：
- *   - 只允许读模型目录的 GET；不发推理消息，不产生付费调用。
+ *   - 目录/连接测试只发 GET；单模型显式测试才按对应协议发一次最多16输出token的POST。
  *   - 公共服务必须 HTTPS；URL 禁凭据、query、hash；初版拒绝一切重定向。
  *   - DNS 与实际连接地址绑定：先解析、逐地址校验、再把已校验地址钉进请求，
  *     阻断私网 / 链路本地 / 云元数据 / IPv4 映射 IPv6 绕过。
@@ -40,6 +40,7 @@ const FAILURES = Object.freeze({
   aborted: ['aborted', '请求已取消。'],
   too_large: ['too_large', '模型目录响应超过大小上限。'],
   not_json: ['not_json', '模型目录返回的不是 JSON。'],
+  invalid_inference_response: ['invalid_inference_response', '供应商未返回有效的推理结果。'],
   http_status: ['http_status', '模型目录请求被拒绝。'],
   network_failed: ['network_failed', '模型目录请求失败。'],
 });
@@ -64,7 +65,10 @@ const inCidr4 = (value, prefix, bits) => {
   const mask = bits === 0 ? 0 : (0xFFFFFFFF << (32 - bits)) >>> 0;
   return (addr & mask) === (prefix & mask);
 };
-/** 地址归类。返回 'loopback' | 'private' | 'linklocal' | 'unspecified' | 'public' | null(不识别)。 */
+/** 地址归类。返回 'loopback' | 'private' | 'linklocal' | 'unspecified' | 'benchmark' | 'public' | null(不识别)。
+ * 'benchmark' 与 lib/market-network-policy.cjs 的唯一权威分类一致：RFC 2544
+ * 198.18.0.0/15 与 2001:2::/48 是 Clash/Mihomo 等 TUN 代理常用的 fake-IP 合成段。
+ * 它不是公网地址，也不是「内网服务」；连接仍被固定到已核验地址，TLS 仍按原域名校验。 */
 export function classifyAddress(address) {
   if (typeof address !== 'string' || address.includes('%')) return null;
   const version = isIP(address);
@@ -76,12 +80,14 @@ export function classifyAddress(address) {
     if (inCidr4(host, 0x0A000000, 8) || inCidr4(host, 0xAC100000, 12) || inCidr4(host, 0xC0A80000, 16)) return 'private';
     if (inCidr4(host, 0xA9FE0000, 16)) return 'linklocal'; // 169.254/16（含云元数据 169.254.169.254）
     if (inCidr4(host, 0x64400000, 10)) return 'private'; // 100.64/10 CGNAT
-    // 其余 IANA 保留/特殊段（RFC 5737 文档、RFC 7526、RFC 2544 基准、
+    // RFC 2544 基准段（198.18.0.0/15）：TUN 代理 fake-IP 的合成地址段。
+    if (inCidr4(host, 0xC6120000, 15)) return 'benchmark';
+    // 其余 IANA 保留/特殊段（RFC 5737 文档、RFC 7526、
     // RFC 1112/3188 组播诊断、240/4 未分配、255.255.255.255）不是可达的
     // 模型目录目标；保守按「本地/保留」拒发，防止可路由误判。
     if (inCidr4(host, 0xC0000000, 24) || inCidr4(host, 0xC0000200, 24) ||
         inCidr4(host, 0xC6336400, 24) || inCidr4(host, 0xCB007100, 24) ||
-        inCidr4(host, 0xC0586300, 24) || inCidr4(host, 0xC6120000, 15) ||
+        inCidr4(host, 0xC0586300, 24) ||
         inCidr4(host, 0xE0000000, 4) || inCidr4(host, 0xF0000000, 4)) return 'private';
     return 'public';
   }
@@ -93,8 +99,10 @@ export function classifyAddress(address) {
   }
   if (host === '::') return 'unspecified';
   if (host === '::1') return 'loopback';
-  const [first, second] = host.split(':', 2).map(group => Number.parseInt(group || '0', 16));
+  const [first, second, third] = host.split(':', 3).map(group => Number.parseInt(group || '0', 16));
   if ((first & 0xffc0) === 0xfe80) return 'linklocal'; // fe80::/10
+  // RFC 2544 基准段 2001:2::/48：TUN 代理 fake-IP 的 IPv6 合成地址段。
+  if (first === 0x2001 && second === 0x0002 && third === 0) return 'benchmark';
   // 仅接受当前全球单播分配空间 2000::/3，并排除其中的特殊用途前缀。
   // 组播、旧 site-local、NAT64 特殊前缀等均在该空间之外。
   if ((first & 0xe000) !== 0x2000 ||
@@ -126,8 +134,12 @@ export function planCandidates(connection, api) {
 }
 
 export function planScopedCandidates(connection) {
+  if (connection.modelsUrl) return parseTarget(connection.modelsUrl) && !/%(?:2f|5c|2e|25|00)|\/\//i.test(parseTarget(connection.modelsUrl).basePath)
+    ? [new URL(connection.modelsUrl).href] : [];
   const root = parseTarget(connection.baseUrl);
   if (!root || /%(?:2f|5c|2e|25|00)/i.test(root.basePath) || /\/\//.test(root.basePath)) return [];
+  if (/\/models$/iu.test(root.basePath)) return [new URL(connection.baseUrl).href];
+  if (connection.api === 'google-generative-ai' && root.basePath === '') return [`${new URL(connection.baseUrl).origin}/v1beta/models`];
   return planCandidates(connection, connection.api).filter(candidate => {
     const target = parseTarget(candidate);
     return target && target.protocol === root.protocol && target.host === root.host && target.port === root.port &&
@@ -136,7 +148,36 @@ export function planScopedCandidates(connection) {
 }
 
 function insideBasePath(target, root) {
-  return target.basePath.startsWith(`${root.basePath}/`) && !/%(?:2f|5c|2e|25|00)|\/\//i.test(target.basePath);
+  return (target.basePath === root.basePath || target.basePath.startsWith(`${root.basePath}/`)) && !/%(?:2f|5c|2e|25|00)|\/\//i.test(target.basePath);
+}
+
+/** The same four native protocols supported by Pi. No gateway translation,
+ * protocol guessing, follow-up request or model-name capability inference. */
+export function planModelTest(connection, modelId) {
+  if (typeof modelId !== 'string' || !modelId || modelId.length > 300 || /(?:^|\/)\.{1,2}(?:\/|$)|[?#\\%\u0000-\u001f\u007f]/u.test(modelId)) return null;
+  const target = parseTarget(connection?.baseUrl);
+  if (!target || /%(?:2f|5c|2e|25|00)|\/\//i.test(target.basePath)) return null;
+  const base = connection.baseUrl.replace(/\/+$/u, '');
+  const messages = [{ role: 'user', content: 'Reply OK.' }];
+  if (connection.api === 'openai-completions') return { url: `${base}/chat/completions`,
+    body: { model: modelId, messages, [target.host === 'api.openai.com' ? 'max_completion_tokens' : 'max_tokens']: 16 } };
+  if (connection.api === 'openai-responses') return { url: `${base}/responses`,
+    body: { model: modelId, input: 'Reply OK.', max_output_tokens: 16 } };
+  if (connection.api === 'anthropic-messages') return { url: `${base}${/\/v1$/u.test(base) ? '' : '/v1'}/messages`,
+    body: { model: modelId, messages, max_tokens: 16 } };
+  if (connection.api === 'google-generative-ai') return { url: `${base}${target.basePath ? '' : '/v1beta'}/models/${modelId.split('/').map(encodeURIComponent).join('/')}:generateContent`,
+    body: { contents: [{ role: 'user', parts: [{ text: 'Reply OK.' }] }], generationConfig: { maxOutputTokens: 16 } } };
+  return null;
+}
+
+function validInference(json, api) {
+  if (!isRecord(json) || json.error) return false;
+  if (api === 'openai-completions') return Array.isArray(json.choices) && json.choices.some(choice => isRecord(choice) && isRecord(choice.message));
+  if (api === 'openai-responses') return Array.isArray(json.output) && ['completed', 'incomplete'].includes(json.status);
+  if (api === 'anthropic-messages') return json.type === 'message' && Array.isArray(json.content) && typeof json.stop_reason === 'string';
+  if (api === 'google-generative-ai') return Array.isArray(json.candidates) && json.candidates.some(candidate =>
+    isRecord(candidate) && (Array.isArray(candidate.content?.parts) || candidate.finishReason === 'MAX_TOKENS'));
+  return false;
 }
 
 /** 目标是否允许本次凭据来源。核心策略：
@@ -164,7 +205,7 @@ function pickRequester(protocol) { return protocol === 'https:' ? https.request 
  * - 重定向一律拒绝（不跟随、不跨源携带任何头）。
  * - signal 贯穿到 socket destroy；超时同样走 abort。
  * - 响应体边读边计数，超限即断。 */
-function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxBytes = MAX_BYTES, io = {}, admit }) {
+function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxBytes = MAX_BYTES, io = {}, admit, body = null }) {
   const target = parseTarget(url);
   if (!target || !Array.isArray(addresses) || addresses.length === 0) return Promise.resolve(fail('invalid_target'));
   const controller = new AbortController();
@@ -195,7 +236,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
       host: target.host,
       port: target.port,
       path: `${parsed.pathname}${parsed.search || ''}`,
-      method: 'GET',
+      method: body === null ? 'GET' : 'POST',
       agent: false, // 独立直连，避免全局代理或已有 socket 绕过本次 lookup 钉桩。
       servername: target.protocol === 'https:' && !/^\d/.test(target.host) && !target.host.includes(':') ? target.host : undefined,
       headers: { accept: 'application/json', connection: 'close', ...headers },
@@ -212,7 +253,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
     try {
       release = admit?.();
       if (admit && !release) return finish(fail('aborted'));
-      if (!io.requester && target.protocol === 'https' && classifyAddress(addresses[0]) === 'public') {
+      if (!io.requester && target.protocol === 'https' && ['public', 'benchmark'].includes(classifyAddress(addresses[0]))) {
         systemAgent = (io.createSystemAgent || createPinnedSystemAgent)({ host: target.host, port: target.port, address: addresses[0],
           signal: controller.signal, timeoutMs });
         if (systemAgent) options.agent = systemAgent;
@@ -248,7 +289,7 @@ function restrictedFetch({ url, headers = {}, addresses, timeoutMs, signal, maxB
           ...(res.statusCode === 429 ? { retryAt: retryAt(res.headers['retry-after']) } : {}) });
       });
     });
-    try { req.end(); }
+    try { req.end(body === null ? undefined : body); }
     catch { finish(fail('network_failed')); }
   });
 }
@@ -274,8 +315,12 @@ export async function resolveTargetAddresses({ host, lookup = dns.promises.looku
       if (!localEndpoints.permitsAddresses(endpoint, list, { controlPorts })) return fail('private_address');
       return { ok: true, addresses: list, addressClass: loopback ? 'loopback' : classes.every(kind => kind === 'public') ? 'public' : 'private' };
     }
-    if (!loopback && classes.some(classOf => classOf !== 'public')) return { ok: false, ...fail('private_address') };
-    return { ok: true, addresses: list, addressClass: loopback ? 'loopback' : 'public' };
+    /* fake-IP（benchmark 段）与公网同列为可连接类别：TUN 代理把合成地址作为
+     * 本机拨号入口，连接仍被钉桩到已核验地址，TLS 仍按原域名校验。私网、链路
+     * 本地、文档段等其余类别维持整体拒绝；benchmark 混入私网同样拒绝。 */
+    if (!loopback && classes.some(classOf => classOf !== 'public' && classOf !== 'benchmark')) return { ok: false, ...fail('private_address') };
+    return { ok: true, addresses: list, addressClass: loopback ? 'loopback' : 'public',
+      ...(classes.some(classOf => classOf === 'benchmark') ? { fakeIp: true } : {}) };
   } catch (error) {
     if (signal?.aborted || error?.name === 'AbortError') return { ok: false, ...fail('aborted') };
     return { ok: false, ...fail('dns_failed') };
@@ -296,6 +341,7 @@ const positiveCount = value => (typeof value === 'number' && Number.isFinite(val
  * 嵌套对象）都让整条被丢弃——不是静默删字段，而是整条不可信。 */
 const ENTRY_FIELDS = new Set(['id', 'name', 'displayName', 'display_name', 'label',
   'context_length', 'context_window', 'inputTokenLimit', 'max_tokens', 'max_completion_tokens',
+  'max_output_tokens',
   'outputTokenLimit', 'reasoning', 'input', 'top_provider', 'limit', 'supported_parameters',
   'supportedGenerationMethods', 'architecture', 'modalities', 'output_modalities', 'output',
   // 显式能力布尔值（部分聚合服务会返回）；只接受 boolean，绝不影响密钥纪律。
@@ -332,7 +378,7 @@ export function sanitizeModelEntry(item, secrets = []) {
   if (label && label !== out.id) out.name = label;
   const contextWindow = positiveCount(item.context_length ?? item.top_provider?.context_length ?? item.limit?.context ?? item.inputTokenLimit ?? item.context_window);
   if (contextWindow) out.contextWindow = contextWindow;
-  const maxTokens = positiveCount(item.top_provider?.max_completion_tokens ?? item.max_completion_tokens ?? item.max_tokens ?? item.limit?.output ?? item.outputTokenLimit);
+  const maxTokens = positiveCount(item.top_provider?.max_completion_tokens ?? item.max_completion_tokens ?? item.max_output_tokens ?? item.max_tokens ?? item.limit?.output ?? item.outputTokenLimit);
   if (maxTokens) out.maxTokens = maxTokens;
   if (typeof item.reasoning === 'boolean') out.reasoning = item.reasoning;
   if (Array.isArray(item.input) && item.input.length && item.input.every(x => x === 'text' || x === 'image')) {
@@ -386,6 +432,82 @@ export function pickModelList(json, secrets = [], api) {
     let ignored = false;
     if (api && isRecord(item)) {
       entry = { ...item };
+      // Known, non-authoritative catalog metadata may be ignored only after
+      // shape checks. The closed sanitizer still rejects unexpected fields
+      // such as credentials/headers and never forwards these ignored values.
+      if (api.startsWith('openai-')) {
+        for (const field of ['description', 'canonical_slug', 'hugging_face_id']) {
+          if (entry[field] === null || typeof entry[field] === 'string' && entry[field].length <= 16_384) delete entry[field];
+        }
+        for (const field of ['pricing', 'per_request_limits']) {
+          const value = entry[field];
+          if (value === null || isRecord(value) && Object.keys(value).every(key =>
+            /^(prompt|completion|request|image|web_search|internal_reasoning|input_cache_read|input_cache_write|audio|input_audio|output_audio|discount|input_tokens|output_tokens)$/u.test(key) &&
+            (typeof value[key] === 'number' && Number.isFinite(value[key]) || typeof value[key] === 'string' && /^\d+(?:\.\d+)?$/u.test(value[key])))) delete entry[field];
+        }
+        if (isRecord(entry.top_provider)) {
+          entry.top_provider = { ...entry.top_provider };
+          if (typeof entry.top_provider.is_moderated === 'boolean') delete entry.top_provider.is_moderated;
+        }
+        if (isRecord(entry.architecture)) {
+          entry.architecture = { ...entry.architecture };
+          for (const field of ['modality', 'tokenizer', 'instruct_type']) if (entry.architecture[field] === null ||
+            typeof entry.architecture[field] === 'string' && entry.architecture[field].length <= 200) delete entry.architecture[field];
+          const modalities = entry.architecture.input_modalities;
+          if (Array.isArray(modalities) && modalities.length > 0 && modalities.length <= 16 && modalities.every(value =>
+            typeof value === 'string' && /^[a-z-]{1,30}$/u.test(value))) {
+            const input = modalities.filter(value => value === 'text' || value === 'image');
+            if (input.length) entry.input = [...new Set(input)];
+            delete entry.architecture.input_modalities;
+          }
+        }
+        if (Array.isArray(entry.supported_parameters) && entry.supported_parameters.includes('reasoning') && typeof entry.reasoning !== 'boolean') entry.reasoning = true;
+        /* DeepSeek 等 OpenAI 兼容供应商在条目顶层返回更丰富的元数据。
+         * 保持封闭白名单姿势：这里只按已核实的真实形状归一化或形状校验后丢弃，
+         * 形状不符的条目仍然整条不可信（invalid++），不静默删键放行。 */
+        let openaiMetadataInvalid = false;
+        for (const field of ['input_modalities', 'output_modalities']) {
+          if (!Object.hasOwn(entry, field)) continue;
+          const values = entry[field];
+          if (!Array.isArray(values) || values.length === 0 || values.length > 16 ||
+              !values.every(value => typeof value === 'string' && /^[a-z-]{1,30}$/u.test(value))) {
+            openaiMetadataInvalid = true;
+            break;
+          }
+          if (field === 'input_modalities') {
+            const input = values.filter(value => value === 'text' || value === 'image');
+            if (input.length && !Array.isArray(entry.input)) entry.input = [...new Set(input)];
+          } else if (!isRecord(entry.modalities) && !(isRecord(entry.architecture) && Array.isArray(entry.architecture.output_modalities))) {
+            entry.modalities = { output: [...values] };
+          }
+          delete entry[field];
+        }
+        if (!openaiMetadataInvalid && Object.hasOwn(entry, 'effort')) {
+          const effort = entry.effort;
+          const keys = isRecord(effort) ? Object.keys(effort) : [];
+          const validLevels = value => Array.isArray(value) && value.length > 0 && value.length <= 8 &&
+            value.every(level => typeof level === 'string' && /^[a-z-]{1,30}$/u.test(level));
+          const valid = isRecord(effort) && keys.length > 0 && keys.length <= 8 &&
+            keys.every(key => /^(supported_levels|default_level)$/u.test(key)) &&
+            validLevels(effort.supported_levels) &&
+            (effort.default_level === undefined || typeof effort.default_level === 'string' && /^[a-z-]{1,30}$/u.test(effort.default_level));
+          if (!valid) openaiMetadataInvalid = true;
+          else {
+            if (typeof entry.reasoning !== 'boolean') entry.reasoning = true;
+            delete entry.effort;
+          }
+        }
+        if (!openaiMetadataInvalid && Object.hasOwn(entry, 'api_capabilities')) {
+          const capabilities = entry.api_capabilities;
+          const validLeaf = value => typeof value === 'string' && /^[a-z0-9-]{1,64}$/u.test(value);
+          const valid = isRecord(capabilities) && Object.keys(capabilities).length > 0 && Object.keys(capabilities).length <= 8 &&
+            Object.entries(capabilities).every(([scope, spec]) => /^[a-z_]{1,40}$/u.test(scope) && isRecord(spec) &&
+              Object.keys(spec).length <= 16 && Object.entries(spec).every(([key, value]) => /^[a-z_]{1,40}$/u.test(key) && validLeaf(value)));
+          if (!valid) openaiMetadataInvalid = true;
+          else delete entry.api_capabilities;
+        }
+        if (openaiMetadataInvalid) { invalid++; continue; }
+      }
       const scalarMetadata = api === 'anthropic-messages' ? ['type','created_at'] :
         api.startsWith('openai-') ? ['object','created','owned_by'] : ['version','description','temperature','maxTemperature','topP','topK','thinking'];
       for (const field of scalarMetadata) {
@@ -447,12 +569,16 @@ function verifyConsent(consentStore, consentId, url, credentialRevision) {
 
 export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIMEOUT_MS, maxBytes = MAX_BYTES,
   maxTotalMs = MAX_TOTAL_MS, io = {}, lookup, now = () => performance.now() } = {}) {
-  return async function discover({ consentId, url, key = null, credentialRevision, signal, deadline: acceptedDeadline, admit }) {
+  return async function discover({ consentId, url, key = null, credentialRevision, signal, deadline: acceptedDeadline, admit, kind = 'discover', modelId }) {
     const deadline = Number.isFinite(acceptedDeadline) ? Math.min(acceptedDeadline, now() + maxTotalMs) : now() + maxTotalMs;
     if (signal?.aborted) return fail('aborted');
     const initial = verifyConsent(consentStore, consentId, url, credentialRevision);
     if (initial.error) return initial.error;
     const { consent, target } = initial;
+    const inference = kind === 'model-test';
+    if (inference !== (consent.purpose === 'model-test') || inference && consent.modelId !== modelId) return fail('policy_rejected');
+    const probe = inference ? planModelTest(consent.connection, modelId) : null;
+    if (inference && (!probe || probe.url !== url)) return fail('policy_rejected');
     const credentialAttached = typeof key === 'string' && key.length > 0;
     if (credentialAttached && !consent.credentialAttached) return fail('policy_rejected');
     if (consent.credentialAttached && !credentialAttached) return fail('policy_rejected');
@@ -486,12 +612,14 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
       const policy = targetPolicy({ target: { ...target, protocol: target.protocol }, addressClass: resolved.addressClass,
         credentialAttached, loopbackAuthorized: consent.loopback === true, endpointAuthorized: Boolean(endpoint) });
       if (policy) return fail(policy);
-      const headers = {};
+      const headers = consent.api === 'anthropic-messages' ? { 'anthropic-version': '2023-06-01' } : {};
       if (credentialAttached) {
         if (consent.api === 'anthropic-messages') { headers['anthropic-version'] = '2023-06-01'; headers['x-api-key'] = key; }
         else if (consent.api === 'google-generative-ai') headers['x-goog-api-key'] = key;
         else headers.authorization = `Bearer ${key}`;
       }
+      const body = probe ? JSON.stringify(probe.body) : null;
+      if (body !== null) { headers['content-type'] = 'application/json'; headers['content-length'] = Buffer.byteLength(body); }
       let lastStatus = null;
       const attempts = consent.candidatePaths.slice(consent.candidatePaths.indexOf(url));
       for (const candidate of attempts) {
@@ -502,7 +630,7 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
         /* 严格 30s：单次请求的超时截到总时限剩余，不得靠最后一次请求突破总上限。 */
         const attemptTimeout = Math.min(timeoutMs, Math.ceil(remaining));
         const result = await restrictedFetch({ url: candidate, headers, addresses: resolved.addresses,
-          timeoutMs: attemptTimeout, signal: operationSignal, maxBytes, io, admit });
+          timeoutMs: attemptTimeout, signal: operationSignal, maxBytes: inference ? Math.min(maxBytes, 256 * 1024) : maxBytes, io, admit, body });
         const afterRequest = check(candidate);
         if (afterRequest) return afterRequest;
         if (!result.ok) {
@@ -515,7 +643,12 @@ export function createDiscoveryTransport({ consentStore, timeoutMs = DEFAULT_TIM
         }
         if (result.status < 200 || result.status >= 300) { lastStatus = result.status; continue; }
         let json;
-        try { json = JSON.parse(result.body.toString('utf8')); } catch { return check(candidate) ?? fail('not_json', result.status); }
+        try { json = JSON.parse(result.body.toString('utf8')); } catch { return check(candidate) ?? fail(inference ? 'invalid_inference_response' : 'not_json', result.status); }
+        if (inference) {
+          const beforeReturn = check(candidate);
+          if (beforeReturn) return beforeReturn;
+          return validInference(json, consent.api) ? { ok: true, status: result.status, inferenceVerified: true } : fail('invalid_inference_response', result.status);
+        }
         /* 密钥（以及原始请求头值）传入白名单：出现在任何模型字段里的
          * 哨兵即整条丢弃，供应商回显头不会进普通前端。 */
         const picked = pickModelList(json, [...(credentialAttached ? [key] : []), ...Object.values(headers).filter(header => typeof header === 'string' && header.length > 8)],

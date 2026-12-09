@@ -87,7 +87,29 @@ Auth、Quota、Planner 与能力目录保持原职责。详见 [model-fallback.m
 聊天仍由 `rpc-bridge` 通过 stdio 驱动；认证另走同一 launch identity 的 Pi
 **公开 ModelRuntime SDK**。`provider-auth-sdk` 在私有 worker 中读取认证元数据并
 调用原生 OAuth，`provider-auth` 管理用户级单航班流程与聊天同步；
-`public/provider-auth.js` 仅渲染安全快照。凭据不出 worker，模型仍由聊天 RPC 回读。
+`public/provider-auth.js` 仅渲染安全快照。OAuth token、SDK Credential 和旧 Key 原值不从
+worker 投影给页面，模型仍由聊天 RPC 回读。
+
+2026-12-08 的 API Key 收集面按用户明确授权改为供应商主表单内联输入：
+`connection-fields.js` 的输入 DOM 与 `dialog.js` 局部状态短暂持有新值；`public/api.js`
+经应用级认证调用管理 `/credential-stage`，由 `provider-credential-bridge.stageInline`
+进入既有凭据 worker。页面不再打开 CredentialSheet，`set/clear/discard` 只操作内存暂存，
+`/commit` 继续消费与草稿/连接/凭据代次绑定的批准并通过 Pi SDK 落盘。Key 不进入配置草稿、
+管理快照、SSE、日志或 journal，原生 `auth.json` 没有原值读回接口。桌面 status/IPC
+handshake、正常沙箱/无调试资格与 SDK 门控成立才开放输入/内存 stage；ACL 资格独立投影为
+`nativeCredentialPersistence`，不阻止暂存。主保存 fresh prepare 存储后才将原生 login/logout
+交给私有 worker/Pi，准备期间迟到的取消须在派发前阻止写入；停止后通过 fresh 回读与资格
+核对解除隔离，不追认旧提交成功。独立 CredentialSheet、其页面/preload 和凭据 open/cancel、
+flow/nonce 协议已移除；桌面模块仅保留 status、closeDraft 与原生 ACL 修复确认。
+普通 renderer 与这一个 HTTP 请求体现在属于秘密收集信任面，不能沿用旧独立窗口隔离结论。
+具体风险、网络例外与新流程待验收范围见[认证边界](provider-auth.md#凭据边界与聊天同步)及
+[本轮变更记录](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)。
+
+Windows 凭据资格与确认修复由 `server/provider-config-store.js` / `server/provider-storage-acl.js` 持有，ACL 子进程异步执行。只读存储资格在同一文件/目录见证下单飞，正向结果缓存至多 5 秒；见证变化、写事务、修复和保存准备使旧证据失效，负结果不长期缓存。主保存仍 fresh prepare，不依赖只读缓存。普通页面只能发出无参数 `repairStorage()`；Electron main 经直属后端 IPC 获取固定目录计划，在原生对话框展示路径、账户 SID、精确权限及 auth.json 加固影响。后端绑定计划 ID、期限、身份、DACL 和 token，原生句柄固定整条路径，同句柄写入仅本节点的 DENY；不继承、不遍历子目录、不把 SID 或路径返回普通 renderer。默认用户目录也须用户明确确认；不能安全处理的 ACL 继续拒绝持久化。修复完成后重新探测，原生确认成功不直接生成存储资格；Pi AuthStorage 仍是唯一持久凭据体系。详见 [P0 整改记录](provider-key-p0-remediation.md)。
+
+供应商对话框先呈现已有快照，后台单飞获取桌面 status，只更新凭据区域；管理快照请求也
+复用在飞读取，不在窗口重新获焦时全量刷新。发现模式来自后端真实 transport 的四个原生
+hook 接线，独立于首次握手与存储资格；模式声明不替代每次发现/测试的私有授权。
 认证生命周期独立于项目与 Composer，身份改变会取消旧流程。详见
 [provider-auth.md](provider-auth.md)。
 

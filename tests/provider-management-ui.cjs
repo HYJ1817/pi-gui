@@ -47,7 +47,7 @@ function boot({
   const managementReply = managementOverride || { status: disabledShape ? 422 : 200, body: snapshot, network: false, malformed: false };
   const legacyDeleteReply = legacyDeleteOverride || { status: 200, body: { ok: true } };
   const restartReply = restartOverride || { status: 200, body: { ok: true } };
-  const calls = { drafts: [], commits: [], discovery: [], authorize: [], test: [], legacy: [], legacyPosts: [], legacyDeletes: [], managementGets: [], restart: [], auth: [] };
+  const calls = { drafts: [], commits: [], credentialStages: [], discovery: [], authorize: [], test: [], legacy: [], legacyPosts: [], legacyDeletes: [], managementGets: [], restart: [], auth: [] };
   const api = {
     fetchProviderManagement: async () => snapshot,
     fetchProviderServiceCache: async () => ({ ok: true, sourceKind: 'none', cachedModels: [] }),
@@ -58,6 +58,10 @@ function boot({
     commitProviderDraft: async request => {
       calls.commits.push(clone(request));
       return { ok: true, serviceId: request.serviceId || 'new-service', saved: true, credentialSaved: null, credentialState: 'saved', sync: { state: 'pending', reason: 'runtime_sync_pending' }, revision: 'config-rev-next' };
+    },
+    stageProviderCredential: async request => {
+      calls.credentialStages.push(clone(request));
+      return { ok: true, credentialState: request.mode === 'clear' ? 'clear-staged' : 'staged' };
     },
     authorizeProviderDiscovery: async request => { calls.authorize.push(clone(request)); return { ok: false, code: 'unsupported' }; },
     revokeProviderDiscovery: async () => ({ ok: false, code: 'unsupported' }),
@@ -113,6 +117,19 @@ function boot({
 }
 
 const tick = (ms = 0) => new Promise(resolve => setTimeout(resolve, ms));
+
+function advancedField(card, selector) {
+  if (!card.querySelector('[data-advanced-view]')) card.querySelector('.pm-advanced-entry').click();
+  const field = card.querySelector(selector);
+  assert.ok(field, `advanced field ${selector} is available`);
+  return field;
+}
+function backToConfiguration(card) {
+  const back = [...card.querySelectorAll('.pm-advanced-foot button')].find(node => node.textContent === '返回服务配置');
+  assert.ok(back, 'return to configuration is available');
+  back.click();
+}
+
 
 test('field labels and descriptions stay valid through errors, rerender and disabled states', () => {
   const { dom, window } = boot();
@@ -412,7 +429,7 @@ test('configured OAuth account reuses the existing real model editor', async () 
     window.document.querySelector('[data-account-action="edit-models"]').click(); await tick(20);
     assert.ok(window.document.querySelector('.pm-model-panes'));
     window.document.querySelector('.pm-advanced-entry').click();
-    assert.ok(window.document.querySelector('[data-advanced-view]').textContent.includes(service.connection.baseUrl));
+    assert.ok(window.document.querySelector('[data-advanced-field="providerId"]'));
     assert.equal(window.document.querySelector('.provider-auth'), null);
     assert.equal(window.document.querySelector('.pm-oauth-dialog'), null);
   } finally { dom.window.close(); }
@@ -648,6 +665,399 @@ test('credential clear support distinguishes config references from Pi native cr
   assert.equal(credentialSourceLabel({ state: 'saved', source: 'pi-credential' }), 'Pi 本机凭据');
 });
 
+test('discarding a staged key restores no-auth mode for a credentialless draft', async () => {
+  const s = await import('../public/provider-management/state.js');
+  const draft = s.draftFromCatalog(clone(fixture.live.snapshot),
+    { id: 'custom', name: '本地无密钥服务', category: 'api-key', authMode: 'none', connection: null });
+  const configured = {
+    ...draft,
+    connection: {
+      baseUrl: 'http://127.0.0.1:11434/v1',
+      api: 'openai-completions',
+    },
+  };
+  const staged = s.reduceDraft(configured, { type: 'auth-mode', authMode: 'pi-credential' });
+  const withStage = s.reduceDraft(staged, { type: 'native-stage', stage: {
+    action: 'set', draftId: 'staged-draft', connectionRevision: 1,
+  } });
+  assert.equal(s.toDraftPayload(withStage).authMode, 'pi-credential');
+  const discarded = s.reduceDraft(withStage, { type: 'native-stage-clear' });
+  assert.equal(discarded.nativeStage, null);
+  assert.equal(discarded.authMode, 'none');
+  assert.equal(s.toDraftPayload(discarded).authMode, 'none',
+    'a credentialless local service must save as no-auth after the staged key is discarded');
+});
+
+test('discarding a replacement key preserves an existing Pi credential mode', async () => {
+  const s = await import('../public/provider-management/state.js');
+  const existing = s.draftFromService(clone(fixture.live.snapshot.services[0]), clone(fixture.live.snapshot));
+  const staged = s.reduceDraft({
+    ...existing,
+    authMode: 'pi-credential',
+    credentialState: { state: 'saved', source: 'pi-credential' },
+  }, { type: 'native-stage', stage: { action: 'set', draftId: 'replacement-draft', connectionRevision: 1 } });
+  const discarded = s.reduceDraft(staged, { type: 'native-stage-clear' });
+  assert.equal(discarded.authMode, 'pi-credential');
+  assert.equal(discarded.nativeStage, null);
+});
+
+for (const action of [
+  { type: 'connection-field', field: 'baseUrl', value: 'http://127.0.0.1:11435/v1' },
+  { type: 'connection-field', field: 'api', value: 'openai-responses' },
+  { type: 'connection', connection: { baseUrl: 'http://127.0.0.1:11435/v1', api: 'openai-completions' } },
+]) test(`revoking a staged key after ${action.field || action.type} changes restores no-auth`, async () => {
+  const s = await import('../public/provider-management/state.js');
+  const initial = s.draftFromCatalog({}, { id: 'custom', name: 'Local',
+    connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' } });
+  for (const existing of [false, true]) {
+    const draft = { ...initial, authMode: 'pi-credential', nativeStage: { action: 'set', draftId: 'old-draft' },
+      credentialState: existing ? { state: 'saved', source: 'pi-credential' } : { state: 'none', source: 'none' } };
+    const changed = s.reduceDraft(draft, action);
+    assert.equal(changed.nativeStage, null);
+    assert.equal(s.toDraftPayload(changed).authMode, existing ? 'pi-credential' : 'none',
+      'revoking the only key returns to no-auth; an existing native credential keeps its mode');
+    assert.deepEqual(s.commitCredentialAction(changed), { type: 'keep' });
+  }
+});
+
+function credentialReadySnapshot() {
+  const snapshot = clone(fixture.live.snapshot);
+  Object.assign(snapshot.capabilities, { privateDesktopBridge: true, keyStaging: true, nativeCredentialPersistence: true });
+  return snapshot;
+}
+
+test('API Key is entered inline, staged on save, and omitted from provider drafts and commits', async () => {
+  const snapshot = credentialReadySnapshot();
+  const { window, api, calls } = boot({ snapshot });
+  let opened = 0;
+  inlineBridge(window);
+  window.piGuiDesktop.providerCredentials.open = async () => { opened += 1; return { ok: false, code: 'unexpected' }; };
+  const sentinel = 'ui-inline-key-fixture';
+  try {
+    const { card } = openCreate(window, snapshot, api);
+    const custom = await uiWaitFor(() => [...card.querySelectorAll('.pm-service-tile')]
+      .find(node => node.dataset.serviceId === 'custom'));
+    custom.click();
+    const key = await uiWaitFor(() => card.querySelector('[data-provider-api-key]:not([disabled])'));
+    assert.ok(key, 'the private desktop status has qualified inline staging');
+    assert.equal(key.type, 'password');
+    key.value = sentinel;
+    key.dispatchEvent(new window.Event('input', { bubbles: true }));
+    const reveal = card.querySelector('[data-toggle-api-key-visibility]');
+    assert.ok(reveal);
+    reveal.click();
+    assert.equal(key.type, 'text');
+    reveal.click();
+    assert.equal(key.type, 'password');
+
+    const baseUrl = card.querySelector('[data-connection-base-url]');
+    baseUrl.value = 'https://api.example.com/v1';
+    baseUrl.dispatchEvent(new window.Event('input', { bubbles: true }));
+    addCustom(card, 'inline-fixture-model');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    await uiWaitFor(() => calls.commits.length === 1);
+    assert.equal(calls.credentialStages.length, 1);
+    assert.equal(calls.credentialStages[0].mode, 'set');
+    assert.equal(calls.credentialStages[0].input, sentinel);
+    assert.equal(calls.credentialStages[0].draftId, 'fixture-draft');
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'pi-credential');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'apply-staged' });
+    const persistedPayloads = JSON.stringify({ drafts: calls.drafts, commits: calls.commits, discovery: calls.discovery });
+    assert.equal(persistedPayloads.includes(sentinel), false);
+    assert.equal(opened, 0, 'ordinary key entry does not open a separate credential window');
+  } finally { window.closeModal(); window.close(); }
+});
+
+function inlineBridge(window) {
+  window.piGuiDesktop = { providerCredentials: {
+    // Mirror the current preload status, not the management snapshot DTO.
+    status: async () => ({ ok: true, epoch: 'desktop-fixture', stagingEnabled: true,
+      sdkQualified: true, keyStaging: true, nativePersistence: true }),
+    open: async () => { throw new Error('inline input must not open a window'); },
+    closeDraft: async () => ({ ok: true }),
+  } };
+}
+
+async function openInlineCustom(window, snapshot, api, name = 'Inline local') {
+  const { card } = openCreate(window, snapshot, api, 'create', { id: 'custom', name,
+    connection: { baseUrl: 'http://127.0.0.1:11434/v1', api: 'openai-completions' } });
+  assert.ok(await uiWaitFor(() => card.querySelector('[data-provider-api-key]:not([disabled])')));
+  return card;
+}
+
+function enterInlineKey(window, card, value = 'inline-fixture-secret') {
+  const key = card.querySelector('[data-provider-api-key]');
+  key.value = value;
+  key.dispatchEvent(new window.Event('input', { bubbles: true }));
+  return key;
+}
+
+for (const outcome of ['cancelled', 'invalid_input', 'stage_failed', 'draft_failed']) {
+  test(`an inline key input ${outcome} preserves a credentialless local registration`, async () => {
+    const snapshot = credentialReadySnapshot();
+    const { window, api, calls } = boot({ snapshot });
+    inlineBridge(window);
+    if (outcome === 'invalid_input') api.stageProviderCredential = async request => {
+      calls.credentialStages.push(clone(request));
+      return { ok: false, code: 'invalid_request', message: 'Key invalid' };
+    };
+    if (outcome === 'stage_failed') api.stageProviderCredential = async () => { throw new Error('network'); };
+    if (outcome === 'draft_failed') {
+      const saveDraft = api.saveProviderDraft;
+      api.saveProviderDraft = async request => {
+        if (calls.drafts.length) return saveDraft(request);
+        calls.drafts.push(clone(request));
+        return { ok: false, code: 'network_failed' };
+      };
+    }
+    try {
+      const card = await openInlineCustom(window, snapshot, api);
+      enterInlineKey(window, card);
+      addCustom(card, 'local-tiny');
+      if (outcome !== 'cancelled') {
+        card.querySelector('.pm-dialog-actions .pm-primary').click();
+        await tick(30);
+        assert.equal(calls.commits.length, 0);
+        assert.ok(card.querySelector('[role=alert]'));
+      }
+      card.querySelector('.pm-cancel-key-input').click();
+      card.querySelector('.pm-dialog-actions .pm-primary').click();
+      assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+      const draft = calls.drafts.at(-1).draft;
+      assert.equal(draft.authMode, 'none');
+      assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+      const { applyProviderCommit, LOCAL_NO_AUTH_KEY } = await import('../server/provider-config-records.js');
+      const stored = { config: { providers: {} }, metadata: { services: {} } };
+      applyProviderCommit(stored, calls.commits[0], draft, { present: false, builtIn: false });
+      assert.equal(stored.config.providers[draft.providerId].apiKey, LOCAL_NO_AUTH_KEY);
+      assert.equal(stored.metadata.services[draft.providerId].localNoAuth, true);
+    } finally { window.closeModal(); window.close(); }
+  });
+}
+
+test('cancelling an inline replacement preserves an existing Pi credential', async () => {
+  const snapshot = credentialReadySnapshot();
+  const service = { ...snapshot.services[0], serviceId: 'native-key', providerId: 'native-key',
+    authMode: 'pi-credential', credentialState: { state: 'saved', source: 'pi-credential' },
+    connection: { baseUrl: 'https://native.example/v1', api: 'openai-completions' }, selectedModelIds: [] };
+  snapshot.services = [service];
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', service);
+    assert.ok(await uiWaitFor(() => card.querySelector('[data-provider-api-key]:not([disabled])')));
+    enterInlineKey(window, card);
+    card.querySelector('.pm-cancel-key-input').click();
+    assert.equal(card.querySelector('[data-provider-api-key]').value, '');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'pi-credential');
+    assert.equal(calls.credentialStages.length, 0);
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('a late inline stage cannot restore authentication onto a changed target', async () => {
+  const snapshot = credentialReadySnapshot();
+  snapshot.capabilities.discoveryModes = ['none', 'pi-credential'];
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  let release;
+  api.stageProviderCredential = () => new Promise(resolve => { release = resolve; });
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    enterInlineKey(window, card);
+    card.querySelector('[data-refresh-models]').click();
+    assert.ok(await uiWaitFor(() => release));
+    const endpoint = card.querySelector('[data-connection-base-url]');
+    endpoint.value = 'http://127.0.0.1:11435/v1';
+    endpoint.dispatchEvent(new window.Event('input', { bubbles: true }));
+    release({ ok: true, credentialState: 'staged' });
+    await tick(30);
+    assert.equal(calls.discovery.length, 0);
+    assert.equal(card.querySelector('.pm-discard-stage'), null);
+    addCustom(card, 'changed-local');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'none');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('in-flight staging locks key edits and cancel input until its outcome is known', async () => {
+  const snapshot = credentialReadySnapshot();
+  snapshot.capabilities.discoveryModes = ['none', 'pi-credential'];
+  const { window, api } = boot({ snapshot });
+  inlineBridge(window);
+  let release;
+  api.stageProviderCredential = () => new Promise(resolve => { release = resolve; });
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    enterInlineKey(window, card);
+    card.querySelector('[data-refresh-models]').click();
+    assert.ok(await uiWaitFor(() => release));
+    assert.equal(card.querySelector('[data-provider-api-key]').disabled, true);
+    assert.equal(card.querySelector('[data-toggle-api-key-visibility]').disabled, true);
+    assert.equal(card.querySelector('.pm-cancel-key-input').disabled, true);
+    card.querySelector('.pm-cancel-key-input').click();
+    assert.equal(card.querySelector('[data-provider-api-key]').value, 'inline-fixture-secret');
+    release({ ok: false, code: 'stage_failed' });
+    assert.ok(await uiWaitFor(() => !card.querySelector('[data-provider-api-key]').disabled));
+    assert.equal(card.querySelector('.pm-cancel-key-input').disabled, false);
+    card.querySelector('.pm-cancel-key-input').click();
+    assert.equal(card.querySelector('[data-provider-api-key]').value, '');
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('an inline stage resolving after close cannot change a replacement dialog', async () => {
+  const snapshot = credentialReadySnapshot();
+  snapshot.capabilities.discoveryModes = ['none', 'pi-credential'];
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  let release;
+  api.stageProviderCredential = () => new Promise(resolve => { release = resolve; });
+  try {
+    const first = await openInlineCustom(window, snapshot, api, 'Old dialog');
+    enterInlineKey(window, first);
+    first.querySelector('[data-refresh-models]').click();
+    assert.ok(await uiWaitFor(() => release));
+    window.closeModal();
+    const second = await openInlineCustom(window, snapshot, api, 'Replacement dialog');
+    release({ ok: true, credentialState: 'staged' });
+    await tick(30);
+    assert.equal(second.querySelector('[aria-label="服务名称"]').value, 'Replacement dialog');
+    assert.equal(second.querySelector('.pm-discard-stage'), null);
+    assert.equal(second.querySelector('[data-provider-api-key]').value, '');
+    addCustom(second, 'replacement-local');
+    second.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'none');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('inline key is used to fetch before save and can be discarded before saving a no-auth local service', async () => {
+  const snapshot = credentialReadySnapshot();
+  snapshot.capabilities.discoveryModes = ['none', 'pi-credential'];
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  api.discoverProviderModels = async request => { calls.discovery.push(clone(request)); return { ok: true, models: [] }; };
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    enterInlineKey(window, card);
+    card.querySelector('[data-refresh-models]').click();
+    assert.ok(await uiWaitFor(() => calls.discovery.length === 1));
+    assert.equal(calls.commits.length, 0);
+    assert.equal(calls.credentialStages[0].input, 'inline-fixture-secret');
+    assert.equal(window.document.getElementById('confirmLayer').hidden, true, 'fetch has no extra authorization dialog');
+    const discard = card.querySelector('.pm-discard-stage');
+    assert.ok(discard);
+    discard.click();
+    const confirm = await uiWaitFor(() => [...window.document.getElementById('confirmCard').querySelectorAll('button')]
+      .find(button => button.textContent === '放弃暂存'));
+    confirm.click();
+    assert.ok(await uiWaitFor(() => !card.querySelector('.pm-discard-stage')));
+    assert.equal(calls.credentialStages.at(-1).mode, 'discard');
+    addCustom(card, 'closeout-tiny');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+    assert.equal(calls.drafts.at(-1).draft.authMode, 'none');
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
+    assert.equal(JSON.stringify({ drafts: calls.drafts, commits: calls.commits, discovery: calls.discovery }).includes('inline-fixture-secret'), false);
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('inline native clear requires confirmation and commits clear-native without a credential window', async () => {
+  const snapshot = credentialReadySnapshot();
+  const service = { ...snapshot.services[0], authMode: 'pi-credential',
+    credentialState: { state: 'saved', source: 'pi-credential' } };
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', service);
+    assert.ok(await uiWaitFor(() => card.querySelector('.pm-clear-credential:not([disabled])')));
+    card.querySelector('.pm-clear-credential').click();
+    assert.equal(calls.credentialStages.length, 0);
+    const confirm = await uiWaitFor(() => [...window.document.getElementById('confirmCard').querySelectorAll('button')]
+      .find(button => button.textContent === '保存时清除密钥'));
+    assert.ok(confirm);
+    confirm.click();
+    assert.ok(await uiWaitFor(() => calls.credentialStages.length === 1));
+    assert.equal(calls.credentialStages[0].mode, 'clear');
+    assert.equal(Object.hasOwn(calls.credentialStages[0], 'input'), false);
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'clear-native' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('inline staging failure keeps the entered key for an explicit retry', async () => {
+  const snapshot = credentialReadySnapshot();
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  const stage = api.stageProviderCredential;
+  let attempts = 0;
+  api.stageProviderCredential = async request => ++attempts === 1
+    ? { ok: false, code: 'config_busy', message: '请稍后重试。' } : stage(request);
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    enterInlineKey(window, card);
+    addCustom(card, 'retry-fixture');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => card.querySelector('[role=alert]')));
+    assert.equal(card.querySelector('[data-provider-api-key]').value, 'inline-fixture-secret');
+    assert.equal(calls.commits.length, 0);
+    assert.ok(await uiWaitFor(() => !card.querySelector('.pm-dialog-actions .pm-primary').disabled));
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1), card.querySelector('.pm-alert-host')?.textContent);
+    assert.deepEqual(calls.commits[0].credentialAction, { type: 'apply-staged' });
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('OAuth replacement requires a second explicit confirmation and a fresh request id', async () => {
+  const snapshot = credentialReadySnapshot();
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  api.stageProviderCredential = async request => {
+    calls.credentialStages.push(clone(request));
+    return request.confirmOAuth === true ? { ok: true, credentialState: 'staged' }
+      : { ok: false, code: 'oauth_conflict', oauthConflict: true };
+  };
+  try {
+    const card = await openInlineCustom(window, snapshot, api);
+    enterInlineKey(window, card);
+    addCustom(card, 'oauth-fixture');
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    const confirm = await uiWaitFor(() => [...window.document.getElementById('confirmCard').querySelectorAll('button')]
+      .find(button => button.textContent === '替换登录'));
+    assert.ok(confirm);
+    assert.equal(calls.commits.length, 0);
+    assert.equal(calls.credentialStages.length, 1);
+    confirm.click();
+    assert.ok(await uiWaitFor(() => calls.commits.length === 1));
+    assert.equal(calls.credentialStages.length, 2);
+    assert.equal(calls.credentialStages[1].confirmOAuth, true);
+    assert.notEqual(calls.credentialStages[1].requestId, calls.credentialStages[0].requestId);
+  } finally { window.closeModal(); window.close(); }
+});
+
+test('closing a clean editor with typed key asks before discarding it', async () => {
+  const snapshot = credentialReadySnapshot();
+  const service = { ...snapshot.services[0], authMode: 'pi-credential',
+    credentialState: { state: 'saved', source: 'pi-credential' } };
+  const { window, api, calls } = boot({ snapshot });
+  inlineBridge(window);
+  try {
+    const { card } = openCreate(window, snapshot, api, 'edit', service);
+    assert.ok(await uiWaitFor(() => card.querySelector('[data-provider-api-key]:not([disabled])')));
+    enterInlineKey(window, card);
+    [...card.querySelectorAll('.pm-dialog-actions button')].find(button => button.textContent === '取消').click();
+    assert.ok(await uiWaitFor(() => window.document.getElementById('confirmLayer').hidden === false));
+    assert.equal(calls.credentialStages.length, 0);
+    assert.equal(calls.commits.length, 0);
+  } finally { window.closeModal(); window.close(); }
+});
+
 test('inherited selection requires explicit confirmation for unrelated edits', async () => {
   const s = await import('../public/provider-management/state.js');
   const snapshot = clone(fixture.live.snapshot);
@@ -724,18 +1134,18 @@ test('chooser filters, keeps subscription disabled, and opens setup without secr
   pick(window, card, 'deepseek');
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '添加 AI 服务');
   assert.ok(card.querySelector('.pm-dialog-subtitle').textContent.includes('DeepSeek'));
-  assert.ok(card.querySelector('.pm-service-chip-detail').textContent.includes('api.deepseek.com'));
-  assert.equal(card.querySelector('[data-connection-base-url]'), null, 'known service endpoint lives in the catalog card, not a duplicate field');
-  assert.equal(card.querySelector('.pm-env-input').value, '$DEEPSEEK_API_KEY');
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
-  assert.equal(card.querySelector('[data-credential-trigger]').disabled, true);
+  assert.equal(card.querySelector('[data-connection-base-url]').value, 'https://api.deepseek.com');
+  assert.equal(card.querySelector('.pm-env-input'), null, 'environment authentication lives in advanced settings');
+  assert.equal(advancedField(card, '.pm-env-input').value, '', 'presets use the trusted key channel by default');
+  backToConfiguration(card);
+  assert.equal(card.querySelector('[data-provider-api-key]').disabled, true);
   assert.ok(card.querySelector('[data-model-pane=candidates]'));
   assert.ok(card.querySelector('[data-model-pane=chosen]'));
   assert.equal(card.querySelector('[data-discovery-status]').dataset.discoveryStatus, 'unsupported');
   assert.equal(card.querySelector('[data-refresh-models]').disabled, true);
 });
 
-test('credential trigger stays disabled without the private preload bridge API', () => {
+test('inline credential input stays disabled without the private preload bridge API', () => {
   const granted = clone(fixture.live.snapshot);
   granted.capabilities.privateDesktopBridge = true;
   granted.capabilities.keyStaging = true;
@@ -743,10 +1153,10 @@ test('credential trigger stays disabled without the private preload bridge API',
   const { window, api } = boot();
   const { card } = openCreate(window, granted, api);
   pick(window, card, 'deepseek');
-  const trigger = card.querySelector('[data-credential-trigger]');
-  assert.equal(trigger.disabled, true, 'snapshot capability alone must not expose a dead credential trigger');
-  assert.ok(trigger.title.includes('网页版没有 Electron 安全凭据窗口'), 'the reason must name the missing bridge, not a pending phase');
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+  const trigger = card.querySelector('[data-provider-api-key]');
+  assert.equal(trigger.disabled, true, 'snapshot capability alone must not enable key collection');
+  assert.ok(trigger.title.includes('桌面版'), 'the reason must name the missing desktop capability');
+  assert.equal(card.querySelector('[data-provider-api-key]').value, '');
 });
 
 test('chooser keyboard navigation and IME composition do not fire fake picks', async () => {
@@ -762,7 +1172,7 @@ test('chooser keyboard navigation and IME composition do not fire fake picks', a
   assert.equal(card.querySelectorAll('.pm-service-tile').length, 1);
   search.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '添加 AI 服务');
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+  assert.equal(card.querySelector('[data-provider-api-key]').disabled, true);
 });
 
 test('chooser tile keyboard activates onPick once without relying on login single-flight', () => {
@@ -866,7 +1276,7 @@ test('custom model add rejects duplicates and exposes advanced parameters', asyn
   assert.ok(card.querySelector('[data-model-advanced=custom-model]'));
   assert.ok(card.querySelector('[data-model-field="custom-model:contextWindow"]'));
   for (const [fieldName, label] of [['name', '显示名'], ['contextWindow', '上下文窗口'], ['maxTokens', '最大输出'], ['reasoning', '推理能力']]) {
-    assert.equal(card.querySelector(`[data-model-field="custom-model:${fieldName}"]`).getAttribute('aria-label'), label);
+    assert.ok(card.querySelector(`[data-model-field="custom-model:${fieldName}"]`).getAttribute('aria-label').startsWith(label));
   }
   toggle.click();
   assert.equal(card.querySelector('[data-model-advanced=custom-model]'), null);
@@ -874,20 +1284,18 @@ test('custom model add rejects duplicates and exposes advanced parameters', asyn
   assert.ok(card.querySelector('[data-model-advanced=custom-model]'));
 });
 
-test('custom service chip follows the typed name and endpoint', async () => {
+test('custom service fields preserve the typed name and endpoint', async () => {
   const { window, snapshot, api } = boot();
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'custom');
-  const chipName = card.querySelector('.pm-service-chip-name');
-  const chipDetail = card.querySelector('.pm-service-chip-detail');
   const name = card.querySelector('[aria-label="服务名称"]');
   name.value = '我的中转';
   name.dispatchEvent(new window.Event('input', { bubbles: true }));
-  assert.equal(chipName.textContent, '我的中转');
+  assert.ok(card.querySelector('.pm-dialog-subtitle').textContent.includes('我的中转'));
   const base = card.querySelector('[data-connection-base-url]');
   base.value = 'https://relay.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  assert.equal(chipDetail.textContent, 'relay.example.test/v1');
+  assert.equal(card.querySelector('[data-connection-base-url]').value, 'https://relay.example.test/v1');
 });
 
 test('Pi native credential clear is disabled with an accurate reason and never sends none', async () => {
@@ -901,8 +1309,8 @@ test('Pi native credential clear is disabled with an accurate reason and never s
   assert.ok(clear);
   assert.equal(clear.disabled, true);
   assert.equal(clear.textContent, '清除本机凭据');
-  assert.ok(clear.title.includes('安全凭据窗口'));
-  assert.ok(card.querySelector('.pm-clear-note').textContent.includes('安全凭据窗口'));
+  assert.ok(clear.title.includes('桌面版'));
+  assert.ok(card.querySelector('.pm-clear-note').textContent.includes('桌面版'));
   clear.click();
   await tick(10);
   assert.equal(window.document.getElementById('confirmLayer').hidden, true, 'disabled clear must not open a confirmation');
@@ -1006,11 +1414,9 @@ test('inherited model selection asks before an unrelated edit pins it', async ()
   const { window, api, calls } = boot();
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   assert.ok(card.querySelector('.pm-status-banner').textContent.includes('当前模型集是继承的'));
-  card.querySelector('.pm-advanced-entry').click();
-  const name = card.querySelector('[data-advanced-field="displayName"]');
+  const name = card.querySelector('[aria-label="服务名称"]');
   name.value = '只改名称';
   name.dispatchEvent(new window.Event('input', { bubbles: true }));
-  card.querySelector('.pm-advanced-foot button').click();
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(20);
   assert.equal(calls.drafts.length, 0, 'no write before the inheritance decision');
@@ -1050,16 +1456,18 @@ test('management-off add uses the P4 UI over the legacy API without fake fields'
   const tile = [...card.querySelectorAll('.pm-service-tile')].find(node => node.dataset.serviceId === 'custom');
   tile.click();
   await tick(10);
-  assert.equal(card.querySelector('[aria-label="服务名称"]'), null, 'legacy API has no display-name field to persist');
-  const id = card.querySelector('.pm-provider-id');
+  assert.equal(card.querySelector('[aria-label="服务名称"]').readOnly, true, 'legacy display name cannot claim an independent metadata save');
+  const id = advancedField(card, '.pm-provider-id');
   id.value = 'legacy-new';
   id.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   const base = card.querySelector('[data-connection-base-url]');
   base.value = 'https://legacy.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$LEGACY_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   addCustom(card, 'legacy-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(40);
@@ -1103,9 +1511,9 @@ test('management-off edit reuses the same model panes and preserves an existing 
   card.querySelector('.pm-advanced-entry').click();
   assert.equal(card.querySelector('[data-advanced-field="displayName"]'), null);
   assert.equal(card.querySelector('[data-advanced-field="enabled"]'), null);
-  assert.equal(card.querySelector('[data-advanced-field="piRegistrationReference"]').disabled, true);
-  assert.ok(card.querySelector('[data-advanced-view]').textContent.includes('兼容模式直接写入 Pi 模型配置'));
-  card.querySelector('.pm-advanced-foot button').click();
+  assert.equal(card.querySelector('[data-advanced-field="piRegistrationReference"]'), null);
+  assert.equal(card.querySelector('.pm-env-input').disabled, false, 'legacy mode retains non-secret environment references');
+  backToConfiguration(card);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(40);
   assert.equal(calls.legacyPosts.length, 1);
@@ -1256,16 +1664,17 @@ test('clone setup shows a neutral credential state and no credential controls', 
   const { card } = openCreate(window, snapshot, api, 'clone', snapshot.services[0]);
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '复制 AI 服务');
   assert.ok(card.querySelector('.pm-clone-credential').textContent.includes('复制不携带凭据'));
-  assert.ok(card.querySelector('.pm-service-chip-detail').textContent.includes('不携带凭据'));
+  assert.equal(card.querySelector('[data-connection-base-url]').value, snapshot.services[0].connection.baseUrl);
   assert.equal(card.querySelector('.pm-env-input'), null);
   assert.equal(card.querySelector('[data-credential-trigger]'), null);
   assert.equal(card.querySelector('.pm-clear-credential'), null);
   assert.equal(card.querySelector('.pm-change-service'), null);
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+  assert.equal(card.querySelector('[data-provider-api-key]'), null);
   card.querySelector('.pm-advanced-entry').click();
   const localReference = card.querySelector('[data-advanced-field="piRegistrationReference"]');
-  assert.equal(localReference.disabled, true);
-  assert.ok(card.querySelector('[data-advanced-view]').textContent.includes('复制不会携带本机注册引用'));
+  assert.equal(localReference, null, 'clone carries no local registration reference');
+  assert.equal(card.querySelector('.pm-env-input').value, '');
+  assert.equal(card.querySelector('.pm-env-input').disabled, true);
 });
 
 test('raw key in the env field is blocked before any write', async () => {
@@ -1274,9 +1683,10 @@ test('raw key in the env field is blocked before any write', async () => {
   pick(window, card, 'custom');
   card.querySelector('[data-connection-base-url]').value = 'https://example.invalid/v1';
   card.querySelector('[data-connection-base-url]').dispatchEvent(new window.Event('input', { bubbles: true }));
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = 'raw-secret-key';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   addCustom(card, 'demo-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(20);
@@ -1287,7 +1697,7 @@ test('raw key in the env field is blocked before any write', async () => {
   assert.equal(retry.textContent, '保存服务');
   assert.equal(retry.disabled, false);
   assert.equal(card.hasAttribute('aria-busy'), false);
-  assert.equal(card.querySelectorAll('input[type=password]').length, 0);
+  assert.equal(card.querySelector('[data-provider-api-key]').value, '');
 });
 
 test('save sends the frozen draft/commit payload and closes on success', async () => {
@@ -1300,12 +1710,12 @@ test('save sends the frozen draft/commit payload and closes on success', async (
   assert.equal(calls.drafts.length, 1);
   assert.equal(calls.commits.length, 1);
   const draft = calls.drafts[0].draft;
-  assert.equal(draft.providerId, 'deepseek');
-  assert.equal(draft.authMode, 'environment');
+  assert.equal(draft.providerId, 'deepseek-api');
+  assert.equal(draft.authMode, 'none');
   assert.equal(draft.connection.baseUrl, 'https://api.deepseek.com');
   assert.deepEqual(draft.selectedModelIds, ['deepseek-chat']);
   assert.ok(!JSON.stringify(calls).includes('raw-secret'));
-  assert.deepEqual(calls.commits[0].credentialAction, { type: 'env', reference: '$DEEPSEEK_API_KEY' });
+  assert.deepEqual(calls.commits[0].credentialAction, { type: 'keep' });
   assert.equal(calls.commits[0].action, 'create');
   assert.equal(saved.length, 1);
   assert.equal(window.document.getElementById('modal').hidden, true);
@@ -1396,12 +1806,16 @@ test('create credential conflict does not offer a clone with no source service',
   pick(window, card, 'custom');
   card.querySelector('[aria-label="服务名称"]').value = 'Fixture';
   card.querySelector('[aria-label="服务名称"]').dispatchEvent(new window.Event('input', { bubbles: true }));
-  card.querySelector('.pm-provider-id').value = 'fixture-create';
-  card.querySelector('.pm-provider-id').dispatchEvent(new window.Event('input', { bubbles: true }));
+  const providerId = advancedField(card, '.pm-provider-id');
+  providerId.value = 'fixture-create';
+  providerId.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   card.querySelector('[data-connection-base-url]').value = 'https://example.invalid/v1';
   card.querySelector('[data-connection-base-url]').dispatchEvent(new window.Event('input', { bubbles: true }));
-  card.querySelector('.pm-env-input').value = '$FIXTURE_KEY';
-  card.querySelector('.pm-env-input').dispatchEvent(new window.Event('input', { bubbles: true }));
+  const env = advancedField(card, '.pm-env-input');
+  env.value = '$FIXTURE_KEY';
+  env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   addCustom(card, 'fixture-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(30);
@@ -1431,7 +1845,7 @@ test('advanced view returns on Escape and cancel respects dirty drafts', async (
   const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
   card.querySelector('.pm-advanced-entry').click();
   assert.ok(card.querySelector('[data-advanced-view]'));
-  assert.ok(card.querySelector('[data-advanced-view]').textContent.includes('https://example.invalid/v1'));
+  assert.ok(card.querySelector('[data-advanced-field="providerId"]'));
   window.document.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
   await tick(0);
   assert.equal(card.querySelector('[data-advanced-view]'), null);
@@ -1710,7 +2124,8 @@ test('service menu clones without copying credentials and deletes only after con
   row.querySelector('[data-service-action="复制"]').click();
   await tick(10);
   assert.equal(card.querySelector('.pm-dialog-title').textContent, '复制 AI 服务');
-  assert.equal(card.querySelector('.pm-provider-id').value, 'example-ai-copy');
+  assert.equal(advancedField(card, '.pm-provider-id').value, 'example-ai-copy');
+  backToConfiguration(card);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(30);
   assert.equal(calls.drafts.length, 1);
@@ -1942,7 +2357,7 @@ test('stale cache is explicitly marked and can be re-authorized', async () => {
   assert.ok(row);
   assert.ok(row.textContent.includes('缓存已过期'));
   assert.ok(card.textContent.includes('显示已过期的匹配缓存'));
-  assert.ok(card.querySelector('[data-authorize-discovery]'), 're-authorize entry remains available');
+  assert.ok(card.querySelector('[data-refresh-models]'), 're-authorize entry remains available');
 });
 
 test('a late cache response after switching services never merges into the new draft', async () => {
@@ -1952,20 +2367,19 @@ test('a late cache response after switching services never merges into the new d
   let requests = 0;
   api.fetchProviderServiceCache = () => {
     requests += 1;
-    return new Promise(resolve => { resolveCache = resolve; });
+    return new Promise(resolve => { if (requests === 1) resolveCache = resolve; });
   };
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   await uiWaitFor(() => requests === 1, 2000);
   assert.equal(requests, 1, 'edit setup requests the service cache once');
   // 更换服务 → 开始新草稿 → 选择另一个服务；旧请求仍挂在服务 A 上。
-  card.querySelector('.pm-change-service').click();
+  [...card.querySelectorAll('.pm-dialog-actions button')].find(button => button.textContent === '取消').click();
   await tick(5);
-  const confirm = window.document.getElementById('confirmCard');
-  [...confirm.querySelectorAll('button')].find(button => button.textContent === '开始新草稿').click();
+  openCreate(window, snapshot, api);
   await tick(10);
   pick(window, card, 'deepseek');
   await tick(10);
-  assert.ok(card.querySelector('.pm-service-chip-name')?.textContent.includes('DeepSeek'), 'new setup rendered');
+  assert.equal(card.querySelector('[aria-label="服务名称"]').value, 'DeepSeek', 'new setup rendered');
   resolveCache({ ok: true, serviceId: service.serviceId, sourceKind: 'cache', cacheStale: false, cachedAt: Date.now(),
     cachedModels: [{ modelId: 'leaked-cache', providerId: service.providerId, configSource: 'cache', cacheStale: false,
       effectiveValues: { name: 'Leaked Model', contextWindow: 32000 }, editableOverrides: {} }] });
@@ -1982,14 +2396,15 @@ test('a late cache response after changing the credential reference never merges
   let requests = 0;
   api.fetchProviderServiceCache = () => {
     requests += 1;
-    return new Promise(resolve => { resolveCache = resolve; });
+    return new Promise(resolve => { if (requests === 1) resolveCache = resolve; });
   };
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   await uiWaitFor(() => requests === 1, 2000);
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   assert.ok(env, 'edit setup exposes the env reference field');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await tick(10);
   resolveCache({ ok: true, serviceId: service.serviceId, sourceKind: 'cache', cacheStale: false, cachedAt: Date.now(),
     cachedModels: [{ modelId: 'target-leak', providerId: service.providerId, configSource: 'cache', cacheStale: false,
@@ -2052,9 +2467,10 @@ test('changing the credential reference after removal does not resurrect the cac
   await tick(10);
   assert.equal(card.querySelector('[data-model-row=gone-b]'), null);
   // 改凭据引用会让缓存身份键变化；保存响应里的同一缓存列表不得复活已移除候选。
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$OTHER_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await tick(5);
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(60);
@@ -2189,8 +2605,7 @@ test('unknown capacities stay unknown instead of zero or inheritance', async () 
   const { card } = openCreate(window, snapshot, api, 'edit', service);
   await tick(10);
   const row = card.querySelector('[data-model-row=unknown-model]');
-  assert.ok(row.textContent.includes('上下文未知'));
-  assert.ok(row.textContent.includes('输出未知'));
+  assert.doesNotMatch(row.textContent, /上下文未知|输出未知/, 'unknown metadata belongs in the parameter editor');
   assert.ok(!/\b0\b/.test(row.querySelector('.pm-model-row-sub').textContent), 'missing sizes must not render as 0');
   card.querySelector('[data-model-advanced-toggle=unknown-model]').click();
   await tick(5);
@@ -2261,7 +2676,7 @@ test('first fresh remote discovery auto-selects at most three capable models onc
   };
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'deepseek');
-  const authorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(authorize, 'discovery authorization entry rendered');
   authorize.click();
   const chosen = await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 3);
@@ -2297,7 +2712,7 @@ test('discovery never auto-selects in an edit draft or after the user touched th
     ] };
   };
   const { card } = openCreate(window, snapshot, api, 'edit', snapshot.services[0]);
-  const editAuthorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const editAuthorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(editAuthorize);
   editAuthorize.click();
   await uiWaitFor(() => calls.discovery.length === 1, 5000);
@@ -2312,7 +2727,7 @@ test('discovery never auto-selects in an edit draft or after the user touched th
   pick(window, created.card, 'deepseek');
   addCustom(created.card, 'mine-first');
   await tick(10);
-  const createAuthorize = await uiWaitFor(() => created.card.querySelector('[data-authorize-discovery]'));
+  const createAuthorize = await uiWaitFor(() => created.card.querySelector('[data-refresh-models]'));
   assert.ok(createAuthorize);
   createAuthorize.click();
   await uiWaitFor(() => calls.discovery.length === 2, 5000);
@@ -2339,7 +2754,7 @@ test('insufficient capability evidence keeps the selection empty and says so', a
   };
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'deepseek');
-  const authorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(authorize);
   authorize.click();
   await uiWaitFor(() => calls.discovery.length === 1, 5000);
@@ -2372,13 +2787,14 @@ test('changing the discovery target drops old candidates and recommends only the
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'custom');
   await tick(10);
-  const env = card.querySelector('.pm-env-input');
+  const env = advancedField(card, '.pm-env-input');
   env.value = '$CUSTOM_KEY';
   env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   const base = card.querySelector('[data-connection-base-url]');
   base.value = 'https://first.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const authorize = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorize = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   assert.ok(authorize, 'custom draft can authorize discovery');
   authorize.click();
   await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 1, 5000);
@@ -2394,7 +2810,7 @@ test('changing the discovery target drops old candidates and recommends only the
     'the previous target candidates must not remain in the new target draft');
   assert.equal(card.querySelector('[data-recommendation]').dataset.recommendation, 'idle');
 
-  const authorizeSecond = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorizeSecond = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   authorizeSecond.click();
   await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 1, 5000);
   assert.ok(card.querySelector('[data-chosen-model="second-1"]'),
@@ -2405,12 +2821,14 @@ test('changing the discovery target drops old candidates and recommends only the
   // 认证来源同样是推荐上下文：换 env 引用后，旧目标的自动选择必须撤销。
   base.value = 'https://first.example.test/v1';
   base.dispatchEvent(new window.Event('input', { bubbles: true }));
-  const authorizeAgain = await uiWaitFor(() => card.querySelector('[data-authorize-discovery]'));
+  const authorizeAgain = await uiWaitFor(() => card.querySelector('[data-refresh-models]'));
   authorizeAgain.click();
   await uiWaitFor(() => card.querySelectorAll('[data-chosen-model]').length === 1, 5000);
   assert.ok(card.querySelector('[data-chosen-model="auto-1"]'));
-  env.value = '$OTHER_CUSTOM_KEY';
-  env.dispatchEvent(new window.Event('input', { bubbles: true }));
+  const nextEnv = advancedField(card, '.pm-env-input');
+  nextEnv.value = '$OTHER_CUSTOM_KEY';
+  nextEnv.dispatchEvent(new window.Event('input', { bubbles: true }));
+  backToConfiguration(card);
   await tick(30);
   assert.equal(card.querySelectorAll('[data-chosen-model]').length, 0,
     'an auto-picked selection must leave the view when the credential reference changes');

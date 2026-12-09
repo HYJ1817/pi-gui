@@ -149,13 +149,13 @@ async function createWorld(options = {}) {
       req.end(body === undefined ? undefined : JSON.stringify(body));
     });
   }
-  function runtime({ fresh = true, fail = false, busy = false, model = null, availableModels = models } = {}) {
+  async function runtime({ fresh = true, fail = false, busy = false, model = null, availableModels = models } = {}) {
     const sessionFile = path.join(world, 'session.jsonl');
     if (!fs.existsSync(sessionFile)) fs.writeFileSync(sessionFile, '{"type":"session","id":"auth-fixture-session"}\n');
     const state = { sessionId: 'auth-fixture-session', sessionFile, model, thinkingLevel: 'off',
       isStreaming: false, isCompacting: false, pendingMessageCount: 0 };
     const target = { id: 'auth-fixture-runtime', kind: 'runtime', key: 'runtime-owner-1', ready: true,
-      launch: fresh ? sync.capture({ identity: 'fixture-pi', version: '1.6.0', agent: world }) : { native: 'pre-auth-snapshot' },
+      launch: fresh ? (await sync.capture({ identity: 'fixture-pi', version: '1.6.0', agent: world })) : { native: 'pre-auth-snapshot' },
       current: () => true, busy: () => busy,
       session: value => runtimeSessionWitness(value, () => ({ file: sessionFile })),
       async request(type) {

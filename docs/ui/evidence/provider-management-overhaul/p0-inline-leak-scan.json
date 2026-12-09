@@ -1,0 +1,11 @@
+{
+  "scope": "tracked/untracked nonignored repository files, packaged app text/bundles, latest observer evidence/data/log text; excluded user auth.json and unrelated sessions",
+  "encodings": [
+    "UTF-8",
+    "UTF-16LE"
+  ],
+  "files": 4799,
+  "bytes": 270087948,
+  "matches": 0,
+  "doesNotProveArbitrarySecretAbsence": true
+}

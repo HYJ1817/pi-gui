@@ -43,7 +43,7 @@ export function createNativeCommit({ store, credentials, mutationBlocked }) {
     drafts.add(request.draftId);
     const promise = Promise.resolve().then(() => store.withCredentialOperation(async tx => {
       const deadline = performance.now() + COMMIT_TIMEOUT_MS;
-      const { operation, receipt } = tx.lookup(request.requestId, fingerprint);
+      const { operation, receipt } = await tx.lookup(request.requestId, fingerprint);
       if (operation?.phase === 'finished') {
         const result = receipt ?? { ok: true, serviceId: operation.providerId, saved: true, operationId: null,
           sync: { state: 'pending', reason: 'runtime_sync_pending' }, revision: operation.revision };
@@ -51,7 +51,7 @@ export function createNativeCommit({ store, credentials, mutationBlocked }) {
       }
       if (operation) {
         if (!receipt) providerFailure('config_recovery_required');
-        tx.finish(request.requestId, 'credential-unconfirmed');
+        await tx.finish(request.requestId, 'credential-unconfirmed');
         return project(receipt, 'credential-unconfirmed');
       }
       if (receipt) providerFailure('request_id_conflict');
@@ -60,19 +60,19 @@ export function createNativeCommit({ store, credentials, mutationBlocked }) {
       const approval = await beforeDeadline(deadline, signal => credentials.authorize(bound, { signal }));
       if (!approval) providerFailure('credential_conflict');
       const credential = await beforeDeadline(deadline, () => inspect(bound.providerId));
-      tx.prepare({ requestId: request.requestId, fingerprint, providerId: bound.providerId, action: bound.action });
+      await tx.prepare({ requestId: request.requestId, fingerprint, providerId: bound.providerId, action: bound.action });
       let saved;
       try {
-        saved = tx.transact({ expectedRevision: request.expectedRevision, requestId: request.requestId, fingerprint,
+        saved = await tx.transact({ expectedRevision: request.expectedRevision, requestId: request.requestId, fingerprint,
           apply: current => apply(current, credential) });
       } catch (error) {
-        if (error?.code !== 'config_recovery_required') tx.abandon(request.requestId);
+        if (error?.code !== 'config_recovery_required') await tx.abandon(request.requestId);
         throw error;
       }
       const ready = () => performance.now() < deadline && !mutationBlocked() && tx.isCurrent(saved.revision);
-      if (ready()) tx.dispatch(request.requestId);
+      if (ready()) await tx.dispatch(request.requestId);
       else {
-        tx.finish(request.requestId, 'saved-credential-error');
+        await tx.finish(request.requestId, 'saved-credential-error');
         return project(saved, 'saved-credential-error');
       }
       let outcome = 'saved-credential-error';
@@ -80,11 +80,11 @@ export function createNativeCommit({ store, credentials, mutationBlocked }) {
         outcome = 'credential-unconfirmed';
         const onQuiesced = () => promise.catch(() => {}).then(() => store.withCredentialOperation(async recovery => {
           if (mutationBlocked()) return;
-          const { operation: prior } = recovery.lookup(request.requestId, fingerprint);
+          const { operation: prior } = await recovery.lookup(request.requestId, fingerprint);
           if (!prior || (prior.phase !== 'dispatching' && prior.outcome !== 'credential-unconfirmed')) return;
           const qualified = await beforeDeadline(performance.now() + COMMIT_TIMEOUT_MS,
             signal => credentials.qualifyAfter?.(approval, { signal }));
-          if (qualified === true && !mutationBlocked()) recovery.confirmStopped(request.requestId);
+          if (qualified === true && !mutationBlocked()) await recovery.confirmStopped(request.requestId);
         })).catch(() => { /* Keep isolation if proof cannot be validated and committed. */ });
         try {
           const result = await beforeDeadline(deadline, signal => credentials.persist(approval, { signal, onQuiesced }));
@@ -93,7 +93,7 @@ export function createNativeCommit({ store, credentials, mutationBlocked }) {
           else if (result?.ok === false && result.credentialSaved === false) outcome = 'saved-credential-error';
         } catch { /* The SDK may have written before failing to acknowledge. */ }
       }
-      try { tx.finish(request.requestId, outcome); }
+      try { await tx.finish(request.requestId, outcome); }
       catch { return project(saved, 'credential-unconfirmed'); }
       return project(saved, outcome);
     })).finally(() => {

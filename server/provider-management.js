@@ -1,7 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { json, readBody } from './http-utils.js';
 import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './providers.js';
-import { applyProviderCommit, guardNativeCredentialTarget, own } from './provider-config-records.js';
+import { applyProviderCommit, guardNativeCredentialTarget, localNoAuthConfig, own } from './provider-config-records.js';
 import { createNativeCommit } from './provider-management-commit.js';
 import { createProviderManagementDiscovery } from './provider-management-discovery.js';
 import { EDITABLE_MODEL_FIELDS, PROVIDER_API_TYPES, PROVIDER_CATALOG, PROVIDER_MANAGEMENT_SCHEMA_VERSION, isModelId, isOpaqueId, isProviderId, isRecord,
@@ -80,7 +80,8 @@ function projectService(id, config, meta, auth) {
   });
   const selected = Array.isArray(meta?.selectedModelIds) ? [...new Set(meta.selectedModelIds.filter(isModelId))].slice(0, 3000) : null;
   const ordered = Array.isArray(meta?.modelOrder) ? [...new Set(meta.modelOrder.filter(isModelId))].slice(0, 3000) : selected;
-  const key = apiKeyState(config?.apiKey);
+  const localNoAuth = localNoAuthConfig(config, meta);
+  const key = apiKeyState(localNoAuth ? undefined : config?.apiKey);
   /* 只回传环境变量**引用名**（$NAME / ${NAME}），用于编辑既有服务时原样显示。
    * 字面量 Key、!command 以及其他 apiKey 写法一律不进入投影。 */
   const envReference = key.kind === 'env' && isEnvKeyReference(config?.apiKey) ? String(config.apiKey).trim() : null;
@@ -89,7 +90,11 @@ function projectService(id, config, meta, auth) {
    * and persisted GUI source hints cannot confer credential authority. */
   const stored = auth?.credentialStored === true;
   const credentialState = ['env','literal','command'].includes(key.kind) ? { state: key.ok ? 'saved' : 'none', source: key.kind } :
-    { state: stored ? 'saved' : 'none', source: stored ? 'pi-credential' : auth?.authType === 'oauth' ? 'pi-credential' : 'unknown' };
+    { state: stored ? 'saved' : 'none',
+      // Pi requires a non-secret API-key placeholder for credentialless
+      // loopback providers. The accompanying GUI metadata, not the raw auth
+      // row, is authoritative for that compatibility case.
+      source: localNoAuth ? 'none' : stored || auth?.authType === 'oauth' ? 'pi-credential' : auth ? 'unknown' : 'none' };
   // Metadata is GUI-owned projection, not a Pi provider registration. A
   // native OAuth row therefore remains native-oauth even after its label or
   // model order has been persisted to provider-management.json.
@@ -98,7 +103,8 @@ function projectService(id, config, meta, auth) {
     { credentialStored: null, configured: null, remoteVerified: null };
   return { serviceId: id, providerId: id, catalogId: isOpaqueId(meta?.catalogId) ? meta.catalogId : null,
     displayName: safeText(meta?.displayName, 200) ?? auth?.displayName ?? id, enabled: meta?.enabled !== false,
-    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api } : null, credentialState, authentication,
+    connection: safe.baseUrl && apiSupported ? { baseUrl: safe.baseUrl, api: safe.api,
+      ...(typeof meta?.modelsUrl === 'string' ? { modelsUrl: meta.modelsUrl } : {}) } : null, credentialState, authentication,
     source: nativeOAuth ? 'native-oauth' : 'configuration', envReference,
     authMode: auth?.authType === 'oauth' || nativeOAuth ? 'oauth' : key.kind === 'env' ? 'environment' : key.kind !== 'none' || credentialState.state === 'saved' ? 'pi-credential' : 'none',
     models, selectedModelIds: selected, modelOrder: ordered,
@@ -111,6 +117,9 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
   const drafts = new Map();
   const receipts = new Map();
   const syncOperations = new Map();
+  // Inline request identity is process-local. A random HMAC key also prevents
+  // an in-memory receipt fingerprint from being an offline API-key verifier.
+  const credentialRequestKey = randomBytes(32);
   const nativeCommit = nativeCredentials && createNativeCommit({ store, credentials: nativeCredentials, mutationBlocked });
   const discoveryService = discovery && createProviderManagementDiscovery({ ...discovery, draftLookup: draftSnapshot,
     draftFrozen: id => nativeCommit?.hasDraft(id), now });
@@ -124,7 +133,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       drafts.delete(id);
       invalidate(id);
     }
-    for (const [id, item] of receipts) if (item.expires <= time) receipts.delete(id);
+    for (const [id, item] of receipts) if (!item.promise && item.expires <= time) receipts.delete(id);
     for (const [id, item] of syncOperations) if (item.expires <= time) syncOperations.delete(id);
   }
 
@@ -176,16 +185,18 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
         isSubscription: method.isSubscription, authMode: 'oauth', connection: null,
         enabled: p.canLogin, disabledReason: p.canLogin ? null : 'oauth_unavailable' };
     });
-    /* P5：发现传输已由 P3-B 接通。无凭据与环境变量模式总是可用；
-     * pi-credential 需要私有桌面桥完成了握手（在快照生成前已 await）。 */
+    /* 支持的发现模式来自传输接线，与本窗口是否已完成桌面握手无关。
+     * 私有凭据仍在每次请求时由桥校验授权；快照不授予凭据访问权限。 */
+    const nativeDiscovery = ['authorizeNative', 'executeNative', 'nativeCurrent', 'verifyNative']
+      .every(name => typeof discovery?.[name] === 'function');
     const discoveryModes = discoveryService
-      ? ['none', 'environment', ...(desktop?.privateDesktopBridge === true ? ['pi-credential'] : [])]
+      ? ['none', 'environment', ...(nativeDiscovery ? ['pi-credential'] : [])]
       : [];
     return { ok: true, schemaVersion: PROVIDER_MANAGEMENT_SCHEMA_VERSION, revision, readbackFresh: auth.readbackFresh,
-      capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0'].includes(auth.piVersion) ? true : null, desktop,
+      capabilities: providerManagementCapabilities({ oauthLogin: auth.sdkAvailable ? true : null, modelOverrides: auth.sdkAvailable && ['1.5.0', '1.6.0', '1.8.0'].includes(auth.piVersion) ? true : null, desktop,
         runtimeSync: Boolean(runtimeSync), discoveryModes }),
       catalog: [...PROVIDER_CATALOG, ...oauthCatalog], services, auth,
-      sync: runtimeSync ? runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
+      sync: runtimeSync ? await runtimeSync.snapshot(metadata, revision) : metadata.syncRequired === true ? pendingSync : { state: 'idle', reason: null } };
   }
 
   /* P2 私有桥用：读取草稿的非秘密绑定（不含任何凭据值）。
@@ -195,8 +206,9 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const item = drafts.get(draftId);
     if (!item) return null;
     return { draftId, draftRevision: item.draftRevision, connectionRevision: item.connectionRevision,
-      serviceId: item.serviceId, providerId: item.draft.providerId, connection: item.draft.connection, expires: item.expires,
-      authMode: item.draft.authMode, revision: item.revision, targetFingerprint: item.targetFingerprint };
+      serviceId: item.serviceId, providerId: item.draft.providerId, catalogId: item.draft.catalogId, connection: item.draft.connection, expires: item.expires,
+      authMode: item.draft.authMode, environmentReference: item.draft.environmentReference,
+      revision: item.revision, targetFingerprint: item.targetFingerprint };
   }
 
   function saveDraft(request) {
@@ -217,7 +229,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const draftRevision = (prior?.draftRevision ?? 0) + 1;
     const draft = request.draft;
     if (draft.serviceId !== undefined && draft.serviceId !== request.serviceId) providerFailure('invalid_request', 'serviceId');
-    const targetFingerprint = digest([draft.providerId, draft.connection, draft.authMode, draft.piRegistrationReference ?? null]);
+    const targetFingerprint = digest([draft.providerId, draft.catalogId ?? null, draft.connection, draft.authMode, draft.piRegistrationReference ?? null, draft.environmentReference ?? null]);
     const connectionRevision = prior ? prior.connectionRevision + Number(prior.targetFingerprint !== targetFingerprint) : 1;
     const expires = now() + draftTtlMs;
     drafts.set(draftId, { draft, draftRevision, connectionRevision, targetFingerprint, expires, serviceId: request.serviceId, revision: request.expectedRevision });
@@ -225,7 +237,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const result = { ok: true, draftId, draftRevision, connectionRevision, targetFingerprint,
       credentialState: 'none', consentState: 'unapproved', cachedModels: [], sourceKind: 'none' };
     receipts.set(request.requestId, { result, fingerprint, expires });
-    if (receipts.size > 128) receipts.delete([...receipts].find(([, receipt]) => !receipt.sync)[0]);
+    if (receipts.size > 128) receipts.delete([...receipts].find(([, receipt]) => !receipt.sync && !receipt.promise)[0]);
     return result;
   }
 
@@ -257,7 +269,7 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     if (mutationBlocked() || nativeCommit?.hasDraft(request.draftId)) providerFailure('config_busy');
     const providerId = staged?.draft.providerId ?? request.serviceId;
     const credential = providerId ? await inspectCredential(providerId) : null;
-    const saved = store.transact({ expectedRevision: request.expectedRevision, requestId: request.requestId, fingerprint, apply(current) {
+    const saved = await store.transact({ expectedRevision: request.expectedRevision, requestId: request.requestId, fingerprint, apply(current) {
       assertDraft();
       return applyProviderCommit(current, request, staged?.draft, credential);
     } });
@@ -265,13 +277,13 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     return saved;
   }
 
-  function retrySync(request) {
+  async function retrySync(request) {
     const { requestId, revision } = request;
     const fingerprint = digest(['sync', request]);
     const prior = receipts.get(requestId);
     if (prior) {
       if (prior.fingerprint !== fingerprint) providerFailure('request_id_conflict');
-      return prior.result;
+      return prior.promise ?? prior.result;
     }
     const current = store.read();
     if (own(current.metadata.receipts, requestId) || discoveryService?.hasRequest(requestId)) providerFailure('request_id_conflict');
@@ -280,20 +292,67 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const operationId = randomUUID();
     const operation = { revision, state: 'running', expires: now() + draftTtlMs };
     syncOperations.set(operationId, operation);
-    const result = { ok: true, operationId, sync: runtimeSync.snapshot(current.metadata, revision) };
-    receipts.set(requestId, { fingerprint, result, expires: operation.expires, sync: true });
-    void Promise.resolve().then(async () => {
-      try {
-        const sync = await runtimeSync.retry({ revision });
-        if (store.read().revision !== revision) providerFailure('config_conflict');
-        operation.state = 'success';
-        operation.result = { sync };
-      } catch (error) {
-        operation.state = 'failed';
-        operation.error = providerContractError(error?.code);
-      }
+    const receipt = { fingerprint, expires: operation.expires, sync: true };
+    receipts.set(requestId, receipt);
+    receipt.promise = Promise.resolve().then(async () => {
+      const result = { ok: true, operationId, sync: await runtimeSync.snapshot(current.metadata, revision) };
+      receipt.result = result;
+      delete receipt.promise;
+      void Promise.resolve().then(async () => {
+        try {
+          const sync = await runtimeSync.retry({ revision });
+          if (store.read().revision !== revision) providerFailure('config_conflict');
+          operation.state = 'success';
+          operation.result = { sync };
+        } catch (error) {
+          operation.state = 'failed';
+          operation.error = providerContractError(error?.code);
+        }
+      });
+      return result;
+    }).catch(error => {
+      receipts.delete(requestId);
+      syncOperations.delete(operationId);
+      throw error;
     });
-    return result;
+    return receipt.promise;
+  }
+
+  function stageCredential(request, { signal }) {
+    const fingerprint = createHmac('sha256', credentialRequestKey).update(digest(request)).digest('hex');
+    const prior = receipts.get(request.requestId);
+    if (prior) {
+      if (prior.fingerprint !== fingerprint) providerFailure('request_id_conflict');
+      return prior.promise ?? prior.result;
+    }
+    const current = store.read();
+    if (own(current.metadata.receipts, request.requestId) || discoveryService?.hasRequest(request.requestId)) providerFailure('request_id_conflict');
+    const method = request.mode === 'discard' ? 'discardInline' : 'stageInline';
+    if (typeof nativeCredentials?.[method] !== 'function') providerFailure('unsupported');
+    const form = drafts.get(request.draftId);
+    if (!form || form.expires <= now() || form.draftRevision !== request.draftRevision) providerFailure('draft_conflict');
+    if (mutationBlocked() || nativeCommit?.hasDraft(request.draftId)) providerFailure('config_busy');
+    if (signal.aborted) providerFailure('credential_conflict');
+    if (receipts.size >= 128) providerFailure('config_busy');
+    const receipt = { fingerprint, expires: now() + draftTtlMs };
+    // Reserve identity synchronously before the worker can yield. Neither the
+    // request nor its input is retained in the receipt or written to disk.
+    receipts.set(request.requestId, receipt);
+    receipt.promise = Promise.resolve().then(async () => {
+      try {
+        const binding = { draftId: request.draftId, draftRevision: request.draftRevision };
+        const outcome = await nativeCredentials[method](request.mode === 'discard' ? binding : { ...binding,
+          mode: request.mode, input: request.input, confirmOAuth: request.confirmOAuth === true }, { signal });
+        const expected = { set: 'staged', clear: 'clear-staged', discard: 'none' }[request.mode];
+        if (!signal.aborted && outcome?.ok === true && outcome.credentialState === expected) return { ok: true, credentialState: expected };
+        const error = providerContractError(signal.aborted ? 'credential_conflict' : outcome?.ok === true ? 'unavailable' : outcome?.code);
+        return { ...error, ...(error.code === 'oauth_conflict' ? { oauthConflict: true } : {}),
+          ...(outcome?.credentialState === 'expired' ? { credentialState: 'expired' } : {}) };
+      } catch (error) {
+        return providerContractError(error?.code);
+      }
+    }).then(result => { receipt.result = result; delete receipt.promise; return result; });
+    return receipt.promise;
   }
 
   /* FIX-01：只读的首屏缓存查询。服务端按当前权威配置解析目标与认证来源，
@@ -307,14 +366,15 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
     const auth = await authProjection();
     const service = projectService(serviceId, config, meta, auth.providers.find(item => item.providerId === serviceId));
     if (!service.connection) providerFailure('unsupported');
-    const cached = await discoveryService.cachedForDraft({ providerId: serviceId, connection: service.connection, authMode: service.authMode });
+    const cached = await discoveryService.cachedForDraft({ serviceId, providerId: serviceId, catalogId: service.catalogId, connection: service.connection, authMode: service.authMode,
+      environmentReference: service.envReference });
     return { ok: true, serviceId, ...(cached
       ? { sourceKind: 'cache', cachedModels: cached.models, cacheStale: cached.stale, cachedAt: cached.discoveredAt }
       : { sourceKind: 'none', cachedModels: [] }) };
   }
 
-  const post = new Map([['/drafts','drafts'], ['/commit','commit'], ['/discovery-authorizations','authorize'],
-    ['/discovery-authorizations/revoke','revoke'], ['/discover','discover'], ['/test','test'], ['/sync','sync']]);
+  const post = new Map([['/drafts','drafts'], ['/commit','commit'], ['/credential-stage','credential-stage'], ['/discovery-authorizations','authorize'],
+    ['/discovery-authorizations/revoke','revoke'], ['/discover','discover'], ['/test','test'], ['/model-test','model-test'], ['/sync','sync']]);
   async function handle(req, res, url) {
     try {
       if (!enabled) providerFailure('unsupported');
@@ -348,18 +408,36 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
         const result = saveDraft(request);
         return json(res, 200, discoveryService ? await discoveryService.projectDraft(result) : result);
       }
+      if (kind === 'credential-stage') {
+        /* 表单内直接输入（用户明确撤销渲染进程边界后）：暂存/清除/放弃都经 nativeCredentials
+         * 的同一 worker 管道；不支持的环境（web、无直属后端、存储资格不足）一律 unsupported。
+         * 响应只有状态与错误码，密钥值从不回传。 */
+        const controller = new AbortController();
+        const abort = () => controller.abort();
+        const responseClosed = () => { if (!res.writableEnded) abort(); };
+        req.once('aborted', abort);
+        res.once?.('close', responseClosed);
+        if (req.aborted || res.destroyed) abort();
+        try {
+          const outcome = await stageCredential(request, { signal: controller.signal });
+          return json(res, outcome.ok ? 200 : providerErrorStatus(outcome.code), outcome);
+        } finally {
+          req.off('aborted', abort);
+          res.off?.('close', responseClosed);
+        }
+      }
       if (kind === 'commit') {
         const saved = await commit(request);
         if (saved.saved && saved.sync?.state !== 'idle') runtimeSync?.observe?.();
         return json(res, 200, saved);
       }
-      if (kind === 'sync' && runtimeSync) return json(res, 202, retrySync(request));
+      if (kind === 'sync' && runtimeSync) return json(res, 202, await retrySync(request));
       if (discoveryService && kind !== 'sync') {
         let persisted;
         try { persisted = own(store.read().metadata.receipts, request.requestId); }
         catch (error) { if (kind !== 'cancel' && kind !== 'revoke') throw error; }
         if (receipts.has(request.requestId) || persisted) providerFailure('request_id_conflict');
-        return json(res, kind === 'discover' || kind === 'test' ? 202 : 200, await discoveryService.post(kind, operation?.[1], request));
+        return json(res, ['discover','test','model-test'].includes(kind) ? 202 : 200, await discoveryService.post(kind, operation?.[1], request));
       }
       providerFailure('unsupported');
     } catch (error) {

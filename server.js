@@ -836,7 +836,8 @@ const worktrees = createWorktrees({
 });
 worktreesRef = worktrees;
 
-/* P2：供应商凭据私有桥。只在 Electron main 的直属 IPC 子进程里可达（无 HTTP 路由）。
+/* P2：供应商凭据桥。原生资格和权限修复经 Electron main 的直属 IPC 握手；
+ * 已认证的管理 HTTP 仅在该桌面资格下提供内联暂存/撤销入口。
  * 供应商管理与密钥输入自 P6 起默认开启；管理员可用 `PI_GUI_PROVIDER_MANAGEMENT=0`
  * 或 `PI_GUI_PROVIDER_KEY_INPUT=0` 显式关闭（兼容回滚）。关闭时管理路由返回
  * unsupported / 快照能力恒为 false，私桥动作与 SDK 暂存一律 unsupported。
@@ -847,31 +848,29 @@ const providerManagementEnabled = enabledByDefault(process.env.PI_GUI_PROVIDER_M
 // 管理关闭时也不保留秘密输入面：没有管理草稿，密钥输入本身不可用，桥不必可达。
 const providerNativeCredentialEnabled = Boolean(process.send && process.connected && providerKeyInputEnabled && providerManagementEnabled);
 const providerAuthPath = path.join(path.dirname(MODELS_JSON), 'auth.json');
-/* 存储资格检查要起 PowerShell 做 ACL 见证。这里不做正向缓存：能力快照、
- * 开窗和暂存都必须基于**当前**文件/父目录见证；否则存储在这几秒内变成
- * 不合格（DACL 被改、文件被替换）时，仍可能把密钥送进受限窗和暂存区。
- * 真正写入路径（authorizeStorage）也会再次 fresh 复核。首次使用时由
- * prepareCredentialStorage 创建/加固 auth.json 的 protected 单用户 DACL。 */
-const providerStorageQualified = () => {
+/* Read-only qualification is cached and asynchronous. Input uses memory only;
+ * every native write prepares and qualifies storage afresh. */
+const providerStorageQualified = async () => {
   if (!(process.send && process.connected) || !providerKeyInputEnabled || !providerManagementEnabled) return false;
-  try { return providers.store.prepareCredentialStorage({ authPath: providerAuthPath }) === true; }
+  try { return await providers.store.qualifyCredentialStorage({ authPath: providerAuthPath }) === true; }
   catch { return false; }
 };
 const providerCredentials = createProviderCredentialSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey,
   authPath: providerAuthPath, enabled: providerKeyInputEnabled,
   // 实际写入/清除前必须重新见证，并把准备阶段创建的私有 auth.json 复核一遍。
-  authorizeStorage: () => providerStorageQualified({ fresh: true }) });
+  authorizeStorage: ({ prepare }) => prepare ? providers.store.prepareCredentialStorage({ authPath: providerAuthPath }) :
+    providers.store.authorizeCredentialStorage({ authPath: providerAuthPath }) });
 const providerMutationBlocked = () => providerAuthRef?.inFlight() || updateMaintenance.locked() ||
   piUpdate.isRunning() || capabilityInstall.isRunning() || cliInFlight > 0;
 const providers = createProviders({ modelsJson: MODELS_JSON, metadataPath: path.join(DATA_DIR, 'provider-management.json'),
   inspectCredential: providerCredentials.inspect, mutationBlocked: providerMutationBlocked, onChanged: () => providerConfigSync.observe() });
-try { providers.store.recoverPending(); } catch { /* Configuration endpoints surface the fixed recovery error. */ }
+void providers.store.recoverPending().catch(() => { /* Endpoints surface the fixed recovery error. */ });
 const providerConfigSync = createProviderConfigSync({ store: providers.store,
   targets: () => [...classicProviderTargets(), ...(runtimeRegistryRef?.providerSyncTargets() ?? [])],
   authMutationActive: () => providerAuthRef?.inFlight() === true,
   blocked: () => Boolean(runtime.isShuttingDown() || providerMutationBlocked() || rpc.maintenanceState() || plannerRef?.projectSwitchBlockReason()),
 });
-function captureProviderLaunch({ cwd, agentDir, args }, launch, entry) {
+async function captureProviderLaunch({ cwd, agentDir, args }, launch, entry) {
   if (!entry?.ok || args.some(arg => arg === '--agent-dir' || arg.startsWith('--agent-dir='))) return null;
   const agent = agentDir ? path.resolve(cwd, agentDir.replace(/^~(?=[\\/]|$)/, os.homedir())) : path.join(os.homedir(), '.pi', 'agent');
   if (path.relative(path.dirname(MODELS_JSON), agent)) return null;
@@ -898,6 +897,7 @@ const providerManagement = createProviderManagement({ store: providers.store, in
   runtimeSync: providerConfigSync,
   invalidateDraft: id => providerCredentialBridge.invalidateDraft(id),
   discovery: providerManagementEnabled ? { consentStore: providerDiscoveryConsents, launchIdentity: piLaunch.identityKey,
+    authorizeNative: (draft, options) => providerCredentialBridge.authorizeDiscovery(draft, options),
     nativeCurrent: (grant, draft) => providerCredentialBridge.currentDiscovery(grant, draft),
     verifyNative: (grant, draft) => providerCredentialBridge.verifyDiscovery(grant, draft),
     executeNative: (grant, draft, options) => providerCredentialBridge.runDiscovery(grant, draft, options),
@@ -906,6 +906,8 @@ const providerManagement = createProviderManagement({ store: providers.store, in
   } : null,
   nativeCredentials: providerNativeCredentialEnabled ? {
     authorize: (binding, options) => providerCredentialBridge.authorizeNative(binding, options),
+    stageInline: (request, options) => providerCredentialBridge.stageInline(request, options),
+    discardInline: (request, options) => providerCredentialBridge.discardInline(request, options),
     persist: (approval, options) => providerCredentialBridge.persistApproved(approval, options),
     qualifyAfter: (approval, options) => providerCredentialBridge.qualifyAfterNative(approval, options),
   } : null,
@@ -917,6 +919,8 @@ const providerCredentialBridge = createProviderCredentialBridge({ sdk: providerC
   storedDiscoveryTarget,
   draftFrozen: providerManagement.draftFrozen, forgetDraft: providerManagement.forgetDraft,
   nativePersistence: () => providerManagementEnabled && providerStorageQualified(),
+  planStorageRepair: process.platform === 'win32' ? () => providers.store.planCredentialStorageRepair({ authPath: providerAuthPath }) : null,
+  repairStorage: process.platform === 'win32' ? planId => providers.store.repairCredentialStorage({ authPath: providerAuthPath, planId }) : null,
   mutationBlocked: providerMutationBlocked, maintenanceLocked: () => updateMaintenance.locked(),
   enabled: providerKeyInputEnabled && providerManagementEnabled });
 const authSdk = createAuthSdk({ resolvePackageDir: piLaunch.packageDir, identityKey: piLaunch.identityKey, authPath: providerAuthPath, modelsPath: MODELS_JSON });

@@ -1,6 +1,8 @@
 # 供应商管理重构：设计与实施方案
 
-状态：**最终整改版，待用户验收；不是实施授权或已实现功能**。审查日期：2026-11-07。
+状态：**`779f2760` 的受控组合包和 exact-head CI 为历史基线；2026-12-08 用户明确授权表单内联 Key 及管理 HTTP 暂存，新收集面的正式桌面实测尚未完成，不继承旧独立窗口的验收结论**。本轮合同见[第 13 节](#13-2026-12-08-内联-key-与网络兼容调整)，最终验收状态见 [P0 整改与 14 项验收](provider-key-p0-remediation.md)。原方案审查日期：2026-11-07；本次源码对照更新：2026-12-08。
+
+第 1–11 节保留 2026-11-07 的方案、研究与分工历史，里面的“当前”“尚不存在”“待开发”和测试数字均属于当时基线，不能当作本次实现或验收状态。[第 12 节](#12-2026-12-07-供应商专项实现对照)保留 2026-12-07 的专项及后续内联改动之前的证据，表中的“当前组合包”也只指所列摘要副本。2026-12-08 内联方案以[第 13 节](#13-2026-12-08-内联-key-与网络兼容调整)及[前端合同](provider-management-frontend-contract.md)、[认证边界](provider-auth.md)、[安全边界](security.md)为准；旧“普通 renderer/HTTP 不接完整 Key”和必须独立输入窗的规则已由用户明确撤销，首次独立目录授权、无推理测试、loopback 手填占位和凭据版本资格也已有调整。
 
 目标：用原生 ESM/DOM 实现 PI-Desktop 风格的完整服务管理；先冻结功能、布局和接口，再分工开发。不引入 React、依赖或新模型运行时，不修改 Pi，不改变无关业务。
 
@@ -287,9 +289,9 @@ Settings 模型配置：服务列表 + 添加服务 + 全局同步状态
 - 主要剩余风险：外部进程同时编辑配置；跨文件恢复；Pi 版本/SDK 行为漂移；私有地址与凭据转发；环境凭据可被 Pi 工具继承读取；真实 OAuth/远端发现依赖供应商。不得承诺工具输出通用秘密消毒，参见 [security.md](security.md) 的既有信任边界。
 - **与截图仍有的体验差距**：Electron要先点右上遮罩，在预定义受限窗填key，而非主DOM内联输入；Web/reused后端/不安全调试降级。无旧key读回/明文显示；已有携认证服务改目标须复制新ID；更新/清除需停止外部同provider认证并发。首次授权和变更后重授权保留，之后同目标自动发现。Pi明文库、同用户进程风险及SDK无凭据CAS不能通过UI消除。
 
-## 9. 开发顺序、Codex / DeepSeek 任务边界
+## 9. 原方案开发顺序、Codex / DeepSeek 任务边界（历史）
 
-后续执行按任务逐项验证，遵循 [AGENTS.md](../AGENTS.md)、[REVIEW.md](../REVIEW.md) 和 [testing.md](testing.md#测试执行政策)。本次只提交本计划，以下生产开发任务均未执行。
+以下是 2026-11-07 计划提交时的开发分工，遵循 [AGENTS.md](../AGENTS.md)、[REVIEW.md](../REVIEW.md) 和 [testing.md](testing.md#测试执行政策)。当时只提交计划，以下生产任务尚未执行；当前状态另见第 12 节。
 
 | 顺序 | 负责人 / 文件边界 | 交付与依赖、完成门槛 |
 | --- | --- | --- |
@@ -316,7 +318,7 @@ Settings 模型配置：服务列表 + 添加服务 + 全局同步状态
 - 同时验收预定义CredentialSheet的深浅主题、窄窗、焦点返回、password遮罩/粘贴、应用到草稿后自动发现、取消不落盘、主保存成功/失败/凭据已存待同步/暂存过期，以及Web和reused后端的同位置降级提示。布局冻结包含这些区域和状态，不能到P5才加窗口或重排两栏。
 - 连接测试只证明对应列表/网络事实；真实登录、模型推理、真实 Pi 版本资格和生产恢复各自列证据与未验证项。真实外部调用需该阶段明确授权，不在自动离线验证中发生。
 
-## 11. 本次文档交付与验收记录
+## 11. 2026-11-07 文档交付与研究记录（历史）
 
 本次仅更新本文件；无生产源码/依赖/测试入口/版本变更。未运行完整npm test、真实账户登录、Pi CLI、供应商模型、构建或视觉截图；纯文档例外适用。必要的SDK研究探针只在TEMP操作假数据，不算产品测试或新版Pi完整资格。
 
@@ -333,3 +335,233 @@ Settings 模型配置：服务列表 + 添加服务 + 全局同步状态
 - 本地入口：[前端供应商](../public/providers.js)、[前端认证](../public/provider-auth.js)、[HTTP client](../public/api.js)、[Settings 生命周期](../public/ui/settings-surface.js)、[服务端配置](../server/providers.js)、[Auth flow](../server/provider-auth.js)、[SDK worker](../server/provider-auth-sdk.js)、[Auth adapter](../server/provider-auth-runtime.js)、[模型协议](../lib/models-api.js)、[路由](../server/router.js)、[装配/同步](../server.js)。
 - Electron现有证据：[main](../electron/main.cjs)（私有child IPC、复用后端、默认session/guard/调试）、[普通preload](../electron/preload.cjs)、[私有IPC既有模式](../electron/app-update-desktop.cjs)、[Browser独立session模式](../electron/browser-view.cjs)。这些是可复用边界，不代表已存在秘密输入实现。
 - 固定参考：[settings 组件目录](https://github.com/vastsa/PI-Desktop/tree/92ae661f1e399e69d514086b46029b4c34ba1a92/apps/desktop/src/components/settings)、[providers.css](https://github.com/vastsa/PI-Desktop/blob/92ae661f1e399e69d514086b46029b4c34ba1a92/apps/desktop/src/styles/providers.css)、[model-config.css](https://github.com/vastsa/PI-Desktop/blob/92ae661f1e399e69d514086b46029b4c34ba1a92/apps/desktop/src/styles/model-config.css)、[service-setup.css](https://github.com/vastsa/PI-Desktop/blob/92ae661f1e399e69d514086b46029b4c34ba1a92/apps/desktop/src/styles/service-setup.css)、[API](https://github.com/vastsa/PI-Desktop/blob/92ae661f1e399e69d514086b46029b4c34ba1a92/apps/desktop/src/lib/api.ts)、[IPC](https://github.com/vastsa/PI-Desktop/blob/92ae661f1e399e69d514086b46029b4c34ba1a92/apps/desktop/electron/main/ipc/provider-ipc.ts)、[host providers](https://github.com/vastsa/PI-Desktop/tree/92ae661f1e399e69d514086b46029b4c34ba1a92/crates/host-core/src/providers)、[secret 实现](https://github.com/vastsa/PI-Desktop/blob/92ae661f1e399e69d514086b46029b4c34ba1a92/crates/host-core/src/secrets.rs)。
+
+## 12. 2026-12-07 供应商专项实现对照
+
+本节保留内联输入改动之前的专项实现与证据，下面关于 CredentialSheet、普通 DOM/HTTP 无 Key、存储或网络限制的文字均须结合第 13 节读取；历史表不充当新流程验收。它不授予提交、推送、合并或发布许可，也不把开发验证升级为正常 Windows、真实账户、真实远端供应商或完整 canonical 验收。现有 Pi/Auth worker、配置仓储、草稿/operation、模型选择 reducer 和公共 UI 原语继续作为 owner；没有新建秘密库、第二 OAuth controller 或另一套模型运行时。
+
+### 参考范围与采用边界
+
+补充参考为本地 sibling `magpie-reference`，实际读取时 HEAD 为固定提交 `ffc2714e45f54068e6846f6d31301c90c313f4f1`，根 `LICENSE` 为 MIT、版权为 2026 yetone。以下映射来自该提交的源码阅读，只借用产品行为与交互判断；没有把参考的秘密流、请求权限或多账户结构当成本项目能力。
+
+| Magpie 固定源码 | 实际行为 | 本项目的采纳与差异 |
+| --- | --- | --- |
+| `internal/gui/assets/app.js:10018` | 主页面 password 输入持有新 Key，能从粘贴配置提取 Key | 保留便捷输入意图；实际值只进入可信桌面 CredentialSheet，普通页面只持状态，不移植主 DOM 秘密流 |
+| `internal/gui/assets/app.js:11329`、`:11356` | 未保存的新增表单直接拉取，候选超过 120 后折叠未选项，已有选择仍画出 | 拉取前只建内存草稿；候选和已选双栏分别每批 120 行，“显示更多”继续增加批次，筛选/选择不依赖已渲染行 |
+| `internal/gui/assets/app.js:12406`、`:12415` | 重拉目录后可把远端 dropped 项从草稿选择移除 | 本项目保留已选/已配置与编辑参数，标“远端未列出”，由用户显式移除 |
+| `internal/provider/models.go:992`、`:998` | `fetchOne` 有 `ModelsURL` 时只请求指定目录 URL，不回退 Base URL | 目录 URL 独立存 GUI metadata，不改变 Pi 推理地址；跨 origin 不携带推理 Key，继续执行本项目网络策略 |
+| `internal/provider/list_change.go:36` | 比较前后供应商目录 ID 的 added/removed，首次没有比较结果 | 成功拉取提供目录数量与变化，前端不把来源移除解释为删除选择；首次显示零差异或无比较结果，不声称发生历史变化 |
+| `internal/provider/test.go:452` | 四种协议 `tinyBody` 使用 16 输出 token 的最小推理体，另有参考专有适配 | 只实现本项目已有四协议的显式单模型测试，不移植 Azure/Bedrock/Vertex、批量探测或专有请求 owner |
+| `internal/gui/assets/pasteread.js:245`、`internal/gui/importlink.go:19` | 解析粘贴设置或 import link，先形成待用户确认的配置 | 仅接受无密钥 JSON 白名单到新草稿；拒绝未知/秘密字段，不解析 curl/env 凭据或 deep link，不自动保存/联网 |
+
+### 问题、根因与实现
+
+| 问题与根因 | 当前实现及源码位置 | 保留的边界 |
+| --- | --- | --- |
+| 密钥入口受 SDK 固定版本名单与存储资格双重限制；旧负握手被缓存会让修复后的能力仍保持禁用 | [凭据 SDK](../server/provider-credential-sdk.js) 的固定名单纳入 1.8.0；[管理快照](../server/provider-management.js) 同步增加 modelOverrides 版本；[桌面桥](../electron/provider-credentials.cjs) 只复用完整正握手，下次操作/status 重探负资格并区分 SDK、存储与桥原因 | SDK 探针不替代权限检查；真实用户目录 ACL 不安全时继续拒绝输入，不放宽 ACL，不因单次失败要求用户重启 |
+| 新建 API 预设沿用内置身份/默认 env 会混淆 API Key 与 OAuth 槽位，也把普通配置流程变成环境配置流程 | [state.js](../public/provider-management/state.js) 默认手工密钥与独立 `-api` 身份，冲突时生成新 ID；[连接字段](../public/provider-management/connection-fields.js) 展示主操作；[可信输入页](../electron/provider-credential-page.cjs) 以 password 输入及本次输入显隐处理新值 | 旧 Key 不回填；原文不进入普通 DOM/HTTP；同槽 OAuth 替换与清除仍明确确认；应用仅暂存、主保存才持久化 |
+| 打开凭据输入时临时切换认证方式，取消、准备失败或换目标后可能遗留 `pi-credential`，使无 Key 草稿被误判为需要原生凭据 | [dialog.js](../public/provider-management/dialog.js) 在未完成输入时恢复此前认证方式及 env 引用；[state.js](../public/provider-management/state.js) 撤销暂存或目标资格时，未持有已存 Pi 凭据的临时模式回到 `none` | 既有 `credentialState.source:pi-credential` 保留原生认证方式；取消不清除已存 Key，也不把暂存批准转移到新目标 |
+| 原流程要求先创建草稿、独立授权、再拉取，未保存服务难以直接试用；单一目录测试也不能证明模型能回答 | [discovery.js](../public/provider-management/discovery.js) 与 [dialog.js](../public/provider-management/dialog.js) 在操作前更新草稿，直接提交 `confirm:true`；[后端 discovery](../server/provider-management-discovery.js) 和[私有凭据桥](../server/provider-credential-bridge.js) 重读来源并签 permit；新增 `/model-test` 与 [planModelTest](../server/provider-network.js) 的四协议最小 POST | 明确点击只授权本次请求，不解除精确目标/凭据代次/私有桥/网络策略；目录 GET 与推理许可按 purpose/modelId 隔离；每次只测一个模型，最多 16 输出 token，可能产生用量；不返回正文 |
+| 部分目录与推理 URL 不同；把目录地址当推理连接或转发同一 Key 会造成误路由或跨 origin 泄露 | [合同](../public/provider-management/contract.js) 增加可选 `connection.modelsUrl`；[配置记录](../server/provider-config-records.js) 和 [metadata schema](../lib/provider-management-metadata.mjs) 仅把它写入 GUI metadata；[consent](../server/provider-discovery-consent.js) 按实际用途选目标，跨 origin 使用无认证来源；[worker](../server/provider-credentials.js) 临时 Pi 配置只含推理 baseUrl/api | 不为目录增加第二 Key；HTTP(S) URL 拒绝用户信息、query/hash；同 origin 也不能越过路径/DNS/redirect/响应上限检查 |
+| 自定义环境引用是 Pi 的配置能力，不能被普通页面提升成任意读取后端 `process.env` 的权限 | 草稿显式携带 `environmentReference`；[后端 environment](../server/provider-management-discovery.js) 只有在可信预设、`catalogId`、服务身份、精确 Base URL/API 与该预设变量引用全部吻合时才读取变量。内置身份仅允许精确预设 ID；独立 API 身份允许 `<catalogId>-api` 与 `<catalogId>-api-2` 至 `<catalogId>-api-999`，且必须由匹配的 `catalogId` 支持 | 任何身份、catalog、地址、API 或引用不匹配时拒绝环境认证，且不读取所请求或其他变量；非秘密引用仍可作为 Pi 配置保存。GUI 网络可能返回 `environment_target_unsupported`；跨 origin 目录恒不带 Key；未知/缺失变量与不支持目标分开表达 |
+| Pi 注册本地无认证服务仍要求 key 方法；让用户额外创建 env 占位增加步骤，也可能把非秘密占位误判成凭据 | [配置记录](../server/provider-config-records.js) 在确认无原生凭据的 literal loopback/none 模式写固定非秘密 Pi 占位和 `localNoAuth:true`；[快照](../server/provider-management.js) 识别该组合并保持 none；目标变更时清理占位资格 | 仅 literal loopback；GUI 网络不发送占位头，不放宽控制端口、DNS、LAN 或公网策略；旧显式 `piRegistrationReference` 继续兼容 |
+| 大目录全量造 DOM，重拉结果与用户选择混在一起，会放大渲染和掉选问题 | [model-panes.js](../public/provider-management/model-panes.js) 双栏各 120 行分批，协议/推理能力复用 `createPicker` 与表单 Tab 规则；[state.js](../public/provider-management/state.js) 独立记录 remote IDs/changes，保留已选与 `remoteMissing` 状态；后端缓存有效空列表并提供前后差异 | 搜索/加载更多不联网，不删未渲染选择；排序只影响 GUI，失败/空结果不覆盖右栏，不推断当前会话模型失效 |
+| 粘贴配置若同时支持秘密字段或直接保存，会绕过可信输入、目标绑定和已有服务冲突检查 | [import-config.js](../public/provider-management/import-config.js) 只解析无密钥顶层/模型字段，沿用连接与参数校验、最多 3000 模型并对 ID 去重；[dialog.js](../public/provider-management/dialog.js) 只填本地新草稿，冲突改新 ID，脏草稿替换先确认 | 1,000,000 字符上限；未知字段整体拒绝，不提取凭据/headers/command；不联网、不直接落盘、不覆盖已有服务 |
+
+`/test` 的目录结果仍区分可达、目录访问、认证和推理：目录 200 不证明 Key 有效；携认证请求的 401/403 可确认该次被拒绝。`/model-test` 只有合格协议响应才置 `inferenceVerified:true`，错误、任意 JSON 与空 200 均不足。两者只描述本次请求，不改 OAuth、本地凭据、其他模型或 Runtime 同步状态。接口、错误和失效规则以[当前前端合同](provider-management-frontend-contract.md)为准。
+
+202 回执现返回 `consentId`；前端显式持有本次 permit，关闭、换目标或卸载草稿时取消已受理操作并撤销 permit。若 discover/test 的 202 在本地代次失效后才到达，仍按该回执取消 operation 并撤销 consent，而非仅忽略 UI 结果；取消状态须等后端确认，未确认时保留保守文案。此生命周期同时防止重复打开草稿耗尽授权额度和迟到操作占用单飞槽。
+
+### 验证记录与证据层
+
+本节文档核对实际读取当前 diff、相关实现、固定 Magpie 源码与下述可用日志/JSON，未重新运行产品测试。作者报告但未另存日志的 SDK/独立探针结果明确标注来源；历史 Pi 1.5.0 研究数字不计入本轮成绩。不同运行的数量不相加，后续通过不抹去先前失败，阶段证据不自动升级为冻结源码、正式产物或完整 canonical 的证明。以下另列旧提交历史、当前工作区补验、隔离 TEMP 资格、Electron 沙箱状态及不完整的 packaged 报告；它们是不同证据层。
+
+下表日志路径均相对本次任务使用的隔离 closeout 根目录；仓库不记录开发机器的绝对临时路径。这些是开发机器证据；精选无秘密截图另保留在仓库中。
+
+| 证据层 / 入口 | 实测或记录 | 证明范围与限制 |
+| --- | --- | --- |
+| 冻结后 Provider 专项，9 文件 `node --test` 合跑（历史） | `provider-frozen-final.log`：**263/263**，失败 0、跳过 0；属于此前冻结提交的历史结果，不覆盖本轮 closeout 产品差异 | 合同、仓储/HTTP、凭据 SDK、UI reducer/控制器、P5 集成与新增专项。四协议请求走受控 socket/fixture，不代表商业供应商、真实账户或正常桌面通过；当前代码变更须由当前提交的 exact-head CI 覆盖 |
+| UI IA 及阶段回归 | UI IA **34/34**（修复较早 CI P30 **30/32**）；较早 UI **55/55**、focus/CAS **3/3**。本轮组合工作区补跑 UI IA **34/34**、smoke **1344 assertions** | 阶段与本轮结果分别记录；只证明对应 UI/焦点/CAS 与 smoke 路径，旧 CI 失败仍保留，不能据此宣称完整 canonical 或真实桌面凭据链通过 |
+| 组合工作区受影响源码回归 | 本轮会话实测记录：server-security **44/44**；security/credential/backend/UI 合跑 **151/151**（当次 UI 为 **100** 项）；后续凭据取消/目标撤销修复后，UI **110/110** 与 overhaul UI **20/20** 合跑 **130/130**；runtime-models **95/95** | 151 与 130 的入口重叠，不能累加为独立总数；末次 130 只覆盖该次运行的源码状态，提交后的 exact-head CI 结果见本表下方 |
+| Packaged driver 生命周期回归 | 本轮会话实测记录：[driver 回归](../tests/provider-closeout-driver.cjs) **6/6**，driver self-check **6/6** | 覆盖逐次 launch 的沙箱证明、cleanup 归属与扫描范围等验收驱动行为；不是产品凭据端到端 checkpoint 或当前组合产物通过的替代证明 |
+| PR #139 兼容回归 | **171/171** | 兼容面受控回归；不替代 PR #138 当前 exact-head CI、正常沙箱完整凭据输入或真实供应商验收 |
+| TEMP 环境资格与本轮专项入口 | 历史默认 TEMP：**276/279**（3 项失败），合格隔离 TEMP：**276/276**。本轮默认 TEMP 的 `npm run test:provider-management` 首段 **299** tests、**296** pass、**3** fail，仍为相同 store ACL 三项；该次后续 `&&` 串联的 OAuth/auth-rebuild 未执行。随后 `provider-final-closeout-isolated.log` 中完整隔离 root 入口 exit 0：首段 **299/299**、OAuth **84/84**、auth-rebuild **81/81**（UI **979 assertions**，auth-rebuild 耗时 **419975 ms**） | 历史与本轮结果、两种环境分别记录；隔离入口通过不抹去默认 TEMP 失败，也不证明真实用户目录存储资格或完整 canonical |
+| OAuth session/login 定向回归 | `provider-final.log` 的 `npm run test:provider-oauth` 段：**84/84**，失败 0、跳过 0 | flow、fresh readback、取消/迟到与 UI 合同；没有真实第三方 OAuth 登录 |
+| Provider auth rebuild 首轮与后续完整回归 | 首轮 `provider-final.log`：81 项中 **78 通过、3 失败**。两项是旧 chip/form fixture 与新布局不符，一项为负载下超时；后续 UI **48/48**、**979 assertions** 的阶段记录为 `sourceStable:false`。`core-continuation/rechecks/209.log` 两文件合跑 **81/81**、跳过 0、UI **979 assertions**，371.414 秒；本轮再次确认 auth rebuild **81/81** | 最终补验 `rechecks/results.json` 为 `sourceStable:true`。Core 临时 runner 的首次 300 秒执行预算不足，原超时与首轮失败记录均保留；600 秒预算复验不修改产品或断言，不代表真实第三方登录 |
+| 最后受影响入口增量复跑 | 作者会话报告：P5 **46/46**、三个新增专项 **39/39**；这些入口也纳入后来的 263 项合跑。末次删除死 callback、修正焦点选择器后，`ui-last.log` 为 **18/18**、失败 0、跳过 0 | 增量回归用于定位与修复确认；不是额外不重复的总通过数，也不替代完整 canonical；263 与末次 UI 18 项分别绑定各自运行时的源码状态 |
+| 独立功能 / 安全复核 | 较早独立安全复核 **92/92**；最终轮两项 Important 已修。功能复核会话报告：**33** 个草稿、**66** 项检查，`remainingPermits:0`；导入 probe **4** 项检查通过 | SDK/存储资格、环境白名单、跨 origin、permit 清理和导入冲突等受控证据；未为会话输出编造日志。相关重复草稿/迟到回执回归已进入冻结合跑 |
+| 凭据桥模块与真实 Electron 开发验收 | `credential-final.log`：桥模块 **43** assertions 通过；此前 Electron **53/53**。截图源为 `pi-cred-desktop-PAqDT0/evidence/` | 此次 53/53 发生在首次 normal sandbox 启动失败后，使用 `--no-sandbox`。随后 normal sandbox 仅有 UI IA **42 checks / 12 captures** 与凭据页布局 **12 captures**；它们只证明画面和布局，不证明完整凭据流程、secret staging 或正式产物端到端通过 |
+| 实际安装 Pi 1.8.0 的隔离存储探针 | 凭据 Agent 会话报告：使用独立 store 验证保存、重开与清理；未另存本轮独立结果日志 | 公开 SDK 与隔离假凭据的本机开发证据；不是用户真实目录、真实 Key、正式产物或真实远端认证 |
+| 真实 renderer 的 UI driver / 对比图 | `ui-evidence/before/report.json`：**12** 检查、**6** 张图；normal sandbox 后续 `ui-evidence/after/report.json`：**42** 检查、**12** 张图；凭据页另有 **12** 张布局图 | UI IA 使用 API doubles；正常沙箱的这些证据只覆盖 UI 检查和凭据页布局。不能将其表述为完整凭据链、secret staging 或正式端到端通过；页面 zoom/字体放大也不等于 Windows 系统 DPI |
+| 组合工作树 dist-app 重建与检查 | 合并 `origin/main` 后的 closeout 产物 `dist-app/Pi GUI-win32-x64/Pi GUI.exe` SHA-256 为 `AF72F1525F37DC1D09A76834C7645A5684F6AE5937FB95991176B39D5C3ADE6D`，包内 `server.cjs` 为 `834EB24FF0832644B9E8EF27C1194E7B785EBB736A2E4C7FC17A560AB7D2A8E5`，与 `build/server.cjs` 一致。本轮 EXE check 首次 **35/50**，随后独立复跑 **57/57**，保留首次失败；最新 `build-final` 成功，`state.js` / `dialog.js` source/package SHA 匹配，重建后 app check **27/27** | Electron 外壳 EXE 不因 `server.cjs` 内容更新而变化，因此同时记录并比对后端与 public tree。r8 使用较早 frontend，未覆盖本轮最新取消修复；构建成功本身不推导端到端通过，最终组合包结果见 r9-live |
+| SEA 可执行产物检查 | 新 `execheck-final.log`：**57/57** | 验证 SEA 运行、固定目录与既有 smoke 路径；不是正常 Electron 沙箱、真实供应商凭据或计费推理的替代证明 |
+| Packaged acceptance r2 | `closeout/packaged-acceptance-r2/evidence/report.json`：`completed:false`、`checks:[]`、`trackingError:'process_snapshot_unknown'`；第二个进程无退出结果 | 这是不完整报告，不作为正常沙箱凭据链或正式供应商端到端验收。即使其记录 `normalSandbox:true` 且 exe 哈希与当前 `dist-app` 一致，也不能据此写 packaged-acceptance 通过 |
+| Packaged acceptance r4（历史产物） | `closeout/packaged-acceptance-r4/evidence/report.json`：**15/15** checkpoints，`completed:true`、cleanup confirmed；进程树实测一个 renderer 带 `--enable-sandbox`、0 个危险开关；controlled loopback 收到 3 次请求；日志、data 与 models 的 20 文件密钥哨兵扫描 0 命中 | 绑定后端摘要 `CAC79E01…` 的历史副本，覆盖未保存草稿拉取/连接/单模型真实推理、无 Key 本地服务、模型进入新会话、正常沙箱 CredentialSheet 输入与显隐、Pi AuthStorage、重启、替换、显式清除、取消草稿及 HTTP 回环 Key 拒绝。实际远端只为本机 controlled fixture，不代表商业供应商或当前组合产物 |
+| Packaged acceptance r5（历史产物） | `closeout/packaged-acceptance-r5/evidence/report.json`：**3/3** checkpoints，`completed:true`、cleanup confirmed、17 文件密钥扫描 0 命中 | 同样绑定后端摘要 `CAC79E01…` 的历史副本。已存 Key 服务更改 Base URL 被“复制为新服务”冲突阻止；fixture 请求 0 次，原 AuthStorage Key 哈希保持不变；不包含真实远端调用，也不证明当前组合产物 |
+| Packaged acceptance r6/r7（未完成） | `closeout/packaged-acceptance-r6|r7/evidence/report.json` 均为 `completed:false`。r6 有 2 个凭据页面/输入 checkpoint 且 cleanup confirmed；r7 有 2 个 `normal-sandbox` / `credential-capability` checkpoint，最终 cleanup 尚未落盘 | 正常沙箱、能力与身份检查属于部分证据，不指定任何一轮为已经通过的最终组合验收 |
+| Packaged acceptance r8（部分完成） | `closeout/packaged-acceptance-r8/evidence/report.json`：5 个 checkpoint（normal sandbox、credential capability、direct Key entry、reveal toggle、Pi AuthStorage）；无价值测试 Key A 已实际保存，**465** 文件扫描 **0** findings、**0** unreadable；cleanup confirmed，仍为 `completed:false` | 证明所列部分凭据路径及该扫描面；使用较早 frontend，未覆盖本轮最新取消修复，也未完成重启、替换/清除等完整链，不升级为当前最终组合包通过 |
+| Packaged acceptance r9-live（当前组合包） | `closeout/packaged-acceptance-r9-live/evidence/report.json`：真实 Pi **1.8.0**、正常沙箱正式组合包，**15/15** checkpoints 通过，`completed:true`、`completedAt:2026-12-07T18:23:46.995053Z`；最新 launch **90836** 的 renderer 沙箱证据为 **1/1 protected、0 unsafe**，cleanup 绑定同 PID 且 `confirmed:true/residual:0/unknown:0`。初始密钥扫描 **1548** 文件、写入报告后的最终前缀扫描 **1550** 文件，均 **0 findings / 0 unreadable / pass:true**；扫描覆盖 UTF-8/ASCII 与 UTF-16LE，初始扫描还覆盖经 fixture SHA-256 验证的两个完整测试值。public source/package digest 一致，`server.cjs` 与本次 build 一致，主要 Electron entry 均匹配工作树 | 原交互 stdin/stdout 控制句柄丢失，最终由外部收尾写入完成状态；没有调用或伪造原驱动 `complete()` 输出。扫描唯一例外仍是隔离 `agent/auth.json`；报告保留原始 `exitCode:1` 与 head `8ecc6d9a`，因为取消修复当时已冻结在包内字节但尚未提交，身份由 package/source/backend 哈希而非提交号证明。受控 loopback 不证明商业供应商、真实账户、真实用户目录或正式安装版 |
+| 当前 canonical 计划与 exact-head CI | 从 canonical 入口展开 **436** leaves：core **354**、UI **28**、security **28**、native **4**、faults **22**。已推送产品/driver head `779f2760ca94b70b9d9c823ab693818ccad2c379` 的 [run 47881620107](https://github.com/HYJ1817/pi-gui/actions/runs/47881620107) 为 `completed/success`；Validate、core、UI、security、native、faults、Electron build、CI gate **8/8 success**，gate 记录 `Passed 436; failed 0; cancelled 0; interrupted 0; skipped 0; running 0; unexecuted 0` | 436 是 canonical 命令 leaves 数，不是单项 assertion 数；这是 `779f2760` 产品/driver 提交的完整 CI 证明。后续证据文档提交会形成新 head，需按 PR 最新 run 单独核对；CI 不替代正式桌面包操作验收、真实供应商或真实账户验证 |
+| 完整 core / canonical | 原 `core-final.json` 在第 32 项失败；补充 continuation 已完成全部 **348** 条命令，原记录 **344 通过、4 失败**。#201 旧 UI 断言适配后 **15/15**、#209 **81/81** 补验通过，均 `sourceStable:true`。#32 在干净 main 与本分支同环境对照均 **35/35、274 assertions** 通过，日志为 `baseline-core-32.log` / `maintenance-final-comparison.log` | 原失败不覆盖，#32 未稳定复现，不称已修复。#177 消息导航分支隔离 **13/14**，干净 main **12/14**，两边同样未跳到搜索命中；基线另有一项约 2.785px 滚动补偿差异。`phase4d-isolated-review/comparison-result.json` / `source-comparison.json` 记录两边源码稳定且相关文件相同，证明该搜索失败可在基线复现，具体运行时根因未证。不能称 Core 一轮全过或完整 canonical 已通过；当前 PR CI 提供最终提交身份下的结果 |
+
+冻结后专项命令：
+
+```powershell
+node --test tests/provider-management-contract.cjs tests/provider-config-store.cjs tests/provider-management-http.cjs tests/provider-credential-sdk.cjs tests/provider-management-ui.cjs tests/provider-management-p5.cjs tests/provider-overhaul-backend.cjs tests/provider-overhaul-ui.cjs tests/provider-model-panes-overhaul.cjs
+```
+
+当前合并工作树与历史 r4/r5 副本的产物身份需分开记录。当前工作树 EXE 外壳哈希与历史副本相同，但后端已因 `localNoAuth` 与组合回归更新：
+
+```text
+Current combined worktree:
+  dist-app/Pi GUI-win32-x64/Pi GUI.exe
+  EXE SHA-256: AF72F1525F37DC1D09A76834C7645A5684F6AE5937FB95991176B39D5C3ADE6D
+  resources/app/server.cjs: 834EB24FF0832644B9E8EF27C1194E7B785EBB736A2E4C7FC17A560AB7D2A8E5
+  build/server.cjs: 834EB24FF0832644B9E8EF27C1194E7B785EBB736A2E4C7FC17A560AB7D2A8E5
+
+Historical r4/r5 packaged copies:
+  closeout/packaged-acceptance-r4|r5/application/Pi GUI.exe
+  EXE SHA-256: AF72F1525F37DC1D09A76834C7645A5684F6AE5937FB95991176B39D5C3ADE6D
+  packaged server.cjs: CAC79E017E5C1A00D0A6DB62F9BC787EBE7489C184D546EFB9E6FD6DB1DAC0A8
+```
+
+精选截图：[浅色修改前](ui/evidence/provider-management-overhaul/before-light.png) / [浅色修改后](ui/evidence/provider-management-overhaul/after-light.png)、[深色修改前](ui/evidence/provider-management-overhaul/before-dark.png) / [深色修改后](ui/evidence/provider-management-overhaul/after-dark.png)、[浅色 Picker](ui/evidence/provider-management-overhaul/after-picker-light.png)、[窄窗放大](ui/evidence/provider-management-overhaul/after-narrow-large-light.png)、[可信输入窗深色](ui/evidence/provider-management-overhaul/credential-dark.png)、[正常沙箱正式产物供应商页](ui/evidence/provider-management-overhaul/packaged-provider-settings-dark.png)；完整布局矩阵见 [closeout 布局记录](ui/evidence/provider-management-overhaul/layout-report-closeout.json)。当前组合包 r9-live 另保留[密钥暂存](ui/evidence/provider-management-overhaul/r9-key-staged.png)、[受控推理](ui/evidence/provider-management-overhaul/r9-controlled-inference.png)、[端点隔离](ui/evidence/provider-management-overhaul/r9-endpoint-isolation.png)与[最终服务列表](ui/evidence/provider-management-overhaul/r9-final-services.png)。前六张来自 API doubles driver；可信输入窗图来自正常沙箱页面布局，r4/r9 图来自正式产物正常沙箱操作。均不含真实密钥。
+
+### 21 项验收点与实际层级
+
+下表沿用户原验收编号映射证据。“受控已证”仅指列明的 fixture/socket/开发路径，不能解读为该项的真实账户或正常 Windows 验收已全部通过。下表 r4/r5 均属于后端摘要 `CAC79E01…` 的历史副本；r9-live 是当前组合产物 `834EB24F…` 的正常沙箱验收，使用隔离目录与受控 loopback，仍不升级为真实账户、商业远端或正式安装版证明。
+
+| 编号 / 验收点 | 当前证据 | 尚未证明的部分 |
+| --- | --- | --- |
+| 1 正常 Windows Electron 直接输入真实格式测试 Key | r9-live 当前组合包：CredentialSheet 密码输入、真实粘贴、显示/隐藏、暂存、Pi AuthStorage 写入、重启后脱敏回显、替换与清除均通过；r4 历史副本也有同类证据。没有真实用户 Key | 使用无价值测试 Key 与隔离 Pi 目录；真实用户目录 ACL/真实凭据未验证；r9 完成状态为外部收尾而非原交互 `complete()` 输出 |
+| 2 添加 OpenAI 兼容中转 | r9-live 当前组合包添加自定义 OpenAI-compatible loopback 服务，拉取两项模型、连接路径与受控推理成功；r4 历史副本有同类证据 | 受控本地供应商，不是商业中转或真实远端认证 |
+| 3 保存前拉取且无额外授权 | r9-live 在未保存内存草稿上直接完成目录 GET 和模型选择，未出现独立授权窗；r4 历史副本另有连接路径证据 | 该行为已由当前正式组合包证明；真实供应商故障矩阵仍在定向测试覆盖 |
+| 4 已存凭据刷新 | 私有 SDK/桥的存量见证、精确目标/凭据代次与受控目录请求 | 用户真实已存 Key、真实远端刷新未验证 |
+| 5 编辑保持 / 更换 Key | r9-live 当前组合包保存 Key A、重启保持、真实粘贴替换为 Key B、再显式清除；更换到受控 HTTP 目标被网络策略拒绝，目标请求与 A/B 发送均为 0，取消后原 HTTPS 端点不变。r5 历史副本另有“复制为新服务”冲突阻止证据 | 使用无价值测试 Key 与隔离 Pi 目录；真实用户密钥和商业账户未验证 |
+| 6 无 Key 本地服务 | r9-live loopback 使用非秘密占位，目录与单模型受控推理成功，重开后仍为无凭据；GUI 目录请求 Key 分类为 `none`，r4 历史副本有同类证据 | 受控 fixture 不是真实本地模型服务；LAN/公网/控制端口策略未放宽；真实 Pi 推理请求的固定占位不表述为“无 Authorization” |
+| 7 四种 API 配置兼容 | 合同、目录路径与四协议受控 socket 的请求/响应形状回归 | 各商业供应商与全部 Pi 版本兼容未验证 |
+| 8 自定义 Models URL | 独立 metadata 落盘/重开、不改推理地址、跨 origin 无 Key 回归 | 真实异源商业目录未验证 |
+| 9 超时 / 失败 / 空目录 / 限流 | 网络策略和 operation fixture、空缓存、固定错误及失败保留回归 | 真实服务故障矩阵未验证 |
+| 10 新增 / 移除状态 | 前后目录差异、空结果、远端未列出仍保留选择/覆盖的 reducer 与 UI 检查 | 真实目录持续变化未验证；来源移除不等于模型不可用 |
+| 11 单模型真实推理 | 四协议在真实本地 socket 上发送最小推理 POST，核对 16 输出 token 与协议响应；r9-live 另在正常沙箱正式组合包中对 `closeout-tiny` 发起真实流式请求并显示 `PROVIDER_CLOSEOUT_OK` | **响应为无价值 fixture，未调用商业模型或真实计费推理**；不能写成真实供应商推理通过 |
+| 12 手动添加 / 搜索 / 全选 / 批量 / 排序 | 管理 UI/P5/双栏 fixture 与 driver；两栏各 120 行分批，选择作用于完整筛选集合 | 正常 Windows 沙箱、真实大目录下完整键盘/拖动交互仍待验证 |
+| 13 导入 / 重复 provider | JSON 白名单、秘密字段拒绝、模型去重、新 ID 草稿回归及独立 probe 4 检查 | 不支持含秘密 curl/env/deep link；用户真实配置导入未执行 |
+| 14 保存后目录同步 | 仓储、metadata 与现有只读 sync/witness fixture；r9-live 保存后模型选择器出现 `closeout-tiny / closeout-fixture`，并用该模型完成受控推理 | 多 Runtime 的热更新/多目标生效未验证；保存不等于所有 Runtime 均为 `sync.applied` |
+| 15 重开配置保留 | config-store/HTTP 的 Models URL、env 引用、localNoAuth 和选择持久化回归；r9-live 当前组合包重启后凭据、服务与已选模型保持 | 用户真实目录 ACL 与正式安装版的完整重开链未验证 |
+| 16 OAuth / 订阅无回归 | OAuth 84/84；auth-rebuild 最终两文件合跑 81/81、UI 979 assertions、`sourceStable:true`，保留首轮 78/81、阶段 `sourceStable:false` 与首次执行预算超时 | 真实第三方 OAuth/订阅未验证；补验通过不抹去原失败 |
+| 17 多会话运行时修改 provider | 既有 config-sync、owner/epoch/session witness 与忙碌/pending 等 fixture | **没有真实多会话运行中修改供应商的实测结论**，不把 fixture 写成真实会话验收 |
+| 18 日志 / 普通 API / 前端 state / error 无 Key | 固定错误、目录字段清洗、秘密哨兵与私有桥/普通 DOM 边界回归，较早独立安全 92/92；r4/r5 历史包对固定扫描面 20/17 个文件 0 命中。r9-live 当前组合包对整个隔离验收根做 **1548** 文件初始扫描与 **1550** 文件最终扫描，UTF-8/ASCII 与 UTF-16LE 均 **0 findings / 0 unreadable**，唯一例外为隔离 `agent/auth.json` | 不承诺通用工具输出消毒、renderer 内存取证或抵御同用户恶意进程；真实生产遥测未接入。最终扫描使用完整密钥必要前缀的超集检测，初始扫描另覆盖哈希验证的完整 fixture 值 |
+| 19 下拉定位 / 关闭 / 键盘 | 公共 Picker 接线、UI fixture 与 driver 的展开/定位/关闭，代表截图已查看 | 正常 Windows 原生环境、全部输入法/键盘与系统缩放组合未验证 |
+| 20 深浅 / 缩放 / 长列表 | normal sandbox UI driver 42 checks/12 captures，另有凭据页布局 12 captures；历史 driver 有 before 12 检查/6 图 | **正常系统 DPI/缩放未验证**；driver 的页面/字体放大不替代 Windows 系统缩放；正常沙箱 driver 后端为 API doubles |
+| 21 换端点 / 取消草稿 / 迟到响应安全 | r9-live 当前组合包更换已存 Key 服务到受控 HTTP 目标被网络策略拒绝，目标请求 0、A/B 发送 0，取消后原 HTTPS 端点不变；取消暂存草稿后 auth/models 均无该服务，已清除旧 Key 保持不存在。r5 历史副本另有冲突阻止证据；另有重复 33 草稿/66 检查 permits 归零及迟到 discover/test 回执撤销回归 | 真实远端和外部认证并发仍有未验证边界；SDK 跨进程 CAS 限制保留 |
+
+### 未完成资格与并行变更检查
+
+- 本机普通 Windows 沙箱曾出现 `0x80000003`；旧 Electron 53/53 明确使用 fallback `--no-sandbox`。后续 UI IA、凭据页布局及 r4/r5 正式包均在进程树实测正常沙箱下运行；r4 已验证 CredentialSheet、Pi AuthStorage、重启及替换/清除。真实用户目录 ACL 仍不安全且未放宽，隔离测试目录结果不升级为用户目录写入资格。
+- 本轮只读 `Get-Acl` 确认真实用户默认 Pi agent 目录及 `auth.json` 均为 `Protected:false`，继承了当前用户、SYSTEM、Administrators 之外两个主体的 `Modify/DeleteSubdirectoriesAndFiles` 权限，因而 `storage_unqualified` 有实际权限证据；没有读取密钥内容或修改 ACL。2026-12-08 新增应用内固定范围修复及原生确认，不要求用户手工执行命令或配置隔离目录。最新正式包已在真实默认目录打开确认并取消；实际修复须用户确认，隔离目录结果仍不证明默认环境全链，见 [P0 记录](provider-key-p0-remediation.md)。
+- 历史默认 TEMP 276/279 与隔离 TEMP 276/276 分别保留；本轮默认 TEMP 专项首段 296/299、同类 store ACL 三项失败，其后续 OAuth/auth-rebuild 未执行；随后隔离 root 完整入口 exit 0，首段 299/299、OAuth 84/84、auth-rebuild 81/81（UI 979 assertions）。隔离结果不抹去默认 TEMP 失败，也不能替代真实用户目录资格。r2 保留为不完整历史报告；r4/r5 的通过仅证明各自历史副本。真实账户 OAuth、真实远端计费推理、正常系统缩放、真实用户目录和真实多会话修改供应商仍未验证。
+- r6/r7/r8 均是 `completed:false`；r8 已有 5 个 checkpoint、Key A 保存、扫描与 cleanup 部分证据，但其较早 frontend 不覆盖最新取消修复。产品修复已在 `8a12a6cc` 提交，driver 门槛修复在后续 `779f2760`；当前组合包的 r9-live 已完成 15/15 checkpoint、正常沙箱、cleanup 与扫描证据，但其完成状态是外部证据收尾，不是原交互 `complete()` 输出。
+- PR #138 旧 CI run `47793844901`（旧 head `9834337a`）的 `Tests(ui)` 与 `CI gate` 均已失败，不是运行中。产品/driver head `779f2760` 的 run `47881620107` 已 `completed/success`，8/8 jobs 全绿且 gate 记录 436/436 leaves 通过；证据文档提交后的新 head 仍以 PR 最新 run 为准，本节不把后续 head 的 CI 提前写成通过。
+- 最新 `origin/main` 为 `9385b8d4e4400bb595d6a6dfc49b6b565e512611`，包含 PR #139 的合并提交；本分支已在 `8ecc6d9a` 合并该 main。并行任务共享的 `docs/ui/design-system.md`、`package.json`、`public/api.js`、`server.js` 已按 Git 文本完成合并并有组合回归；文本无冲突及受控测试通过仍不替代 exact-head CI。
+- 文档收尾阶段在本节集中记录当前实现与证据；产品和 driver 已分别提交并推送至 `779f2760`，证据文档更新进入后续 head 后需要以 PR 最新 exact-head CI 核对。此前 `9834337a` 只标识旧 CI / 旧 packaged 报告。PR #138 维持未合并、未发布；测试、独立审查、用户验收与各项操作许可分别记录。
+
+## 13. 2026-12-08 内联 Key 与网络兼容调整
+
+本节只记录工作树源码合同及其证据边界，不宣称新流程已经正式验收。用户最后明确撤销
+“完整 Key 不进入普通 renderer”的限制，要求在供应商表单直接输入，不再打开独立粘贴窗。
+因此旧方案的秘密隔离判断已变化；继续复用 Pi 公开 SDK、原生单槽 AuthStorage、原生
+worker 暂存与配置事务，不修改 Pi、不另建秘密库、不扩展 OAuth `/respond`。
+
+### 收集、暂存与保存的实际调用链
+
+`connection-fields.js` 的输入 DOM 和 `dialog.js` 的局部 `keyInputState` 持有本次新值，
+与 `state.js` 的配置草稿分离。显示/隐藏只作用于新输入，旧 Key 不回填、不提供原值或后四位
+读回接口。编辑输入为空表示保留旧 Key。点击拉取、测试连接、单模型测试或保存时，先
+建立/更新无秘密草稿，再经 `public/api.js` 调用受应用认证保护的
+`POST /api/provider-management/credential-stage`；成功后清空页面新值及显隐状态。
+拉取/测试继续传本次操作的 `confirm:true`，不再弹出输入或目标授权窗口。
+
+| 请求/动作 | 实际边界 |
+| --- | --- |
+| `mode:'set'` | 携新 `input`，1–8192 UTF-8 字节且无 NUL/换行；`provider-credential-bridge.stageInline` 经 SDK 资格和 fresh 存储检查，在私有 worker 的内存 CredentialStore 暂存。只返回 `credentialState:'staged'`。 |
+| `mode:'clear'` | 不携 input；用户明确确认后暂存清除，返回 `clear-staged`，尚不删除已存 Key。槽内为 OAuth 时还须确认同槽替换/清除影响。 |
+| `mode:'discard'` | 不携 input；撤销该草稿的暂存批准与发现许可，返回 none 仅表示暂存消失，不表示原生槽无凭据。 |
+| 保存服务 | `/commit` 仍消费绑定的 `apply-staged/clear-native`，配置事务与 Pi 原生 login/logout 分开报告；只在这里持久写凭据。`saved` 不推出 `credentialSaved` 或 Runtime `sync.applied`。 |
+| 取消/关闭/换草稿 | 本地新输入清空，`closeDraft` 撤销暂存与发现授权；未保存不修改已存 Key。关闭或目标变化后的迟到结果不得被新草稿采纳。 |
+
+后端对草稿/revision、连接身份、provider、凭据 revision、worker epoch、有效期和单飞
+重新核验；staging 期间被取消或目标变化时丢弃失效结果。HTTP 断连传播 AbortSignal。
+staging 请求的 requestId 采用进程内有界回执，同 ID 同内容复用结果，改内容返回冲突；
+仅保留私有随机 HMAC 指纹与固定结果，不把原请求体、可用于离线验证 Key 的裸摘要写入
+持久收据。配置草稿、管理快照、SSE、日志、诊断、配置文件、GUI cache 与 journal 不含新 Key。
+OAuth token、SDK Credential 和旧 Key 原值仍只在私有 worker 处理，不经普通 HTTP 响应回传。
+
+### 桌面资格、明确确认与新的信任风险
+
+普通表单先通过 Electron `providerCredentials.status` 的当前主窗/顶层 frame 身份校验与
+桌面资格，再取得直属后端 IPC handshake。SDK 固定版本资格与 Windows 文件/祖先 ACL
+见证分别成立后，管理快照与前端 status 才共同开放输入；后端暂存/保存再次核验。Web、
+远程/复用后端、缺私有桥、调试端口/pipe/inspector、无沙箱、单进程或其他降隔离状态
+继续禁用；OAuth 可用性不能代替输入资格。实际验收仍须以正常沙箱进程证据证明环境，
+不能仅靠布尔能力或 UI doubles。
+
+清除及同槽 OAuth 替换确认由当前表单操作保留；`confirmOAuth:true` 只表达这一次凭据槽
+影响的确认。用户目录 ACL 修复仍经无参数 `repairStorage()` 请求，由 Electron main 从
+直属后端取得固定范围计划，在原生对话框显示实际路径、主体和权限影响后明确确认。
+普通页面不能提供 scope、SID、DACL、planId 或伪造原生批准。取消保留草稿；完成后重读
+能力，不把修复 Promise 成功直接当作输入/保存资格。原有外部 CLI 并发 CAS 限制保留。
+
+本轮明确新增的秘密收集面是普通 renderer 和一个管理 HTTP 请求体。同源脚本/XSS 在新值
+尚在输入或发请求时可以读取它；密码遮罩、contextIsolation、Electron sandbox 与短 TTL
+都不构成同页秘密隔离。应用 token/Host/Origin 防止未授权来源调用接口，不能阻止已取得
+同源执行权的脚本。HTTP staging 只有后端实例的握手见证，没有每请求 Electron
+`senderFrame` 证明，不把入口的主窗 status 校验说成每次 HTTP 调用都有窗口身份认证。
+旧 CredentialSheet 的 nonce CSP、`connect-src 'none'` 仅约束旧独立文档，不能转用于
+主页面；当前 `public/index.html` 与 `server/router.js` 静态出口没有相应主页面 CSP。
+文件/HTML 预览自己的 CSP 也不保护这个输入。安全审查必须按扩大的
+信任面作结论，不能继续声称“完整 Key 不进入普通 renderer/HTTP”。清 DOM/丢引用不能
+保证 JS 字符串清零；同用户进程、调试器、剪贴板和截屏风险仍保留。
+
+### 网络、目录字段与错误的精确边界
+
+- `server/provider-config-records.js` 的 `guardNativeCredentialTarget` 与桥的 `stageInline`
+  允许 HTTPS，以及 hostname 精确为 `127.0.0.1/localhost/[::1]` 的 HTTP 原生 Key 暂存/
+  保存；其余明文 HTTP 返回 `credential_transport_unsupported`。已有凭据服务跨目标仍
+  要求新 providerId 的无凭据复制，不因已有 staged Key 绕过。
+- 该本机保存例外不等于 GUI 网络发送许可：`server/provider-network.js` 的 `targetPolicy`
+  对回环请求仍要求显式授权且 `credentialAttached:false`；目录/单模型测试不能向回环
+  发送秘密。无 Key 本机服务的 `localNoAuth` 与固定非秘密 Pi 占位沿用既有合同，GUI
+  不发占位头；LAN、控制端口及 DNS 资格不因本机保存例外放宽。
+- RFC 2544 `198.18.0.0/15` 和 `2001:2::/48` 归为 benchmark，兼容 TUN fake-IP。
+  `resolveTargetAddresses` 的公网 HTTPS 路径接受全部为 public/benchmark 的解析组合，
+  私网、链路本地、元数据或其他保留类别混入仍整体拒绝。连接固定到已核验 IP，TLS
+  校验原域名，拒绝重定向，不把合成地址宣称为真实公网 IP。
+- `electron/system-proxy.cjs` 与 `system-network-test.cjs` 的 TUN 直连使用已核验的
+  fake-IP；只有显式 relaxed 且已证实代理线路时才把原域名交上游解析。unknown 线路
+  不因 benchmark 放行；这不使任意私网、非 HTTPS 或跨 origin 凭据发送变为可用。
+- OpenAI 兼容目录按真实 DeepSeek 形状增加 `max_output_tokens → maxTokens`；
+  `input_modalities` 仅投影 text/image，`output_modalities` 用于安全输出能力分类。
+  `effort` 只接受有限 `supported_levels/default_level` 形状，缺显式 reasoning 时可
+  补 true，之后丢弃；不创建 Pi thinking 档位。`api_capabilities` 的有限嵌套形状
+  校验后丢弃，不向页面透出协议对象。错误形状或未知字段仍整项拒绝，秘密字段及回显
+  扫描继续适用，不以静默删未知键的方式放宽目录入口。
+- `server/provider-management-discovery.js` 保留 401/403/404/429 专用 code；其余
+  合法 HTTP 错误保留 `http_error/status`，页面对 402 显示“供应商拒绝了请求（HTTP 402）”，
+  5xx 显示暂不可用及 HTTP 状态，不再误报 DNS/传输失败。不返回供应商错误正文，也不由
+  通用 402 自动推断余额；402 不等于 Key 被拒绝，
+  目录可读或 HTTP 200 也不等于该模型推理通过。
+
+### 证据状态与尚未完成的验证
+
+第 12 节的 r4/r5/r9、旧 exact-head CI 与其他测试数字均保持原提交/产物范围。旧
+CredentialSheet 的真实 DeepSeek 目录及 HTTP 402 应答属于历史证据，见 [P0 整改记录](provider-key-p0-remediation.md)，
+不能用来证明新内联入口、不同产物或真实推理成功。本轮文档更新只进行了源码对照及文档
+一致性检查，没有读取真实 Key 或用户 auth.json，没有网络调用、完整测试、提交或推送。
+
+新内联流程尚未完成正式桌面实测；当前桌面控制的两个入口均报告
+`native pipe unavailable`。这只说明当前验收控制入口不可用，不是产品链路成功或失败的
+证据。内联输入/显隐/空输入保留、即时 stage、取消/迟到、同槽确认、正常沙箱与默认目录
+权限恢复、落盘重开、日志/配置/journal 无泄露、fake-IP TUN 实际线路及 DeepSeek 目录/
+402 的新流程复验，仍按最终 [P0 验收记录](provider-key-p0-remediation.md)逐项收口。定向
+fixture 结果、独立安全复审、正式包实测和新 exact-head canonical 结果须分别记录，不能
+互相替代。全局 UI 只同步必要的输入/业务文档链接，不修改 PR #139 的模型加载或动效规则。

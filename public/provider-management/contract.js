@@ -42,6 +42,9 @@ const errors = Object.freeze({
   provider_exists: [409, '该供应商标识已被使用。'],
   credential_target_conflict: [409, '已有认证的服务需复制为新标识后才能更换端点。'],
   credential_conflict: [409, '无法证明目标没有存量凭据，请检查 Pi 认证或换用新标识。'],
+  oauth_conflict: [409, '该凭据槽已有 OAuth 登录，请确认是否替换或清除。'],
+  expired: [409, '凭据暂存已过期，请重新输入。'],
+  credential_transport_unsupported: [422, '明文 HTTP 目标不能保存密钥（本机回环服务除外）。请改用 HTTPS 端点，或确保服务仅在本机回环地址监听。'],
   config_busy: [423, '供应商配置正在被其他进程使用。'],
   config_invalid: [422, '配置已损坏，请先检查原文件。'],
   config_unsupported: [422, '配置版本不受支持。'],
@@ -58,10 +61,14 @@ const errors = Object.freeze({
   redirect_rejected: [422, '供应商返回了重定向，已停止发现。'],
   too_large: [422, '供应商目录响应超过大小限制。'],
   not_json: [422, '供应商返回的模型目录格式不受支持。'],
+  invalid_inference_response: [422, '供应商未返回有效的推理结果。'],
   http_401: [422, '供应商拒绝了认证请求。'],
   http_403: [422, '供应商拒绝了目录访问权限。'],
   http_404: [422, '授权目标没有模型目录。'],
   http_429: [503, '供应商限制了目录查询频率。'],
+  // 其余具体 HTTP 状态（402 余额不足、5xx 等）：前端用 status 组合出准确提示，
+  // 不得折叠成「网络请求失败」，传输失败与供应商应答是两回事。
+  http_error: [502, '供应商返回了 HTTP 错误。'],
   timeout: [503, '发现操作超时。'],
   dns_failed: [503, '发现目标的 DNS 解析失败。'],
   network_failed: [503, '无法读取供应商模型目录。'],
@@ -82,7 +89,7 @@ export function providerManagementCapabilities({ oauthLogin = null, modelOverrid
     ? {
       rawKeyInput: desktop.rawKeyInput === true,
       keyStaging: desktop.keyStaging === true,
-      nativeCredentialPersistence: desktop.nativeCredentialPersistence === true,
+      nativeCredentialPersistence: desktop.nativeCredentialPersistence === null ? null : desktop.nativeCredentialPersistence === true,
       privateDesktopBridge: desktop.privateDesktopBridge === true,
     }
     : { rawKeyInput: false, keyStaging: false, nativeCredentialPersistence: false, privateDesktopBridge: false };
@@ -120,12 +127,20 @@ function uniqueList(value, check, max, field) {
   need(Array.isArray(value) && value.length <= max && value.every(check) && new Set(value).size === value.length, field);
 }
 export function validateConnection(value) {
-  fields(value, ['baseUrl','api'], [], 'connection');
+  fields(value, ['baseUrl','api'], ['modelsUrl'], 'connection');
   need(safeText(value.baseUrl, 2048) && !/[\\?#]/u.test(value.baseUrl) && PROVIDER_API_TYPES.includes(value.api), 'connection');
   let url;
   try { url = new URL(value.baseUrl); } catch { providerFailure('invalid_request', 'connection'); }
   need(/^https?:\/\//iu.test(value.baseUrl) && !url.username && !url.password, 'connection');
-  return { baseUrl: url.pathname === '/' ? url.origin : url.href, api: value.api };
+  const result = { baseUrl: url.pathname === '/' ? url.origin : url.href, api: value.api };
+  if (has(value, 'modelsUrl')) {
+    need(safeText(value.modelsUrl, 2048) && !/[\\?#]/u.test(value.modelsUrl), 'modelsUrl');
+    let models;
+    try { models = new URL(value.modelsUrl); } catch { providerFailure('invalid_request', 'modelsUrl'); }
+    need(/^https?:\/\//iu.test(value.modelsUrl) && !models.username && !models.password, 'modelsUrl');
+    result.modelsUrl = models.href;
+  }
+  return result;
 }
 export function validateModelValues(value) {
   fields(value, [], EDITABLE_MODEL_FIELDS, 'modelPatches');
@@ -160,10 +175,11 @@ export function isNativeOAuthMetadataDraft(value) {
 
 function draft(value) {
   fields(value, ['providerId','authMode','displayName','connection','modelPatches','selectedModelIds','modelOrder','enabled'],
-    ['serviceId','catalogId','piRegistrationReference','confirmBuiltinOverride'], 'draft');
+    ['serviceId','catalogId','piRegistrationReference','confirmBuiltinOverride','environmentReference'], 'draft');
   need(isProviderId(value.providerId) && safeText(value.displayName, 200) && bool(value.enabled), 'draft');
   for (const key of ['serviceId','catalogId']) if (has(value,key)) need(isOpaqueId(value[key]), 'draft');
   need(['environment','pi-credential','oauth','none'].includes(value.authMode), 'authMode');
+  if (has(value, 'environmentReference')) need(value.authMode === 'environment' && isEnvReference(value.environmentReference), 'environmentReference');
   if (has(value,'piRegistrationReference')) need(value.authMode === 'none' && isEnvReference(value.piRegistrationReference), 'piRegistrationReference');
   if (has(value,'confirmBuiltinOverride')) need(value.confirmBuiltinOverride === true, 'confirmBuiltinOverride');
   need(Array.isArray(value.modelPatches) && value.modelPatches.length <= 3000, 'modelPatches');
@@ -192,10 +208,12 @@ function credentialAction(action) {
 const requests = Object.freeze({
   drafts: [['requestId','expectedRevision','draft'], ['serviceId','draftId','expectedDraftRevision']],
   commit: [['requestId','expectedRevision','action'], ['draftId','draftRevision','serviceId','credentialAction']],
+  'credential-stage': [['requestId','draftId','draftRevision','mode'], ['input','confirmOAuth']],
   authorize: [['requestId','draftId','draftRevision','confirm','rememberTarget'], ['allowLocalEndpoint']],
   revoke: [['requestId','consentId'], []],
-  discover: [['requestId','draftId','draftRevision','consentId','dialogGeneration','requestSeq','force'], []],
-  test: [['requestId','draftId','draftRevision','consentId','dialogGeneration','requestSeq','force'], []],
+  discover: [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force'], ['consentId','confirm','allowLocalEndpoint']],
+  test: [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force'], ['consentId','confirm','allowLocalEndpoint']],
+  'model-test': [['requestId','draftId','draftRevision','dialogGeneration','requestSeq','force','modelId','confirm'], ['allowLocalEndpoint']],
   cancel: [['requestId'], []], sync: [['requestId','revision'], []],
 });
 export function validateProviderRequest(kind, value) {
@@ -229,25 +247,31 @@ export function validateProviderRequest(kind, value) {
   }
   if (kind === 'authorize') need(value.confirm === true && bool(value.rememberTarget) &&
     (!has(value, 'allowLocalEndpoint') || bool(value.allowLocalEndpoint)), 'confirm');
-  if (['discover','test'].includes(kind)) need(counter(value.dialogGeneration) && counter(value.requestSeq) && bool(value.force), 'operation');
+  if (['discover','test','model-test'].includes(kind)) {
+    need(counter(value.dialogGeneration) && counter(value.requestSeq) && bool(value.force), 'operation');
+    need(has(value, 'consentId') || value.confirm === true, 'confirm');
+    if (has(value, 'confirm')) need(value.confirm === true, 'confirm');
+    if (has(value, 'allowLocalEndpoint')) need(bool(value.allowLocalEndpoint), 'allowLocalEndpoint');
+    if (kind === 'model-test') need(isModelId(value.modelId) && !/(?:^|\/)\.{1,2}(?:\/|$)|[?#\\%]/u.test(value.modelId), 'modelId');
+  }
+  if (kind === 'credential-stage') {
+    need(['set', 'clear', 'discard'].includes(value.mode), 'mode');
+    if (value.mode === 'set') need(isLiteralKeyInput(value.input), 'input');
+    else need(!has(value, 'input'), 'input');
+    if (has(value, 'confirmOAuth')) need(value.mode !== 'discard' && value.confirmOAuth === true, 'confirmOAuth');
+  }
   return value;
 }
 
 const keyBytes = value => typeof value === 'string' ? new TextEncoder().encode(value).length : 0;
 export const isLiteralKeyInput = value => typeof value === 'string' && keyBytes(value) >= 1 && keyBytes(value) <= 8192 && !/[\u0000\r\n]/u.test(value);
-const flowFields = ['flowId','promptId','nonce'];
 const frames = Object.freeze({
-  capability: [], prepare: ['draftId','draftRevision','purpose'], stage: [...flowFields,'input','allowDiscovery','rememberTarget'],
-  'clear-stage': [...flowFields,'confirmed'], 'authorize-target': [...flowFields,'confirmed','rememberTarget'],
-  status: ['flowId'], cancel: ['flowId'], 'close-draft': ['draftId'],
+  capability: [], 'close-draft': ['draftId'],
+  'plan-storage-repair': [], 'repair-storage': ['planId'],
 });
 export function validateCredentialFrame(value) {
   need(isRecord(value) && value.type === 'provider-credential' && Object.hasOwn(frames, value.action), 'frame');
-  fields(value, ['type','action','requestId','backendEpoch', ...frames[value.action]], value.action === 'prepare' ? ['flowId'] : [], 'frame');
-  for (const key of ['requestId','backendEpoch','draftId', ...flowFields]) if (has(value,key)) need(isOpaqueId(value[key]), 'frame');
-  if (value.action === 'prepare') need(positive(value.draftRevision) && ['set','replace','clear','authorize-target'].includes(value.purpose), 'frame');
-  if (value.action === 'stage') need(isLiteralKeyInput(value.input) && bool(value.allowDiscovery), 'frame');
-  if (has(value,'confirmed')) need(value.confirmed === true, 'frame');
-  if (has(value,'rememberTarget')) need(bool(value.rememberTarget), 'frame');
+  fields(value, ['type','action','requestId','backendEpoch', ...frames[value.action]], [], 'frame');
+  for (const key of ['requestId','backendEpoch','draftId','planId']) if (has(value,key)) need(isOpaqueId(value[key]), 'frame');
   return value;
 }
