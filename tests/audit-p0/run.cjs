@@ -81,6 +81,11 @@ async function main() {
   // prove physical containment of the resolved parent inside the real TEMP.
   const physicalParent = fs.realpathSync(path.dirname(output));
   assert.ok(inside(fs.realpathSync(os.tmpdir()), physicalParent), 'output parent must physically resolve inside TEMP');
+  // The final path itself must not be a reparse point, and an existing file is
+  // never silently overwritten: raw evidence is one-shot per invocation.
+  let preexisting = null;
+  try { preexisting = fs.lstatSync(output); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  assert.equal(preexisting, null, 'output file must not already exist (symlink or regular file)');
   const results = [];
   for (let repeat = 1; repeat <= repeats; repeat++) {
     for (const id of selected) {
@@ -95,7 +100,11 @@ async function main() {
       release: os.release() },
     probeDigests: Object.fromEntries(['run.cjs', 'support.cjs', 'filesystem.cjs', 'boundaries.cjs', 'http-child.cjs']
       .filter(file => fs.existsSync(path.join(__dirname, file))).map(file => [file, digest(path.join(__dirname, file))])), results };
-  fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n');
+  // OS-level exclusive create closes the check-then-write window: any racer or
+  // pre-created symlink at the final path makes the write fail instead of
+  // overwriting or following it.
+  fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+  assert.equal(fs.lstatSync(output).isSymbolicLink(), false, 'written evidence must be a regular file');
   console.log('Evidence: ' + output);
   const failures = results.filter(item => item.status === 'facility-error').length;
   const unresolved = results.filter(item => item.status === 'pending' || item.status === 'not-reproduced').length;

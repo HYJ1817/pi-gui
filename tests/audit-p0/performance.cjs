@@ -219,6 +219,35 @@ async function semanticControls(createSessions, createSessionSearch, nativeHisto
 (async () => {
   const args = process.argv.slice(2);
   ok(args.length === 0 || args.length === 2 && args[0] === '--out', 'supported standalone arguments');
+  // Validate the destination before measuring: a bad --out must fail fast,
+  // not after minutes of benchmarking. Explicit --out destinations are
+  // confined to TEMP or this repository's audit-evidence archive; anywhere
+  // else is rejected. The final path must not be a reparse point, and only
+  // the authorized repo archive may be refreshed in place (overwritten);
+  // TEMP outputs are one-shot.
+  const explicitOutput = args.length ? path.resolve(args[1]) : null;
+  let outputMayExist = false;
+  if (explicitOutput) {
+    const evidenceRoot = path.join(REPO, 'docs', 'audit-evidence');
+    const inTemp = inside(os.tmpdir(), explicitOutput);
+    const inArchive = inside(evidenceRoot, explicitOutput);
+    assert.ok(inTemp || inArchive, '--out must be inside TEMP or docs/audit-evidence');
+    assert.ok(fs.existsSync(path.dirname(explicitOutput)), '--out parent directory must already exist');
+    assert.equal(fs.lstatSync(path.dirname(explicitOutput)).isSymbolicLink(), false, '--out parent must be ordinary directory');
+    const realParent = fs.realpathSync(path.dirname(explicitOutput));
+    if (inArchive) {
+      assert.ok(inside(fs.realpathSync(evidenceRoot), realParent), '--out archive parent must physically resolve inside the evidence archive');
+    } else {
+      assert.ok(inside(fs.realpathSync(os.tmpdir()), realParent), '--out TEMP parent must physically resolve inside TEMP');
+    }
+    let preexisting = null;
+    try { preexisting = fs.lstatSync(explicitOutput); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    if (preexisting) {
+      assert.equal(preexisting.isSymbolicLink(), false, '--out must never be a symlink');
+      assert.ok(inArchive, '--out may overwrite only inside the authorized evidence archive');
+      outputMayExist = true;
+    }
+  }
   const source = sourceEvidence();
   const upstream = upstreamEvidence();
   const { createSessions } = await import('../../server/sessions.js');
@@ -314,9 +343,13 @@ async function semanticControls(createSessions, createSessionSearch, nativeHisto
       'startup cold/hot', 'new-session model availability', 'provider model-list loading', 'model switch',
       'history switch/recovery', 'multi-session interaction', 'p95/p99', 'controlled host-load comparison'];
   } finally { observer.restore(); }
-  const output = args.length ? path.resolve(args[1]) : f.resolve('performance-results.json');
-  fs.mkdirSync(path.dirname(output), { recursive: true });
-  fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n', 'utf8');
+  const output = explicitOutput || f.resolve('performance-results.json');
+  if (!explicitOutput) {
+    fs.mkdirSync(path.dirname(output), { recursive: true });
+  }
+  // Exclusive create for fresh destinations closes the check-then-write window;
+  // the repo archive refresh is the single sanctioned plain overwrite.
+  fs.writeFileSync(output, JSON.stringify(report, null, 2) + '\n', { encoding: 'utf8', flag: outputMayExist ? 'w' : 'wx' });
   console.log(JSON.stringify({ passed: checks, failed: 0, skipped: 0, result: path.basename(output),
     sourceSha: source.sha, runnerSha256: source.runnerSha256, upstreamStatus: upstream.status }));
 })().catch(error => { console.error(error.stack); process.exitCode = 1; });
