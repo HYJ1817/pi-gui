@@ -15,7 +15,7 @@ node tests/audit-p0/run.cjs --case F-06 --output "$env:TEMP\p0-out.json"
 
 当前 16 个案例的探针断言方向全部是「缺陷行为成立」：一旦缺陷被修复，断言会抛错并表现为设施错误（退出 1），**不是**「未复现」。因此退出 2 路径在现有探针下实际不可达，它只是为未来可能登记的条件性风险探针预留的语义；转换义务执行前不要把退出 1 误读为缺陷已消失的证据。
 
-`--output` 必须位于 TEMP 内；缺省写入一次性 TEMP 目录。原始报告含 TEMP 绝对路径，**不要**直接入库；入库的脱敏摘要见 `docs/audit-evidence/pi-gui-2026-12/reproduction-results.json`。
+`--output` 必须位于 TEMP 内（lexical 与 realpath 物理 containment 双重校验），目标不得是符号链接或已存在文件，写入使用独占创建，原始证据每次运行一次性产出、绝不覆盖；缺省写入一次性 TEMP 目录。原始报告含 TEMP 绝对路径，**不要**直接入库；入库的脱敏摘要见 `docs/audit-evidence/pi-gui-2026-12/reproduction-results.json`。
 
 ## 文件
 
@@ -26,7 +26,7 @@ node tests/audit-p0/run.cjs --case F-06 --output "$env:TEMP\p0-out.json"
 | `filesystem.cjs` | F-01/02/03/04/05/14/15：Git restore、会话删除、列表、项目配置的 junction/竞态注入 |
 | `boundaries.cjs` | F-06/07/08/09/10/11/12/13/16：HTTP 崩溃、MCP 凭据、持久化故障、资源预算、状态投影 |
 | `http-child.cjs` | F-06/07 的孙进程目标：真实 router/sessions 装配，崩溃不波及探针父进程 |
-| `performance.cjs` | 性能基线（独立于 run.cjs）：`node tests/audit-p0/performance.cjs [--out <json>]` |
+| `performance.cjs` | 性能基线（独立于 run.cjs）：`node tests/audit-p0/performance.cjs [--out <json>]`；`--out` 仅允许 TEMP（独占创建）或 `docs/audit-evidence/` 归档入口（仅此可覆盖），其余路径在测量前拒绝 |
 | `canonical.mjs` | 只读核对 canonical 链的 leaf/分组/重复登记，输出 `canonical-plan.json` 用 |
 
 ## 安全边界
