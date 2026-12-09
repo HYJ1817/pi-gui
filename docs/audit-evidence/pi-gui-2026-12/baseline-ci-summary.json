@@ -1,0 +1,129 @@
+{
+  "schemaVersion": 1,
+  "sha": "ba1fbf0f7f02c9f8bef48ad0bd4e3b8d3b5f79f7",
+  "runId": "48208469377",
+  "runAttempt": "1",
+  "event": "push",
+  "planDigest": "671b3696a710160addc5f954accb1b19564319b0b399fc91edcb8173d629cb27",
+  "allPassed": true,
+  "dataComplete": true,
+  "hasUnfinishedRecords": false,
+  "counts": {
+    "pending": 0,
+    "running": 0,
+    "passed": 436,
+    "failed": 0,
+    "cancelled": 0,
+    "interrupted": 0,
+    "skipped": 0
+  },
+  "unexecuted": 0,
+  "groups": [
+    {
+      "group": "core",
+      "status": "passed",
+      "durationMs": 1683065,
+      "planned": 354,
+      "completed": 354,
+      "issues": [],
+      "valid": true
+    },
+    {
+      "group": "ui",
+      "status": "passed",
+      "durationMs": 126893,
+      "planned": 28,
+      "completed": 28,
+      "issues": [],
+      "valid": true
+    },
+    {
+      "group": "security",
+      "status": "passed",
+      "durationMs": 894143,
+      "planned": 28,
+      "completed": 28,
+      "issues": [],
+      "valid": true
+    },
+    {
+      "group": "native",
+      "status": "passed",
+      "durationMs": 1019087,
+      "planned": 4,
+      "completed": 4,
+      "issues": [],
+      "valid": true
+    },
+    {
+      "group": "faults",
+      "status": "passed",
+      "durationMs": 900572,
+      "planned": 22,
+      "completed": 22,
+      "issues": [],
+      "valid": true
+    }
+  ],
+  "failures": [],
+  "slowest": [
+    {
+      "group": "faults",
+      "command": "node tests/session-revert-object-faults.cjs",
+      "durationMs": 627674.8416
+    },
+    {
+      "group": "native",
+      "command": "node tests/session-revert-object-writer.cjs",
+      "durationMs": 432839.3411
+    },
+    {
+      "group": "native",
+      "command": "node tests/session-revert-object-runtime.cjs",
+      "durationMs": 398025.2074
+    },
+    {
+      "group": "security",
+      "command": "node tests/session-revert-sacl-witness.cjs",
+      "durationMs": 255304.7573
+    },
+    {
+      "group": "security",
+      "command": "node tests/session-revert-object-service.cjs",
+      "durationMs": 237809.0252
+    },
+    {
+      "group": "native",
+      "command": "node tests/candidate-apply.cjs",
+      "durationMs": 181649.0523
+    },
+    {
+      "group": "core",
+      "command": "node tests/candidate-runs.cjs",
+      "durationMs": 149477.9801
+    },
+    {
+      "group": "core",
+      "command": "node tests/candidate-adoption.cjs",
+      "durationMs": 145381.9527
+    },
+    {
+      "group": "core",
+      "command": "node --test tests/provider-management-contract.cjs tests/provider-config-store.cjs tests/provider-management-http.cjs tests/provider-credential-sdk.cjs tests/provider-management-ui.cjs tests/provider-management-p5.cjs tests/provider-overhaul-backend.cjs tests/provider-overhaul-ui.cjs tests/provider-model-panes-overhaul.cjs tests/provider-closeout-driver.cjs",
+      "durationMs": 138985.9408
+    },
+    {
+      "group": "faults",
+      "command": "node tests/session-change-store.cjs",
+      "durationMs": 126623.986
+    }
+  ],
+  "timings": {
+    "testWallTimeMs": 1699567,
+    "testExecutionMs": 4622344.41030001,
+    "observedTestExecutionMs": 4622344.41030001,
+    "runnerTimeMs": null,
+    "queueWaitMs": null,
+    "retryWaitMs": null
+  }
+}

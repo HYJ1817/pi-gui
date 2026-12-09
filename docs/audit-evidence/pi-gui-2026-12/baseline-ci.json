@@ -1,0 +1,86 @@
+{
+    "attempt":  1,
+    "conclusion":  "success",
+    "createdAt":  "2026-12-09T01:52:34Z",
+    "databaseId":  48208469377,
+    "event":  "push",
+    "headBranch":  "main",
+    "headSha":  "ba1fbf0f7f02c9f8bef48ad0bd4e3b8d3b5f79f7",
+    "jobs":  [
+                 {
+                     "databaseId":  147978304736,
+                     "name":  "Validate complete test plan",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978304736",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:52:37Z",
+                     "completedAt":  "2026-12-09T01:52:59Z"
+                 },
+                 {
+                     "databaseId":  147978486662,
+                     "name":  "Electron build check",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978486662",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:53:04Z",
+                     "completedAt":  "2026-12-09T01:55:06Z"
+                 },
+                 {
+                     "databaseId":  147978486680,
+                     "name":  "Tests (security)",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978486680",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:53:02Z",
+                     "completedAt":  "2026-12-09T02:08:50Z"
+                 },
+                 {
+                     "databaseId":  147978486704,
+                     "name":  "Tests (ui)",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978486704",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:53:02Z",
+                     "completedAt":  "2026-12-09T01:55:56Z"
+                 },
+                 {
+                     "databaseId":  147978486775,
+                     "name":  "Tests (faults)",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978486775",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:53:02Z",
+                     "completedAt":  "2026-12-09T02:09:00Z"
+                 },
+                 {
+                     "databaseId":  147978486777,
+                     "name":  "Tests (core)",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978486777",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:53:03Z",
+                     "completedAt":  "2026-12-09T02:22:12Z"
+                 },
+                 {
+                     "databaseId":  147978486843,
+                     "name":  "Tests (native)",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147978486843",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T01:53:03Z",
+                     "completedAt":  "2026-12-09T02:10:59Z"
+                 },
+                 {
+                     "databaseId":  147992017479,
+                     "name":  "CI gate",
+                     "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377/job/147992017479",
+                     "status":  "completed",
+                     "conclusion":  "success",
+                     "startedAt":  "2026-12-09T02:22:15Z",
+                     "completedAt":  "2026-12-09T02:22:47Z"
+                 }
+             ],
+    "status":  "completed",
+    "updatedAt":  "2026-12-09T02:22:48Z",
+    "url":  "https://github.com/HYJ1817/pi-gui/actions/runs/48208469377"
+}

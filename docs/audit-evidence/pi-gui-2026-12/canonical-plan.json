@@ -1,0 +1,43 @@
+{
+  "leaves": 436,
+  "uniqueCommands": 436,
+  "groups": {
+    "core": 354,
+    "ui": 28,
+    "security": 28,
+    "native": 4,
+    "faults": 22
+  },
+  "uniqueTestFiles": 462,
+  "multiInvocationFiles": [
+    [
+      "tests/visual-replies-electron.cjs",
+      [
+        "node tests/visual-replies-electron.cjs --check-driver",
+        "node tests/visual-replies-electron.cjs --check-safety"
+      ]
+    ],
+    [
+      "tests/fixtures/parallel-runtime-electron.cjs",
+      [
+        "node tests/fixtures/parallel-runtime-electron.cjs --check-driver",
+        "node tests/fixtures/parallel-runtime-electron.cjs --check-safety"
+      ]
+    ],
+    [
+      "tests/unified-session-runtime-electron.cjs",
+      [
+        "node tests/unified-session-runtime-electron.cjs --check-driver",
+        "node tests/unified-session-runtime-electron.cjs --check-safety"
+      ]
+    ],
+    [
+      "tests/empty-session-electron.cjs",
+      [
+        "node tests/empty-session-electron.cjs --check-driver",
+        "node tests/empty-session-electron.cjs --check-safety"
+      ]
+    ]
+  ],
+  "scope": "Exact expansion and group union; does not assert all standalone drivers belong in canonical."
+}
