@@ -1,0 +1,1151 @@
+{
+  "schemaVersion": 1,
+  "purpose": "known-vulnerability evidence; reproduced does not mean safe",
+  "note": "Sanitized copy of TEMP raw results. All filesystem objects lived below unique os.tmpdir fixtures; raw path evidence retained in TEMP, not in repository.",
+  "sourceSha": "68cabf398a7eca32409c7fd43cc32bd6f601fc3c",
+  "timestamp": "2026-12-09T23:23:52.518Z",
+  "environment": {
+    "node": "v24.22.1",
+    "platform": "win32",
+    "arch": "x64",
+    "release": "10.0.26200"
+  },
+  "probeDigests": {
+    "run.cjs": "dcb36bf64f13723ab4efb4b649dab66d7471d31b09a4efd3b8a37ac8cff19207",
+    "support.cjs": "ff352ae8075adaac08acfba2ab0e217f2c43215b0207c02a1c06e60d77c825c9",
+    "filesystem.cjs": "fde16f4665d4124eb4aabd8306fc6e75c75545941c3676f3cf06a68b0e9e7ba9",
+    "boundaries.cjs": "48532e67c8e874588a04fe6444d92e857f55a04fb69de902a6bd01c695633f02",
+    "http-child.cjs": "bb773487e3c9fd3fabc05e0582eb03afbb76d8cc66e3f8d8ecef5b48c04b17e8"
+  },
+  "repeatsPerCase": 2,
+  "totalRuns": 32,
+  "reproducedRuns": 32,
+  "pendingOrNotReproduced": 0,
+  "facilityErrors": 0,
+  "cases": {
+    "F-01": {
+      "status": "reproduced",
+      "checksPerRun": [
+        9,
+        9
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 9,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 2096,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 28,
+                "sha256": "420d6ba794cca49679add9269b11cb31f6cd9299669f9a9e9627d23c379cdbdf"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 30,
+                "sha256": "0a8b038d4b70865bd81a2ce1c00510701a414f692a5e4257259f3fc4396412cd"
+              }
+            },
+            "after": {
+              "source": {
+                "exists": true,
+                "bytes": 28,
+                "sha256": "420d6ba794cca49679add9269b11cb31f6cd9299669f9a9e9627d23c379cdbdf"
+              },
+              "outside": {
+                "exists": false
+              },
+              "logicalSource": {
+                "exists": false
+              }
+            },
+            "response": {
+              "ok": true,
+              "action": "deleted-untracked"
+            },
+            "finalWriterSwaps": 1
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 9,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 1824,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 28,
+                "sha256": "420d6ba794cca49679add9269b11cb31f6cd9299669f9a9e9627d23c379cdbdf"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 30,
+                "sha256": "0a8b038d4b70865bd81a2ce1c00510701a414f692a5e4257259f3fc4396412cd"
+              }
+            },
+            "after": {
+              "source": {
+                "exists": true,
+                "bytes": 28,
+                "sha256": "420d6ba794cca49679add9269b11cb31f6cd9299669f9a9e9627d23c379cdbdf"
+              },
+              "outside": {
+                "exists": false
+              },
+              "logicalSource": {
+                "exists": false
+              }
+            },
+            "response": {
+              "ok": true,
+              "action": "deleted-untracked"
+            },
+            "finalWriterSwaps": 1
+          }
+        }
+      ],
+      "limitation": "Deterministic injection immediately before the actual fs.unlinkSync; proves the writer window, not a measured organic race rate. Batch restore shares applyRestore but is not executed here."
+    },
+    "F-02": {
+      "status": "reproduced",
+      "checksPerRun": [
+        12,
+        12
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 12,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 136,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 386,
+                "sha256": "575af2a1dafc0bdafccdc8c4dcac0fd6f8456b30be8e0dd35d829c46b59e434d"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 30,
+                "sha256": "539e3aeb4f139266f206925399d6ca8c039a2e998ed01e66aadb3e453563103b"
+              }
+            },
+            "after": {
+              "source": {
+                "exists": false
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 386,
+                "sha256": "575af2a1dafc0bdafccdc8c4dcac0fd6f8456b30be8e0dd35d829c46b59e434d"
+              },
+              "intendedTrash": {
+                "exists": false
+              }
+            },
+            "scopedResponse": {
+              "status": 400,
+              "ok": false,
+              "code": "invalid_request"
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "destinationOutsideTrash": true,
+            "deletionRecordTraverses": true
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 12,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 150,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 386,
+                "sha256": "4887cc9aa4fa04e821355e0fb81cf721b1a55754d0fec3589fb9a7c5e040809d"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 30,
+                "sha256": "539e3aeb4f139266f206925399d6ca8c039a2e998ed01e66aadb3e453563103b"
+              }
+            },
+            "after": {
+              "source": {
+                "exists": false
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 386,
+                "sha256": "4887cc9aa4fa04e821355e0fb81cf721b1a55754d0fec3589fb9a7c5e040809d"
+              },
+              "intendedTrash": {
+                "exists": false
+              }
+            },
+            "scopedResponse": {
+              "status": 400,
+              "ok": false,
+              "code": "invalid_request"
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "destinationOutsideTrash": true,
+            "deletionRecordTraverses": true
+          }
+        }
+      ],
+      "limitation": "Native header contains an intentionally malformed ID while its filename is harmless; ordinary and scoped route reachability are tested separately."
+    },
+    "F-03": {
+      "status": "reproduced",
+      "checksPerRun": [
+        8,
+        8
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 141,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "10a9e38b0851f717b5699a053d96dc653f720697fb9bd9fc4a74779332be4429"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 36,
+                "sha256": "7644d4fb464bc94730d8a8ec2261eaf9b5df8c0ec321a1befef2cea577ceb7bd"
+              },
+              "target": {
+                "exists": false
+              }
+            },
+            "after": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "10a9e38b0851f717b5699a053d96dc653f720697fb9bd9fc4a74779332be4429"
+              },
+              "outside": {
+                "exists": false
+              },
+              "target": {
+                "exists": true,
+                "bytes": 36,
+                "sha256": "7644d4fb464bc94730d8a8ec2261eaf9b5df8c0ec321a1befef2cea577ceb7bd"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "finalWriterSwaps": 1,
+            "outsideBucketRemains": true
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 144,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "f0a431027938e991a61d4471635aec71079167c80d90cda431c3347f11d26dd1"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 36,
+                "sha256": "7644d4fb464bc94730d8a8ec2261eaf9b5df8c0ec321a1befef2cea577ceb7bd"
+              },
+              "target": {
+                "exists": false
+              }
+            },
+            "after": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "f0a431027938e991a61d4471635aec71079167c80d90cda431c3347f11d26dd1"
+              },
+              "outside": {
+                "exists": false
+              },
+              "target": {
+                "exists": true,
+                "bytes": 36,
+                "sha256": "7644d4fb464bc94730d8a8ec2261eaf9b5df8c0ec321a1befef2cea577ceb7bd"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "finalWriterSwaps": 1,
+            "outsideBucketRemains": true
+          }
+        }
+      ],
+      "limitation": "Injection is immediately before actual fs.renameSync, after all scoped witnesses. Await-time replacement has realpath/inode rechecks and is not established by this final-writer probe; no organic race frequency is claimed."
+    },
+    "F-04": {
+      "status": "reproduced",
+      "checksPerRun": [
+        8,
+        8
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 132,
+          "evidence": {
+            "before": {
+              "outside": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "26fed40139e57fada57206aad7200725d4d5c9c5b47fd69cd1c61605933452f5"
+              }
+            },
+            "after": {
+              "outside": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "26fed40139e57fada57206aad7200725d4d5c9c5b47fd69cd1c61605933452f5"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true,
+              "sessionCount": 1
+            },
+            "externalSummaryVisible": true,
+            "bucketOutsideSessions": true
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 130,
+          "evidence": {
+            "before": {
+              "outside": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "7666727de1314c21173c85eb001f56dc21c47d9098a23baea5e93e4f944e1065"
+              }
+            },
+            "after": {
+              "outside": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "7666727de1314c21173c85eb001f56dc21c47d9098a23baea5e93e4f944e1065"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true,
+              "sessionCount": 1
+            },
+            "externalSummaryVisible": true,
+            "bucketOutsideSessions": true
+          }
+        }
+      ],
+      "limitation": null
+    },
+    "F-05": {
+      "status": "reproduced",
+      "checksPerRun": [
+        13,
+        13
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 13,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 141,
+          "evidence": {
+            "before": {
+              "outsideConfig": {
+                "exists": true,
+                "bytes": 61,
+                "sha256": "3dcbcafe7df5e2e8086a33c6ea2ff351a79e01147b5759f5c0b4de44ef106cce"
+              },
+              "outsideGenerated": {
+                "exists": false
+              }
+            },
+            "written": {
+              "outsideConfig": {
+                "exists": true,
+                "bytes": 204,
+                "sha256": "5066fd9279b921a8f46f0f96a84a7d315798e75440da5773ce1f895b37082c45"
+              },
+              "outsideGenerated": {
+                "exists": true,
+                "bytes": 33,
+                "sha256": "eda98a50c91d29ea2bbc3639c5eba6dff75612dda4af4df2b114ba2b658ac0ac"
+              }
+            },
+            "after": {
+              "outsideConfig": {
+                "exists": true,
+                "bytes": 171,
+                "sha256": "a8748b708ce1134cc9fee0edad3c8716e56a553619bcf1e6b5532b93b46b7334"
+              },
+              "outsideGenerated": {
+                "exists": false
+              }
+            },
+            "externalRead": true,
+            "responses": {
+              "read": {
+                "status": 200,
+                "ok": true
+              },
+              "write": {
+                "status": 200,
+                "ok": true
+              },
+              "clear": {
+                "status": 200,
+                "ok": true
+              }
+            }
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 13,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 143,
+          "evidence": {
+            "before": {
+              "outsideConfig": {
+                "exists": true,
+                "bytes": 61,
+                "sha256": "3dcbcafe7df5e2e8086a33c6ea2ff351a79e01147b5759f5c0b4de44ef106cce"
+              },
+              "outsideGenerated": {
+                "exists": false
+              }
+            },
+            "written": {
+              "outsideConfig": {
+                "exists": true,
+                "bytes": 204,
+                "sha256": "5066fd9279b921a8f46f0f96a84a7d315798e75440da5773ce1f895b37082c45"
+              },
+              "outsideGenerated": {
+                "exists": true,
+                "bytes": 33,
+                "sha256": "eda98a50c91d29ea2bbc3639c5eba6dff75612dda4af4df2b114ba2b658ac0ac"
+              }
+            },
+            "after": {
+              "outsideConfig": {
+                "exists": true,
+                "bytes": 171,
+                "sha256": "a8748b708ce1134cc9fee0edad3c8716e56a553619bcf1e6b5532b93b46b7334"
+              },
+              "outsideGenerated": {
+                "exists": false
+              }
+            },
+            "externalRead": true,
+            "responses": {
+              "read": {
+                "status": 200,
+                "ok": true
+              },
+              "write": {
+                "status": 200,
+                "ok": true
+              },
+              "clear": {
+                "status": 200,
+                "ok": true
+              }
+            }
+          }
+        }
+      ],
+      "limitation": "Classic production config handler performs read/write/generated-create/generated-delete. Runtime scoped store uses the same read/write helpers, but its authority wrapper is not exercised by this probe."
+    },
+    "F-06": {
+      "status": "reproduced",
+      "checksPerRun": [
+        10,
+        10
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 10,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 291,
+          "evidence": {
+            "healthyStatus": 200,
+            "targetExitCode": 1,
+            "connectionReset": true,
+            "fatalRouterFrame": true,
+            "fatalSessionsFrame": false,
+            "independentListenerAlive": true,
+            "stderrBytes": 699,
+            "productionHandler": "createRouter",
+            "authentication": "malformed Host before token check"
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 10,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 295,
+          "evidence": {
+            "healthyStatus": 200,
+            "targetExitCode": 1,
+            "connectionReset": true,
+            "fatalRouterFrame": true,
+            "fatalSessionsFrame": false,
+            "independentListenerAlive": true,
+            "stderrBytes": 699,
+            "productionHandler": "createRouter",
+            "authentication": "malformed Host before token check"
+          }
+        }
+      ],
+      "limitation": "Production handlers in a dedicated loopback HTTP grandchild; full server.js composition and real Pi are not started."
+    },
+    "F-07": {
+      "status": "reproduced",
+      "checksPerRun": [
+        10,
+        10
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 10,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 329,
+          "evidence": {
+            "healthyStatus": 200,
+            "targetExitCode": 1,
+            "connectionReset": true,
+            "fatalRouterFrame": false,
+            "fatalSessionsFrame": true,
+            "independentListenerAlive": true,
+            "stderrBytes": 640,
+            "productionHandler": "createRouter+createSessions",
+            "authentication": "synthetic private Bearer token"
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 10,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 297,
+          "evidence": {
+            "healthyStatus": 200,
+            "targetExitCode": 1,
+            "connectionReset": true,
+            "fatalRouterFrame": false,
+            "fatalSessionsFrame": true,
+            "independentListenerAlive": true,
+            "stderrBytes": 640,
+            "productionHandler": "createRouter+createSessions",
+            "authentication": "synthetic private Bearer token"
+          }
+        }
+      ],
+      "limitation": "Production handlers in a dedicated loopback HTTP grandchild; full server.js composition and real Pi are not started."
+    },
+    "F-08": {
+      "status": "reproduced",
+      "checksPerRun": [
+        23,
+        23
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 23,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 121,
+          "evidence": {
+            "testedCredentialShapes": 4,
+            "credentialArgvCount": 4,
+            "syntheticStderrResponseLeaks": 4,
+            "injectedRunnerCalls": 4,
+            "topLevelCredentialRejected": true,
+            "actualCliExecutions": 0
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 23,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 120,
+          "evidence": {
+            "testedCredentialShapes": 4,
+            "credentialArgvCount": 4,
+            "syntheticStderrResponseLeaks": 4,
+            "injectedRunnerCalls": 4,
+            "topLevelCredentialRejected": true,
+            "actualCliExecutions": 0
+          }
+        }
+      ],
+      "limitation": "All credential values are a synthetic sentinel; injected runner only, with no Pi, MCP server, model, DNS, or outbound request."
+    },
+    "F-09": {
+      "status": "reproduced",
+      "checksPerRun": [
+        8,
+        8
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 123,
+          "evidence": {
+            "injectedFailures": 1,
+            "failureCode": "ENOSPC",
+            "before": {
+              "exists": true,
+              "bytes": 226,
+              "sha256": "8c6b58df0b09f18fa5fc82ac900d6bf78fe2dbdfd0f2a2469601cd29d6c9df0a"
+            },
+            "after": {
+              "exists": true,
+              "bytes": 10,
+              "sha256": "6f30a2bfcda6704d24a8e121223d581167c135cc9c24fb88c068291373cf46b7"
+            },
+            "postFailureJsonValid": false,
+            "postFailureProjectCount": 0
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 114,
+          "evidence": {
+            "injectedFailures": 1,
+            "failureCode": "ENOSPC",
+            "before": {
+              "exists": true,
+              "bytes": 226,
+              "sha256": "4c1470c074cb791bdf034c1b0e203eccb67787727d17327e39efdd5d5c666ec5"
+            },
+            "after": {
+              "exists": true,
+              "bytes": 10,
+              "sha256": "6f30a2bfcda6704d24a8e121223d581167c135cc9c24fb88c068291373cf46b7"
+            },
+            "postFailureJsonValid": false,
+            "postFailureProjectCount": 0
+          }
+        }
+      ],
+      "limitation": "Deterministic writeFileSync fault after a truncated prefix, modeling partial ENOSPC; this does not exhaust the real disk."
+    },
+    "F-10": {
+      "status": "reproduced",
+      "checksPerRun": [
+        8,
+        8
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 122,
+          "evidence": {
+            "injectedBackupEioCount": 1,
+            "originalUnlinkCount": 1,
+            "corruptBackupCount": 0,
+            "replacementItems": 1,
+            "before": {
+              "exists": true,
+              "bytes": 32,
+              "sha256": "ef9298e117123601c782d5e15e635ec21f13efcfb2b6837438385dee75dd61c0"
+            },
+            "after": {
+              "exists": true,
+              "bytes": 350,
+              "sha256": "fd01435116135e2a32c7fa11baabd06beaf842f05bb35bc64a6ee4eb836f3702"
+            }
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 118,
+          "evidence": {
+            "injectedBackupEioCount": 1,
+            "originalUnlinkCount": 1,
+            "corruptBackupCount": 0,
+            "replacementItems": 1,
+            "before": {
+              "exists": true,
+              "bytes": 32,
+              "sha256": "ef9298e117123601c782d5e15e635ec21f13efcfb2b6837438385dee75dd61c0"
+            },
+            "after": {
+              "exists": true,
+              "bytes": 350,
+              "sha256": "d8766dbdd27cf29deb1e2317244d3bd2d23ba18646a5e2eb53f6e9af48f25305"
+            }
+          }
+        }
+      ],
+      "limitation": "Only the corrupt-original backup rename is faulted; replacement rename remains functional, and all writes stay in the unique TEMP data root."
+    },
+    "F-11": {
+      "status": "reproduced",
+      "checksPerRun": [
+        707,
+        707
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 707,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 225,
+          "evidence": {
+            "attempts": 700,
+            "denied": 700,
+            "canStartCalls": 700,
+            "launches": 0,
+            "retainedFailedRecords": 700,
+            "activeCount": 0,
+            "statusBytes": 154766,
+            "extensionResponseBudgetBytes": 131072,
+            "statusExceedsTransportBudget": true
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 707,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 222,
+          "evidence": {
+            "attempts": 700,
+            "denied": 700,
+            "canStartCalls": 700,
+            "launches": 0,
+            "retainedFailedRecords": 700,
+            "activeCount": 0,
+            "statusBytes": 154761,
+            "extensionResponseBudgetBytes": 131072,
+            "statusExceedsTransportBudget": true
+          }
+        }
+      ],
+      "limitation": "Managed-process status JSON is measured directly against the existing extension transport limit; no actual process or extension/Pi session is launched."
+    },
+    "F-12": {
+      "status": "reproduced",
+      "checksPerRun": [
+        10,
+        10
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 10,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 443,
+          "evidence": {
+            "archiveBytes": 8417,
+            "uploadLimitBytes": 33554432,
+            "inflatedBytes": 8388608,
+            "extractedTextChars": 8388462,
+            "inlineChars": 120000,
+            "truncatedAfterExpansion": true,
+            "inflateMaxOutputLengthSupplied": false,
+            "rssBefore": 70524928,
+            "rssAfter": 96071680,
+            "rssDeltaBytes": 25546752,
+            "archive": {
+              "exists": true,
+              "bytes": 8417,
+              "sha256": "c24030cfa79df773c9190acf4e24665b87f69020839ddf29c1f16a7dbdee0807"
+            }
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 10,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 445,
+          "evidence": {
+            "archiveBytes": 8417,
+            "uploadLimitBytes": 33554432,
+            "inflatedBytes": 8388608,
+            "extractedTextChars": 8388462,
+            "inlineChars": 120000,
+            "truncatedAfterExpansion": true,
+            "inflateMaxOutputLengthSupplied": false,
+            "rssBefore": 70479872,
+            "rssAfter": 96202752,
+            "rssDeltaBytes": 25722880,
+            "archive": {
+              "exists": true,
+              "bytes": 8417,
+              "sha256": "c24030cfa79df773c9190acf4e24665b87f69020839ddf29c1f16a7dbdee0807"
+            }
+          }
+        }
+      ],
+      "limitation": "Synthetic single-document ZIP is bounded to exactly 8 MiB expanded XML. RSS is an observational sample, not an acceptance threshold or an unbounded bomb test."
+    },
+    "F-13": {
+      "status": "reproduced",
+      "checksPerRun": [
+        5009,
+        5009
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 5009,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 918,
+          "evidence": {
+            "authenticatedStateRequests": 5000,
+            "retainedUnusedPermits": 5000,
+            "oldestPermitRemainingMs": 59226,
+            "fixtureBodyTimeoutMs": 60000,
+            "actionCalls": 0,
+            "unauthenticatedStatus": 403,
+            "clearedOnStop": true,
+            "elapsedMs": 804
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 5009,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 902,
+          "evidence": {
+            "authenticatedStateRequests": 5000,
+            "retainedUnusedPermits": 5000,
+            "oldestPermitRemainingMs": 59249,
+            "fixtureBodyTimeoutMs": 60000,
+            "actionCalls": 0,
+            "unauthenticatedStatus": 403,
+            "clearedOnStop": true,
+            "elapsedMs": 780
+          }
+        }
+      ],
+      "limitation": "Production runtime bridge HTTP with a fake host and in-memory private fixture credentials. Factory-created Map observation and a 60-second injected expiry make accumulation measurable; this is authenticated session behavior, not an unauthenticated remote entry or real browser test."
+    },
+    "F-14": {
+      "status": "reproduced",
+      "checksPerRun": [
+        8,
+        8
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 125,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "0027aadd87b52bea9e8cb69af83b584a87673f1dcf99e4a46d8392b9a92a40d6"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 40,
+                "sha256": "1ff244ab3322d56831c143fd867591354c02376d7fa451f16618593d941d5cc4"
+              },
+              "target": {
+                "exists": false
+              }
+            },
+            "after": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "0027aadd87b52bea9e8cb69af83b584a87673f1dcf99e4a46d8392b9a92a40d6"
+              },
+              "outside": {
+                "exists": false
+              },
+              "target": {
+                "exists": true,
+                "bytes": 40,
+                "sha256": "1ff244ab3322d56831c143fd867591354c02376d7fa451f16618593d941d5cc4"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "awaitGateReached": true,
+            "deletionRecordNamesOriginalSession": true
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 8,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 134,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "77cc116eb114c52c9cc7c4d292be59673eb68513f61d1af967229edad0c7493a"
+              },
+              "outside": {
+                "exists": true,
+                "bytes": 40,
+                "sha256": "1ff244ab3322d56831c143fd867591354c02376d7fa451f16618593d941d5cc4"
+              },
+              "target": {
+                "exists": false
+              }
+            },
+            "after": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "77cc116eb114c52c9cc7c4d292be59673eb68513f61d1af967229edad0c7493a"
+              },
+              "outside": {
+                "exists": false
+              },
+              "target": {
+                "exists": true,
+                "bytes": 40,
+                "sha256": "1ff244ab3322d56831c143fd867591354c02376d7fa451f16618593d941d5cc4"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "awaitGateReached": true,
+            "deletionRecordNamesOriginalSession": true
+          }
+        }
+      ],
+      "limitation": "A deferred RPC get_state gate controls the real await boundary; no sleeps or final-writer monkeypatches are used."
+    },
+    "F-15": {
+      "status": "reproduced",
+      "checksPerRun": [
+        6,
+        6
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 6,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 116,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "9344874197c6f17604fe60b33b02c5db9620c64d1e5980d88e9603874f191622"
+              },
+              "outsideTarget": {
+                "exists": false
+              }
+            },
+            "after": {
+              "source": {
+                "exists": false
+              },
+              "outsideTarget": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "9344874197c6f17604fe60b33b02c5db9620c64d1e5980d88e9603874f191622"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "destinationOutsideDataRoot": true
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 6,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 139,
+          "evidence": {
+            "before": {
+              "source": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "bfb53f77606886c344ec21474cdc00b0ef93ea1f7f10d4248c9fa98e8ebb1454"
+              },
+              "outsideTarget": {
+                "exists": false
+              }
+            },
+            "after": {
+              "source": {
+                "exists": false
+              },
+              "outsideTarget": {
+                "exists": true,
+                "bytes": 399,
+                "sha256": "bfb53f77606886c344ec21474cdc00b0ef93ea1f7f10d4248c9fa98e8ebb1454"
+              }
+            },
+            "response": {
+              "status": 200,
+              "ok": true
+            },
+            "destinationOutsideDataRoot": true
+          }
+        }
+      ],
+      "limitation": "Pre-existing destination junction needs no race or malformed native ID; this case exercises ordinary deletion."
+    },
+    "F-16": {
+      "status": "reproduced",
+      "checksPerRun": [
+        12,
+        12
+      ],
+      "repeats": [
+        {
+          "repeat": 1,
+          "status": "reproduced",
+          "checks": 12,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 166,
+          "evidence": {
+            "sanitizedGetStateRetainsAbsoluteSessionFile": true,
+            "nativeStateSseReplayRetainsSessionFile": true,
+            "actualBridgeStatusHasSessionFile": false,
+            "actualBridgeStatusRetainsCwd": true,
+            "actualBridgeSnapshotRetainsCwd": true,
+            "actualBridgeSnapshotHasSessionFile": false,
+            "spawns": 0
+          }
+        },
+        {
+          "repeat": 2,
+          "status": "reproduced",
+          "checks": 12,
+          "childExitCode": 0,
+          "signal": null,
+          "elapsedMs": 175,
+          "evidence": {
+            "sanitizedGetStateRetainsAbsoluteSessionFile": true,
+            "nativeStateSseReplayRetainsSessionFile": true,
+            "actualBridgeStatusHasSessionFile": false,
+            "actualBridgeStatusRetainsCwd": true,
+            "actualBridgeSnapshotRetainsCwd": true,
+            "actualBridgeSnapshotHasSessionFile": false,
+            "spawns": 0
+          }
+        }
+      ],
+      "limitation": "A native-shaped synthetic get_state response is passed through the production sanitizer and real local SSE. Actual unstarted createRpcBridge.getState() is used for HTTP status/snapshot: it retains cwd but has no sessionFile. No full server.js/Pi/renderer end-to-end proof, UI rendering, or cross-origin file-access claim."
+    }
+  }
+}

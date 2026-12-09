@@ -1,0 +1,12 @@
+[
+  {
+    "sha256": "e946c6e8360b3dfd057ef1db3b4306802102ec594e96a74c9494adc27139584f",
+    "file": "docs/pi-gui-readonly-engineering-audit-2026-12.md",
+    "note": "原只读审计报告，与 C:/pi-GUI 原目录未跟踪原件逐字节一致（已实测复核）"
+  },
+  {
+    "sha256": "f53ad52defde2daa4f2b7555c6578636845696053c96f69615aa363df35e0f96",
+    "file": "docs/audit-evidence/pi-gui-2026-12/original-remediation-plan.md",
+    "note": "修订前整改计划原文归档，与 C:/pi-GUI 原目录未跟踪原件逐字节一致（已实测复核）；修订后计划 docs/pi-gui-hardening-and-performance-plan-2026-12.md 为工作文档，不入本固化清单"
+  }
+]
