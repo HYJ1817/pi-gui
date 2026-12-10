@@ -10,6 +10,9 @@ if ([Console]::OutputEncoding.CodePage -ne 65001) { [Console]::OutputEncoding = 
 # witnesses and post-commit verification. TxF supplies isolation and rollback;
 # it is not, by itself, proof that the final writer remained bound to the
 # authorized object.
+# Resolve the built-in compiler cmdlet from the same fixed system module used
+# by the private guardian; ambient module discovery is not part of this helper.
+Import-Module "$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1"
 Add-Type -ReferencedAssemblies System.Web.Extensions -TypeDefinition @'
 using System;
 using System.IO;
