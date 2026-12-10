@@ -38,7 +38,7 @@ const path = require('node:path'), http = require('node:http');
       return { start: () => emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }),
         request: async command => { wire.push(command); return { sessionId: nativeId }; },
         send: command => wire.push(command), sessionLocator: () => fs.realpathSync(file),
-        getState: () => ({}), dispose: async () => {}, cleanupConfirmed: () => true };
+        getState: () => ({ state: 'ready' }), dispose: async () => {}, cleanupConfirmed: () => true };
     } };
   let registry = createRuntimeRegistry(options);
   const routes = createRuntimeRoutes({ registry: { ...registry, historyTarget: id => overrideTarget || registry.historyTarget(id) },

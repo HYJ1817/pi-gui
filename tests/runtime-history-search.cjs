@@ -27,7 +27,7 @@ const { execFileSync } = require('node:child_process');
       names.set(context.workspace.workspaceId, names.get(context.workspace.workspaceId) || 'Native title');
       return { start: () => emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }),
         request: async () => ({ sessionId: id, sessionName: names.get(context.workspace.workspaceId) }), sessionLocator: () => fs.realpathSync(file),
-        getState: () => ({}), send() {}, dispose: async () => {}, cleanupConfirmed: () => true }; } };
+        getState: () => ({ state: 'ready' }), send() {}, dispose: async () => {}, cleanupConfirmed: () => true }; } };
   registry = createRuntimeRegistry(options);
   const make = async (project, branch) => { const workspace = (await worktrees.create({ nonce: (await worktrees.prepare({ project, branch })).nonce })).workspace;
     const started = await registry.start({ id: workspace.id, epoch: workspace.epoch }); await tick(); await tick(); return { workspace, id: started.conversationId }; };

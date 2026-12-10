@@ -787,7 +787,7 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
           { id: parallelNativeId, cwd: context.cwd, entries: [user('worktree-only WORKTREECANDIDATE', 'worktree-root')] });
         return { start: () => emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }),
           request: async () => ({ sessionId: parallelNativeId, sessionName: 'worktree title' }),
-          sessionLocator: () => fs.realpathSync(parallelFile), getState: () => ({}), send() {},
+          sessionLocator: () => fs.realpathSync(parallelFile), getState: () => ({ state: 'ready' }), send() {},
           dispose: async () => {}, cleanupConfirmed: () => true };
       },
       sessionTitle: { resolve: (record, options) => titles.resolveRuntimeRecord(record, options) } });

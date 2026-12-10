@@ -787,7 +787,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         && Object.entries(expectedOwner).every(([key, value]) => (context.getOwner?.() || context.owner)?.[key] === value);
       if (!current()) return null;
       const { sessionId, sessionFile } = state;
-      const target = await sessions.resolveByUuidAsync(sessionId);
+      const target = await sessions.resolveByUuidAsync(sessionId, context.cwd, { requireComplete: true });
       if (!current()) return null;
       return target && (!sessionFile || path.resolve(target.file) === path.resolve(sessionFile)) ? fs.realpathSync(target.file) : null;
     },

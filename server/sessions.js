@@ -74,6 +74,28 @@ async function secureWitnessAsync(root, relativePath = '.', options = {}) {
   try { return await nativeFiles.capture(root, relativePath, options); } catch { return null; }
 }
 
+function lookupUnconfirmed() {
+  return Object.assign(new Error('session_lookup_unconfirmed'), { code: 'session_lookup_unconfirmed' });
+}
+
+function sharingViolation(error) {
+  return error?.code === 'secure_files_refused' && error.detail?.stage === 'relative_open'
+    && error.detail?.status === 'c0000043';
+}
+
+// Read-only retries stay inside one lookup and retain its original root proof.
+// Never classify an arbitrary refusal as contention or replay a writer.
+async function lookupWitness(root, relativePath, options, requireComplete) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await nativeFiles.capture(root, relativePath, options); }
+    catch (error) {
+      if (requireComplete && sharingViolation(error) && attempt < STALE_READ_RETRIES) continue;
+      if (requireComplete) throw lookupUnconfirmed();
+      return null;
+    }
+  }
+}
+
 function relativeUnder(root, file) {
   const rel = path.relative(root, file);
   if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
@@ -109,7 +131,7 @@ function secureRead(root, file, witness, maxBytes, offset = 0, rootWitness = nul
   return null;
 }
 
-async function secureReadAsync(root, file, witness, maxBytes, offset = 0, rootWitness = null) {
+async function secureReadAsync(root, file, witness, maxBytes, offset = 0, rootWitness = null, requireComplete = false) {
   if (!nativeFiles || !witness) return null;
   const rel = relativeUnder(root, file);
   if (!rel) return null;
@@ -117,9 +139,13 @@ async function secureReadAsync(root, file, witness, maxBytes, offset = 0, rootWi
     try {
       return await nativeFiles.read(root, rel, { witness, rootWitness, maxBytes, offset });
     } catch (error) {
-      if (error?.code !== 'secure_files_stale' || attempt >= STALE_READ_RETRIES) return null;
+      if (requireComplete && sharingViolation(error) && attempt < STALE_READ_RETRIES) continue;
+      if (error?.code !== 'secure_files_stale' || attempt >= STALE_READ_RETRIES) {
+        if (requireComplete) throw lookupUnconfirmed();
+        return null;
+      }
       const identity = witness?.target?.identity;
-      witness = await secureWitnessAsync(root, rel, rootWitness ? { rootWitness } : {});
+      witness = await lookupWitness(root, rel, rootWitness ? { rootWitness } : {}, requireComplete);
       if (!witness || witness.target?.type !== 'file'
         || !identity || witness.target?.identity !== identity) return null;
     }
@@ -133,14 +159,14 @@ async function secureReadAsync(root, file, witness, maxBytes, offset = 0, rootWi
  * containment because the pinned root witness must still match. */
 const STALE_READ_RETRIES = 2;
 
-async function rereadStaleAsync(root, file, rootWitness, maxBytes, offset = 0, originalWitness = null) {
+async function rereadStaleAsync(root, file, rootWitness, maxBytes, offset = 0, originalWitness = null, requireComplete = false) {
   const rel = relativeUnder(root, file);
   if (!rel) return null;
   const identity = originalWitness?.target?.identity;
-  const witness = await secureWitnessAsync(root, rel, rootWitness ? { rootWitness } : {});
+  const witness = await lookupWitness(root, rel, rootWitness ? { rootWitness } : {}, requireComplete);
   if (!witness || witness.target?.type !== 'file'
     || !identity || witness.target?.identity !== identity) return null;
-  return secureReadAsync(root, file, witness, maxBytes, offset, rootWitness);
+  return secureReadAsync(root, file, witness, maxBytes, offset, rootWitness, requireComplete);
 }
 
 /** 读文件开头若干字节（会话文件可能很大，标题和统计不需要全读）。 */
@@ -206,9 +232,9 @@ function readTail(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = nul
   return null;
 }
 
-async function readTailAsync(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = null, rootWitness = null) {
+async function readTailAsync(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = null, rootWitness = null, requireComplete = false) {
   if (!nativeFiles) return null;
-  const value = await secureReadAsync(root, file, witness, maxBytes, 'tail', rootWitness);
+  const value = await secureReadAsync(root, file, witness, maxBytes, 'tail', rootWitness, requireComplete);
   return value ? value.bytes.toString('utf8') : null;
 }
 
@@ -458,7 +484,7 @@ export function createSessions({
     return result;
   }
 
-  async function summarizeCandidatesAsync(candidates, root = ROOT) {
+  async function summarizeCandidatesAsync(candidates, root = ROOT, { requireComplete = false } = {}) {
     const summaries = [], pending = [];
     const prefetch = group => nativeFiles.readMany(root, group.map(candidate => ({
       path: relativeUnder(root, candidate.file), witness: candidate.witness,
@@ -466,6 +492,7 @@ export function createSessions({
       .then(reads => ({ reads }), error => ({ error }));
     const consumeFirst = async () => {
       const { group, prefetched } = pending.shift();
+      const results = [];
       try {
         const { reads, error } = await prefetched;
         if (error) throw error;
@@ -473,24 +500,30 @@ export function createSessions({
         for (let i = 0; i < group.length; i++) {
           const candidate = group[i], value = reads[i];
           let effective = value;
-          if (value?.failed && value.code === 'secure_files_stale') {
-            effective = await rereadStaleAsync(root, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness);
+          if (value?.failed && (value.code === 'secure_files_stale'
+            || requireComplete && sharingViolation({ code: value.code, detail: value }))) {
+            effective = await rereadStaleAsync(root, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness, requireComplete);
             if (effective) effective = { bytes: effective.bytes, witness: effective.witness };
           }
-          if (!effective || effective.failed || !effective.bytes || !effective.witness) { summaries.push(null); continue; }
+          if (!effective || effective.failed || !effective.bytes || !effective.witness) {
+            if (requireComplete && effective?.failed) throw lookupUnconfirmed();
+            results.push(null); continue;
+          }
           const readValue = effective;
           const read = { text: readValue.bytes.toString('utf8'), truncated: readValue.witness.target.size > MAX_READ_BYTES,
             size: readValue.witness.target.size, witness: readValue.witness };
-          const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, root, candidate.rootWitness) : undefined;
+          const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, root, candidate.rootWitness, requireComplete) : undefined;
           const summary = summarizeFromRead(candidate.file, read, root, readTail, tail);
           if (summary) summary.rootWitness = candidate.rootWitness;
-          summaries.push(summary);
+          results.push(summary);
         }
       } catch {
+        if (requireComplete) throw lookupUnconfirmed();
         // Per-item failures are returned above. A failed transport/root must
         // never authorize candidates or repeat previously consumed read bytes.
-        summaries.push(...group.map(() => null));
+        results.splice(0, results.length, ...group.map(() => null));
       }
+      summaries.push(...results);
       await new Promise(resolve => setImmediate(resolve));
     };
     for (let start = 0; start < candidates.length;) {
@@ -763,10 +796,15 @@ export function createSessions({
     return null;
   }
 
-  async function filesInRootAsync(root) {
+  async function filesInRootAsync(root, { requireComplete = false } = {}) {
     const out = [];
     if (!nativeFiles) return out;
-    const rootWitness = await secureWitnessAsync(root, '.');
+    let rootWitness;
+    try { rootWitness = await nativeFiles.capture(root, '.'); }
+    catch (error) {
+      if (requireComplete && error?.code !== 'secure_files_not_found') throw lookupUnconfirmed();
+      return out;
+    }
     if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
     const append = (relative, entries) => {
       for (const entry of entries) if (entry.type === 'file' && entry.name.endsWith('.jsonl')) {
@@ -784,18 +822,19 @@ export function createSessions({
         append(rel, children);
       }
     } catch {
+      if (requireComplete) throw lookupUnconfirmed();
       /* A missing/unavailable root has no resolvable sessions. */
     }
     return out;
   }
 
-  async function resolveManyByUuidAsync(uuids, cwd = runtime.getCurrentCwd()) {
+  async function resolveManyByUuidAsync(uuids, cwd = runtime.getCurrentCwd(), options = {}) {
     const want = new Set((Array.isArray(uuids) ? uuids : []).filter((u) => isSafeSessionId(u)));
     const out = new Map();
     if (!want.size || !cwd) return out;
     for (const root of [ROOT, ...EXTRA_ROOTS]) {
       const matching = [];
-      for (const candidate of await filesInRootAsync(root)) {
+      for (const candidate of await filesInRootAsync(root, options)) {
         const m = /_([^_/\\]+)\.jsonl$/.exec(path.basename(candidate.file));
         if (!m) continue;
         let id = '';
@@ -803,7 +842,7 @@ export function createSessions({
         if (!want.has(id) || out.has(id)) continue;
         matching.push({ id, candidate });
       }
-      const summaries = await summarizeCandidatesAsync(matching.map(item => item.candidate), root);
+      const summaries = await summarizeCandidatesAsync(matching.map(item => item.candidate), root, options);
       for (let index = 0; index < matching.length; index++) {
         const { id } = matching[index], s = summaries[index];
         if (out.has(id) || !s || s.sessionId !== id || !isInsideProject(s.cwd, cwd)) continue;
@@ -813,9 +852,9 @@ export function createSessions({
     return out;
   }
 
-  async function resolveByUuidAsync(uuid, cwd = runtime.getCurrentCwd()) {
+  async function resolveByUuidAsync(uuid, cwd = runtime.getCurrentCwd(), options = {}) {
     if (!isSafeSessionId(uuid)) return null;
-    return (await resolveManyByUuidAsync([uuid], cwd)).get(uuid) || null;
+    return (await resolveManyByUuidAsync([uuid], cwd, options)).get(uuid) || null;
   }
 
   /* ---------- P7：按 pi 的会话 id 精确定位 ----------

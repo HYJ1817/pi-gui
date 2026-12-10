@@ -28,11 +28,11 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   let registry = createRuntimeRegistry(options);
   const reject = (fn, code) => assert.rejects(fn, e => e.code === code);
   const start = (id, extra = {}) => registry.start({ id, epoch: 'epoch-' + id, ...extra });
-  function controlled(name, { locator = () => null, cleanup = async () => {}, beforeAdapter = async () => {}, admission, adapterExtra = null } = {}) {
+  function controlled(name, { locator = () => null, cleanup = async () => {}, beforeAdapter = async () => {}, admission, adapterExtra = null, sessionTitle } = {}) {
     const scopedEvents = [], children = [];
     const w = { ...workspaces.get('A') };
     const instance = createRuntimeRegistry({ dataDir: path.join(dir, name), resolveWorkspace: async () => ({ ...w }),
-      validateWorkspace: async () => {}, admission, publish: e => scopedEvents.push(e),
+      validateWorkspace: async () => {}, admission, sessionTitle, publish: e => scopedEvents.push(e),
       factory: async (context, emit) => {
         const index = children.length; let disposed = false;
         const adapter = { emit, context, disposeCalls: 0,
@@ -799,6 +799,264 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           assert.equal(coord.inUseOverlapping(treeB), false);
         });
       } finally { await coord.dispose().catch(() => {}); }
+    }
+    /* Native lookup may be temporarily unconfirmed after an established binding.
+     * Promise gates fix the refresh completion order without timing or processes. */
+    {
+      const failures = [];
+      let refreshCases = 0, refreshPassed = 0;
+      const refreshCheck = async (name, fn) => {
+        refreshCases++;
+        try { await check(name, fn); refreshPassed++; }
+        catch (error) { failures.push(error); console.error('  not ok  ' + name); console.error(error); }
+      };
+      const lookupFailure = () => Object.assign(Error('fixture lookup was not confirmed'), { code: 'session_lookup_unconfirmed' });
+      function refreshFixture(name, { adapterExtra = {} } = {}) {
+        const file = path.join(dir, name + '.jsonl'), gates = [], observations = [];
+        let abortCalls = 0;
+        fs.writeFileSync(file, JSON.stringify({ type: 'session', version: 3, id: 'native-controlled-A',
+          cwd: workspaces.get('A').cwd }) + '\n');
+        const f = controlled(name, { sessionTitle: { observe: value => observations.push(value) },
+          adapterExtra: { abortAndWait: async () => { abortCalls++; return { ok: true, evidence: 'fixture-stop-confirmed' }; }, ...adapterExtra }, locator: () => {
+          const gate = gates.shift();
+          if (!gate) return file;
+          gate.entered.resolve();
+          return gate.result.promise;
+        } });
+        return { ...f, file, observations, abortCalls: () => abortCalls,
+          gate() { const gate = { entered: Promise.withResolvers(), result: Promise.withResolvers() }; gates.push(gate); return gate; },
+          async bind() {
+            const started = await f.instance.start({ id: 'A', epoch: 'epoch-A' }); await tick();
+            const owner = f.instance.getOwner(started.conversationId), item = f.instance.snapshot().items[0];
+            assert.equal(item.lifecycle, 'ready'); assert.equal(owner.sessionId, 'native-controlled-A');
+            assert.equal(f.instance.historyTarget(started.conversationId).sessionLocator, file);
+            assert.ok(f.instance.historyTarget(started.conversationId).sessionIdentity);
+            return owner;
+          },
+          async settleGate(gate, child = f.children.at(-1)) {
+            child.emit({ type: 'agent_settled', bridgeRun: 1 });
+            await gate.entered.promise;
+          }
+        };
+      }
+      await refreshCheck('已绑定 settled locator 失败保留 child/slot/lease，并拒绝新 prompt', async () => {
+        const f = refreshFixture('refresh-settled-reject'); let gate;
+        try {
+          const expected = await f.bind(); gate = f.gate(); await f.settleGate(gate);
+          gate.result.reject(lookupFailure()); await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.deepEqual(item.owner, expected); assert.equal(f.children[0].disposeCalls, 0);
+          assert.equal(f.instance.liveCount(), 1); assert.equal(f.instance.inUse(f.workspace.root), true);
+          assert.equal(f.events.some(event => event.type === 'runtime_closed'), false);
+          assert.equal(item.lifecycle, 'error'); assert.equal(item.error, 'session_state_unconfirmed'); assert.equal(item.attention, true);
+          await reject(() => f.instance.command(expected, { type: 'prompt', id: 'after-unconfirmed', message: 'fixture' }), 'runtime_not_ready');
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('已绑定 ready locator 失败仍发布 error 并保留资源', async () => {
+        const f = refreshFixture('refresh-ready-reject'); let gate;
+        try {
+          const expected = await f.bind(); gate = f.gate();
+          f.children[0].emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); await gate.entered.promise;
+          gate.result.reject(lookupFailure()); await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.equal(item.lifecycle, 'error'); assert.equal(item.error, 'session_state_unconfirmed'); assert.equal(item.attention, true);
+          assert.deepEqual(item.owner, expected); assert.equal(f.children[0].disposeCalls, 0);
+          assert.equal(f.instance.liveCount(), 1); assert.equal(f.instance.inUse(f.workspace.root), true);
+          await reject(() => f.instance.command(expected, { type: 'prompt', message: 'fixture' }), 'runtime_not_ready');
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('settled lookup 未确认后显式 restart 清理旧 child 并建立新 owner', async () => {
+        const f = refreshFixture('refresh-reject-restart'); let gate;
+        try {
+          const previous = await f.bind(); gate = f.gate(); await f.settleGate(gate);
+          gate.result.reject(lookupFailure()); await tick();
+          await f.instance.restart(previous); await tick();
+          const current = f.instance.getOwner(previous.conversationId), item = f.instance.snapshot().items[0];
+          assert.equal(f.children[0].disposeCalls, 1); assert.equal(f.children.length, 2); assert.equal(f.children[1].disposeCalls, 0);
+          assert.notEqual(current.runtimeId, previous.runtimeId); assert.notEqual(current.runtimeGeneration, previous.runtimeGeneration);
+          assert.equal(current.sessionId, previous.sessionId); assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, null);
+          assert.equal(f.instance.liveCount(), 1); assert.equal(f.instance.inUse(f.workspace.root), true);
+          await reject(() => f.instance.command(previous, { type: 'prompt', message: 'fixture' }), 'stale_runtime');
+          await f.instance.command(current, { type: 'prompt', id: 'new-owner', message: 'fixture' });
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('settled lookup 未确认后显式 close 只清理一次并释放 slot/lease', async () => {
+        const f = refreshFixture('refresh-reject-close'); let gate;
+        try {
+          const expected = await f.bind(); gate = f.gate(); await f.settleGate(gate);
+          gate.result.reject(lookupFailure()); await tick(); await f.instance.close(expected);
+          assert.equal(f.children[0].disposeCalls, 1); assert.equal(f.instance.liveCount(), 0);
+          assert.equal(f.instance.inUse(f.workspace.root), false);
+          assert.equal(f.events.filter(event => event.type === 'runtime_closed').length, 1);
+          assert.equal(f.instance.historyTarget(expected.conversationId).sessionLocator, f.file);
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      for (const staleResult of ['null', 'reject']) {
+        await refreshCheck('同 generation 较新刷新成功后，旧 locator ' + staleResult + ' 不关闭或降级绑定', async () => {
+          const f = refreshFixture('refresh-order-' + staleResult); let older, newer;
+          try {
+            const expected = await f.bind(); older = f.gate(); await f.settleGate(older);
+            newer = f.gate(); await f.settleGate(newer);
+            newer.result.resolve(f.file); await tick();
+            assert.deepEqual(f.instance.getOwner(expected.conversationId), expected);
+            const before = f.events.length;
+            if (staleResult === 'null') older.result.resolve(null); else older.result.reject(lookupFailure());
+            await tick();
+            const item = f.instance.snapshot().items[0];
+            assert.equal(f.children[0].disposeCalls, 0); assert.equal(f.instance.liveCount(), 1);
+            assert.equal(f.instance.inUse(f.workspace.root), true); assert.deepEqual(item.owner, expected);
+            assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, null);
+            assert.equal(f.instance.historyTarget(expected.conversationId).sessionLocator, f.file);
+            assert.equal(f.events.length, before, 'obsolete refresh must not publish another state');
+            await f.instance.command(expected, { type: 'prompt', id: 'after-newer-refresh', message: 'fixture' });
+          } finally { older?.result.resolve(f.file); newer?.result.resolve(f.file); await f.instance.dispose(); }
+        });
+      }
+      await refreshCheck('bridge 换代后旧 settled lookup 失败不污染当前 generation', async () => {
+        const f = refreshFixture('refresh-generation-reject'); let gate;
+        try {
+          const previous = await f.bind(); gate = f.gate(); await f.settleGate(gate);
+          f.children[0].emit({ type: 'bridge_status', state: 'ready', bridgeRun: 2 }); await tick();
+          const current = f.instance.getOwner(previous.conversationId);
+          assert.equal(current.runtimeId, previous.runtimeId); assert.notEqual(current.runtimeGeneration, previous.runtimeGeneration);
+          assert.equal(current.sessionId, previous.sessionId);
+          const before = f.events.length; gate.result.reject(lookupFailure()); await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.deepEqual(item.owner, current); assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, null);
+          assert.equal(f.children[0].disposeCalls, 0); assert.equal(f.instance.liveCount(), 1);
+          assert.equal(f.instance.inUse(f.workspace.root), true); assert.equal(f.events.length, before);
+          await f.instance.command(current, { type: 'prompt', id: 'after-bridge-generation', message: 'fixture' });
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('退休并恢复后旧 settled lookup 失败不污染新 owner 或 lease', async () => {
+        const f = refreshFixture('refresh-retired-reject'); let gate;
+        try {
+          const previous = await f.bind(); gate = f.gate(); await f.settleGate(gate);
+          await f.instance.close(previous); await f.instance.resume(previous.conversationId); await tick();
+          const current = f.instance.getOwner(previous.conversationId), before = f.events.length;
+          gate.result.reject(lookupFailure()); await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.notEqual(current.runtimeId, previous.runtimeId); assert.notEqual(current.runtimeGeneration, previous.runtimeGeneration);
+          assert.deepEqual(item.owner, current); assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, null);
+          assert.equal(f.children[0].disposeCalls, 1); assert.equal(f.children[1].disposeCalls, 0);
+          assert.equal(f.instance.liveCount(), 1); assert.equal(f.instance.inUse(f.workspace.root), true); assert.equal(f.events.length, before);
+          await f.instance.command(current, { type: 'prompt', id: 'after-retired-refresh', message: 'fixture' });
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('后续当前刷新成功清除 session_state_unconfirmed 并恢复原 owner 可用', async () => {
+        const f = refreshFixture('refresh-current-recover'); let failed, recovered;
+        try {
+          const expected = await f.bind(); failed = f.gate(); await f.settleGate(failed);
+          failed.result.reject(lookupFailure()); await tick();
+          assert.equal(f.instance.snapshot().items[0].error, 'session_state_unconfirmed');
+          recovered = f.gate(); await f.settleGate(recovered); recovered.result.resolve(f.file); await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, null); assert.deepEqual(item.owner, expected);
+          assert.equal(f.children[0].disposeCalls, 0); assert.equal(f.instance.liveCount(), 1);
+          await f.instance.command(expected, { type: 'prompt', id: 'after-confirmed-refresh', message: 'fixture' });
+        } finally { failed?.result.resolve(f.file); recovered?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('当前刷新成功保留 generation_failed，不能当成身份失败一起清除', async () => {
+        const f = refreshFixture('refresh-preserve-generation-error');
+        try {
+          const expected = await f.bind();
+          f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+          f.children[0].emit({ type: 'agent_settled', bridgeRun: 1, generationResult: {
+            requestId: 'failed-generation', outcome: 'failed', hasVisibleOutput: false, failure: { class: 'server_error' } } });
+          await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, 'generation_failed'); assert.equal(item.attention, true);
+          assert.deepEqual(item.owner, expected); assert.equal(f.children[0].disposeCalls, 0);
+        } finally { await f.instance.dispose(); }
+      });
+      await refreshCheck('未确认后的重复 ready 在新 proof pending 时仍拒绝 prompt', async () => {
+        const f = refreshFixture('refresh-ready-pending'); let failed, pending;
+        try {
+          const expected = await f.bind(); failed = f.gate(); await f.settleGate(failed);
+          failed.result.reject(lookupFailure()); await tick();
+          pending = f.gate();
+          f.children[0].emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }); await pending.entered.promise;
+          assert.equal(f.instance.snapshot().items[0].lifecycle, 'error');
+          await reject(() => f.instance.command(expected, { type: 'prompt', message: 'pending-proof' }), 'runtime_not_ready');
+          pending.result.resolve(f.file); await tick();
+          assert.equal(f.instance.snapshot().items[0].lifecycle, 'ready');
+          await f.instance.command(expected, { type: 'prompt', message: 'confirmed-proof' });
+        } finally { failed?.result.resolve(f.file); pending?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('身份失败不能遮盖并在下一轮成功后复活旧 generation_failed', async () => {
+        const f = refreshFixture('refresh-no-error-resurrection'); let failed;
+        try {
+          const expected = await f.bind(); failed = f.gate();
+          f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+          f.children[0].emit({ type: 'agent_settled', bridgeRun: 1, generationResult: {
+            requestId: 'old-failure', outcome: 'failed', hasVisibleOutput: false, failure: { class: 'server_error' } } });
+          await failed.entered.promise; failed.result.reject(lookupFailure()); await tick();
+          f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+          f.children[0].emit({ type: 'agent_settled', bridgeRun: 1, generationResult: {
+            requestId: 'new-success', outcome: 'success', hasVisibleOutput: true } });
+          await tick();
+          const item = f.instance.snapshot().items[0];
+          assert.equal(item.lifecycle, 'ready'); assert.equal(item.error, null);
+          assert.deepEqual(item.owner, expected); assert.equal(f.children[0].disposeCalls, 0);
+        } finally { failed?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('旧 settled proof 未确认时仍能停止已经运行的下一轮', async () => {
+        const f = refreshFixture('refresh-unconfirmed-stop'); let pending;
+        try {
+          const expected = await f.bind(); pending = f.gate(); await f.settleGate(pending);
+          await f.instance.command(expected, { type: 'prompt', message: 'next-running-turn' });
+          f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+          pending.result.reject(lookupFailure()); await tick();
+          assert.equal(f.instance.snapshot().items[0].lifecycle, 'error');
+          const result = await f.instance.command(expected, { type: 'abort' });
+          assert.equal(result.ok, true); assert.equal(f.abortCalls(), 1); assert.equal(f.instance.snapshot().items[0].activity, 'idle');
+          assert.equal(f.children[0].disposeCalls, 0); assert.equal(f.instance.liveCount(), 1);
+          await reject(() => f.instance.command(expected, { type: 'prompt', message: 'still-unconfirmed' }), 'runtime_not_ready');
+        } finally { pending?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('工具准入等待期间身份刷新失败，最终发送前仍拒绝 prompt', async () => {
+        const entered = Promise.withResolvers(), admission = Promise.withResolvers(), sent = [];
+        const f = refreshFixture('refresh-send-admission', { adapterExtra: {
+          send: async (cmd, { beforeSend }) => { entered.resolve(); await admission.promise; beforeSend(); sent.push(cmd.type); }
+        } });
+        let pending, command;
+        try {
+          const expected = await f.bind(); pending = f.gate(); await f.settleGate(pending);
+          command = f.instance.command(expected, { type: 'prompt', id: 'waiting-admission', message: 'fixture' });
+          await entered.promise; pending.result.reject(lookupFailure()); await tick();
+          assert.equal(f.instance.snapshot().items[0].error, 'session_state_unconfirmed');
+          admission.resolve(); await reject(() => command, 'runtime_not_ready');
+          assert.deepEqual(sent, []); assert.deepEqual(f.instance.getOwner(expected.conversationId), expected);
+          assert.equal(f.children[0].disposeCalls, 0); assert.equal(f.instance.liveCount(), 1);
+          assert.equal(f.instance.inUse(f.workspace.root), true); assert.equal(f.instance.snapshot().items[0].activity, 'idle');
+        } finally { admission.resolve(); pending?.result.resolve(f.file); await command?.catch(() => {}); await f.instance.dispose(); }
+      });
+      await refreshCheck('较新失败轮的当前 proof 仍兑现首个成功轮的标题观察资格', async () => {
+        const f = refreshFixture('refresh-title-order'); let older, newer;
+        try {
+          const expected = await f.bind(); older = f.gate();
+          await f.instance.command(expected, { type: 'prompt', id: 'first-success', message: 'first-turn' });
+          f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+          f.children[0].emit({ type: 'agent_settled', bridgeRun: 1, generationResult: {
+            requestId: 'first-success', outcome: 'success', hasVisibleOutput: true } });
+          await older.entered.promise;
+          newer = f.gate();
+          await f.instance.command(expected, { type: 'prompt', id: 'later-failure', message: 'second-turn' });
+          f.children[0].emit({ type: 'agent_start', bridgeRun: 1 });
+          f.children[0].emit({ type: 'agent_settled', bridgeRun: 1, generationResult: {
+            requestId: 'later-failure', outcome: 'failed', hasVisibleOutput: false, failure: { class: 'server_error' } } });
+          await newer.entered.promise; newer.result.resolve(f.file); await tick();
+          older.result.resolve(null); await tick();
+          assert.equal(f.observations.length, 1);
+          assert.equal(f.observations[0].generationResult.requestId, 'first-success');
+          assert.equal(f.observations[0].sessionLocator, f.file);
+          assert.deepEqual(f.observations[0].sessionIdentity, f.instance.historyTarget(expected.conversationId).sessionIdentity);
+          assert.equal(f.instance.snapshot().items[0].error, 'generation_failed');
+          assert.equal(f.children[0].disposeCalls, 0);
+        } finally { older?.result.resolve(f.file); newer?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      console.log(`Runtime refresh regressions: ${refreshPassed}/${refreshCases} cases passed, ${failures.length} failed`);
+      if (failures.length) throw new AggregateError(failures, 'runtime refresh regressions failed');
     }
   } finally { await registry.dispose(); fs.rmSync(dir, { recursive: true, force: true }); }
   console.log(`Runtime registry: ${checks}/${checks}`);

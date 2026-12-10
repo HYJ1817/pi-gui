@@ -180,10 +180,13 @@ rl.on('line',async line=>{
       records.push(await open(cwd, 'project-' + label));
     }
     await until(() => registry.snapshot().items.every(item => item.lifecycle === 'ready'));
-    await Promise.all(children.map(child => child.toolGuard.assertReady()));
+    // RPC ready can precede native identity binding. Use the adapter's full
+    // admission wait before capturing owners for the identity assertions below.
+    await Promise.all(children.map(child => child.assertToolGuardReady()));
     const ids = records.map(item => item.conversationId), owners = ids.map(owner);
     const nativeFiles = await Promise.all(owners.map(value => registry.read(value, { type: 'get_state' }).then(state => state.sessionFile)));
     await check('ten actual guardian/RPC children have independent native and runtime identities including same-cwd A/B', async () => {
+      assert.ok(owners.every(value => typeof value.sessionId === 'string' && value.sessionId.length > 0));
       for (const key of ['sessionId', 'runtimeId', 'runtimeGeneration']) assert.equal(new Set(owners.map(value => value[key])).size, labels.length);
       const metrics = await Promise.all(children.map(child => child.request({ type: 'fixture_metrics' })));
       assert.equal(new Set(metrics.map(value => value.fixturePid)).size, labels.length);

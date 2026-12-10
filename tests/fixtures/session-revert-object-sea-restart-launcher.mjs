@@ -24,7 +24,7 @@ async function registryFor(root){
  const sessionId='11111111-1111-4111-8111-111111111111',locator=path.join(root,'fixture-session.jsonl');
  try{await fs.writeFile(locator,JSON.stringify({type:'session',version:3,id:sessionId,timestamp:new Date().toISOString(),cwd:root})+'\n',{flag:'wx'});}catch(e){if(e.code!=='EEXIST')throw e;}
  const workspace={projectId:'fixture',repoId:'repo',workspaceId:'workspace',workspaceEpoch:'epoch',cwd:root,root};
- const registry=createRuntimeRegistry({dataDir:path.join(root,'registry'),resolveWorkspace:async()=>workspace,factory:async(_context,emitEvent)=>({start(){emitEvent({type:'bridge_status',state:'ready'});},getState:()=>({bridgeState:'ready'}),request:async()=>({sessionId}),sessionLocator:async()=>locator,dispose:async()=>{}})});
+ const registry=createRuntimeRegistry({dataDir:path.join(root,'registry'),resolveWorkspace:async()=>workspace,factory:async(_context,emitEvent)=>({start(){emitEvent({type:'bridge_status',state:'ready'});},getState:()=>({state:'ready',bridgeState:'ready'}),request:async()=>({sessionId}),sessionLocator:async()=>locator,dispose:async()=>{}})});
  return {registry,workspace};
 }
 async function start(registry){const item=await registry.start({id:'workspace',epoch:'epoch'});for(let n=0;n<50;n++){const owner=registry.getOwner(item.conversationId);if(owner.sessionId)return owner;await new Promise(r=>setTimeout(r,10));}throw Error('registry_binding_timeout');}

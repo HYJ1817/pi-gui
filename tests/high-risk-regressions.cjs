@@ -148,7 +148,7 @@ async function main() {
         const dir = path.join(root, command + '-' + handled); fs.mkdirSync(dir);
         const workspace = { projectId: 'p', repoId: 'r', workspaceId: 'w', workspaceEpoch: 'e', cwd: dir, root: dir, branch: 'fixture' };
         const registry = createRuntimeRegistry({ dataDir: path.join(dir, 'registry'), resolveWorkspace: async () => workspace,
-          factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({}), send() {}, abortAndWait: async () => { aborts++; return { ok: true }; }, dispose: async () => {}, cleanupConfirmed: () => true }; } });
+          factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({ state: 'ready' }), send() {}, abortAndWait: async () => { aborts++; return { ok: true }; }, dispose: async () => {}, cleanupConfirmed: () => true }; } });
         try {
           const first = await registry.start({}); await tick(); const target = registry.getOwner(first.conversationId);
           await registry.command(target, { type: 'prompt', id: 'original', message: 'fixture' }); emit({ type: 'agent_start' });
@@ -166,7 +166,7 @@ async function main() {
       const dir = path.join(root, 'prompt-busy'); fs.mkdirSync(dir);
       const workspace = { projectId: 'p', repoId: 'r', workspaceId: 'w', workspaceEpoch: 'e', cwd: dir, root: dir, branch: 'fixture' };
       const registry = createRuntimeRegistry({ dataDir: path.join(dir, 'registry'), resolveWorkspace: async () => workspace,
-        factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({}), send() { sends++; }, abortAndWait: async () => { aborts++; return { ok: true }; }, dispose: async () => {}, cleanupConfirmed: () => true }; } });
+        factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({ state: 'ready' }), send() { sends++; }, abortAndWait: async () => { aborts++; return { ok: true }; }, dispose: async () => {}, cleanupConfirmed: () => true }; } });
       try {
         const first = await registry.start({}); await tick(); const target = registry.getOwner(first.conversationId);
         await registry.command(target, { type: 'prompt', id: 'original', message: 'fixture' }); emit({ type: 'agent_start' });
@@ -184,7 +184,7 @@ async function main() {
       const dir = path.join(root, 'stop-barrier'); fs.mkdirSync(dir);
       const workspace = { projectId: 'p', repoId: 'r', workspaceId: 'w', workspaceEpoch: 'e', cwd: dir, root: dir, branch: 'fixture' };
       const registry = createRuntimeRegistry({ dataDir: path.join(dir, 'registry'), resolveWorkspace: async () => workspace,
-        factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({}), send() {}, abortAndWait: () => new Promise(resolve => { finishStop = resolve; }), dispose: async () => {}, cleanupConfirmed: () => true }; } });
+        factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({ state: 'ready' }), send() {}, abortAndWait: () => new Promise(resolve => { finishStop = resolve; }), dispose: async () => {}, cleanupConfirmed: () => true }; } });
       try {
         const first = await registry.start({}); await tick(); const target = registry.getOwner(first.conversationId);
         await registry.command(target, { type: 'prompt', id: 'rejected', message: 'fixture' });
@@ -204,7 +204,7 @@ async function main() {
       const dir = path.join(root, 'pending-turns'); fs.mkdirSync(dir);
       const workspace = { projectId: 'p', repoId: 'r', workspaceId: 'w', workspaceEpoch: 'e', cwd: dir, root: dir, branch: 'fixture' };
       const registry = createRuntimeRegistry({ dataDir: path.join(dir, 'registry'), resolveWorkspace: async () => workspace,
-        factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({}), send() {}, dispose: async () => {}, cleanupConfirmed: () => true }; } });
+        factory: async (_ctx, publish) => { emit = publish; return { start: () => emit({ type: 'bridge_status', state: 'ready' }), request: async () => ({ sessionId: 'native' }), getState: () => ({ state: 'ready' }), send() {}, dispose: async () => {}, cleanupConfirmed: () => true }; } });
       try {
         const first = await registry.start({}); await tick(); const target = registry.getOwner(first.conversationId);
         const send = id => registry.command(target, { type: 'prompt', id, message: 'fixture' });
