@@ -856,6 +856,9 @@ operation、授权集合、事务及句柄，完成后全部 Dispose，不跨请
 消息使用 version、随机 request ID、JSON header 与协商后的精确正文长度，错 ID、迟到或无对应请求的
 响应导致租约终止。产品热路径使用异步 API；同步接口保留给兼容调用，仍执行同一
 native 验证，不允许用普通路径操作降级。
+helper 从固定 `$PSHOME\Modules\Microsoft.PowerShell.Utility` manifest 导入系统
+`Add-Type`，复用私有 guardian 的做法；不经环境 `PSModulePath` 搜索编译入口，避免
+同名导出替代命令或无关模块扫描。仍校验实际执行 helper 字节的 SHA-256，不缓存文件授权。
 入队时保存完整序列化 frame，预算与实际发送使用同一字节快照；后续调用方修改
 嵌套 witness 不能改变已排队授权。writer 的只读核验也使用同一请求授权快照。
 

@@ -400,6 +400,12 @@ await 窗口、sessions root、workspace、DATA/trash、hardlink、列表与搜�
 但断言方向必须转为「安全性质成立」。不得用静态 junction 用例代替最终 writer 竞态，
 也不得因事务或原生能力失败而降低断言、静默 skip 或吞异常。
 
+`tests/p1-native-module-resolution.cjs` 由 `test:p1-closeout` 进入同一 canonical 链，
+归入 `native` 组。async/sync 各用独立 Node 子进程与 TEMP `PSModulePath`，放入导出
+`Add-Type` 的模块及同名系统模块 fixture；固定系统 manifest 导入后不得出现环境模块
+导入标记。断言真实 capture/read 的字节、hash、truncated、stale writer、create-only
+碰撞拒绝、sentinel 不变及后续读取恢复，不用耗时阈值代替模块身份判据。
+
 P1 收尾的 `tests/secure-files-transport.cjs` 与 `tests/p1-session-budget.cjs` 同样由
 `package.json` 生命周期进入 canonical 链。前者用确定性 helper fixture 验证 hang、
 crash、EPIPE、错 ID、输出超限、取消、队列背压、迟到响应、派发前 owner 复核与熔断；

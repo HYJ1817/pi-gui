@@ -531,7 +531,9 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
   文件 writer 安全边界。固定本地卷锚点后按已持有目录句柄相对打开，拒绝
   reparse/device/hardlink；root、父链、源与目的地 witness 独立验证，最终写入
   使用 TxF 加事务内 fresh witness 与提交后结果复核。Git restore、会话回收站、
-  项目配置写入等新增 writer 不得另建第二套文件安全体系
+  项目配置写入等新增 writer 不得另建第二套文件安全体系。
+  helper 与私有 guardian 一样，从固定 `$PSHOME` 系统 Utility manifest 加载
+  `Add-Type`，避免环境模块发现参与原生边界的编译入口。
 - `lib/secure-files-transport.js` — 上述原生边界的有界异步传输。短期租约只复用
   PowerShell/C# 编译，不复用文件授权、事务或对象句柄；JSON header 的版本和请求 ID
   隔离消息，执行超时、队列条数/字节、输出预算、取消、熔断和关闭由该模块持有。

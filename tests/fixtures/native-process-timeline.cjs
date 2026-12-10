@@ -14,7 +14,8 @@ const MAX_EVENTS = 256;
 const MAX_PARSE_BYTES = 64 * 1024;
 const MAX_NATIVE_STAGES = 32;
 const NATIVE_STAGES = new Set(['bootstrap', 'script-read', 'helper-decode', 'digest-verified',
-  'helper-enter', 'compile-start', 'compile-end', 'read-start', 'read-end', 'run-end']);
+  'helper-enter', 'module-import-start', 'module-import-end', 'compile-start', 'compile-end',
+  'read-start', 'read-end', 'run-end']);
 const OPS = new Set(['capture', 'list', 'read', 'readMany', 'write', 'move', 'remove', 'mutate', 'ensureDir']);
 const ROUTES = new Set(['/api/health', '/api/events', '/api/runtime-sessions', '/api/html-artifacts/read', '/hello']);
 const begin = performance.now();
@@ -74,6 +75,8 @@ function nativeStageArguments(args) {
     const source = helper.toString('utf8'), eol = source.includes('\r\n') ? '\r\n' : '\n';
     const marker = name => `Write-PiGuiFixtureNativeStage '${name}'`;
     const replacements = [
+      ['Import-Module "$PSHOME\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1"',
+        `${marker('module-import-start')}${eol}Import-Module "$PSHOME\\Modules\\Microsoft.PowerShell.Utility\\Microsoft.PowerShell.Utility.psd1"${eol}${marker('module-import-end')}`],
       ['Add-Type -ReferencedAssemblies System.Web.Extensions -TypeDefinition @\'',
         `${marker('compile-start')}${eol}Add-Type -ReferencedAssemblies System.Web.Extensions -TypeDefinition @'`],
       [`'@${eol}${eol}while ($true) {`, `'@${eol}${marker('compile-end')}${eol}${eol}while ($true) {`],

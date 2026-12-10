@@ -781,9 +781,90 @@ removed/replaced 的拒绝。canonical validate 仍 **445 leaves**。日志
 `.p1-core-stable-order-diagnostic.log`、`.p1-core-stable-order-green.log`、
 `.p1-core-stable-scoped-neighbor.log` 保留上述比较。此项只修正测试前置条件，产品字节不变。
 
-开发状态：已实施的增量安全、预算、生命周期及异步业务修复已有定向与独立复审证据，
-Windows 重建与正常沙箱完成。**I-01 / I-PERF-01 Important 未解决，整体代码验收不通过**；
-最终 app/exe **27/27、57/57**；当前 CI 首个失败根因尚未取得最终修复证据，
+### Add-Type 环境模块发现的确定性修复
+
+head `929f5b5a3223aa30aefa06ed204b54ae05e7be77` 的 run
+[`48648052462`](https://github.com/HYJ1817/pi-gui/actions/runs/48648052462) 仍在首个
+Runtime POST **10005.5151 ms** 超时，Faults **3/9 passed、6 failed、0 skip**。
+完整 Faults job 日志经 Actions job logs API 取得，保存在
+`.p1-module-import-ci-faults-complete.log`。实际 helper 阶段为：启动 **597.599 ms**、
+请求发送 **607.182 ms**、bootstrap **2696.932 ms**、script-read **2706.661 ms**、
+digest-verified **2726.081 ms**、helper-enter **2736.858 ms**、compile-start
+**2752.750 ms**；直到约 **30.5 s** 清理前没有 compile-end 或 stdout。最大 Node
+event-loop gap **299.33 ms**，其他 Git timer 继续执行，guardian 尚未启动。
+因此该次停滞位于第一条 `Add-Type` 调用内，涵盖命令发现、模块加载、程序集解析及
+CodeDOM/csc，不能把全部区间直接称为实际 C# CPU 编译时间。
+
+独立 TEMP 对照使用同一真实 helper C#、Windows PowerShell 5.1 与隔离 HOME：普通环境
+unqualified Add-Type 总 **947.808 ms**、该阶段 **426.629 ms**；前置 4000 个无关
+manifest（每个导出 256 名称，fixture 共 **8000 文件 / 23,721,620 B**）后为
+**3756.637 / 3221.130 ms**。相同污染目录下，复用仓库 guardian 的固定 `$PSHOME`
+Utility manifest 导入为总 **708.404 ms**、import **52.806 ms**、compile
+**173.095 ms**。这是单轮受控对照，未据此认定 runner 的具体模块或全部 CI 超时根因。
+另一个独立探针实际观察到 csc 启动和临时编译文件清理，stdin 开放/关闭分别正常完成，
+没有采纳“lease stdin 必须关闭”的无证据改动。TEMP 对照证据位于
+`pi-native-module-stress-a8d78d0ab64d46269012b726a81f4d8d/results.json`，SHA-256
+`11f66ba6ebbb8f1984e181f5bd319dd7a44de25d34f41312fd262ae565204224`。
+
+最小产品修复仅在 helper 编译前固定导入系统
+`$PSHOME\Modules\Microsoft.PowerShell.Utility\Microsoft.PowerShell.Utility.psd1`，
+与 `extensions/pi-gui-process/runner-win.ps1` 已有模式一致；不增加新原生实现。
+从 Add-Type 到 EOF 的 C# 与请求循环按换行归一逐字不变，SHA-256
+`19de3749018289c66091e8511f7bce199be14324b7ebeab314ea72aa489ccd28`。
+原生身份、目录句柄、TxF、最终 writer 和协议预算不变，导入失败仍受控停止。
+
+新 `tests/p1-native-module-resolution.cjs` 对 async/sync 各启动隔离 Node 子进程，
+在 TEMP PSModulePath 放入导出 Add-Type 的任意名称模块及同名 Utility 模块。修前
+**0/2、2 failed、exit 1**，两条真实入口均产生环境模块导入标记；修后
+**2/2、0 failed、exit 0**，标记均不存在。每种模式真实读取 **34 B**、
+`truncated=false`，逐字节和 SHA-256
+`5808ed4e784c71bfcd257389d6f0234144fa6e7ba683875de2adf1235c40d75e` 一致；
+stale identity 和 missing→同名文件 create-only 写入均 `secure_files_stale`，
+原始/sentinel 字节与 hash 不变，拒绝后下一次读取恢复。无耗时阈值或 parent env 修改；
+worker 输出限 **64 KiB**、总执行限 **45 s**，finally 关闭真实 helper。
+红/绿日志为 `.p1-native-module-resolution-{red,green}.log`。独立审查另在 TEMP
+内存读取时撤掉该 import，原样 **0/2**，当前代码 **2/2**，没有改动仓库隐藏红证据。
+
+新导入的固定 `module-import-start/end` 继续使用原有诊断白名单与容量。
+真实 stage smoke **33/33**、CRLF/UTF-8/结构与 digest 不匹配矩阵 **18/18**；
+原始摘要校验在插桩之前，未知结构原样执行，**32 marker / 256 IPC events** 上限保留。
+实际正文 **1044 B** 与原 SHA 相同，固定拒绝 stdout **163 B** 逐字节相同；
+错误 helper bytes 保持 exit 2/零 stdout。证据在 TEMP
+`pi-native-module-stage-27e1b6aa5334424facd1b7eaf52c0cb7` 与
+`pi-native-module-stage-matrix-1a5373fe96de4b32a6d1013551d8d739`。
+
+本增量定向：secure-files **50/50**、Git security **56/56**、HTML process
+**9/9、12.382 s**、HTML branches **17/17、385 assertions、9.169 s**，均 exit 0、
+0 failed、0 skip；ci-test-plan 与 validate **446 canonical leaves**，分组为
+Core **358** / UI **28** / Security **28** / Native **10** / Faults **22**。
+新增一项 Native leaf，既有断言、timeout 与 CI gate 保留。
+独立功能复审、独立安全/故障复审各为 **B0/I0/N0**，仅限该导入/回归/诊断/登记增量，
+不扩张为整体 P1 或 runner 根因已关闭。
+
+helper 字节变化后重新执行 fixtures、`build:app -- --rebuild`、`test:app`、`test:exe`，
+实际 **exit 0、27/27、57/57**；真实 PE/SEA 字节核对 **8/8**。
+source/stage/dist/实际 EXE 的 helper 均 **63,523 B**、SHA-256
+`0e4b7442d44970a8ac4a0ebed9c0d8b7415c4198aa51629dd0dddaecf83bd4de`；
+解析 **949 assets** 到 **54,130,748 B** SEA 资源精确末尾，helper EXE offset
+**147,111,830**。证据在 TEMP
+`pi-gui-p1-module-import-artifact-bytes-a18d84fb371a4d87a0af4be8896e97b5/`。
+历史 63,270 B helper 的验收保持历史含义，不用旧 hash 证明本次产品。
+
+新产物正常沙箱 Electron 操作 **19/19、0 failed、0 skip、exit 0**，使用全新 TEMP
+`pi-visual-replies-Y95ggL`，`evidence/desktop-results.json` 和 **8 张新截图**记录
+新建、打开历史 HTML、A→B→A/项目切换、配置保存重读、两个后台 Runtime owner 隔离、
+删除与 Git 已有/缺父目录恢复。当前 dist 的 **1045 文件 / 57,512,224 B** 与 TEMP
+复制树逐文件 SHA 相同；观察 **15** 个真实进程，退出后 **0** 残留。原样复用既有
+harness，只在 TEMP package 中由观察 wrapper require 生产 main；离线 Pi/SDK fixture，
+不是原始安装入口或真实模型资格。未把旧包副本的桌面结果转记为本轮通过。
+
+本次检查旧 run `48648052462` 时，Native/UI/Electron/计划校验已成功，Core/Security
+仍在运行，CI gate 尚未完成；Faults 为上述失败。新固定导入仍需新 head CI 证明是否
+消除该 runner 的 Add-Type 停滞；尚无最终源码三态性能矩阵，不核销 I-PERF-01。
+
+开发状态：已实施的增量安全、预算、生命周期及异步业务修复已有定向与独立复审证据。
+**I-01 / I-PERF-01 Important 未解决，整体代码验收不通过**；
+本次重建 app/exe **27/27、57/57**；当前 CI 首个失败根因尚未取得最终修复证据，
 精确 HEAD canonical 完整 CI 未通过。不得把该增量推送
 解释为所有 P1 目标已完成、用户批准性能延期或门槛通过。
 合并许可：未授予。发布许可：未授予。
