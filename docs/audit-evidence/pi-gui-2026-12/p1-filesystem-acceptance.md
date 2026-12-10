@@ -709,7 +709,8 @@ PR head `e7c26adf610ac3f46319f22af331d08da502e2c4` 的 run
 [`48641735646`](https://github.com/HYJ1817/pi-gui/actions/runs/48641735646) 中，
 Faults 在首个 `open-session` HTTP 请求 **10006.6615 ms** 超时；共 **3/9 passed、
 6 failed、0 skip**，其后 owner/artifact/fixture 缺失均为连带错误。该运行的 UI、计划校验
-和 Electron build/check 已成功，其余组在本次记录时尚未结束。不能把先前本地 **9/9**
+和 Electron build/check 已成功。后续完整日志确认 Security 成功、Core 失败；Native 在新
+提交替换该运行时取消，CI gate 失败，整个 run 为 cancelled。不能把先前本地 **9/9**
 解释为 CI 根因已关闭，第 11 节的同步阻塞证据仅解释已复现的原 P1 调用链。
 
 保持生产代码与测试不变的本地两次附加 trace 均 **9/9**（**12.416/13.276 s**）。
@@ -729,6 +730,56 @@ server→registry→guardian/RPC 链。fixture TEMP smoke **8/8** 验证转发�
 复审 **Blocker 0 / Important 0 / Nit 0**。preload 增加有限计时/解析/IPC 开销，达到容量后
 截断，不能据未记录操作推断其不存在。该增量只补充下一次 CI 的判因证据，不是产品修复，
 不核销 CI 或性能门槛。没有产品字节变化，沿用已验证产物，不重建同一资源。
+
+### 首次 helper 阻塞的进一步定位与 Core fixture 修正
+
+head `9b652a0b293b9af27f36bc9605b141f919fddefc` 的 run
+[`48644956023`](https://github.com/HYJ1817/pi-gui/actions/runs/48644956023) 再次在首个
+open-session **10011.936 ms** 超时，Faults **3/9 passed、6 failed、0 skip**。实际
+诊断显示 POST 在后端时钟 **377.340 ms** 进入，四次 Git 至 **578.633 ms** 完成；
+secure-native 在 **588.294 ms** 启动，**597.100 ms** 发出 root capture。至请求超时
+未有该 helper stdout/stderr，期间最大事件循环 gap **305.343 ms**，其他 Git 查询仍
+可执行。阻塞现已收敛到首次 helper 启动至 capture 响应之间；还不能区分 PowerShell
+初始化、源码读取、C# 编译、请求读取或 native 执行，不能直接认定为编译慢或 CI 抖动。
+
+两个独立 TEMP 探针分别 **3/3、5/5** 完成，使用相同 Node **v24.22.1**、Windows
+PowerShell 5.1、原 helper 的阶段插桩内容。覆盖继承环境、生产测试环境白名单、缺失/
+预建假 AppData、LF/CRLF、合并/分次 stdin 写入和延迟 300 ms 的请求；首次结果约
+**850–1092 ms**，未复现 runner 卡住。fixture 中新增固定阶段诊断以供下一次 CI 判因，
+保留原 helper 字节 SHA-256 校验、原 native 实现、请求与安全检查；只有精确匹配的
+bootstrap/helper 结构才插入标记，否则原命令继续执行并标记诊断不可用。该观察版本
+不是未插桩 helper 的耗时证明，不改变失败判据或核销产品根因。
+
+阶段诊断本地 HTML process **9/9、0 failed、0 skip、12.414 s**；透明性 smoke
+**8/8**、真实阶段 smoke **31/31**、UTF-8/CRLF/结构及摘要不匹配矩阵 **18/18**。
+20 次实际 capture 与一次 read 后精确封顶 **32 marker**；正文 **1044 B**、SHA-256
+`cafbaa25c34c4647127891a2ec19b1542fd6a1870feffc1da2bebb0700c891c7` 与无 preload
+一致。固定受控拒绝 stdout **163 B**、SHA-256
+`59f689b05380f99f676c1f3dd993e6c8c0417c822f5aec29fcb6246e54445f22` 逐字节相同。
+错误 stdin helper bytes 保持 **exit 2、零 stdout**，不会进入 digest-verified/编译；
+未知 bootstrap、helper 结构或本地摘要不匹配均运行原命令，不做部分替换。
+stderr 解析只接受 **96 ASCII bytes** 内的固定标记行，超长/非 ASCII 行丢弃后可恢复；
+父级 IPC 仍最多 **256** 条。独立只读增量复审 **B0/I0/N0**，实际探针 **13/13**，
+覆盖分片/CRLF、未知 stage、200 KB stderr、32/256 上限及真实 PowerShell 摘要拒绝。
+专项结果保留在 TEMP `pi-native-stage-smoke-bc36908fe4554fedb636736bd0f3d572` 与
+`pi-native-stage-matrix-00b7be56c202421ab5e19e12db7355b7`。上述独立结论仅限两项
+测试增量，不扩大为整体 P1 通过。
+
+本次提交前核对 run `48644956023`：**Native、UI、Electron build/check、计划校验
+成功；Core、Faults 失败；Security 仍在运行，CI gate 尚无最终结果**。其中 Native
+已完成，不再把前一 run 的取消状态沿用到该 run；尚未完成的检查不计作成功。
+
+上一 run 的 Core 首个实际失败位于 `tests/stable-session-order.cjs`，并非先前的
+HTML branches：原 fixture 只创建 session bucket，没有创建 runtime 声明的项目目录，
+归档在约 **27 ms** 返回 `{ok:false,code:'stale_workspace'}`；之后两个归档列表断言
+为连带失败。P1 前 **41/41**，当前原 fixture **38/41、3 failed**，TEMP 诊断确认
+`cwdExists:false`。仅补建真实 TEMP 项目目录，原 **41 条 check**、真实受控 writer
+与 timeout 全部保留，修后 **41/41**。未放宽缺失 workspace 的 fail-closed 拒绝；
+相邻 scoped mutations **70/70、582 assertions、0 failed、0 skip**，含 workspace
+removed/replaced 的拒绝。canonical validate 仍 **445 leaves**。日志
+`.p1-core-stable-order-prep1.log`、`.p1-core-stable-order-red.log`、
+`.p1-core-stable-order-diagnostic.log`、`.p1-core-stable-order-green.log`、
+`.p1-core-stable-scoped-neighbor.log` 保留上述比较。此项只修正测试前置条件，产品字节不变。
 
 开发状态：已实施的增量安全、预算、生命周期及异步业务修复已有定向与独立复审证据，
 Windows 重建与正常沙箱完成。**I-01 / I-PERF-01 Important 未解决，整体代码验收不通过**；
