@@ -301,6 +301,23 @@ P25 的认证 adapter 是独立例外：它只在私有 worker 内 import 同一
 - **崩溃收尾**：桥接退出时把还挂在 `running` 的工具条目收成「未完成」，
   不让界面永远转下去。
 
+### Runtime 原生会话绑定与刷新
+
+`session-runtime.js` 的 `sessionLocator` 固定 normal/branch 模式与完整 owner，
+按该 Runtime 的 `workspace.cwd` 调用 sessions 的严格 UUID 定位；列表和搜索继续
+best-effort。未完成的枚举或读取抛出 `session_lookup_unconfirmed`，不能作为会话消失的证明。
+
+`runtime-registry.js` 每次刷新另持有唯一 token，在 `get_state` 与 locator 等待后
+核对完整 owner（含 runtime generation）、活动实例归属、非 branching 和 adapter
+仍为 ready。同 generation 的较旧刷新也会失效，其成功、null 或异常均不得覆盖新证明。
+当前刷新读取未确认时保留 child、slot 和 workspace lease，进入受保护的 error 状态；
+新 prompt 被拒绝，adapter 工具/配置准入等待后，最终 `rpc.send` 前的同步 `beforeSend`
+还须复核 lifecycle ready 且无 `sessionRefreshBlocked`。Stop 保持独立路径，
+同 owner 且 adapter 仍 ready 时继续可用。后续当前证明可恢复
+可用状态，显式 restart/close 仍负责原有清理；已证实的身份冲突继续走既有拒绝路径。
+成功可见输出的自动标题资格最多暂存一条 owner/result，不暂存未确认 locator，
+由后续当前证明兑现。状态与标题细节见 [会话](sessions.md#十八普通会话自动恢复与实例保留生命周期)。
+
 ### 异步链路审计结论（P4 阶段整理）
 
 | 链路 | 原有风险 | 处理 |
@@ -484,7 +501,8 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
     —— 与 Pi 更新同源，不可能各解析出不同的 pi。见 [security.md](security.md)
   - `sessions.js` — 会话列表 / 切换 / 归档 / 删除；标题读取按「头部 + 尾部确认
     最新原生名」处理大文件，并提供受信的项目内会话解析（改名服务复用，
-    Renderer 不提交文件路径）。见 [sessions.md](sessions.md)
+    Renderer 不提交文件路径）。异步 UUID 定位可要求完整读取，供 Runtime 绑定使用；
+    普通列表/搜索保持 best-effort。见 [sessions.md](sessions.md)
   - `session-titles.js` — AI 标题的触发 / 生成 / 归属校验 / 降级，以及
     **任意会话重命名**的权威服务（稳定身份 + 修订号，不激活会话、不写 Pi 的
     JSONL）；运行时不阻塞回复。配套 `session-title-context.js`（纯解析与输出校验）、
@@ -534,6 +552,11 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
   项目配置写入等新增 writer 不得另建第二套文件安全体系。
   helper 与私有 guardian 一样，从固定 `$PSHOME` 系统 Utility manifest 加载
   `Add-Type`，避免环境模块发现参与原生边界的编译入口。
+  `readMany` 失败项携带固定 stage 与十六进制 status，供上层准确识别共享冲突；
+  不改变 native share flags、写入协议或最终 writer 验证。
+  当前纯读取 leaf pin 拒绝合法追加的兼容缺陷仍未解决（I-READ-INTERFERENCE）；
+  Registry 的未确认保护不替代读取版本合同或 reader/writer 并发资格，见
+  [当前 P1 证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
 - `lib/secure-files-transport.js` — 上述原生边界的有界异步传输。短期租约只复用
   PowerShell/C# 编译，不复用文件授权、事务或对象句柄；JSON header 的版本和请求 ID
   隔离消息，执行超时、队列条数/字节、输出预算、取消、熔断和关闭由该模块持有。

@@ -1,6 +1,6 @@
 # P1 文件系统安全与会话操作边界验收材料
 
-> 状态：**P1 增量待验收，I-PERF-01 Important 未解决；精确 HEAD CI 与人工验收待完成**。本文只记录已经实际验证的
+> 状态：**P1 验收不通过，I-PERF-01 与 I-READ-INTERFERENCE 两项 Important 未解决；精确 HEAD CI 与人工验收待完成**。本文只记录已经实际验证的
 > 事实；canonical 完整证明以当前 PR 精确 HEAD 的 CI 为准。不得把本文件解释为合并、发布
 > 或 F-09/F-10 已关闭。
 
@@ -11,7 +11,8 @@
 - 分支：`fix/p1-filesystem-session-boundaries`。
 - 最终 SHA：以本次推送的 PR head 为准；本文件所在提交 SHA 用
   `git log -1 --format=%H -- docs/audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md` 解析。
-- 当前整改 helper SHA-256：`15FC0621862CC6267468F9846F8C3899F2257D224604882BF6F9B21A2002631C`；
+- 当前整改 helper：**63,576 B**，SHA-256
+  `CE0065E6C104B7CA232C0114630AC4624FF39243F4093E596E5CE1CC80A59EB9`；
   任何后续修改都必须重跑受影响回归、重建产物并更新本文。
 
 ## 1. 统一文件操作安全设计
@@ -264,7 +265,13 @@ flags 语义下正确 fail-closed；fixture 按生产启动形状补建目录后
 其他 writer 脱离统一边界。
 
 本轮增量拆为 `6c851e07`（native/transport/Git 授权与预算）、`7daff5a3`（异步业务身份/
-搜索/摘要及回归）、随后登记/验收文档提交。完整撤销本轮需按逆序 revert 这三个提交，
+搜索/摘要及回归），后续含测试/诊断、固定系统模块导入及本次共享争用/刷新修复。
+以 `git log --oneline 9481bb65..HEAD` 核对实际提交，完整撤销时从最新向最早逐项 revert
+整个增量范围；只撤销本次时回退本次产品/回归提交及随后的登记/证据提交。
+本次产品/回归为 `bbc17949b636c97f66eb2b259e05c332884fcb6e`；若只回退该批，先
+`git revert <随后登记/证据提交>`，再 `git revert bbc17949b636c97f66eb2b259e05c332884fcb6e`，
+以 `git log -2 --oneline` 确定精确提交。回到 `2f78c433` 会恢复已确认的刷新状态缺陷，
+也仍含本文未关闭的读取干扰与性能 Important；它不是安全问题已解决的替代产物。
 不得只回退 native 而保留依赖新异步 API 的业务提交。回到 `9481bb65` 会同时恢复本文已证明
 的缺陷和性能回归，只能作为已知风险回滚，不能称为安全修复。既有 P1 前提交并未因此获准
 重新用于产品 writer。回滚后重新 build 并核对随包 helper，数据无 schema 迁移，不自动
@@ -687,13 +694,14 @@ exit 0**；日志 `.p1-test-app-final2.log`、`.p1-test-exe-final2.log`。源码
 | --- | --- |
 | B-01 | 已修复、独立复审与 Windows 确定性红/绿取得；最终安全 56/56 |
 | I-01 / I-PERF-01 | 同步业务阻塞/重复启动首因已修；性能 Important 仍未解决，未获延期批准 |
+| I-READ-INTERFERENCE | 已确认未修复；native read/readMany/list 拒绝合法追加，握手 3/3 EBUSY，最终并行压力仍失败 |
 | I-02 | 受控 raw/wire/metadata/批次预算与大历史/搜索/恢复字节回归通过 |
 | I-03 | timeout/队列/背压/取消/崩溃/unknown writer 清理及独立故障回归通过 |
 | 原 7 项 F、C-01/C-02 | 维持第 3 节已有逐项关闭证据，未新增安全退化结论 |
 | 完整 canonical | 最终精确 head PR CI 待验证，本地未重复完整 npm test，遵从用户约定 |
 | 平台与人工验收 | 仅本机 Windows x64 固定 NTFS；其他平台资格未取得，未授权合并/发布 |
 
-本轮必要定向实际结果（不同套件计数口径分别保留，不跨套件相加）：secure-files **50/50**、
+此前批次必要定向实际结果（不同套件计数口径分别保留，不跨套件相加）：secure-files **50/50**、
 Git security **56/56**、会话安全 **35/35**、配置安全 **29/29**、Git **164/164**、sessions
 **117/117**、search **128/128 + 1 skip**、scoped mutations **70/70**、project-config
 **116/116**、scope **14/14、91 assertions**、HTML process **9/9**、HTML branches
@@ -858,13 +866,521 @@ source/stage/dist/实际 EXE 的 helper 均 **63,523 B**、SHA-256
 harness，只在 TEMP package 中由观察 wrapper require 生产 main；离线 Pi/SDK fixture，
 不是原始安装入口或真实模型资格。未把旧包副本的桌面结果转记为本轮通过。
 
-本次检查旧 run `48648052462` 时，Native/UI/Electron/计划校验已成功，Core/Security
-仍在运行，CI gate 尚未完成；Faults 为上述失败。新固定导入仍需新 head CI 证明是否
-消除该 runner 的 Add-Type 停滞；尚无最终源码三态性能矩阵，不核销 I-PERF-01。
+旧 run `48648052462` 的最终完整日志已取得，保存为
+`.p1-ci-48648052462-complete.log`（**4,569,752 B**）。计划校验、Electron、UI、
+Native、Security **成功**，Faults **失败**；Core 在新提交推送后 **取消**，CI gate
+**失败**，run 总结为 **cancelled**。Native 实际完成 **9 leaves**、Security
+**28 leaves**；Core 为 **267 passed、0 failed、1 cancelled、90 unexecuted**，
+不能把尚未运行的命令计入通过。gate 汇总为 **332 passed、1 failed、1 cancelled、
+111 unexecuted**。
 
-开发状态：已实施的增量安全、预算、生命周期及异步业务修复已有定向与独立复审证据。
-**I-01 / I-PERF-01 Important 未解决，整体代码验收不通过**；
-本次重建 app/exe **27/27、57/57**；当前 CI 首个失败根因尚未取得最终修复证据，
-精确 HEAD canonical 完整 CI 未通过。不得把该增量推送
-解释为所有 P1 目标已完成、用户批准性能延期或门槛通过。
+该 run 的 Core 第 **213/358** 项 `tests/stable-session-order.cjs` 实际 **41 passed、
+0 failed**，归档/取消归档及顺序断言均通过（完整日志 **12092–12135** 行），确认
+上述 TEMP 前置条件修正已在 CI 生效；不据此宣称整个 Core 通过。固定系统模块导入
+及新增回归已推送至 `2f78c4337d51c4a06abde9ce482eed6069c250be`，其 CI 结果见下节。
+最终源码容量与业务矩阵见下文，I-PERF-01 仍不核销。
+
+### 固定系统模块入口后的完整 CI 记录
+
+[run 48652891256](https://github.com/HYJ1817/pi-gui/actions/runs/48652891256) 对应
+PR head `2f78c4337d51c4a06abde9ce482eed6069c250be`，完整日志中的合并测试 SHA 为
+`5cc7403d28c99d3459bee3c9b255e71d7537f5ac`。完整日志保存为
+`.p1-ci-48652891256-complete.log`，SHA-256
+`032b0dda91ce4c989aa3f86ab31fe692d67040c76cdd700868833bc92ce18136`。
+所有 job 已结束，run 为 **failure**，不再沿用此前尚未取得日志的状态。
+GitHub Git commit API 已核对该测试提交的两个 parent 分别为 P1 前基线
+`c14356aefa8f0fa921620144dc28dc708aa0354a` 和本次 head `2f78c433`，tree 为
+`8bb49e40605ebd13f30a341403999336f6d1e14c`；未把 merge SHA 误写成 PR head。
+
+| Job | 实际结果 |
+| --- | --- |
+| Validate complete test plan | success |
+| Electron build check | success |
+| Tests (ui) | success，28/28 leaves |
+| Tests (native) | success，10/10 leaves |
+| Tests (faults) | success，22/22 leaves |
+| Tests (security) | success，28/28 leaves |
+| Tests (core) | failure，79 passed / 1 failed / 278 unexecuted |
+| CI gate | failure |
+
+gate 的实际总量为 **167 passed / 1 failed / 278 unexecuted**，没有取消或跳过的 leaf。
+
+原首个超时入口 `node tests/html-artifact-process.cjs` 本次 **9/9、0 failed、0 skipped**，
+整条命令 **12.160 s**，两条实际 Runtime guardian/RPC 启动场景 **5817.0463 ms**；
+历史 HTML 继承、私有发布与 owner 隔离等原断言均执行。Core 的
+`node --test tests/html-artifact-branches.cjs` 本次 **8.946 s**完成。固定系统模块入口后，
+同一真实 HTTP/RPC 调用链已越过原 Add-Type 停滞并通过；runner 内原停滞的具体
+模块发现内容没有被日志采集，不能扩大为已经证明某一第三方模块或纯 C# 编译故障。
+
+本次 Core 首个失败变为第 **80/358** 项 `tests/parallel-runtime-integration.cjs:194`。
+日志唯一的对象差异是第十个会话在较早 `owners` 快照中的 `sessionId:null`，随后为
+已经绑定的 native UUID；`runtimeId` 和 `runtimeGeneration` 没有报告变化。
+Registry 的 `bridge_status:ready` 与后续异步 `refreshSession()` 的文件身份绑定本来
+就是两个时刻，产品 renderer 明确处理 ready 且尚未绑定的状态。原 fixture 只等待
+`lifecycle==='ready'` 就保存 owner，未等待 sessionId；P1 异步 locator 扩大了这一
+采样窗口。后续使用 production adapter 的 `assertToolGuardReady()` 等待文件身份绑定，
+保留所有身份断言并新增非空 sessionId 断言，没有修改产品 ready 契约或增加 timeout。
+这项采样修正之后实际压力测试又暴露共享争用的产品问题，修复与红绿证据见末节；
+不能只凭修正采样就将整个并行调用链写为已通过。
+
+### 最终源码性能测量的证据口径
+
+`2f78c433` 的容量与业务基准按现有脚本顺序复测，测量之间不并发启动其他
+helper。独立只读方法审查 **B0/I0/N0**；该结论不核销既有性能 Important，也不代表
+尚未完成的测量通过。容量为三态各 20 个 cell、共 **60 个单样本观测**，业务基准
+实际为三态各 **9 个业务 + 4 个 Runtime sample**，共 **39 个单样本观测**。原 P1
+有意保存语义失败而不提前停止，不能凭进程 exit 0 或三份 results 宣称全部语义通过。
+
+容量三态共用同一 TEMP fixture；API `scanned.bytes` 是逻辑扫描预算，
+`scanned.sessions` 是候选数，均不是操作系统或 native 的实际读取量。1000 个
+64 KiB 文件的 absent 查询受 **48 MiB** 限制，只容纳 **768** 个完整正文，仍报告
+1000 个候选及 `truncated=true`。warm 是连续重复调用，受 **400 项**解析缓存限制，
+不等同于全部缓存命中。cold 为新 worker 或超过 **31 秒**闲置后的 helper 退休；
+OS 文件缓存没有清除。
+
+hotpath 的外层 world/business-world 路径在三态间复用，但 Classic branches fixture
+另建随机 TEMP 及 native UUID，只能称同构 fixture；fixture 代码和 node_modules 均
+复用当前仓库。列表 ID 的 Runtime history 样本包含 through-ready 后的 close，
+不能标为纯打开耗时；ready 有 **25 ms**轮询粒度，backend listen 和预先初始化不在
+该操作计时内。Classic 使用生产 Router/renderer/认证 HTTP/store，renderer 为
+jsdom、native 切换为 fixture；Runtime 为真实 backend/Registry 和离线 RPC fixture，
+均不替代 Electron 或真实 Pi/模型性能资格。
+
+helper starts/op 只统计测量窗口，另行 profile 和清理不计入；事件循环指标是 **10 ms**
+timer 的最大相邻间隔，容量与业务还含结束后的 **15 ms**观察尾窗，不能改称 UI
+输入延迟或精确 CPU 阻塞时长。native profile 的 `compileMs` 包含编译前 PowerShell
+语句及固定模块导入，不等于纯 C# CPU 编译时间。固定顺序、每 cell 单样本的数据只能
+陈述本次观测，不能标为 median、p95 或稳定分布。
+
+### 最终源码三态容量矩阵（2f78c433）
+
+`node scripts/audit-p1-performance.cjs --out .p1-performance-final-source-2f78c433.json`
+实际 exit 0。原始 JSON **32,358 B**、SHA-256
+`3d33940f90bb025ad513e43ef0d6a9bf1fe200970cc089951a8ecb9b9ba76e07`，runner SHA-256
+`ce03416dc3b0ef9aba8e069155329867eca219d67e48113dcb0a50a6f79c01b8`。
+三态均 Node **v24.22.1 / win32**，同一 TEMP 根内各 **1/100/400/1000** 个真实形状
+JSONL，每文件 **65,536 B**。三态共 **60/60 cells** 的列表数量、命中结果及扫描预算
+逐项核对通过；**本批原 P1 也没有遗漏**，不沿用历史批次的语义失败结论。
+
+历史来源摘要逐一对照指定 git blob，当前 6 个来源摘要逐一对照磁盘文件；共 **14/14**
+匹配。当次另有 **11/11** 相关产品文件按 LF 归一后与 `2f78c433` 相同，记录在
+`.p1-final-source-binding-2f78c433.json`。当次 helper 为 **63,523 B / 0e4b7442…bd4de**，
+JSON 的 `working-tree` 因而绑定本次已推送行为提交；测量期间只改验收文档。
+
+下表单位 **ms**；cold/warm 与预算定义依上一节，每格一次观测：
+
+| 会话数 | 操作 | P1 前 c14356ae | 原 P1 9481bb65 | 整改 2f78c433 |
+| ---: | --- | ---: | ---: | ---: |
+| 1 | list cold | 5.313 | 4817.986 | 738.016 |
+| 1 | list warm | 2.449 | 4893.926 | 16.360 |
+| 1 | full absent cold | 7.992 | 5616.698 | 769.416 |
+| 1 | full absent warm | 3.285 | 5730.621 | 22.731 |
+| 1 | hit warm | 4.398 | 5620.763 | 23.698 |
+| 100 | list cold | 33.867 | 6171.385 | 871.004 |
+| 100 | list warm | 32.339 | 6294.713 | 61.630 |
+| 100 | full absent cold | 109.098 | 8015.815 | 883.274 |
+| 100 | full absent warm | 50.930 | 7737.583 | 120.910 |
+| 100 | hit warm | 49.457 | 6890.317 | 94.695 |
+| 400 | list cold | 150.032 | 10933.291 | 1630.612 |
+| 400 | list warm | 169.572 | 10647.289 | 205.635 |
+| 400 | full absent cold | 317.793 | 17528.811 | 1884.158 |
+| 400 | full absent warm | 210.238 | 16668.482 | 385.434 |
+| 400 | hit warm | 142.250 | 11692.454 | 233.415 |
+| 1000 | list cold | 255.314 | 19660.692 | 1846.155 |
+| 1000 | list warm | 238.244 | 19374.425 | 403.499 |
+| 1000 | full absent cold | 616.535 | 31210.519 | 2334.227 |
+| 1000 | full absent warm | 617.200 | 30986.982 | 853.689 |
+| 1000 | hit warm | 372.504 | 20782.949 | 493.540 |
+
+各态 absent 的 API 逻辑 bytes 均为 **65,536 / 6,553,600 / 26,214,400 / 50,331,648**，
+`skipped=0`，仅 1000 档 `truncated=true`；hit 返回 **1/30/30/30** 项，逻辑 bytes
+分别 **65,536 / 1,966,080 / 1,966,080 / 1,966,080**，均 `truncated=false`。
+
+20 个测量窗口的 helper 同步/异步启动总数依次为 **0/0、0/278、0/12**。原 P1 的
+旧 stdin 格式未被本脚本 JSON observer 识别，`nativeOperations={}` 表示未计得，
+不能解释为零 native 操作。当前所有暖态 starts=0；cold list/search 在 1/100 档各
+1 次、400/1000 档各 2 次。当前 1000 档 list、full、hit 分别观察 capture **4/4/4**、
+list **1/1/1**、readMany **8/15/9**，操作仍按每请求实时执行，未缓存授权。
+
+| 1000 暖态最大 timer 间隔（ms） | P1 前 | 原 P1 | 整改 |
+| --- | ---: | ---: | ---: |
+| list | 238.337 | 72.133 | 26.133 |
+| full absent | 346.122 | 116.326 | 107.472 |
+| hit | 372.542 | 108.254 | 108.762 |
+
+原 P1 在本容量路径本就使用异步 helper，不能把上表描述为该路径同步阻塞被消除。
+当前保持响应性的同时，1000 档暖态完成延迟相对 P1 前仍增加约 **69% / 38% / 32%**；
+冷启动成本也保留，因此 **I-PERF-01 Important 未解决**。
+
+独立 native profile：原 P1/整改总进程墙时 **780.444/817.880 ms**，前缀及编译阶段
+**322.638/338.058 ms**，三次 capture 为 **61.688/1.055/0.870** 与
+**71.540/1.428/1.101 ms**。首次 capture 含 JIT/初始化；总进程墙时还含启动、编译、
+三次操作、输出及退出，不能相减后称为单独 helper 启动或纯 C# CPU 时间。
+
+### 最终源码三态业务与 Runtime 矩阵（2f78c433）
+
+`node scripts/audit-p1-hotpath-performance.cjs --out .p1-performance-hotpath-final-source-2f78c433.json`
+实际 exit 0；原始 JSON **27,573 B**、SHA-256 为
+`e3f3b669ba75e6721fc85d02756a5d01392d2666923a7a906aa2c8ae2c412129`，runner 为
+`cc13a52589d4e377679aacd2cdb3f823959180678f14f85d4bd960b884f35b7a`。
+全部 **39/39** 实际 `semanticPass=true`，没有因原 P1 运行较慢而提前结束或跳过。
+配置、指令字节、历史正文、Classic A→B→A、Runtime ready/恢复及列表 ID 均按
+现有 runner 的真实返回值判定，不能只凭调用成功判为语义通过。
+独立只读复核 **B0/I0/N0**，历史 Git blob/当前磁盘 **26/26** source hash 相同，
+当次 **10/10** 产品文件 LF 归一后与 `2f78c433` 相同。三态 Runtime fixture 正文
+均 **131,095 B** 且 SHA 相同；**6** 个历史 envelope 均 **1,367 B**，各态 cold/warm
+SHA 相同；**12** 次认证 artifact 读取均 status 200，正文 **51/47 B** 且对应 SHA
+正确；三态指令 SHA 相同。Classic 随机身份导致 envelope 跨态 hash 不同，不宣称
+三态完整响应逐字节相同。root 另核表中 **39/39** 耗时数字与原始 JSON 完全相同。
+
+下表单位 **ms**，每格一次观测；列表 ID 行包含 through-ready 后的 close：
+
+| 操作 | P1 前 c14356ae | 原 P1 9481bb65 | 整改 2f78c433 |
+| --- | ---: | ---: | ---: |
+| config read cold | 1.544 | 2405.467 | 767.243 |
+| config read warm | 0.668 | 2400.828 | 4.377 |
+| instruction sync changed | 5.942 | 7349.231 | 28.630 |
+| instruction sync unchanged | 0.660 | 4957.272 | 8.301 |
+| Classic history HTTP cold | 43.578 | 5850.926 | 748.247 |
+| Classic history HTTP warm | 13.362 | 5983.849 | 24.491 |
+| Classic switch A→B→A / 0 | 113.166 | 5086.286 | 133.139 |
+| Classic switch A→B→A / 1 | 112.517 | 5299.712 | 114.361 |
+| Classic switch A→B→A / 2 | 62.337 | 4855.572 | 79.893 |
+| Runtime create through ready | 1397.954 | 22095.517 | 2200.937 |
+| Runtime close | 110.343 | 115.623 | 112.957 |
+| Runtime resume through ready | 1179.690 | 27401.296 | 2131.571 |
+| Runtime history list ID through ready + close | 1433.284 | 31251.605 | 1582.147 |
+
+各窗口 secure helper **同步/异步**启动次数如下。三态 Runtime 的另一个 PowerShell
+启动来自既有 guardian，每个 create/resume/list-ID 各 1 次，未归入 secure helper。
+
+| 操作 | P1 前 sync/async | 原 P1 sync/async | 整改 sync/async |
+| --- | ---: | ---: | ---: |
+| config cold / warm | 0/0，0/0 | 3/0，3/0 | 0/1，0/0 |
+| instruction changed / unchanged | 0/0，0/0 | 9/0，6/0 | 0/0，0/0 |
+| Classic history cold / warm | 0/0，0/0 | 0/7，0/7 | 0/1，0/0 |
+| Classic switch 0 / 1 / 2 | 0/0，0/0，0/0 | 6/0，6/0，6/0 | 0/0，0/0，0/0 |
+| Runtime create / close | 0/0，0/0 | 21/0，0/0 | 0/1，0/0 |
+| Runtime resume / list ID | 0/0，0/0 | 26/0，30/0 | 0/1，0/0 |
+| 13 窗口总计 | 0/0 | 116/14 | 0/4 |
+
+| 最大 timer 间隔（ms） | P1 前 | 原 P1 | 整改 |
+| --- | ---: | ---: | ---: |
+| config cold | 14.977 | 2405.574 | 25.032 |
+| instruction changed | 16.007 | 7349.378 | 18.950 |
+| Classic history cold / warm | 30.708 / 18.960 | 49.076 / 43.963 | 25.486 / 12.010 |
+| Classic switch 0 / 1 / 2 | 74.367 / 51.376 / 32.237 | 4927.197 / 5173.979 / 4755.078 | 75.154 / 35.383 / 22.193 |
+| Runtime create | 36.008 | 15794.854 | 40.215 |
+| Runtime resume | 40.462 | 21109.208 | 40.534 |
+| Runtime list ID | 26.304 | 20760.997 | 37.806 |
+
+整改消除了本批业务窗口内的同步 secure helper 启动，未取消每次 capture/read/list
+或最终 writer 验证。当前 create/resume 观察 capture **4/5**、read **2/2**、write
+**1/1**、list **2/4**、readMany **1/2**；list-ID 为 capture **7**、list **5**、
+read **3**、readMany **2**、write **1**，也仍有进一步减少重复授权域 I/O 的空间。
+响应性改善不等于完成延迟没有回归：当前 Runtime create/resume 相对 P1 前仍增加
+**802.983/951.881 ms**，Classic cold history 和 cold config 也仍有新 helper 的
+启动成本。继续保留 **I-PERF-01 Important 未解决**，没有以本次数据批准延期。
+
+上述两张性能矩阵仅绑定 `2f78c433`；后续共享争用与刷新修复改变了 server/helper，
+不将旧矩阵改标为新提交的最终性能数据。
+
+### 并行 Runtime 文件共享争用与严格刷新
+
+修正 owner 采样后，同一真实并行产品测试在 case 15 暴露第二条根因链：
+`readMany stale` → 同对象补捕遇 Windows `relative_open/c0000043` → 原错误被吞为 null
+→ UUID locator 未找到 → 已绑定 Registry 把 null 当成会话不可用并关闭仍在运行的 child。
+最初观察日志在 TEMP `p1-parallel-bound-1dcd86c8a6a64835b5baaa3540777d73/`。
+第一处修复保住 child 后，`pressure-observer-strict-first.log` 进一步证明 batch 单项只带
+code、丢失 stage/status，下一轮仍被 `runtime_not_ready` 拒绝；9 个 survivor 均还 ready、
+piRunning=true，RPC request_failed/timeout/stderr 均为 0。该日志 SHA-256 为
+`8ab1678f884305522aa5ab5ce8331b6378e7e38d1cb7db5df577f196650a9a4d`。
+
+本次只在既有读取/Registry 边界修正：
+
+- Runtime 以自身固定 `workspace.cwd` 做 `requireComplete:true` UUID 定位；根枚举、读取
+  或传输未完成抛固定 `session_lookup_unconfirmed`，列表/搜索仍 best-effort。
+- 仅 `secure_files_refused + relative_open + c0000043` 共享冲突可在原授权内有限只读
+  重试，每个读取/补捕循环最多追加两次。保留原 root witness，补捕必须仍为同 leaf
+  identity；替换对象和非 sharing refusal 不接受，不改 native share flags、不重放 writer。
+- `readMany` 单项带出固定 stage 与十六进制 status；批次 summary 先在组内累积再发布，
+  避免部分结果消费后异常造成候选数组错位。
+- Registry 每次刷新持有 token 和完整 owner/generation，异步返回后要求仍为当前实例、
+  非 branching、adapter ready。旧成功/null/reject 不发布、不关闭或降级当前绑定。
+  当前读取未确认保留 child/slot/lease，以 error 阻止 prompt；Stop 独立可用。
+  后续当前证明只解除自身身份保护，不复活旧生成错误。标题仅暂存一条 owner/result
+  资格，无未核验 locator，后续当前证明可兑现首个成功轮的资格。
+- 安全复审另确认异步工具准入期间可失去执行资格的窗口，已在同步 `beforeSend`、实际
+  RPC 派发前复检 lifecycle/blocked；Stop 提前独立返回。没有扩大 Runtime 数量限制。
+
+确定性真实 Windows 回归 `tests/p1-session-read-contention.cjs`：初版 **2/4 cases、
+48 assertions、2 failed**；冻结的 batch 增量在修复前 **5/6、101 assertions、1 failed**，
+唯一失败精确命中真实 batch 响应缺失 stage/status。该冻结测试 SHA-256 为
+`fe72df5e97f2c52fc0cf698d1d8da9207f6c53b2bf5390322245b7da06f613a1`；RED 日志 SHA 为
+`7dd63e1ec65414a0bce944b602dea7fb566748cc2d601e5b2d1c671f51e6cb7e`。
+修复后 **6/6 cases、122 assertions、0 failed**，见
+`.p1-session-contention-batch-green.log`。实际 Windows 写句柄触发 sharing violation，
+测试不改请求/响应字节；核对正文 bytes/hash、summary、truncation、root/leaf replacement
+零 raw bytes、sentinel 不变、非 sharing `c0000103` 不补捕，以及后续独立请求恢复。
+
+纯 fake Registry 保留原 **62/62、507 次断言调用**。新增初轮 10 项修前 **5 passed /
+5 failed**，四项独立复审修前 **10/14 passed、4 failed**；最终发送窗口修前
+**14/15 passed、1 failed（Missing expected rejection）**。最终 Registry **77/77**、
+其中刷新 **15/15**，独立复核实际 **677 次断言调用**，比原版净增 170。日志
+`.p1-refresh-send-admission-{red,green}.log`。独立旧标题资格的 bridge 换代、close/resume
+与 execution_branch 探针另 **3/3**。
+
+独立功能复审最终新增 **B0/I0/N0**；安全复审唯一确认的 `I-async-admission` 已修复，
+限定安全复核 **B0/I0** 并独立重跑 **77/77、刷新 15/15**；其最终同步检查与 Stop
+独立边界也经独立功能复验。此处不核销整体 I-PERF-01。
+较早增量的并行产品集成 `.p1-refresh-parallel-batch-green.log` **50/50**，包含十个实际
+guardian/RPC child、九个 survivor 三轮压力、owner/generation、Stop、历史恢复、
+异常退出及 cleanup。原测试未减断言或提高 timeout；owner 采样修正额外增加一条断言。
+该记录不能替代最终源码：后续完整重跑在压力 case 15 失败，见下节。
+
+新 contention suite 经 `test:p1-closeout` 进入 canonical；最新 validate **447 leaves**：
+core 359 / ui 28 / security 28 / native 10 / faults 22，仅表示计划覆盖。
+
+开发状态：已实施的增量有定向与独立复审证据；新增产物/测试与仍失败的集成见下节。
+**I-01 / I-PERF-01 及 I-READ-INTERFERENCE Important 未解决，整体代码验收不通过**；精确 HEAD canonical
+完整 CI 未通过。不得将本次推送解释为用户批准性能延期、全部 P1 目标完成或门槛通过。
 合并许可：未授予。发布许可：未授予。
+
+### 最终重跑暴露 native reader 拒绝合法追加（I-READ-INTERFERENCE）
+
+最终源码的 `node tests/parallel-runtime-integration.cjs` 实际 **14 cases passed，case 15
+失败，exit 1**，`.p1-refresh-parallel-final-first-red.log` 首个错误为 `fixture_metrics`
+返回 `pi_request_unconfirmed`，不是之前 owner 采样断言。该日志 **4,632 B**、SHA-256
+`b8b39bf8323219531ebb336aac2f46959d6871c53b074523a03458b5a3a70fab`。
+没有删断言、改 timeout 或重试到一次通过后覆盖失败。
+
+TEMP 结构观察器保持产品源码、await 数量与请求/响应不变。其
+`.p1-refresh-parallel-final-observer.log` 中 n178–183 先有 native
+`relative_open/c0000043`，再有两个实际 RPC child 的 `EBUSY/open`；n211/215 的
+child exit 1 后才出现 `fixture_metrics not_running → pi_request_unconfirmed`。
+因此继续修补末端 unconfirmed 状态不能消除前面的合法追加被拒绝。
+
+根因位于 `server/secure-files-native.ps1` 的普通文件 leaf：统一 `Child` 使用
+`FILE_SHARE_READ`（share=1），leaf 在 `held` 中存活到整次请求序列化结束；raw 模式
+还包括 stdout 写入与 flush。`read`、`readMany` 和 `list` 都会持有这种 leaf。
+本次 Registry 保护避免把未完成读取误判为消失，但不能解决 reader 对 writer 的影响。
+
+确定性 TEMP 握手复现：
+`C:\Users\21022\AppData\Local\Temp\p1-native-read-writer-conflict-Ncumi1\repro.cjs`。
+仅在已知读取/枚举边界加握手，不修改 share flags、请求或响应；对同一 TEMP 文件用
+真实 `fs.appendFileSync` 追加：
+
+| 操作 | reader 持有 leaf 时追加 | reader 结束后追加 | 已返回正文 |
+| --- | --- | --- | --- |
+| read | EBUSY | 成功 | 34 B，SHA-256 正确 |
+| readMany | EBUSY | 成功 | 34 B，SHA-256 正确 |
+| list | EBUSY | 成功 | 不请求正文 |
+
+预期被拒追加 **0**，实际 **3/3**，复现 exit 1；锁定期间原文件 bytes 不变，读取
+34 B 的 SHA-256 均为
+`04bd48778a4b2c001e477d94f2b25458e4c79349a8c054868233cd698bb56703`。
+reader 结束后各文件可追加到 **53 B**。复现 helper SHA 与本文当前
+**ce0065e6…9eb9** 完全相同。`result.json` 和 `red.log` 保留在同一 TEMP 目录；所有
+写入均为 fixture。
+
+只读核对已安装上游 `@earendil-works/pi-coding-agent 1.9.0` 的真实实现：
+`dist/core/session-manager.js:823-859` 对已 flushed 会话直接 `appendFileSync`，失败时
+回退刚加入的内存 entry 并重新抛错；`:868-876` 的消息 entry 下嵌套 `message`。
+因此追加方式与本 fixture 相符。该只读源码证据不是一次真实 Pi/model 操作验收：
+**已证明合法追加会被拒绝，未证明真实 Pi 必定像本 fixture 一样退出或已有用户数据丢失**。
+
+独立只读设计复核：本缺陷 **Blocker 0 / Important 1 / Nit 0，未解决**。与
+I-PERF-01 合计仍有 **2 项已确认 Important**，不能通过本轮零 Important 门槛。
+以下方案没有被当成修复：
+
+- 纯读取提前释放 leaf 只能缩短争用窗口；与正文读取/hash 重叠的追加仍会 EBUSY。
+- 通用 READ 分支放宽 WRITE sharing 会影响 mutation checks 和 writer pin；禁止直接改。
+- 纯读取单独允许 WRITE sharing 仍需证明 metadata、返回正文与完整 hash 的版本契约，
+  包括完整/head/tail/zero-body、并发同尺寸 rewrite/恢复 mtime、truncate/ABA 与 8 MiB
+  边界。两次 stat 或 hash 相同本身不是任意并发 rewrite 下的不可变快照证明。
+- RA-only list、旧 witness/cache、修改 Pi、吞 EBUSY 或提高 timeout 均不满足既有边界。
+
+原 root/parent/leaf 身份、目录句柄、READ_DATA ACL、deny-delete、mutation check 和
+最终 writer/TxF 证明继续保留。下一项有目标的设计范围应仅为纯
+`capture/read/readMany/list` 的普通 leaf，先证明读取版本语义及合法追加兼容机制，
+再讨论实现；不扩大到 P2/P5。依 `REVIEW.md` §4.4，三轮仍未收敛后停止自动
+“审查→修补→再审查”，把方案调整交给用户决定；本记录不构成风险延期批准。
+
+供决策的限域资格清单（尚未实施该读取设计，不是新整改阶段）：
+
+1. 在 native snapshot 或协调机制下证明三种已复现操作持有读取状态时，真实追加在
+   open/write 阶段均能成功；仅提前释放或缩短碰撞概率不合格。
+2. 明确每项读取及 readMany 的版本合同；核对同尺寸 rewrite/恢复 mtime、truncate/ABA、
+   完整/head/tail/zero-body、8 MiB±1、混合失败与重复 leaf 的 bytes/hash/截断状态。
+3. 原 root/parent/leaf replacement、junction/hardlink、READ_DATA deny ACL、mutation
+   check pins 和最终 writer 故障场景仍独立通过，不以缓存或路径 fallback 绕过。
+4. 原十 child、九 survivor、三轮压力完整执行，不减少断言或增加 timeout；随后重建、
+   源码/包字节核对与正常沙箱操作重新取得。并行数量不因 native 容量限制而收窄。
+5. 性能问题继续按 P1 前/原 P1/最终源码同环境对照处置，不引入摘要或倒排索引等 P5
+   架构；找不到安全且兼容的机制时保持未通过并明确能力边界，不批准带病通过。
+
+### 当前刷新增量的其余定向结果与 fixture 合同
+
+`session-runtime` 的首次重跑因新增 `context.workspace.cwd` 假设出现 TypeError；
+Registry 实际同时传入固定 `record.workspace.cwd` 的顶层 `context.cwd`，且已有
+adapter 调用只提供顶层 cwd。最小修复使用既有 `context.cwd`，保留
+`requireComplete:true` 和解析前后 owner/normal/branch 守卫。修前实际 **2 cases passed
+后异常退出**，修后 **23/23**；没有给 fixture 增补新的必填 workspace 属性隐藏兼容问题。
+
+严格刷新新增 adapter-ready 检查后，8 处原需成功绑定的 Registry fixture 补齐真实
+`getState().state='ready'` 合同，SEA fixture 保留 `bridgeState` 别名。没有修改无需绑定
+的空状态 fixture。`runtime-history-search`、`history-tool-summary-http` 在改 fixture 前
+分别出现标题/locator 失败，修改后 **43/43**、**14/14 / 49 assertions**；
+`high-risk-regressions` 原 **28/28** 虽未失败但已失去绑定覆盖，补 ready 后仍 **28/28**，
+保留原 prompt/Stop/乱序断言。这个精简增量和 cwd 合同修复经独立只读复核 **B0/I0/N0**。
+
+以下为当前源状态的实际定向结果，日志 `.p1-refresh-suite-<suite>.log`；完整本地
+`npm test` 按用户选择未运行，不能由这些定向检查推导完整 canonical 成功：
+
+| 命令（node，branches/edit 使用 --test） | 实际结果 |
+| --- | --- |
+| tests/secure-files.cjs | 50/50 |
+| tests/p1-git-security.cjs | 56/56 |
+| tests/p1-session-security.cjs | 35/35 |
+| tests/p1-project-config-security.cjs | 29/29 |
+| tests/git.cjs | 164/164 |
+| tests/sessions.cjs | 117/117 |
+| tests/session-search.cjs | 128/128，另 1 环境 skip |
+| tests/session-scoped-mutations.cjs | 70/70，582 assertions |
+| tests/project-config.cjs | 116/116 |
+| tests/project-config-scope.cjs | 14/14，91 assertions |
+| tests/html-artifact-process.cjs | 9/9 |
+| tests/html-artifact-branches.cjs | 17/17，385 assertions |
+| tests/session-runtime.cjs | 23/23 |
+| tests/runtime-history-search.cjs | 43/43 |
+| tests/history-tool-summary-http.cjs | 14/14，49 assertions |
+| tests/high-risk-regressions.cjs | 28/28 |
+| tests/ordinary-session-runtime.cjs | 39/39 |
+| tests/runtime-http.cjs | 17/17 |
+| tests/runtime-fallback.cjs | 69/69 |
+| tests/message-edit-races.cjs | 32/32 |
+| tests/p1-session-read-contention.cjs | 6/6，122 assertions |
+| tests/parallel-runtime-integration.cjs | 14 passed，case 15 failed；未运行后续 cases |
+| scripts/run-test-group.mjs --validate | 447 leaves，非执行通过数 |
+
+`secure-files-transport` 首次 **46/47**，wrong-ID 场景在既有 **150 ms** deadline
+内实际返回 `secure_files_timeout`，没有取得预期 protocol-invalid。源码、断言和 deadline
+完全不变的单次重跑 **47/47，5151.5155 ms**。两份日志均保留为
+`.p1-refresh-suite-secure-files-transport-{first,repeat}.log`；不将首次失败归因于未经证明
+的 CI 抖动，也没有提高 timeout。其他一次通过的套件不无故重复。
+首次日志 **11,322 B**，SHA-256
+`a744c1be247c85e2b208f746bba76093a0a37a1ec759d0ca2b3d9bc1dfdc781e`；
+原样重跑日志 **8,878 B**，SHA-256
+`fe539ea89248698d8e215f352bb6eae4984b2a87ee2c3e2a23d9843dcba50a4f`。
+
+### 当前源状态的重建与正常沙箱验证
+
+`npm run fixtures`、`npm run build:app -- --rebuild` 均 exit 0；
+`npm run test:app` **27/27**、`npm run test:exe` **57/57**。日志分别为
+`.p1-refresh-{fixtures,build-app,test-app,test-exe}.log`。
+
+真实 PE/SEA resource 与完整 asset table 解析 **8/8**，共 **949 assets**；不是只读取
+manifest。source、Electron staging、dist 与最终 EXE 内 helper 均为 **63,576 B**、
+SHA-256 `ce0065e6c104b7ca232c0114630ac4624ff39243f4093e596e5ce1cc80a59eb9`。
+backend main 在 build/stage/dist/实际 SEA 中均 **4,593,089 B**、SHA-256
+`bbb661e81f838d0b5e31921f8cf5085a3809da90bf0d0bf1f7e693f72404f0d3`。
+报告位于 TEMP
+`pi-gui-p1-refresh-artifact-79a5db3dd16a46b8a332ad4afc44a290/artifact-byte-report.md`。
+
+正常沙箱 packaged Electron 实际 **19/19、0 failed、0 skipped**，**8 screenshots**；
+证据位于 TEMP `pi-visual-replies-14odpg/evidence/desktop-results.json`。
+sandbox/contextIsolation/webSecurity=true，nodeIntegration=false，无 `--no-sandbox`。
+覆盖新建、历史、A→B→A、切换项目、历史 HTML、项目配置读存、两会话后台执行、删除和
+现有/缺失父链 Git restore，实际核对正文与 index 字节。观察 **15 processes、0 residual**，
+quitObserved=true、exit 0。产品资源 **1045 files / 57,515,085 B** 逐文件 SHA 相同。
+
+资格限定：TEMP 中复制实际包，入口 observer/wrapper 载入未修改的 production main，
+使用离线外部 Pi/SDK fixture；没有测试原始安装入口或真实模型。此普通两会话验收不能
+反证前述十 child 压力冲突，包可重现本次已知缺陷，不是已通过 P1 的发布产物。
+实际可执行文件为 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`，需保留同目录资源；
+`build/Pi GUI.exe` 的 SEA 验证不表示其 sidecars 可以省略。
+
+### 刷新增量最终源码的三态性能复测（bbc17949）
+
+两条既有 runner 串行执行并均 exit 0：
+`node scripts/audit-p1-performance.cjs --out .p1-performance-refresh-final.json`，
+`node scripts/audit-p1-hotpath-performance.cjs --out .p1-performance-hotpath-refresh-final.json`。
+容量 JSON 32,370 B / SHA-256 `cf427db51295a564130f606bfa690a5d005d623e56150039b45ed78c4b924593`；业务 JSON 27,565 B / SHA-256 `e4ceac68d19c5f5f11b9af8d17b94aa431e32967b34bb4dc66c94be4a1d05e24`。
+runner SHA 分别为 `ce03416dc3b0ef9aba8e069155329867eca219d67e48113dcb0a50a6f79c01b8`、`cc13a52589d4e377679aacd2cdb3f823959180678f14f85d4bd960b884f35b7a`。
+本次历史 Git blob 与当前磁盘来源摘要共 **40/40** 匹配；
+容量 **60/60 cells**、业务/Runtime **39/39 cells** 的现有语义断言均成立。
+当前 helper 与本节上方的新包 SHA 相同；当前产品提交为
+`bbc17949b636c97f66eb2b259e05c332884fcb6e`。不复用旧 2f78c433 矩阵冒充当前结果。
+
+环境、固定顺序、单 cell 单样本、31 s idle、OS cache 未清除、fixture 及预算定义沿用
+前述矩阵；没有并行运行其他 native/构建/测试负载。以下均为 **ms**，不是 median/p95。
+
+| 容量操作 | P1 前 c14356ae | 原 P1 9481bb65 | 当前刷新增量 |
+| --- | ---: | ---: | ---: |
+| 1:list-cold | 3.295 | 5104.211 | 755.608 |
+| 1:list-warm | 3.146 | 5129.977 | 15.720 |
+| 1:search-full-cold | 9.320 | 5672.689 | 775.890 |
+| 1:search-full-warm | 3.446 | 5742.668 | 25.755 |
+| 1:search-hit-warm | 5.441 | 5640.089 | 13.121 |
+| 100:list-cold | 65.631 | 6107.651 | 825.348 |
+| 100:list-warm | 57.268 | 6187.189 | 70.390 |
+| 100:search-full-cold | 102.920 | 7692.125 | 1005.330 |
+| 100:search-full-warm | 60.199 | 7637.839 | 131.955 |
+| 100:search-hit-warm | 61.253 | 7095.109 | 94.496 |
+| 400:list-cold | 178.406 | 11125.432 | 1744.401 |
+| 400:list-warm | 111.272 | 10691.096 | 225.172 |
+| 400:search-full-cold | 317.536 | 17696.679 | 1855.680 |
+| 400:search-full-warm | 190.372 | 16913.686 | 441.782 |
+| 400:search-hit-warm | 151.742 | 11468.913 | 228.938 |
+| 1000:list-cold | 290.913 | 20026.105 | 1853.687 |
+| 1000:list-warm | 256.889 | 19422.734 | 453.764 |
+| 1000:search-full-cold | 738.973 | 31311.931 | 2391.619 |
+| 1000:search-full-warm | 788.657 | 32434.259 | 1034.636 |
+| 1000:search-hit-warm | 427.355 | 21162.800 | 640.045 |
+
+| 业务操作 | P1 前 c14356ae | 原 P1 9481bb65 | 当前刷新增量 |
+| --- | ---: | ---: | ---: |
+| config-module-read-cold | 1.227 | 2372.110 | 722.056 |
+| config-module-read-warm | 0.563 | 2389.671 | 9.288 |
+| instruction-sync-changed | 9.405 | 7373.183 | 25.592 |
+| instruction-sync-unchanged | 0.700 | 4770.871 | 9.163 |
+| classic-history-http-cold | 59.609 | 5624.441 | 802.746 |
+| classic-history-http-warm | 8.650 | 5597.671 | 31.038 |
+| classic-switch-hydrate-http-0 | 120.362 | 4955.781 | 120.527 |
+| classic-switch-hydrate-http-1 | 130.118 | 4961.466 | 115.200 |
+| classic-switch-hydrate-http-2 | 64.260 | 5017.879 | 80.786 |
+| runtime-create-through-ready | 1459.246 | 22384.231 | 2110.041 |
+| runtime-close | 116.438 | 101.215 | 127.560 |
+| runtime-resume-through-ready | 1173.748 | 27230.321 | 1946.652 |
+| runtime-open-history-list-id-through-ready | 1657.992 | 31217.551 | 1494.212 |
+
+容量 20 个测量窗口 secure helper **sync/async** 启动总数（三态顺序）为
+**0/0、0/278、0/12**；业务/Runtime 13 窗口为 **0/0、116/14、0/4**。
+另行 profile 与清理不计入；Runtime guardian 也不计入 secure helper。
+
+| 最大相邻 10 ms timer 间隔（ms） | P1 前 | 原 P1 | 当前刷新增量 |
+| --- | ---: | ---: | ---: |
+| 1000:list-warm | 257.067 | 44.890 | 30.736 |
+| 1000:search-full-warm | 421.679 | 164.617 | 115.769 |
+| 1000:search-hit-warm | 427.414 | 102.085 | 76.376 |
+| config-module-read-cold | 15.802 | 2372.211 | 27.994 |
+| runtime-create-through-ready | 65.674 | 16106.893 | 40.489 |
+| runtime-resume-through-ready | 47.107 | 21129.942 | 31.871 |
+
+| native profile | 总进程墙时 ms | 前缀及编译 ms | 三次实际 capture ms |
+| --- | ---: | ---: | --- |
+| p1-original | 844.890 | 367.598 | 63.997 / 1.189 / 0.890 |
+| p1-fixed | 785.675 | 327.051 | 68.152 / 1.043 / 0.827 |
+
+profile 总墙时包含启动、编译、三次操作、传输和退出；compile 包含固定导入与前缀，
+不等于纯 C# CPU 编译时间。timer 相邻间隔包含调度及15 ms尾窗，不是 UI 输入延迟。
+这些结果仍不能证明相对 P1 前无明显完成延迟回归，**I-PERF-01 保持未解决**。
+本性能 fixture 不产生并发 Pi 追加，不能反证 I-READ-INTERFERENCE。
+
+独立只读性能证据复核逐项核对两份原始 JSON 与上表，共 **127 个表格数值**：容量
+60 cells、业务与 Runtime 39 cells、timer 18 值、native profile 10 值，全部按三位小数
+匹配；40 个来源摘要、两个 runner SHA、JSON 字节数与摘要均匹配，11 个当前来源文件
+换行归一后与 `bbc17949` 提交内容一致。复核未发现数字或来源绑定差异；它没有重跑
+测试或 benchmark。该独立核对同样确认 1000 会话 warm list / full-miss / hit 为
+**453.764 / 1034.636 / 640.045 ms**，高于 P1 前 **256.889 / 788.657 / 427.355 ms**，
+因此 I-PERF-01 仍未关闭。

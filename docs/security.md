@@ -982,9 +982,29 @@ DATA/trash 的证明彼此独立；任一项 unknown、mismatch、不可访问�
 不完整删除，不能伪装成完全成功或完全失败。
 
 列表、搜索和历史读取共享同一 physical containment：bucket junction 不可列出或搜索，
-`readMany` 的失败项不得 fallback、缓存或追加授权，成功项不得重读旧路径；realpath /
-native 验证失败后不能继续读取先前解析的文件。归档、删除、搜索分页、Classic/Runtime
-身份语义保持既有产品行为；这部分不做摘要索引或缓存重构。
+`readMany` 的失败项不得缓存或追加授权，成功项不得重读旧路径；realpath /
+native 验证失败后不能继续按旧路径读取。只读 stale 补读始终保留原 root witness，
+重新捕获后仍须是同一 leaf identity。Runtime 严格定位还只将
+`secure_files_refused` + `stage=relative_open` + `status=c0000043` 识别为共享冲突，
+在原证明内有界重试；读取/补捕循环各最多追加两次，不扩大为任意 refusal 重试。
+`readMany` 单项失败保留原生固定 stage/status，不带上游错误原文；native share flags、
+writer 协议与写入重放政策均不改变。非共享拒绝或耗尽预算时，严格定位抛出固定
+`session_lookup_unconfirmed`；列表/搜索继续 best-effort 跳过，不用未完成读取证明目标不存在。
+
+Runtime 刷新必须同时满足最新 refresh token、完整 owner/generation、活动实例归属、
+非 branching 与 adapter 当前 ready；同 generation 的迟到结果也不能发布、关闭或降级
+当前绑定。当前读取未确认时保留 child、slot 和 lease，以 error 阻止新 prompt；
+adapter 工具/配置 admission 跨 await 后，最终 `rpc.send` 前的同步 `beforeSend` 再检查
+lifecycle ready 且无 `sessionRefreshBlocked`，不能仅依赖命令入口检查。
+已有其他错误不被覆盖，新增错误只发布 `session_state_unconfirmed`。同 owner 且 adapter
+仍 ready 的 Stop 不受该保护状态阻挡。后续当前证明仅清除这项身份保护，不清除
+`generation_failed` 等独立错误；显式 restart/close 沿原清理边界执行。
+
+这些身份保护不证明并发读取完全兼容：当前 native 普通 leaf 的 deny-write pin 会令
+合法会话追加 EBUSY，已登记为未解决的 I-READ-INTERFERENCE，见
+[P1 验收证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
+不得以直接放宽通用 share flags、旧 witness/cache 或修改 Pi 来核销；纯读取版本合同、
+mutation checks 和最终 writer pin 必须分别证明。这部分不做摘要索引或缓存重构。
 
 ### 项目配置目录
 

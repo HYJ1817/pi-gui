@@ -386,6 +386,8 @@ node scripts/run-test-group.mjs --validate
 它会检查各组是否恰好覆盖 canonical 链、是否重复、测试文件是否存在。`npm test` 的
 `pretest` 还会运行 `tests/ci-test-plan.cjs` 与 `tests/ci-workflow.cjs`，保证这套编排水位
 本身不会静默漂移。
+当前 P1 入口展开为 447 个 canonical 叶命令（core 359 / ui 28 / security 28 /
+native 10 / faults 22）；这是计划覆盖数量，不是执行通过数量，后续以实际展开与运行记录为准。
 
 P1 文件系统安全回归已登记进同一 canonical 链，并归入 `native` 组：
 `tests/secure-files.cjs` 直接验证统一 Windows writer 的对象身份、relative open、
@@ -430,6 +432,22 @@ native 回归同时验证逐项不同的 expected target 仍独立拒绝、逻�
 `p1-search-cache-refresh` 另覆盖 summary 后同一对象追加、同尺寸恢复 mtime 的重写、
 serial proof 和替代 leaf/root 拒绝；proof 版本变化时须实际补读，并将 cache 绑定实际读取
 版本。断言正文 bytes/hash、完整响应、截断预算与后续请求恢复，不以调用计数代替语义。
+
+`tests/p1-session-read-contention.cjs` 同样经 `test:p1-closeout` 进入 canonical，按现有
+分组规则归入 core。使用 TEMP 中真实 Windows native 读取与持有的写句柄，观察原始
+请求/响应而不改字节：覆盖同对象追加后共享冲突释放与耗尽、leaf/root 替换拒绝、
+批次失败行精确保留 `relative_open/c0000043` 以及非共享拒绝不重试授权。
+断言原 root witness、同一 leaf identity、实际 raw 正文 bytes/hash、summary 与恢复结果，
+并核对原文件及 sentinel 不变；非 Windows 明示未运行 native 资格，不计成功断言。
+`tests/runtime-registry.cjs` 用 Promise 门固定刷新完成顺序，覆盖 ready/settled 未确认时
+保留 child/slot/lease、拒绝 prompt 与允许 Stop，同 generation 较旧 null/reject、换代、
+退役/恢复、后续当前证明恢复、重复 ready pending、独立生成错误和有界标题资格兑现。
+另覆盖工具/配置 admission 等待期间刷新失败，最终同步 `beforeSend` 拒绝且零实际发送；
+Stop 继续使用独立路径。
+这两层分别验证文件读取和 Registry 状态；定向通过不代表 P1 最终闭环或性能问题已核销。
+当前相反方向的争用仍未解决：native reader 持有 leaf 时会拒绝合法追加，见
+[I-READ-INTERFERENCE 的确定性红点与最终并行失败](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
+后续资格须同时验证 reader 成功和同对象合法 writer 的实际字节，不能仅断言子进程仍存活。
 
 业务 locator 迁移为异步后，真实副作用前必须同步重验原业务身份。Planner/侧栏
 复用 sessions 的 Classic switch scope，测试同项目 session epoch、restart、A→B→A、

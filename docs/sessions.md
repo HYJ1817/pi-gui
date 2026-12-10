@@ -71,6 +71,8 @@ Pi GUI 一开始只有「新对话」（RPC `new_session`），却**没有任何
 
 会话文件读不出来（坏 JSON、被别的程序占着）**只影响它自己**：
 在列表里跳过并给一条诊断，不让一个坏文件把整个列表打不开。
+这是列表/搜索的 best-effort 行为；Runtime 绑定使用第十四节的严格定位，
+未完成读取不能被解释为会话不存在。
 
 侧栏用项目标题分组，会话前有装饰圆点、标题单行截断，当前会话整行灰色高亮。
 时间与消息数量放在悬停提示里。标题区域的箭头 / 文件夹图标 / 名称 / 空白是同一个展开收起按钮；每个项目行都有加号复用新对话，侧栏顶部的搜索图标 toggle 会话搜索；三点菜单继续使用原有项目与会话操作。项目标题展开状态与当前项目/工作区状态独立；完整行命中区、草稿复用和搜索焦点规则见[全局设计规范](ui/design-system.md#侧栏项目行与会话搜索)。切换项目只留在项目菜单的显式动作里，普通标题点击不承担切换。
@@ -173,7 +175,11 @@ thinking、toolResult 或部分输出当成首条回复。
 期间删除 / 归档 / 移动 / 恢复、在 Pi 里改名、手动重命名、文件身份变化都会让
 迟到结果被丢弃；**切换会话或切换模型不会改变已捕获的目标**：结果仍只写原目标，
 不会写到当前选中的会话上。经典会话与 Runtime 并行会话都支持（Runtime 文件要等
-`refreshSession` 证明已落盘后才触发）。会话文件超过 4MB 时，头部只读前 4MB，
+`refreshSession` 证明已落盘后才触发）。成功、可见输出且未中止的 Runtime 终态最多
+保留一条 owner/result 标题观察资格，不保存未确认 locator；旧刷新失效后，可由后续
+当前刷新用已证明的 locator/identity 兑现，执行身份换代时清除。后续失败回合的
+`generation_failed` 与标题资格独立，不能因身份刷新成功被抹去。
+会话文件超过 4MB 时，头部只读前 4MB，
 再从尾部 512KB 确认最新的 `session_info.name`；尾部确认不到就标记
 `nativeConfirmed=false`，交给标题裁决保守处理，**绝不把「截断没读到」当成
 「用户没有改过名」**。
@@ -386,6 +392,19 @@ P7 给了一个**只用于精确定位**的入口：注入的 `extraSessionRoots
 严格相等会把它判成「别的项目」。所以这条路径用「**在项目内**」。
 侧栏列表用的仍是原有的严格相等规则，没有变松。
 
+Runtime 的 `sessionLocator` 使用 adapter 的 `context.cwd`（Registry 从固定
+`record.workspace.cwd` 传入）调用
+`resolveByUuidAsync(id, cwd, { requireComplete: true })`；批量 UUID 定位也支持同一选项。
+根目录不存在可返回无匹配，枚举、传输或读取拒绝导致的未完成查找则抛出固定
+`session_lookup_unconfirmed`。不能把此异常降成 null，再据此判定已绑定会话消失。
+严格定位只对 `secure_files_refused / relative_open / c0000043` 共享冲突做有界只读重试，
+读取/补捕循环各最多追加两次；始终保留原 root witness，并要求补捕后的 leaf identity
+不变。stale 补读沿用相同证明；leaf/root 被替换或其他拒绝不得放宽授权。
+列表/搜索未启用该选项，继续跳过不可读项；这些重试不重放写入，也不改变 native share flags。
+当前 native reader 持有 leaf 时拒绝合法追加的问题仍登记为 I-READ-INTERFERENCE；
+这些刷新保护不能替代该项的并发兼容修复，实际失败和边界见
+[P1 当前证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
+
 ## 十五、相关测试
 
 `node tests/sessions.cjs`（85 条）：目录名编码、单个会话文件的解析（含两种消息体
@@ -489,3 +508,7 @@ pi-GUI 不设会话总量、独立 Runtime 或并行模型任务的数量上限�
    - 后端 `runtime-registry.js` 的 `pendingResumes` 对同一普通项目会话的并发 `resume` 去重，并在 `close` / `retire` / `invalidateWorkspace` / `dispose` 时同步失效条目，避免 `restart` / `branch` 误复用到濒死启动。
    - 多个会话可同时恢复、启动与执行且不设人为并行数量上限；同项目并发启动中，某 peer 若在启动/工厂阶段失败且已确认干净退休（`isRetiredClean()`，非 `cleanup_pending`），不得牵连拒绝同项目健康兄弟会话的共享准入。
    - 恢复失败时保留历史正文与未发送草稿，仅在目标会话自身显示轻量失败提示与「重试恢复」入口，绝不无限重试、不伪造就绪状态，也不抢占其他会话焦点。保留首次发送按需恢复兜底以应对用户显式关闭或恢复失败后继续输入的场景。
+4. **活动实例的原生身份刷新**：
+   - 每次 ready/settled 刷新捕获唯一 token 与完整 owner；`get_state`、locator 各次等待后均要求 token 最新、owner（含 generation）不变、实例仍归属当前 Registry、非 branching 且 adapter 仍 ready。同 generation 乱序、bridge 换代、退役/恢复后的旧成功、null 或异常均不改变当前状态。
+   - 当前读取未确认时保留已有绑定、child、slot 和 workspace lease，lifecycle 进入 error 并拒绝新 prompt；无其他错误时发布 `session_state_unconfirmed` 与 attention。重复 ready 在新证明 pending 时仍不解除保护；adapter 工具/配置准入等待后，最终 `rpc.send` 前的同步 `beforeSend` 再检查 lifecycle ready 且无 `sessionRefreshBlocked`。Stop 保持独立路径，同 owner 且 adapter 仍 ready 时可继续停止已运行回合。
+   - 后续当前证明成功后恢复保护前 lifecycle，仅清除 `session_state_unconfirmed`，保留独立的生成失败等错误；显式 restart/close 仍可清理与释放资源。该规则只处理未完成读取，已证实的 session mismatch、占用或文件身份替换继续走原有拒绝/关闭路径。

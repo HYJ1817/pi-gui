@@ -90,7 +90,7 @@
     "test:presentation": "node tests/sidebar-layout.cjs && node tests/surface-preferences.cjs && node tests/t3-surface-consumers.cjs && node tests/surface-materials.cjs && node tests/presentation-init.cjs && node tests/presentation-boundaries.cjs --check-driver && node tests/sidebar-surface-electron.cjs --check-driver",
     "test:presentation:electron": "node tests/sidebar-surface-electron.cjs --after && node tests/sidebar-surface-electron.cjs --production-main",
     "pretest": "npm run test:file-size-report && npm run test:ci && npm run test:p1-closeout",
-    "test:p1-closeout": "node --test tests/secure-files-transport.cjs && node tests/p1-native-module-resolution.cjs && node tests/p1-summary-prefetch.cjs && node tests/p1-search-prefetch.cjs && node tests/p1-search-cache-refresh.cjs && node tests/p1-session-budget.cjs",
+    "test:p1-closeout": "node --test tests/secure-files-transport.cjs && node tests/p1-native-module-resolution.cjs && node tests/p1-summary-prefetch.cjs && node tests/p1-search-prefetch.cjs && node tests/p1-search-cache-refresh.cjs && node tests/p1-session-budget.cjs && node tests/p1-session-read-contention.cjs",
     "test:file-size-report": "node tests/file-size-report.cjs",
     "test:electron-smoke": "node tests/electron-smoke.cjs",
     "test:ci": "node tests/ci-test-plan.cjs && node tests/ci-workflow.cjs && node --test tests/ci-html-artifacts.cjs && node tests/ci-electron-cache.cjs && node tests/ci-results.cjs && node tests/ci-summary.cjs && node tests/ci-history.cjs && node tests/ci-doc-scope.cjs && node tests/release-ci-proof.cjs && node tests/nsis-bootstrap.cjs",
