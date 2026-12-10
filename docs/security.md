@@ -821,9 +821,78 @@ TxF 只作为隔离与 commit/rollback 机制；它不能单独证明最终 writ
 从未提交。无法证明安全时必须拒绝实际操作并保留原文件；不得用进程内 mutex 或重复
 路径字符串检查代替文件系统级安全性。
 
-大文件 move 可在 writer 前用流式哈希绑定超过 8 MiB 的对象；但 mutate/write 的
-JSON/base64 请求体仍受 8 MiB 输入预算约束，超过必须 `secure_files_input_too_large`
-fail closed。不能用「对象本身很大」来放宽请求预算或跳过写入字节证明。
+大文件 move 可在 writer 前用流式哈希绑定超过 8 MiB 的对象。write 的原始字节、
+mutate 全部 write 的原始字节之和、readMany 实际返回原始字节之和分别最多 8 MiB。
+8 MiB 编为 Base64 后是 11,184,812 字节，不能按 8 MiB JSON 预算处理。请求和同步
+响应另限 4 MiB witness/envelope 元数据、16 MiB UTF-8 frame；响应预留 framing 空间。
+异步 read/readMany 显式协商 `raw-v1`：一个最多 4 MiB 的 JSON header 后紧接最多
+8 MiB 的原始正文，header、换行和正文合计不超过 16 MiB。成功行的 offset/length
+必须是连续、非负安全整数，长度等于 bytesRead，行数绑定原请求，长度之和严格等于
+header 的 rawByteCount；失败行不占正文。Node 收齐并校验前不交付任何正文，raw 中
+的 LF/CR/NUL 不参与分帧。未协商的 binary、缺失/多余字节或不匹配响应终止租约。
+原生端完成全部身份和预算检查后才输出；部分输出失败直接退出，不向 raw 追加 JSON。
+  异步 read/readMany/list 可协商 `scopes-v1`，仅在一条消息内合并相同的
+  root/rootChain/parents 值，path/target 留在每项 witness。表索引不具授权含义：
+  原生展开原 expected 值后仍按原时点逐项 Resolve/Info/Bytes/Hash/Match；响应编码也
+  只压缩已经产生的 witness。scope 表与目录 handle 均不跨请求复用。索引必须是范围内
+  整数，完整字段与索引冲突、错误表结构和未协商格式均受控拒绝。wire 与逻辑展开后的
+  metadata 分别受 4 MiB 上限约束；唯一 scope 的字节数只在本消息内计量，按引用次数
+  累计，展开共享本消息表成员，不深复制整条链。writer 和同步兼容协议不使用此表。
+writer 继续使用原 JSON 协议及提交状态核验；同步读取仍保留 Base64 合同。
+首次反序列化前另限 32,768 个 object/array 容器、262,144 个 JSON token 和 64 层
+嵌套；扫描忽略字符串内转义后的结构字符，也计入标量数组元素，避免小字节输入
+放大成数百万个托管对象。只接受双引号字符串与严格 JSON scalar，拒绝底层 serializer
+额外支持的单引号、无引号键和非 JSON 常量，避免预扫描与反序列化语法不同。
+framed 请求只解析一次。协议预算不是进程内存配额：
+Base64、UTF-16 字符串、对象图与序列化缓冲均占额外内存，验收应另外报告实测峰值。
+原生端在读取和枚举过程中累计预算，Node 在请求入队、stdout 接收与解析之前分别
+限制编码字节。超限返回 `secure_files_budget`、`secure_files_batch_budget`、
+`secure_files_metadata_budget` 或 transport budget 错误，不能静默删除合法搜索结果。
+大于 8 MiB 的 bounded read 保留首/尾读取与明确 truncated 状态；Git restore 超过
+原始 blob 预算返回 `git_blob_budget`，不以协议开销拒绝预算内的正常文件。
+
+原生 helper 用短期租约复用 PowerShell/C# 加载，**只复用代码**：每个请求新建
+operation、授权集合、事务及句柄，完成后全部 Dispose，不跨请求保存文件 witness。
+消息使用 version、随机 request ID、JSON header 与协商后的精确正文长度，错 ID、迟到或无对应请求的
+响应导致租约终止。产品热路径使用异步 API；同步接口保留给兼容调用，仍执行同一
+native 验证，不允许用普通路径操作降级。
+入队时保存完整序列化 frame，预算与实际发送使用同一字节快照；后续调用方修改
+嵌套 witness 不能改变已排队授权。writer 的只读核验也使用同一请求授权快照。
+
+调度最多同时执行 2 个请求，等待队列最多 32 项且编码后总量最多 32 MiB；单请求
+执行和排队分别限 30 秒，stderr 累计最多 64 KiB，stdout 单帧最多 16 MiB。
+同步兼容调用只在活动请求少于 2 时启动；Node 阻塞期间不会派发其他异步请求。
+因此 native 同时执行仍最多 2 个，空闲租约加同步进程的短时存活总数可为 3 个。
+租约空闲 30 秒回收，存活最多 120 秒或处理 1024 个请求后回收。空闲定时器取
+idle 与剩余 lifetime 的较小值，派发前再次拒绝已到期租约，防止事件循环延迟延长寿命。
+到期时已经执行的请求只完成当前一次，仍受原 30 秒硬超时约束，之后立即回收；
+取消、崩溃、通信失败和应用关闭仍立即终止，不因代码复用延长事务或文件授权。
+空闲租约 unref child、stdin/stdout/stderr 及 timer，让短命调用方可以自然退出；
+实际派发和 kill 前恢复 ref，busy 请求、显式关闭和未知提交必须观察真实 child close。
+helper 收到 stdin EOF 自然退出；不能在 writer 仍存活时把 timeout 当作清理完成。
+连续 3 次通信失败
+触发 1 秒熔断，只有新请求可再次启动，不循环自动重启。取消排队请求不发出写入；
+已派发 writer 的取消、超时或通信丢失返回 `secure_files_commit_unknown`。
+writer 失败后先终止 helper，再按原 root/父链进行只读状态核验；核验结果不等于
+该 writer 的提交归属。所有核验共享独立的 5 秒总期限（包含排队），超时项返回
+unavailable，不按每个目标重新延长。move 分别观察源、目的与原授权父链，目录
+创建报告完整、部分或无法确认；无原内容 hash 的大文件 move 明示 bytes unverified。
+核验始终保留 commitState unknown，不得重放未确认 writer。业务 owner/generation
+在跨 await 后及 native beforeDispatch 再检查；Classic 配置请求还在读取 body 前
+捕获 workspace/会话代际，并在重启前复核，以覆盖 A→B→A 和同 cwd 换会话。
+普通读取失败继续 fail-closed。应用关闭停止接收新请求、
+清空有界队列并终止 helper；事务锁由 delete-on-close 句柄负责异常退出清理。
+
+摘要读取最多两批预取，每批最多 128 项、8 MiB 原始正文；消费和标题 reconcile 保持
+原顺序，提前失败立即保存为受控结果，不能产生无人处理的拒绝。stale 补读仍核对
+原 root 与 leaf identity，不接受替代对象。额外 tail、stale、UTF-8 字符串和解析对象
+另占内存，不能把两批正文的 16 MiB 写成整个请求的硬内存配额。搜索首批按剩余
+结果额度预读，后续批次仍受原条数和字节预算限制；减少预取不得跳过实时 Match。
+
+会话 owner/generation 等易变业务状态须在异步等待后、出队实际派发前再次核对。
+该检查与 native 对最终对象的实时验证分别负责业务身份和文件身份，不能互相代替。
+缺失目标必须一直保持 create-only；创建缺失父目录只能延伸原 root/现存父链授权，
+不能重新捕获并接受后来出现的文件或被替换的 workspace。
 
 **规则**：新增任何文件 writer 必须复用这一边界或提出等效的平台级证明；源和目的地
 授权必须独立验证；路径校验不能代替对象身份保护；安全回归必须覆盖最终 writer 竞态，
@@ -1155,7 +1224,9 @@ Agent 必须来自内置 registry。
 
 ### 写盘一律原子
 
-项目配置与 `session-flags.json` 都是「临时文件 → rename」的原子写。
+项目配置与 `session-flags.json` 在 Windows 的 P1 写入边界由统一 native writer
+执行 TxF 原子发布，并保留授权时的 root、父链与文件对象身份；不另走路径 rename。
+原生能力不满足时明确拒绝，已发送 writer 丢失确认时按未知提交结果只读核验。
 读失败一律降级到默认值 + 轻提示，**绝不自动覆盖损坏文件** ——
 只有用户点「保存」才替换。
 

@@ -178,9 +178,11 @@ async function main() {
     check('exe 能启动并监听端口', () => true);
 
     const st = await (await fetch(BASE + '/api/status')).json();
-    check('pi 子进程已拉起', () => st.piRunning === true || 'piRunning=' + st.piRunning);
     let readyState = st;
     for (let i = 0; i < 40 && readyState.bridgeState === 'starting'; i++) { await sleep(50); readyState = await (await fetch(BASE + '/api/status')).json(); }
+    // HTTP can serve starting before asynchronous launch preparation spawns Pi.
+    // Keep the original readiness deadline and both lifecycle assertions.
+    check('pi 子进程已拉起', () => readyState.piRunning === true || 'piRunning=' + readyState.piRunning);
     check('私有 RPC 确认单文件 EXE bridge ready', () => readyState.bridgeState === 'ready' || readyState.bridgeState);
 
     /* 内嵌资源必须和磁盘上的原文逐字节一致 */

@@ -400,6 +400,49 @@ await 窗口、sessions root、workspace、DATA/trash、hardlink、列表与搜�
 但断言方向必须转为「安全性质成立」。不得用静态 junction 用例代替最终 writer 竞态，
 也不得因事务或原生能力失败而降低断言、静默 skip 或吞异常。
 
+P1 收尾的 `tests/secure-files-transport.cjs` 与 `tests/p1-session-budget.cjs` 同样由
+`package.json` 生命周期进入 canonical 链。前者用确定性 helper fixture 验证 hang、
+crash、EPIPE、错 ID、输出超限、取消、队列背压、迟到响应、派发前 owner 复核与熔断；
+mock clock 另验证默认 30 秒 idle、1024 次请求边界、remaining lifetime 定时器、
+timer 尚未执行时的 dispatch 到期拒绝，以及 busy 跨 lifetime 仅完成当前一次。
+真实父子 Node 用例另验证 idle 自然退出与 helper stdin EOF、busy timeout、writer
+unknown 等待延迟退出，以及显式 close 等待真实 child close。
+读取 raw-v1 另验证逐字节碎片、正文 LF/CR/NUL、空行与混合失败、非整数/负数/重叠偏移、
+总长度不符、错误格式、header/body 超限、截断/多余字节及未完成正文的取消/关闭。
+scopes-v1 验证相同目录值的单消息去重、完整值还原、非法/越界引用与字段冲突；真实
+native 回归同时验证逐项不同的 expected target 仍独立拒绝、逻辑展开预算及后续恢复。
+后者用真实会话结构验证 4/6/7/8 MiB 读取、正文首中尾搜索、历史展示、批量字节预算
+及传输失败后缓存恢复。容量回归必须断言实际返回字节、内容 hash 和 truncated，
+不能只断言调用了读取接口。writer 故障回归同时检查真实文件/index 状态、锁清理和
+不自动重放，不能假定 timeout 意味着未提交。
+
+同一 `test:p1-closeout` 生命周期还登记摘要双批与搜索首批预取回归：摘要使用 257 个
+真实形状会话，覆盖相同 native UUID 的标题副作用顺序、失败批、stale 补读和后续
+恢复；搜索用真实 Windows native 验证命中/未命中、Runtime 结果余量、实际字节
+预算，以及 summary 前后 leaf/parent/root 替换。断言包括完整响应 hash、实际返回
+字节和替代对象/sentinel hash，不能仅观察 helper 调用次数。
+`p1-search-cache-refresh` 另覆盖 summary 后同一对象追加、同尺寸恢复 mtime 的重写、
+serial proof 和替代 leaf/root 拒绝；proof 版本变化时须实际补读，并将 cache 绑定实际读取
+版本。断言正文 bytes/hash、完整响应、截断预算与后续请求恢复，不以调用计数代替语义。
+
+业务 locator 迁移为异步后，真实副作用前必须同步重验原业务身份。Planner/侧栏
+复用 sessions 的 Classic switch scope，测试同项目 session epoch、restart、A→B→A、
+changing 与最后同步回调造成的 owner 变化，并验证旧请求零 RPC；编辑恢复覆盖 await
+返回的额外 microtask 与逐项资源清理之间的换代；Runtime branch 定位用生产 adapter
+验证 normal/branch 模式固定、owner、retired 和 dispose，不能仅用 fake adapter 证明。
+
+性能对照使用同机器、同 fixture 比较 P1 前、原 P1 与整改后三组代码，记录实际结果
+数量、helper 启动/操作次数及事件循环延迟。读链语义失败应明确记录，不能把丢掉
+会话之后更快的耗时当成性能改善。性能专项不引入摘要索引、倒排索引或授权缓存。
+两份 opt-in `scripts/audit-p1*-performance.cjs` 的 cold 观测等待须超过当前 30 秒 helper
+idle 租约；旧 2.1 秒只适用于旧 2 秒租约，不能据此将新版本热 helper 写成 cold。
+旧报告仍按当时源码 hash/runner 与冷态定义解释，不因修改脚本而追溯重标数据。
+
+打包 `app-check` / `exe-check` 通过真实 HTTP 的既有有界 readiness 窗口，同时断言
+`piRunning=true` 与私有 RPC `bridgeState=ready`。HTTP 已监听可以合法返回 starting，
+异步安全准备尚未 spawn 子进程，不能用第一个 200 响应代替生命周期确认。保持断言数量、
+原等待期限和失败状态拒绝，不为此阻塞产品 HTTP、提高 timeout 或绕过 RPC 启动链。
+
 P15 的 `tests/extensions.cjs` 使用 `os.tmpdir()` 中的 Pi 目录和假 RPC，覆盖发现、
 作用域、重复、坏 metadata、缺失 package、路径越界、command 关联、未知工具、
 状态区分、重启与项目隔离、错误脱敏和不支持的写操作。P15-Fix 增加目录 manifest、

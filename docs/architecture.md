@@ -532,6 +532,31 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
   reparse/device/hardlink；root、父链、源与目的地 witness 独立验证，最终写入
   使用 TxF 加事务内 fresh witness 与提交后结果复核。Git restore、会话回收站、
   项目配置写入等新增 writer 不得另建第二套文件安全体系
+- `lib/secure-files-transport.js` — 上述原生边界的有界异步传输。短期租约只复用
+  PowerShell/C# 编译，不复用文件授权、事务或对象句柄；JSON header 的版本和请求 ID
+  隔离消息，执行超时、队列条数/字节、输出预算、取消、熔断和关闭由该模块持有。
+  每个 native operation 独立清理资源。派发前业务 owner/generation 复核由调用方
+  通过同步 `beforeDispatch` 提供，文件最终 writer 验证仍由 native 持有。
+  writer 丢失确认返回未知提交并只读复核，不重放；Git 两阶段发布分别记录
+  worktree/index 状态，不能把第二阶段失败解释为第一阶段未发生。
+  原生协议先限制字节及严格 JSON 对象图，再单次解析；入队 payload 固定成发送快照。
+  异步 read/readMany 协商 raw-v1，以有界 JSON header 加精确长度的原始正文传输，
+  避免正文的 Base64 与大字符串序列化；同步 JSON 合同及全部 writer 协议保持兼容。
+  完整正文、行数与连续 offset/length 校验成功前不交付结果，协议失败终止对应租约。
+  read/readMany/list 的 scopes-v1 将同一消息内值相同的目录 witness 字段编表，
+  省去重复 wire/解析，不改变逐项目标解析、父链采样或原 Match 时点。原 expected
+  witness 展开后共享本消息的只读表成员；每请求重新打开 Scope，绝不跨消息复用授权。
+  原始 wire 和逻辑展开 metadata 各限 4 MiB，索引与格式由两端检查。列表/搜索仅将
+  运输 batch 总预算使用到 native 已有的 8 MiB，保持每文件及总搜索读取预算。
+  未知提交的端点观察共用 5 秒总期限，只描述当前状态，不能证明事务提交归属。
+  编译租约 idle 30 秒、life 120 秒、最多 1024 请求；timer 和实际 dispatch 均检查
+  到期，busy 到期不重放或中断提交，当前请求仍受 30 秒硬超时约束，完成后退役。
+  空闲 child、三条 pipe 和 timer 不保活 Node；派发及终止前恢复 ref，busy、显式关闭
+  和 writer 未知提交均等待真实 child close。stdin EOF 使 helper 自然退出。
+  摘要最多并发预读两份各 8 MiB 的批次正文，按原候选顺序解析及调用标题 reconcile；
+  stale 单项及 tail 补读、字符串和解析对象另占内存，16 MiB 不是总驻留内存上限。
+  搜索首个正文批次按剩余结果额度取项，后续仍最多 128 项；每项原 witness、实时
+  native Match、8 MiB 批次和 48 MiB 请求读取预算不变。
 - `lib/git-index.js` — restore 专用 Git index 读写模型；Git 只作有界 reader，
   index 最终由统一文件 writer 发布，REUC 用户状态保留，未知 / mandatory extension
   fail closed

@@ -10,6 +10,7 @@ const NATIVE_TESTS = new Set([
   'candidate-writer.cjs',
   'candidate-apply.cjs',
   'secure-files.cjs',
+  'p1-session-budget.cjs',
   'p1-git-security.cjs',
   'p1-project-config-security.cjs',
   'p1-session-security.cjs',
