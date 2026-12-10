@@ -27,7 +27,13 @@ function scenario(name, body) {
   });
 }
 const tick = () => new Promise(resolve => setImmediate(resolve));
-async function settle() { for (let i = 0; i < 16; i++) await tick(); }
+const pendingRequests = new Set();
+async function settle() {
+  for (let i = 0; i < 16 || pendingRequests.size; i++) {
+    if (pendingRequests.size) await Promise.allSettled([...pendingRequests]);
+    await tick();
+  }
+}
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
 const actions = ['archive', 'unarchive', 'delete'];
 const endpoint = action => '/api/sessions/project-' + (action === 'delete' ? 'delete' : 'archive');
@@ -39,6 +45,11 @@ async function fixture() {
   const A = path.join(dir, 'project-A'), B = path.join(dir, 'project-B');
   fs.mkdirSync(A); fs.mkdirSync(B);
   const agent = path.join(dir, 'agent'), data = path.join(dir, 'data');
+  /* Production startup creates the data directory before serving (see
+   * resolveDataDir in server/data-dir.js). The fixture must mirror that
+   * shape: with strict flags semantics an unprovable DATA root reads as
+   * unavailable, while a missing flags file is the legitimate empty state. */
+  fs.mkdirSync(data, { recursive: true });
   const encode = cwd => '--' + cwd.replace(/[\\/:]/g, '-') + '--';
   const native = {};
   function session(key, cwd) {
@@ -77,13 +88,15 @@ async function fixture() {
     const method = options.method || (body === undefined ? 'GET' : 'POST');
     const headers = { 'Content-Type': 'application/json', ['x-pi-gui-' + 'token']: token, ...options.headers };
     calls.push({ route, body, method, headers });
-    return new Promise((resolve, reject) => {
+    const pending = new Promise((resolve, reject) => {
       const req = http.request({ hostname: '127.0.0.1', port, path: route, method, headers }, res => {
         let text = ''; res.setEncoding('utf8'); res.on('data', part => { text += part; });
         res.on('end', () => { try { resolve({ status: res.statusCode, body: JSON.parse(text) }); } catch (error) { reject(error); } });
       });
       req.on('error', reject); req.end(body === undefined ? undefined : JSON.stringify(body));
     });
+    pendingRequests.add(pending);
+    try { return await pending; } finally { pendingRequests.delete(pending); }
   }
   return { dir, A, B, native, data, fileA, fileB, idleA, otherB, originals, idA, idIdleA, idB, owner, sessions, rpcCalls, calls, request,
     flags: () => sessions._internals.readFlags(),
@@ -147,6 +160,7 @@ async function ui(f) {
     hold() { holdResults = true; },
     async release() { holdResults = false; for (const entry of held.splice(0)) entry.gate.resolve(entry.result); await settle(); },
     async waitForPost() {
+      await settle();
       for (let i = 0; i < 200 && !held.length; i++) await tick();
       ok(held.length > 0, 'captured mutation reached held response');
     },

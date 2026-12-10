@@ -497,11 +497,14 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     });
     const mockRes = () => {
       const chunks = [];
+      let finish;
+      const completed = new Promise(resolve => { finish = resolve; });
       return {
         code: null,
+        completed,
         writeHead(c) { this.code = c; return this; },
         write(s) { chunks.push(String(s)); return true; },
-        end(s) { if (s) chunks.push(String(s)); },
+        end(s) { if (s) chunks.push(String(s)); finish(); },
         body: () => chunks.join(''),
         json() { try { return JSON.parse(this.body()); } catch { return null; } },
       };
@@ -519,7 +522,12 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
         req.emit('data', Buffer.from(JSON.stringify(body), 'utf8'));
         req.emit('end');
       }
-      await new Promise((r) => setTimeout(r, 40));
+      let timeout;
+      try {
+        await Promise.race([res.completed, new Promise((_, reject) => {
+          timeout = setTimeout(() => reject(new Error('HTTP fixture response did not finish')), 60000);
+        })]);
+      } finally { clearTimeout(timeout); }
       return res;
     };
     const AUTH = { 'x-pi-gui-token': 'T' };
@@ -566,6 +574,8 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     let parseReads = 0;
     const measuredSessions = { ...bigSessions, forSearch: { ...bigSessions.forSearch,
       readCapped(...args) { parseReads++; return bigSessions.forSearch.readCapped(...args); },
+      readCappedBatch(candidates, maxBytes) { if (maxBytes > 0) parseReads += candidates.length;
+        return bigSessions.forSearch.readCappedBatch(candidates, maxBytes); },
     } };
     const bigSearch = createSessionSearch({
       runtime: bigRuntime,
@@ -748,7 +758,7 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     const nativeRuntime = { getCurrentCwd: () => project };
     const store = createSessionTitleStore({ dataDir: path.join(home, 'titles') });
     const nativeSessions = createSessions({ runtime: nativeRuntime, titles: store, getProjects: () => projects,
-      env: { HOME: home, PI_CODING_AGENT_DIR: junctionReady ? aliasAgent : realAgent }, dataDir: path.join(home, 'sessions') });
+      env: { HOME: home, PI_CODING_AGENT_DIR: realAgent }, dataDir: path.join(home, 'sessions') });
     const worktrees = (await import('../server/worktrees.js')).createWorktrees({ dataDir: path.join(home, 'worktrees'),
       getProjects: () => projects, getContext: () => ({ cwd: project, generation: 1 }) });
     const dir = path.join(nativeSessions.root, nativeSessions._internals.dirNameFor(project));
@@ -793,6 +803,8 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     };
     const searchOptions = { runtime: nativeRuntime, sessions: { ...nativeSessions, forSearch: { ...nativeSessions.forSearch,
       readCapped(...args) { parseReads++; return nativeSessions.forSearch.readCapped(...args); },
+      readCappedBatch(candidates, maxBytes) { if (maxBytes > 0) parseReads += candidates.length;
+        return nativeSessions.forSearch.readCappedBatch(candidates, maxBytes); },
     } }, runtimeCandidates: candidates, readRuntimeCandidate: readCandidate };
     const merged = createSessionSearch(searchOptions);
     try {
@@ -812,13 +824,18 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
         && lazyGitCandidates.some(target => target.locator.conversationId === registered.conversationId));
       if (junctionReady) {
         const target = registry.historyTarget(registered.conversationId);
-        check('14a2. Junction fixture 的 scanner alias 与 Registry realpath 是同一物理文件',
-          nativeSessions.forSearch.normCwd(file) !== nativeSessions.forSearch.normCwd(target.sessionLocator)
-          && fs.realpathSync(file) === target.sessionLocator);
+        const aliasFile = path.join(aliasAgent, path.relative(realAgent, file));
+        check('14a2. Junction alias 与 Registry realpath 是同一物理文件',
+          nativeSessions.forSearch.normCwd(aliasFile) !== nativeSessions.forSearch.normCwd(target.sessionLocator)
+          && fs.realpathSync(aliasFile) === target.sessionLocator);
+        const linkedSessions = createSessions({ runtime: nativeRuntime, getProjects: () => projects,
+          env: { HOME: home, PI_CODING_AGENT_DIR: aliasAgent }, dataDir: path.join(home, 'linked-sessions') });
+        check('14a2b. sessions 根的 Junction alias 即使 header 合法也不授权扫描',
+          (await linkedSessions.list()).sessions.length === 0);
         const ordinaryCandidates = async cwd => registry.searchTargets((await ordinary.workspaceFor(cwd)).projectId);
         const junctionSearch = createSessionSearch({ ...searchOptions, runtimeCandidates: ordinaryCandidates });
         const junctionBody = await junctionSearch.search('REGISTRYBODY');
-        check('14a3. Junction 下 Runtime/原生同文件只返回 scanner 一条且不重复预算',
+        check('14a3. 安全真实根下 Runtime/原生同文件只返回 scanner 一条且不重复预算',
           junctionBody.results.length === 1 && junctionBody.results[0].id === stableId
           && junctionBody.scanned.sessions === 1 && junctionBody.scanned.bytes === beforeBytes.length || JSON.stringify(junctionBody));
       }
@@ -826,7 +843,7 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
       check('14a. 真实 ordinary resolver/Registry/title service 完成 runtime scope 改名', renamed.ok === true
         && store.entry('runtime:' + registered.conversationId)?.manual?.title === renamed.title
         && !store.entry('classic:' + nativeId)?.manual && registry.snapshot().liveCount === 1);
-      const scanner = nativeSessions.forSearch.ownedSessions(project).items[0];
+      const scanner = (await nativeSessions.forSearch.ownedSessions(project)).items[0];
       check('14b. 原生 scanner 仍读 classic 兜底，回归不是把 fixture 标题直接改掉', scanner.title === 'ordinary original title');
       const byTitle = await merged.search('REGISTRYRENAMED');
       check('14c. Runtime 新标题立即命中恰好一条原生会话', () => byTitle.results.length === 1

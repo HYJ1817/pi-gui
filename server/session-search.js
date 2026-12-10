@@ -34,13 +34,13 @@
  * - 所有会话都过 ownedSessions 的 header.cwd 归属校验（与列表同一处判定）；
  * - 软删除的会话文件**已被移出** sessions 目录，结构上就不可能被搜到；
  * - 读取一律走上限读取（`readCapped`），单会话与单次请求都有字节预算；
- * - symlink 越界：读之前 realpath 一次，解析到 sessions 根之外的直接跳过；
+ * - 每次读取绑定 sessions root、父目录链和候选文件的 native witness，拒绝链接与替换；
  * - 响应里**只有稳定 ID**（路径 sha1 前 16 位）与 pi 的 sessionId，
  *   没有任何绝对路径。
  *
  * ---------- 为什么可以缓存 ----------
  *
- * 缓存以**文件路径**为键，存的是「mtimeMs + size + 解析结果」。六个失效要求
+ * 缓存以**文件路径**为键，存的是「完整对象 witness + 解析结果」。六个失效要求
  * 因此都是结构性的，不需要额外的失效代码：
  *   - 文件 mtime/size 变 → 键命中但版本不符 → 重读
  *   - rename → 换了路径 → 新键；旧键再也查不到（由容量上限淘汰）
@@ -50,7 +50,6 @@
  *   - 切项目 → 只查「当前项目扫出来的文件」，缓存命中与否都不会串项目
  */
 import fs from 'node:fs';
-import path from 'node:path';
 import { json } from './http-utils.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { nativeHistoryLines } from './session-history.js';
@@ -152,48 +151,18 @@ function textParts(content) {
 export function createSessionSearch({ runtime, sessions, runtimeCandidates = async () => [], readRuntimeCandidate = null, limits = {}, env = process.env } = {}) {
   const L = { ...LIMITS, ...limits };
   const P = sessions.forSearch;
-  const SEP = path.sep;
 
-  /* 路径 → { mtimeMs, size, entries, title, truncated } */
+  /* 路径 → { version, size, entries, truncated }；命中后仍需原生对象验证。 */
   const cache = new Map();
-  /** sessions 根的 realpath（symlink 越界判定用）。算不出来就退回不拦。 */
-  let realRoot = null;
-  let realRootTried = false;
-
-  function rootReal() {
-    if (!realRootTried) {
-      realRootTried = true;
-      try {
-        realRoot = P.normCwd(fs.realpathSync(sessions.root));
-      } catch {
-        realRoot = null;
-      }
-    }
-    return realRoot;
-  }
-
-  /**
-   * 这个文件解析出来还在 sessions 根里面吗。
-   *
-   * 只在**真要读内容之前**调一次（缓存未命中时），所以开销与「读了多少个会话」
-   * 同阶，不会给列表那条热路径增加任何成本。
-   * 判断不出来时一律返回 true —— 宁可多读一个文件，也不要因为 realpath
-   * 偶发失败就静默丢掉用户真实的会话。
-   */
-  function insideRoot(file) {
-    const root = rootReal();
-    if (!root) return true;
-    try {
-      const real = P.normCwd(fs.realpathSync(file));
-      return real === root || real.startsWith(root + SEP);
-    } catch {
-      return true;
-    }
-  }
-
+  const witnessKey = witness => {
+    const info = value => value && [value.name, value.type, value.identity,
+      ...(value.type === 'file' ? [value.size, value.lastWrite, value.links, value.contentHash ?? null] : [])];
+    return witness && [witness.version, witness.path, info(witness.root), witness.rootChain?.map(info),
+      witness.parents?.map(info), info(witness.target)];
+  };
   /** 解析一个会话文件 → 可搜索的消息序列。读不出来回 null（坏文件不拖垮搜索）。 */
-  function parse(file, maxBytes, verified = null) {
-    const r = verified || P.readCapped(file, maxBytes);
+  function parse(file, maxBytes, verified) {
+    const r = verified;
     if (!r) return null;
 
     let lines = r.text.split('\n');
@@ -251,20 +220,36 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
   }
 
   /** 带版本校验地取解析结果。 */
-  function parsed(file, maxBytes) {
-    const st = statOf(file);
+  async function parsed(candidate, maxBytes, prepared) {
+    const { file, witness, root, rootWitness } = candidate;
+    if (!witness || !rootWitness) return null;
+    /* Witnesses only carry a content hash inside the native 8 MiB capture
+     * budget. For hash-less large files the cache key degenerates to
+     * metadata that a same-privilege writer can restore (size/mtime/links),
+     * so a hit could serve stale parses indefinitely. Those objects are
+     * therefore never cacheable: they are re-read through the authorized
+     * object every time, which is the same cost a cache validation would
+     * have paid anyway. */
+    const bindable = typeof witness.target?.contentHash === 'string';
+    const version = JSON.stringify([witnessKey(witness), witnessKey(rootWitness)]);
     const hit = cache.get(file);
     /* 失效判据要**同时**看 mtime 与 size：
      *   - 某些文件系统 mtime 分辨率很粗（同一秒内的改动看不出来），只比 mtime
      *     会让「刚追加了一条消息」搜不到；
      *   - 还要看上次是按多大的上限解析的 —— 预算紧张那次可能只读了一小段，
      *     直接复用会让**结果依赖扫描顺序**。 */
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.cappedAt >= maxBytes) return hit;
-
-    const p = parse(file, maxBytes);
+    if (bindable && hit && hit.version === version && hit.cappedAt >= maxBytes) {
+      // A cached body is never an authorization: re-open through the pinned
+      // root/parent chain and compare the complete candidate before reuse.
+      if (prepared !== undefined ? prepared !== null : await P.validateCandidate(candidate)) return hit;
+      cache.delete(file);
+      return null;
+    }
+    const read = prepared !== undefined ? prepared : await P.readCapped(file, maxBytes, witness, root, rootWitness);
+    const p = parse(file, maxBytes, read);
     if (!p) return null;
-    const rec = { ...p, mtimeMs: st.mtimeMs, cappedAt: maxBytes };
-    cache.set(file, rec);
+    const rec = { ...p, version, cappedAt: maxBytes };
+    if (bindable) cache.set(file, rec);
     /* 容量上限：超了就丢最早插入的（Map 保持插入序）。
      * 不做 LRU —— 一个被淘汰的会话下次只是重读一遍，代价可控。 */
     while (cache.size > L.maxCacheEntries) {
@@ -333,8 +318,9 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     if (query.length < L.minQuery) return { ...empty, tooShort: true };
 
     if (project !== null && !requested) return { ...empty, ok: false, code: 'unknown_project' };
-    const { cwd, items, skipped: unreadable } = P.ownedSessions(requested);
+    const { cwd, items, skipped: unreadable, flagsUnavailable } = await P.ownedSessions(requested);
     if (!cwd) return { ...empty, hasProject: false };
+    const flagsNote = flagsUnavailable ? { flagsUnavailable: true } : {};
     const candidates = readRuntimeCandidate ? await runtimeCandidates(cwd) : [];
     const sameContext = () => P.normCwd(getCwd()) === P.normCwd(cwd);
     if (!sameContext()) return { ...empty, ok: false, code: 'stale_workspace' };
@@ -371,8 +357,10 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     let skipped = unreadable;
     let truncated = false;
     let seen = 0;
+    const prepared = new Map();
 
-    for (const s of want) {
+    for (let candidateIndex = 0; candidateIndex < want.length; candidateIndex++) {
+      const s = want[candidateIndex];
       if (results.length >= L.maxResults) break;
       if (bytes >= L.maxTotalBytes) {
         truncated = true;
@@ -383,11 +371,6 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
        * 「连续遇到一堆坏文件」就又变回一次长阻塞。 */
       seen++;
       if (seen % L.yieldEvery === 0) await new Promise((r) => setImmediate(r));
-      if (!s.locator && !insideRoot(s.file)) {
-        skipped++;
-        continue;
-      }
-
       let rec;
       try {
         /* 每个会话都按**同一个**上限读。不用「剩余预算」去压这一次的上限 ——
@@ -396,7 +379,35 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
         if (s.locator) {
           const verified = await readRuntimeCandidate(s.target, L.maxSessionBytes);
           rec = verified?.ok ? parse(s.file, L.maxSessionBytes, verified) : null;
-        } else rec = parsed(s.file, L.maxSessionBytes);
+        } else {
+          if (P.readCappedBatch && !prepared.has(s)) {
+            // Batch only the native transport. Keep each candidate's original
+            // file/root witnesses, the existing cache key and parsing budget.
+            // A bounded look-ahead never reads beyond the remaining byte budget.
+            const group = []; let cost = 0;
+            for (let i = candidateIndex; i < want.length && group.length < 128; i++) {
+              const candidate = want[i];
+              if (candidate.locator) break;
+              const nextCost = Math.min(candidate.witness?.target?.size ?? L.maxSessionBytes, L.maxSessionBytes);
+              if (group.length && cost + nextCost > Math.min(4 * 1024 * 1024, L.maxTotalBytes - bytes)) break;
+              group.push(candidate); cost += nextCost;
+            }
+            const fresh = [], cached = [];
+            for (const candidate of group) {
+              const hit = cache.get(candidate.file);
+              const version = JSON.stringify([witnessKey(candidate.witness), witnessKey(candidate.rootWitness)]);
+              (hit && hit.version === version && hit.cappedAt >= L.maxSessionBytes ? cached : fresh).push(candidate);
+            }
+            for (const [batch, maxBytes] of [[fresh, L.maxSessionBytes], [cached, 0]]) {
+              if (!batch.length) continue;
+              let reads;
+              try { reads = await P.readCappedBatch(batch, maxBytes); } catch { reads = []; }
+              for (let i = 0; i < batch.length; i++) prepared.set(batch[i], reads?.[i] || null);
+            }
+          }
+          rec = await parsed(s, L.maxSessionBytes, prepared.get(s));
+          prepared.delete(s);
+        }
       } catch {
         rec = null; // 单个坏文件绝不能把整次搜索带塌
       }
@@ -472,6 +483,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       query,
       scope: sc,
       hasProject: true,
+      ...flagsNote,
       results: results.slice(0, L.maxResults),
       /* sessions = 本次**考虑过**的会话数（scope 过滤之后）；
        * skipped = 读不出来被跳过的（坏文件 / symlink 越界）；

@@ -44,6 +44,19 @@ const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino && a.birthtimeMs =
 export function readSessionText(file, { expected = null, maxBytes = DEFAULT_MAX_BYTES, tail = false,
   stable = false } = {}) {
   if (typeof file !== 'string' || !file) return { ok: false, code: 'invalid_target' };
+  // A sessions-root reader can supply bytes already read through its authorized
+  // native handle. Consume that proof rather than reopening a pathname.
+  if (expected?.secureRead) {
+    const read = expected.secureRead;
+    try {
+      if (read.ok !== true || typeof read.text !== 'string' || !Number.isSafeInteger(read.size)
+        || read.size < 0 || Buffer.byteLength(read.text) > maxBytes + 3 || typeof read.truncated !== 'boolean') throw Error();
+      const header = read.header || (!read.truncated ? JSON.parse(read.text.split('\n')[0]) : null);
+      if (!header || header.type !== 'session' || !expected.sessionId || header.id !== expected.sessionId
+        || typeof header.cwd !== 'string' || typeof expected.cwd !== 'string' || key(header.cwd) !== key(expected.cwd)) throw Error();
+      return { ok: true, text: read.text, size: read.size, truncated: read.truncated };
+    } catch { return { ok: false, code: 'history_unavailable' }; }
+  }
   let fd;
   try {
     const real = fs.realpathSync(file);

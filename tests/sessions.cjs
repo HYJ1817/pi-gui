@@ -471,12 +471,12 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
     const hit = async (method, url, headers = {}, body = null) => {
       const req = mockReq({ method, url, headers });
       const res = mockRes();
-      router(req, res);
+      const done = router(req, res);
       if (body !== null) {
         req.emit('data', Buffer.from(JSON.stringify(body), 'utf8'));
         req.emit('end');
       }
-      await new Promise((r) => setTimeout(r, 30));
+      await done;
       return res;
     };
 
@@ -595,6 +595,16 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
       const s = r.sessions.find((x) => x.sessionId === 'a1');
       check('7x. flags 坏掉时列表照常打开，归档状态当 false', () =>
         (r.ok && s && s.archived === false) || JSON.stringify({ ok: r.ok, s }));
+      check('7x2. flags 坏掉时列表显式诊断降级，不再伪装成干净的空状态', () =>
+        (r.ok && Array.isArray(r.diagnostics) && r.diagnostics.some(d => typeof d.message === 'string' && d.message.includes('归档与删除记录暂时不可用')))
+        || JSON.stringify(r.diagnostics));
+      check('7x3. flags 坏掉时 _internals.readFlags 回 null（不可用），不是空集合', () =>
+        mod._internals.readFlags() === null || JSON.stringify(mod._internals.readFlags()));
+      const blockedArchive = await mod.setArchived(r.sessions.find((x) => x.sessionId === 'a2')?.id || 'f'.repeat(16), true);
+      check('7x4. flags 损坏时归档 mutation fail-closed', () =>
+        !blockedArchive.ok || JSON.stringify(blockedArchive));
+      check('7x5. 被拒绝的归档没有重写损坏的 flags', () =>
+        fs.readFileSync(FLAGS, 'utf8') === '{ 这不是 JSON\n' || 'flags 被改了');
     }
   }
 
