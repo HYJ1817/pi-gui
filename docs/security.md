@@ -789,6 +789,46 @@ Extension 是**第三方本地代码**，在 Pi 进程权限下运行，可能�
 **做法**：`lib/safe-path.js` 是项目内路径校验的唯一实现，被 **diff / 打开 /
 撤销** 三条链路共用。`../`、绝对路径、符号链接 / junction 逃逸一律拒绝。
 
+### 统一文件 writer 安全边界
+
+**威胁**：路径在文本上属于项目内，但祖先目录、会话根、回收站或 `.git` 在授权之后
+被 junction / symlink / 同名文件替换；最终 writer 仍按旧字符串写入或删除，就越过
+项目边界。Windows 上尤其要注意：只有固定本地卷锚点允许按路径打开，项目内组件必须
+相对已持有目录句柄打开；`realpath()` / `lstat()` 复查只能缩小竞态窗口，不能单独证明
+最终 writer 仍绑定授权对象。
+
+**做法**：`lib/secure-files.js` 与 `server/secure-files-native.ps1` 是新增文件
+writer 必须复用的统一安全边界。它区分五类事实，不能互相替代：
+
+- **lexical containment**：相对路径没有分隔符穿越、绝对路径、控制字符、Windows
+  保留名或设备形态；这只是入口语法约束。
+- **physical containment**：根目录与每个父目录都由已持有句柄相对打开，leaf 以
+  no-follow reparse 方式打开；device、reparse、hardlink 和未知对象类型拒绝。
+- **对象身份**：scope root、父链和目标分别记录卷 / 文件 ID、类型、大小、mtime、
+  链接数；小文件 witness 带内容哈希，大文件在最终 writer 前重新流式哈希。
+- **源与目的地独立授权**：move、Git restore、会话回收站等双对象操作必须分别验证
+  源 root/parent/target 与目的地 root/parent；源对象正确不能推出目的地安全。
+- **最终 writer 绑定**：事务外完成 witness 解析和 leaf pin 哈希，事务内重新打开
+  old-view 对象并复核身份、元数据和内容哈希后才写入；删除在事务内先置 delete-pending
+  再提交。事务提交后重新打开结果对象核对类型、大小、哈希和（既有对象）身份。
+
+TxF 只作为隔离与 commit/rollback 机制；它不能单独证明最终 writer。当前资格限于
+**Windows x64 + 固定本地 NTFS 卷**；POSIX、UNC/subst、非 NTFS、跨卷 move/mutate
+均 fail-closed 或未验证。TxF 已被平台标记弃用，但在当前 Windows x64 NTFS 环境作为
+发布机制使用。Windows share denial 可阻止普通写/删除共享，却不能阻止同权限进程对
+空目录设置 reparse，也不能冻结已经持有 writable mapping 的写者；因此最终写入前必须
+重新检查整条父链，post-commit verification 失败只能说明结果无法证明，不能假装
+从未提交。无法证明安全时必须拒绝实际操作并保留原文件；不得用进程内 mutex 或重复
+路径字符串检查代替文件系统级安全性。
+
+大文件 move 可在 writer 前用流式哈希绑定超过 8 MiB 的对象；但 mutate/write 的
+JSON/base64 请求体仍受 8 MiB 输入预算约束，超过必须 `secure_files_input_too_large`
+fail closed。不能用「对象本身很大」来放宽请求预算或跳过写入字节证明。
+
+**规则**：新增任何文件 writer 必须复用这一边界或提出等效的平台级证明；源和目的地
+授权必须独立验证；路径校验不能代替对象身份保护；安全回归必须覆盖最终 writer 竞态，
+不能只覆盖静态 junction。
+
 ### 项目来源与会话归属
 
 **威胁**：客户端传一个别的目录当「当前项目」，就能读到别的项目的配置。
@@ -827,6 +867,64 @@ Extension 是**第三方本地代码**，在 Pi 进程权限下运行，可能�
 **批量撤销逐条走同一条动作路径**，不用 `git checkout .` / `git reset --hard` /
 `git clean -fd` —— 于是「哪些文件不该被自动撤销」只有一处答案。
 这几条禁令有自动化守卫盯着（`tests/git.cjs`）。
+
+P1 起，restore 链中的外部 Git 只允许做有界 reader：`cat-file`、`check-attr`、
+`config`、`ls-tree`、`rev-parse` 仓库定位与对象格式查询；它不再直接写工作区文件或 index。最终 tracked
+文件与 index 分两个有界 mutation 发布（见下文），untracked 删除使用同一
+对象边界。`lib/git-index.js` 手写 index 时校验 SHA-1/SHA-256 checksum、v2/v3/v4
+结构、路径 UTF-8 与冲突 stage；可重建 cache extension 会丢弃，用户拥有的
+resolve-undo（`REUC`）按结构校验后逐字节保留，未知 extension、lowercase mandatory
+extension、split/sparse index 和冲突状态 fail closed。linked worktree 必须验证
+`.git` gitfile、admin `gitdir` backlink 与 `commondir` 的相互指向；无法证明的普通
+submodule/separate git dir 保守拒绝。恢复字节必须以真实 `git restore` 为 oracle：
+支持 `core.eol` / `core.autocrlf` / `text` / `eol` 与 legacy bare `crlf` 的组合，
+拒绝 filter、working-tree-encoding、ident 等需要外部转换执行的状态。真实 Git 会按
+pathspec 重建缺失父目录；实现只在授权项目内用受控 `ensureDir` 创建父链，父链是
+reparse 或创建后被替换时 fail closed，不得写到项目外。
+
+工作区文件与 index 分两个阶段发布，与真实 Git 的非原子形状一致。第一阶段的工作区
+写入把原始 index 对象作为事务内 pinned check：index 在写入之前或事务提交验证时已被
+替换（即使是字节完全相同的副本）都会回滚，原文件保留。第二阶段在工作区对象重新捕获、
+内容哈希与授权字节比对一致之后才重写 index 的 stat 缓存，且复核 index witness 与
+授权时捕获的对象仍是同一个 volume:fileId（`git_index_stale`）。每个 mutation 只在自己
+的事务内持有 `index.lock`，外部 Git 操作仍可能落在两个阶段之间：此时授权的工作区发布
+已经成立，stat 刷新拒绝，仓库留下内容正确但 stat 缓存未刷新的可解释状态，干净重试即可
+收敛 —— 这与真实 `git restore` 在 index 写入失败时的非原子行为一致。该窗口不被关闭，
+因为关闭它需要跨 helper 进程持有锁并对已发布的工作区对象行使回滚权，而对未经重新验证
+归属的文件执行回滚写本身违反本文件的对象授权规则。因此 restore 的一般规则「拒绝实际
+操作并保留原文件」在并发干预下收窄为：替换发生在相应 writer 验证之前时保留原文件；
+阶段间窗口只产生可解释的授权内容状态，永不产生项目外或未授权内容的写入。
+
+### 会话删除、列表与搜索
+
+**威胁**：会话删除把不可信 native header id 拼进回收站路径，或在 `await`、witness、
+最终 writer 之间替换 sessions root / bucket / 目标文件 / 回收站目录。
+
+**做法**：native header id 只作为数据，不作为文件路径组件。回收站文件名由服务端
+安全 session ID grammar 派生，拒绝路径分隔符、目录穿越、绝对路径和 Windows 保留
+basename；合法历史会话 ID 继续兼容。普通会话与 Runtime scoped 会话分别验证：异步
+等待之后重新捕获 workspace、sessions root、bucket、目标文件、PI_GUI_DATA root 和
+trash parent witness，最终 move 通过统一文件 writer 边界执行。源、根、workspace 与
+DATA/trash 的证明彼此独立；任一项 unknown、mismatch、不可访问或 realpath/native
+验证失败都 fail closed，不得继续按旧字符串移动。成功 move 后元数据失败必须报告为
+不完整删除，不能伪装成完全成功或完全失败。
+
+列表、搜索和历史读取共享同一 physical containment：bucket junction 不可列出或搜索，
+`readMany` 的失败项不得 fallback、缓存或追加授权，成功项不得重读旧路径；realpath /
+native 验证失败后不能继续读取先前解析的文件。归档、删除、搜索分页、Classic/Runtime
+身份语义保持既有产品行为；这部分不做摘要索引或缓存重构。
+
+### 项目配置目录
+
+**威胁**：`.pi-gui` 或其父目录是 junction / symlink / 同名替换对象，把配置读写、
+生成指令更新或清空导向项目外。
+
+**做法**：Classic 与 Runtime scoped 入口分别验证，不因共享 helper 就推定两侧都
+安全。读取、保存、`.pi-gui` 创建、`instructions.generated.md` 生成 / 更新 / 清空
+都把 workspace identity、项目根、`.pi-gui` parent 和配置文件 witness 传给统一文件
+writer；读取不完整或 witness 失配时拒绝部分保存。显式私有 instructionsRoot 也必须
+是独立受控 root，未显式授权的自定义路径 fail closed。配置格式、默认值和指令同步
+语义保持不变，不新增第二份项目状态事实源。
 
 ### 两条写权限默认关闭
 

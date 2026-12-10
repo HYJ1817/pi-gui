@@ -387,6 +387,19 @@ node scripts/run-test-group.mjs --validate
 `pretest` 还会运行 `tests/ci-test-plan.cjs` 与 `tests/ci-workflow.cjs`，保证这套编排水位
 本身不会静默漂移。
 
+P1 文件系统安全回归已登记进同一 canonical 链，并归入 `native` 组：
+`tests/secure-files.cjs` 直接验证统一 Windows writer 的对象身份、relative open、
+事务提交 / 回滚、move、mutate、大文件流式哈希、nested lock 拒绝与最终 writer
+reparse 注入；`tests/p1-git-security.cjs` 覆盖 Git restore 的 tracked/untracked、
+index v2/v3/v4、REUC resolve-undo、missing parent、legacy `crlf` / EOL oracle、
+linked worktree 指针与 final writer replacement；`tests/p1-project-config-security.cjs`
+覆盖 Classic 与 Runtime scoped 的 `.pi-gui` junction、witness 替换、生成指令和
+partial save；`tests/p1-session-security.cjs` 覆盖普通 / scoped 删除的恶意会话 ID、
+await 窗口、sessions root、workspace、DATA/trash、hardlink、列表与搜索 containment。
+这些套件必须使用 `os.tmpdir()` fixture；P0 探针中已修复项的确定性注入点可以复用，
+但断言方向必须转为「安全性质成立」。不得用静态 junction 用例代替最终 writer 竞态，
+也不得因事务或原生能力失败而降低断言、静默 skip 或吞异常。
+
 P15 的 `tests/extensions.cjs` 使用 `os.tmpdir()` 中的 Pi 目录和假 RPC，覆盖发现、
 作用域、重复、坏 metadata、缺失 package、路径越界、command 关联、未知工具、
 状态区分、重启与项目隔离、错误脱敏和不支持的写操作。P15-Fix 增加目录 manifest、

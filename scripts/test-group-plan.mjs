@@ -9,6 +9,10 @@ export const GROUPS = Object.freeze(['core', 'ui', 'security', 'native', 'faults
 const NATIVE_TESTS = new Set([
   'candidate-writer.cjs',
   'candidate-apply.cjs',
+  'secure-files.cjs',
+  'p1-git-security.cjs',
+  'p1-project-config-security.cjs',
+  'p1-session-security.cjs',
   'session-revert-object-runtime.cjs',
   'session-revert-object-writer.cjs',
 ]);

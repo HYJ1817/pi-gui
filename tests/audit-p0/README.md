@@ -41,3 +41,15 @@ node tests/audit-p0/run.cjs --case F-06 --output "$env:TEMP\p0-out.json"
 修复某个 F 项时，必须把对应探针改写为**断言安全性质成立**的正式回归测试（修复前红、修复后绿），登记进 `package.json` 的唯一 canonical 链。禁止把「缺陷仍可复现」长期当作 gate 成功条件，禁止用静默 skip、宽松断言或吞异常制造通过。探针中的确定性注入点（最终 writer 钩子、deferred await 闸门）可以保留复用，但断言方向必须反转。
 
 性能观察（`performance.cjs`）与 canonical 核对（`canonical.mjs`）是测量/核对工具，不属于缺陷复现；它们同样不改产品代码、不进 canonical 链。
+
+## P1 转换状态
+
+F-01/02/03/04/05/14/15 与 C-01/C-02 已在 P1 转为正式 canonical 回归，当前权威套件为
+`tests/secure-files.cjs`、`tests/p1-git-security.cjs`、`tests/p1-project-config-security.cjs`
+和 `tests/p1-session-security.cjs`。这些套件复用确定性最终 writer / await 窗口注入点，
+但断言方向是「外部 sentinel、授权源、index、回收站与元数据不被越界修改」。
+
+因此，在当前已修复代码上重新运行本目录的原始 P0 filesystem 探针，**不再预期**这些
+案例继续复现成功；原始探针保留的是 P0 提交身份下的历史复现语义，不能反向解释为
+「探针设施损坏」或「缺陷仍存在」。F-06/07/08/09/10/11/12/13/16 尚未进入本阶段
+转换，仍按原语义保留给 P2–P4。

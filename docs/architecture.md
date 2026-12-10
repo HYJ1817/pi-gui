@@ -527,6 +527,14 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
 - `lib/assets.js` — 静态资源解析（SEA 内嵌 vs 读磁盘两套模式）
 - `lib/git.js` — Git 状态 / diff / 撤销。默认只读；写操作只有「撤销单个文件」
   与「撤销全部」，且两条权限闸门（删未跟踪文件、取消暂存）默认关闭
+- `lib/secure-files.js` / `server/secure-files-native.ps1` — Windows x64 NTFS
+  文件 writer 安全边界。固定本地卷锚点后按已持有目录句柄相对打开，拒绝
+  reparse/device/hardlink；root、父链、源与目的地 witness 独立验证，最终写入
+  使用 TxF 加事务内 fresh witness 与提交后结果复核。Git restore、会话回收站、
+  项目配置写入等新增 writer 不得另建第二套文件安全体系
+- `lib/git-index.js` — restore 专用 Git index 读写模型；Git 只作有界 reader，
+  index 最终由统一文件 writer 发布，REUC 用户状态保留，未知 / mandatory extension
+  fail closed
 - `lib/safe-path.js` — 项目内路径校验，被 diff / 打开 / 撤销三条链路共用
 - `lib/session-id.js` — 会话 id 的**唯一**校验处（字符集抄自 pi 的
   `assertValidSessionId`）。planner 拼 id 与 sessions 收前端输入都用它 ——
