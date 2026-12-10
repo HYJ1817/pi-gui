@@ -67,6 +67,19 @@ const check = async (name, fn) => { await fn(); checks++; console.log('  ok ' + 
       const scope = await authority(req(), s => s); generation++;
       assert.throws(() => scope.assertCurrent(), error => error.code === 'comment_scope_unavailable');
     });
+    await check('Classic locator awaits its native reader and rejects owner changes across that wait', async () => {
+      let change = false, invoked = 0;
+      const asyncAuthority = createReviewCommentAuthority({ ...options, classic: { ...options.classic,
+        resolveSession: async id => {
+          await Promise.resolve();
+          if (change) generation++;
+          return { file: sessionFile, cwd, sessionId: id };
+        } } });
+      assert.equal((await asyncAuthority(req(), scope => { invoked++; return scope; })).workspaceCwd, cwd);
+      change = true;
+      await denied(() => asyncAuthority(req(), () => { invoked++; }));
+      assert.equal(invoked, 1);
+    });
     await check('conversation scope uses durable registry identity', async () => {
       focused = 'conversation-a';
       const first = await authority(req(runtimeOwner,'conversation-a'), s => s);

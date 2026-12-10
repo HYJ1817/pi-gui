@@ -45,6 +45,46 @@ const path = require('node:path');
     return res;
   };
   try {
+    for (const transition of ['A-B', 'A-B-A', 'same-cwd-session', 'same-cwd-bridge', 'body-await']) {
+      await checkAsync(`Classic async save rejects ${transition} ownership changes without writing or restarting`, async () => {
+        const { Socket } = require('node:net');
+        const { createRouter } = await import('../server/router.js');
+        const project = path.join(temp, `classic-owner-${transition}`), other = project + '-other';
+        fs.mkdirSync(project);fs.mkdirSync(other);fs.mkdirSync(projectDir(project));
+        const file = configPath(project);fs.writeFileSync(file, JSON.stringify({ version: 1, thinking: 'low' }));
+        const before = bytesAndIdentity(file);
+        let cwd = project, generation = 1, session = 1, bridgeRun = 1, changed = false, restarts = 0;
+        const runtime = { getCurrentCwd: () => cwd, getWorkspaceGeneration: () => generation };
+        const owner = () => ({ workspaceEpoch: generation, sessionId: session, bridgeRun });
+        const admitted = owner(), store = createProjectConfig({ runtime, env: {}, getClassicScope: owner, restartPi: () => { restarts++; } });
+        const router = createRouter({ auth: { denyRequest: () => null }, projectConfig: store, requireLegacyScope: () => true, legacyScope: owner });
+        const change = () => {
+          changed = true;
+          if (transition === 'A-B') { cwd = other;generation++; }
+          else if (transition === 'A-B-A' || transition === 'body-await') { cwd = other;generation++;cwd = project;generation++; }
+          else if (transition === 'same-cwd-session') session++;
+          else bridgeRun++;
+        };
+        const original = Socket.prototype.write;
+        Socket.prototype.write = function(chunk, ...args) {
+          if (!changed && transition !== 'body-await') {
+            try { const frame = JSON.parse(String(chunk));if (frame.request?.op === 'read' && frame.request.path === '.pi-gui/config.json') change(); } catch {}
+          }
+          return original.call(this, chunk, ...args);
+        };
+        try {
+          const req = { method: 'PUT', url: '/api/project-config', headers: { host: '127.0.0.1', 'x-pi-gui-owner': JSON.stringify(admitted) },
+            on(event, listener) { this.listeners ||= {};this.listeners[event] = listener; } };
+          const res = { writeHead(status) { this.status = status; }, end(body) { this.body = JSON.parse(body); } };
+          const pending = router(req, res);
+          if (transition === 'body-await') change();
+          req.listeners.data(Buffer.from(JSON.stringify({ __expectedCwd: project, thinking: 'high' })));req.listeners.end();
+          await pending;
+          assert.equal(changed, true);assert.equal(res.status, 409);assert.equal(res.body.ok, false);assert.equal(restarts, 0);
+          unchanged(before, file);
+        } finally { Socket.prototype.write = original; }
+      });
+    }
     {
       const project = path.join(temp, 'missing-config-parent'); fs.mkdirSync(project);
       const pc = mk(project), authorized = pc.readAuthorized();
@@ -62,6 +102,40 @@ const path = require('node:path');
         assert.throws(() => pc.write(config('MUST-NOT-OVERWRITE'), authorized.auth)); unchanged(before, file);
       });
     }
+    await checkAsync('async missing parent authorization stays create-only after a later config appears', async () => {
+      const project = path.join(temp, 'async-missing-parent'); fs.mkdirSync(project);
+      const pc = mk(project), authorized = await pc.readAuthorizedAsync();
+      assert.equal(authorized.auth.witness.target.type, 'missing');
+      fs.mkdirSync(projectDir(project)); const file = configPath(project);
+      fs.writeFileSync(file, 'async unauthorized sentinel'); const before = bytesAndIdentity(file);
+      await assert.rejects(pc.writeAsync(config('ATTACK'), authorized.auth), error => /^secure_files_/.test(error.code));
+      unchanged(before, file);
+    });
+    await checkAsync('async final writer refuses a same-name file created at dispatch', async () => {
+      const project = path.join(temp, 'async-late-file'); fs.mkdirSync(project); fs.mkdirSync(projectDir(project));
+      const pc = mk(project), authorized = await pc.readAuthorizedAsync(), file = configPath(project);
+      let dispatched = 0;
+      await assert.rejects(pc.writeAsync(config('ATTACK'), authorized.auth, { beforeDispatch() {
+        if (++dispatched === 2) fs.writeFileSync(file, 'late writer sentinel');
+      } }), error => /^secure_files_/.test(error.code));
+      assert.equal(dispatched, 2); assert.equal(fs.readFileSync(file, 'utf8'), 'late writer sentinel');
+    });
+    await checkAsync('async root replacement remains outside the original config authorization', async () => {
+      const project = path.join(temp, 'async-root-swap'); fs.mkdirSync(project); const pc = mk(project);
+      await pc.writeAsync(config('ORIGINAL')); const authorized = await pc.readAuthorizedAsync();
+      fs.renameSync(project, project + '-original'); fs.mkdirSync(project); fs.mkdirSync(projectDir(project));
+      const file = configPath(project); fs.writeFileSync(file, 'replacement root sentinel'); const before = bytesAndIdentity(file);
+      await assert.rejects(pc.writeAsync(config('ATTACK'), authorized.auth), error => /^secure_files_/.test(error.code));
+      unchanged(before, file);
+    });
+    await checkAsync('async writer rechecks revoked owner at dispatch without publishing config or parents', async () => {
+      const project = path.join(temp, 'async-owner-revoked'); fs.mkdirSync(project); const pc = mk(project);
+      const authorized = await pc.readAuthorizedAsync(); let checks = 0;
+      await assert.rejects(pc.writeAsync(config('ATTACK'), authorized.auth, { beforeDispatch() {
+        checks++; throw Object.assign(Error('stale_runtime'), { code: 'stale_runtime' });
+      } }), { code: 'stale_runtime' });
+      assert.equal(checks, 1); assert.equal(fs.existsSync(projectDir(project)), false);
+    });
     {
       const project = path.join(temp, 'large-legal-config'); fs.mkdirSync(project); fs.mkdirSync(projectDir(project));
       const wide = '\u4e2d', escaped = '\u0001';

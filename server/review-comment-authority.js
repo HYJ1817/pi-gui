@@ -78,7 +78,7 @@ export function createReviewCommentAuthority({ classic, registry, withWorkspace 
       return await classic.withWorkspace(cwd, async () => {
         const state = await classic.state();
         if (!state?.sessionId || state.sessionId !== owner.sessionId || !state.sessionFile) fail();
-        const target = classic.resolveSession(state.sessionId);
+        const target = await classic.resolveSession(state.sessionId);
         if (!target || target.sessionId !== state.sessionId || normalized(target.cwd) !== normalized(cwd)
           || normalized(target.file) !== normalized(state.sessionFile)) fail();
         const session = sessionFacts(target.file), workspace = await facts(cwd);

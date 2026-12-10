@@ -15,6 +15,18 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
    for(const args of [{project:a,session:one.native},{project:a,session:two.id},{project:a,session:one.id,sessionPath:one.file},{project:world,session:one.id}])await assert.rejects(()=>ordinary.open(args));assert.equal(calls.length,1);
   });
   await check('a native session already owned by classic cannot be opened by another child',async()=>{primary=one.native;await assert.rejects(()=>ordinary.open({project:a,session:one.id}),e=>e.code==='session_in_use');primary=null;});
+  await check('ordinary history uses the async locator and rechecks workspace identity after it settles',async()=>{
+   let asyncCalls=0,registrations=0;
+   const resolve=createOrdinarySessions({getProjects:()=>projects,currentNative:async()=>null,resolveRoot:async p=>p,
+    sessions:{resolveProjectSession:()=>assert.fail('synchronous native helper on HTTP resume'),resolveProjectSessionAsync:async()=>{asyncCalls++;return {sessionId:one.native,file:one.file,title:'fixture'};}},
+    getRegistry:()=>({openProjectSession:async()=>{registrations++;return {ok:true};}})});
+   assert.equal((await resolve.open({project:a,session:one.id})).ok,true);assert.equal(asyncCalls,1);assert.equal(registrations,1);
+   let registered=[{path:a}];
+   const raced=createOrdinarySessions({getProjects:()=>registered,currentNative:async()=>null,resolveRoot:async p=>p,
+    sessions:{resolveProjectSessionAsync:async()=>{registered=[];return {sessionId:one.native,file:one.file,title:'fixture'};}},
+    getRegistry:()=>({openProjectSession:async()=>assert.fail('revoked workspace was accepted')})});
+   await assert.rejects(()=>raced.open({project:a,session:one.id}),e=>e.code==='unknown_project');
+  });
   await check('read-only registration resolves the native file without consulting the Classic writer',async()=>{
    primary=one.native;
    try {

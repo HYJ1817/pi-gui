@@ -458,35 +458,31 @@ export function createSessions({
     return result;
   }
 
-  async function summarizeCandidatesAsync(candidates) {
-    const summaries = [];
-    for (let start = 0; start < candidates.length;) {
-      const group = []; let bytes = 0;
-      while (start < candidates.length && group.length < 128) {
-        const candidate = candidates[start], cost = Math.min(candidate.witness.target.size, MAX_READ_BYTES);
-        if (group.length && bytes + cost > MAX_READ_BYTES) break;
-        group.push(candidate); bytes += cost; start++;
-      }
+  async function summarizeCandidatesAsync(candidates, root = ROOT) {
+    const summaries = [], pending = [];
+    const prefetch = group => nativeFiles.readMany(root, group.map(candidate => ({
+      path: relativeUnder(root, candidate.file), witness: candidate.witness,
+    })), { rootWitness: group[0].rootWitness, maxBytes: MAX_READ_BYTES })
+      .then(reads => ({ reads }), error => ({ error }));
+    const consumeFirst = async () => {
+      const { group, prefetched } = pending.shift();
       try {
-        // Batch only the transport. The native reader still opens and matches
-        // each object relative to the same authorized root, with bounded bytes.
-        const reads = await nativeFiles.readMany(ROOT, group.map(candidate => ({
-          path: relativeUnder(ROOT, candidate.file), witness: candidate.witness,
-        })), { rootWitness: group[0].rootWitness, maxBytes: MAX_READ_BYTES });
+        const { reads, error } = await prefetched;
+        if (error) throw error;
         if (!Array.isArray(reads) || reads.length !== group.length) throw Error();
         for (let i = 0; i < group.length; i++) {
           const candidate = group[i], value = reads[i];
           let effective = value;
           if (value?.failed && value.code === 'secure_files_stale') {
-            effective = await rereadStaleAsync(ROOT, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness);
+            effective = await rereadStaleAsync(root, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness);
             if (effective) effective = { bytes: effective.bytes, witness: effective.witness };
           }
           if (!effective || effective.failed || !effective.bytes || !effective.witness) { summaries.push(null); continue; }
           const readValue = effective;
           const read = { text: readValue.bytes.toString('utf8'), truncated: readValue.witness.target.size > MAX_READ_BYTES,
             size: readValue.witness.target.size, witness: readValue.witness };
-          const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, ROOT, candidate.rootWitness) : undefined;
-          const summary = summarizeFromRead(candidate.file, read, ROOT, readTail, tail);
+          const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, root, candidate.rootWitness) : undefined;
+          const summary = summarizeFromRead(candidate.file, read, root, readTail, tail);
           if (summary) summary.rootWitness = candidate.rootWitness;
           summaries.push(summary);
         }
@@ -496,7 +492,21 @@ export function createSessions({
         summaries.push(...group.map(() => null));
       }
       await new Promise(resolve => setImmediate(resolve));
+    };
+    for (let start = 0; start < candidates.length;) {
+      const group = []; let bytes = 0;
+      while (start < candidates.length && group.length < 128) {
+        const candidate = candidates[start], cost = Math.min(candidate.witness.target.size, MAX_READ_BYTES);
+        if (group.length && bytes + cost > secureFiles.LIMITS.batchRawBytes) break;
+        group.push(candidate); bytes += cost; start++;
+      }
+      // At most two bounded read bodies may prefetch. Consume in original
+      // order: title resolution can reconcile shared native IDs and revisions.
+      // Every native read still receives the original per-object authorization.
+      pending.push({ group, prefetched: prefetch(group) });
+      if (pending.length === 2) await consumeFirst();
     }
+    while (pending.length) await consumeFirst();
     return summaries;
   }
 
@@ -549,9 +559,9 @@ export function createSessions({
     if (!nativeFiles) return out;
     const rootWitness = await secureWitnessAsync(ROOT, '.');
     if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
-    const entries = async (rel) => {
+    const entries = async (rel, knownWitness = null) => {
       try {
-        const dirWitness = rel === '.' ? rootWitness : await secureWitnessAsync(ROOT, rel, { rootWitness });
+        const dirWitness = knownWitness || (rel === '.' ? rootWitness : await secureWitnessAsync(ROOT, rel, { rootWitness }));
         if (!dirWitness || dirWitness.target?.type !== 'dir') return [];
         return (await nativeFiles.list(ROOT, rel, { witness: dirWitness, rootWitness })).entries || [];
       } catch { return []; }
@@ -560,10 +570,11 @@ export function createSessions({
     const direct = (await entries(guess)).filter(e => e.type === 'file' && e.name.endsWith('.jsonl'))
       .map(e => ({ file: path.join(ROOT, guess, e.name), witness: e.witness, rootWitness }));
     if (direct.length) return direct;
-    for (const e of await entries('.')) {
+    const top = await entries('.');
+    for (const e of top) {
       if (e.type !== 'dir') continue;
       const rel = e.name;
-      for (const child of await entries(rel)) if (child.type === 'file' && child.name.endsWith('.jsonl')) {
+      for (const child of await entries(rel, e.witness)) if (child.type === 'file' && child.name.endsWith('.jsonl')) {
         out.push({ file: path.join(ROOT, rel, child.name), witness: child.witness, rootWitness });
       }
     }
@@ -750,6 +761,61 @@ export function createSessions({
       return s;
     }
     return null;
+  }
+
+  async function filesInRootAsync(root) {
+    const out = [];
+    if (!nativeFiles) return out;
+    const rootWitness = await secureWitnessAsync(root, '.');
+    if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
+    const append = (relative, entries) => {
+      for (const entry of entries) if (entry.type === 'file' && entry.name.endsWith('.jsonl')) {
+        out.push({ file: path.join(root, relative === '.' ? '' : relative, entry.name), witness: entry.witness, rootWitness });
+      }
+    };
+    try {
+      const top = (await nativeFiles.list(root, '.', { witness: rootWitness, rootWitness })).entries || [];
+      append('.', top);
+      for (const entry of top) if (entry.type === 'dir') {
+        const rel = entry.name;
+        const dirWitness = entry.witness;
+        if (!dirWitness || dirWitness.target?.type !== 'dir') continue;
+        const children = (await nativeFiles.list(root, rel, { witness: dirWitness, rootWitness })).entries || [];
+        append(rel, children);
+      }
+    } catch {
+      /* A missing/unavailable root has no resolvable sessions. */
+    }
+    return out;
+  }
+
+  async function resolveManyByUuidAsync(uuids, cwd = runtime.getCurrentCwd()) {
+    const want = new Set((Array.isArray(uuids) ? uuids : []).filter((u) => isSafeSessionId(u)));
+    const out = new Map();
+    if (!want.size || !cwd) return out;
+    for (const root of [ROOT, ...EXTRA_ROOTS]) {
+      const matching = [];
+      for (const candidate of await filesInRootAsync(root)) {
+        const m = /_([^_/\\]+)\.jsonl$/.exec(path.basename(candidate.file));
+        if (!m) continue;
+        let id = '';
+        try { id = decodeURIComponent(m[1]); } catch { continue; }
+        if (!want.has(id) || out.has(id)) continue;
+        matching.push({ id, candidate });
+      }
+      const summaries = await summarizeCandidatesAsync(matching.map(item => item.candidate), root);
+      for (let index = 0; index < matching.length; index++) {
+        const { id } = matching[index], s = summaries[index];
+        if (out.has(id) || !s || s.sessionId !== id || !isInsideProject(s.cwd, cwd)) continue;
+        out.set(id, s);
+      }
+    }
+    return out;
+  }
+
+  async function resolveByUuidAsync(uuid, cwd = runtime.getCurrentCwd()) {
+    if (!isSafeSessionId(uuid)) return null;
+    return (await resolveManyByUuidAsync([uuid], cwd)).get(uuid) || null;
   }
 
   /* ---------- P7：按 pi 的会话 id 精确定位 ----------
@@ -998,6 +1064,10 @@ export function createSessions({
     return [runtime.getCurrentCwd(), runtime.getWorkspaceGeneration?.(),
       rpc?.providerSessionEpoch?.(), rpc?.getState?.().bridgeRun];
   }
+  function captureSwitchScope() {
+    const classic = JSON.stringify(classicMutationWitness());
+    return () => JSON.stringify(classicMutationWitness()) === classic && !rpc?.providerSessionChanging?.();
+  }
   async function mutateProject(id, project, expectedSessionId, action) {
     const captured = await projectMutationTarget(id, project, expectedSessionId);
     if (!captured.ok) return captured;
@@ -1069,9 +1139,16 @@ export function createSessions({
     return state;
   }
 
-  function publishFlags(flags, state, authorizations = []) {
+  function uncertainMutation(error, extra = {}) {
+    if (error?.code !== 'secure_files_commit_unknown') return null;
+    return { ok: false, code: error.code, commitState: 'unknown',
+      verification: error.verification || [{ state: 'unavailable' }], ...extra };
+  }
+
+  async function publishFlags(flags, state, authorizations = [], beforeDispatch = null) {
     const bytes = Buffer.from(JSON.stringify({ version: 1, archived: [...new Set(flags.archived)], deleted: flags.deleted }, null, 2));
-    nativeFiles.writeSync(DATA, FLAGS_FILE, bytes, { expected: state.fileWitness, rootWitness: state.rootWitness, authorizations });
+    await nativeFiles.write(DATA, FLAGS_FILE, bytes, { expected: state.fileWitness, rootWitness: state.rootWitness,
+      authorizations, ...(beforeDispatch ? { beforeDispatch } : {}) });
   }
 
   /**
@@ -1085,6 +1162,7 @@ export function createSessions({
   }
   async function archiveTarget(id, archived, target, context) {
     const key = flagKey(target);
+    let dispatchFailure = null;
     try {
       const state = await mutationFlags(context), flags = state.flags;
       const set = new Set(flags.archived);
@@ -1092,9 +1170,12 @@ export function createSessions({
       flags.archived = [...set];
       const blocked = context.finalCheck();
       if (blocked) return blocked;
-      publishFlags(flags, state, context.authorizations);
-    } catch {
-      return { ok: false, code: 'archive_write_failed', error: '写不进归档记录，请稍后重试。' };
+      await publishFlags(flags, state, context.authorizations, () => {
+        dispatchFailure = context.finalCheck();
+        if (dispatchFailure) throw Object.assign(new Error(dispatchFailure.code), dispatchFailure);
+      });
+    } catch (error) {
+      return dispatchFailure || uncertainMutation(error) || { ok: false, code: 'archive_write_failed', error: '写不进归档记录，请稍后重试。' };
     }
     return { ok: true, id, archived: Boolean(archived), title: target.title };
   }
@@ -1118,7 +1199,7 @@ export function createSessions({
     // basename; Windows device names require an independent rejection.
     if (!isSafeSessionId(key) || /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(key)) return mutationUnavailable('invalid_session_id');
     const name = `${key}.jsonl`;
-    let state;
+    let state, dispatchFailure = null;
     try {
       state = await mutationFlags(context);
       const trash = await secureTrashStateAsync(state.rootWitness);
@@ -1127,15 +1208,22 @@ export function createSessions({
       if (!relative || !target.witness || !target.rootWitness) throw new Error('secure_files_witness_required');
       const blocked = context.finalCheck();
       if (blocked) return blocked;
-      // Keep JS authority stable until the native call finishes. The helper
-      // owns the object-bound move; source, both root/parent chains and the
-      // non-replacing destination are independently authorized below.
-      nativeFiles.moveSync(target.root, relative, `${TRASH_DIR}/${name}`, {
+      // Recheck the JS owner/generation immediately before queued dispatch.
+      // The native operation independently pins the source, both root/parent
+      // chains and the non-replacing destination throughout the move.
+      await nativeFiles.move(target.root, relative, `${TRASH_DIR}/${name}`, {
         destRoot: DATA, sourceWitness: target.witness, rootWitness: target.rootWitness,
         destRootWitness: state.rootWitness, destParentWitness: trash.trashWitness,
         authorizations: context.authorizations,
+        beforeDispatch: () => {
+          dispatchFailure = context.finalCheck();
+          if (dispatchFailure) throw Object.assign(new Error(dispatchFailure.code), dispatchFailure);
+        },
       });
-    } catch {
+    } catch (error) {
+      if (dispatchFailure) return dispatchFailure;
+      const unknown = uncertainMutation(error);
+      if (unknown) return unknown;
       return { ok: false, code: 'delete_failed', error: '删除失败，请稍后重试。' };
     }
 
@@ -1155,8 +1243,10 @@ export function createSessions({
         deletedAt: Date.now(),
         trashedAs: name,
       });
-      publishFlags(flags, state);
-    } catch {
+      await publishFlags(flags, state);
+    } catch (error) {
+      const unknown = uncertainMutation(error, { moved: true, id });
+      if (unknown) return unknown;
       return { ok: false, code: 'delete_metadata_failed', moved: true, id,
         error: '会话已移入回收站，但删除记录未能保存，请刷新后检查回收站。' };
     }
@@ -1171,7 +1261,7 @@ export function createSessions({
    * **切换这一步必须完全相同** —— 否则「从侧栏切」和「从任务切」会走上两条
    * 逐渐分叉的代码路径，而分叉出来的那条迟早会漏掉某个收尾动作。
    */
-  async function switchToTarget(target) {
+  async function switchToTarget(target, scopeCurrent = captureSwitchScope()) {
     const blocked = switchBlocked(target);
     if (blocked) {
       const code = typeof blocked === 'string' ? blocked : 'session_running';
@@ -1180,6 +1270,8 @@ export function createSessions({
         : '该执行交接会影响正在运行的会话，请从所属会话入口继续。' };
     }
     if (!rpc || typeof rpc.request !== 'function') return { ok: false, code: 'no-rpc', error: 'pi 未连接，无法切换会话' };
+    // 调用方在异步定位前捕获；在最后一次同步回调后、实际 RPC 前核验同一 Classic owner。
+    if (!scopeCurrent()) return mutationUnavailable('stale_workspace');
     const res = await rpc.request({ type: 'switch_session', sessionPath: target.file });
     if (!res) return { ok: false, code: 'no-answer', error: 'pi 没有应答（可能正在忙，或子进程未运行）' };
     if (res.__error) return { ok: false, code: 'failed', error: String(res.__error) };
@@ -1193,9 +1285,13 @@ export function createSessions({
   }
 
   async function switchTo(id) {
-    const target = resolveId(id);
+    const scopeCurrent = captureSwitchScope(), cwd = runtime.getCurrentCwd();
+    const target = await resolveIdAsync(id, cwd);
+    if (!scopeCurrent()) {
+      return mutationUnavailable('stale_workspace');
+    }
     if (!target) return { ok: false, code: 'not-found', error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
-    return switchToTarget(target);
+    return switchToTarget(target, scopeCurrent);
   }
 
   async function history(id, project = null) {
@@ -1332,6 +1428,11 @@ export function createSessions({
         || !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project))) return null;
       return resolveId(id, project);
     },
+    async resolveProjectSessionAsync(id, project) {
+      if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || typeof project !== 'string'
+        || !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project))) return null;
+      return resolveIdAsync(id, project);
+    },
     rename,
     setArchived,
     remove,
@@ -1340,6 +1441,9 @@ export function createSessions({
      * 由 server.js 把 sessions 实例注入 planner，planner 只调这两个方法。 */
     resolveByUuid,
     resolveManyByUuid,
+    resolveByUuidAsync,
+    resolveManyByUuidAsync,
+    captureSwitchScope,
     switchToTarget,
     _internals: { sessionId, dirNameFor, summarize, normCwd, readFlags, writeFlags, isInsideProject, filesInRoot },
     /* 会话搜索（server/session-search.js）用的只读原语。

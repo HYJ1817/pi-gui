@@ -93,7 +93,23 @@ async function main() {
   await asyncLaunchCases();
   await mutationLedgerCases();
   await singleFlightCases();
-  const { createProviderConfigSync } = await load('server/provider-config-sync.js');
+  const { createProviderConfigSync, runtimeSessionWitness, runtimeSessionWitnessAsync } = await load('server/provider-config-sync.js');
+  await check('async native session lookup retains final object identity for model readback', async () => {
+    const fs = require('node:fs'), os = require('node:os');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-async-model-witness-'));
+    try {
+      const file = path.join(dir, 'session.jsonl'); fs.writeFileSync(file, '{"type":"session"}\n');
+      const stat = fs.statSync(file), identity = { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs };
+      const state = { sessionId: 'fixture-session', sessionFile: file }, target = { file };
+      const expected = runtimeSessionWitness(state, () => target, identity), gate = deferred();
+      const pending = runtimeSessionWitnessAsync(state, async () => { await gate.promise; return target; }, identity);
+      let settled = false; pending.finally(() => { settled = true; }); await tick();
+      assert.equal(settled, false); gate.resolve(); assert.equal(await pending, expected);
+      fs.renameSync(file, file + '.old'); fs.writeFileSync(file, '{"type":"session"}\n');
+      assert.equal(await runtimeSessionWitnessAsync(state, async () => target, identity), null);
+      assert.equal(await runtimeSessionWitnessAsync(state, async () => null, identity), null);
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+  });
   let live = false, active = false;
   let intent = { generation: null, unconfirmed: false };
   const coordinator = createProviderConfigSync({ store: { readAuthSyncIntent: () => intent, read: () => ({ metadata: {} }) },

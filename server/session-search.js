@@ -50,6 +50,7 @@
  *   - 切项目 → 只查「当前项目扫出来的文件」，缓存命中与否都不会串项目
  */
 import fs from 'node:fs';
+import { LIMITS as secureFileLimits } from '../lib/secure-files.js';
 import { json } from './http-utils.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { nativeHistoryLines } from './session-history.js';
@@ -238,18 +239,29 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
      *     会让「刚追加了一条消息」搜不到；
      *   - 还要看上次是按多大的上限解析的 —— 预算紧张那次可能只读了一小段，
      *     直接复用会让**结果依赖扫描顺序**。 */
+    let read;
     if (bindable && hit && hit.version === version && hit.cappedAt >= maxBytes) {
       // A cached body is never an authorization: re-open through the pinned
       // root/parent chain and compare the complete candidate before reuse.
-      if (prepared !== undefined ? prepared !== null : await P.validateCandidate(candidate)) return hit;
+      const proof = prepared !== undefined ? prepared : await P.readCapped(file, 0, witness, root, rootWitness);
+      if (proof?.witness && JSON.stringify([witnessKey(proof.witness), witnessKey(rootWitness)]) === version) return hit;
       cache.delete(file);
-      return null;
+      // A same-object stale retry can prove a newer append/rewrite, which does
+      // not authorize the cached parse. Read that proven version through the
+      // original root scope; replacement objects remain refused.
+      if (!proof?.witness || proof.witness.target?.type !== 'file'
+        || proof.witness.target.identity !== witness.target?.identity) return null;
+      read = await P.readCapped(file, maxBytes, proof.witness, root, rootWitness);
+    } else {
+      read = prepared !== undefined ? prepared : await P.readCapped(file, maxBytes, witness, root, rootWitness);
     }
-    const read = prepared !== undefined ? prepared : await P.readCapped(file, maxBytes, witness, root, rootWitness);
+    if (!read?.witness) return null;
     const p = parse(file, maxBytes, read);
     if (!p) return null;
-    const rec = { ...p, version, cappedAt: maxBytes };
-    if (bindable) cache.set(file, rec);
+    const actualWitness = read.witness;
+    const actualVersion = JSON.stringify([witnessKey(actualWitness), witnessKey(rootWitness)]);
+    const rec = { ...p, version: actualVersion, cappedAt: maxBytes };
+    if (typeof actualWitness.target?.contentHash === 'string') cache.set(file, rec);
     /* 容量上限：超了就丢最早插入的（Map 保持插入序）。
      * 不做 LRU —— 一个被淘汰的会话下次只是重读一遍，代价可控。 */
     while (cache.size > L.maxCacheEntries) {
@@ -358,6 +370,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     let truncated = false;
     let seen = 0;
     const prepared = new Map();
+    let firstNativeBatch = true;
 
     for (let candidateIndex = 0; candidateIndex < want.length; candidateIndex++) {
       const s = want[candidateIndex];
@@ -385,11 +398,13 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
             // file/root witnesses, the existing cache key and parsing budget.
             // A bounded look-ahead never reads beyond the remaining byte budget.
             const group = []; let cost = 0;
-            for (let i = candidateIndex; i < want.length && group.length < 128; i++) {
+            const batchLimit = firstNativeBatch ? Math.min(128, L.maxResults - results.length) : 128;
+            firstNativeBatch = false;
+            for (let i = candidateIndex; i < want.length && group.length < batchLimit; i++) {
               const candidate = want[i];
               if (candidate.locator) break;
               const nextCost = Math.min(candidate.witness?.target?.size ?? L.maxSessionBytes, L.maxSessionBytes);
-              if (group.length && cost + nextCost > Math.min(4 * 1024 * 1024, L.maxTotalBytes - bytes)) break;
+              if (group.length && cost + nextCost > Math.min(secureFileLimits.batchRawBytes, L.maxTotalBytes - bytes)) break;
               group.push(candidate); cost += nextCost;
             }
             const fresh = [], cached = [];

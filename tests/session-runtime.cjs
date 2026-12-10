@@ -38,6 +38,55 @@ rl.on('line',line=>{const c=JSON.parse(line);
   try {
     a.start(); b.start(); await until(() => a.getState().state === 'ready' && b.getState().state === 'ready');
     await check('真实 guardian 两颗 RPC child 独立 ready/sessionId', async () => { assert.equal((await a.request({ type: 'get_state' })).sessionId, 'A'); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
+    if (process.platform === 'win32') {
+      const locatorDir = path.join(dir, 'locator-sessions'); fs.mkdirSync(locatorDir);
+      const nativeId = '139d57e3-2399-40b3-9637-1541a702a501';
+      const nativeFile = path.join(locatorDir, '2026-12-11T00-00-00-000Z_' + nativeId + '.jsonl');
+      fs.writeFileSync(nativeFile, JSON.stringify({ type: 'session', version: 3, id: nativeId, cwd: aDir }) + '\n');
+      let mode = 'normal', ownerRevision = 1;
+      const locator = await createSessionRuntime({ ...options, sessionDir: locatorDir,
+        env: { ...options.env, PI_CODING_AGENT_DIR: path.join(dir, 'locator-agent') },
+        context: { cwd: aDir, owner: { conversationId: 'locator' },
+          getOwner: () => ({ conversationId: 'locator', runtimeGeneration: ownerRevision }),
+          isCurrent: () => mode === 'normal', isBranchCurrent: () => mode === 'branch' }, emit: () => {} });
+      const state = { sessionId: nativeId, sessionFile: nativeFile };
+      try {
+        await check('生产 adapter normal locator 读取真实 TEMP 原生对象', async () => {
+          assert.equal(await locator.sessionLocator(state), fs.realpathSync(nativeFile));
+        });
+        await check('生产 adapter branching locator 使用分支 owner 证明，允许持久化 clone/fork 定位', async () => {
+          mode = 'branch';
+          assert.equal(await locator.sessionLocator(state), fs.realpathSync(nativeFile));
+        });
+        await check('生产 adapter retired locator 不重新取得任何普通或分支授权', async () => {
+          mode = 'retired'; assert.equal(await locator.sessionLocator(state), null);
+        });
+        await check('normal locator 等待时进入 branch 不扩大原始模式授权', async () => {
+          mode = 'normal'; const pending = locator.sessionLocator(state); mode = 'branch';
+          assert.equal(await pending, null);
+        });
+        await check('branch locator 等待时回到 normal 不扩大原始模式授权', async () => {
+          mode = 'branch'; const pending = locator.sessionLocator(state); mode = 'normal';
+          assert.equal(await pending, null);
+        });
+        await check('locator 等待时 owner 退休立即拒绝', async () => {
+          mode = 'branch'; const pending = locator.sessionLocator(state); mode = 'retired';
+          assert.equal(await pending, null);
+        });
+        await check('locator 等待时 owner generation 改变立即拒绝', async () => {
+          mode = 'branch'; const pending = locator.sessionLocator(state); ownerRevision++;
+          assert.equal(await pending, null);
+        });
+        await check('locator 等待时 dispose 撤销已经开始的异步定位', async () => {
+          mode = 'normal'; const pending = locator.sessionLocator(state); const disposal = locator.dispose();
+          assert.equal(await pending, null); await disposal;
+        });
+        await check('locator dispose 后不接受仍声称有效的上下文', async () => {
+          mode = 'normal'; await locator.dispose();
+          assert.equal(await locator.sessionLocator(state), null);
+        });
+      } finally { await locator.dispose(); }
+    }
     await check('同步发送前持久化失败会阻止 Pi 收到首条消息',async()=>{
       await assert.rejects(()=>a.send({type:'prompt',id:'metadata-blocked',message:'MUST_NOT_SEND'},
         {beforeSend:()=>{throw Object.assign(Error('fixture metadata failure'),{code:'metadata_write_failed'});}}),error=>error.code==='metadata_write_failed');

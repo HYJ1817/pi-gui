@@ -77,12 +77,14 @@ export function createHtmlArtifactAuthority({ registry, sessions, getClassicOwne
     const owner = getClassicOwner();
     if (scope.owner !== undefined && !equal(scope.owner, owner)) fail('stale_runtime');
     if (typeof scope.sessionId !== 'string' || !/^[a-f0-9]{16}$/.test(scope.sessionId)) fail('invalid_request');
-    const cwd = getClassicCwd(), target = sessions.resolveProjectSession(scope.sessionId, cwd);
+    const resolve = sessions.resolveProjectSessionAsync || sessions.resolveProjectSession;
+    const cwd = getClassicCwd(), target = await resolve(scope.sessionId, cwd);
+    if (getClassicCwd() !== cwd || !equal(owner, getClassicOwner())) fail('stale_runtime');
     if (!target) fail('reference_pending');
     if (target.sessionId === owner?.sessionId) return classicReader(owner);
     const sessionIdentity = htmlSessionIdentity(target.file);
     return async () => {
-      const current = sessions.resolveProjectSession(scope.sessionId, cwd);
+      const current = await resolve(scope.sessionId, cwd);
       if (getClassicCwd() !== cwd || !equal(owner, getClassicOwner()) || !current || current.file !== target.file || current.sessionId !== target.sessionId) fail('stale_runtime');
       if (registry.ownsNativeSession(target.sessionId)) fail('reference_pending');
       const native = readHtmlArtifactSession(target.file, { cwd: target.cwd, sessionId: target.sessionId, sessionIdentity });

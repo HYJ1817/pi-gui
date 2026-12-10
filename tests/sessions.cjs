@@ -202,6 +202,9 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
     check(`agentDir ${configured} 展开TestHOME后扫描已有session`, () => found.ok && found.sessions.some(s => s.sessionId === 'a1'));
     const located = tilde.resolveByUuid('a1');
     check(`agentDir ${configured} 精确locator仍归属fixture header`, () => located && path.resolve(located.file) === path.resolve(files.a1));
+    const locatedAsync = await tilde.resolveByUuidAsync('a1');
+    check(`agentDir ${configured} 异步精确locator与同步API解析同一fixture`, () =>
+      locatedAsync && path.resolve(locatedAsync.file) === path.resolve(located.file));
   }
   const bareHome = path.join(TMP, 'bare-home'), bareCwd = path.join(TMP, 'bare-project');fs.mkdirSync(bareCwd);
   const bareFile = mkSession(path.join(bareHome, 'sessions', I.dirNameFor(bareCwd)), { id: 'bare-tilde', cwd: bareCwd, ts: '2026-09-25T10:00:00.000Z' });
@@ -234,6 +237,13 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
 
   {
     const mod = mk(PROJ_A, { request: async () => ({ sessionFile: files.a1 }) });
+    const asyncResolved = await mod.resolveProjectSessionAsync(I.sessionId(files.a1), PROJ_A);
+    const asyncDenied = await mod.resolveProjectSessionAsync(I.sessionId(files.b1), PROJ_A);
+    check('项目会话异步resolver保留注册项目与会话cwd边界', () =>
+      asyncResolved?.sessionId === 'a1' && asyncDenied === null);
+    const manyResolved = await mod.resolveManyByUuidAsync(['a1', 'b1'], PROJ_A);
+    check('批量异步UUID resolver只返回项目内且header匹配的会话', () =>
+      manyResolved.get('a1')?.sessionId === 'a1' && !manyResolved.has('b1'));
     const r = await mod.list();
     check('3a. 只列当前项目的会话（B 项目的不出现）', () => {
       const ids = r.sessions.map((s) => s.sessionId);
@@ -336,6 +346,23 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
   }
 
   /* ================= 4g. 编辑事务互斥 ================= */
+  for (const transition of ['A-B', 'A-B-A', 'same-cwd-session', 'same-cwd-bridge']) {
+    let cwd = PROJ_A, generation = 1, epoch = 1, bridgeRun = 1, requests = 0;
+    const mod = createSessions({
+      runtime: { getCurrentCwd: () => cwd, getWorkspaceGeneration: () => generation },
+      rpc: { providerSessionEpoch: () => epoch, getState: () => ({ bridgeRun }),
+        request: async () => { requests++;return {}; } },
+      env: { HOME: TMP, PI_CODING_AGENT_DIR: AGENT }, dataDir: path.join(TMP, 'data'),
+    });
+    const pending = mod.switchTo(mod._internals.sessionId(files.a1));
+    if (transition === 'A-B') { cwd = PROJ_B;generation++; }
+    if (transition === 'A-B-A') { cwd = PROJ_B;generation++;cwd = PROJ_A;generation++; }
+    if (transition === 'same-cwd-session') epoch++;
+    if (transition === 'same-cwd-bridge') bridgeRun++;
+    const result = await pending;
+    check(`4-owner ${transition}: async resolution rejects the stale owner`, () => !result.ok && result.code === 'stale_workspace');
+    check(`4-owner ${transition}: stale switch emits no RPC`, () => requests === 0);
+  }
   {
     /* 互斥必须在后端：切换、归档、删除都走同一份 session 表，不能只靠
      * Renderer 禁用按钮。switchBlocked 返回字符串时保留 edit_in_progress，

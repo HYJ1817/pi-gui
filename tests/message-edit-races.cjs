@@ -489,3 +489,64 @@ test('Classic failed pause and scope change retain safety and never resume a dif
   stopped = true; current = false;
   assert.equal(await isolate(tx), false); assert.equal(resumed, 0);
 });
+
+test('Classic recovery shares asynchronous locator acquisition and fences a project change before pause', async () => {
+  const [, , { createClassicEditRecovery }] = await load;
+  const entered = barrier(), release = barrier();
+  let current = true, scans = 0, pauses = 0, resumes = 0;
+  const isolate = createClassicEditRecovery({
+    resolveSession: () => assert.fail('recovery must use the asynchronous native locator'),
+    resolveSessionAsync: async () => { scans++; entered.resolve(); await release.promise; return { file: '/fixture/original.jsonl' }; },
+    ownsSession: () => false, captureScope: () => 'captured', scopeCurrent: () => current,
+    pause: async () => { pauses++; return { ok: true }; }, resume: () => { resumes++; return { ok: true }; },
+  });
+  const tx = { requestId: 'async-classic-recovery', sessionId: 'original' };
+  const first = isolate(tx);
+  assert.equal(await Promise.race([entered.promise.then(() => true), first.then(() => false)]), true);
+  const duplicate = isolate(tx);
+  assert.equal(await isolate({ ...tx, requestId: 'foreign' }), false);
+  current = false; release.resolve();
+  assert.deepEqual(await Promise.all([first, duplicate]), [false, false]);
+  assert.equal(scans, 1); assert.equal(pauses, 0); assert.equal(resumes, 0);
+});
+
+for (const [phase, scan] of [['pause', 2], ['cleanup', 3], ['release', 5], ['resume', 6]]) {
+  for (const change of ['scope', 'owner']) test(`Classic recovery fences a microtask ${change} change before ${phase}`, async () => {
+    const [, , { createClassicEditRecovery }] = await load;
+    const entered = barrier(), gate = barrier(), events = [];
+    let scope = 'A', owned = false, scans = 0;
+    const action = name => { events.push({ action: name, scope, owned }); return { ok: true }; };
+    const isolate = createClassicEditRecovery({
+      resolveSessionAsync() {
+        if (++scans === scan) { entered.resolve(); return gate.promise; }
+        return Promise.resolve({ file: '/fixture/A.jsonl' });
+      },
+      ownsSession: () => owned, captureScope: () => scope, scopeCurrent: value => value === scope,
+      pause: async () => action('pause'), resources: [async () => action('cleanup')],
+      releaseLeases: [async () => action('release')], resume: () => action('resume'),
+    });
+    const operation = isolate({ requestId: `${phase}-${change}`, sessionId: 'session-A' });
+    await entered.promise;
+    // valid() resumes first and approves A. This second reaction runs before
+    // its caller resumes, deterministically exercising the outer await gap.
+    gate.promise.then(() => { if (change === 'scope') scope = 'B'; else owned = true; });
+    gate.resolve({ file: '/fixture/A.jsonl' });
+    assert.equal(await operation, false);
+    assert.ok(events.every(event => event.scope === 'A' && !event.owned), JSON.stringify(events));
+    assert.equal(events.some(event => event.action === phase), false, `${phase} cannot use the retired owner`);
+  });
+}
+
+test('Classic recovery rechecks ownership for each cleanup callback', async () => {
+  const [, , { createClassicEditRecovery }] = await load;
+  let owned = false, secondClean = 0, resumed = 0;
+  const isolate = createClassicEditRecovery({
+    resolveSessionAsync: async () => ({ file: '/fixture/A.jsonl' }),
+    ownsSession: () => owned, captureScope: () => 'A', scopeCurrent: value => value === 'A',
+    pause: async () => ({ ok: true }),
+    resources: [async () => { owned = true; }, async () => { secondClean++; }],
+    resume: () => { resumed++; return { ok: true }; },
+  });
+  assert.equal(await isolate({ requestId: 'cleanup-owner-change', sessionId: 'session-A' }), false);
+  assert.equal(secondClean, 0); assert.equal(resumed, 0);
+});

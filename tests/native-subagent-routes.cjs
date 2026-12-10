@@ -345,6 +345,56 @@ test('only a current live Classic branch grants affirmative display-source contr
   assert.equal((await routes.query({ parent: f.parent })).tasks[0].canCancel, false);
 });
 
+test('live Classic task queries use the private branch without synchronously rescanning session roots', async () => {
+  const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+  const f = await fixture();
+  let generation = 1, branchCurrent = true, diskScans = 0;
+  const sources = createSubagentDisplaySources({ classic: {
+    capture: () => generation, isCurrent: witness => witness === generation,
+    resolveSession: () => { diskScans++; throw Error('synchronous_session_scan'); },
+    resolveSessionAsync: async () => { diskScans++; throw Error('unnecessary_session_scan'); },
+    readLive: async id => {
+      assert.equal(id, f.parent.nativeSessionId);
+      return { entries: f.entries, leafId: f.entries.at(-1).id, isCurrent: () => branchCurrent };
+    },
+  } });
+  const live = await sources.resolveParent(f.parent);
+  const routes = f.build({ resolveParent: sources.resolveParent });
+  assert.equal((await routes.query({ parent: f.parent })).tasks[0].canCancel, true);
+  assert.equal(diskScans, 0);
+  branchCurrent = false;
+  assert.equal(live.isCurrent(), false);
+  await assert.rejects(sources.resolveParent(f.parent), { code: 'history_unavailable' });
+  branchCurrent = true; generation++;
+  assert.equal(live.isCurrent(), false);
+});
+
+test('dormant Classic task queries await the secure locator and reject a project change during its read', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+  const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');
+  const f = await fixture(), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-native-async-display-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'parent.jsonl'), timestamp = new Date().toISOString();
+  fs.writeFileSync(file, [{ type: 'session', version: 3, id: f.parent.nativeSessionId, cwd: dir, timestamp },
+    ...f.entries.map(entry => ({ ...entry, timestamp }))].map(row => JSON.stringify(row) + '\n').join(''));
+  const stat = fs.statSync(file), target = { file, sessionId: f.parent.nativeSessionId, cwd: dir,
+    sessionIdentity: { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs } };
+  let generation = 1, changed = false, scans = 0;
+  const sources = createSubagentDisplaySources({ classic: {
+    capture: () => generation, isCurrent: witness => witness === generation,
+    resolveSession: () => assert.fail('production dormant queries must not use a synchronous secure helper'),
+    resolveSessionAsync: async () => { scans++; await Promise.resolve(); if (changed) generation++; return target; },
+    readLive: async () => null,
+  } });
+  const routes = f.build({ resolveParent: sources.resolveParent });
+  const page = await routes.query({ parent: f.parent });
+  assert.equal(page.tasks.length, 1); assert.equal(page.tasks[0].canCancel, false);
+  assert.ok(scans > 1, 'the asynchronous target is rechecked after suspension');
+  changed = true;
+  await assert.rejects(routes.query({ parent: f.parent }), { code: 'history_unavailable' });
+  assert.equal(f.cancelled.length, 0);
+});
+
 test('Classic disk history stays readable through both parent entries when Runtime owns the same native session, never controllable', async t => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
   const { createSubagentDisplaySources } = await import('../server/subagents/display-source.js');

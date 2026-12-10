@@ -89,6 +89,42 @@ export function readSessionText(file, { expected = null, maxBytes = DEFAULT_MAX_
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
 
+/** Async counterpart for Runtime startup and resume. The same open object,
+ * header ownership and final physical-name checks remain authoritative. */
+export async function readSessionTextAsync(file, { expected = null, maxBytes = DEFAULT_MAX_BYTES, tail = false,
+  stable = false } = {}) {
+  if (typeof file !== 'string' || !file) return { ok: false, code: 'invalid_target' };
+  // This branch validates bytes supplied by the secure native reader and does
+  // no filesystem work. Keep one implementation of that proof format.
+  if (expected?.secureRead) return readSessionText(file, { expected, maxBytes, tail, stable });
+  let handle;
+  try {
+    const real = await fs.promises.realpath(file);
+    if (expected && key(real) !== key(file)) throw Error();
+    handle = await fs.promises.open(real, 'r');
+    const stat = await handle.stat();
+    if (!stat.isFile() || (expected?.sessionIdentity && !sameFile(stat, expected.sessionIdentity))) throw Error();
+    const validateHeader = async () => {
+      if (!expected) return;
+      const headerBytes = Buffer.alloc(Math.min((await handle.stat()).size, 64 * 1024));
+      const { bytesRead } = await handle.read(headerBytes, 0, headerBytes.length, 0);
+      const header = JSON.parse(headerBytes.subarray(0, bytesRead).toString('utf8').split('\n')[0]);
+      if (header.type !== 'session' || !expected.sessionId || header.id !== expected.sessionId
+        || typeof header.cwd !== 'string' || typeof expected.cwd !== 'string' || key(header.cwd) !== key(expected.cwd)) throw Error();
+    };
+    await validateHeader();
+    const size = Math.min(stat.size, maxBytes), offset = tail ? Math.max(0, stat.size - size) : 0;
+    const buffer = Buffer.alloc(size), { bytesRead } = await handle.read(buffer, 0, size, offset);
+    await validateHeader();
+    const after = await handle.stat(), named = await fs.promises.stat(real);
+    if (!sameFile(stat, after) || !sameFile(stat, named) || key(await fs.promises.realpath(file)) !== key(real)) throw Error();
+    if (stable && (bytesRead !== size || ['size', 'mtimeMs', 'ctimeMs'].some(field =>
+      stat[field] !== after[field] || stat[field] !== named[field]))) throw Error();
+    return { ok: true, text: buffer.subarray(0, bytesRead).toString('utf8'), size: stat.size, truncated: stat.size > maxBytes };
+  } catch { return { ok: false, code: 'history_unavailable' }; }
+  finally { if (handle) try { await handle.close(); } catch {} }
+}
+
 function parts(content) {
   if (typeof content === 'string') return content;
   if (!Array.isArray(content)) return '';

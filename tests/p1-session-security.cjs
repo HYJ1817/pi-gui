@@ -4,6 +4,8 @@
 const { assert, fs, path, fixture, inside, snapshot } = require('./audit-p0/support.cjs');
 const cp = require('node:child_process');
 const { syncBuiltinESMExports } = require('node:module');
+const { Socket } = require('node:net');
+const { Readable } = require('node:stream');
 const stamp = '2026-12-01T12:00:00.000Z';
 const nativeId = '00112233-4455-4677-8899-aabbccddeeff';
 let passed = 0, failed = 0;
@@ -49,23 +51,125 @@ async function test(name, fn) {
 }
 // Inject immediately before the real native invocation, after all JS checks.
 // Delegate to the original child_process function; never fabricate an outcome.
-async function beforeMove(attack, run) {
-  const original = cp.spawnSync;
-  let hits = 0, attackError;
+async function beforeNative(predicate, attack, run) {
+  const original = cp.spawnSync, originalWrite = Socket.prototype.write;
+  let hits = 0, attackError; const operations = [];
+  const inspect = request => {
+    if (request?.op) operations.push(request.op);
+    if (!predicate(request)) return;
+    hits++;
+    try { attack(request); } catch (error) { attackError = error; throw error; }
+  };
   cp.spawnSync = function(command, args, options) {
     let request;
     try { request = JSON.parse(String(options?.input).split('\n')[1]); } catch {}
-    if (request?.op === 'move' && request.destPath?.startsWith('trash-sessions/')) {
-      hits++;
-      try { attack(request); } catch (error) { attackError = error; throw error; }
-    }
+    inspect(request);
     return original.call(this, command, args, options);
   };
+  // Observe the real framed write even when a compiled helper lease was
+  // started before this test. Every request still reaches the original stream.
+  Socket.prototype.write = function(chunk, ...rest) {
+    if (typeof chunk === 'string' || Buffer.isBuffer(chunk)) {
+      for (const line of String(chunk).split(/\r?\n/)) {
+        let frame;
+        try { frame = JSON.parse(line); } catch { continue; }
+        if (frame?.request) inspect(frame.request);
+      }
+    }
+    return originalWrite.call(this, chunk, ...rest);
+  };
   syncBuiltinESMExports();
-  try { const result = await run(); if (attackError) throw attackError; assert.equal(hits, 1, 'exact final native writer reached'); return result; }
-  finally { cp.spawnSync = original; syncBuiltinESMExports(); }
+  try { const result = await run(); if (attackError) throw attackError; assert.equal(hits, 1, 'exact final native writer reached: ' + JSON.stringify({result, operations})); return result; }
+  finally { cp.spawnSync = original; Socket.prototype.write = originalWrite; syncBuiltinESMExports(); }
+}
+const beforeMove = (attack, run) => beforeNative(request => request?.op === 'move'
+  && request.destPath?.startsWith('trash-sessions/'), attack, run);
+async function rejectedWriter(predicate, run) {
+  const original = Socket.prototype.write;
+  let writes = 0;
+  Socket.prototype.write = function(chunk, ...rest) {
+    let frame;
+    try { frame = JSON.parse(String(chunk).trim()); } catch {}
+    if (frame?.request && predicate(frame.request)) {
+      writes++;
+      // A deterministic stdin failure after the transport marks dispatch:
+      // product code cannot know whether a native transaction committed.
+      throw Object.assign(new Error('injected stdin failure'), { code: 'EPIPE' });
+    }
+    return original.call(this, chunk, ...rest);
+  };
+  try { const result = await run(); assert.equal(writes, 1, 'uncertain writer is never replayed'); return result; }
+  finally { Socket.prototype.write = original; }
+}
+async function lostMoveResponse(run) {
+  const originalWrite = Socket.prototype.write, originalEmit = Readable.prototype.emit;
+  let pending = null, writes = 0, dropped = false;
+  Socket.prototype.write = function(chunk, ...rest) {
+    let frame;
+    try { frame = JSON.parse(String(chunk).trim()); } catch {}
+    if (frame?.request?.op === 'move') { writes++; pending = { id: frame.id, stdin: this }; }
+    return originalWrite.call(this, chunk, ...rest);
+  };
+  Readable.prototype.emit = function(event, ...args) {
+    if (event === 'data' && pending && !dropped) {
+      let frame;
+      try { frame = JSON.parse(String(args[0]).trim()); } catch {}
+      if (frame?.id === pending.id && frame.response?.ok === true) {
+        // The actual native move committed; lose only its acknowledgement.
+        // Replace the committed acknowledgement with a malformed frame. The
+        // transport treats it as communication loss; verification then checks
+        // both locations without replaying the move.
+        dropped = true;
+        args[0] = Buffer.from('{}\n');
+        return originalEmit.call(this, event, ...args);
+      }
+    }
+    return originalEmit.call(this, event, ...args);
+  };
+  try { const result = await run(); assert.equal(dropped, true); assert.equal(writes, 1, 'committed move must never be replayed'); return result; }
+  finally { Socket.prototype.write = originalWrite; Readable.prototype.emit = originalEmit; }
+}
+async function runIsolatedDataRootSwap(project, agent, data, file) {
+  const original = cp.spawn; let injected = false;
+  cp.spawn = function(command, args, options) {
+    const child = original.call(this, command, args, options), write = child.stdin.write;
+    child.stdin.write = function(chunk, ...rest) {
+      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+      for (const line of text.split(/\r?\n/)) {
+        let frame;
+        try { frame = JSON.parse(line); } catch { continue; }
+        const request = frame?.request || frame;
+        if (!injected && request?.op === 'capture' && request.root === data && request.path === 'trash-sessions') {
+          injected = true;
+          fs.renameSync(data, data + '-parked');
+          fs.mkdirSync(data);
+        }
+      }
+      return write.call(this, chunk, ...rest);
+    };
+    return child;
+  };
+  syncBuiltinESMExports();
+  try {
+    const { createSessions } = await import('../server/sessions.js');
+    const runtime = { getCurrentCwd: () => project, getWorkspaceGeneration: () => 1 };
+    const sessions = createSessions({ runtime, env: { HOME: path.dirname(agent), PI_CODING_AGENT_DIR: agent }, dataDir: data,
+      getProjects: () => [{ path: project }],
+      rpc: { request: async () => ({}), providerSessionEpoch: () => 1, providerSessionChanging: () => false,
+        getState: () => ({ bridgeRun: 1, piRunning: false }) } });
+    const result = await sessions.remove(sessions._internals.sessionId(file));
+    assert.equal(injected, true, 'async trash capture frame reached after flags-root authorization');
+    assert.equal(result.ok, false);
+    assert.deepEqual(fs.readdirSync(data), []);
+    assert.deepEqual(fs.readdirSync(data + '-parked'), []);
+  } finally { cp.spawn = original; syncBuiltinESMExports(); }
 }
 (async () => {
+  if (process.argv[2] === '--f15-data-root-swap') {
+    try { await runIsolatedDataRootSwap(process.argv[3], process.argv[4], process.argv[5], process.argv[6]); }
+    catch (error) { console.error(error.stack || error); process.exitCode = 1; }
+    return;
+  }
   if (process.platform !== 'win32') { console.log('p1-session-security: Windows NTFS qualification required; other platforms remain unqualified'); return; }
   await test('F-02 ordinary malicious native ID cannot traverse trash', async () => {
     const s = await make('P1-F02', { id: '../../outside/victim' });
@@ -146,41 +250,53 @@ async function beforeMove(attack, run) {
     assert.deepEqual(fs.readdirSync(outside), []);
   });
   await test('F-15 data-root replacement before trash capture cannot create into the replacement', async () => {
-    const s = await make('P1-data-preparation-swap'), source = evidence(s.file), original = cp.spawn;
-    const parked = s.data + '-parked'; let injected = false, rootCaptures = 0;
-    cp.spawn = function(command, args, options) {
-      const child = original.call(this, command, args, options), end = child.stdin.end;
-      child.stdin.end = function(chunk, ...rest) {
-        let request; try { request = JSON.parse(String(chunk).split('\n')[1]); } catch {}
-        if (!injected && request?.op === 'capture' && request.root === s.data) {
-          if (request.path === '.') rootCaptures++;
-          if (rootCaptures === 5 || request.path === 'trash-sessions') {
-            injected = true; fs.renameSync(s.data, parked); fs.mkdirSync(s.data);
-          }
-        }
-        return end.call(this, chunk, ...rest);
-      };
-      return child;
-    };
-    syncBuiltinESMExports(); let result;
-    try { result = await s.remove(); } finally { cp.spawn = original; syncBuiltinESMExports(); }
-    assert.equal(injected, true, 'real trash capture reached after flags-root authorization');
-    assert.equal(result.ok, false); assert.deepEqual(fs.readdirSync(s.data), []);
-    assert.deepEqual(fs.readdirSync(parked), []); assert.deepEqual(evidence(s.file), source);
+    const s = await make('P1-data-preparation-swap'), source = evidence(s.file);
+    cp.execFileSync(process.execPath, [__filename, '--f15-data-root-swap', s.project, s.agent, s.data, s.file],
+      { encoding: 'utf8', timeout: 60_000 });
+    assert.deepEqual(fs.readdirSync(s.data), []); assert.deepEqual(fs.readdirSync(s.data + '-parked'), []);
+    assert.deepEqual(evidence(s.file), source);
   });
   await test('metadata failure after successful move is reported as an incomplete deletion', async () => {
-    const s = await make('P1-metadata-failure'), before = snapshot(s.file), original = cp.spawnSync; let injected = false;
-    cp.spawnSync = function(command, args, options) {
-      let request; try { request = JSON.parse(String(options?.input).split('\n')[1]); } catch {}
-      if (request?.op === 'write' && request.path === 'session-flags.json') {
-        injected = true; fs.mkdirSync(s.resolve('data', 'session-flags.json'));
-      }
-      return original.call(this, command, args, options);
-    };
-    syncBuiltinESMExports(); let result;
-    try { result = await s.remove(); } finally { cp.spawnSync = original; syncBuiltinESMExports(); }
-    assert.equal(injected, true); assert.equal(result.ok, false); assert.equal(result.code, 'delete_metadata_failed'); assert.equal(result.moved, true);
+    const s = await make('P1-metadata-failure'), before = snapshot(s.file);
+    const result = await beforeNative(request => request?.op === 'write' && request.path === 'session-flags.json',
+      () => fs.mkdirSync(s.resolve('data', 'session-flags.json')), () => s.remove());
+    assert.equal(result.ok, false); assert.equal(result.code, 'delete_metadata_failed'); assert.equal(result.moved, true);
     assert.equal(fs.existsSync(s.file), false); assert.deepEqual(snapshot(s.resolve('data', 'trash-sessions', nativeId + '.jsonl')), before);
+  });
+  await test('uncertain native move is preserved as unknown and never replayed', async () => {
+    const s = await make('P1-move-unknown'), before = evidence(s.file);
+    const result = await rejectedWriter(request => request.op === 'move', () => s.remove());
+    assert.equal(result.ok, false); assert.equal(result.code, 'secure_files_commit_unknown');
+    assert.equal(result.commitState, 'unknown'); assert.equal(Object.hasOwn(result, 'moved'), false);
+    assert.deepEqual(result.verification, [{ state: 'unknown', source: { state: 'unchanged' }, destination: { state: 'unchanged' } }]);
+    assert.deepEqual(evidence(s.file), before); assert.deepEqual(s.mod._internals.readFlags().deleted, []);
+  });
+  await test('lost acknowledgement after actual move commit verifies source and destination without replay', async () => {
+    const s = await make('P1-move-committed-unknown'), before = snapshot(s.file);
+    const result = await lostMoveResponse(() => s.remove());
+    assert.equal(result.ok, false); assert.equal(result.code, 'secure_files_commit_unknown'); assert.equal(result.commitState, 'unknown');
+    assert.equal(Object.hasOwn(result, 'moved'), false, 'acknowledgement loss remains an uncertain product result');
+    assert.equal(fs.existsSync(s.file), false); assert.deepEqual(snapshot(s.resolve('data', 'trash-sessions', nativeId + '.jsonl')), before);
+    assert.deepEqual(s.mod._internals.readFlags().deleted, [], 'move verification never fabricates committed metadata');
+    assert.equal(result.verification[0].source.state, 'matches_intended_state');
+    assert.equal(result.verification[0].destination.state, 'matches_intended_state');
+  });
+  await test('uncertain archive flags retain read-only verification and never replay', async () => {
+    const s = await make('P1-flags-unknown'), before = evidence(s.file);
+    const result = await rejectedWriter(request => request.op === 'write' && request.path === 'session-flags.json',
+      () => s.mod.setArchived(s.id, true));
+    assert.equal(result.ok, false); assert.equal(result.code, 'secure_files_commit_unknown');
+    assert.equal(result.commitState, 'unknown'); assert.deepEqual(result.verification, [{ state: 'unchanged' }]);
+    assert.deepEqual(evidence(s.file), before); assert.deepEqual(s.mod._internals.readFlags().archived, []);
+  });
+  await test('uncertain deletion metadata preserves the confirmed move separately', async () => {
+    const s = await make('P1-delete-metadata-unknown'), before = snapshot(s.file);
+    const result = await rejectedWriter(request => request.op === 'write' && request.path === 'session-flags.json', () => s.remove());
+    assert.equal(result.ok, false); assert.equal(result.code, 'secure_files_commit_unknown');
+    assert.equal(result.commitState, 'unknown'); assert.equal(result.moved, true);
+    assert.deepEqual(result.verification, [{ state: 'unchanged' }]);
+    assert.equal(fs.existsSync(s.file), false);
+    assert.deepEqual(snapshot(s.resolve('data', 'trash-sessions', nativeId + '.jsonl')), before);
   });
   await test('C-01 final-read candidate replacement fails closed and never enters cache', async () => {
     const s = await make('P1-search-writer'); const { createSessionSearch } = await import('../server/session-search.js');
@@ -318,6 +434,44 @@ async function beforeMove(attack, run) {
     assert.ok(result.messages.every(message => !message.text.includes('replacement must never appear')));
     assert.deepEqual(evidence(s.file), replacement);
   });
+  await test('async Runtime reader preserves exact bytes, limits and header ownership', async () => {
+    const s = await make('P1-async-history');
+    const { readSessionText, readSessionTextAsync } = await import('../server/session-history.js');
+    const stat = fs.statSync(s.file), expected = { sessionId: nativeId, cwd: s.project,
+      sessionIdentity: { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs } };
+    for (const options of [{}, { maxBytes: 32 }, { maxBytes: 32, tail: true }, { maxBytes: 0 }]) {
+      assert.deepEqual(await readSessionTextAsync(s.file, { expected, ...options }), readSessionText(s.file, { expected, ...options }));
+    }
+    assert.equal((await readSessionTextAsync(s.file, { expected: { ...expected, sessionId: 'wrong' } })).ok, false);
+  });
+  for (const kind of ['replacement', 'header-rewrite']) {
+    await test(`async Runtime reader refuses ${kind} during the body read`, async () => {
+      const s = await make('P1-async-' + kind), source = snapshot(s.file), originalOpen = fs.promises.open;
+      const { readSessionTextAsync } = await import('../server/session-history.js');
+      let injected = false, replacement;
+      fs.promises.open = async function(...args) {
+        const handle = await originalOpen.apply(this, args);
+        if (path.resolve(args[0]) !== path.resolve(s.file)) return handle;
+        const originalRead = handle.read; let reads = 0;
+        handle.read = async function(...readArgs) {
+          if (++reads === 2) {
+            injected = true;
+            if (kind === 'replacement') fs.renameSync(s.file, s.file + '.parked');
+            fs.writeFileSync(s.file, nativeBody(s.project, 'other-session', 'replacement private sentinel'));
+            replacement = evidence(s.file);
+          }
+          return originalRead.apply(this, readArgs);
+        };
+        return handle;
+      };
+      let result;
+      try { result = await readSessionTextAsync(s.file, { expected: { sessionId: nativeId, cwd: s.project }, stable: true }); }
+      finally { fs.promises.open = originalOpen; }
+      assert.equal(injected, true); assert.equal(result.ok, false); assert.equal(result.code, 'history_unavailable');
+      assert.deepEqual(evidence(s.file), replacement);
+      if (kind === 'replacement') assert.deepEqual(snapshot(s.file + '.parked'), source);
+    });
+  }
   await test('Classic unarchive keeps its existing current/running metadata-only behavior', async () => {
     const s = await make('P1-unarchive-active'), source = evidence(s.file);
     assert.equal((await s.mod.setArchived(s.id, true)).ok, true);

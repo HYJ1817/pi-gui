@@ -29,6 +29,20 @@ function check(name, cond, extra) {
     console.log('  FAIL ' + name + (ok ? '  → ' + ok : extra ? '  → ' + extra : ''));
   }
 }
+async function checkAsync(name, fn) {
+  try {
+    if (await fn()) {
+      pass++;
+      console.log('  ok   ' + name);
+    } else {
+      fail++;
+      console.log('  FAIL ' + name);
+    }
+  } catch (error) {
+    fail++;
+    console.log('  FAIL ' + name + '  → ' + (error?.code || error?.message || error));
+  }
+}
 function section(t) {
   console.log('\n--- ' + t + ' ---');
 }
@@ -100,13 +114,12 @@ const settle = () => new Promise((r) => setImmediate(r));
 async function call(pc, method, url, { headers = {}, body = '' } = {}) {
   const req = mockReq({ method, url, headers });
   const res = mockRes();
-  pc.handle(req, res, new URL(url, 'http://127.0.0.1:7788'));
+  const pending = pc.handle(req, res, new URL(url, 'http://127.0.0.1:7788'));
   if (body) {
     req.emit('data', Buffer.from(body, 'utf8'));
     req.emit('end');
   }
-  await settle();
-  await settle();
+  await pending;
   return res;
 }
 
@@ -474,13 +487,12 @@ function cleanup() {
     const hit = async (method, url, headers = {}, body = '') => {
       const req = mockReq({ method, url, headers });
       const res = mockRes();
-      router(req, res);
+      const pending = router(req, res);
       if (body) {
         req.emit('data', Buffer.from(body, 'utf8'));
         req.emit('end');
       }
-      await settle();
-      await settle();
+      await pending;
       return res;
     };
 
@@ -716,6 +728,28 @@ function cleanup() {
    * 在**产物**里找指纹：模块的字符串常量、路由、桥接事件名。
    * 这是「开发能跑、装包缺模块」唯一拦得住的检查方式。 */
   section('打包兼容性（真实 bundle）');
+
+  section('异步项目配置热路径');
+  {
+    const dir = mkProject('async-project-config');
+    const pc = mk(dir);
+    pc.write({ instructions: 'async fixture', thinking: 'medium' });
+    await checkAsync('异步项目配置读取、启动准备、签名与写入保留相同安全语义', async () => {
+      const detail = await pc.readAuthorizedAsync();
+      if (detail.public.config.thinking !== 'medium' || !detail.auth?.rootWitness || detail.auth?.witness?.target?.type !== 'file') return false;
+      const launch = await pc.prepareLaunchAsync();
+      if (!launch.args.includes('--thinking') || !launch.args.includes('medium')
+        || !launch.args.includes('--append-system-prompt')
+        || fs.readFileSync(instructionsPath(dir), 'utf8') !== 'async fixture') return false;
+      const signature = await pc.launchSignatureAsync();
+      if (typeof signature !== 'string' || !signature.includes('async fixture')) return false;
+      const updated = await pc.writeAsync({ instructions: 'async update', thinking: 'low' }, detail.auth);
+      if (updated.config.thinking !== 'low'
+        || JSON.parse(fs.readFileSync(configPath(dir), 'utf8')).instructions !== 'async update') return false;
+      const sync = await pc.syncInstructionsFileAsync();
+      return sync.ok && fs.readFileSync(instructionsPath(dir), 'utf8') === 'async update';
+    });
+  }
 
   {
     const src = fs.readFileSync(path.join(ROOT, 'server', 'project-config.js'), 'utf8');

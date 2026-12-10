@@ -39,29 +39,46 @@ export function createSubagentDisplaySources({ getRegistry, classic } = {}) {
   }
   async function classicSource(nativeSessionId) {
     const witness = classic.capture();
-    const target = classic.resolveSession(nativeSessionId);
-    if (!target?.file || target.sessionId !== nativeSessionId) fail();
-    const identity = targetIdentity(target);
-    const isCurrent = () => {
-      try {
-        const current = classic.resolveSession(nativeSessionId);
-        return classic.isCurrent(witness) === true && current && targetIdentity(current) === identity;
-      } catch { return false; }
-    };
-    if (!isCurrent()) fail();
+    const scopeCurrent = () => classic.isCurrent(witness) === true;
+    if (!scopeCurrent()) fail();
     // A live in-memory navigation may not yet have a persisted append. Use its
-    // proved native branch rather than claiming the last disk leaf is current.
+    // proved native branch rather than enumerating persisted sessions first.
+    // The private RPC proof owns the live session, branch and owner epochs;
+    // a disk locator is neither necessary nor authoritative for that branch.
     if (classic.readLive) {
       const live = await classic.readLive(nativeSessionId);
       if (live) {
-        if (!isCurrent() || typeof live.isCurrent !== 'function' || !live.isCurrent()) fail();
-        return { ...live, sessionId: nativeSessionId, identity, canControl: true,
-          isCurrent: () => isCurrent() && live.isCurrent() };
+        if (!scopeCurrent() || typeof live.isCurrent !== 'function' || !live.isCurrent()) fail();
+        return { ...live, sessionId: nativeSessionId, canControl: true,
+          isCurrent: () => scopeCurrent() && live.isCurrent() };
       }
     }
+    if (!scopeCurrent()) fail();
+    const resolve = classic.resolveSessionAsync || classic.resolveSession;
+    const target = await resolve(nativeSessionId);
+    if (!scopeCurrent() || !target?.file || target.sessionId !== nativeSessionId) fail();
+    const identity = targetIdentity(target);
+    const isCurrentAsync = async () => {
+      try {
+        if (!scopeCurrent()) return false;
+        const current = await resolve(nativeSessionId);
+        return scopeCurrent() && current && targetIdentity(current) === identity;
+      } catch { return false; }
+    };
+    // Only the live proof above grants control. Keep synchronous compatibility
+    // for legacy in-process callers; an async-only disk source cannot authorize
+    // a synchronous mutation callback. HTTP read boundaries await the full proof.
+    const isCurrent = () => {
+      if (classic.resolveSessionAsync) return false;
+      try {
+        const current = classic.resolveSession(nativeSessionId);
+        return scopeCurrent() && current && targetIdentity(current) === identity;
+      } catch { return false; }
+    };
+    if (!await isCurrentAsync()) fail();
     const native = readSubagentNativeHistory(target.file, target);
-    if (!isCurrent()) fail();
-    return { ...native, sessionId: nativeSessionId, isCurrent };
+    if (!await isCurrentAsync()) fail();
+    return { ...native, sessionId: nativeSessionId, isCurrent, isCurrentAsync };
   }
   return Object.freeze({
     resolveParent: parent => parent.kind === 'runtime' ? runtimeSource(parent.conversationId) : classicSource(parent.nativeSessionId),
