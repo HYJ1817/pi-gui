@@ -115,6 +115,7 @@ async function buildRepo() {
   w(path.join(REPO, 'old.txt'), 'old\n');
   w(path.join(REPO, 'sub', 'keep.txt'), 'keep\n');
   w(path.join(REPO, 'with space', '中文 文件.txt'), '中1\n中2\n');
+  w(path.join(REPO, 'deep', 'nested', 'restore.txt'), 'deep original\n');
 
   await gitIn(REPO, ['add', '-A']);
   await gitIn(REPO, ['commit', '-q', '-m', 'init']);
@@ -439,6 +440,13 @@ const post = (p, payload, extra = {}) => jsonReq(p, authed({ method: 'POST', bod
   const rD = await gitRestore(REPO_REAL, 'gone.txt');
   check('已删除文件可恢复', () => rD.ok === true && rD.action === 'restored-deleted' || JSON.stringify(rD));
   check('恢复后文件真的回来了', () => fs.existsSync(path.join(REPO, 'gone.txt')));
+
+  fs.rmSync(path.join(REPO, 'deep'), { recursive: true, force: true });
+  const rDeep = await gitRestore(REPO_REAL, 'deep/nested/restore.txt');
+  check('删除整个父目录后仍可按原路径恢复（与 git restore 一致）', () => rDeep.ok === true && rDeep.action === 'restored-deleted' || JSON.stringify(rDeep));
+  check('恢复时父目录链被重建且内容逐字节一致', () => fs.existsSync(path.join(REPO, 'deep', 'nested', 'restore.txt')) && fs.readFileSync(path.join(REPO, 'deep', 'nested', 'restore.txt'), 'utf8') === 'deep original\n');
+  const stAfterDeep = await gitStatus(REPO_REAL);
+  check('父目录恢复后没有留下额外待撤销状态', () => !(stAfterDeep.files || []).some((f) => f.path === 'deep/nested/restore.txt') || JSON.stringify(stAfterDeep.files && stAfterDeep.files.filter((f) => f.path.startsWith('deep/'))));
 
   const rU = await gitRestore(REPO_REAL, 'new.txt');
   check('未跟踪文件无确认 → needsConfirm', () => rU.ok === false && rU.needsConfirm === true || JSON.stringify(rU));
