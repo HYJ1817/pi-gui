@@ -703,8 +703,36 @@ skip 不计入通过分母；没有通过上述数字宣称 canonical 完整执�
 
 ## 12. 结论
 
+### 精确提交 CI 的新增失败证据
+
+PR head `e7c26adf610ac3f46319f22af331d08da502e2c4` 的 run
+[`48641735646`](https://github.com/HYJ1817/pi-gui/actions/runs/48641735646) 中，
+Faults 在首个 `open-session` HTTP 请求 **10006.6615 ms** 超时；共 **3/9 passed、
+6 failed、0 skip**，其后 owner/artifact/fixture 缺失均为连带错误。该运行的 UI、计划校验
+和 Electron build/check 已成功，其余组在本次记录时尚未结束。不能把先前本地 **9/9**
+解释为 CI 根因已关闭，第 11 节的同步阻塞证据仅解释已复现的原 P1 调用链。
+
+保持生产代码与测试不变的本地两次附加 trace 均 **9/9**（**12.416/13.276 s**）。
+第二次首个 open-session HTTP **1679.054 ms**：四次异步 Git 约 **498 ms**，helper
+启动/编译/首个 capture **1163.309 ms**，随后 read/capture **10.190/1.680 ms**；
+未观察到 spawnSync/execSync/execFileSync 或超过 25 ms 的同步文件操作。HTTP 返回后才
+启动 guardian，不能将本次 CI 超时归于 guardian 连接，也没有证据归为环境抖动。
+完整 TEMP trace 在 `pi-gui-p1-ci-helper-trace-5f2dbe85b1bf408888d4eccc6d7bcfe3/`。
+
+新增仅用于此进程测试的透明 preload，以最多 **256** 条 IPC 事件记录白名单原生 op、
+root/leaf、helper/Git 启动、首个输出、close 后字节计数、HTTP 时序和事件循环 gap；
+不记录路径、请求/原生身份、参数、正文或 stderr 内容。首个请求异常时输出一次有界诊断，
+仍重新抛出原错误。保留原 **10000 ms** 请求 timeout、全部断言、环境白名单和真实
+server→registry→guardian/RPC 链。fixture TEMP smoke **8/8** 验证转发、容量及去敏。
+最终接入后原套件 **9/9、0 failed、0 skip、12.188 s**，日志
+`.p1-ci-timeline-html-process-final.log`；计划校验仍 **445 leaves**。限定增量独立只读
+复审 **Blocker 0 / Important 0 / Nit 0**。preload 增加有限计时/解析/IPC 开销，达到容量后
+截断，不能据未记录操作推断其不存在。该增量只补充下一次 CI 的判因证据，不是产品修复，
+不核销 CI 或性能门槛。没有产品字节变化，沿用已验证产物，不重建同一资源。
+
 开发状态：已实施的增量安全、预算、生命周期及异步业务修复已有定向与独立复审证据，
 Windows 重建与正常沙箱完成。**I-01 / I-PERF-01 Important 未解决，整体代码验收不通过**；
-最终 app/exe **27/27、57/57**；精确 HEAD canonical 完整 CI 仍待完成。不得把该增量推送
+最终 app/exe **27/27、57/57**；当前 CI 首个失败根因尚未取得最终修复证据，
+精确 HEAD canonical 完整 CI 未通过。不得把该增量推送
 解释为所有 P1 目标已完成、用户批准性能延期或门槛通过。
 合并许可：未授予。发布许可：未授予。
