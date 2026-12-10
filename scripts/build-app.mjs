@@ -131,6 +131,8 @@ fs.copyFileSync(path.join(ROOT, 'server/session-revert-object-native.ps1'), path
 fs.copyFileSync(path.join(ROOT, 'server/session-revert-object-write-native.ps1'), path.join(STAGE, 'revert-object/write.ps1'));
 fs.mkdirSync(path.join(STAGE, 'candidate'), { recursive: true });
 fs.copyFileSync(path.join(ROOT, 'server/candidate-write-native.ps1'), path.join(STAGE, 'candidate/write.ps1'));
+fs.mkdirSync(path.join(STAGE, 'secure-files'), { recursive: true });
+fs.copyFileSync(path.join(ROOT, 'server/secure-files-native.ps1'), path.join(STAGE, 'secure-files/native.ps1'));
 
 for (const [key, src] of [
   ['pdfjs/standard_fonts', path.join(PDFJS, 'standard_fonts')],
