@@ -3,6 +3,82 @@
 const { assert, fs, os, path, fixture, inside, snapshot: snapshotBytes } = require('./audit-p0/support.cjs');
 const cp = require('node:child_process');
 const { syncBuiltinESMExports } = require('node:module');
+const helperInjections = new Set();
+const launchChild = cp.spawn;
+function helperRequest(line) {
+  try {
+    const frame = JSON.parse(line);
+    const request = frame.request || frame;
+    return request && typeof request.root === 'string' && typeof request.op === 'string' ? { frame, request } : null;
+  } catch { return null; }
+}
+function fireHelper(phase, request) {
+  for (const hook of helperInjections) {
+    if (!hook.count && hook.phase === phase && path.resolve(request.root) === path.resolve(hook.at) && hook.predicate(request)) {
+      hook.count++;
+      hook.operation(request);
+    }
+  }
+}
+// Observe the real stdio protocol so fault injections still reach a reused
+// asynchronous helper. No request is replaced or fulfilled by the test.
+cp.spawn = function(command, args, options) {
+  const child = launchChild.call(this, command, args, options);
+  if (!args?.includes('-EncodedCommand') || !child.stdin || !child.stdout) return child;
+  const pending = new Map();
+  const write = child.stdin.write;
+  let input = '', output = Buffer.alloc(0), rawRemaining = 0, rawResponse = null;
+  child.stdin.write = function(chunk, ...rest) {
+    input += Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk);
+    let end;
+    while ((end = input.indexOf('\n')) >= 0) {
+      const parsed = helperRequest(input.slice(0, end)); input = input.slice(end + 1);
+      if (parsed) { pending.set(String(parsed.frame.id || ''), parsed.request); fireHelper('before', parsed.request); }
+    }
+    return write.call(this, chunk, ...rest);
+  };
+  const emit = child.stdout.emit;
+  child.stdout.emit = function(event, chunk, ...rest) {
+    let disconnect = null;
+    const completed = response => {
+      const id = String(response.id || ''), request = pending.get(id);
+      if (!request) return;
+      pending.delete(id);
+      if ((response.response || response).ok) {
+        fireHelper('after', request);
+        if (disconnect) { fireHelper('disconnect', request); child.kill(); }
+      }
+    };
+    if (event === 'data') {
+      disconnect = [...helperInjections].find(hook => !hook.count && hook.phase === 'disconnect'
+        && [...pending.values()].some(request => path.resolve(request.root) === path.resolve(hook.at) && hook.predicate(request)));
+      output = Buffer.concat([output, Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)]);
+      while (output.length) {
+        // Observe the complete real response without decoding raw read bodies
+        // as UTF-8/JSON. Binary bytes can contain LF or no final newline.
+        if (rawRemaining) {
+          const count = Math.min(rawRemaining, output.length);
+          rawRemaining -= count; output = output.subarray(count);
+          if (rawRemaining) break;
+          completed(rawResponse); rawResponse = null;
+          continue;
+        }
+        const end = output.indexOf(0x0a);
+        if (end < 0) break;
+        const line = output.subarray(0, end).toString('utf8'); output = output.subarray(end + 1);
+        let response;
+        try { response = JSON.parse(line); } catch { continue; }
+        if (response.format === 'raw-v1' && Number.isSafeInteger(response.rawByteCount) && response.rawByteCount > 0) {
+          rawRemaining = response.rawByteCount; rawResponse = response;
+        } else completed(response);
+      }
+    }
+    if (disconnect) return true; // Lose the real response after the native operation completed.
+    return emit.call(this, event, chunk, ...rest);
+  };
+  return child;
+};
+syncBuiltinESMExports();
 
 (async () => {
   const { gitRestore, restoreAllGit } = await import('../lib/git.js');
@@ -75,8 +151,29 @@ const { syncBuiltinESMExports } = require('node:module');
       if (!fired && typeof file === 'string' && inside(at, file)) { fired++; operation(); }
       return originalUnlink.call(this, file, ...args);
     };
+    const helperHook = { phase: 'before', at, predicate: request => ['remove', 'mutate', 'write'].includes(request.op), operation: () => { if (!fired) { fired++; operation(); } }, count: 0 };
+    helperInjections.add(helperHook);
     syncBuiltinESMExports();
-    return { fired: () => fired, restore() { cp.spawn = originalSpawn; cp.spawnSync = originalSpawnSync; fs.unlinkSync = originalUnlink; syncBuiltinESMExports(); } };
+    return { fired: () => fired, restore() { helperInjections.delete(helperHook); cp.spawn = originalSpawn; cp.spawnSync = originalSpawnSync; fs.unlinkSync = originalUnlink; syncBuiltinESMExports(); } };
+  }
+  function injectAfterHelper(at, predicate, operation) {
+    const originalSpawnSync = cp.spawnSync;
+    let fired = 0;
+    cp.spawnSync = function(command, args, options) {
+      const result = originalSpawnSync.call(this, command, args, options);
+      let request = null;
+      if (!fired && options?.input) {
+        try {
+          request = JSON.parse(String(options.input).trim().split(/\r?\n/).at(-1));
+        } catch { /* not a helper request */ }
+      }
+      if (request && path.resolve(request.root) === path.resolve(at) && predicate(request)) { fired++; operation(request); }
+      return result;
+    };
+    const helperHook = { phase: 'after', at, predicate, operation: request => { if (!fired) { fired++; operation(request); } }, count: 0 };
+    helperInjections.add(helperHook);
+    syncBuiltinESMExports();
+    return { fired: () => fired, restore() { helperInjections.delete(helperHook); cp.spawnSync = originalSpawnSync; syncBuiltinESMExports(); } };
   }
   async function test(name, fn) { try { await fn(); passed++; console.log('ok ' + name); } catch (error) { failed++; console.error('not ok ' + name + ': ' + error.stack); } }
   try {
@@ -120,6 +217,34 @@ const { syncBuiltinESMExports } = require('node:module');
        * What must hold: bytes exact, status clean, entry identity unchanged. */
       assert.equal(git(at, ['status', '--porcelain']), '', 'binary restore must leave a clean status');
       assert.equal(git(at, ['ls-files', '-s', '--', 'binary.dat']).trim().split(/\s+/)[1], git(at, ['rev-parse', 'HEAD:binary.dat']).trim());
+    });
+    for (const mib of [6, 7, 8]) await test(`tracked ${mib} MiB binary restore separates raw bytes from the protocol envelope`, async () => {
+      const at = repo('binary-budget-' + mib), file = path.join(at, 'large.bin');
+      const original = Buffer.alloc(mib * 1024 * 1024, 83);
+      original[0] = 0; original[Math.floor(original.length / 2)] = 173; original[original.length - 1] = 255;
+      fs.writeFileSync(file, original); git(at, ['add', '--', 'large.bin']); commitFixture(at, 'large binary');
+      const expected = snapshotBytes(file), indexEntry = git(at, ['ls-files', '-s', '--', 'large.bin']);
+      fs.writeFileSync(file, 'dirty sentinel\n');
+      const result = await gitRestore(at, 'large.bin');
+      assert.equal(result.ok, true, JSON.stringify(result));
+      const actual = fs.readFileSync(file);
+      assert.equal(actual.length, original.length, 'returned working-tree byte count must match the raw budget');
+      assert.deepEqual(snapshotBytes(file), expected, 'restored content SHA256 and byte length must match the committed blob');
+      assert.deepEqual(actual, original, 'Base64 and JSON framing must preserve every restored byte');
+      assert.equal(git(at, ['ls-files', '-s', '--', 'large.bin']), indexEntry, 'restore must preserve the staged blob identity');
+      assert.equal(git(at, ['status', '--porcelain']), '', 'large file index stat refresh must converge immediately');
+    });
+    await test('tracked binary over the 8 MiB native raw budget returns an explicit refusal before writing', async () => {
+      const at = repo('binary-budget-over'), file = path.join(at, 'large.bin');
+      const original = Buffer.alloc(8 * 1024 * 1024 + 1, 83); original[0] = 0;
+      fs.writeFileSync(file, original); git(at, ['add', '--', 'large.bin']); commitFixture(at, 'over-budget binary');
+      fs.writeFileSync(file, 'over-budget dirty sentinel\n');
+      const before = snapshot(file), index = path.join(at, '.git', 'index'), indexBefore = fs.readFileSync(index);
+      const result = await gitRestore(at, 'large.bin');
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.equal(result.code, 'git_blob_budget', 'unsupported raw capacity must be a recognizable capability refusal');
+      assert.deepEqual(snapshot(file), before, 'capacity refusal must preserve source bytes and object identity');
+      assert.deepEqual(fs.readFileSync(index), indexBefore, 'capacity refusal must preserve index bytes');
     });
     await test('batch preserves collision and continues with separately authorized safe item', async () => {
       const at = repo('batch');
@@ -169,17 +294,64 @@ const { syncBuiltinESMExports } = require('node:module');
         }
         return originalSpawnSync.call(this, command, args, options);
       };
+      const helperHook = { phase: 'before', at: path.join(at, '.git'), predicate: request => request.op === 'mutate', operation: () => { if (!fired) { fired++; operation(); } }, count: 0 };
+      helperInjections.add(helperHook);
       syncBuiltinESMExports();
       let result; try { result = await gitRestore(at, 'bucket/a.txt'); }
-      finally { cp.spawnSync = originalSpawnSync; syncBuiltinESMExports(); }
+      finally { helperInjections.delete(helperHook); cp.spawnSync = originalSpawnSync; syncBuiltinESMExports(); }
       assert.equal(fired, 1, 'the stat-refresh writer boundary must be reached');
       assert.equal(result.ok, false, JSON.stringify(result));
+      assert.deepEqual(result.publication, { worktree: 'committed', index: 'refused' });
+      assert.equal(result.partial, true, 'the confirmed worktree commit must remain explicit');
       /* The authorized worktree publication stands (real Git shape), the
        * replacement index object is never overwritten: its bytes are still
        * the pre-restore index, and `git status` converges content-clean. */
       assert.equal(fs.readFileSync(path.join(at, 'bucket', 'a.txt'), 'utf8'), 'original\n');
       assert.deepEqual(fs.readFileSync(index), indexBefore, 'the replacement object must survive the refused write');
       assert.equal(git(at, ['status', '--porcelain']), '', 'worktree, HEAD and index content must agree after the partial publication');
+    });
+    for (const stage of ['worktree', 'index', 'remove', 'batch']) await test(`${stage} response loss preserves unknown commit evidence without replay`, async () => {
+      const at = stage === 'batch' ? nestedParentFixture('unknown-' + stage) : repo('unknown-' + stage);
+      const file = path.join(at, 'bucket', stage === 'remove' ? 'new.txt' : 'a.txt');
+      fs.writeFileSync(file, 'dirty sentinel\n');
+      if (stage === 'batch') fs.writeFileSync(path.join(at, 'bucket', 'other.txt'), 'other dirty\n');
+      const index = path.join(at, '.git', 'index'), indexBefore = fs.readFileSync(index);
+      const mutationRoot = stage === 'index' ? path.join(at, '.git') : at;
+      let worktreeWrites = 0, indexWrites = 0;
+      const observer = { phase: 'before', at, predicate: request => {
+        if (['mutate', 'remove'].includes(request.op)) worktreeWrites++;
+        return false;
+      }, operation() {}, count: 0 };
+      const indexObserver = { phase: 'before', at: path.join(at, '.git'), predicate: request => {
+        if (request.op === 'mutate') indexWrites++;
+        return false;
+      }, operation() {}, count: 0 };
+      const disconnect = { phase: 'disconnect', at: mutationRoot,
+        predicate: request => request.op === (stage === 'remove' ? 'remove' : 'mutate'), operation() {}, count: 0 };
+      helperInjections.add(observer); helperInjections.add(indexObserver); helperInjections.add(disconnect);
+      let result;
+      try { result = stage === 'batch' ? await restoreAllGit(at, { planned: true })
+        : await gitRestore(at, 'bucket/' + path.basename(file), { deleteUntracked: stage === 'remove' }); }
+      finally { helperInjections.delete(observer); helperInjections.delete(indexObserver); helperInjections.delete(disconnect); }
+      assert.equal(disconnect.count, 1, 'the real native writer must have returned before communication loss');
+      const failure = stage === 'batch' ? result.skipped.find(item => item.path === 'bucket/a.txt') : result;
+      assert.ok(failure, JSON.stringify(result));
+      assert.equal(failure.code, 'secure_files_commit_unknown', JSON.stringify(result));
+      assert.equal(failure.commitState, 'unknown');
+      assert.deepEqual(failure.verification, [{ state: 'matches_intended_state' }], 'unknown commits require read-only state evidence');
+      assert.deepEqual(failure.publication, { worktree: stage === 'index' ? 'committed' : 'unknown', index: stage === 'index' ? 'unknown' : 'not_started' });
+      assert.equal(Boolean(failure.partial), stage === 'index');
+      assert.equal(worktreeWrites, stage === 'batch' ? 2 : 1, 'an uncertain writer must never be replayed');
+      assert.equal(indexWrites, stage === 'worktree' || stage === 'remove' ? 0 : 1, 'only confirmed worktree writes may advance to index publication');
+      if (stage === 'remove') assert.equal(fs.existsSync(file), false, 'the committed removal remains visible after response loss');
+      else assert.equal(fs.readFileSync(file, 'utf8'), 'original\n', 'the authorized native write actually committed');
+      if (stage === 'worktree' || stage === 'remove') assert.deepEqual(fs.readFileSync(index), indexBefore, 'no later index mutation may follow an unconfirmed worktree result');
+      if (stage === 'index') assert.equal(git(at, ['status', '--porcelain']), '', 'the committed stat refresh remains Git-compatible');
+      if (stage === 'batch') {
+        assert.deepEqual(result.restored.map(item => item.path), ['bucket/other.txt']);
+        assert.equal(fs.readFileSync(path.join(at, 'bucket', 'other.txt'), 'utf8'), 'other original\n');
+      }
+      assert.equal(fs.existsSync(path.join(at, '.git', 'index.lock')), false, 'native termination must release the transaction lock');
     });
     await test('untracked restore refuses a same-name replacement and preserves both objects', async () => {
       const at = repo('untracked-name');
@@ -285,6 +457,130 @@ const { syncBuiltinESMExports } = require('node:module');
       assert.equal(topLevel.ok, true, JSON.stringify(topLevel));
       assert.equal(fs.readFileSync(path.join(at, 'bucket', 'a.txt'), 'utf8'), 'original\n');
       assert.equal(git(at, ['status', '--porcelain']), '');
+    });
+    await test('missing parent replaced by an ordinary file before preparation is refused', async () => {
+      const at = nestedParentFixture('missing-parent-file-before-prepare');
+      fs.rmSync(path.join(at, 'bucket'), { recursive: true, force: true });
+      const index = path.join(at, '.git', 'index'), indexBefore = fs.readFileSync(index);
+      const parent = path.join(at, 'bucket');
+      let sentinelBefore;
+      const hook = injectAfterHelper(at, request => request.op === 'capture' && request.path === 'bucket/nested/a.txt', () => {
+        fs.writeFileSync(parent, 'external parent sentinel\n');
+        sentinelBefore = snapshot(parent);
+      });
+      let result; try { result = await gitRestore(at, 'bucket/nested/a.txt'); } finally { hook.restore(); }
+      assert.equal(hook.fired(), 1, 'parent race must land after the initial missing-target witness');
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.match(result.code || '', /secure_files_(?:stale|type_refused|refused)|git_restore_parent_/);
+      assert.deepEqual(snapshot(parent), sentinelBefore, 'ordinary parent sentinel must survive');
+      assert.deepEqual(fs.readFileSync(index), indexBefore, 'refusal must not publish an index update');
+    });
+    await test('batch restore recreates a shared missing parent chain using only this batch witnesses', async () => {
+      const at = nestedParentFixture('missing-parent-batch-restore');
+      fs.rmSync(path.join(at, 'bucket'), { recursive: true, force: true });
+      const result = await restoreAllGit(at, { planned: true });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.equal(result.skipped.length, 0, JSON.stringify(result));
+      assert.deepEqual(result.restored.map(item => item.path), ['bucket/a.txt', 'bucket/nested/a.txt', 'bucket/other.txt']);
+      assert.equal(fs.readFileSync(path.join(at, 'bucket', 'a.txt'), 'utf8'), 'original\n');
+      assert.equal(fs.readFileSync(path.join(at, 'bucket', 'nested', 'a.txt'), 'utf8'), 'nested original\n');
+      assert.equal(fs.readFileSync(path.join(at, 'bucket', 'other.txt'), 'utf8'), 'other original\n');
+      assert.equal(git(at, ['status', '--porcelain']), '');
+    });
+    await test('missing tracked target created during parent preparation is refused without touching sentinel or index', async () => {
+      const at = nestedParentFixture('missing-parent-leaf-race');
+      fs.rmSync(path.join(at, 'bucket'), { recursive: true, force: true });
+      const index = path.join(at, '.git', 'index'), indexBefore = fs.readFileSync(index);
+      const target = path.join(at, 'bucket', 'nested', 'a.txt'); let sentinelBefore;
+      const hook = injectAfterHelper(at, request => request.op === 'ensureDir', () => {
+        fs.writeFileSync(target, 'external sentinel\n');
+        sentinelBefore = snapshot(target);
+      });
+      let result; try { result = await gitRestore(at, 'bucket/nested/a.txt'); } finally { hook.restore(); }
+      assert.equal(hook.fired(), 1, 'race must run after ensureDir commits and before target capture');
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.equal(result.code, 'git_restore_target_appeared');
+      assert.deepEqual(snapshot(target), sentinelBefore);
+      assert.deepEqual(fs.readFileSync(index), indexBefore, 'refusal must not publish an index update');
+    });
+    await test('ordinary parent replacement after ensureDir is refused and leaves sentinel and index unchanged', async () => {
+      const at = nestedParentFixture('missing-parent-ordinary-replacement');
+      fs.rmSync(path.join(at, 'bucket'), { recursive: true, force: true });
+      const index = path.join(at, '.git', 'index'), indexBefore = fs.readFileSync(index);
+      const target = path.join(at, 'bucket', 'nested', 'a.txt'); let sentinelBefore;
+      const hook = injectAfterHelper(at, request => request.op === 'ensureDir', () => {
+        fs.renameSync(path.join(at, 'bucket', 'nested'), path.join(at, 'bucket', 'nested.parked'));
+        fs.mkdirSync(path.join(at, 'bucket', 'nested'));
+        fs.writeFileSync(target, 'external sentinel\n');
+        sentinelBefore = snapshot(target);
+      });
+      let result; try { result = await gitRestore(at, 'bucket/nested/a.txt'); } finally { hook.restore(); }
+      assert.equal(hook.fired(), 1, 'race must run after ensureDir commits and before target capture');
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.equal(result.code, 'git_restore_parent_stale');
+      assert.deepEqual(snapshot(target), sentinelBefore);
+      assert.equal(fs.existsSync(path.join(at, 'bucket', 'nested.parked', 'a.txt')), false);
+      assert.deepEqual(fs.readFileSync(index), indexBefore, 'refusal must not publish an index update');
+    });
+    await test('workspace replacement after ensureDir is refused without changing replacement or original index', async () => {
+      const at = nestedParentFixture('missing-parent-workspace-replacement');
+      fs.rmSync(path.join(at, 'bucket'), { recursive: true, force: true });
+      const parked = at + '.parked', originalIndex = path.join(parked, '.git', 'index');
+      const originalIndexBefore = fs.readFileSync(path.join(at, '.git', 'index'));
+      const target = path.join(at, 'bucket', 'nested', 'a.txt'); let sentinelBefore;
+      const hook = injectAfterHelper(at, request => request.op === 'ensureDir', () => {
+        fs.renameSync(at, parked);
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, 'replacement workspace sentinel\n');
+        sentinelBefore = snapshot(target);
+      });
+      let result; try { result = await gitRestore(at, 'bucket/nested/a.txt'); } finally { hook.restore(); }
+      assert.equal(hook.fired(), 1, 'workspace swap must occur after parent creation and before target recapture');
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.match(result.code || '', /^(?:secure_files_[a-z_]+|git_restore_[a-z_]+)$/,
+        'workspace replacement must produce a recognizable fail-closed refusal: ' + JSON.stringify(result));
+      assert.deepEqual(snapshot(target), sentinelBefore);
+      assert.deepEqual(fs.readFileSync(originalIndex), originalIndexBefore, 'original Git index must remain unchanged');
+      assert.deepEqual(git(parked, ['status', '--porcelain']), ' D bucket/a.txt\n D bucket/nested/a.txt\n D bucket/other.txt\n');
+    });
+    await test('same-name file created at the final missing-target writer is refused', async () => {
+      const at = nestedParentFixture('missing-parent-final-writer-race');
+      const target = path.join(at, 'bucket', 'nested', 'a.txt'); fs.rmSync(target);
+      const index = path.join(at, '.git', 'index'), indexBefore = fs.readFileSync(index);
+      let sentinelBefore;
+      const hook = injectWriter(at, () => {
+        fs.writeFileSync(target, 'final writer sentinel\n');
+        sentinelBefore = snapshot(target);
+      });
+      let result; try { result = await gitRestore(at, 'bucket/nested/a.txt'); } finally { hook.restore(); }
+      assert.equal(hook.fired(), 1);
+      assert.equal(result.ok, false, JSON.stringify(result));
+      assert.ok(['secure_files_stale', 'secure_files_exists'].includes(result.code), JSON.stringify(result));
+      assert.deepEqual(snapshot(target), sentinelBefore, 'create-only writer must preserve the new file object and bytes');
+      assert.deepEqual(fs.readFileSync(index), indexBefore, 'failed worktree publication must leave index bytes unchanged');
+    });
+    await test('batch restore refuses a later tracked target created after preflight', async () => {
+      const at = repo('batch-missing-target-race');
+      fs.writeFileSync(path.join(at, 'alpha.txt'), 'alpha original\n');
+      fs.writeFileSync(path.join(at, 'z-later.txt'), 'later original\n');
+      git(at, ['add', '--', 'alpha.txt', 'z-later.txt']); commitFixture(at, 'batch missing leaves');
+      fs.rmSync(path.join(at, 'alpha.txt')); fs.rmSync(path.join(at, 'z-later.txt'));
+      const later = path.join(at, 'z-later.txt'), index = path.join(at, '.git', 'index');
+      let indexAfterFirst, sentinelBefore;
+      const hook = injectAfterHelper(path.join(at, '.git'), request => request.op === 'mutate', () => {
+        indexAfterFirst = fs.readFileSync(index);
+        fs.writeFileSync(later, 'batch external sentinel\n');
+        sentinelBefore = snapshot(later);
+      });
+      let result; try { result = await restoreAllGit(at, { planned: true }); } finally { hook.restore(); }
+      assert.equal(hook.fired(), 1, 'the later target must be created after the first item has committed its index refresh');
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(result.restored.map(item => item.path), ['alpha.txt']);
+      assert.deepEqual(result.skipped.map(item => item.path), ['z-later.txt']);
+      assert.match(result.skipped[0].reason, /git_restore_target_appeared|secure_files_(?:stale|exists)/);
+      assert.deepEqual(snapshot(later), sentinelBefore, 'batch refusal must preserve the other process file');
+      assert.ok(Buffer.isBuffer(indexAfterFirst), 'first item index refresh must have committed before injection');
+      assert.deepEqual(fs.readFileSync(index), indexAfterFirst, 'later refusal must not alter index bytes after the first authorized refresh');
     });
     await test('tracked restore with a missing leaf still refuses a reparse parent before creating anything', async () => {
       const at = nestedParentFixture('missing-parent-reparse');

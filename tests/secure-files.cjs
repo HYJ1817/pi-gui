@@ -5,6 +5,7 @@ const fsp = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
+const { createHash } = require('node:crypto');
 
 (async () => {
   if (process.platform !== 'win32') { console.log('secure-files: windows required; not qualified on this platform'); return; }
@@ -28,7 +29,7 @@ const { spawn, spawnSync } = require('node:child_process');
     let stdout = '', stderr = '';
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', chunk => { stdout += chunk; }); child.stderr.on('data', chunk => { stderr += chunk; });
-    child.stdin.end(JSON.stringify(request) + '\n');
+    child.stdin.end((typeof request === 'string' ? request : JSON.stringify(request)) + '\n');
     const completion = new Promise((resolve, reject) => {
       child.on('error', reject); child.on('close', code => { try { assert.equal(code, 0, stderr); resolve(JSON.parse(stdout.trim())); } catch (error) { reject(error); } });
     });
@@ -176,6 +177,17 @@ public static class JunctionAttack {
       assert.equal(secure.captureSync(root, 'remove.txt').target.identity, request.items[1].expected.target.identity);
       await fsp.writeFile(path.join(root, 'index.lock'), 'new-lock', { flag: 'wx' });
     });
+    await test('committed mutation with lost response is rechecked without replay and its lock is cleaned on process exit', async root => {
+      const request = await mutateFixture(root);
+      const pending = await copiedHelper(root, 'Environment.Exit(17);', request, '/* SECURE_FILES_MUTATE_AFTER_COMMIT */');
+      await assert.rejects(pending.completion);
+      assert.equal(pending.child.exitCode, 17);
+      assert.equal(await fsp.readFile(path.join(root, 'write.txt'), 'utf8'), 'replacement');
+      assert.equal(fs.existsSync(path.join(root, 'remove.txt')), false);
+      assert.equal(fs.existsSync(path.join(root, 'index.lock')), false, 'original lock handle must delete only its own file when helper exits');
+      assert.equal(secure.captureSync(root, 'write.txt').target.identity, request.items[0].expected.target.identity);
+      await fsp.writeFile(path.join(root, 'index.lock'), 'subsequent request', { flag: 'wx' });
+    });
     await test('mutate transaction creation failure removes only its own lock', async root => {
       const request = await mutateFixture(root);
       const marker = 'IntPtr tx=CreateTransaction(IntPtr.Zero,IntPtr.Zero,0,0,0,15000,"pi-gui secure mutate");';
@@ -305,7 +317,7 @@ public static class JunctionAttack {
       ], {
         authorizations: [{ root, witness: rootWitness }],
         lock: { root, path: 'index.lock', rootWitness },
-      }), 'secure_files_input_too_large');
+      }), 'secure_files_batch_budget');
       assert.equal((await fsp.readFile(path.join(root, 'large-target.txt'))).equals(original), true);
       assert.equal(fs.existsSync(path.join(root, 'index.lock')), false);
     });
@@ -531,6 +543,132 @@ public static class JunctionAttack {
       const rows = secure.readManySync(root, [{ path: 'a.txt', witness }], { maxBytes: 3 });
       assert.equal(rows[0].bytes.toString(), '012');
       assert.equal(rows[0].witness.target.identity, witness.target.identity);
+    });
+    await test('read serialization preserves Unicode metadata, every byte, mixed failures and full-object proofs', async root => {
+      const name = "中😀'&[]{}.bin", bytes = Buffer.from(Array.from({ length: 4096 }, (_, index) => index % 256));
+      await fsp.writeFile(path.join(root, name), bytes);
+      const witness = await secure.capture(root, name), hash = createHash('sha256').update(bytes).digest('hex');
+      for (const [maxBytes, offset] of [[bytes.length, 0], [13, 0], [13, 'tail'], [0, 0]]) {
+        const value = await secure.read(root, name, { witness, maxBytes, offset });
+        const start = offset === 'tail' ? bytes.length - maxBytes : offset;
+        assert.deepEqual(value.bytes, bytes.subarray(start, start + maxBytes));
+        assert.equal(value.bytesRead, value.bytes.length);assert.equal(value.witness.target.contentHash, hash);
+        const stale = structuredClone(witness);stale.target.contentHash = '0'.repeat(64);
+        await assert.rejects(secure.read(root, name, { witness: stale, maxBytes, offset }), { code: 'secure_files_stale' });
+      }
+      const id = '1caf620d-eb3c-44a4-a284-862dc04d407b';
+      const response = await nativeRequest(root, { version: 1, id, request: { op: 'readMany', root,
+        items: [{ path: name, witness }, { path: 'missing.bin' }, { path: name, witness }], maxBytes: bytes.length } });
+      assert.equal(response.id, id);assert.equal(response.response.ok, true);
+      const rows = response.response.value;assert.equal(rows.length, 3);
+      assert.equal(rows[1].failed, true);assert.equal(rows[1].code, 'secure_files_not_found');
+      for (const row of [rows[0], rows[2]]) {
+        assert.equal(row.path, name);assert.equal(row.bytes, bytes.toString('base64'));
+        assert.equal(row.bytesRead, bytes.length);assert.equal(row.truncated, false);
+        assert.equal(row.witness.target.contentHash, hash);assert.equal(row.witness.target.identity, witness.target.identity);
+      }
+    });
+    for (const size of [4 * 1024 * 1024, 6 * 1024 * 1024, 7 * 1024 * 1024, 8 * 1024 * 1024, 8 * 1024 * 1024 + 1]) {
+      await test(`raw ${size} bytes preserve hashes and report actual truncation`, async root => {
+        const original = Buffer.alloc(size, 0x68);original[0]=0x61;original[original.length-1]=0x7a;
+        await fsp.writeFile(path.join(root, 'large.bin'), original);
+        const rootWitness = await secure.capture(root);
+        const value = await secure.read(root, 'large.bin', { rootWitness, maxBytes: 8 * 1024 * 1024 });
+        const expected = original.subarray(0, 8 * 1024 * 1024);
+        assert.equal(value.bytesRead, expected.length);assert.equal(value.bytes.length, expected.length);
+        assert.equal(createHash('sha256').update(value.bytes).digest('hex'), createHash('sha256').update(expected).digest('hex'));
+        assert.equal(value.truncated, size > expected.length);assert.equal(value.offset, 0);
+        if (size <= 8 * 1024 * 1024) {
+          const target = await secure.capture(root, 'copy.bin', { rootWitness });
+          const copied = await secure.write(root, 'copy.bin', original, { expected: target, rootWitness });
+          assert.equal(copied.witness.target.contentHash, createHash('sha256').update(original).digest('hex'));
+        }
+      });
+    }
+    await test('partial directory creation reports uncertain publication and retains observable created parents', async root => {
+      const rootWitness = await secure.capture(root);
+      const marker = '/* SECURE_FILES_DIRECTORY_AFTER_CREATE */';
+      const injected = 'Refuse("secure_files_refused","injected_directory_result");';
+      const pending = await copiedHelper(root, injected, { op: 'ensureDir', root, path: 'new/nested', rootWitness }, marker);
+      const result = await pending.completion;
+      assert.equal(result.ok, false);assert.equal(result.code, 'secure_files_commit_unknown');
+      assert.equal(result.commitState, 'unknown');assert.equal(result.stage, 'injected_directory_result');
+      assert.equal((await fsp.stat(path.join(root, 'new'))).isDirectory(), true);
+      assert.equal(fs.existsSync(path.join(root, 'new/nested')), false);
+      assert.equal((await secure.capture(root)).target.identity, rootWitness.target.identity);
+    });
+    await test('native metadata structure is bounded before deserialization and quoted delimiters are ordinary data', async root => {
+      const request = { op: 'capture', root, path: '.', padding: Array.from({ length: 40000 }, () => ({})) };
+      const refused = await nativeRequest(root, request);
+      assert.equal(refused.ok, false);assert.equal(refused.code, 'secure_files_metadata_budget');
+      const id = 'e4902b3f-9fa4-4886-bab2-b01f6ee81814';
+      const framed = await nativeRequest(root, { version: 1, id, request });
+      assert.equal(framed.id, id);assert.equal(framed.response.code, 'secure_files_metadata_budget');
+      const scalars = await nativeRequest(root, { op: 'capture', root, path: '.', padding: Array(270000).fill(0) });
+      assert.equal(scalars.code, 'secure_files_metadata_budget');
+      let nested = [];for (let depth = 0; depth < 65; depth++) nested = [nested];
+      const deep = await nativeRequest(root, { op: 'capture', root, path: '.', padding: nested });
+      assert.equal(deep.code, 'secure_files_metadata_budget');
+      const accepted = await nativeRequest(root, { op: 'capture', root, path: '.', padding: '{["\\]}'.repeat(40000) });
+      assert.equal(accepted.ok, true);assert.equal(accepted.value.target.type, 'dir');
+    });
+    await test('native structure scanner refuses alternate serializer syntax before graph allocation', async root => {
+      const id = 'e4902b3f-9fa4-4886-bab2-b01f6ee81814';
+      const prefix = '{"version":1,"id":"' + id + '","request":';
+      const attack = prefix + "{'pad':',\"','x':[" + Array(32770).fill('{}').join(',') + "],'tail':'\"'}}";
+      const refused = await nativeRequest(root, attack);
+      assert.equal(refused.id, id);assert.equal(refused.response.ok, false);
+      assert.equal(refused.response.code, 'secure_files_protocol_invalid');assert.equal(refused.response.stage, 'request_syntax');
+      for (const raw of ['{op:"capture"}', '{true:0}', '{"padding":undefined}', '{"padding":NaN}']) {
+        const result = await nativeRequest(root, prefix + raw + '}');
+        assert.equal(result.id, id);assert.equal(result.response.code, 'secure_files_protocol_invalid');
+      }
+      const result = await nativeRequest(root, { op: 'capture', root, path: '.', padding: [null, true, false, -1.25e-30, "'\"\\{}[]"] });
+      assert.equal(result.ok, true);assert.equal(result.value.target.type, 'dir');
+    });
+    await test('maximum read batch retains ordinary complete witnesses within the structure budget', async root => {
+      await fsp.writeFile(path.join(root, 'small.txt'), 'x');
+      const witness = await secure.capture(root, 'small.txt');
+      const rows = await secure.readMany(root, Array.from({ length: 1024 }, () => ({ path: 'small.txt', witness })), { maxBytes: 1 });
+      assert.equal(rows.length, 1024);assert.equal(rows.reduce((total, row) => total + row.bytesRead, 0), 1024);
+      for (const row of rows) { assert.deepEqual(row.bytes, Buffer.from('x'));assert.equal(row.witness.target.identity, witness.target.identity); }
+    });
+    await test('message-local witness scopes retain independent authorization, logical budgets and sync framing', async root => {
+      const original=Buffer.from('scoped\0\n正文');await fsp.writeFile(path.join(root,'scoped.txt'),original);
+      const witness=await secure.capture(root,'scoped.txt'),{root:info,rootChain,parents}=witness;
+      const scope={root:info,rootChain,parents},compact={version:1,path:witness.path,scopeIndex:0,target:witness.target};
+      const id='17075026-5b7c-4d83-b18d-3fb72f45b2b1';
+      const request={op:'readMany',root,maxBytes:original.length,items:[{path:witness.path,witness:compact},{path:witness.path,witness:{...compact,target:{...compact.target,identity:'replacement'}}}]};
+      const frame={version:1,id,witnessFormat:'scopes-v1',witnessScopes:[scope],request};
+      const result=await nativeRequest(root,frame);assert.equal(result.response.ok,true);
+      const rows=result.response.value;assert.equal(result.response.witnessFormat,'scopes-v1');
+      const returnedScope=result.response.witnessScopes[rows[0].witness.scopeIndex];
+      const directoryIdentity=value=>({name:value.name,type:value.type,identity:value.identity});
+      assert.deepEqual(directoryIdentity(returnedScope.root),directoryIdentity(scope.root));
+      assert.deepEqual(returnedScope.rootChain.map(directoryIdentity),scope.rootChain.map(directoryIdentity));
+      assert.deepEqual(returnedScope.parents.map(directoryIdentity),scope.parents.map(directoryIdentity));
+      assert.equal(rows[0].bytesRead,original.length);assert.deepEqual(Buffer.from(rows[0].bytes,'base64'),original);
+      assert.equal(rows[0].witness.target.contentHash,createHash('sha256').update(original).digest('hex'));
+      assert.equal(rows[1].failed,true);assert.equal(rows[1].code,'secure_files_stale');
+      for(const bad of [-1,0.5,1,'0']){
+        const refusal=await nativeRequest(root,{...frame,request:{...request,items:[{path:witness.path,witness:{...compact,scopeIndex:bad}}]}});
+        assert.equal(refusal.response.ok,false);assert.equal(refusal.response.code,'secure_files_protocol_invalid');
+      }
+      const inflated={...scope,root:{...info,padding:'x'.repeat(5000)}};
+      const refused=await nativeRequest(root,{...frame,witnessScopes:[inflated],request:{...request,items:Array.from({length:1024},()=>request.items[0])}});
+      assert.equal(refused.response.ok,false);assert.equal(refused.response.code,'secure_files_metadata_budget');assert.equal(refused.response.stage,'expanded_request');
+      const recovered=await secure.read(root,witness.path,{witness,maxBytes:original.length});assert.deepEqual(recovered.bytes,original);
+    });
+    await test('batch raw total has a provable bound and an over-budget response does not poison subsequent requests', async root => {
+      const bytes = Buffer.alloc(4 * 1024 * 1024, 0x73);
+      await fsp.writeFile(path.join(root, 'one.bin'), bytes);await fsp.writeFile(path.join(root, 'two.bin'), bytes);
+      const rootWitness = await secure.capture(root);
+      const rows = await secure.readMany(root, ['one.bin', 'two.bin'], { rootWitness, maxBytes: bytes.length });
+      assert.equal(rows.reduce((total, row) => total + row.bytesRead, 0), 8 * 1024 * 1024);
+      for (const row of rows) assert.equal(createHash('sha256').update(row.bytes).digest('hex'), createHash('sha256').update(bytes).digest('hex'));
+      await assert.rejects(secure.readMany(root, ['one.bin', 'two.bin', 'one.bin'], { rootWitness, maxBytes: bytes.length }), error => error.code === 'secure_files_batch_budget');
+      const recovered = await secure.read(root, 'one.bin', { rootWitness, maxBytes: bytes.length });
+      assert.equal(recovered.bytes.length, bytes.length);assert.deepEqual(recovered.bytes, bytes);
     });
   } finally {
     // This path is created directly under os.tmpdir() and never supplied by an external source.

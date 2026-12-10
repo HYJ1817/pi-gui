@@ -2,17 +2,6 @@ $ErrorActionPreference = 'Stop'
 if ([Console]::InputEncoding.CodePage -ne 65001) { [Console]::InputEncoding = [Text.UTF8Encoding]::new($false) }
 if ([Console]::OutputEncoding.CodePage -ne 65001) { [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false) }
 
-function Read-Line {
-  $line = [Text.StringBuilder]::new()
-  while ($true) {
-    $next = [Console]::In.Read()
-    if ($next -lt 0) { throw 'eof' }
-    if ($next -eq 10) { return $line.ToString() }
-    if ($line.Length -ge 8388608) { throw 'input_budget' }
-    [void]$line.Append([char]$next)
-  }
-}
-
 # The only pathname open is the fixed local volume anchor. That anchor is not a
 # project-owned mutable component, so it permits WRITE sharing but not DELETE
 # sharing. Every component after it is opened relative to a held directory
@@ -65,15 +54,29 @@ public sealed class SecureFilesNative : IDisposable {
   const uint RA=0x80, SYNC=0x100000, DELETE=0x10000, READ=1, WRITE=2, ADD_FILE=2, ADD_DIR=4;
   const uint BASE_DIR=RA|SYNC|1, OPEN=1, CREATE=2, DIR=0x10, REPARSE=0x400;
   const int LIMIT=8388608;
+  const int JSON_LIMIT=16777216, METADATA_LIMIT=4194304;
+  const int CONTAINER_LIMIT=32768, TOKEN_LIMIT=262144, DEPTH_LIMIT=64;
+  long readBytes,encodedReadBytes,metadataBytes,logicalMetadataBytes,scopeReferenceBytes;
+  bool published;
   readonly Dictionary<string,SafeFileHandle> dirs=new Dictionary<string,SafeFileHandle>(StringComparer.OrdinalIgnoreCase);
   readonly Dictionary<string,uint> extra=new Dictionary<string,uint>(StringComparer.OrdinalIgnoreCase);
   readonly List<SafeFileHandle> held=new List<SafeFileHandle>();
   readonly List<Scope> authorized=new List<Scope>();
   readonly Dictionary<string,object> request;
+  readonly List<object> wireScopes;
+  readonly List<int> wireScopeBytes=new List<int>();
+  readonly Dictionary<Scope,Dictionary<string,int>> wireScopeIndices=new Dictionary<Scope,Dictionary<string,int>>();
+  readonly JavaScriptSerializer metadataJson=new JavaScriptSerializer{MaxJsonLength=METADATA_LIMIT,RecursionLimit=64};
   sealed class Scope { public string Full; public SafeFileHandle Handle; public List<object> Chain; public List<SafeFileHandle> ChainHandles; public Dictionary<string,object> Root; }
   sealed class ObjectRef { public Scope Scope; public string Path,Name; public SafeFileHandle Handle,Parent; public List<object> Parents; public List<SafeFileHandle> ParentHandles; public Dictionary<string,object> Target; }
   sealed class MutationCheck { public ObjectRef Target; public string Operation,Hash,ExpectedIdentity; public long Size; public bool Existed; }
-  SecureFilesNative(Dictionary<string,object> value) { request=value; }
+  sealed class ReadResult { public string Metadata; public byte[] Raw; }
+  sealed class MetadataList : List<object> {
+    readonly SecureFilesNative owner;
+    public MetadataList(SecureFilesNative operation){owner=operation;}
+    public new void Add(object entry){owner.CountMetadata(entry);base.Add(entry);}
+  }
+  SecureFilesNative(Dictionary<string,object> value,bool compact=false) { request=value;if(compact)wireScopes=new List<object>(); }
   static void Refuse(string code,string stage,uint status=0) { throw new SecureFilesFailure(code,stage,status); }
   static Dictionary<string,object> Obj(object o) { return o as Dictionary<string,object>; }
   static object Get(Dictionary<string,object> o,string k) { object x; return o!=null && o.TryGetValue(k,out x)?x:null; }
@@ -155,7 +158,7 @@ public sealed class SecureFilesNative : IDisposable {
     SafeFileHandle cached;if(dirs.TryGetValue(absolute,out cached))return cached;
     uint add;extra.TryGetValue(absolute,out add);
     SafeFileHandle h=Child(parent,name,BASE_DIR|add,OPEN,1,create);
-    if(h==null)h=Child(parent,name,BASE_DIR|add,CREATE,1);
+    if(h==null){h=Child(parent,name,BASE_DIR|add,CREATE,1);published=true;/* SECURE_FILES_DIRECTORY_AFTER_CREATE */}
     Stat(h,true);dirs.Add(absolute,h);return h;
   }
   Scope OpenRoot(string input) {
@@ -188,9 +191,17 @@ public sealed class SecureFilesNative : IDisposable {
       Scope scope=OpenRoot(Str(item,"root")); RootMatch(scope,Get(item,"witness")); authorized.Add(scope);
     }
   }
-  ObjectRef Resolve(Scope scope,string relative,uint access,bool missing=false,bool createParents=false,bool createFinalDir=false,bool includeHash=true) {
+  ObjectRef Resolve(Scope scope,string relative,uint access,bool missing=false,bool createParents=false,bool createFinalDir=false,bool includeHash=true,bool allowMissingParents=false) {
     string[] p=Relative(relative,true);SafeFileHandle at=scope.Handle;string absolute=scope.Full;var parents=new List<object>();var parentHandles=new List<SafeFileHandle>();
-    for(int n=0;n<p.Length-1;n++) {absolute=Path.Combine(absolute,p[n]);at=DirectoryAt(at,absolute,p[n],createParents);parents.Add(Info(at,p[n]));parentHandles.Add(at);}
+    for(int n=0;n<p.Length-1;n++) {
+      absolute=Path.Combine(absolute,p[n]);
+      try { at=DirectoryAt(at,absolute,p[n],createParents); }
+      catch(SecureFilesFailure failure) {
+        if(!allowMissingParents||failure.Code!="secure_files_not_found")throw;
+        return new ObjectRef{Scope=scope,Path=String.Join("/",p),Name=p[p.Length-1],Parent=at,Parents=parents,ParentHandles=parentHandles,Target=new Dictionary<string,object>{{"name",p[p.Length-1]},{"type","missing"},{"identity",null},{"size",0},{"lastWrite",null},{"links",0}}};
+      }
+      parents.Add(Info(at,p[n]));parentHandles.Add(at);
+    }
     SafeFileHandle target;string name=p.Length==0?Text(Get(scope.Root,"name")):p[p.Length-1];
     if(p.Length==0)target=at;
     else if(createFinalDir||(access&BASE_DIR)==BASE_DIR)target=DirectoryAt(at,Path.Combine(absolute,name),name,createFinalDir);
@@ -203,7 +214,26 @@ public sealed class SecureFilesNative : IDisposable {
     foreach(SafeFileHandle handle in target.ParentHandles)Stat(handle,true,"verify_parents");
     if(target.Parent!=null)Stat(target.Parent,true,"verify_parent");
   }
-  Dictionary<string,object> Witness(ObjectRef o) {return new Dictionary<string,object>{{"version",1},{"path",o.Path},{"root",o.Scope.Root},{"rootChain",o.Scope.Chain},{"parents",o.Parents},{"target",o.Target}};}
+  Dictionary<string,object> Witness(ObjectRef o) {
+    if(wireScopes==null)return new Dictionary<string,object>{{"version",1},{"path",o.Path},{"root",o.Scope.Root},{"rootChain",o.Scope.Chain},{"parents",o.Parents},{"target",o.Target}};
+    // Resolve/Info already produced these values. Repeated values share only a
+    // message-local wire record; no handle, scope or authorization survives it.
+    Dictionary<string,int> indices;if(!wireScopeIndices.TryGetValue(o.Scope,out indices)){indices=new Dictionary<string,int>();wireScopeIndices.Add(o.Scope,indices);}
+    string parents=metadataJson.Serialize(o.Parents);int index;
+    if(!indices.TryGetValue(parents,out index)){
+      if(wireScopes.Count>=1025)Refuse("secure_files_metadata_budget","witness_scopes");
+      var scope=new Dictionary<string,object>{{"root",o.Scope.Root},{"rootChain",o.Scope.Chain},{"parents",o.Parents}};
+      string encoded=CountMetadata(scope,false);index=wireScopes.Count;wireScopes.Add(scope);wireScopeBytes.Add(Encoding.UTF8.GetByteCount(encoded)-2);indices.Add(parents,index);
+    }
+    scopeReferenceBytes+=wireScopeBytes[index]-Encoding.UTF8.GetByteCount("\"scopeIndex\":"+index.ToString(System.Globalization.CultureInfo.InvariantCulture));
+    return new Dictionary<string,object>{{"version",1},{"path",o.Path},{"scopeIndex",index},{"target",o.Target}};
+  }
+  string CountMetadata(object value,bool logical=true) {
+    string serialized=metadataJson.Serialize(value);
+    int bytes=Encoding.UTF8.GetByteCount(serialized)+1;metadataBytes+=bytes;if(logical)logicalMetadataBytes+=bytes;
+    if(metadataBytes>METADATA_LIMIT-1024||logicalMetadataBytes+scopeReferenceBytes>METADATA_LIMIT-1024)Refuse("secure_files_metadata_budget","aggregate_metadata");
+    return serialized;
+  }
   void MatchInfo(Dictionary<string,object> actual,Dictionary<string,object> expected) {
     if(expected==null||Str(actual,"name")!=Str(expected,"name")||Str(actual,"type")!=Str(expected,"type")||Str(actual,"identity")!=Str(expected,"identity"))Refuse("secure_files_stale","identity");
     if(Str(actual,"type")=="file"&&(Num(actual,"size")!=Num(expected,"size")||Str(actual,"lastWrite")!=Str(expected,"lastWrite")||Num(actual,"links")!=Num(expected,"links")))Refuse("secure_files_stale","file_version");
@@ -253,7 +283,7 @@ public sealed class SecureFilesNative : IDisposable {
     if(witness!=null)RootMatch(scope,witness);
     // CREATE_NEW + share-read only: existing lock, writers, and delete/rename
     // attempts all fail while this handle is held.
-    SafeFileHandle lockHandle=Child(parent.Handle,parts[parts.Length-1],WRITE|DELETE,CREATE,0);
+    SafeFileHandle lockHandle=Child(parent.Handle,parts[parts.Length-1],WRITE|DELETE,CREATE,0x1000);
     return lockHandle;
   }
   void WriteTxFile(SafeFileHandle file,byte[] bytes) {
@@ -270,7 +300,7 @@ public sealed class SecureFilesNative : IDisposable {
       if(!RtlSetCurrentTransaction(tx)||RtlGetCurrentTransaction()!=tx)Refuse("secure_files_replace_unsupported","publication_transaction_ambient");ambient=true;
       action();
       if(!RtlSetCurrentTransaction(previous)||RtlGetCurrentTransaction()!=previous)Refuse("secure_files_replace_unsupported","publication_transaction_restore");ambient=false;
-      if(!CommitTransaction(tx))Refuse("secure_files_replace_unsupported","publication_transaction_commit",unchecked((uint)Marshal.GetLastWin32Error()));committed=true;
+      if(!CommitTransaction(tx))Refuse("secure_files_replace_unsupported","publication_transaction_commit",unchecked((uint)Marshal.GetLastWin32Error()));committed=true;published=true;
     } finally {
       if(!committed){try{RollbackTransaction(tx);}catch{}}
       if(ambient){if(!RtlSetCurrentTransaction(previous))Refuse("secure_files_replace_unsupported","publication_transaction_restore");}
@@ -391,7 +421,8 @@ public sealed class SecureFilesNative : IDisposable {
       }
       /* SECURE_FILES_MUTATE_BEFORE_COMMIT */
       if(!RtlSetCurrentTransaction(previous)||RtlGetCurrentTransaction()!=previous)Refuse("secure_files_replace_unsupported","mutate_transaction_restore");ambient=false;
-      if(!CommitTransaction(tx))Refuse("secure_files_replace_unsupported","mutate_transaction_commit",unchecked((uint)Marshal.GetLastWin32Error()));committed=true;
+      if(!CommitTransaction(tx))Refuse("secure_files_replace_unsupported","mutate_transaction_commit",unchecked((uint)Marshal.GetLastWin32Error()));committed=true;this.published=true;
+      /* SECURE_FILES_MUTATE_AFTER_COMMIT */
       VerifyMutations(published);
       return new Dictionary<string,object>{{"committed",true}};
     } catch(SecureFilesFailure){throw;} catch{Refuse("secure_files_replace_unsupported","mutate_transaction_exception");return null;}
@@ -424,7 +455,7 @@ public sealed class SecureFilesNative : IDisposable {
       Win(FlushFileBuffers(txFile),"transaction_flush");
       /* SECURE_FILES_TX_BEFORE_COMMIT */
       if(!CommitTransaction(tx))Refuse("secure_files_replace_unsupported","transaction_commit",unchecked((uint)Marshal.GetLastWin32Error()));
-      committed=true;txFile.Dispose();txFile=null;
+      committed=true;published=true;txFile.Dispose();txFile=null;
       VerifySafeTree(target);
       target.Handle=Child(target.Parent,target.Name,READ,OPEN,0x40);
       var after=Info(target.Handle,target.Name);
@@ -438,7 +469,77 @@ public sealed class SecureFilesNative : IDisposable {
       if(txFile!=null)txFile.Dispose();CloseHandle(tx);
     }
   }
-  Dictionary<string,object> ReadOne(Scope s,string relative,object witness,long max,long offset) {var o=Resolve(s,relative,READ);Match(o,witness);/* SECURE_FILES_READ_BEFORE_BYTES */return new Dictionary<string,object>{{"path",o.Path},{"bytes",Convert.ToBase64String(Bytes(o,max,offset))},{"witness",Witness(o)}};}
+  ReadResult ReadOne(Scope s,string relative,object witness,long max,long offset) {
+    var o=Resolve(s,relative,READ,false,false,false,false);
+    if(max<0||max>LIMIT||offset< -1)Refuse("secure_files_budget","read");
+    long size=Num(o.Target,"size"),start=offset<0?Math.Max(0,size-max):Math.Min(size,offset),cost=Math.Min(max,size-start);
+    if(readBytes+cost>LIMIT)Refuse("secure_files_batch_budget","read_bytes");
+    readBytes+=cost;/* SECURE_FILES_READ_BEFORE_BYTES */var bytes=Bytes(o,max,offset);
+    // A complete read hashes the exact returned bytes from this pinned handle.
+    // Partial/tail/zero-body proofs still hash the entire original object.
+    if(size<=LIMIT)o.Target["contentHash"]=start==0&&bytes.LongLength==size?HashBytes(bytes):ContentHash(o.Handle,size);
+    Match(o,witness);
+    var result=new Dictionary<string,object>{{"path",o.Path},{"bytesRead",bytes.Length},{"truncated",size>max},{"offset",start},{"witness",Witness(o)}};
+    var read=new ReadResult{Metadata=CountMetadata(result),Raw=bytes};
+    encodedReadBytes+=4L*((bytes.LongLength+2)/3);return read;
+  }
+  static string SerializeRead(JavaScriptSerializer json,object value) {
+    var read=value as ReadResult;
+    if(read!=null) {
+      // Only Convert.ToBase64String output enters this JSON string directly.
+      // Paths, witnesses and failure rows always use the standard serializer.
+      return read.Metadata.Substring(0,read.Metadata.Length-1)+",\"bytes\":\""+Convert.ToBase64String(read.Raw)+"\"}";
+    }
+    var rows=value as List<object>;
+    if(rows==null)return json.Serialize(value);
+    var output=new StringBuilder("[");
+    for(int n=0;n<rows.Count;n++){if(n>0)output.Append(',');output.Append(SerializeRead(json,rows[n]));}
+    return output.Append(']').ToString();
+  }
+  static string SerializeRawRead(JavaScriptSerializer json,object value,List<byte[]> bodies,ref long offset) {
+    var read=value as ReadResult;
+    if(read!=null) {
+      long start=offset;offset+=read.Raw.LongLength;bodies.Add(read.Raw);
+      return read.Metadata.Substring(0,read.Metadata.Length-1)+",\"rawOffset\":"+start.ToString(System.Globalization.CultureInfo.InvariantCulture)+",\"rawLength\":"+read.Raw.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)+"}";
+    }
+    var rows=value as List<object>;
+    if(rows==null)return json.Serialize(value);
+    var output=new StringBuilder("[");
+    for(int n=0;n<rows.Count;n++){if(n>0)output.Append(',');output.Append(SerializeRawRead(json,rows[n],bodies,ref offset));}
+    return output.Append(']').ToString();
+  }
+  static void EmitRawRead(JavaScriptSerializer json,string id,object value,List<object> scopes) {
+    var bodies=new List<byte[]>();long size=0;
+    string rows=SerializeRawRead(json,value,bodies,ref size);
+    string scopeHeader=scopes==null?"":",\"witnessFormat\":\"scopes-v1\",\"witnessScopes\":"+json.Serialize(scopes);
+    string header="{\"version\":1,\"id\":"+json.Serialize(id)+",\"format\":\"raw-v1\",\"rawByteCount\":"+size.ToString(System.Globalization.CultureInfo.InvariantCulture)+",\"response\":{\"ok\":true"+scopeHeader+",\"value\":"+rows+"}}\n";
+    var encoded=Encoding.UTF8.GetBytes(header);
+    if(size>LIMIT)Refuse("secure_files_batch_budget","read_bytes");
+    if(encoded.Length>METADATA_LIMIT)Refuse("secure_files_metadata_budget","response");
+    if(encoded.LongLength+size>JSON_LIMIT)Refuse("secure_files_output_budget","response");
+    // All identity/byte/budget checks precede publication of the first byte.
+    // After a partial stream write no JSON error may be appended as raw data.
+    try {
+      Console.Out.Flush();var stream=Console.OpenStandardOutput();stream.Write(encoded,0,encoded.Length);
+      foreach(var body in bodies)stream.Write(body,0,body.Length);stream.Flush();
+    } catch { Environment.Exit(2); }
+  }
+  object EnsureAuthorizedParents(Scope scope,string relative,Dictionary<string,object> authorization) {
+    string prefix=Str(authorization,"path");var missing=Array(Get(authorization,"missingParents"));
+    if(prefix==null||missing==null)Refuse("secure_files_authorization_invalid","parent_prefix");
+    string[] names=Relative(prefix,true);var full=new List<string>(names);
+    foreach(object name in missing)full.Add(Component(Text(name)));
+    if(String.Join("/",full.ToArray())!=relative)Refuse("secure_files_authorization_invalid","parent_path");
+    var prior=Resolve(scope,prefix,BASE_DIR);Match(prior,Get(authorization,"witness"),true);Stat(prior.Handle,true);
+    var created=new List<SafeFileHandle>();var at=prior.Handle;string absolute=Join(scope.Full,names,names.Length);
+    foreach(object raw in missing) {
+      VerifySafeTree(prior);Stat(prior.Handle,true);foreach(var handle in created)Stat(handle,true);
+      string name=Text(raw);absolute=Path.Combine(absolute,name);uint add;extra.TryGetValue(absolute,out add);
+      at=Child(at,name,BASE_DIR|add,CREATE,1);published=true;Stat(at,true);dirs.Add(absolute,at);created.Add(at);
+    }
+    var result=Resolve(scope,relative,BASE_DIR);VerifySafeTree(result);Stat(result.Handle,true);
+    return new Dictionary<string,object>{{"witness",Witness(result)}};
+  }
   object Execute() {
     string op=Str(request,"op"),root=Str(request,"root"),relative=Str(request,"path");
     if(op=="write")Plan(root,relative,false);if(op=="ensureDir")Plan(root,relative,true);if(op=="move")Plan(Str(request,"destRoot"),Str(request,"destPath"),false);
@@ -449,16 +550,16 @@ public sealed class SecureFilesNative : IDisposable {
     OpenAuthorizations();
     if(op=="mutate")return Mutate();
     Scope s=OpenRoot(root);RootMatch(s,Get(request,"rootWitness"));object expected=Get(request,"witness");
-    if(op=="capture"){var o=Resolve(s,relative,READ,true);Match(o,expected);return Witness(o);}
+    if(op=="capture"){var o=Resolve(s,relative,READ,true,false,false,true,Get(request,"allowMissingParents") is bool&&(bool)Get(request,"allowMissingParents"));Match(o,expected);return Witness(o);}
     if(op=="read")return ReadOne(s,relative,expected,Num(request,"maxBytes"),Num(request,"offset"));
-    if(op=="readMany") {var result=new List<object>();var items=Array(Get(request,"items"));if(items==null||items.Count>1024)Refuse("secure_files_batch_invalid","batch");foreach(object item in items){var i=Obj(item);try{result.Add(ReadOne(s,Str(i,"path"),Get(i,"witness"),Num(request,"maxBytes"),Num(request,"offset")));}catch(SecureFilesFailure e){result.Add(new Dictionary<string,object>{{"path",Str(i,"path")},{"failed",true},{"code",e.Code}});}}return result;}
+    if(op=="readMany") {var result=new List<object>();var items=Array(Get(request,"items"));if(items==null||items.Count>1024)Refuse("secure_files_batch_invalid","batch");foreach(object item in items){var i=Obj(item);try{result.Add(ReadOne(s,Str(i,"path"),Get(i,"witness"),Num(request,"maxBytes"),Num(request,"offset")));}catch(SecureFilesFailure e){if(e.Code=="secure_files_batch_budget")throw;result.Add(new Dictionary<string,object>{{"path",Str(i,"path")},{"failed",true},{"code",e.Code}});}}return result;}
     if(op=="list") {
-      var o=Resolve(s,relative,BASE_DIR);Stat(o.Handle,true);Match(o,expected);long max=Num(request,"maxEntries");if(max<0||max>100000)Refuse("secure_files_budget","list");var entries=new List<object>();IntPtr b=Marshal.AllocHGlobal(65536);
+      var o=Resolve(s,relative,BASE_DIR);Stat(o.Handle,true);Match(o,expected);long max=Num(request,"maxEntries");if(max<0||max>100000)Refuse("secure_files_budget","list");var entries=new MetadataList(this);IntPtr b=Marshal.AllocHGlobal(65536);
       try {bool restart=true;while(true){IOSB io;int status=NtQueryDirectoryFile(o.Handle,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out io,b,65536,1,false,IntPtr.Zero,restart);restart=false;if(unchecked((uint)status)==0x80000006)break;Status(status,"enumerate");int at=0;while(true){int next=Marshal.ReadInt32(b,at),len=Marshal.ReadInt32(b,at+60);if(len<0||len>510||at+64+len>65536)Refuse("secure_files_refused","directory_record");string name=Marshal.PtrToStringUni(IntPtr.Add(b,at+64),len/2);if(name!="."&&name!=".."){if(entries.Count>=max)Refuse("secure_files_budget","list");string child=o.Path=="."?name:o.Path+"/"+name;try{var target=Resolve(s,child,READ,false,false,false,false);entries.Add(new Dictionary<string,object>{{"name",name},{"type",Str(target.Target,"type")},{"identity",Str(target.Target,"identity")},{"size",Num(target.Target,"size")},{"witness",Witness(target)}});}catch(SecureFilesFailure e){if(e.Code!="secure_files_type_refused"&&e.Code!="secure_files_not_found")throw;}}if(next==0)break;at+=next;}}
       }finally{Marshal.FreeHGlobal(b);}return new Dictionary<string,object>{{"entries",entries},{"witness",Witness(o)}};
     }
-    if(op=="ensureDir"){var o=Resolve(s,relative,BASE_DIR,false,true,true);Match(o,expected);return new Dictionary<string,object>{{"witness",Witness(o)}};}
-    if(op=="remove"){var o=Resolve(s,relative,READ|DELETE);Stat(o.Handle,false);Match(o,expected,true);/* SECURE_FILES_REMOVE_BEFORE_DISPOSITION */VerifySafeTree(o);Disposition(o.Handle);return new Dictionary<string,object>{{"removed",true}};}
+    if(op=="ensureDir"){var parentAuthorization=Obj(Get(request,"parentAuthorization"));if(parentAuthorization!=null)return EnsureAuthorizedParents(s,relative,parentAuthorization);var o=Resolve(s,relative,BASE_DIR,false,true,true);Match(o,expected);return new Dictionary<string,object>{{"witness",Witness(o)}};}
+    if(op=="remove"){var o=Resolve(s,relative,READ|DELETE);Stat(o.Handle,false);Match(o,expected,true);/* SECURE_FILES_REMOVE_BEFORE_DISPOSITION */VerifySafeTree(o);Disposition(o.Handle);published=true;return new Dictionary<string,object>{{"removed",true}};}
     if(op=="move") {
       var source=Resolve(s,relative,READ|DELETE);Stat(source.Handle,false);Match(source,Get(request,"sourceWitness"),true);var destScope=OpenRoot(Str(request,"destRoot"));RootMatch(destScope,Get(request,"destRootWitness"));string[] dp=Relative(Str(request,"destPath"));string parentPath=dp.Length==1?".":String.Join("/",dp,0,dp.Length-1);var parent=Resolve(destScope,parentPath,BASE_DIR);Stat(parent.Handle,true);Match(parent,Get(request,"destParentWitness"),true);
       if(Str(source.Scope.Root,"identity").Split(':')[0]!=Str(destScope.Root,"identity").Split(':')[0])Refuse("secure_files_unsupported","cross_volume_move");
@@ -473,13 +574,137 @@ public sealed class SecureFilesNative : IDisposable {
     Refuse("secure_files_operation_invalid","operation");return null;
   }
   public void Dispose(){for(int n=held.Count-1;n>=0;n--)held[n].Dispose();}
+  public static string ReadInput() {
+    var line=new StringBuilder();int next;
+    while((next=Console.In.Read())>=0){if(next==10)return line.ToString();if(line.Length>=JSON_LIMIT)throw new IOException("secure_files_input_too_large");line.Append((char)next);}
+    return null;
+  }
+  // Bound the object graph before JavaScriptSerializer allocates it. A byte
+  // limit alone permits millions of empty objects or scalar array elements.
+  // Quoted/escaped delimiters are data, including the large Base64 payload.
+  static void CheckStructure(string input) {
+    int depth=0,containers=0,tokens=0;bool quoted=false,escaped=false;
+    for(int at=0;at<input.Length;at++) {
+      char c=input[at];
+      if(quoted){if(escaped)escaped=false;else if(c=='\\')escaped=true;else if(c=='"')quoted=false;continue;}
+      if(c=='"'){quoted=true;tokens++;}
+      else if(c=='{'||c=='['){containers++;tokens++;depth++;}
+      else if(c=='}'||c==']'){depth--;if(depth<0)Refuse("secure_files_protocol_invalid","request_syntax");}
+      else if(c!=','&&c!=':'&&!Char.IsWhiteSpace(c)){
+        int start=at;tokens++;while(at+1<input.Length&&",:]} \t\r\n".IndexOf(input[at+1])<0)at++;
+        string scalar=input.Substring(start,at-start+1);
+        if(scalar!="true"&&scalar!="false"&&scalar!="null"&&!System.Text.RegularExpressions.Regex.IsMatch(scalar,@"\A-?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?\z"))Refuse("secure_files_protocol_invalid","request_syntax");
+        int next=at+1;while(next<input.Length&&Char.IsWhiteSpace(input[next]))next++;
+        if(next<input.Length&&input[next]==':')Refuse("secure_files_protocol_invalid","request_syntax");
+      }
+      if(containers>CONTAINER_LIMIT||tokens>TOKEN_LIMIT||depth>DEPTH_LIMIT)Refuse("secure_files_metadata_budget","request_structure");
+    }
+    if(quoted||depth!=0)Refuse("secure_files_protocol_invalid","request_syntax");
+  }
+  // Our transport emits this fixed header before the request body. Recover
+  // its bounded UUID before graph validation so budget refusals retain their
+  // correlation id, without parsing an unbounded body to find it.
+  static string HeaderId(string input) {
+    const string prefix="{\"version\":1,\"id\":\"";
+    if(!input.StartsWith(prefix,StringComparison.Ordinal))return null;
+    int end=input.IndexOf('"',prefix.Length);
+    if(end<0||end-prefix.Length!=36)return null;
+    string id=input.Substring(prefix.Length,36);Guid parsed;
+    return Guid.TryParseExact(id,"D",out parsed)?id:null;
+  }
+  static string Failure(JavaScriptSerializer json,SecureFilesFailure failure) {
+    return json.Serialize(new Dictionary<string,object>{{"ok",false},{"code",failure.Code},{"stage",failure.Stage},{"status",failure.Status.ToString("x8")}});
+  }
+  static string Envelope(JavaScriptSerializer json,string id,string response) {
+    return id==null?response:"{\"version\":1,\"id\":"+json.Serialize(id)+",\"response\":"+response+"}";
+  }
+  static object ExpandWitness(object raw,List<object> scopes,int[] sizes,ref long logicalBytes) {
+    if(raw==null)return null;var w=Obj(raw);if(w==null||!w.ContainsKey("scopeIndex"))Refuse("secure_files_protocol_invalid","witness_scope_required");
+    object index=Get(w,"scopeIndex");
+    if(!(index is int)||(int)index<0||(int)index>=scopes.Count)Refuse("secure_files_protocol_invalid","witness_scope_index");
+    foreach(string key in w.Keys)if(key!="version"&&key!="path"&&key!="scopeIndex"&&key!="target")Refuse("secure_files_protocol_invalid","witness_scope_conflict");
+    logicalBytes+=sizes[(int)index]-Encoding.UTF8.GetByteCount("\"scopeIndex\":"+((int)index).ToString(System.Globalization.CultureInfo.InvariantCulture));
+    if(logicalBytes>METADATA_LIMIT)Refuse("secure_files_metadata_budget","expanded_request");
+    var scope=Obj(scopes[(int)index]);
+    return new Dictionary<string,object>{{"version",Get(w,"version")},{"path",Get(w,"path")},{"root",Get(scope,"root")},{"rootChain",Get(scope,"rootChain")},{"parents",Get(scope,"parents")},{"target",Get(w,"target")}};
+  }
+  static void ExpandWitnessScopes(Dictionary<string,object> request,object raw,int logicalFrameBytes,JavaScriptSerializer json) {
+    var scopes=Array(raw);if(scopes==null||scopes.Count>1025)Refuse("secure_files_protocol_invalid","witness_scopes");
+    foreach(object value in scopes){var scope=Obj(value);if(scope==null||Obj(Get(scope,"root"))==null||Array(Get(scope,"rootChain"))==null||Array(Get(scope,"parents"))==null)Refuse("secure_files_protocol_invalid","witness_scope");foreach(string key in scope.Keys)if(key!="root"&&key!="rootChain"&&key!="parents")Refuse("secure_files_protocol_invalid","witness_scope");}
+    var sizes=new int[scopes.Count];for(int n=0;n<sizes.Length;n++)sizes[n]=Encoding.UTF8.GetByteCount(json.Serialize(scopes[n]))-2;
+    long logicalBytes=logicalFrameBytes;
+    request["witness"]=ExpandWitness(Get(request,"witness"),scopes,sizes,ref logicalBytes);request["rootWitness"]=ExpandWitness(Get(request,"rootWitness"),scopes,sizes,ref logicalBytes);
+    var items=Array(Get(request,"items"));if(items!=null)foreach(object value in items){var item=Obj(value);if(item==null)Refuse("secure_files_protocol_invalid","witness_item");item["witness"]=ExpandWitness(Get(item,"witness"),scopes,sizes,ref logicalBytes);}
+  }
+  public static string RunLine(string input) {
+    var json=new JavaScriptSerializer{MaxJsonLength=JSON_LIMIT,RecursionLimit=64};string id=HeaderId(input);
+    try {
+      int inputBytes=Encoding.UTF8.GetByteCount(input);
+      if(inputBytes>JSON_LIMIT)Refuse("secure_files_input_too_large","frame");
+      CheckStructure(input);
+      var frame=Obj(json.DeserializeObject(input));if(frame==null)Refuse("secure_files_request_invalid","frame");
+      var nested=Obj(Get(frame,"request"));id=Str(frame,"id");
+      if(nested==null)return RunParsed(frame,inputBytes);
+      if(Num(frame,"version")!=1||id==null||id.Length>64)Refuse("secure_files_request_invalid","frame");
+      string format=Str(frame,"responseFormat"),op=Str(nested,"op");
+      if(format!=null&&(format!="raw-v1"||(op!="read"&&op!="readMany")))Refuse("secure_files_protocol_invalid","response_format");
+      string witnesses=Str(frame,"witnessFormat");
+      if(witnesses!=null&&(witnesses!="scopes-v1"||(op!="read"&&op!="readMany"&&op!="list")))Refuse("secure_files_protocol_invalid","witness_format");
+      if(witnesses!=null){
+        var logicalFrame=new Dictionary<string,object>(frame);logicalFrame.Remove("witnessScopes");logicalFrame.Remove("witnessFormat");
+        ExpandWitnessScopes(nested,Get(frame,"witnessScopes"),Encoding.UTF8.GetByteCount(json.Serialize(logicalFrame)),json);
+      }
+      else if(Get(frame,"witnessScopes")!=null)Refuse("secure_files_protocol_invalid","witness_format");
+      string response=RunParsed(nested,inputBytes,format=="raw-v1"?id:null,witnesses!=null);
+      return response==null?null:Envelope(json,id,response);
+    } catch(SecureFilesFailure failure){return Envelope(json,id,Failure(json,failure));}
+    catch { return Envelope(json,id,"{\"ok\":false,\"code\":\"secure_files_protocol_invalid\"}"); }
+  }
   public static string Run(string input) {
-    var json=new JavaScriptSerializer{MaxJsonLength=LIMIT,RecursionLimit=64};
-    try{var r=json.DeserializeObject(input) as Dictionary<string,object>;if(r==null)Refuse("secure_files_request_invalid","request");using(var operation=new SecureFilesNative(r)){return json.Serialize(new Dictionary<string,object>{{"ok",true},{"value",operation.Execute()}});}}
+    var json=new JavaScriptSerializer{MaxJsonLength=JSON_LIMIT,RecursionLimit=64};
+    try{int inputBytes=Encoding.UTF8.GetByteCount(input);if(inputBytes>JSON_LIMIT)Refuse("secure_files_input_too_large","frame");CheckStructure(input);
+      var r=Obj(json.DeserializeObject(input));if(r==null)Refuse("secure_files_request_invalid","request");return RunParsed(r,inputBytes);
+    }catch(SecureFilesFailure failure){return Failure(json,failure);}
+    catch{return "{\"ok\":false,\"code\":\"secure_files_refused\",\"stage\":\"native_exception\"}";}
+  }
+  static string RunParsed(Dictionary<string,object> r,int inputBytes,string rawId=null,bool compact=false) {
+    var json=new JavaScriptSerializer{MaxJsonLength=JSON_LIMIT,RecursionLimit=64};
+    try{
+      long encoded=0,raw=0;var payloads=new List<Dictionary<string,object>>{r};var rows=Array(Get(r,"items"));if(rows!=null)foreach(var row in rows){var item=Obj(row);if(item!=null)payloads.Add(item);}
+      foreach(var payload in payloads){string bytes=Str(payload,"bytes");if(bytes==null)continue;encoded+=bytes.Length;long count=3L*(bytes.Length/4)-(bytes.EndsWith("==")?2:bytes.EndsWith("=")?1:0);if(count<0||count>LIMIT)Refuse("secure_files_budget","write_bytes");raw+=count;}
+      if(raw>LIMIT)Refuse("secure_files_batch_budget","write_bytes");
+      if(inputBytes-encoded>METADATA_LIMIT)Refuse("secure_files_metadata_budget","request");
+      using(var operation=new SecureFilesNative(r,compact)){
+      try {
+      var value=operation.Execute();string op=Str(r,"op");
+      if(rawId!=null&&(op=="read"||op=="readMany")){EmitRawRead(json,rawId,value,operation.wireScopes);return null;}
+      var envelope=new Dictionary<string,object>{{"ok",true},{"value",value}};
+      if(operation.wireScopes!=null){envelope.Add("witnessFormat","scopes-v1");envelope.Add("witnessScopes",operation.wireScopes);}
+      string scopeHeader=operation.wireScopes==null?"":",\"witnessFormat\":\"scopes-v1\",\"witnessScopes\":"+json.Serialize(operation.wireScopes);
+      string output=op=="read"||op=="readMany"?"{\"ok\":true"+scopeHeader+",\"value\":"+SerializeRead(json,value)+"}":json.Serialize(envelope);
+      int outputBytes=Encoding.UTF8.GetByteCount(output);
+      if(outputBytes>JSON_LIMIT-256)Refuse("secure_files_output_budget","response");
+      if(outputBytes-operation.encodedReadBytes>METADATA_LIMIT)Refuse("secure_files_metadata_budget","response");
+      return output;
+      } catch(SecureFilesFailure failure) {
+        if(!operation.published)throw;
+        return json.Serialize(new Dictionary<string,object>{{"ok",false},{"code","secure_files_commit_unknown"},{"commitState","unknown"},{"stage",failure.Stage},{"reason",failure.Code}});
+      } catch {
+        if(!operation.published)throw;
+        return "{\"ok\":false,\"code\":\"secure_files_commit_unknown\",\"commitState\":\"unknown\"}";
+      }
+    }}
     catch(SecureFilesFailure e){return json.Serialize(new Dictionary<string,object>{{"ok",false},{"code",e.Code},{"stage",e.Stage},{"status",e.Status.ToString("x8")}});}
     catch{return json.Serialize(new Dictionary<string,object>{{"ok",false},{"code","secure_files_refused"},{"stage","native_exception"}});}
   }
 }
 '@
 
-[Console]::Out.WriteLine([SecureFilesNative]::Run((Read-Line)))
+while ($true) {
+  try { $line = [SecureFilesNative]::ReadInput() } catch { break }
+  if ($null -eq $line) { break }
+  if ([string]::IsNullOrWhiteSpace($line)) { continue }
+  $response = [SecureFilesNative]::RunLine($line)
+  if ($null -ne $response) { [Console]::Out.WriteLine($response) }
+  [Console]::Out.Flush()
+}
