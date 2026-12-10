@@ -5,7 +5,8 @@
  * 正常使用的路径上一条都不会走到，只有构造出来才测得到。
  *
  * 全部在 os.tmpdir() 里造临时项目，绝不碰真实项目（规格第 23 节）。
- * 不 spawn 进程、不联网。最后一节会真跑一次 esbuild 把 server.js 打成单文件，
+ * 不启动 Pi、不联网；安全文件原语使用本地 Windows helper。
+ * 最后一节会真跑一次 esbuild 把 server.js 打成单文件，
  * 在**产物**里找本模块的指纹 —— 「开发能跑、装包缺模块」只有这一种测法。
  *
  * 用法：node tests/project-config.cjs
@@ -719,8 +720,8 @@ function cleanup() {
   {
     const src = fs.readFileSync(path.join(ROOT, 'server', 'project-config.js'), 'utf8');
     const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
-    check('打包：只 import node 内建、HTTP 原语与共享纯 fallback（无新增运行时依赖）', () =>
-      imports.every((i) => i.startsWith('node:') || i === './http-utils.js' || i === '../lib/model-fallback.js') || imports.join(','));
+    check('打包：只 import node 内建、HTTP 原语、共享 fallback 与安全文件原语（无新增外部依赖）', () =>
+      imports.every((i) => i.startsWith('node:') || i === './http-utils.js' || i === '../lib/model-fallback.js' || i === '../lib/secure-files.js') || imports.join(','));
     check('打包：不读 package.json、不依赖 __PI_GUI_VERSION__ 之类的构建期注入', () =>
       (!/package\.json/.test(src) && !/__PI_GUI_VERSION__/.test(src)) || '有构建期依赖');
 

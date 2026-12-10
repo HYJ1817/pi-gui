@@ -394,7 +394,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   // never synchronize project instructions into the user's workspace.
   const promptDir = restricted || context.workspace?.workspaceId?.startsWith('project-') || candidateAudit ? fs.mkdtempSync(path.join(os.tmpdir(),'pi-gui-runtime-prompt-')) : null;
   const promptFile = promptDir ? path.join(promptDir,'instructions.md') : null;
-  const config = createProjectConfig({ runtime, env: runtimeEnv, restartPi: () => rpc.restart(), instructionsFile:promptFile });
+  const config = createProjectConfig({ runtime, env: runtimeEnv, restartPi: () => rpc.restart(), instructionsFile:promptFile, instructionsRoot:promptDir });
   const ordinary = !restricted && context.workspace?.workspaceId?.startsWith('project-');
   const projectPreferences = ordinary ? config.read().config : null;
   const saved = projectPreferences?.model || projectPreferences?.thinking ? existingPreferences(resumeFile, context) : null;

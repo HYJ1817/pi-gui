@@ -30,6 +30,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { json, readBody } from './http-utils.js';
 import { normalizeFallbackConfig } from '../lib/model-fallback.js';
+import * as secureFiles from '../lib/secure-files.js';
 
 /* 配置格式版本。字段增删改语义时 +1，并在 MIGRATIONS 里补一条升级函数。 */
 export const CONFIG_VERSION = 2;
@@ -63,6 +64,10 @@ export const LIMITS = Object.freeze({
   provider: 100,
   modelId: 300,
 });
+// Covers all supported fields at once, including six-byte JSON escapes per
+// UTF-16 code unit and the bounded fallback chain. A larger on-disk file must
+// fail as a complete read; parsing a truncated prefix would lose merge inputs.
+const MAX_CONFIG_BYTES = 1024 * 1024;
 
 /* pi 支持的思考档位。**不要自己发明枚举** —— 这份列表来自 pi 自己的
  * dist/cli/args.js（VALID_THINKING_LEVELS），实测 `pi --thinking bogus`
@@ -291,26 +296,49 @@ export function instructionsPath(cwd) {
 
 /* ---------- 原子写 ---------- */
 
-/* 先写同目录下的临时文件再 rename。
- * 必须在同一个目录里 —— 跨设备的 rename 不是原子操作（会退化成复制+删除）。
- * 临时名带 pid 与随机后缀，避免两个实例同时写时互相踩。 */
-function writeFileAtomic(file, text) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Math.random().toString(36).slice(2, 8)}.tmp`;
-  fs.writeFileSync(tmp, text, 'utf8');
-  try {
-    fs.renameSync(tmp, file);
-  } catch (err) {
-    try {
-      fs.unlinkSync(tmp);
-    } catch {
-      /* 清不掉也没关系，不要用清理失败盖住真正的错误 */
-    }
-    throw err;
-  }
+/* 路径始终相对于已授权根目录，读写都交给安全文件原语固定对象身份。
+ * 原子发布由原语负责；这里不再通过重新解析绝对路径进行临时文件替换。 */
+function secureRelative(root, file) {
+  const rel = path.relative(path.resolve(root), path.resolve(file)).replace(/\\/g, '/');
+  if (!rel || rel.startsWith('../') || path.isAbsolute(rel)) throw Object.assign(new Error('secure_files_path_invalid'), { code: 'secure_files_path_invalid' });
+  return rel;
 }
-
-/* ---------- 普通会话的项目资格 ---------- */
+function captureRootWitness(root) {
+  if (process.platform !== 'win32') throw Object.assign(new Error('secure_files_unsupported'), { code: 'secure_files_unsupported' });
+  return secureFiles.captureSync(root, '.');
+}
+function readTextBounded(root, file, maxBytes, { rootWitness = null, witness = null } = {}) {
+  const rw = rootWitness || captureRootWitness(root), rel = secureRelative(root, file);
+  const w = witness || secureFiles.captureSync(root, rel, { rootWitness: rw });
+  if (w?.target?.size > maxBytes) throw Object.assign(new Error('secure_files_budget'), { code: 'secure_files_budget' });
+  const result = secureFiles.readSync(root, rel, { witness: w, rootWitness: rw, maxBytes });
+  if (result.bytes.length !== w?.target?.size) throw Object.assign(new Error('secure_files_read_incomplete'), { code: 'secure_files_read_incomplete' });
+  return { text: result.bytes.toString('utf8'), rootWitness: rw, witness: w };
+}
+function writeFileAtomic(root, file, text, { rootWitness = null, expected } = {}) {
+  if (process.platform !== 'win32') throw Object.assign(new Error('secure_files_unsupported'), { code: 'secure_files_unsupported' });
+  const rw = rootWitness || captureRootWitness(root), rel = secureRelative(root, file), parent = path.posix.dirname(rel);
+  if (parent && parent !== '.') secureFiles.ensureDirSync(root, parent, { rootWitness: rw });
+  let target = expected;
+  // undefined is an uncaptured direct write. Explicit null means the caller
+  // authorized absence while the parent did not yet exist: keep create-only
+  // semantics instead of granting authority to an object that appeared later.
+  if (target === undefined) {
+    try { target = secureFiles.captureSync(root, rel, { rootWitness: rw }); }
+    catch (error) { if (error?.code !== 'secure_files_not_found') throw error; }
+  }
+  secureFiles.writeSync(root, rel, Buffer.from(text, 'utf8'), { expected: target, rootWitness: rw });
+  return { rootWitness: rw, witness: secureFiles.captureSync(root, rel, { rootWitness: rw }) };
+}
+function removeFileBounded(root, file, { rootWitness = null } = {}) {
+  if (process.platform !== 'win32') throw Object.assign(new Error('secure_files_unsupported'), { code: 'secure_files_unsupported' });
+  const rw = rootWitness || captureRootWitness(root), rel = secureRelative(root, file);
+  let witness; try { witness = secureFiles.captureSync(root, rel, { rootWitness: rw }); }
+  catch (error) { if (error?.code === 'secure_files_not_found') return false; throw error; }
+  if (witness?.target?.type === 'missing') return false;
+  if (witness?.target?.type !== 'file') throw Object.assign(new Error('secure_files_native_refused'), { code: 'secure_files_native_refused' });
+  secureFiles.removeSync(root, rel, { witness, rootWitness: rw }); return true;
+}
 
 const sameOwner = (a, b) => a === b || Boolean(a && b && typeof a === 'object' && !Array.isArray(a)
   && Object.keys(a).length === Object.keys(b).length && Object.keys(b).every(key => a[key] === b[key]));
@@ -357,7 +385,7 @@ export function createProjectConfigScope({ getRegistry, withWorkspace }) {
  * @param env       环境变量来源，默认 process.env。用来判断哪些开关被环境变量钉住了。
  * @param restartPi 需要重启 pi 时的回调（注入而不是 import，避免与 rpc-bridge 成环）
  */
-export function createProjectConfig({ runtime, env = process.env, restartPi = null, instructionsFile = null, withScopedProject = null, readModelOptions = null }) {
+export function createProjectConfig({ runtime, env = process.env, restartPi = null, instructionsFile = null, instructionsRoot = null, withScopedProject = null, readModelOptions = null }) {
   /** 环境变量钉住了哪些开关。只回布尔，绝不回值 —— 免得把模型名甚至密钥漏到前端。 */
   function envPins() {
     const has = (k) => Boolean(String(env[k] || '').trim());
@@ -369,60 +397,42 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
    * 文件不存在 / 空文件 / 非法 JSON / 权限不足 / 目录只读，一律退回默认值 + 警告。
    * 调用方拿到的 config 永远是一个可以直接渲染的合法对象。
    */
-  function read() {
+  function instructionTarget(cwd) {
+    const file = instructionsFile || instructionsPath(cwd);
+    const root = instructionsFile ? instructionsRoot : cwd;
+    if (!root) throw Object.assign(new Error('secure_files_path_invalid'), { code: 'secure_files_path_invalid' });
+    secureRelative(root, file);
+    return { root: path.resolve(root), file: path.resolve(file) };
+  }
+  function readDetailed() {
     const cwd = runtime.getCurrentCwd();
-    if (!cwd) {
-      return { hasProject: false, cwd: null, path: null, exists: false, config: null, warnings: [] };
-    }
-
-    const file = configPath(cwd);
-    let text = null;
-    let exists = false;
-    const warnings = [];
-
+    if (!cwd) return { public: { hasProject: false, cwd: null, path: null, exists: false, config: null, warnings: [] }, auth: null, securityFailure: false };
+    const file = configPath(cwd), warnings = []; let text = null, exists = false, auth = null, securityFailure = false;
     try {
-      text = fs.readFileSync(file, 'utf8');
-      exists = true;
-    } catch (err) {
-      if (err && err.code !== 'ENOENT') {
-        warnings.push(`读取 ${DIR_NAME}/${FILE_NAME} 失败（${err.code || err.message}），已按默认值处理`);
+      const rw = captureRootWitness(cwd);
+      try {
+        const result = readTextBounded(cwd, file, MAX_CONFIG_BYTES, { rootWitness: rw });
+        text = result.text; auth = { rootWitness: rw, witness: result.witness }; exists = true;
+      } catch (err) {
+        if (err?.code !== 'secure_files_not_found') throw err;
+        let missing = null;
+        try { missing = secureFiles.captureSync(cwd, secureRelative(cwd, file), { rootWitness: rw }); } catch (captureError) { if (captureError?.code !== 'secure_files_not_found') throw captureError; }
+        auth = { rootWitness: rw, witness: missing };
       }
     }
-
-    if (!exists) {
-      return { hasProject: true, cwd, path: file, exists: false, config: defaultConfig(), warnings };
-    }
-
-    if (!text || !text.trim()) {
-      warnings.push(`${DIR_NAME}/${FILE_NAME} 是空文件，已按默认值处理`);
-      return { hasProject: true, cwd, path: file, exists: true, config: defaultConfig(), warnings };
-    }
-
-    let raw;
-    try {
-      raw = JSON.parse(text);
-    } catch (err) {
-      warnings.push(
-        `${DIR_NAME}/${FILE_NAME} 不是合法 JSON（${err.message.slice(0, 80)}），已按默认值处理；` +
-          '文件没有被改动，保存后才会覆盖它'
-      );
-      return { hasProject: true, cwd, path: file, exists: true, config: defaultConfig(), warnings };
-    }
-
-    const { config, warnings: normWarnings } = normalizeConfig(raw);
-    warnings.push(...normWarnings);
-    return { hasProject: true, cwd, path: file, exists: true, config, warnings };
+    catch (err) { securityFailure = err?.code !== 'secure_files_not_found'; if (securityFailure) warnings.push(`\u8bfb\u53d6 ${DIR_NAME}/${FILE_NAME} \u5931\u8d25\uff08${err.code || err.message}\uff09\uff0c\u5df2\u6309\u9ed8\u8ba4\u503c\u5904\u7406`); }
+    if (!exists) return { public: { hasProject: true, cwd, path: file, exists: false, config: defaultConfig(), warnings }, auth, securityFailure };
+    if (!text || !text.trim()) { warnings.push(`${DIR_NAME}/${FILE_NAME} \u662f\u7a7a\u6587\u4ef6\uff0c\u5df2\u6309\u9ed8\u8ba4\u503c\u5904\u7406`); return { public: { hasProject: true, cwd, path: file, exists: true, config: defaultConfig(), warnings }, auth, securityFailure }; }
+    let raw; try { raw = JSON.parse(text); } catch (err) { warnings.push(`${DIR_NAME}/${FILE_NAME} \u4e0d\u662f\u5408\u6cd5 JSON\uff08${err.message.slice(0, 80)}\uff09\uff0c\u5df2\u6309\u9ed8\u8ba4\u503c\u5904\u7406\uff1b\u6587\u4ef6\u6ca1\u6709\u88ab\u6539\u52a8\uff0c\u4fdd\u5b58\u540e\u624d\u4f1a\u8986\u76d6\u5b83`); return { public: { hasProject: true, cwd, path: file, exists: true, config: defaultConfig(), warnings }, auth, securityFailure }; }
+    const normalized = normalizeConfig(raw); warnings.push(...normalized.warnings); return { public: { hasProject: true, cwd, path: file, exists: true, config: normalized.config, warnings }, auth, securityFailure };
   }
+  function read() { return readDetailed().public; }
 
-  /** 原子写配置。写不进去就抛 —— 调用方负责把它变成明确的报错（规格第 21 节）。 */
-  function write(config) {
-    const cwd = runtime.getCurrentCwd();
-    if (!cwd) throw new Error('还没有选择项目，无法保存项目配置');
-    const { config: clean } = normalizeConfig(config);
-    // version 由这里定，不接受调用方指定 —— 否则客户端传个 99 就写进去了
-    clean.version = CONFIG_VERSION;
-    const file = configPath(cwd);
-    writeFileAtomic(file, JSON.stringify(clean, null, 2) + '\n');
+  function write(config, authorization = null) {
+    const cwd = runtime.getCurrentCwd(); if (!cwd) throw new Error('\u8fd8\u6ca1\u6709\u9009\u62e9\u9879\u76ee\uff0c\u65e0\u6cd5\u4fdd\u5b58\u9879\u76ee\u914d\u7f6e');
+    const { config: clean } = normalizeConfig(config); clean.version = CONFIG_VERSION; const file = configPath(cwd);
+    const rw = authorization?.rootWitness || captureRootWitness(cwd);
+    writeFileAtomic(cwd, file, JSON.stringify(clean, null, 2) + '\n', { rootWitness: rw, expected: authorization ? authorization.witness : undefined });
     return { path: file, config: clean };
   }
 
@@ -437,46 +447,33 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
    * @returns {{ ok: boolean, path: string|null, changed: boolean, error?: string }}
    */
   function syncInstructionsFile() {
-    const cwd = runtime.getCurrentCwd();
-    if (!cwd) return { ok: true, path: null, changed: false };
-
-    const { config } = read();
-    const text = (config && config.instructions) || '';
-    const file = instructionsFile || instructionsPath(cwd);
-
+    const cwd = runtime.getCurrentCwd(); if (!cwd) return { ok: true, path: null, changed: false };
+    const detail = readDetailed();
+    if (detail.securityFailure || !detail.public.config) return { ok: false, path: null, changed: false, error: '\u9879\u76ee\u914d\u7f6e\u5b89\u5168\u6821\u9a8c\u5931\u8d25\uff0c\u672c\u6b21\u672a\u540c\u6b65\u6307\u4ee4' };
+    const text = detail.public.config.instructions || '';
+    let target;
+    try { target = instructionTarget(cwd); } catch (err) { return { ok: false, path: null, changed: false, error: `\u6307\u4ee4\u6587\u4ef6\u8def\u5f84\u4e0d\u5b89\u5168\uff08${err.code || err.message}\uff09` }; }
+    const { root, file } = target;
     if (!text.trim()) {
       try {
-        if (fs.existsSync(file)) {
-          fs.unlinkSync(file);
-          return { ok: true, path: null, changed: true };
-        }
-      } catch (err) {
-        return {
-          ok: false,
-          path: null,
-          changed: false,
-          error: `清理 ${DIR_NAME}/${INSTRUCTIONS_FILE_NAME} 失败（${err.code || err.message}）`,
-        };
+        const rw = captureRootWitness(root);
+        const changed = removeFileBounded(root, file, { rootWitness: rw });
+        return { ok: true, path: null, changed };
       }
-      return { ok: true, path: null, changed: false };
+      catch (err) { return { ok: false, path: null, changed: false, error: `\u6e05\u7406 ${INSTRUCTIONS_FILE_NAME} \u5931\u8d25\uff08${err.code || err.message}\uff09` }; }
     }
-
     try {
-      if (fs.readFileSync(file, 'utf8') === text) return { ok: true, path: file, changed: false };
-    } catch {
-      /* 文件不存在或读不了 —— 下面照写 */
-    }
-
-    try {
-      writeFileAtomic(file, text);
+      const rw = captureRootWitness(root);
+      let witness = null;
+      try {
+        const current = readTextBounded(root, file, LIMITS.instructions + 256 * 1024, { rootWitness: rw });
+        witness = current.witness;
+        if (current.text === text) return { ok: true, path: file, changed: false };
+      } catch (err) { if (err?.code !== 'secure_files_not_found') throw err; }
+      writeFileAtomic(root, file, text, { rootWitness: rw, expected: witness });
       return { ok: true, path: file, changed: true };
     } catch (err) {
-      return {
-        ok: false,
-        path: null,
-        changed: false,
-        error: `写入 ${DIR_NAME}/${INSTRUCTIONS_FILE_NAME} 失败（${err.code || err.message}），项目指令本次未生效`,
-      };
+      return { ok: false, path: null, changed: false, error: `\u5199\u5165 ${INSTRUCTIONS_FILE_NAME} \u5931\u8d25\uff08${err.code || err.message}\uff09\uff0c\u9879\u76ee\u6307\u4ee4\u672c\u6b21\u672a\u751f\u6548` };
     }
   }
 
@@ -522,11 +519,15 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     if (config.thinking && !pins.thinking) out.args.push('--thinking', config.thinking);
 
     if (config.instructions && config.instructions.trim()) {
-      const file = instructionsFile || instructionsPath(cwd);
-      // 只有文件真的在才传：--append-system-prompt 对不存在的路径会当**字面量文本**
-      // 拼进系统提示词（实测），那就等于把一条路径当指令注进去了。
-      if (fs.existsSync(file)) out.args.push('--append-system-prompt', file);
-      else out.warnings.push('项目指令文件缺失，本次未注入（保存一次项目设置即可重建）');
+      try {
+        const { root, file } = instructionTarget(cwd);
+        const rw = captureRootWitness(root);
+        const witness = secureFiles.captureSync(root, secureRelative(root, file), { rootWitness: rw });
+        if (witness?.target?.type === 'file') out.args.push('--append-system-prompt', file);
+        else out.warnings.push('项目指令文件缺失，本次未注入（保存一次项目设置即可重建）');
+      } catch (error) {
+        out.warnings.push(error?.code === 'secure_files_not_found' ? '项目指令文件缺失，本次未注入（保存一次项目设置即可重建）' : `项目指令文件安全校验失败（${error.code || error.message}），本次未注入`);
+      }
     }
 
     return out;
@@ -609,13 +610,17 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
           }
 
           const before = launchSignature();
-          const current = read();
+          const currentDetail = readDetailed();
+          const current = currentDetail.public;
+          if (currentDetail.securityFailure || !currentDetail.auth) {
+            return json(res, 500, { ok: false, error: '保存失败：项目配置安全校验未通过，本次未保存' });
+          }
           const merged = mergePayload(current.config || defaultConfig(), payload);
           const { config, warnings } = normalizeConfig(merged);
 
           let saved;
           try {
-            saved = write(config);
+            saved = write(config, currentDetail.auth);
           } catch (err) {
             // 写失败必须明确报错，不能让用户以为存下了
             return json(res, 500, { ok: false, error: `保存失败：${err.code || err.message}`, path: configPath(runtime.getCurrentCwd()) });
@@ -675,15 +680,17 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
       if (!withScopedProject) scopeFailure('stale_workspace');
       const result = await withScopedProject(req, ({ cwd, scope }) => {
         const store = createProjectConfig({ runtime: { getCurrentCwd: () => cwd }, env });
-        const data = store.read();
+        const detail = store.readAuthorized();
+        const data = detail.public;
         if (req.method === 'GET') return { status: 200, body: {
           ok: true, ...data, scope, env: envPins(), thinkingLevels: [...THINKING_LEVELS],
           limits: { instructions: LIMITS.instructions }, defaults: defaultConfig(),
         } };
+        if (detail.securityFailure || !detail.auth) return { status: 500, body: { ok: false, code: 'save_failed', error: '保存失败：项目配置安全校验未通过，本次未保存' } };
         const base = data.config || defaultConfig();
         const { config, warnings } = normalizeConfig(mergePayload(base, payload));
         let saved;
-        try { saved = store.write(config); }
+        try { saved = store.write(config, detail.auth); }
         catch { return { status: 500, body: { ok: false, code: 'save_failed', error: '保存失败，请检查项目目录是否可写后重试。' } }; }
         const pins = envPins();
         const applyOnNextStart = base.instructions !== saved.config.instructions || !pins.thinking && base.thinking !== saved.config.thinking;
@@ -703,7 +710,9 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
       if (!withScopedProject || !readModelOptions) scopeFailure('stale_workspace');
       const captured = await withScopedProject(req, ({ cwd, scope }) => ({ cwd, scope }));
       const store = createProjectConfig({ runtime: { getCurrentCwd: () => captured.cwd }, env });
-      const result = await readModelOptions({ config: store.read().config || defaultConfig(), cwd: captured.cwd });
+      const detail = store.readAuthorized();
+      if (detail.securityFailure) scopeFailure('stale_workspace');
+      const result = await readModelOptions({ config: detail.public.config || defaultConfig(), cwd: captured.cwd });
       await withScopedProject(req, ({ cwd }) => { if (cwd !== captured.cwd) scopeFailure('stale_workspace'); });
       if (!result?.ok) return json(res, 409, { ok: false, code: 'model_options_unavailable' });
       return json(res, 200, { ...result, scope: captured.scope });
@@ -718,6 +727,7 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     handleScoped,
     handleModelOptions,
     read,
+    readAuthorized: readDetailed,
     write,
     launchArgs,
     prepareLaunch,
