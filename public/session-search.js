@@ -58,7 +58,7 @@ export function setSearchProject(path) {
   const next = path || null;
   if (next === project) return;
   project = next;
-  requestId++;
+  retireRequest();
   syncResultInteractivity();
 }
 /** idle | loading | ready | error */
@@ -67,6 +67,7 @@ let results = [];
 let errorText = '';
 /** 递增的请求号：回来晚了的一律丢弃。 */
 let requestId = 0;
+let activeRequest = null;
 let timer = null;
 /** 真实输入框只在列表区重建时替换；关闭搜索要把它一起清干净。 */
 let inputRef = null;
@@ -82,6 +83,21 @@ const resultMotions = new WeakMap();
 let scopeButtons = null;
 /** 状态变化后请宿主重画列表区（由 sessions.js 注入）。 */
 let changeHandler = () => {};
+
+function retireRequest() {
+  requestId++;
+  const previous = activeRequest;
+  activeRequest = null;
+  previous?.controller.abort();
+}
+
+function retireSearchTransport() {
+  if (timer) { clearTimeout(timer); timer = null; }
+  retireRequest();
+  syncResultInteractivity();
+}
+document.addEventListener('pi-gui:workspace-generation', retireSearchTransport);
+window.addEventListener('pagehide', retireSearchTransport);
 
 export function setSearchChangeHandler(fn) {
   changeHandler = typeof fn === 'function' ? fn : () => {};
@@ -180,7 +196,7 @@ export function resetSearch() {
     clearTimeout(timer);
     timer = null;
   }
-  requestId++; // 让在途请求全部作废
+  retireRequest(); // 让在途请求全部作废，并停止旧 owner 的读取
   query = '';
   notifiedQuery = '';
   resultsQuery = '';
@@ -202,7 +218,7 @@ export function resetSearch() {
 export function refreshSearch({ invalidatedId = null } = {}) {
   if (invalidatedId) {
     invalidatedIds.add(invalidatedId);
-    requestId++; // a pre-mutation response cannot make that row usable again
+    retireRequest(); // a pre-mutation response cannot make that row usable again
     notify();
   }
   if (!composing && searchViewMode() === 'search') run(0);
@@ -275,7 +291,7 @@ export function createSearchBar() {
     composing = true;
     notifiedQuery = null;
     if (timer) { clearTimeout(timer); timer = null; }
-    requestId++;
+    retireRequest();
   });
   input.addEventListener('compositionend', event => {
     composing = false;
@@ -330,7 +346,7 @@ function onQueryChanged() {
   if (timer) { clearTimeout(timer); timer = null; }
   // Invalidate immediately, not after the next debounce: the previous request
   // must never publish under a newly typed query or an active composition.
-  requestId++;
+  retireRequest();
   const mode = searchViewMode();
   if (mode !== 'search') {
     /* 回到 list / hint：**立即**反馈，不等 debounce —— 让用户马上看到
@@ -364,21 +380,27 @@ function run(delayMs) {
   const q = normalizedQuery();
   if (q.length < MIN_QUERY) return;
 
-  const myId = ++requestId;
   /* 记下发请求时的工作区代号 —— 切项目之后它会对不上，结果直接丢。 */
   const gen = S.workspaceGeneration, target = project, requestedScope = scope;
+  if (activeRequest && activeRequest.id === requestId && activeRequest.query === q
+    && activeRequest.scope === requestedScope && activeRequest.project === target && activeRequest.generation === gen) return;
+  retireRequest();
+  const myId = requestId;
+  const flight = { id: myId, query: q, scope: requestedScope, project: target, generation: gen, controller: new AbortController() };
+  activeRequest = flight;
   status = 'loading';
   errorText = '';
   notify();
 
   const fire = () => {
     Promise.resolve()
-      .then(() => searchSessions(q, requestedScope, target))
+      .then(() => flight.controller.signal.aborted ? { aborted: true } : searchSessions(q, requestedScope, target, { signal: flight.controller.signal }))
       .catch((err) => ({ ok: false, error: String(err && err.message ? err.message : err), network: true }))
       .then((res) => {
         /* ---- 两次校验，两类竞态 ---- */
         if (myId !== requestId) return; // abc / abcd：旧的那次回来晚了
         if (target !== project || !ownsWorkspace(gen)) return; // 已经切走了项目或工作区
+        if (flight.controller.signal.aborted || res?.aborted) return;
         if (res && res.ok === true) {
           status = 'ready';
           results = Array.isArray(res.results) ? res.results : [];
@@ -394,7 +416,8 @@ function run(delayMs) {
           invalidatedIds.clear();
         }
         notify();
-      });
+      })
+      .finally(() => { if (activeRequest === flight) activeRequest = null; });
   };
 
   if (delayMs > 0) setTimeout(fire, delayMs);

@@ -1202,5 +1202,5 @@ export const renameSessionTitle = (target) =>
 
 /** Search the selected registered project without activating Classic. The
  * project hint is checked against the saved project list, never a session path. */
-export const searchSessions = (q, scope = 'active', project = null) =>
-  getJSON('/api/sessions/search?' + new URLSearchParams({ q, scope, ...(project ? { project } : {}) }));
+export const searchSessions = (q, scope = 'active', project = null, { signal } = {}) =>
+  getJSON('/api/sessions/search?' + new URLSearchParams({ q, scope, ...(project ? { project } : {}) }), undefined, { signal });
