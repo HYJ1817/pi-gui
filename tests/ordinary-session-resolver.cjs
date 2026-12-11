@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path'),{randomUUID}=require('node:crypto');
 let passed=0;async function check(name,run){await run();passed++;console.log('PASS '+name);}
 (async()=>{
- const {createOrdinarySessions}=await import('../server/ordinary-sessions.js');const {createSessions}=await import('../server/sessions.js');
+ const {createOrdinarySessions,createClassicNativeReader}=await import('../server/ordinary-sessions.js');const {createSessions}=await import('../server/sessions.js');
  const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-ordinary-resolver-')),a=path.join(world,'A'),b=path.join(world,'B'),agent=path.join(world,'agent');fs.mkdirSync(a);fs.mkdirSync(b);
  let primary=null;const calls=[],projects=[{path:a},{path:b}];
  const sessions=createSessions({runtime:{getCurrentCwd:()=>a},env:{PI_CODING_AGENT_DIR:agent},getProjects:()=>projects});
@@ -10,6 +10,108 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
  const ordinary=createOrdinarySessions({getProjects:()=>projects,sessions,currentNative:async()=>primary,resolveRoot:async p=>p,
   getRegistry:()=>({openProjectSession:async(value,options)=>{calls.push({value,options});return {ok:true};}})});
  try{
+  await check('ordinary resume waits for the same Classic launch to prove a real native identity',async()=>{
+   const {EventEmitter}=require('node:events');const {createRpcBridge}=await import('../server/rpc-bridge.js');
+   let child,shutdown=false,acted=0,releaseLaunch;const requests=[];
+   const launchGate=new Promise(resolve=>{releaseLaunch=resolve;});
+   const runtime={getCurrentCwd:()=>a,getWorkspaceGeneration:()=>1,isShuttingDown:()=>shutdown};
+   const bridge=createRpcBridge({runtime,publish(){},piBin:'fixture-pi',isWin:false,autoRestart:false,
+    browserLaunch:{available:()=>true,prepare:async()=>{await launchGate;return null;},invalidate(){}},
+    spawnProcess(){child=new EventEmitter();child.stdout=new EventEmitter();child.stderr=new EventEmitter();
+     child.stdout.setEncoding=child.stderr.setEncoding=()=>{};
+     child.stdin={on(){},end(){},write(line){const command=JSON.parse(line);requests.push(command);
+      if(requests.length>1)queueMicrotask(()=>child.stdout.emit('data',JSON.stringify({type:'response',id:command.id,command:'get_state',success:true,data:{sessionId:'classic-other'}})+'\n'));}};
+     child.kill=()=>{};return child;}});
+   const resolver=createOrdinarySessions({getProjects:()=>projects,resolveRoot:async p=>p,
+    currentNative:createClassicNativeReader({getCwd:runtime.getCurrentCwd,getWorkspaceGeneration:runtime.getWorkspaceGeneration,
+     getState:bridge.getState,getOwner:()=>({runtimeId:bridge.getState().bridgeInstance,runtimeGeneration:bridge.getState().bridgeRun,sessionId:null}),
+     getSessionEpoch:bridge.providerSessionEpoch,isShuttingDown:runtime.isShuttingDown,isSessionChanging:bridge.providerSessionChanging,
+     isMaintenance:bridge.maintenanceState,readState:options=>bridge.request({type:'get_state'},options)})});
+   try{
+    const starting=bridge.start();assert.equal(bridge.getState().state,'starting');assert.equal(requests.length,0);
+    const workspace=await resolver.workspaceFor(a);
+    const pending=resolver.withResume({workspace,sessionId:one.native},()=>{acted++;return 'resumed';});
+    // Record the outcome before yielding: an early rejection is the production race.
+    const outcome=pending.then(value=>({value}),error=>({error}));
+    await new Promise(resolve=>setImmediate(resolve));assert.equal(acted,0);
+    releaseLaunch();await starting;child.emit('spawn');assert.equal(requests.length,1);
+    const hello=requests[0];child.stdout.emit('data',JSON.stringify({type:'response',id:hello.id,command:'get_state',success:true,data:{sessionId:'classic-other'}})+'\n');
+    const result=await outcome;assert.ifError(result.error);assert.equal(result.value,'resumed');assert.equal(acted,1);
+    assert.equal(bridge.getState().state,'ready');assert.equal(requests.length,2,'read native identity once after the actual readiness reply');
+   }finally{shutdown=true;child?.emit('exit',0,null);}
+  });
+  function classicFixture(initial='starting',options={}){
+   const state={state:initial,bridgeInstance:'classic-bridge',bridgeRun:4},owner={backendInstance:'backend',runtimeId:'classic-bridge',runtimeGeneration:'4',sessionId:null};
+   const values={cwd:a,generation:1,epoch:2,shutdown:false,maintenance:false,changing:false,reads:0,native:'classic-other'};
+   let onRead=async()=>({sessionId:values.native});
+   const read=createClassicNativeReader({getCwd:()=>values.cwd,getWorkspaceGeneration:()=>values.generation,
+    getState:()=>({...state}),getOwner:()=>({...owner}),getSessionEpoch:()=>values.epoch,
+    isShuttingDown:()=>values.shutdown,isMaintenance:()=>values.maintenance,isSessionChanging:()=>values.changing,
+    readState:async request=>{values.reads++;assert.deepEqual(request,{strict:true,timeoutMs:1000});return onRead();}},options);
+   return {state,owner,values,read,setRead:run=>{onRead=run;}};
+  }
+  await check('Classic native lookup waits only for actual ready and confirms its session with strict RPC',async()=>{
+   const c=classicFixture();const pending=c.read();await new Promise(resolve=>setImmediate(resolve));assert.equal(c.values.reads,0);
+   c.state.state='ready';c.owner.sessionId='classic-other';assert.equal(await pending,'classic-other');assert.equal(c.values.reads,1);
+  });
+  await check('Classic startup timeout is bounded and never treats an unknown native as absent',async()=>{
+   const c=classicFixture('starting',{startupTimeoutMs:5});await assert.rejects(c.read,e=>e.code==='session_unavailable');assert.equal(c.values.reads,0);
+  });
+  for(const mode of ['exited','error','restarting','bridge-run','bridge-instance','owner','cwd','cwd-generation','session-epoch','shutdown','maintenance','session-changing'])
+   await check('Classic startup identity rejects '+mode+' before native admission',async()=>{
+    const c=classicFixture(),pending=c.read();const rejected=assert.rejects(()=>pending,e=>e.code==='session_unavailable');
+    if(['exited','error','restarting'].includes(mode))c.state.state=mode;
+    if(mode==='bridge-run')c.state.bridgeRun++;
+    if(mode==='bridge-instance')c.state.bridgeInstance='replacement';
+    if(mode==='owner')c.owner.backendInstance='replacement';
+    if(mode==='cwd')c.values.cwd=b;
+    if(mode==='cwd-generation')c.values.generation++;
+    if(mode==='session-epoch')c.values.epoch++;
+    if(mode==='shutdown')c.values.shutdown=true;
+    if(mode==='maintenance')c.values.maintenance=true;
+    if(mode==='session-changing')c.values.changing=true;
+    await rejected;assert.equal(c.values.reads,0);
+   });
+  for(const mode of ['exit','owner','cwd-generation','session-epoch','shutdown','maintenance','session-changing','native-mismatch'])
+   await check('Classic native response cannot outlive '+mode,async()=>{
+    const c=classicFixture('ready');let settle;
+    c.setRead(()=>new Promise(resolve=>{settle=resolve;}));const pending=c.read();
+    const rejected=assert.rejects(()=>pending,e=>e.code==='session_unavailable');assert.equal(c.values.reads,1);
+    if(mode==='exit')c.state.state='exited';if(mode==='owner')c.owner.runtimeId='replacement';
+    if(mode==='cwd-generation')c.values.generation++;if(mode==='session-epoch')c.values.epoch++;
+    if(mode==='shutdown')c.values.shutdown=true;if(mode==='maintenance')c.values.maintenance=true;
+    if(mode==='session-changing')c.values.changing=true;if(mode==='native-mismatch')c.owner.sessionId='different-native';
+    settle({sessionId:'classic-other'});await rejected;
+   });
+  await check('Classic ready with missing or failed native proof remains unknown and refuses resume',async()=>{
+   for(const response of [null,undefined,{}, {sessionId:null},{sessionId:''},{sessionId:7},{__error:'fixture failure'},{sessionId:'classic-other',__error:'fixture failure'}]){
+    const c=classicFixture('ready');c.setRead(async()=>response);await assert.rejects(c.read,e=>e.code==='session_unavailable');
+   }
+   const c=classicFixture('ready');c.setRead(async()=>{throw Error('fixture transport');});await assert.rejects(c.read,e=>e.code==='session_unavailable');
+  });
+  await check('only an actual absent Classic cwd reports no native writer without RPC',async()=>{
+   const c=classicFixture('no-project');c.values.cwd=null;assert.equal(await c.read(),null);assert.equal(c.values.reads,0);
+   for(const state of ['exited','environment-required','maintenance','unknown']){
+    const present=classicFixture(state);await assert.rejects(present.read,e=>e.code==='session_unavailable');assert.equal(present.values.reads,0);
+   }
+  });
+  await check('delayed ready Classic still refuses its own native session as session_in_use',async()=>{
+   const c=classicFixture();c.values.native=one.native;
+   const resolver=createOrdinarySessions({getProjects:()=>projects,resolveRoot:async p=>p,currentNative:c.read});
+   const workspace=await resolver.workspaceFor(a);let acted=0;
+   const pending=resolver.withResume({workspace,sessionId:one.native},()=>{acted++;});
+   const rejected=assert.rejects(()=>pending,e=>e.code==='session_in_use');await new Promise(resolve=>setImmediate(resolve));
+   c.state.state='ready';await rejected;assert.equal(acted,0);assert.equal(c.values.reads,1);
+  });
+  for(const mode of ['registration','directory'])await check('Classic startup wait cannot retain revoked target '+mode,async()=>{
+   const c=classicFixture(),cwd=path.join(world,'wait-'+mode);fs.mkdirSync(cwd);let registered=[{path:cwd}],acted=0;
+   const resolver=createOrdinarySessions({getProjects:()=>registered,resolveRoot:async p=>p,currentNative:c.read});
+   const workspace=await resolver.workspaceFor(cwd),pending=resolver.withResume({workspace,sessionId:one.native},()=>{acted++;});
+   const outcome=pending.then(()=>({ok:true}),error=>({error}));await new Promise(resolve=>setImmediate(resolve));assert.equal(c.values.reads,0);
+   if(mode==='registration')registered=[];else{fs.renameSync(cwd,cwd+'-old');fs.mkdirSync(cwd);}
+   c.state.state='ready';const result=await outcome;
+   assert.equal(result.error?.code,mode==='registration'?'unknown_project':'stale_workspace');assert.equal(acted,0);
+  });
   await check('stable ID is resolved to its native file at the exact registered cwd',async()=>{await ordinary.open({project:a,session:one.id});assert.equal(calls[0].value.sessionId,one.native);assert.equal(calls[0].value.workspace.cwd,a);assert.equal(calls[0].value.sessionLocator,one.file);assert.ok(calls[0].value.sessionIdentity.ino);});
   await check('paths, native UUIDs and cross-project stable IDs cannot be substituted',async()=>{
    for(const args of [{project:a,session:one.native},{project:a,session:two.id},{project:a,session:one.id,sessionPath:one.file},{project:world,session:one.id}])await assert.rejects(()=>ordinary.open(args));assert.equal(calls.length,1);

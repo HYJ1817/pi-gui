@@ -93,7 +93,7 @@ import { createMessageEditLaunch } from './server/message-edit-launch.js';
 import { createMessageEditService } from './server/message-edit.js';
 import { createMessageEditRoutes } from './server/message-edit-routes.js';
 import { createClassicEditRecovery } from './server/message-edit-recovery.js';
-import { createOrdinarySessions, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
+import { createOrdinarySessions, createClassicNativeReader, isProjectWorkspace, rootsOverlap, toolWorkspaceRoot, assertSharedSessionTools } from './server/ordinary-sessions.js';
 import { createSessionRevertAuthority, createSessionRevertMutationAuthority } from './server/session-revert-authority.js';
 import { createSessionRevertAdmission } from './server/session-revert-admission.js';
 import { inspectFileMetadata } from './server/session-revert-metadata.js';
@@ -1667,7 +1667,10 @@ const providerAuth = providerAuthRef = createProviderAuth({
 
 const runtimeBrowser = createRuntimeBrowserGateway();
 const ordinarySessions = createOrdinarySessions({getProjects:()=>projects.read().items,sessions,getRegistry:()=>runtimeRegistryRef,
-  currentNative:async()=>runtime.getCurrentCwd() ? (await rpc.request({type:'get_state'}))?.sessionId : null});
+  currentNative:createClassicNativeReader({getCwd:runtime.getCurrentCwd,getWorkspaceGeneration:runtime.getWorkspaceGeneration,
+    getOwner:primaryOwner,getState:rpc.getState,getSessionEpoch:rpc.providerSessionEpoch,
+    isShuttingDown:runtime.isShuttingDown,isMaintenance:rpc.maintenanceState,isSessionChanging:rpc.providerSessionChanging,
+    readState:options=>rpc.request({type:'get_state'},options)})});
 function withWorkspaceIdentity(identity, action) {
   return typeof identity?.id === 'string' && identity.id.startsWith('project-')
     ? ordinarySessions.withWorkspace(identity,action) : worktrees.withWorkspace(identity,action);

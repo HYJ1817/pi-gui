@@ -71,6 +71,39 @@ export async function toolWorkspaceRoot(cwd) {
   catch(e) {if(e.code!=='not_git')throw e;return canonicalPath(cwd);}
 }
 
+// A restored ordinary history can arrive before Classic's private RPC hello.
+// Wait only for that launch, then prove its native writer; unknown is never null.
+export function createClassicNativeReader(primary, { startupTimeoutMs = 30000 } = {}) {
+  return async () => {
+    const cwd = primary.getCwd();
+    if (cwd === null || cwd === '') return null;
+    const generation = primary.getWorkspaceGeneration(), sessionEpoch = primary.getSessionEpoch();
+    const launch = primary.getState(), owner = { ...primary.getOwner() };
+    if (typeof cwd !== 'string' || !launch.bridgeInstance || !Number.isSafeInteger(launch.bridgeRun) || launch.bridgeRun < 1)
+      fail('session_unavailable');
+    const current = () => {
+      const state = primary.getState(), now = primary.getOwner();
+      return !primary.isShuttingDown() && !primary.isMaintenance() && !primary.isSessionChanging()
+        && primary.getCwd() === cwd && primary.getWorkspaceGeneration() === generation
+        && primary.getSessionEpoch() === sessionEpoch && state.bridgeInstance === launch.bridgeInstance && state.bridgeRun === launch.bridgeRun
+        && now && Object.keys(now).length === Object.keys(owner).length
+        && Object.entries(owner).every(([key, value]) => Object.hasOwn(now, key)
+          && (key === 'sessionId' && value === null ? now[key] === null || typeof now[key] === 'string' && Boolean(now[key]) : now[key] === value));
+    };
+    const deadline = Date.now() + startupTimeoutMs;
+    while (current() && primary.getState().state === 'starting' && Date.now() < deadline)
+      await new Promise(resolve => setTimeout(resolve, 20));
+    if (!current() || primary.getState().state !== 'ready') fail('session_unavailable');
+    let state;
+    try { state = await primary.readState({ strict: true, timeoutMs: 1000 }); }
+    catch { fail('session_unavailable'); }
+    const native = state?.sessionId, cached = primary.getOwner()?.sessionId;
+    if (!current() || primary.getState().state !== 'ready' || state?.__error
+      || typeof native !== 'string' || !native || cached !== null && cached !== native) fail('session_unavailable');
+    return native;
+  };
+}
+
 // Ordinary session identity is proved from registered project + native scanner.
 // No renderer-supplied root, file path, native UUID or execution owner is used.
 export function createOrdinarySessions({ getProjects, sessions, getRegistry, currentNative = () => null, resolveRoot = toolWorkspaceRoot } = {}) {
@@ -111,7 +144,7 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
     const current=await workspaceFor(expected.cwd);
     if(Object.keys(current).some(k=>current[k]!==expected[k]))fail('stale_workspace');
     await assertNativeAvailable(sessionId);
-    return current;
+    return confirmWorkspace(current);
   }
   async function withWorkspace(identity,action) {
     /* P0 附件超时定位：上传会话守卫每次要为**每个已注册项目**做 git 工作区
