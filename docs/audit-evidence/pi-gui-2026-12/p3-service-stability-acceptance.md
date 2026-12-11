@@ -123,6 +123,12 @@ PowerShell 测试使用已有固定系统路径与 .NET/native helper，未引�
 本地曾使用不存在的测试文件名而未启动对应检查，随后执行真实入口
 `html-artifact-backend`、`review-comment-http`、`candidate-http`，结果见上表。
 
+PR 首轮 CI `48789151910` 的 core 在第 158/363 个 leaf 的 `file-preview-vendor` 失败，
+后续 205 项未执行。构建脚本增加 `node:crypto` 后，VM 构建钩子夹具的显式模块白名单
+遗漏该内置模块，实际构建顺序断言尚未执行即被拒绝。本地复现相同错误后补齐导入，
+完整 vendor 套件 41/41 通过，canonical 计划仍为 451 项。修复保留原有断言，
+最终完整证明等待包含此夹具修正的 PR HEAD CI。
+
 ## 验收状态、限制与回滚
 
 本地开发、定向和产物验证完成。最终 HEAD 的完整 canonical CI 在独立 PR 上验证，
