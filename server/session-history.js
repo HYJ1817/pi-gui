@@ -34,6 +34,8 @@ import { sessionMessageBody } from './pi-compat.js';
 import { projectHistoryTools } from './history-tool-summary.js';
 import { timelineFromMessages } from '../public/runtime-timeline.js';
 import { projectHtmlArtifacts } from './html-artifact-projection.js';
+import { frameSessionJsonl } from '../lib/session-jsonl.js';
+export { frameSessionJsonl } from '../lib/session-jsonl.js';
 
 const DEFAULT_MAX_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_MESSAGES = 800;
@@ -54,7 +56,10 @@ export function readSessionText(file, { expected = null, maxBytes = DEFAULT_MAX_
       const header = read.header || (!read.truncated ? JSON.parse(read.text.split('\n')[0]) : null);
       if (!header || header.type !== 'session' || !expected.sessionId || header.id !== expected.sessionId
         || typeof header.cwd !== 'string' || typeof expected.cwd !== 'string' || key(header.cwd) !== key(expected.cwd)) throw Error();
-      return { ok: true, text: read.text, size: read.size, truncated: read.truncated };
+      if (read.readState !== undefined && read.readState !== 'complete') throw Error();
+      return { ok: true, text: read.text, size: read.size, truncated: read.truncated,
+        offset: read.offset ?? (tail && read.truncated ? Math.max(0, read.size - (read.bytesRead ?? Buffer.byteLength(read.text))) : 0),
+        bytesRead: read.bytesRead ?? Buffer.byteLength(read.text), readState: read.readState, readVersion: read.readVersion };
     } catch { return { ok: false, code: 'history_unavailable' }; }
   }
   let fd;
@@ -84,7 +89,8 @@ export function readSessionText(file, { expected = null, maxBytes = DEFAULT_MAX_
     // A P5 cut needs one stable tip. Legacy tail reads may return a prefix of an append.
     if (stable && (n !== size || ['size', 'mtimeMs', 'ctimeMs'].some(field =>
       stat[field] !== after[field] || stat[field] !== named[field]))) throw Error();
-    return { ok: true, text: buffer.subarray(0, n).toString('utf8'), size: stat.size, truncated: stat.size > maxBytes };
+    return { ok: true, text: buffer.subarray(0, n).toString('utf8'), size: stat.size, truncated: stat.size > maxBytes,
+      offset, bytesRead: n };
   } catch { return { ok: false, code: 'history_unavailable' }; }
   finally { if (fd !== undefined) try { fs.closeSync(fd); } catch {} }
 }
@@ -120,7 +126,8 @@ export async function readSessionTextAsync(file, { expected = null, maxBytes = D
     if (!sameFile(stat, after) || !sameFile(stat, named) || key(await fs.promises.realpath(file)) !== key(real)) throw Error();
     if (stable && (bytesRead !== size || ['size', 'mtimeMs', 'ctimeMs'].some(field =>
       stat[field] !== after[field] || stat[field] !== named[field]))) throw Error();
-    return { ok: true, text: buffer.subarray(0, bytesRead).toString('utf8'), size: stat.size, truncated: stat.size > maxBytes };
+    return { ok: true, text: buffer.subarray(0, bytesRead).toString('utf8'), size: stat.size, truncated: stat.size > maxBytes,
+      offset, bytesRead };
   } catch { return { ok: false, code: 'history_unavailable' }; }
   finally { if (handle) try { await handle.close(); } catch {} }
 }
@@ -136,19 +143,25 @@ function parts(content) {
 /** Pick the persisted leaf, not the union of every branch ever appended. A
  * bounded read can prove a contiguous suffix only; missing ancestors never
  * authorize a user ordinal or a sibling's messages. */
-export function nativeHistoryLines(text, truncated) {
+export function nativeHistoryWindow(text, truncated, framed = null) {
   try {
-    const lines = text.split('\n');
+    const window = framed || frameSessionJsonl(text, { offset: truncated ? 1 : 0 });
+    if (!window.ok) return null;
+    const { lines, values } = window;
     let header = null;
     if (!truncated) {
-      header = JSON.parse(lines[0]);
+      header = values[0];
       if (header.type !== 'session') return null;
     }
+    // A half-written last entry may choose another parent. Complete earlier
+    // entries alone cannot prove the current v2/v3 branch leaf.
+    if (window.incompleteTail && header?.version !== 1) return null;
     const entries = new Map();
     let leaf = null;
-    for (const line of lines.slice(1)) {
+    for (let index = 1; index < lines.length; index++) {
+      const line = lines[index];
       if (!line.trim()) continue;
-      const entry = JSON.parse(line);
+      const entry = values[index];
       // Pi v1 history was linear. Never fall back to append order for v2/v3.
       if (header?.version === 1) continue;
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)
@@ -159,16 +172,23 @@ export function nativeHistoryLines(text, truncated) {
       leaf = { entry, line, order: entries.size };
       entries.set(entry.id, leaf);
     }
-    if (header?.version === 1) return lines;
+    if (header?.version === 1) return window;
     const active = [];
     while (leaf) {
-      active.push(leaf.line);
+      active.push(leaf);
       const preceding = entries.get(leaf.entry.parentId);
       if (preceding && preceding.order >= leaf.order) return null;
       leaf = preceding;
     }
-    return [lines[0], ...active.reverse()];
+    active.reverse();
+    return { ok: true, lines: [lines[0], ...active.map(item => item.line)],
+      values: [values[0], ...active.map(item => item.entry)], incompleteTail: window.incompleteTail };
   } catch { return null; }
+}
+
+/** Compatibility surface for consumers needing serialized branch entries. */
+export function nativeHistoryLines(text, truncated, framed = null) {
+  return nativeHistoryWindow(text, truncated, framed)?.lines || null;
 }
 
 /** 读取一条会话文件的对话正文。失败一律返回 { ok:false, code }，不抛。 */
@@ -176,8 +196,10 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   const read = readSessionText(file, { maxBytes, expected, tail: true, stable: nativeBranch });
   if (!read.ok) return read;
   const text = read.text, truncatedBySize = read.truncated;
-  const lines = nativeBranch ? nativeHistoryLines(text, truncatedBySize) : text.split('\n');
-  if (!lines) return { ok: false, code: 'history_unavailable' };
+  const framed = frameSessionJsonl(text, { offset: read.offset ?? (truncatedBySize ? 1 : 0) });
+  const window = !framed.ok ? null : nativeBranch ? nativeHistoryWindow(text, truncatedBySize, framed) : framed;
+  if (!window) return { ok: false, code: 'history_unavailable' };
+  const { lines, values } = window;
   /* 第 0 行是 header（`{type:'session'}`），一律跳过；按字节预算从尾部截断时，
    * 被切掉的那一行本来就是半行，同样被这一跳丢掉 —— 两种情况下 start 都是 1。 */
   const start = 1;
@@ -189,8 +211,7 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   for (let i = start; i < lines.length; i++) {
     const line = lines[i];
     if (!line || line.indexOf('"message"') === -1) continue;
-    let entry;
-    try { entry = JSON.parse(line); } catch { continue; }
+    const entry = values[i];
     if (!entry || entry.type !== 'message') continue;
     const body = sessionMessageBody(entry);
     if (!body) continue;
@@ -212,7 +233,7 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
   const retainedMessages = messages.slice(-maxMessages);
   const discardedMessages = messages.length - retainedMessages.length;
   const execution = timelineFromMessages(nativeMessages, { messageMeta: nativeMeta });
-  return { ok: true, messages: retainedMessages, truncated,
+  return { ok: true, messages: retainedMessages, truncated, incompleteTail: framed.incompleteTail,
     execution: { timeline: execution.blocks, truncated: truncated || execution.truncated,
       planBoundary: execution.planBoundary },
     toolSummary: projectHistoryTools(lines, { historyTruncated: truncated,

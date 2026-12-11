@@ -62,6 +62,11 @@ async function main() {
         const expected = fs.readFileSync(candidates[index].file).subarray(0, maxBytes);
         check(returned.length, expected.length, 'actual native bytes respect the requested read cap');
         check(digest(returned), digest(expected), 'actual native body digest matches this authorized fixture');
+        check(rows[index].readState, 'complete'); check(rows[index].readVersion?.kind, 'ntfs-oplock-v1');
+        check(rows[index].readVersion?.sha256, digest(returned), 'native version hashes the returned window');
+        check(rows[index].readVersion?.bytes, returned.length); check(rows[index].bytesRead, returned.length);
+        check(rows[index].readVersion?.offset, 0); check(rows[index].offset, 0);
+        check(rows[index].readVersion?.identity, rows[index].witness.target.identity);
         bytes += returned.length;
       }
       batches.push({ items: candidates.length, maxBytes, bytes });
@@ -139,11 +144,14 @@ async function main() {
         try { value = await createSessionSearch({ runtime: w.runtime, sessions: w.sessions }).search('ORIGINAL_SAFE_TOKEN'); }
         finally { Socket.prototype.write = originalWrite; }
         check(injected, 1, 'one deterministic native dispatch attack'); check(value.results.length, 0);
-        check(value.scanned.skipped, 1); check(value.scanned.bytes, 0);
+        check(value.scanned.skipped, phase.startsWith('before') ? 0 : 1); check(value.scanned.bytes, 0);
         check(digest(fs.readFileSync(file)), digest(replacement), 'replacement bytes unchanged');
         check(digest(fs.readFileSync(sentinel)), digest(sentinelBytes), 'external sentinel bytes unchanged');
-        const expected = { ok: true, query: 'ORIGINAL_SAFE_TOKEN', scope: 'active', hasProject: true, results: [],
-          scanned: { sessions: phase.startsWith('before') ? 0 : 1, bytes: 0, skipped: 1, truncated: false } };
+        const expected = phase.startsWith('before')
+          ? { ok: false, query: 'ORIGINAL_SAFE_TOKEN', scope: 'active', hasProject: true, results: [],
+            scanned: { sessions: 0, bytes: 0, skipped: 0, truncated: false }, code: 'session_lookup_unconfirmed' }
+          : { ok: true, query: 'ORIGINAL_SAFE_TOKEN', scope: 'active', hasProject: true, results: [],
+            scanned: { sessions: 1, bytes: 0, skipped: 1, truncated: false } };
         check(digest(JSON.stringify(value)), digest(JSON.stringify(expected)), 'exact controlled rejection response SHA');
         responses.push(digest(JSON.stringify(value)));
       });

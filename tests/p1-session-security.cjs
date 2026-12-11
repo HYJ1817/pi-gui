@@ -6,6 +6,7 @@ const cp = require('node:child_process');
 const { syncBuiltinESMExports } = require('node:module');
 const { Socket } = require('node:net');
 const { Readable } = require('node:stream');
+const { createHash } = require('node:crypto');
 const stamp = '2026-12-01T12:00:00.000Z';
 const nativeId = '00112233-4455-4677-8899-aabbccddeeff';
 let passed = 0, failed = 0;
@@ -212,6 +213,22 @@ async function runIsolatedDataRootSwap(project, agent, data, file) {
     assert.equal((await s.remove()).ok, false); assert.deepEqual(evidence(s.file), replacement);
     assert.deepEqual(evidence(s.file + '.parked'), source);
   });
+  for (const scoped of [false, true]) await test(`read authorization is promoted only after strict header proof (${scoped ? 'project' : 'Classic'})`, async () => {
+    const s = await make('P1-read-promotion-' + scoped), before = fs.statSync(s.file);
+    let changed;
+    const result = await beforeNative(request => request?.op === 'read' && request.readOnly !== true
+      && request.witness?.authorization === 'read' && request.root === s.root, () => {
+      const original = fs.readFileSync(s.file, 'utf8');
+      const replacement = original.replace(nativeId, 'ffeeddcc-bbaa-4988-8776-554433221100');
+      assert.equal(Buffer.byteLength(replacement), Buffer.byteLength(original));
+      fs.writeFileSync(s.file, replacement); fs.utimesSync(s.file, before.atime, before.mtime);
+      changed = evidence(s.file);
+    }, () => s.remove(scoped));
+    assert.equal(result.ok, false, 'read witness cannot authorize a different native session');
+    assert.deepEqual(evidence(s.file), changed, 'rewritten object remains unchanged after refusal');
+    assert.deepEqual(s.mod._internals.readFlags().deleted, []);
+    assert.equal(fs.existsSync(path.join(s.data, 'trash-sessions', nativeId + '.jsonl')), false);
+  });
   await test('F-04 external bucket junction is neither listed nor searched', async () => {
     const s = await make('P1-F04'), outside = s.mkdir('outside'), sentinel = s.write('outside/native-session.jsonl', nativeBody(s.project, nativeId, 'outside secret marker'));
     const before = evidence(sentinel); fs.renameSync(s.bucket, s.bucket + '-parked'); junction(s, s.bucket, outside);
@@ -221,6 +238,25 @@ async function runIsolatedDataRootSwap(project, agent, data, file) {
     const search = createSessionSearch({ runtime: s.runtime, sessions: s.mod });
     assert.equal((await search.search('outside secret')).results.length, 0);
     assert.deepEqual(evidence(sentinel), before);
+  });
+  for (const mode of ['junction', 'missing', 'enumerated-bucket']) await test(`authorized ${mode} change remains unknown rather than confirmed empty`, async () => {
+    const s = await make('P1-list-unknown-' + mode), outside = s.mkdir('outside');
+    const sentinel = s.write('outside/sentinel', 'ROOT_LOOKUP_EXTERNAL_SENTINEL');
+    let location = s.root, file = s.file;
+    if (mode === 'enumerated-bucket') {
+      location = path.join(s.root, 'safe-parked'); fs.renameSync(s.bucket, location);
+      file = path.join(location, path.basename(s.file));
+    }
+    const before = evidence(sentinel), original = evidence(file);
+    const listed = await beforeNative(request => request.root === s.root && (mode === 'enumerated-bucket'
+      ? request.op === 'list' && request.path === 'safe-parked'
+      : request.op === 'capture' && request.path !== '.'), () => {
+      fs.renameSync(location, location + '-parked');
+      if (mode === 'junction') junction(s, location, outside);
+    }, () => s.mod.list());
+    assert.equal(listed.ok, false); assert.equal(listed.code, 'session_lookup_unconfirmed');
+    assert.deepEqual(evidence(sentinel), before);
+    assert.deepEqual(evidence(path.join(location + '-parked', path.relative(location, file))), original);
   });
   await test('F-15 pre-existing trash junction preserves source and destination', async () => {
     const s = await make('P1-F15-static'), outside = s.mkdir('outside'), sentinel = s.write('outside/' + nativeId + '.jsonl', 'outside bytes');
@@ -332,7 +368,13 @@ async function runIsolatedDataRootSwap(project, agent, data, file) {
           inject = false; fs.renameSync(s.file, s.file + '.parked');
           fs.writeFileSync(s.file, nativeBody(s.project, nativeId, 'forbidden replacement batch marker'));
         }
-        return secure(candidates, maxBytes);
+        const reads = await secure(candidates, maxBytes);
+        for (const read of reads) if (read) {
+          const bytes = Buffer.from(read.text);
+          assert.equal(read.bytesRead, bytes.length);
+          assert.equal(read.readVersion.sha256, createHash('sha256').update(bytes).digest('hex'));
+        }
+        return reads;
       },
       async readCapped() { fallback++; throw Error('a failed batch must not re-read paths'); },
     } } });
@@ -345,13 +387,13 @@ async function runIsolatedDataRootSwap(project, agent, data, file) {
     const second = await search.search('batch marker');
     assert.equal(second.results.length, 2); assert.equal(fallback, 0);
     assert.ok(batches.some(batch => batch.maxBytes > 0 && batch.files.includes(s.file)), 'previously failed object requires a fresh body read');
-    assert.ok(batches.some(batch => batch.maxBytes === 0 && batch.files.includes(independent)), 'successful independent object retains its validated cache');
+    assert.ok(batches.some(batch => batch.maxBytes > 0 && batch.files.includes(independent)), 'cached parse still requires current actual bytes');
+    assert.equal(batches.some(batch => batch.maxBytes === 0), false, 'metadata or zero-byte proof cannot revive cached text');
     assert.deepEqual(evidence(s.file), source); assert.deepEqual(evidence(independent), good);
   });
-  await test('active append between scan and read retries with a fresh witness instead of dropping the session', async () => {
-    // F-review I-02: pi appends to live sessions. A stale witness is a timing
-    // fact; the read path must recapture through the same pinned root chain
-    // rather than silently skipping the live session for that scan round.
+  await test('active append between scan and read keeps the original authorization instead of dropping the session', async () => {
+    // A content change before the read window is legal on the original file;
+    // no fresh root, parent chain or leaf may be silently reauthorized.
     const s = await make('P1-stale-retry');
     const { createSessionSearch } = await import('../server/session-search.js');
     let injected = false;
@@ -394,11 +436,10 @@ async function runIsolatedDataRootSwap(project, agent, data, file) {
     assert.equal(retry.ok, true, 'valid flags restore the mutation path: ' + JSON.stringify(retry));
     assert.notEqual(s.mod._internals.readFlags(), null, 'valid flags parse normally');
   });
-  await test('hash-less large sessions never use the parse cache', async () => {
-    // S-review I-02: witnesses only bind content below the native capture
-    // budget. For larger objects the cache key degenerates to metadata a
-    // same-privilege writer can restore, so parses must be re-read through
-    // the authorized object instead of cached.
+  await test('hash-less large sessions require actual current bytes before parse reuse', async () => {
+    // Metadata can be restored by a same-privilege writer. Parse reuse needs
+    // this request's bounded native window and returned-body SHA, including
+    // objects above the full-file witness hash budget.
     const s = await make('P1-large-cache');
     const filler = 'y'.repeat(9 * 1024 * 1024);
     fs.appendFileSync(s.file, JSON.stringify({ type: 'message', id: 'e5f6a7b8', parentId: 'a1b2c3d4', timestamp: stamp,

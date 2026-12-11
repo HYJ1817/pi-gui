@@ -382,6 +382,12 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     const noHeader = path.join(dirA, 'noheader.jsonl');
     fs.writeFileSync(noHeader, JSON.stringify({ type: 'not-a-session' }) + '\n', 'utf8');
     const mixed = path.join(dirA, 'mixed.jsonl');
+    const healthy = mkSession(dirA, { id: 'healthy-mixed-neighbor', cwd: PROJ_A,
+      entries: [user('正常会话 GOODLINE', 'healthy-user')] });
+    const r = await search.search('GOODLINE');
+    check('7a. 同目录有坏 header 文件时，正常会话照样能搜到', () => r.ok === true && r.results.length === 1
+      && r.results.some(s => s.id === I.sessionId(healthy)) || JSON.stringify(r));
+    check('7c. 不可信 header 文件被计入 skipped（可见，不是静默）', () => r.scanned.skipped >= 2 || JSON.stringify(r.scanned));
     fs.writeFileSync(
       mixed,
       [
@@ -392,17 +398,13 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
       'utf8'
     );
 
-    const healthy = mkSession(dirA, { id: 'healthy-mixed-neighbor', cwd: PROJ_A,
-      entries: [user('正常会话 GOODLINE', 'healthy-user')] });
-    const r = await search.search('GOODLINE');
-    check('7a. 同目录有坏文件时，正常会话照样能搜到', () => r.ok === true && r.results.length === 1
-      && r.results.some(s => s.id === I.sessionId(healthy)) || JSON.stringify(r));
+    const unknown = await search.search('GOODLINE');
     check('7d. 畸形 v3 记录不猜当前分支或返回正文定位', () =>
-      !r.results.some(s => s.id === I.sessionId(mixed)) || JSON.stringify(r));
+      unknown.ok === false && unknown.code === 'session_lookup_unconfirmed' && unknown.results.length === 0 || JSON.stringify(unknown));
     fs.rmSync(healthy, { force: true });
     const r2 = await search.search('登录');
-    check('7b. 坏文件不会让整次搜索报错', () => r2.ok === true || JSON.stringify(r2));
-    check('7c. 读不出来的文件被计入 skipped（可见，不是静默）', () => r2.scanned.skipped >= 2 || JSON.stringify(r2.scanned));
+    check('7b. 稳定 header 后的完整非法行返回可识别的 unknown', () => r2.ok === false
+      && r2.code === 'session_lookup_unconfirmed' && r2.results.length === 0 || JSON.stringify(r2));
     fs.rmSync(bad, { force: true });
     fs.rmSync(noHeader, { force: true });
     fs.rmSync(mixed, { force: true });
@@ -642,13 +644,13 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
     const t1 = Date.now();
     const cachedResult = await bigSearch.search('NEEDLE');
     const second = Date.now() - t1;
-    check('12g. 再搜一次复用解析缓存且结果一致', () =>
-      (firstReads === N && parseReads === firstReads && JSON.stringify(cachedResult) === JSON.stringify(r)) ||
+    check('12g. 再搜一次重新读取正文窗口并保持完整响应一致', () =>
+      (firstReads === N && parseReads === firstReads + N && JSON.stringify(cachedResult) === JSON.stringify(r)) ||
       `首次解析读取 ${firstReads} / 再次累计 ${parseReads}`);
     console.log(`       第二次（命中缓存）耗时 ${second}ms`);
     bigSearch.clearCache();
     await bigSearch.search('NEEDLE');
-    check('12h. 清空缓存后重新读取全部会话', () => parseReads === firstReads + N || `累计解析读取 ${parseReads}`);
+    check('12h. 清空解析缓存仍逐请求读取全部会话', () => parseReads === firstReads + 2 * N || `累计解析读取 ${parseReads}`);
   }
 
   /* ================= 13. 原生当前分支与 ordinal ================= */
@@ -728,7 +730,8 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
       ] });
       if (typeof bad === 'string') fs.appendFileSync(unsafe, bad + '\n');
       const r = await search.search('MALFORMEDNEEDLE');
-      check('13j. 不可信原生结构拒绝正文定位：' + reason, !r.results.some(s => s.id === I.sessionId(unsafe)) && r.scanned.skipped > 0);
+      check('13j. 不可信原生结构拒绝正文定位：' + reason, !r.results.some(s => s.id === I.sessionId(unsafe))
+        && (typeof bad === 'string' ? r.ok === false && r.code === 'session_lookup_unconfirmed' : r.scanned.skipped > 0));
       check('13k. 不可信原生结构不能借标题复活：' + reason, !(await search.search('UNSAFETITLE')).results.some(s => s.id === I.sessionId(unsafe)));
       fs.rmSync(unsafe, { force: true });
     }
@@ -861,11 +864,11 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
         && hit.updatedAt === scanner.updatedAt && hit.messageCount === scanner.messageCount || JSON.stringify(hit));
       check('14f. 合并标题后正文仍走当前原生 leaf 与 user ordinal', hit?.matches.some(m => m.messageId === 'ordinary-active' && m.userIndex === 1) === true
         && (await merged.search('REGISTRYABANDONED')).results.length === 0);
-      check('14g. Registry 元数据校验不使原生解析缓存失效', firstReads > 0 && parseReads === firstReads);
+      check('14g. Registry 元数据校验仍逐请求读取原生正文窗口', firstReads > 0 && parseReads === firstReads + 2);
       const latest = await titles.renameRuntime(registered.conversationId, 'Runtime 最新标题 REGISTRYLATEST', renamed.revision);
       const refreshed = await merged.search('REGISTRYLATEST'), stale = await merged.search('REGISTRYRENAMED');
       check('14h. 仅标题存储变化也更新暖缓存结果，旧标题不再命中', () => latest.ok && refreshed.results.length === 1
-        && refreshed.results[0].title === latest.title && stale.results.length === 0 && parseReads === firstReads || JSON.stringify(refreshed));
+        && refreshed.results[0].title === latest.title && stale.results.length === 0 && parseReads === firstReads + 4 || JSON.stringify(refreshed));
       check('14i. 标题证明复用受信零正文读取且预算只统计实际 Runtime 正文', proofReads.includes(0)
         && proofReads.filter(maxBytes => maxBytes === 0).length > 0 && byBody.scanned.bytes === expectedBytes);
 
@@ -932,7 +935,8 @@ function mkSession(dir, { id, cwd, ts = T1, entries = [], name = null, raw = nul
       fs.appendFileSync(file, '{broken JSON\n');
       const corruptTitle = await merged.search('REGISTRYLATEST'), corruptBody = await merged.search('REGISTRYBODY');
       check('14x. 损坏分支不能借权威 Runtime 标题恢复搜索资格', corruptTitle.results.length === 0
-        && corruptBody.results.length === 0 && corruptTitle.scanned.skipped > 0 && corruptBody.scanned.skipped > 0);
+        && corruptBody.results.length === 0 && corruptTitle.ok === false && corruptBody.ok === false
+        && corruptTitle.code === 'session_lookup_unconfirmed' && corruptBody.code === 'session_lookup_unconfirmed');
     } finally { titles.dispose(); await registry.dispose(); }
   }
 

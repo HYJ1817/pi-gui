@@ -35,6 +35,9 @@ public sealed class SecureFilesNative : IDisposable {
   [StructLayout(LayoutKind.Sequential)] struct US { public ushort Length,MaximumLength; public IntPtr Buffer; }
   [StructLayout(LayoutKind.Sequential)] struct OA { public uint Length; public IntPtr RootDirectory,ObjectName; public uint Attributes; public IntPtr SecurityDescriptor,SecurityQualityOfService; }
   [StructLayout(LayoutKind.Sequential)] struct IOSB { public IntPtr Status; public UIntPtr Information; }
+  [StructLayout(LayoutKind.Sequential)] struct OVERLAPPED { public IntPtr Internal,InternalHigh; public uint Offset,OffsetHigh; public IntPtr Event; }
+  [StructLayout(LayoutKind.Sequential)] struct OI { public ushort Version,Length; public uint Level,Flags; }
+  [StructLayout(LayoutKind.Sequential)] struct OO { public ushort Version,Length; public uint Original,NewLevel,Flags,Access; public ushort Share; }
   [DllImport("ntdll.dll")] static extern int NtCreateFile(out SafeFileHandle file,uint access,ref OA attrs,out IOSB iosb,IntPtr allocation,uint attr,uint share,uint disposition,uint options,IntPtr ea,uint ealen);
   [DllImport("ntdll.dll")] static extern int NtSetInformationFile(SafeFileHandle file,out IOSB iosb,IntPtr info,uint length,int type);
   [DllImport("ntdll.dll")] static extern int NtQueryDirectoryFile(SafeFileHandle file,IntPtr evt,IntPtr apc,IntPtr context,out IOSB iosb,IntPtr info,uint length,int type,[MarshalAs(UnmanagedType.U1)] bool single,IntPtr name,[MarshalAs(UnmanagedType.U1)] bool restart);
@@ -45,9 +48,16 @@ public sealed class SecureFilesNative : IDisposable {
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] static extern uint GetDriveTypeW(string root);
   [DllImport("kernel32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool GetVolumeInformationByHandleW(SafeFileHandle h,StringBuilder label,uint length,out uint serial,out uint max,out uint flags,StringBuilder fs,uint fslen);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool ReadFile(SafeFileHandle h,byte[] bytes,uint count,out uint done,IntPtr ov);
+  [DllImport("kernel32.dll",EntryPoint="ReadFile",SetLastError=true)] static extern bool ReadFileOverlapped(SafeFileHandle h,IntPtr bytes,uint count,out uint done,IntPtr ov);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool WriteFile(SafeFileHandle h,byte[] bytes,uint count,out uint done,IntPtr ov);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool FlushFileBuffers(SafeFileHandle h);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetFilePointerEx(SafeFileHandle h,long distance,out long position,uint method);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr CreateEventW(IntPtr security,[MarshalAs(UnmanagedType.Bool)] bool manual,[MarshalAs(UnmanagedType.Bool)] bool initial,string name);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool ResetEvent(IntPtr handle);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool DeviceIoControl(SafeFileHandle h,uint code,IntPtr input,uint inputSize,IntPtr output,uint outputSize,out uint returned,IntPtr overlapped);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool GetOverlappedResult(SafeFileHandle h,IntPtr overlapped,out uint transferred,[MarshalAs(UnmanagedType.Bool)] bool wait);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool CancelIoEx(SafeFileHandle h,IntPtr overlapped);
+  [DllImport("kernel32.dll",SetLastError=true)] static extern uint WaitForSingleObject(IntPtr handle,uint milliseconds);
   [DllImport("ktmw32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr CreateTransaction(IntPtr security,IntPtr options,uint isolation,uint isolationFlags,uint reserved,uint timeout,string description);
   [DllImport("ktmw32.dll",SetLastError=true)] static extern bool CommitTransaction(IntPtr transaction);
   [DllImport("ktmw32.dll",SetLastError=true)] static extern bool RollbackTransaction(IntPtr transaction);
@@ -71,7 +81,7 @@ public sealed class SecureFilesNative : IDisposable {
   readonly Dictionary<Scope,Dictionary<string,int>> wireScopeIndices=new Dictionary<Scope,Dictionary<string,int>>();
   readonly JavaScriptSerializer metadataJson=new JavaScriptSerializer{MaxJsonLength=METADATA_LIMIT,RecursionLimit=64};
   sealed class Scope { public string Full; public SafeFileHandle Handle; public List<object> Chain; public List<SafeFileHandle> ChainHandles; public Dictionary<string,object> Root; }
-  sealed class ObjectRef { public Scope Scope; public string Path,Name; public SafeFileHandle Handle,Parent; public List<object> Parents; public List<SafeFileHandle> ParentHandles; public Dictionary<string,object> Target; }
+  sealed class ObjectRef { public Scope Scope; public string Path,Name; public SafeFileHandle Handle,Parent; public List<object> Parents; public List<SafeFileHandle> ParentHandles; public Dictionary<string,object> Target; public bool ReadOnly; }
   sealed class MutationCheck { public ObjectRef Target; public string Operation,Hash,ExpectedIdentity; public long Size; public bool Existed; }
   sealed class ReadResult { public string Metadata; public byte[] Raw; }
   sealed class MetadataList : List<object> {
@@ -141,22 +151,27 @@ public sealed class SecureFilesNative : IDisposable {
     }
   }
   static string HashBytes(byte[] bytes) { using(var sha=SHA256.Create())return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-","").ToLowerInvariant(); }
-  SafeFileHandle Child(SafeFileHandle parent,string name,uint access,uint disposition,uint options,bool allowMissing=false) {
+  SafeFileHandle Child(SafeFileHandle parent,string name,uint access,uint disposition,uint options,bool allowMissing=false,bool readOnly=false,bool overlapped=false) {
     Component(name);IntPtr chars=Marshal.StringToHGlobalUni(name),uni=IntPtr.Zero;
     try {
       var u=new US{Length=(ushort)(name.Length*2),MaximumLength=(ushort)(name.Length*2+2),Buffer=chars};uni=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(US)));Marshal.StructureToPtr(u,uni,false);
       var oa=new OA{Length=(uint)Marshal.SizeOf(typeof(OA)),RootDirectory=parent.DangerousGetHandle(),ObjectName=uni,Attributes=0x40};IOSB iosb;SafeFileHandle result;
-      // Deny write and delete sharing for every project-owned component. This
-      // blocks data writers and rename/delete, but Windows does not count
+      // Writer-grade leaves and every directory deny write and delete sharing.
+      // A pure ordinary-file leaf permits WRITE but still denies DELETE.
+      // Strict sharing blocks data writers and rename/delete, but Windows does not count
       // FILE_WRITE_ATTRIBUTES as write sharing; an empty directory can still be
       // converted to a reparse point. Final writers therefore revalidate every
       // held ancestor immediately before create/copy/delete instead of treating
       // share denial itself as reparse prevention.
-      int status=NtCreateFile(out result,access|RA|SYNC,ref oa,out iosb,IntPtr.Zero,0,1,disposition,0x00200020|options,IntPtr.Zero,0);
+      uint share=readOnly?3u:1u;
+      uint desired=access|RA|SYNC;
+      uint createOptions=0x00200000u|options|(overlapped?0u:0x20u);
+      int status=NtCreateFile(out result,desired,ref oa,out iosb,IntPtr.Zero,0,share,disposition,createOptions,IntPtr.Zero,0);
       if(status<0) { if(result!=null)result.Dispose();if(allowMissing&&IsMissing(status))return null;Status(status,"relative_open"); }
-      held.Add(result);Stat(result);return result;
+      held.Add(result);try{Stat(result);return result;}catch{CloseLeaf(result);throw;}
     } finally { if(uni!=IntPtr.Zero)Marshal.FreeHGlobal(uni);Marshal.FreeHGlobal(chars); }
   }
+  void CloseLeaf(SafeFileHandle handle) {if(handle==null)return;held.Remove(handle);handle.Dispose();}
   SafeFileHandle DirectoryAt(SafeFileHandle parent,string absolute,string name,bool create) {
     SafeFileHandle cached;if(dirs.TryGetValue(absolute,out cached))return cached;
     uint add;extra.TryGetValue(absolute,out add);
@@ -194,23 +209,31 @@ public sealed class SecureFilesNative : IDisposable {
       Scope scope=OpenRoot(Str(item,"root")); RootMatch(scope,Get(item,"witness")); authorized.Add(scope);
     }
   }
-  ObjectRef Resolve(Scope scope,string relative,uint access,bool missing=false,bool createParents=false,bool createFinalDir=false,bool includeHash=true,bool allowMissingParents=false) {
+  ObjectRef Resolve(Scope scope,string relative,uint access,bool missing=false,bool createParents=false,bool createFinalDir=false,bool includeHash=true,bool allowMissingParents=false,bool readOnly=false) {
     string[] p=Relative(relative,true);SafeFileHandle at=scope.Handle;string absolute=scope.Full;var parents=new List<object>();var parentHandles=new List<SafeFileHandle>();
     for(int n=0;n<p.Length-1;n++) {
       absolute=Path.Combine(absolute,p[n]);
+      // Root and parent handles remain writer-grade. Only the final pure-read
+      // leaf may share WRITE; this keeps containment and promotion checks
+      // independent of a reader's lifetime.
       try { at=DirectoryAt(at,absolute,p[n],createParents); }
       catch(SecureFilesFailure failure) {
         if(!allowMissingParents||failure.Code!="secure_files_not_found")throw;
-        return new ObjectRef{Scope=scope,Path=String.Join("/",p),Name=p[p.Length-1],Parent=at,Parents=parents,ParentHandles=parentHandles,Target=new Dictionary<string,object>{{"name",p[p.Length-1]},{"type","missing"},{"identity",null},{"size",0},{"lastWrite",null},{"links",0}}};
+        return new ObjectRef{Scope=scope,Path=String.Join("/",p),Name=p[p.Length-1],Parent=at,Parents=parents,ParentHandles=parentHandles,Target=new Dictionary<string,object>{{"name",p[p.Length-1]},{"type","missing"},{"identity",null},{"size",0},{"lastWrite",null},{"links",0}},ReadOnly=readOnly};
       }
       parents.Add(Info(at,p[n]));parentHandles.Add(at);
     }
     SafeFileHandle target;string name=p.Length==0?Text(Get(scope.Root,"name")):p[p.Length-1];
     if(p.Length==0)target=at;
     else if(createFinalDir||(access&BASE_DIR)==BASE_DIR)target=DirectoryAt(at,Path.Combine(absolute,name),name,createFinalDir);
-    else target=Child(at,name,access,OPEN,0,missing);
+    else {
+      target=Child(at,name,access,OPEN,0,missing,readOnly,readOnly);
+      // A generic leaf probe may discover a directory. It authorizes nothing
+      // until the same directory is reopened with the strict cached handle.
+      if(readOnly&&target!=null&&(Stat(target).Attr&DIR)!=0){string identity=Identity(Stat(target));CloseLeaf(target);target=DirectoryAt(at,Path.Combine(absolute,name),name,false);if(Identity(Stat(target,true))!=identity)Refuse("secure_files_stale","directory_probe");}
+    }
     var info=target==null?new Dictionary<string,object>{{"name",name},{"type","missing"},{"identity",null},{"size",0},{"lastWrite",null},{"links",0}}:Info(target,name,includeHash);
-    return new ObjectRef{Scope=scope,Path=p.Length==0?".":String.Join("/",p),Name=name,Handle=target,Parent=at,Parents=parents,ParentHandles=parentHandles,Target=info};
+    return new ObjectRef{Scope=scope,Path=p.Length==0?".":String.Join("/",p),Name=name,Handle=target,Parent=at,Parents=parents,ParentHandles=parentHandles,Target=info,ReadOnly=readOnly};
   }
   void VerifySafeTree(ObjectRef target) {
     foreach(SafeFileHandle handle in target.Scope.ChainHandles)Stat(handle,true,"verify_chain");
@@ -218,7 +241,8 @@ public sealed class SecureFilesNative : IDisposable {
     if(target.Parent!=null)Stat(target.Parent,true,"verify_parent");
   }
   Dictionary<string,object> Witness(ObjectRef o) {
-    if(wireScopes==null)return new Dictionary<string,object>{{"version",1},{"path",o.Path},{"root",o.Scope.Root},{"rootChain",o.Scope.Chain},{"parents",o.Parents},{"target",o.Target}};
+    var authorization=o.ReadOnly?"read":null;
+    if(wireScopes==null){var full=new Dictionary<string,object>{{"version",1},{"path",o.Path},{"root",o.Scope.Root},{"rootChain",o.Scope.Chain},{"parents",o.Parents},{"target",o.Target}};if(authorization!=null)full["authorization"]=authorization;return full;}
     // Resolve/Info already produced these values. Repeated values share only a
     // message-local wire record; no handle, scope or authorization survives it.
     Dictionary<string,int> indices;if(!wireScopeIndices.TryGetValue(o.Scope,out indices)){indices=new Dictionary<string,int>();wireScopeIndices.Add(o.Scope,indices);}
@@ -229,7 +253,7 @@ public sealed class SecureFilesNative : IDisposable {
       string encoded=CountMetadata(scope,false);index=wireScopes.Count;wireScopes.Add(scope);wireScopeBytes.Add(Encoding.UTF8.GetByteCount(encoded)-2);indices.Add(parents,index);
     }
     scopeReferenceBytes+=wireScopeBytes[index]-Encoding.UTF8.GetByteCount("\"scopeIndex\":"+index.ToString(System.Globalization.CultureInfo.InvariantCulture));
-    return new Dictionary<string,object>{{"version",1},{"path",o.Path},{"scopeIndex",index},{"target",o.Target}};
+    var compactResult=new Dictionary<string,object>{{"version",1},{"path",o.Path},{"scopeIndex",index},{"target",o.Target}};if(authorization!=null)compactResult["authorization"]=authorization;return compactResult;
   }
   string CountMetadata(object value,bool logical=true) {
     string serialized=metadataJson.Serialize(value);
@@ -246,10 +270,19 @@ public sealed class SecureFilesNative : IDisposable {
   void Match(ObjectRef actual,object raw,bool required=false) {
     if(raw==null){if(required)Refuse("secure_files_witness_required","authorization");return;}
     var expected=Obj(raw);if(expected==null||Num(expected,"version")!=1||Str(expected,"path")!=actual.Path)Refuse("secure_files_witness_invalid","authorization");
+    if(Str(expected,"authorization")=="read"&&Str(request,"op")!="capture"&&Str(request,"op")!="read"&&Str(request,"op")!="readMany"&&Str(request,"op")!="list")Refuse("secure_files_witness_invalid","writer_authorization");
     MatchInfo(actual.Scope.Root,Obj(Get(expected,"root")));MatchList(actual.Scope.Chain,Get(expected,"rootChain"));MatchList(actual.Parents,Get(expected,"parents"));MatchInfo(actual.Target,Obj(Get(expected,"target")));
+  }
+  void MatchRead(ObjectRef actual,object raw) {
+    if(raw==null)return;var expected=Obj(raw);
+    if(expected==null||Num(expected,"version")!=1||Str(expected,"path")!=actual.Path)Refuse("secure_files_witness_invalid","read_authorization");
+    MatchInfo(actual.Scope.Root,Obj(Get(expected,"root")));MatchList(actual.Scope.Chain,Get(expected,"rootChain"));MatchList(actual.Parents,Get(expected,"parents"));
+    var before=Obj(Get(expected,"target"));
+    if(before==null||Str(actual.Target,"name")!=Str(before,"name")||Str(actual.Target,"type")!=Str(before,"type")||Str(actual.Target,"identity")!=Str(before,"identity")||Num(actual.Target,"links")!=Num(before,"links"))Refuse("secure_files_stale","read_identity");
   }
   void RootMatch(Scope scope,object raw) {
     if(raw==null)return;var w=Obj(raw);if(w==null||Num(w,"version")!=1)Refuse("secure_files_witness_invalid","root_authorization");
+    string op=Str(request,"op");if(Str(w,"authorization")=="read"&&op!="capture"&&op!="read"&&op!="readMany"&&op!="list")Refuse("secure_files_witness_invalid","writer_authorization");
     MatchInfo(scope.Root,Obj(Get(w,"root")));MatchList(scope.Chain,Get(w,"rootChain"));
   }
   byte[] Bytes(ObjectRef o,long max,long offset) {
@@ -258,6 +291,92 @@ public sealed class SecureFilesNative : IDisposable {
     Win(SetFilePointerEx(o.Handle,start,out position,0),"seek");var bytes=new byte[(int)Math.Min(max,size-start)];int count=0;
     while(count<bytes.Length){var tail=new byte[bytes.Length-count];uint done;Win(ReadFile(o.Handle,tail,(uint)tail.Length,out done,IntPtr.Zero),"read");if(done==0)break;Buffer.BlockCopy(tail,0,bytes,count,(int)done);count+=(int)done;}
     if(count!=bytes.Length)System.Array.Resize(ref bytes,count);return bytes;
+  }
+  // Read-only oplocks are invalidation windows, never write authorization.
+  // Only a pending R-only request is a grant. No acknowledgement is sent, so
+  // a writer can break all readers and continue without waiting for user code.
+  static bool IoTerminal(bool ok,int error,IntPtr ov,IntPtr ev) {
+    if(ok||error==995)return true;
+    // Other completed I/O failures are terminal only with the kernel's
+    // signaled event and a final IO_STATUS_BLOCK status (not STATUS_PENDING).
+    return error!=996&&ov!=IntPtr.Zero&&ev!=IntPtr.Zero&&WaitForSingleObject(ev,0)==0&&Marshal.ReadIntPtr(ov).ToInt64()!=0x103;
+  }
+  static void DrainOrExit(SafeFileHandle handle,IntPtr ov,IntPtr ev,ref bool pending) {
+    if(!pending)return;CancelIoEx(handle,ov);
+    for(int n=0;n<100;n++){
+      uint done;bool ok=GetOverlappedResult(handle,ov,out done,false);int error=ok?0:Marshal.GetLastWin32Error();
+      if(IoTerminal(ok,error,ov,ev)){pending=false;return;}WaitForSingleObject(ev,10);
+    }
+    // The kernel may still reference OVERLAPPED or data buffers. Do not free
+    // them or recycle this helper; process teardown owns the final cleanup.
+    Environment.Exit(3);
+  }
+  byte[] WindowBytes(ObjectRef o,long start,int count,DateTime deadline,IntPtr leaseEvent) {
+    byte[] bytes=new byte[count];if(count==0)return bytes;
+    IntPtr ev=IntPtr.Zero,ov=IntPtr.Zero,buffer=IntPtr.Zero;bool pending=false;
+    try {
+      ev=CreateEventW(IntPtr.Zero,true,false,null);if(ev==IntPtr.Zero)Refuse("secure_files_read_unknown","read_event");
+      ov=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(OVERLAPPED)));buffer=Marshal.AllocHGlobal(Math.Min(65536,count));
+      int used=0;
+      while(used<count){
+        if(WaitForSingleObject(leaseEvent,0)==0)Refuse("secure_files_read_changed","oplock_break");
+        if(DateTime.UtcNow>=deadline)Refuse("secure_files_read_unknown","read_deadline");
+        if(!ResetEvent(ev))Refuse("secure_files_read_unknown","read_event_reset");
+        long position=start+used;Marshal.StructureToPtr(new OVERLAPPED{Offset=(uint)position,OffsetHigh=(uint)(position>>32),Event=ev},ov,false);
+        uint done;int wanted=Math.Min(65536,count-used);bool ok=ReadFileOverlapped(o.Handle,buffer,(uint)wanted,out done,ov);int error=ok?0:Marshal.GetLastWin32Error();
+        if(!ok&&error==997){
+          pending=true;
+          while(true){
+            ok=GetOverlappedResult(o.Handle,ov,out done,false);error=ok?0:Marshal.GetLastWin32Error();
+            if(IoTerminal(ok,error,ov,ev)){pending=false;break;}
+            if(error!=996)Refuse("secure_files_read_unknown","read_completion",unchecked((uint)error));
+            if(WaitForSingleObject(leaseEvent,0)==0)Refuse("secure_files_read_changed","oplock_break");
+            if(DateTime.UtcNow>=deadline)Refuse("secure_files_read_unknown","read_deadline");WaitForSingleObject(ev,10);
+          }
+        }
+        if(!ok)Refuse(error==38?"secure_files_read_changed":"secure_files_read_unknown","read_io",unchecked((uint)error));
+        if(done==0||done>wanted)Refuse("secure_files_read_changed","read_short");
+        Marshal.Copy(buffer,bytes,used,(int)done);used+=(int)done;
+      }
+      return bytes;
+    } finally {
+      DrainOrExit(o.Handle,ov,ev,ref pending);
+      if(buffer!=IntPtr.Zero)Marshal.FreeHGlobal(buffer);if(ov!=IntPtr.Zero)Marshal.FreeHGlobal(ov);if(ev!=IntPtr.Zero)CloseHandle(ev);
+    }
+  }
+  byte[] StableRead(ObjectRef o,object witness,long max,long offset,int headerMax,out byte[] header) {
+    header=null;IntPtr ev=IntPtr.Zero,input=IntPtr.Zero,output=IntPtr.Zero,ov=IntPtr.Zero;bool pending=false;
+    try {
+      ev=CreateEventW(IntPtr.Zero,true,false,null);if(ev==IntPtr.Zero)Refuse("secure_files_read_unknown","oplock_event");
+      input=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(OI)));output=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(OO)));ov=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(OVERLAPPED)));
+      Marshal.StructureToPtr(new OI{Version=1,Length=12,Level=1,Flags=1},input,false);Marshal.StructureToPtr(new OVERLAPPED{Event=ev},ov,false);
+      uint returned;bool immediate=DeviceIoControl(o.Handle,0x00090240,input,12,output,(uint)Marshal.SizeOf(typeof(OO)),out returned,ov);int error=immediate?0:Marshal.GetLastWin32Error();
+      if(immediate||error!=997)Refuse("secure_files_read_unknown","oplock_grant",unchecked((uint)error));pending=true;
+      // Size/type/link/identity used for budgeting and the witness are sampled
+      // only after grant. Existing writable mappings prevent this grant.
+      var authorized=o.Target;o.Target=Info(o.Handle,o.Name,false);Stat(o.Handle,false,"read_window_leaf");VerifySafeTree(o);MatchRead(o,witness);
+      if(Str(authorized,"identity")!=Str(o.Target,"identity"))Refuse("secure_files_stale","read_identity");
+      long size=Num(o.Target,"size"),start=offset<0?Math.Max(0,size-max):Math.Min(size,offset),cost=Math.Min(max,size-start),headerCost=Math.Min(headerMax,size);
+      if(readBytes+cost+headerCost>LIMIT)Refuse("secure_files_batch_budget","read_bytes");
+      readBytes+=cost+headerCost;
+      /* SECURE_FILES_READ_BEFORE_BYTES */
+      DateTime deadline=DateTime.UtcNow.AddSeconds(5);
+      byte[] bytes=WindowBytes(o,start,(int)cost,deadline,ev);
+      if(headerMax>0){if(start==0&&headerCost<=bytes.Length){header=new byte[(int)headerCost];Buffer.BlockCopy(bytes,0,header,0,header.Length);}else header=WindowBytes(o,0,(int)headerCost,deadline,ev);}
+      VerifySafeTree(o);if(WaitForSingleObject(ev,0)==0)Refuse("secure_files_read_changed","oplock_break");
+      var after=Info(o.Handle,o.Name,false);
+      if(Str(after,"identity")!=Str(o.Target,"identity")||Num(after,"links")!=Num(o.Target,"links"))Refuse("secure_files_stale","read_identity");
+      if(Num(after,"size")!=Num(o.Target,"size")||Str(after,"lastWrite")!=Str(o.Target,"lastWrite"))Refuse("secure_files_read_changed","read_metadata");
+      CancelIoEx(o.Handle,ov);DrainOrExit(o.Handle,ov,ev,ref pending);
+      uint transferred;bool completed=GetOverlappedResult(o.Handle,ov,out transferred,false);int completionError=completed?0:Marshal.GetLastWin32Error();
+      if(completed)Refuse("secure_files_read_changed","oplock_completion");
+      if(completionError!=995)Refuse("secure_files_read_unknown","oplock_cancel",unchecked((uint)completionError));
+      return bytes;
+    } catch(SecureFilesFailure){throw;} catch{Refuse("secure_files_read_unknown","read_window_exception");return null;}
+    finally {
+      DrainOrExit(o.Handle,ov,ev,ref pending);
+      if(ov!=IntPtr.Zero)Marshal.FreeHGlobal(ov);if(input!=IntPtr.Zero)Marshal.FreeHGlobal(input);if(output!=IntPtr.Zero)Marshal.FreeHGlobal(output);if(ev!=IntPtr.Zero)CloseHandle(ev);
+    }
   }
   void Disposition(SafeFileHandle h) {IntPtr b=Marshal.AllocHGlobal(1);try{Marshal.WriteByte(b,1);IOSB iosb;Status(NtSetInformationFile(h,out iosb,b,1,13),"delete");}finally{Marshal.FreeHGlobal(b);}}
   SafeFileHandle ChildTx(SafeFileHandle parent,string name,uint access) {
@@ -473,18 +592,29 @@ public sealed class SecureFilesNative : IDisposable {
     }
   }
   ReadResult ReadOne(Scope s,string relative,object witness,long max,long offset) {
-    var o=Resolve(s,relative,READ,false,false,false,false);
-    if(max<0||max>LIMIT||offset< -1)Refuse("secure_files_budget","read");
-    long size=Num(o.Target,"size"),start=offset<0?Math.Max(0,size-max):Math.Min(size,offset),cost=Math.Min(max,size-start);
-    if(readBytes+cost>LIMIT)Refuse("secure_files_batch_budget","read_bytes");
-    readBytes+=cost;/* SECURE_FILES_READ_BEFORE_BYTES */var bytes=Bytes(o,max,offset);
-    // A complete read hashes the exact returned bytes from this pinned handle.
-    // Partial/tail/zero-body proofs still hash the entire original object.
-    if(size<=LIMIT)o.Target["contentHash"]=start==0&&bytes.LongLength==size?HashBytes(bytes):ContentHash(o.Handle,size);
-    Match(o,witness);
-    var result=new Dictionary<string,object>{{"path",o.Path},{"bytesRead",bytes.Length},{"truncated",size>max},{"offset",start},{"witness",Witness(o)}};
-    var read=new ReadResult{Metadata=CountMetadata(result),Raw=bytes};
-    encodedReadBytes+=4L*((bytes.LongLength+2)/3);return read;
+    bool readOnly=Get(request,"readOnly") is bool&&(bool)Get(request,"readOnly");
+    long headerMax=Num(request,"includeHeaderBytes");
+    if(max<0||max>LIMIT||offset< -1||headerMax<0||headerMax>65536||(!readOnly&&headerMax!=0))Refuse("secure_files_budget","read");
+    // The default writer-grade read retains one final full-content hash.
+    var o=Resolve(s,relative,READ,false,false,false,false,false,readOnly);
+    try {
+      Stat(o.Handle,false);byte[] header=null,bytes;
+      if(readOnly){MatchRead(o,witness);bytes=StableRead(o,witness,max,offset,(int)headerMax,out header);}
+      else {
+        long beforeSize=Num(o.Target,"size"),beforeStart=offset<0?Math.Max(0,beforeSize-max):Math.Min(beforeSize,offset),cost=Math.Min(max,beforeSize-beforeStart);
+        if(readBytes+cost>LIMIT)Refuse("secure_files_batch_budget","read_bytes");readBytes+=cost;bytes=Bytes(o,max,offset);
+        if(beforeSize<=LIMIT)o.Target["contentHash"]=beforeStart==0&&bytes.LongLength==beforeSize?HashBytes(bytes):ContentHash(o.Handle,beforeSize);
+        Match(o,witness);
+      }
+      long size=Num(o.Target,"size"),start=offset<0?Math.Max(0,size-max):Math.Min(size,offset);
+      var result=new Dictionary<string,object>{{"path",o.Path},{"bytesRead",bytes.Length},{"truncated",size>max},{"offset",start},{"readState","complete"},{"witness",Witness(o)}};
+      if(readOnly){
+        var version=new Dictionary<string,object>{{"kind","ntfs-oplock-v1"},{"identity",Str(o.Target,"identity")},{"size",size},{"offset",start},{"bytes",bytes.Length},{"sha256",HashBytes(bytes)}};
+        if(header!=null){result["header"]=Convert.ToBase64String(header);version["header"]=new Dictionary<string,object>{{"offset",0},{"bytes",header.Length},{"sha256",HashBytes(header)}};}
+        result["readVersion"]=version;
+      }
+      var read=new ReadResult{Metadata=CountMetadata(result),Raw=bytes};encodedReadBytes+=4L*((bytes.LongLength+2)/3);return read;
+    } finally {if(Str(o.Target,"type")=="file")CloseLeaf(o.Handle);}
   }
   static string SerializeRead(JavaScriptSerializer json,object value) {
     var read=value as ReadResult;
@@ -553,13 +683,36 @@ public sealed class SecureFilesNative : IDisposable {
     OpenAuthorizations();
     if(op=="mutate")return Mutate();
     Scope s=OpenRoot(root);RootMatch(s,Get(request,"rootWitness"));object expected=Get(request,"witness");
-    if(op=="capture"){var o=Resolve(s,relative,READ,true,false,false,true,Get(request,"allowMissingParents") is bool&&(bool)Get(request,"allowMissingParents"));Match(o,expected);return Witness(o);}
+    if(op=="capture"){bool ro=Get(request,"readOnly") is bool&&(bool)Get(request,"readOnly");var o=Resolve(s,relative,READ,true,false,false,!ro,Get(request,"allowMissingParents") is bool&&(bool)Get(request,"allowMissingParents"),ro);try{if(ro)MatchRead(o,expected);else Match(o,expected);return Witness(o);}finally{if(Str(o.Target,"type")=="file")CloseLeaf(o.Handle);}}
     if(op=="read")return ReadOne(s,relative,expected,Num(request,"maxBytes"),Num(request,"offset"));
     if(op=="readMany") {var result=new List<object>();var items=Array(Get(request,"items"));if(items==null||items.Count>1024)Refuse("secure_files_batch_invalid","batch");foreach(object item in items){var i=Obj(item);try{result.Add(ReadOne(s,Str(i,"path"),Get(i,"witness"),Num(request,"maxBytes"),Num(request,"offset")));}catch(SecureFilesFailure e){if(e.Code=="secure_files_batch_budget")throw;result.Add(new Dictionary<string,object>{{"path",Str(i,"path")},{"failed",true},{"code",e.Code},{"stage",e.Stage},{"status",e.Status.ToString("x8")}});}}return result;}
     if(op=="list") {
-      var o=Resolve(s,relative,BASE_DIR);Stat(o.Handle,true);Match(o,expected);long max=Num(request,"maxEntries");if(max<0||max>100000)Refuse("secure_files_budget","list");var entries=new MetadataList(this);IntPtr b=Marshal.AllocHGlobal(65536);
-      try {bool restart=true;while(true){IOSB io;int status=NtQueryDirectoryFile(o.Handle,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out io,b,65536,1,false,IntPtr.Zero,restart);restart=false;if(unchecked((uint)status)==0x80000006)break;Status(status,"enumerate");int at=0;while(true){int next=Marshal.ReadInt32(b,at),len=Marshal.ReadInt32(b,at+60);if(len<0||len>510||at+64+len>65536)Refuse("secure_files_refused","directory_record");string name=Marshal.PtrToStringUni(IntPtr.Add(b,at+64),len/2);if(name!="."&&name!=".."){if(entries.Count>=max)Refuse("secure_files_budget","list");string child=o.Path=="."?name:o.Path+"/"+name;try{var target=Resolve(s,child,READ,false,false,false,false);entries.Add(new Dictionary<string,object>{{"name",name},{"type",Str(target.Target,"type")},{"identity",Str(target.Target,"identity")},{"size",Num(target.Target,"size")},{"witness",Witness(target)}});}catch(SecureFilesFailure e){if(e.Code!="secure_files_type_refused"&&e.Code!="secure_files_not_found")throw;}}if(next==0)break;at+=next;}}
-      }finally{Marshal.FreeHGlobal(b);}return new Dictionary<string,object>{{"entries",entries},{"witness",Witness(o)}};
+      var o=Resolve(s,relative,BASE_DIR,false,false,false,true,false,true);Stat(o.Handle,true);Match(o,expected);
+      long max=Num(request,"maxEntries");if(max<0||max>100000)Refuse("secure_files_budget","list");
+      var entries=new MetadataList(this);bool complete=true;IntPtr b=Marshal.AllocHGlobal(65536);
+      try {
+        bool restart=true;
+        while(true){
+          IOSB io;int status=NtQueryDirectoryFile(o.Handle,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out io,b,65536,1,false,IntPtr.Zero,restart);restart=false;
+          if(unchecked((uint)status)==0x80000006)break;Status(status,"enumerate");int at=0;
+          while(true){
+            int next=Marshal.ReadInt32(b,at),len=Marshal.ReadInt32(b,at+60);
+            if(len<0||len>510||at+64+len>65536)Refuse("secure_files_refused","directory_record");
+            string name=Marshal.PtrToStringUni(IntPtr.Add(b,at+64),len/2);
+            if(name!="."&&name!=".."){
+              if(entries.Count>=max)Refuse("secure_files_budget","list");string child=o.Path=="."?name:o.Path+"/"+name;ObjectRef target=null;
+              try {
+                target=Resolve(s,child,READ,false,false,false,false,false,true);
+                /* SECURE_FILES_LIST_LEAF_OPEN */
+                entries.Add(new Dictionary<string,object>{{"name",name},{"type",Str(target.Target,"type")},{"identity",Str(target.Target,"identity")},{"size",Num(target.Target,"size")},{"witness",Witness(target)}});
+              } catch(SecureFilesFailure e){if(e.Code!="secure_files_type_refused"&&e.Code!="secure_files_not_found")throw;if(e.Code=="secure_files_not_found")complete=false;}
+              finally{if(target!=null&&Str(target.Target,"type")=="file")CloseLeaf(target.Handle);}
+            }
+            if(next==0)break;at+=next;
+          }
+        }
+      } finally{Marshal.FreeHGlobal(b);}
+      VerifySafeTree(o);Stat(o.Handle,true);return new Dictionary<string,object>{{"entries",entries},{"witness",Witness(o)},{"complete",complete}};
     }
     if(op=="ensureDir"){var parentAuthorization=Obj(Get(request,"parentAuthorization"));if(parentAuthorization!=null)return EnsureAuthorizedParents(s,relative,parentAuthorization);var o=Resolve(s,relative,BASE_DIR,false,true,true);Match(o,expected);return new Dictionary<string,object>{{"witness",Witness(o)}};}
     if(op=="remove"){var o=Resolve(s,relative,READ|DELETE);Stat(o.Handle,false);Match(o,expected,true);/* SECURE_FILES_REMOVE_BEFORE_DISPOSITION */VerifySafeTree(o);Disposition(o.Handle);published=true;return new Dictionary<string,object>{{"removed",true}};}
@@ -625,11 +778,11 @@ public sealed class SecureFilesNative : IDisposable {
     if(raw==null)return null;var w=Obj(raw);if(w==null||!w.ContainsKey("scopeIndex"))Refuse("secure_files_protocol_invalid","witness_scope_required");
     object index=Get(w,"scopeIndex");
     if(!(index is int)||(int)index<0||(int)index>=scopes.Count)Refuse("secure_files_protocol_invalid","witness_scope_index");
-    foreach(string key in w.Keys)if(key!="version"&&key!="path"&&key!="scopeIndex"&&key!="target")Refuse("secure_files_protocol_invalid","witness_scope_conflict");
+    foreach(string key in w.Keys)if(key!="version"&&key!="path"&&key!="scopeIndex"&&key!="target"&&key!="authorization")Refuse("secure_files_protocol_invalid","witness_scope_conflict");
     logicalBytes+=sizes[(int)index]-Encoding.UTF8.GetByteCount("\"scopeIndex\":"+((int)index).ToString(System.Globalization.CultureInfo.InvariantCulture));
     if(logicalBytes>METADATA_LIMIT)Refuse("secure_files_metadata_budget","expanded_request");
     var scope=Obj(scopes[(int)index]);
-    return new Dictionary<string,object>{{"version",Get(w,"version")},{"path",Get(w,"path")},{"root",Get(scope,"root")},{"rootChain",Get(scope,"rootChain")},{"parents",Get(scope,"parents")},{"target",Get(w,"target")}};
+    var expanded=new Dictionary<string,object>{{"version",Get(w,"version")},{"path",Get(w,"path")},{"root",Get(scope,"root")},{"rootChain",Get(scope,"rootChain")},{"parents",Get(scope,"parents")},{"target",Get(w,"target")}};if(w.ContainsKey("authorization"))expanded["authorization"]=Get(w,"authorization");return expanded;
   }
   static void ExpandWitnessScopes(Dictionary<string,object> request,object raw,int logicalFrameBytes,JavaScriptSerializer json) {
     var scopes=Array(raw);if(scopes==null||scopes.Count>1025)Refuse("secure_files_protocol_invalid","witness_scopes");

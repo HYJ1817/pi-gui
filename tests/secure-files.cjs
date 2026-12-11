@@ -1,4 +1,4 @@
-﻿'use strict';
+'use strict';
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
@@ -100,6 +100,163 @@ public static class JunctionAttack {
         assert.equal(witness.target.type, 'file');
       } finally { clearInterval(timer); }
       assert.ok(ticks > 5, `event-loop timer advanced only ${ticks} times during native capture`);
+    });
+    await test('pure reads allow a real Pi append while the authorized leaf is open', async root => {
+      const file = path.join(root, 'live.jsonl'), ready = path.join(root, 'read-ready'), release = path.join(root, 'read-release');
+      const original = Buffer.alloc(1024 * 1024, 0x61);
+      await fsp.writeFile(file, original);
+      const witness = secure.captureSync(root, 'live.jsonl', { readOnly: true });
+      const literal = value => '@"' + value.replace(/"/g, '""') + '"';
+      const gate = `System.IO.File.WriteAllText(${literal(ready)},"ready");var readGateEnd=DateTime.UtcNow.AddSeconds(20);while(!System.IO.File.Exists(${literal(release)})){if(DateTime.UtcNow>readGateEnd)Refuse("secure_files_refused","read_gate_timeout");System.Threading.Thread.Sleep(5);}`;
+      const request = { op: 'read', root, path: 'live.jsonl', witness, readOnly: true, maxBytes: original.length, offset: 0 };
+      const pending = await copiedHelper(root, gate, request, '/* SECURE_FILES_READ_BEFORE_BYTES */');
+      try {
+        const deadline = Date.now() + 15000;
+        while (!fs.existsSync(ready) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(fs.existsSync(ready), true, 'the native helper holds the authorized read leaf at the deterministic gate');
+        const append = Buffer.from(JSON.stringify({ type: 'session_info', name: 'concurrent append' }) + '\n');
+        assert.doesNotThrow(() => fs.appendFileSync(file, append), 'Pi-style append proceeds while a pure read owns its bounded leaf handle');
+      } finally {
+        await fsp.writeFile(release, 'release');
+      }
+      const result = await pending.completion;
+      assert.equal(result.ok, false, 'a break during the read window is controlled, never stale success');
+      assert.ok(['secure_files_read_changed', 'secure_files_read_unknown'].includes(result.code), result.code);
+      assert.equal(result.value, undefined, 'invalidated windows publish no bytes');
+      assert.equal(await fsp.readFile(file, 'utf8').then(text => text.includes('concurrent append')), true);
+      const expected = await fsp.readFile(file);
+      const recovered = await secure.read(root, 'live.jsonl', { witness, readOnly: true, maxBytes: expected.length });
+      assert.deepEqual(recovered.bytes, expected);
+      assert.equal(recovered.readState, 'complete');
+      assert.equal(recovered.witness.authorization, 'read');
+      assert.equal(recovered.witness.target.contentHash, undefined, 'pure authorization is hashless');
+      assert.equal(recovered.readVersion.identity, witness.target.identity);
+      assert.equal(recovered.readVersion.size, expected.length);
+      assert.equal(recovered.readVersion.bytes, expected.length);
+      assert.equal(recovered.readVersion.sha256, createHash('sha256').update(expected).digest('hex'));
+    });
+    await test('pure windows reject truncate and restored-mtime rewrite then recover the same identity', async root => {
+      const file = path.join(root, 'a.jsonl');
+      const original = Buffer.alloc(128 * 1024, 0x61);
+      for (const change of ['truncate', 'rewrite']) {
+        await fsp.writeFile(file, original);
+        const oldTime = (await fsp.stat(file)).mtime;
+        const witness = secure.captureSync(root, 'a.jsonl', { readOnly: true });
+        const ready = path.join(root, `${change}-ready`), release = path.join(root, `${change}-release`);
+        const literal = value => '@"' + value.replace(/"/g, '""') + '"';
+        const gate = `System.IO.File.WriteAllText(${literal(ready)},"ready");var end=DateTime.UtcNow.AddSeconds(20);while(!System.IO.File.Exists(${literal(release)})){if(DateTime.UtcNow>end)Refuse("secure_files_read_unknown","gate_timeout");System.Threading.Thread.Sleep(5);}`;
+        const pending = await copiedHelper(root, gate, { op: 'read', root, path: 'a.jsonl', witness, readOnly: true, maxBytes: original.length }, '/* SECURE_FILES_READ_BEFORE_BYTES */');
+        try {
+          const deadline = Date.now() + 15000;
+          while (!fs.existsSync(ready) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+          assert.equal(fs.existsSync(ready), true);
+          assert.doesNotThrow(() => {
+            if (change === 'truncate') fs.truncateSync(file, 19);
+            else { const fd = fs.openSync(file, 'r+'); try { fs.writeSync(fd, Buffer.alloc(original.length, 0x62)); } finally { fs.closeSync(fd); } fs.utimesSync(file, oldTime, oldTime); }
+          });
+        } finally { await fsp.writeFile(release, 'release'); }
+        const result = await pending.completion;
+        assert.equal(result.ok, false); assert.ok(['secure_files_read_changed', 'secure_files_read_unknown'].includes(result.code), result.code);
+        assert.equal(result.value, undefined);
+        const expected = await fsp.readFile(file), read = await secure.read(root, 'a.jsonl', { witness, readOnly: true, maxBytes: original.length });
+        assert.deepEqual(read.bytes, expected); assert.equal(read.readVersion.identity, witness.target.identity);
+        assert.equal(read.readVersion.sha256, createHash('sha256').update(expected).digest('hex'));
+      }
+    });
+    await test('pure head tail and zero reads share one window and exact bounded byte proofs', async root => {
+      const bytes = Buffer.alloc(7 * 1024 * 1024 + 31);
+      for (let n = 0; n < bytes.length; n++) bytes[n] = n % 251;
+      await fsp.writeFile(path.join(root, 'large.jsonl'), bytes);
+      const witness = await secure.capture(root, 'large.jsonl', { readOnly: true });
+      for (const [maxBytes, offset] of [[65536, 0], [65536, 'tail'], [0, 0], [8 * 1024 * 1024, 0]]) {
+        const read = await secure.read(root, 'large.jsonl', { witness, readOnly: true, maxBytes, offset });
+        const start = offset === 'tail' ? bytes.length - maxBytes : 0, expected = bytes.subarray(start, start + maxBytes);
+        assert.deepEqual(read.bytes, expected); assert.equal(read.offset, start); assert.equal(read.truncated, bytes.length > maxBytes);
+        assert.equal(read.readVersion.size, bytes.length); assert.equal(read.readVersion.bytes, expected.length);
+        assert.equal(read.readVersion.sha256, createHash('sha256').update(expected).digest('hex'));
+      }
+      const read = await secure.read(root, 'large.jsonl', { witness, readOnly: true, maxBytes: 4 * 1024 * 1024, offset: 'tail', includeHeaderBytes: 65536 });
+      assert.deepEqual(read.header, bytes.subarray(0, 65536)); assert.deepEqual(read.bytes, bytes.subarray(bytes.length - 4 * 1024 * 1024));
+      assert.deepEqual(read.readVersion.header, { offset: 0, bytes: 65536, sha256: createHash('sha256').update(bytes.subarray(0, 65536)).digest('hex') });
+      await fsp.appendFile(path.join(root, 'large.jsonl'), Buffer.alloc(1024 * 1024));
+      const truncated = await secure.read(root, 'large.jsonl', { witness, readOnly: true, maxBytes: 8 * 1024 * 1024 });
+      assert.equal(truncated.bytesRead, 8 * 1024 * 1024); assert.equal(truncated.truncated, true);
+      assert.equal(truncated.readVersion.sha256, createHash('sha256').update((await fsp.readFile(path.join(root, 'large.jsonl'))).subarray(0, 8 * 1024 * 1024)).digest('hex'));
+      await assert.rejects(secure.read(root, 'large.jsonl', { witness, readOnly: true, maxBytes: 8 * 1024 * 1024, includeHeaderBytes: 1 }), { code: 'secure_files_batch_budget' });
+      await assert.rejects(secure.read(root, 'large.jsonl', { witness, readOnly: true, includeHeaderBytes: 65537 }), { code: 'secure_files_budget' });
+    });
+    await test('pure batched scope codecs retain read authorization and charge duplicate body and header bytes', async root => {
+      const body = Buffer.alloc(4 * 1024 * 1024, 0x61);
+      await fsp.writeFile(path.join(root, 'a'), body);
+      const witness = await secure.capture(root, 'a', { readOnly: true });
+      const names = [{ path: 'a', witness }, { path: 'a', witness }];
+      const rows = await secure.readMany(root, names, { readOnly: true, maxBytes: body.length });
+      assert.equal(rows.length, 2);
+      for (const row of rows) { assert.deepEqual(row.bytes, body); assert.equal(row.witness.authorization, 'read'); assert.equal(row.readVersion.sha256, createHash('sha256').update(body).digest('hex')); }
+      await assert.rejects(secure.readMany(root, names, { readOnly: true, maxBytes: body.length, includeHeaderBytes: 1 }), { code: 'secure_files_batch_budget' });
+      const recovered = await secure.readMany(root, names, { readOnly: true, maxBytes: body.length - 1, includeHeaderBytes: 1 });
+      assert.equal(recovered.reduce((n, row) => n + row.bytesRead + row.header.length, 0), 8 * 1024 * 1024);
+      assert.deepEqual(recovered[0].header, body.subarray(0, 1));
+    });
+    await test('read authorization cannot mutate and default reads promote only the original metadata version', async root => {
+      const file = path.join(root, 'a'); await fsp.writeFile(file, 'original');
+      const readWitness = await secure.capture(root, 'a', { readOnly: true });
+      refused(() => secure.writeSync(root, 'a', Buffer.from('changed'), { expected: readWitness }), 'secure_files_witness_invalid');
+      refused(() => secure.removeSync(root, 'a', { witness: readWitness }), 'secure_files_witness_invalid');
+      assert.equal(await fsp.readFile(file, 'utf8'), 'original');
+      const writer = await secure.read(root, 'a', { witness: readWitness });
+      assert.equal(writer.witness.authorization, undefined); assert.equal(writer.witness.target.contentHash, createHash('sha256').update('original').digest('hex'));
+      assert.equal(secure.captureSync(root, 'a', { witness: readWitness }).authorization, undefined);
+      await fsp.appendFile(file, ' append');
+      refused(() => secure.captureSync(root, 'a', { witness: readWitness }), 'secure_files_stale');
+      await assert.rejects(secure.read(root, 'a', { witness: readWitness }), { code: 'secure_files_stale' });
+      assert.equal((await secure.read(root, 'a', { witness: readWitness, readOnly: true })).bytes.toString(), 'original append');
+    });
+    await test('pure reads refuse replaced leaf parent and workspace identities', async root => {
+      for (const change of ['leaf', 'parent', 'root']) {
+        const workspace = path.join(root, change); await fsp.mkdir(path.join(workspace, 'nested'), { recursive: true });
+        const file = path.join(workspace, 'nested', 'a'); await fsp.writeFile(file, 'sentinel');
+        const witness = await secure.capture(workspace, 'nested/a', { readOnly: true });
+        if (change === 'leaf') { await fsp.rename(file, file + '.old'); await fsp.writeFile(file, 'sentinel'); }
+        else if (change === 'parent') { await fsp.rename(path.dirname(file), path.dirname(file) + '.old'); await fsp.mkdir(path.dirname(file)); await fsp.rename(path.join(workspace, 'nested.old', 'a'), file); }
+        else { await fsp.rename(workspace, workspace + '.old'); await fsp.mkdir(path.join(workspace, 'nested'), { recursive: true }); await fsp.rename(path.join(workspace + '.old', 'nested', 'a'), file); }
+        await assert.rejects(secure.read(workspace, 'nested/a', { witness, readOnly: true }), { code: 'secure_files_stale' });
+        assert.equal(await fsp.readFile(file, 'utf8'), 'sentinel');
+      }
+    });
+    await test('list closes ordinary leaves promptly while retaining strict directory handles', async root => {
+      await fsp.mkdir(path.join(root, 'nested')); await fsp.writeFile(path.join(root, 'a'), 'original');
+      const ready = path.join(root, 'list-ready'), release = path.join(root, 'list-release');
+      const literal = value => '@"' + value.replace(/"/g, '""') + '"';
+      const gate = `if(Str(target.Target,"type")=="file"&&name=="a"){System.IO.File.WriteAllText(${literal(ready)},"ready");var end=DateTime.UtcNow.AddSeconds(20);while(!System.IO.File.Exists(${literal(release)})){if(DateTime.UtcNow>end)Refuse("secure_files_read_unknown","gate_timeout");System.Threading.Thread.Sleep(5);}}`;
+      const pending = await copiedHelper(root, gate, { op: 'list', root, path: '.', maxEntries: 100 }, '/* SECURE_FILES_LIST_LEAF_OPEN */');
+      try {
+        const deadline = Date.now() + 15000;
+        while (!fs.existsSync(ready) && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(fs.existsSync(ready), true); assert.doesNotThrow(() => fs.appendFileSync(path.join(root, 'a'), ' append'));
+        assert.throws(() => fs.renameSync(root, root + '.other'), 'the enumerated directory remains pinned');
+      } finally { await fsp.writeFile(release, 'release'); }
+      const result = await pending.completion; assert.equal(result.ok, true); assert.equal(result.value.complete, true);
+      assert.equal(await fsp.readFile(path.join(root, 'a'), 'utf8'), 'original append');
+    });
+    await test('an existing writable mapping yields unknown without bytes and recovers after disposal', async root => {
+      const file = path.join(root, 'mapped.jsonl'); await fsp.writeFile(file, Buffer.alloc(65536, 0x61));
+      const witness = await secure.capture(root, 'mapped.jsonl', { readOnly: true });
+      const shell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
+      const script = `param([string]$Target)\n$ErrorActionPreference='Stop';$f=[IO.File]::Open($Target,[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::ReadWrite);$m=[IO.MemoryMappedFiles.MemoryMappedFile]::CreateFromFile($f,[guid]::NewGuid().ToString('N'),0,[IO.MemoryMappedFiles.MemoryMappedFileAccess]::ReadWrite,[IO.HandleInheritability]::None,$true);$v=$m.CreateViewAccessor();try{[Console]::Out.WriteLine('ready');[Console]::Out.Flush();[Console]::In.ReadLine()|Out-Null}finally{$v.Dispose();$m.Dispose();$f.Dispose()}`;
+      const scriptFile = path.join(root, 'writable-mapping.ps1'); await fsp.writeFile(scriptFile, script);
+      const child = spawn(shell, ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-File', scriptFile, file], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+      let stdout = '', stderr = ''; child.stdout.on('data', bytes => { stdout += bytes; }); child.stderr.on('data', bytes => { stderr += bytes; });
+      const completion = new Promise((resolve, reject) => { child.on('error', reject); child.on('close', resolve); });
+      const timer = setTimeout(() => child.kill(), 15000);
+      try {
+        const deadline = Date.now() + 10000;
+        while (!stdout.includes('ready') && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 5));
+        assert.equal(stdout.includes('ready'), true, stderr);
+        await assert.rejects(secure.read(root, 'mapped.jsonl', { witness, readOnly: true }), { code: 'secure_files_read_unknown' });
+      } finally { child.stdin.end('\n'); assert.equal(await completion, 0, stderr); clearTimeout(timer); }
+      const read = await secure.read(root, 'mapped.jsonl', { witness, readOnly: true });
+      assert.deepEqual(read.bytes, await fsp.readFile(file)); assert.equal(read.readVersion.sha256, createHash('sha256').update(read.bytes).digest('hex'));
     });
     await test('ensureDir creates final directory and returns a witness', async root => {
       const made = secure.ensureDirSync(root, 'new/deep');

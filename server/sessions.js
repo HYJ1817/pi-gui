@@ -32,6 +32,7 @@ import * as secureFiles from '../lib/secure-files.js';
 import { json, readBody } from './http-utils.js';
 import { piState, sessionMessageBody } from './pi-compat.js';
 import { extractSessionTitleText, parseLatestNativeName } from './session-title-context.js';
+import { frameSessionJsonl } from '../lib/session-jsonl.js';
 
 const MAX_READ_BYTES = 4 * 1024 * 1024;
 /* 头部读满 4MB 仍被截断时，从文件尾部再读一段确认「最后一次改名」。
@@ -83,17 +84,8 @@ function sharingViolation(error) {
     && error.detail?.status === 'c0000043';
 }
 
-// Read-only retries stay inside one lookup and retain its original root proof.
-// Never classify an arbitrary refusal as contention or replay a writer.
-async function lookupWitness(root, relativePath, options, requireComplete) {
-  for (let attempt = 0; ; attempt++) {
-    try { return await nativeFiles.capture(root, relativePath, options); }
-    catch (error) {
-      if (requireComplete && sharingViolation(error) && attempt < STALE_READ_RETRIES) continue;
-      if (requireComplete) throw lookupUnconfirmed();
-      return null;
-    }
-  }
+function transientRead(error) {
+  return ['secure_files_read_changed', 'secure_files_read_unknown'].includes(error?.code) || sharingViolation(error);
 }
 
 function relativeUnder(root, file) {
@@ -108,24 +100,12 @@ function secureRead(root, file, witness, maxBytes, offset = 0, rootWitness = nul
   if (!rel) return null;
   for (let attempt = 0; attempt <= STALE_READ_RETRIES; attempt++) {
     try {
-      return nativeFiles.readSync(root, rel, { witness, rootWitness: rootWitness, maxBytes, offset });
+      return nativeFiles.readSync(root, rel, { witness, rootWitness, maxBytes, offset, readOnly: true,
+        ...(offset === 'tail' ? { includeHeaderBytes: 64 * 1024 } : {}) });
     } catch (error) {
-      /* pi appends to live sessions between scan and read. A stale witness is
-       * a timing fact, not a containment failure — but only append/in-place
-       * growth of the *same object identity* may be re-read. A recaptured
-       * object with a different volume:fileId is a replacement, which stays
-       * refused: retrying it would read bytes the scan never authorized.
-       * The pinned root witness must still match, so whole-root replacement
-       * fails closed. The intermediate parent chain is re-validated only
-       * against the freshly recaptured witness: replacing a parent directory
-       * and moving the *same* file object back to its path is tolerated,
-       * because the bytes read still belong to the object the scan
-       * authorized. */
-      if (error?.code !== 'secure_files_stale' || attempt >= STALE_READ_RETRIES) return null;
-      const identity = witness?.target?.identity;
-      witness = secureWitnessWithOptions(root, rel, rootWitness ? { rootWitness } : {});
-      if (!witness || witness.target?.type !== 'file'
-        || !identity || witness.target?.identity !== identity) return null;
+      // Content changes retry only against the original root, parent chain
+      // and leaf identity. A fresh capture must never expand this authority.
+      if (!transientRead(error) || attempt >= STALE_READ_RETRIES) return null;
     }
   }
   return null;
@@ -137,36 +117,37 @@ async function secureReadAsync(root, file, witness, maxBytes, offset = 0, rootWi
   if (!rel) return null;
   for (let attempt = 0; attempt <= STALE_READ_RETRIES; attempt++) {
     try {
-      return await nativeFiles.read(root, rel, { witness, rootWitness, maxBytes, offset });
+      return await nativeFiles.read(root, rel, { witness, rootWitness, maxBytes, offset, readOnly: true,
+        ...(offset === 'tail' ? { includeHeaderBytes: 64 * 1024 } : {}) });
     } catch (error) {
-      if (requireComplete && sharingViolation(error) && attempt < STALE_READ_RETRIES) continue;
-      if (error?.code !== 'secure_files_stale' || attempt >= STALE_READ_RETRIES) {
-        if (requireComplete) throw lookupUnconfirmed();
-        return null;
-      }
-      const identity = witness?.target?.identity;
-      witness = await lookupWitness(root, rel, rootWitness ? { rootWitness } : {}, requireComplete);
-      if (!witness || witness.target?.type !== 'file'
-        || !identity || witness.target?.identity !== identity) return null;
+      if (transientRead(error) && attempt < STALE_READ_RETRIES) continue;
+      if (requireComplete) throw lookupUnconfirmed();
+      return null;
     }
   }
   return null;
 }
 
-/* Live session files are append-only while pi writes them, so a witness
- * captured during enumeration can go stale before its bytes are read. A
- * bounded fresh-witness retry preserves availability; it never relaxes
- * containment because the pinned root witness must still match. */
+/* A read window can overlap append, truncate or rewrite. Bounded retries use
+ * the original identity authorization; they never recapture a new scope. */
 const STALE_READ_RETRIES = 2;
 
 async function rereadStaleAsync(root, file, rootWitness, maxBytes, offset = 0, originalWitness = null, requireComplete = false) {
   const rel = relativeUnder(root, file);
   if (!rel) return null;
-  const identity = originalWitness?.target?.identity;
-  const witness = await lookupWitness(root, rel, rootWitness ? { rootWitness } : {}, requireComplete);
-  if (!witness || witness.target?.type !== 'file'
-    || !identity || witness.target?.identity !== identity) return null;
-  return secureReadAsync(root, file, witness, maxBytes, offset, rootWitness, requireComplete);
+  if (!originalWitness || originalWitness.target?.type !== 'file') {
+    if (requireComplete) throw lookupUnconfirmed();
+    return null;
+  }
+  return secureReadAsync(root, file, originalWitness, maxBytes, offset, rootWitness, requireComplete);
+}
+
+function cappedRead(value) {
+  if (!value?.bytes || !value.witness || value.readState && value.readState !== 'complete') return null;
+  return { text: value.bytes.toString('utf8'), truncated: value.truncated === true,
+    size: value.witness.target.size, witness: value.witness, readState: value.readState,
+    readVersion: value.readVersion, offset: value.offset, bytesRead: value.bytesRead,
+    headerText: value.header?.toString('utf8') };
 }
 
 /** 读文件开头若干字节（会话文件可能很大，标题和统计不需要全读）。 */
@@ -174,8 +155,7 @@ function readCapped(file, maxBytes = MAX_READ_BYTES, witness = null, root = null
   if (nativeFiles) {
     const value = secureRead(root, file, witness, maxBytes, 0, rootWitness);
     if (!value) return null;
-    return { text: value.bytes.toString('utf8'), truncated: value.witness.target.size > maxBytes,
-      size: value.witness.target.size, witness: value.witness };
+    return cappedRead(value);
   }
   return null;
 }
@@ -184,8 +164,7 @@ async function readCappedAsync(file, maxBytes = MAX_READ_BYTES, witness = null, 
   if (!nativeFiles) return null;
   const value = await secureReadAsync(root, file, witness, maxBytes, 0, rootWitness);
   if (!value) return null;
-  return { text: value.bytes.toString('utf8'), truncated: value.witness.target.size > maxBytes,
-    size: value.witness.target.size, witness: value.witness };
+  return cappedRead(value);
 }
 
 async function readCappedBatchAsync(candidates, maxBytes = MAX_READ_BYTES) {
@@ -196,21 +175,18 @@ async function readCappedBatchAsync(candidates, maxBytes = MAX_READ_BYTES) {
       || candidate.root !== first.root || !sameRootWitness(candidate.rootWitness, first.rootWitness))) throw Error();
     const values = await nativeFiles.readMany(first.root, candidates.map(candidate => ({
       path: relativeUnder(candidate.root, candidate.file), witness: candidate.witness,
-    })), { rootWitness: first.rootWitness, maxBytes });
+    })), { rootWitness: first.rootWitness, maxBytes, readOnly: true });
     if (!Array.isArray(values) || values.length !== candidates.length) throw Error();
     return await Promise.all(values.map(async (value, index) => {
-      /* Per-item stale failures are timing facts. Re-read only those items
-       * with a fresh witness through the same pinned root chain; transport
+      /* Per-item read-window failures are timing facts. Re-read only those
+       * items with the original witness and pinned root chain; transport
        * failures, refusals and root changes never retry into authorization. */
-      if (value?.failed && value.code === 'secure_files_stale') {
+      if (value?.failed && transientRead({ code: value.code, detail: value })) {
         const candidate = candidates[index];
         const retry = await rereadStaleAsync(candidate.root, candidate.file, candidate.rootWitness, maxBytes, 0, candidate.witness);
-        if (retry) return { text: retry.bytes.toString('utf8'), truncated: retry.witness.target.size > maxBytes,
-          size: retry.witness.target.size, witness: retry.witness };
+        if (retry) return cappedRead(retry);
       }
-      return value?.failed || !value?.bytes || !value?.witness ? null : ({
-      text: value.bytes.toString('utf8'), truncated: value.witness.target.size > maxBytes,
-      size: value.witness.target.size, witness: value.witness });
+      return value?.failed ? null : cappedRead(value);
     }));
   } catch {
     // A transport/root failure authorizes no candidate. Re-reading the entire
@@ -227,7 +203,7 @@ function sameRootWitness(a, b) {
 function readTail(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = null, rootWitness = null) {
   if (nativeFiles) {
     const value = secureRead(root, file, witness, maxBytes, 'tail', rootWitness);
-    return value ? value.bytes.toString('utf8') : null;
+    return cappedRead(value);
   }
   return null;
 }
@@ -235,7 +211,7 @@ function readTail(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = nul
 async function readTailAsync(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = null, rootWitness = null, requireComplete = false) {
   if (!nativeFiles) return null;
   const value = await secureReadAsync(root, file, witness, maxBytes, 'tail', rootWitness, requireComplete);
-  return value ? value.bytes.toString('utf8') : null;
+  return cappedRead(value);
 }
 
 function textOf(content) {
@@ -362,13 +338,9 @@ export function createSessions({
   /** 解析一个会话文件 → 摘要。读不出来就回 null（坏文件不能拖垮整个列表）。 */
   function summarizeFromRead(file, r, root = ROOT, tailReader = readTail, tailValue = undefined) {
     if (!r) return null;
-    const lines = r.text.split('\n');
-    let header = null;
-    try {
-      header = JSON.parse(lines[0] || '');
-    } catch {
-      return null;
-    }
+    const framed = frameSessionJsonl(r.text, { offset: r.offset || 0 });
+    if (!framed.ok) return null;
+    const lines = framed.lines, header = framed.values[0];
     if (!header || header.type !== 'session' || !header.id) return null;
 
     let firstUserText = '';
@@ -381,12 +353,7 @@ export function createSessions({
       /* 快筛：只关心 message 与 session_info 两类行，其余（模型切换、用量、
        * 标签、压缩…）不做 JSON.parse。 */
       if (!line || (line.indexOf('"message"') === -1 && line.indexOf('"session_info"') === -1)) continue;
-      let e;
-      try {
-        e = JSON.parse(line);
-      } catch {
-        continue;
-      }
+      const e = framed.values[i];
       if (e.type === 'session_info') {
         /* pi 的 `set_session_name` 把名字写在这里。**用户明确起的名字优先于
          * 第一条用户消息** —— 不读它的话，改名一刷新就退回原样（列表上看着
@@ -424,11 +391,15 @@ export function createSessions({
     /* 头部被截断时，真正的最后一次 `session_info` 可能在文件后部。
      * 尾部确认到就采用；确认不到就标记「未知」，绝不把截断当成「没有改名」。
      * （`readCapped` 返回 truncated 只在文件超过 4MB 时发生。） */
-    let nativeConfirmed = !r.truncated;
+    let nativeConfirmed = !r.truncated && !framed.incompleteTail;
     if (r.truncated) {
       const tail = tailValue === undefined ? tailReader(file, NATIVE_TAIL_BYTES, r.witness, root) : tailValue;
-      if (tail !== null) {
-        const latest = parseLatestNativeName(tail);
+      const framedTail = tail && frameSessionJsonl(tail.text, { offset: tail.offset || 0 });
+      let tailHeader;
+      try { tailHeader = JSON.parse(tail?.headerText?.split('\n')[0]); } catch { /* Unconfirmed tail title. */ }
+      if (framedTail?.ok && !framedTail.incompleteTail && tailHeader?.type === 'session'
+        && tailHeader.id === header.id && normCwd(tailHeader.cwd) === normCwd(header.cwd)) {
+        const latest = parseLatestNativeName(framedTail.lines.join('\n'));
         if (latest && latest.name) {
           named = latest.name.slice(0, MAX_TITLE);
           nativeConfirmed = true;
@@ -463,12 +434,17 @@ export function createSessions({
       sawNestedBody,
       sawName: Boolean(named),
       witness: r.witness || null,
+      readState: r.readState,
+      readVersion: r.readVersion,
+      offset: r.offset,
+      bytesRead: r.bytesRead,
+      incompleteTail: framed.incompleteTail,
       root,
     };
   }
 
   function summarize(file, witness = null, root = ROOT, rootWitness = null) {
-    if (nativeFiles && !witness) witness = secureWitness(root, relativeUnder(root, file) || '.');
+    if (nativeFiles && !witness) witness = secureWitnessWithOptions(root, relativeUnder(root, file) || '.', { readOnly: true, rootWitness });
     const result = summarizeFromRead(file, readCapped(file, MAX_READ_BYTES, witness, root, rootWitness), root);
     if (result) result.rootWitness = rootWitness;
     return result;
@@ -476,7 +452,7 @@ export function createSessions({
 
   async function summarizeAsync(file, witness = null, root = ROOT, rootWitness = null) {
     if (!nativeFiles) return null;
-    if (!witness) witness = await secureWitnessAsync(root, relativeUnder(root, file) || '.', rootWitness ? { rootWitness } : {});
+    if (!witness) witness = await secureWitnessAsync(root, relativeUnder(root, file) || '.', { rootWitness, readOnly: true });
     const r = await readCappedAsync(file, MAX_READ_BYTES, witness, root, rootWitness);
     const tail = r?.truncated ? await readTailAsync(file, NATIVE_TAIL_BYTES, r.witness, root, rootWitness) : undefined;
     const result = summarizeFromRead(file, r, root, readTail, tail);
@@ -488,7 +464,7 @@ export function createSessions({
     const summaries = [], pending = [];
     const prefetch = group => nativeFiles.readMany(root, group.map(candidate => ({
       path: relativeUnder(root, candidate.file), witness: candidate.witness,
-    })), { rootWitness: group[0].rootWitness, maxBytes: MAX_READ_BYTES })
+    })), { rootWitness: group[0].rootWitness, maxBytes: MAX_READ_BYTES, readOnly: true })
       .then(reads => ({ reads }), error => ({ error }));
     const consumeFirst = async () => {
       const { group, prefetched } = pending.shift();
@@ -500,25 +476,31 @@ export function createSessions({
         for (let i = 0; i < group.length; i++) {
           const candidate = group[i], value = reads[i];
           let effective = value;
-          if (value?.failed && (value.code === 'secure_files_stale'
-            || requireComplete && sharingViolation({ code: value.code, detail: value }))) {
+          if (value?.failed && transientRead({ code: value.code, detail: value })) {
             effective = await rereadStaleAsync(root, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness, requireComplete);
-            if (effective) effective = { bytes: effective.bytes, witness: effective.witness };
           }
           if (!effective || effective.failed || !effective.bytes || !effective.witness) {
-            if (requireComplete && effective?.failed) throw lookupUnconfirmed();
+            if (requireComplete) throw lookupUnconfirmed();
+            summaries.unconfirmed = true;
             results.push(null); continue;
           }
-          const readValue = effective;
-          const read = { text: readValue.bytes.toString('utf8'), truncated: readValue.witness.target.size > MAX_READ_BYTES,
-            size: readValue.witness.target.size, witness: readValue.witness };
+          const read = cappedRead(effective);
+          if (!read) { if (requireComplete) throw lookupUnconfirmed(); summaries.unconfirmed = true; results.push(null); continue; }
           const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, root, candidate.rootWitness, requireComplete) : undefined;
           const summary = summarizeFromRead(candidate.file, read, root, readTail, tail);
+          if (!summary && requireComplete) throw lookupUnconfirmed();
+          if (!summary) {
+            try {
+              const header = JSON.parse(read.text.split('\n')[0]);
+              if (header?.type === 'session' && header.id) summaries.unconfirmed = true;
+            } catch { /* A stable invalid header is a corrupt file, not a missing read. */ }
+          }
           if (summary) summary.rootWitness = candidate.rootWitness;
           results.push(summary);
         }
       } catch {
         if (requireComplete) throw lookupUnconfirmed();
+        summaries.unconfirmed = true;
         // Per-item failures are returned above. A failed transport/root must
         // never authorize candidates or repeat previously consumed read bytes.
         results.splice(0, results.length, ...group.map(() => null));
@@ -590,19 +572,30 @@ export function createSessions({
   async function candidateFilesAsync(cwd) {
     const out = [];
     if (!nativeFiles) return out;
-    const rootWitness = await secureWitnessAsync(ROOT, '.');
+    let rootWitness;
+    try { rootWitness = await nativeFiles.capture(ROOT, '.'); }
+    catch (error) { out.unconfirmed = error?.code !== 'secure_files_not_found'; return out; }
     if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
     const entries = async (rel, knownWitness = null) => {
       try {
-        const dirWitness = knownWitness || (rel === '.' ? rootWitness : await secureWitnessAsync(ROOT, rel, { rootWitness }));
+        const dirWitness = knownWitness || (rel === '.' ? rootWitness : await nativeFiles.capture(ROOT, rel, { rootWitness }));
         if (!dirWitness || dirWitness.target?.type !== 'dir') return [];
-        return (await nativeFiles.list(ROOT, rel, { witness: dirWitness, rootWitness })).entries || [];
-      } catch { return []; }
+        const value = await nativeFiles.list(ROOT, rel, { witness: dirWitness, rootWitness });
+        if (value.complete !== true) out.unconfirmed = true;
+        return value.entries || [];
+      } catch (error) {
+        // The untrusted guessed bucket can be a statically forbidden link.
+        // Exclude it and continue the independent root enumeration. A bucket
+        // already enumerated with a witness changing type remains unknown.
+        const untrustedGuess = rel !== '.' && !knownWitness;
+        if (!(untrustedGuess && ['secure_files_not_found', 'secure_files_type_refused'].includes(error?.code))) out.unconfirmed = true;
+        return [];
+      }
     };
     const guess = dirNameFor(cwd);
     const direct = (await entries(guess)).filter(e => e.type === 'file' && e.name.endsWith('.jsonl'))
       .map(e => ({ file: path.join(ROOT, guess, e.name), witness: e.witness, rootWitness }));
-    if (direct.length) return direct;
+    if (direct.length) { direct.unconfirmed = out.unconfirmed; return direct; }
     const top = await entries('.');
     for (const e of top) {
       if (e.type !== 'dir') continue;
@@ -665,7 +658,8 @@ export function createSessions({
       items.push(s);
     }
     notifyCompat((c) => c.observeSessionScan({ attempted, headerOk, cwdOk, namingSeen, shapes: { nested: sawNested } }));
-    return { cwd, items, skipped, flagsUnavailable: flags.unavailable === true };
+    return { cwd, items, skipped, flagsUnavailable: flags.unavailable === true,
+      readUnavailable: candidates.unconfirmed === true || summaries.unconfirmed === true };
   }
 
   /**
@@ -684,9 +678,11 @@ export function createSessions({
       return { ok: false, error: '项目不在已添加的列表中', hasProject: false, sessions: [] };
     }
     const target = project === null ? runtime.getCurrentCwd() : registered;
-    const { cwd, items, skipped, flagsUnavailable } = await ownedSessions(target);
+    const { cwd, items, skipped, flagsUnavailable, readUnavailable } = await ownedSessions(target);
     const diagnostics = [];
     if (!cwd) return { ok: true, hasProject: false, sessions: [], currentId: null, diagnostics };
+    if (readUnavailable) return { ok: false, code: 'session_lookup_unconfirmed', hasProject: true,
+      error: '会话正在变化，暂时无法确认列表，请稍后重试。', sessions: [], diagnostics };
 
     const sessions = items;
     if (skipped) diagnostics.push({ level: 'warn', message: `有 ${skipped} 个会话文件读不出来，已跳过` });
@@ -812,13 +808,20 @@ export function createSessions({
       }
     };
     try {
-      const top = (await nativeFiles.list(root, '.', { witness: rootWitness, rootWitness })).entries || [];
+      const listed = await nativeFiles.list(root, '.', { witness: rootWitness, rootWitness });
+      if (requireComplete && listed.complete !== true) throw lookupUnconfirmed();
+      const top = listed.entries || [];
       append('.', top);
       for (const entry of top) if (entry.type === 'dir') {
         const rel = entry.name;
         const dirWitness = entry.witness;
-        if (!dirWitness || dirWitness.target?.type !== 'dir') continue;
-        const children = (await nativeFiles.list(root, rel, { witness: dirWitness, rootWitness })).entries || [];
+        if (!dirWitness || dirWitness.target?.type !== 'dir') {
+          if (requireComplete) throw lookupUnconfirmed();
+          continue;
+        }
+        const listedChildren = await nativeFiles.list(root, rel, { witness: dirWitness, rootWitness });
+        if (requireComplete && listedChildren.complete !== true) throw lookupUnconfirmed();
+        const children = listedChildren.entries || [];
         append(rel, children);
       }
     } catch {
@@ -1082,14 +1085,35 @@ export function createSessions({
       value.rootChain?.map(info), value.parents?.map(info), info(value.target)];
     return Boolean(a && b) && JSON.stringify(key(a)) === JSON.stringify(key(b));
   }
+  async function authorizeMutationTarget(target) {
+    try {
+      const relative = relativeUnder(target.root, target.file);
+      if (!relative || !target.witness || !target.rootWitness) return null;
+      // A list/read witness never authorizes a mutation. Re-read under the
+      // strict writer-sharing policy, retaining the original directory chain,
+      // leaf and version; validate ownership inside that same pinned read.
+      const value = await nativeFiles.read(target.root, relative, {
+        witness: target.witness, rootWitness: target.rootWitness, maxBytes: MAX_READ_BYTES,
+      });
+      if (!value?.bytes || !value.witness || value.witness.authorization === 'read') return null;
+      const header = JSON.parse(value.bytes.toString('utf8').split('\n')[0]);
+      if (header?.type !== 'session' || header.id !== target.sessionId
+        || normCwd(header.cwd) !== normCwd(target.cwd)) return null;
+      return { ...target, witness: value.witness };
+    } catch { return null; }
+  }
   async function projectMutationTarget(id, project, expectedSessionId) {
     if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !isSafeSessionId(expectedSessionId)) return mutationUnavailable('invalid_request');
     const registered = registeredSessionProject(project);
     if (!registered) return mutationUnavailable('unknown_project');
     const workspace = await secureWitnessAsync(registered, '.');
     if (!workspace || workspace.target?.type !== 'dir') return mutationUnavailable('stale_workspace');
-    const target = await resolveIdAsync(id, registered);
+    let target = await resolveIdAsync(id, registered);
     if (!target || !isSafeSessionId(target.sessionId) || target.sessionId !== expectedSessionId) return mutationUnavailable();
+    const blocked = projectMutationFailure(target);
+    if (blocked) return blocked;
+    target = await authorizeMutationTarget(target);
+    if (!target) return mutationUnavailable();
     let flagState;
     try { await ensureSecureDirAsync(DATA); flagState = await readFlagsStateAsync(); } catch { return mutationUnavailable(); }
     if (flagState.flags.deleted.some(item => item.sessionId === flagKey(target))) return mutationUnavailable();
@@ -1118,8 +1142,13 @@ export function createSessions({
     let current;
     try { current = await currentSessionId(); }
     catch { return mutationUnavailable(); }
-    const fresh = await projectMutationTarget(id, captured.project, expectedSessionId);
-    if (!fresh.ok) return fresh;
+    if (registeredSessionProject(captured.project) !== captured.project) return mutationUnavailable('unknown_project');
+    const workspace = await secureWitnessAsync(captured.project, '.', { witness: captured.workspace });
+    const target = await authorizeMutationTarget(captured.target);
+    let flagState;
+    try { flagState = await readFlagsStateAsync(); } catch { return mutationUnavailable(); }
+    if (!workspace || !target || flagState.flags.deleted.some(item => item.sessionId === flagKey(target))) return mutationUnavailable();
+    const fresh = { ...captured, workspace, target, flagsRootWitness: flagState.rootWitness };
     if (!sameWitness(fresh.workspace, captured.workspace)) return mutationUnavailable('stale_workspace');
     if (fresh.target.sessionId !== captured.target.sessionId
       || !sameWitness(fresh.target.witness, captured.target.witness)
@@ -1146,19 +1175,21 @@ export function createSessions({
     const classic = classicMutationWitness(), cwd = runtime.getCurrentCwd();
     const workspace = cwd && await secureWitnessAsync(cwd);
     if (!workspace || workspace.target?.type !== 'dir') return mutationUnavailable('stale_workspace');
-    const target = await resolveIdAsync(id, cwd);
+    let target = await resolveIdAsync(id, cwd);
     if (!target) return { ok: false, code: 'session_unavailable', error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
     const checkBlocked = value => mutationBlocked(value.sessionId)
       ? { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' }
       : protectActive ? runtimeMutationFailure(value) : null;
     const blocked = checkBlocked(target);
     if (blocked) return blocked;
+    target = await authorizeMutationTarget(target);
+    if (!target) return mutationUnavailable();
     let state;
     try { await ensureSecureDirAsync(DATA); state = await readFlagsStateAsync(); } catch { return mutationUnavailable(); }
     let current;
     try { if (protectActive) current = await currentSessionId(); } catch { return mutationUnavailable(); }
     if (protectActive && current === id) return { ok: false, code: 'session_in_use', error: '不能操作正在进行的会话，请先切换到其它会话。' };
-    const fresh = await resolveIdAsync(id, cwd);
+    const fresh = await authorizeMutationTarget(target);
     if (!fresh || !sameWitness(target.witness, fresh.witness) || !sameWitness(target.rootWitness, fresh.rootWitness)) return mutationUnavailable();
     return action(fresh, {
       flagsRootWitness: state.rootWitness,
@@ -1347,16 +1378,19 @@ export function createSessions({
       const nativeRead = await secureReadAsync(target.root, target.file, target.witness, MAX_READ_BYTES, 'tail', target.rootWitness);
       if (!nativeRead) return { ok: false, code: 'history_unavailable' };
       const truncated = nativeRead.witness.target.size > MAX_READ_BYTES;
-      const head = truncated ? await secureReadAsync(target.root, target.file, target.witness, 64 * 1024, 0, target.rootWitness) : null;
-      if (truncated && !head) return { ok: false, code: 'history_unavailable' };
+      // The header and bounded tail are from one verified native window.
+      // Separate reads cannot prove ownership across an in-place rewrite.
+      const header = JSON.parse((nativeRead.header || nativeRead.bytes).toString('utf8').split('\n')[0]);
       const result = await readHistory(target.file, { cwd: target.cwd, sessionId: target.sessionId,
         secureRead: { ok: true, text: nativeRead.bytes.toString('utf8'), size: nativeRead.witness.target.size,
-          truncated, ...(head ? { header: JSON.parse(head.bytes.toString('utf8').split('\n')[0]) } : {}) } });
+          truncated, header, readState: nativeRead.readState, readVersion: nativeRead.readVersion,
+          offset: nativeRead.offset, bytesRead: nativeRead.bytesRead } });
       if (!result?.ok) return { ok: false, code: 'history_unavailable' };
       return {
         ok: true, id: target.id, sessionId: target.sessionId, title: target.title,
         titleRevision: Number.isSafeInteger(target.titleRevision) ? target.titleRevision : 0,
         messages: result.messages, truncated: result.truncated === true,
+        ...(result.incompleteTail ? { incompleteTail: true } : {}),
         ...(result.execution ? { execution: result.execution } : {}),
       };
     } catch { return { ok: false, code: 'history_unavailable' }; }

@@ -168,6 +168,30 @@ const { execFileSync } = require('node:child_process');
     const appended = atBodyRead(() => fs.appendFileSync(raceFile, JSON.stringify(user('APPENDED_NATIVE_A', 'appended', 'answer')) + '\n'));
     check('legitimate native append during body read remains valid', appended.ok && appended.messages.some(m => m.text === 'AAA'));
     check('next bounded read includes legitimate appended message', readSessionMessages(raceFile, { expected: raceExpected }).messages.some(m => m.text === 'APPENDED_NATIVE_A'));
+    const linearFile = path.join(root, 'linear-incomplete.jsonl');
+    const linearHeader = JSON.stringify({ type: 'session', version: 1, id: 'linear', cwd: repo });
+    const linearMessage = JSON.stringify(user('COMPLETE_LINEAR_BODY', 'linear-message'));
+    fs.writeFileSync(linearFile, linearHeader + '\n' + linearMessage + '\n{"type":"message"');
+    const partialLinear = readSessionMessages(linearFile);
+    check('unfinished linear tail preserves complete messages and exposes incompleteness', partialLinear.ok
+      && partialLinear.incompleteTail === true && partialLinear.messages.length === 1
+      && partialLinear.messages[0].text === 'COMPLETE_LINEAR_BODY');
+    fs.writeFileSync(linearFile, linearHeader + '\n' + linearMessage + '\nnot-json\n' + linearMessage + '\n');
+    const corruptLinear = readSessionMessages(linearFile);
+    check('invalid complete middle line returns controlled unknown instead of partial history', !corruptLinear.ok
+      && corruptLinear.code === 'history_unavailable' && !corruptLinear.messages);
+    fs.writeFileSync(linearFile, linearHeader + '\n' + linearMessage);
+    const noLfLinear = readSessionMessages(linearFile);
+    check('valid final JSON without LF remains compatible with legal history', noLfLinear.ok
+      && noLfLinear.incompleteTail === false && noLfLinear.messages[0].text === 'COMPLETE_LINEAR_BODY');
+    const beforePartial = fs.readFileSync(raceFile, 'utf8');
+    fs.appendFileSync(raceFile, '{"type":"message","id":"pending-leaf"');
+    const partialBranch = readSessionMessages(raceFile, { expected: raceExpected, nativeBranch: true });
+    check('incomplete v3 tail cannot authorize a persisted branch leaf', !partialBranch.ok
+      && partialBranch.code === 'history_unavailable' && !partialBranch.messages);
+    fs.writeFileSync(raceFile, beforePartial);
+    check('completed request recovers after incomplete v3 tail without changing identity', readSessionMessages(raceFile,
+      { expected: raceExpected, nativeBranch: true }).ok);
     console.log(`Runtime history/search: ${checks}/${checks}`);
   } finally { await registry?.dispose(); worktrees.dispose(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 }); }
 })().catch(error => { console.error(error); process.exitCode = 1; });
