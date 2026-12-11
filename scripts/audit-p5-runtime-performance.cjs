@@ -296,7 +296,8 @@ async function main() {
       p99: values.length >= 100 ? values[Math.ceil(values.length * .99) - 1] : null, p99Evidence: values.length >= 100 ? 'empirical' : 'insufficient',
       maxEventLoopMs: Math.max(...rows.map(row => row.eventLoopMaxDelayMs || 0)) };
   });
-  const sourceFiles = ['server.js', 'server/session-runtime.js', 'server/session-history.js', 'server/project-config.js', 'server/sessions.js',
+  const sourceFiles = ['server.js', 'server/projects.js', 'server/ordinary-sessions.js', 'server/rpc-bridge.js',
+    'server/session-runtime.js', 'server/session-history.js', 'server/project-config.js', 'server/sessions.js',
     'server/session-search.js', 'lib/secure-files.js', 'lib/assets.js', 'lib/session-jsonl.js', 'lib/session-derived-cache.js'];
   let fixtureIdentity;
   const save = () => fs.writeFileSync(output, JSON.stringify({ recordedAt: new Date().toISOString(), base: BASE, state: label,

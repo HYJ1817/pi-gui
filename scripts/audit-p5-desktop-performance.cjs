@@ -26,6 +26,13 @@ const MODEL = { provider: 'p5-fixture', id: 'offline', name: 'P5 Offline', reaso
 const SECOND_MODEL = { ...MODEL, provider: 'p5-fixture-secondary', id: 'offline-secondary', name: 'P5 Offline Secondary' };
 const MODELS = [MODEL, SECOND_MODEL];
 const PROFILE_MARKER = 'p5-desktop-retained-profile';
+const OPERATIONS = ['app-cold-launch-through-list-ready', 'app-cold-launch-through-input-actionable',
+  'short-history-click-through-first-paint', 'new-draft-through-provider-model-catalog-ready', 'runtime-first-send-through-owner-model-ready',
+  'model-switch-to-secondary-through-native-readback', 'model-switch-back-through-native-readback',
+  'project-A-to-B-through-actionable', 'project-B-to-A-through-actionable', 'history-click-through-first-paint', 'long-history-real-wheel-scroll',
+  'background-runtime-0-through-model-ready', 'background-runtime-1-through-model-ready',
+  'history-first-paint-during-two-background-responses', 'history-scroll-during-two-background-responses',
+  'app-hot-restart-through-list-ready', 'app-hot-restart-through-input-actionable', 'app-hot-restart-through-owner-model-ready'];
 const WINDOWS_PI_SHIM = '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%P5_DESKTOP_NODE%" "%~dp0cli.cjs" %*\r\n';
 function checkedWorld(value, tempValue = os.tmpdir()) {
   const world = fs.realpathSync(value), temp = fs.realpathSync(tempValue);
@@ -268,10 +275,20 @@ function verifyState(world) {
   for (const entry of state.production) assert.equal(sha(state.bootstrap && entry.name === 'package.json' ? state.bootstrap.originalManifest : fs.readFileSync(path.join(state.snapshot, entry.name))), entry.sha256, 'snapshot changed: ' + entry.name);
   return state;
 }
+function assertPhase(report, state, exit) {
+  assert.ok(report.identity, 'desktop identity was not confirmed');
+  assert.equal(report.identity.sandbox, true); assert.equal(report.identity.nodeIntegration, false); assert.equal(report.identity.contextIsolation, true);
+  assert.equal(report.identity.backendProduction, true); assert.equal(report.identity.noSandboxSwitch, false);
+  assert.equal(report.identity.packaged, state.packaged, 'packaged and source qualification must remain distinct');
+  if (!report.completed) throw Object.assign(Error(report.failure || 'observer failed'), { recoverableSample: true });
+  assert.equal(exit.code, 0);
+}
 async function launchSample(state, index, record) {
   const directory = path.join(state.world, record ? 'recording' : 'sample-' + String(index).padStart(3, '0'));
   assert.equal(fs.existsSync(directory), false, 'do not overwrite existing sample evidence'); fs.mkdirSync(directory);
   const fixture = createFixture(directory, state); writeJson(path.join(directory, 'fixture.json'), fixture);
+  const identity = { index, directory, recording: record, fixture: { fakeSha256: fixture.fakeSha256, sdkSha256: fixture.sdkSha256,
+    logicalInputSha256: fixture.logicalInputSha256, inputContract: fixture.inputContract, projects: fixture.projects } };
   if (process.platform === 'win32') for (const folder of [fixture.profile, fixture.evidence]) cp.execFileSync('icacls.exe', [folder, '/setintegritylevel', '(OI)(CI)L'], { windowsHide: true, stdio: 'ignore' });
   const env = fixtureEnvironment();
   Object.assign(env, { HOME: fixture.home, USERPROFILE: fixture.home, APPDATA: fixture.appdata, LOCALAPPDATA: fixture.localappdata,
@@ -320,10 +337,7 @@ async function launchSample(state, index, record) {
     try { exit = await Promise.race([exited, new Promise((_resolve, reject) => { shutdownTimer = setTimeout(() => reject(Error('desktop_shutdown_timeout')), 30000); })]); }
     finally { clearTimeout(shutdownTimer); }
     report = JSON.parse(fs.readFileSync(path.join(directory, prefix + 'report.json')));
-    assert.equal(report.completed, true, report.failure || 'observer failed'); assert.equal(exit.code, 0);
-    assert.equal(report.identity.sandbox, true); assert.equal(report.identity.nodeIntegration, false); assert.equal(report.identity.contextIsolation, true);
-    assert.equal(report.identity.backendProduction, true); assert.equal(report.identity.noSandboxSwitch, false);
-    assert.equal(report.identity.packaged, state.packaged, 'packaged and source qualification must remain distinct');
+    assertPhase(report, state, exit);
   } finally {
     if (child && tracker) {
       if (child.exitCode === null) try { tracker.capture(); } catch (error) { trackingError ||= error.safeCode || error.code || 'identity_unknown'; }
@@ -340,34 +354,73 @@ async function launchSample(state, index, record) {
     const hot = await launchPhase('hot');
     assert.notEqual(hot.restart.owner.backendInstance, cold.observations.find(row => row.operation === 'final-owner-identities').first.owner.backendInstance,
       'fresh backend identity after confirmed complete process cleanup');
-    return { index, directory, recording: record, fixture: { fakeSha256: fixture.fakeSha256, sdkSha256: fixture.sdkSha256, logicalInputSha256: fixture.logicalInputSha256, inputContract: fixture.inputContract, projects: fixture.projects },
-      ...cold, timings: [...cold.timings, ...hot.timings], checks: [...cold.checks, ...hot.checks], hotRestart: hot };
+    return { ...cold, ...identity, timings: [...cold.timings, ...hot.timings], checks: [...cold.checks, ...hot.checks], hotRestart: hot };
+  } catch (error) {
+    // Keep failed cold/hot reports untouched. Completed operations in a failed
+    // sample remain usable; the failed operation's duration is separate.
+    const phases = ['cold', 'hot'].map(phase => {
+      const file = path.join(directory, phase + '-report.json');
+      return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file)) : null;
+    });
+    error.desktopSample = { ...identity, completed: false, failure: error.message,
+      timings: phases.flatMap(report => report?.timings || []), checks: phases.flatMap(report => report?.checks || []),
+      phases: phases.filter(Boolean), evidence: ['cold-report.json', 'hot-report.json', 'cold-cleanup.json', 'hot-cleanup.json']
+        .filter(name => fs.existsSync(path.join(directory, name))) };
+    throw error;
   } finally { proxy.closeAllConnections(); await new Promise(resolve => proxy.close(resolve)); }
 }
-function summary(samples) {
-  const operations = [...new Set(samples.flatMap(sample => sample.timings.map(row => row.operation)))];
+function summary(samples, attempted = samples.length) {
+  const operations = [...new Set([...OPERATIONS, ...samples.flatMap(sample => sample.timings.map(row => row.operation))])];
   return Object.fromEntries(operations.map(operation => {
-    const values = samples.flatMap(sample => sample.timings.filter(row => row.operation === operation).map(row => row.wallMs)).sort((a, b) => a - b);
-    const p50 = round((values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2);
-    return [operation, { count: values.length, min: values[0], p50, median: p50, p95: values[Math.ceil(values.length * .95) - 1],
+    const rows = samples.flatMap(sample => sample.timings.filter(row => row.operation === operation)
+      .map(row => ({ ...row, completed: row.completed === true && sample.timingIdentityConfirmed !== false })));
+    const values = rows.filter(row => row.completed === true).map(row => row.wallMs).sort((a, b) => a - b);
+    const p50 = values.length ? round((values[Math.floor((values.length - 1) / 2)] + values[Math.floor(values.length / 2)]) / 2) : null;
+    return [operation, { count: values.length, attempted: rows.length, failed: rows.length - values.length, notReached: attempted - rows.length,
+      sampleEvidence: values.length >= 30 ? 'sufficient' : 'insufficient', failedDurationsMs: rows.filter(row => row.completed !== true).map(row => row.wallMs),
+      min: values[0] ?? null, p50, median: p50, p95: values[Math.ceil(values.length * .95) - 1] ?? null,
       p99: values.length >= 100 ? values[Math.ceil(values.length * .99) - 1] : null, p99Evidence: values.length >= 100 ? 'empirical' : 'insufficient',
       quantiles: 'P50 is median; P95/P99 use empirical nearest rank. P95 with 30 samples is exploratory; P99 is null below 100 samples.',
-      max: values.at(-1), mean: round(values.reduce((a, b) => a + b, 0) / values.length) }];
+      max: values.at(-1) ?? null, mean: values.length ? round(values.reduce((a, b) => a + b, 0) / values.length) : null }];
   }));
+}
+async function collectSamples(report, launch, save, onSample = () => {}) {
+  for (let index = 0; index < report.samplesRequested; index++) {
+    report.attempted++; let row, failure;
+    try {
+      row = await launch(index);
+      assert.equal(row.completed, true, 'sample did not complete');
+      if (report.fixtureLogicalSha256) assert.equal(row.fixture.logicalInputSha256, report.fixtureLogicalSha256, 'fixture identity drift');
+      else report.fixtureLogicalSha256 = row.fixture.logicalInputSha256;
+      row = { ...row, timingIdentityConfirmed: true }; report.succeeded++;
+    } catch (error) {
+      row ||= error.desktopSample; failure = error; report.failed++;
+      // Even a product failure cannot be continued under a changed fixture.
+      if (row && report.fixtureLogicalSha256 && row.fixture.logicalInputSha256 !== report.fixtureLogicalSha256)
+        failure = Error('fixture identity drift');
+      if (!report.fixtureLogicalSha256 && row) report.fixtureLogicalSha256 = row.fixture.logicalInputSha256;
+      if (row) row = { ...row, completed: false, failure: failure.message, timingIdentityConfirmed: Boolean(failure.recoverableSample) };
+    }
+    if (row) report.samples.push(row);
+    save(); onSample(row, index, failure);
+    if (failure && !failure.recoverableSample) throw failure;
+  }
 }
 async function run(worldValue, record) {
   assert.equal(process.platform, 'win32', 'normal Windows sandbox qualification required');
   const world = checkedWorld(worldValue), state = verifyState(world), count = record ? 1 : Number(arg('--samples', 30));
   assert.ok(Number.isSafeInteger(count) && count > 0, 'positive sample count required');
   const file = path.join(world, record ? 'recording-results.json' : 'results.json'); assert.equal(fs.existsSync(file), false, 'raw results already exist');
-  const report = { version: 1, startedAt: new Date().toISOString(), layer: `production ${state.packaged ? 'packaged' : 'source'} main/backend/renderer with offline public-protocol Pi`, qualification: 'pending',
-    samplesRequested: count, recording: record, includedInTimingAggregates: !record, packaged: state.packaged, conditions: state.conditions, source: { reference: state.sourceReference, productionDigest: state.productionDigest, publicDigest: state.publicDigest }, samples: [] };
+  const report = { version: 2, startedAt: new Date().toISOString(), layer: `production ${state.packaged ? 'packaged' : 'source'} main/backend/renderer with offline public-protocol Pi`, qualification: 'pending',
+    samplesRequested: count, attempted: 0, succeeded: 0, failed: 0, recording: record, includedInTimingAggregates: !record, packaged: state.packaged, conditions: state.conditions, source: { reference: state.sourceReference, productionDigest: state.productionDigest, publicDigest: state.publicDigest }, samples: [] };
   writeJson(file, report);
   try {
-    for (let index = 0; index < count; index++) { const row = await launchSample(state, index, record); if (report.fixtureLogicalSha256) assert.equal(row.fixture.logicalInputSha256, report.fixtureLogicalSha256); else report.fixtureLogicalSha256 = row.fixture.logicalInputSha256;
-      report.samples.push(row); writeJson(file, report); console.log(`desktop ${index + 1}/${count}: ${row.timings.length} operations; owner/model confirmed`); }
-    report.completedAt = new Date().toISOString(); report.qualification = 'normal-sandbox'; if (!record) report.summary = summary(report.samples); writeJson(file, report);
-  } catch (error) { report.failure = error.message; report.qualification = 'failed'; writeJson(file, report); throw error; }
+    await collectSamples(report, index => launchSample(state, index, record), () => writeJson(file, report), (row, index, failure) =>
+      console.log(`desktop ${index + 1}/${count}: ${failure ? 'FAILED ' + failure.message : row.timings.length + ' operations; owner/model confirmed'}`));
+    report.completedAt = new Date().toISOString(); report.qualification = report.failed ? 'failed-samples' : 'normal-sandbox';
+    if (!record) report.summary = summary(report.samples, report.attempted); writeJson(file, report);
+    if (report.failed) process.exitCode = 1;
+  } catch (error) { report.failure = error.message; report.qualification = 'failed'; if (!record) report.summary = summary(report.samples, report.attempted); writeJson(file, report); throw error; }
   console.log(JSON.stringify({ output: file, qualification: report.qualification, summary: report.summary }, null, 2));
 }
 async function observe() {
@@ -447,13 +500,25 @@ async function observe() {
     await painted(); return owner;
   }
   async function measure(operation, action) {
-    await read(`window.__p5DesktopMetric={started:performance.now(),gaps:[],longTasks:[]};window.__p5DesktopLast=performance.now();window.__p5DesktopTick=setInterval(()=>{const now=performance.now();window.__p5DesktopMetric.gaps.push(now-window.__p5DesktopLast);window.__p5DesktopLast=now},10);window.__p5DesktopObserver=new PerformanceObserver(list=>{for(const entry of list.getEntries())window.__p5DesktopMetric.longTasks.push(entry.duration)});window.__p5DesktopObserver.observe({type:'longtask'});true`);
-    const started = performance.now(); let value;
-    try { value = await action(); await painted(); }
-    finally {
-      const wallMs = round(performance.now() - started), metrics = await read(`(()=>{clearInterval(window.__p5DesktopTick);window.__p5DesktopObserver.disconnect();const value=window.__p5DesktopMetric;return{rendererMaxGapMs:Math.max(0,...value.gaps),longTasks:value.longTasks}})()`);
-      report.timings.push({ operation, wallMs, rendererMaxGapMs: round(metrics.rendererMaxGapMs), longTaskCount: metrics.longTasks.length, longTaskMaxMs: round(Math.max(0, ...metrics.longTasks)) }); save();
-    }
+    let started = performance.now(), value, completed = false, actionError = null, metricsError = null, metrics = null;
+    try {
+      await read(`window.__p5DesktopMetric={started:performance.now(),gaps:[],longTasks:[]};window.__p5DesktopLast=performance.now();window.__p5DesktopTick=setInterval(()=>{const now=performance.now();window.__p5DesktopMetric.gaps.push(now-window.__p5DesktopLast);window.__p5DesktopLast=now},10);window.__p5DesktopObserver=new PerformanceObserver(list=>{for(const entry of list.getEntries())window.__p5DesktopMetric.longTasks.push(entry.duration)});window.__p5DesktopObserver.observe({type:'longtask'});true`);
+      started = performance.now();
+      value = await action(); await painted(); completed = true;
+    } catch (error) { actionError = error; }
+    const wallMs = round(performance.now() - started);
+    try {
+      metrics = await read(`(()=>{clearInterval(window.__p5DesktopTick);window.__p5DesktopObserver.disconnect();const value=window.__p5DesktopMetric;return{rendererMaxGapMs:Math.max(0,...value.gaps),longTasks:value.longTasks}})()`);
+      assert.ok(metrics && Number.isFinite(metrics.rendererMaxGapMs) && Array.isArray(metrics.longTasks)
+        && metrics.longTasks.every(Number.isFinite), 'renderer metric result must be complete');
+    } catch (error) { metricsError = error; metrics = null; completed = false; }
+    report.timings.push({ operation, completed, wallMs, metricsState: metricsError ? 'unknown' : 'confirmed',
+      rendererMaxGapMs: metrics ? round(metrics.rendererMaxGapMs) : null,
+      longTaskCount: metrics ? metrics.longTasks.length : null, longTaskMaxMs: metrics ? round(Math.max(0, ...metrics.longTasks)) : null,
+      ...(actionError ? { actionError: actionError.code || actionError.message } : {}),
+      ...(metricsError ? { metricsError: metricsError.code || metricsError.message } : {}) }); save();
+    if (actionError) throw actionError;
+    if (metricsError) throw metricsError;
     return value;
   }
   async function shot(name) {
@@ -527,17 +592,19 @@ async function observe() {
     const loop = (async () => { while (active) { const bytes = (await win.webContents.capturePage()).toJPEG(72); await recorder.webContents.executeJavaScript(`frame(${JSON.stringify('data:image/jpeg;base64,' + bytes.toString('base64'))})`); frames++; await sleep(80); } })();
     stopRecording = async () => { active = false; await loop; const bytes = Buffer.from(await recorder.webContents.executeJavaScript('end()'), 'base64'); fs.writeFileSync(path.join(fixture.evidence, 'desktop.webm'), bytes); report.videos.push({ file: 'desktop.webm', bytes: bytes.length, frames, viewport: size, includedInTimingAggregates: false }); recorder.destroy(); recorder = null; };
   }
+  const launchPrefix = hot ? 'app-hot-restart' : 'app-cold-launch';
+  let launchOperation = launchPrefix + '-through-list-ready';
+  const launchTiming = completed => ({ operation: launchOperation, completed, wallMs: round(performance.timeOrigin + performance.now() - Number(process.env.P5_DESKTOP_LAUNCH_AT)) });
   try {
     await until(() => win && !win.isDestroyed() && /^http:\/\/127\.0\.0\.1:\d+\//.test(win.webContents.getURL()), 'production_window');
     if (!win.webContents.debugger.isAttached()) win.webContents.debugger.attach('1.3');
     const restart = hot ? JSON.parse(fs.readFileSync(path.join(directory, 'restart-contract.json'))) : null;
     await until(() => read(`document.readyState==='complete'&&document.querySelectorAll('.project[data-project-path]').length===2&&!!document.querySelector('.pj-sess-primary')`), 'list_actionable');
     await painted();
-    const launchPrefix = hot ? 'app-hot-restart' : 'app-cold-launch';
-    report.timings.push({ operation: launchPrefix + '-through-list-ready', wallMs: round(performance.timeOrigin + performance.now() - Number(process.env.P5_DESKTOP_LAUNCH_AT)) });
+    report.timings.push(launchTiming(true)); launchOperation = launchPrefix + '-through-input-actionable';
     report.observations.push({ operation: 'startup-ready-predicate', phase, description: 'Document complete, exactly two project rows, session list primary present, then two requestAnimationFrame callbacks. Input readiness additionally requires real native typing and observed textarea value; history selection is measured separately.' }); save();
     await until(() => visible(input + ':enabled'), 'startup_input'); await type('P5_INPUT_CANARY'); await painted();
-    report.timings.push({ operation: launchPrefix + '-through-input-actionable', wallMs: round(performance.timeOrigin + performance.now() - Number(process.env.P5_DESKTOP_LAUNCH_AT)) }); save();
+    report.timings.push(launchTiming(true)); launchOperation = null; save();
     await type('');
     const preferences = win.webContents.getLastWebPreferences();
     report.identity = { sandbox: preferences.sandbox === true, contextIsolation: preferences.contextIsolation === true, nodeIntegration: preferences.nodeIntegration === true,
@@ -547,13 +614,14 @@ async function observe() {
       publicDigest: state.publicDigest, sourceProductionDigest: state.productionDigest, rendererUrl: win.webContents.getURL(), viewport: win.getContentSize() };
     check(report.identity.sandbox && report.identity.contextIsolation && !report.identity.nodeIntegration && report.identity.backendProduction && report.identity.packaged === state.packaged, 'complete production desktop with normal sandbox and expected package identity');
     if (hot) {
+      launchOperation = 'app-hot-restart-through-owner-model-ready';
       check(await read(`localStorage.getItem(${JSON.stringify(PROFILE_MARKER)})===${JSON.stringify(restart.marker)}`), 'same persisted Chromium profile and loopback origin restored');
       check(await selected() === restart.conversationId, 'hot restart restores selected conversation bookmark');
       await until(() => read(`import('/runtime-state.js').then(({runtimeStore})=>{const id=document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId;return runtimeStore.get(id)?.item?.nativeSessionId===${JSON.stringify(restart.nativeSessionId)}&&document.querySelector('#runtimeView .rtc-output')?.textContent.includes('P5_A_LONG_');})`), 'hot_restored_native_history');
       const owner = await confirm(restart.conversationId);
       check(owner.sessionId === restart.nativeSessionId && owner.backendInstance !== restart.previousBackendInstance, 'hot restart resumes the same native history under a fresh backend owner');
       report.restart = { ...restart, owner };
-      report.timings.push({ operation: 'app-hot-restart-through-owner-model-ready', wallMs: round(performance.timeOrigin + performance.now() - Number(process.env.P5_DESKTOP_LAUNCH_AT)) });
+      report.timings.push(launchTiming(true)); launchOperation = null;
       report.completed = true; save(); return;
     }
     if (recording) { await shot('startup-identity'); await beginRecording(); }
@@ -598,6 +666,7 @@ async function observe() {
     if (stopRecording) { await stopRecording(); stopRecording = null; }
     report.completed = true; save();
   } catch (error) {
+    if (launchOperation) report.timings.push(launchTiming(false));
     report.failure = error.message; save(); if (win && !win.isDestroyed()) try { await shot('failure'); } catch {}
   } finally {
     if (stopRecording) try { await stopRecording(); } catch {}
@@ -627,10 +696,71 @@ async function main() {
     assert.equal(new Set(MODELS.map(model => model.provider + '/' + model.id)).size, 2);
     assert.notEqual(MODEL.id, SECOND_MODEL.id); assert.notEqual(MODEL.provider, SECOND_MODEL.provider);
     assert.match(fakePi.toString(), /currentModel = chosen/); assert.match(fixtureSdk(MODELS), /refreshOnCreate!==false/);
-    const metrics = count => summary(Array.from({ length: count }, (_unused, index) => ({ timings: [{ operation: 'contract', wallMs: index + 1 }] }))).contract;
+    const metrics = count => summary(Array.from({ length: count }, (_unused, index) => ({ timings: [{ operation: 'contract', completed: true, wallMs: index + 1 }] }))).contract;
     assert.deepEqual([metrics(30).p50, metrics(30).p95, metrics(30).p99, metrics(30).p99Evidence], [15.5, 29, null, 'insufficient']);
     assert.deepEqual([metrics(100).p50, metrics(100).p95, metrics(100).p99, metrics(100).p99Evidence], [50.5, 95, 99, 'empirical']);
-    console.log('P5 full desktop driver: 3/3 syntax contracts and 16/16 fixture identity/launcher/model/quantile contracts; no files written, Electron, build, Pi, model or benchmark started'); return;
+    let accountingChecks = 0;
+    const contract = async run => { await run(); accountingChecks++; };
+    const good = index => ({ completed: true, index, fixture: { logicalInputSha256: 'same' }, timings: [
+      { operation: 'first', completed: true, wallMs: index + 1 }, { operation: 'contract', completed: true, wallMs: index + 1 }] });
+    const newReport = samplesRequested => ({ samplesRequested, attempted: 0, succeeded: 0, failed: 0, samples: [] });
+    await contract(async () => {
+      const report = newReport(3), launched = [], saved = [];
+      await collectSamples(report, async index => { launched.push(index); if (index === 1) throw Object.assign(Error('product failure'), {
+        recoverableSample: true, desktopSample: { ...good(index), completed: false, timings: [good(index).timings[0], { operation: 'contract', completed: false, wallMs: 90000 }] } }); return good(index);
+      }, () => saved.push(JSON.parse(JSON.stringify(report))));
+      assert.deepEqual(launched, [0, 1, 2]); assert.deepEqual([report.attempted, report.succeeded, report.failed], [3, 2, 1]);
+      assert.deepEqual(saved.map(value => value.attempted), [1, 2, 3]); assert.equal(report.samples[1].failure, 'product failure');
+      const result = summary(report.samples);
+      assert.deepEqual([result.contract.count, result.contract.failed, result.contract.p50, result.contract.p95, result.contract.p99], [2, 1, 2, 3, null]);
+      assert.deepEqual(result.contract.failedDurationsMs, [90000]); assert.equal(result.contract.sampleEvidence, 'insufficient');
+      assert.equal(result.first.count, 3, 'completed operation in a failed sample remains valid');
+      assert.equal(result[OPERATIONS[0]].notReached, 3); assert.equal(result[OPERATIONS[0]].p50, null);
+    });
+    for (const mode of ['cleanup', 'identity', 'success-fixture-drift', 'failed-fixture-drift']) await contract(async () => {
+      const report = newReport(3), launched = [];
+      await assert.rejects(() => collectSamples(report, async index => {
+        launched.push(index); const row = good(index); if (index !== 1) return row;
+        if (mode.endsWith('fixture-drift')) row.fixture.logicalInputSha256 = 'drift';
+        if (mode === 'success-fixture-drift') return row;
+        throw Object.assign(Error(mode), { desktopSample: row, ...(mode === 'failed-fixture-drift' ? { recoverableSample: true } : {}) });
+      }, () => {}));
+      assert.deepEqual(launched, [0, 1]); assert.deepEqual([report.attempted, report.succeeded, report.failed], [2, 1, 1]);
+      assert.equal(report.samples[1].timingIdentityConfirmed, false); assert.equal(summary(report.samples).contract.count, 1);
+    });
+    await contract(() => {
+      const identity = { sandbox: true, nodeIntegration: false, contextIsolation: true, backendProduction: true, noSandboxSwitch: false, packaged: false };
+      assert.doesNotThrow(() => assertPhase({ completed: true, identity }, { packaged: false }, { code: 0 }));
+      assert.throws(() => assertPhase({ completed: false, identity, failure: 'product failure' }, { packaged: false }, { code: 1 }), error => error.recoverableSample === true);
+      for (const changed of [null, { ...identity, sandbox: false }, { ...identity, backendProduction: false }, { ...identity, packaged: true }])
+        assert.throws(() => assertPhase({ completed: false, identity: changed }, { packaged: false }, { code: 1 }), error => !error.recoverableSample);
+      assert.throws(() => assertPhase({ completed: true, identity }, { packaged: false }, { code: 1 }), error => !error.recoverableSample);
+    });
+    await contract(async () => {
+      const report = newReport(30); await collectSamples(report, async index => good(index), () => {});
+      assert.deepEqual([report.attempted, report.succeeded, report.failed], [30, 30, 0]);
+      assert.equal(summary(report.samples).contract.sampleEvidence, 'sufficient'); assert.equal(summary(report.samples).contract.p99, null);
+      assert.equal(new Set(OPERATIONS).size, 18);
+    });
+    for (const mode of ['action-and-metrics', 'metrics-only', 'metric-setup']) await contract(async () => {
+      const source = fs.readFileSync(__filename, 'utf8'), begin = source.indexOf('  async function measure(operation, action) {');
+      const measureSource = source.slice(begin, source.indexOf('  async function shot(name)', begin));
+      const report = { timings: [] }, actionError = Error('original operation failed'), metricsError = Error('renderer metrics unavailable');
+      let reads = 0, actions = 0, saves = 0;
+      const measure = vm.runInNewContext('(' + measureSource + ')', { assert, performance, round, report,
+        read: async () => { if (++reads === 1 && mode !== 'metric-setup') return true; throw metricsError; },
+        painted: async () => {}, save: () => { saves++; } });
+      await assert.rejects(() => measure('collector-fault', async () => { actions++; if (mode === 'action-and-metrics') throw actionError; }),
+        error => error === (mode === 'action-and-metrics' ? actionError : metricsError));
+      assert.equal(report.timings.length, 1); assert.equal(saves, 1);
+      const row = report.timings[0];
+      assert.equal(row.operation, 'collector-fault'); assert.equal(row.completed, false); assert.equal(row.metricsState, 'unknown');
+      assert.ok(Number.isFinite(row.wallMs) && row.wallMs >= 0); assert.equal(row.rendererMaxGapMs, null);
+      assert.equal(row.metricsError, metricsError.message); assert.equal(actions, mode === 'metric-setup' ? 0 : 1);
+      if (mode === 'action-and-metrics') assert.equal(row.actionError, actionError.message);
+      assert.equal(summary([{ timings: report.timings }])['collector-fault'].failed, 1);
+    });
+    console.log(`P5 full desktop driver: 3/3 syntax contracts, 16/16 fixture identity/launcher/model/quantile contracts and ${accountingChecks}/${accountingChecks} failure-accounting contracts; no files written, Electron, build, Pi, model or benchmark started`); return;
   }
   if (process.argv.includes('--electron-observer')) return observe();
   if (process.argv.includes('--prepare')) return prepare();
