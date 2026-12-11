@@ -483,17 +483,14 @@ MCP server 是**用户自己配置的可执行命令与远端 URL**（stdio 跑�
   上一个项目的 server 状态绝不会出现在新项目上（identity 是不透明哈希，不进响应）
 - **凭据值一个字节都不进 Pi GUI**：`env` / `headers` / `oauth` / `auth` 的值
   只记「有没有」；transport 原文（命令路径 / URL）与配置文件绝对路径不进
-  renderer；`mcp-auth.json` 的 token **绝不读**；错误文本截断并脱敏已知路径
-- **MCP 添加接口只接受不含 secret value 的配置**（P20.6-Fix）：`headers[].value` /
-  `env[].value` / `oauth`（整块）/ `auth` / `token` / `accessToken` /
-  `refreshToken` / `apiKey` / `secret` / `password` / `authorization` 在
-  **HTTP 边界即拒绝**（`secret-input-unsupported`），**不调用 `runCli`**，
-  错误文案只带字段名、不回显值。这样即使 pi 把敏感 argv 回显到 stderr 也没有
-  东西可泄 —— 风险在源头消失，而不是靠「响应里不打印」
-- **唯一保留的引用字段**是 `bearerTokenEnvVar`：只传变量名，
-  argv 里是 `--bearer-token-env-var NAME`，值由 pi 运行时从环境里取
-- **页内添加表单只有无凭据字段**；含凭据的配置走终端 `pi mcp add`
- （`${VAR}` / `!command` 引用）或直接编辑文件
+  renderer；`mcp-auth.json` 的 token **绝不读**。CLI 输出由后端解析，
+  对外只给结构化状态、数值退出码和固定错误提示。
+- **MCP 凭据判定共享。** Legacy add、配置写入、导入和市场预览复用同一规则。
+  URL userinfo、明文凭据查询参数及其编码形式、Authorization/Bearer 字面值和
+  敏感参数值均拒绝。Legacy add 在调用 `runCli` 前拒绝，返回固定错误码和字段名。
+- **支持环境变量引用。** Legacy add 的 `bearerTokenEnvVar` 只传变量名。
+  支持引用的参数和配置项保留 `${VAR}`，配置头可用 `Bearer ${VAR}`。
+  对历史条目的保留操作继续在服务端完成。供应商管理的 API Key 和 OAuth 使用各自既有入口。
 - **项目级 MCP 写操作受 project trust 闸门保护**（P20.6-Fix）：上游
   `pi mcp add/remove -l` **不查 trust**（会照写未信任项目的 `.pi/mcp.json`），
   所以 GUI 自己立这道闸 —— `scope=project` 的 add / remove 只有
@@ -1044,11 +1041,13 @@ writer；读取不完整或 witness 失配时拒绝部分保存。显式私有 i
 
 **威胁**：文件树一旦接受客户端路径或允许写入，就会变成任意文件读写接口。
 
-**做法**：`server/files.js` 只暴露 `GET /api/files` 与 `GET /api/files/document`。
-项目根来自聚焦会话的 workspace identity，客户端只传相对路径；目录逐级懒加载，
-路径仍经 `lib/safe-path.js` 校验。目录项跳过符号链接 / junction，预览用
-`O_NOFOLLOW` 打开并复核 inode，拒绝二进制与超过 256 KiB 的文件，不回绝对路径。
-没有删除、重命名、上传或保存接口；写操作需要单独设计与授权。
+**做法**：工作区树、metadata、find、search 和 document 只返回工作区相对路径。
+asset 和 content 返回受控字节。后端按会话归属和 workspace identity 定位，
+经 `lib/safe-path.js`、相对路径与文件身份守卫核验。显式传入失效的根目录时，
+有效 workspace token 也不会把请求改绑到当前项目。目录逐级懒加载并跳过符号链接
+及 junction。文本预览用 `O_NOFOLLOW` 打开并复核 inode，受 256 KiB 预算约束。
+经过授权的 `POST /api/files/open-target` 才返回原生打开、编辑、定位或显式复制
+完整路径所需的 canonical `absolutePath`。逐接口证据见 [P4 验收](audit-evidence/pi-gui-2026-12/p4-credential-privacy-acceptance.md)。
 
 ### 会话内文件引用与工作区外授权
 
@@ -1087,7 +1086,9 @@ writer；读取不完整或 witness 失配时拒绝部分保存。显式私有 i
   工作区守卫**。
 - **撤销即时失效。** 撤销推进账本 epoch，关闭已有外部标签页并清 metadata/asset
   缓存、中止在途请求；读取前后都核对 epoch，旧 grant 再访问返回 403。应用重启后
-  只恢复仍有效的长期目录授权。
+  只恢复仍有效的长期目录授权。HTTP 与 Electron 撤销成功仅返回授权 ID 和结果，
+  私有账本保留在持久化及回滚调用链。授权后的外部预览以 canonical `file.path`
+  标识文件，外部原生打开接口另返回动作所需的 `absolutePath`。
 - 读取路径使用 `O_NOFOLLOW`、`fstat` 身份复核、再次 `realpath`，文件被替换时要求
   重新授权。验收和单元测试覆盖 junction 逃逸、跨会话复用、撤销后的在途请求、
   UNC/ADS/保留名与敏感目录。

@@ -13,6 +13,8 @@ const CODES = new Set(['stale_runtime', 'stale_workspace', 'unknown_workspace', 
   'history_diverged', 'invalid_user_index', 'unavailable', 'branch_unconfirmed', 'branch_unavailable']);
 const closed = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && Object.keys(v).every(k => keys.includes(k));
 const fail = () => { throw Object.assign(Error('invalid_request'), { code: 'invalid_request' }); };
+import { projectSessionLocation } from './provider-auth-sdk.js';
+
 export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, openSession = null, beforeAction = () => {} } = {}) {
   return { async handle(req, res) {
     try {
@@ -56,7 +58,11 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         case 'command':
           result = await registry.command(body.owner, body.command, { requestConnected: () => !req.aborted && !res.destroyed });
           break;
-        case 'read': result = { ok: true, data: await registry.read(body.owner, body.command) }; break;
+        case 'read': {
+          const data = await registry.read(body.owner, body.command);
+          result = { ok: true, data: body.command?.type === 'get_state' ? projectSessionLocation(data) : data };
+          break;
+        }
         case 'branch':
           if (!closed(body, ['action', 'owner', 'command']) || !registry.branch) fail();
           result = await registry.branch(body.owner, body.command);

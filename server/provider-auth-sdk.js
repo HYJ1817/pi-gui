@@ -452,6 +452,28 @@ export function publicModel(model, userModel = null) {
   return out;
 }
 
+export function projectSessionLocation(data) {
+  if (!data || typeof data !== 'object') return data;
+  const { sessionFile, sessionFileName, ...publicData } = data;
+  const locator = sessionFile ?? sessionFileName;
+  const name = typeof locator === 'string' ? locator.split(/[\\/]/).at(-1) : '';
+  if (name && name.length <= 255 && !/[\u0000-\u001f\u007f:]/.test(name)) publicData.sessionFileName = name;
+  return publicData;
+}
+
+function sessionResponse(event) {
+  const { type, command, success, id, bridgeRun, cwd } = event;
+  return { type, command, success, id, bridgeRun, cwd };
+}
+
+function numericFields(data, keys) {
+  const out = {};
+  for (const key of keys) {
+    if (Number.isFinite(data?.[key])) out[key] = data[key];
+  }
+  return out;
+}
+
 export function sanitizeModelEvent(event, config = null) {
   const projectModel = model => {
     const providerId = model?.providerId || model?.provider;
@@ -465,7 +487,21 @@ export function sanitizeModelEvent(event, config = null) {
   };
   if (event?.type === 'bridge_parse_error') return { type: 'bridge_parse_error', reason: 'Pi 返回了非 JSONL 输出；原文未转发' };
   if (event?.type === 'bridge_stderr') return { type: 'bridge_stderr', text: 'Pi 输出诊断消息；原文未转发以保护凭据。' };
-  if (event?.type === 'response' && !event.success && ['get_state','get_available_models','set_model','cycle_model'].includes(event.command)) return { ...event, data: undefined, error: 'Pi 未能完成模型操作；请检查认证与模型配置。' };
+  if (event?.type === 'response' && event.success === false
+    && ['switch_session', 'new_session', 'fork', 'clone', 'set_session_name', 'get_messages', 'get_entries', 'get_tree'].includes(event.command)) {
+    return { ...sessionResponse(event), error: 'Pi 未能完成会话操作，请刷新会话状态后重试。' };
+  }
+  if (event?.type === 'response' && event.command === 'get_session_stats') {
+    const response = sessionResponse(event);
+    if (!event.success) return { ...response, error: 'Pi 未能读取会话统计。' };
+    const stats = event.data;
+    const data = numericFields(stats, ['userMessages', 'assistantMessages', 'toolCalls', 'toolResults', 'totalMessages', 'cost']);
+    if (stats?.tokens) data.tokens = numericFields(stats.tokens, ['input', 'output', 'cacheRead', 'cacheWrite', 'total']);
+    if (stats?.contextUsage) data.contextUsage = numericFields(stats.contextUsage, ['tokens', 'contextWindow', 'percent']);
+    if (typeof stats?.sessionId === 'string') data.sessionId = stats.sessionId;
+    return { ...response, data: projectSessionLocation({ ...data, sessionFile: stats?.sessionFile }) };
+  }
+  if (event?.type === 'response' && !event.success && ['get_state','get_available_models','set_model','cycle_model'].includes(event.command)) return { ...sessionResponse(event), error: 'Pi 未能完成模型操作；请检查认证与模型配置。' };
   if (event?.type !== 'response' || !event.success) return event;
   if (event.command === 'get_available_models') return { ...event, data: { models: (Array.isArray(event.data?.models) ? event.data.models : []).map(projectModel).filter(Boolean) } };
   if (event.command === 'get_state') {
@@ -474,7 +510,7 @@ export function sanitizeModelEvent(event, config = null) {
       const value = event.data?.[key];
       if (['string','boolean','number'].includes(typeof value)) data[key] = value;
     }
-    return { ...event, data };
+    return { ...sessionResponse(event), data: projectSessionLocation(data) };
   }
   if (event.command === 'set_model') return { ...event, data: projectModel(event.data) };
   if (event.command === 'cycle_model') return { ...event, data: event.data ? { model: projectModel(event.data.model), thinkingLevel: typeof event.data.thinkingLevel === 'string' ? event.data.thinkingLevel : undefined } : null };

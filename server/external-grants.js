@@ -35,7 +35,18 @@ const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/;
 const CONTROL = /[\u0000-\u001f\u007f]/;
 const WINDOWS_BAD_CHARS = /[<>"|?*]/;
 
-const fail = (code, message) => Object.assign(new Error(message || code), { code });
+class ExternalGrantError extends Error {
+  constructor(code, message) {
+    super(message || code);
+    this.code = code;
+  }
+}
+const fail = (code, message) => new ExternalGrantError(code, message);
+export function projectExternalGrantError(error) {
+  return error instanceof ExternalGrantError
+    ? { ok: false, code: error.code, error: error.message }
+    : { ok: false, code: 'external_grant_failed', error: '外部文件授权失败，请重新打开文件。' };
+}
 const slash = (value) => String(value ?? '').replace(/\\/g, '/');
 
 function isAbsoluteLocalPath(value) {

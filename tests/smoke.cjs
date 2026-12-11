@@ -3116,10 +3116,11 @@ staticCheck();
   await new Promise((r) => setTimeout(r, 10));
   es.emit({
     type: 'response', command: 'get_session_stats', success: true,
-    data: { tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, cost: 0.5, contextUsage: { tokens: 10, contextWindow: 100, percent: 10 }, sessionFile: 'C:\\x\\s.jsonl', userMessages: 1, assistantMessages: 1, toolCalls: 1 },
+    data: { tokens: { input: 1, output: 2, cacheRead: 3, cacheWrite: 4 }, cost: 0.5, contextUsage: { tokens: 10, contextWindow: 100, percent: 10 }, sessionFileName: 's.jsonl', userMessages: 1, assistantMessages: 1, toolCalls: 1 },
   });
   await new Promise((r) => setTimeout(r, 10));
   check('统计弹层有数据行', () => window.document.querySelectorAll('#modalCard .stat-rows > div').length === 9);
+  check('统计弹层只显示会话文件名', () => window.document.querySelector('#modalCard .selected-path')?.textContent === 's.jsonl');
   window.S.remoteQuota = savedStatsQuota;
   $('modal').click();
 
@@ -8831,13 +8832,20 @@ staticCheck();
     es.emit({ type: 'bridge_status', state: 'ready', bridgeRun: run });
     const baseFetch = window.fetch;
     let restartCalls = 0;
-    window.fetch = async (url, opts) => String(url) === '/api/restart' ? (restartCalls++, { json: async () => ({ ok: false }) }) : baseFetch(url, opts);
+    let restartRequest;
+    window.fetch = async (url, opts) => {
+      if (String(url) !== '/api/restart') return baseFetch(url, opts);
+      restartCalls++;
+      restartRequest = opts;
+      return { json: async () => ({ ok: false }) };
+    };
     const restart = [...box.querySelectorAll('button')].find(b => b.textContent === '安装后重启 Pi');
     const pendingRestart = restart.onclick();
     check('P16 重启先确认', () => !$('confirmLayer').hidden && restartCalls === 0);
     $('confirmCard').querySelector('.btn.primary').onclick();
     await pendingRestart;
     check('P16 确认后复用现有 restart API', () => restartCalls === 1);
+    check('P16 重启请求不传会话路径或参数', () => !restartRequest.body || Object.keys(JSON.parse(restartRequest.body)).length === 0);
     check('P16 重启失败可重试', () => !restart.disabled);
     window.fetch = baseFetch;
     const pendingStale = restart.onclick();

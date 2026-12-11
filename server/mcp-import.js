@@ -7,12 +7,12 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { argsContainSecret, isMcpReference, isMcpHeaderReference, queryLooksSensitive,
+  settingNeedsReference, unsupportedMcpCredential } from './mcp-secrets.js';
+
 
 const MAX_SOURCE_BYTES = 512 * 1024;
 const MAX_ENTRIES = 100;
-const SECRET_NAME_RE = /(^|[_-])(token|secret|password|passwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|auth)([_-]|$)/i;
-const SECRET_VALUE_RE = /^(?:sk-|pk-|gh[pousr]_|github_pat_|AKIA|ASIA|xox[baprs]-|eyJ[A-Za-z0-9_-]{10,}\.)/;
-const REFERENCE_RE = /^(?:[!#$%&'*+.^_`|~0-9A-Za-z-]+[ \t]+)?\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const ENV_REF_RE = /^\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/;
 const UNRESOLVED_RE = /\$\{(?:input|command|workspaceFolder|file|config|selectedText|lineNumber|columnNumber)[^}]*\}/;
 
@@ -78,62 +78,6 @@ function stripJsonc(text) {
     out2 += c;
   }
   return out2;
-}
-
-function sensitiveFlag(arg) {
-  return /^--?[^=]+$/.test(arg) && isSensitiveName(arg.replace(/^--?/, ''));
-}
-
-function secretArgReason(args) {
-  for (let i = 0; i < args.length; i += 1) {
-    const a = String(args[i]);
-    if (SECRET_VALUE_RE.test(a)) return 'args 含有明文凭据；请先在来源工具里改成环境变量引用';
-    if (/^authorization\s*:/i.test(a) && !REFERENCE_RE.test(a)) return 'args 里的 Authorization 含有明文凭据；请改用环境变量引用';
-    if (/^https?:\/\//i.test(a)) {
-      try {
-        const u = new URL(a);
-        if (u.username || u.password) return 'args 里的 URL 含有用户名或密码';
-        if ([...u.searchParams.keys()].some((k) => /token|secret|key|password|auth|signature/i.test(k))) {
-          return 'args 里的 URL 查询串疑似包含凭据';
-        }
-      } catch { /* 非法 URL 留给配置校验 */ }
-    }
-    if (sensitiveFlag(a)) {
-      const next = args[i + 1];
-      if (typeof next === 'string' && next && !REFERENCE_RE.test(next)) {
-        return `args 的 ${a} 参数含有明文凭据；请先在来源工具里改成环境变量引用`;
-      }
-    }
-    const eq = /^(--?[^=]+)=(.+)$/.exec(a);
-    if (eq && isSensitiveName(eq[1].replace(/^--?/, '')) && !REFERENCE_RE.test(eq[2])) {
-      return `args 的 ${eq[1]} 参数含有明文凭据；请先在来源工具里改成环境变量引用`;
-    }
-  }
-  return '';
-}
-
-function maskUrlArg(raw) {
-  try {
-    const u = new URL(raw);
-    if (u.username || u.password) { u.username = '***'; u.password = ''; }
-    for (const key of [...u.searchParams.keys()]) {
-      if (/token|secret|key|password|auth|signature/i.test(key)) u.searchParams.set(key, '***');
-    }
-    return u.toString();
-  } catch {
-    return raw;
-  }
-}
-
-function maskArg(arg, previousWasSensitiveFlag = false) {
-  const s = String(arg);
-  if (previousWasSensitiveFlag) return '***';
-  if (SECRET_VALUE_RE.test(s)) return '***';
-  if (/^authorization\s*:/i.test(s)) return s.replace(/:\s*.*$/, ': ***');
-  if (/^https?:\/\//i.test(s)) return maskUrlArg(s);
-  const eq = /^(--?[^=]+)=(.+)$/.exec(s);
-  if (eq && isSensitiveName(eq[1].replace(/^--?/, ''))) return `${eq[1]}=***`;
-  return s.length > 120 ? s.slice(0, 120) + '…' : s;
 }
 
 /* 冲突预览只比较结构：传输、参数个数、env/header 的**键名**、启用状态与
@@ -204,14 +148,7 @@ function diffShapes(existing, incoming) {
 }
 
 function commandSummary(command, args) {
-  const list = Array.isArray(args) ? args.slice(0, 8) : [];
-  const out = [command];
-  let previousWasSensitiveFlag = false;
-  for (const arg of list) {
-    out.push(maskArg(arg, previousWasSensitiveFlag));
-    previousWasSensitiveFlag = sensitiveFlag(String(arg));
-  }
-  return out.join(' ');
+  return [command, ...args.slice(0, 8).map(arg => clip(arg, 120))].join(' ');
 }
 
 function displayPath(file, env) {
@@ -277,10 +214,6 @@ function serverTable(data, format) {
   return isRecord(data.mcpServers) ? data.mcpServers : null;
 }
 
-function isSensitiveName(name) {
-  return SECRET_NAME_RE.test(String(name)) || /authorization|credential/i.test(String(name));
-}
-
 function classifyValue(key, value, { headers = false } = {}) {
   if (typeof value !== 'string') return { ok: false, code: 'invalid-value', reason: `${key} 的值不是字符串` };
   if (value.startsWith('!')) return { ok: false, code: 'shell-command', reason: `${key} 使用了 !command 形式，Pi GUI 不会执行来源工具里的命令` };
@@ -289,8 +222,8 @@ function classifyValue(key, value, { headers = false } = {}) {
   if (envMatch) return { ok: true, value: `\${${envMatch[1]}}`, reference: true };
   const schemedEnv = /^((?:[!#$%&'*+.^_`|~0-9A-Za-z-]+[ \t]+)?)\$\{env:([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
   if (schemedEnv) return { ok: true, value: `${schemedEnv[1]}\${${schemedEnv[2]}}`, reference: true };
-  if (REFERENCE_RE.test(value)) return { ok: true, value, reference: true };
-  if (isSensitiveName(key) || (headers && /^(?:bearer|basic|token|digest|negotiate)\s+/i.test(value)) || SECRET_VALUE_RE.test(value)) {
+  if (headers ? isMcpHeaderReference(value) : isMcpReference(value)) return { ok: true, value, reference: true };
+  if (settingNeedsReference(key, value, { headers })) {
     return { ok: false, code: 'plaintext-secret', reason: `${key} 含有明文凭据；请先在来源工具里改成环境变量引用` };
   }
   return { ok: true, value, reference: false };
@@ -298,6 +231,7 @@ function classifyValue(key, value, { headers = false } = {}) {
 
 function normalizeEntry(raw) {
   if (!isRecord(raw)) return err('invalid-entry', '条目不是对象');
+  if (unsupportedMcpCredential(raw)) return err('plaintext-secret', '该条目包含不支持导入的凭据字段。');
   const type = raw.type === 'sse' || raw.type === 'sse-only' ? 'sse' : raw.type === 'http' || raw.type === 'streamable-http' ? 'http' : raw.type === 'stdio' ? 'stdio' : (raw.url ? 'http' : 'stdio');
   if (type === 'sse') return err('unsupported-sse', 'Pi 不支持旧版 SSE transport');
   if (raw.envFile) return err('env-file', '该条目依赖 envFile，Pi GUI 不会读取来源工具的文件');
@@ -308,8 +242,9 @@ function normalizeEntry(raw) {
     if (args.length > 32 || args.some((a) => typeof a !== 'string' || a.length > 1024 || /[\u0000]/.test(a) || UNRESOLVED_RE.test(a) || /\$\{env:/.test(a) || a.startsWith('!'))) {
       return err('invalid-entry', 'args 不合法或含有未解析的占位符');
     }
-    const argSecret = secretArgReason(args);
-    if (argSecret) return err('plaintext-secret', argSecret);
+    if (argsContainSecret([raw.command, ...args]) || argsContainSecret([raw.cwd])) {
+      return err('plaintext-secret', '命令、参数或工作目录疑似包含明文凭据，请先在来源工具中改用环境变量引用。');
+    }
     const env = [];
     if (raw.env !== undefined) {
       if (!isRecord(raw.env)) return err('invalid-entry', 'env 不是对象');
@@ -329,9 +264,7 @@ function normalizeEntry(raw) {
   try { u = new URL(raw.url); } catch { return err('invalid-url', 'URL 不合法'); }
   if (!/^https?:$/.test(u.protocol)) return err('invalid-url', 'URL 只支持 http / https');
   if (u.username || u.password) return err('protected-url', 'URL 含有用户名或密码');
-  if ([...u.searchParams.keys()].some((k) => /token|secret|key|password|auth|signature/i.test(k))
-    || [...u.searchParams.values()].some((v) => SECRET_VALUE_RE.test(v))
-    || SECRET_VALUE_RE.test(u.pathname)) {
+  if (queryLooksSensitive(u)) {
     return err('protected-url', 'URL 查询串或路径疑似包含凭据；请先在来源工具里改成 header 环境变量引用');
   }
   const headers = [];

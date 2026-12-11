@@ -47,6 +47,22 @@ async function main() {
     }
     const stateWithoutModel = sdk.sanitizeModelEvent({ type: 'response', command: 'get_state', success: true, data: { model: null, sessionId: 'fixture-session', auth: SECRET } });
     check('get_state null model preserved while unknown auth state omitted', () => assert.deepEqual(stateWithoutModel.data, { model: null, sessionId: 'fixture-session' }));
+    const privateDir = path.basename(dir);
+    const sessionPaths = [path.join(dir, 'session.jsonl'), `C:\\${privateDir}\\session.jsonl`,
+      `\\\\fixture-host\\fixture-share\\${privateDir}\\session.jsonl`, `/tmp/${privateDir}/session.jsonl`];
+    for (const command of ['get_state', 'get_session_stats']) {
+      for (const sessionFile of sessionPaths) {
+        check(command + ' projects only the session basename and preserves identity', () => {
+          const data = { sessionFile, sessionId: 'fixture-session', userMessages: 2, tokens: { input: 45 }, apiKey: SECRET };
+          const event = sdk.sanitizeModelEvent({ type: 'response', command, success: true, data });
+          assert.ok(!JSON.stringify(event).includes(privateDir));
+          assert.ok(!JSON.stringify(event).includes(SECRET));
+          assert.equal(event.data.sessionFileName, 'session.jsonl');
+          assert.equal(event.data.sessionId, 'fixture-session');
+          if (command === 'get_session_stats') assert.equal(event.data.tokens.input, 45);
+        });
+      }
+    }
     const stderr = sdk.sanitizeModelEvent({ type: 'bridge_stderr', text: SECRET, credentials: { access: SECRET }, raw: SECRET });
     check('bridge stderr has closed safe diagnostic shape', () => { assert.deepEqual(Object.keys(stderr).sort(), ['text', 'type']); assert.ok(!JSON.stringify(stderr).includes(SECRET)); });
     const parseError = sdk.sanitizeModelEvent({ type: 'bridge_parse_error', line: SECRET, error: SECRET, credentials: { access: SECRET } });

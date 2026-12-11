@@ -247,8 +247,10 @@ export function createFiles({
 
   function workspaceError(res, error) {
     const code = error?.code || 'files_unavailable';
-    const status = code === 'invalid_request' ? 400 : code === 'stale_workspace' || code === 'workspace_changed' ? 409 : code === 'files_unavailable' ? 500 : 409;
-    const message = code === 'unknown_conversation'
+    const status = ['invalid_request', 'binding_required'].includes(code) ? 400 : code === 'files_unavailable' ? 500 : 409;
+    const message = code === 'binding_required'
+      ? '缺少工作区身份，请重新打开会话。'
+      : code === 'unknown_conversation'
       ? '这个会话的工作区不可用，请刷新后重试。'
       : code === 'workspace_unavailable'
         ? '当前工作区不可用，请刷新后重试。'
@@ -350,16 +352,7 @@ export function createFiles({
     const scope = await resolveScope(req);
     const workspace = workspaceFor(scope);
     if (!workspace) return json(res, 409, { ok: false, code: 'workspace_unavailable', error: '当前工作区不可用。' });
-    const hasToken = validateWorkspaceToken(workspace, url);
-    const expectedRoot = expectedRootOf(url.searchParams.get('root'));
-    if (!hasToken && !expectedRoot) {
-      return json(res, 400, { ok: false, code: 'binding_required', error: '缺少工作区身份，请重新打开会话。' });
-    }
-    try {
-      assertExpectedRoot(workspace, expectedRoot);
-    } catch (error) {
-      return workspaceError(res, error);
-    }
+    const { hasToken } = workspaceBinding(workspace, url);
     const expectedFileId = String(url.searchParams.get('fileId') || '');
     if (!hasToken && !expectedFileId) {
       return json(res, 428, { ok: false, code: 'file_identity_required', error: '缺少文件身份，请先读取文件信息。' });
@@ -389,7 +382,6 @@ export function createFiles({
         workspace: publicWorkspace(workspace),
         file: {
           path: toSlashes(path.relative(workspace.root, guard.abs)),
-          absolutePath: guard.abs,
           bytes: bytes.length,
           binary,
           fileId,
@@ -444,11 +436,7 @@ export function createFiles({
     const scope = await resolveScope(req);
     const workspace = workspaceFor(scope);
     if (!workspace) return json(res, 409, { ok: false, code: 'workspace_unavailable', error: '当前工作区不可用。' });
-    const expectedRoot = expectedRootOf(url.searchParams.get('root'));
-    const hasToken = validateWorkspaceToken(workspace, url);
-    if (!hasToken && !expectedRoot) {
-      return json(res, 400, { ok: false, code: 'binding_required', error: '缺少工作区身份，请重新打开会话。' });
-    }
+    const { expectedRoot } = workspaceBinding(workspace, url);
     const guarded = guardWorkspaceFile(workspace, requested, {
       expectedRoot,
       expectedFileId: String(url.searchParams.get('fileId') || ''),
@@ -460,7 +448,6 @@ export function createFiles({
       ok: true,
       file: {
         path: guarded.path,
-        absolutePath: guarded.abs,
         name: path.basename(guarded.abs),
         bytes: guarded.stat.size,
         image: Boolean(IMAGE_TYPES[ext]),
@@ -477,16 +464,7 @@ export function createFiles({
     const scope = await resolveScope(req);
     const workspace = workspaceFor(scope);
     if (!workspace) return json(res, 409, { ok: false, code: 'workspace_unavailable', error: '当前工作区不可用。' });
-    const hasToken = validateWorkspaceToken(workspace, url);
-    const expectedRoot = expectedRootOf(url.searchParams.get('root'));
-    if (!hasToken && !expectedRoot) {
-      return json(res, 400, { ok: false, code: 'binding_required', error: '缺少工作区身份，请重新打开会话。' });
-    }
-    try {
-      assertExpectedRoot(workspace, expectedRoot);
-    } catch (error) {
-      return workspaceError(res, error);
-    }
+    const { expectedRoot, hasToken } = workspaceBinding(workspace, url);
     const expectedFileId = String(url.searchParams.get('fileId') || '');
     if (!hasToken && !expectedFileId) {
       return json(res, 428, { ok: false, code: 'file_identity_required', error: '缺少文件身份，请先读取文件信息。' });
@@ -625,7 +603,7 @@ export function createFiles({
     return json(res, status, { ok: false, code, error: message });
   }
 
-  function previewWorkspaceBinding(workspace, url) {
+  function workspaceBinding(workspace, url) {
     if (!workspace) throw fail('workspace_unavailable');
     const hasToken = validateWorkspaceToken(workspace, url);
     const rawRoot = url.searchParams.get('root');
@@ -633,7 +611,7 @@ export function createFiles({
     if (rawRoot && !expectedRoot) throw fail('workspace_changed');
     if (!hasToken && !expectedRoot) throw fail('binding_required');
     assertExpectedRoot(workspace, expectedRoot);
-    return expectedRoot;
+    return { expectedRoot, hasToken };
   }
 
   async function content(req, res, url, external = false) {
@@ -667,7 +645,7 @@ export function createFiles({
           if (externalFileIdFor(current, scope) !== expectedFileId) throw fail('file_changed');
         };
       } else {
-        const expectedRoot = previewWorkspaceBinding(workspace, url);
+        const { expectedRoot } = workspaceBinding(workspace, url);
         assertPreviewRelative(requested);
         const guarded = guardWorkspaceFile(workspace, requested, { expectedRoot, expectedFileId, requireFileId: true });
         if (guarded.code) throw fail(guarded.code);
@@ -711,7 +689,7 @@ export function createFiles({
       const query = String(url.searchParams.get('q') || '').trim();
       if (!query || query.length > 200 || /[\u0000-\u001f\u007f]/.test(query)) throw fail('invalid_request');
       const workspace = workspaceFor(await resolveScope(req));
-      previewWorkspaceBinding(workspace, url);
+      workspaceBinding(workspace, url);
       const result = await searchPreviewFiles({ root: workspace.root, query, excluded: protectedPath,
         hidden: url.searchParams.get('hidden') === '1',
         maxEntries: Math.min(limits.maxFindEntries, 4000), maxDepth: Math.min(limits.maxFindDepth, 8), maxResults: 100,
@@ -851,7 +829,7 @@ export function createFiles({
                   : code === 'file_missing' ? '文件不存在。'
                     : code === 'oversized' ? '文件超过预览大小上限。'
                       : code === 'unsafe_path' ? '文件路径不安全。'
-                        : error?.message || '无法读取外部文件。';
+                        : '无法读取外部文件，请检查授权或重新打开。';
     return json(res, status, { ok: false, code, error: message });
   }
 
@@ -873,7 +851,6 @@ export function createFiles({
         external: true,
         file: {
           path: state.real,
-          absolutePath: state.real,
           name: path.basename(state.real),
           bytes: state.stat.size,
           image: Boolean(IMAGE_TYPES[ext]),
@@ -902,7 +879,6 @@ export function createFiles({
         external: true,
         file: {
           path: state.real,
-          absolutePath: state.real,
           bytes: bytes.length,
           binary,
           content,
@@ -1022,7 +998,7 @@ export function createFiles({
       /* 渲染进程不能靠“撤销后不刷新”继续展示已加载内容；SSE 会关闭对应
        * 外部标签并清空元数据/授权缓存。 */
       try { publish({ type: 'external_grants', detail: { revoked: result.id } }); } catch { /* push is best-effort */ }
-      return json(res, 200, result);
+      return json(res, 200, { ok: true, id: result.id });
     } catch (error) {
       return externalError(res, error);
     }

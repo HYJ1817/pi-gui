@@ -373,11 +373,32 @@ async function main() {
     if (!up) throw new Error('后端没能启动：\n' + out.slice(0, 800));
     check('内嵌后端能启动', () => true);
 
-    const st = await (await fetch(BASE + '/api/status')).json();
+    // HTTP can answer during launch preparation. Give the bridge its 30s
+    // private get_state budget plus a small allowance for preparation/polling.
+    // A terminal state, backend exit or the deadline still fails the checks.
+    const bridgeWaitStart = performance.now();
+    const bridgeWaitDeadline = bridgeWaitStart + 35_000;
+    const readBridgeState = async () => {
+      const remaining = Math.max(1, Math.ceil(bridgeWaitDeadline - performance.now()));
+      const response = await fetch(BASE + '/api/status', { signal: AbortSignal.timeout(remaining) });
+      return response.json();
+    };
+    const st = await readBridgeState();
     let readyState = st;
-    for (let i = 0; i < 40 && readyState.bridgeState === 'starting'; i++) { await sleep(50); readyState = await (await fetch(BASE + '/api/status')).json(); }
-    // HTTP is available while asynchronous launch preparation is still starting.
-    // Observe spawn and private readiness in the same existing bounded window.
+    while (readyState.bridgeState === 'starting' && srv.exitCode === null && srv.signalCode === null) {
+      const remaining = bridgeWaitDeadline - performance.now();
+      if (remaining <= 0) break;
+      await sleep(Math.min(100, remaining));
+      if (performance.now() >= bridgeWaitDeadline || srv.exitCode !== null || srv.signalCode !== null) break;
+      try {
+        readyState = await readBridgeState();
+      } catch (error) {
+        if (error?.name !== 'TimeoutError' && srv.exitCode === null && srv.signalCode === null) throw error;
+        break;
+      }
+    }
+    const bridgeWaitMs = Math.round(performance.now() - bridgeWaitStart);
+    console.log(`  Pi 启动检查: ${bridgeWaitMs}ms, bridgeState=${readyState.bridgeState}, piRunning=${readyState.piRunning}`);
     check('pi 子进程已拉起', () => readyState.piRunning === true || 'piRunning=' + readyState.piRunning);
     check('私有 RPC 确认打包后的 bridge ready', () => readyState.bridgeState === 'ready' || readyState.bridgeState);
 

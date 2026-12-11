@@ -174,7 +174,7 @@ const contentFor = (filePath) => {
       const filePath = new URL(value, 'http://x').searchParams.get('path');
       return json({
         ok: true,
-        file: { path: filePath, absolutePath: `${WIN}/${filePath}`, name: filePath.split('/').pop(), bytes: filePath === 'src/app.js' ? 1234 : 5678, image: filePath.endsWith('.png') },
+        file: { path: filePath, name: filePath.split('/').pop(), bytes: filePath === 'src/app.js' ? 1234 : 5678, image: filePath.endsWith('.png') },
       });
     }
     if (value.startsWith('/api/files/find')) {
@@ -308,21 +308,22 @@ const contentFor = (filePath) => {
   };
   const externalDocs = [];
   const externalMetas = [];
-  let panelMetadataAbsolute = null;
+  let panelWorkspaceChanged = false;
   const view = openFilesPanel({
     transport: {
       list,
       document: documentTransport,
       metadata: async (filePath, conversationId) => {
         metadata.push({ filePath, conversationId });
-        return { ok: true, file: { path: filePath, absolutePath: panelMetadataAbsolute || `${WIN}/${filePath}`, name: filePath.split('/').pop(), bytes: 1234, image: filePath.endsWith('.png') } };
+        if (panelWorkspaceChanged) return { ok: false, code: 'workspace_changed' };
+        return { ok: true, file: { path: filePath, name: filePath.split('/').pop(), bytes: 1234, image: filePath.endsWith('.png') } };
       },
       asset: async (filePath) => {
         return { ok: true, blob: new Blob([tinyPng()], { type: 'image/png' }), type: 'image/png' };
       },
       externalMetadata: async (filePath, grantId, conversationId) => {
         externalMetas.push({ filePath, grantId, conversationId });
-        return { ok: true, external: true, file: { path: filePath, absolutePath: filePath, name: filePath.split('/').pop(), bytes: 10 } };
+        return { ok: true, external: true, file: { path: filePath, name: filePath.split('/').pop(), bytes: 10 } };
       },
       externalDocument: async (filePath, grantId, conversationId) => {
         externalDocs.push({ filePath, grantId, conversationId });
@@ -768,7 +769,7 @@ const contentFor = (filePath) => {
   const replacedWrap = document.createElement('div');
   replacedWrap.innerHTML = md('[replaced](src/replaced.ts)', { fileLinks: links });
   messages.append(replacedWrap);
-  panelMetadataAbsolute = 'C:/fixture/other-project/src/replaced.ts';
+  panelWorkspaceChanged = true;
   const tabsBeforeReplaced = panelHost.querySelectorAll('.files-tab').length;
   replacedWrap.querySelector('a.md-file-link')
     .dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, cancelable: true }));
@@ -778,7 +779,7 @@ const contentFor = (filePath) => {
     assert.match(document.getElementById('toasts').textContent, /文件不存在、已变化或当前无法读取/);
     assert.equal(docs.some(entry => entry.filePath === 'src/replaced.ts'), false);
   });
-  panelMetadataAbsolute = null;
+  panelWorkspaceChanged = false;
 
   /* ---------- 工作区外文件：授权前不读、授权后进同一个查看器 ---------- */
 

@@ -519,7 +519,7 @@ function recoveryIdentity() {
     bridgeRun: S.bridgeRun,
     workspaceGeneration: S.workspaceGeneration,
     cwd: S.cwd,
-    session: S.state?.sessionId || S.state?.sessionFile || null,
+    session: S.state?.sessionId || S.state?.sessionFileName || null,
     model: model
       ? `${model.providerId || model.provider || ''}/${model.modelId || model.id || ''}`
       : '',
@@ -1163,10 +1163,10 @@ function renderStatsPanel(card, s, { classic = true } = {}) {
   }
   card.appendChild(box);
 
-  if (s.sessionFile) {
+  if (s.sessionFileName) {
     const f = document.createElement('div');
     f.className = 'selected-path';
-    f.textContent = s.sessionFile;
+    f.textContent = s.sessionFileName;
     card.appendChild(f);
   }
 }

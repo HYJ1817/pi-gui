@@ -581,6 +581,31 @@ const resetFiles = () => {
     assert.deepEqual(read(userFile).mcpServers.refargs.args, ['-y', 'pkg', '--token', '${GITHUB_TOKEN}']);
   });
 
+  await checkAsync('F-08 save and import reject shared credential forms without changing disk', async () => {
+    resetFiles();
+    write(userFile, { mcpServers: { existing: { type: 'stdio', command: 'npx' } } });
+    const before = fs.readFileSync(userFile, 'utf8');
+    const expectedRevision = store.revisions().user;
+    const value = 'P4-CONFIG-PRIVATE';
+    for (const config of [
+      { transport: 'http', url: 'https://example.test/mcp?access%74oken=' + value },
+      { transport: 'http', url: 'https://example.test/mcp#access_token=' + value },
+      { transport: 'http', url: 'https://example.test/mcp', headers: [{ key: 'X-Credentials', value }] },
+      { transport: 'stdio', command: 'npx', args: ['--key=' + value] },
+      { transport: 'stdio', command: 'npx', oauth: { clientSecret: value } },
+    ]) {
+      for (const result of [
+        await store.save({ ...config, scope: 'user', name: 'fixture', expectedRevision }),
+        await store.importMany({ scope: 'user', entries: [{ name: 'fixture', config }], expectedRevision }),
+      ]) {
+        assert.equal(result.ok, false);
+        assert.ok(['bad-url', 'secret-value-unsupported'].includes(result.code));
+        assert.ok(!JSON.stringify(result).includes(value));
+      }
+      assert.equal(fs.readFileSync(userFile, 'utf8'), before);
+    }
+  });
+
   await checkAsync('J·全局 auth server 可以做项目级覆盖', async () => {
     resetFiles();
     write(userFile, {

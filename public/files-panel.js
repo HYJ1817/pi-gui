@@ -7,7 +7,6 @@ import { createFilesLayout } from './files-layout.js';
 import { createFilesTabs } from './files-tabs.js';
 import { createFilesTree } from './files-tree.js';
 import { FILES_TAB_LIMIT, pathKey, requestKey, readingState, readFilesState, writeFilesState, sameScope, sameWorkspace } from './files-state.js';
-import { isPathWithin } from './file-link-model.js';
 import { runtimeStore, onRuntimeChange } from './runtime-state.js';
 import { S } from './state.js';
 import { toast } from './ui/toast.js';
@@ -209,7 +208,7 @@ export function mountFilesPanel(host, view, options = {}) {
         const result = await transport.externalMetadata(request.path, request.grantId, request.conversationId, { signal: abort.signal });
         if (request.fileId && result?.file?.fileId && request.fileId !== result.file.fileId) return { ok: false, code: 'file_changed' };
         if (restore && (!request.fileId || result?.file?.fileId !== request.fileId)) return { ok: false, code: 'file_changed' };
-        return { ...result, request: { ...request, path: result?.file?.absolutePath || request.path, fileId: result?.file?.fileId || request.fileId || '', name: result?.file?.name || request.name, bytes: result?.file?.bytes } };
+        return { ...result, request: { ...request, path: result?.file?.path || request.path, fileId: result?.file?.fileId || request.fileId || '', name: result?.file?.name || request.name, bytes: result?.file?.bytes } };
       }
       if (typeof transport.metadata !== 'function') return { ok: !restore, request };
       const result = await transport.metadata(request.path, request.conversationId, {
@@ -217,7 +216,6 @@ export function mountFilesPanel(host, view, options = {}) {
         ...(restore ? { fileId: request.fileId } : {}), signal: abort.signal,
       });
       if (!result?.ok) return result;
-      if (request.cwd && result.file?.absolutePath && !isPathWithin(request.cwd, result.file.absolutePath)) return { ok: false, code: 'stale_workspace' };
       if (request.fileId && result.file?.fileId && request.fileId !== result.file.fileId) return { ok: false, code: 'file_changed' };
       if (restore && (!request.fileId || result.file?.fileId !== request.fileId)) return { ok: false, code: 'file_changed' };
       return { ok: true, request: { ...request, fileId: result.file?.fileId || request.fileId || '', bytes: result.file?.bytes, name: result.file?.name || request.name } };

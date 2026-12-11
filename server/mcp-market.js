@@ -1960,6 +1960,7 @@ function normalizeCustomEntry(src, raw, index) {
     if (!REMOTE_COMMANDS.has(command)) return null;
     const args = Array.isArray(raw.args) ? raw.args.filter((a) => typeof a === 'string') : [];
     if (args.length > 32 || args.some((a) => a.length > 512 || /[\u0000-\u001f\u007f]/.test(a) || /^\{.*\}$/.test(a))) return null;
+    if (argsContainSecret(args)) return null;
     const env = {};
     if (isRecord(raw.env)) {
       for (const [k, v] of Object.entries(raw.env)) {

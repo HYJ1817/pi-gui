@@ -433,14 +433,22 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
     check('5b. pi 没应答 → no-answer（不假装成功）', () => (!r.ok && r.code === 'no-answer') || JSON.stringify(r));
   }
   {
-    const mod = mk(PROJ_A, { request: async () => ({ __error: 'pi 说不行' }) });
+    const mod = mk(PROJ_A, { request: async () => ({ __error: 'fixture native error: ' + files.a1 }) });
     const r = await mod.switchTo((await mod.list()).sessions[0].id);
-    check('5c. pi 明确报错 → failed，并把原因带回来', () => (!r.ok && r.code === 'failed' && /pi 说不行/.test(r.error)) || JSON.stringify(r));
+    check('5c. pi 明确报错 → failed，响应保留安全提示', () =>
+      (!r.ok && r.code === 'failed' && /切换会话/.test(r.error) && !JSON.stringify(r).includes(path.basename(TMP))) || JSON.stringify(r));
   }
   {
     const mod = mk(PROJ_A, { request: async () => ({ cancelled: true }) });
     const r = await mod.switchTo((await mod.list()).sessions[0].id);
     check('5d. 被扩展取消 → cancelled', () => (!r.ok && r.code === 'cancelled') || JSON.stringify(r));
+  }
+  {
+    const mod = mk(PROJ_A, { request: async cmd => cmd.type === 'get_state'
+      ? { sessionFile: files.a1 } : { __error: 'fixture native rename error: ' + files.a1 } });
+    const result = await mod.rename('Fixture');
+    check('Pi 重命名失败不会投影原生路径', () =>
+      !result.ok && result.code === 'failed' && /重命名/.test(result.error) && !JSON.stringify(result).includes(path.basename(TMP)));
   }
   {
     let seen = null;

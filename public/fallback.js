@@ -9,7 +9,7 @@ import { refreshClassicExecutionView } from './classic-execution-view.js';
 import { normalizeFallbackConfig, sameModel, safeFallbackFailure, safeFallbackTransition, nextFallbackCandidate, createFallbackRuntime } from './model-fallback.js';
 let active=null,epoch=0,sequence=0,switchModel=null;
 const requestPrefix='composer-generation-'+Math.random().toString(36).slice(2)+'-';
-const sessionIdentity=()=>S.state?.sessionId || S.state?.sessionFile || null;
+const sessionIdentity=()=>S.state?.sessionId || S.state?.sessionFileName || null;
 function identity(){return {workspace:S.workspaceGeneration,cwd:S.cwd,session:sessionIdentity(),run:S.bridgeRun,instance:S.bridgeInstance};}
 function owns(s){const i=identity();return active===s && s.epoch===epoch && !S.switching && S.bridgeState==='ready'
   && Object.keys(i).every(k=>i[k]===s.identity[k]);}
@@ -56,7 +56,7 @@ export async function startFallbackRequest(command,cleanup) {
   return true;
 }
 export function observeFallbackState(data) {
-  if(active && (data?.sessionId || data?.sessionFile) && (data.sessionId || data.sessionFile)!==active.identity.session)cancelFallback('session-changed');
+  if(active && (data?.sessionId || data?.sessionFileName) && (data.sessionId || data.sessionFileName)!==active.identity.session)cancelFallback('session-changed');
 }
 export function observeFallbackEvent(evt) {
   if(evt?._replay)return;
