@@ -1,7 +1,7 @@
 /* User-level auth lifetime: independent of workspace and Composer generations.
  * Native credential commits are always followed by a fresh Pi status read. */
 import { randomUUID } from 'node:crypto';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { authDescriptor, safeAuthUrl } from './provider-auth-sdk.js';
 
 const TERMINAL = new Set(['success', 'cancelled', 'failed']);
@@ -229,7 +229,8 @@ export function createProviderAuth({ adapter, busyReason = () => null, synchroni
     if (req.method === 'GET' && url.pathname === '/api/provider-auth') return json(res, 200, await read());
     if (req.method !== 'POST') return json(res, 405, fail('unsupported'));
     let payload;
-    try { payload = JSON.parse(await readBody(req) || '{}'); } catch { return json(res, 400, fail('input')); }
+    try { payload = parseJsonObject(await readBody(req)); }
+    catch (error) { if (error.status === 413 && sendRequestError(res, error)) return; return json(res, 400, fail('input')); }
     if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return json(res, 400, fail('input'));
     const action = url.pathname.slice('/api/provider-auth/'.length);
     let result;

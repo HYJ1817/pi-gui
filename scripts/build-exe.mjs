@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import * as esbuild from 'esbuild';
 import { clearDir } from './util.mjs';
 import { stageNodePty } from './node-pty-package.mjs';
@@ -104,7 +105,11 @@ function main() {
 
   // SEA 没有「列出全部资源」的接口，materializeDir 要靠这份清单按前缀解包
   const manifestPath = path.join(BUILD, 'asset-manifest.json');
-  fs.writeFileSync(manifestPath, JSON.stringify(Object.keys(assets).sort(), null, 0));
+  const entries = Object.keys(assets).sort().map(key => {
+    const content = fs.readFileSync(path.resolve(ROOT, assets[key]));
+    return { key, bytes: content.length, sha256: createHash('sha256').update(content).digest('hex') };
+  });
+  fs.writeFileSync(manifestPath, JSON.stringify({ version: 1, entries }));
   assets['asset-manifest.json'] = rel(manifestPath);
 
   console.log(`  资源 ${Object.keys(assets).length} 项`);

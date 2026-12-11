@@ -1912,14 +1912,15 @@ const ALPHA = () => wireOf('alpha-tools', {
         && unknown.payload.code === 'unknown-action' && revoke.payload.consent.remote === false && empty.payload.code === 'unknown-action'
         && m.calls.length === 4) || [consent.body, refresh.body, unknown.body].join(' ').slice(0, 300);
     });
-    await check('L5. POST 请求体不是合法 JSON / 超过 4 KiB → 400；不是对象 → unknown-action', async () => {
+    await check('L5. POST 非法 JSON/非对象 → 400，超过 4 KiB → 413', async () => {
       const m = make({ pages: PAGES() });
       const broken = await http(m.market.handle, 'POST', '/api/extensions/market', '{not json');
       const big = await http(m.market.handle, 'POST', '/api/extensions/market', JSON.stringify({ action: 'consent', pad: 'x'.repeat(5000) }));
       const nulled = await http(m.market.handle, 'POST', '/api/extensions/market', 'null');
       const arr = await http(m.market.handle, 'POST', '/api/extensions/market', '["consent"]');
-      return (broken.code === 400 && broken.payload.code === 'bad-body' && big.code === 400 && nulled.code === 200 && nulled.payload.code === 'unknown-action'
-        && arr.payload.code === 'unknown-action' && m.calls.length === 0 && !fs.existsSync(m.dir)) || [broken.code, big.code, nulled.body].join(' ');
+      return (broken.code === 400 && broken.payload.code === 'bad-body' && big.code === 413 && big.payload.code === 'request_too_large'
+        && nulled.code === 400 && nulled.payload.code === 'bad-body' && arr.code === 400 && arr.payload.code === 'bad-body'
+        && m.calls.length === 0 && !fs.existsSync(m.dir)) || [broken.code, big.code, nulled.body].join(' ');
     });
     await check('L6. PUT / DELETE / PATCH → 405', async () => {
       for (const method of ['PUT', 'DELETE', 'PATCH']) {

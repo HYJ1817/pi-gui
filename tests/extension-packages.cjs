@@ -1356,10 +1356,10 @@ async function http(handle, method, body, url) {
       }
       return true;
     });
-    await check('I4. POST 请求体超过 4 KiB → 400（不进入任何动作）', async () => {
+    await check('I4. POST 请求体超过 4 KiB → 413（不进入任何动作）', async () => {
       const big = JSON.stringify({ action: 'install', id: 'npm:new-ext', confirm: true, pad: 'x'.repeat(5000) });
       const res = await http(handle, 'POST', big);
-      return (res.code === 400 && res.payload.code === 'bad-body' && httpMade.pi.log.length === 0) || res.body;
+      return (res.code === 413 && res.payload.code === 'request_too_large' && httpMade.pi.log.length === 0) || res.body;
     });
     await check('I5. 空请求体 → 200 + unknown-action（业务拒绝，不是协议错误）', async () => {
       const res = await http(handle, 'POST');

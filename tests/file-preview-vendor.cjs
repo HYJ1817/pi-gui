@@ -88,7 +88,7 @@ function executeBuildHook({ failVendor = false } = {}) {
     if (!['sync-preview-vendor.mjs', 'sync-xterm.mjs'].includes(script)) throw new Error('unexpected process in hook test');
   } };
   const imports = { 'node:fs': fakeFs, 'node:path': path, 'node:url': require('node:url'),
-    'node:child_process': childProcess, esbuild: {},
+    'node:child_process': childProcess, 'node:crypto': require('node:crypto'), esbuild: {},
     './util.mjs': { clearDir: () => events.push('clear-build') },
     './node-pty-package.mjs': { stageNodePty: () => { throw new Error('must not build PTY'); } } };
   assert.throws(() => vm.runInNewContext(code, { process: { argv: [process.execPath, 'build-exe.mjs'], execPath: process.execPath },

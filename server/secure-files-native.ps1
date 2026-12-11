@@ -769,8 +769,78 @@ public sealed class SecureFilesNative : IDisposable {
     var result=Resolve(scope,relative,BASE_DIR);VerifySafeTree(result);Stat(result.Handle,true);
     return new Dictionary<string,object>{{"witness",Witness(result)}};
   }
+  void VerifyAssetTree(Scope scope,string relative,List<object> entries,string marker) {
+    var expected=new Dictionary<string,Dictionary<string,object>>(StringComparer.OrdinalIgnoreCase);
+    var directories=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach(object raw in entries){var entry=Obj(raw);string name=Str(entry,"path");expected.Add(name,entry);var parts=Relative(name);for(int i=1;i<parts.Length;i++)directories.Add(String.Join("/",parts,0,i));}
+    if(marker!=null)expected.Add(".ok",new Dictionary<string,object>{{"bytes",Encoding.UTF8.GetByteCount(marker)},{"sha256",HashBytes(Encoding.UTF8.GetBytes(marker))}});
+    var pending=new Queue<string>();pending.Enqueue("");
+    while(pending.Count>0){
+      string childPath=pending.Dequeue();var directory=Resolve(scope,relative+(childPath==""?"":"/"+childPath),BASE_DIR);Stat(directory.Handle,true);
+      IntPtr buffer=Marshal.AllocHGlobal(65536);
+      try{bool restart=true;while(true){
+        IOSB io;int status=NtQueryDirectoryFile(directory.Handle,IntPtr.Zero,IntPtr.Zero,IntPtr.Zero,out io,buffer,65536,1,false,IntPtr.Zero,restart);restart=false;
+        if(unchecked((uint)status)==0x80000006)break;Status(status,"asset_enumerate");int at=0;
+        while(true){int next=Marshal.ReadInt32(buffer,at),length=Marshal.ReadInt32(buffer,at+60);if(length<0||length>510||at+64+length>65536)Refuse("secure_files_refused","asset_record");
+          string name=Marshal.PtrToStringUni(IntPtr.Add(buffer,at+64),length/2);
+          if(name!="."&&name!=".."){
+            string key=childPath==""?name:childPath+"/"+name;
+            if(directories.Contains(key)){var nested=Resolve(scope,relative+"/"+key,BASE_DIR);Stat(nested.Handle,true);pending.Enqueue(key);}
+            else{Dictionary<string,object> wanted;if(!expected.TryGetValue(key,out wanted))Refuse("secure_files_refused","asset_extra");var file=Resolve(scope,relative+"/"+key,READ,false,false,false,false);
+              try{BI info=Stat(file.Handle,false);long size=((long)info.SizeHi<<32)|info.SizeLo;if(size!=Num(wanted,"bytes")||ContentHash(file.Handle,size)!=Str(wanted,"sha256"))Refuse("secure_files_stale","asset_hash");expected.Remove(key);}
+              finally{CloseLeaf(file.Handle);}}
+          }
+          if(next==0)break;at+=next;
+        }
+      }}finally{Marshal.FreeHGlobal(buffer);}
+    }
+    if(expected.Count!=0)Refuse("secure_files_refused","asset_missing");
+  }
+  object MaterializeAssets() {
+    string root=Root(Str(request,"root")),relative=Str(request,"path"),marker=Str(request,"marker");var entries=Array(Get(request,"entries"));
+    string[] target=Relative(relative);if(target.Length!=3||target[0]!="pi-gui-assets"||!System.Text.RegularExpressions.Regex.IsMatch(target[1],"^[a-f0-9]{64}$")||!System.Text.RegularExpressions.Regex.IsMatch(target[2],"^[a-f0-9]{64}$")||marker==null||marker.Length>8192||entries==null||entries.Count==0||entries.Count>4096)Refuse("secure_files_request_invalid","asset_request");
+    long total=0;var names=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+    foreach(object raw in entries){var entry=Obj(raw);string name=Str(entry,"path");Relative(name);if(name==".ok"||!names.Add(name)||Num(entry,"bytes")<0||!System.Text.RegularExpressions.Regex.IsMatch(Str(entry,"sha256")??"","^[a-f0-9]{64}$"))Refuse("secure_files_request_invalid","asset_entry");byte[] bytes=Convert.FromBase64String(Str(entry,"bytesBase64"));if(bytes.Length!=Num(entry,"bytes")||HashBytes(bytes)!=Str(entry,"sha256"))Refuse("secure_files_stale","asset_embedded_hash");total+=bytes.Length;if(total>LIMIT)Refuse("secure_files_budget","asset_bytes");}
+    // Serializing this fixed cache identity also makes concurrent readers wait
+    // until a complete publication has released all native directory pins.
+    string mutexName="Local\\pi-gui-assets-"+HashBytes(Encoding.UTF8.GetBytes(root.ToUpperInvariant()+"/"+relative));
+    using(var mutex=new System.Threading.Mutex(false,mutexName)){
+      bool acquired=false;
+      try{
+        try{acquired=mutex.WaitOne(15000);}catch(System.Threading.AbandonedMutexException){acquired=true;}
+        if(!acquired)Refuse("secure_files_busy","asset_lock");
+        Plan(root,relative,true);Scope scope=OpenRoot(root);
+        string parentPath=target[0]+"/"+target[1];var parent=Resolve(scope,parentPath,BASE_DIR,false,true,true);VerifySafeTree(parent);Stat(parent.Handle,true);
+        /* SECURE_FILES_ASSETS_PARENT_PINNED */
+        SafeFileHandle existing=Child(parent.Handle,target[2],BASE_DIR,OPEN,1,true);
+        if(existing!=null){dirs.Add(Path.Combine(scope.Full,relative.Replace('/','\\')),existing);VerifyAssetTree(scope,relative,entries,marker);return new Dictionary<string,object>{{"reused",true}};}
+        string stageName=".stage-"+Guid.NewGuid().ToString("N"),stagePath=parentPath+"/"+stageName;
+        foreach(object raw in entries){string file=stagePath+"/"+Str(Obj(raw),"path");Plan(root,file,true);Plan(root,file,false);}
+        Plan(root,stagePath+"/.ok",false);
+        SafeFileHandle stage=Child(parent.Handle,stageName,BASE_DIR|ADD_DIR|ADD_FILE|DELETE,CREATE,1);dirs.Add(Path.Combine(scope.Full,stagePath.Replace('/','\\')),stage);
+        /* SECURE_FILES_ASSETS_STAGE_CREATED */
+        foreach(object raw in entries){var entry=Obj(raw);string filePath=stagePath+"/"+Str(entry,"path");var targetFile=Resolve(scope,filePath,READ,true,true,false,false);VerifySafeTree(targetFile);
+          using(var file=Child(targetFile.Parent,targetFile.Name,READ|WRITE,CREATE,0x40))WriteTxFile(file,Convert.FromBase64String(Str(entry,"bytesBase64")));
+        }
+        VerifyAssetTree(scope,stagePath,entries,null);
+        var done=Resolve(scope,stagePath+"/.ok",READ,true,false,false,false);VerifySafeTree(done);
+        using(var file=Child(done.Parent,done.Name,READ|WRITE,CREATE,0x40))WriteTxFile(file,Encoding.UTF8.GetBytes(marker));
+        VerifyAssetTree(scope,stagePath,entries,marker);VerifySafeTree(parent);Stat(stage,true);
+        // Close only descendants. The root, version and staging directory
+        // remain pinned through handle-relative publication.
+        string stageAbsolute=Path.Combine(scope.Full,stagePath.Replace('/','\\'));
+        var close=new List<string>();foreach(var item in dirs)if(item.Key.StartsWith(stageAbsolute+"\\",StringComparison.OrdinalIgnoreCase))close.Add(item.Key);
+        foreach(string name in close){CloseLeaf(dirs[name]);dirs.Remove(name);}
+        RenameStaged(stage,target[2],false);published=true;
+        dirs.Remove(stageAbsolute);dirs.Add(Path.Combine(scope.Full,relative.Replace('/','\\')),stage);
+        VerifyAssetTree(scope,relative,entries,marker);
+        return new Dictionary<string,object>{{"reused",false}};
+      }finally{for(int i=held.Count-1;i>=0;i--)held[i].Dispose();held.Clear();dirs.Clear();if(acquired)mutex.ReleaseMutex();}
+    }
+  }
   object Execute() {
     string op=Str(request,"op"),root=Str(request,"root"),relative=Str(request,"path");
+    if(op=="materializeAssets")return MaterializeAssets();
     if(op=="write")Plan(root,relative,false);if(op=="ensureDir")Plan(root,relative,true);if(op=="move")Plan(Str(request,"destRoot"),Str(request,"destPath"),false);
     if(op=="backup")Plan(root,relative,false);
     if(op=="mutate") {

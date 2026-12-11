@@ -18,7 +18,7 @@
  *   3. 任何一步失败 → 返回 `generation_failed` + 失败原因 + **原始输出**（给诊断区看）
  * 绝不把没校验过的 plan 交给执行器。
  */
-import { json, readBody } from '../http-utils.js';
+import { json, readBody, parseJsonObject } from '../http-utils.js';
 import { isSafeSessionId } from '../../lib/session-id.js';
 import {
   DEFAULT_CONCURRENCY,
@@ -570,7 +570,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         if (raw && raw.__err) return json(res, 413, { ok: false, error: raw.__err });
         let body;
         try {
-          body = JSON.parse(raw || '{}');
+          body = parseJsonObject(raw);
         } catch {
           return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
         }
@@ -661,7 +661,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           if (raw && raw.__err) return json(res, 413, { ok: false, error: raw.__err });
           let body;
           try {
-            body = JSON.parse(raw || '{}');
+            body = parseJsonObject(raw);
           } catch {
             return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
           }
@@ -713,7 +713,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           if (raw && raw.__err) return json(res, 413, { ok: false, error: raw.__err });
           let body;
           try {
-            body = JSON.parse(raw || '{}');
+            body = parseJsonObject(raw);
           } catch {
             return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
           }
@@ -817,7 +817,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         if (raw && raw.__err) return json(res, 413, { ok: false, error: raw.__err });
         let body;
         try {
-          body = JSON.parse(raw || '{}');
+          body = parseJsonObject(raw);
         } catch {
           return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
         }

@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { apiKeyState, isEnvKeyReference, publicProviderConfig } from './providers.js';
 import { applyProviderCommit, guardNativeCredentialTarget, localNoAuthConfig, own } from './provider-config-records.js';
 import { createNativeCommit } from './provider-management-commit.js';
@@ -402,7 +402,8 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       if (!kind) providerFailure(!suffix || operation ? 'method_not_allowed' : 'not_found');
       if (req.method !== 'POST') providerFailure('method_not_allowed');
       let value;
-      try { value = JSON.parse(await readBody(req)); } catch { providerFailure('invalid_request'); }
+      try { value = parseJsonObject(await readBody(req), { allowEmpty: false }); }
+      catch (error) { if (sendRequestError(res, error)) return; providerFailure('invalid_request'); }
       const request = validateProviderRequest(kind, value);
       if (kind === 'drafts') {
         const result = saveDraft(request);

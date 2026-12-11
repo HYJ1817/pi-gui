@@ -434,6 +434,18 @@ async function main() {
   const server = http.createServer((req, res) => uploads.handle(req, res, new URL(req.url, 'http://127.0.0.1')));
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   try {
+    await check('raw upload over the byte cap returns 413 and later legal uploads recover', async () => {
+      const { maxBytes } = await import('../lib/extract.js');
+      const base = `http://127.0.0.1:${server.address().port}/api/upload?name=budget.txt`;
+      const response = await fetch(base, { method: 'POST', body: Buffer.alloc(maxBytes() + 1, 65) });
+      assert.equal(response.status, 413);
+      const error = await response.json();
+      assert.equal(error.code, 'request_too_large');
+      assert.ok(!JSON.stringify(error).includes('AAA'));
+      const valid = await fetch(base, { method: 'POST', body: 'recovered after rejection' });
+      assert.equal(valid.status, 200);
+      assert.equal((await valid.json()).text, 'recovered after rejection');
+    });
     for (const fixture of documentFiles()) await check('real upload preserves original bytes and reference: ' + fixture.name, async () => {
       const response = await fetch(`http://127.0.0.1:${server.address().port}/api/upload?name=${encodeURIComponent(fixture.name)}`, { method: 'POST', body: fixture.body });
       const result = await response.json(); assert.equal(result.ok, true); assert.equal(result.size, fixture.body.length);
@@ -582,6 +594,19 @@ async function scopedUploads() {
      * 逐条如实降级（ok:false + code），不让客户端把不存在的附件摆回托盘。 */
     const postRehydrate = (items, value = scope, extra = {}) => fetch(url('/api/upload/rehydrate'), { method: 'POST',
       body: JSON.stringify({ items }), headers: headers(value, { 'Content-Type': 'application/json', ...extra }) });
+    await check('rehydrate rejects non-object and over-limit bodies before ownership access', async () => {
+      const before = leaseCalls;
+      for (const body of ['null', '[]', '1', 'true', '"text"']) {
+        const response = await fetch(url('/api/upload/rehydrate'), { method: 'POST', body, headers: headers(scope) });
+        assert.equal(response.status, 400);
+      }
+      const response = await fetch(url('/api/upload/rehydrate'), { method: 'POST',
+        body: ' '.repeat(1024 * 1024 + 1), headers: headers(scope) });
+      assert.equal(response.status, 413);
+      assert.equal((await response.json()).code, 'request_too_large');
+      assert.equal(leaseCalls, before);
+      assert.equal((await postRehydrate([])).status, 400);
+    });
     await check('rehydrate returns native image metadata and separate exact bytes under the original conversation', async () => {
       const uploaded = await upload({ name: 'picture.png', body: tinyPng() });
       assert.equal(uploaded.kind, 'image');

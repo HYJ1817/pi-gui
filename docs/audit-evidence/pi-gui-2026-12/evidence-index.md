@@ -235,3 +235,9 @@ P1「文件系统安全与会话操作边界整改」的完整验收材料见
 [P2 持久化与数据完整性验收](p2-persistence-acceptance.md)记录 F-09、F-10 的前后证据、
 故障矩阵、Windows 产物、独立复审和回滚步骤。完整 canonical 证明以本 PR 当前提交
 对应的 CI 运行和 CI gate 为准。
+
+## 12. P3 整改状态
+
+[P3 服务稳定性与资源预算验收](p3-service-stability-acceptance.md)记录本次任务定义的
+F-06、F-07、F-11、F-12、F-13，以及 Browser C-06、SEA C-07 的修复前后证据、
+预算、独立复审和实际 Windows 产物。最终完整证明绑定该独立 PR 的 HEAD 与 CI gate。

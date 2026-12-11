@@ -12,7 +12,7 @@
  */
 import path from 'node:path';
 import { readPublic } from '../lib/assets.js';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, requestUrl, sendRequestError } from './http-utils.js';
 
 const MIME = {
   '.html': 'text/html; charset=utf-8',
@@ -149,14 +149,20 @@ export function createRouter({
   function handleCommand(req, res) {
     // 必须按 Buffer 累积再一次性解码：逐块 body += chunk 会在 chunk 边界
     // 把多字节字符切开，中文就会变成乱码。
-    readRawBody(req, MAX_COMMAND_BYTES)
+    return readRawBody(req, MAX_COMMAND_BYTES)
       .then(async (buf) => {
         let cmd;
         try {
-          cmd = JSON.parse(buf.toString('utf8') || '{}');
+          cmd = parseJsonObject(buf.toString('utf8'));
+          if (typeof cmd.type !== 'string' || !cmd.type || cmd.type.length > 128
+            || cmd.id !== undefined && (typeof cmd.id !== 'string' || cmd.id.length > 256)
+            || ['prompt', 'steer', 'follow_up'].includes(cmd.type) && typeof cmd.message !== 'string') throw new Error();
         } catch {
           return json(res, 400, { ok: false, error: '命令不是合法 JSON' });
         }
+        if (rpc.getState?.().hasProject === false) return json(res, 503, {
+          ok: false, code: 'no_project', error: '还没有选择项目，请先在左侧添加文件夹。',
+        });
         try {
           const admissionGuard = rpc.captureCommandGuard?.(cmd);
           if (worktrees && cmd.type !== 'abort') await worktrees.validateCurrent();
@@ -180,14 +186,19 @@ export function createRouter({
         } catch (err) {
           /* `code` 是稳定标识（例如 stop_in_progress）—— 前端据它区分
            * 「正在停止」与真正的失败，不去匹配文案。 */
-          return json(res, 503, { ok: false, error: String(err.message), ...(err.code ? { code: err.code } : {}) });
+          const codes = new Set(['stop_in_progress', 'stale_runtime', 'stale_workspace', 'runtime_busy', 'edit_in_progress',
+            'tool_guard_unavailable', 'capture_unavailable', 'evidence_privacy_unavailable', 'maintenance', 'cancelled',
+            'workspace_unavailable', 'workspace_in_use', 'workspace_archived', 'subagent_stop_fence_unconfirmed']);
+          return json(res, 503, { ok: false, code: codes.has(err?.code) ? err.code : 'command_failed', error: '命令执行未完成，请刷新状态后重试。' });
         }
       })
-      .catch((err) => json(res, 413, { ok: false, error: String(err.message) }));
+      .catch(err => { if (!sendRequestError(res, err)) throw err; });
   }
 
   return function route(req, res) {
-    const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+    let url;
+    try { url = requestUrl(req); }
+    catch (error) { return sendRequestError(res, error); }
 
     // 身份探测：必须排在鉴权之前（见 auth.js 的 handleHealth 说明）
     if (url.pathname === '/api/health' && req.method === 'GET') return auth.handleHealth(res);
@@ -472,14 +483,13 @@ export function createRouter({
     if (url.pathname === '/api/restart' && req.method === 'POST') {
       /* 编辑事务在飞时重启 bridge 会让导航后的目标会话失去可恢复通道；
        * 与命令闸门使用同一套后端约束，不依赖 Renderer 禁用按钮。 */
-      Promise.resolve()
+      return Promise.resolve()
         .then(() => restartGuard())
         .then(() => {
           rpc.restart();
           json(res, 200, { ok: true });
         })
-        .catch(err => json(res, 503, { ok: false, code: err?.code || 'edit_in_progress', error: String(err?.message || err) }));
-      return;
+        .catch(() => json(res, 503, { ok: false, code: 'edit_in_progress', error: '重启暂不可用，请稍后重试。' }));
     }
     if (req.method !== 'GET') {
       res.writeHead(405).end('Method not allowed');

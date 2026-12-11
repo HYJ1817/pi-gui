@@ -495,11 +495,11 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
       const req = { method, url, headers, on(ev, fn) { if (!ls.has(ev)) ls.set(ev, []); ls.get(ev).push(fn); return req; }, emit(ev, a) { for (const fn of ls.get(ev) || []) fn(a); } };
       return req;
     };
-    const hit = async (method, url, headers = {}, body = null) => {
+    const hit = async (method, url, headers = {}, body = undefined) => {
       const req = mockReq({ method, url, headers });
       const res = mockRes();
       const done = router(req, res);
-      if (body !== null) {
+      if (body !== undefined) {
         req.emit('data', Buffer.from(JSON.stringify(body), 'utf8'));
         req.emit('end');
       }
@@ -532,6 +532,14 @@ function mkSession(dir, { id, cwd, ts, messages = 0, firstUser = null, extra = [
     check('6g. POST /api/sessions/delete 空 id → 400', () => delBad.code === 400 || delBad.code);
     const delNoTok = await hit('POST', '/api/sessions/delete', {}, { id: '0'.repeat(16) });
     check('6h. 删除同样要令牌（不带 → 401）', () => delNoTok.code === 401 || delNoTok.code);
+    for (const endpoint of ['switch', 'delete', 'archive', 'name']) {
+      for (const body of [null, [], 1, true, 'text']) {
+        const invalid = await hit('POST', '/api/sessions/' + endpoint, { 'x-pi-gui-token': 'T' }, body);
+        check(`${endpoint} rejects ${JSON.stringify(body)}`, () => invalid.code === 400 || invalid.code);
+      }
+    }
+    const invalidArchive = await hit('POST', '/api/sessions/archive', { 'x-pi-gui-token': 'T' }, { id: '0'.repeat(16), archived: 'false' });
+    check('archive requires a boolean flag', () => invalidArchive.code === 400);
   }
 
   /* ================= 7. 归档 / 删除 ================= */

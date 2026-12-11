@@ -29,7 +29,12 @@ async function check(name, fn) { await fn(); checks++; console.log('  ok  ' + na
   try {
     await check('真实 router 对 Worktree API 保留 token 鉴权', async () => assert.equal((await fetch(base + '/api/worktrees?project=' + encodeURIComponent(repo))).status, 401));
     await check('跨站 Origin 无法创建', async () => assert.equal((await fetch(base + '/api/worktrees', { method: 'POST', headers: { Origin: 'https://evil.invalid', 'x-pi-gui-token': token }, body: '{}' })).status, 403));
-    await check('非法 JSON/超限 body 结构化拒绝', async () => { assert.equal((await post('{')).code, 'invalid_request'); assert.equal((await post('a'.repeat(5000))).code, 'invalid_request'); });
+    await check('非法 JSON/超限 body 结构化拒绝', async () => {
+      assert.equal((await post('{')).code, 'invalid_request');
+      const oversized = await fetch(base + '/api/worktrees', { method: 'POST', headers: { 'x-pi-gui-token': token }, body: 'a'.repeat(5000) });
+      assert.equal(oversized.status, 413);
+      assert.equal((await oversized.json()).code, 'request_too_large');
+    });
     await check('未知参数/客户端 path 拒绝', async () => assert.equal((await post({ action: 'prepare', project: repo, path: '../', contextGeneration: generation })).code, 'invalid_request'));
     await check('缺失或 stale generation 拒绝', async () => { assert.equal((await post({ action: 'prepare', project: repo })).code, 'stale_workspace'); assert.equal((await post({ action: 'prepare', project: repo, contextGeneration: 0 })).code, 'stale_workspace'); });
     let result = await get('/api/worktrees?project=' + encodeURIComponent(repo));

@@ -13,7 +13,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { nativeIdentity, readPersistenceFile, replacePersistenceFile } from './persistence-file.js';
 import { captureSync, writeSync, LIMITS } from '../lib/secure-files.js';
 
@@ -90,11 +90,12 @@ export function sendProjectStorageError(res, error) {
 }
 
 function projectErrorResponse(res, error, fallbackStatus = 500) {
+  if (sendRequestError(res, error)) return;
   if (sendProjectStorageError(res, error)) return;
   if (fallbackStatus === 409) {
     return json(res, 409, { ok: false, code: error.code || 'workspace-busy', error: '工作区操作尚未完成，请刷新后重试。' });
   }
-  return json(res, 500, { ok: false, error: String(error.message) });
+  return json(res, 500, { ok: false, code: 'internal_error', error: '项目操作未完成，请重试。' });
 }
 
 /**
@@ -282,12 +283,13 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         .then(async (raw) => {
           let payload;
           try {
-            payload = JSON.parse(raw || '{}');
+            payload = parseJsonObject(raw);
           } catch {
             return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
           }
 
-          const target = String(payload.path || '').trim();
+          if (typeof payload.path !== 'string' || payload.name !== undefined && typeof payload.name !== 'string') return json(res, 400, { ok: false, code: 'invalid_request' });
+          const target = payload.path.trim();
           if (!target) return json(res, 400, { ok: false, error: '路径必填' });
 
           const resolved = path.resolve(target);
@@ -345,11 +347,12 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         .then(async (raw) => {
           let payload;
           try {
-            payload = JSON.parse(raw || '{}');
+            payload = parseJsonObject(raw);
           } catch {
             return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
           }
 
+          if (typeof payload.path !== 'string') return json(res, 400, { ok: false, code: 'invalid_request' });
           const result = await activatePath(payload.path);
           return json(res, result.ok ? 200 : result.code === 'directory-unavailable' ? 400 : 409, result);
         })

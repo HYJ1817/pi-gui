@@ -87,8 +87,11 @@ const deferred = () => { let resolve; const promise = new Promise(r => { resolve
       assert.equal(value.status, code === 'invalid_request' ? 400 : 409); assert.deepEqual(value.body, { ok: false, code });
       assert.ok(!JSON.stringify(value.body).includes(world)); assert.ok(!JSON.stringify(value.body).includes('HTML_CANARY'));
     });
-    await t.test('malformed, oversized and empty JSON are invalid requests', async () => {
-      for (const value of ['{', 'null', '{}', JSON.stringify({ ...payload(), extra: 'x'.repeat(9000) })]) assert.equal((await request(value)).status, 400);
+    await t.test('malformed and empty JSON return 400 and oversized JSON returns 413', async () => {
+      for (const value of ['{', 'null', '{}']) assert.equal((await request(value)).status, 400);
+      const oversized = await request(JSON.stringify({ ...payload(), extra: 'x'.repeat(9000) }));
+      assert.equal(oversized.status, 413);
+      assert.equal(oversized.body.code, 'request_too_large');
       assert.equal((await fetch(url + '/api/html-artifacts/read', { headers: { authorization: 'Bearer ' + token } })).status, 405);
     });
     await t.test('tool event or stored snapshot alone never authorizes a read', async () => {

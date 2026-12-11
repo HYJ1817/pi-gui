@@ -55,7 +55,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject } from './http-utils.js';
 import { readFrontmatterScalar } from './skills-document.js';
 import { createSkillsRoutes } from './skills-routes.js';
 
@@ -1127,7 +1127,7 @@ export function createSkills({
       if (raw && raw.__tooBig) return json(res, 413, { ok: false, error: raw.__tooBig });
       let payload;
       try {
-        payload = JSON.parse(raw || '{}');
+        payload = parseJsonObject(raw);
       } catch {
         return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
       }

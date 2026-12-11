@@ -1,5 +1,5 @@
 import { timingSafeEqual } from 'node:crypto';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { REVIEW_DATA_LIMITS, REVIEW_STORAGE_MESSAGES, validReviewRevision } from '../lib/review-comment-data.js';
 
 const fail = code => { throw Object.assign(Error(code), { code }); };
@@ -17,10 +17,10 @@ export function createReviewCommentRoutes({ store, withAuthority } = {}) {
       if (req.method === 'POST') {
         let bytes;
         try { bytes = await readRawBody(req, REVIEW_DATA_LIMITS.fileBytes); }
-        catch { return json(res, 413, { ok: false, code: 'comment_invalid', error: REVIEW_STORAGE_MESSAGES.comment_invalid }); }
+        catch (error) { if (sendRequestError(res, error)) return; throw error; }
         const text = bytes.toString('utf8');
         if (!Buffer.from(text, 'utf8').equals(bytes)) fail('comment_invalid');
-        try { payload = JSON.parse(text); } catch { fail('comment_invalid'); }
+        try { payload = parseJsonObject(text, { allowEmpty: false }); } catch { fail('comment_invalid'); }
         if (!payload || Array.isArray(payload) || Object.keys(payload).length !== 4
           || !Object.keys(payload).every(k => ['scope', 'token', 'revision', 'comments'].includes(k))
           || !validReviewRevision(payload.revision) || !Array.isArray(payload.comments)) fail('comment_invalid');

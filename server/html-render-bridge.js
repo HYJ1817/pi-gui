@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { materializeDir } from '../lib/assets.js';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { readExecutionBranch } from './execution-timeline.js';
 import { HTML_RESOURCE_ERROR_CODES } from './html-resource-policy.js';
 import { HTML_PREVIEW_TOOL } from '../public/html-preview-model.js';
@@ -108,8 +108,7 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
     try {
       if (!valid(b)) fail('html_bridge_unavailable');
       let body;
-      try { body = JSON.parse((await readRawBody(req, HTML_ARTIFACT_MAX_BYTES * 6 + 4096)).toString('utf8')); }
-      catch { fail('invalid_request'); }
+      body = parseJsonObject(await readRawBody(req, HTML_ARTIFACT_MAX_BYTES * 6 + 4096), { allowEmpty: false });
       if (!identifier(body?.sessionId, 128)) fail('invalid_request');
       const witness = capture(body.sessionId), epoch = b.epoch;
       check(b, witness, epoch);
@@ -160,6 +159,7 @@ export function createHtmlRenderBridge({ store, launch, getCwd, readState, readE
         return json(res, 200, { ok: true, details: htmlArtifactToolDetails(artifact) });
       } finally { finish?.(); }
     } catch (error) {
+      if (sendRequestError(res, error)) return;
       const code = controller.signal.aborted ? 'html_cancelled' : ({ html_artifact_invalid: 'invalid_request', html_artifact_conflict: 'html_immutable_conflict',
         html_artifact_quota: 'html_storage_full' })[error?.code] || (CODES.has(error?.code) ? error.code : 'html_store_unavailable');
       if (!res.destroyed) return json(res, 409, { ok: false, code });

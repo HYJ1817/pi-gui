@@ -41,7 +41,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { containedExtensionPath, readExtensionJson, resolvePackageExtensionPaths } from '../lib/extension-paths.js';
 import { packageOperation, isControlledSource } from './capability-install.js';
 import { cleanText, cleanVersion, compareSemver, satisfiesRange, knownCapabilityOf, nameOfMarketId } from './extension-market-catalog.js';
@@ -639,8 +639,9 @@ export function createExtensionPackages({ runtime, env = process.env, operations
       if (req.method !== 'POST') return json(res, 405, fail('method-not-allowed', '只支持 GET / POST'));
       let body;
       try {
-        body = JSON.parse((await readBody(req, MAX_BODY_BYTES)) || '{}');
-      } catch {
+        body = parseJsonObject(await readBody(req, MAX_BODY_BYTES));
+      } catch (error) {
+        if (error.status === 413 && sendRequestError(res, error)) return;
         return json(res, 400, fail('bad-body', '请求体不是合法 JSON'));
       }
       if (!isRecord(body)) return json(res, 400, fail('bad-body', '请求体不是合法 JSON 对象'));

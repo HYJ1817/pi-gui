@@ -4,15 +4,13 @@
  * 状态码映射。所有 /api/* 在 router 里已经先过 Origin + 令牌鉴权；本模块
  * 不接受路径、URL、命令或参数数组 —— 只接受固定的组件 id 与 `planId`。
  */
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 const MAX_BODY = 16 * 1024;
 
 async function readJson(req) {
   const text = await readBody(req, MAX_BODY);
-  if (!text) return {};
-  const value = JSON.parse(text);
-  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  return parseJsonObject(text);
 }
 
 function methodNotAllowed(res) {
@@ -71,7 +69,8 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       let body;
       try {
         body = await readJson(req);
-      } catch {
+      } catch (error) {
+        if (sendRequestError(res, error)) return;
         return json(res, 400, { ok: false, code: 'bad-json', error: '请求不是合法 JSON。' });
       }
       let result;
@@ -108,7 +107,8 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       let body;
       try {
         body = await readJson(req);
-      } catch {
+      } catch (error) {
+        if (sendRequestError(res, error)) return;
         return json(res, 400, { ok: false, code: 'bad-json', error: '请求不是合法 JSON。' });
       }
       const result = install.cancel(typeof body.id === 'string' ? body.id : null);
@@ -123,7 +123,8 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       let body;
       try {
         body = await readJson(req);
-      } catch {
+      } catch (error) {
+        if (sendRequestError(res, error)) return;
         return json(res, 400, { ok: false, code: 'bad-json', error: '请求不是合法 JSON。' });
       }
       const value = body.path === null || body.path === '' ? null : body.path;
@@ -136,7 +137,8 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       let body;
       try {
         body = await readJson(req);
-      } catch {
+      } catch (error) {
+        if (sendRequestError(res, error)) return;
         return json(res, 400, { ok: false, code: 'bad-json', error: '请求不是合法 JSON。' });
       }
       let current;

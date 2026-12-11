@@ -4,7 +4,7 @@ import path from 'node:path';
 import {randomUUID,timingSafeEqual} from 'node:crypto';
 import {createManagedProcesses} from './managed-processes.js';
 import {processAssets} from './process-runner.js';
-import {json,readRawBody} from './http-utils.js';
+import {json,readRawBody,parseJsonObject,sendRequestError} from './http-utils.js';
 
 const ACTIONS=new Set(['start','status','logs','stop','restart']);
 const same=(a,b)=>{if(typeof a!=='string'||typeof b!=='string')return false;const left=Buffer.from(a),right=Buffer.from(b);return left.length===right.length&&timingSafeEqual(left,right);};
@@ -20,7 +20,7 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
     if(!authorized(req))return json(res,403,{ok:false,code:'unauthorized'});
     const admittedToken=token;
     try{
-      const body=JSON.parse((await readRawBody(req,16384)).toString('utf8'));
+      const body=parseJsonObject(await readRawBody(req,16384),{allowEmpty:false});
       if(!authorized(req)||admittedToken!==token)return json(res,409,{ok:false,code:'stale_generation'});
       if(req.method!=='POST'||!closed(body,['requestId','action','args','generation'])||typeof body.requestId!=='string'||body.requestId.length>128)return json(res,400,{ok:false,code:'invalid_request'});
       if(req.url==='/cancel'){
@@ -39,7 +39,7 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
         if(admittedToken!==token||controller.signal.aborted)return json(res,409,{ok:false,code:'cancelled'});
         return json(res,200,result);
       }finally{pending.delete(body.requestId);res.removeListener('close',disconnect);}
-    }catch(e){return json(res,400,{ok:false,code:safeCode(e)});}
+    }catch(e){if(sendRequestError(res,e))return;return json(res,400,{ok:false,code:safeCode(e)});}
   }
   async function ensureServer(){
     if(server)return;
@@ -61,12 +61,12 @@ export function createProcessBridge({runtime,launch,getRpcState=()=>({}),guiPort
           return json(res,200,{...manager.snapshot(),available:supported});
         }
         if(req.method!=='POST')return json(res,405,{ok:false,code:'method_not_allowed'});
-        const body=JSON.parse((await readRawBody(req,4096)).toString('utf8'));
+        const body=parseJsonObject(await readRawBody(req,4096),{allowEmpty:false});
         if(!closed(body,['action','generation','id','revision','enabled']))throw Error('invalid_request');
         if(body.action==='permission')return json(res,200,await manager.enable(body.enabled,body.generation));
         if(!['stop','restart'].includes(body.action))throw Error('invalid_request');
         return json(res,200,await manager.action(body.action,{id:body.id,revision:body.revision},body.generation));
-      }catch(e){return json(res,400,{ok:false,code:safeCode(e)});}
+      }catch(e){if(sendRequestError(res,e))return;return json(res,400,{ok:false,code:safeCode(e)});}
     },
     async dispose(){disposed=true;token=null;for(const work of pending.values())work.controller.abort();await manager.dispose();if(server)await new Promise(resolve=>{server.close(resolve);server.closeAllConnections();});},
   };

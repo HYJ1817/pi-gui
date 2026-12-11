@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { randomUUID, timingSafeEqual, createHash } from 'node:crypto';
 import { materializeDir } from '../lib/assets.js';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 const LIMIT = 2 * 1024 ** 2;
 const fail = code => { throw Object.assign(Error(code), { code }); };
@@ -197,7 +197,7 @@ export function createSessionChangeBridge({ store, launch, resolveScope, withAut
     if (!token || req.headers.origin || !same(req.headers['x-pi-session-change-token'], token)) return json(res, 403, { ok: false, code: 'unauthorized' });
     try {
       if (req.method !== 'POST') fail('invalid_request');
-      const body = JSON.parse((await readRawBody(req, 6 * 1024 ** 2)).toString('utf8'));
+      const body = parseJsonObject(await readRawBody(req, 6 * 1024 ** 2), { allowEmpty: false });
       if (admitted !== token || disposed) fail('stale_generation');
       const result = await serial(async () => {
         if (admitted !== token || disposed) fail('stale_generation');
@@ -209,7 +209,7 @@ export function createSessionChangeBridge({ store, launch, resolveScope, withAut
       });
       if (admitted !== token) fail('stale_generation');
       return json(res, 200, result);
-    } catch (e) { return json(res, 409, { ok: false, code: safe(e) }); }
+    } catch (e) { if (sendRequestError(res, e)) return; return json(res, 409, { ok: false, code: safe(e) }); }
   }
   return {
     // Prepare is deliberately always attempted, including unsupported versions:

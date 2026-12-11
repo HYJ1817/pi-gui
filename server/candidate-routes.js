@@ -1,4 +1,4 @@
-import {json,readRawBody} from './http-utils.js';
+import {json,readRawBody,parseJsonObject,sendRequestError} from './http-utils.js';
 export const CANDIDATE_MESSAGES=Object.freeze({
   candidate_adoption_unsupported:'该候选结果暂不支持安全采纳：缺少完整、有效的来源或输出身份材料。',
   candidate_adoption_ineligible:'此运行未完成、结果不可靠，或存在未确认工具副作用、截断和证据缺口，已拒绝采纳。',
@@ -31,7 +31,7 @@ export function createCandidateRoutes({runs,withAuthority}={}){
     // Resolve authority first, then release its lifecycle lock before nested Worktree operations.
     const scope=await withAuthority(req,s=>s);
     if(req.method==='GET')return json(res,200,runs.list(scope));
-    const body=JSON.parse((await readRawBody(req,16384)).toString('utf8'));
+    const body=parseJsonObject(await readRawBody(req,16384),{allowEmpty:false});
     if(!body||Array.isArray(body)||!Object.keys(body).every(k=>['action','selectedIds','revision','scope','nonce','id'].includes(k)))throw Error();
     let result;
     if(body.action==='prepare')result=await runs.prepare(scope,body,JSON.parse(req.headers['x-pi-gui-owner']));
@@ -47,5 +47,5 @@ export function createCandidateRoutes({runs,withAuthority}={}){
     else if(body.action==='stop'&&typeof body.id==='string')result=await runs.stop(scope,body.id);
     else throw Error();
     return json(res,200,result);
-  }catch(e){const code=Object.hasOwn(CANDIDATE_MESSAGES,e?.code)?e.code:'candidate_unavailable';return json(res,409,{ok:false,code,error:CANDIDATE_MESSAGES[code]});}}};
+  }catch(e){if(sendRequestError(res,e))return;const code=Object.hasOwn(CANDIDATE_MESSAGES,e?.code)?e.code:'candidate_unavailable';return json(res,409,{ok:false,code,error:CANDIDATE_MESSAGES[code]});}}};
 }

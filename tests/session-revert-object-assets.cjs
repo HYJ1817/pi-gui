@@ -8,7 +8,7 @@ async function fixture(fn){
  try{
   for(const d of ['server','lib','public','revert-object','project'])await fs.mkdir(path.join(root,d));
   await fs.writeFile(path.join(root,'package.json'),'{"type":"module"}');
-  for(const f of ['lib/assets.js','server/session-revert-object-source.js','server/session-revert-object-observer.js','server/session-revert-object-profile.js','server/session-revert-object-writer.js','server/session-revert-object-native.ps1','server/session-revert-object-write-native.ps1','server/session-revert-object-resources.js']){
+  for(const f of ['lib/assets.js','lib/secure-files-transport.js','server/session-revert-object-source.js','server/session-revert-object-observer.js','server/session-revert-object-profile.js','server/session-revert-object-writer.js','server/session-revert-object-native.ps1','server/session-revert-object-write-native.ps1','server/session-revert-object-resources.js']){
    try{await fs.copyFile(path.join(base,f),path.join(root,f));}catch(e){if(e.code!=='ENOENT'||!f.endsWith('resources.js'))throw e;}
   }
   for(const [kind,name] of [['observer','observe'],['writer','write']])await fs.copyFile(path.join(root,'server',kind==='observer'?'session-revert-object-native.ps1':'session-revert-object-write-native.ps1'),path.join(root,'revert-object',name+'.ps1'));

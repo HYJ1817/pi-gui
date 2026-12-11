@@ -59,7 +59,7 @@
  * 版本，由调用方在同一把锁里重新读盘回答**（`finish` 钩子），`loaded` 在拿到 Pi 的
  * 加载证据之前一直是未知。后端在这里**不宣布任何加载状态**。
  */
-import { readBody } from './http-utils.js';
+import { readBody, parseJsonObject } from './http-utils.js';
 import { sanitizeLine } from '../lib/redact.js';
 
 /**
@@ -474,8 +474,9 @@ export function createCapabilityInstall({
     }
     let body = {};
     try {
-      body = JSON.parse((await readBody(req)) || '{}');
-    } catch {
+      body = parseJsonObject(await readBody(req));
+    } catch (error) {
+      if (error.status === 413) return json(res, 413, { ok: false, code: 'request_too_large', error: '请求体超过上限' });
       return json(res, 400, { ok: false, code: 'bad-body', error: '请求体不是合法 JSON' });
     }
     if (!body || typeof body !== 'object' || Array.isArray(body)) {

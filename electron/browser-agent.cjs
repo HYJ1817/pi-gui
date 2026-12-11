@@ -34,12 +34,12 @@ const FILL = `function(text) {
 }`;
 const fault = code => Object.assign(new Error(code), {code});
 const cut = (v,n=1000) => String(v ?? '').slice(0,n);
-function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundary,authorize}) {
+function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundary,authorize,commandTimeoutMs=5000,cdpTimeoutMs=5000}) {
   const allowed = url => runtime ? isRuntimeBrowserUrl(url, origin, boundary) : allowedAgentUrl(url, origin);
   const frameTargets = new Map();
 
   let clip = null;
-  let liveStream = null, configuredWc = null;
+  let liveStream = null, configuredWc = null, connectionGeneration = 0;
   let lastClip = null;
   let pageDialog = null;
   let dialogSource = null;
@@ -57,13 +57,18 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
   }
   const emit=()=>{try{onState(status());}catch{}};
   async function bounded(work){
+    const connection = connectionGeneration, owner = attachedWc;
     let timer;
     try{return await Promise.race([work,new Promise((_resolve,reject)=>{timer=setTimeout(()=>{
-      unavailable=true;epoch++;clearDocument();detach();emit();reject(fault('timeout'));
-    },5000);})]);}finally{clearTimeout(timer);}
+      if (connection === connectionGeneration && owner === attachedWc) {
+        unavailable=true;epoch++;clearDocument();detach();emit();
+      }
+      reject(fault('timeout'));
+    },cdpTimeoutMs);})]);}finally{clearTimeout(timer);}
   }
   function clearDocument(){document++;refs.clear();}
   function detach(){
+    connectionGeneration++;
     frameTargets.clear();
     liveStream?.dispose();
     liveStream = null;
@@ -201,17 +206,26 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
     if (attachedWc) detach();
     wc.debugger.attach('1.3');
     attachedWc = wc;
+    const connection = ++connectionGeneration;
     wc.debugger.on('message', message);
     wc.debugger.on('detach', lost);
     liveStream = createBrowserLiveStream({
+      commandTimeoutMs,
+      onCommandTimeout() {
+        if (connection !== connectionGeneration || wc !== attachedWc) return;
+        epoch++;
+        clearDocument();
+        detach();
+        emit();
+      },
       command: async (method, params) => {
-        if (wc !== attachedWc || wc.isDestroyed?.()) throw fault('browser_unavailable');
+        if (connection !== connectionGeneration || wc !== attachedWc || wc.isDestroyed?.()) throw fault('browser_unavailable');
         // An idle Tab has not run the Agent's domain setup yet. Chromium needs
         // Page events enabled to deliver its initial screencast frame; this
         // passive setup neither intercepts input nor grants Agent control.
         if (method === 'Page.startScreencast') {
           await wc.debugger.sendCommand('Page.enable');
-          if (wc !== attachedWc || wc.isDestroyed?.()) throw fault('browser_unavailable');
+          if (connection !== connectionGeneration || wc !== attachedWc || wc.isDestroyed?.()) throw fault('browser_unavailable');
         }
         return wc.debugger.sendCommand(method, params);
       },
@@ -273,7 +287,8 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
       wc=browser.getWebContents();if(!wc||wc.isDestroyed?.())throw fault('browser_unavailable');
       if(unavailable)throw fault('browser_unavailable');
       if(configuredWc===wc && attachedWc===wc && wc.debugger.isAttached())return;
-      try {if(browser.ready)await bounded(browser.ready());check(!beforeNavigation);attachConnection(wc);
+      let setupConnection = connectionGeneration;
+      try {if(browser.ready)await bounded(browser.ready());check(!beforeNavigation);attachConnection(wc);setupConnection=connectionGeneration;
         // Only fixed domain setup may run on the old/blank document when open is
         // about to navigate. Attach first so initial console/network isn't lost.
         for(const domain of ['Runtime','Log','Network','Page','Accessibility']){
@@ -285,7 +300,7 @@ function createBrowserAgent({browser,origin,onState=()=>{},runtime=false,boundar
           check(!beforeNavigation);
         }
         configuredWc = wc;
-      }catch(e){detach();if(e.code)throw e;throw fault('cdp_attach_failed');}
+      }catch(e){if(setupConnection===connectionGeneration&&wc===attachedWc)detach();if(e.code)throw e;throw fault('cdp_attach_failed');}
       emit();
     }
     async function waitLoading({navigation=false}={}){

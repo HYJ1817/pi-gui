@@ -12,7 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fetchModels } from '../lib/models-api.js';
 import { normalizeModelCapability } from '../lib/model-capabilities.js';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { createProviderConfigStore } from './provider-config-store.js';
 import { applyLegacyProvider, own, removeProviderRecord, targetChanged } from './provider-config-records.js';
 import { isModelId, isProviderId, isRecord, providerContractError, providerErrorStatus, providerFailure, validateConnection } from '../public/provider-management/contract.js';
@@ -174,7 +174,8 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
       }
       if (url.pathname !== '/api/providers') providerFailure('method_not_allowed');
       let payload;
-      try { payload = JSON.parse(await readBody(req)); } catch { providerFailure('invalid_request'); }
+      try { payload = parseJsonObject(await readBody(req), { allowEmpty: false }); }
+      catch (error) { if (sendRequestError(res, error)) return; providerFailure('invalid_request'); }
       const name = typeof payload?.name === 'string' ? payload.name.trim() : null;
       const config = payload?.config;
       if (!isProviderId(name) || !isRecord(config) || !Array.isArray(config.models) || config.models.length > 3000) providerFailure('invalid_request');
@@ -204,16 +205,17 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
    * 无论成功失败都回 200，让前端统一走「解析 JSON 里的 ok」这条路径 ——
    * 否则前端要同时处理 HTTP 错误和业务错误两套逻辑。 */
   function handleModels(req, res) {
-    readBody(req)
+    return readBody(req)
       .then(async (raw) => {
         let payload;
         try {
-          payload = JSON.parse(raw || '{}');
+          payload = parseJsonObject(raw);
         } catch {
           return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
         }
 
-        const baseUrl = String(payload.baseUrl || '').trim();
+        if (['baseUrl', 'apiKey', 'api'].some(key => payload[key] !== undefined && typeof payload[key] !== 'string')) return json(res, 400, { ok: false, code: 'invalid_request' });
+        const baseUrl = (payload.baseUrl || '').trim();
         if (!baseUrl) return json(res, 200, { ok: false, error: '请先填写 Base URL' });
         try {
           const u = new URL(baseUrl);
@@ -243,7 +245,7 @@ export function createProviders({ modelsJson, metadataPath = path.join(path.dirn
           models: out.models,
         });
       })
-      .catch(() => json(res, 500, { ok: false, error: '读取供应商模型失败' }));
+      .catch(error => { if (!sendRequestError(res, error)) json(res, 500, { ok: false, error: '读取供应商模型失败' }); });
   }
 
   return { handle, handleModels, readModelsConfig, store };

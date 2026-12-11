@@ -6,7 +6,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { extract, clampInline, maxBytes } from '../lib/extract.js';
 import { canonicalPath, normalizeForCompare, realPathOrNull } from '../lib/safe-path.js';
 import { nativeImageMime, sniffImageBytes } from '../lib/attachment-types.js';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 export function safeName(name) {
   const base = path.basename(String(name || 'file'));
@@ -162,7 +162,10 @@ export function createUploads({ dataDir }) {
     try {
       let bytes;
       try { bytes = await readRawBody(req, maxBytes()); }
-      catch (error) { return json(res, 400, { ok: false, error: error.message }); }
+      catch (error) {
+        if (sendRequestError(res, error)) return;
+        return json(res, 400, { ok: false, error: '请求体读取失败。' });
+      }
       if (!bytes.length) return json(res, 400, { ok: false, error: '文件内容为空。' });
       if (current && !sameOwner(await authority(current), scope)) return stale(res);
       if (res.destroyed) return;
@@ -204,8 +207,11 @@ export function createUploads({ dataDir }) {
 
   async function rehydrate(req, res, _url, { current } = {}) {
     let body;
-    try { body = JSON.parse(await readRawBody(req, 1024 * 1024)); }
-    catch { return json(res, 400, { ok: false, error: '请求格式不正确。' }); }
+    try { body = parseJsonObject(await readRawBody(req, 1024 * 1024), { allowEmpty: false }); }
+    catch (error) {
+      if (sendRequestError(res, error)) return;
+      return json(res, 400, { ok: false, error: '请求格式不正确。' });
+    }
     const items = body?.items;
     if (!Array.isArray(items) || !items.length || items.some(item => !validId(item?.serverId))) return invalidId(res);
     const ids = new Set(items.map(item => item.serverId));

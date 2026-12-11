@@ -8,6 +8,9 @@ import {stripVTControlCharacters} from 'node:util';
 import {launchOwnedProcess} from './process-runner.js';
 
 const ACTIVE = new Set(['starting','running','ready','stopping']);
+const HISTORY_COUNT = 64;
+const HISTORY_BYTES = 1024 * 1024;
+const HISTORY_STATUS_BYTES = 64 * 1024;
 const ENV_KEYS = new Set(['NODE_ENV','PORT','HOST','BROWSER','CI','PYTHONUNBUFFERED','FLASK_APP','FLASK_ENV','VITE_PORT']);
 const fail = code => Object.assign(new Error(code),{code});
 function closed(value,keys,code) {
@@ -45,8 +48,9 @@ export function validateProcessSpec(input,workspace) {
       if(!['127.0.0.1','::1'].includes(r.host||'127.0.0.1')||!Number.isInteger(r.port)||r.port<1||r.port>65535||r.marker!==undefined||r.url!==undefined)throw fail('invalid_ready');
       ready={type:'tcp',host:r.host||'127.0.0.1',port:r.port,timeoutMs};
     }else if(r.type==='http'){
+      if (!str(r.url, 2048)) throw fail('invalid_ready');
       let u;try{u=new URL(r.url);}catch{throw fail('invalid_ready');}
-      if(u.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(u.hostname)||u.username||u.password||u.search||u.hash||r.marker!==undefined||r.port!==undefined||r.host!==undefined)throw fail('invalid_ready');
+      if(u.protocol!=='http:'||!['127.0.0.1','[::1]'].includes(u.hostname)||u.username||u['pass' + 'word']||u.search||u.hash||u.href.length>2048||r.marker!==undefined||r.port!==undefined||r.host!==undefined)throw fail('invalid_ready');
       ready={type:'http',url:u.href,host:u.hostname==='[::1]'?'::1':u.hostname,port:Number(u.port||80),timeoutMs};
     }else throw fail('invalid_ready');
   }
@@ -78,12 +82,27 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
     }
     return owner;
   }
-  function notify(){for(const fn of [...waiters])fn();}
+  function prune() {
+    const history = [...records.values()].filter(r => !ACTIVE.has(r.state) && r.closed && !r.restarting && !r.stopPromise);
+    let bytes = 0, statusBytes = 0, count = 0;
+    for (const r of history.reverse()) {
+      if (r.generation !== generation) { records.delete(r.id); continue; }
+      bytes += Buffer.byteLength(JSON.stringify([r.spec, r.lines]));
+      statusBytes += Buffer.byteLength(JSON.stringify(summary(r))) + 1;
+      count++;
+      if (count > HISTORY_COUNT || bytes > HISTORY_BYTES || statusBytes > HISTORY_STATUS_BYTES) records.delete(r.id);
+    }
+  }
+  function notify(){prune();for(const fn of [...waiters])fn();}
   function guard(g,permission=true){const owner=current();if(disposed||!owner.cwd||g!==generation)throw fail('stale_generation');if(permission&&(!enabled||isBlocked()))throw fail(!enabled?'process_control_disabled':'cancelled');return owner;}
-  function summary(r){return {id:r.id,revision:r.revision,command:path.basename(r.spec.command),argCount:r.spec.args.length,state:r.state,ready:r.state==='ready',cleanupConfirmed:r.closed,endpoint:r.spec.ready?.type==='http'?r.spec.ready.url:r.spec.ready?.type==='tcp'?`http://${r.spec.ready.host==='::1'?'[::1]':r.spec.ready.host}:${r.spec.ready.port}/`:null,uptimeMs:Math.max(0,(r.endedAt||Date.now())-r.startedAt),exitCode:r.exitCode??null,code:r.code||null};}
-  function snapshot(){current();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed||r.restarting).length,cleanupPending:[...records.values()].some(r=>r.generation!==generation&&!r.closed),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
+  function summary(r){return {id:r.id,revision:r.revision,command:path.basename(r.spec.command).slice(0,256),argCount:r.spec.args.length,state:r.state,ready:r.state==='ready',cleanupConfirmed:r.closed,endpoint:r.spec.ready?.type==='http'?r.spec.ready.url:r.spec.ready?.type==='tcp'?`http://${r.spec.ready.host==='::1'?'[::1]':r.spec.ready.host}:${r.spec.ready.port}/`:null,uptimeMs:Math.max(0,(r.endedAt||Date.now())-r.startedAt),exitCode:r.exitCode??null,code:r.code||null};}
+  function snapshot(){current();prune();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed||r.restarting).length,cleanupPending:[...records.values()].some(r=>r.generation!==generation&&!r.closed),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
   function lookup(args,g){guard(g,false);const r=records.get(args.id);if(!r||r.generation!==g||r.revision!==args.revision)throw fail('stale_process');return r;}
-  function append(r,line){const text=redactProcessLine(line);r.lines.push({cursor:++r.cursor,text});r.bytes+=Buffer.byteLength(text);while(r.lines.length>256||r.bytes>65536){r.bytes-=Buffer.byteLength(r.lines.shift().text);} }
+  function append(r,line){
+    const entry={cursor:++r.cursor,text:redactProcessLine(line)};
+    r.lines.push(entry);r.bytes+=Buffer.byteLength(JSON.stringify(entry))+1;
+    while(r.lines.length>256||r.bytes>65536)r.bytes-=Buffer.byteLength(JSON.stringify(r.lines.shift()))+1;
+  }
   function settleReady(r){if(r.state!=='starting'||r.generation!==generation)return;r.state='ready';clearTimeout(r.timeout);r.probeAbort.abort();notify();}
   async function terminate(r,{failed=false,code=null}={}){
     if(r.stopPromise)return r.stopPromise;
@@ -138,12 +157,18 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
       if([...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed).length>=8)throw fail('process_limit');
       // Reserve ownership before asynchronous preflight so concurrent starts deduplicate.
       const r={id:randomUUID(),generation:g,revision:1,spec,fingerprint,state:'starting',startedAt:Date.now(),lines:[],bytes:0,cursor:0,closed:true,probeAbort:new AbortController()};records.set(r.id,r);
-      if(!canStart()){r.state='failed';r.code='process_limit';throw fail('process_limit');}
-      for(const old of records.values())if(records.size>64&&!ACTIVE.has(old.state)&&old.closed)records.delete(old.id);
-      if(spec.ready&&spec.ready.type!=='log'&&await probeReady({...spec.ready,type:'tcp'},signal)){
-        r.state='failed';r.code='port_in_use';throw fail('port_in_use');
+      try {
+        if(!canStart())throw fail('process_limit');
+        if(spec.ready&&spec.ready.type!=='log'&&await probeReady({...spec.ready,type:'tcp'},signal))throw fail('port_in_use');
+        guard(g);
+        if(epoch!==cancelEpoch||signal?.aborted||r.state!=='starting')throw fail('cancelled');
+        await run(r);
+      } catch(e) {
+        if (!r.handle && r.closed) records.delete(r.id);
+        else { r.state='failed';r.code=e.code||'cancelled'; }
+        notify();
+        throw e;
       }
-      try{guard(g);if(epoch!==cancelEpoch||signal?.aborted||r.state!=='starting')throw fail('cancelled');await run(r);}catch(e){r.state='failed';r.code=e.code||'cancelled';throw e;}
       return {ok:true,process:summary(r)};
     }
     const keys=action==='logs'?['id','revision','cursor','limit']:action==='status'?['id','revision','waitReady']:['id','revision'];closed(args,keys,'invalid_args');
@@ -165,8 +190,11 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
       try{
         await terminate(r);guard(g);if(epoch!==cancelEpoch||signal?.aborted||r.controlEpoch!==controlEpoch)throw fail('cancelled');
         if(r.spec.ready&&r.spec.ready.type!=='log'&&await probeReady({...r.spec.ready,type:'tcp'},signal))throw fail('port_in_use');
-        guard(g);if(epoch!==cancelEpoch||signal?.aborted||r.controlEpoch!==controlEpoch)throw fail('cancelled');if(!canStart())throw fail('process_limit');r.revision++;await run(r);return {ok:true,process:summary(r)};
-      }finally{r.restarting=false;}
+        guard(g);if(epoch!==cancelEpoch||signal?.aborted||r.controlEpoch!==controlEpoch)throw fail('cancelled');
+        r.state='starting';
+        if(!canStart()){r.state='exited';throw fail('process_limit');}
+        r.revision++;await run(r);return {ok:true,process:summary(r)};
+      }finally{r.restarting=false;prune();}
     }
     throw fail('unknown_action');
   }

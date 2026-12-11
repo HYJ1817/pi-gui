@@ -11,7 +11,7 @@ const MAX_FRAME = 4 * 1024 * 1024;
 
 // One owner per Agent CDP connection. Chromium acks never wait for the renderer;
 // renderer delivery retains only one in-flight frame and one newest replacement.
-function createBrowserLiveStream({ command, recordingFrame = () => {}, ackTimeoutMs = 5000, protocolAckTimeoutMs = 5000, commandTimeoutMs = 5000 }) {
+function createBrowserLiveStream({ command, recordingFrame = () => {}, onCommandTimeout = () => {}, ackTimeoutMs = 5000, protocolAckTimeoutMs = 5000, commandTimeoutMs = 5000 }) {
   const subscriptions = new Map();
   const protocolAcks = new Set();
   let recording = false, running = false, disposed = false, transition = null;
@@ -28,7 +28,10 @@ function createBrowserLiveStream({ command, recordingFrame = () => {}, ackTimeou
           await Promise.race([
             command(wanted ? 'Page.startScreencast' : 'Page.stopScreencast', wanted ? (recording ? RECORDING_CAST_OPTIONS : PREVIEW_CAST_OPTIONS) : {}),
             new Promise((_, reject) => {
-              timer = setTimeout(() => reject(fault('preview_transition_timeout')), commandTimeoutMs);
+              timer = setTimeout(() => {
+                onCommandTimeout();
+                reject(fault('preview_transition_timeout'));
+              }, commandTimeoutMs);
               timer.unref?.();
             }),
           ]);
@@ -103,12 +106,8 @@ function createBrowserLiveStream({ command, recordingFrame = () => {}, ackTimeou
       const cancelled = new Promise(resolve => { subscription.cancel = resolve; });
       subscriptions.set(id, subscription);
       signal?.addEventListener('abort', subscription.abort, { once:true });
-      let timer;
       try {
-        await Promise.race([reconcile(), cancelled, new Promise((_, reject) => {
-          timer = setTimeout(() => reject(fault('preview_start_timeout')), 5000);
-          timer.unref?.();
-        })]);
+        await Promise.race([reconcile(), cancelled]);
         if (!subscriptions.has(id) || !current()) { release(subscription); return { ok:false, code:'stale_preview' }; }
         // Give the IPC invoke reply an event turn before any initial CDP frame.
         setImmediate(() => {
@@ -119,7 +118,7 @@ function createBrowserLiveStream({ command, recordingFrame = () => {}, ackTimeou
       } catch {
         release(subscription, 'preview_unavailable');
         return { ok:false, code:'preview_unavailable' };
-      } finally { clearTimeout(timer); subscription.cancel = null; }
+      } finally { subscription.cancel = null; }
     },
     unsubscribe(id, code) {
       const subscription = subscriptions.get(id);

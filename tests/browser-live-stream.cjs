@@ -434,3 +434,99 @@ test('a stalled stop has a bounded transition and a fresh subscription can recov
       'late old stop completion does not mark the replacement source stopped');
   } finally { finishStop?.(); source.dispose(); }
 });
+
+test('an expired preview connection fences a delayed Page enable before a replacement can start', async t => {
+  const f = fixture(), calls = [];
+  let releaseEnable, enables = 0;
+  f.dbg.sendCommand = async method => {
+    calls.push(method);
+    if (method === 'Page.enable' && ++enables === 1) await new Promise(resolve => { releaseEnable = resolve; });
+    return {};
+  };
+  const agent = createBrowserAgent({browser:f.browser,origin:'http://127.0.0.1:7788',runtime:true,commandTimeoutMs:20});
+  t.after(() => agent.dispose());
+  const subscribe = () => agent.subscribePreview({scope:scope('A'),tabId:'tab-A',send() {}});
+  const first = await Promise.race([subscribe(),new Promise(resolve => setTimeout(() => resolve({code:'test_deadline'}),100))]);
+  check.equal(first.code,'stale_preview');
+  const next = await subscribe();
+  check.equal(next.ok,true);
+  const starts = calls.filter(method => method === 'Page.startScreencast').length;
+  releaseEnable(); await tick(); await tick();
+  check.equal(calls.filter(method => method === 'Page.startScreencast').length,starts,'old Page enable cannot enqueue a start on the replacement attachment');
+  check.equal(agent.ackPreview(next.subscriptionId,1).code,'stale_preview_frame');
+});
+
+test('a timed out native stop is retired before a replacement CDP attachment starts', async t => {
+  const f = fixture(), calls = [];
+  let attachment = 0, releaseStop, stops = 0, activeAttachment = null;
+  const attach = f.dbg.attach;
+  f.dbg.attach = () => { attach(); attachment++; };
+  f.dbg.sendCommand = async method => {
+    const own = attachment;
+    calls.push([method, own]);
+    if (method === 'Page.stopScreencast' && ++stops === 1) {
+      await new Promise(resolve => { releaseStop = resolve; });
+      if (attachment === own) activeAttachment = null;
+    }
+    if (method === 'Page.startScreencast') activeAttachment = own;
+    return {};
+  };
+  const agent = createBrowserAgent({browser:f.browser,origin:'http://127.0.0.1:7788',runtime:true,commandTimeoutMs:20});
+  t.after(() => agent.dispose());
+  const subscribe = () => agent.subscribePreview({scope:scope('A'),tabId:'tab-A',send() {}});
+  const first = await subscribe();
+  agent.unsubscribePreview(first.subscriptionId); await tick();
+  await new Promise(resolve => setTimeout(resolve,45));
+  check.ok(f.calls.some(([method]) => method === 'detach'),'deadline retires the uncertain native connection');
+  const next = await subscribe();
+  check.equal(next.ok,true);
+  check.equal(attachment,2);
+  releaseStop(); await tick();
+  check.equal(activeAttachment,2,'old stop owns only its retired CDP connection');
+  check.equal(calls.filter(([method]) => method === 'Page.startScreencast').length,2);
+});
+
+test('an old Agent command deadline cannot detach the replacement preview connection', async t => {
+  for (const stalledMethod of ['Accessibility.getFullAXTree','Runtime.enable']) {
+    const f = fixture();
+    let entered, stallStart = true;
+    const original = f.dbg.sendCommand;
+    f.dbg.sendCommand = async (method,params) => {
+      if (method === stalledMethod) { entered = true; return new Promise(() => {}); }
+      if (method === 'Page.startScreencast' && stallStart) return new Promise(() => {});
+      return original(method,params);
+    };
+    const agent = createBrowserAgent({browser:f.browser,origin:'http://127.0.0.1:7788',runtime:true,commandTimeoutMs:20,cdpTimeoutMs:90});
+    t.after(() => agent.dispose());
+    agent.setEnabled(true);
+    const old = agent.execute({action:'snapshot',args:{}});
+    while (!entered) await tick();
+    const subscribe = () => agent.subscribePreview({scope:scope('A'),tabId:'tab-A',send() {}});
+    check.equal((await subscribe()).ok,false);
+    stallStart = false;
+    const replacement = await subscribe();
+    check.equal(replacement.ok,true);
+    const detached = f.calls.filter(([method]) => method === 'detach').length;
+    check.equal((await old).code,'timeout');
+    check.equal(f.calls.filter(([method]) => method === 'detach').length,detached,'old command cleanup owns only its captured connection');
+    check.equal(agent.status().available,true);
+    check.equal(agent.unsubscribePreview(replacement.subscriptionId).ok,true);
+  }
+});
+
+test('a waiting initial Browser readiness deadline cannot retire a later preview attachment', async t => {
+  const f = fixture();
+  let entered = false;
+  f.browser.ready = () => { entered = true; return new Promise(() => {}); };
+  const agent = createBrowserAgent({browser:f.browser,origin:'http://127.0.0.1:7788',runtime:true,cdpTimeoutMs:40});
+  t.after(() => agent.dispose());
+  agent.setEnabled(true);
+  const old = agent.execute({action:'snapshot',args:{}});
+  while (!entered) await tick();
+  const preview = await agent.subscribePreview({scope:scope('A'),tabId:'tab-A',send() {}});
+  check.equal(preview.ok,true);
+  check.equal((await old).code,'timeout');
+  check.equal(f.calls.some(([method]) => method === 'detach'),false);
+  check.equal(agent.status().available,true);
+  check.equal(agent.unsubscribePreview(preview.subscriptionId).ok,true);
+});
