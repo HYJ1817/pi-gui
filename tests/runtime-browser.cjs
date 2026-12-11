@@ -67,7 +67,7 @@ function deferred() {
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-browser-access-'));
   const accessFile = path.join(fixture, 'access.json');
   const access = createBrowserAccessStore(accessFile);
-  host=createRuntimeBrowserHost({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},extensionPath:'PRIVATE_EXTENSION_PATH',access,onFocus:flag=>{focused.push(flag);legacy.setOccluded(flag);},
+  host=createRuntimeBrowserHost({origin:'http://127.0.0.1:7788',getWindow:()=>window,ipcMain:{handle:(name,fn)=>handlers.set(name,fn)},extensionPath:'PRIVATE_EXTENSION_PATH',access,captureTimeoutMs:30,onFocus:flag=>{focused.push(flag);legacy.setOccluded(flag);},
     authorize: async (scope, tabId, action, details, signal) => {
       const pending = approval;
       pending.entered.resolve({ scope, tabId, action, details, signal });
@@ -135,7 +135,24 @@ function deferred() {
     ok((await open(event,{scope:A})).code==='not_focused');
     await act({action:'focus',scope:A});ok(focused.at(-1)===true);
     ok((await open(event,{scope:A})).ok===true);
+    const capture = handlers.get('pi-gui:runtime-browser-capture');
+    let finishCapture;
+    const captureWc = controllers[0].wc;
+    captureWc.capturePage = () => new Promise(resolve => { finishCapture = resolve; });
+    const captureStarted = performance.now();
+    ok((await capture(event,{scope:A})).code === 'timeout');
+    ok(performance.now() - captureStarted < 250);
+    ok((await capture(event,{scope:A})).code === 'busy');
+    finishCapture({toPNG:() => Buffer.from('png')});
+    await new Promise(resolve => setImmediate(resolve));
+    captureWc.capturePage = async () => ({toPNG:() => Buffer.from('png')});
+    ok((await capture(event,{scope:A})).ok === true);
+    captureWc.capturePage = () => new Promise(resolve => { finishCapture = resolve; });
+    const cancelledCapture = capture(event,{scope:A});
+    await new Promise(resolve => setImmediate(resolve));
     await act({action:'focus',scope:B});
+    ok((await cancelledCapture).code === 'cancelled');
+    finishCapture({toPNG:() => { throw Error('late capture must not serialize'); }});
     ok((await open(event,{scope:B})).ok===true);
     ok(controllers[0].hidden===true&&controllers[1].hidden===true);
     ok(controllers[0].opts.partition!==controllers[1].opts.partition);

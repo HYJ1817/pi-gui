@@ -7,6 +7,7 @@ const { TINY_PNG_BASE64 } = require('./fixtures/attachment-files.cjs');
 const tick = async () => { for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r)); };
 const pause = ms => new Promise(r => setTimeout(r, ms));
 function docx(xml) {
+  xml = '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>' + xml + '</w:body></w:document>';
   const name = Buffer.from('word/document.xml'), body = Buffer.from(xml);
   const local = Buffer.alloc(30), central = Buffer.alloc(46), end = Buffer.alloc(22);
   local.writeUInt32LE(0x04034b50); local.writeUInt16LE(20, 4); local.writeUInt32LE(zlib.crc32(body), 14);
