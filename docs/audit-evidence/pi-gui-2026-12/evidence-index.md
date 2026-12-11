@@ -229,3 +229,9 @@ P1「文件系统安全与会话操作边界整改」的完整验收材料见
 - **F-09/F-10 不在本阶段核销**，继续保留在 P2；原审计 8 个 Blocker 不因 P1 交付而全部关闭。
 - POSIX/macOS/Linux、UNC/subst、非 NTFS、跨卷资格未验证或明确 fail-closed，不以 Windows
   结果替代其他平台资格。
+
+## 11. P2 整改状态
+
+[P2 持久化与数据完整性验收](p2-persistence-acceptance.md)记录 F-09、F-10 的前后证据、
+故障矩阵、Windows 产物、独立复审和回滚步骤。完整 canonical 证明以本 PR 当前提交
+对应的 CI 运行和 CI gate 为准。
