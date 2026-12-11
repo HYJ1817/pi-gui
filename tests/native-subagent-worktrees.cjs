@@ -111,7 +111,7 @@ async function check(name, fn) { await fn(); count++; console.log('  ok  ' + nam
       const req = Readable.from([Buffer.from(JSON.stringify(body))]); req.method = 'POST';
       let status, payload;
       await f.manager.handle(req, { writeHead(code) { status = code; }, end(text) { payload = JSON.parse(text); } }, new URL('http://fixture.invalid/api/worktrees'));
-      assert.equal(status, 409); assert.equal(payload.code, 'invalid_request');
+      assert.equal(status, 400); assert.equal(payload.code, 'invalid_request');
     }
     f.noTasks();
   }));
