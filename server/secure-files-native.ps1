@@ -51,6 +51,7 @@ public sealed class SecureFilesNative : IDisposable {
   [DllImport("kernel32.dll",EntryPoint="ReadFile",SetLastError=true)] static extern bool ReadFileOverlapped(SafeFileHandle h,IntPtr bytes,uint count,out uint done,IntPtr ov);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool WriteFile(SafeFileHandle h,byte[] bytes,uint count,out uint done,IntPtr ov);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool FlushFileBuffers(SafeFileHandle h);
+  [DllImport("advapi32.dll",SetLastError=true)] static extern bool GetKernelObjectSecurity(SafeFileHandle h,uint info,IntPtr descriptor,uint length,out uint needed);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetFilePointerEx(SafeFileHandle h,long distance,out long position,uint method);
   [DllImport("kernel32.dll",SetLastError=true)] static extern IntPtr CreateEventW(IntPtr security,[MarshalAs(UnmanagedType.Bool)] bool manual,[MarshalAs(UnmanagedType.Bool)] bool initial,string name);
   [DllImport("kernel32.dll",SetLastError=true)] static extern bool ResetEvent(IntPtr handle);
@@ -389,11 +390,11 @@ public sealed class SecureFilesNative : IDisposable {
       held.Add(result);Stat(result,false);return result;
     } finally {if(uni!=IntPtr.Zero)Marshal.FreeHGlobal(uni);Marshal.FreeHGlobal(chars);}
   }
-  SafeFileHandle ChildTxCreate(SafeFileHandle parent,string name,uint access) {
+  SafeFileHandle ChildTxCreate(SafeFileHandle parent,string name,uint access,IntPtr security=default(IntPtr)) {
     Component(name);IntPtr chars=Marshal.StringToHGlobalUni(name),uni=IntPtr.Zero;
     try {
       var u=new US{Length=(ushort)(name.Length*2),MaximumLength=(ushort)(name.Length*2+2),Buffer=chars};uni=Marshal.AllocHGlobal(Marshal.SizeOf(typeof(US)));Marshal.StructureToPtr(u,uni,false);
-      var oa=new OA{Length=(uint)Marshal.SizeOf(typeof(OA)),RootDirectory=parent.DangerousGetHandle(),ObjectName=uni,Attributes=0x40};IOSB iosb;SafeFileHandle result;
+      var oa=new OA{Length=(uint)Marshal.SizeOf(typeof(OA)),RootDirectory=parent.DangerousGetHandle(),ObjectName=uni,Attributes=0x40,SecurityDescriptor=security};IOSB iosb;SafeFileHandle result;
       int status=NtCreateFile(out result,access|RA|SYNC,ref oa,out iosb,IntPtr.Zero,0,3,CREATE,0x00200060,IntPtr.Zero,0);
       if(status<0){if(result!=null)result.Dispose();Refuse("secure_files_replace_unsupported","transaction_create_file",unchecked((uint)status));}
       held.Add(result);Stat(result,false);return result;
@@ -441,6 +442,103 @@ public sealed class SecureFilesNative : IDisposable {
     target.Handle=Child(target.Parent,target.Name,READ,OPEN,0x40);target.Target=Info(target.Handle,target.Name);
     if(Num(target.Target,"size")!=bytes.Length||Str(target.Target,"contentHash")!=HashBytes(bytes))Refuse("secure_files_stale","create_result");
   }
+  void RenameStaged(SafeFileHandle file,string name,bool replace) {
+    Component(name);
+    // A relative leaf with a null RootDirectory refers to the source handle's
+    // parent. No absolute pathname is reopened for publication.
+    byte[] nameBytes=Encoding.Unicode.GetBytes(name);
+    int nameOffset=2*IntPtr.Size+4,length=nameOffset+nameBytes.Length;
+    IntPtr info=Marshal.AllocHGlobal(length);
+    try {
+      for(int n=0;n<nameOffset;n++)Marshal.WriteByte(info,n,0);
+      Marshal.WriteByte(info,replace?(byte)1:(byte)0);
+      Marshal.WriteInt32(info,2*IntPtr.Size,nameBytes.Length);
+      Marshal.Copy(nameBytes,0,IntPtr.Add(info,nameOffset),nameBytes.Length);
+      IOSB io;Status(NtSetInformationFile(file,out io,info,(uint)length,10),"stage_rename");
+    } finally {Marshal.FreeHGlobal(info);}
+  }
+  IntPtr CopySecurity(SafeFileHandle file) {
+    const uint ownerGroupDaclAndLabel=0x17;
+    uint needed;
+    GetKernelObjectSecurity(file,ownerGroupDaclAndLabel,IntPtr.Zero,0,out needed);
+    if(needed==0||needed>65536)Refuse("secure_files_refused","stage_security_size");
+    IntPtr security=Marshal.AllocHGlobal((int)needed);
+    if(GetKernelObjectSecurity(file,ownerGroupDaclAndLabel,security,needed,out needed))return security;
+    uint error=unchecked((uint)Marshal.GetLastWin32Error());
+    Marshal.FreeHGlobal(security);
+    Refuse("secure_files_refused","stage_security",error);return IntPtr.Zero;
+  }
+  void CopyBytes(SafeFileHandle input,SafeFileHandle output,long left) {
+    long ignored;Win(SetFilePointerEx(input,0,out ignored,0),"move_seek");
+    byte[] chunk=new byte[65536];
+    while(left>0){
+      uint got,wrote;
+      Win(ReadFile(input,chunk,(uint)Math.Min(left,chunk.Length),out got,IntPtr.Zero),"move_read");
+      if(got==0)Refuse("secure_files_stale","move_short_read");
+      Win(WriteFile(output,chunk,got,out wrote,IntPtr.Zero),"move_write");
+      if(got!=wrote)Refuse("secure_files_refused","move_short_write");
+      left-=got;
+    }
+    Win(FlushFileBuffers(output),"move_flush");
+  }
+  void BackupStaged(ObjectRef source,string destination,string expectedHash) {
+    Component(destination);
+    long size=Num(source.Target,"size");
+    if(size>2L*LIMIT||ContentHash(source.Handle,size)!=expectedHash)Refuse("secure_files_stale","backup_hash");
+    IntPtr security=CopySecurity(source.Handle);
+    string stagedIdentity=null;
+    try {
+      Transaction(delegate {
+        VerifySafeTree(source);
+        using(var stage=ChildTxCreate(source.Parent,destination+".tmp-"+Guid.NewGuid().ToString("N"),READ|WRITE|DELETE,security)) {
+          CopyBytes(source.Handle,stage,size);
+          stagedIdentity=Identity(Stat(stage,false));
+          if(ContentHash(stage,size)!=expectedHash)Refuse("secure_files_stale","backup_stage_hash");
+          /* SECURE_FILES_BACKUP_BEFORE_RENAME */
+          VerifySafeTree(source);
+          RenameStaged(stage,destination,false);
+        }
+      });
+      VerifySafeTree(source);
+      using(var result=Child(source.Parent,destination,READ,OPEN,0x40)) {
+        var actual=Info(result,destination,false);
+        if(Str(actual,"identity")!=stagedIdentity||Num(actual,"size")!=size||ContentHash(result,size)!=expectedHash)Refuse("secure_files_stale","backup_result");
+      }
+    } finally {Marshal.FreeHGlobal(security);}
+  }
+  void PublishStaged(ObjectRef target,byte[] bytes) {
+    bool replace=target.Handle!=null;
+    var before=target.Target;
+    string stagedIdentity=null;
+    if(replace&&Get(before,"contentHash")==null)Refuse("secure_files_budget","stage_witness");
+    CloseLeaf(target.Handle);target.Handle=null;
+    Transaction(delegate {
+      IntPtr security=IntPtr.Zero;
+      try {
+        VerifySafeTree(target);
+        if(replace)using(var old=ChildTx(target.Parent,target.Name,READ|WRITE|DELETE|0x20000)) {
+          // The transactional writer reserves this existing name against
+          // competing writers until commit, even after its handle closes.
+          MatchInfo(Info(old,target.Name),before);
+          security=CopySecurity(old);
+        }
+        string name=target.Name+".tmp-"+Guid.NewGuid().ToString("N");
+        VerifySafeTree(target);
+        using(var stage=ChildTxCreate(target.Parent,name,READ|WRITE|DELETE,security)) {
+          /* SECURE_FILES_STAGE_BEFORE_WRITE */
+          WriteTxFile(stage,bytes);
+          stagedIdentity=Identity(Stat(stage,false));
+          /* SECURE_FILES_STAGE_BEFORE_RENAME */
+          VerifySafeTree(target);
+          RenameStaged(stage,target.Name,replace);
+        }
+      } finally {if(security!=IntPtr.Zero)Marshal.FreeHGlobal(security);}
+    });
+    VerifySafeTree(target);
+    target.Handle=Child(target.Parent,target.Name,READ,OPEN,0x40);
+    target.Target=Info(target.Handle,target.Name);
+    if(Str(target.Target,"identity")!=stagedIdentity||Num(target.Target,"size")!=bytes.Length||Str(target.Target,"contentHash")!=HashBytes(bytes))Refuse("secure_files_stale","stage_result");
+  }
   void MoveObject(ObjectRef source,ObjectRef parent,string name) {
     /* SECURE_FILES_MOVE_BEFORE_COPY */
     object expected=source.Target;
@@ -457,9 +555,7 @@ public sealed class SecureFilesNative : IDisposable {
         if(ContentHash(input,Num(Obj(expected),"size"))!=sourceHash)Refuse("secure_files_stale","move_source_hash");
         VerifySafeTree(parent);
         using(var output=ChildTxCreate(parent.Handle,name,READ|WRITE|DELETE|0x100)) {
-          long left=Num(Obj(expected),"size");byte[] chunk=new byte[65536];
-          while(left>0){uint got,wrote;Win(ReadFile(input,chunk,(uint)Math.Min(left,chunk.Length),out got,IntPtr.Zero),"move_read");if(got==0)Refuse("secure_files_stale","move_short_read");Win(WriteFile(output,chunk,got,out wrote,IntPtr.Zero),"move_write");if(got!=wrote)Refuse("secure_files_refused","move_short_write");left-=got;}
-          Win(FlushFileBuffers(output),"move_flush");
+          CopyBytes(input,output,Num(Obj(expected),"size"));
           BI times=Stat(input,false);IntPtr basic=Marshal.AllocHGlobal(40);
           try {for(int n=0;n<40;n++)Marshal.WriteByte(basic,n,0);Marshal.WriteInt64(basic,0,unchecked((long)(((ulong)times.Creation.Hi<<32)|times.Creation.Lo)));Marshal.WriteInt64(basic,8,unchecked((long)(((ulong)times.Access.Hi<<32)|times.Access.Lo)));Marshal.WriteInt64(basic,16,unchecked((long)(((ulong)times.Write.Hi<<32)|times.Write.Lo)));IOSB io;Status(NtSetInformationFile(output,out io,basic,40,4),"move_timestamps");}finally{Marshal.FreeHGlobal(basic);}
           /* SECURE_FILES_MOVE_BEFORE_COMMIT */
@@ -676,6 +772,7 @@ public sealed class SecureFilesNative : IDisposable {
   object Execute() {
     string op=Str(request,"op"),root=Str(request,"root"),relative=Str(request,"path");
     if(op=="write")Plan(root,relative,false);if(op=="ensureDir")Plan(root,relative,true);if(op=="move")Plan(Str(request,"destRoot"),Str(request,"destPath"),false);
+    if(op=="backup")Plan(root,relative,false);
     if(op=="mutate") {
       var rows=Array(Get(request,"items"));if(rows!=null)foreach(object row in rows){var item=Obj(row);if(item!=null&&Str(item,"op")=="write")Plan(Str(item,"root"),Str(item,"path"),false);}
       var lk=Obj(Get(request,"lock"));if(lk!=null)Plan(Str(lk,"root"),Str(lk,"path"),false);
@@ -716,6 +813,11 @@ public sealed class SecureFilesNative : IDisposable {
     }
     if(op=="ensureDir"){var parentAuthorization=Obj(Get(request,"parentAuthorization"));if(parentAuthorization!=null)return EnsureAuthorizedParents(s,relative,parentAuthorization);var o=Resolve(s,relative,BASE_DIR,false,true,true);Match(o,expected);return new Dictionary<string,object>{{"witness",Witness(o)}};}
     if(op=="remove"){var o=Resolve(s,relative,READ|DELETE);Stat(o.Handle,false);Match(o,expected,true);/* SECURE_FILES_REMOVE_BEFORE_DISPOSITION */VerifySafeTree(o);Disposition(o.Handle);published=true;return new Dictionary<string,object>{{"removed",true}};}
+    if(op=="backup"){
+      var source=Resolve(s,relative,READ|0x20000);Stat(source.Handle,false);Match(source,expected,true);
+      BackupStaged(source,Str(request,"backupName"),Str(request,"contentHash"));
+      return new Dictionary<string,object>{{"backedUp",true}};
+    }
     if(op=="move") {
       var source=Resolve(s,relative,READ|DELETE);Stat(source.Handle,false);Match(source,Get(request,"sourceWitness"),true);var destScope=OpenRoot(Str(request,"destRoot"));RootMatch(destScope,Get(request,"destRootWitness"));string[] dp=Relative(Str(request,"destPath"));string parentPath=dp.Length==1?".":String.Join("/",dp,0,dp.Length-1);var parent=Resolve(destScope,parentPath,BASE_DIR);Stat(parent.Handle,true);Match(parent,Get(request,"destParentWitness"),true);
       if(Str(source.Scope.Root,"identity").Split(':')[0]!=Str(destScope.Root,"identity").Split(':')[0])Refuse("secure_files_unsupported","cross_volume_move");
@@ -723,6 +825,12 @@ public sealed class SecureFilesNative : IDisposable {
     }
     if(op=="write") {
       var target=Resolve(s,relative,READ,true);object supplied=Get(request,"expected");Match(target,supplied);
+      if(Get(request,"staged") is bool&&(bool)Get(request,"staged")) {
+        if(supplied==null)Refuse("secure_files_witness_required","stage_witness");
+        if(Str(target.Target,"type")!="missing"&&Str(target.Target,"type")!="file")Refuse("secure_files_type_refused","stage_target");
+        PublishStaged(target,Convert.FromBase64String(Str(request,"bytes")));
+        return new Dictionary<string,object>{{"witness",Witness(target)}};
+      }
       if(Str(target.Target,"type")=="file") { if(supplied==null)Refuse("secure_files_replace_unsupported","authorization"); ReplaceExisting(target,Obj(supplied),Convert.FromBase64String(Str(request,"bytes"))); target.Target=Info(target.Handle,target.Name); return new Dictionary<string,object>{{"witness",Witness(target)}}; }
       if(Str(target.Target,"type")!="missing")Refuse(supplied==null?"secure_files_exists":"secure_files_replace_unsupported","atomic_replace");
       byte[] bytes=Convert.FromBase64String(Str(request,"bytes"));if(bytes.Length>LIMIT)Refuse("secure_files_budget","write");CreateNew(target,bytes);return new Dictionary<string,object>{{"witness",Witness(target)}};
