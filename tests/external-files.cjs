@@ -267,11 +267,11 @@ async function harness({ directory } = {}) {
     const call = second.child.sent.find((message) => message.action === 'restore');
     assert.deepEqual(call.grants, [saved]);
 
-    second.replies.push({ ok: true, id: saved.id, persistent: [] });
+    second.replies.push({ ok: true, id: saved.id, removed: saved, persistent: [] });
     const revoked = await second.invoke('pi-gui:external-file-revoke', {
       conversationId: CONVERSATION, grantId: saved.id,
     });
-    assert.equal(revoked.ok, true);
+    assert.deepEqual(revoked, { ok: true, id: saved.id });
     const document = JSON.parse(fs.readFileSync(path.join(directory, 'external-file-grants.json'), 'utf8'));
     assert.deepEqual(document.grants, []);
   });

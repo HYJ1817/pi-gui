@@ -340,7 +340,7 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     check('getState 报 piRunning=false（未启动）', () => st.piRunning === false || st.piRunning);
     check('getState 的 pid 为 null', () => st.pid === null || st.pid);
     check('getState 带 cwd 与 hasProject', () => (st.cwd === 'C:\\proj' && st.hasProject === true) || JSON.stringify(st));
-    check('getState 带 args', () => Array.isArray(st.args) && st.args.length > 0 || JSON.stringify(st.args));
+    check('getState 仅公开参数数量', () => Number.isInteger(st.argCount) && st.argCount > 0 && !Object.hasOwn(st, 'args'));
   }
 
   /* ---------- projectLaunch 注入 ----------
@@ -368,7 +368,7 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
       const beforeStatus = reads;
       const states = Array.from({ length: 100 }, () => b.getState());
       check('首次启动前 getState 只展示基础参数', () =>
-        states.every(st => st.args.join(' ') === '--mode rpc --continue') || states[0].args.join(' '));
+        states.every(st => st.argCount === 3 && !Object.hasOwn(st, 'args')));
       check('重复 getState 不重新读取项目配置', () => reads === beforeStatus || `reads=${reads}, before=${beforeStatus}`);
     }
     {
@@ -393,27 +393,28 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
       });
       try {
         check('首次启动前状态保留环境变量参数且不读取配置', () =>
-          b.getState().args.join(' ') === '--mode rpc --continue --model fixture-model' && reads === 0);
+          b.getState().argCount === 5 && !Object.hasOwn(b.getState(), 'args') && reads === 0);
         await b.start(); child.emit('spawn');
         child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id, command: 'get_state', success: true, data: {} }) + '\n');
         await new Promise(resolve => setImmediate(resolve));
-        check('成功启动后的状态展示实际准备的项目参数', () =>
+        check('实际启动保留项目参数，状态仅展示参数数量', () =>
           b.getState().bridgeState === 'ready' && prepared === 1 && reads === 0 &&
-          b.getState().args.join(' ') === launched[0].join(' ') && b.getState().args.includes('high'));
-        const observed = b.getState().args; observed.push('fixture-mutation'); thinking = 'low';
+          b.getState().argCount === launched[0].length && launched[0].includes('high') && !Object.hasOwn(b.getState(), 'args'));
+        const observed = b.getState(); observed.argCount = -1; thinking = 'low';
         const status = Array.from({ length: 100 }, () => b.getState());
-        check('状态快照不受返回数组和后续配置变化影响', () =>
-          reads === 0 && status.every(st => st.args.includes('high') && !st.args.includes('fixture-mutation') && !st.args.includes('low')));
+        check('状态快照不受返回对象和后续配置变化影响', () =>
+          reads === 0 && status.every(st => st.argCount === launched[0].length && !Object.hasOwn(st, 'args')));
         check('显式 buildArgs 仍重新读取当前配置', () => b.buildArgs().includes('low') && reads === 1);
         runtime.setCurrentCwd('C:\\fixture-b');
         check('目录变化后不展示上一项目的参数或重新读取配置', () =>
-          b.getState().args.join(' ') === '--mode rpc --continue --model fixture-model' && reads === 1);
+          b.getState().argCount === 5 && !Object.hasOwn(b.getState(), 'args') && reads === 1);
         await b.stop();
         await b.start(); child.emit('spawn');
         child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id, command: 'get_state', success: true, data: {} }) + '\n');
         await new Promise(resolve => setImmediate(resolve));
-        check('新目录启动重新准备并展示自己的参数', () =>
-          prepared === 2 && reads === 1 && b.getState().args.includes('low') && !b.getState().args.includes('high'));
+        check('新目录启动使用独立参数且状态仅返回数量', () =>
+          prepared === 2 && reads === 1 && launched[1].includes('low') && !launched[1].includes('high') &&
+          b.getState().argCount === launched[1].length && !Object.hasOwn(b.getState(), 'args'));
       } finally { runtime.setShuttingDown(true); await b.stop(); }
     }
     {

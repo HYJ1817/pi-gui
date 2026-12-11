@@ -6,11 +6,12 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
   const { createRouter } = await import('../server/router.js');
   const { createAuth } = await import('../server/auth.js');
   const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'p32-runtime-http-')), cwd = path.join(fixture, 'workspace'); fs.mkdirSync(cwd);
+  const sessionFile = path.join(fixture, 'private', 'runtime-session.jsonl');
   let wire = [], resolveHealth, healthEntered, pendingHealth = null;
   const registry = createRuntimeRegistry({ dataDir: fixture, resolveWorkspace: async () => ({ projectId: 'p', repoId: 'r', workspaceId: 'w', workspaceEpoch: 'e', cwd, root: cwd, branch: 'branch' }),
     validateWorkspace: async () => { if (pendingHealth) { healthEntered?.(); await pendingHealth; } },
     factory: async (_context, emit) => ({ start: () => emit({ type: 'bridge_status', state: 'ready', bridgeRun: 1 }),
-      send: cmd => wire.push(cmd), request: async cmd => cmd.type === 'get_state' ? { sessionId: 'native' } : { messages: [] },
+      send: cmd => wire.push(cmd), request: async cmd => cmd.type === 'get_state' ? { sessionId: 'native', sessionFile } : { messages: [] },
       abortAndWait: async () => { wire.push({ type: 'abort' }); return { ok: true }; }, getState: () => ({ state: 'ready' }), dispose: async () => {}, cleanupConfirmed: () => true }) });
   const starts = [], resumes = [], start = registry.start, resume = registry.resume;
   registry.start = args => { starts.push(args); return start(args); };
@@ -27,6 +28,17 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
     const started = await post({ action: 'start', allowThird: true, args: { id: 'w', epoch: 'e', allowThird: true } }); assert.equal(started.body.ok, true);
     const snapshot = await (await fetch(base + '/api/runtime-sessions', { headers: { 'X-Pi-Gui-Token': 'fixture-auth' } })).json(); const owner = snapshot.items[0].owner;
     await check('启动/快照 owner齐全，不按activeUI路由', () => { assert.ok(owner.sessionId); assert.equal(owner.workspaceId, 'w'); assert.ok(owner.runtimeId); });
+    await check('runtime state HTTP keeps owner identity while removing the internal locator', async () => {
+      const command = { type: 'get_state' };
+      assert.equal((await registry.read(owner, command)).sessionFile, sessionFile);
+      const result = await post({ action: 'read', owner, command });
+      assert.equal(result.status, 200);
+      assert.deepEqual(result.body, { ok: true, data: { sessionId: owner.sessionId, sessionFileName: 'runtime-session.jsonl' } });
+      assert.ok(!JSON.stringify(snapshot).includes('private'));
+      const stale = await post({ action: 'read', owner: { ...owner, runtimeGeneration: 'stale-generation' }, command });
+      assert.equal(stale.body.code, 'stale_runtime');
+      assert.ok(!JSON.stringify(stale.body).includes(path.basename(fixture)));
+    });
     await check('旧启动标志在 HTTP 边界丢弃，快照没有伪 quota 字段', () => {
       assert.deepEqual(starts, [{ id: 'w', epoch: 'e' }]);
       assert.equal(Object.hasOwn(snapshot, 'limit'), false); assert.equal(Object.hasOwn(snapshot, 'hardLimit'), false);

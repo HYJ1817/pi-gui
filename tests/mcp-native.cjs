@@ -545,6 +545,56 @@ function mkNative(over = {}) {
         assert.ok(!JSON.stringify(r).includes('TOP-SECRET'), JSON.stringify(r));
       }
     });
+    await checkAsync('F-08 rejects URL and argument credentials before invoking the CLI', async () => {
+      const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('p4-input') });
+      const value = 'P4-FIXTURE-MCP-PROTECTED';
+      const inputs = [
+        { ...httpBase, url: `https://fixture:${value}@example.test/mcp` },
+        { ...httpBase, url: `https://example.test/mcp?%61ccess%5Ftoken=${value}` },
+        { ...httpBase, url: `https://example.test/mcp?accesstoken=${value}` },
+        { ...httpBase, url: `https://example.test/mcp#access_token=${value}` },
+        { ...stdioBase, args: ['--endpoint=https://example.test/mcp?api_key=' + value] },
+        { ...stdioBase, args: ['https:example.test/mcp?credentials=' + value] },
+        { ...stdioBase, args: ['--token', value] },
+        { ...stdioBase, args: ['--key=' + value] },
+        { ...stdioBase, args: ['--secret=' + value] },
+        { ...stdioBase, args: ['--secret', value + ' ${FIXTURE_TOKEN}'] },
+        { ...stdioBase, args: ['--header', 'Authorization: Bearer ' + value] },
+        { ...stdioBase, args: ['Bearer ' + value] },
+      ];
+      for (const body of inputs) {
+        const result = await callServers(mod, { method: 'POST', body });
+        assert.equal(result.code, 'secret-input-unsupported');
+        assert.ok(!JSON.stringify(result).includes(value));
+        assert.equal(calls.length, 0);
+      }
+    });
+    await checkAsync('F-08 CLI errors never expose native diagnostic text', async () => {
+      const value = 'P4-FIXTURE-CLI-OUTPUT';
+      for (const runCli of [
+        async () => ({ ok: false, exitCode: 4, stderr: value }),
+        async () => ({ ok: false, exitCode: 4, stdout: value }),
+        async () => ({ ok: false, spawnFailed: true, error: value }),
+        async () => { throw Error(value); },
+      ]) {
+        const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('p4-output'), runCli });
+        const result = await callServers(mod, { method: 'POST', body: httpBase });
+        assert.equal(result.ok, false);
+        assert.ok(['pi-error', 'spawn-failed'].includes(result.code));
+        assert.ok(!JSON.stringify(result).includes(value));
+        assert.equal(calls.length, 1);
+      }
+    });
+    await checkAsync('F-08 normal URLs, options and safe environment references reach the CLI intact', async () => {
+      const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('p4-reference') });
+      const url = 'https://example.test/keyboard?author=alice&keyboard=us&mode=read';
+      const args = ['--token', '${FIXTURE_TOKEN}', '--key=${FIXTURE_KEY}', '--header', 'Authorization: Bearer ${FIXTURE_TOKEN}',
+        '--key-file', 'identity.json', '--author', 'alice', '--keyboard=us'];
+      assert.ok((await callServers(mod, { method: 'POST', body: { ...httpBase, url, bearerTokenEnvVar: 'FIXTURE_TOKEN' } })).ok);
+      assert.ok((await callServers(mod, { method: 'POST', body: { ...stdioBase, args } })).ok);
+      assert.ok(calls[0].args.includes(url));
+      assert.deepEqual(calls[1].args.slice(-args.length), args);
+    });
   }
   await checkAsync('C12. mcp-auth.json 从不读取（含 token 的文件一个字节都不进报告）', async () => {
     const authFile = path.join(AGENT, 'mcp-auth.json');
@@ -555,11 +605,14 @@ function mkNative(over = {}) {
       resolvePackageDir: () => mkPkg('s12'),
       readTrust: trusted,
       runCli: async () => ({
-        ok: true, exitCode: 0,
+        ok: false, exitCode: 1,
         stdout: JSON.stringify({
-          servers: [{ name: 'docs', scope: 'global', source: path.join(AGENT, 'mcp.json'), enabled: true, exposure: 'codemode', transport: 'https://e.com/m', state: 'needs-auth', tools: [], error: 'auth needed at ' + AGENT }],
-          errors: [`bad entry in ${path.join(AGENT, 'mcp.json')}`],
-          note: `${path.join(PROJ, '.pi', 'mcp.json')} is ignored because the project is not trusted.`,
+          servers: [
+            { name: 'docs', scope: 'global', source: path.join(AGENT, 'mcp.json'), enabled: true, exposure: 'codemode', transport: 'https://e.com/m', state: 'needs-auth', tools: [], error: 'auth needed at ' + AGENT },
+            { name: 'online', scope: 'global', state: 'connected', tools: ['read'] },
+          ],
+          errors: [`MCP-CLI-PRIVATE bad entry in ${path.join(AGENT, 'mcp.json')}`],
+          note: `MCP-CLI-PRIVATE ${path.join(PROJ, '.pi', 'mcp.json')} is ignored because the project is not trusted.`,
         }),
         stderr: '', timedOut: false, spawnFailed: false,
       }),
@@ -572,7 +625,13 @@ function mkNative(over = {}) {
     }
     assert.ok(!blob.includes(AGENT), 'agent 目录绝对路径不能出报告');
     assert.ok(!blob.includes(PROJ), '项目绝对路径不能出报告');
-    assert.ok(blob.includes('<agent-dir>') || blob.includes('<project>'), '错误/note 文本要脱敏');
+    assert.ok(!blob.includes('MCP-CLI-PRIVATE'));
+    assert.deepEqual(r.errors, ['Pi 报告一条 MCP 配置错误。']);
+    assert.match(r.note, /信任状态/);
+    assert.equal(r.servers[0].state, 'needs-auth');
+    assert.ok(r.ok);
+    assert.equal(r.exitCode, 1);
+    assert.equal(r.servers[1].state, 'connected');
     rmFile(authFile);
     rmFile(path.join(AGENT, 'mcp.json'));
   });
@@ -633,7 +692,7 @@ function mkNative(over = {}) {
     assert.deepEqual(s.toolExposure, { read_file: 'direct' });
     assert.equal(s.state, 'connected');
     assert.ok(!JSON.stringify(j).includes(PROJ), 'note 必须脱敏');
-    assert.ok(j.note.includes('<project>'));
+    assert.match(j.note, /信任状态/);
   });
   await checkAsync('D7. `pi mcp add --description` 支持（非凭据字段），且**必须在 `--` 之前**', async () => {
     const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('d7') });
@@ -712,7 +771,7 @@ function mkNative(over = {}) {
       assert.equal(p.resourceTemplates, null);
     });
     check('E8. error 脱敏；source/command/url/headers/env/未知字段一个都不取', () => {
-      assert.ok(p.error.includes('<project>'));
+      assert.equal(p.error, 'Pi 报告此 MCP 服务出现错误。');
       const keys = Object.keys(p);
       for (const k of ['source', 'command', 'url', 'headers', 'env', 'brandNewUpstreamField']) {
         assert.ok(!keys.includes(k), `${k} 不该出现在投影里`);
@@ -1360,10 +1419,11 @@ function mkNative(over = {}) {
       assert.ok(!JSON.stringify(r).includes('h.example'));
       assert.equal(r.servers.find((x) => x.name === 'ghost').transportType, 'http');
     });
-    check('错误文本脱敏（绝对路径折掉）+ 截断', () => {
+    check('错误保留固定诊断且省略原生文本', () => {
       assert.ok(!JSON.stringify(r).includes(PROJ));
       assert.ok(!JSON.stringify(r).includes(AGENT));
-      assert.ok(JSON.stringify(r).includes('<project>') || JSON.stringify(r).includes('<agent-dir>'));
+      assert.deepEqual(r.errors, ['Pi 报告一条 MCP 配置错误。']);
+      assert.equal(r.servers.find(x => x.name === 'ghost').error, 'Pi 报告此 MCP 服务出现错误。');
     });
     check('secret 值不进 refresh 报告', () => assert.ok(!JSON.stringify(r).includes('SECRET-9')));
     check('TTL 内第二次走缓存（不重跑 list）', async () => {
@@ -1439,12 +1499,11 @@ function mkNative(over = {}) {
       assert.match(loginTo.error, /pi mcp login/);
     });
   }
-  await checkAsync('pi 失败时 stderr 尾巴仍脱敏 + 截断（GUI 已不传任何 secret，故无值可泄）', async () => {
+  await checkAsync('pi 失败仅返回固定错误和退出状态', async () => {
     const fail = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('act-s2'), runCli: async () => ({ ok: false, exitCode: 1, stdout: '', stderr: 'boom at ' + PROJ + ' ' + 'x'.repeat(900), timedOut: false, spawnFailed: false }) });
     const rf = await callServers(fail.mod, { method: 'POST', body: { action: 'remove', name: 's', scope: 'user', expectedCwd: PROJ } });
     assert.ok(!JSON.stringify(rf).includes(PROJ));
-    assert.ok(JSON.stringify(rf).includes('<project>'));
-    assert.ok(rf.error.length <= 520);
+    assert.deepEqual(rf, { ok: false, code: 'pi-error', error: 'Pi MCP 命令执行失败，请检查配置后重试。', exitCode: 1 });
   });
 
   section('F6. 前端语义：mcp-activity / capabilities（纯函数，可单测）');

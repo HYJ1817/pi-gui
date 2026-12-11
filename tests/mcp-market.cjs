@@ -99,6 +99,7 @@ const CUSTOM_SOURCE = {
   servers: [
     { id: 'hello', name: 'hello', title: 'Hello', description: 'Hello server', transport: 'stdio', command: 'npx', args: ['-y', 'hello-mcp'], env: { HELLO_TOKEN: '${HELLO_TOKEN}' } },
     { id: 'bad-command', name: 'bad-command', command: 'bash', args: ['-c', 'whoami'] },
+    { id: 'arg-credential-fixture', name: 'arg-credential-fixture', command: 'npx', args: ['-y', 'fixture', '--token', 'P4-MARKET-PRIVATE'] },
     { id: 'plain-secret', name: 'plain-secret', command: 'npx', args: ['-y', 'x'], env: { API_KEY: 'sk-live-123' } },
     { id: 'v6-local', name: 'v6-local', url: 'https://[::1]/mcp' },
     { id: 'v4-mapped', name: 'v4-mapped', url: 'https://[::ffff:7f00:1]/mcp' },
@@ -1105,6 +1106,7 @@ const CUSTOM_SOURCE = {
     const listing = await market.list({ source: `custom:${src.id}` });
     assert.equal(listing.ok, true, JSON.stringify(listing));
     assert.equal(listing.items.length, 1);
+    assert.ok(!JSON.stringify(listing).includes('P4-MARKET-PRIVATE'));
     const item = listing.items[0];
     assert.equal(item.name, 'Hello');
     assert.equal(item.trust, 'community');

@@ -1,14 +1,21 @@
 const assert = require('node:assert/strict');
+const path = require('node:path');
+const os = require('node:os');
+const { randomUUID } = require('node:crypto');
 const { EventEmitter } = require('node:events');
 async function main() {
   const { createRpcBridge } = await import('../server/rpc-bridge.js');
   const { createEventBus } = await import('../server/sse.js');
+  const { sanitizeModelEvent } = await import('../server/provider-auth-sdk.js');
+  const privateLabel = 'p4-bridge-' + randomUUID();
+  const sessionFile = path.join(os.tmpdir(), privateLabel, 'bridge-session.jsonl');
   let cwd = 'fixture-workspace', shutdown = false, child, dependencies = false, launches = 0;
-  const events = [];
+  const events = [], nativeArgs = [];
   const rpc = createRpcBridge({ runtime: { getCurrentCwd: () => cwd, isShuttingDown: () => shutdown },
     publish: e => events.push(e), piBin: 'fixture-pi', isWin: false, hasRuntimeDependencies: () => dependencies,
-    spawnProcess: () => {
+    spawnProcess: (_file, args) => {
       launches++;
+      nativeArgs.push(args);
       child = new EventEmitter(); child.pid = 42;
       child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
       child.stdout.setEncoding = child.stderr.setEncoding = () => {};
@@ -41,11 +48,19 @@ async function main() {
   bus.publish(events.at(-1));
   for (let i = 0; i < 805; i++) bus.publish({ type: 'fixture_event', i });
   check(!bus.backlog().some(e => e.state === 'ready'), 'original ready evicted from bounded backlog');
+  for (const [command, success] of [['get_state', true], ['get_session_stats', true], ['set_session_name', false]]) {
+    bus.publish(sanitizeModelEvent({ type: 'response', command, success, bridgeRun: rpc.getState().bridgeRun,
+      data: { sessionId: 'fixture-session', sessionFile }, error: success ? undefined : sessionFile }));
+  }
   const req = new EventEmitter(), frames = [];
   bus.subscribe(req, { writeHead() {}, write(s) { if (s.startsWith('data:')) frames.push(JSON.parse(s.slice(6))); }, end() {} });
   check(frames.at(-1).type === 'bridge_snapshot' && frames.at(-1).bridgeState === 'ready', 'fresh SSE gets current ready after replay');
   check(frames.length === 801 && !('_seq' in frames.at(-1)), 'snapshot is not a historical business event');
   req.emit('close'); bus.closeAll();
+  const replayed = frames.filter(e => e.type === 'response');
+  check(replayed.length === 3 && replayed.every(e => e._replay) && !JSON.stringify(replayed).includes(privateLabel), 'SSE reconnect replays only projected session data and safe errors');
+  check(!events.some(e => e.type === 'bridge_status' && Object.hasOwn(e, 'args'))
+    && !Object.hasOwn(frames.at(-1), 'args'), 'F-16 bridge status and reconnection snapshot omit launch argv');
   rpc.restart();
   check(rpc.getState().piRunning && rpc.getState().bridgeState === 'restarting', 'child presence during restart does not mean ready');
   shutdown = true; child.emit('exit', 0, null);
@@ -57,6 +72,12 @@ async function main() {
   const brokenStart = await broken.start();
   check(brokenStart.ok === false && brokenStart.code === 'runtime_start_failed' && broken.getState().bridgeState === 'error'
     && !JSON.stringify(broken.getState()).includes('SECRET'), 'launch failure returns a safe structured startup result');
+  cwd = 'fixture-workspace';
+  await rpc.restart({ sessionPath: sessionFile });
+  const pinned = nativeArgs.at(-1);
+  check(pinned[pinned.indexOf('--session') + 1] === sessionFile, 'trusted pinned restart still passes the real locator to Pi');
+  check(!JSON.stringify([events, rpc.getState()]).includes(privateLabel), 'pinned restart events and status contain no locator');
+  shutdown = true; child.emit('exit', 0, null);
   function outputFixture(limit) {
     let worker, stopped = 0;
     const observed = [], bridge = createRpcBridge({ runtime: { getCurrentCwd: () => 'fixture', isShuttingDown: () => false },
@@ -94,7 +115,7 @@ async function main() {
   const larger = outputFixture();larger.worker.stdout.emit('data', JSON.stringify({ type: 'fixture_output', text: '中🙂'.repeat(170000) }) + '\n');
   check(larger.stopped() === 0 && larger.observed.some(e => e.type === 'fixture_output' && e.text.length === 510000), 'default stdout budget accepts existing responses above one MiB');larger.bridge.stop();
   const { JSDOM } = require('jsdom');
-  const fs = require('node:fs'), path = require('node:path');
+  const fs = require('node:fs');
   const { bundle } = require('./esm-bundle.cjs');
   const pub = path.resolve(__dirname, '../public');
   const app = bundle(path.join(pub, 'app.js')).code;
@@ -135,6 +156,13 @@ async function main() {
   }
   const b = await browser('ready');
   check(b.w.el.input.placeholder !== '等待 pi 就绪…', 'fresh ready Browser needs no historical ready');
+  const stateEvent = sanitizeModelEvent({ type: 'response', command: 'get_state', success: true,
+    bridgeInstance: 'fixture-server-1', bridgeRun: 5, cwd: 'C:\\fixture',
+    data: { sessionId: 'fixture-session', sessionFile, model: null } });
+  b.w.events.emit(stateEvent);
+  check(b.w.S.state?.sessionId === 'fixture-session' && !JSON.stringify(b.w.S.state).includes(privateLabel), 'Classic Renderer receives session identity without its private directory');
+  b.w.events.emit({ ...stateEvent, bridgeRun: 4, data: { ...stateEvent.data, sessionId: 'old-session' } });
+  check(b.w.S.state?.sessionId === 'fixture-session', 'late state from a retired bridge run cannot replace the current session');
   const d = b.w.document, bell = d.getElementById('sidebarNotifications'), home = d.getElementById('sidebarNoticeHome');
   bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
   check(bell.parentElement.classList.contains('sidebar-preferences') && !bell.hidden && !bell.parentElement.contains(b.w.el.connText), 'bell replaces the connection label and is present with zero notifications');

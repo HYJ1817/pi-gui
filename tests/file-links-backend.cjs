@@ -167,9 +167,13 @@ async function serve({ files }) {
       assert.equal(metaA.body.file.path, 'src/app.js');
       assert.equal(metaA.body.file.bytes, 18);
       assert.match(metaA.body.file.fileId, /^[\w-]{32}$/);
-      assert.ok(path.isAbsolute(metaA.body.file.absolutePath));
-      assert.equal(metaB.body.file.absolutePath.toLowerCase().includes('project-b'), true);
-      assert.equal(metaA.body.file.absolutePath.toLowerCase().includes('project-b'), false);
+      assert.equal(metaB.status, 200);
+      assert.equal(metaB.body.file.path, 'src/app.js');
+      assert.notEqual(metaA.body.file.fileId, metaB.body.file.fileId);
+      for (const result of [metaA, metaB]) {
+        assert.ok(!Object.hasOwn(result.body.file, 'absolutePath'));
+        assert.ok(!/project-[ab]/.test(JSON.stringify(result.body)));
+      }
       assert.equal(JSON.stringify(metaA.body).includes('console.log'), false);
     });
 
@@ -178,6 +182,14 @@ async function serve({ files }) {
     const tokenMeta = await app.request('/api/files/metadata?' + new URLSearchParams({
       path: 'src/app.js', workspace: tokenA.id, generation: tokenA.generation,
     }), { headers: scoped('a') });
+    const obsoleteRoot = await app.request('/api/files/metadata?' + new URLSearchParams({
+      path: 'src/app.js', workspace: tokenA.id, generation: tokenA.generation, root: path.join(world, 'removed-workspace'),
+    }), { headers: scoped('a') });
+    await check('a valid tree token cannot override an obsolete explicitly supplied root', () => {
+      assert.equal(obsoleteRoot.status, 409);
+      assert.equal(obsoleteRoot.body.code, 'workspace_changed');
+      assert.ok(!JSON.stringify(obsoleteRoot.body).includes('removed-workspace'));
+    });
     const staleToken = await app.request('/api/files/metadata?' + new URLSearchParams({
       path: 'src/app.js', workspace: tokenA.id, generation: '999',
     }), { headers: scoped('a') });
@@ -528,10 +540,12 @@ async function serve({ files }) {
     const afterRevoke = await app.request(externalMetaUrl(report, fileGrant.id), { headers: scoped('runtime-a') });
     await check('revoking a grant invalidates it immediately for metadata, content and open-target', () => {
       assert.equal(externalOpen.status, 200);
+      assert.equal(externalOpen.body.file.absolutePath, report);
       assert.equal(revoked.status, 200);
-      assert.equal(revoked.body.ok, true);
+      assert.deepEqual(revoked.body, { ok: true, id: fileGrant.id });
       assert.equal(afterRevoke.status, 403);
       assert.equal(afterRevoke.body.code, 'grant_invalid');
+      assert.ok(!JSON.stringify(afterRevoke.body).includes(path.basename(world)));
       assert.equal(published.some((event) => event.type === 'external_grants'
         && event.detail?.revoked === fileGrant.id), true);
     });

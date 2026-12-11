@@ -51,6 +51,7 @@ const path = require('node:path');
       bridgeRun: 7,
       cwd: project,
       hasProject: true,
+      argCount: 4,
       args: ['--mode', 'rpc', '--append-system-prompt', path.join(project, '.pi-gui', 'instructions.generated.md')],
       /* 维护态投影：只允许 reason 出去（`at` 这种时间戳不进快照）。 */
       maintenance: { reason: 'pi-update', at: 1759000000000 },
@@ -189,7 +190,9 @@ const path = require('node:path');
     assert.ok(!serialized.includes(project));
     assert.ok(!serialized.includes(dataDir));
     assert.ok(!serialized.includes(os.homedir()));
-    assert.ok(serialized.includes('<project>'));
+    assert.equal(snapshot.bridge.argCount, 4);
+    assert.equal(Object.hasOwn(snapshot.bridge, 'args'), false);
+    assert.ok(!serialized.includes('instructions.generated.md'));
   });
 
   ok('诊断快照不包含环境变量或 secret', () => {
@@ -285,7 +288,7 @@ const path = require('node:path');
 
   const noProject = createDiagnostics({
     runtime: { getCurrentCwd: () => null },
-    rpc: { getState: () => ({ piRunning: false, bridgeRun: 0, hasProject: false, args: ['--mode', 'rpc'] }) },
+    rpc: { getState: () => ({ piRunning: false, bridgeRun: 0, hasProject: false, argCount: 2 }) },
     agentRegistry: { list: () => [] },
     mcp: { readReport: () => ({ supported: null }) },
     dataDir,

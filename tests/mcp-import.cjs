@@ -43,6 +43,8 @@ writeJson(claudeFile, {
     argtoken: { command: 'npx', args: ['--token', 'arg-secret-123', '-y', 'pkg'] },
     argkey: { command: 'npx', args: ['--api-key=arg-key-456', '-y'] },
     argurl: { command: 'node', args: ['https://api.example.com/mcp?token=arg-url-789&mode=1'] },
+    p4alias: { url: 'https://api.example.com/mcp?access%74oken=P4-IMPORT-PRIVATE' },
+    p4header: { url: 'https://api.example.com/mcp', headers: { 'X-Credentials': 'P4-IMPORT-PRIVATE' } },
     argauth: { command: 'npx', args: ['-H', 'Authorization: Bearer arg-bearer-000'] },
     safeargs: { command: 'npx', args: ['-y', 'safe-mcp', '--port', '8080'] },
   },
@@ -109,6 +111,8 @@ writeJson(vscodeUserFile, {
     assert.equal(byName.get('claude-desktop:qs').status, 'blocked');
     assert.equal(byName.get('claude-desktop:sid').status, 'blocked');
     assert.equal(byName.get('claude-desktop:sid').code, 'protected-url');
+    assert.equal(byName.get('claude-desktop:p4alias').code, 'protected-url');
+    assert.equal(byName.get('claude-desktop:p4header').code, 'plaintext-secret');
     assert.equal(byName.get('claude-desktop:inputy').status, 'blocked');
     for (const id of ['argtoken', 'argkey', 'argurl', 'argauth']) {
       assert.equal(byName.get('claude-desktop:' + id).status, 'blocked', id);
@@ -123,6 +127,7 @@ writeJson(vscodeUserFile, {
     const text = JSON.stringify(scan);
     assert.ok(!text.includes('sk-live-1234567890'));
     assert.ok(!text.includes('literal-secret'));
+    assert.ok(!text.includes('P4-IMPORT-PRIVATE'));
     assert.ok(!text.includes('!security find-generic-password'));
     assert.ok(!text.includes('token=abc'));
     assert.ok(!text.includes('ghp_abcdefghijklmnop'));
