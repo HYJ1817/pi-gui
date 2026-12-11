@@ -84,6 +84,7 @@ export function createSessionTitles({
   const capability = () => (typeof sdk.capability === 'function' ? sdk.capability() : { supported: null, reason: null, piVersion: null });
 
   const modelInfo = () => ({ mode: 'current-session', label: '跟随当前会话' });
+  const unavailable = error => /^(titles|settings)_(read|recovery)_failed$/.test(error?.code);
 
   function settingsPayload() {
     return { ok: true, settings: store.settings(), capability: capability(), model: modelInfo() };
@@ -111,7 +112,8 @@ export function createSessionTitles({
     let settings;
     try {
       settings = store.updateSettings({ autoEnabled: enabled });
-    } catch {
+    } catch (error) {
+      if (unavailable(error)) throw error;
       return { ok: false, code: 'settings_write_failed', error: '设置未能保存，请重试', settings: before };
     }
     if (settings.revision !== before.revision) {
@@ -579,7 +581,8 @@ export function createSessionTitles({
         nativeNameConfirmed: read.nativeConfirmed,
         expectedRevision: proposal.baseRevision,
       });
-    } catch {
+    } catch (error) {
+      if (unavailable(error)) throw error;
       return { ok: false, code: 'store_write_failed', error: '标题未能保存' };
     }
     if (!saved || saved.ok === false) {
@@ -788,7 +791,8 @@ export function createSessionTitles({
         nativeNameConfirmed: nativeConfirmed,
         expectedRevision,
       });
-    } catch {
+    } catch (error) {
+      if (unavailable(error)) throw error;
       return { ok: false, code: 'store_write_failed', error: '标题未能保存' };
     }
     if (!saved || saved.ok === false) {
@@ -816,15 +820,29 @@ export function createSessionTitles({
   }
 
   async function handle(req, res, url) {
+    try { return await handleRequest(req, res, url); }
+    catch (error) {
+      if (!unavailable(error)) throw error;
+      const message = error.code.endsWith('_recovery_failed') ? '标题元数据恢复失败，请检查数据目录后重试。'
+        : '无法读取标题元数据，请检查数据目录后重试。';
+      return json(res, 503, { ok: false, code: error.code, error: message });
+    }
+  }
+
+  async function handleRequest(req, res, url) {
     const p = url.pathname;
     if (p === '/api/session-titles/settings') {
-      if (req.method === 'GET') return json(res, 200, settingsPayload());
+      if (req.method === 'GET') {
+        store.retryRecovery?.('settings');
+        return json(res, 200, settingsPayload());
+      }
       if (req.method === 'PUT') {
         const body = await readJsonBody(req);
         if (body.err) return json(res, body.err.status, body.err.body);
         if (typeof body.value.autoEnabled !== 'boolean') {
           return json(res, 400, { ok: false, code: 'invalid_request', error: 'autoEnabled 必须是布尔值' });
         }
+        store.retryRecovery?.('settings');
         return json(res, 200, setAutoEnabled(body.value.autoEnabled));
       }
       return json(res, 405, { ok: false, error: 'Method not allowed' });
@@ -833,6 +851,8 @@ export function createSessionTitles({
       if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'Method not allowed' });
       const body = await readJsonBody(req);
       if (body.err) return json(res, body.err.status, body.err.body);
+      store.retryRecovery?.('settings');
+      store.retryRecovery?.('titles');
       const scope = body.value.scope;
       const project = typeof body.value.project === 'string' ? body.value.project : null;
       const result = scope === SCOPE_RUNTIME
@@ -844,6 +864,7 @@ export function createSessionTitles({
       if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'Method not allowed' });
       const body = await readJsonBody(req);
       if (body.err) return json(res, body.err.status, body.err.body);
+      store.retryRecovery?.('titles');
       const { scope, id, project, conversationId, title, expectedRevision } = body.value;
       /* Renderer 只提交**稳定身份**（项目路径 + 会话 id / conversationId），
        * 不做任何文件路径解析；真实目标由后端受信解析器证明。 */
@@ -859,6 +880,7 @@ export function createSessionTitles({
       if (typeof body.value.proposalId !== 'string' || body.value.proposalId.length > 64) {
         return json(res, 400, { ok: false, code: 'invalid_request', error: '缺少合法的 proposalId' });
       }
+      store.retryRecovery?.('titles');
       return json(res, 200, applyProposal(body.value.proposalId));
     }
     return json(res, 404, { ok: false, error: 'Not found' });

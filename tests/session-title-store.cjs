@@ -9,6 +9,10 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const crypto = require('node:crypto');
+const { syncBuiltinESMExports } = require('node:module');
+const { failBackupRename } = require('./fixtures/title-backup-fault.cjs');
+const { fileAcl } = require('./fixtures/windows-file-acl.cjs');
 
 let pass = 0;
 let fail = 0;
@@ -324,6 +328,192 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
       && s9.resolve({ scope: 'classic', sessionId: '99999999-0000-4000-8000-00000000000d' }).title === '重试成功'
       && make(d9, { maxEntries: 1 }).resolve({ scope: 'classic', sessionId: '99999999-0000-4000-8000-00000000000d' }).title === '重试成功');
 
+    section('10. Backup and recovery faults');
+    for (const code of ['EIO', 'EACCES', 'EPERM', 'EEXIST']) {
+      const dir = path.join(root, 'backup-' + code);
+      fs.mkdirSync(dir);
+      const titles = path.join(dir, 'session-titles.json');
+      const original = Buffer.from('{broken original\n');
+      fs.writeFileSync(titles, original);
+      const priorBackup = titles + '.corrupt-existing';
+      fs.writeFileSync(priorBackup, 'earlier backup');
+      let injected = 0;
+      const restore = failBackupRename(code, () => { injected++; });
+      try {
+        const store = make(dir);
+        for (let attempt = 1; attempt <= 2; attempt++) {
+          check(`10. ${code} read ${attempt} reports failed recovery`, () => {
+            assert.throws(() => store.entry('classic:new'), { code: 'titles_recovery_failed' });
+            assert.throws(() => store.resolve({ scope: 'classic', sessionId: 'new' }), { code: 'titles_recovery_failed' });
+            return true;
+          });
+          check(`10. ${code} save ${attempt} refuses and preserves original bytes`, () => {
+            assert.throws(() => store.setManual('classic:new', { title: 'new' }), { code: 'titles_recovery_failed' });
+            assert.deepEqual(fs.readFileSync(titles), original);
+            assert.equal(fs.readFileSync(priorBackup, 'utf8'), 'earlier backup');
+            return true;
+          });
+        }
+        check(`10. ${code} restart still sees failed recovery`, () => {
+          assert.throws(() => make(dir).entry('classic:new'), { code: 'titles_recovery_failed' });
+          return injected > 0;
+        });
+        restore();
+        check(`10. ${code} same store retries after fault clears`, () => {
+          assert.equal(store.setManual('classic:new', { title: 'recovered' }).manual.title, 'recovered');
+          assert.equal(make(dir).entry('classic:new').manual.title, 'recovered');
+          assert.equal(fs.readFileSync(priorBackup, 'utf8'), 'earlier backup');
+          return true;
+        });
+      } finally {
+        restore();
+      }
+    }
+
+    for (const code of ['EIO', 'ENOSPC']) {
+      const dir = path.join(root, 'publish-' + code);
+      fs.mkdirSync(dir);
+      const titles = path.join(dir, 'session-titles.json');
+      const original = Buffer.from('null\n'); // Valid JSON with an invalid top-level shape.
+      fs.writeFileSync(titles, original);
+      const rename = fs.renameSync;
+      try {
+        fs.renameSync = (source, destination) => {
+          if (destination === titles) throw Object.assign(new Error(code), { code });
+          return rename(source, destination);
+        };
+        const store = make(dir);
+        check(`10. ${code} publishing after backup keeps primary and one complete backup`, () => {
+          for (let attempt = 0; attempt < 2; attempt++) {
+            assert.throws(() => store.setManual('classic:new', { title: 'new' }), { code: 'titles_recovery_failed' });
+            assert.throws(() => store.entry('classic:new'), { code: 'titles_recovery_failed' });
+          }
+          assert.deepEqual(fs.readFileSync(titles), original);
+          const backups = fs.readdirSync(dir).filter(name => name.startsWith('session-titles.json.corrupt-'));
+          assert.equal(backups.length, 1);
+          const backup = path.join(dir, backups[0]);
+          assert.deepEqual(fs.readFileSync(fs.statSync(backup).isDirectory() ? path.join(backup, path.basename(titles)) : backup), original);
+          return true;
+        });
+        check(`10. ${code} restart during failed publish reports unavailable`, () => {
+          assert.throws(() => make(dir).entry('classic:new'), { code: 'titles_recovery_failed' });
+          assert.deepEqual(fs.readFileSync(titles), original);
+          return true;
+        });
+        fs.renameSync = rename;
+        check(`10. ${code} can publish after failure clears`, () => {
+          assert.equal(store.setManual('classic:new', { title: 'recovered' }).manual.title, 'recovered');
+          assert.equal(make(dir).entry('classic:new').manual.title, 'recovered');
+          return true;
+        });
+      } finally {
+        fs.renameSync = rename;
+      }
+    }
+
+    {
+      const dir = path.join(root, 'corrupt-after-start');
+      const store = make(dir);
+      store.setManual('classic:prior', { title: 'previous title' });
+      store.updateSettings({ autoEnabled: false });
+      const original = Buffer.from('{disk fault during service lifetime');
+      for (const file of Object.values(store.paths)) fs.writeFileSync(file, original);
+      const restore = failBackupRename('EIO');
+      try {
+        check('11a. corruption after startup blocks save and reads without replacing either primary', () => {
+          assert.throws(() => store.setManual('classic:new', { title: 'rejected' }), { code: 'titles_recovery_failed' });
+          assert.throws(() => store.entry('classic:prior'), { code: 'titles_recovery_failed' });
+          assert.throws(() => store.updateSettings({ autoEnabled: true }), { code: 'settings_recovery_failed' });
+          assert.throws(() => store.settings(), { code: 'settings_recovery_failed' });
+          for (const file of Object.values(store.paths)) assert.deepEqual(fs.readFileSync(file), original);
+          return true;
+        });
+      } finally { restore(); }
+      check('11b. recovery after live corruption preserves the last valid titles and settings', () => {
+        assert.equal(store.setManual('classic:new', { title: 'saved after retry' }).revision, 1);
+        assert.equal(store.updateSettings({ autoEnabled: true }).revision, 3);
+        const again = make(dir);
+        assert.equal(again.entry('classic:prior').manual.title, 'previous title');
+        assert.equal(again.entry('classic:new').manual.title, 'saved after retry');
+        for (const file of Object.values(store.paths)) {
+          const name = path.basename(file);
+          const preserved = fs.readdirSync(dir).filter(entry => entry.startsWith(name + '.corrupt-'));
+          assert.equal(preserved.length, 1);
+          const backup = path.join(dir, preserved[0]);
+          assert.deepEqual(fs.readFileSync(fs.statSync(backup).isDirectory() ? path.join(backup, name) : backup), original);
+        }
+        return true;
+      });
+    }
+
+    {
+      const store = make(path.join(root, 'reconcile-recovery'));
+      store.setManual('classic:native', { title: 'saved', nativeNameAt: 'original native name' });
+      fs.writeFileSync(store.paths.titles, '{corrupt during native rename');
+      const restore = failBackupRename('EIO');
+      try {
+        check('11c. native reconciliation reports recovery failure on the first affected read', () => {
+          assert.throws(() => store.resolve({ scope: 'classic', sessionId: 'native', nativeName: 'renamed natively' }),
+            { code: 'titles_recovery_failed' });
+          assert.equal(fs.readFileSync(store.paths.titles, 'utf8'), '{corrupt during native rename');
+          return true;
+        });
+      } finally { restore(); }
+    }
+
+    {
+      const store = make(path.join(root, 'native-revisions'));
+      store.setManual('classic:native', { title: 'saved', nativeNameAt: 'first' });
+      const rename = fs.renameSync;
+      try {
+        fs.renameSync = (source, destination) => {
+          if (destination === store.paths.titles) throw Object.assign(new Error('write failure'), { code: 'EIO' });
+          return rename(source, destination);
+        };
+        check('11d. authoritative native title revisions advance across ordinary write failures', () => {
+          const resolve = nativeName => store.resolve({ scope: 'classic', sessionId: 'native', nativeName });
+          assert.equal(resolve('second').revision, 2);
+          assert.equal(resolve('third').revision, 3);
+          return true;
+        });
+      } finally { fs.renameSync = rename; }
+    }
+
+    if (process.platform === 'win32') {
+      const dir = path.join(root, 'backup-permissions');
+      fs.mkdirSync(dir);
+      const titles = path.join(dir, 'session-titles.json');
+      fs.writeFileSync(titles, '{broken');
+      const suffix = '00000000-0000-4000-8000-000000000001';
+      const prior = titles + '.corrupt-' + suffix;
+      fs.writeFileSync(prior, 'earlier backup');
+      const uuid = crypto.randomUUID;
+      try {
+        crypto.randomUUID = () => suffix;
+        syncBuiltinESMExports();
+        const blocked = make(dir);
+        check('12a. real Windows backup-name collision preserves both files', () => {
+          assert.throws(() => blocked.setManual('classic:collision', { title: 'not saved' }), { code: 'titles_recovery_failed' });
+          assert.equal(fs.readFileSync(titles, 'utf8'), '{broken');
+          assert.equal(fs.readFileSync(prior, 'utf8'), 'earlier backup');
+          return true;
+        });
+      } finally { crypto.randomUUID = uuid; syncBuiltinESMExports(); }
+      const permissions = fileAcl(titles, { ownerOnly: true });
+      const recovered = make(dir);
+      check('12b. Windows recovery backup keeps original owner and protected ACL', () => {
+        assert.equal(recovered.entry('classic:collision'), null);
+        const added = fs.readdirSync(dir).filter(name => name.startsWith('session-titles.json.corrupt-')
+          && path.join(dir, name) !== prior);
+        assert.equal(added.length, 1);
+        const backup = path.join(dir, added[0]);
+        assert.equal(fs.readFileSync(backup, 'utf8'), '{broken');
+        assert.ok(fileAcl(backup) === permissions, 'backup ACL must keep owner, group, protection and access rules');
+        return true;
+      });
+    }
+
+    console.log(`\n${pass} passed, ${fail} failed`);
     console.log(`\n${pass} passed, ${fail} failed`);
     process.exitCode = fail ? 1 : 0;
   } finally {

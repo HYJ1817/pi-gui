@@ -12,7 +12,90 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { json, readBody } from './http-utils.js';
+import { nativeIdentity, readPersistenceFile, replacePersistenceFile } from './persistence-file.js';
+import { captureSync, writeSync, LIMITS } from '../lib/secure-files.js';
+
+const manifestErrors = {
+  projects_corrupt: '项目清单格式损坏，请先恢复原文件。',
+  projects_read_failed: '无法读取项目清单，请检查数据目录后重试。',
+  projects_write_failed: '项目清单未能保存，请检查磁盘空间、权限或文件占用后重试。',
+  projects_write_conflict: '项目清单已变化，请刷新后重试。',
+  projects_commit_unknown: '无法确认项目清单是否已保存，请刷新核对。',
+  projects_storage_unsupported: '当前数据目录不支持安全保存项目清单，请使用本地固定 NTFS 卷。',
+};
+
+function manifestError(code, reason) {
+  return Object.assign(new Error(manifestErrors[code]), { code, reason });
+}
+
+function writeFailureReason(error) {
+  const native = { '00000070': 'ENOSPC', 'c000007f': 'ENOSPC', '0000045d': 'EIO', 'c0000185': 'EIO',
+    '00000020': 'EBUSY', 'c0000043': 'EBUSY', '00000005': 'EACCES', 'c0000022': 'EACCES' };
+  if (Object.hasOwn(native, error.detail?.status)) return native[error.detail.status];
+  return ['ENOSPC', 'EIO', 'EBUSY', 'EPERM', 'EACCES'].includes(error.code) ? error.code : undefined;
+}
+
+function readManifest(file) {
+  let snapshot;
+  try { snapshot = readPersistenceFile(file, LIMITS.rawBytes); }
+  catch { throw manifestError('projects_read_failed'); }
+  if (snapshot.bytes === null) return { snapshot, active: '', items: [] };
+  let raw;
+  try { raw = JSON.parse(snapshot.bytes.toString('utf8')); }
+  catch { throw manifestError('projects_corrupt'); }
+  if (!Array.isArray(raw?.items) || raw.items.some(item => typeof item?.path !== 'string' || !item.path.trim())
+    || (raw.active !== undefined && typeof raw.active !== 'string')) throw manifestError('projects_corrupt');
+  return { snapshot, active: raw.active || '', items: raw.items };
+}
+
+function saveManifest(file, { active, items }, snapshot) {
+  const bytes = Buffer.from(JSON.stringify({ active, items }, null, 2) + '\n');
+  try {
+    if (bytes.length > LIMITS.rawBytes) throw manifestError('projects_write_failed');
+    if (process.platform !== 'win32') {
+      const mode = snapshot.target ? Number(snapshot.target.mode & 0o777n) : 0o600;
+      return replacePersistenceFile(file, bytes, { previous: snapshot, maxBytes: LIMITS.rawBytes, mode });
+    }
+    const root = path.dirname(file), name = path.basename(file);
+    const expected = captureSync(root, name);
+    if (expected.root.identity !== nativeIdentity(snapshot.root) || (snapshot.target === null
+      ? expected.target.type !== 'missing'
+      : expected.target.identity !== nativeIdentity(snapshot.target)
+        || expected.target.contentHash !== createHash('sha256').update(snapshot.bytes).digest('hex'))) {
+      throw manifestError('projects_write_conflict');
+    }
+    writeSync(root, name, bytes, { expected, rootWitness: expected, staged: true });
+  } catch (error) {
+    if (error.code === 'secure_files_commit_unknown') throw manifestError('projects_commit_unknown');
+    if (['secure_files_unsupported', 'secure_files_root_invalid'].includes(error.code)) {
+      throw manifestError('projects_storage_unsupported');
+    }
+    if (['projects_write_conflict', 'secure_files_stale', 'persistence_stale'].includes(error.code)
+      || error.detail?.status === 'c0190001') {
+      throw manifestError('projects_write_conflict');
+    }
+    throw manifestError('projects_write_failed', writeFailureReason(error));
+  }
+}
+
+export function sendProjectStorageError(res, error) {
+  if (Object.hasOwn(manifestErrors, error?.code)) {
+    json(res, error.code === 'projects_write_conflict' ? 409 : 500,
+      { ok: false, code: error.code, error: error.message, reason: error.reason });
+    return true;
+  }
+  return false;
+}
+
+function projectErrorResponse(res, error, fallbackStatus = 500) {
+  if (sendProjectStorageError(res, error)) return;
+  if (fallbackStatus === 409) {
+    return json(res, 409, { ok: false, code: error.code || 'workspace-busy', error: '工作区操作尚未完成，请刷新后重试。' });
+  }
+  return json(res, 500, { ok: false, error: String(error.message) });
+}
 
 /**
  * 启动时该用哪个目录当项目。
@@ -36,12 +119,11 @@ export function resolveInitialCwd(projectsFile, env = process.env) {
   if (fromEnv) return path.resolve(fromEnv);
 
   try {
-    const data = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
-    const active = String(data?.active || '').trim();
+    const active = readManifest(projectsFile).active.trim();
     // 上次的项目可能已经被删掉/移走/拔了盘 —— 那就当作没有，别开在一个不存在的目录上
     if (active && fs.statSync(active).isDirectory()) return path.resolve(active);
   } catch {
-    /* 没有 projects.json，或目录已经不在了 */
+    /* 保持服务可用，项目接口独立报告清单读取错误。 */
   }
   return null;
 }
@@ -78,23 +160,16 @@ export function resolveCompatibilityRpcEnv(projectsFile, env = process.env, cwd 
  */
 export function createProjects({ projectsFile, runtime, restartPi, isWin, beforeActivate = null,
   getWorkspaceProject = () => null, withActivation = (_cwd, action) => action(), projectIdentity = () => null }) {
+  const persisted = () => readManifest(projectsFile);
   function read() {
-    try {
-      const data = JSON.parse(fs.readFileSync(projectsFile, 'utf8'));
-      if (data && Array.isArray(data.items)) {
-        return { active: getWorkspaceProject(runtime.getCurrentCwd()) || runtime.getCurrentCwd() || '', items: data.items };
-      }
-    } catch {
-      /* 首次运行 —— 空列表，等用户自己添加 */
-    }
-    /* 不再拿「当前目录」当默认项目。
-     * 早先这里返回 items:[当前目录]，等于把「程序碰巧运行在哪」当成用户的项目，
-     * 桌面版上就是用户主目录。 */
-    return { active: runtime.getCurrentCwd() || '', items: [] };
+    const cfg = persisted(), cwd = runtime.getCurrentCwd();
+    return { active: (cfg.snapshot.target && getWorkspaceProject(cwd)) || cwd || '', items: cfg.items };
   }
 
-  function write(data) {
-    fs.writeFileSync(projectsFile, JSON.stringify(data, null, 2) + '\n', 'utf8');
+  // Each mutation reads through publication synchronously after any activation
+  // wait. The native writer also rejects stale snapshots from another process.
+  function write(data, snapshot = persisted().snapshot) {
+    saveManifest(projectsFile, data, snapshot);
   }
 
   // 返回 null 表示读不了（不存在 / 无权限），与「空目录」区分开
@@ -180,12 +255,12 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         const reason = beforeActivate();
         if (reason) return { ok: false, code: 'plan-running', error: reason };
       }
-      const cfg = read();
+      const cfg = persisted();
       const parent = getWorkspaceProject(resolved);
       // Persist the actual workspace for restart, while retaining the original project row/order.
       cfg.active = resolved;
       if (!parent && !cfg.items.some(p => samePath(p.path, resolved))) cfg.items.push({ path: resolved, name: path.basename(resolved) || resolved });
-      write(cfg);
+      write(cfg, cfg.snapshot);
       runtime.setCurrentCwd(resolved);
       restartPi();
       return { ok: true, cwd: resolved };
@@ -195,9 +270,11 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
 
   function handle(req, res, url) {
     if (req.method === 'GET') {
-      const listing = read();
-      return json(res, 200, { ok: true, ...listing, cwd: runtime.getCurrentCwd(),
-        items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path) })) });
+      try {
+        const listing = read();
+        return json(res, 200, { ok: true, ...listing, cwd: runtime.getCurrentCwd(),
+          items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path) })) });
+      } catch (error) { return projectErrorResponse(res, error); }
     }
 
     if (req.method === 'POST' && url.pathname === '/api/projects') {
@@ -224,40 +301,43 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
             return json(res, 400, { ok: false, error: `不是目录：${resolved}` });
           }
 
-          const cfg = read();
+          const cfg = persisted();
           if (!cfg.items.some((p) => samePath(p.path, resolved))) {
             cfg.items.push({
               path: resolved,
               name: String(payload.name || '').trim() || path.basename(resolved) || resolved,
             });
-            write(cfg);
+            write(cfg, cfg.snapshot);
           }
           return json(res, 200, { ok: true, path: resolved });
         })
-        .catch((err) => json(res, 500, { ok: false, error: String(err.message) }));
+        .catch((err) => projectErrorResponse(res, err));
     }
 
     if (req.method === 'DELETE') {
       const raw = url.searchParams.get('path') || '';
       if (!raw.trim()) return json(res, 400, { ok: false, error: '路径必填' });
       const resolved = path.resolve(raw);
-      return Promise.resolve(withActivation(resolved, () => {
-      const removingCurrent = samePath(resolved, runtime.getCurrentCwd()) || samePath(resolved, getWorkspaceProject(runtime.getCurrentCwd()));
-      if (removingCurrent && beforeActivate) {
-        const reason = beforeActivate();
-        if (reason) return json(res, 409, { ok: false, code: 'workspace-busy', error: reason });
-      }
-      const cfg = read();
-      const before = cfg.items.length;
-      cfg.items = cfg.items.filter((p) => !samePath(p.path, resolved));
-      if (removingCurrent || samePath(cfg.active, resolved)) cfg.active = '';
-      write(cfg);
-      if (removingCurrent) {
-        runtime.setCurrentCwd(null);
-        restartPi();
-      }
-      return json(res, 200, { ok: true, removed: resolved, closedWorkspace: removingCurrent, count: before - cfg.items.length });
-      })).catch(err => json(res, 409, { ok: false, code: err.code || 'workspace-busy', error: '工作区操作尚未完成，请刷新后重试。' }));
+      const remove = () => {
+        const cwd = runtime.getCurrentCwd();
+        const removingCurrent = samePath(resolved, cwd) || samePath(resolved, getWorkspaceProject(cwd));
+        if (removingCurrent && beforeActivate) {
+          const reason = beforeActivate();
+          if (reason) return json(res, 409, { ok: false, code: 'workspace-busy', error: reason });
+        }
+        const cfg = persisted();
+        const before = cfg.items.length;
+        cfg.items = cfg.items.filter((p) => !samePath(p.path, resolved));
+        if (removingCurrent || samePath(cfg.active, resolved)) cfg.active = '';
+        write(cfg, cfg.snapshot);
+        if (removingCurrent) {
+          runtime.setCurrentCwd(null);
+          restartPi();
+        }
+        return json(res, 200, { ok: true, removed: resolved, closedWorkspace: removingCurrent, count: before - cfg.items.length });
+      };
+      try { return Promise.resolve(withActivation(resolved, remove)).catch(err => projectErrorResponse(res, err, 409)); }
+      catch (err) { return projectErrorResponse(res, err, 409); }
     }
 
     if (req.method === 'POST' && url.pathname === '/api/projects/activate') {
@@ -273,7 +353,7 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
           const result = await activatePath(payload.path);
           return json(res, result.ok ? 200 : result.code === 'directory-unavailable' ? 400 : 409, result);
         })
-        .catch((err) => json(res, 500, { ok: false, error: String(err.message) }));
+        .catch((err) => projectErrorResponse(res, err));
     }
 
     return json(res, 405, { ok: false, error: 'Method not allowed' });

@@ -20,15 +20,17 @@
  * ---------- 文件与失败边界 ----------
  *
  * `<DATA_DIR>/session-titles.json` + `<DATA_DIR>/session-title-settings.json`，
- * 原子写（同目录临时文件 + rename，0600）。坏文件不拖垮启动：先把原文件
- * 备份成 `.corrupt-<时间>`，再以空状态继续；宁可丢标题，也不能让侧栏打不开。
+ * 原子写（同目录临时文件 + rename，0600）。恢复先发布原始字节的独占备份，
+ * 再替换原文件。恢复失败时保留原件，标题读写报告失败，允许显式重试。
  *
  * 记录容量只清理「没有正式标题」的失败 attempt。manual / auto 属于仍然有效的
  * 会话标题，不因记录数量超限被删除；永久删除会话时由上层显式 forget。
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { backupSync, captureSync } from '../lib/secure-files.js';
+import { matchesPersistenceFile, nativeIdentity, readPersistenceFile, replacePersistenceFile } from './persistence-file.js';
 
 const TITLES_FILE = 'session-titles.json';
 const SETTINGS_FILE = 'session-title-settings.json';
@@ -98,8 +100,8 @@ export function createSessionTitleStore({
   const settingsPath = path.join(dataDir, SETTINGS_FILE);
   const entries = new Map();
   let settings = null;
-  let titlesCorrupt = false;
-  let settingsCorrupt = false;
+  const titlesSource = { file: titlesPath, kind: 'titles', failure: null, corrupt: false, backup: null };
+  const settingsSource = { file: settingsPath, kind: 'settings', failure: null, corrupt: false, backup: null };
 
   const stamp = () => iso(now().toISOString()) || new Date().toISOString();
   const safeLog = (event, details = {}) => {
@@ -110,35 +112,113 @@ export function createSessionTitleStore({
     }
   };
 
-  /* 坏文件先备份再继续。备份失败也不阻塞 —— 数据目录不可写时，功能本身
-   * 会以只读方式降级，但会话列表仍然必须能打开。 */
-  function backup(file) {
+  function backup(file, snapshot) {
+    if (process.platform === 'win32') {
+      const root = path.dirname(file), name = path.basename(file), backupName = name + '.corrupt-' + randomUUID();
+      const witness = captureSync(root, name);
+      if (witness.root.identity !== nativeIdentity(snapshot.root) || witness.target.identity !== nativeIdentity(snapshot.target)) {
+        throw new Error('persistence_stale');
+      }
+      backupSync(root, name, backupName, { witness, contentHash: createHash('sha256').update(snapshot.bytes).digest('hex') });
+      return path.join(root, backupName);
+    }
+    const dir = fs.mkdtempSync(file + '.corrupt-');
+    const destination = path.join(dir, path.basename(file));
     try {
-      fs.renameSync(file, `${file}.corrupt-${Date.now()}`);
+      replacePersistenceFile(destination, snapshot.bytes);
+    } catch (error) {
+      try { fs.rmdirSync(dir); } catch { /* contains an abandoned staging file */ }
+      throw error;
+    }
+    for (const directory of [dir, path.dirname(dir)]) {
+      const fd = fs.openSync(directory, fs.constants.O_RDONLY);
+      try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    }
+    return destination;
+  }
+
+  function hasBackup(source, snapshot) {
+    if (!source.backup || !matchesPersistenceFile(source.backup.primary, snapshot)) return false;
+    try {
+      const saved = readPersistenceFile(source.backup.file, MAX_STORE_BYTES);
+      return saved.bytes !== null && saved.bytes.equals(snapshot.bytes);
+    } catch (error) {
+      if (error?.code !== 'ENOENT') throw error;
+      return false;
+    }
+  }
+
+  function atomicWrite(file, payload, previous) {
+    const bytes = Buffer.from(JSON.stringify(payload, null, 2));
+    if (bytes.length > MAX_STORE_BYTES) throw new Error('store_too_large');
+    replacePersistenceFile(file, bytes, { previous, maxBytes: MAX_STORE_BYTES });
+  }
+
+  function storeFailure(source, reason) {
+    const code = source.kind + '_' + reason;
+    source.failure = Object.assign(new Error(code), { code });
+    safeLog('session-title.' + code, { code });
+  }
+
+  const validSettings = value => value && typeof value === 'object' && !Array.isArray(value);
+  const validTitles = value => Array.isArray(value?.items);
+  function parse(bytes) {
+    try { return JSON.parse(bytes.toString('utf8')); } catch { return undefined; }
+  }
+
+  function recover(source, snapshot, payload) {
+    source.corrupt = true;
+    storeFailure(source, 'corrupt');
+    try {
+      if (!hasBackup(source, snapshot)) source.backup = { file: backup(source.file, snapshot), primary: snapshot };
+      atomicWrite(source.file, payload, snapshot);
     } catch {
-      try { fs.unlinkSync(file); } catch { /* ignore */ }
+      storeFailure(source, 'recovery_failed');
+      throw source.failure;
+    }
+    source.failure = null;
+    source.backup = null;
+    source.corrupt = false;
+  }
+
+  function persist(source, valid, payload) {
+    // Inspect the primary again before every replacement. A store started from a
+    // valid file must protect corruption discovered while it is still running.
+    const snapshot = readPersistenceFile(source.file, MAX_STORE_BYTES);
+    if (snapshot.bytes !== null && !valid(parse(snapshot.bytes))) {
+      recover(source, snapshot, payload);
+    } else {
+      atomicWrite(source.file, payload, snapshot);
     }
   }
 
-  function atomicWrite(file, payload) {
-    const tmp = `${file}.tmp-${process.pid}-${randomUUID()}`;
+  function load(source, valid, defaults, saveWhenMissing) {
+    let snapshot;
     try {
-      fs.writeFileSync(tmp, JSON.stringify(payload, null, 2), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
-      fs.renameSync(tmp, file);
-    } finally {
-      try { fs.unlinkSync(tmp); } catch { /* rename 后临时文件已不存在 */ }
+      snapshot = readPersistenceFile(source.file, MAX_STORE_BYTES);
+    } catch {
+      storeFailure(source, 'read_failed');
+      return null;
     }
-  }
-
-  function readJson(file) {
-    try {
-      const stat = fs.statSync(file);
-      if (!stat.isFile() || stat.size > MAX_STORE_BYTES) throw new Error('too_large');
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
-    } catch (err) {
-      if (err && err.code === 'ENOENT') return null;
-      throw err;
+    if (snapshot.bytes === null) {
+      // A vanished primary after an observed failure needs manual recovery.
+      // A first launch can still operate with in-memory defaults.
+      if (source.corrupt) return null;
+      source.failure = null;
+      const value = defaults();
+      if (saveWhenMissing) try { atomicWrite(source.file, value, snapshot); } catch { /* fresh read-only data directory */ }
+      return value;
     }
+    let raw = parse(snapshot.bytes);
+    if (!valid(raw)) {
+      raw = defaults();
+      try { recover(source, snapshot, raw); }
+      catch { return null; }
+    }
+    source.failure = null;
+    source.corrupt = false;
+    source.backup = null;
+    return raw;
   }
 
   /* ---------- 设置 ---------- */
@@ -149,63 +229,22 @@ export function createSessionTitleStore({
   }
 
   function loadSettings() {
-    let raw = null;
-    try {
-      raw = readJson(settingsPath);
-    } catch {
-      settingsCorrupt = true;
-      safeLog('session-title.settings_corrupt', { code: 'settings_corrupt' });
-    }
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
-      /* 解析成功但形状不对同样是坏文件：先留一份再覆盖。文件不存在
-       * （raw=null）时没有可备份的内容，不生成空备份。 */
-      if (raw !== null) {
-        backup(settingsPath);
-        settingsCorrupt = false;
-        safeLog('session-title.settings_corrupt', { code: 'settings_shape' });
-      } else if (settingsCorrupt) {
-        backup(settingsPath);
-        settingsCorrupt = false;
-      }
-      settings = defaultSettings();
-      try { atomicWrite(settingsPath, settings); } catch { /* 只读数据目录：内存态仍可用 */ }
-      return;
-    }
+    const raw = load(settingsSource, validSettings, () => settings || defaultSettings(), true);
+    if (!raw) return;
     const autoEnabled = raw.autoEnabled !== false;
     const enabledAt = iso(raw.enabledAt) || stamp();
     const revision = Number.isSafeInteger(raw.revision) && raw.revision > 0 ? raw.revision : 1;
     settings = { version: 1, autoEnabled, enabledAt, revision };
   }
 
-  function saveSettings() {
-    if (settingsCorrupt) {
-      backup(settingsPath);
-      settingsCorrupt = false;
-    }
-    atomicWrite(settingsPath, settings);
-  }
-
   /* ---------- 标题 ---------- */
 
   function loadTitles() {
-    let raw = null;
-    try {
-      raw = readJson(titlesPath);
-    } catch {
-      titlesCorrupt = true;
-      safeLog('session-title.titles_corrupt', { code: 'titles_corrupt' });
-    }
-    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || !Array.isArray(raw.items)) {
-      /* 形状不对也算坏文件；下一次保存会覆盖，因此先备份。 */
-      if (raw !== null) {
-        backup(titlesPath);
-        titlesCorrupt = false;
-        safeLog('session-title.titles_corrupt', { code: 'titles_shape' });
-      }
-      return;
-    }
+    const raw = load(titlesSource, validTitles, titlesPayload, false);
+    if (!raw) return;
     /* 不按记录数截断正式标题：旧会话的 manual / auto 仍然有效。
      * attempt-only 记录由 prune() 单独限额。 */
+    entries.clear();
     for (const item of raw.items) {
       if (!item || typeof item !== 'object' || !KEY_RE.test(item.key || '')) continue;
       const shape = entryShape(item);
@@ -223,40 +262,51 @@ export function createSessionTitleStore({
     for (let i = 0; i < overflow; i++) entries.delete(expendable[i][0]);
   }
 
+  function titlesPayload() {
+    return { version: 1, items: [...entries.entries()].map(([key, value]) => ({ key, ...value })) };
+  }
+
   function saveTitles() {
-    if (titlesCorrupt) {
-      backup(titlesPath);
-      titlesCorrupt = false;
-    }
     prune();
-    const items = [...entries.entries()].map(([key, value]) => ({ key, ...value }));
-    atomicWrite(titlesPath, { version: 1, items });
+    persist(titlesSource, validTitles, titlesPayload());
   }
 
   function writeEntry(key, mutate) {
     if (!KEY_RE.test(key)) return null;
+    requireAvailable(titlesSource, loadTitles);
     const current = entries.get(key) || {};
     const next = mutate({ ...current });
     if (!next) return null;
+    commitEntries(() => entries.set(key, next));
+    return next;
+  }
+
+  function commitEntries(change, { keepMemoryOnWriteFailure = false } = {}) {
     /* 先留一份写入前的内存态。saveTitles() 里的 prune() 也可能删条目，
      * 所以回滚必须覆盖整个 Map，而不只是被写的 key。 */
     const snapshot = new Map(entries);
-    entries.set(key, next);
+    change();
     try {
       saveTitles();
     } catch (err) {
       /* 持久化失败必须回滚内存：否则界面提示改名失败，下一次 resolve
        * 却返回新标题，重启后又变回旧值 —— 三处各说各话。 */
-      entries.clear();
-      for (const [k, value] of snapshot) entries.set(k, value);
+      if (!keepMemoryOnWriteFailure || titlesSource.failure === err) {
+        entries.clear();
+        for (const [k, value] of snapshot) entries.set(k, value);
+      }
       safeLog('session-title.store_write_failed', { code: 'store_write_failed' });
       throw err;
     }
-    return next;
   }
 
   loadSettings();
   loadTitles();
+
+  function requireAvailable(source, retry) {
+    if (source.failure && retry) retry();
+    if (source.failure) throw source.failure;
+  }
 
   const keyFor = (scope, id) => {
     /* 只接受后端已经证明过的 id 形态；前端传来的任何字符串都不能变成
@@ -274,34 +324,22 @@ export function createSessionTitleStore({
    */
   function reconcileNative(key, current, native) {
     if ((current.nativeName || '') === native) return current;
-    const at = stamp();
+    const next = { ...current, nativeName: native, updatedAt: stamp(), revision: (current.revision || 0) + 1 };
     if (current.manual && current.manual.nativeNameConfirmed === false) {
       /* 手动标题写入时文件被截断、尾部没能确认原生名：这份 manual 的
        * nativeNameAt 是「未知」而不是「空」。后来确认到的原生名不能当成
        * 「用户在 Pi 里改名」—— 那会把用户刚改的标题删掉。这里把确认到的
        * 原生名补成新快照，保留手动标题；之后再改名仍按正常规则失效。 */
-      const next = {
-        ...current,
-        nativeName: native,
-        manual: { ...current.manual, nativeNameAt: native, nativeNameConfirmed: true },
-        updatedAt: at,
-        revision: (current.revision || 0) + 1,
-      };
-      entries.set(key, next);
-      try {
-        saveTitles();
-      } catch {
-        safeLog('session-title.store_write_failed', { code: 'store_write_failed' });
-      }
-      return next;
+      next.manual = { ...current.manual, nativeNameAt: native, nativeNameConfirmed: true };
+    } else {
+      delete next.manual;
     }
-    const next = { ...current, nativeName: native, updatedAt: at, revision: (current.revision || 0) + 1 };
-    delete next.manual;
-    entries.set(key, next);
     try {
-      saveTitles();
-    } catch {
-      safeLog('session-title.store_write_failed', { code: 'store_write_failed' });
+      // The native title is authoritative even when a normal metadata save fails.
+      // Keep its revision monotonic across successive native renames.
+      commitEntries(() => entries.set(key, next), { keepMemoryOnWriteFailure: true });
+    } catch (error) {
+      if (titlesSource.failure === error) throw error;
     }
     return next;
   }
@@ -318,6 +356,7 @@ export function createSessionTitleStore({
     scope, sessionId, conversationId, nativeName = '', fallback = '',
     defaultTitle = '（还没有消息）', nativeConfirmed = true,
   } = {}) {
+    requireAvailable(titlesSource);
     const id = scope === 'runtime' ? conversationId : sessionId;
     const key = keyFor(scope, id);
     let entry = key ? entries.get(key) : null;
@@ -358,6 +397,7 @@ export function createSessionTitleStore({
 
   function entry(key) {
     if (!KEY_RE.test(key || '')) return null;
+    requireAvailable(titlesSource);
     return entries.get(key) || null;
   }
 
@@ -429,6 +469,7 @@ export function createSessionTitleStore({
 
   /** 用户显式清除覆盖（例如采纳后又想回到原生名）。 */
   function clearManual(key) {
+    requireAvailable(titlesSource, loadTitles);
     if (!entry(key)?.manual) return true;
     const at = stamp();
     return Boolean(writeEntry(key, (current) => {
@@ -439,9 +480,13 @@ export function createSessionTitleStore({
   }
 
   function forget(key) {
+    requireAvailable(titlesSource, loadTitles);
     if (!KEY_RE.test(key || '') || !entries.has(key)) return false;
-    entries.delete(key);
-    try { saveTitles(); } catch { /* 删除不了条目不该让删除会话失败 */ }
+    try { commitEntries(() => entries.delete(key), { keepMemoryOnWriteFailure: true }); }
+    catch (error) {
+      if (titlesSource.failure === error) throw error;
+      /* 删除不了条目不该让删除会话失败。 */
+    }
     return true;
   }
 
@@ -456,6 +501,7 @@ export function createSessionTitleStore({
   }
 
   function updateSettings({ autoEnabled } = {}) {
+    requireAvailable(settingsSource, loadSettings);
     if (typeof autoEnabled !== 'boolean') return settings;
     if (settings.autoEnabled === autoEnabled) return settings;
     const previous = settings;
@@ -469,10 +515,11 @@ export function createSessionTitleStore({
       revision: settings.revision + 1,
     };
     try {
-      saveSettings();
-    } catch {
+      persist(settingsSource, validSettings, settings);
+    } catch (error) {
       settings = previous;
       safeLog('session-title.settings_write_failed', { code: 'settings_write_failed' });
+      if (settingsSource.failure === error) throw error;
       throw new Error('settings_write_failed');
     }
     return settings;
@@ -490,7 +537,14 @@ export function createSessionTitleStore({
     forget,
     forgetClassic,
     forgetRuntime,
-    settings: () => ({ ...settings }),
+    settings: () => {
+      requireAvailable(settingsSource);
+      return { ...settings };
+    },
+    retryRecovery: kind => {
+      if (kind === 'titles') requireAvailable(titlesSource, loadTitles);
+      if (kind === 'settings') requireAvailable(settingsSource, loadSettings);
+    },
     updateSettings,
     paths: { titles: titlesPath, settings: settingsPath },
     _internals: { cleanText, entryShape, KEY_RE, MAX_TITLE, prune },

@@ -46,7 +46,7 @@ import { closeNativeFiles } from './lib/secure-files.js';
 import { createAuth } from './server/auth.js';
 import { createEventBus } from './server/sse.js';
 import { createGitRoutes } from './server/git-routes.js';
-import { createProjects, resolveInitialCwd, resolveCompatibilityRpcEnv } from './server/projects.js';
+import { createProjects, resolveInitialCwd, resolveCompatibilityRpcEnv, sendProjectStorageError } from './server/projects.js';
 import { createWorktrees, worktreeProjectId } from './server/worktrees.js';
 import { samePath } from './lib/git-worktree.js';
 import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
@@ -2273,7 +2273,11 @@ const server = http.createServer((req,res) => {
     return;
   }
   updateMaintenance.track(req,res);
-  return route(req,res);
+  const projectStorageFailure = error => {
+    if (res.headersSent || !sendProjectStorageError(res, error)) throw error;
+  };
+  try { return route(req, res)?.catch?.(projectStorageFailure); }
+  catch (error) { return projectStorageFailure(error); }
 });
 
 // This installation channel belongs to the directly spawned Electron backend.

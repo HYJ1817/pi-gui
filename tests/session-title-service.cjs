@@ -12,6 +12,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
+const { failBackupRename } = require('./fixtures/title-backup-fault.cjs');
 
 let pass = 0;
 let fail = 0;
@@ -74,8 +75,7 @@ async function waitFor(fn, ms = 3000) {
     return { file, id, cwd };
   }
 
-  const makeWorld = () => {
-    const dir = path.join(root, crypto.randomUUID());
+  const makeWorld = (dir = path.join(root, crypto.randomUUID())) => {
     const sdkCalls = [];
     let sdkResult = { ok: true, text: '修复登录接口 401 错误', usage: { input: 12, output: 8, totalTokens: 20 } };
     let hold = false;
@@ -778,6 +778,48 @@ async function waitFor(fn, ms = 3000) {
         conflict.payload.ok === false && conflict.payload.code === 'revision_conflict'
         && conflict.payload.title === '路由 改名' && conflict.payload.revision === 1);
       w.service.dispose();
+    }
+
+    {
+      const dir = path.join(root, 'recovery-http');
+      const data = path.join(dir, 'data');
+      fs.mkdirSync(data, { recursive: true });
+      const titles = path.join(data, 'session-titles.json');
+      const settings = path.join(data, 'session-title-settings.json');
+      for (const file of [titles, settings]) fs.writeFileSync(file, '{corrupt');
+      const restore = failBackupRename('EACCES');
+      let w;
+      try {
+        w = makeWorld(dir);
+        const s = writeSession('route-recovery', { id: '0123456789abcdee' });
+        w.target({ ...s, sessionId: s.id });
+        async function call(method, endpoint, body) {
+          const req = Readable.from(body ? [Buffer.from(JSON.stringify(body))] : []);
+          req.method = method;
+          const res = { writeHead(status) { this.status = status; }, end(text) { this.payload = JSON.parse(text); } };
+          await w.service.handle(req, res, new URL('http://fixture/api/session-titles/' + endpoint));
+          return res;
+        }
+        const failedSettings = await call('GET', 'settings');
+        check('8a. 设置恢复失败公开固定错误码，不返回默认设置', () =>
+          failedSettings.status === 503 && failedSettings.payload.code === 'settings_recovery_failed'
+          && failedSettings.payload.settings === undefined && fs.readFileSync(settings, 'utf8') === '{corrupt');
+        const body = { scope: 'classic', id: s.id, project: cwd, title: '恢复后改名', expectedRevision: 0 };
+        const failedTitle = await call('POST', 'rename', body);
+        check('8b. 改名恢复失败保留原件，不发布标题事件', () =>
+          failedTitle.status === 503 && failedTitle.payload.code === 'titles_recovery_failed'
+          && !failedTitle.payload.error.includes(data) && w.events.length === 0 && fs.readFileSync(titles, 'utf8') === '{corrupt');
+        restore();
+        const recoveredSettings = await call('GET', 'settings');
+        const recoveredTitle = await call('POST', 'rename', body);
+        check('8c. 同一服务在故障解除后恢复设置和改名', () =>
+          recoveredSettings.status === 200 && recoveredSettings.payload.settings.autoEnabled === true
+          && recoveredTitle.status === 200 && recoveredTitle.payload.title === body.title
+          && createSessionTitleStore({ dataDir: data, now }).entry('classic:' + s.id)?.manual.title === body.title);
+      } finally {
+        restore();
+        w?.service.dispose();
+      }
     }
 
     console.log(`\n${pass} passed, ${fail} failed`);
