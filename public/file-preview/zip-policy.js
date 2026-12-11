@@ -194,9 +194,10 @@ export function inspectZip(input, options = {}) {
         if (record.method === 0) collect(bytes.subarray(record.dataStart, record.dataEnd), true);
         else {
           const inflate = new Inflate(collect);
-          // Small compressed chunks bound transient Inflate allocation even when a
-          // dishonest stream has vastly more output than its advertised size.
-          const step = 128;
+          // Each DEFLATE byte can expand at most 1032 bytes. Fixed 1 KiB input
+          // chunks keep dishonest streams' transient output below 1.1 MiB while
+          // avoiding a 32 KiB dictionary copy for every 128 input bytes.
+          const step = 1024;
           if (!record.compressedSize) fail('corrupt');
           for (let pos = record.dataStart; pos < record.dataEnd; pos += step) {
             const end = Math.min(pos + step, record.dataEnd);

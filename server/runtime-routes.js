@@ -1,4 +1,4 @@
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 const CODES = new Set(['stale_runtime', 'stale_workspace', 'unknown_workspace', 'workspace_in_use', 'workspace_archived', 'workspace_unavailable',
   'unknown_conversation', 'invalid_request', 'invalid_command', 'invalid_cursor', 'runtime_not_ready',
@@ -34,7 +34,7 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
           ...(history.execution ? { execution: history.execution } : {}) });
       }
       if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
-      const body = JSON.parse((await readRawBody(req, 96 * 1024 * 1024)).toString('utf8'));
+      const body = parseJsonObject(await readRawBody(req, 96 * 1024 * 1024), { allowEmpty: false });
       if (!closed(body, ['action', 'owner', 'args', 'conversationId', 'allowThird', 'command', 'cursor', 'edit', 'requestId'])) fail();
       // Older renderers sent this quota confirmation flag. Accept at the
       // transport boundary, then deliberately discard it before backend calls.
@@ -84,6 +84,11 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         default: fail();
       }
       return json(res, result?.ok === false ? 409 : 200, result);
-    } catch (e) { const code = CODES.has(e.code) ? e.code : 'runtime_unavailable'; return json(res, 409, { ok: false, code, error: '会话操作未完成，请刷新状态后重试。' }); }
+    } catch (e) {
+      if (sendRequestError(res, e)) return;
+      const code = CODES.has(e.code) ? e.code : 'runtime_unavailable';
+      return json(res, ['invalid_request', 'invalid_command', 'invalid_cursor'].includes(code) ? 400 : 409,
+        { ok: false, code, error: '会话操作未完成，请刷新状态后重试。' });
+    }
   } };
 }

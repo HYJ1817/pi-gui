@@ -25,13 +25,14 @@ function scopeKey(scope) {
 function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
   createController = options => require('./browser-view.cjs').createBrowserController(options),
   createAgent = createBrowserAgent, createBridge = createBrowserAgentBridge, onFocus = () => {}, logEvent,
-  prepareSession = async () => {}, access, profiles, boundary, authorize, strictSender = false }) {
+  prepareSession = async () => {}, access, profiles, boundary, authorize, strictSender = false, captureTimeoutMs = 5000 }) {
   const token = randomUUID();
   const records = new Map();
   const retired = new Set();
   const sessionDenials = new Set();
   const sessions = new Map();
   const lanes = new Map();
+  const captures = new WeakMap();
   let focused = null, server = null, url = '', disposed = false, stopPromise, releaseGateway;
   let foreground = new AbortController();
   let preview = null;
@@ -371,9 +372,27 @@ function createRuntimeBrowserHost({ origin, getWindow, ipcMain, extensionPath,
     if (action === 'capture') {
       const wc = current?.controller.getWebContents?.();
       if (!wc || wc.isDestroyed?.()) return { ok: false, code: 'tab_not_found' };
+      if (captures.has(wc)) return { ok:false, code:'busy' };
       const generation = current.controller.getDocumentGeneration?.();
-      const png = (await wc.capturePage(undefined, {stayHidden:true,stayAwake:true})).toPNG();
-      if (tabs.getTab(current.id) !== current || generation !== current.controller.getDocumentGeneration?.()) return { ok: false, code: 'stale_browser_generation' };
+      const signal = AbortSignal.any([foreground.signal, current.lifetime.signal]);
+      let timer, abort;
+      const work = Promise.resolve().then(() => wc.capturePage(undefined, {stayHidden:true,stayAwake:true}));
+      captures.set(wc, work);
+      const settled = () => { if (captures.get(wc) === work) captures.delete(wc); };
+      void work.then(settled, settled);
+      let image;
+      try {
+        image = await Promise.race([work, new Promise((_, reject) => {
+          abort = () => reject(Error('cancelled'));
+          signal.addEventListener('abort', abort, {once:true});
+          if (signal.aborted) abort();
+          timer = setTimeout(() => reject(Error('timeout')), captureTimeoutMs);
+        })]);
+      } catch (error) { return {ok:false, code:error.message === 'timeout' ? 'timeout' : 'cancelled'}; }
+      finally { clearTimeout(timer); signal.removeEventListener('abort', abort); }
+      if (signal.aborted || disposed || r.retiring || records.get(r.key) !== r || focused !== r.key
+        || tabs.getTab(current.id) !== current || generation !== current.controller.getDocumentGeneration?.()) return { ok: false, code: 'stale_browser_generation' };
+      const png = image.toPNG();
       if (!png.length || png.length > 4 * 1024 * 1024) return { ok: false, code: 'screenshot_too_large' };
       return { ok: true, tabId: current.id, mimeType: 'image/png', data: png.toString('base64') };
     }

@@ -11,7 +11,7 @@
  * 能用原 requestId 查到事务状态并核对 native session；是否 stale 由服务按
  * 回读到的 sessionId 判断。正式 resend 仍严格绑定 bridgeRun。
  */
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 const MAX_BODY = 2 * 1024 * 1024;
 const BODY_KEYS = ['action', 'userIndex', 'kind', 'text', 'expectedEntryId', 'expectedLeafId', 'expectedParentId', 'expectedSessionId', 'requestId'];
@@ -143,7 +143,7 @@ export function createMessageEditRoutes({
       if (url.pathname !== '/api/message-edit' || req.method !== 'POST') {
         return json(res, 405, { ok: false, code: 'method_not_allowed' });
       }
-      const body = JSON.parse((await readRawBody(req, MAX_BODY)).toString('utf8'));
+      const body = parseJsonObject(await readRawBody(req, MAX_BODY), { allowEmpty: false });
       if (!closed(body, BODY_KEYS) || typeof body.action !== 'string') return json(res, 400, { ok: false, code: 'invalid_request' });
       /* status / recover 允许 bridge 换代后的旧 owner 查询；preflight / resend
        * 仍要求 owner 逐字段一致，不能把旧页面的编辑写进新会话。 */
@@ -166,6 +166,7 @@ export function createMessageEditRoutes({
         : await service.resend(io, body);
       return json(res, result?.ok ? 200 : 409, result);
     } catch (error) {
+      if (sendRequestError(res, error)) return;
       const tooLarge = /超过上限/.test(String(error?.message || ''));
       /* 服务层抛出的稳定错误码（stale_runtime / stale_session 等）要原样带回，
        * 不能一律压成 invalid_request —— 前端据此决定“刷新会话”还是“修正请求”。 */

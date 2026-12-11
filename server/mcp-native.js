@@ -87,7 +87,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 /* server 名的判定有**两套**，别混（见 `isServerName` / `isActionName`）：
  *   - 配置解析用上游规则（`/^[A-Za-z0-9_-]+$/`，不限长度）—— 决定「Pi 会不会加载它」；
@@ -1434,7 +1434,7 @@ export function createMcpNative({
         .then(async (raw) => {
           let body = {};
           try {
-            body = JSON.parse(raw || '{}');
+            body = parseJsonObject(raw);
           } catch {
             return json(res, 400, { ok: false, code: 'bad-json', error: '请求体不是合法 JSON' });
           }
@@ -1447,7 +1447,7 @@ export function createMcpNative({
             return json(res, 200, { ok: false, code: 'refresh-failed', error: clip(String((err && err.message) || err), 200) });
           }
         })
-        .catch((err) => json(res, 500, { ok: false, code: 'read-failed', error: String((err && err.message) || err).slice(0, 200) }));
+        .catch(err => { if (!sendRequestError(res, err)) json(res, 500, { ok: false, code: 'read-failed', error: '请求处理失败，请重试。' }); });
     }
     if (req.method === 'GET') {
       try {
@@ -1476,7 +1476,7 @@ export function createMcpNative({
       .then(async (raw) => {
         let body;
         try {
-          body = JSON.parse(raw || '{}');
+          body = parseJsonObject(raw);
         } catch {
           return json(res, 400, { ok: false, code: 'bad-json', error: '请求体不是合法 JSON' });
         }
@@ -1511,7 +1511,7 @@ export function createMcpNative({
           return json(res, 200, { ok: false, code: 'action-failed', error: clip(String((err && err.message) || err), 200) });
         }
       })
-      .catch((err) => json(res, 500, { ok: false, code: 'read-failed', error: String((err && err.message) || err).slice(0, 200) }));
+      .catch(err => { if (!sendRequestError(res, err)) json(res, 500, { ok: false, code: 'read-failed', error: '请求处理失败，请重试。' }); });
   }
 
   return {

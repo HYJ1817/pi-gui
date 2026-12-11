@@ -8,16 +8,39 @@ const TARGET_FIELDS = ['tabId', 'generation', 'documentGeneration', 'revision'];
 const sameTarget = (left, right) => TARGET_FIELDS.every(key => left[key] === right[key]);
 const ACTIONS = new Set(['open','snapshot','click','fill','press','reload','back','forward','screenshot','console','network','status']);
 const CODES = new Set(['desktop_required','agent_control_disabled','browser_closed','remote_origin_not_allowed','cdp_unavailable','cdp_attach_failed','navigation_failed','timeout','stale_browser_generation','stale_element_ref','element_not_found','element_not_interactable','unsupported_element','invalid_key','cancelled','invalid_request','internal']);
+const MAX_PERMITS = 256, MAX_PERMIT_BYTES = 65536, PERMIT_TTL_MS = 5000;
 function equal(a, b) { const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || '')); return x.length === y.length && timingSafeEqual(x, y); }
-function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs = 15000, bodyTimeoutMs = 5000, maxPayloadBytes = 65536, runtime = false }) {
+function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs = 15000, bodyTimeoutMs = 5000, maxPayloadBytes = 65536, runtime = false, now = Date.now }) {
   const master = randomBytes(32).toString('hex');
-  let session = '', epoch = 0, server = null, url = '', chain = Promise.resolve();
+  let session = '', epoch = 0, server = null, url = '', chain = Promise.resolve(), permitBytes = 0, permitTimer;
   const pending = new Map(); const issued = new Map(); const seen = new Set(); const cancelledIds = new Set();
+  function removePermit(id) {
+    const permit = issued.get(id);
+    if (!permit) return;
+    permitBytes -= permit.bytes;
+    issued.delete(id);
+  }
+  function sweepPermits() {
+    clearTimeout(permitTimer);
+    const currentTime = now();
+    for (const [id, permit] of issued) {
+      let current = false;
+      try { current = agent.status().available !== false && sameTarget(permit.target, agent.target({tabId:permit.target.tabId})); } catch {}
+      if (permit.expires <= currentTime || !current) removePermit(id);
+    }
+    if (issued.size) {
+      const expires = Math.min(...[...issued.values()].map(permit => permit.expires));
+      permitTimer = setTimeout(sweepPermits, Math.min(250, Math.max(1, expires - currentTime)));
+      permitTimer.unref?.();
+    }
+  }
   function invalidate(disable = false) {
     epoch++;
     for (const controller of pending.values()) controller.abort();
     pending.clear();
     issued.clear();
+    permitBytes = 0;
+    clearTimeout(permitTimer);
     agent.invalidate?.();
     if (disable) return agent.setEnabled(false);
   }
@@ -62,17 +85,20 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     if (req.url === '/state') {
       if (!runtime) return reply(res, 200, { ok:true, epoch, generation:agent.status().generation });
       if (seen.has(body.requestId) || cancelledIds.has(body.requestId)) return error(res, 409, 'cancelled');
-      const now = Date.now();
-      for (const [id, permit] of issued) {
-        if (permit.expires >= now) break;
-        issued.delete(id);
-      }
+      sweepPermits();
+      if (issued.has(body.requestId) || issued.size >= MAX_PERMITS) return error(res, 409, 'busy');
       const target = agent.target({ tabId: body.tabId });
       const nonce = randomBytes(16).toString('hex');
-      issued.set(body.requestId, { nonce, target, expires: now + bodyTimeoutMs });
+      const permit = { nonce, target, expires: now() + Math.min(bodyTimeoutMs, PERMIT_TTL_MS) };
+      // Include bookkeeping plus conservative serialized-number overhead.
+      permit.bytes = Buffer.byteLength(JSON.stringify([body.requestId, permit])) + 32;
+      if (permitBytes + permit.bytes > MAX_PERMIT_BYTES) return error(res, 409, 'busy');
+      issued.set(body.requestId, permit);
+      permitBytes += permit.bytes;
+      sweepPermits();
       return reply(res, 200, { ok:true, epoch, ...target, nonce });
     }
-    if (req.url === '/cancel') { if (cancelledIds.size >= 10000) { invalidate(); cancelledIds.clear(); } cancelledIds.add(body.requestId); issued.delete(body.requestId); pending.get(body.requestId)?.abort(); return reply(res, 200, {ok:true}); }
+    if (req.url === '/cancel') { if (cancelledIds.size >= 10000) { invalidate(); cancelledIds.clear(); } cancelledIds.add(body.requestId); removePermit(body.requestId); pending.get(body.requestId)?.abort(); return reply(res, 200, {ok:true}); }
     if (req.url !== '/action' || !(runtime ? RUNTIME_ACTIONS.includes(body.action) : ACTIONS.has(body.action))) return error(res, 400, 'unknown_action');
     if (typeof body.requestId !== 'string' || !/^[\w.-]{1,128}$/.test(body.requestId) || !body.args || Array.isArray(body.args) || typeof body.args !== 'object') return error(res, 400, 'invalid_request');
     if (body.epoch !== epoch) return error(res, 409, 'cancelled');
@@ -80,12 +106,12 @@ function createBrowserAgentBridge({ agent, onAvailability = () => {}, timeoutMs 
     if (runtime && !validRuntimeAction(body.action, body.args)) return error(res, 400, 'invalid_arguments');
     const allowed = body.action === 'open' ? ['url'] : body.action === 'click' ? ['ref'] : body.action === 'fill' ? ['ref','text'] : body.action === 'press' ? ['key'] : ['console','network'].includes(body.action) ? ['limit'] : [];
     if (!runtime && Object.keys(body.args).some(key => !allowed.includes(key))) return error(res,400,'invalid_request');
-    if (seen.has(body.requestId) || (!runtime && (pending.size >= 64 || seen.size >= 10000))) return error(res, 409, 'busy');
+    if (seen.has(body.requestId) || pending.size >= 64 || (!runtime && seen.size >= 10000)) return error(res, 409, 'busy');
     const target = runtime ? agent.target(body.args) : { generation: agent.status().generation };
     if (runtime) {
       const permit = issued.get(body.requestId);
-      issued.delete(body.requestId);
-      if (!permit || permit.expires < Date.now() || !equal(body.nonce, permit.nonce)) return error(res, 409, 'cancelled');
+      removePermit(body.requestId);
+      if (!permit || permit.expires <= now() || !equal(body.nonce, permit.nonce)) return error(res, 409, 'cancelled');
       if (!sameTarget(body, target) || !sameTarget(permit.target, target)) return error(res, 409, 'stale_browser_generation');
     }
     seen.add(body.requestId);

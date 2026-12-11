@@ -21,7 +21,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { normalizeForCompare, realPathOrNull } from '../lib/safe-path.js';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { scrubInternalEnv } from './child-env.js';
 import {
   resolveTerminalShell,
@@ -995,8 +995,9 @@ export function createTerminal({
     }
     let body;
     try {
-      body = JSON.parse((await readRawBody(req, limits.maxBodyBytes)).toString('utf8') || '{}');
-    } catch {
+      body = parseJsonObject(await readRawBody(req, limits.maxBodyBytes));
+    } catch (error) {
+      if (sendRequestError(res, error)) return;
       return json(res, 400, { ok: false, code: 'invalid_request', error: '请求不是合法 JSON。' });
     }
     try {

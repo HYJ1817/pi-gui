@@ -1,4 +1,4 @@
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { isHtmlArtifactId } from '../public/html-artifact-model.js';
 import { htmlReferencesInPath, sameHtmlReference } from './html-artifact-projection.js';
 import { readHtmlArtifactSession, htmlSessionIdentity } from './html-artifact-sessions.js';
@@ -111,8 +111,7 @@ export function createHtmlArtifactHttp({ store, resolveScope, logEvent = null } 
     let scopeKind = 'unknown';
     try {
       let body;
-      try { body = JSON.parse((await readRawBody(req, 8192)).toString('utf8')); }
-      catch { fail('invalid_request'); }
+      body = parseJsonObject(await readRawBody(req, 8192), { allowEmpty: false });
       if (!closed(body, ['id', 'scope']) || !isHtmlArtifactId(body.id)) fail('invalid_request');
       scopeKind = body.scope?.owner ? 'live' : body.scope?.conversationId ? 'dormant' : body.scope?.sessionId ? 'classic_history' : 'unknown';
       const readPath = await resolveScope(body.scope), first = await readPath();
@@ -125,6 +124,7 @@ export function createHtmlArtifactHttp({ store, resolveScope, logEvent = null } 
       if (!sameBranchAdvance(first, last) || !htmlReferencesInPath(last.entries).some(ref => sameHtmlReference(ref, reference))) fail('reference_pending');
       return json(res, 200, { ok: true, artifact: snapshot.artifact, html: snapshot.html });
     } catch (error) {
+      if (sendRequestError(res, error)) return;
       const code = READ_ERROR_CODES.has(error?.code) ? error.code : 'html_store_unavailable';
       safeLog('runtime.html_artifact_read_failed', { kind: scopeKind, code });
       return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code });

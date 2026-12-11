@@ -28,7 +28,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { normalizeFallbackConfig } from '../lib/model-fallback.js';
 import * as secureFiles from '../lib/secure-files.js';
 
@@ -768,7 +768,7 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
           stillCurrent();
           let payload;
           try {
-            payload = JSON.parse(raw || '{}');
+            payload = parseJsonObject(raw);
           } catch {
             return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
           }
@@ -829,7 +829,11 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
             restarted,
           });
         })
-        .catch((err) => json(res, ['stale_workspace', 'stale_runtime'].includes(err.code) ? 409 : 500, { ok: false, code: err.code, error: `保存失败：${err.message}` }));
+        .catch(err => {
+          if (sendRequestError(res, err)) return;
+          const stale = ['stale_workspace', 'stale_runtime'].includes(err.code);
+          json(res, stale ? 409 : 500, { ok: false, code: stale ? err.code : 'save_failed', error: '保存未完成，请刷新后重试。' });
+        });
     }
 
     return json(res, 405, { ok: false, error: 'Method not allowed' });
@@ -846,7 +850,7 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
     if (req.method === 'PUT') {
       let raw;
       try { raw = await readBody(req); }
-      catch { return json(res, 400, { ok: false, error: '无法读取项目配置请求' }); }
+      catch (error) { if (sendRequestError(res, error)) return; throw error; }
       try { payload = JSON.parse(raw || '{}'); }
       catch { return json(res, 400, { ok: false, error: '请求体不是合法 JSON' }); }
       if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {

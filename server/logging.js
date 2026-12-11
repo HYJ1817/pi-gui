@@ -13,7 +13,7 @@ import path from 'node:path';
 import os from 'node:os';
 import logCoreModule from '../lib/log-core.cjs';
 import { EVENT_CATALOG, LEVELS, SOURCES } from '../lib/log-contract.cjs';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, sendRequestError } from './http-utils.js';
 
 const { createLogCore, scrubShortText } = logCoreModule;
 const MAX_CLIENT_BODY = 32 * 1024;
@@ -132,7 +132,7 @@ export function createLogService({
     return true;
   }
 
-  async function handle(req, res, url) {
+  async function handleRequest(req, res, url) {
     const pathname = url.pathname;
     if (!pathname.startsWith('/api/logs')) return false;
     if (req.method === 'GET' && pathname === '/api/logs/status') {
@@ -155,7 +155,7 @@ export function createLogService({
       return json(res, 200, result);
     }
     if (req.method === 'POST' && pathname === '/api/logs/settings') {
-      const text = await readBody(req, MAX_SETTINGS_BODY).catch(() => null);
+      const text = await readBody(req, MAX_SETTINGS_BODY);
       const body = text ? parseJSON(text) : null;
       if (!body) return json(res, 400, { ok: false, code: 'invalid_body' });
       const patch = {};
@@ -167,13 +167,13 @@ export function createLogService({
       return json(res, result.ok ? 200 : 409, result);
     }
     if (req.method === 'POST' && pathname === '/api/logs/clear') {
-      const text = await readBody(req, MAX_SETTINGS_BODY).catch(() => null);
+      const text = await readBody(req, MAX_SETTINGS_BODY);
       const body = text ? parseJSON(text) : null;
       if (!body || body.confirm !== true) return json(res, 400, { ok: false, code: 'confirmation_required' });
       return json(res, 200, core.clearLogs());
     }
     if (req.method === 'POST' && pathname === '/api/logs/export/preview') {
-      const text = await readBody(req, MAX_SETTINGS_BODY).catch(() => null);
+      const text = await readBody(req, MAX_SETTINGS_BODY);
       const body = text ? parseJSON(text) : {};
       if (!body) return json(res, 400, { ok: false, code: 'invalid_body' });
       const windowMinutes = intParam(body.windowMinutes, 1, 1440, 30);
@@ -188,7 +188,7 @@ export function createLogService({
       return json(res, 200, result);
     }
     if (req.method === 'POST' && pathname === '/api/logs/export') {
-      const text = await readBody(req, MAX_SETTINGS_BODY * 2).catch(() => null);
+      const text = await readBody(req, MAX_SETTINGS_BODY * 2);
       const body = text ? parseJSON(text) : null;
       if (!body || body.confirm !== true) return json(res, 400, { ok: false, code: 'confirmation_required' });
       const windowMinutes = intParam(body.windowMinutes, 1, 1440, 30);
@@ -214,13 +214,21 @@ export function createLogService({
       return true;
     }
     if (req.method === 'POST' && pathname === '/api/logs/events') {
-      const text = await readBody(req, MAX_CLIENT_BODY).catch(() => null);
+      const text = await readBody(req, MAX_CLIENT_BODY);
       const body = text ? parseJSON(text) : null;
       if (!body) return json(res, 400, { ok: false, code: 'invalid_body' });
       const result = acceptClientEvents(body);
       return json(res, result.ok ? 200 : 400, result);
     }
     return json(res, 404, { ok: false, code: 'not_found' });
+  }
+
+  async function handle(req, res, url) {
+    try { return await handleRequest(req, res, url); }
+    catch (error) {
+      if (sendRequestError(res, error)) return;
+      throw error;
+    }
   }
 
   /* 未捕获异常只记录安全错误名与堆栈帧；不使用 uncaughtException 处理器，

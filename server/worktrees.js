@@ -3,7 +3,7 @@ import path from 'node:path';
 import { randomUUID, createHash } from 'node:crypto';
 import { isInside, canonicalPath } from '../lib/safe-path.js';
 import { samePath, failure, fileIdentity, worktreeGit, repository, inventory, sourceCommit, validBranch, dirtyStatus, branchName, adminDirectory } from '../lib/git-worktree.js';
-import { json, readRawBody } from './http-utils.js';
+import { json, readRawBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { withTaskGrant, proveTaskSource, markTaskCreationSettled } from './worktree-task-scope.js';
 
 const uuid = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value);
@@ -348,13 +348,13 @@ export function createWorktrees({ dataDir, getProjects, getContext = () => ({ cw
     try {
       if (req.method === 'GET') return json(res, 200, await list({ project: url.searchParams.get('project') }));
       if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request', error: MESSAGES.invalid_request });
-      const body = JSON.parse((await readRawBody(req, 4096)).toString('utf8'));
+      const body = parseJsonObject(await readRawBody(req, 4096), { allowEmpty: false });
       if (!closed(body, ['action', 'project', 'branch', 'source', 'nonce', 'id', 'epoch', 'archived', 'contextGeneration'])) throw failure('invalid_request');
       const { action, contextGeneration, ...args } = body;
       if (contextGeneration !== getContext().generation) throw failure('stale_workspace');
       const actions = { prepare, create, open, archive, remove }; if (!Object.hasOwn(actions, action)) throw failure('invalid_request');
       return json(res, 200, await actions[action](args, contextGeneration));
-    } catch (e) { const code = Object.hasOwn(MESSAGES, e.code) ? e.code : 'invalid_request'; return json(res, 409, { ok: false, code, error: MESSAGES[code] }); }
+    } catch (e) { if (sendRequestError(res, e)) return; const code = Object.hasOwn(MESSAGES, e.code) ? e.code : 'invalid_request'; return json(res, code === 'invalid_request' ? 400 : 409, { ok: false, code, error: MESSAGES[code] }); }
   }
   return { prepare, create, createTask, list, open, archive, remove, projectFor, validateCurrent, withActivation, withWorkspace, handle,
     prepareCandidate:(args,expected)=>serialize(()=>prepareImpl(args,true),expected),

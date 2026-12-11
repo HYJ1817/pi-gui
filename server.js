@@ -179,7 +179,7 @@ import { runShellCommand, runCli, killTree } from './server/agents/cli.js';
 import { gitStatus, worktreeTree, treeDiff, treeNumstat } from './lib/git.js';
 import { createUploads, createUploadConversationGuard } from './server/uploads.js';
 import { probeOccupiedPort } from './server/port-owner.js';
-import { json, readRawBody } from './server/http-utils.js';
+import { json, readRawBody, createHttpListener } from './server/http-utils.js';
 import { resolveDataDir, isSeaRuntime, isPiGuiSourceRepo, getProtectedRoots } from './server/data-dir.js';
 import { createSystemStorage } from './server/system-storage.js';
 import { startSystemNetwork } from './server/system-network-agent.js';
@@ -2264,7 +2264,7 @@ if (process.send) process.on('message', async message => {
   const result = await htmlArtifactMaintenance.run({ action: message.action });
   process.send?.({ type: 'html-artifact-maintenance', id: message.id, ...result });
 });
-const server = http.createServer((req,res) => {
+const server = http.createServer(createHttpListener((req,res) => {
   if (updateMaintenance.locked() && req.method !== 'GET' && req.method !== 'HEAD') {
     const denied = auth.denyRequest(req);
     if(denied)return json(res,denied.code,{ok:false,error:denied.error});
@@ -2273,12 +2273,8 @@ const server = http.createServer((req,res) => {
     return;
   }
   updateMaintenance.track(req,res);
-  const projectStorageFailure = error => {
-    if (res.headersSent || !sendProjectStorageError(res, error)) throw error;
-  };
-  try { return route(req, res)?.catch?.(projectStorageFailure); }
-  catch (error) { return projectStorageFailure(error); }
-});
+  return route(req, res);
+}, { onError: sendProjectStorageError }));
 
 // This installation channel belongs to the directly spawned Electron backend.
 if (desktopEnvironment && process.send) process.on('message', async message => {

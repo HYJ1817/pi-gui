@@ -10,6 +10,7 @@ export const OFFICE_LIMITS = Object.freeze({
   totalBytes: 64 * 1024 * 1024,
   xmlBytes: 8 * 1024 * 1024,
   xmlNodes: 150000,
+  xmlDepth: 100,
   rows: 50000,
   columns: 128,
   cells: 500000,
@@ -38,7 +39,6 @@ export function xmlText(bytes) {
   try { text = new TextDecoder(encoding, { fatal: true }).decode(bytes); }
   catch { throw officeError('encoding'); }
   if (/<!\s*(?:DOCTYPE|ENTITY)|<\?xml-stylesheet|\u0000/i.test(text)) throw officeError('active-content');
-  if (/&(?!(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[\da-f]{1,6});)/i.test(text)) throw officeError('entity');
   return text;
 }
 
@@ -83,6 +83,65 @@ function tagEnd(xml, open) {
     else if (ch === '>') return cursor;
   }
   throw officeError('format');
+}
+
+// Bound XML structure and text before any DOM reader can allocate nodes. The
+// optional counter spans all XML parts of one Office package.
+export function inspectOfficeXml(bytes, counter = { nodes: 0, textChars: 0 }) {
+  if (bytes.length > OFFICE_LIMITS.xmlBytes) throw officeError('xml-limit');
+  const xml = xmlText(bytes);
+  const stack = [];
+  let index = 0;
+  const text = value => {
+    if (/&(?!(?:amp|lt|gt|quot|apos|#\d{1,7}|#x[\da-f]{1,6});)/i.test(value)) throw officeError('entity');
+    counter.textChars += decodeValueEntities(value).replace(/&(?:amp|lt|gt|quot|apos);/g, '_').length;
+    if (counter.textChars > OFFICE_LIMITS.textChars) throw officeError('xml-limit');
+  };
+  while (index < xml.length) {
+    const open = xml.indexOf('<', index);
+    if (open < 0) { text(xml.slice(index)); break; }
+    text(xml.slice(index, open));
+    if (++counter.nodes > OFFICE_LIMITS.xmlNodes) throw officeError('xml-limit');
+    let end;
+    if (xml.startsWith('<!--', open)) {
+      end = xml.indexOf('-->', open + 4);
+      if (end < 0) throw officeError('format');
+      index = end + 3;
+    } else if (xml.startsWith('<![CDATA[', open)) {
+      end = xml.indexOf(']]>', open + 9);
+      if (end < 0) throw officeError('format');
+      counter.textChars += end - open - 9;
+      if (counter.textChars > OFFICE_LIMITS.textChars) throw officeError('xml-limit');
+      index = end + 3;
+    } else if (xml[open + 1] === '?') {
+      end = xml.indexOf('?>', open + 2);
+      if (end < 0) throw officeError('format');
+      index = end + 2;
+    } else {
+      end = tagEnd(xml, open);
+      const tag = xml.slice(open, end + 1);
+      const name = /^<\/?([^\s/>]+)/.exec(tag)?.[1];
+      if (!name || tag.startsWith('<!')) throw officeError('format');
+      if (tag[1] === '/') {
+        if (stack.pop() !== name) throw officeError('format');
+      } else {
+        // Entity points in attributes must also be valid before DOM decoding.
+        text(tag.replace(/^<[^\s/>]+|\/?\s*>$/g, ''));
+        // Every attribute contributes '='. Counting quoted '=' conservatively
+        // also keeps this scan linear for long whitespace or malformed tags.
+        for (const _attribute of tag.matchAll(/=/g)) {
+          if (++counter.nodes > OFFICE_LIMITS.xmlNodes) throw officeError('xml-limit');
+        }
+        if (!/\/\s*>$/.test(tag)) {
+          stack.push(name);
+          if (stack.length > OFFICE_LIMITS.xmlDepth) throw officeError('xml-limit');
+        }
+      }
+      index = end + 1;
+    }
+  }
+  if (stack.length) throw officeError('format');
+  return xml;
 }
 
 /* Read attributes from a tag body with XML lexical rules, on RAW source text.
@@ -212,7 +271,8 @@ export function inspectOffice(bytes, kind, { validateXml } = {}) {
     maxRatio: 200,
   });
   const names = new Set();
-  let nodes = 0, pixels = 0, images = 0, slides = 0, sheets = 0, cells = 0, aspect = 16 / 9;
+  let pixels = 0, images = 0, slides = 0, sheets = 0, cells = 0, aspect = 16 / 9;
+  const xmlCounter = { nodes: 0, textChars: 0 };
   const required = { docx: 'word/document.xml', xlsx: 'xl/workbook.xml', pptx: 'ppt/presentation.xml' }[kind];
   for (const entry of zip.entries) {
     const name = entry.name.toLowerCase();
@@ -225,8 +285,7 @@ export function inspectOffice(bytes, kind, { validateXml } = {}) {
     // must be checked before JSZip inside a third-party reader sees the bytes.
     const data = zip.read(entry.name, OFFICE_LIMITS.entryBytes);
     if (/\.(?:xml|rels)$/.test(name)) {
-      if (data.length > OFFICE_LIMITS.xmlBytes) throw officeError('xml-limit');
-      const rawXml = xmlText(data);
+      const rawXml = inspectOfficeXml(data, xmlCounter);
       // The pinned PPTX reader has a small hand-written tokenizer, not a full
       // XML lexer. CDATA and non-prolog PIs can make it scan quoted text as
       // markup despite being well-formed XML. Refuse those unsupported forms
@@ -240,8 +299,6 @@ export function inspectOffice(bytes, kind, { validateXml } = {}) {
         if (!point || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) throw officeError('entity');
         return String.fromCodePoint(point);
       });
-      nodes += (xml.match(/</g) || []).length;
-      if (nodes > OFFICE_LIMITS.xmlNodes) throw officeError('xml-limit');
       if (/(?:macroEnabled|vbaProject|oleObject|activeX|attachedTemplate)/i.test(xml)) {
         throw officeError('active-content');
       }

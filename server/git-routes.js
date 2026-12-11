@@ -20,7 +20,7 @@
  * 由前端问过用户再带授权重发 —— 所以这里不需要为「需要确认」单独设计状态码。
  */
 import { gitDiff, gitRestore, gitStatus, resolveOpenTarget, restoreAllGit } from '../lib/git.js';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 
 /** 越权类错误 → 403；参数缺失 → 400；其余（非仓库 / git 未安装 / 没有改动 / 需确认）→ 200。 */
 function gitStatusOf(result) {
@@ -72,7 +72,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
       .then(async (raw) => {
         let payload;
         try {
-          payload = JSON.parse(raw || '{}');
+          payload = parseJsonObject(raw);
         } catch {
           return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
         }
@@ -89,7 +89,8 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
           return json(res, gitStatusOf(r), r);
         }
 
-        const rel = String(payload.path ?? '');
+        if (payload.path !== undefined && typeof payload.path !== 'string') return json(res, 400, { ok: false, code: 'invalid_request' });
+        const rel = payload.path ?? '';
         if (!rel.trim()) return json(res, 400, { ok: false, error: '缺少 path' });
 
         if (sub === 'diff') {
@@ -117,7 +118,7 @@ export function createGitRoutes({ runtime, withScopedWorkspace = null, admission
 
         return json(res, 404, { ok: false, error: '未知的 Git 接口' });
       })
-      .catch((err) => json(res, 500, { ok: false, error: String(err.message) }));
+      .catch(err => { if (!sendRequestError(res, err)) json(res, 500, { ok: false, code: 'internal_error', error: 'Git 操作未完成，请重试。' }); });
   }
 
   return { handle };

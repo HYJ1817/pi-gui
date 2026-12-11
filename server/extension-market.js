@@ -37,7 +37,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 import { promisify } from 'node:util';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import {
   GALLERY_URL, builtinMarketItems, emptyMarketItem, normalizeSearchObject, reviveCatalogItem, normalizeManifest,
   parseMarketQuery, searchTokens, matchesTokens, sortMarketItems, availableSorts, categoryCounts,
@@ -643,8 +643,9 @@ export function createExtensionMarket({
       if (req.method !== 'POST') return json(res, 405, codeError('method-not-allowed', '只支持 GET / POST'));
       let body;
       try {
-        body = JSON.parse((await readBody(req, 4096)) || '{}');
-      } catch {
+        body = parseJsonObject(await readBody(req, 4096));
+      } catch (error) {
+        if (error.status === 413 && sendRequestError(res, error)) return;
         return json(res, 400, codeError('bad-body', '请求体不是合法 JSON'));
       }
       return json(res, 200, await act(body));

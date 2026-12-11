@@ -24,7 +24,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { isInside, normalizeForCompare, realPathOrNull, resolveProjectPath } from '../lib/safe-path.js';
 import { evaluateSystemOpen, EXECUTABLE_MAGIC } from './open-policy.js';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { directoryIdentityOf, fileIdentityOf, sameStatIdentity } from '../lib/file-identity.js';
 import { PREVIEW_LIMITS, previewPolicy, assertPreviewHeader, previewRange } from '../lib/file-preview-policy.js';
 import { assertPreviewRelative, assertPreviewPath, openPreviewReader, sendPreviewContent } from '../lib/file-preview-reader.js';
@@ -745,8 +745,9 @@ export function createFiles({
   async function openTarget(req, res) {
     let payload;
     try {
-      payload = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
-    } catch {
+      payload = parseJsonObject(await readBody(req, 16 * 1024));
+    } catch (error) {
+      if (sendRequestError(res, error)) return;
       return json(res, 400, { ok: false, code: 'invalid_request', error: '请求体不是合法 JSON。' });
     }
     const requested = String(payload?.path ?? '');
@@ -942,8 +943,9 @@ export function createFiles({
     if (!grants) return externalUnavailable(res);
     let payload;
     try {
-      payload = JSON.parse((await readBody(req, 16 * 1024)) || '{}');
-    } catch {
+      payload = parseJsonObject(await readBody(req, 16 * 1024));
+    } catch (error) {
+      if (sendRequestError(res, error)) return;
       return json(res, 400, { ok: false, code: 'invalid_request', error: '请求体不是合法 JSON。' });
     }
     try {
@@ -998,8 +1000,9 @@ export function createFiles({
     if (!grants) return externalUnavailable(res);
     let payload;
     try {
-      payload = JSON.parse((await readBody(req, 8 * 1024)) || '{}');
-    } catch {
+      payload = parseJsonObject(await readBody(req, 8 * 1024));
+    } catch (error) {
+      if (sendRequestError(res, error)) return;
       return json(res, 400, { ok: false, code: 'invalid_request', error: '请求体不是合法 JSON。' });
     }
     try {

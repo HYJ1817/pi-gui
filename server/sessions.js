@@ -29,7 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { isSafeSessionId } from '../lib/session-id.js';
 import * as secureFiles from '../lib/secure-files.js';
-import { json, readBody } from './http-utils.js';
+import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { piState, sessionMessageBody } from './pi-compat.js';
 import { extractSessionTitleText, parseLatestNativeName } from './session-title-context.js';
 import { frameSessionJsonl } from '../lib/session-jsonl.js';
@@ -1414,11 +1414,13 @@ export function createSessions({
     if (raw && raw.__tooBig) return { err: { status: 413, body: { ok: false, error: raw.__tooBig } } };
     let body;
     try {
-      body = JSON.parse(raw || '{}');
+      body = parseJsonObject(raw);
     } catch {
       return { err: { status: 400, body: { ok: false, error: '请求体不是合法 JSON' } } };
     }
-    if (typeof body.id !== 'string' || !body.id || body.id.length > 64) {
+    if (typeof body.id !== 'string' || !body.id || body.id.length > 64
+      || Object.keys(body).some(key => !['id', 'archived'].includes(key))
+      || body.archived !== undefined && typeof body.archived !== 'boolean') {
       return { err: { status: 400, body: { ok: false, error: '缺少合法的会话 ID' } } };
     }
     return { id: body.id, body };
@@ -1429,8 +1431,8 @@ export function createSessions({
     if (p === '/api/sessions/project-archive' || p === '/api/sessions/project-delete') {
       if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'invalid_request' });
       let body;
-      try { body = JSON.parse(await readBody(req)); }
-      catch { return json(res, 400, mutationUnavailable('invalid_request')); }
+      try { body = parseJsonObject(await readBody(req), { allowEmpty: false }); }
+      catch (error) { if (sendRequestError(res, error)) return; throw error; }
       const archive = p === '/api/sessions/project-archive';
       const keys = archive ? ['id', 'project', 'sessionId', 'archived'] : ['id', 'project', 'sessionId'];
       if (!body || typeof body !== 'object' || Array.isArray(body)
@@ -1464,13 +1466,14 @@ export function createSessions({
     }
     if (p === '/api/sessions/name') {
       if (req.method !== 'POST') return json(res, 405, { ok: false, error: 'Method not allowed' });
-      const raw = await readBody(req).catch(() => '{}');
       let body;
       try {
-        body = JSON.parse(raw || '{}');
-      } catch {
-        return json(res, 400, { ok: false, error: '请求体不是合法 JSON' });
+        body = parseJsonObject(await readBody(req));
+      } catch (error) {
+        if (sendRequestError(res, error)) return;
+        throw error;
       }
+      if (typeof body.name !== 'string' || Object.keys(body).some(key => key !== 'name')) return json(res, 400, { ok: false, code: 'invalid_request' });
       return json(res, 200, await rename(body.name));
     }
     if (p === '/api/sessions/archive') {
