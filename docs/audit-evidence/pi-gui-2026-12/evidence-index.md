@@ -208,3 +208,24 @@
 ## 9. 修改范围确认
 
 本阶段新增/修改仅限：`docs/pi-gui-readonly-engineering-audit-2026-12.md`（原文归档）、`docs/pi-gui-hardening-and-performance-plan-2026-12.md`（按任务修订）、`docs/audit-evidence/pi-gui-2026-12/`（证据）、`tests/audit-p0/`（隔离探针与 canonical 核对工具）。**零产品代码、零 canonical 登记、零 CI/package 变更**；`git diff origin/main` 的文件清单可在交付提交后复核。
+
+---
+
+## 10. P1 整改状态（追加，不改动以上 P0 历史内容）
+
+P1「文件系统安全与会话操作边界整改」的完整验收材料见
+[p1-filesystem-acceptance.md](p1-filesystem-acceptance.md)。要点：
+
+- P0 的 7 项漏洞复现（F-01/F-02/F-03/F-04/F-05/F-14/F-15）已全部转换为断言安全性质的
+  canonical 回归：`tests/p1-session-security.cjs`、`tests/p1-project-config-security.cjs`、
+  `tests/p1-git-security.cjs`、`tests/secure-files.cjs` 已登记进 `package.json` 唯一测试链
+  与 `scripts/test-group-plan.mjs` 分组；`tests/audit-p0/` 独立探针保留原状作为修复前证据，
+  其 README 说明了已修复问题的探针解释口径。
+- C-01：realpath/native 验证失败 fail-open **证实存在**（与 F-04 同根因）并已修复：
+  验证失败 fail-closed，失败候选不缓存、不 fallback、不重读旧路径；stale 重试按对象身份
+  （volume:fileId）过滤，替换对象即使字节相同也拒绝。
+- C-02：经重新设计统一 writer 与逐项源码核对，restore 链中**未发现外部 Git writer**；
+  tracked/index/pointer/final writer 变体全部纳入统一安全边界并有红/绿回归。
+- **F-09/F-10 不在本阶段核销**，继续保留在 P2；原审计 8 个 Blocker 不因 P1 交付而全部关闭。
+- POSIX/macOS/Linux、UNC/subst、非 NTFS、跨卷资格未验证或明确 fail-closed，不以 Windows
+  结果替代其他平台资格。

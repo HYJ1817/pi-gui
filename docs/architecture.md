@@ -301,6 +301,23 @@ P25 的认证 adapter 是独立例外：它只在私有 worker 内 import 同一
 - **崩溃收尾**：桥接退出时把还挂在 `running` 的工具条目收成「未完成」，
   不让界面永远转下去。
 
+### Runtime 原生会话绑定与刷新
+
+`session-runtime.js` 的 `sessionLocator` 固定 normal/branch 模式与完整 owner，
+按该 Runtime 的 `workspace.cwd` 调用 sessions 的严格 UUID 定位；列表和搜索继续
+best-effort。未完成的枚举或读取抛出 `session_lookup_unconfirmed`，不能作为会话消失的证明。
+
+`runtime-registry.js` 每次刷新另持有唯一 token，在 `get_state` 与 locator 等待后
+核对完整 owner（含 runtime generation）、活动实例归属、非 branching 和 adapter
+仍为 ready。同 generation 的较旧刷新也会失效，其成功、null 或异常均不得覆盖新证明。
+当前刷新读取未确认时保留 child、slot 和 workspace lease，进入受保护的 error 状态；
+新 prompt 被拒绝，adapter 工具/配置准入等待后，最终 `rpc.send` 前的同步 `beforeSend`
+还须复核 lifecycle ready 且无 `sessionRefreshBlocked`。Stop 保持独立路径，
+同 owner 且 adapter 仍 ready 时继续可用。后续当前证明可恢复
+可用状态，显式 restart/close 仍负责原有清理；已证实的身份冲突继续走既有拒绝路径。
+成功可见输出的自动标题资格最多暂存一条 owner/result，不暂存未确认 locator，
+由后续当前证明兑现。状态与标题细节见 [会话](sessions.md#十八普通会话自动恢复与实例保留生命周期)。
+
 ### 异步链路审计结论（P4 阶段整理）
 
 | 链路 | 原有风险 | 处理 |
@@ -484,7 +501,8 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
     —— 与 Pi 更新同源，不可能各解析出不同的 pi。见 [security.md](security.md)
   - `sessions.js` — 会话列表 / 切换 / 归档 / 删除；标题读取按「头部 + 尾部确认
     最新原生名」处理大文件，并提供受信的项目内会话解析（改名服务复用，
-    Renderer 不提交文件路径）。见 [sessions.md](sessions.md)
+    Renderer 不提交文件路径）。异步 UUID 定位可要求完整读取，供 Runtime 绑定使用；
+    普通列表/搜索保持 best-effort。见 [sessions.md](sessions.md)
   - `session-titles.js` — AI 标题的触发 / 生成 / 归属校验 / 降级，以及
     **任意会话重命名**的权威服务（稳定身份 + 修订号，不激活会话、不写 Pi 的
     JSONL）；运行时不阻塞回复。配套 `session-title-context.js`（纯解析与输出校验）、
@@ -527,6 +545,50 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
 - `lib/assets.js` — 静态资源解析（SEA 内嵌 vs 读磁盘两套模式）
 - `lib/git.js` — Git 状态 / diff / 撤销。默认只读；写操作只有「撤销单个文件」
   与「撤销全部」，且两条权限闸门（删未跟踪文件、取消暂存）默认关闭
+- `lib/secure-files.js` / `server/secure-files-native.ps1` — Windows x64 NTFS
+  文件 writer 安全边界。固定本地卷锚点后按已持有目录句柄相对打开，拒绝
+  reparse/device/hardlink；root、父链、源与目的地 witness 独立验证，最终写入
+  使用 TxF 加事务内 fresh witness 与提交后结果复核。Git restore、会话回收站、
+  项目配置写入等新增 writer 不得另建第二套文件安全体系。
+  helper 与私有 guardian 一样，从固定 `$PSHOME` 系统 Utility manifest 加载
+  `Add-Type`，避免环境模块发现参与原生边界的编译入口。
+  纯读取显式使用 `readOnly:true`：目录链仍严格持有，只有普通文件 leaf 使用
+  READ/WRITE share（不允许 delete），配合相对打开的 R-only oplock 验证短时读取窗口。
+  窗口变更或无法确认时不返回字节；有界重试只沿用原 root/父链/leaf 身份。
+  read-tag witness 不能进入 writer，变更入口在原授权内按严格共享模式重新读取并核对
+  header 归属，取得 writer witness 后，在 RPC await 前后保持完整版本绑定。
+  `readMany` 每项关闭 leaf/lease 后才编码，不将长时句柄占用转嫁给 Pi 追加。
+  `lib/session-jsonl.js` 统一有界窗口分行；解析缓存只复用本次实际正文摘要对应的解析结果。
+  Registry 的未确认保护继续适用；并发资格与最终验收状态见
+  [当前 P1 证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#本轮读取架构调整)。
+- `lib/secure-files-transport.js` — 上述原生边界的有界异步传输。短期租约只复用
+  PowerShell/C# 编译，不复用文件授权、事务或对象句柄；JSON header 的版本和请求 ID
+  隔离消息，执行超时、队列条数/字节、输出预算、取消、熔断和关闭由该模块持有。
+  每个 native operation 独立清理资源。派发前业务 owner/generation 复核由调用方
+  通过同步 `beforeDispatch` 提供，文件最终 writer 验证仍由 native 持有。
+  writer 丢失确认返回未知提交并只读复核，不重放；Git 两阶段发布分别记录
+  worktree/index 状态，不能把第二阶段失败解释为第一阶段未发生。
+  原生协议先限制字节及严格 JSON 对象图，再单次解析；入队 payload 固定成发送快照。
+  异步 read/readMany 协商 raw-v1，以有界 JSON header 加精确长度的原始正文传输，
+  避免正文的 Base64 与大字符串序列化；同步 JSON 合同及全部 writer 协议保持兼容。
+  完整正文、行数与连续 offset/length 校验成功前不交付结果，协议失败终止对应租约。
+  read/readMany/list 的 scopes-v1 将同一消息内值相同的目录 witness 字段编表，
+  省去重复 wire/解析，不改变逐项目标解析、父链采样或原 Match 时点。原 expected
+  witness 展开后共享本消息的只读表成员；每请求重新打开 Scope，绝不跨消息复用授权。
+  原始 wire 和逻辑展开 metadata 各限 4 MiB，索引与格式由两端检查。列表/搜索仅将
+  运输 batch 总预算使用到 native 已有的 8 MiB，保持每文件及总搜索读取预算。
+  未知提交的端点观察共用 5 秒总期限，只描述当前状态，不能证明事务提交归属。
+  编译租约 idle 30 秒、life 120 秒、最多 1024 请求；timer 和实际 dispatch 均检查
+  到期，busy 到期不重放或中断提交，当前请求仍受 30 秒硬超时约束，完成后退役。
+  空闲 child、三条 pipe 和 timer 不保活 Node；派发及终止前恢复 ref，busy、显式关闭
+  和 writer 未知提交均等待真实 child close。stdin EOF 使 helper 自然退出。
+  摘要最多并发预读两份各 8 MiB 的批次正文，按原候选顺序解析及调用标题 reconcile；
+  stale 单项及 tail 补读、字符串和解析对象另占内存，16 MiB 不是总驻留内存上限。
+  搜索首个正文批次按剩余结果额度取项，后续仍最多 128 项；每项原 witness、实时
+  native Match、8 MiB 批次和 48 MiB 请求读取预算不变。
+- `lib/git-index.js` — restore 专用 Git index 读写模型；Git 只作有界 reader，
+  index 最终由统一文件 writer 发布，REUC 用户状态保留，未知 / mandatory extension
+  fail closed
 - `lib/safe-path.js` — 项目内路径校验，被 diff / 打开 / 撤销三条链路共用
 - `lib/session-id.js` — 会话 id 的**唯一**校验处（字符集抄自 pi 的
   `assertValidSessionId`）。planner 拼 id 与 sessions 收前端输入都用它 ——

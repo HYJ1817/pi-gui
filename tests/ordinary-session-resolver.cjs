@@ -15,6 +15,18 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
    for(const args of [{project:a,session:one.native},{project:a,session:two.id},{project:a,session:one.id,sessionPath:one.file},{project:world,session:one.id}])await assert.rejects(()=>ordinary.open(args));assert.equal(calls.length,1);
   });
   await check('a native session already owned by classic cannot be opened by another child',async()=>{primary=one.native;await assert.rejects(()=>ordinary.open({project:a,session:one.id}),e=>e.code==='session_in_use');primary=null;});
+  await check('ordinary history uses the async locator and rechecks workspace identity after it settles',async()=>{
+   let asyncCalls=0,registrations=0;
+   const resolve=createOrdinarySessions({getProjects:()=>projects,currentNative:async()=>null,resolveRoot:async p=>p,
+    sessions:{resolveProjectSession:()=>assert.fail('synchronous native helper on HTTP resume'),resolveProjectSessionAsync:async()=>{asyncCalls++;return {sessionId:one.native,file:one.file,title:'fixture'};}},
+    getRegistry:()=>({openProjectSession:async()=>{registrations++;return {ok:true};}})});
+   assert.equal((await resolve.open({project:a,session:one.id})).ok,true);assert.equal(asyncCalls,1);assert.equal(registrations,1);
+   let registered=[{path:a}];
+   const raced=createOrdinarySessions({getProjects:()=>registered,currentNative:async()=>null,resolveRoot:async p=>p,
+    sessions:{resolveProjectSessionAsync:async()=>{registered=[];return {sessionId:one.native,file:one.file,title:'fixture'};}},
+    getRegistry:()=>({openProjectSession:async()=>assert.fail('revoked workspace was accepted')})});
+   await assert.rejects(()=>raced.open({project:a,session:one.id}),e=>e.code==='unknown_project');
+  });
   await check('read-only registration resolves the native file without consulting the Classic writer',async()=>{
    primary=one.native;
    try {
@@ -42,7 +54,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
    const dir=path.join(agent,'sessions',sessions._internals.dirNameFor(a)),file=path.join(dir,fs.readdirSync(dir).filter(f=>f.endsWith('.jsonl')).sort().at(-1));
    const id=sessions._internals.sessionId(file),list=await sessions.list(a);
    assert.equal(list.sessions.length,806);assert.equal(list.sessions.some(s=>s.id===id),true);
-   assert.equal(sessions.forSearch.ownedSessions(a).items.some(s=>s.id===id),true);
+   assert.equal((await sessions.forSearch.ownedSessions(a)).items.some(s=>s.id===id),true);
    await ordinary.open({project:a,session:id});const opened=calls.at(-1).value;
    assert.equal(opened.sessionLocator,file);assert.equal(opened.sessionId,JSON.parse(fs.readFileSync(file,'utf8')).id);
    await assert.rejects(()=>ordinary.open({project:b,session:id}),e=>e.code==='session_unavailable');
@@ -104,7 +116,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   await check('removing project registration revokes later workspace operations',async()=>{const w=await ordinary.workspaceFor(a);projects.shift();await assert.rejects(()=>ordinary.validate(w),e=>e.code==='unknown_project');});
   await check('ordinary startup instructions use a private file instead of mutating the shared project',async()=>{
     const {createProjectConfig,instructionsPath}=await import('../server/project-config.js');
-    const privateFile=path.join(world,'private-instructions.md'),config=createProjectConfig({runtime:{getCurrentCwd:()=>a},instructionsFile:privateFile});
+    const privateFile=path.join(world,'private-instructions.md'),config=createProjectConfig({runtime:{getCurrentCwd:()=>a},instructionsFile:privateFile,instructionsRoot:world});
     config.write({instructions:'fixture instructions'});const launch=config.prepareLaunch();
     assert.ok(launch.args.includes(privateFile));assert.equal(fs.readFileSync(privateFile,'utf8'),'fixture instructions');assert.equal(fs.existsSync(instructionsPath(a)),false);
   });

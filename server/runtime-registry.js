@@ -359,25 +359,20 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       details?.invalidate({ kind: 'runtime', owner: owner(live) });
       executionBoundary = true;
     }
+    if (executionBoundary) delete live.pendingTitleObservation;
     if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready') live.executionCapture?.reset();
     if (event.type === 'bridge_status') {
       /* 只有 bridge 在**一次已观察/已提交的运行**中退出，才是「中断」；
        * 空闲时连接断开沿用原有 error/attention，不伪造任务终态。 */
       const runActive = live.agentActive || live.pendingTurns.size > 0;
-      live.lifecycle = event.state === 'ready' ? 'ready' : ['error', 'exited'].includes(event.state) ? 'error' : 'starting';
+      live.lifecycle = event.state === 'ready' ? (live.sessionRefreshBlocked ? 'error' : 'ready')
+        : ['error', 'exited'].includes(event.state) ? 'error' : 'starting';
       if (event.state === 'ready') {
         live.everReady = true;
-        const generation = live.generation;
-        void refreshSession(live).catch(() => {
-          if (!belongs(live) || generation !== live.generation) return;
-          // A failed private read cannot establish native identity. Keep the
-          // child, slot and lease owned until explicit close/restart; publish
-          // only a fixed code, never upstream request error or worker payload.
-          live.lifecycle = 'error'; live.error = 'session_state_unconfirmed'; live.attention = true;
-          changed(live);
-        });
+        void refreshSession(live).catch(() => {});
       }
-      else { live.activity = 'idle'; live.agentActive = false; live.pendingTurns.clear(); live.editTurn = false; live.editUnresolved = false; live.editing = null; if (!live.everReady) live.sessionId = null; }
+      else { live.sessionRefresh = null; delete live.sessionRefreshBlocked;
+        live.activity = 'idle'; live.agentActive = false; live.pendingTurns.clear(); live.editTurn = false; live.editUnresolved = false; live.editing = null; if (!live.everReady) live.sessionId = null; }
       if (['error', 'exited'].includes(event.state)) {
         live.error = 'runtime_unavailable'; live.attention = true;
         if (runActive) recordOutcome(live, 'interrupted', 'runtime_unavailable');
@@ -434,33 +429,16 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     /* refreshSession 负责把「原生会话文件已经落盘」这件事确认下来：新建的
      * Runtime 会话在第一条消息之前 sessionLocator 还是 null。标题观察必须等
      * 这次核对完成，否则首轮成功时拿不到 locator，自动标题永远不会生成。 */
-    const settledRefresh = event.type === 'agent_settled' ? refreshSession(live) : null;
-    if (settledRefresh) void settledRefresh.catch(()=>{if(belongs(live)){live.error='session_state_unconfirmed';changed(live);}});
     /* 自动标题只观察**已确认成功且有可见输出**的终态。传的是后端持有的
      * locator/身份，不是 Renderer 能伪造的字段；service 会再读一次文件核对。 */
     if (event.type === 'agent_settled' && event.generationResult?.outcome === 'success'
       && event.generationResult.hasVisibleOutput === true && event.aborted !== true) {
-      const generation = live.generation;
-      void (settledRefresh || Promise.resolve()).then(() => {
-        if (!belongs(live) || generation !== live.generation) return;
-        try {
-          sessionTitle?.observe?.({
-            conversationId: live.record.conversationId,
-            sessionId: live.sessionId || live.record.sessionId,
-            sessionLocator: live.record.sessionLocator,
-            sessionIdentity: live.record.sessionIdentity,
-            cwd: live.record.workspace.cwd,
-            sessionName: live.record.sessionName,
-            createdAt: live.record.createdAt,
-            aborted: false,
-            generationResult: event.generationResult,
-          });
-        } catch { /* observation only */ }
-      }, () => {
-        /* 刷新失败时 locator 尚未确认，不能拿可能过期的字段触发标题；
-         * 同时必须消费 rejection，否则会变成进程级 unhandledRejection。 */
-      });
+      // One bounded eligibility record survives an obsolete refresh. A later
+      // current proof may fulfill it; no unverified locator is retained here.
+      live.pendingTitleObservation ??= { owner: owner(live), result: event.generationResult };
     }
+    const settledRefresh = event.type === 'agent_settled' ? refreshSession(live) : null;
+    if (settledRefresh) void settledRefresh.catch(() => {});
     // A response settles only its captured request. Other requests may still be
     // awaiting acknowledgement, even before the first agent_start arrives.
     if (event.type === 'response' && typeof event.success === 'boolean' && TURNS.has(event.command) && live.pendingTurns.get(event.id) === event.command) {
@@ -498,9 +476,28 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (!executionBoundary) changed(live);
   }
   async function refreshSession(live) {
-    const generation = live.generation;
+    const token = Symbol('session-refresh'), expected = owner(live);
+    live.sessionRefresh = token;
+    const current = () => belongs(live) && !live.branching && live.sessionRefresh === token
+      && Object.entries(expected).every(([key, value]) => owner(live)[key] === value)
+      && live.adapter?.getState()?.state === 'ready';
+    try { return await refreshSessionProof(live, current); }
+    catch (error) {
+      if (!current()) return false;
+      // An incomplete read proves neither disappearance nor replacement.
+      // Keep child/slot/lease; block new commands until a current proof or an
+      // explicit restart/close. Older refreshes cannot downgrade this owner.
+      live.sessionRefreshBlocked ??= { lifecycle: live.lifecycle };
+      live.lifecycle = 'error';
+      if (!live.error) live.error = 'session_state_unconfirmed';
+      live.attention = true;
+      changed(live);
+      throw error;
+    }
+  }
+  async function refreshSessionProof(live, current) {
     const state = await live.adapter?.request({ type: 'get_state' });
-    if (!belongs(live) || live.branching || generation !== live.generation || typeof state?.sessionId !== 'string' || !state.sessionId || state.sessionId.length > 128) return;
+    if (!current() || typeof state?.sessionId !== 'string' || !state.sessionId || state.sessionId.length > 128) return false;
     if (live.record.sessionId && live.record.sessionId !== state.sessionId) {
       // Resume must select the proven disk session. Do not silently attach --continue.
       live.error = 'session_mismatch';
@@ -514,7 +511,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     // Publish a bound owner only after the adapter has proved the native file.
     const locator = live.adapter.sessionLocator ? await live.adapter.sessionLocator(state) : null;
-    if (!belongs(live) || live.branching || generation !== live.generation) return;
+    if (!current()) return false;
     const record = live.record;
     let identity = null;
     if (locator) try {
@@ -555,9 +552,28 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         }
       } catch { /* Title history is optional. Keep the native session bound. */ }
     }
+    if (live.sessionRefreshBlocked) {
+      if (live.lifecycle === 'error') live.lifecycle = live.sessionRefreshBlocked.lifecycle;
+      if (live.error === 'session_state_unconfirmed') live.error = null;
+      delete live.sessionRefreshBlocked;
+    }
     try { save(); } catch { live.error = 'metadata_write_failed'; }
     changed(live);
     providerLifecycle();
+    const observation = live.pendingTitleObservation;
+    delete live.pendingTitleObservation;
+    if (observation && Object.entries(observation.owner).every(([key, value]) =>
+      key === 'sessionId' && value === null || owner(live)[key] === value)) {
+      try {
+        sessionTitle?.observe?.({
+          conversationId: record.conversationId, sessionId: live.sessionId || record.sessionId,
+          sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
+          cwd: record.workspace.cwd, sessionName: record.sessionName, createdAt: record.createdAt,
+          aborted: false, generationResult: observation.result,
+        });
+      } catch { /* observation only */ }
+    }
+    return true;
   }
   async function launchRecord(record, options = {}) {
     guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
@@ -1013,7 +1029,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       safeLog('runtime.owner_rejected', { operation: 'command', reason: 'before_command' });
       throw fail(blocked);
     }
-    if (live.lifecycle !== 'ready') {
+    const unconfirmedStop = cmd.type === 'abort' && live.sessionRefreshBlocked
+      && live.lifecycle === 'error' && live.adapter.getState()?.state === 'ready';
+    if (live.lifecycle !== 'ready' && !unconfirmedStop) {
       safeLog('runtime.owner_rejected', { operation: 'command', reason: 'runtime_not_ready' });
       throw fail('runtime_not_ready');
     }
@@ -1065,6 +1083,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const beforeSend = () => {
       live = resolve(expected);
       if (!admittedConnection()) throw fail('cancelled');
+      // Adapter admission awaits tool/config proofs. A session refresh may
+      // fail during that wait; recheck immediately before the actual send.
+      if (live.lifecycle !== 'ready' || live.sessionRefreshBlocked) throw fail('runtime_not_ready');
       if (!provisional.has(live.record.conversationId) || !TURNS.has(cmd.type) || isLocalCommand(cmd)) return;
       if (!(typeof cmd.message === 'string' && cmd.message.trim()) && !(Array.isArray(cmd.images) && cmd.images.length)) throw fail('empty_message');
       provisional.delete(live.record.conversationId);

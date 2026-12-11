@@ -77,6 +77,7 @@ function main() {
   add('revert-object/observe.ps1', path.join(ROOT, 'server/session-revert-object-native.ps1'));
   add('revert-object/write.ps1', path.join(ROOT, 'server/session-revert-object-write-native.ps1'));
   add('candidate/write.ps1', path.join(ROOT, 'server/candidate-write-native.ps1'));
+  add('secure-files/native.ps1', path.join(ROOT, 'server/secure-files-native.ps1'));
   const credentialWorker = path.join(BUILD, 'provider-credentials.cjs');
   const credentialBundle = esbuild.buildSync({ entryPoints: [path.join(ROOT, 'server/provider-credentials.js')],
     bundle: true, platform: 'node', format: 'cjs', target: 'node22', write: false });

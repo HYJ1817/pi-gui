@@ -222,8 +222,14 @@ const path = require('node:path');
         assert.equal(summary([call('c', name)]).items[0].toolName, name);
       }
     });
-    check('corrupt and unexpected JSONL has explicit missing-information reason', () => {
-      for (const entries of [['{"broken":'], ['null', '42', '[]'],
+    check('a malformed complete JSONL row withholds the history and tool summary', () => {
+      const malformedRow = '{"broken":';
+      for (const entries of [[call(), malformedRow], [call(), malformedRow, result()]]) {
+        assert.deepEqual(read(entries), { ok: false, code: 'history_unavailable' });
+      }
+    });
+    check('unexpected but parseable JSONL has explicit missing-information reason', () => {
+      for (const entries of [['null', '42', '[]'],
         [{ type: 'message', id: 'a', parentId: null, message: { role: 'assistant', content: {} } }],
         [{ type: 'message', role: 'assistant', content: [{ type: 'toolCall', id: 'c', name: 'read' }] }]]) {
         const s = summary(entries); assert.deepEqual(s.items, []); assert.equal(s.unavailableReason, 'invalid_records');

@@ -374,9 +374,11 @@ async function main() {
     check('内嵌后端能启动', () => true);
 
     const st = await (await fetch(BASE + '/api/status')).json();
-    check('pi 子进程已拉起', () => st.piRunning === true || 'piRunning=' + st.piRunning);
     let readyState = st;
     for (let i = 0; i < 40 && readyState.bridgeState === 'starting'; i++) { await sleep(50); readyState = await (await fetch(BASE + '/api/status')).json(); }
+    // HTTP is available while asynchronous launch preparation is still starting.
+    // Observe spawn and private readiness in the same existing bounded window.
+    check('pi 子进程已拉起', () => readyState.piRunning === true || 'piRunning=' + readyState.piRunning);
     check('私有 RPC 确认打包后的 bridge ready', () => readyState.bridgeState === 'ready' || readyState.bridgeState);
 
     /* Fake PTY 测试证明不了原生模块真的能加载。这条在打包目录里启动真实

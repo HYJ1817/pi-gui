@@ -948,6 +948,44 @@ async function mkProject(name) {
     check('§45. 手工新建计划（Planner 不是唯一入口）', () => (created.ok && created.plan.status === 'draft') || JSON.stringify(created));
     const pid = created.plan.id;
 
+    let batchReads = 0;
+    const asyncPlanner = createPlanner({ runtime, registry, store, scheduler, env: process.env,
+      sessions: {
+        resolveManyByUuid: () => { throw Error('unexpected_sync_session_scan'); },
+        resolveManyByUuidAsync: async () => { batchReads++; await Promise.resolve(); return new Map(); },
+      } });
+    const asyncRead = mockRes();
+    await asyncPlanner.handle({ method: 'GET' }, asyncRead, new URL('/api/plans/' + pid, 'http://127.0.0.1:7788'));
+    check('P1 计划详情等待异步会话批量定位，不启动同步原生扫描', () =>
+      batchReads === 1 && asyncRead.json()?.plan?.id === pid && Array.isArray(asyncRead.json()?.plan?.tasks));
+
+    for (const changed of ['session', 'restart', 'aba', 'changing', 'callback']) {
+      const { createSessions } = await import('../server/sessions.js');
+      let epoch = 1, bridgeRun = 1, changing = false;
+      const sent = [], gate = Promise.withResolvers(), entered = Promise.withResolvers();
+      const switchSessions = createSessions({ runtime, dataDir: path.join(TMP, 'planner-owner-' + changed),
+        env: { PI_CODING_AGENT_DIR: path.join(TMP, 'planner-agent-' + changed) },
+        switchBlocked: () => { if (changed === 'callback') epoch++; return false; },
+        rpc: { providerSessionEpoch: () => epoch, providerSessionChanging: () => changing,
+          getState: () => ({ bridgeRun }), request: async command => { sent.push(command); epoch++; return {}; } } });
+      const ownerPlanner = createPlanner({ runtime, registry, store, scheduler,
+        sessions: { ...switchSessions, resolveByUuidAsync(id) {
+          if (id === 'session-A') { entered.resolve(); return gate.promise; }
+          return Promise.resolve({ file: '/fixture/B.jsonl', sessionId: id });
+        } } });
+      const linked = { projectRoot: proj, tasks: ['A', 'B'].map(id => ({ id, status: 'done',
+        attempts: [{ attempt: 1, sessionId: 'session-' + id }] })) };
+      const old = ownerPlanner.openTaskSession(linked, 'A'); await entered.promise;
+      if (changed === 'session') await ownerPlanner.openTaskSession(linked, 'B');
+      if (changed === 'restart') bridgeRun++;
+      if (changed === 'aba') epoch += 2;
+      if (changed === 'changing') changing = true;
+      gate.resolve({ file: '/fixture/A.jsonl', sessionId: 'session-A' });
+      const refused = await old;
+      check(`P1 Planner 异步定位后拒绝同项目 ${changed} 旧 owner 且零旧 RPC`, () =>
+        !refused.ok && refused.code === 'stale_workspace' && sent.every(command => command.sessionPath !== '/fixture/A.jsonl'));
+    }
+
     /* P32 的保守互斥必须在执行边界检查；读计划和 Stop 不被阻断。 */
     let independentLive = true, plannerStarts = 0, plannerStops = 0, verifyStarts = 0, verifyStops = 0;
     const generations = [];

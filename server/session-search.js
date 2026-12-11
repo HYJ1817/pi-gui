@@ -34,26 +34,22 @@
  * - 所有会话都过 ownedSessions 的 header.cwd 归属校验（与列表同一处判定）；
  * - 软删除的会话文件**已被移出** sessions 目录，结构上就不可能被搜到；
  * - 读取一律走上限读取（`readCapped`），单会话与单次请求都有字节预算；
- * - symlink 越界：读之前 realpath 一次，解析到 sessions 根之外的直接跳过；
+ * - 每次读取绑定 sessions root、父目录链和候选文件的 native witness，拒绝链接与替换；
  * - 响应里**只有稳定 ID**（路径 sha1 前 16 位）与 pi 的 sessionId，
  *   没有任何绝对路径。
  *
  * ---------- 为什么可以缓存 ----------
  *
- * 缓存以**文件路径**为键，存的是「mtimeMs + size + 解析结果」。六个失效要求
- * 因此都是结构性的，不需要额外的失效代码：
- *   - 文件 mtime/size 变 → 键命中但版本不符 → 重读
- *   - rename → 换了路径 → 新键；旧键再也查不到（由容量上限淘汰）
- *   - archive → **不进缓存**，每次现读 flags（一次小文件读，很便宜）
- *   - delete → 文件已不在 sessions 目录 → 根本不会去查缓存
- *   - 新会话 → 新路径 → 缓存未命中 → 读
- *   - 切项目 → 只查「当前项目扫出来的文件」，缓存命中与否都不会串项目
+ * 每次请求都读取本次有界正文窗口。缓存只省去相同字节的解析，不能省去读取授权；
+ * 仅当 root/父链/leaf 身份、实际窗口 SHA、offset、size 与 cap 全部相同才复用。
+ * metadata 或历史 witness 的 contentHash 都不是本次正文的证明；unknown 会淘汰缓存。
  */
 import fs from 'node:fs';
-import path from 'node:path';
+import { LIMITS as secureFileLimits } from '../lib/secure-files.js';
 import { json } from './http-utils.js';
 import { sessionMessageBody } from './pi-compat.js';
-import { nativeHistoryLines } from './session-history.js';
+import { nativeHistoryWindow } from './session-history.js';
+import { frameSessionJsonl } from '../lib/session-jsonl.js';
 
 /** Resolve both ordinary-project and managed-worktree Runtime targets.
  * The two workspace systems have distinct project IDs and may fail independently
@@ -152,78 +148,50 @@ function textParts(content) {
 export function createSessionSearch({ runtime, sessions, runtimeCandidates = async () => [], readRuntimeCandidate = null, limits = {}, env = process.env } = {}) {
   const L = { ...LIMITS, ...limits };
   const P = sessions.forSearch;
-  const SEP = path.sep;
 
-  /* 路径 → { mtimeMs, size, entries, title, truncated } */
+  /* 路径 → { version, size, entries, truncated }；每次均重新读取实际正文窗口。 */
   const cache = new Map();
-  /** sessions 根的 realpath（symlink 越界判定用）。算不出来就退回不拦。 */
-  let realRoot = null;
-  let realRootTried = false;
-
-  function rootReal() {
-    if (!realRootTried) {
-      realRootTried = true;
-      try {
-        realRoot = P.normCwd(fs.realpathSync(sessions.root));
-      } catch {
-        realRoot = null;
-      }
-    }
-    return realRoot;
-  }
-
-  /**
-   * 这个文件解析出来还在 sessions 根里面吗。
-   *
-   * 只在**真要读内容之前**调一次（缓存未命中时），所以开销与「读了多少个会话」
-   * 同阶，不会给列表那条热路径增加任何成本。
-   * 判断不出来时一律返回 true —— 宁可多读一个文件，也不要因为 realpath
-   * 偶发失败就静默丢掉用户真实的会话。
-   */
-  function insideRoot(file) {
-    const root = rootReal();
-    if (!root) return true;
-    try {
-      const real = P.normCwd(fs.realpathSync(file));
-      return real === root || real.startsWith(root + SEP);
-    } catch {
-      return true;
-    }
-  }
-
+  const witnessKey = witness => {
+    const info = value => value && [value.name, value.type, value.identity];
+    return witness && [witness.version, witness.path, info(witness.root), witness.rootChain?.map(info),
+      witness.parents?.map(info), info(witness.target)];
+  };
   /** 解析一个会话文件 → 可搜索的消息序列。读不出来回 null（坏文件不拖垮搜索）。 */
-  function parse(file, maxBytes, verified = null) {
-    const r = verified || P.readCapped(file, maxBytes);
-    if (!r) return null;
+  function parse(file, maxBytes, verified, expected) {
+    const r = verified;
+    if (!r || typeof r.text !== 'string' || r.readState !== undefined && r.readState !== 'complete') return null;
 
-    let lines = r.text.split('\n');
-    if (r.truncated) {
+    const framed = frameSessionJsonl(r.text, { offset: r.offset ?? 0 });
+    let lines = framed.ok ? framed.lines : null, values = framed.values;
+    const header = values?.[0];
+    // Read authorization binds a physical object, not immutable ownership.
+    // Recheck this version's logical owner before body or title qualification.
+    if (lines && (header?.type !== 'session' || !expected
+      || String(header.id) !== String(expected.sessionId)
+      || P.normCwd(header.cwd) !== P.normCwd(expected.cwd))) lines = null;
+    if (lines && r.truncated) {
       // A prefix cannot prove the persisted leaf: unread appends may select a
       // sibling of every message in it. Keep independently resolved titles only.
       lines = [];
-    } else {
-      let header;
-      try { header = JSON.parse(lines[0]); } catch { /* unavailable below */ }
-      if (header?.type !== 'session') lines = null;
-      else if (header.version === 2 || header.version === 3) lines = nativeHistoryLines(r.text, false);
+    } else if (lines) {
+      if (header.version === 2 || header.version === 3) {
+        const branch = nativeHistoryWindow(r.text, false, framed);
+        lines = branch?.lines || null; values = branch?.values || [];
+      }
       // V1/legacy files remain linear; v2/v3 must never use append order.
     }
     // Preserve the read cost even when corrupt structure makes indexing unsafe.
-    if (!lines) return { entries: [], unavailable: true, truncated: r.truncated, size: r.size };
+    if (!lines) return { entries: [], unavailable: true, truncated: r.truncated, size: r.size,
+      incompleteTail: framed.incompleteTail };
     const entries = [];
     let userCount = 0;
 
     for (let i = 1; i < lines.length; i++) {
       const line = lines[i];
-      /* 快筛：不含 "message" 的行（模型切换、用量、标签、session_info…）一律跳过，
-       * 不做 JSON.parse —— 与 sessions.js 的 summarize 同一个做法。 */
+      /* Framing already parsed every complete row to establish integrity.
+       * Reuse its values instead of parsing message bodies a second time. */
       if (!line || line.indexOf('"message"') === -1) continue;
-      let e;
-      try {
-        e = JSON.parse(line);
-      } catch {
-        continue; // 截断的半行 / 坏行，跳过这一条
-      }
+      const e = values[i];
       if (!e || e.type !== 'message') continue;
       /* 消息体可能嵌在 `message` 下、也可能在顶层 —— 判形状的逻辑只在
        * pi-compat 里一处（sessions.js 与这里共用），免得两处各判一遍还判得不一样。 */
@@ -247,30 +215,45 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       /* toolResult / 其它 role：**不索引**（大块输出、噪声高）。 */
     }
 
-    return { entries, truncated: r.truncated, size: r.size };
+    return { entries, truncated: r.truncated, size: r.size, incompleteTail: framed.incompleteTail };
   }
 
-  /** 带版本校验地取解析结果。 */
-  function parsed(file, maxBytes) {
-    const st = statOf(file);
+  /** A parsed cache saves parsing, never this request's authorized body read. */
+  async function parsed(candidate, maxBytes, prepared) {
+    const { file, witness, root, rootWitness } = candidate;
+    if (!witness || !rootWitness) { cache.delete(file); return null; }
     const hit = cache.get(file);
-    /* 失效判据要**同时**看 mtime 与 size：
-     *   - 某些文件系统 mtime 分辨率很粗（同一秒内的改动看不出来），只比 mtime
-     *     会让「刚追加了一条消息」搜不到；
-     *   - 还要看上次是按多大的上限解析的 —— 预算紧张那次可能只读了一小段，
-     *     直接复用会让**结果依赖扫描顺序**。 */
-    if (hit && hit.mtimeMs === st.mtimeMs && hit.size === st.size && hit.cappedAt >= maxBytes) return hit;
-
-    const p = parse(file, maxBytes);
-    if (!p) return null;
-    const rec = { ...p, mtimeMs: st.mtimeMs, cappedAt: maxBytes };
-    cache.set(file, rec);
-    /* 容量上限：超了就丢最早插入的（Map 保持插入序）。
-     * 不做 LRU —— 一个被淘汰的会话下次只是重读一遍，代价可控。 */
-    while (cache.size > L.maxCacheEntries) {
-      const oldest = cache.keys().next().value;
-      cache.delete(oldest);
+    let read;
+    try {
+      read = prepared !== undefined ? prepared : await P.readCapped(file, maxBytes, witness, root, rootWitness);
+    } catch { cache.delete(file); return null; }
+    if (!read?.witness || read.readState !== undefined && read.readState !== 'complete') {
+      cache.delete(file); return null;
     }
+    // Native transport validates this digest against the actual returned Buffer.
+    // Do not hash the same window again here or treat it as a durable file version.
+    // Legacy injectable readers remain usable, but provide no cache proof.
+    const window = read.readVersion;
+    const nativeProof = read.readState === 'complete' && window?.kind === 'ntfs-oplock-v1'
+      && window.identity === read.witness.target?.identity && window.size === read.size
+      && window.offset === 0 && window.offset === read.offset
+      && window.bytes === read.bytesRead && Number.isSafeInteger(window.bytes)
+      && window.bytes >= 0 && window.bytes <= maxBytes
+      && typeof window.sha256 === 'string' && /^[a-f0-9]{64}$/.test(window.sha256);
+    if ((read.readState !== undefined || window !== undefined) && !nativeProof) {
+      cache.delete(file); return null;
+    }
+    const version = nativeProof ? JSON.stringify([witnessKey(read.witness), witnessKey(rootWitness),
+      candidate.sessionId, P.normCwd(candidate.cwd), maxBytes,
+      window.identity, window.size, window.offset, window.bytes, window.sha256]) : null;
+    if (version && hit?.version === version) return hit;
+    cache.delete(file);
+    const p = parse(file, maxBytes, read, candidate);
+    if (!p) return null;
+    const rec = { ...p, version, cappedAt: maxBytes };
+    if (version && !p.unavailable && !p.incompleteTail) cache.set(file, rec);
+    // Bounded insertion order; an evicted parse is reconstructed next request.
+    while (cache.size > L.maxCacheEntries) cache.delete(cache.keys().next().value);
     return rec;
   }
 
@@ -333,8 +316,13 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     if (query.length < L.minQuery) return { ...empty, tooShort: true };
 
     if (project !== null && !requested) return { ...empty, ok: false, code: 'unknown_project' };
-    const { cwd, items, skipped: unreadable } = P.ownedSessions(requested);
+    const { cwd, items, skipped: unreadable, flagsUnavailable, readUnavailable } = await P.ownedSessions(requested);
+    if (readUnavailable) {
+      cache.clear();
+      return { ...empty, ok: false, code: 'session_lookup_unconfirmed' };
+    }
     if (!cwd) return { ...empty, hasProject: false };
+    const flagsNote = flagsUnavailable ? { flagsUnavailable: true } : {};
     const candidates = readRuntimeCandidate ? await runtimeCandidates(cwd) : [];
     const sameContext = () => P.normCwd(getCwd()) === P.normCwd(cwd);
     if (!sameContext()) return { ...empty, ok: false, code: 'stale_workspace' };
@@ -371,8 +359,11 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     let skipped = unreadable;
     let truncated = false;
     let seen = 0;
+    const prepared = new Map();
+    let firstNativeBatch = true;
 
-    for (const s of want) {
+    for (let candidateIndex = 0; candidateIndex < want.length; candidateIndex++) {
+      const s = want[candidateIndex];
       if (results.length >= L.maxResults) break;
       if (bytes >= L.maxTotalBytes) {
         truncated = true;
@@ -383,11 +374,6 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
        * 「连续遇到一堆坏文件」就又变回一次长阻塞。 */
       seen++;
       if (seen % L.yieldEvery === 0) await new Promise((r) => setImmediate(r));
-      if (!s.locator && !insideRoot(s.file)) {
-        skipped++;
-        continue;
-      }
-
       let rec;
       try {
         /* 每个会话都按**同一个**上限读。不用「剩余预算」去压这一次的上限 ——
@@ -395,9 +381,31 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
          * 预算的作用是**限制扫几个会话**，不是限制每个读多少。 */
         if (s.locator) {
           const verified = await readRuntimeCandidate(s.target, L.maxSessionBytes);
-          rec = verified?.ok ? parse(s.file, L.maxSessionBytes, verified) : null;
-        } else rec = parsed(s.file, L.maxSessionBytes);
+          rec = verified?.ok ? parse(s.file, L.maxSessionBytes, verified, s.target) : null;
+        } else {
+          if (P.readCappedBatch && !prepared.has(s)) {
+            // Batch only the native transport. Keep each candidate's original
+            // file/root witnesses, the existing cache key and parsing budget.
+            // A bounded look-ahead never reads beyond the remaining byte budget.
+            const group = []; let cost = 0;
+            const batchLimit = firstNativeBatch ? Math.min(128, L.maxResults - results.length) : 128;
+            firstNativeBatch = false;
+            for (let i = candidateIndex; i < want.length && group.length < batchLimit; i++) {
+              const candidate = want[i];
+              if (candidate.locator) break;
+              const nextCost = Math.min(candidate.witness?.target?.size ?? L.maxSessionBytes, L.maxSessionBytes);
+              if (group.length && cost + nextCost > Math.min(secureFileLimits.batchRawBytes, L.maxTotalBytes - bytes)) break;
+              group.push(candidate); cost += nextCost;
+            }
+            let reads;
+            try { reads = await P.readCappedBatch(group, L.maxSessionBytes); } catch { reads = []; }
+            for (let i = 0; i < group.length; i++) prepared.set(group[i], reads?.[i] || null);
+          }
+          rec = await parsed(s, L.maxSessionBytes, prepared.get(s));
+          prepared.delete(s);
+        }
       } catch {
+        if (!s.locator) cache.delete(s.file);
         rec = null; // 单个坏文件绝不能把整次搜索带塌
       }
       if (!rec) {
@@ -472,6 +480,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       query,
       scope: sc,
       hasProject: true,
+      ...flagsNote,
       results: results.slice(0, L.maxResults),
       /* sessions = 本次**考虑过**的会话数（scope 过滤之后）；
        * skipped = 读不出来被跳过的（坏文件 / symlink 越界）；

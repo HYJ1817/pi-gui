@@ -236,7 +236,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
    *                     （最新那次可能因为 Agent 不支持而没关联到会话）。
    */
   async function openTaskSession(plan, taskId, attemptParam, preview = false) {
-    if (!sessions || typeof sessions.resolveByUuid !== 'function' || typeof sessions.switchToTarget !== 'function') {
+    const resolve = sessions?.resolveByUuidAsync || sessions?.resolveByUuid;
+    if (typeof resolve !== 'function' || typeof sessions.switchToTarget !== 'function') {
       return { ok: false, error: '会话模块没有接入，暂时打不开会话' };
     }
     const task = plan.tasks.find((t) => t.id === taskId);
@@ -254,10 +255,15 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     if (task.status === TASK_STATUS.RUNNING && !preview) {
       return { ok: false, error: '这个任务正在执行，它的会话正被写入。等它结束后再打开。' };
     }
-    const target = sessions.resolveByUuid(attempt.sessionId, plan.projectRoot);
+    const cwd = runtime.getCurrentCwd(), generation = runtime.getWorkspaceGeneration?.();
+    const scopeCurrent = sessions.captureSwitchScope?.();
+    const target = await resolve(attempt.sessionId, plan.projectRoot);
+    if (runtime.getCurrentCwd() !== cwd || runtime.getWorkspaceGeneration?.() !== generation
+      || (!preview && scopeCurrent && !scopeCurrent()))
+      return { ok: false, code: 'stale_workspace', error: '项目已切换，请重新打开关联会话。' };
     if (!target) return { ok: false, error: '关联的会话已经找不到了（可能已被删除或移动）' };
     if (preview) return sessions.historyTarget ? sessions.historyTarget(target) : { ok: false, error: '只读历史暂不可用' };
-    const r = await sessions.switchToTarget(target);
+    const r = await sessions.switchToTarget(target, scopeCurrent);
     if (!r.ok) return { ok: false, error: r.error || '切换会话失败', code: r.code };
     return { ok: true, id: r.id, title: r.title, sessionId: attempt.sessionId, taskId, attempt: attempt.attempt };
   }
@@ -434,8 +440,9 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
    *
    * 没注入 sessions 时（单测）原样返回，行为与 P7 之前一致。
    */
-  function planView(plan) {
-    const hasSessions = sessions && typeof sessions.resolveManyByUuid === 'function';
+  async function planView(plan) {
+    const resolve = sessions?.resolveManyByUuidAsync || sessions?.resolveManyByUuid;
+    const hasSessions = typeof resolve === 'function';
     let found = new Map();
     if (hasSessions) {
       const ids = [];
@@ -443,7 +450,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         for (const a of Array.isArray(t.attempts) ? t.attempts : []) if (a.sessionId) ids.push(a.sessionId);
       }
       try {
-        found = sessions.resolveManyByUuid(ids, plan.projectRoot);
+        found = await resolve(ids, plan.projectRoot);
       } catch {
         found = new Map(); // 会话目录读不出来不该让计划详情打不开
       }
@@ -500,8 +507,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
     };
   }
 
-  function payload(plan, extra = {}) {
-    return { ok: true, plan: planView(plan), counts: summarizePlan(plan), ...extra };
+  async function payload(plan, extra = {}) {
+    return { ok: true, plan: await planView(plan), counts: summarizePlan(plan), ...extra };
   }
 
   function loadPlan(id) {
@@ -579,7 +586,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         // 生成出来的计划是 **draft**：等用户看过、改过、点了「开始执行」才跑（§8）
         r.plan.status = PLAN_STATUS.DRAFT;
         store.save(r.plan);
-        return json(res, 200, payload(r.plan, { warnings: r.warnings || [], raw: r.raw, agents: checkAgents(r.plan) }));
+        return json(res, 200, await payload(r.plan, { warnings: r.warnings || [], raw: r.raw, agents: checkAgents(r.plan) }));
       }
 
       /* GET /api/plans/relations?sessionId=…
@@ -671,7 +678,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           if (!normalized.ok) return json(res, 200, { ok: false, error: '计划不合法', errors: normalized.errors });
           normalized.plan.status = PLAN_STATUS.DRAFT;
           store.save(normalized.plan);
-          return json(res, 200, payload(normalized.plan));
+          return json(res, 200, await payload(normalized.plan));
         }
         return json(res, 405, { ok: false, error: 'Method not allowed' });
       }
@@ -687,7 +694,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
 
       if (parts.length === 1) {
         if (method === 'GET') {
-          return json(res, 200, payload(plan, { agents: checkAgents(plan), activePlanId: scheduler.activePlanId() }));
+          return json(res, 200, await payload(plan, { agents: checkAgents(plan), activePlanId: scheduler.activePlanId() }));
         }
         if (method === 'PUT') {
           /* 运行中锁结构（§46）：只允许 stop / retry，不许改依赖图，
@@ -776,7 +783,7 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
            * 而且 draft 计划不该因为一次保存就被翻成 ready。 */
           refreshTaskStatuses(next);
           store.save(next);
-          return json(res, 200, payload(next, { agents: checkAgents(next) }));
+          return json(res, 200, await payload(next, { agents: checkAgents(next) }));
         }
         if (method === 'DELETE') {
           if (scheduler.activePlanId() === plan.id) {

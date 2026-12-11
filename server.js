@@ -42,6 +42,7 @@ import { spawn } from 'node:child_process';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash, randomUUID } from 'node:crypto';
 import { isSea } from './lib/assets.js';
+import { closeNativeFiles } from './lib/secure-files.js';
 import { createAuth } from './server/auth.js';
 import { createEventBus } from './server/sse.js';
 import { createGitRoutes } from './server/git-routes.js';
@@ -63,7 +64,7 @@ import { createAuthSdk, sanitizeModelEvent } from './server/provider-auth-sdk.js
 import { createModelGeneration } from './server/model-generation.js';
 import { createProviderAuth } from './server/provider-auth.js';
 import { createDraftModelOptions } from './server/draft-model-options.js';
-import { createProviderConfigSync, runtimeSessionWitness, runtimeWitnessCurrent } from './server/provider-config-sync.js';
+import { createProviderConfigSync, runtimeSessionWitnessAsync, runtimeWitnessCurrent } from './server/provider-config-sync.js';
 import { createQuotaManager } from './server/quota.js';
 import { createRouter } from './server/router.js';
 import { createReviewCommentStore } from './server/review-comment-store.js';
@@ -328,6 +329,7 @@ const auth = createAuth({
 const projectConfig = createProjectConfig({
   runtime,
   env: process.env,
+  getClassicScope: () => ({ ...primaryOwner(), sessionEpoch: rpc.providerSessionEpoch() }),
   withScopedProject: createProjectConfigScope({
     getRegistry: () => runtimeRegistryRef,
     withWorkspace: withWorkspaceIdentity,
@@ -624,7 +626,7 @@ const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic'
   capture:sessionId=>{const state=rpc.getState(),sessionEpoch=rpc.providerSessionEpoch();return {owner:primaryToolOwner(sessionEpoch),sessionId,
     cwd:runtime.getCurrentCwd(),sessionEpoch,bridgeInstance:state.bridgeInstance,bridgeRun:state.bridgeRun,pid:state.pid};},
   isCurrent:primaryToolCurrent,read:type=>rpc.request({type},{strict:true,timeoutMs:3000}),getToolGuard:()=>primaryToolGuard,
-  readPersisted:scope=>{const target=sessions.resolveByUuid(scope.nativeSessionId);return readSubagentNativeHistory(target?.file,target);},
+  readPersisted:async scope=>{const target=await sessions.resolveByUuidAsync(scope.nativeSessionId);return readSubagentNativeHistory(target?.file,target);},
   engine:{registerParent:(...args)=>nativeSubagentsRef.registerParent(...args),invalidateParent:(...args)=>nativeSubagentsRef.invalidateParent(...args),
     dispatch:(...args)=>nativeSubagentsRef.dispatch(...args),confirmReceipt:(...args)=>nativeSubagentsRef.confirmReceipt(...args),
     stopConversations:anchor=>nativeConversationsRef?.stopParent(anchor),get service(){return nativeSubagentsRef.service;}},
@@ -783,9 +785,8 @@ environmentInstalledHandler = () => {
 /* 依赖方向：projects → rpc 通过**注入回调**表达，而不是 import ——
  * 否则 projects ↔ rpc-bridge 会成环。
  *
- * 切项目时先同步该项目的指令文件再重启：pi 只在启动时读那个文件，
- * 顺序反了就是「这次不生效、下次才生效」。此刻 runtime.cwd 已经是新项目
- * （activate 里先 setCurrentCwd 再调这里），所以同步到的是新项目的那份。 */
+ * RPC 启动准备负责一次异步配置读取与指令同步；项目切换只发起重启，
+ * 不在共享后端重复进行同步文件调用。 */
 /* Planner 的引用占位。projects 的闸门要用到它，但 planner 依赖 runtime / sse，
  * 只能排在 projects 之后 —— 所以先声明、后回填（闸门只在请求时被调用）。 */
 let plannerRef = null;
@@ -800,10 +801,7 @@ let verifierRef = null;
 const projects = createProjects({
   projectsFile: PROJECTS_FILE,
   runtime,
-  restartPi: () => {
-    projectConfig.syncInstructionsFile();
-    rpc.restart();
-  },
+  restartPi: () => rpc.restart(),
   isWin: IS_WIN,
   /* §40：有计划正在执行时拒绝切项目。plannerRef 稍后才赋值，所以这里用
    * 惰性读取 —— 闸门只在用户真的点「切换」时才会被调用，那时它已经就位。
@@ -1856,7 +1854,7 @@ function classicProviderTargets() {
     busy: () => Boolean(piActivity.busy() || rpc.getState().stop?.pending || rpc.updateBusy() ||
       managedProcesses.manager.snapshot().processes.some(process => !process.cleanupConfirmed)),
     request: type => rpc.request({ type }, { timeoutMs: 3000, strict: true }),
-    session: value => currentIdentity.owner.sessionId && value.sessionId !== currentIdentity.owner.sessionId ? null : runtimeSessionWitness(value, sessions.resolveByUuid),
+    session: value => currentIdentity.owner.sessionId && value.sessionId !== currentIdentity.owner.sessionId ? null : runtimeSessionWitnessAsync(value, sessions.resolveByUuidAsync),
     witnessCurrent: runtimeWitnessCurrent,
   }];
 }
@@ -1923,7 +1921,7 @@ const nativeSubagents=nativeSubagentsRef=createNativeSubagents({store:nativeSuba
 });
 const subagentDisplaySources = createSubagentDisplaySources({ getRegistry: () => runtimeRegistryRef,
   classic: {
-    resolveSession: id => sessions.resolveByUuid(id),
+    resolveSessionAsync: id => sessions.resolveByUuidAsync(id),
     capture: () => ({ cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration() }),
     isCurrent: witness => witness.cwd === runtime.getCurrentCwd() && witness.generation === runtime.getWorkspaceGeneration(),
     async readLive(sessionId) {
@@ -1954,11 +1952,11 @@ const nativeSubagentRoutes = createSubagentRoutes({ store: nativeSubagentStore, 
 const reviewCommentStore=createReviewCommentStore({dataDir:DATA_DIR,protectedRoots:resolveStoreProtectedRoots});
 const reviewCommentAuthority=createReviewCommentAuthority({registry:runtimeRegistry,withWorkspace:withWorkspaceIdentity,
   classic:{cwd:()=>runtime.getCurrentCwd(),generation:()=>runtime.getWorkspaceGeneration(),owner:primaryOwner,state:()=>rpc.request({type:'get_state'}),
-    resolveSession:id=>sessions.resolveByUuid(id),withWorkspace:(cwd,action)=>worktrees.withActivation(cwd,action)}});
+    resolveSession:id=>sessions.resolveByUuidAsync(id),withWorkspace:(cwd,action)=>worktrees.withActivation(cwd,action)}});
 const collabStore=createCollabStore({dataDir:DATA_DIR,protectedRoots:resolveStoreProtectedRoots});
 const collabAuthority=createCollabAuthority({registry:runtimeRegistry,withWorkspace:withWorkspaceIdentity,
   classic:{cwd:()=>runtime.getCurrentCwd(),generation:()=>runtime.getWorkspaceGeneration(),owner:primaryOwner,state:()=>rpc.request({type:'get_state'}),
-    resolveSession:id=>sessions.resolveByUuid(id),withWorkspace:(cwd,action)=>worktrees.withActivation(cwd,action)}});
+    resolveSession:id=>sessions.resolveByUuidAsync(id),withWorkspace:(cwd,action)=>worktrees.withActivation(cwd,action)}});
 // Z4-3：Agent 建议唯一可信来源 = 服务端已验证事件入口（docs/Z4-3-agent-source-contract.md）。
 // 生成复用当前 Pi RPC 通道与既有执行队列/停止屏障；HTTP 只引用后端 proposalId。
 const collabProposals = collabProposalsRef = createCollabProposalSource({
@@ -2043,7 +2041,7 @@ const candidateRuns=candidateRunsRef=createCandidateRuns({dataDir:DATA_DIR,workt
   admission:externalMutationAdmission,contextGeneration:()=>runtime.getWorkspaceGeneration(),busy:(ownAdmission=false)=>Boolean(piBusyReason()||rpc.stopState()?.pending||rpc.maintenanceState()||toolScheduler.busy()||!ownAdmission&&mutationAdmission.busy()),
   protectedRoots:resolveStoreProtectedRoots});
 const isolateClassicEdit = createClassicEditRecovery({
-  resolveSession: sessionId => sessions.resolveByUuid(sessionId),
+  resolveSessionAsync: sessionId => sessions.resolveByUuidAsync(sessionId),
   ownsSession: sessionId => runtimeRegistry.ownsNativeSession(sessionId),
   captureScope: () => ({ cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration(), bridgeRun: rpc.getState().bridgeRun }),
   scopeCurrent: scope => scope.cwd === runtime.getCurrentCwd() && scope.generation === runtime.getWorkspaceGeneration()
@@ -2410,6 +2408,7 @@ async function shutdown() {
   sse.closeAll();
   rpc.stop();
   try { await managedProcesses.dispose(); } catch { /* Pipe EOF / Job close is also an exit cleanup boundary. */ }
+  await closeNativeFiles();
   try { logging.dispose(); } catch { /* 日志收尾不能挡住退出 */ }
   server.close(() => process.exit(0));
   setTimeout(() => process.exit(0), 1500).unref();
@@ -2480,17 +2479,19 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`  → http://127.0.0.1:${PORT}`);
   console.log(`  → 数据目录: ${DATA_DIR}`);
   console.log(`  → 工作目录: ${currentCwd || '（未选择 —— 在界面里「添加文件夹」）'}`);
-  if (currentCwd) console.log(`  → pi 子进程: ${PI_BIN} ${rpc.buildArgs().join(' ')}`);
+  if (currentCwd) console.log(`  → pi 子进程: ${PI_BIN} ${(rpc.getState().args || []).join(' ')}`);
   if (currentCwd) {
     // 配置读不出来不是致命问题（会退回默认值），但启动日志里得看得见，
     // 否则用户只会觉得「我设的模型怎么没生效」。
-    const cfg = projectConfig.read();
-    const bits = [];
-    if (cfg.config && cfg.config.model) bits.push(`模型偏好 ${cfg.config.model.provider}/${cfg.config.model.id}`);
-    if (cfg.config && cfg.config.thinking) bits.push(`思考 ${cfg.config.thinking}`);
-    if (cfg.config && cfg.config.instructions.trim()) bits.push(`项目指令 ${cfg.config.instructions.length} 字`);
-    console.log(`  → 项目配置: ${bits.length ? bits.join('，') : '（未设置）'}  [${cfg.path}]`);
-    for (const w of cfg.warnings) console.log(`  ! ${w}`);
+    void projectConfig.readAsync({ cwd: currentCwd }).then(cfg => {
+      if (runtime.isShuttingDown() || runtime.getCurrentCwd() !== currentCwd) return;
+      const bits = [];
+      if (cfg.config && cfg.config.model) bits.push(`模型偏好 ${cfg.config.model.provider}/${cfg.config.model.id}`);
+      if (cfg.config && cfg.config.thinking) bits.push(`思考 ${cfg.config.thinking}`);
+      if (cfg.config && cfg.config.instructions.trim()) bits.push(`项目指令 ${cfg.config.instructions.length} 字`);
+      console.log(`  → 项目配置: ${bits.length ? bits.join('，') : '（未设置）'}  [${cfg.path}]`);
+      for (const w of cfg.warnings) console.log(`  ! ${w}`);
+    });
 
     /* 扩展能力摘要。
      *

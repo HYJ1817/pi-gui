@@ -14,14 +14,14 @@ import { createProcessBridge } from './process-bridge.js';
 import { createPiActivity } from './pi-activity.js';
 import { createModelGeneration } from './model-generation.js';
 import { createSessions } from './sessions.js';
-import { nativeHistoryLines, readSessionText } from './session-history.js';
+import { nativeHistoryLines, readSessionTextAsync } from './session-history.js';
 import { sanitizeModelEvent } from './provider-auth-sdk.js';
 import { projectProcessEvent } from './process-activity.js';
 import { resolveExecutable } from './process-runner.js';
 import { isSea } from '../lib/assets.js';
 import { randomUUID } from 'node:crypto';
 import { createSessionToolBridge } from './session-tool-bridge.js';
-import { runtimeSessionWitness } from './provider-config-sync.js';
+import { runtimeSessionWitnessAsync } from './provider-config-sync.js';
 import { createExecutionToolProjection, executionSubmission, readExecutionBranch,
   projectRuntimeEntry, projectRuntimeEntryRead } from './execution-timeline.js';
 import { safeToolName, usageProjection } from '../public/runtime-timeline.js';
@@ -81,9 +81,9 @@ function projectRuntimeTreeDisplay(rawTree, projectedTree) {
 // `message_edit` is also backend-authored only (never admitted from Pi stdout).
 const EXECUTION_OBSERVATIONS = new Set(['execution_submission', 'execution_branch', 'execution_stop', 'message_edit']);
 
-function existingPreferences(file, expected) {
+async function existingPreferences(file, expected) {
   if (!file) return { model: false, thinking: false };
-  const source = readSessionText(file, { expected });
+  const source = await readSessionTextAsync(file, { expected });
   const lines = source.ok && !source.truncated ? nativeHistoryLines(source.text, false) : null;
   // Missing ancestors or a malformed history cannot prove absence of a selection.
   if (!lines) return { model: true, thinking: true };
@@ -373,16 +373,16 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const sessions = createSessions({ runtime, env: runtimeEnv, dataDir, extraSessionRoots: sessionDir ? [sessionDir] : [] });
   let resumeFile = null;
   let unflushedSessionId = null;
-  const resumeCurrent = file => readSessionText(file, { expected: context, maxBytes: 0 }).ok;
+  const resumeCurrent = async file => (await readSessionTextAsync(file, { expected: context, maxBytes: 0 })).ok;
   if (context.sessionId) {
     try {
-      const target = sessions.resolveByUuid(context.sessionId);
+      const target = await sessions.resolveByUuidAsync(context.sessionId);
       if (!target && context.unflushedBranch && !context.sessionLocator && !context.sessionIdentity
         && context.workspace?.workspaceId?.startsWith('project-')
         && /^[a-f\d-]{36}$/i.test(context.sessionId)) {
         unflushedSessionId = context.sessionId;
       } else {
-        if (!target || !resumeCurrent(target.file)
+        if (!target || !await resumeCurrent(target.file) || !context.isCurrent()
           || (context.sessionLocator && fs.realpathSync(target.file) !== context.sessionLocator)) throw fail('session_unavailable');
         resumeFile = target.file;
       }
@@ -394,10 +394,19 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   // never synchronize project instructions into the user's workspace.
   const promptDir = restricted || context.workspace?.workspaceId?.startsWith('project-') || candidateAudit ? fs.mkdtempSync(path.join(os.tmpdir(),'pi-gui-runtime-prompt-')) : null;
   const promptFile = promptDir ? path.join(promptDir,'instructions.md') : null;
-  const config = createProjectConfig({ runtime, env: runtimeEnv, restartPi: () => rpc.restart(), instructionsFile:promptFile });
+  const config = createProjectConfig({ runtime, env: runtimeEnv, restartPi: () => rpc.restart(), instructionsFile:promptFile, instructionsRoot:promptDir });
   const ordinary = !restricted && context.workspace?.workspaceId?.startsWith('project-');
-  const projectPreferences = ordinary ? config.read().config : null;
-  const saved = projectPreferences?.model || projectPreferences?.thinking ? existingPreferences(resumeFile, context) : null;
+  let projectPreferences, initialProjectDetail = null;
+  try {
+    initialProjectDetail = ordinary ? await config.readAuthorizedAsync() : null;
+    projectPreferences = initialProjectDetail?.public.config || null;
+    if (!context.isCurrent()) throw fail('stale_runtime');
+  } catch (error) {
+    await Promise.allSettled([managed?.dispose?.(), supervisor.dispose(), changes?.dispose?.(), toolGuard?.dispose?.(), htmlBridge?.dispose?.()]);
+    if (promptDir) fs.rmdirSync(promptDir);
+    throw error;
+  }
+  const saved = projectPreferences?.model || projectPreferences?.thinking ? await existingPreferences(resumeFile, context) : null;
   const preferredModel = !saved?.model && !runtimeEnv.PI_MODEL && !runtimeEnv.PI_PROVIDER ? projectPreferences?.model : null;
   const preferredThinking = !saved?.thinking && !runtimeEnv.PI_THINKING ? projectPreferences?.thinking : null;
   const projectArgs = value => {
@@ -407,7 +416,13 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   };
   const childExtraArgs = restricted ? [] : [...extraArgs, ...(unflushedSessionId ? ['--session-id', unflushedSessionId] : [])];
   const launchOptions = { ...config, launchArgs() { const value = config.launchArgs(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
-    prepareLaunch() { const value = config.prepareLaunch(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; } };
+    prepareLaunch() { const value = config.prepareLaunch(); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
+    async launchArgsAsync(options) { const value = await config.launchArgsAsync(options); return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] }; },
+    async prepareLaunchAsync(options) {
+      const detail = initialProjectDetail; initialProjectDetail = null;
+      const value = await config.prepareLaunchAsync({ ...options, ...(detail ? { detail } : {}) });
+      return { ...value, args: [...projectArgs(value), ...(sessionDir ? ['--session-dir', sessionDir] : []), ...childExtraArgs] };
+    } };
   async function publishReadyAfterPreferences(event) {
     const current = () => !disposed && context.isCurrent() && rpc.getState().state === 'ready'
       && rpc.getState().bridgeRun === event.bridgeRun;
@@ -604,10 +619,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (restricted && !TASK_READ_COMMANDS.includes(type)) throw fail('execution_profile_unavailable');
       return rpc.request({ type }, { timeoutMs: 3000, strict: true });
     },
-    providerSession: (state, identity) => runtimeSessionWitness(state, sessions.resolveByUuid, identity),
+    providerSession: (state, identity) => runtimeSessionWitnessAsync(state, sessions.resolveByUuidAsync, identity),
     start: async () => {
       if (resumeFile) {
-        if (!context.isCurrent() || !resumeCurrent(resumeFile)) throw fail('session_unavailable');
+        if (!context.isCurrent() || !await resumeCurrent(resumeFile) || !context.isCurrent()) throw fail('session_unavailable');
         return rpc.restart({ sessionPath: resumeFile });
       }
       const result = await rpc.start();
@@ -762,8 +777,19 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       return { ok: true, data: result };
     },
     async sessionLocator(state) {
-      const target = sessions.resolveByUuid(state.sessionId);
-      return target && (!state.sessionFile || path.resolve(target.file) === path.resolve(state.sessionFile)) ? fs.realpathSync(target.file) : null;
+      // Registry intentionally revokes ordinary commands while it owns a native
+      // branch. Locate that branch under its own proof, without allowing a
+      // normal lookup already waiting on I/O to acquire branch authority.
+      const normal = context.isCurrent() === true, branching = context.isBranchCurrent?.() === true;
+      const expectedOwner = { ...(context.getOwner?.() || context.owner) };
+      const current = () => !disposed && normal !== branching
+        && context.isCurrent() === normal && (context.isBranchCurrent?.() === true) === branching
+        && Object.entries(expectedOwner).every(([key, value]) => (context.getOwner?.() || context.owner)?.[key] === value);
+      if (!current()) return null;
+      const { sessionId, sessionFile } = state;
+      const target = await sessions.resolveByUuidAsync(sessionId, context.cwd, { requireComplete: true });
+      if (!current()) return null;
+      return target && (!sessionFile || path.resolve(target.file) === path.resolve(sessionFile)) ? fs.realpathSync(target.file) : null;
     },
     async branchNative(command, source) {
       if (restricted || !context.isBranchCurrent?.() || rpc.updateBusy()) return { unchanged: true, code: 'runtime_busy' };

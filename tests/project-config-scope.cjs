@@ -253,16 +253,18 @@ async function uiFixture() {
       equal(result.status, 200); equal(result.body.ok, true); equal(registry.liveCount(), 0);
       equal(JSON.parse(fs.readFileSync(mod.configPath(dirs.B))).ignore, ['dormant']);
     });
-    await check('scoped validity, corruption warnings and failed rename preserve the last valid file', async () => {
+    await check('scoped validity, corruption warnings and failed publication preserve the last valid file', async () => {
       equal((await request({ method: 'PUT', body: '[]' })).status, 400);
       equal((await request({ method: 'PUT', body: '{broken' })).status, 400);
       const file = mod.configPath(dirs.B); fs.writeFileSync(file, '{fixture-corruption');
       const read = await request(); equal(read.status, 200); ok(read.body.warnings.length > 0);
       equal(fs.readFileSync(file, 'utf8'), '{fixture-corruption');
       await request({ method: 'PUT', body: { instructions: 'VALID-B' } }); const before = fs.readFileSync(file);
-      const rename = fs.renameSync; fs.renameSync = () => { throw Object.assign(Error('fixture permission'), { code: 'EACCES' }); };
+      // Refuse the actual native writer, rather than monkeypatching a Node rename
+      // that secure publication no longer uses. Only this TEMP fixture is changed.
+      const mode = fs.statSync(file).mode; fs.chmodSync(file, 0o444);
       try { const result = await request({ method: 'PUT', body: { instructions: 'FAILED-B' } }); equal(result.status, 500); equal(result.body.ok, false); }
-      finally { fs.renameSync = rename; }
+      finally { fs.chmodSync(file, mode); }
       equal(fs.readFileSync(file), before); equal(fs.readdirSync(path.dirname(file)).filter(name => name.endsWith('.tmp')).length, 0);
     });
     await check('legacy Classic route retains owner gate, expected cwd and restart behavior', async () => {

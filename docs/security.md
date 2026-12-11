@@ -789,6 +789,118 @@ Extension 是**第三方本地代码**，在 Pi 进程权限下运行，可能�
 **做法**：`lib/safe-path.js` 是项目内路径校验的唯一实现，被 **diff / 打开 /
 撤销** 三条链路共用。`../`、绝对路径、符号链接 / junction 逃逸一律拒绝。
 
+### 统一文件 writer 安全边界
+
+**威胁**：路径在文本上属于项目内，但祖先目录、会话根、回收站或 `.git` 在授权之后
+被 junction / symlink / 同名文件替换；最终 writer 仍按旧字符串写入或删除，就越过
+项目边界。Windows 上尤其要注意：只有固定本地卷锚点允许按路径打开，项目内组件必须
+相对已持有目录句柄打开；`realpath()` / `lstat()` 复查只能缩小竞态窗口，不能单独证明
+最终 writer 仍绑定授权对象。
+
+**做法**：`lib/secure-files.js` 与 `server/secure-files-native.ps1` 是新增文件
+writer 必须复用的统一安全边界。它区分五类事实，不能互相替代：
+
+- **lexical containment**：相对路径没有分隔符穿越、绝对路径、控制字符、Windows
+  保留名或设备形态；这只是入口语法约束。
+- **physical containment**：根目录与每个父目录都由已持有句柄相对打开，leaf 以
+  no-follow reparse 方式打开；device、reparse、hardlink 和未知对象类型拒绝。
+- **对象身份**：scope root、父链和目标分别记录卷 / 文件 ID、类型、大小、mtime、
+  链接数；小文件 witness 带内容哈希，大文件在最终 writer 前重新流式哈希。
+- **源与目的地独立授权**：move、Git restore、会话回收站等双对象操作必须分别验证
+  源 root/parent/target 与目的地 root/parent；源对象正确不能推出目的地安全。
+- **最终 writer 绑定**：事务外完成 witness 解析和 leaf pin 哈希，事务内重新打开
+  old-view 对象并复核身份、元数据和内容哈希后才写入；删除在事务内先置 delete-pending
+  再提交。事务提交后重新打开结果对象核对类型、大小、哈希和（既有对象）身份。
+
+TxF 只作为隔离与 commit/rollback 机制；它不能单独证明最终 writer。当前资格限于
+**Windows x64 + 固定本地 NTFS 卷**；POSIX、UNC/subst、非 NTFS、跨卷 move/mutate
+均 fail-closed 或未验证。TxF 已被平台标记弃用，但在当前 Windows x64 NTFS 环境作为
+发布机制使用。Windows share denial 可阻止普通写/删除共享，却不能阻止同权限进程对
+空目录设置 reparse，也不能冻结已经持有 writable mapping 的写者；因此最终写入前必须
+重新检查整条父链，post-commit verification 失败只能说明结果无法证明，不能假装
+从未提交。无法证明安全时必须拒绝实际操作并保留原文件；不得用进程内 mutex 或重复
+路径字符串检查代替文件系统级安全性。
+
+大文件 move 可在 writer 前用流式哈希绑定超过 8 MiB 的对象。write 的原始字节、
+mutate 全部 write 的原始字节之和、readMany 实际返回原始字节之和分别最多 8 MiB。
+8 MiB 编为 Base64 后是 11,184,812 字节，不能按 8 MiB JSON 预算处理。请求和同步
+响应另限 4 MiB witness/envelope 元数据、16 MiB UTF-8 frame；响应预留 framing 空间。
+异步 read/readMany 显式协商 `raw-v1`：一个最多 4 MiB 的 JSON header 后紧接最多
+8 MiB 的原始正文，header、换行和正文合计不超过 16 MiB。成功行的 offset/length
+必须是连续、非负安全整数，长度等于 bytesRead，行数绑定原请求，长度之和严格等于
+header 的 rawByteCount；失败行不占正文。Node 收齐并校验前不交付任何正文，raw 中
+的 LF/CR/NUL 不参与分帧。未协商的 binary、缺失/多余字节或不匹配响应终止租约。
+原生端完成全部身份和预算检查后才输出；部分输出失败直接退出，不向 raw 追加 JSON。
+  异步 read/readMany/list 可协商 `scopes-v1`，仅在一条消息内合并相同的
+  root/rootChain/parents 值，path/target 留在每项 witness。表索引不具授权含义：
+  原生展开原 expected 值后仍按原时点逐项 Resolve/Info/Bytes/Hash/Match；响应编码也
+  只压缩已经产生的 witness。scope 表与目录 handle 均不跨请求复用。索引必须是范围内
+  整数，完整字段与索引冲突、错误表结构和未协商格式均受控拒绝。wire 与逻辑展开后的
+  metadata 分别受 4 MiB 上限约束；唯一 scope 的字节数只在本消息内计量，按引用次数
+  累计，展开共享本消息表成员，不深复制整条链。writer 和同步兼容协议不使用此表。
+writer 继续使用原 JSON 协议及提交状态核验；同步读取仍保留 Base64 合同。
+首次反序列化前另限 32,768 个 object/array 容器、262,144 个 JSON token 和 64 层
+嵌套；扫描忽略字符串内转义后的结构字符，也计入标量数组元素，避免小字节输入
+放大成数百万个托管对象。只接受双引号字符串与严格 JSON scalar，拒绝底层 serializer
+额外支持的单引号、无引号键和非 JSON 常量，避免预扫描与反序列化语法不同。
+framed 请求只解析一次。协议预算不是进程内存配额：
+Base64、UTF-16 字符串、对象图与序列化缓冲均占额外内存，验收应另外报告实测峰值。
+原生端在读取和枚举过程中累计预算，Node 在请求入队、stdout 接收与解析之前分别
+限制编码字节。超限返回 `secure_files_budget`、`secure_files_batch_budget`、
+`secure_files_metadata_budget` 或 transport budget 错误，不能静默删除合法搜索结果。
+大于 8 MiB 的 bounded read 保留首/尾读取与明确 truncated 状态；Git restore 超过
+原始 blob 预算返回 `git_blob_budget`，不以协议开销拒绝预算内的正常文件。
+
+原生 helper 用短期租约复用 PowerShell/C# 加载，**只复用代码**：每个请求新建
+operation、授权集合、事务及句柄，完成后全部 Dispose，不跨请求保存文件 witness。
+消息使用 version、随机 request ID、JSON header 与协商后的精确正文长度，错 ID、迟到或无对应请求的
+响应导致租约终止。产品热路径使用异步 API；同步接口保留给兼容调用，仍执行同一
+native 验证，不允许用普通路径操作降级。
+helper 从固定 `$PSHOME\Modules\Microsoft.PowerShell.Utility` manifest 导入系统
+`Add-Type`，复用私有 guardian 的做法；不经环境 `PSModulePath` 搜索编译入口，避免
+同名导出替代命令或无关模块扫描。仍校验实际执行 helper 字节的 SHA-256，不缓存文件授权。
+入队时保存完整序列化 frame，预算与实际发送使用同一字节快照；后续调用方修改
+嵌套 witness 不能改变已排队授权。writer 的只读核验也使用同一请求授权快照。
+
+调度最多同时执行 2 个请求，等待队列最多 32 项且编码后总量最多 32 MiB；单请求
+执行和排队分别限 30 秒，stderr 累计最多 64 KiB，stdout 单帧最多 16 MiB。
+同步兼容调用只在活动请求少于 2 时启动；Node 阻塞期间不会派发其他异步请求。
+因此 native 同时执行仍最多 2 个，空闲租约加同步进程的短时存活总数可为 3 个。
+租约空闲 30 秒回收，存活最多 120 秒或处理 1024 个请求后回收。空闲定时器取
+idle 与剩余 lifetime 的较小值，派发前再次拒绝已到期租约，防止事件循环延迟延长寿命。
+到期时已经执行的请求只完成当前一次，仍受原 30 秒硬超时约束，之后立即回收；
+取消、崩溃、通信失败和应用关闭仍立即终止，不因代码复用延长事务或文件授权。
+空闲租约 unref child、stdin/stdout/stderr 及 timer，让短命调用方可以自然退出；
+实际派发和 kill 前恢复 ref，busy 请求、显式关闭和未知提交必须观察真实 child close。
+helper 收到 stdin EOF 自然退出；不能在 writer 仍存活时把 timeout 当作清理完成。
+连续 3 次通信失败
+触发 1 秒熔断，只有新请求可再次启动，不循环自动重启。取消排队请求不发出写入；
+已派发 writer 的取消、超时或通信丢失返回 `secure_files_commit_unknown`。
+writer 失败后先终止 helper，再按原 root/父链进行只读状态核验；核验结果不等于
+该 writer 的提交归属。所有核验共享独立的 5 秒总期限（包含排队），超时项返回
+unavailable，不按每个目标重新延长。move 分别观察源、目的与原授权父链，目录
+创建报告完整、部分或无法确认；无原内容 hash 的大文件 move 明示 bytes unverified。
+核验始终保留 commitState unknown，不得重放未确认 writer。业务 owner/generation
+在跨 await 后及 native beforeDispatch 再检查；Classic 配置请求还在读取 body 前
+捕获 workspace/会话代际，并在重启前复核，以覆盖 A→B→A 和同 cwd 换会话。
+普通读取失败继续 fail-closed。应用关闭停止接收新请求、
+清空有界队列并终止 helper；事务锁由 delete-on-close 句柄负责异常退出清理。
+
+摘要读取最多两批预取，每批最多 128 项、8 MiB 原始正文；消费和标题 reconcile 保持
+原顺序，提前失败立即保存为受控结果，不能产生无人处理的拒绝。stale 补读仍核对
+原 root 与 leaf identity，不接受替代对象。额外 tail、stale、UTF-8 字符串和解析对象
+另占内存，不能把两批正文的 16 MiB 写成整个请求的硬内存配额。搜索首批按剩余
+结果额度预读，后续批次仍受原条数和字节预算限制；减少预取不得跳过实时 Match。
+
+会话 owner/generation 等易变业务状态须在异步等待后、出队实际派发前再次核对。
+该检查与 native 对最终对象的实时验证分别负责业务身份和文件身份，不能互相代替。
+缺失目标必须一直保持 create-only；创建缺失父目录只能延伸原 root/现存父链授权，
+不能重新捕获并接受后来出现的文件或被替换的 workspace。
+
+**规则**：新增任何文件 writer 必须复用这一边界或提出等效的平台级证明；源和目的地
+授权必须独立验证；路径校验不能代替对象身份保护；安全回归必须覆盖最终 writer 竞态，
+不能只覆盖静态 junction。
+
 ### 项目来源与会话归属
 
 **威胁**：客户端传一个别的目录当「当前项目」，就能读到别的项目的配置。
@@ -827,6 +939,100 @@ Extension 是**第三方本地代码**，在 Pi 进程权限下运行，可能�
 **批量撤销逐条走同一条动作路径**，不用 `git checkout .` / `git reset --hard` /
 `git clean -fd` —— 于是「哪些文件不该被自动撤销」只有一处答案。
 这几条禁令有自动化守卫盯着（`tests/git.cjs`）。
+
+P1 起，restore 链中的外部 Git 只允许做有界 reader：`cat-file`、`check-attr`、
+`config`、`ls-tree`、`rev-parse` 仓库定位与对象格式查询；它不再直接写工作区文件或 index。最终 tracked
+文件与 index 分两个有界 mutation 发布（见下文），untracked 删除使用同一
+对象边界。`lib/git-index.js` 手写 index 时校验 SHA-1/SHA-256 checksum、v2/v3/v4
+结构、路径 UTF-8 与冲突 stage；可重建 cache extension 会丢弃，用户拥有的
+resolve-undo（`REUC`）按结构校验后逐字节保留，未知 extension、lowercase mandatory
+extension、split/sparse index 和冲突状态 fail closed。linked worktree 必须验证
+`.git` gitfile、admin `gitdir` backlink 与 `commondir` 的相互指向；无法证明的普通
+submodule/separate git dir 保守拒绝。恢复字节必须以真实 `git restore` 为 oracle：
+支持 `core.eol` / `core.autocrlf` / `text` / `eol` 与 legacy bare `crlf` 的组合，
+拒绝 filter、working-tree-encoding、ident 等需要外部转换执行的状态。真实 Git 会按
+pathspec 重建缺失父目录；实现只在授权项目内用受控 `ensureDir` 创建父链，父链是
+reparse 或创建后被替换时 fail closed，不得写到项目外。
+
+工作区文件与 index 分两个阶段发布，与真实 Git 的非原子形状一致。第一阶段的工作区
+写入把原始 index 对象作为事务内 pinned check：index 在写入之前或事务提交验证时已被
+替换（即使是字节完全相同的副本）都会回滚，原文件保留。第二阶段在工作区对象重新捕获、
+内容哈希与授权字节比对一致之后才重写 index 的 stat 缓存，且复核 index witness 与
+授权时捕获的对象仍是同一个 volume:fileId（`git_index_stale`）。每个 mutation 只在自己
+的事务内持有 `index.lock`，外部 Git 操作仍可能落在两个阶段之间：此时授权的工作区发布
+已经成立，stat 刷新拒绝，仓库留下内容正确但 stat 缓存未刷新的可解释状态，干净重试即可
+收敛 —— 这与真实 `git restore` 在 index 写入失败时的非原子行为一致。该窗口不被关闭，
+因为关闭它需要跨 helper 进程持有锁并对已发布的工作区对象行使回滚权，而对未经重新验证
+归属的文件执行回滚写本身违反本文件的对象授权规则。因此 restore 的一般规则「拒绝实际
+操作并保留原文件」在并发干预下收窄为：替换发生在相应 writer 验证之前时保留原文件；
+阶段间窗口只产生可解释的授权内容状态，永不产生项目外或未授权内容的写入。
+
+### 会话删除、列表与搜索
+
+**威胁**：会话删除把不可信 native header id 拼进回收站路径，或在 `await`、witness、
+最终 writer 之间替换 sessions root / bucket / 目标文件 / 回收站目录。
+
+**做法**：native header id 只作为数据，不作为文件路径组件。回收站文件名由服务端
+安全 session ID grammar 派生，拒绝路径分隔符、目录穿越、绝对路径和 Windows 保留
+basename；合法历史会话 ID 继续兼容。普通会话与 Runtime scoped 会话分别验证：异步
+等待之后重新捕获 workspace、sessions root、bucket、目标文件、PI_GUI_DATA root 和
+trash parent witness，最终 move 通过统一文件 writer 边界执行。源、根、workspace 与
+DATA/trash 的证明彼此独立；任一项 unknown、mismatch、不可访问或 realpath/native
+验证失败都 fail closed，不得继续按旧字符串移动。成功 move 后元数据失败必须报告为
+不完整删除，不能伪装成完全成功或完全失败。
+
+列表、搜索和历史读取共享同一 physical containment：bucket junction 不可列出或搜索，
+`readMany` 的失败项不得缓存或追加授权，成功项不得重读旧路径；realpath /
+native 验证失败后不能继续按旧路径读取。只读 stale 补读始终保留原 root witness，
+父链与 leaf identity，不重新捕获授权。纯读只对 `secure_files_read_changed`、
+`secure_files_read_unknown` 及精确 `secure_files_refused / relative_open / c0000043`
+单次 scalar 初读后最多追加两次读取，不扩大为任意 refusal 重试。`readMany` 单项失败
+最多进入一次 scalar fallback，因此 batch 加 fallback 共最多四次；保留原生固定
+stage/status，不带上游错误原文。未确认枚举或读取不能证明会话消失：严格定位抛出
+`session_lookup_unconfirmed`，列表与搜索 inventory 返回同一受控结果并使缓存失效；
+搜索正文的单项 unknown 则保留 best-effort 合同，清除该解析缓存、计入 skipped，不授予
+正文或标题资格。确定不安全对象
+排除与稳定坏 header 的诊断跳过保留。writer 协议和写入重放政策不改变。
+
+Runtime 刷新必须同时满足最新 refresh token、完整 owner/generation、活动实例归属、
+非 branching 与 adapter 当前 ready；同 generation 的迟到结果也不能发布、关闭或降级
+当前绑定。当前读取未确认时保留 child、slot 和 lease，以 error 阻止新 prompt；
+adapter 工具/配置 admission 跨 await 后，最终 `rpc.send` 前的同步 `beforeSend` 再检查
+lifecycle ready 且无 `sessionRefreshBlocked`，不能仅依赖命令入口检查。
+已有其他错误不被覆盖，新增错误只发布 `session_state_unconfirmed`。同 owner 且 adapter
+仍 ready 的 Stop 不受该保护状态阻挡。后续当前证明仅清除这项身份保护，不清除
+`generation_failed` 等独立错误；显式 restart/close 沿原清理边界执行。
+
+纯读显式使用 `readOnly:true`，root 与父目录继续严格共享、no-reparse 相对打开；
+普通文件 leaf 只将共享改为 READ/WRITE，仍拒绝 delete。相对异步句柄上的 R-only
+oplock 仅接受真正 pending（997）的授予，不请求 HANDLE caching 或 ACK；追加、截断、
+重写或 writable mapping 使窗口失效或无法授予，返回 changed/unknown 而不发布字节。
+窗口内重新验证类型、identity、hardlink 与大小后，以有界 overlapped IO 读取；最后取消
+oplock 并确认终态 995。事件亮起本身不能区分取消与 break；未确认终态时 helper 退出，
+不能释放仍供内核使用的 buffer。每项 leaf/lease 在序列化之前关闭。
+
+成功返回的 `readVersion` 绑定实际窗口的 identity、size、offset、bytes 和 SHA-256；
+同窗口头部计入 raw 与 metadata 预算。它只证明这一次返回字节，不是跨请求版本令牌或
+写入授权。read-tag witness 被 writer 拒绝；会话变更入口按原 root/父链/leaf/version
+严格重读、核对 header 归属，RPC await 后复核取得的 writer witness，最终 writer 保持原验证。
+缓存每次读取实际有界正文，只复用同 scope 和正文摘要的解析结果，不再以零字节读取或
+mtime/size 相同证明旧正文。未确认与不完整分支不进入缓存。并发资格和最终状态见
+[P1 验收证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#本轮读取架构调整)。
+只读版本合同、mutation checks 和最终 writer pin 必须分别证明；普通 Runtime
+`readSessionText` 的既有 same-fd 路径没有因此取得原生 oplock 资格。本轮不扩展其架构，
+不做摘要索引，也不修改 Pi。
+
+### 项目配置目录
+
+**威胁**：`.pi-gui` 或其父目录是 junction / symlink / 同名替换对象，把配置读写、
+生成指令更新或清空导向项目外。
+
+**做法**：Classic 与 Runtime scoped 入口分别验证，不因共享 helper 就推定两侧都
+安全。读取、保存、`.pi-gui` 创建、`instructions.generated.md` 生成 / 更新 / 清空
+都把 workspace identity、项目根、`.pi-gui` parent 和配置文件 witness 传给统一文件
+writer；读取不完整或 witness 失配时拒绝部分保存。显式私有 instructionsRoot 也必须
+是独立受控 root，未显式授权的自定义路径 fail closed。配置格式、默认值和指令同步
+语义保持不变，不新增第二份项目状态事实源。
 
 ### 两条写权限默认关闭
 
@@ -1057,7 +1263,9 @@ Agent 必须来自内置 registry。
 
 ### 写盘一律原子
 
-项目配置与 `session-flags.json` 都是「临时文件 → rename」的原子写。
+项目配置与 `session-flags.json` 在 Windows 的 P1 写入边界由统一 native writer
+执行 TxF 原子发布，并保留授权时的 root、父链与文件对象身份；不另走路径 rename。
+原生能力不满足时明确拒绝，已发送 writer 丢失确认时按未知提交结果只读核验。
 读失败一律降级到默认值 + 轻提示，**绝不自动覆盖损坏文件** ——
 只有用户点「保存」才替换。
 

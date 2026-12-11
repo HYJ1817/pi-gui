@@ -25,13 +25,14 @@
  * 与当前项目一致 —— 于是**不可能切到别的项目的会话上去**。
  */
 import crypto from 'node:crypto';
-import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { isSafeSessionId } from '../lib/session-id.js';
+import * as secureFiles from '../lib/secure-files.js';
 import { json, readBody } from './http-utils.js';
 import { piState, sessionMessageBody } from './pi-compat.js';
 import { extractSessionTitleText, parseLatestNativeName } from './session-title-context.js';
+import { frameSessionJsonl } from '../lib/session-jsonl.js';
 
 const MAX_READ_BYTES = 4 * 1024 * 1024;
 /* 头部读满 4MB 仍被截断时，从文件尾部再读一段确认「最后一次改名」。
@@ -57,41 +58,160 @@ function normCwd(p) {
   return process.platform === 'win32' ? r.toLowerCase() : r;
 }
 
-/** 读文件开头若干字节（会话文件可能很大，标题和统计不需要全读）。 */
-function readCapped(file, maxBytes = MAX_READ_BYTES) {
-  try {
-    const stat = fs.statSync(file);
-    const fd = fs.openSync(file, 'r');
+const nativeFiles = process.platform === 'win32' ? secureFiles : null;
+
+function secureWitness(root, relativePath = '.') {
+  if (!nativeFiles) return null;
+  try { return nativeFiles.captureSync(root, relativePath); } catch { return null; }
+}
+
+function secureWitnessWithOptions(root, relativePath = '.', options = {}) {
+  if (!nativeFiles) return null;
+  try { return nativeFiles.captureSync(root, relativePath, options); } catch { return null; }
+}
+
+async function secureWitnessAsync(root, relativePath = '.', options = {}) {
+  if (!nativeFiles) return null;
+  try { return await nativeFiles.capture(root, relativePath, options); } catch { return null; }
+}
+
+function lookupUnconfirmed() {
+  return Object.assign(new Error('session_lookup_unconfirmed'), { code: 'session_lookup_unconfirmed' });
+}
+
+function sharingViolation(error) {
+  return error?.code === 'secure_files_refused' && error.detail?.stage === 'relative_open'
+    && error.detail?.status === 'c0000043';
+}
+
+function transientRead(error) {
+  return ['secure_files_read_changed', 'secure_files_read_unknown'].includes(error?.code) || sharingViolation(error);
+}
+
+function relativeUnder(root, file) {
+  const rel = path.relative(root, file);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null;
+  return rel.split(path.sep).join('/');
+}
+
+function secureRead(root, file, witness, maxBytes, offset = 0, rootWitness = null) {
+  if (!nativeFiles || !witness) return null;
+  const rel = relativeUnder(root, file);
+  if (!rel) return null;
+  for (let attempt = 0; attempt <= STALE_READ_RETRIES; attempt++) {
     try {
-      const len = Math.min(stat.size, maxBytes);
-      const buf = Buffer.alloc(len);
-      const n = fs.readSync(fd, buf, 0, len, 0);
-      return { text: buf.subarray(0, n).toString('utf8'), truncated: stat.size > maxBytes, size: stat.size };
-    } finally {
-      fs.closeSync(fd);
+      return nativeFiles.readSync(root, rel, { witness, rootWitness, maxBytes, offset, readOnly: true,
+        ...(offset === 'tail' ? { includeHeaderBytes: 64 * 1024 } : {}) });
+    } catch (error) {
+      // Content changes retry only against the original root, parent chain
+      // and leaf identity. A fresh capture must never expand this authority.
+      if (!transientRead(error) || attempt >= STALE_READ_RETRIES) return null;
     }
-  } catch {
+  }
+  return null;
+}
+
+async function secureReadAsync(root, file, witness, maxBytes, offset = 0, rootWitness = null, requireComplete = false) {
+  if (!nativeFiles || !witness) return null;
+  const rel = relativeUnder(root, file);
+  if (!rel) return null;
+  for (let attempt = 0; attempt <= STALE_READ_RETRIES; attempt++) {
+    try {
+      return await nativeFiles.read(root, rel, { witness, rootWitness, maxBytes, offset, readOnly: true,
+        ...(offset === 'tail' ? { includeHeaderBytes: 64 * 1024 } : {}) });
+    } catch (error) {
+      if (transientRead(error) && attempt < STALE_READ_RETRIES) continue;
+      if (requireComplete) throw lookupUnconfirmed();
+      return null;
+    }
+  }
+  return null;
+}
+
+/* A read window can overlap append, truncate or rewrite. Bounded retries use
+ * the original identity authorization; they never recapture a new scope. */
+const STALE_READ_RETRIES = 2;
+
+async function rereadStaleAsync(root, file, rootWitness, maxBytes, offset = 0, originalWitness = null, requireComplete = false) {
+  const rel = relativeUnder(root, file);
+  if (!rel) return null;
+  if (!originalWitness || originalWitness.target?.type !== 'file') {
+    if (requireComplete) throw lookupUnconfirmed();
     return null;
+  }
+  return secureReadAsync(root, file, originalWitness, maxBytes, offset, rootWitness, requireComplete);
+}
+
+function cappedRead(value) {
+  if (!value?.bytes || !value.witness || value.readState && value.readState !== 'complete') return null;
+  return { text: value.bytes.toString('utf8'), truncated: value.truncated === true,
+    size: value.witness.target.size, witness: value.witness, readState: value.readState,
+    readVersion: value.readVersion, offset: value.offset, bytesRead: value.bytesRead,
+    headerText: value.header?.toString('utf8') };
+}
+
+/** 读文件开头若干字节（会话文件可能很大，标题和统计不需要全读）。 */
+function readCapped(file, maxBytes = MAX_READ_BYTES, witness = null, root = null, rootWitness = null) {
+  if (nativeFiles) {
+    const value = secureRead(root, file, witness, maxBytes, 0, rootWitness);
+    if (!value) return null;
+    return cappedRead(value);
+  }
+  return null;
+}
+
+async function readCappedAsync(file, maxBytes = MAX_READ_BYTES, witness = null, root = null, rootWitness = null) {
+  if (!nativeFiles) return null;
+  const value = await secureReadAsync(root, file, witness, maxBytes, 0, rootWitness);
+  if (!value) return null;
+  return cappedRead(value);
+}
+
+async function readCappedBatchAsync(candidates, maxBytes = MAX_READ_BYTES) {
+  if (!nativeFiles || !Array.isArray(candidates) || !candidates.length || candidates.length > 128) return [];
+  const first = candidates[0];
+  try {
+    if (!first.root || !first.rootWitness || candidates.some(candidate => !candidate.witness
+      || candidate.root !== first.root || !sameRootWitness(candidate.rootWitness, first.rootWitness))) throw Error();
+    const values = await nativeFiles.readMany(first.root, candidates.map(candidate => ({
+      path: relativeUnder(candidate.root, candidate.file), witness: candidate.witness,
+    })), { rootWitness: first.rootWitness, maxBytes, readOnly: true });
+    if (!Array.isArray(values) || values.length !== candidates.length) throw Error();
+    return await Promise.all(values.map(async (value, index) => {
+      /* Per-item read-window failures are timing facts. Re-read only those
+       * items with the original witness and pinned root chain; transport
+       * failures, refusals and root changes never retry into authorization. */
+      if (value?.failed && transientRead({ code: value.code, detail: value })) {
+        const candidate = candidates[index];
+        const retry = await rereadStaleAsync(candidate.root, candidate.file, candidate.rootWitness, maxBytes, 0, candidate.witness);
+        if (retry) return cappedRead(retry);
+      }
+      return value?.failed ? null : cappedRead(value);
+    }));
+  } catch {
+    // A transport/root failure authorizes no candidate. Re-reading the entire
+    // batch could repeat successful native reads and exceed the byte budget.
+    return candidates.map(() => null);
   }
 }
 
+function sameRootWitness(a, b) {
+  return Boolean(a && b) && JSON.stringify(a) === JSON.stringify(b);
+}
+
 /** 读文件结尾若干字节。开头可能从一行中间切入，交给解析器跳过。 */
-function readTail(file, maxBytes = NATIVE_TAIL_BYTES) {
-  try {
-    const stat = fs.statSync(file);
-    const len = Math.min(stat.size, maxBytes);
-    if (len <= 0) return '';
-    const fd = fs.openSync(file, 'r');
-    try {
-      const buf = Buffer.alloc(len);
-      const n = fs.readSync(fd, buf, 0, len, stat.size - len);
-      return buf.subarray(0, n).toString('utf8');
-    } finally {
-      fs.closeSync(fd);
-    }
-  } catch {
-    return null;
+function readTail(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = null, rootWitness = null) {
+  if (nativeFiles) {
+    const value = secureRead(root, file, witness, maxBytes, 'tail', rootWitness);
+    return cappedRead(value);
   }
+  return null;
+}
+
+async function readTailAsync(file, maxBytes = NATIVE_TAIL_BYTES, witness = null, root = null, rootWitness = null, requireComplete = false) {
+  if (!nativeFiles) return null;
+  const value = await secureReadAsync(root, file, witness, maxBytes, 'tail', rootWitness, requireComplete);
+  return cappedRead(value);
 }
 
 function textOf(content) {
@@ -180,22 +300,47 @@ export function createSessions({
   const FLAGS = path.join(DATA, FLAGS_FILE);
   const TRASH = path.join(DATA, TRASH_DIR);
 
+  function ensureSecureDir(location) {
+    if (!nativeFiles) throw new Error('secure_files_unsupported');
+    let ancestor = location, witness;
+    for (;;) {
+      try { witness = nativeFiles.captureSync(ancestor); break; }
+      catch (error) {
+        if (error.code !== 'secure_files_not_found' || path.dirname(ancestor) === ancestor) throw error;
+        ancestor = path.dirname(ancestor);
+      }
+    }
+    if (witness.target?.type !== 'dir') throw new Error('secure_files_parent_unavailable');
+    if (ancestor === location) return witness;
+    nativeFiles.ensureDirSync(ancestor, relativeUnder(ancestor, location), { rootWitness: witness });
+    return nativeFiles.captureSync(location);
+  }
+
+  async function secureTrashStateAsync(rootWitness) {
+    if (!nativeFiles || rootWitness?.target?.type !== 'dir') throw new Error('secure_files_witness_required');
+    // The flags transaction already authorized DATA. Keep that exact root
+    // throughout destination discovery/creation; never authorize a replacement
+    // root just because it happens to occupy the same pathname.
+    let trashWitness = await nativeFiles.capture(DATA, TRASH_DIR, { rootWitness });
+    if (trashWitness.target?.type === 'missing') {
+      await nativeFiles.ensureDir(DATA, TRASH_DIR, { rootWitness });
+      trashWitness = await nativeFiles.capture(DATA, TRASH_DIR, { rootWitness });
+    }
+    if (trashWitness.target?.type !== 'dir') throw new Error('secure_files_trash_unavailable');
+    return { rootWitness, trashWitness };
+  }
+
   /** pi 把 cwd 编码成目录名。只用来**缩小扫描范围**，不用来判定归属。 */
   function dirNameFor(cwd) {
     return '--' + String(cwd).replace(/[\\/:]/g, '-') + '--';
   }
 
   /** 解析一个会话文件 → 摘要。读不出来就回 null（坏文件不能拖垮整个列表）。 */
-  function summarize(file) {
-    const r = readCapped(file);
+  function summarizeFromRead(file, r, root = ROOT, tailReader = readTail, tailValue = undefined) {
     if (!r) return null;
-    const lines = r.text.split('\n');
-    let header = null;
-    try {
-      header = JSON.parse(lines[0] || '');
-    } catch {
-      return null;
-    }
+    const framed = frameSessionJsonl(r.text, { offset: r.offset || 0 });
+    if (!framed.ok) return null;
+    const lines = framed.lines, header = framed.values[0];
     if (!header || header.type !== 'session' || !header.id) return null;
 
     let firstUserText = '';
@@ -208,12 +353,7 @@ export function createSessions({
       /* 快筛：只关心 message 与 session_info 两类行，其余（模型切换、用量、
        * 标签、压缩…）不做 JSON.parse。 */
       if (!line || (line.indexOf('"message"') === -1 && line.indexOf('"session_info"') === -1)) continue;
-      let e;
-      try {
-        e = JSON.parse(line);
-      } catch {
-        continue;
-      }
+      const e = framed.values[i];
       if (e.type === 'session_info') {
         /* pi 的 `set_session_name` 把名字写在这里。**用户明确起的名字优先于
          * 第一条用户消息** —— 不读它的话，改名一刷新就退回原样（列表上看着
@@ -240,7 +380,10 @@ export function createSessions({
 
     let mtime = 0;
     try {
-      mtime = fs.statSync(file).mtimeMs;
+      if (r.witness?.target?.lastWrite) {
+        // Native FILETIME is 100ns ticks since 1601-01-01; product timestamps are epoch ms.
+        mtime = (Number(r.witness.target.lastWrite) / 10000) - 11644473600000;
+      }
     } catch {
       /* 读不到时间就按 0 排最后 */
     }
@@ -248,11 +391,15 @@ export function createSessions({
     /* 头部被截断时，真正的最后一次 `session_info` 可能在文件后部。
      * 尾部确认到就采用；确认不到就标记「未知」，绝不把截断当成「没有改名」。
      * （`readCapped` 返回 truncated 只在文件超过 4MB 时发生。） */
-    let nativeConfirmed = !r.truncated;
+    let nativeConfirmed = !r.truncated && !framed.incompleteTail;
     if (r.truncated) {
-      const tail = readTail(file);
-      if (tail !== null) {
-        const latest = parseLatestNativeName(tail);
+      const tail = tailValue === undefined ? tailReader(file, NATIVE_TAIL_BYTES, r.witness, root) : tailValue;
+      const framedTail = tail && frameSessionJsonl(tail.text, { offset: tail.offset || 0 });
+      let tailHeader;
+      try { tailHeader = JSON.parse(tail?.headerText?.split('\n')[0]); } catch { /* Unconfirmed tail title. */ }
+      if (framedTail?.ok && !framedTail.incompleteTail && tailHeader?.type === 'session'
+        && tailHeader.id === header.id && normCwd(tailHeader.cwd) === normCwd(header.cwd)) {
+        const latest = parseLatestNativeName(framedTail.lines.join('\n'));
         if (latest && latest.name) {
           named = latest.name.slice(0, MAX_TITLE);
           nativeConfirmed = true;
@@ -286,7 +433,96 @@ export function createSessions({
        * （list() 的映射是显式列字段的，多出来的不会漏出去）。 */
       sawNestedBody,
       sawName: Boolean(named),
+      witness: r.witness || null,
+      readState: r.readState,
+      readVersion: r.readVersion,
+      offset: r.offset,
+      bytesRead: r.bytesRead,
+      incompleteTail: framed.incompleteTail,
+      root,
     };
+  }
+
+  function summarize(file, witness = null, root = ROOT, rootWitness = null) {
+    if (nativeFiles && !witness) witness = secureWitnessWithOptions(root, relativeUnder(root, file) || '.', { readOnly: true, rootWitness });
+    const result = summarizeFromRead(file, readCapped(file, MAX_READ_BYTES, witness, root, rootWitness), root);
+    if (result) result.rootWitness = rootWitness;
+    return result;
+  }
+
+  async function summarizeAsync(file, witness = null, root = ROOT, rootWitness = null) {
+    if (!nativeFiles) return null;
+    if (!witness) witness = await secureWitnessAsync(root, relativeUnder(root, file) || '.', { rootWitness, readOnly: true });
+    const r = await readCappedAsync(file, MAX_READ_BYTES, witness, root, rootWitness);
+    const tail = r?.truncated ? await readTailAsync(file, NATIVE_TAIL_BYTES, r.witness, root, rootWitness) : undefined;
+    const result = summarizeFromRead(file, r, root, readTail, tail);
+    if (result) result.rootWitness = rootWitness;
+    return result;
+  }
+
+  async function summarizeCandidatesAsync(candidates, root = ROOT, { requireComplete = false } = {}) {
+    const summaries = [], pending = [];
+    const prefetch = group => nativeFiles.readMany(root, group.map(candidate => ({
+      path: relativeUnder(root, candidate.file), witness: candidate.witness,
+    })), { rootWitness: group[0].rootWitness, maxBytes: MAX_READ_BYTES, readOnly: true })
+      .then(reads => ({ reads }), error => ({ error }));
+    const consumeFirst = async () => {
+      const { group, prefetched } = pending.shift();
+      const results = [];
+      try {
+        const { reads, error } = await prefetched;
+        if (error) throw error;
+        if (!Array.isArray(reads) || reads.length !== group.length) throw Error();
+        for (let i = 0; i < group.length; i++) {
+          const candidate = group[i], value = reads[i];
+          let effective = value;
+          if (value?.failed && transientRead({ code: value.code, detail: value })) {
+            effective = await rereadStaleAsync(root, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness, requireComplete);
+          }
+          if (!effective || effective.failed || !effective.bytes || !effective.witness) {
+            if (requireComplete) throw lookupUnconfirmed();
+            summaries.unconfirmed = true;
+            results.push(null); continue;
+          }
+          const read = cappedRead(effective);
+          if (!read) { if (requireComplete) throw lookupUnconfirmed(); summaries.unconfirmed = true; results.push(null); continue; }
+          const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, root, candidate.rootWitness, requireComplete) : undefined;
+          const summary = summarizeFromRead(candidate.file, read, root, readTail, tail);
+          if (!summary && requireComplete) throw lookupUnconfirmed();
+          if (!summary) {
+            try {
+              const header = JSON.parse(read.text.split('\n')[0]);
+              if (header?.type === 'session' && header.id) summaries.unconfirmed = true;
+            } catch { /* A stable invalid header is a corrupt file, not a missing read. */ }
+          }
+          if (summary) summary.rootWitness = candidate.rootWitness;
+          results.push(summary);
+        }
+      } catch {
+        if (requireComplete) throw lookupUnconfirmed();
+        summaries.unconfirmed = true;
+        // Per-item failures are returned above. A failed transport/root must
+        // never authorize candidates or repeat previously consumed read bytes.
+        results.splice(0, results.length, ...group.map(() => null));
+      }
+      summaries.push(...results);
+      await new Promise(resolve => setImmediate(resolve));
+    };
+    for (let start = 0; start < candidates.length;) {
+      const group = []; let bytes = 0;
+      while (start < candidates.length && group.length < 128) {
+        const candidate = candidates[start], cost = Math.min(candidate.witness.target.size, MAX_READ_BYTES);
+        if (group.length && bytes + cost > secureFiles.LIMITS.batchRawBytes) break;
+        group.push(candidate); bytes += cost; start++;
+      }
+      // At most two bounded read bodies may prefetch. Consume in original
+      // order: title resolution can reconcile shared native IDs and revisions.
+      // Every native read still receives the original per-object authorization.
+      pending.push({ group, prefetched: prefetch(group) });
+      if (pending.length === 2) await consumeFirst();
+    }
+    while (pending.length) await consumeFirst();
+    return summaries;
   }
 
   function resolveTitle(args) {
@@ -306,28 +542,68 @@ export function createSessions({
   /** 列出候选文件：先试按 cwd 编码出来的目录，不行再退回全量扫描。 */
   function candidateFiles(cwd) {
     const out = [];
-    const guess = path.join(ROOT, dirNameFor(cwd));
-    const pushDir = (dir) => {
-      let names = [];
-      try {
-        names = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'));
-      } catch {
-        return 0;
+    if (!nativeFiles) return out;
+    if (nativeFiles) {
+      const rootWitness = secureWitness(ROOT, '.');
+      if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
+      const entries = (rel) => {
+        try {
+          const dirWitness = rel === '.' ? rootWitness : secureWitnessWithOptions(ROOT, rel, { rootWitness });
+          if (!dirWitness || dirWitness.target?.type !== 'dir') return [];
+          return secureFiles.listSync(ROOT, rel, { witness: dirWitness, rootWitness }).entries || [];
+        } catch { return []; }
+      };
+      const guess = dirNameFor(cwd);
+      const direct = entries(guess).filter(e => e.type === 'file' && e.name.endsWith('.jsonl'))
+        .map(e => ({ file: path.join(ROOT, guess, e.name), witness: e.witness, rootWitness }));
+      if (direct.length) return direct;
+      for (const e of entries('.')) {
+        if (e.type !== 'dir') continue;
+        const rel = e.name;
+        for (const child of entries(rel)) if (child.type === 'file' && child.name.endsWith('.jsonl')) {
+          out.push({ file: path.join(ROOT, rel, child.name), witness: child.witness, rootWitness });
+        }
       }
-      for (const n of names) out.push(path.join(dir, n));
-      return names.length;
-    };
-
-    if (pushDir(guess) > 0) return out;
-
-    // 目录名规则变了 / 首次运行 → 退回全量扫描（上限保护）
-    let dirs = [];
-    try {
-      dirs = fs.readdirSync(ROOT, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
-    } catch {
       return out;
     }
-    for (const d of dirs) pushDir(path.join(ROOT, d));
+    return out;
+  }
+
+  async function candidateFilesAsync(cwd) {
+    const out = [];
+    if (!nativeFiles) return out;
+    let rootWitness;
+    try { rootWitness = await nativeFiles.capture(ROOT, '.'); }
+    catch (error) { out.unconfirmed = error?.code !== 'secure_files_not_found'; return out; }
+    if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
+    const entries = async (rel, knownWitness = null) => {
+      try {
+        const dirWitness = knownWitness || (rel === '.' ? rootWitness : await nativeFiles.capture(ROOT, rel, { rootWitness }));
+        if (!dirWitness || dirWitness.target?.type !== 'dir') return [];
+        const value = await nativeFiles.list(ROOT, rel, { witness: dirWitness, rootWitness });
+        if (value.complete !== true) out.unconfirmed = true;
+        return value.entries || [];
+      } catch (error) {
+        // The untrusted guessed bucket can be a statically forbidden link.
+        // Exclude it and continue the independent root enumeration. A bucket
+        // already enumerated with a witness changing type remains unknown.
+        const untrustedGuess = rel !== '.' && !knownWitness;
+        if (!(untrustedGuess && ['secure_files_not_found', 'secure_files_type_refused'].includes(error?.code))) out.unconfirmed = true;
+        return [];
+      }
+    };
+    const guess = dirNameFor(cwd);
+    const direct = (await entries(guess)).filter(e => e.type === 'file' && e.name.endsWith('.jsonl'))
+      .map(e => ({ file: path.join(ROOT, guess, e.name), witness: e.witness, rootWitness }));
+    if (direct.length) { direct.unconfirmed = out.unconfirmed; return direct; }
+    const top = await entries('.');
+    for (const e of top) {
+      if (e.type !== 'dir') continue;
+      const rel = e.name;
+      for (const child of await entries(rel, e.witness)) if (child.type === 'file' && child.name.endsWith('.jsonl')) {
+        out.push({ file: path.join(ROOT, rel, child.name), witness: child.witness, rootWitness });
+      }
+    }
     return out;
   }
 
@@ -341,10 +617,10 @@ export function createSessions({
    * @returns {{cwd:string|null, items:Array, skipped:number}}
    *   items 的每一项都带 `file`（**绝对路径，只给后端内部用，不许出现在响应里**）。
    */
-  function ownedSessions(cwd = runtime.getCurrentCwd()) {
+  async function ownedSessions(cwd = runtime.getCurrentCwd()) {
     if (!cwd) return { cwd: null, items: [], skipped: 0 };
     const want = normCwd(cwd);
-    const flags = readFlags();
+    const flags = await readFlagsAsync();
     const deleted = new Set(flags.deleted.map((d) => d && d.sessionId).filter((x) => typeof x === 'string'));
     const archived = new Set(flags.archived);
     const items = [];
@@ -359,9 +635,10 @@ export function createSessions({
 
     /* No fixed scan/window cap: every retained session of this project must
      * remain listable and resumable. Per-file reads stay size-bounded. */
-    for (const f of candidateFiles(cwd)) {
+    const candidates = await candidateFilesAsync(cwd);
+    const summaries = await summarizeCandidatesAsync(candidates);
+    for (const s of summaries) {
       attempted++;
-      const s = summarize(f);
       if (!s) {
         skipped++;
         continue;
@@ -381,7 +658,8 @@ export function createSessions({
       items.push(s);
     }
     notifyCompat((c) => c.observeSessionScan({ attempted, headerOk, cwdOk, namingSeen, shapes: { nested: sawNested } }));
-    return { cwd, items, skipped };
+    return { cwd, items, skipped, flagsUnavailable: flags.unavailable === true,
+      readUnavailable: candidates.unconfirmed === true || summaries.unconfirmed === true };
   }
 
   /**
@@ -400,12 +678,15 @@ export function createSessions({
       return { ok: false, error: '项目不在已添加的列表中', hasProject: false, sessions: [] };
     }
     const target = project === null ? runtime.getCurrentCwd() : registered;
-    const { cwd, items, skipped } = ownedSessions(target);
+    const { cwd, items, skipped, flagsUnavailable, readUnavailable } = await ownedSessions(target);
     const diagnostics = [];
     if (!cwd) return { ok: true, hasProject: false, sessions: [], currentId: null, diagnostics };
+    if (readUnavailable) return { ok: false, code: 'session_lookup_unconfirmed', hasProject: true,
+      error: '会话正在变化，暂时无法确认列表，请稍后重试。', sessions: [], diagnostics };
 
     const sessions = items;
     if (skipped) diagnostics.push({ level: 'warn', message: `有 ${skipped} 个会话文件读不出来，已跳过` });
+    if (flagsUnavailable) diagnostics.push({ level: 'warn', message: '归档与删除记录暂时不可用，以下归档状态可能不准确；修复 session-flags.json 后恢复' });
 
     /* 当前会话从 pi 那里问（get_state 给 sessionFile），而不是靠猜 ——
      * 「界面显示的是哪个会话」只有 pi 自己说了算。
@@ -485,17 +766,98 @@ export function createSessions({
 
   /** 按 ID 找真实路径 —— 前端永远不传路径。 */
   function resolveId(id, cwd = runtime.getCurrentCwd()) {
-    if (!cwd) return null;
+    if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !cwd) return null;
     const want = normCwd(cwd);
-    for (const f of candidateFiles(cwd)) {
+    for (const candidate of candidateFiles(cwd)) {
+      const f = candidate.file;
       if (sessionId(f) !== id) continue;
-      const s = summarize(f);
+      const s = summarize(f, candidate.witness, ROOT, candidate.rootWitness);
       if (!s) return null;
       // 双重确认：这条会话确实属于当前项目
       if (normCwd(s.cwd) !== want) return null;
       return s;
     }
     return null;
+  }
+
+  async function resolveIdAsync(id, cwd = runtime.getCurrentCwd()) {
+    if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !cwd) return null;
+    const want = normCwd(cwd);
+    for (const candidate of await candidateFilesAsync(cwd)) {
+      if (sessionId(candidate.file) !== id) continue;
+      const s = await summarizeAsync(candidate.file, candidate.witness, ROOT, candidate.rootWitness);
+      if (!s || normCwd(s.cwd) !== want) return null;
+      return s;
+    }
+    return null;
+  }
+
+  async function filesInRootAsync(root, { requireComplete = false } = {}) {
+    const out = [];
+    if (!nativeFiles) return out;
+    let rootWitness;
+    try { rootWitness = await nativeFiles.capture(root, '.'); }
+    catch (error) {
+      if (requireComplete && error?.code !== 'secure_files_not_found') throw lookupUnconfirmed();
+      return out;
+    }
+    if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
+    const append = (relative, entries) => {
+      for (const entry of entries) if (entry.type === 'file' && entry.name.endsWith('.jsonl')) {
+        out.push({ file: path.join(root, relative === '.' ? '' : relative, entry.name), witness: entry.witness, rootWitness });
+      }
+    };
+    try {
+      const listed = await nativeFiles.list(root, '.', { witness: rootWitness, rootWitness });
+      if (requireComplete && listed.complete !== true) throw lookupUnconfirmed();
+      const top = listed.entries || [];
+      append('.', top);
+      for (const entry of top) if (entry.type === 'dir') {
+        const rel = entry.name;
+        const dirWitness = entry.witness;
+        if (!dirWitness || dirWitness.target?.type !== 'dir') {
+          if (requireComplete) throw lookupUnconfirmed();
+          continue;
+        }
+        const listedChildren = await nativeFiles.list(root, rel, { witness: dirWitness, rootWitness });
+        if (requireComplete && listedChildren.complete !== true) throw lookupUnconfirmed();
+        const children = listedChildren.entries || [];
+        append(rel, children);
+      }
+    } catch {
+      if (requireComplete) throw lookupUnconfirmed();
+      /* A missing/unavailable root has no resolvable sessions. */
+    }
+    return out;
+  }
+
+  async function resolveManyByUuidAsync(uuids, cwd = runtime.getCurrentCwd(), options = {}) {
+    const want = new Set((Array.isArray(uuids) ? uuids : []).filter((u) => isSafeSessionId(u)));
+    const out = new Map();
+    if (!want.size || !cwd) return out;
+    for (const root of [ROOT, ...EXTRA_ROOTS]) {
+      const matching = [];
+      for (const candidate of await filesInRootAsync(root, options)) {
+        const m = /_([^_/\\]+)\.jsonl$/.exec(path.basename(candidate.file));
+        if (!m) continue;
+        let id = '';
+        try { id = decodeURIComponent(m[1]); } catch { continue; }
+        if (!want.has(id) || out.has(id)) continue;
+        matching.push({ id, candidate });
+      }
+      const summaries = await summarizeCandidatesAsync(matching.map(item => item.candidate), root, options);
+      for (let index = 0; index < matching.length; index++) {
+        const { id } = matching[index], s = summaries[index];
+        if (out.has(id) || !s || s.sessionId !== id || !isInsideProject(s.cwd, cwd)) continue;
+        out.set(id, s);
+      }
+    }
+    return out;
+  }
+
+  async function resolveByUuidAsync(uuid, cwd = runtime.getCurrentCwd(), options = {}) {
+    if (!isSafeSessionId(uuid)) return null;
+    return (await resolveManyByUuidAsync([uuid], cwd, options)).get(uuid) || null;
   }
 
   /* ---------- P7：按 pi 的会话 id 精确定位 ----------
@@ -526,19 +888,23 @@ export function createSessions({
    *  目录，不再按 cwd 分子目录）—— 所以两种形状都要覆盖。 */
   function filesInRoot(root) {
     const out = [];
-    const push = (dir) => {
-      let names = [];
-      try {
-        names = fs.readdirSync(dir);
-      } catch {
-        return;
+    if (!nativeFiles) return out;
+    const rootWitness = secureWitness(root, '.');
+    if (!rootWitness || rootWitness.target?.type !== 'dir') return out;
+    const append = (relative, entries) => {
+      for (const entry of entries) if (entry.type === 'file' && entry.name.endsWith('.jsonl')) {
+        out.push({ file: path.join(root, relative === '.' ? '' : relative, entry.name), witness: entry.witness, rootWitness });
       }
-      for (const n of names) if (n.endsWith('.jsonl')) out.push(path.join(dir, n));
     };
-    push(root);
     try {
-      for (const e of fs.readdirSync(root, { withFileTypes: true })) {
-        if (e.isDirectory()) push(path.join(root, e.name));
+      const top = secureFiles.listSync(root, '.', { witness: rootWitness, rootWitness }).entries || [];
+      append('.', top);
+      for (const entry of top) if (entry.type === 'dir') {
+        const rel = entry.name;
+        const dirWitness = secureWitnessWithOptions(root, rel, { rootWitness });
+        if (!dirWitness || dirWitness.target?.type !== 'dir') continue;
+        const children = secureFiles.listSync(root, rel, { witness: dirWitness, rootWitness }).entries || [];
+        append(rel, children);
       }
     } catch {
       /* 根目录不存在很正常（还没有任何会话） */
@@ -571,7 +937,8 @@ export function createSessions({
     if (!want.size) return out;
     if (!cwd) return out;
     for (const root of [ROOT, ...EXTRA_ROOTS]) {
-      for (const f of filesInRoot(root)) {
+      for (const candidate of filesInRoot(root)) {
+        const f = candidate.file;
         const m = /_([^_/\\]+)\.jsonl$/.exec(path.basename(f));
         if (!m) continue;
         let id = '';
@@ -581,7 +948,7 @@ export function createSessions({
           continue; // 文件名里的转义坏了，跳过这个文件
         }
         if (!want.has(id) || out.has(id)) continue;
-        const s = summarize(f);
+        const s = summarize(f, candidate.witness, root, candidate.rootWitness);
         if (!s || s.sessionId !== id) continue;
         if (!isInsideProject(s.cwd, cwd)) continue;
         out.set(id, s);
@@ -598,20 +965,62 @@ export function createSessions({
 
   /* ---------- 归档 / 删除（Pi GUI 自己的状态，不碰 pi） ---------- */
 
-  /** 读 flags。坏文件一律当空的 —— 不能因为一个坏文件就让整个会话列表打不开。 */
+  /** 读 flags。文件缺失是合法的「空」；文件存在但损坏、不可读或 DATA 根
+   *  无法证明时返回 null —— 那是「不可用」，不能伪装成用户从未归档/删除。 */
   function readFlags() {
-    try {
-      const j = JSON.parse(fs.readFileSync(FLAGS, 'utf8'));
-      return {
-        archived: Array.isArray(j.archived) ? j.archived.filter((x) => typeof x === 'string') : [],
-        deleted: Array.isArray(j.deleted) ? j.deleted.filter((x) => x && typeof x === 'object') : [],
-      };
-    } catch {
-      return { archived: [], deleted: [] };
+    if (nativeFiles) {
+      try {
+        const rootWitness = secureWitness(DATA, '.');
+        if (!rootWitness || rootWitness.target?.type !== 'dir') return null;
+        const fileWitness = secureWitnessWithOptions(DATA, FLAGS_FILE, { rootWitness });
+        if (!fileWitness) return null;
+        if (fileWitness.target?.type === 'missing') return { archived: [], deleted: [] };
+        if (fileWitness.target?.type !== 'file') return null;
+        const value = nativeFiles.readSync(DATA, FLAGS_FILE, { witness: fileWitness, rootWitness, maxBytes: 8 * 1024 * 1024 });
+        const j = JSON.parse(value.bytes.toString('utf8'));
+        if (!j || typeof j !== 'object' || Array.isArray(j)) return null;
+        return {
+          archived: Array.isArray(j.archived) ? j.archived.filter((x) => typeof x === 'string') : [],
+          deleted: Array.isArray(j.deleted) ? j.deleted.filter((x) => x && typeof x === 'object') : [],
+        };
+      } catch { return null; }
     }
+    return null;
   }
 
-  /** 原子写（同目录临时文件 → rename）。保留版本号，方便以后改格式。 */
+  async function readFlagsStateAsync() {
+    if (!nativeFiles) throw new Error('secure_files_unsupported');
+    let rootWitness;
+    try { rootWitness = await nativeFiles.capture(DATA, '.'); }
+    catch (error) {
+      if (error?.code === 'secure_files_not_found') return { flags: { archived: [], deleted: [] }, rootWitness: null };
+      throw error;
+    }
+    if (rootWitness.target?.type !== 'dir') throw new Error('secure_flags_root_invalid');
+    const fileWitness = await nativeFiles.capture(DATA, FLAGS_FILE, { rootWitness });
+    if (fileWitness.target?.type === 'missing') return { flags: { archived: [], deleted: [] }, rootWitness, fileWitness };
+    if (fileWitness.target?.type !== 'file') throw new Error('secure_flags_file_invalid');
+    const value = await nativeFiles.read(DATA, FLAGS_FILE, { witness: fileWitness, rootWitness, maxBytes: 8 * 1024 * 1024 });
+    let j;
+    try { j = JSON.parse(value.bytes.toString('utf8')); }
+    catch { throw new Error('secure_flags_invalid'); }
+    if (!j || typeof j !== 'object' || Array.isArray(j)) throw new Error('secure_flags_invalid');
+    return {
+      flags: {
+        archived: Array.isArray(j.archived) ? j.archived.filter((x) => typeof x === 'string') : [],
+        deleted: Array.isArray(j.deleted) ? j.deleted.filter((x) => x && typeof x === 'object') : [],
+      },
+      rootWitness,
+      fileWitness,
+    };
+  }
+
+  async function readFlagsAsync() {
+    try { return { ...(await readFlagsStateAsync()).flags, unavailable: false }; }
+    catch { return { archived: [], deleted: [], unavailable: true }; }
+  }
+
+  /** 通过受控 writer 保存 flags；保留现有版本和记录格式。 */
   function writeFlags(flags) {
     const body = JSON.stringify(
       {
@@ -625,10 +1034,29 @@ export function createSessions({
       null,
       2
     );
-    fs.mkdirSync(DATA, { recursive: true });
-    const tmp = `${FLAGS}.tmp-${process.pid}`;
-    fs.writeFileSync(tmp, body, 'utf8');
-    fs.renameSync(tmp, FLAGS);
+    if (nativeFiles) {
+      const rootWitness = ensureSecureDir(DATA);
+      const existing = nativeFiles.captureSync(DATA, FLAGS_FILE, { rootWitness });
+      nativeFiles.writeSync(DATA, FLAGS_FILE, Buffer.from(body, 'utf8'), { expected: existing, rootWitness });
+      return;
+    }
+    throw new Error('secure_files_unsupported');
+  }
+
+  async function ensureSecureDirAsync(location) {
+    if (!nativeFiles) throw new Error('secure_files_unsupported');
+    let ancestor = location, witness;
+    for (;;) {
+      try { witness = await nativeFiles.capture(ancestor); break; }
+      catch (error) {
+        if (error.code !== 'secure_files_not_found' || path.dirname(ancestor) === ancestor) throw error;
+        ancestor = path.dirname(ancestor);
+      }
+    }
+    if (witness.target?.type !== 'dir') throw new Error('secure_files_parent_unavailable');
+    if (ancestor === location) return witness;
+    await nativeFiles.ensureDir(ancestor, relativeUnder(ancestor, location), { rootWitness: witness });
+    return nativeFiles.capture(location);
   }
 
   /** flags 里用的键：pi 的 sessionId 优先（稳定），退到我们自己的路径 ID。 */
@@ -649,28 +1077,47 @@ export function createSessions({
   /* Project mutations do not inherit Classic's cwd/owner. The registered
    * project authorizes lookup, never a renderer-supplied native file path.
    * Keep the witness local to this operation, including in-place file changes. */
-  function mutationIdentity(location, directory = false) {
+  const mutationUnavailable = (code = 'session_unavailable') => ({ ok: false, code, error: '项目或会话已变化，请刷新后重试。' });
+  function sameWitness(a, b) {
+    const info = value => value && [value.name, value.type, value.identity,
+      ...(value.type === 'file' ? [value.size, value.lastWrite, value.links, value.contentHash ?? null] : [])];
+    const key = value => value && [value.version, value.path, info(value.root),
+      value.rootChain?.map(info), value.parents?.map(info), info(value.target)];
+    return Boolean(a && b) && JSON.stringify(key(a)) === JSON.stringify(key(b));
+  }
+  async function authorizeMutationTarget(target) {
     try {
-      const stat = directory ? fs.statSync(location) : fs.lstatSync(location);
-      if (directory ? !stat.isDirectory() : !stat.isFile()) return null;
-      const real = fs.realpathSync.native ? fs.realpathSync.native(location) : fs.realpathSync(location);
-      return [normCwd(real), stat.dev, stat.ino, stat.birthtimeMs,
-        ...(directory ? [] : [stat.size, stat.mtimeMs, stat.ctimeMs])];
+      const relative = relativeUnder(target.root, target.file);
+      if (!relative || !target.witness || !target.rootWitness) return null;
+      // A list/read witness never authorizes a mutation. Re-read under the
+      // strict writer-sharing policy, retaining the original directory chain,
+      // leaf and version; validate ownership inside that same pinned read.
+      const value = await nativeFiles.read(target.root, relative, {
+        witness: target.witness, rootWitness: target.rootWitness, maxBytes: MAX_READ_BYTES,
+      });
+      if (!value?.bytes || !value.witness || value.witness.authorization === 'read') return null;
+      const header = JSON.parse(value.bytes.toString('utf8').split('\n')[0]);
+      if (header?.type !== 'session' || header.id !== target.sessionId
+        || normCwd(header.cwd) !== normCwd(target.cwd)) return null;
+      return { ...target, witness: value.witness };
     } catch { return null; }
   }
-  const mutationUnavailable = (code = 'session_unavailable') => ({ ok: false, code, error: '项目或会话已变化，请刷新后重试。' });
-  function projectMutationTarget(id, project, expectedSessionId) {
+  async function projectMutationTarget(id, project, expectedSessionId) {
     if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !isSafeSessionId(expectedSessionId)) return mutationUnavailable('invalid_request');
     const registered = registeredSessionProject(project);
     if (!registered) return mutationUnavailable('unknown_project');
-    const workspace = mutationIdentity(registered, true);
-    if (!workspace) return mutationUnavailable('stale_workspace');
-    const target = resolveId(id, registered);
-    if (!target || !isSafeSessionId(target.sessionId) || target.sessionId !== expectedSessionId
-      || readFlags().deleted.some(item => item.sessionId === flagKey(target))) return mutationUnavailable();
-    const native = mutationIdentity(target.file), bucket = mutationIdentity(path.dirname(target.file), true);
-    if (!native || !bucket) return mutationUnavailable();
-    return { ok: true, target, project: registered, workspace, native, bucket };
+    const workspace = await secureWitnessAsync(registered, '.');
+    if (!workspace || workspace.target?.type !== 'dir') return mutationUnavailable('stale_workspace');
+    let target = await resolveIdAsync(id, registered);
+    if (!target || !isSafeSessionId(target.sessionId) || target.sessionId !== expectedSessionId) return mutationUnavailable();
+    const blocked = projectMutationFailure(target);
+    if (blocked) return blocked;
+    target = await authorizeMutationTarget(target);
+    if (!target) return mutationUnavailable();
+    let flagState;
+    try { await ensureSecureDirAsync(DATA); flagState = await readFlagsStateAsync(); } catch { return mutationUnavailable(); }
+    if (flagState.flags.deleted.some(item => item.sessionId === flagKey(target))) return mutationUnavailable();
+    return { ok: true, target, project: registered, workspace, flagsRootWitness: flagState.rootWitness };
   }
   function projectMutationFailure(target) {
     if (mutationBlocked(target.sessionId)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
@@ -680,8 +1127,12 @@ export function createSessions({
     return [runtime.getCurrentCwd(), runtime.getWorkspaceGeneration?.(),
       rpc?.providerSessionEpoch?.(), rpc?.getState?.().bridgeRun];
   }
+  function captureSwitchScope() {
+    const classic = JSON.stringify(classicMutationWitness());
+    return () => JSON.stringify(classicMutationWitness()) === classic && !rpc?.providerSessionChanging?.();
+  }
   async function mutateProject(id, project, expectedSessionId, action) {
-    const captured = projectMutationTarget(id, project, expectedSessionId);
+    const captured = await projectMutationTarget(id, project, expectedSessionId);
     if (!captured.ok) return captured;
     if (!rpc || typeof rpc.request !== 'function') return mutationUnavailable('rpc_unavailable');
     const blocked = projectMutationFailure(captured.target);
@@ -691,19 +1142,83 @@ export function createSessions({
     let current;
     try { current = await currentSessionId(); }
     catch { return mutationUnavailable(); }
-    const fresh = projectMutationTarget(id, captured.project, expectedSessionId);
-    if (!fresh.ok) return fresh;
-    if (JSON.stringify(fresh.workspace) !== JSON.stringify(captured.workspace)) return mutationUnavailable('stale_workspace');
+    if (registeredSessionProject(captured.project) !== captured.project) return mutationUnavailable('unknown_project');
+    const workspace = await secureWitnessAsync(captured.project, '.', { witness: captured.workspace });
+    const target = await authorizeMutationTarget(captured.target);
+    let flagState;
+    try { flagState = await readFlagsStateAsync(); } catch { return mutationUnavailable(); }
+    if (!workspace || !target || flagState.flags.deleted.some(item => item.sessionId === flagKey(target))) return mutationUnavailable();
+    const fresh = { ...captured, workspace, target, flagsRootWitness: flagState.rootWitness };
+    if (!sameWitness(fresh.workspace, captured.workspace)) return mutationUnavailable('stale_workspace');
     if (fresh.target.sessionId !== captured.target.sessionId
-      || ['native', 'bucket'].some(key => JSON.stringify(fresh[key]) !== JSON.stringify(captured[key]))) return mutationUnavailable();
+      || !sameWitness(fresh.target.witness, captured.target.witness)
+      || !sameWitness(fresh.target.rootWitness, captured.target.rootWitness)
+      || captured.flagsRootWitness && !sameWitness(fresh.flagsRootWitness, captured.flagsRootWitness)) return mutationUnavailable();
     if (JSON.stringify(classicMutationWitness()) !== JSON.stringify(classic)
       || rpc?.providerSessionChanging?.() || !current && rpc?.getState?.().piRunning) return mutationUnavailable('session_in_use');
     const live = projectMutationFailure(fresh.target);
     if (live) return live;
     if (current === id) return { ok: false, code: 'session_in_use', error: '当前会话正在使用，请先切换到其它会话再归档或删除。' };
-    // No await after the final authority/writer checks: the synchronous mutation
-    // completes before a new registry admission or edit transaction can begin.
-    return action(fresh.target);
+    return action(fresh.target, {
+      flagsRootWitness: fresh.flagsRootWitness,
+      authorizations: [{ root: fresh.project, witness: captured.workspace }],
+      finalCheck: () => {
+        if (registeredSessionProject(fresh.project) !== fresh.project) return mutationUnavailable('unknown_project');
+        if (JSON.stringify(classicMutationWitness()) !== JSON.stringify(classic)
+          || rpc?.providerSessionChanging?.()) return mutationUnavailable('session_in_use');
+        return projectMutationFailure(fresh.target);
+      },
+    });
+  }
+
+  async function mutateClassic(id, action, { protectActive = true } = {}) {
+    const classic = classicMutationWitness(), cwd = runtime.getCurrentCwd();
+    const workspace = cwd && await secureWitnessAsync(cwd);
+    if (!workspace || workspace.target?.type !== 'dir') return mutationUnavailable('stale_workspace');
+    let target = await resolveIdAsync(id, cwd);
+    if (!target) return { ok: false, code: 'session_unavailable', error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
+    const checkBlocked = value => mutationBlocked(value.sessionId)
+      ? { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' }
+      : protectActive ? runtimeMutationFailure(value) : null;
+    const blocked = checkBlocked(target);
+    if (blocked) return blocked;
+    target = await authorizeMutationTarget(target);
+    if (!target) return mutationUnavailable();
+    let state;
+    try { await ensureSecureDirAsync(DATA); state = await readFlagsStateAsync(); } catch { return mutationUnavailable(); }
+    let current;
+    try { if (protectActive) current = await currentSessionId(); } catch { return mutationUnavailable(); }
+    if (protectActive && current === id) return { ok: false, code: 'session_in_use', error: '不能操作正在进行的会话，请先切换到其它会话。' };
+    const fresh = await authorizeMutationTarget(target);
+    if (!fresh || !sameWitness(target.witness, fresh.witness) || !sameWitness(target.rootWitness, fresh.rootWitness)) return mutationUnavailable();
+    return action(fresh, {
+      flagsRootWitness: state.rootWitness,
+      authorizations: [{ root: cwd, witness: workspace }],
+      finalCheck: () => {
+        if (JSON.stringify(classicMutationWitness()) !== JSON.stringify(classic)
+          || rpc?.providerSessionChanging?.() || protectActive && !current && rpc?.getState?.().piRunning) return mutationUnavailable('stale_workspace');
+        return checkBlocked(fresh);
+      },
+    });
+  }
+
+  async function mutationFlags(context) {
+    await ensureSecureDirAsync(DATA);
+    const state = await readFlagsStateAsync();
+    if (context.flagsRootWitness && !sameWitness(context.flagsRootWitness, state.rootWitness)) throw new Error('secure_flags_root_changed');
+    return state;
+  }
+
+  function uncertainMutation(error, extra = {}) {
+    if (error?.code !== 'secure_files_commit_unknown') return null;
+    return { ok: false, code: error.code, commitState: 'unknown',
+      verification: error.verification || [{ state: 'unavailable' }], ...extra };
+  }
+
+  async function publishFlags(flags, state, authorizations = [], beforeDispatch = null) {
+    const bytes = Buffer.from(JSON.stringify({ version: 1, archived: [...new Set(flags.archived)], deleted: flags.deleted }, null, 2));
+    await nativeFiles.write(DATA, FLAGS_FILE, bytes, { expected: state.fileWitness, rootWitness: state.rootWitness,
+      authorizations, ...(beforeDispatch ? { beforeDispatch } : {}) });
   }
 
   /**
@@ -712,34 +1227,25 @@ export function createSessions({
    * 这样「归档」是可逆的纯组织动作，不会让 pi 的 --continue 行为变得不可预测。
    */
   async function setArchived(id, archived, project = null, expectedSessionId = null) {
-    if (project !== null) return mutateProject(id, project, expectedSessionId, target => archiveTarget(id, archived, target, true));
-    const target = resolveId(id);
-    if (!target) return { ok: false, error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
-    if (mutationBlocked(target.sessionId)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
-    if (archived) {
-      const blocked = runtimeMutationFailure(target);
-      if (blocked) return blocked;
-      const cur = await currentSessionId();
-      const live = runtimeMutationFailure(target);
-      if (live) return live;
-      if (cur && cur === sessionId(target.file)) {
-        return { ok: false, error: '不能归档正在进行的会话 —— 先切到别的会话再归档' };
-      }
-    }
-    return archiveTarget(id, archived, target);
+    const action = (target, context) => archiveTarget(id, archived, target, context);
+    return project !== null ? mutateProject(id, project, expectedSessionId, action) : mutateClassic(id, action, { protectActive: Boolean(archived) });
   }
-  function archiveTarget(id, archived, target, projectScoped = false) {
+  async function archiveTarget(id, archived, target, context) {
     const key = flagKey(target);
-    const flags = readFlags();
-    const set = new Set(flags.archived);
-    if (archived) set.add(key);
-    else set.delete(key);
-    flags.archived = [...set];
+    let dispatchFailure = null;
     try {
-      writeFlags(flags);
-    } catch (err) {
-      return projectScoped ? { ok: false, code: 'archive_write_failed', error: '写不进归档记录，请稍后重试。' }
-        : { ok: false, error: '写不进归档记录：' + String(err.message || err) };
+      const state = await mutationFlags(context), flags = state.flags;
+      const set = new Set(flags.archived);
+      if (archived) set.add(key); else set.delete(key);
+      flags.archived = [...set];
+      const blocked = context.finalCheck();
+      if (blocked) return blocked;
+      await publishFlags(flags, state, context.authorizations, () => {
+        dispatchFailure = context.finalCheck();
+        if (dispatchFailure) throw Object.assign(new Error(dispatchFailure.code), dispatchFailure);
+      });
+    } catch (error) {
+      return dispatchFailure || uncertainMutation(error) || { ok: false, code: 'archive_write_failed', error: '写不进归档记录，请稍后重试。' };
     }
     return { ok: true, id, archived: Boolean(archived), title: target.title };
   }
@@ -754,40 +1260,41 @@ export function createSessions({
    * 当前会话拒绝删除：pi 正开着那个文件往里追加，删掉它等于把正在写的会话弄坏。
    */
   async function remove(id, project = null, expectedSessionId = null) {
-    if (project !== null) return mutateProject(id, project, expectedSessionId, target => removeTarget(id, target, true));
-    const target = resolveId(id);
-    if (!target) return { ok: false, error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
-    if (mutationBlocked(target.sessionId)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
-    const blocked = runtimeMutationFailure(target);
-    if (blocked) return blocked;
-    const cur = await currentSessionId();
-    const live = runtimeMutationFailure(target);
-    if (live) return live;
-    if (cur && cur === sessionId(target.file)) {
-      return { ok: false, error: '不能删除正在进行的会话 —— 先切到别的会话再删' };
-    }
-    return removeTarget(id, target);
+    const action = (target, context) => removeTarget(id, target, context);
+    return project !== null ? mutateProject(id, project, expectedSessionId, action) : mutateClassic(id, action);
   }
-  function removeTarget(id, target, projectScoped = false) {
+  async function removeTarget(id, target, context) {
     const key = flagKey(target);
+    // Header IDs are data. Only Pi's safe-ID grammar can become a trash
+    // basename; Windows device names require an independent rejection.
+    if (!isSafeSessionId(key) || /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)/i.test(key)) return mutationUnavailable('invalid_session_id');
     const name = `${key}.jsonl`;
-    const dest = path.join(TRASH, name);
+    let state, dispatchFailure = null;
     try {
-      fs.mkdirSync(TRASH, { recursive: true });
-      try {
-        fs.renameSync(target.file, dest);
-      } catch (err) {
-        // 跨盘符时 rename 会 EXDEV —— 退到「复制 + 删原件」
-        if (err && err.code === 'EXDEV') {
-          fs.copyFileSync(target.file, dest);
-          fs.unlinkSync(target.file);
-        } else {
-          throw err;
-        }
-      }
-    } catch (err) {
-      return projectScoped ? { ok: false, code: 'delete_failed', error: '删除失败，请稍后重试。' }
-        : { ok: false, error: '删除失败：' + String(err.message || err) };
+      state = await mutationFlags(context);
+      const trash = await secureTrashStateAsync(state.rootWitness);
+      if (!sameWitness(state.rootWitness, trash.rootWitness)) throw new Error('secure_flags_root_changed');
+      const relative = relativeUnder(target.root, target.file);
+      if (!relative || !target.witness || !target.rootWitness) throw new Error('secure_files_witness_required');
+      const blocked = context.finalCheck();
+      if (blocked) return blocked;
+      // Recheck the JS owner/generation immediately before queued dispatch.
+      // The native operation independently pins the source, both root/parent
+      // chains and the non-replacing destination throughout the move.
+      await nativeFiles.move(target.root, relative, `${TRASH_DIR}/${name}`, {
+        destRoot: DATA, sourceWitness: target.witness, rootWitness: target.rootWitness,
+        destRootWitness: state.rootWitness, destParentWitness: trash.trashWitness,
+        authorizations: context.authorizations,
+        beforeDispatch: () => {
+          dispatchFailure = context.finalCheck();
+          if (dispatchFailure) throw Object.assign(new Error(dispatchFailure.code), dispatchFailure);
+        },
+      });
+    } catch (error) {
+      if (dispatchFailure) return dispatchFailure;
+      const unknown = uncertainMutation(error);
+      if (unknown) return unknown;
+      return { ok: false, code: 'delete_failed', error: '删除失败，请稍后重试。' };
     }
 
     /* 会话文件已经进了回收站，Pi GUI 自己的标题元数据也一并清掉，
@@ -795,7 +1302,7 @@ export function createSessions({
     try { titles?.forgetClassic?.(target.sessionId); } catch { /* 元数据清理失败不影响删除结果 */ }
 
     try {
-      const flags = readFlags();
+      const flags = state.flags;
       flags.archived = flags.archived.filter((x) => x !== key);
       flags.deleted.push({
         sessionId: key,
@@ -806,9 +1313,12 @@ export function createSessions({
         deletedAt: Date.now(),
         trashedAs: name,
       });
-      writeFlags(flags);
-    } catch {
-      /* 文件已经移走了，元数据没记上不该把删除报成失败 —— 只是少了可追溯性 */
+      await publishFlags(flags, state);
+    } catch (error) {
+      const unknown = uncertainMutation(error, { moved: true, id });
+      if (unknown) return unknown;
+      return { ok: false, code: 'delete_metadata_failed', moved: true, id,
+        error: '会话已移入回收站，但删除记录未能保存，请刷新后检查回收站。' };
     }
     return { ok: true, id, title: target.title };
   }
@@ -821,7 +1331,7 @@ export function createSessions({
    * **切换这一步必须完全相同** —— 否则「从侧栏切」和「从任务切」会走上两条
    * 逐渐分叉的代码路径，而分叉出来的那条迟早会漏掉某个收尾动作。
    */
-  async function switchToTarget(target) {
+  async function switchToTarget(target, scopeCurrent = captureSwitchScope()) {
     const blocked = switchBlocked(target);
     if (blocked) {
       const code = typeof blocked === 'string' ? blocked : 'session_running';
@@ -830,6 +1340,8 @@ export function createSessions({
         : '该执行交接会影响正在运行的会话，请从所属会话入口继续。' };
     }
     if (!rpc || typeof rpc.request !== 'function') return { ok: false, code: 'no-rpc', error: 'pi 未连接，无法切换会话' };
+    // 调用方在异步定位前捕获；在最后一次同步回调后、实际 RPC 前核验同一 Classic owner。
+    if (!scopeCurrent()) return mutationUnavailable('stale_workspace');
     const res = await rpc.request({ type: 'switch_session', sessionPath: target.file });
     if (!res) return { ok: false, code: 'no-answer', error: 'pi 没有应答（可能正在忙，或子进程未运行）' };
     if (res.__error) return { ok: false, code: 'failed', error: String(res.__error) };
@@ -843,30 +1355,42 @@ export function createSessions({
   }
 
   async function switchTo(id) {
-    const target = resolveId(id);
+    const scopeCurrent = captureSwitchScope(), cwd = runtime.getCurrentCwd();
+    const target = await resolveIdAsync(id, cwd);
+    if (!scopeCurrent()) {
+      return mutationUnavailable('stale_workspace');
+    }
     if (!target) return { ok: false, code: 'not-found', error: '找不到这个会话（可能已被删除，或不属于当前项目）' };
-    return switchToTarget(target);
+    return switchToTarget(target, scopeCurrent);
   }
 
   async function history(id, project = null) {
     const cwd = project === null ? runtime.getCurrentCwd() : project;
     if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !cwd || !readHistory) return { ok: false, code: 'history_unavailable' };
     if (project !== null && !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project))) return { ok: false, code: 'unknown_project' };
-    const target = resolveId(id, cwd);
+    const target = await resolveIdAsync(id, cwd);
     if (!target) return { ok: false, code: 'history_unavailable' };
     return historyTarget(target);
   }
   async function historyTarget(target) {
     if (!readHistory) return { ok: false, code: 'history_unavailable' };
     try {
-      const stat = fs.statSync(target.file);
+      const nativeRead = await secureReadAsync(target.root, target.file, target.witness, MAX_READ_BYTES, 'tail', target.rootWitness);
+      if (!nativeRead) return { ok: false, code: 'history_unavailable' };
+      const truncated = nativeRead.witness.target.size > MAX_READ_BYTES;
+      // The header and bounded tail are from one verified native window.
+      // Separate reads cannot prove ownership across an in-place rewrite.
+      const header = JSON.parse((nativeRead.header || nativeRead.bytes).toString('utf8').split('\n')[0]);
       const result = await readHistory(target.file, { cwd: target.cwd, sessionId: target.sessionId,
-        sessionIdentity: { dev: stat.dev, ino: stat.ino, birthtimeMs: stat.birthtimeMs } });
+        secureRead: { ok: true, text: nativeRead.bytes.toString('utf8'), size: nativeRead.witness.target.size,
+          truncated, header, readState: nativeRead.readState, readVersion: nativeRead.readVersion,
+          offset: nativeRead.offset, bytesRead: nativeRead.bytesRead } });
       if (!result?.ok) return { ok: false, code: 'history_unavailable' };
       return {
         ok: true, id: target.id, sessionId: target.sessionId, title: target.title,
         titleRevision: Number.isSafeInteger(target.titleRevision) ? target.titleRevision : 0,
         messages: result.messages, truncated: result.truncated === true,
+        ...(result.incompleteTail ? { incompleteTail: true } : {}),
         ...(result.execution ? { execution: result.execution } : {}),
       };
     } catch { return { ok: false, code: 'history_unavailable' }; }
@@ -977,6 +1501,11 @@ export function createSessions({
         || !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project))) return null;
       return resolveId(id, project);
     },
+    async resolveProjectSessionAsync(id, project) {
+      if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || typeof project !== 'string'
+        || !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project))) return null;
+      return resolveIdAsync(id, project);
+    },
     rename,
     setArchived,
     remove,
@@ -985,6 +1514,9 @@ export function createSessions({
      * 由 server.js 把 sessions 实例注入 planner，planner 只调这两个方法。 */
     resolveByUuid,
     resolveManyByUuid,
+    resolveByUuidAsync,
+    resolveManyByUuidAsync,
+    captureSwitchScope,
     switchToTarget,
     _internals: { sessionId, dirNameFor, summarize, normCwd, readFlags, writeFlags, isInsideProject, filesInRoot },
     /* 会话搜索（server/session-search.js）用的只读原语。
@@ -993,7 +1525,10 @@ export function createSessions({
      * 是唯一的依赖方向，`tests/modules.cjs` 有 DFS 找环守卫）。
      * 归属判定只有 ownedSessions 一处，搜索不许自己再实现一遍：
      * 两份判定迟早会漂，漂掉的那份就是跨项目读取的口子。 */
-    forSearch: { ownedSessions, registeredSessionProject, readCapped, normCwd, maxReadBytes: MAX_READ_BYTES },
+    forSearch: { ownedSessions, registeredSessionProject, readCapped: readCappedAsync, readCappedBatch: readCappedBatchAsync,
+      validateCandidate: async candidate => Boolean(candidate?.witness && candidate?.rootWitness
+        && await secureReadAsync(candidate.root, candidate.file, candidate.witness, 0, 0, candidate.rootWitness)),
+      normCwd, maxReadBytes: MAX_READ_BYTES },
     root: ROOT,
     extraRoots: EXTRA_ROOTS.slice(),
     agentDir: AGENT_DIR,

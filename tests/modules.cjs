@@ -11,6 +11,7 @@
  */
 const fs = require('node:fs');
 const path = require('node:path');
+const { EventEmitter } = require('node:events');
 
 const ROOT = path.resolve(__dirname, '..');
 const SERVER_DIR = path.join(ROOT, 'server');
@@ -360,11 +361,60 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
       });
 
     {
-      const b = mkWithLaunch('C:\\proj', { launchArgs: () => ({ args: ['--thinking', 'high'], warnings: [] }) });
+      let reads = 0;
+      const b = mkWithLaunch('C:\\proj', { launchArgs: () => { reads++; return { args: ['--thinking', 'high'], warnings: [] }; } });
       check('projectLaunch 的参数被追加到启动参数末尾', () =>
         b.buildArgs().join(' ') === '--mode rpc --continue --thinking high' || b.buildArgs().join(' '));
-      check('projectLaunch 的参数出现在 getState().args 里（界面能看到真实启动参数）', () =>
-        b.getState().args.join(' ').includes('--thinking high') || b.getState().args.join(' '));
+      const beforeStatus = reads;
+      const states = Array.from({ length: 100 }, () => b.getState());
+      check('首次启动前 getState 只展示基础参数', () =>
+        states.every(st => st.args.join(' ') === '--mode rpc --continue') || states[0].args.join(' '));
+      check('重复 getState 不重新读取项目配置', () => reads === beforeStatus || `reads=${reads}, before=${beforeStatus}`);
+    }
+    {
+      let child, prepared = 0, reads = 0, thinking = 'high';
+      const runtime = createRuntime({ initialCwd: 'C:\\fixture-a' });
+      const launched = [];
+      const b = createRpcBridge({ runtime, publish() {}, piBin: 'fixture-pi', isWin: false,
+        autoRestart: false, env: { PI_MODEL: 'fixture-model' },
+        projectLaunch: {
+          prepareLaunch() { prepared++; return { args: ['--thinking', thinking], warnings: [] }; },
+          launchArgs() { reads++; return { args: ['--thinking', thinking], warnings: [] }; },
+        },
+        spawnProcess(_bin, args) {
+          launched.push([...args]);
+          child = new EventEmitter(); child.pid = 42;
+          child.stdout = new EventEmitter(); child.stderr = new EventEmitter();
+          child.stdout.setEncoding = child.stderr.setEncoding = () => {};
+          child.stdin = { on() {}, write(line) { child.command = JSON.parse(line); }, end() {} };
+          child.kill = () => child.emit('exit', 0, null);
+          return child;
+        },
+      });
+      try {
+        check('首次启动前状态保留环境变量参数且不读取配置', () =>
+          b.getState().args.join(' ') === '--mode rpc --continue --model fixture-model' && reads === 0);
+        await b.start(); child.emit('spawn');
+        child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id, command: 'get_state', success: true, data: {} }) + '\n');
+        await new Promise(resolve => setImmediate(resolve));
+        check('成功启动后的状态展示实际准备的项目参数', () =>
+          b.getState().bridgeState === 'ready' && prepared === 1 && reads === 0 &&
+          b.getState().args.join(' ') === launched[0].join(' ') && b.getState().args.includes('high'));
+        const observed = b.getState().args; observed.push('fixture-mutation'); thinking = 'low';
+        const status = Array.from({ length: 100 }, () => b.getState());
+        check('状态快照不受返回数组和后续配置变化影响', () =>
+          reads === 0 && status.every(st => st.args.includes('high') && !st.args.includes('fixture-mutation') && !st.args.includes('low')));
+        check('显式 buildArgs 仍重新读取当前配置', () => b.buildArgs().includes('low') && reads === 1);
+        runtime.setCurrentCwd('C:\\fixture-b');
+        check('目录变化后不展示上一项目的参数或重新读取配置', () =>
+          b.getState().args.join(' ') === '--mode rpc --continue --model fixture-model' && reads === 1);
+        await b.stop();
+        await b.start(); child.emit('spawn');
+        child.stdout.emit('data', JSON.stringify({ type: 'response', id: child.command.id, command: 'get_state', success: true, data: {} }) + '\n');
+        await new Promise(resolve => setImmediate(resolve));
+        check('新目录启动重新准备并展示自己的参数', () =>
+          prepared === 2 && reads === 1 && b.getState().args.includes('low') && !b.getState().args.includes('high'));
+      } finally { runtime.setShuttingDown(true); await b.stop(); }
     }
     {
       // 环境变量已经给了 --thinking 时，项目配置不该再给一份（否则后者覆盖前者）

@@ -18,6 +18,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-stable-order-'));
   const agent = path.join(tmp, 'agent');
   const cwd = path.join(tmp, 'project');
   const dir = path.join(agent, 'sessions', '--' + cwd.replace(/[\\/:]/g, '-') + '--');
+  // Archive authorizes the actual workspace as well as its session bucket.
+  fs.mkdirSync(cwd, { recursive: true });
   fs.mkdirSync(dir, { recursive: true });
   const times = { A: '2026-10-01T01:00:00.000Z', B: '2026-10-01T02:00:00.000Z', C: '2026-10-01T03:00:00.000Z', D: '2026-10-01T04:00:00.000Z' };
   const files = {};

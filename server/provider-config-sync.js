@@ -22,6 +22,14 @@ export function runtimeSessionWitness(state, resolveSession, expectedIdentity) {
   return `${normalize(target.file)}:${file.dev}:${file.ino}:${file.birthtimeMs}`;
 }
 
+/** Resolve the independently authorized session through the nonblocking native
+ * reader. Retain the same final object-identity check as the synchronous API. */
+export async function runtimeSessionWitnessAsync(state, resolveSession, expectedIdentity) {
+  if (typeof state?.sessionId !== 'string' || typeof state.sessionFile !== 'string' || !path.isAbsolute(state.sessionFile)) return null;
+  const target = await resolveSession(state.sessionId);
+  return runtimeSessionWitness(state, () => target, expectedIdentity);
+}
+
 export function runtimeWitnessCurrent(evidence) {
   try {
     return runtimeSessionWitness(evidence.state, () => ({ file: evidence.state.sessionFile })) === evidence.witness;

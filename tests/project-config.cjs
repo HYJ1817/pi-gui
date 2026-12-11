@@ -5,7 +5,8 @@
  * 正常使用的路径上一条都不会走到，只有构造出来才测得到。
  *
  * 全部在 os.tmpdir() 里造临时项目，绝不碰真实项目（规格第 23 节）。
- * 不 spawn 进程、不联网。最后一节会真跑一次 esbuild 把 server.js 打成单文件，
+ * 不启动 Pi、不联网；安全文件原语使用本地 Windows helper。
+ * 最后一节会真跑一次 esbuild 把 server.js 打成单文件，
  * 在**产物**里找本模块的指纹 —— 「开发能跑、装包缺模块」只有这一种测法。
  *
  * 用法：node tests/project-config.cjs
@@ -26,6 +27,20 @@ function check(name, cond, extra) {
   } else {
     fail++;
     console.log('  FAIL ' + name + (ok ? '  → ' + ok : extra ? '  → ' + extra : ''));
+  }
+}
+async function checkAsync(name, fn) {
+  try {
+    if (await fn()) {
+      pass++;
+      console.log('  ok   ' + name);
+    } else {
+      fail++;
+      console.log('  FAIL ' + name);
+    }
+  } catch (error) {
+    fail++;
+    console.log('  FAIL ' + name + '  → ' + (error?.code || error?.message || error));
   }
 }
 function section(t) {
@@ -99,13 +114,12 @@ const settle = () => new Promise((r) => setImmediate(r));
 async function call(pc, method, url, { headers = {}, body = '' } = {}) {
   const req = mockReq({ method, url, headers });
   const res = mockRes();
-  pc.handle(req, res, new URL(url, 'http://127.0.0.1:7788'));
+  const pending = pc.handle(req, res, new URL(url, 'http://127.0.0.1:7788'));
   if (body) {
     req.emit('data', Buffer.from(body, 'utf8'));
     req.emit('end');
   }
-  await settle();
-  await settle();
+  await pending;
   return res;
 }
 
@@ -473,13 +487,12 @@ function cleanup() {
     const hit = async (method, url, headers = {}, body = '') => {
       const req = mockReq({ method, url, headers });
       const res = mockRes();
-      router(req, res);
+      const pending = router(req, res);
       if (body) {
         req.emit('data', Buffer.from(body, 'utf8'));
         req.emit('end');
       }
-      await settle();
-      await settle();
+      await pending;
       return res;
     };
 
@@ -716,11 +729,33 @@ function cleanup() {
    * 这是「开发能跑、装包缺模块」唯一拦得住的检查方式。 */
   section('打包兼容性（真实 bundle）');
 
+  section('异步项目配置热路径');
+  {
+    const dir = mkProject('async-project-config');
+    const pc = mk(dir);
+    pc.write({ instructions: 'async fixture', thinking: 'medium' });
+    await checkAsync('异步项目配置读取、启动准备、签名与写入保留相同安全语义', async () => {
+      const detail = await pc.readAuthorizedAsync();
+      if (detail.public.config.thinking !== 'medium' || !detail.auth?.rootWitness || detail.auth?.witness?.target?.type !== 'file') return false;
+      const launch = await pc.prepareLaunchAsync();
+      if (!launch.args.includes('--thinking') || !launch.args.includes('medium')
+        || !launch.args.includes('--append-system-prompt')
+        || fs.readFileSync(instructionsPath(dir), 'utf8') !== 'async fixture') return false;
+      const signature = await pc.launchSignatureAsync();
+      if (typeof signature !== 'string' || !signature.includes('async fixture')) return false;
+      const updated = await pc.writeAsync({ instructions: 'async update', thinking: 'low' }, detail.auth);
+      if (updated.config.thinking !== 'low'
+        || JSON.parse(fs.readFileSync(configPath(dir), 'utf8')).instructions !== 'async update') return false;
+      const sync = await pc.syncInstructionsFileAsync();
+      return sync.ok && fs.readFileSync(instructionsPath(dir), 'utf8') === 'async update';
+    });
+  }
+
   {
     const src = fs.readFileSync(path.join(ROOT, 'server', 'project-config.js'), 'utf8');
     const imports = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)].map((m) => m[1]);
-    check('打包：只 import node 内建、HTTP 原语与共享纯 fallback（无新增运行时依赖）', () =>
-      imports.every((i) => i.startsWith('node:') || i === './http-utils.js' || i === '../lib/model-fallback.js') || imports.join(','));
+    check('打包：只 import node 内建、HTTP 原语、共享 fallback 与安全文件原语（无新增外部依赖）', () =>
+      imports.every((i) => i.startsWith('node:') || i === './http-utils.js' || i === '../lib/model-fallback.js' || i === '../lib/secure-files.js') || imports.join(','));
     check('打包：不读 package.json、不依赖 __PI_GUI_VERSION__ 之类的构建期注入', () =>
       (!/package\.json/.test(src) && !/__PI_GUI_VERSION__/.test(src)) || '有构建期依赖');
 

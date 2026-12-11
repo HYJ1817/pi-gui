@@ -39,9 +39,12 @@ function parentInput(value) {
   fail('invalid_request');
 }
 
-function verifiedParent(value, request) {
+const current = async source => Boolean(source && (typeof source.isCurrentAsync === 'function'
+  ? await source.isCurrentAsync() === true : typeof source.isCurrent === 'function' && source.isCurrent() === true));
+
+async function verifiedParent(value, request) {
   if (!value || !id(value.sessionId) || !Array.isArray(value.entries)
-    || typeof value.isCurrent !== 'function' || value.isCurrent() !== true
+    || !await current(value)
     || request.kind === 'classic' && value.sessionId !== request.nativeSessionId) fail('stale_parent_scope');
   const path = activePath(value.entries, value.leafId);
   if (!path) fail('native_history_unavailable');
@@ -76,7 +79,7 @@ function historyGroups(path) {
 export function createSubagentRoutes({ store, resolveParent, resolveChild, canCancelTask = () => false,
   cancelTasks = async () => fail('stale_parent_scope'), conversations = null } = {}) {
   async function inventory(request) {
-    const parent = verifiedParent(await resolveParent(request), request);
+    const parent = await verifiedParent(await resolveParent(request), request);
     const rows = [];
     for (const root of store.listRoots()) {
       if (!ownsAnchor(parent, root.parentAnchor)) continue;
@@ -84,7 +87,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
         || request.kind === 'classic' && parent.canControl !== true;
       for (const task of root.tasks) rows.push({ task, anchor: root.parentAnchor, readOnly });
     }
-    if (!parent.isCurrent()) fail('stale_parent_scope');
+    if (!await current(parent)) fail('stale_parent_scope');
     rows.sort((a, b) => String(a.task.createdAt).localeCompare(String(b.task.createdAt)) || a.task.taskId.localeCompare(b.task.taskId));
     return { parent, rows };
   }
@@ -134,9 +137,9 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       groups.get(key).ids.push(row.task.taskId);
       groups.get(key).tasks.push(row.task);
     }
-    if (!parent.isCurrent()) fail('stale_parent_scope');
+    if (!await current(parent)) fail('stale_parent_scope');
     await Promise.all([...groups.values()].map(group => cancelTasks(group.anchor, group.ids, group.tasks)));
-    if (!parent.isCurrent()) fail('stale_parent_scope');
+    if (!await current(parent)) fail('stale_parent_scope');
     const latest = await inventory(request);
     return { ok: true, version: 1, tasks: taskIds.map(taskId => {
       const row = latest.rows.find(item => item.task.taskId === taskId);
@@ -152,7 +155,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     const row = rows.find(item => item.task.taskId === body.taskId);
     if (!row || !row.task.childConversationId) fail('task_not_found');
     const source = await resolveChild(row.task);
-    if (!parent.isCurrent() || !source || typeof source.isCurrent !== 'function' || !source.isCurrent()
+    if (!await current(parent) || !await current(source)
       || typeof source.identity !== 'string') fail('history_unavailable');
     let path = activePath(source.entries, source.leafId);
     if (!path) fail('history_unavailable');
@@ -182,7 +185,7 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
       if (count && bytes + size > 2 * 1024 * 1024) break;
       entries.push(...blocks); bytes += size; count++; truncated ||= projected.truncated;
     }
-    if (!parent.isCurrent() || !source.isCurrent()) fail('history_unavailable');
+    if (!await current(parent) || !await current(source)) fail('history_unavailable');
     return { ok: true, version: 1, taskId: row.task.taskId, entries,
       execution: { timeline: entries, truncated }, truncated,
       cursor: offset + count < groups.length ? encode({ taskId: row.task.taskId, identity: source.identity,
@@ -197,10 +200,10 @@ export function createSubagentRoutes({ store, resolveParent, resolveChild, canCa
     if (row.readOnly && operation !== 'query') fail('stale_parent_scope');
     if (operation === 'send') {
       const child = await resolveChild(row.task);
-      if (!parent.isCurrent() || !child?.isCurrent?.() || !activePath(child.entries,child.leafId)) fail('history_unavailable');
+      if (!await current(parent) || !await current(child) || !activePath(child.entries,child.leafId)) fail('history_unavailable');
       return conversations.send(row.task, body, () => parent.isCurrent());
     }
-    if (!parent.isCurrent()) fail('stale_parent_scope');
+    if (!await current(parent)) fail('stale_parent_scope');
     if (operation === 'stop') return conversations.stop(row.task, body.attemptId);
     const status = await conversations.query(row.task);
     return row.readOnly ? { ...status, canSend: false, canStop: false } : status;

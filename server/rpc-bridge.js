@@ -154,6 +154,7 @@ export function createRpcBridge({
     }
   };
   let restartSession = null;
+  let preparedArgs = null;
   /* 兼容层（P4，可选注入）。
    *
    * 它只**观察**，不参与任何判断 —— 桥接的行为一行都不因它改变。
@@ -402,6 +403,9 @@ export function createRpcBridge({
     }
     const run = ++bridgeRun;
     const generation = ++launchGeneration;
+    starting = true;
+    const launchCurrent = () => generation === launchGeneration && !runtime.isShuttingDown() && !maintenance && runtime.getCurrentCwd() === cwd;
+    const abandonLaunch = () => { if (generation === launchGeneration) starting = false; };
     safeLog('bridge.start', { phase: 'starting', bridgeRun: run });
     retiringChild = null;
 
@@ -415,19 +419,24 @@ export function createRpcBridge({
      * 再调 restart()，所以这里读到的已经是新项目的配置 —— 不存在
      * 「先按旧项目启动 pi、再改模型、再重启一次」的双重启动。 */
     let extra = [];
-    if (projectLaunch && typeof projectLaunch.prepareLaunch === 'function') {
+    if (projectLaunch && (typeof projectLaunch.prepareLaunchAsync === 'function' || typeof projectLaunch.prepareLaunch === 'function')) {
       try {
-        const r = projectLaunch.prepareLaunch();
+        const r = typeof projectLaunch.prepareLaunchAsync === 'function'
+          ? await projectLaunch.prepareLaunchAsync({ beforeDispatch: () => { if (!launchCurrent()) throw Object.assign(Error('stale_runtime'), { code: 'stale_runtime' }); } })
+          : projectLaunch.prepareLaunch();
+        if (!launchCurrent()) { abandonLaunch(); return; }
         extra = (r && r.args) || [];
         for (const w of (r && r.warnings) || []) {
           publish({ type: 'project_config_notice', level: 'warn', message: w });
         }
       } catch (err) {
+        if (!launchCurrent()) { abandonLaunch(); return; }
         publish({ type: 'project_config_notice', level: 'warn', message: `项目配置未能应用：${err.message}` });
       }
     }
 
     const args = buildArgs(extra);
+    preparedArgs = { cwd, args: [...args] };
     restartSession = null;
     const launchBin = launchBinNow();
     /* `bin` 只给 basename —— 完整绝对路径（`PI_BIN=C:\...\pi.cmd`）不出后端，
@@ -438,55 +447,44 @@ export function createRpcBridge({
     try {
       let browser = null;
       if (browserLaunch?.available()) {
-        starting = true;
         browser = await browserLaunch.prepare();
         if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) {
-          return;
+          abandonLaunch(); return;
         }
-        starting = false;
       }
       let managed = null;
       if (processLaunch?.available()) {
-        starting = true;
         managed = await processLaunch.prepare();
-        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) return;
-        starting = false;
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { abandonLaunch(); return; }
       }
       let changes = null;
       if (sessionChangeLaunch?.available()) {
-        starting = true;
         changes = await sessionChangeLaunch.prepare();
-        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) return;
-        starting = false;
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { abandonLaunch(); return; }
       }
       let tools = null;
       if (toolLaunch?.available()) {
-        starting = true; tools = await toolLaunch.prepare();
-        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) return;
-        starting = false;
+        tools = await toolLaunch.prepare();
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { abandonLaunch(); return; }
       }
       let plans = null;
       if (planLaunch?.available()) {
-        starting = true; plans = await planLaunch.prepare();
-        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) return;
-        starting = false;
+        plans = await planLaunch.prepare();
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { abandonLaunch(); return; }
       }
       let edit = null;
       if (editLaunch?.available()) {
-        starting = true; edit = await editLaunch.prepare();
-        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) return;
-        starting = false;
+        edit = await editLaunch.prepare();
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { abandonLaunch(); return; }
       }
       let html = null;
       if (htmlLaunch?.available()) {
-        starting = true; html = await htmlLaunch.prepare();
-        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { htmlLaunch.invalidate(); return; }
-        starting = false;
+        html = await htmlLaunch.prepare();
+        if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) { htmlLaunch.invalidate(); abandonLaunch(); return; }
       }
       let subagents = null;
       if (subagentLaunch) {
         const revision = subagentLaunchRevision;
-        starting = true;
         try {
           const available = typeof subagentLaunch.available !== 'function' || subagentLaunch.available() === true;
           if (available && typeof subagentLaunch.prepare === 'function') subagents = await subagentLaunch.prepare();
@@ -495,7 +493,7 @@ export function createRpcBridge({
             // must not invalidate the newer launch's binding.
             if (revision === subagentLaunchRevision) invalidateSubagentLaunch();
             if (generation === launchGeneration) starting = false;
-            return;
+            abandonLaunch(); return;
           }
           // Only a current preparation may revoke a partial capability. A late
           // null result from an old generation must leave a newer binding alone.
@@ -508,7 +506,7 @@ export function createRpcBridge({
           if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) {
             if (revision === subagentLaunchRevision) invalidateSubagentLaunch();
             if (generation === launchGeneration) starting = false;
-            return;
+            abandonLaunch(); return;
           }
           // Native orchestration is optional. A broken/unknown capability is
           // omitted; ordinary chat still starts without granting partial access.
@@ -516,27 +514,26 @@ export function createRpcBridge({
           subagents = null;
           safeLog('bridge.subagent_prepare_failed', { bridgeRun: run });
         }
-        starting = false;
       }
       const launchArgs = [...args,...(browser?.args||[]),...(managed?.args||[]),...(changes?.args||[]),...(tools?.args||[]),...(plans?.args||[]),...(edit?.args||[]),...(html?.args||[]),...(subagents?.args||[])];
       const launchEnvironment = {env:{...(browser?.env||{}),...(managed?.env||{}),...(changes?.env||{}),...(tools?.env||{}),...(plans?.env||{}),...(edit?.env||{}),...(html?.env||{}),...(subagents?.env||{})}};
       let providerWitness = null;
       if (captureProviderLaunch) {
-        starting = true;
         try {
           providerWitness = await captureProviderLaunch({ cwd,
             agentDir: launchEnvironment.env.PI_CODING_AGENT_DIR ?? env.PI_CODING_AGENT_DIR, args: launchArgs });
         } catch { /* Provider qualification cannot prevent ordinary Pi startup. */ }
         if (generation !== launchGeneration || runtime.isShuttingDown() || maintenance || runtime.getCurrentCwd() !== cwd) {
           if (generation === launchGeneration) starting = false;
-          return;
+          abandonLaunch(); return;
         }
-        starting = false;
       }
       child = spawnPi(launchBin, launchArgs, launchEnvironment, providerWitness);
       pi = child;
+      starting = false;
       child.once('close', () => closedChildren.add(child));
     } catch (err) {
+      if (!launchCurrent()) { abandonLaunch(); return; }
       starting = false;
       browserLaunch?.invalidate({disable:true,revoke:true});
       processLaunch?.invalidate({disable:true,revoke:true}).catch(()=>{});
@@ -1436,9 +1433,8 @@ export function createRpcBridge({
   }
 
   /** /api/status 要的那几个字段。
-   * args 每次现算（含项目配置贡献的那部分），与启动时一致 —— 除非两次之间
-   * 用户改了项目配置，那种情况下这里给的是「按当前配置启动会是哪些参数」，
-   * 也正是界面该显示的。 */
+   * args 展示当前项目最近一次启动准备的快照；启动前只展示基础环境参数。
+   * 状态轮询和 Runtime 守卫不重新读取项目配置，实际启动仍会重新准备。 */
   function getState() {
     return {
       ...snapshot,
@@ -1451,7 +1447,7 @@ export function createRpcBridge({
       /* 停止屏障（在飞时非 null）。UI 超时之后仍有权威依据可查：
        * 屏障还在 = 新的 prompt / steer 仍然会被后端拒绝。 */
       stop: stopState(),
-      args: buildArgs(),
+      args: preparedArgs?.cwd === runtime.getCurrentCwd() ? [...preparedArgs.args] : buildArgs([]),
       // 前端用它决定「显示引导还是显示输入框」。cwd 为空就等价于没有项目，
       // 但显式给一个字段更不容易被将来的改动弄丢。
       /* 维护态必须能从轮询里看出来：SSE 不重放，刷新页面之后前端就只剩

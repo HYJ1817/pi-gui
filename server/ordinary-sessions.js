@@ -150,12 +150,13 @@ export function createOrdinarySessions({ getProjects, sessions, getRegistry, cur
         || (args.requestId!==undefined && (typeof args.requestId!=='string'||!/^[a-f\d-]{36}$/.test(args.requestId))))fail('invalid_request');
       if(args.session==null&&!args.requestId)fail('invalid_request');
       const workspace=await workspaceFor(args.project);
-      const target=args.session ? sessions.resolveProjectSession(args.session,args.project) : null;
+      const resolve = sessions.resolveProjectSessionAsync || sessions.resolveProjectSession;
+      const target=args.session ? await resolve.call(sessions,args.session,args.project) : null;
       if(args.session && !target)fail('session_unavailable');
       if(!args.readOnly) await assertNativeAvailable(target?.sessionId);
       let identity=null,locator=null;
       if(target) {const stat=fs.statSync(target.file);identity={dev:stat.dev,ino:stat.ino,birthtimeMs:stat.birthtimeMs};locator=fs.realpathSync(target.file);}
-      return getRegistry().openProjectSession({workspace,sessionId:target?.sessionId||null,sessionLocator:locator,sessionIdentity:identity,
+      return getRegistry().openProjectSession({workspace:confirmWorkspace(workspace),sessionId:target?.sessionId||null,sessionLocator:locator,sessionIdentity:identity,
         sessionName:target?.title||'',...(target?.createdAt?{createdAt:target.createdAt}:{}),
         ...(args.requestId?{requestId:args.requestId}:{}),...(args.readOnly?{readOnly:true}:{}),
         ...(args.reuseDraft?{reuseDraft:true}:{})});

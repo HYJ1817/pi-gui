@@ -386,6 +386,104 @@ node scripts/run-test-group.mjs --validate
 它会检查各组是否恰好覆盖 canonical 链、是否重复、测试文件是否存在。`npm test` 的
 `pretest` 还会运行 `tests/ci-test-plan.cjs` 与 `tests/ci-workflow.cjs`，保证这套编排水位
 本身不会静默漂移。
+当前 P1 入口展开为 447 个 canonical 叶命令（core 359 / ui 28 / security 28 /
+native 10 / faults 22）；这是计划覆盖数量，不是执行通过数量，后续以实际展开与运行记录为准。
+
+P1 文件系统安全回归已登记进同一 canonical 链，并归入 `native` 组：
+`tests/secure-files.cjs` 直接验证统一 Windows writer 的对象身份、relative open、
+事务提交 / 回滚、move、mutate、大文件流式哈希、nested lock 拒绝与最终 writer
+reparse 注入；`tests/p1-git-security.cjs` 覆盖 Git restore 的 tracked/untracked、
+index v2/v3/v4、REUC resolve-undo、missing parent、legacy `crlf` / EOL oracle、
+linked worktree 指针与 final writer replacement；`tests/p1-project-config-security.cjs`
+覆盖 Classic 与 Runtime scoped 的 `.pi-gui` junction、witness 替换、生成指令和
+partial save；`tests/p1-session-security.cjs` 覆盖普通 / scoped 删除的恶意会话 ID、
+await 窗口、sessions root、workspace、DATA/trash、hardlink、列表与搜索 containment。
+这些套件必须使用 `os.tmpdir()` fixture；P0 探针中已修复项的确定性注入点可以复用，
+但断言方向必须转为「安全性质成立」。不得用静态 junction 用例代替最终 writer 竞态，
+也不得因事务或原生能力失败而降低断言、静默 skip 或吞异常。
+
+`tests/p1-native-module-resolution.cjs` 由 `test:p1-closeout` 进入同一 canonical 链，
+归入 `native` 组。async/sync 各用独立 Node 子进程与 TEMP `PSModulePath`，放入导出
+`Add-Type` 的模块及同名系统模块 fixture；固定系统 manifest 导入后不得出现环境模块
+导入标记。断言真实 capture/read 的字节、hash、truncated、stale writer、create-only
+碰撞拒绝、sentinel 不变及后续读取恢复，不用耗时阈值代替模块身份判据。
+
+`tests/html-artifact-process.cjs` 的有界结构观察器默认保持生产 bootstrap、helper
+与 stdin 请求字节原样，仅记录实际 spawn/error、写入完成/背压、输出字节数和 HTTP
+时序，不记录 PID、路径、payload 或错误正文。`spawn` 表示调用边界，`spawned` 才是
+子进程创建事件；write 完成也不证明 helper 已处理请求。失败时保留首次时间线，并在
+清理末尾追加同一有界时间线，以观察迟到输出。需要 PowerShell 内部阶段诊断时，显式设置
+`PI_GUI_HTML_PROCESS_NATIVE_STAGES=1`；该模式会改变命令文本，只作定位证据，不能作为
+未插桩产品的启动性能证明。两种模式保持同一超时、生产调用链和断言；IPC 256 项、
+stage 32 项和 stderr 固定标记过滤上限不变。
+
+P1 收尾的 `tests/secure-files-transport.cjs` 与 `tests/p1-session-budget.cjs` 同样由
+`package.json` 生命周期进入 canonical 链。前者用确定性 helper fixture 验证 hang、
+crash、EPIPE、错 ID、输出超限、取消、队列背压、迟到响应、派发前 owner 复核与熔断；
+mock clock 另验证默认 30 秒 idle、1024 次请求边界、remaining lifetime 定时器、
+timer 尚未执行时的 dispatch 到期拒绝，以及 busy 跨 lifetime 仅完成当前一次。
+真实父子 Node 用例另验证 idle 自然退出与 helper stdin EOF、busy timeout、writer
+unknown 等待延迟退出，以及显式 close 等待真实 child close。
+读取 raw-v1 另验证逐字节碎片、正文 LF/CR/NUL、空行与混合失败、非整数/负数/重叠偏移、
+总长度不符、错误格式、header/body 超限、截断/多余字节及未完成正文的取消/关闭。
+scopes-v1 验证相同目录值的单消息去重、完整值还原、非法/越界引用与字段冲突；真实
+native 回归同时验证逐项不同的 expected target 仍独立拒绝、逻辑展开预算及后续恢复。
+后者用真实会话结构验证 4/6/7/8 MiB 读取、正文首中尾搜索、历史展示、批量字节预算
+及传输失败后缓存恢复。容量回归必须断言实际返回字节、内容 hash 和 truncated，
+不能只断言调用了读取接口。writer 故障回归同时检查真实文件/index 状态、锁清理和
+不自动重放，不能假定 timeout 意味着未提交。
+
+同一 `test:p1-closeout` 生命周期还登记摘要双批与搜索首批预取回归：摘要使用 257 个
+真实形状会话，覆盖相同 native UUID 的标题副作用顺序、失败批、stale 补读和后续
+恢复。其调度用假 helper 必须返回当前协议的 `complete`、read-tag witness、
+`readState` 和绑定实际字节 SHA 的 `readVersion`；缺失或错误证明按整批未确认拒绝，
+不得发布该批标题或改走未验证标量读取。窗口变化补读须复用原 leaf witness。
+此套件只证明调度和协议消费，真实 Windows native 内容资格由相邻专项证明。
+搜索用真实 Windows native 验证命中/未命中、Runtime 结果余量、实际字节
+预算，以及 summary 前后 leaf/parent/root 替换。断言包括完整响应 hash、实际返回
+字节和替代对象/sentinel hash，不能仅观察 helper 调用次数。
+`p1-search-cache-refresh` 另覆盖 summary 后同一对象追加、同尺寸恢复 mtime 的重写、
+serial proof 和替代 leaf/root 拒绝；每次请求都须实际读取 bounded body window，cache
+只复用与本次返回字节 SHA、offset、bytes、size 和原授权链一致的解析结果。零字节或
+metadata proof 不能恢复旧正文。断言正文 bytes/hash、完整响应、截断预算与后续请求恢复，
+不以调用计数代替语义。
+
+`tests/p1-session-read-contention.cjs` 同样经 `test:p1-closeout` 进入 canonical，按现有
+分组规则归入 core。使用 TEMP 中真实 Windows native R-only oplock，观察原始
+请求/响应而不改字节：覆盖窗口内追加触发 break、原授权有限重试及耗尽 unknown、
+leaf/root 替换拒绝、预存 writable mapping 拒绝 grant，以及非共享拒绝不重试授权。
+断言原 root witness、同一 leaf identity、实际 raw 正文 bytes/hash、summary 与恢复结果，
+并核对原文件及 sentinel 不变；非 Windows 明示未运行 native 资格，不计成功断言。
+`tests/runtime-registry.cjs` 用 Promise 门固定刷新完成顺序，覆盖 ready/settled 未确认时
+保留 child/slot/lease、拒绝 prompt 与允许 Stop，同 generation 较旧 null/reject、换代、
+退役/恢复、后续当前证明恢复、重复 ready pending、独立生成错误和有界标题资格兑现。
+另覆盖工具/配置 admission 等待期间刷新失败，最终同步 `beforeSend` 拒绝且零实际发送；
+Stop 继续使用独立路径。
+原拒绝追加的红点见 [I-READ-INTERFERENCE 历史证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
+本轮资格同时验证 reader 的实际返回内容和独立 Pi 形状 child 的合法追加 bytes/hash、
+零 EBUSY、同尺寸恢复 mtime 的重写、截断以及不完整 JSONL 尾部的 unknown 与恢复；
+不能仅断言子进程仍存活。纯 read witness 不得进入 writer，Classic/project 变更前须以原
+身份提升为严格 witness，重验同一读取内 header/cwd；最终 writer 竞态断言全部保留。
+这两层分别验证文件读取和 Registry 状态；定向通过不代表完整压力测试、打包资格和
+精确 HEAD canonical CI 已完成，最终数字以本轮验收记录为准。
+
+业务 locator 迁移为异步后，真实副作用前必须同步重验原业务身份。Planner/侧栏
+复用 sessions 的 Classic switch scope，测试同项目 session epoch、restart、A→B→A、
+changing 与最后同步回调造成的 owner 变化，并验证旧请求零 RPC；编辑恢复覆盖 await
+返回的额外 microtask 与逐项资源清理之间的换代；Runtime branch 定位用生产 adapter
+验证 normal/branch 模式固定、owner、retired 和 dispose，不能仅用 fake adapter 证明。
+
+性能对照使用同机器、同 fixture 比较 P1 前、原 P1 与整改后三组代码，记录实际结果
+数量、helper 启动/操作次数及事件循环延迟。读链语义失败应明确记录，不能把丢掉
+会话之后更快的耗时当成性能改善。性能专项不引入摘要索引、倒排索引或授权缓存。
+两份 opt-in `scripts/audit-p1*-performance.cjs` 的 cold 观测等待须超过当前 30 秒 helper
+idle 租约；旧 2.1 秒只适用于旧 2 秒租约，不能据此将新版本热 helper 写成 cold。
+旧报告仍按当时源码 hash/runner 与冷态定义解释，不因修改脚本而追溯重标数据。
+
+打包 `app-check` / `exe-check` 通过真实 HTTP 的既有有界 readiness 窗口，同时断言
+`piRunning=true` 与私有 RPC `bridgeState=ready`。HTTP 已监听可以合法返回 starting，
+异步安全准备尚未 spawn 子进程，不能用第一个 200 响应代替生命周期确认。保持断言数量、
+原等待期限和失败状态拒绝，不为此阻塞产品 HTTP、提高 timeout 或绕过 RPC 启动链。
 
 P15 的 `tests/extensions.cjs` 使用 `os.tmpdir()` 中的 Pi 目录和假 RPC，覆盖发现、
 作用域、重复、坏 metadata、缺失 package、路径越界、command 关联、未知工具、

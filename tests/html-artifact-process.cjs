@@ -61,6 +61,9 @@ export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContex
   // user Pi, shell startup or project/model selection is inherited.
   for (const key of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'])
     if (process.env[key]) env[key] = process.env[key];
+  // Stage injection changes the PowerShell command text and is deliberately
+  // separate from the canonical run of the exact production helper.
+  if (process.env.PI_GUI_HTML_PROCESS_NATIVE_STAGES === '1') env.PI_GUI_NATIVE_TIMELINE_STAGES = '1';
   Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData/Roaming'), LOCALAPPDATA: path.join(home, 'AppData/Local'),
     XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'),
     TEMP: path.join(world, 'tmp'), TMP: path.join(world, 'tmp'), TMPDIR: path.join(world, 'tmp'),
@@ -68,12 +71,22 @@ export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContex
     PI_GUI_DATA: data, PI_GUI_RUNTIME_DIR: path.join(world, 'runtime'), PI_GUI_OPEN: '0', PI_GUI_OFFLINE: '1', PI_OFFLINE: '1',
     PI_GUI_TOKEN: token, PI_NO_CONTINUE: '1', PI_GUI_PROVIDER_KEY_INPUT: '0' });
   let child = null, exited = null, base, stream = null, streamTask = null, wire = '';
+  const timeline = [];
+  let reportedTimeline = false;
   const api = async (url, body, extra = {}) => {
-    const response = await fetch(base + url, { method: body === undefined ? 'GET' : 'POST',
-      headers: { 'x-pi-gui-token': token, 'content-type': 'application/json', ...extra.headers },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...extra, signal: AbortSignal.timeout(10000) });
-    const text = await response.text();
-    return { status: response.status, body: JSON.parse(text), text, headers: response.headers };
+    try {
+      const response = await fetch(base + url, { method: body === undefined ? 'GET' : 'POST',
+        headers: { 'x-pi-gui-token': token, 'content-type': 'application/json', ...extra.headers },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }), ...extra, signal: AbortSignal.timeout(10000) });
+      const text = await response.text();
+      return { status: response.status, body: JSON.parse(text), text, headers: response.headers };
+    } catch (error) {
+      if (!reportedTimeline) {
+        reportedTimeline = true;
+        t.diagnostic('native process timeline: ' + JSON.stringify(timeline));
+      }
+      throw error;
+    }
   };
   const rpc = body => api('/api/runtime-sessions', body);
   const snapshot = async () => (await api('/api/runtime-sessions')).body;
@@ -102,7 +115,14 @@ export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContex
     const probe = require('node:net').createServer();
     await new Promise(resolve => probe.listen(0, '127.0.0.1', resolve));
     env.PORT = String(probe.address().port); await new Promise(resolve => probe.close(resolve));
-    child = spawn(process.execPath, [path.join(root, 'server.js')], { cwd: world, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore', 'ipc'] });
+    timeline.length = 0;
+    // Observe only structural timings in the real backend. Keep failures and
+    // deadlines unchanged; no request bytes, paths, native IDs or stderr escape.
+    child = spawn(process.execPath, ['--require', path.join(__dirname, 'fixtures/native-process-timeline.cjs'), path.join(root, 'server.js')],
+      { cwd: world, env, windowsHide: true, stdio: ['ignore', 'pipe', 'ignore', 'ipc'] });
+    child.on('message', message => {
+      if (message?.type === 'fixture-native-timeline' && timeline.length < 256) timeline.push(message.event);
+    });
     exited = once(child, 'exit'); exited.catch(() => {});
     let banner = '';
     child.stdout.on('data', chunk => { banner = (banner + chunk.toString()).slice(-8192); });
@@ -117,6 +137,7 @@ export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContex
   t.after(async () => {
     try { await stop(); } finally {
       if (child?.exitCode === null) { child.kill('SIGKILL'); await bounded(exited, 5000, 'forced_cleanup_timeout'); }
+      if (reportedTimeline) t.diagnostic('native process final timeline: ' + JSON.stringify(timeline));
       fs.rmSync(world, { recursive: true, force: true });
     }
   });
