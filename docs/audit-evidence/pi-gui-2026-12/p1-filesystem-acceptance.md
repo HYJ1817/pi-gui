@@ -1674,3 +1674,48 @@ profile 总墙时包含启动、编译、三次操作、传输和退出；compil
 当前产品 **11/11 提交绑定**、两份 JSON bytes/SHA 与产物、沙箱数字均相符。
 最终文档复核 **B0/I0**；唯一 stderr 阶段措辞 Nit 已改为“另观察到”，不声称无时间戳
 诊断的发生阶段。文档复核没有重跑测试或联网核验 CI，不能代替后续完整 canonical。
+
+### 1e8fd372 canonical 的首个 Core 失败与调度 fixture 修正
+
+PR head `1e8fd3723cc5fa16f6f16c83359fab8c7065df7c` 的
+[run 48731943110](https://github.com/HYJ1817/pi-gui/actions/runs/48731943110)
+在 Core 第 **13/359** 条 `node tests/p1-summary-prefetch.cjs` 首先失败：
+第 112 行预期 257 个摘要，实际为空；Core **12 passed / 1 failed / 346 unexecuted**。
+叶证据里的 `GITHUB_SHA` 为合成 merge SHA
+`4b0543df3f6fc8e61e9b5240a9cb43509d6a0f98`，与 Actions API 的 PR head 分开记录。
+本地在未修改 fixture 时同样 exit 1，不能认定为 CI 抖动或超时。
+
+调用链确认：调度测试仍模拟旧 helper 成功响应，缺少 `readState:'complete'`、
+`readVersion` 与 `authorization:'read'`；`lib/secure-files.js` 的 `decodedReads()`
+按新纯读合同正确拒绝，`summarizeCandidatesAsync()` 将整批保留为未确认，故返回空摘要。
+该 fixture 的 list 响应还遗漏 `complete:true`，可重试窗口变化仍使用旧
+`secure_files_stale`。真实 native 已返回新合同，生产校验及会话处理均无需放宽。
+
+本次仅同步 `tests/p1-summary-prefetch.cjs` 的模拟响应及规范说明：版本摘要按实际
+fixture Buffer 计算；严格 root/目录 capture 保持原授权，list leaf 与纯读响应带 read-tag；
+窗口变化使用 `secure_files_read_changed`，断言重读仍携带原 leaf witness。
+原有 success / transport-failure / stale / recovery 四场景的有序标题、双批并发、
+批大小、跳过数量与标量调用断言均保留。新增 missing-proof / bad-proof 两个负例：
+第二批的有效行也不得部分发布，整批 128 项未确认、零该批标题副作用、零标量绕过，
+第三批与后续请求继续恢复；明确断言 `readUnavailable`。
+
+本次实测（均 exit 0，未运行本地完整 `npm test`）：
+
+- 摘要调度：**6/6 cases**；完整成功/变化/恢复各 257 项，三类拒绝各保留 129 项、跳过 128 项。
+- transport：**47/47、0 skipped**。
+- 真实 native 搜索预取：**10/10 cases、2064 assertions、10 response SHA checks**，含 root/parent/leaf 替换拒绝。
+- canonical 注册仍为 **447 leaves**：Core 359 / UI 28 / Security 28 / Native 10 / Faults 22。
+- `node --check tests/p1-summary-prefetch.cjs`、`git diff --check` 通过。
+
+增量独立功能/安全合同复审 **B0/I0/N0**，独立重跑摘要 **6/6**：核对真实 native
+返回结构、read-tag 与严格 capture 分离、scopeIndex 展开、原四阶段断言保留，以及
+负例仍经过生产 transport/decoder。该复审未执行 native、构建、benchmark 或远端 CI，
+不替代前述真实并发及后续 canonical。
+
+原 Core job 完整日志 `.p1-ci-48731943110-core.log` 为 **104,026 B**，SHA-256
+`6bba6ea6080b528d3deb3985364cc6027ac7214aca313bea1fe02128ba017825`。
+红/绿原始输出分别保存在 `.p1-core-summary-prefetch-red.log` / `-green.log`。
+首次读取 run 时 Plan、Electron、Faults、UI 成功，Core 失败，Native/Security 尚在执行；
+未完成结果不作通过证明。后续精确修复 HEAD 仍须完整 canonical，通过之前 P1 不标为最终验收通过。
+本次没有产品文件变更，前述 `f6022f58` 源码、helper、已核对包及性能测量仍对应相同产品字节，
+不为测试 fixture 修正重复构建。回滚本次 fixture/规范提交即可恢复本次差异，不触及产品数据。

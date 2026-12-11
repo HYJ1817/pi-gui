@@ -426,7 +426,11 @@ native 回归同时验证逐项不同的 expected target 仍独立拒绝、逻�
 
 同一 `test:p1-closeout` 生命周期还登记摘要双批与搜索首批预取回归：摘要使用 257 个
 真实形状会话，覆盖相同 native UUID 的标题副作用顺序、失败批、stale 补读和后续
-恢复；搜索用真实 Windows native 验证命中/未命中、Runtime 结果余量、实际字节
+恢复。其调度用假 helper 必须返回当前协议的 `complete`、read-tag witness、
+`readState` 和绑定实际字节 SHA 的 `readVersion`；缺失或错误证明按整批未确认拒绝，
+不得发布该批标题或改走未验证标量读取。窗口变化补读须复用原 leaf witness。
+此套件只证明调度和协议消费，真实 Windows native 内容资格由相邻专项证明。
+搜索用真实 Windows native 验证命中/未命中、Runtime 结果余量、实际字节
 预算，以及 summary 前后 leaf/parent/root 替换。断言包括完整响应 hash、实际返回
 字节和替代对象/sentinel hash，不能仅观察 helper 调用次数。
 `p1-search-cache-refresh` 另覆盖 summary 后同一对象追加、同尺寸恢复 mtime 的重写、
