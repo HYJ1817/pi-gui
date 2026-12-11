@@ -4,8 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
-const { execFileSync, spawn } = require('node:child_process');
+const { spawn } = require('node:child_process');
 const { once } = require('node:events');
+const { fileAcl } = require('./fixtures/windows-file-acl.cjs');
 
 const isWin = process.platform === 'win32';
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-projects-persistence-'));
@@ -164,17 +165,12 @@ async function main() {
     });
     await check('atomic replacement preserves a protected Windows DACL', async () => {
       const f = fixture('acl');
-      const acl = protect => execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-        Buffer.from(`$ErrorActionPreference="Stop"; $ProgressPreference="SilentlyContinue"; $file=$env:P2_PROJECT_FIXTURE; $acl=Get-Acl -LiteralPath $file; ${protect
-          ? '$acl.SetAccessRuleProtection($true,$true); Set-Acl -LiteralPath $file -AclObject $acl; $acl=Get-Acl -LiteralPath $file;' : ''}
-          $acl.Owner; $acl.Group; $acl.AreAccessRulesProtected; $acl.AccessToString`, 'utf16le').toString('base64')],
-      { encoding: 'utf8', windowsHide: true, env: { ...process.env, P2_PROJECT_FIXTURE: f.file } }).trim();
-      const inherited = acl(false);
+      const inherited = fileAcl(f.file);
       assert.equal((await request(f.make(), 'POST', '', { path: f.b })).status, 200);
-      assert.ok(acl(false) === inherited, 'inherited ACL owner, group, protection and access rules must be preserved');
-      const before = acl(true);
+      assert.ok(fileAcl(f.file) === inherited, 'inherited ACL owner, group, protection and access rules must be preserved');
+      const before = fileAcl(f.file, { protect: true });
       assert.equal((await request(f.make(), 'POST', '', { path: f.c })).status, 200);
-      assert.ok(acl(false) === before, 'protected ACL owner, group, protection and access rules must be preserved');
+      assert.ok(fileAcl(f.file) === before, 'protected ACL owner, group, protection and access rules must be preserved');
     });
     await check('independent Windows writers with the same snapshot cannot both commit', async () => {
       const { captureSync } = await import('../lib/secure-files.js');

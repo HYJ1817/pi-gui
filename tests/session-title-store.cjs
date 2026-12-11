@@ -11,8 +11,8 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { syncBuiltinESMExports } = require('node:module');
-const { execFileSync } = require('node:child_process');
 const { failBackupRename } = require('./fixtures/title-backup-fault.cjs');
+const { fileAcl } = require('./fixtures/windows-file-acl.cjs');
 
 let pass = 0;
 let fail = 0;
@@ -499,17 +499,7 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
           return true;
         });
       } finally { crypto.randomUUID = uuid; syncBuiltinESMExports(); }
-      const shell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
-      const acl = (file, restrict = false) => execFileSync(shell, ['-NoProfile', '-NonInteractive', '-EncodedCommand',
-        Buffer.from(`$ErrorActionPreference="Stop"; $ProgressPreference="SilentlyContinue"; $file=$env:P2_TITLE_FIXTURE
-          ${restrict ? `$person=[Security.Principal.WindowsIdentity]::GetCurrent().User
-          $acl=Get-Acl -LiteralPath $file
-          $acl.SetAccessRuleProtection($true,$false)
-          $rule=[Security.AccessControl.FileSystemAccessRule]::new($person,"FullControl","Allow")
-          $acl.SetAccessRule($rule); Set-Acl -LiteralPath $file -AclObject $acl` : ''}
-          $acl=Get-Acl -LiteralPath $file; $acl.Owner; $acl.Group; $acl.AreAccessRulesProtected; $acl.AccessToString`, 'utf16le').toString('base64')],
-      { encoding: 'utf8', windowsHide: true, env: { ...process.env, P2_TITLE_FIXTURE: file } }).trim();
-      const permissions = acl(titles, true);
+      const permissions = fileAcl(titles, { ownerOnly: true });
       const recovered = make(dir);
       check('12b. Windows recovery backup keeps original owner and protected ACL', () => {
         assert.equal(recovered.entry('classic:collision'), null);
@@ -518,7 +508,7 @@ const section = (title) => console.log('\n--- ' + title + ' ---');
         assert.equal(added.length, 1);
         const backup = path.join(dir, added[0]);
         assert.equal(fs.readFileSync(backup, 'utf8'), '{broken');
-        assert.ok(acl(backup) === permissions, 'backup ACL must keep owner, group, protection and access rules');
+        assert.ok(fileAcl(backup) === permissions, 'backup ACL must keep owner, group, protection and access rules');
         return true;
       });
     }
