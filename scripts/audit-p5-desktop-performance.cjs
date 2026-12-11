@@ -27,11 +27,13 @@ const SECOND_MODEL = { ...MODEL, provider: 'p5-fixture-secondary', id: 'offline-
 const MODELS = [MODEL, SECOND_MODEL];
 const PROFILE_MARKER = 'p5-desktop-retained-profile';
 const OPERATIONS = ['app-cold-launch-through-list-ready', 'app-cold-launch-through-input-actionable',
-  'short-history-click-through-first-paint', 'new-draft-through-provider-model-catalog-ready', 'runtime-first-send-through-owner-model-ready',
+  'short-history-click-through-first-paint', 'search-input-through-results-actionable', 'search-repeat-input-through-results-actionable',
+  'search-hit-click-through-exact-message-visible', 'new-draft-through-provider-model-catalog-ready', 'runtime-first-send-through-owner-model-ready',
   'model-switch-to-secondary-through-native-readback', 'model-switch-back-through-native-readback',
   'project-A-to-B-through-actionable', 'project-B-to-A-through-actionable', 'history-click-through-first-paint', 'long-history-real-wheel-scroll',
   'background-runtime-0-through-model-ready', 'background-runtime-1-through-model-ready',
   'history-first-paint-during-two-background-responses', 'history-scroll-during-two-background-responses',
+  'search-input-through-results-during-two-background-responses',
   'app-hot-restart-through-list-ready', 'app-hot-restart-through-input-actionable', 'app-hot-restart-through-owner-model-ready'];
 const WINDOWS_PI_SHIM = '@echo off\r\nsetlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"%P5_DESKTOP_NODE%" "%~dp0cli.cjs" %*\r\n';
 function checkedWorld(value, tempValue = os.tmpdir()) {
@@ -66,6 +68,47 @@ function historyFingerprint(bytes, project) {
   const body = bytes.subarray(boundary + 1); header.cwd = '<P5_TEMP_PROJECT>';
   const logical = Buffer.concat([Buffer.from(JSON.stringify(header) + '\n'), body]);
   return { physicalSha256: sha(bytes), physicalBytes: bytes.length, logicalSha256: sha(logical), logicalBytes: logical.length, bodySha256: sha(body), bodyBytes: body.length };
+}
+function searchFixtureContract(rows, messageId) {
+  const header = rows[0];
+  assert.equal(header.type, 'session'); assert.equal(header.version, 3, 'desktop fixture is native v3; no v2 coverage is claimed');
+  const byId = new Map(), branch = [];
+  for (const row of rows.slice(1)) {
+    assert.equal(row.type, 'message'); assert.ok(row.message && ['user', 'assistant'].includes(row.message.role));
+    assert.ok(Array.isArray(row.message.content) && row.message.content.every(part => part.type === 'text' && typeof part.text === 'string'));
+    assert.ok(typeof row.id === 'string' && !byId.has(row.id));
+    assert.ok(row.parentId === null || byId.has(row.parentId)); byId.set(row.id, row);
+  }
+  for (let row = rows.at(-1); row && row !== header; row = byId.get(row.parentId)) branch.unshift(row);
+  let userIndex = -1;
+  const messages = branch.map((row, index) => {
+    if (row.message.role === 'user') userIndex++;
+    return { type: row.message.role, index, userIndex: Math.max(0, userIndex), messageId: row.id,
+      text: row.message.content.map(part => part.text).join('\n') };
+  });
+  const target = messages.find(message => message.messageId === messageId); assert.equal(target?.type, 'user');
+  const query = target.text.split('\n')[0], title = messages.find(message => message.type === 'user').text.replace(/\s+/g, ' ').slice(0, 80);
+  assert.ok(query.length >= 2 && query.length <= 64);
+  const matches = title.toLowerCase().includes(query.toLowerCase()) ? [{ type: 'title', index: 0, userIndex: 0, messageId: null, snippet: title }] : [];
+  for (const message of messages) {
+    const offset = message.text.toLowerCase().indexOf(query.toLowerCase()); if (offset < 0) continue;
+    const snippet = message.text.slice(Math.max(0, offset - 60), offset + query.length + 60).replace(/\s+/g, ' ').trim();
+    const { text: _text, ...identity } = message; matches.push({ ...identity, snippet });
+  }
+  assert.ok(matches.length > 0 && matches.length <= 5);
+  return { version: header.version, sessionId: header.id, query, title, messageCount: messages.length, matches,
+    messageId: target.messageId, userIndex: target.userIndex, text: target.text };
+}
+function assertSearchResponse(response, expected) {
+  assert.equal(response.status, 200); const data = response.data;
+  assert.equal(data?.ok, true); assert.equal(data.query, expected.query); assert.equal(data.scope, 'active'); assert.equal(data.hasProject, true);
+  assert.equal(data.results?.length, 1, 'exactly one native fixture history must match');
+  const result = data.results[0];
+  assert.ok(typeof result.id === 'string' && result.id);
+  assert.equal(result.sessionId, expected.sessionId); assert.equal(result.title, expected.title); assert.equal(result.archived, false);
+  assert.equal(result.messageCount, expected.messageCount); assert.equal(result.matchCount, expected.matches.length);
+  assert.deepEqual(result.matches.map(({ type, index, userIndex, messageId, snippet }) => ({ type, index, userIndex, messageId, snippet })), expected.matches);
+  return result;
 }
 function fixtureSdk(models) {
   return `const models=${JSON.stringify(models)},model=models[0];
@@ -194,7 +237,8 @@ function createFixture(directory, state) {
           ...(role === 'assistant' ? { provider: MODEL.provider, model: MODEL.id, api: 'offline', stopReason: 'stop', usage: { input: 0, output: 0, totalTokens: 0, cost: { total: 0 } } } : {}) } }); parentId = entryId;
       }
       const file = path.join(bucket, date.replace(/[:.]/g, '-') + '_' + id + '.jsonl'); fs.writeFileSync(file, rows.map(JSON.stringify).join('\n') + '\n');
-      return { kind, id, ...historyFingerprint(fs.readFileSync(file), project), messages: rows.length - 1 };
+      return { kind, id, ...historyFingerprint(fs.readFileSync(file), project), messages: rows.length - 1,
+        search: searchFixtureContract(fs.readFileSync(file, 'utf8').trim().split('\n').map(JSON.parse), `${name}-${kind}-${kind === 'long' ? 200 : 0}`) };
     }); return { path: project, name: 'P5 Project ' + name, histories };
   });
   fs.writeFileSync(path.join(locations.data, 'projects.json'), JSON.stringify({ active: projects[0].path, items: projects.map(({ path, name }) => ({ path, name })) }));
@@ -474,6 +518,26 @@ async function observe() {
   const ownerValid = owner => owner && OWNER_KEYS.every(key => Object.hasOwn(owner, key) && owner[key] !== null && owner[key] !== '');
   const projectSelector = project => '.project[data-project-path=' + JSON.stringify(project.path) + ']';
   const input = '#runtimeView .rtc-composer textarea';
+  const searchInput = '#projectSidebar .pj-search-input';
+  const searchTraffic = [];
+  const searchNetwork = (_event, method, params) => {
+    if (method === 'Network.requestWillBeSent') {
+      const url = new URL(params.request.url);
+      if (url.origin !== new URL(win.webContents.getURL()).origin || url.pathname !== '/api/sessions/search') return;
+      searchTraffic.push({ requestId: params.requestId, sequence: (searchTraffic.at(-1)?.sequence || 0) + 1,
+        query: url.searchParams.get('q'), scope: url.searchParams.get('scope'), project: url.searchParams.get('project'), startedAt: performance.now() });
+      if (searchTraffic.length > 32) searchTraffic.shift();
+    }
+    const entry = searchTraffic.find(value => value.requestId === params.requestId); if (!entry) return;
+    if (method === 'Network.responseReceived') entry.status = params.response.status;
+    if (method === 'Network.loadingFailed') entry.error = params.canceled ? 'cancelled' : 'transport_failed';
+    if (method === 'Network.loadingFinished') {
+      void win.webContents.debugger.sendCommand('Network.getResponseBody', { requestId: entry.requestId }).then(value => {
+        entry.data = JSON.parse(value.base64Encoded ? Buffer.from(value.body, 'base64').toString('utf8') : value.body);
+        entry.finishedAt = performance.now();
+      }).catch(() => { entry.error = 'response_observation_failed'; });
+    }
+  };
   async function type(text) {
     await click(input + ':enabled');
     for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'A', modifiers: ['control'] });
@@ -573,6 +637,62 @@ async function observe() {
     await until(() => read(`import('/runtime-state.js').then(({runtimeStore})=>{const id=document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId;return runtimeStore.get(id)?.item?.nativeSessionId===${JSON.stringify(history.id)}&&document.querySelector('#runtimeView .rtc-output')?.textContent.includes(${JSON.stringify(marker)});})`), 'history_identity_and_content');
     await painted(); return history;
   }
+  async function typeSearch(text) {
+    await click(searchInput + ':enabled');
+    await until(() => read(`document.activeElement===document.querySelector(${JSON.stringify(searchInput)})`), 'native_search_input_focused');
+    for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'A', modifiers: ['control'] });
+    if (text) await win.webContents.debugger.sendCommand('Input.insertText', { text });
+    else for (const type of ['keyDown', 'keyUp']) win.webContents.sendInputEvent({ type, keyCode: 'Backspace' });
+    await until(() => read(`document.querySelector(${JSON.stringify(searchInput)})?.value===${JSON.stringify(text)}`), 'search_input_value');
+  }
+  async function openSearch() {
+    await click('#navSearch');
+    await until(() => read(`(()=>{const input=document.querySelector(${JSON.stringify(searchInput)}),r=input?.getBoundingClientRect();return document.querySelector('#navSearch')?.getAttribute('aria-expanded')==='true'&&r?.height>0&&!input.closest('[inert]')&&document.elementFromPoint(r.x+r.width/2,r.y+r.height/2)===input;})()`), 'search_open');
+    await painted();
+  }
+  async function clearSearch() {
+    await typeSearch('');
+    await until(() => read(`import('/session-search.js').then(search=>search.currentQuery()===''&&search.currentScope()==='active'&&document.querySelectorAll('#projectSidebar .pj-sr').length===0)`), 'search_cleared_to_list');
+    await painted();
+  }
+  async function closeSearch() {
+    await clearSearch(); await click('#navSearch');
+    await until(() => read(`document.querySelector('#navSearch')?.getAttribute('aria-expanded')==='false'&&!document.querySelector('#projectSidebar')?.classList.contains('search-open')&&document.querySelector(${JSON.stringify(searchInput)})?.value===''&&!!document.querySelector('.pj-sess-primary')`), 'search_closed_to_normal_list');
+    await painted();
+  }
+  async function searchResults(expected) {
+    const selectedBefore = await selected(), sequence = searchTraffic.at(-1)?.sequence || 0;
+    await typeSearch(expected.query);
+    let receipt;
+    await until(() => {
+      receipt = searchTraffic.find(entry => entry.sequence > sequence && entry.query === expected.query
+        && entry.scope === 'active' && entry.project === fixture.projects[0].path && (entry.data || entry.error));
+      if (receipt?.error) {
+        report.observations.push({ operation: 'actual-ui-search-response', query: receipt.query, requestSequence: receipt.sequence,
+          status: receipt.status ?? null, error: receipt.error }); save(); throw Error('search_' + receipt.error);
+      }
+      return Boolean(receipt?.data);
+    }, 'actual_ui_search_response');
+    report.observations.push({ operation: 'actual-ui-search-response', query: receipt.data.query, scope: receipt.data.scope, hasProject: receipt.data.hasProject,
+      status: receipt.status, ok: receipt.data.ok, code: receipt.data.code ?? null, requestSequence: receipt.sequence,
+      responseMs: round(receipt.finishedAt - receipt.startedAt), resultCount: receipt.data.results?.length ?? null,
+      results: receipt.data.results?.map(({ id, sessionId, title, archived, messageCount, matchCount, matches }) => ({ id, sessionId, title,
+        archived, messageCount, matchCount, matches })), fixtureVersion: expected.version,
+      timingScope: 'Native input, production debounce and HTTP response, exact rendered result metadata, live hit controls and two animation frames; no extra search request.' }); save();
+    const result = assertSearchResponse(receipt, expected);
+    const box = '#projectSidebar .pj-sr[data-native-session-id=' + JSON.stringify(expected.sessionId) + ']';
+    await until(() => read(`import('/session-search.js').then(search=>{const expected=${JSON.stringify(expected)},rows=[...document.querySelectorAll('#projectSidebar .pj-sr')],box=document.querySelector(${JSON.stringify(box)}),list=box?.parentElement,hits=[...box?.querySelectorAll('.pj-sr-hit')||[]];return search.currentQuery()===expected.query&&search.currentScope()==='active'&&rows.length===1&&list?.getAttribute('aria-busy')==='false'&&list.dataset.view==='search'&&box?.getClientRects().length&&box.dataset.sessionId===${JSON.stringify(result.id)}&&box.querySelector('.pj-sr-title')?.textContent===expected.title&&box.querySelector('.pj-sr-head')?.getAttribute('aria-disabled')!=='true'&&hits.length===expected.matches.length&&hits.every((hit,index)=>{const match=expected.matches[index];return hit.dataset.matchKey===match.type+':'+(match.messageId||'title')&&hit.dataset.matchType===match.type&&hit.getAttribute('aria-disabled')!=='true'&&!hit.disabled&&hit.getClientRects().length&&hit.querySelector('.pj-sr-snip')?.textContent===match.snippet&&[...hit.querySelectorAll('mark')].some(mark=>mark.textContent===expected.query);});})`), 'exact_search_results_actionable');
+    check(await selected() === selectedBefore, 'search input and results preserve selected conversation');
+    await painted(); return expected;
+  }
+  async function locateSearchHit(expected) {
+    const hit = '#projectSidebar .pj-sr[data-native-session-id=' + JSON.stringify(expected.sessionId)
+      + '] .pj-sr-hit[data-match-key=' + JSON.stringify('user:' + expected.messageId) + ']:not([aria-disabled="true"])';
+    await click(hit);
+    await until(() => read(`import('/runtime-state.js').then(({runtimeStore})=>{const expected=${JSON.stringify(expected)},id=document.querySelector('#runtimeView .runtime-conversation')?.dataset.conversationId,output=document.querySelector('#runtimeView .rtc-output'),row=output?.querySelector('[data-history-message-id="'+expected.messageId+'"]'),text=row?.querySelector('.rtc-history-user-text'),paragraphs=[...text?.querySelectorAll(':scope > div > p')||[]].map(node=>node.textContent),r=row?.getBoundingClientRect(),o=output?.getBoundingClientRect();return runtimeStore.get(id)?.item?.nativeSessionId===expected.sessionId&&row?.dataset.historyUserIndex===String(expected.userIndex)&&JSON.stringify(paragraphs)===JSON.stringify(expected.text.trim().split(/\\n{2,}/))&&output?.dataset.historyMatchState==='found'&&output.dataset.historyMatch===JSON.stringify([null,expected.userIndex])&&r.height>0&&r.bottom>o.top&&r.top<o.bottom;})`), 'search_hit_native_identity_text_and_visible_location');
+    check(true, 'real search hit click locates exact native message text and user turn inside output viewport');
+    await painted();
+  }
   async function scrollHistory() {
     const point = await read(`(()=>{const output=document.querySelector('#runtimeView .rtc-output');output.scrollTop=0;const r=output.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2,height:output.clientHeight,total:output.scrollHeight}})()`);
     check(point.total > point.height * 2, 'long history has real overflow'); await painted();
@@ -626,6 +746,15 @@ async function observe() {
     }
     if (recording) { await shot('startup-identity'); await beginRecording(); }
     await measure('short-history-click-through-first-paint', () => history(fixture.projects[0], 'short'));
+    win.webContents.debugger.on('message', searchNetwork); await win.webContents.debugger.sendCommand('Network.enable');
+    const shortSearch = fixture.projects[0].histories.find(item => item.kind === 'short').search;
+    await openSearch();
+    await measure('search-input-through-results-actionable', () => searchResults(shortSearch));
+    await clearSearch();
+    await measure('search-repeat-input-through-results-actionable', () => searchResults(shortSearch));
+    await measure('search-hit-click-through-exact-message-visible', () => locateSearchHit(shortSearch));
+    if (recording) await shot('search-exact-result-and-message');
+    await closeSearch();
     const draft = await measure('new-draft-through-provider-model-catalog-ready', async () => {
       const id = await createDraft(); await catalogueReady(); await closePicker(); return id;
     });
@@ -648,6 +777,20 @@ async function observe() {
     check(backgrounds[0].owner.runtimeId !== backgrounds[1].owner.runtimeId && backgrounds[0].owner.sessionId !== backgrounds[1].owner.sessionId, 'background runtimes have independent native identities');
     await measure('history-first-paint-during-two-background-responses', () => history(fixture.projects[0]));
     await measure('history-scroll-during-two-background-responses', scrollHistory);
+    const selectedBeforeSearch = await selected();
+    await openSearch();
+    await measure('search-input-through-results-during-two-background-responses', async () => {
+      const before = (await api()).items;
+      check(backgrounds.every(background => before.find(item => item.conversationId === background.id)?.activity === 'running'
+        && OWNER_KEYS.every(key => before.find(item => item.conversationId === background.id)?.owner?.[key] === background.owner[key])), 'both background owners running before search input');
+      await searchResults(fixture.projects[0].histories.find(item => item.kind === 'long').search);
+      const after = (await api()).items;
+      check(backgrounds.every(background => after.find(item => item.conversationId === background.id)?.activity === 'running'
+        && OWNER_KEYS.every(key => after.find(item => item.conversationId === background.id)?.owner?.[key] === background.owner[key])), 'both background owners remain running after actionable search results');
+    });
+    if (recording) await shot('search-during-two-background-responses');
+    await closeSearch();
+    check(await selected() === selectedBeforeSearch, 'closing background search preserves selected long history for hot restart');
     if (recording) { await shot('two-background-history-scroll'); await sleep(1500); }
     fs.writeFileSync(path.join(fixture.control, 'release-background'), 'yes');
     await until(async () => { const rows = (await api()).items; return backgrounds.every(background => rows.find(item => item.conversationId === background.id)?.activity === 'idle'); }, 'background_settled');
@@ -669,6 +812,7 @@ async function observe() {
     if (launchOperation) report.timings.push(launchTiming(false));
     report.failure = error.message; save(); if (win && !win.isDestroyed()) try { await shot('failure'); } catch {}
   } finally {
+    if (win && !win.isDestroyed()) win.webContents.debugger.removeListener('message', searchNetwork);
     if (stopRecording) try { await stopRecording(); } catch {}
     if (recorder && !recorder.isDestroyed()) recorder.destroy();
     if (win && !win.isDestroyed()) try { for (const item of (await api()).items || []) if (item.owner) await api({ action: 'close', owner: item.owner }); } catch {}
@@ -740,7 +884,59 @@ async function main() {
       const report = newReport(30); await collectSamples(report, async index => good(index), () => {});
       assert.deepEqual([report.attempted, report.succeeded, report.failed], [30, 30, 0]);
       assert.equal(summary(report.samples).contract.sampleEvidence, 'sufficient'); assert.equal(summary(report.samples).contract.p99, null);
-      assert.equal(new Set(OPERATIONS).size, 18);
+      assert.equal(new Set(OPERATIONS).size, 22);
+    });
+    let searchChecks = 0;
+    const searchContract = async run => { await run(); searchChecks++; };
+    const searchRows = [{ type: 'session', version: 3, id: 'native-search' }, ...Array.from({ length: 4 }, (_unused, index) => ({
+      type: 'message', id: 'search-' + index, parentId: index ? 'search-' + (index - 1) : null,
+      message: { role: index % 2 ? 'assistant' : 'user', content: [{ type: 'text', text: `EXACT_SEARCH_${index}\n\nActual body ${index}.` }] },
+    }))];
+    const expectedSearch = searchFixtureContract(searchRows, 'search-0');
+    const searchResponse = () => ({ status: 200, data: { ok: true, query: expectedSearch.query, scope: 'active', hasProject: true,
+      results: [{ id: 'opaque', sessionId: 'native-search', title: expectedSearch.title, archived: false,
+        messageCount: 4, matchCount: expectedSearch.matches.length, matches: expectedSearch.matches.map(match => ({ ...match })) }] } });
+    await searchContract(() => {
+      assert.deepEqual(OPERATIONS.filter(name => name.startsWith('search-')), ['search-input-through-results-actionable',
+        'search-repeat-input-through-results-actionable', 'search-hit-click-through-exact-message-visible',
+        'search-input-through-results-during-two-background-responses']);
+      assert.equal(expectedSearch.title, 'EXACT_SEARCH_0 Actual body 0.');
+      assert.deepEqual(expectedSearch.matches.map(({ type, index, userIndex, messageId }) => ({ type, index, userIndex, messageId })), [
+        { type: 'title', index: 0, userIndex: 0, messageId: null }, { type: 'user', index: 0, userIndex: 0, messageId: 'search-0' }]);
+      assertSearchResponse(searchResponse(), expectedSearch);
+    });
+    for (const mutate of [value => value.data.results.push({}), value => value.data.results[0].matches.reverse(),
+      value => { value.data.results[0].matches[1].messageId = 'wrong'; }, value => { value.data.results[0].title += ' wrong'; },
+      value => { value.data.query += ' old'; }, value => { value.data.results[0].archived = true; }]) await searchContract(() => {
+      const value = searchResponse(); mutate(value); assert.throws(() => assertSearchResponse(value, expectedSearch));
+    });
+    await searchContract(() => {
+      const later = searchFixtureContract(searchRows, 'search-2');
+      assert.deepEqual([later.messageId, later.userIndex, later.matches.length], ['search-2', 1, 1]);
+      const flattened = searchRows.map(row => row.type === 'message' ? { ...row, ...row.message, message: undefined } : row);
+      assert.throws(() => searchFixtureContract(flattened, 'search-0'), 'fixture must preserve the actual nested native message shape');
+      assert.equal(summary([{ timings: [] }])[OPERATIONS.find(name => name.startsWith('search-'))].notReached, 1);
+    });
+    await searchContract(async () => {
+      const source = fs.readFileSync(__filename, 'utf8'), begin = source.indexOf('  const searchNetwork = ');
+      const listenerSource = source.slice(begin, source.indexOf('  async function type(text)', begin));
+      const searchTraffic = [], data = searchResponse().data, commands = [];
+      const win = { webContents: { getURL: () => 'http://127.0.0.1:12345/', debugger: { sendCommand: async (command, args) => {
+        commands.push({ command, args }); return { base64Encoded: true, body: Buffer.from(JSON.stringify(data)).toString('base64') };
+      } } } };
+      const listener = vm.runInNewContext(listenerSource + '\nsearchNetwork', { URL, Buffer, performance, win, searchTraffic });
+      for (const url of ['https://invalid.test/api/sessions/search?q=x', 'http://127.0.0.1:12345/api/runtime-sessions'])
+        listener(null, 'Network.requestWillBeSent', { requestId: 'irrelevant', request: { url } });
+      assert.equal(searchTraffic.length, 0);
+      const url = 'http://127.0.0.1:12345/api/sessions/search?' + new URLSearchParams({ q: expectedSearch.query, scope: 'active', project: firstProject });
+      listener(null, 'Network.requestWillBeSent', { requestId: 'real-ui-request', request: { url } });
+      listener(null, 'Network.responseReceived', { requestId: 'real-ui-request', response: { status: 200 } });
+      listener(null, 'Network.loadingFinished', { requestId: 'real-ui-request' });
+      await Promise.resolve(); await Promise.resolve();
+      assert.equal(commands.length, 1); assert.equal(commands[0].command, 'Network.getResponseBody');
+      assert.equal(commands[0].args.requestId, 'real-ui-request');
+      assert.equal(searchTraffic[0].project, firstProject); assert.equal(searchTraffic[0].sequence, 1);
+      assertSearchResponse(JSON.parse(JSON.stringify(searchTraffic[0])), expectedSearch);
     });
     for (const mode of ['action-and-metrics', 'metrics-only', 'metric-setup']) await contract(async () => {
       const source = fs.readFileSync(__filename, 'utf8'), begin = source.indexOf('  async function measure(operation, action) {');
@@ -760,7 +956,7 @@ async function main() {
       if (mode === 'action-and-metrics') assert.equal(row.actionError, actionError.message);
       assert.equal(summary([{ timings: report.timings }])['collector-fault'].failed, 1);
     });
-    console.log(`P5 full desktop driver: 3/3 syntax contracts, 16/16 fixture identity/launcher/model/quantile contracts and ${accountingChecks}/${accountingChecks} failure-accounting contracts; no files written, Electron, build, Pi, model or benchmark started`); return;
+    console.log(`P5 full desktop driver: 3/3 syntax contracts, 16/16 fixture identity/launcher/model/quantile contracts, ${accountingChecks}/${accountingChecks} failure-accounting contracts and ${searchChecks}/${searchChecks} search contracts; no files written, Electron, build, Pi, model or benchmark started`); return;
   }
   if (process.argv.includes('--electron-observer')) return observe();
   if (process.argv.includes('--prepare')) return prepare();
