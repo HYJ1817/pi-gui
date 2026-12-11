@@ -109,6 +109,14 @@ async function main() {
       { type: 'session_info', id: 'name', parentId: 'message', timestamp: stamp, name: title },
     ].map(JSON.stringify).join('\n') + '\n');
     const file = f.write(path.relative(fixtureRoot, path.join(bucket, 'native.jsonl')), original);
+    if (label.endsWith('-acl')) {
+      // Freeze inherited grants as explicit fixture grants before saving the
+      // baseline. Windows may add SE_DACL_AUTO_INHERITED when restoring an
+      // unprotected DACL (D: -> D:AI); retain exact SDDL/rule restoration checks
+      // against a deterministic protected DACL instead of ignoring that flag.
+      const initialized = fileAcl(file, { protect: true });
+      check(initialized.split(/\r?\n/)[2], 'True', 'ACL fixture starts with a protected DACL and preserves its grants');
+    }
     fs.utimesSync(file, 1_700_000_000, 1_700_000_000);
     const sentinel = f.write('outside/read-only-sentinel', 'P5_CACHE_OUTSIDE_SENTINEL_EXACT_BYTES');
     const runtime = { getCurrentCwd: () => project };
