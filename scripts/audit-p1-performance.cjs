@@ -117,7 +117,7 @@ async function main() {
       else { const archive = path.join(temp, state.label + '.tar'); fs.writeFileSync(archive, cp.execFileSync('git', ['archive', state.sha, ...tracked], { cwd: REPO, maxBuffer: 128 * 1024 * 1024 })); cp.execFileSync('tar.exe', ['-xf', archive, '-C', source]); }
       const resultFile = path.join(temp, state.label + '.json'); console.log('Measuring ' + state.label);
       cp.execFileSync(process.execPath, [__filename, '--worker', source, fixtures, resultFile], { stdio: 'inherit', timeout: 30 * 60 * 1000 });
-      const files = ['server/sessions.js', 'server/session-search.js', 'server/session-history.js', 'lib/secure-files.js', 'lib/secure-files-transport.js', 'server/secure-files-native.ps1'];
+      const files = ['server/sessions.js', 'server/session-search.js', 'server/session-history.js', 'lib/session-jsonl.js', 'lib/secure-files.js', 'lib/secure-files-transport.js', 'server/secure-files-native.ps1'];
       results.push({ ...state, sources: files.filter(file => fs.existsSync(path.join(source, file))).map(file => ({ file, sha256: digest(fs.readFileSync(path.join(source, file))) })), ...JSON.parse(fs.readFileSync(resultFile, 'utf8')) });
       fs.writeFileSync(output, JSON.stringify({ recordedAt: new Date().toISOString(), sameFixture: true, runnerSha256: digest(fs.readFileSync(__filename)), scales: SCALES, results }, null, 2));
     }

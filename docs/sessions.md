@@ -397,13 +397,20 @@ Runtime 的 `sessionLocator` 使用 adapter 的 `context.cwd`（Registry 从固�
 `resolveByUuidAsync(id, cwd, { requireComplete: true })`；批量 UUID 定位也支持同一选项。
 根目录不存在可返回无匹配，枚举、传输或读取拒绝导致的未完成查找则抛出固定
 `session_lookup_unconfirmed`。不能把此异常降成 null，再据此判定已绑定会话消失。
-严格定位只对 `secure_files_refused / relative_open / c0000043` 共享冲突做有界只读重试，
-读取/补捕循环各最多追加两次；始终保留原 root witness，并要求补捕后的 leaf identity
-不变。stale 补读沿用相同证明；leaf/root 被替换或其他拒绝不得放宽授权。
-列表/搜索未启用该选项，继续跳过不可读项；这些重试不重放写入，也不改变 native share flags。
-当前 native reader 持有 leaf 时拒绝合法追加的问题仍登记为 I-READ-INTERFERENCE；
-这些刷新保护不能替代该项的并发兼容修复，实际失败和边界见
-[P1 当前证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
+纯读取对 `secure_files_read_changed`、`secure_files_read_unknown` 及精确共享冲突在 scalar
+初读后最多追加两次；批次单项失败加 scalar fallback 共最多四次。始终保留原 root、
+父链和 leaf witness，不通过重新捕获接纳替代对象。
+普通文件 leaf 允许并发追加，R-only oplock 的无 ACK 变更通知使读取返回 unknown，
+不会等待 reader 才允许 Pi 完成追加。变更操作继续使用严格共享和最终 writer 验证。
+列表发现未确认读取返回 `session_lookup_unconfirmed`；搜索 inventory 未确认返回同一
+受控结果。搜索正文单项 unknown 清除相关解析缓存、计入 skipped，保留其他独立成功项，
+该项不授予正文或标题资格。明确不安全对象排除、稳定坏 header 跳过的既有行为保留；
+未知不解释成确认的空列表。
+JSONL 首部截断丢弃第一段半行；非法完整行不可确认为正文，合法无 LF 尾行兼容旧会话，
+不完整尾行标记 `incompleteTail`。稳定 header 仍可定位会话，但 v2/v3 分支正文必须等到
+尾部完整才能确认叶节点。历史头部与有界尾部在同一原生读取窗口中验证。
+这些刷新保护不能替代并发兼容资格；实际证据和最终状态见
+[P1 当前证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#本轮读取架构调整)。
 
 ## 十五、相关测试
 

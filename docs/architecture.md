@@ -552,11 +552,15 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
   项目配置写入等新增 writer 不得另建第二套文件安全体系。
   helper 与私有 guardian 一样，从固定 `$PSHOME` 系统 Utility manifest 加载
   `Add-Type`，避免环境模块发现参与原生边界的编译入口。
-  `readMany` 失败项携带固定 stage 与十六进制 status，供上层准确识别共享冲突；
-  不改变 native share flags、写入协议或最终 writer 验证。
-  当前纯读取 leaf pin 拒绝合法追加的兼容缺陷仍未解决（I-READ-INTERFERENCE）；
-  Registry 的未确认保护不替代读取版本合同或 reader/writer 并发资格，见
-  [当前 P1 证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
+  纯读取显式使用 `readOnly:true`：目录链仍严格持有，只有普通文件 leaf 使用
+  READ/WRITE share（不允许 delete），配合相对打开的 R-only oplock 验证短时读取窗口。
+  窗口变更或无法确认时不返回字节；有界重试只沿用原 root/父链/leaf 身份。
+  read-tag witness 不能进入 writer，变更入口在原授权内按严格共享模式重新读取并核对
+  header 归属，取得 writer witness 后，在 RPC await 前后保持完整版本绑定。
+  `readMany` 每项关闭 leaf/lease 后才编码，不将长时句柄占用转嫁给 Pi 追加。
+  `lib/session-jsonl.js` 统一有界窗口分行；解析缓存只复用本次实际正文摘要对应的解析结果。
+  Registry 的未确认保护继续适用；并发资格与最终验收状态见
+  [当前 P1 证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#本轮读取架构调整)。
 - `lib/secure-files-transport.js` — 上述原生边界的有界异步传输。短期租约只复用
   PowerShell/C# 编译，不复用文件授权、事务或对象句柄；JSON header 的版本和请求 ID
   隔离消息，执行超时、队列条数/字节、输出预算、取消、熔断和关闭由该模块持有。

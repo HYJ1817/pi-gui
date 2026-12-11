@@ -322,7 +322,7 @@ async function main() {
       cp.execFileSync(process.execPath, [__filename, '--business-worker', source, path.join(temp, 'business-world'), businessOutput], { stdio: 'inherit', timeout: 300000 });
       console.log('Measuring real HTTP/RPC ' + state.label);
       const measured = process.argv.includes('--business-only') ? {} : await benchmark(source, path.join(temp, 'world'));
-      const files = ['server.js', 'server/project-config.js', 'server/rpc-bridge.js', 'server/session-runtime.js', 'server/ordinary-sessions.js', 'server/sessions.js', 'server/session-history.js', 'lib/secure-files.js', 'lib/secure-files-transport.js', 'server/secure-files-native.ps1'];
+      const files = ['server.js', 'server/project-config.js', 'server/rpc-bridge.js', 'server/session-runtime.js', 'server/ordinary-sessions.js', 'server/sessions.js', 'server/session-history.js', 'lib/session-jsonl.js', 'lib/secure-files.js', 'lib/secure-files-transport.js', 'server/secure-files-native.ps1'];
       results.push({ ...state, sources: files.filter(file => fs.existsSync(path.join(source, file))).map(file => ({ file, sha256: digest(fs.readFileSync(path.join(source, file))) })),
         business: JSON.parse(fs.readFileSync(businessOutput, 'utf8')), ...measured });
       fs.writeFileSync(output, JSON.stringify({ recordedAt: new Date().toISOString(), node: process.version, platform: process.platform,

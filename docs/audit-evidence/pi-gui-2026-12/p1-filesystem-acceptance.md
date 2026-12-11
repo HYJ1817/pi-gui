@@ -1,6 +1,8 @@
 # P1 文件系统安全与会话操作边界验收材料
 
-> 状态：**P1 验收不通过，I-PERF-01 与 I-READ-INTERFERENCE 两项 Important 未解决；精确 HEAD CI 与人工验收待完成**。本文只记录已经实际验证的
+> 状态：**P1 读取架构调整已实现，正在完成最终本地矩阵、性能、产物和精确 HEAD CI；尚未通过最终验收**。
+> 用户已授权调整技术方案与性能验收口径；当前结论以文末“本轮读取架构调整”节为准，
+> 此前各轮的失败、未解决状态及旧包数据保留为历史证据，不继承为新源码的通过证明。本文只记录已经实际验证的
 > 事实；canonical 完整证明以当前 PR 精确 HEAD 的 CI 为准。不得把本文件解释为合并、发布
 > 或 F-09/F-10 已关闭。
 
@@ -11,8 +13,8 @@
 - 分支：`fix/p1-filesystem-session-boundaries`。
 - 最终 SHA：以本次推送的 PR head 为准；本文件所在提交 SHA 用
   `git log -1 --format=%H -- docs/audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md` 解析。
-- 当前整改 helper：**63,576 B**，SHA-256
-  `CE0065E6C104B7CA232C0114630AC4624FF39243F4093E596E5CE1CC80A59EB9`；
+- 当前整改 helper：**76,136 B**（LF），SHA-256
+  `df6ecdd22ce8610ea758a9c86bd0c382bbf0c844a47ed31806fbce02ebebb7df`；
   任何后续修改都必须重跑受影响回归、重建产物并更新本文。
 
 ## 1. 统一文件操作安全设计
@@ -37,12 +39,14 @@ reparse，因此最终写入前重新检查父链是必要检测，而不是预�
 
 ## 2. 调用链
 
-- `server/sessions.js`：普通与 Runtime scoped 删除分别在 await 后重新捕获 workspace、
-  sessions root、bucket、目标、DATA root 和 trash parent witness；删除通过对象绑定 move 到
+- `server/sessions.js`：列表与搜索采用纯读 witness。普通与项目 scoped 删除先在原 root、
+  父链、leaf 身份下严格重读 header/cwd 并提升为 writer witness，await 后再次严格重读，
+  不通过重新枚举扩张授权；workspace、DATA root 和 trash parent 分别绑定。删除通过对象绑定 move 到
   `<PI_GUI_DATA>/trash-sessions/<safeSessionId>.jsonl`。native header ID 只是数据，安全
   session ID grammar 才决定回收站 basename；元数据失败在 move 成功后报告为 incomplete deletion。
 - `server/session-search.js` / `server/session-history.js`：列表、搜索和历史读取共享同一
-  physical containment；`readMany` 失败项不 fallback、不缓存、不重读旧路径；历史消费已授权字节。
+  physical containment；read-window 可变状态仅以原 witness 有限补读；transport/root 失败
+  不重读，未知项不缓存，历史消费同窗口 header 与正文的已验证字节。
 - `server/project-config.js` / `server/rpc-bridge.js` / `server/session-runtime.js`：Classic 与
   Runtime scoped 项目配置分别验证读取、保存、`.pi-gui` 创建、generated instructions 更新与清空。
 - `lib/git.js` / `lib/git-index.js`：Git restore 中外部 Git 只做有界 reader；tracked 工作区文件
@@ -112,7 +116,7 @@ reparse，因此最终写入前重新检查父链是必要检测，而不是预�
 | F-03 | 关闭 | 已复审关闭 | 普通/scoped final writer root/workspace replacement fail closed |
 | F-04 | 修复 | 已复审关闭 | 外部 bucket junction 不列出、不搜索、不读取 |
 | F-05 | 关闭 | 已复审关闭 | Classic 与 Runtime scoped 均验证 `.pi-gui` / instructions destination |
-| F-14 | 关闭 | 已复审关闭 | await 后重新捕获 witness；parent replacement / same-name replacement fail closed |
+| F-14 | 关闭 | 已复审关闭 | 原授权内严格重读，await 后复核完整 writer witness；parent replacement / same-name replacement fail closed |
 | F-15 | 关闭 | 已复审关闭 | DATA root 与 trash destination 独立 witness；不覆盖同名无关回收站文件 |
 | C-01 | 处置 | 证实存在并已修复 | realpath/native 失败 fail-closed；失败候选不缓存、不 fallback |
 | C-02 | 处置 | 已核验反证+修复 | Git restore tracked/index/pointer/final writer 变体纳入统一 writer；未发现外部 Git writer |
@@ -1384,3 +1388,159 @@ profile 总墙时包含启动、编译、三次操作、传输和退出；compil
 测试或 benchmark。该独立核对同样确认 1000 会话 warm list / full-miss / hit 为
 **453.764 / 1034.636 / 640.045 ms**，高于 P1 前 **256.889 / 788.657 / 427.355 ms**，
 因此 I-PERF-01 仍未关闭。
+
+## 本轮读取架构调整
+
+本节是用户授权重新设计后的当前记录；此前各轮的 Important、CI 失败、旧包与性能表均为
+历史证据。当前行为提交为 `f6022f582a95f1301cc68c0a17e8178cf09094b0`，
+七个产品文件均与本轮冻结验证字节逐一核对。**当前定向与并发验证通过，性能、产物及精确 HEAD CI
+仍在收口；尚未宣布 P1 验收通过。** 没有新增依赖、修改 Pi、本轮无 UI 变更或后续阶段实施。
+
+### 根因与最小设计验证
+
+原普通 leaf 使用严格 deny-write 句柄贯穿 hash、读取、序列化和 stdout flush；真实 Pi
+使用的同步追加会在此窗口返回 EBUSY。Runtime 的 unconfirmed 保护能保留身份，不能解决
+追加被 reader 拒绝的上游根因。新方案显式区分纯读与变更，共享原 containment 与对象授权。
+
+先于生产实现完成 TEMP Windows 设计验证：相对 `NtCreateFile` 的 R-only oplock 允许
+追加在 reader 释放前完成（一次测得 0.6189 ms），break 不要求 ACK；追加、原地重写、
+截断和新 writable mapping 均使窗口失效，预存 writable mapping 拒绝授予（error 300）。
+同名 rename/unlink 仍受 deny-delete 保护。LockFileEx/USN 方案已排除：预存 writable mapping
+可在 identity/EOF/mtime/USN 不变时改字节，不能作为稳定版本证明。验证目录为
+`%TEMP%/pi-relative-read-qual-4ed1975294e54bc5a58ccbfeccc8f041` 与
+`%TEMP%/pi-gui-r-oplock-017ec645d541423481ec154a7b5c47d1`。
+
+### 纯读和严格变更合同
+
+- 纯 `capture/read/readMany` 显式 `readOnly:true`；root/父目录保留严格句柄，普通文件叶
+  允许 READ/WRITE share、仍拒绝 DELETE。纯读 capture/list 不做整文件内容 hash。
+- 相对异步 leaf 的 R-only oplock 只接受 pending 997；不申请 HANDLE caching、不发送
+  ACK。授予后重新校验类型、identity、links 和大小，再用 64 KiB 有界 overlapped IO 读取。
+  每窗口 5 s 截止，结束取消并确认 terminal 995；break/不明确终态不发布字节。
+  pending I/O 先排空再释放内存；1 s 无法确认 terminal 时 helper exit 3，由进程退出清理。
+- `readVersion` 绑定实际窗口 identity/size/offset/bytes/SHA-256；Node 核对实际 Buffer，
+  search 复用该证明，不再第三次 hash。每项 leaf/lease 在序列化与 stdout 之前关闭。
+  header 与 tail 在同窗口内读取，全部计入 raw/metadata 预算。
+- 补读保留最初 root/父链/leaf witness；scalar 初读加两次重试，batch 失败项 fallback
+  加 scalar 共最多四次。不捕获新授权。inventory 未确认返回 `session_lookup_unconfirmed`，
+  正文单项 unknown 清除解析缓存、计 skipped，不授予正文或标题资格；不把 unknown 当消失。
+- `lib/session-jsonl.js` 区分窗口首部半行、非法完整行和未完成尾行；合法无 LF JSON 兼容。
+  稳定 header 可用于定位；不完整 v2/v3 尾部不能确认持久分支叶。每次实际读 bounded body，
+  缓存只复用原 scope、逻辑 owner 与实际正文版本相同的解析结果，不缓存读取授权。
+- read-tag witness 不能进入 writer。删除/移动等先在原授权内严格重读同次 header owner，
+  提升为 writer witness；RPC await 后复核完整 writer witness，再交给原最终 writer。
+  默认严格读取、mutation checks、TxF、create-only、对象身份与目录句柄保证保持。
+
+### 真实 Windows 并发与红绿证据
+
+`tests/p1-session-read-contention.cjs` 最终 **9/9 cases、296 assertions、0 failed**，
+日志 `.p1-read-window-suite-p1-session-read-contention.log`。同步 handshake 只观察真实
+native 窗口，不改 flags、请求或响应；包括实际追加 break、四次耗尽 unknown、原 witness
+安静恢复、root/leaf 替换零正文与 sentinel 不变、预存 writable mapping grant 拒绝及恢复、
+非共享 parent 拒绝、等长恢复 mtime 的重写/截断、未完成 JSONL 分支与恢复。
+
+另有未修改生产调用的三 reader/list/search/strict UUID 和独立 Pi 形状追加 child，
+**3 rounds、301 次 requests pending 期间成功追加、0 append failure**；最终实际
+**54,418 B**，SHA-256 `ac11cb78e63544f1cbf7a501fbeedf90d18dfe4a74bfd68916516fb3489c650b`。
+摘要是本次 TEMP fixture，不混用早次 green 的 `067836…`。
+原完整 parallel 套件 **50/50**（`.p1-read-window-parallel-final.log`）：十 child、九 survivor、
+三轮压力，原 owner/tool/approval/history 场景、断言与 timeout 保留；没有用增加超时解决争用。
+
+本轮独立功能复审又发现两项实际 Blocker，均有红/绿后关闭：
+
+| 发现 | 修复 | 实际红 → 绿 |
+| --- | --- | --- |
+| B-F01 同 inode 改写 header owner 后正文归入旧候选 | 本次 header id/cwd 在正文和标题资格前核对，缓存键包含候选 owner | cache 7/11、4 failed → 11/11、177 assertions；四种实际 native 改写，字节/SHA/恢复响应均核对 |
+| B-F02 已授权根/枚举 bucket 错误被当成空列表 | 仅未授权 guess 可排除 missing/type-refused，授权根与已枚举对象传播 unknown | 三变体 37/40、3 failed → 40/40；root junction/root missing/bucket missing 与 sentinel 核对 |
+
+日志分别为 `.p1-read-window-search-header-{red,green}.log`、
+`.p1-read-window-root-chain-red.log` 和最终 session-security 日志。B-F02 的 `not_found`
+部分在本轮前已存在，本轮关闭；根 type-refused 误抑制为修补中引入并已修复，未隐藏首次失败。
+最初 reader 资格回归 `.p1-read-architecture-red.log` 为 50/51、1 failed，
+最终 secure 58/58；之前真实 read/readMany/list 3/3 阻止追加的红证据仍保留在历史节。
+
+### 冻结源码定向验证
+
+20 条命令串行执行均 exit 0，runner 结果 `.p1-read-window-targeted-results.json`；日志
+`.p1-read-window-suite-<name>.log`。另外 secure/transport、完整 parallel 与 scoped 的冻结日志
+独立保留。不把不同套件的 cases、Node tests、assertions 混算为总通过数。
+
+| 实际命令/套件 | 结果 |
+| --- | --- |
+| `node tests/secure-files.cjs` | 58/58、0 failed（`secure-frozen.log`） |
+| `node --test tests/secure-files-transport.cjs` | 47/47、0 skipped（`transport-frozen.log`） |
+| `node tests/p1-git-security.cjs` | 56/56 |
+| `node tests/p1-session-security.cjs` | 40/40 |
+| `node tests/p1-project-config-security.cjs` | 29/29 |
+| `node tests/git.cjs` | 164/164 |
+| `node tests/sessions.cjs` | 117 passed、0 failed |
+| `node tests/session-search.cjs` | 128/128；另 1 环境 symlink skip（5i），不计通过 |
+| `node tests/session-scoped-mutations.cjs` | 70/70、582 assertions、0 skipped（`scoped-final.log`） |
+| `node tests/project-config.cjs` | 116/116 |
+| `node tests/project-config-scope.cjs` | 14 cases、91 assertions、0 skipped |
+| `node tests/p1-session-read-contention.cjs` | 9 cases、296 assertions |
+| `node tests/p1-search-cache-refresh.cjs` | 11 cases、177 assertions |
+| `node tests/p1-search-prefetch.cjs` | 10 cases、2064 assertions、10 response SHA checks |
+| `node tests/p1-session-budget.cjs` | 5 sizes、3 search positions、5 histories、8 MiB batch 与 cache recovery |
+| `node tests/html-artifact-process.cjs` | 9/9、0 skipped |
+| `node --test tests/html-artifact-branches.cjs` | 17/17、385 assertions、0 skipped |
+| `node tests/session-runtime.cjs` | 23/23 |
+| `node --test tests/runtime-registry.cjs` | 77/77，refresh 15/15 |
+| `node tests/runtime-history-search.cjs` | 48/48 |
+| `node --test tests/history-tool-summary-http.cjs` | 14 cases、49 assertions、0 skipped |
+| `node tests/message-edit-races.cjs` | 32/32、0 skipped |
+| `node tests/parallel-runtime-integration.cjs` | 50/50（`parallel-final.log`） |
+| `node scripts/run-test-group.mjs --validate` | 447 leaves：core 359 / UI 28 / security 28 / native 10 / faults 22 |
+
+没有本地重复完整 `npm test`；完整 canonical 由新精确 HEAD PR CI 给出。scoped/parallel
+运行后仅收紧 B-F02 错误传播，最终 canonical 仍须在提交后覆盖全树。symlink 缺权限不代表
+junction 未测，也不能用 junction 通过冒充 symlink 资格。
+
+### 独立复审与当前能力边界
+
+- 独立功能：累计 B2，均修复，最终未解决 **B0/I0/N0**；独立 TEMP 实测 **53/53 assertions**，
+  覆盖 owner 改写、授权根消失、JSONL framing 与静态 junction 排除。未运行重型或打包测试。
+- 独立安全：**B0/I0/N0**；只读核查 native pending/cancel/drain-before-free、目录链、read-tag
+  writer 拒绝、预算、同窗口 owner 与 strict promotion；不把静态结论写成动态压力证明。
+- 独立性能合同：**B0/I0/N1**；实际正文 native/Node 两层 hash 分别证明窗口与收到字节，
+  无第三次正文 hash。摘要与搜索二读是独立时序边界。唯一有界 Nit：小文件 tail 从 0 开始时
+  重传/重 hash 最多 64 KiB header，原生复用正文内存，无额外磁盘读取；本轮记录保留。
+
+七项 F 与 C-01/C-02 保持已关闭，本轮 Git security 56/56、session security 40/40、
+config security 29/29 与 scoped 70/70 未显示原有边界退化；F-04/C-01 的 unknown 与
+替换场景已新增验证。F-09/F-10 仍属于 P2，不核销。
+
+当前仍只取得 Windows x64 固定本地 NTFS 资格；UNC/subst/非 NTFS/跨卷及 POSIX/macOS/Linux
+未资格化或受控拒绝。纯读预存 writable mapping 已实测 unknown、零字节和释放后恢复；
+writer 对同权限既存 mapping 的预防能力未因此取得。真实内核 I/O 永不 terminal 导致
+helper exit 3 的分支尚无动态证明。普通 Runtime 既有 same-fd 读取未获得本轮 native
+oplock 快照资格。实际 Pi 形状追加 child 与 offline sandbox 不等同真实模型或原始安装入口。
+
+行为提交的七个产品来源（实际 LF 字节 SHA-256）如下；测试在该冻结 diff 上执行，
+提交后 `git show` 与磁盘 bytes 逐项相等，**7/7**：
+
+| 产品文件 | 字节 | SHA-256 |
+| --- | ---: | --- |
+| `server/secure-files-native.ps1` | 76136 | `df6ecdd22ce8610ea758a9c86bd0c382bbf0c844a47ed31806fbce02ebebb7df` |
+| `lib/secure-files.js` | 26140 | `5382489c1368352ac1511071f20dcaca0db612932d9f47c9ea73c51320fbaf00` |
+| `lib/secure-files-transport.js` | 18633 | `4137902b670697c796930da3194a756bd385696179d2199a81ea1d8eb0cbcba6` |
+| `lib/session-jsonl.js` | 1169 | `212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319` |
+| `server/sessions.js` | 78833 | `52b09fa8bfabb24dbce72717d6c61455e194431d04e45ac886101e4638af9e72` |
+| `server/session-search.js` | 25274 | `3e7af75bfa1f6c4ef07fd83cd5c62bf5b9135128b8648d81e21818fe48f6aa19` |
+| `server/session-history.js` | 14041 | `375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc` |
+
+最近已完成的历史 CI 是 `4a3bd8f3` 的
+[48677264455](https://github.com/HYJ1817/pi-gui/actions/runs/48677264455)：Core 80 passed /
+1 failed / 278 unexecuted，首个 parallel case 15 `runtime_not_ready`；其余 Plan/UI/Security/
+Native/Faults/Electron 成功，gate 失败。本文当前 50/50 是根因修复后的本地证明，不能把
+旧 CI 改称通过。原 Faults 首次 helper 启动链已由固定 `$PSHOME` Utility import 修复，后续
+Faults/HTML 实际通过；本轮仍以新 HEAD canonical 结果为最终门槛。
+
+
+### 本轮本地收口结果（f6022f58）
+
+独立只读性能复核确认：容量 runner 来源 15/15、60/60 cells；hotpath runner 来源 27/27、当前 11/11 文件绑定、业务与 Runtime 39/39 cells，所有 semanticPass 均为 true。hotpath JSON 27,717 B，SHA-256 977868d7cadec01201cc6785dc3aa2c11add25b4643e8b36b78cba09a1e5984f；容量 JSON 32,516 B，SHA-256 8294d31aa3249a4ceb9052814adcafca8bd2759cda6abfb3401b7f1dd70d6afc。容量三态 secure helper 启动计数为 0/0、0/278、0/12（sync/async）；HTTP/Runtime 13 个窗口为 0/0、116/14、0/4。当前冷配置约 754 ms、冷历史约 759 ms；Runtime 新建/恢复/按历史 ID 打开约 2149/2043/1665 ms；事件循环最大间隔约 30/65/24 ms。按用户调整后的验收口径，本地性能结论为 B0/I0/N1：同步 helper 阻塞和重复启动回归已消除；N1 限制为每 cell 单次采样、OS cache 未清、64 KiB fixture 不外推 4–8 MiB、1000 会话属于压力规模、Pi/HTML 使用隔离 fixture。
+
+Windows 产物已重新验证：npm run fixtures、npm run build:app -- --rebuild、npm run test:app 27/27、npm run test:exe 57/57 均 exit 0。PE/SEA 资源解析 8/8、949 assets；源码、staging、dist 和实际 SEA helper 均为 76,136 B，SHA-256 df6ecdd22ce8610ea758a9c86bd0c382bbf0c844a47ed31806fbce02ebebb7df。正常沙箱 Electron 实测 19/19、0 failed、0 skipped，8 screenshots，15 processes、0 residual，覆盖新建、历史、A→B→A、HTML 历史、项目配置读存、双后台 Runtime、Git restore 和删除；证据目录为 C:\Users\21022\AppData\Local\Temp\pi-visual-replies-ZcrcgR\evidence。可执行文件为 dist-app\Pi GUI-win32-x64\Pi GUI.exe，需与同目录资源一起使用；build\Pi GUI.exe 的 SEA 检查不表示可省略 sidecars。该验证使用 TEMP 包复制、离线 Pi/SDK fixture 和未修改 production main observer，不能替代真实模型或原始安装入口。
+
+截至本文更新，待执行的唯一验收层是推送精确 HEAD 后的完整 canonical PR CI；本地完整 npm test 按用户选择未重复。当前 PR head 仍为 4a3bd8f3，本轮行为提交为 f6022f582a95f1301cc68c0a17e8178cf09094b0；推送后须以新 head 的 Core/Faults/Native/Security/UI/Plan、Electron build/app/exe 和 CI gate 结果更新本文。回滚边界为先回退本轮文档/benchmark 提交，再回退 f6022f58；上一 head 保留已确认读取争用缺陷，不能作为 P1 通过或发布依据。当前不合并、不发布、不进入 P2。

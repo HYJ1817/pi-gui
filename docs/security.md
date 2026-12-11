@@ -984,12 +984,15 @@ DATA/trash 的证明彼此独立；任一项 unknown、mismatch、不可访问�
 列表、搜索和历史读取共享同一 physical containment：bucket junction 不可列出或搜索，
 `readMany` 的失败项不得缓存或追加授权，成功项不得重读旧路径；realpath /
 native 验证失败后不能继续按旧路径读取。只读 stale 补读始终保留原 root witness，
-重新捕获后仍须是同一 leaf identity。Runtime 严格定位还只将
-`secure_files_refused` + `stage=relative_open` + `status=c0000043` 识别为共享冲突，
-在原证明内有界重试；读取/补捕循环各最多追加两次，不扩大为任意 refusal 重试。
-`readMany` 单项失败保留原生固定 stage/status，不带上游错误原文；native share flags、
-writer 协议与写入重放政策均不改变。非共享拒绝或耗尽预算时，严格定位抛出固定
-`session_lookup_unconfirmed`；列表/搜索继续 best-effort 跳过，不用未完成读取证明目标不存在。
+父链与 leaf identity，不重新捕获授权。纯读只对 `secure_files_read_changed`、
+`secure_files_read_unknown` 及精确 `secure_files_refused / relative_open / c0000043`
+单次 scalar 初读后最多追加两次读取，不扩大为任意 refusal 重试。`readMany` 单项失败
+最多进入一次 scalar fallback，因此 batch 加 fallback 共最多四次；保留原生固定
+stage/status，不带上游错误原文。未确认枚举或读取不能证明会话消失：严格定位抛出
+`session_lookup_unconfirmed`，列表与搜索 inventory 返回同一受控结果并使缓存失效；
+搜索正文的单项 unknown 则保留 best-effort 合同，清除该解析缓存、计入 skipped，不授予
+正文或标题资格。确定不安全对象
+排除与稳定坏 header 的诊断跳过保留。writer 协议和写入重放政策不改变。
 
 Runtime 刷新必须同时满足最新 refresh token、完整 owner/generation、活动实例归属、
 非 branching 与 adapter 当前 ready；同 generation 的迟到结果也不能发布、关闭或降级
@@ -1000,11 +1003,24 @@ lifecycle ready 且无 `sessionRefreshBlocked`，不能仅依赖命令入口检�
 仍 ready 的 Stop 不受该保护状态阻挡。后续当前证明仅清除这项身份保护，不清除
 `generation_failed` 等独立错误；显式 restart/close 沿原清理边界执行。
 
-这些身份保护不证明并发读取完全兼容：当前 native 普通 leaf 的 deny-write pin 会令
-合法会话追加 EBUSY，已登记为未解决的 I-READ-INTERFERENCE，见
-[P1 验收证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#最终重跑暴露-native-reader-拒绝合法追加i-read-interference)。
-不得以直接放宽通用 share flags、旧 witness/cache 或修改 Pi 来核销；纯读取版本合同、
-mutation checks 和最终 writer pin 必须分别证明。这部分不做摘要索引或缓存重构。
+纯读显式使用 `readOnly:true`，root 与父目录继续严格共享、no-reparse 相对打开；
+普通文件 leaf 只将共享改为 READ/WRITE，仍拒绝 delete。相对异步句柄上的 R-only
+oplock 仅接受真正 pending（997）的授予，不请求 HANDLE caching 或 ACK；追加、截断、
+重写或 writable mapping 使窗口失效或无法授予，返回 changed/unknown 而不发布字节。
+窗口内重新验证类型、identity、hardlink 与大小后，以有界 overlapped IO 读取；最后取消
+oplock 并确认终态 995。事件亮起本身不能区分取消与 break；未确认终态时 helper 退出，
+不能释放仍供内核使用的 buffer。每项 leaf/lease 在序列化之前关闭。
+
+成功返回的 `readVersion` 绑定实际窗口的 identity、size、offset、bytes 和 SHA-256；
+同窗口头部计入 raw 与 metadata 预算。它只证明这一次返回字节，不是跨请求版本令牌或
+写入授权。read-tag witness 被 writer 拒绝；会话变更入口按原 root/父链/leaf/version
+严格重读、核对 header 归属，RPC await 后复核取得的 writer witness，最终 writer 保持原验证。
+缓存每次读取实际有界正文，只复用同 scope 和正文摘要的解析结果，不再以零字节读取或
+mtime/size 相同证明旧正文。未确认与不完整分支不进入缓存。并发资格和最终状态见
+[P1 验收证据](audit-evidence/pi-gui-2026-12/p1-filesystem-acceptance.md#本轮读取架构调整)。
+只读版本合同、mutation checks 和最终 writer pin 必须分别证明；普通 Runtime
+`readSessionText` 的既有 same-fd 路径没有因此取得原生 oplock 资格。本轮不扩展其架构，
+不做摘要索引，也不修改 Pi。
 
 ### 项目配置目录
 
