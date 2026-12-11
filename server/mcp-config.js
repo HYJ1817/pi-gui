@@ -24,6 +24,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { parseMcpServers } from './mcp-native.js';
 import mcpEndpoints from '../lib/mcp-endpoint-permission.cjs';
+import { argsContainSecret, isMcpReference as isReference, isMcpHeaderReference as isHeaderReference,
+  queryLooksSensitive, settingNeedsReference, unsupportedMcpCredential, urlLooksSensitive } from './mcp-secrets.js';
+
+export { argsContainSecret, queryLooksSensitive, settingNeedsReference };
+
 
 const MAX_CONFIG_BYTES = 512 * 1024;
 const MAX_BACKUPS = 5;
@@ -53,74 +58,6 @@ const SERVER_NAME_RE = /^[A-Za-z0-9_-]+$/;
 const ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 /* RFC 7230 token —— 用于 header 名。CR/LF/NUL 本来就不在集合里。 */
 const HEADER_NAME_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/;
-const REFERENCE_RE = /^\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
-/* `Authorization: Bearer ${TOKEN}` 这种「scheme + 引用」也允许；值本身仍是引用。 */
-const SCHEMED_REFERENCE_RE = /^[!#$%&'*+.^_`|~0-9A-Za-z-]+[ \t]+\$\{[A-Za-z_][A-Za-z0-9_]*\}$/;
-const SECRET_QUERY_RE = /(?:token|secret|password|passwd|credential|api[-_]?key|access[-_]?key|signature|auth)/i;
-/* 敏感 env / header 的判据。只有命中这些的**字面值**才强制走 `${VAR}`；
- * `MEMORY_FILE_PATH=C:\\data` 这类非敏感配置可以正常填写（任务要求 env 可编辑），
- * 但 `API_KEY=sk-...` 会在 HTTP 边界被拒。 */
-const SECRET_NAME_RE = /(^|[_-])(token|secret|password|passwd|credential|api[-_]?key|access[-_]?key|private[-_]?key|client[-_]?secret|auth)([_-]|$)/i;
-const SECRET_VALUE_RE = /^(?:sk-|pk-|gh[pousr]_|github_pat_|AKIA|ASIA|xox[baprs]-|eyJ[A-Za-z0-9_-]{10,}\.)/;
-const SENSITIVE_HEADERS = new Set([
-  'authorization', 'proxy-authorization', 'cookie', 'set-cookie',
-  'x-api-key', 'api-key', 'x-auth-token', 'x-access-token',
-]);
-
-function nameNeedsReference(key) {
-  return SECRET_NAME_RE.test(String(key)) || /authorization|credential/i.test(String(key));
-}
-
-function valueNeedsReference(key, value, { headers = false } = {}) {
-  if (nameNeedsReference(key)) return true;
-  if (headers && SENSITIVE_HEADERS.has(String(key).toLowerCase())) return true;
-  if (valuesLikeSecret(value)) return true;
-  if (headers && /^(?:bearer|basic|token|digest|negotiate)\s+/i.test(String(value))) return true;
-  return false;
-}
-
-function valuesLikeSecret(value) {
-  return SECRET_VALUE_RE.test(String(value || ''));
-}
-
-/* args 也会进磁盘，而且详情接口会把它们回给编辑表单。这里用与来源扫描
- * 相同的判据：敏感开关的**下一个参数**、`--key=value`、Authorization 字面值、
- * URL userinfo / 凭据查询串、以及凭据形态的裸值都算敏感。
- * 引用值（${VAR}）仍允许：它不是明文。 */
-function sensitiveFlag(arg) {
-  return /^--?[^=]+$/.test(arg) && nameNeedsReference(arg.replace(/^--?/, ''));
-}
-
-function argLooksSecret(arg, previousWasSensitiveFlag = false) {
-  const s = String(arg);
-  /* 纯 `${VAR}` 引用不是明文凭据，即使它跟在 `--token` 这类敏感开关后面
-   * 也应放行；否则一条合法配置会让整批导入被拒。 */
-  if (REFERENCE_RE.test(s)) return false;
-  if (previousWasSensitiveFlag) return true;
-  if (valuesLikeSecret(s)) return true;
-  if (/^authorization\s*:/i.test(s)) return true;
-  if (/^https?:\/\//i.test(s)) {
-    try {
-      const u = new URL(s);
-      if (u.username || u.password) return true;
-      if ([...u.searchParams.keys()].some((k) => SECRET_QUERY_RE.test(k))) return true;
-    } catch { /* 非法 URL 交给 Pi 的校验 */ }
-  }
-  const eq = /^(--?[^=]+)=(.+)$/.exec(s);
-  if (eq && nameNeedsReference(eq[1].replace(/^--?/, '')) && !REFERENCE_RE.test(eq[2])) return true;
-  return false;
-}
-
-export function argsContainSecret(args) {
-  let previousWasSensitiveFlag = false;
-  for (const raw of Array.isArray(args) ? args : []) {
-    if (typeof raw !== 'string') return false;
-    if (argLooksSecret(raw, previousWasSensitiveFlag)) return true;
-    previousWasSensitiveFlag = sensitiveFlag(raw);
-  }
-  return false;
-}
-
 const EXPOSURES = new Set(['codemode', 'deferred', 'direct', 'hidden']);
 const OVERRIDE_KEYS = new Set(['enabled', 'exposure', 'toolExposure']);
 
@@ -143,14 +80,6 @@ function oneLine(s) {
 
 function namespace(name) {
   return String(name).replace(/-/g, '_');
-}
-
-function isReference(value) {
-  return typeof value === 'string' && REFERENCE_RE.test(value);
-}
-
-function isHeaderReference(value) {
-  return typeof value === 'string' && (REFERENCE_RE.test(value) || SCHEMED_REFERENCE_RE.test(value));
 }
 
 function isOverrideEntry(raw) {
@@ -283,11 +212,6 @@ function writeAtomic(file, text, nowMs) {
   return backup;
 }
 
-/** 市场模块也用它过滤第三方源里的明文凭据（不把「可安装」标在会被拒绝的条目上）。 */
-export function settingNeedsReference(key, value, { headers = false } = {}) {
-  return valueNeedsReference(key, value, { headers });
-}
-
 /** 通用 JSON 原子写（市场源列表等 GUI 自己的数据也走同一条可靠路径）。 */
 export function writeJsonAtomic(file, data, nowMs = Date.now()) {
   return writeAtomic(file, `${JSON.stringify(data, null, 2)}\n`, nowMs);
@@ -297,25 +221,6 @@ function serializeConfig(data, rawText) {
   /* 与上游 editMcpServers 同形：沿用文件缩进，结尾恒为一个换行。 */
   const indent = detectIndent(rawText);
   return `${JSON.stringify(data, null, indent)}\n`;
-}
-
-/* URL 的敏感判定不能只看参数名：`?sid=ghp_...`、`/mcp/sk-...` 这类
- * “无害参数名 / 路径 + 凭据形态的值”同样会把明文带进 renderer。
- * 只要值看起来像凭据，就按敏感处理；预览只保留 origin。 */
-export function queryLooksSensitive(u) {
-  for (const [key, value] of u.searchParams) {
-    if (SECRET_QUERY_RE.test(key)) return true;
-    if (valuesLikeSecret(value)) return true;
-    if (/(?:^|[_-])(?:key|code|session|sid|sig)$/i.test(key) && value.length >= 8) return true;
-  }
-  if (valuesLikeSecret(u.pathname)) return true;
-  /* 路径里的凭据常常不是第一段（例如 /tenant/sk-...）；逐段检查，
-   * 避免只因为前面多了 `/` 就漏掉。 */
-  return u.pathname.split('/').some((part) => valuesLikeSecret(part));
-}
-
-function urlLooksSensitive(u) {
-  return Boolean(u.username || u.password) || queryLooksSensitive(u);
 }
 
 function inspectUrl(value) {
@@ -338,7 +243,7 @@ function maskSettings(record, { headers = false } = {}) {
     const reference = headers ? isHeaderReference(value) : isReference(value);
     /* 非敏感字面值（例如 MEMORY_FILE_PATH）可以回填到编辑表单；
      * 敏感值仍然只回「已设置」，UI 用 keep 保留。 */
-    const sensitive = !reference && valueNeedsReference(key, value, { headers });
+    const sensitive = !reference && settingNeedsReference(key, value, { headers });
     out.push({
       key,
       value: reference || !sensitive ? value : null,
@@ -382,6 +287,8 @@ function overrideDetail(baseRaw) {
  */
 function normalizeInput(input, { scope, existingEntry = null } = {}) {
   if (!isRecord(input)) return resultError('bad-config', '配置必须是对象');
+  const credentialField = unsupportedMcpCredential(input);
+  if (credentialField) return resultError('secret-value-unsupported', '此字段不支持输入凭据，请使用受支持的环境变量引用。', credentialField);
   const type = input.transport === 'http' ? 'http' : input.transport === 'stdio' ? 'stdio' : null;
   if (!type) return resultError('bad-transport', 'transport 只能是 stdio 或 http', 'transport');
 
@@ -391,6 +298,7 @@ function normalizeInput(input, { scope, existingEntry = null } = {}) {
   if (description.length > MAX_DESCRIPTION) {
     return resultError('bad-description', `描述最多 ${MAX_DESCRIPTION} 个字符`, 'description');
   }
+  if (argsContainSecret([description])) return resultError('secret-value-unsupported', '描述中疑似包含明文凭据。', 'description');
 
   let timeout = null;
   if (input.timeout !== undefined && input.timeout !== null && input.timeout !== '') {
@@ -420,6 +328,7 @@ function normalizeInput(input, { scope, existingEntry = null } = {}) {
     if (command.length > MAX_COMMAND || /[\u0000-\u001f\u007f]/.test(command)) {
       return resultError('bad-command', 'command 不合法（单行、≤512 字符）', 'command');
     }
+    if (argsContainSecret([command])) return resultError('secret-value-unsupported', '命令中疑似包含明文凭据。', 'command');
     config.command = command;
     if (input.args !== undefined) {
       if (!Array.isArray(input.args) || input.args.length > MAX_ARGS) {
@@ -445,11 +354,12 @@ function normalizeInput(input, { scope, existingEntry = null } = {}) {
       if (typeof input.cwd !== 'string' || input.cwd.length > MAX_COMMAND || /[\u0000-\u001f\u007f]/.test(input.cwd)) {
         return resultError('bad-cwd', 'cwd 不合法', 'cwd');
       }
+      if (argsContainSecret([input.cwd])) return resultError('secret-value-unsupported', '工作目录中疑似包含明文凭据。', 'cwd');
       config.cwd = input.cwd;
     }
     const envResult = buildStringRecord(input.env, existingEntry && existingEntry.env, {
       kind: 'env', keyRe: ENV_KEY_RE, valueAllowed: isReference, field: 'env', max: MAX_ENV,
-      needsReference: (key, value) => valueNeedsReference(key, value),
+      needsReference: (key, value) => settingNeedsReference(key, value),
     });
     if (!envResult.ok) return envResult;
     if (input.env !== undefined) config.env = envResult.record;
@@ -487,7 +397,7 @@ function normalizeInput(input, { scope, existingEntry = null } = {}) {
     }
     const headerResult = buildStringRecord(input.headers, existingEntry && existingEntry.headers, {
       kind: 'header', keyRe: HEADER_NAME_RE, valueAllowed: isHeaderReference, field: 'headers', max: MAX_HEADERS,
-      needsReference: (key, value) => valueNeedsReference(key, value, { headers: true }),
+      needsReference: (key, value) => settingNeedsReference(key, value, { headers: true }),
     });
     if (!headerResult.ok) return headerResult;
     if (input.headers !== undefined) config.headers = headerResult.record;
@@ -1018,8 +928,8 @@ export function createMcpConfigStore({
     let backup;
     try {
       backup = writeAtomic(file, text, now());
-    } catch (err) {
-      return resultError(err.code || 'write-failed', `写入 mcp.json 失败（${clip(err.message, 100)}），原文件未被修改`);
+    } catch {
+      return resultError('write-failed', '无法写入 mcp.json，请检查文件权限与可用磁盘空间。');
     }
     return {
       ok: true,
@@ -1064,8 +974,8 @@ export function createMcpConfigStore({
     let backup;
     try {
       backup = writeAtomic(file, text, now());
-    } catch (err) {
-      return resultError(err.code || 'write-failed', `写入 mcp.json 失败（${clip(err.message, 100)}），原文件未被修改`);
+    } catch {
+      return resultError('write-failed', '无法写入 mcp.json，请检查文件权限与可用磁盘空间。');
     }
     return { ok: true, scope, name, backup, revision: sha256(text), reloadRequired: true };
   }
@@ -1127,8 +1037,8 @@ export function createMcpConfigStore({
     let backup;
     try {
       backup = writeAtomic(file, text, now());
-    } catch (err) {
-      return resultError(err.code || 'write-failed', `写入 mcp.json 失败（${clip(err.message, 100)}），原文件未被修改`);
+    } catch {
+      return resultError('write-failed', '无法写入 mcp.json，请检查文件权限与可用磁盘空间。');
     }
     return {
       ok: true,
@@ -1238,8 +1148,8 @@ export function createMcpConfigStore({
     let backup;
     try {
       backup = writeAtomic(file, text, now());
-    } catch (err) {
-      return resultError(err.code || 'write-failed', `写入 mcp.json 失败（${clip(err.message, 100)}），原文件未被修改`);
+    } catch {
+      return resultError('write-failed', '无法写入 mcp.json，请检查文件权限与可用磁盘空间。');
     }
     return { ok: true, scope, names: prepared.map(([n]) => n), backup, revision: sha256(text), reloadRequired: true };
   }

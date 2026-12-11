@@ -647,8 +647,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       // Private RPC requests encode native failure as __error. Never turn that
       // object into a successful public model/state read or expose its text.
       if (Object.hasOwn(result, '__error')) throw fail('pi_request_failed');
-      return projectRuntimeEvent(generation.observe(sanitizeModelEvent({ type: 'response', command: cmd.type, success: true, data: result },
+      const data = projectRuntimeEvent(generation.observe(sanitizeModelEvent({ type: 'response', command: cmd.type, success: true, data: result },
         ['get_state', 'get_available_models'].includes(cmd.type) ? readModelsConfig() : null))).data;
+      // Registry and review authority still compare the native locator on the server.
+      if (cmd.type === 'get_state' && typeof result.sessionFile === 'string') data.sessionFile = result.sessionFile;
+      return data;
     },
     revokeFallback: generation.revokeReplay,
     async send(cmd, { requestConnected = () => true, beforeSend = () => {} } = {}) {

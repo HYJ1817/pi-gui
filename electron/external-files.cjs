@@ -349,13 +349,15 @@ async function installExternalFiles({ ipcMain, dialog, getWindow, getServer, ori
     }
     return serialized(async () => {
       const result = await call(child, { action: 'revoke', grantId, conversationId: conversationId || null });
-      if (!result?.ok || !Array.isArray(result.persistent)) return result;
+      if (!result?.ok) return result;
+      const response = { ok: true, id: result.id };
+      if (!Array.isArray(result.persistent)) return response;
       const next = result.persistent.map(normalizedGrant);
-      if (sameGrants(next, mirror)) return result;
+      if (sameGrants(next, mirror)) return response;
       const saved = await persist(next);
       if (saved.ok) {
         mirror = next;
-        return result;
+        return response;
       }
       /* 撤销没有写进长期存储时不能告诉用户“已撤销”：重启会把它恢复。
        * 把刚移除的持久授权重新交给后端，保持内存与磁盘一致，并返回失败。 */

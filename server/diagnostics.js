@@ -349,7 +349,7 @@ export function createDiagnostics({
         piRunning: Boolean(bridge.piRunning),
         bridgeRun: Number.isFinite(bridge.bridgeRun) ? bridge.bridgeRun : 0,
         hasProject: Boolean(bridge.hasProject ?? cwd),
-        args: Array.isArray(bridge.args) ? bridge.args : [],
+        argCount: Number.isSafeInteger(bridge.argCount) ? bridge.argCount : null,
         /* Pi 自更新的短时维护态（只给「是不是在维护 + 原因」，没有时间戳之外的细节）。 */
         maintenance: bridge.maintenance && typeof bridge.maintenance === 'object'
           ? {

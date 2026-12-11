@@ -88,6 +88,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
+import { argsContainSecret, unsupportedMcpCredential, urlLooksSensitive } from './mcp-secrets.js';
 
 /* server 名的判定有**两套**，别混（见 `isServerName` / `isActionName`）：
  *   - 配置解析用上游规则（`/^[A-Za-z0-9_-]+$/`，不限长度）—— 决定「Pi 会不会加载它」；
@@ -305,15 +306,6 @@ function normalizeExposure(v) {
   if (typeof v !== 'string') return null;
   const canon = EXPOSURE_ALIASES.get(v) || v;
   return EXPOSURES.has(canon) ? canon : null;
-}
-
-/** 脱敏：把已知绝对路径折成占位符。错误文本里常带 stderr 尾巴（含路径）。 */
-function redactPaths(text, { cwd = null, agentDir = null, homeDir = null } = {}) {
-  let out = String(text ?? '');
-  if (cwd) out = out.split(cwd).join('<project>');
-  if (agentDir) out = out.split(agentDir).join('<agent-dir>');
-  if (homeDir) out = out.split(homeDir).join('<home>');
-  return out;
 }
 
 /** 展示用路径：主目录折成 `~`，反斜杠统一成正斜杠。 */
@@ -924,10 +916,10 @@ export function createMcpNative({
    *     不是字符集白名单）+ 数量上限；`toolCount` 是上游合法字符串项的数量
    *   - `toolExposure`：键是 raw tool name（同样只做单行化 + 限长）、值限枚举
    *   - `resources` / `resourceTemplates`：非负整数，否则 null
-   *   - `error`：截断 + 路径脱敏
+   *   - `error`：保留错误存在性与固定提示
    *   - `source`（绝对路径）/ `command` / `url` / `headers` / `env`：**一律不取**
    */
-  function projectRuntimeServer(s, f) {
+  function projectRuntimeServer(s) {
     if (!s || typeof s !== 'object') return null;
     // 运行时报告里的 server 名同样按上游规则判定（不限长度；payload 已被 stdout 上限约束）。
     if (!isServerName(s.name)) return null;
@@ -994,7 +986,7 @@ export function createMcpNative({
       toolExposure,
       resources: count(s.resources),
       resourceTemplates: count(s.resourceTemplates),
-      error: typeof s.error === 'string' && s.error ? redactPaths(clip(s.error), { cwd: f.cwd, agentDir, homeDir }) : '',
+      error: typeof s.error === 'string' && s.error ? 'Pi 报告此 MCP 服务出现错误。' : '',
     };
   }
 
@@ -1008,30 +1000,31 @@ export function createMcpNative({
     let r;
     try {
       r = await runCli(e, ['mcp', 'list', '--json'], { cwd: f.cwd, timeoutMs: TIMEOUT_LIST_MS });
-    } catch (err) {
-      return { ok: false, code: 'spawn-failed', error: clip(String((err && err.message) || err), 200) };
+    } catch {
+      return cliStartFailure();
     }
-    if (!r || r.spawnFailed) return { ok: false, code: 'spawn-failed', error: clip((r && r.error) || '无法启动 pi', 200) };
+    if (!r || r.spawnFailed) return cliStartFailure(r);
     if (r.timedOut) return { ok: false, code: 'list-timeout', error: '等待 pi 响应超时（30s），部分 server 可能还没连上' };
     let parsed = null;
+    const failed = r.ok === false || (Number.isInteger(r.exitCode) && r.exitCode !== 0);
     try {
       parsed = JSON.parse(String(r.stdout || ''));
     } catch {
-      return { ok: false, code: 'bad-json', error: 'pi 的输出不是合法 JSON（不解析人类文本）' };
+      return failed ? cliActionFailure(r) : { ok: false, code: 'bad-json', error: 'pi 的输出不是合法 JSON（不解析人类文本）' };
     }
     if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.servers)) {
-      return { ok: false, code: 'bad-shape', error: 'pi 的输出形状不认识（不猜）' };
+      return failed ? cliActionFailure(r) : { ok: false, code: 'bad-shape', error: 'pi 的输出形状不认识（不猜）' };
     }
-    const servers = parsed.servers.map((s) => projectRuntimeServer(s, f)).filter(Boolean);
+    // Pi returns a nonzero exit status if a server is disconnected. The
+    // structured report still carries usable per-server connection states.
+    const servers = parsed.servers.map(projectRuntimeServer).filter(Boolean);
     const errors = Array.isArray(parsed.errors)
-      ? parsed.errors.filter((x) => typeof x === 'string').slice(0, 20).map((x) => redactPaths(clip(x), { cwd: f.cwd, agentDir, homeDir }))
+      ? parsed.errors.filter((x) => typeof x === 'string').slice(0, 20).map(() => 'Pi 报告一条 MCP 配置错误。')
       : [];
-    /* `note`：pi 在「项目未信任 → 项目 mcp.json 被忽略」时给的一句人类可读说明。
-     * 它本身含绝对路径，所以照错误文本一样脱敏 + 截断。 */
     const note = typeof parsed.note === 'string' && parsed.note
-      ? redactPaths(clip(parsed.note), { cwd: f.cwd, agentDir, homeDir })
+      ? 'Pi 报告一条 MCP 状态提示，请检查项目配置与信任状态。'
       : '';
-    return { ok: true, code: '', error: '', servers, errors, note, exitCode: r.exitCode };
+    return { ok: true, code: '', error: '', servers, errors, note, exitCode: Number.isSafeInteger(r.exitCode) ? r.exitCode : null };
   }
 
   /** 轻量摘要：不 spawn，只读配置 + 内置 probe。每次 GET /api/mcp/servers 都带它。
@@ -1261,21 +1254,8 @@ export function createMcpNative({
         return secretRejected('env');
       }
     }
-    // 3. OAuth 整块（clientSecret 是明确的凭据；clientId / callbackUrl / scope /
-    //    clientName 也是只能由 pi 官方 CLI 或手改文件写入的配置，GUI 没有对应 UI）。
-    if (b.oauth !== undefined) {
-      if (!b.oauth || typeof b.oauth !== 'object') return secretRejected('oauth');
-      if (b.oauth.clientSecret !== undefined) return secretRejected('oauth.clientSecret');
-      return secretRejected('oauth');
-    }
-    // 4. 0.99.2 新增的 `auth: { provider }` —— 它让 pi 把某个 provider 的
-    //    `/login` token 当 bearer 发出去，是明确的凭据面。
-    if (b.auth !== undefined) return secretRejected('auth');
-    // 5. 常见「换个名字再传一遍」的凭据字段。宁可误拒也不放过。
-    for (const k of ['token', 'accessToken', 'refreshToken', 'bearerToken', 'apiKey', 'apikey', 'secret', 'password', 'authorization', 'Authorization']) {
-      if (b[k] !== undefined && b[k] !== null && String(b[k]) !== '') return secretRejected(k);
-    }
-    return null;
+    const field = unsupportedMcpCredential(b);
+    return field ? secretRejected(field) : null;
   }
 
   /** 项目级写操作的 trust gate。**fail closed**：拿不到信任就不执行。 */
@@ -1293,6 +1273,23 @@ export function createMcpNative({
     };
   }
 
+  function cliStartFailure(result) {
+    const messages = {
+      coordinating: '子任务仍在使用工作区，请先停止并确认清理。',
+      workspace_changed: '项目工作区已变化。',
+      credential_busy: '供应商凭据正在保存，请稍后重试。',
+      active_auth_sessions: '有独立会话正在运行；登录/退出登录会改写共享凭据，请先关闭这些会话。',
+      active_sessions: '请先关闭独立会话，再执行 Pi CLI 管理操作。',
+    };
+    return { ok: false, code: 'spawn-failed',
+      error: Object.hasOwn(messages, result?.admission) ? messages[result.admission] : '无法启动 Pi MCP 命令，请确认 Pi 已安装并可用。' };
+  }
+
+  function cliActionFailure(result) {
+    return { ok: false, code: 'pi-error', error: 'Pi MCP 命令执行失败，请检查配置后重试。',
+      exitCode: Number.isSafeInteger(result.exitCode) ? result.exitCode : null };
+  }
+
   async function runMcpAction(action, argv, { cwd, timeoutMs }) {
     const e = entry();
     if (!e) return { ok: false, code: 'no-proven-entry', error: '证明不了 bridge 正在跑哪份 pi，不代它执行（未知≠没有）' };
@@ -1300,10 +1297,10 @@ export function createMcpNative({
     let r;
     try {
       r = await runCli(e, argv, { cwd, timeoutMs });
-    } catch (err) {
-      return { ok: false, code: 'spawn-failed', error: clip(String((err && err.message) || err), 200) };
+    } catch {
+      return cliStartFailure();
     }
-    if (!r || r.spawnFailed) return { ok: false, code: 'spawn-failed', error: clip((r && r.error) || '无法启动 pi', 200) };
+    if (!r || r.spawnFailed) return cliStartFailure(r);
     if (r.timedOut) {
       return {
         ok: false,
@@ -1313,11 +1310,7 @@ export function createMcpNative({
           : '等待 pi 响应超时',
       };
     }
-    if (r.exitCode !== 0) {
-      const f = files();
-      const tail = clip(String(r.stderr || r.stdout || ''), 300);
-      return { ok: false, code: 'pi-error', error: redactPaths(tail, { cwd: f.cwd, agentDir, homeDir }) || `pi 退出码 ${r.exitCode}` };
-    }
+    if (r.ok === false || r.exitCode !== 0) return cliActionFailure(r);
     return { ok: true, code: '', error: '' };
   }
 
@@ -1341,18 +1334,17 @@ export function createMcpNative({
     if (b.description !== undefined) {
       const desc = typeof b.description === 'string' ? oneLine(b.description) : '';
       if (!desc) return { ok: false, code: 'bad-description', error: 'description 必须是非空单行文本' };
+      if (argsContainSecret([desc])) return secretRejected('description');
       argv.push('--description', desc);
     }
     if (b.transport === 'http' || (b.transport === undefined && typeof b.url === 'string')) {
       const url = str(b.url, 2048);
-      let okUrl = false;
+      let parsed = null;
       try {
-        const u = new URL(url);
-        okUrl = u.protocol === 'http:' || u.protocol === 'https:';
-      } catch {
-        okUrl = false;
-      }
-      if (!url || !okUrl) return { ok: false, code: 'bad-url', error: 'http server 需要合法的 http(s) url' };
+        parsed = new URL(url);
+      } catch { /* Invalid URL; fixed error below. */ }
+      if (!url || !parsed || !['http:', 'https:'].includes(parsed.protocol)) return { ok: false, code: 'bad-url', error: 'http server 需要合法的 http(s) url' };
+      if (urlLooksSensitive(parsed)) return secretRejected('url');
       argv.push('--url', url);
       // 这里已经没有 header / oauth / auth 可加 —— scanSecrets 已经全拒了。
       // 唯一保留的是**引用名**：argv 里只有变量名，没有值。
@@ -1365,12 +1357,15 @@ export function createMcpNative({
     } else if (b.transport === 'stdio' || b.transport === undefined) {
       const command = str(b.command, 512);
       if (!command) return { ok: false, code: 'bad-command', error: 'stdio server 需要 command（单个可执行文件，不是 shell 串）' };
+      if (argsContainSecret([command])) return secretRejected('command');
       const args = Array.isArray(b.args) ? b.args : [];
       if (args.length > 32 || args.some((a) => typeof a !== 'string' || a.length > 1024 || a.includes('\0'))) {
         return { ok: false, code: 'bad-args', error: 'args 必须是字符串数组（≤32 项，每项 ≤1024 字符）' };
       }
+      if (argsContainSecret(args)) return secretRejected('args');
       if (b.cwd !== undefined) {
         if (!str(b.cwd, 512)) return { ok: false, code: 'bad-cwd', error: 'cwd 不合法' };
+        if (argsContainSecret([b.cwd])) return secretRejected('cwd');
         argv.push('--cwd', b.cwd);
       }
       argv.push('--', command, ...args);
@@ -1444,7 +1439,7 @@ export function createMcpNative({
             const data = await refresh();
             return json(res, 200, { ok: true, ...data });
           } catch (err) {
-            return json(res, 200, { ok: false, code: 'refresh-failed', error: clip(String((err && err.message) || err), 200) });
+            return json(res, 200, { ok: false, code: 'refresh-failed', error: '无法刷新 Pi MCP 状态，请稍后重试。' });
           }
         })
         .catch(err => { if (!sendRequestError(res, err)) json(res, 500, { ok: false, code: 'read-failed', error: '请求处理失败，请重试。' }); });
@@ -1454,7 +1449,7 @@ export function createMcpNative({
         // peekStatus 自带 workspace 守卫：换了项目就是 null（未刷新），不是旧项目的状态。
         return json(res, 200, { ok: true, status: peekStatus() });
       } catch (err) {
-        return json(res, 500, { ok: false, code: 'read-failed', error: String((err && err.message) || err).slice(0, 200) });
+        return json(res, 500, { ok: false, code: 'read-failed', error: '无法读取 MCP 配置，请稍后重试。' });
       }
     }
     return json(res, 405, { ok: false, code: 'method-not-allowed', error: 'Method not allowed' });
@@ -1467,7 +1462,7 @@ export function createMcpNative({
           const s = await summary();
           return json(res, 200, { ok: true, ...s, runtime: peekStatus() });
         } catch (err) {
-          return json(res, 500, { ok: false, code: 'read-failed', error: String((err && err.message) || err).slice(0, 200) });
+          return json(res, 500, { ok: false, code: 'read-failed', error: '无法读取 MCP 配置，请稍后重试。' });
         }
       })();
     }
@@ -1502,13 +1497,13 @@ export function createMcpNative({
            * （secret-input-unsupported），拒绝文案只带**字段名**，不带值。
            * 成功时也只回 name / scope / note。 */
           if (!r.ok) {
-            const { code, error, field } = r;
-            return json(res, 200, field ? { ok: false, code, error, field } : { ok: false, code, error });
+            const { code, error, field, exitCode } = r;
+            return json(res, 200, { ok: false, code, error, field, exitCode });
           }
           const { name, scope, note } = r;
           return json(res, 200, { ok: true, code: '', error: '', name, scope, note });
         } catch (err) {
-          return json(res, 200, { ok: false, code: 'action-failed', error: clip(String((err && err.message) || err), 200) });
+          return json(res, 200, { ok: false, code: 'action-failed', error: '无法完成 MCP 操作，请稍后重试。' });
         }
       })
       .catch(err => { if (!sendRequestError(res, err)) json(res, 500, { ok: false, code: 'read-failed', error: '请求处理失败，请重试。' }); });

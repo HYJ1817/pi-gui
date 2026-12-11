@@ -19,7 +19,6 @@ import {
   fileLinkAriaLabel,
   fileLinkFromInlineCode,
   fileLinkFromPlainText,
-  isPathWithin,
   positionLabel,
   resolveFileReference,
 } from './file-link-model.js';
@@ -244,11 +243,6 @@ async function metadataFor(meta, { force = false } = {}) {
         root: meta.cwd,
         signal: controller.signal,
       });
-      if (result?.ok && !isPathWithin(meta.cwd, result.file?.absolutePath || '')) {
-        // 会话工作区已经变化（例如 worktree 被替换）。不要把新工作区里
-        // 同名的文件当成链接指向的那个文件。
-        result = { ok: false, code: 'workspace_changed', error: '工作区已经变化。' };
-      }
     }
     if (epoch === cacheEpoch && !result?.aborted) rememberMetadata(meta, result);
     return result;
@@ -444,7 +438,7 @@ async function showTip(link) {
   if (unauthorizedExternal) {
     parts.push(meta.displayPath || meta.path, '工作区外 · 点击后授权');
   } else {
-    parts.push(displayAbsolute(meta, result?.ok ? result.file?.absolutePath : ''));
+    parts.push(displayAbsolute(meta, meta.external && result?.ok ? result.file?.path : ''));
     if (result?.ok && Number.isFinite(result.file?.bytes)) parts.push(fmtSize(result.file.bytes));
     if (!result?.ok && result?.code === 'file_missing') parts.push('文件不存在');
     if (!result?.ok && result?.code === 'workspace_changed') parts.push('工作区已经变化');

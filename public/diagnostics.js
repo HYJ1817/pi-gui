@@ -116,7 +116,7 @@ export function buildDiagnosticSummary(d, drift = [], logging = null) {
 
   const bridge = d.bridge || {};
   push('Bridge', d.project && d.project.selected
-    ? `${bridge.piRunning ? '运行中' : '未运行'} · bridgeRun ${bridge.bridgeRun ?? '?'} · 参数 ${(bridge.args || []).join(' ')}`
+    ? `${bridge.piRunning ? '运行中' : '未运行'} · bridgeRun ${bridge.bridgeRun ?? '?'} · 参数数量 ${bridge.argCount ?? '未知'}`
     : '未选择项目');
 
   const pi = d.pi || {};

@@ -436,12 +436,12 @@ export function createRpcBridge({
     }
 
     const args = buildArgs(extra);
-    preparedArgs = { cwd, args: [...args] };
+    preparedArgs = { cwd, count: args.length };
     restartSession = null;
     const launchBin = launchBinNow();
     /* `bin` 只给 basename —— 完整绝对路径（`PI_BIN=C:\...\pi.cmd`）不出后端，
      * renderer 与诊断里都只该看到「哪个入口」，不该看到它装在哪。 */
-    publish({ type: 'bridge_status', state: 'starting', bin: binLabelOf(launchBin), args, cwd, bridgeRun: run });
+    publish({ type: 'bridge_status', state: 'starting', bin: binLabelOf(launchBin), argCount: args.length, cwd, bridgeRun: run });
 
     let child;
     try {
@@ -1433,7 +1433,7 @@ export function createRpcBridge({
   }
 
   /** /api/status 要的那几个字段。
-   * args 展示当前项目最近一次启动准备的快照；启动前只展示基础环境参数。
+   * 只公开当前项目最近准备的参数数量；启动前使用基础参数的数量。
    * 状态轮询和 Runtime 守卫不重新读取项目配置，实际启动仍会重新准备。 */
   function getState() {
     return {
@@ -1447,7 +1447,7 @@ export function createRpcBridge({
       /* 停止屏障（在飞时非 null）。UI 超时之后仍有权威依据可查：
        * 屏障还在 = 新的 prompt / steer 仍然会被后端拒绝。 */
       stop: stopState(),
-      args: preparedArgs?.cwd === runtime.getCurrentCwd() ? [...preparedArgs.args] : buildArgs([]),
+      argCount: preparedArgs?.cwd === runtime.getCurrentCwd() ? preparedArgs.count : buildArgs([]).length,
       // 前端用它决定「显示引导还是显示输入框」。cwd 为空就等价于没有项目，
       // 但显式给一个字段更不容易被将来的改动弄丢。
       /* 维护态必须能从轮询里看出来：SSE 不重放，刷新页面之后前端就只剩

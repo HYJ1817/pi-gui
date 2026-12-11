@@ -436,7 +436,7 @@ async function installEditorSettings({
 
   async function openWithSystem(abs) {
     const error = await shell.openPath(abs);
-    if (error) return { ok: false, code: 'open_failed', error };
+    if (error) return { ok: false, code: 'open_failed', error: '无法用系统默认程序打开文件。' };
     return { ok: true, abs, used: 'system' };
   }
 

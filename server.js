@@ -52,7 +52,7 @@ import { samePath } from './lib/git-worktree.js';
 import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
-import { createExternalGrants } from './server/external-grants.js';
+import { createExternalGrants, projectExternalGrantError } from './server/external-grants.js';
 import { createTerminal } from './server/terminal.js';
 import { createProviders } from './server/providers.js';
 import { createProviderManagement } from './server/provider-management.js';
@@ -1084,19 +1084,19 @@ const mcpNative = createMcpNative({
   readTrust: mcpTrust,
   rpc: mcpRpc,
   runCli: async (entry, args, opts) => {
-    if (toolScheduler.coordinating()) return {ok:false,spawnFailed:true,error:'子任务仍在使用工作区，请先停止并确认清理。'};
+    if (toolScheduler.coordinating()) return { ok: false, spawnFailed: true, admission: 'coordinating' };
     const scoped = mcpWorkspace.getStore();
-    if (scoped && !scoped.current()) return { ok: false, spawnFailed: true, error: '项目工作区已变化。' };
+    if (scoped && !scoped.current()) return { ok: false, spawnFailed: true, admission: 'workspace_changed' };
     if (mcpRuntime.getCurrentCwd()) mutationAdmission.assertAllowed(mcpRuntime.getCurrentCwd());
-    if (providerManagement.nativeInFlight()) return { ok: false, spawnFailed: true, error: '供应商凭据正在保存，请稍后重试。' };
+    if (providerManagement.nativeInFlight()) return { ok: false, spawnFailed: true, admission: 'credential_busy' };
     /* 守卫按动作的**作用面**分两层：login/logout 不带 `-l`，写的是所有 pi
      * 进程共享的 agent 目录 mcp-auth.json —— 只要有任何独立会话存活就必须
      * 拒绝，scoped 身份不能为它开口（两个 pi 对同一 JSON 是非原子写，运行中
      * 会话的 token 刷新可能被覆盖）。工作区级 add/remove（带 `-l`）只写目标
      * 项目的 mcp.json，pi 只在启动时读它，scoped 时可以放行。 */
     const globalAuthAction = Array.isArray(args) && args[0] === 'mcp' && ['login', 'logout'].includes(args[1]);
-    if (globalAuthAction && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '有独立会话正在运行；登录/退出登录会改写共享凭据，请先关闭这些会话。' };
-    if (!scoped && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, error: '请先关闭独立会话，再执行 Pi CLI 管理操作。' };
+    if (globalAuthAction && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, admission: 'active_auth_sessions' };
+    if (!scoped && runtimeRegistryRef?.liveCount()) return { ok: false, spawnFailed: true, admission: 'active_sessions' };
     /* 记在飞的 CLI 动作数：Pi 更新前要确认没有别的 pi 进程正在跑
      * （MCP login/logout 这类动作与替换 runtime 文件互斥）。 */
     cliInFlight += 1;
@@ -2340,7 +2340,7 @@ if (desktopEnvironment && externalGrants && process.send) process.on('message', 
       }
     }
   } catch (error) {
-    result = { ok: false, code: error?.code || 'external_grant_failed', error: error?.message || '外部文件授权失败。' };
+    result = projectExternalGrantError(error);
   }
   if (process.connected) process.send({ type: 'files-grant-result', id: message.id, result }, () => {});
 });
@@ -2479,7 +2479,7 @@ server.listen(PORT, '127.0.0.1', () => {
   console.log(`  → http://127.0.0.1:${PORT}`);
   console.log(`  → 数据目录: ${DATA_DIR}`);
   console.log(`  → 工作目录: ${currentCwd || '（未选择 —— 在界面里「添加文件夹」）'}`);
-  if (currentCwd) console.log(`  → pi 子进程: ${PI_BIN} ${(rpc.getState().args || []).join(' ')}`);
+  if (currentCwd) console.log(`  → pi 子进程参数数量: ${rpc.getState().argCount}`);
   if (currentCwd) {
     // 配置读不出来不是致命问题（会退回默认值），但启动日志里得看得见，
     // 否则用户只会觉得「我设的模型怎么没生效」。

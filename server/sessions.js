@@ -1344,7 +1344,7 @@ export function createSessions({
     if (!scopeCurrent()) return mutationUnavailable('stale_workspace');
     const res = await rpc.request({ type: 'switch_session', sessionPath: target.file });
     if (!res) return { ok: false, code: 'no-answer', error: 'pi 没有应答（可能正在忙，或子进程未运行）' };
-    if (res.__error) return { ok: false, code: 'failed', error: String(res.__error) };
+    if (res.__error) return { ok: false, code: 'failed', error: 'Pi 未能切换会话，请刷新会话列表后重试。' };
     if (res.cancelled) return { ok: false, code: 'cancelled', error: '切换被扩展取消了' };
     return {
       ok: true, id: target.id, title: target.title,
@@ -1403,7 +1403,8 @@ export function createSessions({
     const cur = await currentSessionId();
     if (cur && mutationBlocked(cur)) return { ok: false, code: 'edit_in_progress', error: '该会话有编辑事务进行中，请稍候。' };
     const res = await rpc.request({ type: 'set_session_name', name: clean });
-    if (!res || res.__error) return { ok: false, error: (res && res.__error) || 'pi 没有应答' };
+    if (!res) return { ok: false, code: 'no-answer', error: 'Pi 没有应答。' };
+    if (res.__error) return { ok: false, code: 'failed', error: 'Pi 未能重命名会话，请稍后重试。' };
     return { ok: true, name: clean };
   }
 

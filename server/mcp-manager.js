@@ -6,6 +6,7 @@
  *   - 测试走 `pi mcp list --json`（会真的启动已配置的 stdio servers），
  *     只在用户手势时执行，且沿用 mcp-native 的 workspace / launch-identity 缓存。
  */
+import { unsupportedMcpCredential } from './mcp-secrets.js';
 import { json, readBody } from './http-utils.js';
 
 function staleGuard(runtime, body) {
@@ -118,11 +119,11 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
     let refresh;
     try {
       refresh = await mcpNative.refresh({ force: true });
-    } catch (err) {
+    } catch {
       return {
         ok: false,
         code: 'refresh-failed',
-        error: String((err && err.message) || err).slice(0, 200),
+        error: '无法刷新 Pi MCP 状态，请稍后重试。',
         configured,
         connected: null,
         loaded: null,
@@ -230,6 +231,8 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
     const action = body.action;
     let result;
     if (action === 'save') {
+      const field = unsupportedMcpCredential(body);
+      if (field) return json(res, 200, { ok: false, code: 'secret-value-unsupported', field, error: '此字段不支持输入凭据，请使用受支持的环境变量引用。' });
       result = await configStore.save({
         scope: body.scope,
         name: body.name,
