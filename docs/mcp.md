@@ -90,7 +90,7 @@ session/runtime 里，出现在 `/mcp` 管理器中，**不出现在 shell 输�
 | `tools` | **raw MCP tool name**（不是注册后的标识符）—— 见下节；单行化 + 限长 128 + 最多 200 条 |
 | `toolExposure` | 键也是 raw tool name（单行化 + 限长），值必须是 exposure 枚举 |
 | `resources` / `resourceTemplates` | 只接受非负整数，否则 `null` |
-| `error` / `errors` / `note` | 截断 500 字符 + 已知路径脱敏 |
+| `error` / `errors` / `note` | 固定提示，保留错误存在性与有界数量；保留 `exitCode` 和各服务状态 |
 | `source` / `command` / `url` / `headers` / `env` / 其它未知键 | **一律不取** |
 
 界面上不认识的 `state` 显示为「无法识别」，而不是打印上游原文。
@@ -287,10 +287,12 @@ GUI 侧的判定因此不用「原始 JSON key 是否存在」，而用 `parseMc
   详情接口只返回值回填非敏感字面值，敏感值一律 `value: null, secret: true`；
 - transport 原文（命令路径 / URL）与配置绝对路径**不进摘要**；详情接口只在
   用户打开单条配置时返回脱敏后的 URL / 命令；
-- `mcp-auth.json` 的 token **绝不读**；错误文本截断 500 字符并脱敏已知路径；
+- `mcp-auth.json` 的 token **绝不读**；CLI stdout/stderr 由后端消费，
+  操作失败、连接报告及解析异常使用固定提示。Pi 退出非零时，合法结构化列表仍可用于判断各服务连接状态；
 - 新增 / 编辑配置时，**非敏感 env / header 字面值可以直接填写**；
   敏感键名或敏感形态的值必须写成 `${VAR}` 引用（`Authorization` 可写
-  `Bearer ${TOKEN}`）。URL 中的用户名 / 密码 / 凭据查询参数一律拒绝；
+  `Bearer ${TOKEN}`）。URL 中的用户名、密码、凭据查询参数及片段均拒绝，
+  对编码形式使用相同规则；
 - 已有明文凭据编辑时只以 `keep: true` 回传，值不回到 renderer；用户不改就原样保留；
 - `args` 里的敏感开关值、`--key=value`、Authorization 字面值、带凭据的 URL
   同样按凭据处理：详情只回数量并标记 `argsProtected`，不回填原文；保存时省略
@@ -298,8 +300,8 @@ GUI 侧的判定因此不用「原始 JSON key 是否存在」，而用 `parseMc
   全局 args / URL 走同一套边界；
 - URL 查询串不只看参数名：参数值是 `sk-` / `ghp_` / JWT 等凭据形态、或路径
   含凭据形态值时，详情只回 origin，保存直接拒绝；
-- 旧的 CLI `pi mcp add` 动作仍只接受不含 secret value 的 argv；`bearerTokenEnvVar`
-  只传变量名，值由 pi 在运行时读取；
+- 旧的 CLI `pi mcp add` 动作在启动 CLI 前使用相同的 URL 和 args 判定；
+  `bearerTokenEnvVar` 只传变量名，值由 pi 在运行时读取。第三方市场条目在生成预览前校验 argv；
 - 外部工具扫描**只读**来源配置，不修改来源文件；含明文凭据 / shell 命令 /
   未解析占位符 / 敏感 argv 的条目直接标为不可导入，扫描结果里不出现凭据值。
 

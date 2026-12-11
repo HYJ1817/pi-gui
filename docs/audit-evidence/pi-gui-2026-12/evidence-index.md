@@ -241,3 +241,34 @@ P1「文件系统安全与会话操作边界整改」的完整验收材料见
 [P3 服务稳定性与资源预算验收](p3-service-stability-acceptance.md)记录本次任务定义的
 F-06、F-07、F-11、F-12、F-13，以及 Browser C-06、SEA C-07 的修复前后证据、
 预算、独立复审和实际 Windows 产物。最终完整证明绑定该独立 PR 的 HEAD 与 CI gate。
+
+## 13. P4 交付后的逐项证据
+
+本节按 2026-12-11 任务定义记阶段。第 4 节保留 P0 当时的复现与初始排期。
+P4 的变更、前后证据和 Files 调用链见 [P4 验收](p4-credential-privacy-acceptance.md)。
+修复提交列为产品行为提交，验收资料同时记录后续强化与验证的累计范围。
+
+| 发现 | 修复提交 | 验证证据 | 当前状态 |
+| --- | --- | --- | --- |
+| F-01 | `83242d5c`、`6c851e07` | [P1](p1-filesystem-acceptance.md) 的 Git 撤销、安全 writer 和 index 故障回归 | P1 已合并 |
+| F-02 | `42d32a06` | [P1](p1-filesystem-acceptance.md) 的 native ID 校验与普通会话回收站回归 | P1 已合并 |
+| F-03 | `42d32a06` | [P1](p1-filesystem-acceptance.md) 的 scoped 最终 writer、根替换回归 | P1 已合并 |
+| F-04 | `42d32a06`、`f6022f58` | [P1](p1-filesystem-acceptance.md) 的列表和搜索 junction 边界 | P1 已合并 |
+| F-05 | `c4e09812` | [P1](p1-filesystem-acceptance.md) 的 Classic/Runtime 配置目标验证 | P1 已合并 |
+| F-06 | `137d5468` | [P3](p3-service-stability-acceptance.md) 的 HTTP 异常隔离与产物故障回归 | P3 已合并 |
+| F-07 | `137d5468` | [P3](p3-service-stability-acceptance.md) 的 JSON 形状和会话删除回归 | P3 已合并 |
+| F-08 | `666bd506` | [P4](p4-credential-privacy-acceptance.md) 的 CLI 零调用、错误投影与兼容性回归 | 定向和复审通过，最终 CI 与人工验收待定 |
+| F-09 | `655261ad` | [P2](p2-persistence-acceptance.md) 的项目清单原子发布和故障恢复 | P2 已合并 |
+| F-10 | `655261ad` | [P2](p2-persistence-acceptance.md) 的标题备份、替换和保留唯一原件 | P2 已合并 |
+| F-11 | `137d5468` | [P3](p3-service-stability-acceptance.md) 的 700 次准入和历史预算回归 | P3 已合并 |
+| F-12 | `137d5468` | [P3](p3-service-stability-acceptance.md) 的 DOCX 展开、解析及附件预算 | P3 已合并 |
+| F-13 | `137d5468` | [P3](p3-service-stability-acceptance.md) 的 permit 容量、过期和 owner 回收 | P3 已合并 |
+| F-14 | `42d32a06` | [P1](p1-filesystem-acceptance.md) 的 await 后源对象与身份复核 | P1 已合并 |
+| F-15 | `42d32a06` | [P1](p1-filesystem-acceptance.md) 的回收站目的地独立 containment | P1 已合并 |
+| F-16 | `666bd506` | [P4](p4-credential-privacy-acceptance.md) 的 Classic、Runtime、SSE、启动参数和错误回归 | 定向和复审通过，最终 CI 与人工验收待定 |
+
+P1、P2、P3 分别经 [#140](https://github.com/HYJ1817/pi-gui/pull/140)、
+[#141](https://github.com/HYJ1817/pi-gui/pull/141)、[#142](https://github.com/HYJ1817/pi-gui/pull/142)
+合并。C-01/C-02 沿用 P1 记录的 Windows 证据和平台边界。C-06/C-07 沿用 P3
+的 Browser 和 SEA 证据。C-08 已核对逐端点契约并完成定向回归，见 P4 验收。
+C-03/C-04/C-05 中未完成的平台资格、身份窗口和故障证据保持待验证。
