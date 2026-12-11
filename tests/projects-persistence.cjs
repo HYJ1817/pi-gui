@@ -5,7 +5,9 @@ const os = require('node:os');
 const path = require('node:path');
 const { Readable } = require('node:stream');
 const { spawn } = require('node:child_process');
+const childProcess = require('node:child_process');
 const { once } = require('node:events');
+const { syncBuiltinESMExports } = require('node:module');
 const { fileAcl } = require('./fixtures/windows-file-acl.cjs');
 
 const isWin = process.platform === 'win32';
@@ -21,6 +23,7 @@ const request = async (service, method, suffix = '', payload) => {
 
 async function main() {
   const { createProjects, resolveInitialCwd } = await import('../server/projects.js');
+  const { nativeBootstrap } = await import('../lib/secure-files-transport.js');
   function fixture(name, seed = true) {
     const dir = fs.mkdtempSync(path.join(root, name + '-'));
     const [a, b, c] = ['a', 'b', 'c'].map(part => {
@@ -32,10 +35,12 @@ async function main() {
     const old = Buffer.from(JSON.stringify({ active: a, items: [{ path: a, name: 'first' }] }));
     if (seed) fs.writeFileSync(file, old);
     const make = (initial = a, options = {}) => {
-      let cwd = initial, restarts = 0;
-      const runtime = { getCurrentCwd: () => cwd, setCurrentCwd: value => { cwd = value; } };
+      let cwd = initial, restarts = 0, generation = 0, shuttingDown = false;
+      const runtime = { getCurrentCwd: () => cwd, setCurrentCwd: value => { if (value !== cwd) generation++; cwd = value; },
+        getWorkspaceGeneration: () => generation, isShuttingDown: () => shuttingDown };
       return Object.assign(createProjects({ projectsFile: file, isWin, runtime, restartPi: () => { restarts++; }, ...options }),
-        { current: () => cwd, restarts: () => restarts });
+        { current: () => cwd, restarts: () => restarts, setCurrent: runtime.setCurrentCwd,
+          setShuttingDown: value => { shuttingDown = value; } });
     };
     return { a, b, c, dir, file, old, make };
   }
@@ -66,22 +71,26 @@ async function main() {
     await check(`${code} ${stage} preserves bytes, live list and cold-start list`, async () => {
       const f = fixture(stage), service = f.make();
       const write = fs.writeFileSync, sync = fs.fsyncSync, rename = fs.renameSync, unlink = fs.unlinkSync;
-      const open = fs.openSync, read = fs.readFileSync, files = new Set();
+      const open = fs.openSync, launch = childProcess.spawnSync, files = new Set();
       let injected = 0, cleanup = 0;
       const staged = file => typeof file === 'string' && file.startsWith(f.file + '.tmp-');
       try {
         if (isWin) {
-          const helper = path.resolve(__dirname, '../server/secure-files-native.ps1');
           const statuses = { ENOSPC: '0x70', EIO: '0x45d', EBUSY: '0xc0000043' };
           const failure = `if(bytes.Length>0)Refuse("secure_files_refused","fixture_${stage}",${statuses[code]});`;
           const marker = stage === 'sync' ? 'Win(FlushFileBuffers(file),"mutate_flush");'
             : stage === 'replace' || stage === 'cleanup' ? '/* SECURE_FILES_STAGE_BEFORE_RENAME */'
               : '/* SECURE_FILES_STAGE_BEFORE_WRITE */';
           const partial = 'uint written;Win(WriteFile(stage,new byte[]{123,34,97},3,out written,IntPtr.Zero),"fixture_partial");';
-          fs.readFileSync = (file, ...args) => {
-            const data = read(file, ...args);
-            if (file !== helper) return data;
-            let source = data.toString('utf8');
+          childProcess.spawnSync = function (command, args, options) {
+            const lines = String(options?.input).split('\n');
+            let operation;
+            try { operation = JSON.parse(lines[1]); } catch { /* unrelated process */ }
+            if (operation?.op !== 'write' || operation.root !== f.dir || operation.path !== 'projects.json') {
+              return launch.call(this, command, args, options);
+            }
+            assert.equal(operation.staged, true, 'fault injection targets the staged publication request');
+            let source = Buffer.from(lines[0], 'base64').toString('utf8');
             assert.ok(source.includes(marker), 'the native test gate must exist');
             source = source.replace(marker, (stage === 'partial' ? partial : '') + failure + marker);
             if (stage === 'cleanup') {
@@ -91,8 +100,12 @@ async function main() {
               source = source.replace(rollback, '/* fixture: explicit rollback unavailable */');
             }
             injected++;
-            return Buffer.from(source);
+            const script = Buffer.from(source), nextArgs = [...args];
+            nextArgs[nextArgs.indexOf('-EncodedCommand') + 1] = nativeBootstrap(script);
+            lines[0] = script.toString('base64');
+            return launch.call(this, command, nextArgs, { ...options, input: lines.join('\n') });
           };
+          syncBuiltinESMExports();
         }
         fs.openSync = (file, ...args) => {
           const fd = open(file, ...args);
@@ -128,19 +141,256 @@ async function main() {
         assert.equal(response.status, 500);
         assert.equal(response.body.code, 'projects_write_failed');
         assert.equal(response.body.reason, code);
-        assert.equal(injected, isWin ? 2 : 1); // capture and publish use the same native implementation
+        assert.equal(injected, 1, 'exactly one publication receives the selected real I/O fault');
         assert.equal(cleanup, !isWin && stage === 'cleanup' ? 1 : 0);
         assert.equal(fs.readdirSync(f.dir).filter(stagedName => staged(path.join(f.dir, stagedName))).length,
           !isWin && stage === 'cleanup' ? 1 : 0);
         assert.equal(service.current(), f.a);
         assert.equal(service.restarts(), 0);
       } finally {
-        Object.assign(fs, { openSync: open, readFileSync: read, writeFileSync: write, fsyncSync: sync, renameSync: rename, unlinkSync: unlink });
+        Object.assign(fs, { openSync: open, writeFileSync: write, fsyncSync: sync, renameSync: rename, unlinkSync: unlink });
+        childProcess.spawnSync = launch;
+        syncBuiltinESMExports();
       }
     });
   }
 
   if (isWin) {
+    const secure = await import('../lib/secure-files.js');
+    // Pause only after a real native capture has returned its object proof. This
+    // gives each race a deterministic asynchronous boundary; the final staged
+    // writer still runs against the real TEMP object and its captured witness.
+    function heldCapture() {
+      let entered, release, calls = 0, active = 0, maxActive = 0;
+      const captured = new Promise(resolve => { entered = resolve; });
+      const hold = new Promise(resolve => { release = resolve; });
+      return { captured, release, calls: () => calls, maxActive: () => maxActive,
+        captureManifest: async (...args) => {
+          const first = ++calls === 1;
+          maxActive = Math.max(maxActive, ++active);
+          try {
+            const expected = await secure.capture(...args);
+            if (first) { entered(); await hold; }
+            return expected;
+          } finally { active--; }
+        } };
+    }
+    async function atCapture(gate, pending) {
+      const state = await Promise.race([gate.captured.then(() => 'captured'), pending.then(() => 'settled')]);
+      assert.equal(state, 'captured', 'the mutation must await its asynchronous native capture');
+    }
+    function unchangedRuntime(f, service, cwd = f.a) {
+      assert.deepEqual(fs.readFileSync(f.file), f.old, 'rejected preparation preserves all manifest bytes');
+      assert.equal(service.current(), cwd, 'rejected preparation does not change the live owner');
+      assert.equal(service.restarts(), 0, 'rejected preparation does not restart the bridge');
+    }
+
+    await check('native preparation yields to timers and listing without publishing ready or changing cwd', async () => {
+      const f = fixture('async-prepare'), gate = heldCapture(), service = f.make(f.a, gate);
+      const pending = request(service, 'POST', '/activate', { path: f.b });
+      try {
+        await atCapture(gate, pending);
+        let ticked = false;
+        await new Promise(resolve => setTimeout(() => { ticked = true; resolve(); }, 0));
+        const listing = await request(service, 'GET');
+        assert.equal(ticked, true);
+        assert.equal(listing.status, 200);
+        assert.equal(listing.body.cwd, f.a);
+        assert.deepEqual(listing.body.items.map(item => item.path), [f.a]);
+        unchangedRuntime(f, service);
+        gate.release();
+        assert.equal((await pending).status, 200);
+        assert.equal(service.current(), f.b);
+        assert.equal(service.restarts(), 1);
+        assert.equal(resolveInitialCwd(f.file, {}), f.b);
+        assert.equal(gate.calls(), 1, 'one capture prepares one committed mutation');
+      } finally { gate.release(); await pending; }
+    });
+
+    await check('overlapping native preparation serializes read-modify-publish and retains every committed update', async () => {
+      const f = fixture('async-overlap'), gate = heldCapture(), service = f.make(f.a, gate);
+      const pending = [request(service, 'POST', '/activate', { path: f.c })];
+      try {
+        await atCapture(gate, pending[0]);
+        pending.push(request(service, 'POST', '', { path: f.b }));
+        pending.push(request(service, 'DELETE', '?path=' + encodeURIComponent(f.a)));
+        await new Promise(resolve => setImmediate(resolve));
+        assert.equal(gate.calls(), 1, 'queued mutations must not read/prepare the same old snapshot');
+        unchangedRuntime(f, service);
+        gate.release();
+        assert.deepEqual((await Promise.all(pending)).map(response => response.status), [200, 200, 200]);
+        assert.equal(gate.calls(), 3);
+        assert.equal(gate.maxActive(), 1, 'one instance owns only one preparing mutation');
+        assert.deepEqual(service.read().items.map(item => item.path), [f.c, f.b]);
+        assert.deepEqual(f.make().read().items.map(item => item.path), [f.c, f.b]);
+        assert.equal(service.current(), f.c);
+        assert.equal(service.restarts(), 1);
+        assert.equal(resolveInitialCwd(f.file, {}), f.c);
+      } finally { gate.release(); await Promise.all(pending); }
+    });
+
+    await check('synchronous compatibility write cannot overtake an in-flight asynchronous mutation', async () => {
+      const f = fixture('sync-overlap'), gate = heldCapture(), service = f.make(f.a, gate);
+      const pending = request(service, 'POST', '/activate', { path: f.b });
+      try {
+        await atCapture(gate, pending);
+        assert.throws(() => service.write({ active: f.c, items: [{ path: f.c }] }),
+          error => error.code === 'projects_write_conflict');
+        unchangedRuntime(f, service);
+        gate.release();
+        assert.equal((await pending).status, 200);
+        assert.deepEqual(service.read().items.map(item => item.path), [f.a, f.b]);
+      } finally { gate.release(); await pending; }
+    });
+
+    await check('a failed preparation releases the mutation queue for a fresh retry', async () => {
+      const f = fixture('capture-recovery');
+      let calls = 0;
+      const service = f.make(f.a, { captureManifest: async (...args) => {
+        if (++calls === 1) throw fault('secure_files_native_unavailable');
+        return secure.capture(...args);
+      } });
+      assert.equal((await request(service, 'POST', '', { path: f.b })).body.code, 'projects_write_failed');
+      unchangedRuntime(f, service);
+      assert.equal((await request(service, 'POST', '', { path: f.c })).status, 200);
+      assert.equal(calls, 2);
+      assert.deepEqual(service.read().items.map(item => item.path), [f.a, f.c]);
+    });
+
+    for (const action of ['activate', 'remove-current']) {
+      await check(`busy work admitted during native preparation rejects ${action} before publication`, async () => {
+        const f = fixture('late-busy-' + action), gate = heldCapture();
+        let busy = null;
+        const service = f.make(f.a, { ...gate, beforeActivate: () => busy });
+        const pending = action === 'activate' ? request(service, 'POST', '/activate', { path: f.b })
+          : request(service, 'DELETE', '?path=' + encodeURIComponent(f.a));
+        try {
+          await atCapture(gate, pending);
+          busy = 'fixture work acquired the current owner';
+          gate.release();
+          const response = await pending;
+          assert.equal(response.status, 409);
+          assert.equal(response.body.code, action === 'activate' ? 'plan-running' : 'workspace-busy');
+          unchangedRuntime(f, service);
+        } finally { gate.release(); await pending; }
+      });
+    }
+
+    for (const change of ['cwd', 'generation-ABA', 'shutdown']) {
+      await check(`${change} during native preparation invalidates activation without publication`, async () => {
+        const f = fixture('late-owner-' + change), gate = heldCapture(), service = f.make(f.a, gate);
+        const pending = request(service, 'POST', '/activate', { path: f.b });
+        try {
+          await atCapture(gate, pending);
+          if (change === 'shutdown') service.setShuttingDown(true);
+          else { service.setCurrent(f.c); if (change === 'generation-ABA') service.setCurrent(f.a); }
+          const owner = service.current();
+          gate.release();
+          const response = await pending;
+          assert.equal(response.status, 409);
+          assert.equal(response.body.code, 'stale_workspace');
+          unchangedRuntime(f, service, owner);
+        } finally { gate.release(); await pending; }
+      });
+    }
+
+    await check('a target directory removed during native preparation cannot become the confirmed workspace', async () => {
+      const f = fixture('late-directory'), gate = heldCapture(), service = f.make(f.a, gate);
+      const pending = request(service, 'POST', '/activate', { path: f.b });
+      try {
+        await atCapture(gate, pending);
+        fs.rmdirSync(f.b);
+        gate.release();
+        const response = await pending;
+        assert.equal(response.status, 400);
+        assert.equal(response.body.code, 'directory-unavailable');
+        unchangedRuntime(f, service);
+      } finally { gate.release(); await pending; }
+    });
+
+    await check('same-length manifest rewrite during preparation preserves the external writer and rejects stale publication', async () => {
+      const f = fixture('late-content'), gate = heldCapture(), service = f.make(f.a, gate);
+      const pending = request(service, 'POST', '/activate', { path: f.b });
+      try {
+        await atCapture(gate, pending);
+        const prior = fs.statSync(f.file), changed = Buffer.from(f.old.toString().replace('first', 'other'));
+        assert.equal(changed.length, f.old.length);
+        fs.writeFileSync(f.file, changed);
+        fs.utimesSync(f.file, prior.atime, prior.mtime);
+        gate.release();
+        const response = await pending;
+        assert.equal(response.status, 409);
+        assert.equal(response.body.code, 'projects_write_conflict');
+        assert.deepEqual(fs.readFileSync(f.file), changed);
+        assert.equal(service.current(), f.a);
+        assert.equal(service.restarts(), 0);
+      } finally { gate.release(); await pending; }
+    });
+
+    await check('replaced manifest root during preparation never receives a publication authorized for the original root', async () => {
+      const f = fixture('late-root'), gate = heldCapture(), service = f.make(f.a, gate);
+      const pending = request(service, 'POST', '/activate', { path: f.b });
+      try {
+        await atCapture(gate, pending);
+        const original = f.dir + '-original';
+        fs.renameSync(f.dir, original);
+        fs.mkdirSync(f.dir);
+        for (const folder of [f.a, f.b, f.c]) fs.mkdirSync(folder);
+        const sentinel = Buffer.from('{"active":"","items":[]}\n');
+        fs.writeFileSync(f.file, sentinel);
+        gate.release();
+        const response = await pending;
+        assert.equal(response.status, 409);
+        assert.equal(response.body.code, 'projects_write_conflict');
+        assert.deepEqual(fs.readFileSync(f.file), sentinel);
+        assert.deepEqual(fs.readFileSync(path.join(original, 'projects.json')), f.old);
+        assert.equal(service.current(), f.a);
+        assert.equal(service.restarts(), 0);
+      } finally { gate.release(); await pending; }
+    });
+
+    await check('native manifest publication still replaces the file atomically after asynchronous capture', async () => {
+      const f = fixture('staged-identity'), service = f.make();
+      const before = fs.statSync(f.file, { bigint: true });
+      assert.equal((await request(service, 'POST', '/activate', { path: f.b })).status, 200);
+      const after = fs.statSync(f.file, { bigint: true });
+      assert.equal(after.dev, before.dev);
+      assert.notEqual(after.ino, before.ino, 'the P2 staged writer replaces the leaf rather than rewriting its identity');
+      assert.equal(JSON.parse(fs.readFileSync(f.file)).active, f.b);
+      assert.equal(service.current(), f.b);
+      assert.equal(service.restarts(), 1);
+    });
+
+    await check('lost staged publication response stays unknown without replay, cwd change or restart', async () => {
+      const f = fixture('unknown-publication'), service = f.make(), launch = childProcess.spawnSync;
+      let writes = 0;
+      try {
+        childProcess.spawnSync = function (command, args, options) {
+          let operation;
+          try { operation = JSON.parse(String(options?.input).split('\n')[1]); } catch { /* unrelated process */ }
+          const result = launch.call(this, command, args, options);
+          if (operation?.root === f.dir && operation.path === 'projects.json' && operation.op === 'write') {
+            writes++;
+            assert.equal(operation.staged, true, 'uncertain recovery must retain staged publication semantics');
+            assert.equal(result.status, 0, result.stderr);
+            assert.equal(JSON.parse(result.stdout.trim()).ok, true, 'the real native publication must have committed');
+            // Lose only the reply from a completed real native writer. Recovery
+            // may observe current bytes, but must not turn observation into ready.
+            return { ...result, status: 17, stdout: '', stderr: '' };
+          }
+          return result;
+        };
+        syncBuiltinESMExports();
+        const response = await request(service, 'POST', '/activate', { path: f.b });
+        assert.equal(response.status, 500);
+        assert.equal(response.body.code, 'projects_commit_unknown');
+        assert.equal(writes, 1, 'unknown publication is never replayed');
+        assert.equal(JSON.parse(fs.readFileSync(f.file)).active, f.b, 'disk may contain the intended state despite an unknown result');
+        assert.equal(service.current(), f.a, 'unconfirmed publication cannot change the live owner');
+        assert.equal(service.restarts(), 0);
+      } finally { childProcess.spawnSync = launch; syncBuiltinESMExports(); }
+    });
+
     const shell = path.join(process.env.SystemRoot, 'System32/WindowsPowerShell/v1.0/powershell.exe');
     await check('real Windows sharing denial preserves manifest and retries after release', async () => {
       const f = fixture('sharing'), service = f.make();
@@ -270,4 +520,8 @@ async function main() {
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; })
-  .finally(() => fs.rmSync(root, { recursive: true, force: true }));
+  .finally(async () => {
+    const { closeNativeFiles } = await import('../lib/secure-files.js');
+    await closeNativeFiles();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
