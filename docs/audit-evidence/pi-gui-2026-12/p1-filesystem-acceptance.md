@@ -1,6 +1,6 @@
 # P1 文件系统安全与会话操作边界验收材料
 
-> 状态：**P1 读取架构调整已实现，正在完成最终本地矩阵、性能、产物和精确 HEAD CI；尚未通过最终验收**。
+> 状态：**P1 读取架构调整、本地定向与并发验证、性能复测及 Windows 产物验证已完成；精确 HEAD canonical CI 待验证，尚未通过最终验收**。
 > 用户已授权调整技术方案与性能验收口径；当前结论以文末“本轮读取架构调整”节为准，
 > 此前各轮的失败、未解决状态及旧包数据保留为历史证据，不继承为新源码的通过证明。本文只记录已经实际验证的
 > 事实；canonical 完整证明以当前 PR 精确 HEAD 的 CI 为准。不得把本文件解释为合并、发布
@@ -1393,8 +1393,9 @@ profile 总墙时包含启动、编译、三次操作、传输和退出；compil
 
 本节是用户授权重新设计后的当前记录；此前各轮的 Important、CI 失败、旧包与性能表均为
 历史证据。当前行为提交为 `f6022f582a95f1301cc68c0a17e8178cf09094b0`，
-七个产品文件均与本轮冻结验证字节逐一核对。**当前定向与并发验证通过，性能、产物及精确 HEAD CI
-仍在收口；尚未宣布 P1 验收通过。** 没有新增依赖、修改 Pi、本轮无 UI 变更或后续阶段实施。
+七个产品文件均与本轮冻结验证字节逐一核对。**当前本地定向、并发、性能及 Windows 产物验证
+已完成；精确 HEAD canonical CI 待验证，尚未宣布 P1 验收通过。** 没有新增依赖、修改 Pi、
+本轮无 UI 变更或后续阶段实施。
 
 ### 根因与最小设计验证
 
@@ -1539,8 +1540,137 @@ Faults/HTML 实际通过；本轮仍以新 HEAD canonical 结果为最终门槛�
 
 ### 本轮本地收口结果（f6022f58）
 
-独立只读性能复核确认：容量 runner 来源 15/15、60/60 cells；hotpath runner 来源 27/27、当前 11/11 文件绑定、业务与 Runtime 39/39 cells，所有 semanticPass 均为 true。hotpath JSON 27,717 B，SHA-256 977868d7cadec01201cc6785dc3aa2c11add25b4643e8b36b78cba09a1e5984f；容量 JSON 32,516 B，SHA-256 8294d31aa3249a4ceb9052814adcafca8bd2759cda6abfb3401b7f1dd70d6afc。容量三态 secure helper 启动计数为 0/0、0/278、0/12（sync/async）；HTTP/Runtime 13 个窗口为 0/0、116/14、0/4。当前冷配置约 754 ms、冷历史约 759 ms；Runtime 新建/恢复/按历史 ID 打开约 2149/2043/1665 ms；事件循环最大间隔约 30/65/24 ms。按用户调整后的验收口径，本地性能结论为 B0/I0/N1：同步 helper 阻塞和重复启动回归已消除；N1 限制为每 cell 单次采样、OS cache 未清、64 KiB fixture 不外推 4–8 MiB、1000 会话属于压力规模、Pi/HTML 使用隔离 fixture。
+独立只读性能复核确认：容量 runner 来源 15/15、60/60 cells；hotpath runner 来源 27/27、
+当前 11/11 文件绑定、业务与 Runtime 39/39 cells，所有 `semanticPass` 均为 true。
+实际 JSON 字节数、SHA、三态全部数值和 helper 启动次数见下一节。
+当前冷配置约 754 ms、冷历史约 759 ms；Runtime 新建/恢复/按历史 ID 打开约
+2149/2043/1665 ms；Runtime 对应事件循环最大间隔约 38/65/24 ms。
+按用户调整后的验收口径，本地性能结论为 **B0/I0/N1**：同步 helper 阻塞和重复启动
+回归已消除。N1 限制为每 cell 单次采样、OS cache 未清、64 KiB fixture 不外推
+4–8 MiB、1000 会话属于压力规模、Pi/HTML 使用隔离 fixture；不是相对 P1 前零开销。
 
-Windows 产物已重新验证：npm run fixtures、npm run build:app -- --rebuild、npm run test:app 27/27、npm run test:exe 57/57 均 exit 0。PE/SEA 资源解析 8/8、949 assets；源码、staging、dist 和实际 SEA helper 均为 76,136 B，SHA-256 df6ecdd22ce8610ea758a9c86bd0c382bbf0c844a47ed31806fbce02ebebb7df。正常沙箱 Electron 实测 19/19、0 failed、0 skipped，8 screenshots，15 processes、0 residual，覆盖新建、历史、A→B→A、HTML 历史、项目配置读存、双后台 Runtime、Git restore 和删除；证据目录为 C:\Users\21022\AppData\Local\Temp\pi-visual-replies-ZcrcgR\evidence。可执行文件为 dist-app\Pi GUI-win32-x64\Pi GUI.exe，需与同目录资源一起使用；build\Pi GUI.exe 的 SEA 检查不表示可省略 sidecars。该验证使用 TEMP 包复制、离线 Pi/SDK fixture 和未修改 production main observer，不能替代真实模型或原始安装入口。
+Windows 产物已重新验证：`npm run fixtures`、`npm run build:app -- --rebuild`、
+`npm run test:app` **27/27**、`npm run test:exe` **57/57** 均 exit 0。日志为
+`.p1-read-window-{fixtures,build-app,test-app,test-exe}.log`。
+PE/SEA 资源解析 **8/8、949 assets**；源码、staging、dist 和实际 SEA helper 均为
+**76,136 B**，SHA-256 `df6ecdd22ce8610ea758a9c86bd0c382bbf0c844a47ed31806fbce02ebebb7df`。
+backend main 均为 **4,601,717 B**，SHA-256
+`6d1f13d87445f96b5b5f0aeb67881fe55a19f296fc7d23b1e1cf5e0708917b03`。
+实际资源报告为 TEMP `pi-gui-p1-read-window-artifact-0016d40013ef45a7baf4c0c771b7ba61/artifact-byte-report.md`。
 
-截至本文更新，待执行的唯一验收层是推送精确 HEAD 后的完整 canonical PR CI；本地完整 npm test 按用户选择未重复。当前 PR head 仍为 4a3bd8f3，本轮行为提交为 f6022f582a95f1301cc68c0a17e8178cf09094b0；推送后须以新 head 的 Core/Faults/Native/Security/UI/Plan、Electron build/app/exe 和 CI gate 结果更新本文。回滚边界为先回退本轮文档/benchmark 提交，再回退 f6022f58；上一 head 保留已确认读取争用缺陷，不能作为 P1 通过或发布依据。当前不合并、不发布、不进入 P2。
+正常沙箱 Electron 实测 **19/19、0 failed、0 skipped**，8 screenshots，15 processes、
+0 residual，quitObserved=true、exit 0。覆盖新建、历史、A→B→A、HTML 历史、项目配置
+读存、双后台 Runtime、Git restore 和删除；证据目录为 TEMP
+`pi-visual-replies-ZcrcgR/evidence`。sandbox/contextIsolation/webSecurity=true、
+nodeIntegration=false、无 `--no-sandbox`。1045 个产品资源文件、**57,536,273 B**
+逐文件 SHA 相同。已实际查看历史 HTML 与后台多会话截图。
+可执行文件为 `dist-app/Pi GUI-win32-x64/Pi GUI.exe`，需与同目录资源一起使用；
+`build/Pi GUI.exe` 的 SEA 检查不表示可省略 sidecars。该验证使用 TEMP 包复制、离线
+Pi/SDK fixture 和入口 observer，production main 未修改，不能替代真实模型或原始安装入口。
+另观察到两条 `visual-replies-release-frame` 无 handler 的 stderr，全部操作、退出和
+资源清理断言均通过；保留诊断，不把 `19/19` 写成零 stderr。
+
+本轮问题的本地核销状态如下；完整 canonical 仍待新精确 HEAD 证明，人工验收尚未授予。
+
+| 项目 | 本地结论与证据 |
+| --- | --- |
+| B-01 | 已关闭；原授权/create-only 与最终 writer 56/56 Git security 回归保留，修前红/修后绿见第 3 节 |
+| I-01 / I-READ-INTERFERENCE | 已修复根因；纯读短窗口、301 次并发追加零失败、原压力 50/50、沙箱 19/19 |
+| I-PERF-01 | 按用户调整后的合理安全开销口径本地关闭；独立实测复核 B0/I0/N1，完整三态矩阵见下节 |
+| I-02 | raw/metadata/frame 分层预算保持；大历史 bytes/hash、首中尾搜索与截断、batch/cache 恢复通过 |
+| I-03 | 既有并发/队列/超时/取消/输出/未知提交处理保留，transport 47/47；新增 pending IO drain-before-free 已核查，内核永不 terminal 分支仅静态资格 |
+| 七项 F、C-01/C-02 | 保持关闭；本轮严格变更及对象身份回归未显示退化；F-09/F-10 继续留在 P2 |
+| 完整 canonical | **待验证**；最新历史失败 run 不作为本轮通过证据 |
+
+本地完整 `npm test` 按用户选择未重复。本轮行为提交为
+`f6022f582a95f1301cc68c0a17e8178cf09094b0`，文档/runner 提交 `07c9f23c` 已推送；
+本次补齐矩阵的文档提交可用本文顶部命令解析，后续须记录最终精确 HEAD 的
+Core/Faults/Native/Security/UI/Plan、Electron build/app/exe 与 CI gate 结果。
+回滚时先反向回退本轮文档提交，再回退 `f6022f58`；此前 `4a3bd8f3` 保留已确认读取
+争用缺陷，不能作为 P1 通过或发布依据。回滚后须重建并核对 helper/包字节，不能将
+新包配旧源码。当前不合并、不发布、不进入 P2。
+
+### 读取架构调整最终源码的三态性能复测（f6022f58）
+
+两条既有 runner 串行执行并均 exit 0：
+`node scripts/audit-p1-performance.cjs --out .p1-read-window-performance-final.json`，
+`node scripts/audit-p1-hotpath-performance.cjs --out .p1-read-window-hotpath-final.json`。
+容量 JSON 32,516 B / SHA-256 `8294d31aa3249a4ceb9052814adcafca8bd2759cda6abfb3401b7f1dd70d6afc`；业务 JSON 27,717 B / SHA-256 `977868d7cadec01201cc6785dc3aa2c11add25b4643e8b36b78cba09a1e5984f`。
+runner SHA 分别为 `d9372c4f207a42c41132d86e83afc1302fa065068bfafc1db4ee5e8393b38d00`、`4d17bd8e1857c1ac1929e21867bf938f957ae6cc18f417793a57d94345061715`。
+本次历史 Git blob 与当前磁盘来源摘要共 **42/42** 匹配；
+容量 **60/60 cells**、业务/Runtime **39/39 cells** 的现有语义断言均成立。
+当前 helper 与本节的来源 SHA 相同；当前产品提交为
+`f6022f582a95f1301cc68c0a17e8178cf09094b0`。不复用旧 2f78c433 矩阵冒充当前结果。
+
+环境、固定顺序、单 cell 单样本、31 s idle、OS cache 未清除、fixture 及预算定义沿用
+前述矩阵；没有并行运行其他 native/构建/测试负载。以下均为 **ms**，不是 median/p95。
+
+| 容量操作 | P1 前 c14356ae | 原 P1 9481bb65 | 当前读取架构 |
+| --- | ---: | ---: | ---: |
+| 1:list-cold | 4.117 | 5164.536 | 751.187 |
+| 1:list-warm | 1.123 | 5152.205 | 12.273 |
+| 1:search-full-cold | 3.581 | 5706.229 | 733.804 |
+| 1:search-full-warm | 1.681 | 5446.339 | 14.280 |
+| 1:search-hit-warm | 4.988 | 5532.028 | 23.916 |
+| 100:list-cold | 36.352 | 5731.607 | 822.835 |
+| 100:list-warm | 44.996 | 5680.904 | 96.269 |
+| 100:search-full-cold | 107.727 | 7598.318 | 889.567 |
+| 100:search-full-warm | 69.667 | 7457.202 | 169.467 |
+| 100:search-hit-warm | 50.158 | 6781.182 | 113.154 |
+| 400:list-cold | 159.782 | 10729.267 | 1599.824 |
+| 400:list-warm | 148.625 | 10669.430 | 233.382 |
+| 400:search-full-cold | 474.696 | 16960.321 | 2056.113 |
+| 400:search-full-warm | 304.595 | 16516.536 | 529.459 |
+| 400:search-hit-warm | 178.611 | 11178.764 | 282.174 |
+| 1000:list-cold | 278.503 | 18989.043 | 2002.951 |
+| 1000:list-warm | 267.713 | 19634.181 | 496.087 |
+| 1000:search-full-cold | 756.688 | 31126.278 | 2842.385 |
+| 1000:search-full-warm | 799.845 | 30409.567 | 1086.838 |
+| 1000:search-hit-warm | 399.474 | 20360.912 | 580.157 |
+
+| 业务操作 | P1 前 c14356ae | 原 P1 9481bb65 | 当前读取架构 |
+| --- | ---: | ---: | ---: |
+| config-module-read-cold | 1.015 | 2411.697 | 754.107 |
+| config-module-read-warm | 0.548 | 3070.239 | 3.446 |
+| instruction-sync-changed | 4.352 | 7694.270 | 31.700 |
+| instruction-sync-unchanged | 0.667 | 4722.068 | 5.094 |
+| classic-history-http-cold | 41.054 | 7005.880 | 758.518 |
+| classic-history-http-warm | 5.733 | 5467.891 | 16.018 |
+| classic-switch-hydrate-http-0 | 107.656 | 4765.105 | 111.992 |
+| classic-switch-hydrate-http-1 | 128.812 | 5144.091 | 112.959 |
+| classic-switch-hydrate-http-2 | 62.481 | 4811.089 | 79.219 |
+| runtime-create-through-ready | 1399.475 | 22217.533 | 2148.971 |
+| runtime-close | 91.205 | 101.383 | 117.563 |
+| runtime-resume-through-ready | 1338.847 | 26902.068 | 2042.989 |
+| runtime-open-history-list-id-through-ready | 1653.868 | 30464.195 | 1664.542 |
+
+容量 20 个测量窗口 secure helper **sync/async** 启动总数（三态顺序）为
+**0/0、0/278、0/12**；业务/Runtime 13 窗口为 **0/0、116/14、0/4**。
+另行 profile 与清理不计入；Runtime guardian 也不计入 secure helper。
+
+| 最大相邻 10 ms timer 间隔（ms） | P1 前 | 原 P1 | 当前读取架构 |
+| --- | ---: | ---: | ---: |
+| 1000:list-warm | 267.776 | 53.138 | 28.136 |
+| 1000:search-full-warm | 477.978 | 112.335 | 98.850 |
+| 1000:search-hit-warm | 399.515 | 117.865 | 97.049 |
+| config-module-read-cold | 15.888 | 2411.806 | 30.434 |
+| runtime-create-through-ready | 34.406 | 15982.015 | 37.818 |
+| runtime-resume-through-ready | 31.862 | 20786.128 | 65.301 |
+
+| native profile | 总进程墙时 ms | 前缀及编译 ms | 三次实际 capture ms |
+| --- | ---: | ---: | --- |
+| p1-original | 823.833 | 303.882 | 66.796 / 1.531 / 0.905 |
+| p1-fixed | 770.645 | 276.289 | 75.849 / 1.123 / 1.101 |
+
+profile 总墙时包含启动、编译、三次操作、传输和退出；compile 包含固定导入与前缀，
+不等于纯 C# CPU 编译时间。timer 相邻间隔包含调度及15 ms尾窗，不是 UI 输入延迟。
+本性能 fixture 不产生并发 Pi 追加；并发兼容资格由独立实际追加与完整压力专项给出。
+按用户调整后的口径，是否属于合理且不影响使用的安全开销，结合实际调用时间、
+共享后端响应与并发结果评估；不声称相对 P1 前零开销。
+64 KiB fixture 容量结果不能推出 4–8 MiB 大文件延迟。scanned.bytes 只是正文计费量，
+不包括前置摘要、tail/header；warm 是连续调用，1000 会话不意味着全部命中 400 项缓存。
+
+本轮最终文档经独立只读复核：上方三态表 **127/127 数值**、**42/42 来源摘要**、
+当前产品 **11/11 提交绑定**、两份 JSON bytes/SHA 与产物、沙箱数字均相符。
+最终文档复核 **B0/I0**；唯一 stderr 阶段措辞 Nit 已改为“另观察到”，不声称无时间戳
+诊断的发生阶段。文档复核没有重跑测试或联网核验 CI，不能代替后续完整 canonical。
