@@ -408,6 +408,15 @@ await 窗口、sessions root、workspace、DATA/trash、hardlink、列表与搜�
 导入标记。断言真实 capture/read 的字节、hash、truncated、stale writer、create-only
 碰撞拒绝、sentinel 不变及后续读取恢复，不用耗时阈值代替模块身份判据。
 
+`tests/html-artifact-process.cjs` 的有界结构观察器默认保持生产 bootstrap、helper
+与 stdin 请求字节原样，仅记录实际 spawn/error、写入完成/背压、输出字节数和 HTTP
+时序，不记录 PID、路径、payload 或错误正文。`spawn` 表示调用边界，`spawned` 才是
+子进程创建事件；write 完成也不证明 helper 已处理请求。失败时保留首次时间线，并在
+清理末尾追加同一有界时间线，以观察迟到输出。需要 PowerShell 内部阶段诊断时，显式设置
+`PI_GUI_HTML_PROCESS_NATIVE_STAGES=1`；该模式会改变命令文本，只作定位证据，不能作为
+未插桩产品的启动性能证明。两种模式保持同一超时、生产调用链和断言；IPC 256 项、
+stage 32 项和 stderr 固定标记过滤上限不变。
+
 P1 收尾的 `tests/secure-files-transport.cjs` 与 `tests/p1-session-budget.cjs` 同样由
 `package.json` 生命周期进入 canonical 链。前者用确定性 helper fixture 验证 hang、
 crash、EPIPE、错 ID、输出超限、取消、队列背压、迟到响应、派发前 owner 复核与熔断；

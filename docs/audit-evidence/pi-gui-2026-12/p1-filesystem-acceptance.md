@@ -1,6 +1,6 @@
 # P1 文件系统安全与会话操作边界验收材料
 
-> 状态：**P1 读取架构调整、本地定向与并发验证、性能复测及 Windows 产物验证已完成；精确 HEAD canonical CI 待验证，尚未通过最终验收**。
+> 状态：**P1 读取架构调整已有本地定向、并发、性能与 Windows 产物证据；e9b86e2 canonical 的 Faults 首个 helper 启动仍超时，正在补足透明观测，尚未通过最终验收**。
 > 用户已授权调整技术方案与性能验收口径；当前结论以文末“本轮读取架构调整”节为准，
 > 此前各轮的失败、未解决状态及旧包数据保留为历史证据，不继承为新源码的通过证明。本文只记录已经实际验证的
 > 事实；canonical 完整证明以当前 PR 精确 HEAD 的 CI 为准。不得把本文件解释为合并、发布
@@ -1719,3 +1719,56 @@ fixture Buffer 计算；严格 root/目录 capture 保持原授权，list leaf �
 未完成结果不作通过证明。后续精确修复 HEAD 仍须完整 canonical，通过之前 P1 不标为最终验收通过。
 本次没有产品文件变更，前述 `f6022f58` 源码、helper、已核对包及性能测量仍对应相同产品字节，
 不为测试 fixture 修正重复构建。回滚本次 fixture/规范提交即可恢复本次差异，不触及产品数据。
+
+### e9b86e20 Faults 首个启动失败与观测边界
+
+[run 48737219694](https://github.com/HYJ1817/pi-gui/actions/runs/48737219694) 对应
+head `e9b86e20ed6b9683c2293ffc0b08d41a80373c50`，叶记录的合成 merge SHA 为
+`8f32c22161afc4b319ed56679e7fe0d8d3adf3db`。Faults 第 **1/22** 条
+`node tests/html-artifact-process.cjs` 首先失败：双 Runtime 启动请求 **10004.8121 ms**
+超时，套件 **3 passed / 6 failed / 0 skipped**；其余 undefined.id 与 ENOENT 为前置状态
+缺失的连带错误，未逐个修改。Faults 组 **0 passed / 1 failed / 21 unexecuted**。
+
+首个实际调用链：HTTP POST **384.864 ms**；非 Git TEMP 项目的四个 Git 进程均以预期
+128 退出，末个完成 **905.332 ms**；secure helper spawn 调用 **915.731 ms**，首个
+root capture write 调用 **924.893 ms**。截止前 helper 零 stdout/stderr/stage，guardian
+未启动；Node 仍处理定时 Git，观察到最大事件循环间隔 **310.503 ms**。不能据此归因
+Add-Type、native capture、stdin 丢失或 CI 抖动。
+
+独立只读匹配证明：当前 helper **76,136 B**、原 digest 与所有阶段 replacement 完整
+匹配，非观察器陈旧失配；外层 encoded command 因阶段插桩从 **1,348** 字符变为
+**6,344** 字符。首 marker 位于 Console 编码、stdin 读取、模块导入和编译之前，然而
+PowerShell 可能在首语句前处理整个外层 script block。现有证据不能排除诊断扰动，也不能
+证明其为根因。另一独立最小 PowerShell 探针 **4/4**：继承/HTML allowlist 环境、
+stdin 打开/结束均完整读取 **101,516 B 首行 + request**；首 marker **339.604–407.773 ms**，
+未复现 EOF、假 HOME 或同 stream 双 write 必然阻塞。
+
+本次只修改诊断入口与测试规范：canonical 默认透传原生产 command/helper/request 字节；
+内部阶段插桩由 `PI_GUI_HTML_PROCESS_NATIVE_STAGES=1` 显式启用。补记实际 `spawned/error`、
+helper 首行及请求 write 返回/完成、drain，并在失败清理末尾补同一有界 timeline。
+write 回调参数、严格 `this`、错误与背压语义保留。仍限 **256 IPC / 32 stages**，不记录
+路径、PID、payload、错误正文。所有 deadline、断言与产品安全调用链保持原样。
+此为获取可区分证据的增量，**不声明 CI 超时已修复**。
+
+本次最终源实测：
+
+- 原版本本地 HTML process **9/9**，双 Runtime 场景 **4089.4502 ms**。
+- 默认透明模式 HTML process **9/9、0 skipped、12707.6785 ms**；显式阶段模式
+  **9/9、0 skipped、12099.5990 ms**。两种模式都不代表 CI 已通过。
+- TEMP 真实 helper 透明性/阶段/摘要拒绝 **43/43**：20 次 capture 后精确读取
+  **1044 B**，SHA-256 `cafbaa25c34c4647127891a2ec19b1542fd6a1870feffc1da2bebb0700c891c7`；
+  失败协议 stdout 两模式逐字节相等 **163 B**，SHA-256
+  `59f689b05380f99f676c1f3dd993e6c8c0417c822f5aec29fcb6246e54445f22`；阶段上限32、
+  默认零阶段、未知 bootstrap 原样、错误 helper digest 仍 exit2。
+- 独立诊断增量复审 **B0/I0/N0**，真实 Writable/隔离 VM 合同 **19/19**，
+  syntax **2/2**、diff-check 通过；复审未跑 native/HTML/build/远端 CI。
+- canonical 注册仍 **447 leaves**，未运行本地完整 `npm test`。
+
+完整 Faults job 日志 `.p1-ci-48737219694-faults.log` 的本地保存为 **96,152 B**，SHA-256
+`77badd301dd816f8714b51b723c7d3c706fce26c30ce820228330741b9afca4a`。
+首次状态快照 Plan/Electron/UI 成功，Faults 失败，Core/Native/Security 尚运行；不据此推断
+后三组或 CI gate 结果。普通 `gh run view --log` 因整体未结束拒绝，使用完成 job 的日志 API
+保存字节；未轮询 CI。TEMP 专项位于 `pi-native-startup-observation-c6ce211832974380b55102e483d3b2b3`，
+独立合同证据位于 `p1-startup-observer-review-b674a01ab56b43a7a74aa2e13b2c0868`。
+本次无产品字节变更，不重复构建；此前包与性能资格仅继续绑定 `f6022f58` 产品字节。
+回滚本次诊断/规范提交即可恢复本次差异；没有用户数据修改。

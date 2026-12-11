@@ -61,6 +61,9 @@ export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContex
   // user Pi, shell startup or project/model selection is inherited.
   for (const key of ['SystemRoot', 'WINDIR', 'ComSpec', 'PATH', 'PATHEXT', 'PROCESSOR_ARCHITECTURE', 'NUMBER_OF_PROCESSORS'])
     if (process.env[key]) env[key] = process.env[key];
+  // Stage injection changes the PowerShell command text and is deliberately
+  // separate from the canonical run of the exact production helper.
+  if (process.env.PI_GUI_HTML_PROCESS_NATIVE_STAGES === '1') env.PI_GUI_NATIVE_TIMELINE_STAGES = '1';
   Object.assign(env, { HOME: home, USERPROFILE: home, APPDATA: path.join(home, 'AppData/Roaming'), LOCALAPPDATA: path.join(home, 'AppData/Local'),
     XDG_CONFIG_HOME: path.join(home, '.config'), XDG_DATA_HOME: path.join(home, '.local/share'),
     TEMP: path.join(world, 'tmp'), TMP: path.join(world, 'tmp'), TMPDIR: path.join(world, 'tmp'),
@@ -134,6 +137,7 @@ export type ExtensionHandler<E, R = undefined> = (event: E, ctx: ExtensionContex
   t.after(async () => {
     try { await stop(); } finally {
       if (child?.exitCode === null) { child.kill('SIGKILL'); await bounded(exited, 5000, 'forced_cleanup_timeout'); }
+      if (reportedTimeline) t.diagnostic('native process final timeline: ' + JSON.stringify(timeline));
       fs.rmSync(world, { recursive: true, force: true });
     }
   });

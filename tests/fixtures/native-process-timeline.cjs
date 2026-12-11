@@ -1,6 +1,6 @@
 // Opt-in test preload. Observes the production server using bounded structural
-// IPC diagnostics. The exact native bootstrap can additionally emit fixed stage
-// markers; its original helper digest check and native implementation remain.
+// IPC diagnostics. Explicit diagnostic runs can additionally request fixed stage
+// markers. Normal integration runs keep the original bootstrap/helper bytes.
 // Never record paths, arguments, IDs or payloads.
 const cp = require('node:child_process');
 const http = require('node:http');
@@ -128,21 +128,45 @@ cp.spawn = function(command, args, options) {
   observe('spawn', { child: childNumber, category });
   const call = Array.from(arguments);
   if (category === 'secure-native') {
-    const instrumented = nativeStageArguments(args);
-    if (instrumented) call[1] = instrumented;
-    else observe('native-diagnostic-unavailable', { child: childNumber });
+    const stages = process.env.PI_GUI_NATIVE_TIMELINE_STAGES === '1';
+    const instrumented = stages ? nativeStageArguments(args) : null;
+    if (instrumented) {
+      call[1] = instrumented;
+      observe('native-diagnostic-ready', { child: childNumber, stages: true });
+    }
+    else if (stages) observe('native-diagnostic-unavailable', { child: childNumber });
+    else observe('native-diagnostic-ready', { child: childNumber, stages: false });
   }
   let child;
   try { child = spawn.apply(this, call); }
   catch (error) { observe('spawn-throw', { child: childNumber, category }); throw error; }
+  child.once('spawn', () => observe('spawned', { child: childNumber, category }));
+  child.once('error', () => observe('spawn-error', { child: childNumber, category }));
   let stdoutBytes = 0, stderrBytes = 0, firstOutput = false;
   if (category === 'secure-native' && child.stdin) {
     const write = child.stdin.write;
+    let writes = 0;
     child.stdin.write = function(data) {
       const shape = inputShape(data);
       if (shape) observe('native-request', { child: childNumber, request: ++nextRequest, ...shape });
-      return write.apply(this, arguments);
+      const input = shape ? 'request' : writes === 0 ? 'helper' : 'other', ordinal = ++writes;
+      const writeArgs = Array.from(arguments), slot = typeof writeArgs[1] === 'function' ? 1 : 2;
+      const callback = typeof writeArgs[slot] === 'function' ? writeArgs[slot] : null;
+      writeArgs[slot] = function(error) {
+        'use strict';
+        observe('native-input-complete', { child: childNumber, input, ordinal, error: Boolean(error) });
+        if (callback) return callback.apply(this, arguments);
+      };
+      try {
+        const accepted = write.apply(this, writeArgs);
+        observe('native-input-write', { child: childNumber, input, ordinal, bytes: byteLength(data), accepted });
+        return accepted;
+      } catch (error) {
+        observe('native-input-throw', { child: childNumber, input, ordinal });
+        throw error;
+      }
     };
+    child.stdin.on('drain', () => observe('native-input-drain', { child: childNumber }));
   }
   child.stdout?.on('data', data => {
     const bytes = byteLength(data); stdoutBytes += bytes;
