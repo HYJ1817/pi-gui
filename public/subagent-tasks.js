@@ -2,7 +2,7 @@ import { querySubagentTasks, cancelSubagentTasks } from './api.js';
 import { nativeSubagentStore, subagentParent, subagentParentKey, needsNativeTaskCleanup } from './subagent-model.js';
 import { renderEntry, updateEntry, setEntryExpanded } from './tool-view.js';
 import { openSubagentHistory } from './subagent-history.js';
-import { captureReadingPosition, findScrollContainer, preserveScrollAround, restoreReadingPosition } from './reading-position.js';
+import { captureReadingPosition, findScrollContainer, isScrollNavigationPending, preserveScrollAround, restoreReadingPosition } from './reading-position.js';
 
 const el = (tag, cls, text) => { const n = document.createElement(tag); n.className = cls; if (text !== undefined) n.textContent = text; return n; };
 let groupId = 0;
@@ -39,7 +39,8 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
     finally {
       // Appended task content cannot move earlier reading anchors. Do not write
       // scrollTop for those readers or cancel their in-progress navigation.
-      if (reading?.isPinned && scroller.scrollHeight !== height) restoreReadingPosition(scroller, host, reading);
+      if (reading?.isPinned && scroller.scrollHeight !== height && !isScrollNavigationPending(scroller))
+        restoreReadingPosition(scroller, host, reading);
     }
   }
   function drawContent(host, changed) {

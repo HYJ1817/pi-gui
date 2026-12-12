@@ -26,6 +26,7 @@
  *    平时完全不工作。
  */
 import { el, S } from './state.js';
+import { beginScrollNavigation, cancelScrollNavigation } from './reading-position.js';
 
 /** 顶部判定带的高度占视口比例。IO 的 rootMargin 百分比必须与这里一致。 */
 const BAND_RATIO = 0.1;
@@ -187,6 +188,7 @@ export function clearConversationAnchorAliases(element) {
 }
 
 export function clearConversationNav() {
+  cancelScrollNavigation(el.stream);
   entries = [];
   currentIndex = -1;
   seq = 0;
@@ -389,6 +391,7 @@ function scrollToEntry(entry) {
    * 跳转后的真实位置，不用等下一次 debounce。 */
   entry.topInContent = contentTop;
   const top = Math.min(max, Math.max(0, Math.round(contentTop - JUMP_PAD)));
+  beginScrollNavigation(stream, entry.element, top);
   /* jsdom（smoke）与很老的环境没有 scrollTo —— 退回直接写 scrollTop，
    * 只影响平滑动画，不影响落点。 */
   if (typeof stream.scrollTo === 'function') stream.scrollTo({ top, behavior: 'smooth' });

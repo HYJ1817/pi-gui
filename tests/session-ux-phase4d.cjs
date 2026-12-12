@@ -365,9 +365,11 @@ async function pageChecks() {
     const animatedRawTop = await preScrollBelow(animatedTarget);
     const animatedStaticTop = animatedRawTop - animatedShift;
     N.scrollToUserTurn(animatedIndex);
-    await painted();
+    /* 跳转的补偿缓存是此调用的同步输出；两帧期间既有 debounce layout
+     * 可以按当前动画相位刷新它。最终实际落点仍在 finish 后独立验证。 */
     const animatedEntry = N.navEntries()[animatedIndex];
     const animatedCompensated = Math.abs(animatedEntry.topInContent - animatedStaticTop) <= 1;
+    await painted();
     animatedTarget.getAnimations()
       .filter(item => item.animationName === 'ui2-rise-in')
       .forEach(item => item.finish());
@@ -681,7 +683,25 @@ async function pageChecks() {
     await M.waitForClassicRenderIdle();
     await painted();
     const navAfter = N.navEntries().length;
+    const { createSubagentTaskStore } = await import('/subagent-model.js');
+    const { createSubagentTasks } = await import('/subagent-tasks.js');
+    const subagentStore = createSubagentTaskStore();
+    const subagentParent = { kind: 'classic', nativeSessionId: 'p4d-navigation-update' };
+    const subagentRecord = subagentStore.get(subagentParent);
+    subagentRecord.loaded = true;
+    const subagentView = createSubagentTasks({ store: subagentStore, getHost: thread });
+    subagentView.setParent(subagentParent);
+    const pinnedBefore = atBottom();
+    subagentRecord.error = 'P4D 子代理状态变化';
+    subagentStore.notify(subagentParent);
+    const pinnedUpdate = atBottom();
+    subagentRecord.error = '';
+    subagentStore.notify(subagentParent);
     const searchAfter = N.scrollToUserTurn(5);
+    /* 同一任务、首个 smooth 帧之前发布真实 store 更新：几何仍在底部，
+     * 后台重绘不能把「看起来贴底」误当成允许取消这次明确导航。 */
+    subagentRecord.error = 'P4D 导航首帧前子代理状态变化';
+    subagentStore.notify(subagentParent);
     const searchSettled = await waitFor(() => {
       const top = users()[5].getBoundingClientRect().top - stream.getBoundingClientRect().top;
       return Math.abs(top - 20) <= 2 && N.currentNavIndex() === 5;
@@ -691,13 +711,20 @@ async function pageChecks() {
     M.saveClassicReadingPosition('p4d-unready');
     const bookmarkAfter = R.hasSessionBookmark('p4d-unready');
     R.clearSessionBookmark('p4d-unready');
+    const navigationEnded = !R.isScrollNavigationPending(stream);
+    N.scrollToUserTurn(299);
+    const navigationStarted = R.isScrollNavigationPending(stream);
+    stream.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }));
+    const navigationReleased = !R.isScrollNavigationPending(stream);
+    subagentView.dispose();
     return {
       ok: partial > 0 && partial < 300 && navDuring === 0 && searchDuring === false &&
         currentDuring === -1 && bookmarkDuring === false &&
-        navAfter === 300 && searchAfter === true && searchSettled &&
-        currentAfter === 5 && bookmarkAfter === true,
+        navAfter === 300 && pinnedBefore && pinnedUpdate && searchAfter === true && searchSettled &&
+        currentAfter === 5 && bookmarkAfter === true && navigationEnded && navigationStarted && navigationReleased,
       partial, navDuring, searchDuring, currentDuring, bookmarkDuring, navAfter, searchAfter,
-      searchSettled, currentAfter, bookmarkAfter,
+      searchSettled, currentAfter, bookmarkAfter, pinnedBefore, pinnedUpdate,
+      navigationEnded, navigationStarted, navigationReleased,
     };
   });
 

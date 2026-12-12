@@ -13,6 +13,48 @@
 
 const MAX_BOOKMARKS = 100;
 const bookmarks = new Map();
+const scrollNavigations = new WeakMap();
+
+/** A requested smooth jump owns its scroller before the first animation frame.
+ * Geometry can still look pinned at that instant; background redraws must not
+ * restore the old bottom and cancel the user's navigation. */
+export function beginScrollNavigation(scroller, target, top) {
+  cancelScrollNavigation(scroller);
+  if (!scroller || !target?.isConnected || !scroller.contains(target)
+      || !Number.isFinite(top) || Math.abs(scroller.scrollTop - top) <= 2) return;
+  const start = scroller.scrollTop;
+  const events = ['scroll', 'scrollend', 'wheel', 'touchstart', 'touchmove', 'keydown'];
+  const finish = () => {
+    if (scrollNavigations.get(scroller) !== navigation) return;
+    scrollNavigations.delete(scroller);
+    for (const name of events) scroller.removeEventListener(name, onEvent);
+  };
+  const valid = () => target.isConnected && scroller.contains(target)
+    && Math.abs(scroller.scrollTop - top) > 2;
+  const onEvent = event => {
+    if (event.type === 'keydown') {
+      if (event.target?.closest?.('input, textarea, select, [contenteditable="true"]')
+          || !['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) return;
+    }
+    if (!valid() || !['scroll', 'scrollend'].includes(event.type)
+        || event.type === 'scrollend' && Math.abs(scroller.scrollTop - start) > 1) finish();
+  };
+  const navigation = { finish, valid };
+  scrollNavigations.set(scroller, navigation);
+  for (const name of events) scroller.addEventListener(name, onEvent, { passive: true });
+}
+
+export function cancelScrollNavigation(scroller) {
+  scrollNavigations.get(scroller)?.finish();
+}
+
+export function isScrollNavigationPending(scroller) {
+  const navigation = scrollNavigations.get(scroller);
+  if (!navigation) return false;
+  if (navigation.valid()) return true;
+  navigation.finish();
+  return false;
+}
 
 const ANCHORS = '[data-anchor-id], [data-block-id], [data-history-message-id], [data-artifact-id]';
 const readingId = node => node.dataset.anchorId || node.dataset.blockId || node.dataset.historyMessageId
