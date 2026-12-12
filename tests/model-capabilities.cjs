@@ -199,6 +199,12 @@ async function runUiChecks() {
     w.onResponse({ command: 'get_available_thinking_levels', id: lv.id, success: true, data: { levels: ['off', 'low'] } });
     assert.equal(w.document.getElementById('thinkText').textContent, '思考 off');
   });
+  await check('legacy composer-state replies cannot overwrite current model state', () => {
+    const previous = w.S.state.model;
+    w.onResponse({ command: 'get_state', id: 'composer-state-1', success: true,
+      data: { model: { provider: 'stale', id: 'old' } } });
+    assert.equal(w.S.state.model, previous);
+  });
   await check('workspace generation rejects prior-model readback', () => {
     w.refreshModelState(); const st = calls.filter(c => c.type === 'get_state').at(-1), lv = calls.filter(c => c.type === 'get_available_thinking_levels').at(-1);
     w.beginWorkspaceSwitch('fixture-next');

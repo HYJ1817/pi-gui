@@ -1,5 +1,5 @@
 /* 技能市场：目录解析（纯函数）、网络线路、目录加载与缓存、预览、安装。
- * 另外把线路 / 地址判定与 MCP 市场已有的实现逐条对照 —— 两份实现不许分叉。
+ * 另外把线路 / 地址判定与 MCP 市场已有的实现逐条对照 —— 两个入口不许分叉。
  *
  * 纪律同前：全部在 os.tmpdir() 里造世界，不 spawn、不联网。网络层通过注入的
  * fetchBytes / requestImpl / lookupImpl / 代理桥驱动；真实的 httpsGetPinned 与
@@ -367,6 +367,15 @@ function createWire() {
       const incompleteBridge = { resolveRoute: async () => 'direct' };
       const throwingBridge = { resolveRoute: async () => { throw new Error('x'); }, fetchProxied: async () => ({ ok: true, status: 200, headers: {}, body: '{}' }) };
       const weirdBridge = { resolveRoute: async () => 'weird', fetchProxied: async () => ({ ok: true, status: 200, headers: {}, body: '{}' }) };
+      // 线路规则已共享。除两入口的对照外，独立固定每种桥在无代理 / 有代理时的结果。
+      const expectedRoutes = {
+        none: ['direct|no-proxy-stack||', 'unsupported|env-proxy||'],
+        direct: ['direct|system-proxy||', 'unknown|env-proxy|env-proxy-bypassed|'],
+        proxied: ['proxied|system-proxy||', 'proxied|system-proxy||'],
+        incomplete: ['unsupported|system-proxy|bridge-incomplete|', 'unsupported|env-proxy|bridge-incomplete|'],
+        throwing: ['unknown|system-proxy|resolve-failed|', 'unknown|env-proxy|env-proxy-route-unknown|'],
+        weird: ['unknown|system-proxy|invalid-route|', 'unknown|env-proxy|env-proxy-route-unknown|'],
+      };
       const routeScenes = [];
       for (const [name, network] of Object.entries({ none: null, direct: directBridge, proxied: proxiedBridge, incomplete: incompleteBridge, throwing: throwingBridge, weird: weirdBridge })) {
         for (const env of [{}, { HTTPS_PROXY: 'http://p:7890' }, { https_proxy: 'socks5://q' }, { NO_PROXY: 'api.github.com' },
@@ -377,13 +386,22 @@ function createWire() {
       }
       const shape = (r) => `${r.route}|${r.source}|${r.reason || ''}|${r.proxyKey || ''}`;
       const routeMismatch = [];
+      const unexpectedRoutes = [];
       for (const scene of routeScenes) {
         const parsed = new URL('https://api.github.com/x');
         const mine = await netmod.resolveMarketRoute(parsed, { network: scene.network, env: scene.env });
         const theirs = await M.resolveMarketRoute(parsed, { network: scene.network, env: scene.env });
+        const proxyKey = Object.keys(scene.env).find(key => key !== 'NO_PROXY');
+        const bypass = ['api.github.com', '*', '.github.com'].includes(scene.env.NO_PROXY);
+        const [plain, proxy] = expectedRoutes[scene.name];
+        const expected = bypass ? 'direct|no-proxy||' : proxyKey ? proxy + proxyKey : plain;
+        if (shape(mine) !== expected) unexpectedRoutes.push(`${scene.name}: ${shape(mine)} != ${expected}`);
         if (shape(mine) !== shape(theirs)) routeMismatch.push(`${scene.name}/${JSON.stringify(scene.env)}:${shape(mine)}!=${shape(theirs)}`);
       }
       check('B4. 线路判定与 MCP 逐条一致（桥 × 环境变量矩阵；unknown / unsupported 都不当直连）', routeMismatch.length === 0, routeMismatch.slice(0, 5).join(' '));
+
+      check('B4a. 代理意图、桥失败原因与 NO_PROXY 优先级符合独立预期',
+        routeScenes.length === 48 && unexpectedRoutes.length === 0, unexpectedRoutes.slice(0, 5).join(' '));
 
       /* ---------- 取数：同一组输入，两边结论必须一致 ---------- */
       const okBody = (text = '{"ok":1}', status = 200) => ({
@@ -474,6 +492,11 @@ function createWire() {
       options.lookup('api.github.com', { all: true }, (err, rows) => { pinned = rows; });
       check('B10. 直连把连接钉在已校验的 IP 上：SNI / 证书仍按域名，lookup 只回那一个地址', options.hostname === 'api.github.com'
         && options.servername === 'api.github.com' && options.agent === false && same(pinned, [{ address: '93.184.216.34', family: 4 }]));
+
+      const registryAgent = { keepAlive: true };
+      const args = [new URL('https://api.github.com/x'), '93.184.216.34', 4, {}, registryAgent];
+      check('B10a. 只有 MCP Registry 接受复用连接，技能市场保持独立连接',
+        M.pinnedRequestOptions(...args).agent === registryAgent && netmod.pinnedRequestOptions(...args).agent === false);
 
       const weirdInputs = ['not a url', 'http://api.github.com/x', 'https://localhost/x', 'https://api.github.com:8443/x'];
       const neverThrows = [];
