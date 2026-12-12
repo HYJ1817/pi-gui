@@ -1,3 +1,4 @@
+import { resourceEl as node } from './resource-dom.js';
 import { createIcon } from './icons.js';
 /* P24 常驻状态条（Stage 顶部的一条说明 + 最多两个可执行入口）。
  *
@@ -16,13 +17,6 @@ import { $ } from '../state.js';
 import { ensureFeedbackStyles, feedbackContext } from './toast.js';
 
 ensureFeedbackStyles();
-
-function node(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = String(text);
-  return n;
-}
 
 const TONES = {
   bad: 'bad',

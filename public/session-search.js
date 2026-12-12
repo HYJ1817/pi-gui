@@ -1,3 +1,4 @@
+import { resourceEl as node } from './ui/resource-dom.js';
 import { createIcon } from './ui/icons.js';
 /* 会话搜索：输入框 + 范围筛选 + 结果视图。
  *
@@ -425,13 +426,6 @@ function run(delayMs) {
 }
 
 /* ---------- 结果视图 ---------- */
-
-function node(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = String(text);
-  return n;
-}
 
 const TYPE_LABEL = { title: '标题', user: '你问的', assistant: 'Pi 回的' };
 

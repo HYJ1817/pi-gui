@@ -1,3 +1,4 @@
+import { resourceEl as el } from './ui/resource-dom.js';
 import { createIcon } from './ui/icons.js';
 /* Planner / Agent 编排面板（P5）。
  *
@@ -179,12 +180,6 @@ export function derivePlanAttention(plan) {
 
 /* ---------- 小工具 ---------- */
 
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = String(text);
-  return n;
-}
 /**
  * 面板里的标准按钮。
  *

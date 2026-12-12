@@ -1,3 +1,4 @@
+import { resourceEl as el } from './ui/resource-dom.js';
 import { iconMarkup } from './ui/icons.js';
 /* 侧栏的会话列表。
  *
@@ -119,13 +120,6 @@ export function setRuntimeHistoryHandler(fn) { runtimeHistoryHandler = typeof fn
 
 /** 进行中的会话一次最多列几条，超出折叠（和 Codex 一样给个「展开显示」）。 */
 const COLLAPSED = 6;
-
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = String(text);
-  return n;
-}
 
 /**
  * 某个 pi 能力是否**已被证实**不可用（兼容层报告，见 server/pi-compat.js）。
