@@ -15,16 +15,14 @@
  * 安装命令；配置走 `pi mcp add`（页内受控动作）或直接编辑 mcp.json。
  * 本模块不含任何安装、包管理动作。 */
 
+import { acceptToolEvent, createRecentObservation } from './tool-observation.js';
 import { MCP_RESOURCE_TOOLS, parseMcpToolName } from './mcp-activity.js';
 import { NA, TRI_UNKNOWN } from './capability-model.js';
 
 const RECENT_MAX = 5;
 
 /** 共享入口守卫：切换工作区期间的旧事件不能进入新工作区。 */
-export function acceptMcpEvent(event, scope) {
-  if (!/^tool_execution_(start|update|end)$/.test(event?.type || '')) return true;
-  return !scope.switching && (!Number.isInteger(event.bridgeRun) || event.bridgeRun === scope.bridgeRun);
-}
+export { acceptToolEvent as acceptMcpEvent };
 
 function observedKey(name) {
   if (typeof name !== 'string' || !name) return null;
@@ -35,28 +33,7 @@ function observedKey(name) {
 }
 
 export function createMcpObservation() {
-  let key = '';
-  let observed = {};
-  let recent = [];
-  function reset() { observed = {}; recent = []; }
-  function snapshot(generation, run) {
-    const next = `${generation}/${run}`;
-    if (next !== key) { key = next; reset(); }
-    const names = Object.keys(observed);
-    return { any: names.length > 0, count: names.length, names: recent.slice() };
-  }
-  function observe(event, generation, run) {
-    snapshot(generation, run);
-    /* bridge 生命周期一变，旧 run 的观察就没有意义了。maintenance（Pi 正在被
-     * self-update 替换）同样是「那个 runtime 已经不在了」—— 只是它是计划内的。 */
-    if (event?.type === 'bridge_status' && ['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance'].includes(event.state)) reset();
-    if (!/^tool_execution_(start|update|end)$/.test(event?.type || '') || event.bridgeRun !== run) return;
-    const k = observedKey(event.toolName);
-    if (!k) return;
-    if (observed[k] !== true) recent = [k, ...recent.filter((n) => n !== k)].slice(0, RECENT_MAX);
-    observed[k] = true;
-  }
-  return { snapshot, observe };
+  return createRecentObservation(observedKey, RECENT_MAX);
 }
 
 /** 原生摘要 → 三值（true / false / null）。缺证据不写成 false。 */

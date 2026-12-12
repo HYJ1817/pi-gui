@@ -107,6 +107,20 @@ export function registryEvidence(registry, packageName) {
   };
 }
 
+// 只投影 setup 字段，Registry 原始条目留在证据层。
+export function extensionSetup(registry, packageName) {
+  const evidence = registryEvidence(registry, packageName);
+  return {
+    installed: evidence.installed,
+    configured: evidence.configured,
+    discovered: evidence.discovered,
+    loaded: evidence.loaded,
+    restartRequired: evidence.restartRequired,
+    diagnostic: evidence.diagnostic,
+    automaticInstall: false,
+  };
+}
+
 function registryDiagnostic(registry, items) {
   const broken = items.find((entry) => entry.state?.error);
   if (broken) {

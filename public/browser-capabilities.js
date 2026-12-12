@@ -14,8 +14,9 @@
  * 安装仍然由用户在终端执行固定命令；本模块不含任何安装、Chrome 启动、
  * 驱动下载或包管理动作。 */
 
+import { acceptToolEvent, createRecentObservation } from './tool-observation.js';
 import { BROWSER_TOOLS } from './browser-activity.js';
-import { registryEvidence } from './capability-model.js';
+import { extensionSetup } from './capability-model.js';
 
 export const BROWSER_INSTALL_COMMAND = 'pi install npm:pi-browser-harness';
 
@@ -25,49 +26,15 @@ export const BROWSER_EXTENSION_NAME = 'pi-browser-harness';
 const RECENT_MAX = 3;
 
 /** 共享入口守卫：切换工作区期间的旧事件不能进入新工作区。 */
-export function acceptBrowserEvent(event, scope) {
-  if (!/^tool_execution_(start|update|end)$/.test(event?.type || '')) return true;
-  return !scope.switching && (!Number.isInteger(event.bridgeRun) || event.bridgeRun === scope.bridgeRun);
-}
+export { acceptToolEvent as acceptBrowserEvent };
 
 export function createBrowserObservation() {
-  let key = '';
-  let observed = {};
-  let recent = [];
-  function reset() { observed = {}; recent = []; }
-  function snapshot(generation, run) {
-    const next = `${generation}/${run}`;
-    if (next !== key) { key = next; reset(); }
-    const names = Object.keys(observed);
-    return { any: names.length > 0, count: names.length, names: recent.slice() };
-  }
-  function observe(event, generation, run) {
-    snapshot(generation, run);
-    /* bridge 生命周期一变，旧 run 的观察就没有意义了。maintenance（Pi 正在被
-     * self-update 替换）同样是「那个 runtime 已经不在了」—— 只是它是计划内的。 */
-    if (event?.type === 'bridge_status' && ['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance'].includes(event.state)) reset();
-    if (!/^tool_execution_(start|update|end)$/.test(event?.type || '') || event.bridgeRun !== run) return;
-    const name = event.toolName;
-    if (typeof name !== 'string' || !BROWSER_TOOLS.has(name)) return;
-    if (observed[name] !== true) recent = [name, ...recent.filter((n) => n !== name)].slice(0, RECENT_MAX);
-    observed[name] = true;
-  }
-  return { snapshot, observe };
+  return createRecentObservation(name => typeof name === 'string' && BROWSER_TOOLS.has(name) ? name : null, RECENT_MAX);
 }
 
 /** Registry 证据 → 三值（true / false / null）。缺证据不写成 false。 */
 export function browserSetup(registry) {
-  const evidence = registryEvidence(registry, BROWSER_EXTENSION_NAME);
-  return {
-    installed: evidence.installed,
-    // Registry 的 enabled 证据与「存在」是两件事。
-    configured: evidence.configured,
-    discovered: evidence.discovered,
-    loaded: evidence.loaded,
-    restartRequired: evidence.restartRequired,
-    diagnostic: evidence.diagnostic,
-    automaticInstall: false,
-  };
+  return extensionSetup(registry, BROWSER_EXTENSION_NAME);
 }
 
 /** 统一 setup 布局用的 descriptor。 */
