@@ -340,9 +340,29 @@ function assertFontGrid(grid) {
     };
 
     let booted = false;
-    for (let i = 0; i < 160 && !booted; i++) {
-      booted = await cdp.evaluate("document.readyState==='complete'&&!!document.querySelector('#btnWorkPanel')?.onclick&&!!document.querySelector('#rightPane')");
-      if (!booted) await sleep(250);
+    let backend = null;
+    let ready = false;
+    const bootDeadline = Date.now() + 160 * 250;
+    while (Date.now() < bootDeadline && !ready) {
+      const startup = await cdp.evaluate(`(async()=>{
+        const booted=document.readyState==='complete'&&!!document.querySelector('#btnWorkPanel')?.onclick&&!!document.querySelector('#rightPane');
+        if(!booted)return {booted:false};
+        const backend=await(await fetch('/api/status')).json();
+        const {S}=await import('/state.js');
+        const owner=backend.legacyOwner;
+        return {booted,backend,ready:backend.piRunning===true&&backend.bridgeState==='ready'
+          &&backend.hasProject===true&&backend.cwd===${JSON.stringify(work)}
+          &&S.bridgeState==='ready'&&S.hasProject===true&&S.cwd===backend.cwd
+          &&S.bridgeInstance===backend.bridgeInstance&&S.bridgeRun===backend.bridgeRun
+          &&typeof owner?.sessionId==='string'&&owner.sessionId.length>0
+          &&S.legacyOwner?.sessionId===owner.sessionId
+          &&S.legacyOwner?.runtimeId===owner.runtimeId
+          &&S.legacyOwner?.runtimeGeneration===owner.runtimeGeneration};
+      })()`).catch(() => null);
+      booted = startup?.booted === true;
+      backend = startup?.backend || null;
+      ready = startup?.ready === true;
+      if (!ready) await sleep(Math.max(0, Math.min(250, bootDeadline - Date.now())));
     }
     check('real Electron renderer booted', () => assert.equal(booted, true));
 
@@ -354,12 +374,9 @@ function assertFontGrid(grid) {
       assert.match(String(userAgent), /Electron\/44\.4\.3(?:[\s;]|$)/);
     });
 
-    const backend = await cdp.evaluate(`(async()=>{
-      const r=await fetch('/api/status');
-      return await r.json();
-    })()`).catch(() => null);
     check('the desktop app reports its backend as running', () => {
       assert.equal(backend?.piRunning, true);
+      assert.equal(ready, true, 'backend and renderer did not confirm the fixture workspace and bridge identity before the boot deadline');
     });
     check('the packaged backend runs on the app Electron binary', () => {
       /* main.cjs starts resources/app/server.cjs with ELECTRON_RUN_AS_NODE.
@@ -718,14 +735,19 @@ function assertFontGrid(grid) {
     const cursor = await (async () => {
       await write("node -e \"process.stdout.write('\\x1b[10;5H'+String.fromCharCode(67,85,82,83,79,82,95,80,79,83));setTimeout(function(){},900)\"\r");
       const seen = await readUntil(/CURSOR_POS/);
-      return {
-        seen: seen.matched,
-        ...(await cdp.evaluate(`(()=>{
+      let rendered = { idx: -1, row: '' };
+      await waitFor(async () => {
+        rendered = await cdp.evaluate(`(()=>{
           const marker=String.fromCharCode(67,85,82,83,79,82,95,80,79,83);
           const rows=[...document.querySelectorAll('.xterm-rows > div')];
-          const idx=rows.findIndex(r=>r.textContent.includes(marker));
+          const idx=rows.findIndex(row=>row.textContent.includes(marker));
           return {idx,row:idx>=0?rows[idx].textContent:''};
-        })()`)),
+        })()`);
+        return rendered.idx === 9 && rendered.row.replace(/\u00a0/g, ' ').indexOf('CURSOR_POS') === 4;
+      });
+      return {
+        seen: seen.matched,
+        ...rendered,
       };
     })();
     check('cursor addressing places output on the requested row', () => {
