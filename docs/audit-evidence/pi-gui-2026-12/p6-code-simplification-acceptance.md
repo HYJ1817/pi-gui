@@ -2,9 +2,9 @@
 
 ## 版本与范围
 
-基准 `530271adebbdc2edc01e77e5899db52183c7232a` 为 #144 合并点，与 P5 PR 最终提交 `0ebc0da8` 的 Git 树均为 `491db660`。独立分支 `refactor/p6-code-simplification` 从干净工作树开始，原 main 的未跟踪文件未带入。生产最终提交 `f6d1c25d`，含回归的完整代码提交 `a4224735f22b24509f4a78be2c9675d1c538ef23`。证据文件随后独立提交。
+基准 `530271adebbdc2edc01e77e5899db52183c7232a` 为 #144 合并点，与 P5 PR 最终提交 `0ebc0da8` 的 Git 树均为 `491db660`。独立分支 `refactor/p6-code-simplification` 从干净工作树开始，原 main 的未跟踪文件未带入。生产最终提交 `f6d1c25d`，完整代码和回归提交为 `6559b1c8bc7e008e299defdf8cd27a57503ff62e`。后续仅补验收证据。
 
-本报告的最终签核记录在[当前 P6 PR 正文与 Checks](https://github.com/HYJ1817/pi-gui/pulls?q=is%3Apr+head%3Arefactor%2Fp6-code-simplification)。以正文所列 40 位 head、run、attempt、复审范围和 job 为准，必须与 GitHub 当前 head 相符。记录放在 PR 元数据中，避免为写入提交自身 SHA 或结果而改变被测提交。未取得同 SHA 终态前为待验。无合并或发布授权。
+本报告的最终签核记录在 [P6 PR #145 正文与 Checks](https://github.com/HYJ1817/pi-gui/pull/145)。以正文所列 40 位 head、run、attempt、复审范围和 job 为准，必须与 GitHub 当前 head 相符。记录放在 PR 元数据中，避免为写入提交自身 SHA 或结果而改变被测提交。未取得同 SHA 终态前为待验。无合并或发布授权。
 
 ## 同口径核算
 
@@ -15,7 +15,7 @@ Windows x64，Node 24.22.1。按 Git blob 读数，文本换行归一 LF，末�
 | 生产，含原生、资源、vendor 和安装入口 | 716 → 718 | 208095 → 207836 | 35422527 → 35411610 |
 | 其中 JS / CJS / MJS | 620 → 622 | 184259 → 184000 | 9064474 → 9053557 |
 | 其中 CSS | 40 | 17026 | 665794 |
-| 测试 | 651 | 230221 → 230271 | 14958061 → 14961140 |
+| 测试 | 651 | 230221 → 230327 | 14958061 → 14964863 |
 | tests/fixtures | 156 | 23192 | 1853788 |
 | docs、根文档和许可证 | 1875 | 355352 | 142301288 |
 | 脚本 | 42 | 9281 | 567403 |
@@ -23,7 +23,7 @@ Windows x64，Node 24.22.1。按 Git blob 读数，文本换行归一 LF，末�
 | 生成 lock | 1 | 4814 | 170400 |
 | 设计与原型 | 865 | 231648 | 56576939 |
 | 配置与 CI | 11 | 1343 | 79530 |
-| 证据提交新增文档和图 | +2 | +1449 | +689572 |
+| 证据提交新增文档和图 | +2 | +1455 | +692175 |
 
 生产含 xterm 为 722 → 724 文件，208502 → 208243 行，35779460 → 35768543 字节。净减 259 行、10917 字节。未通过移动目录、压缩格式、删除测试或引入依赖缩小统计范围。
 
@@ -35,7 +35,7 @@ Windows x64，Node 24.22.1。按 Git blob 读数，文本换行归一 LF，末�
 | HTTP 路径字面量去重，含客户端与前缀 | 162 | 162 |
 | 可解析模块引用 / 仓内唯一有向文件对 | 2444 / 1809 | 2458 / 1822 |
 | 重复函数体组 / 涉及位置 / 跨文件组 | 72 / 179 / 52 | 67 / 161 / 47 |
-| 直接 assert 调用点 / 断言辅助候选 | 32039 / 17968 | 32045 / 17972 |
+| 直接 assert 调用点 / 断言辅助候选 | 32039 / 17968 | 32046 / 17983 |
 | canonical 命令 | 455 | 455 |
 
 重复按 Acorn 函数体至少 25 token、保留标识符和字面量、忽略空白注释分组，作用域与参数仍须人工复核。测试辅助调用可能包含 assert，不把两列相加，也不等同实际执行数。代价为新增 2 个共享叶模块、9 个内部导出和 13 对依赖边。旧导出保留，无新增 HTTP、preload、Pi 协议或持久化接口。共享叶模块均不反向导入业务消费者。
@@ -86,7 +86,11 @@ Windows x64，Node 24.22.1。按 Git blob 读数，文本换行归一 LF，末�
 
 test:app 27/27。首次 test:exe 在并行测量期间共享 TEMP 下 52/57，bridge error、Pi 未就绪和 PDF 提取三项失败。未见对应新缓存目录。原生发布小样在默认与独立 TEMP 均成功。另建 TEMP/TMP，重建夹具后同一 EXE 57/57，未修改产物、超时或断言。首次根因未确证，不据此认定共享目录故障已修复。
 
+同一 EXE 随后在默认 TEMP 单独执行也为 57/57，资源目录从未存在变为存在，仍不把这次成功解释为首个失败已修复。Browser packaged-host 专项确认正常沙箱、重启后 HttpOnly cookie 与 localStorage 持久化，重启部分 8/8，受保护 fixture 收到请求为 0。
+
 audit-p5-desktop-performance.cjs 观察打包副本，原 main、后端和 public 字节保留，只在 TEMP 改入口接观察器。正常沙箱、离线 Pi 夹具。首次冷启动 19 项完成，但进程跟踪 12 个、残留 1、清理错误 1，判失败，热启动未到达。随后未查到携带该 world 路径的存活进程，不能追认清理成功。独立新 world，增加外部 CIM 观察，冷、热各跟踪 12 个，残留、未知、终止和错误均 0。报告 normal-sandbox，1/1 样本完成 22 项，含历史首绘、滚动、输入搜索、命中定位、A→B→A、两个后台响应期间搜索、重启恢复及 owner/model 确认。外层 PowerShell 未返回可靠退出码，按驱动报告和两份 cleanup 判定。无真实用户数据、商业模型、签名或发布操作。
+
+真实 Terminal 原脚本首先在单次 API 快照时误判 Pi 未运行，并提前打开面板。隔离复现为 36/38，Pi 稍后 ready，ConPTY 全过程可运行，第二个失败为后台已有 CURSOR_POS 而 xterm 尚未绘制。6559b1c8 保留全部 38 个 check、cursor 三条原断言和现有超时预算，启动 40 秒内等待后端与 renderer 的 cwd、bridgeInstance、bridgeRun、session/runtime owner 一致，cursor 用既有 15 秒 waitFor 等待原定行列。相同产物修复后 38/38、exit 0，覆盖字体、交互、REPL、Ctrl+C、ANSI、alt-screen、resize、多 tab、KeepAlive 和退出树清理。原“无 backend session”未捕获精确销毁事件，不归因为已证实的同一原因。已目视检查多终端截图，界面为原样式；fixture 未实现的子代理接口显示读取失败提示，未作为真实功能通过证据。
 
 ## P5 对照
 
@@ -112,8 +116,10 @@ audit-p5-desktop-performance.cjs 观察打包副本，原 main、后端和 publi
 
 - 历史观察边界。public/app.js 862–897 收到新 bridgeInstance 的 ready、workspaceGeneration 与 bridgeRun 数字却相同且无 starting 时，Browser/MCP 可沿用旧观察。两版相同 jsdom 复现，starting 会清空。仅展示证据，不用于权限。MCP 最近列表虽限 5 项，本轮去重集合仍随不同 server 数增长。
 - 基准 main run [48932673530](https://github.com/HYJ1817/pi-gui/actions/runs/48932673530/attempts/1) 首次 core 在 ordinary-session-runtime.cjs 第 171 行未得到预期的替换文件拒绝。P5 同树 [48878972348](https://github.com/HYJ1817/pi-gui/actions/runs/48878972348) 成功，本机 39/39，不能重现该次失败。保留文件身份断言与拒绝路径。未把历史成功当作 PR 结论。
+- P6 首轮 [48936073693](https://github.com/HYJ1817/pi-gui/actions/runs/48936073693) head 为 ae0555ad，合成提交为 85deb06f，core 在第 16/367 命令失败，p1-session-read-contention 为 8/9、264 断言。list.ok 在连续追加下返回 false。P5 已规定有限读窗耗尽后 list/search 返回 session_lookup_unconfirmed，而旧测试同时持续追加最多 256 次并强求成功，两者由 f6022f58 同时引入。P5/P6 TEMP 确定性对照 10 场景、385 断言一致。6559b1c8 保留成功场景三轮并发读及原成功、UUID、完整 bytes/hash 断言，每轮在首个读派发时触发一次真实子进程追加。另新增 list/search 持续失效场景，强断言四读原 witness、无重新捕获、零 raw 发布、明确错误码和空结果，安静后恢复。定向及独立复跑均为 11/11、390 断言、0 失败。未改变生产拒绝语义、删断言、跳过场景或调大等待。首次 CI 其他五组与 Electron 成功，gate 失败如实保留，最终结果见 PR 签核。
+- 独立功能复核 ae0555ad 为 B0/I0。安全、架构及生命周期最终复核该 HEAD 为 B0/I0/N0、历史 1，另实测 416 组线路、96 组连接参数、192 组 lookup、1255 次快照与 576 次守卫一致。6559b1c8 两项测试增量已独立复核 B0/I0/N0，并独立执行争用回归 11/11、390 断言。最新证据提交还须核对，最终绑定记录见 PR。
 - node scripts/run-test-group.mjs --validate 共 455 条，core 367、ui 28、security 28、native 10、faults 22。完整执行采用当前 PR canonical CI。最终 SHA、完整五组、Electron、gate、独立复审结论和后续调查见文首签核记录。未另跑本地整链。外部真实代理、其他平台与发布链未验。
 
 ## 回滚
 
-先撤证据和 a4224735，再按 f6d1c25d、ec69a025、339345ed、2d49451f、40eb6496 逆序 revert。单类可单独回退，对应新增断言可保留在原实现上。重新生成 fixtures、SEA、Electron 并复验。无 schema、缓存格式、凭据或用户数据迁移，不删除用户缓存。等待用户验收。
+先撤最新证据和 6559b1c8，再撤 ae0555ad、a4224735，随后按 f6d1c25d、ec69a025、339345ed、2d49451f、40eb6496 逆序 revert。单类可单独回退，对应新增断言可保留在原实现上。重新生成 fixtures、SEA、Electron 并复验。无 schema、缓存格式、凭据或用户数据迁移，不删除用户缓存。等待用户验收。
