@@ -712,7 +712,16 @@ async function pageChecks() {
     const bookmarkAfter = R.hasSessionBookmark('p4d-unready');
     R.clearSessionBookmark('p4d-unready');
     const navigationEnded = !R.isScrollNavigationPending(stream);
-    N.scrollToUserTurn(299);
+    /* 上面的真实搜索已验证导航落点。浏览器允许 smooth 立即到达，不能在
+     * scrollTo 返回后强求仍 pending；这里单独验证首帧前的持有与 wheel 释放。 */
+    const navigationTarget = users()[5];
+    const navigationFrom = stream.scrollTop;
+    const navigationMax = Math.max(0, stream.scrollHeight - stream.clientHeight);
+    const navigationTop = navigationFrom + 120 <= navigationMax
+      ? navigationFrom + 120 : Math.max(0, navigationFrom - 120);
+    const navigationGeometry = navigationTarget.isConnected && stream.contains(navigationTarget) &&
+      navigationTop >= 0 && navigationTop <= navigationMax && Math.abs(navigationTop - navigationFrom) > 2;
+    R.beginScrollNavigation(stream, navigationTarget, navigationTop);
     const navigationStarted = R.isScrollNavigationPending(stream);
     stream.dispatchEvent(new WheelEvent('wheel', { deltaY: -1 }));
     const navigationReleased = !R.isScrollNavigationPending(stream);
@@ -721,10 +730,11 @@ async function pageChecks() {
       ok: partial > 0 && partial < 300 && navDuring === 0 && searchDuring === false &&
         currentDuring === -1 && bookmarkDuring === false &&
         navAfter === 300 && pinnedBefore && pinnedUpdate && searchAfter === true && searchSettled &&
-        currentAfter === 5 && bookmarkAfter === true && navigationEnded && navigationStarted && navigationReleased,
+        currentAfter === 5 && bookmarkAfter === true && navigationEnded && navigationGeometry && navigationStarted && navigationReleased,
       partial, navDuring, searchDuring, currentDuring, bookmarkDuring, navAfter, searchAfter,
       searchSettled, currentAfter, bookmarkAfter, pinnedBefore, pinnedUpdate,
-      navigationEnded, navigationStarted, navigationReleased,
+      navigationEnded, navigationGeometry, navigationFrom, navigationTop, navigationMax,
+      navigationStarted, navigationReleased,
     };
   });
 
