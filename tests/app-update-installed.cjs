@@ -161,6 +161,9 @@ async function runAutoE2E({oldSetup,targetSetup,baseEnv}){
     state=await waitReady(client);
     check(state.version===NEXT,'auto: the downloaded target is the official release');
     check(state.received===fs.statSync(targetSetup).size,'auto: full installer downloaded without a download click');
+    const transport=fs.readFileSync(path.join(root,'download-transport.jsonl'),'utf8').trim().split(/\r?\n/).map(line=>JSON.parse(line));
+    check(transport.length>0&&transport.every(item=>item.route==='loopback'&&item.session===true
+      &&item.credentials==='omit'&&item.useSessionCookies===false),'auto: real dedicated Session downloads only from the loopback fixture without cookies');
     check(state.installOnQuit===true&&state.automaticTrusted===true,'auto: ready package is eligible for installation on safe quit');
     check(!fs.existsSync(path.join(root,'native-confirm-ready')),'auto: no manual confirmation dialog was involved');
     // The first-run environment wizard can take the foreground on this packaged
