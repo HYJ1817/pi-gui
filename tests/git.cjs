@@ -169,6 +169,69 @@ async function probe(env, body) {
   return JSON.parse(line.slice(2));
 }
 
+/* Git for Windows 的启动器还会经过 inner git → sh；必须让真实后代就绪，
+ * 再验证超时后的清理。命令标记与创建时间共同判身份，不能拿复用的 PID 判残留。 */
+async function gitTreeTimeout() {
+  const { runGit } = await import(LIB_URL);
+  const dir = fs.mkdtempSync(path.join(TMP, 'tree-'));
+  const helper = path.join(dir, 'helper.cjs');
+  const marker = path.basename(TMP) + '/' + path.basename(dir);
+  const ps = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const quote = value => "'" + value.replace(/'/g, "''") + "'";
+  const select = `Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Replace('\\', '/').Contains(${quote(marker)}) }`;
+  async function processes(cleanup = false) {
+    const script = `$ErrorActionPreference='Stop'; $rows = @(${select}); ` +
+      (cleanup ? `foreach ($row in $rows) { $live = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + $row.ProcessId); if ($live -and $live.CreationDate -eq $row.CreationDate -and $live.CommandLine -eq $row.CommandLine) { Stop-Process -Id $row.ProcessId -Force -ErrorAction SilentlyContinue } }; @(${select})` : '$rows') +
+      ` | Select-Object ProcessId,ParentProcessId,CommandLine,CreationDate | ConvertTo-Json -Compress`;
+    const r = await run(ps, ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 15000 });
+    if (r.status !== 0) throw new Error('Git 树身份查询失败：' + (r.error || r.stderr));
+    const rows = r.stdout.trim() ? JSON.parse(r.stdout) : [];
+    return Array.isArray(rows) ? rows : [rows];
+  }
+  w(helper, `const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');
+const role = process.argv[2];
+if (role === 'top') cp.spawn(process.execPath, [__filename, 'leaf'], { stdio: 'inherit', windowsHide: true });
+fs.writeFileSync(path.join(__dirname, role + '.json'), JSON.stringify({ pid: process.pid, ppid: process.ppid, role }));
+setTimeout(() => process.exit(0), 60000);
+`);
+  let pending;
+  let remaining;
+  try {
+    const started = Date.now();
+    const timeout = 5000;
+    let settled = false;
+    // 单引号由 Git 自己的 sh 解析，Node 路径来自正在运行的测试进程。
+    const shellArg = value => "'" + value.replace(/\\/g, '/').replace(/'/g, "'\\''") + "'";
+    pending = runGit(REPO_REAL, ['-c', 'alias.treeprobe=!' + shellArg(process.execPath) + ' ' + shellArg(helper) + ' top', 'treeprobe'], { timeout });
+    pending.then(() => { settled = true; });
+    let ready;
+    while (!settled && Date.now() - started < timeout) {
+      try {
+        ready = ['top', 'leaf'].map(role => JSON.parse(fs.readFileSync(path.join(dir, role + '.json'), 'utf8')));
+        break;
+      } catch { await sleep(25); }
+    }
+    const before = ready && !settled ? await processes() : [];
+    const readyBeforeTimeout = !settled && Date.now() - started < timeout;
+    const result = await pending;
+    const elapsed = Date.now() - started;
+    remaining = await processes();
+    const same = (row, pid) => row.ProcessId === pid && row.CreationDate && row.CommandLine.includes('helper.cjs');
+    const top = ready && before.find(row => same(row, ready[0].pid));
+    const leaf = ready && before.find(row => same(row, ready[1].pid));
+    const shell = top && before.find(row => row.ProcessId === top.ParentProcessId && /[/\\]sh\.exe/i.test(row.CommandLine));
+    const git = shell && before.find(row => row.ProcessId === shell.ParentProcessId && /git\.exe/i.test(row.CommandLine));
+    return { result, elapsed, ready: Boolean(readyBeforeTimeout && top && leaf && shell && git && leaf.ParentProcessId === top.ProcessId), before, remaining };
+  } finally {
+    await pending;
+    // 断言失败也收掉 fixture；逐个再次核对原创建身份后才结束进程。
+    const leaked = await processes(true);
+    if (leaked.length) throw new Error('Git 树 fixture 清理失败：' + JSON.stringify(leaked));
+    if (path.dirname(path.resolve(dir)) !== path.resolve(TMP)) throw new Error('Git fixture 路径越界');
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
 /* ---------- HTTP 层 ---------- */
 
 function startServer(env) {
@@ -475,6 +538,73 @@ const post = (p, payload, extra = {}) => jsonReq(p, authed({ method: 'POST', bod
   check('没有改动可撤时给出说明而不是报错', () => rAgain.ok === false && /没有待撤销/.test(rAgain.error || '') || JSON.stringify(rAgain));
 
   console.log('\n=== 8. 只读一次环境变量的边界（子进程） ===');
+  if (process.platform === 'win32') {
+    const tree = await gitTreeTimeout();
+    console.log('  Git 真实子树：' + JSON.stringify(tree));
+    check('真实 Git 超时前 inner git → sh → Node → leaf 已按创建身份就绪', () => tree.ready || JSON.stringify(tree));
+    check('真实 Git 超时返回有界失败', () => tree.result.ok === false && tree.result.timedOut === true && tree.result.truncated === false && tree.elapsed <= 14500 || JSON.stringify(tree));
+    check('真实 Git 超时后标记子树零残留', () => tree.remaining.length === 0 || JSON.stringify(tree.remaining));
+  }
+  const lifecycle = await probe({}, `
+    const cp = (await import('node:child_process')).default;
+    const { EventEmitter } = await import('node:events');
+    const { PassThrough } = await import('node:stream');
+    const { runGit } = await import(${JSON.stringify(LIB_URL)});
+    const results = {};
+    for (const scenario of ['exited', 'unknown', 'timeout', 'budget', 'treeError', 'exitDuringKill']) {
+      let trees = 0, kills = 0, probes = 0, cancelled = 0;
+      const child = Object.assign(new EventEmitter(), {
+        pid: 123456, exitCode: null, signalCode: null,
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        kill(signal) {
+          if (signal === 0) { probes++; return scenario !== 'unknown'; }
+          kills++; return false;
+        },
+        unref() {},
+      });
+      cp.spawn = command => {
+        if (command === 'git') return child;
+        trees++;
+        const tree = new EventEmitter();
+        tree.kill = () => { cancelled++; return false; };
+        tree.unref = () => {};
+        if (scenario === 'exitDuringKill') process.nextTick(() => {
+          child.exitCode = 0;
+          child.emit('exit', 0);
+          tree.emit('close', 1);
+          child.emit('close', 0);
+        });
+        if (scenario === 'treeError') process.nextTick(() => tree.emit('error', new Error('fixture')));
+        return tree;
+      };
+      (await import('node:module')).syncBuiltinESMExports();
+      const started = Date.now();
+      const pending = runGit(process.cwd(), [], { timeout: 10, maxBytes: 1 });
+      if (scenario === 'exited') { child.exitCode = 0; child.emit('exit', 0); }
+      if (scenario === 'budget') child.stdout.write('xx');
+      let guard;
+      // 产品给 taskkill 8000ms，再用 500ms 收口；guard 只捕获超过此预算的挂起。
+      const result = await Promise.race([pending, new Promise(resolve => { guard = setTimeout(() => resolve(null), 10000); })]);
+      clearTimeout(guard);
+      results[scenario] = { result, elapsed: Date.now() - started, trees, probes, kills, cancelled, closed: child.stdout.destroyed && child.stderr.destroyed && child.stdin.destroyed };
+      child.emit('close', 0);
+      child.emit('error', new Error('late'));
+    }
+    return results;
+  `);
+  console.log('  Git 终止故障注入：' + JSON.stringify(lifecycle));
+  for (const [scenario, row] of Object.entries(lifecycle)) {
+    const budget = scenario === 'budget';
+    const tree = process.platform === 'win32' && !['unknown', 'exited'].includes(scenario);
+    const exitedDuringKill = tree && scenario === 'exitDuringKill';
+    check('Git 有界终止与原进程复核 ' + scenario, () =>
+      row.result?.ok === false && row.result.timedOut === !budget && row.result.truncated === budget &&
+      (exitedDuringKill ? row.cancelled === 1 : row.closed) && row.trees === Number(tree) &&
+      row.kills === Number(scenario !== 'exited' && !exitedDuringKill) &&
+      (!tree || row.probes === 1) || JSON.stringify(row));
+    check('Git 终止预算内完成 ' + scenario, () => row.elapsed <= 9510 || JSON.stringify(row));
+  }
+
   const timedOut = await probe({ PI_GUI_GIT_TIMEOUT_MS: '1' }, `return await gitStatus(${JSON.stringify(REPO_REAL)});`);
   check('git 超时被识别并给出可读错误', () => timedOut.ok === false && /超时/.test(timedOut.error || '') || JSON.stringify(timedOut).slice(0, 200));
 
