@@ -154,6 +154,50 @@ async function main() {
     check(state === 'ready' ? b.w.el.connText.textContent === '已连接' : b.w.el.connText.textContent !== '已连接', `SSE open does not invent ready during ${state}`);
     b.dom.window.close();
   }
+  {
+    const { w, dom } = await browser('ready');
+    const generation = w.S.workspaceGeneration;
+    const ready = { type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 10 };
+    const tools = [
+      ['browser_navigate', w.browserObservation], ['mcp__fixture__read', w.snapshotMcpObservation],
+      ['web_search', w.webObservation], ['memory_search', w.memoryObservation],
+      ['subagent', w.subagentObservation], ['gui_browser_status', w.guiBrowserObservation],
+    ];
+    const observed = () => tools.filter(([, read]) => read()?.any).map(([name]) => name);
+    function emitTools(runtimeId) {
+      for (const [toolName] of tools) {
+        w.events.emit({ type: 'tool_execution_start', toolName, toolCallId: runtimeId + toolName,
+          bridgeRun: 5, legacyOwner: { runtimeId, runtimeGeneration: '5' } });
+      }
+    }
+    try {
+      emitTools(ready.bridgeInstance);
+      w.events.emit(ready);
+      check(observed().length === tools.length, 'duplicate ready keeps all current tool observations');
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-2', bridgeRevision: 1 });
+      check(w.S.workspaceGeneration === generation && w.S.bridgeRun === 5 && w.S.bridgeInstance === 'fixture-server-2',
+        'replacement backend can become ready without starting or a generation/run change');
+      const retained = observed();
+      check(!retained.length && w.guiBrowserObservation() === null,
+        'replacement ready clears old tool observations' + (retained.length ? ': ' + retained.join(', ') : ''));
+      emitTools(ready.bridgeInstance);
+      check(!observed().length, 'late tools from retired Classic owner cannot repopulate observations');
+      w.events.emit({ type: 'tool_execution_end', toolName: 'browser_navigate', bridgeRun: 5,
+        bridgeInstance: ready.bridgeInstance, toolCallId: 'late-browser' });
+      check(!w.browserObservation().any, 'explicit old bridge identity cannot repopulate Browser observations');
+      const late = { type: 'tool_execution_update', bridgeRun: 5, legacyOwner: { runtimeId: ready.bridgeInstance } };
+      w.observeMcpEvent({ ...late, toolName: 'mcp__fixture__read' });
+      w.observeGuiBrowserEvent({ ...late, toolName: 'gui_browser_status' });
+      check(!w.snapshotMcpObservation().any && w.guiBrowserObservation() === null,
+        'observers independently reject late updates outside the SSE entry guard');
+      emitTools('fixture-server-2');
+      check(observed().length === tools.length, 'replacement backend can record its own tool observations');
+    } finally {
+      await new Promise(r => setImmediate(r));
+      dom.window.close();
+    }
+  }
   const b = await browser('ready');
   check(b.w.el.input.placeholder !== '等待 pi 就绪…', 'fresh ready Browser needs no historical ready');
   const stateEvent = sanitizeModelEvent({ type: 'response', command: 'get_state', success: true,
