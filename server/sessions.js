@@ -215,15 +215,6 @@ async function readTailAsync(file, maxBytes = NATIVE_TAIL_BYTES, witness = null,
   return cappedRead(value);
 }
 
-function textOf(content) {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  return content
-    .map((c) => (c && (c.type === 'text' || typeof c.text === 'string') ? String(c.text || '') : ''))
-    .join(' ')
-    .trim();
-}
-
 /** 创建时间只认创建时的证据；mtime 与消息/改名条目都不是创建时间。 */
 function creationTime(file, header = null) {
   const validTime = (value) => {
@@ -298,7 +289,6 @@ export function createSessions({
    * 记的是 pi 的 sessionId（header 里的 UUID）而不是我们自己那个
    * 「路径 sha1」ID：前者跟着会话走，文件挪了位置也不会失配。 */
   const DATA = dataDir || path.join(AGENT_DIR, '.pi-gui');
-  const FLAGS = path.join(DATA, FLAGS_FILE);
   const TRASH = path.join(DATA, TRASH_DIR);
   // Pure summary facts, after each fresh authorized read. Titles and flags are
   // reconciled on every request; no raw session bodies are retained here.

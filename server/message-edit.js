@@ -717,15 +717,6 @@ export function createMessageEditService({
     return `/${commandName} ${targetId} ${leaf} ${parent} ${tx.sessionId} ${requestId} ${token}`;
   }
 
-  async function readEntriesWithRetry(io) {
-    let result = await read(io, 'get_entries');
-    if (!result.ok && result.unknown) {
-      await sleep(Math.min(100, pollIntervalMs * 2));
-      result = await read(io, 'get_entries');
-    }
-    return result;
-  }
-
   async function inspectNavigation(io, tx, navResult) {
     const snapshot = await transactionSnapshot(io, tx);
     if (!snapshot.ok) return { kind: 'unknown', code: 'navigate_unverified' };

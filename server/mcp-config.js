@@ -748,13 +748,6 @@ export function createMcpConfigStore({
     };
   }
 
-  /** 读原始条目（仅服务端内部 / keep 语义用，绝不直接返回给 HTTP）。 */
-  function rawEntry(scope, name) {
-    const state = readFileState(fileFor(scope));
-    const table = state.data && isRecord(state.data.mcpServers) ? state.data.mcpServers : {};
-    return { state, table, raw: isRecord(table[name]) ? table[name] : null };
-  }
-
   /**
    * 新建或修改一台 server。`name` 是新名字，`originalName` 是编辑前的名字。
    *
@@ -797,6 +790,7 @@ export function createMcpConfigStore({
     if (!isRecord(data.mcpServers)) data.mcpServers = {};
     const table = data.mcpServers;
     const isEdit = typeof originalName === 'string';
+    // 原始条目仅供服务端内部处理 keep 语义，绝不直接返回给 HTTP。
     const sourceName = isEdit ? originalName : name;
     const existing = isRecord(table[sourceName]) ? table[sourceName] : null;
     const targetExisting = isRecord(table[name]) ? table[name] : null;

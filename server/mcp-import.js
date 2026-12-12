@@ -18,9 +18,6 @@ const UNRESOLVED_RE = /\$\{(?:input|command|workspaceFolder|file|config|selected
 
 function isRecord(v) { return Boolean(v) && typeof v === 'object' && !Array.isArray(v); }
 function clip(s, max = 300) { const t = String(s ?? ''); return t.length > max ? t.slice(0, max) + '…' : t; }
-function cleanText(s, max = 300) {
-  return String(s ?? '').replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, max);
-}
 function err(code, message, extra = {}) { return { ok: false, code, error: message, ...extra }; }
 
 /** 去掉 JSONC 的注释与尾逗号；字符串内容原样保留（不用正则碰字符串内部）。 */
