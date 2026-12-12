@@ -1,0 +1,4885 @@
+{
+  "createdAt": "2026-12-12T12:23:03.318Z",
+  "environment": {
+    "recordedAt": "2026-12-12T12:10:24.871Z",
+    "node": "v24.22.1",
+    "arch": "x64",
+    "platform": "win32",
+    "cpus": 16,
+    "cpuModel": "13th Gen Intel(R) Core(TM) i7-13620H",
+    "totalMemoryBytes": 16890519552,
+    "runnerOriginalSha256": "ce863da1133ff3d537190f3264bef48f89501c17689b3b1f39b9037d014216d7",
+    "runnerCopySha256": "ce863da1133ff3d537190f3264bef48f89501c17689b3b1f39b9037d014216d7",
+    "baseline": "d7be109486857edc44df970cfebe3b3257db090b",
+    "candidateHeadAtStart": "1feaaf87f79e00003ea4ea63f3b4f73b77b99c03"
+  },
+  "instrumentation": {
+    "original": "C:\\Users\\21022\\.codex\\worktrees\\pi-gui-p7-final\\pi-GUI\\scripts\\audit-p5-session-performance.cjs",
+    "originalSha256": "ce863da1133ff3d537190f3264bef48f89501c17689b3b1f39b9037d014216d7",
+    "runner": "%TEMP%\\pi-gui-p7-final\\performance-20261212-200608\\session-observed-v2-runner.cjs",
+    "runnerSha256": "bd710db4ae5cd60789cc5dec53588730db3fd83f1f837427c96ba85f0bbbadd5",
+    "note": "Workload and original asserts unchanged. Catch per-operation assertion errors only after timed interval; keep all samples with semanticPass=false and full observed result counters. No product budgets changed. Failed samples cannot substantiate speed claims. Original first failed run retained."
+  },
+  "archiveSha256": "15fc9f650cd6679590bc49e15a206b4ad5f4c6476d5f27b5fcef40ee8ea80221",
+  "sourceChecks": [
+    {
+      "label": "baseline",
+      "file": "server/sessions.js",
+      "sha256": "c550b68963c3ff0a022fa766cc5d267cd39afc3f584b5a721446c9335d184b1b",
+      "diskSha256": "c550b68963c3ff0a022fa766cc5d267cd39afc3f584b5a721446c9335d184b1b",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "c550b68963c3ff0a022fa766cc5d267cd39afc3f584b5a721446c9335d184b1b",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "server/session-search.js",
+      "sha256": "3e7af75bfa1f6c4ef07fd83cd5c62bf5b9135128b8648d81e21818fe48f6aa19",
+      "diskSha256": "3e7af75bfa1f6c4ef07fd83cd5c62bf5b9135128b8648d81e21818fe48f6aa19",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "3e7af75bfa1f6c4ef07fd83cd5c62bf5b9135128b8648d81e21818fe48f6aa19",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "server/session-history.js",
+      "sha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+      "diskSha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "lib/session-jsonl.js",
+      "sha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+      "diskSha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "lib/secure-files.js",
+      "sha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+      "diskSha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "lib/secure-files-transport.js",
+      "sha256": "22461f25425996e32bd19ed20094b6f5d0342dcc6525915289462a3366e6e9a9",
+      "diskSha256": "22461f25425996e32bd19ed20094b6f5d0342dcc6525915289462a3366e6e9a9",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "22461f25425996e32bd19ed20094b6f5d0342dcc6525915289462a3366e6e9a9",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "server/secure-files-native.ps1",
+      "sha256": "ee0611b4ea6790685f4fd94795b667de606ace146ccc68edba4f403a122dd20e",
+      "diskSha256": "ee0611b4ea6790685f4fd94795b667de606ace146ccc68edba4f403a122dd20e",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "ee0611b4ea6790685f4fd94795b667de606ace146ccc68edba4f403a122dd20e",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "baseline",
+      "file": "lib/assets.js",
+      "sha256": "07dae10c51cb4e33f8da9f7a78ededd96cebfcb6e3c5b553620bb6e50ed19eb0",
+      "diskSha256": "07dae10c51cb4e33f8da9f7a78ededd96cebfcb6e3c5b553620bb6e50ed19eb0",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "07dae10c51cb4e33f8da9f7a78ededd96cebfcb6e3c5b553620bb6e50ed19eb0",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "server/sessions.js",
+      "sha256": "760e64478fc760396dc24fe545eed058456343af774a0401d56dd3d317cfe425",
+      "diskSha256": "760e64478fc760396dc24fe545eed058456343af774a0401d56dd3d317cfe425",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "760e64478fc760396dc24fe545eed058456343af774a0401d56dd3d317cfe425",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "server/session-search.js",
+      "sha256": "148dc3ca73590e9c4aa0975192a1e3627f164898d2950f8079110da182f45c5c",
+      "diskSha256": "148dc3ca73590e9c4aa0975192a1e3627f164898d2950f8079110da182f45c5c",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "148dc3ca73590e9c4aa0975192a1e3627f164898d2950f8079110da182f45c5c",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "server/session-history.js",
+      "sha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+      "diskSha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "lib/session-jsonl.js",
+      "sha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+      "diskSha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "lib/secure-files.js",
+      "sha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+      "diskSha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "lib/secure-files-transport.js",
+      "sha256": "22461f25425996e32bd19ed20094b6f5d0342dcc6525915289462a3366e6e9a9",
+      "diskSha256": "22461f25425996e32bd19ed20094b6f5d0342dcc6525915289462a3366e6e9a9",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "22461f25425996e32bd19ed20094b6f5d0342dcc6525915289462a3366e6e9a9",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "server/secure-files-native.ps1",
+      "sha256": "ee0611b4ea6790685f4fd94795b667de606ace146ccc68edba4f403a122dd20e",
+      "diskSha256": "ee0611b4ea6790685f4fd94795b667de606ace146ccc68edba4f403a122dd20e",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "ee0611b4ea6790685f4fd94795b667de606ace146ccc68edba4f403a122dd20e",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "lib/assets.js",
+      "sha256": "757ba309153c9a3ec6b61d0b0d7620ae30f0814c24b63c6e15cb38a245eebee1",
+      "diskSha256": "757ba309153c9a3ec6b61d0b0d7620ae30f0814c24b63c6e15cb38a245eebee1",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "757ba309153c9a3ec6b61d0b0d7620ae30f0814c24b63c6e15cb38a245eebee1",
+      "measuredMatchesPinnedGit": true
+    },
+    {
+      "label": "current",
+      "file": "lib/session-derived-cache.js",
+      "sha256": "32cb41ade70bf355360a7ed1a7122d37e7cc7e953e1fd7281b6a68a983ce65d4",
+      "diskSha256": "32cb41ade70bf355360a7ed1a7122d37e7cc7e953e1fd7281b6a68a983ce65d4",
+      "measuredMatchesDisk": true,
+      "gitContentSha256": "32cb41ade70bf355360a7ed1a7122d37e7cc7e953e1fd7281b6a68a983ce65d4",
+      "measuredMatchesPinnedGit": true
+    }
+  ],
+  "sourceChecksAllPass": true,
+  "fixtureSame": true,
+  "semantic": {
+    "baselinePass": 60,
+    "baselineTotal": 60,
+    "currentPass": 60,
+    "currentTotal": 60,
+    "baselineControls": [],
+    "currentControls": []
+  },
+  "session": [
+    {
+      "count": 100,
+      "operation": "list-cold",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 119.042,
+          "min": 95.281,
+          "max": 379.11
+        },
+        "nodeCpuMs": {
+          "p50": 31,
+          "min": 15,
+          "max": 79
+        },
+        "helperCpuMs": {
+          "p50": 93.75,
+          "min": 78.125,
+          "max": 312.5
+        },
+        "maxLoopMs": 69.811,
+        "nodeRssMaxMiB": 185.016,
+        "helperRssMaxMiB": 153.563,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          6553600
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "03ff8add8f10937298928fe6fe56146d3a885d8299f8a302357d6d3e99754455"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 90.67,
+          "min": 83.787,
+          "max": 276.65
+        },
+        "nodeCpuMs": {
+          "p50": 31,
+          "min": 15,
+          "max": 125
+        },
+        "helperCpuMs": {
+          "p50": 78.125,
+          "min": 46.875,
+          "max": 203.125
+        },
+        "maxLoopMs": 82.918,
+        "nodeRssMaxMiB": 208.102,
+        "helperRssMaxMiB": 138.008,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          6553600
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "03ff8add8f10937298928fe6fe56146d3a885d8299f8a302357d6d3e99754455"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 100,
+      "operation": "list-warm",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 118.187,
+          "min": 95.051,
+          "max": 317.962
+        },
+        "nodeCpuMs": {
+          "p50": 62,
+          "min": 31,
+          "max": 108
+        },
+        "helperCpuMs": {
+          "p50": 93.75,
+          "min": 46.875,
+          "max": 203.125
+        },
+        "maxLoopMs": 44.15,
+        "nodeRssMaxMiB": 204.742,
+        "helperRssMaxMiB": 166.074,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          6553600
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "03ff8add8f10937298928fe6fe56146d3a885d8299f8a302357d6d3e99754455"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 83.869,
+          "min": 75.467,
+          "max": 257.169
+        },
+        "nodeCpuMs": {
+          "p50": 31,
+          "min": 0,
+          "max": 79
+        },
+        "helperCpuMs": {
+          "p50": 93.75,
+          "min": 62.5,
+          "max": 218.75
+        },
+        "maxLoopMs": 38.597,
+        "nodeRssMaxMiB": 185.168,
+        "helperRssMaxMiB": 138.008,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          6553600
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "03ff8add8f10937298928fe6fe56146d3a885d8299f8a302357d6d3e99754455"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 100,
+      "operation": "search-cold",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 297.524,
+          "min": 187.967,
+          "max": 616.939
+        },
+        "nodeCpuMs": {
+          "p50": 203,
+          "min": 62,
+          "max": 266
+        },
+        "helperCpuMs": {
+          "p50": 140.625,
+          "min": 125,
+          "max": 390.625
+        },
+        "maxLoopMs": 132.519,
+        "nodeRssMaxMiB": 222.137,
+        "helperRssMaxMiB": 189.32,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          13107200
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          6553600
+        ],
+        "responseSha256": [
+          "a8c271d1d5227dd4b7554bae6df629225b28ce7fc115cc0765fcb788122b3e26"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 184.452,
+          "min": 150.862,
+          "max": 568.109
+        },
+        "nodeCpuMs": {
+          "p50": 94,
+          "min": 31,
+          "max": 204
+        },
+        "helperCpuMs": {
+          "p50": 125,
+          "min": 109.375,
+          "max": 359.375
+        },
+        "maxLoopMs": 91.224,
+        "nodeRssMaxMiB": 225.617,
+        "helperRssMaxMiB": 152.375,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          13107200
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          6553600
+        ],
+        "responseSha256": [
+          "a8c271d1d5227dd4b7554bae6df629225b28ce7fc115cc0765fcb788122b3e26"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 100,
+      "operation": "search-warm",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 436.568,
+          "min": 199.894,
+          "max": 664.384
+        },
+        "nodeCpuMs": {
+          "p50": 187,
+          "min": 63,
+          "max": 265
+        },
+        "helperCpuMs": {
+          "p50": 328.125,
+          "min": 140.625,
+          "max": 421.875
+        },
+        "maxLoopMs": 128.989,
+        "nodeRssMaxMiB": 222.215,
+        "helperRssMaxMiB": 141.063,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          13107200
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          6553600
+        ],
+        "responseSha256": [
+          "a8c271d1d5227dd4b7554bae6df629225b28ce7fc115cc0765fcb788122b3e26"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 219.301,
+          "min": 142.351,
+          "max": 654.86
+        },
+        "nodeCpuMs": {
+          "p50": 125,
+          "min": 32,
+          "max": 218
+        },
+        "helperCpuMs": {
+          "p50": 109.375,
+          "min": 93.75,
+          "max": 437.5
+        },
+        "maxLoopMs": 78.953,
+        "nodeRssMaxMiB": 219.109,
+        "helperRssMaxMiB": 138.008,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          13107200
+        ],
+        "summaryReadBytes": [
+          6553600
+        ],
+        "bodyReadBytes": [
+          6553600
+        ],
+        "responseSha256": [
+          "a8c271d1d5227dd4b7554bae6df629225b28ce7fc115cc0765fcb788122b3e26"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 100,
+              "bytes": 13531800,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 100,
+              "bytes": 423200,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 400,
+      "operation": "list-cold",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 896.478,
+          "min": 777.69,
+          "max": 1754.304
+        },
+        "nodeCpuMs": {
+          "p50": 344,
+          "min": 219,
+          "max": 422
+        },
+        "helperCpuMs": {
+          "p50": 859.375,
+          "min": 796.875,
+          "max": 1562.5
+        },
+        "maxLoopMs": 176.019,
+        "nodeRssMaxMiB": 309.359,
+        "helperRssMaxMiB": 262.863,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          26214400
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "ef6b1fff6cbfdd47bc1e6e5b65079a846b55d769b4e00cfc62530be842038c98"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1203.075,
+          "min": 690.412,
+          "max": 1694.346
+        },
+        "nodeCpuMs": {
+          "p50": 344,
+          "min": 266,
+          "max": 407
+        },
+        "helperCpuMs": {
+          "p50": 781.25,
+          "min": 703.125,
+          "max": 1281.25
+        },
+        "maxLoopMs": 281.63,
+        "nodeRssMaxMiB": 297.77,
+        "helperRssMaxMiB": 274.078,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          26214400
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "ef6b1fff6cbfdd47bc1e6e5b65079a846b55d769b4e00cfc62530be842038c98"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 400,
+      "operation": "list-warm",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 901.052,
+          "min": 699.773,
+          "max": 1565.947
+        },
+        "nodeCpuMs": {
+          "p50": 250,
+          "min": 157,
+          "max": 344
+        },
+        "helperCpuMs": {
+          "p50": 765.625,
+          "min": 687.5,
+          "max": 1000
+        },
+        "maxLoopMs": 229.558,
+        "nodeRssMaxMiB": 281.242,
+        "helperRssMaxMiB": 258.137,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          26214400
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "ef6b1fff6cbfdd47bc1e6e5b65079a846b55d769b4e00cfc62530be842038c98"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 970.732,
+          "min": 724.439,
+          "max": 1204.366
+        },
+        "nodeCpuMs": {
+          "p50": 219,
+          "min": 188,
+          "max": 282
+        },
+        "helperCpuMs": {
+          "p50": 953.125,
+          "min": 671.875,
+          "max": 1062.5
+        },
+        "maxLoopMs": 65.215,
+        "nodeRssMaxMiB": 297.531,
+        "helperRssMaxMiB": 245.246,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          26214400
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "ef6b1fff6cbfdd47bc1e6e5b65079a846b55d769b4e00cfc62530be842038c98"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 400,
+      "operation": "search-cold",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 2392.786,
+          "min": 1905.434,
+          "max": 2709.997
+        },
+        "nodeCpuMs": {
+          "p50": 735,
+          "min": 704,
+          "max": 906
+        },
+        "helperCpuMs": {
+          "p50": 1390.625,
+          "min": 1234.375,
+          "max": 1453.125
+        },
+        "maxLoopMs": 286.217,
+        "nodeRssMaxMiB": 284.094,
+        "helperRssMaxMiB": 258.117,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          52428800
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          26214400
+        ],
+        "responseSha256": [
+          "89383329d4c02da6fab21999d8e7090317390f962642d478c3560e4ff8572c8b"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 2108.63,
+          "min": 1695.922,
+          "max": 2515.997
+        },
+        "nodeCpuMs": {
+          "p50": 812,
+          "min": 640,
+          "max": 922
+        },
+        "helperCpuMs": {
+          "p50": 1484.375,
+          "min": 1078.125,
+          "max": 1640.625
+        },
+        "maxLoopMs": 268.984,
+        "nodeRssMaxMiB": 297.539,
+        "helperRssMaxMiB": 238.176,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          52428800
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          26214400
+        ],
+        "responseSha256": [
+          "89383329d4c02da6fab21999d8e7090317390f962642d478c3560e4ff8572c8b"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 400,
+      "operation": "search-warm",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1792.489,
+          "min": 1501.096,
+          "max": 2201.867
+        },
+        "nodeCpuMs": {
+          "p50": 610,
+          "min": 485,
+          "max": 657
+        },
+        "helperCpuMs": {
+          "p50": 1359.375,
+          "min": 1062.5,
+          "max": 1468.75
+        },
+        "maxLoopMs": 195.954,
+        "nodeRssMaxMiB": 309.371,
+        "helperRssMaxMiB": 260.125,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          52428800
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          26214400
+        ],
+        "responseSha256": [
+          "89383329d4c02da6fab21999d8e7090317390f962642d478c3560e4ff8572c8b"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1736.182,
+          "min": 1549.097,
+          "max": 2433.244
+        },
+        "nodeCpuMs": {
+          "p50": 562,
+          "min": 515,
+          "max": 782
+        },
+        "helperCpuMs": {
+          "p50": 1406.25,
+          "min": 1187.5,
+          "max": 1640.625
+        },
+        "maxLoopMs": 363.346,
+        "nodeRssMaxMiB": 313.082,
+        "helperRssMaxMiB": 250.664,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          52428800
+        ],
+        "summaryReadBytes": [
+          26214400
+        ],
+        "bodyReadBytes": [
+          26214400
+        ],
+        "responseSha256": [
+          "89383329d4c02da6fab21999d8e7090317390f962642d478c3560e4ff8572c8b"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": 54127200,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 400,
+              "bytes": 1692800,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 1000,
+      "operation": "list-cold",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1701.684,
+          "min": 1143.516,
+          "max": 2328.95
+        },
+        "nodeCpuMs": {
+          "p50": 657,
+          "min": 437,
+          "max": 734
+        },
+        "helperCpuMs": {
+          "p50": 2000,
+          "min": 1203.125,
+          "max": 2203.125
+        },
+        "maxLoopMs": 116.24,
+        "nodeRssMaxMiB": 380.984,
+        "helperRssMaxMiB": 250.027,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          65536000
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "cfaf34b9b3b41270044f90218fec15027495f800e4f8bd9b88c04db599064b72"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1679.025,
+          "min": 1187.333,
+          "max": 5821.289
+        },
+        "nodeCpuMs": {
+          "p50": 578,
+          "min": 469,
+          "max": 780
+        },
+        "helperCpuMs": {
+          "p50": 2000,
+          "min": 1375,
+          "max": 2281.25
+        },
+        "maxLoopMs": 390.139,
+        "nodeRssMaxMiB": 415.008,
+        "helperRssMaxMiB": 262.813,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          65536000
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "cfaf34b9b3b41270044f90218fec15027495f800e4f8bd9b88c04db599064b72"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 1000,
+      "operation": "list-warm",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1724.579,
+          "min": 1188.153,
+          "max": 1831.246
+        },
+        "nodeCpuMs": {
+          "p50": 656,
+          "min": 406,
+          "max": 703
+        },
+        "helperCpuMs": {
+          "p50": 1890.625,
+          "min": 1390.625,
+          "max": 2046.875
+        },
+        "maxLoopMs": 109.697,
+        "nodeRssMaxMiB": 390.621,
+        "helperRssMaxMiB": 251.473,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          65536000
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "cfaf34b9b3b41270044f90218fec15027495f800e4f8bd9b88c04db599064b72"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 1902.948,
+          "min": 1431.526,
+          "max": 3101.62
+        },
+        "nodeCpuMs": {
+          "p50": 672,
+          "min": 610,
+          "max": 907
+        },
+        "helperCpuMs": {
+          "p50": 1906.25,
+          "min": 1656.25,
+          "max": 2734.375
+        },
+        "maxLoopMs": 214.734,
+        "nodeRssMaxMiB": 415.602,
+        "helperRssMaxMiB": 286.785,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          65536000
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          0
+        ],
+        "responseSha256": [
+          "cfaf34b9b3b41270044f90218fec15027495f800e4f8bd9b88c04db599064b72"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 0,
+              "bytes": 0,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 1000,
+      "operation": "search-cold",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 3904.55,
+          "min": 2520.307,
+          "max": 5924.388
+        },
+        "nodeCpuMs": {
+          "p50": 1515,
+          "min": 1078,
+          "max": 1874
+        },
+        "helperCpuMs": {
+          "p50": 2625,
+          "min": 2171.875,
+          "max": 3218.75
+        },
+        "maxLoopMs": 950.326,
+        "nodeRssMaxMiB": 391.215,
+        "helperRssMaxMiB": 262.547,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          115867648
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          50331648
+        ],
+        "responseSha256": [
+          "c464cdd03c29bc7e543a933cd745c23dc3283f18842dea4893d5f1bbb94fc0ad"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 3459.89,
+          "min": 2923.758,
+          "max": 6636.002
+        },
+        "nodeCpuMs": {
+          "p50": 1532,
+          "min": 1250,
+          "max": 2125
+        },
+        "helperCpuMs": {
+          "p50": 2546.875,
+          "min": 2406.25,
+          "max": 3515.625
+        },
+        "maxLoopMs": 707.706,
+        "nodeRssMaxMiB": 434.348,
+        "helperRssMaxMiB": 245.156,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          115867648
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          50331648
+        ],
+        "responseSha256": [
+          "c464cdd03c29bc7e543a933cd745c23dc3283f18842dea4893d5f1bbb94fc0ad"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    },
+    {
+      "count": 1000,
+      "operation": "search-warm",
+      "baseline": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 3807.63,
+          "min": 3262.524,
+          "max": 3848.025
+        },
+        "nodeCpuMs": {
+          "p50": 1516,
+          "min": 1391,
+          "max": 1625
+        },
+        "helperCpuMs": {
+          "p50": 2890.625,
+          "min": 2812.5,
+          "max": 3265.625
+        },
+        "maxLoopMs": 520.957,
+        "nodeRssMaxMiB": 380.984,
+        "helperRssMaxMiB": 289.531,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          115867648
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          50331648
+        ],
+        "responseSha256": [
+          "c464cdd03c29bc7e543a933cd745c23dc3283f18842dea4893d5f1bbb94fc0ad"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          },
+          {
+            "search": {
+              "entries": 400,
+              "bytes": null,
+              "maxEntries": 400,
+              "accounting": "baseline FIFO; byte charge unavailable"
+            },
+            "summary": {
+              "entries": 0,
+              "bytes": 0,
+              "accounting": "baseline has no summary cache"
+            }
+          }
+        ]
+      },
+      "current": {
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 3331.746,
+          "min": 2680.673,
+          "max": 4458.552
+        },
+        "nodeCpuMs": {
+          "p50": 1406,
+          "min": 1000,
+          "max": 1625
+        },
+        "helperCpuMs": {
+          "p50": 2656.25,
+          "min": 2343.75,
+          "max": 3218.75
+        },
+        "maxLoopMs": 545.803,
+        "nodeRssMaxMiB": 434.348,
+        "helperRssMaxMiB": 262.871,
+        "helperCpuCoverageMissing": 0,
+        "nativeReadBytes": [
+          115867648
+        ],
+        "summaryReadBytes": [
+          65536000
+        ],
+        "bodyReadBytes": [
+          50331648
+        ],
+        "responseSha256": [
+          "c464cdd03c29bc7e543a933cd745c23dc3283f18842dea4893d5f1bbb94fc0ad"
+        ],
+        "cache": [
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          },
+          {
+            "search": {
+              "entries": 768,
+              "bytes": 103933440,
+              "maxBytes": 134217728,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            },
+            "summary": {
+              "entries": 988,
+              "bytes": 4193072,
+              "maxBytes": 4194304,
+              "maxEntries": 8192,
+              "ttlMs": 300000
+            }
+          }
+        ]
+      },
+      "responseHashesSame": true
+    }
+  ],
+  "systemLoad": {
+    "baseline": {
+      "samples": 103,
+      "busyPercent": {
+        "p50": 41.843,
+        "min": 13.664911501617716,
+        "max": 84.67183280497828
+      },
+      "freeGiB": {
+        "min": 0.93,
+        "max": 3.909
+      }
+    },
+    "current": {
+      "samples": 110,
+      "busyPercent": {
+        "p50": 39.664,
+        "min": 15.282610122759799,
+        "max": 79.97535428219346
+      },
+      "freeGiB": {
+        "min": 1.595,
+        "max": 4.098
+      }
+    },
+    "renderer": {
+      "samples": 46,
+      "busyPercent": {
+        "p50": 32.53,
+        "min": 17.308895283372948,
+        "max": 61.88878235858102
+      },
+      "freeGiB": {
+        "min": 2.897,
+        "max": 4.116
+      }
+    }
+  },
+  "renderer": {
+    "sourceStable": true,
+    "sourceFiles": [
+      {
+        "file": "public/about.js",
+        "sha256": "d7dd80abf4938858d9fa6830f4bdd162a796a8d38dff89fedb759c72a9fda59a"
+      },
+      {
+        "file": "public/agent-execution.css",
+        "sha256": "9f5f7eb3949f6fe7b05fb0fd6e7b215c3ff100b2d2c501d962691326bd15eaf1"
+      },
+      {
+        "file": "public/api.js",
+        "sha256": "f9234335b17eb9629233441f5089a8d8119a7cbfb0b648890dfbb78fab274741"
+      },
+      {
+        "file": "public/app-shell.css",
+        "sha256": "36aa390eaf3861cec910ab275170b08883d92f148897edcafbc4431b0345cc2e"
+      },
+      {
+        "file": "public/app-update.js",
+        "sha256": "7a940143fced0e9f3fe48b907eb761a30a4986df301059df7fe744905a256bf3"
+      },
+      {
+        "file": "public/app.js",
+        "sha256": "9784cc7ce37669e8210d1f4c8c9bd9e8de42dd0257ce5e0ebf934d217676afcd"
+      },
+      {
+        "file": "public/appearance.js",
+        "sha256": "8972c14d4ffd63286e252aaad4938021ebe69fac82e9e907ba40f5e4e999f4fe"
+      },
+      {
+        "file": "public/approval-model.js",
+        "sha256": "d915b5b66f6cd38f7912be4eb7e40b219137ccbfa51fb1eebfc96e14569e0564"
+      },
+      {
+        "file": "public/approval.js",
+        "sha256": "88662442a4d7e3238c4f1713f5ac86baf22566e8fdd340fcecc3a8f3579a6af5"
+      },
+      {
+        "file": "public/attachment-preview.js",
+        "sha256": "b457a5d0ed7d486d3e1b9da38222a1cfab1195387061fcfe8a50ec4e3594cb1f"
+      },
+      {
+        "file": "public/attachment-types.js",
+        "sha256": "af29c19a741c3efc7de73267f9d5a61cb3b49173d26107dccc23a745d03b752a"
+      },
+      {
+        "file": "public/attachment-view.js",
+        "sha256": "6285a06caeb01c2657e97a95d5aa84c82c49208db65d93902adb42fab22a7499"
+      },
+      {
+        "file": "public/attachments.css",
+        "sha256": "d06d7342a26907b9ffb7568001e986051a1852580c51116a69de88873814da1e"
+      },
+      {
+        "file": "public/attachments.js",
+        "sha256": "c364e2233ec6cfe036a60b3e7d5eeed1cb4117e9acbde47cf9ad55295f7843d3"
+      },
+      {
+        "file": "public/bridge-recovery.js",
+        "sha256": "5770bb4d16e1268d415b3cc07b642893a5c8d430dafc3e0aa1bcd92bb7f6ebb5"
+      },
+      {
+        "file": "public/browser-activity.js",
+        "sha256": "0f131e2291e2b903b482820d85cb814a9fb187ae284a3c311449f604d8fda7db"
+      },
+      {
+        "file": "public/browser-capabilities.js",
+        "sha256": "ccb1b42fd0d0bba6e058ccc0649af847cf0715b7624b895b04c661ddeeb7af7f"
+      },
+      {
+        "file": "public/browser-live-preview.css",
+        "sha256": "cf4ed4f4f513e3410ee43f0e485ab1b29685ed8b204c08051bbb0f457a4c6d08"
+      },
+      {
+        "file": "public/browser-live-preview.js",
+        "sha256": "e72833a0808b509d1b668636967ab3fb972a05a3cf2ea2cc6bcb14d6c36879b8"
+      },
+      {
+        "file": "public/browser-pane.js",
+        "sha256": "2b058e4f78c24f2293436154d0fa1ba7dcbf8990497c54c858ef366e18bc16c0"
+      },
+      {
+        "file": "public/browser-settings.js",
+        "sha256": "84f9526feee76929685025db7cba6bafaa55f9c35db8ce74ea1133dae77b7abf"
+      },
+      {
+        "file": "public/browser-tabs-toolbar.js",
+        "sha256": "2bdf18a4d024c81f500af279e71f2c0a67fac883454658c418b076393942e36f"
+      },
+      {
+        "file": "public/browser.js",
+        "sha256": "d0634e5bc0043c5ddd26157aefbdc1a6c62683ac64a101853d8feae2067a341a"
+      },
+      {
+        "file": "public/candidate-review.js",
+        "sha256": "9e4291f8f8ff24e73b527d8d541aa62250bd40bebe7a64652304d1aadfa756ae"
+      },
+      {
+        "file": "public/capability-model.js",
+        "sha256": "67446139da12e935fb8320f4548fea7c776072cc92106ad1909d433529f48fd8"
+      },
+      {
+        "file": "public/changes.js",
+        "sha256": "14100196966d454e1fdc4a67361ed73759968b59a04e34443171dce58ecf0f19"
+      },
+      {
+        "file": "public/classic-execution-view.js",
+        "sha256": "98fbf472620f95a3313f34b3bf7a8da1ee284537c7f2790197d2188cc3fba306"
+      },
+      {
+        "file": "public/collab-auto-layout.js",
+        "sha256": "d52691ac1c83d6943a5e1238eeb1c88bb7579330171a4fdd38e05b9aa054168b"
+      },
+      {
+        "file": "public/collab-canvas-productivity.js",
+        "sha256": "48f0ba4fb332c97a8c67b331f9c7c392ede62ef60aaf845a11a243e455b92f99"
+      },
+      {
+        "file": "public/collab-canvas.js",
+        "sha256": "c94b85c8d40d661d280dadeb2b2b0fd2ffd4403296348d2947a4e359dc38f24e"
+      },
+      {
+        "file": "public/collab-export.js",
+        "sha256": "4ccf5eecafd3268ca0122f0d08aa34cd7b128d0b5b9f26921495913dc9d89a7c"
+      },
+      {
+        "file": "public/collab-layout-preview.js",
+        "sha256": "95192a9b262fc389d3e56d9a6d98fb027d7988aab28e5de49ae445944fca2b2e"
+      },
+      {
+        "file": "public/collab-panel.css",
+        "sha256": "d1f883823ffb1f43158c9132f6bacb7a03c4757e3f210becb4bf4476b6b244f7"
+      },
+      {
+        "file": "public/collab-panel.js",
+        "sha256": "2931471c47b8ec7933388f1686f6883c865c3557062e7371699b8302161eeea2"
+      },
+      {
+        "file": "public/collab-productivity.css",
+        "sha256": "2cc65b40294b8ac9d86e67550e95fccd37c61e79f23ee27d78103a2b55738b7a"
+      },
+      {
+        "file": "public/collab-proposal.js",
+        "sha256": "4200b257144b141328893442830893d47d890a7066fe91ef4e007d4fb53ca368"
+      },
+      {
+        "file": "public/collab-selection.js",
+        "sha256": "b648a5063769830e38f280227b0388eb715b866d3837bff6c3edd586fc2065b4"
+      },
+      {
+        "file": "public/collab.css",
+        "sha256": "4b3dca2dd5912b0ba7e5a3ca4a3b9762ff77c357ac15850397693d18cc9f18aa"
+      },
+      {
+        "file": "public/composer.js",
+        "sha256": "89dd0fb05b9cd79a66e5559cd2870cd78cf49d102e1bfed02f4ef7e8337ebba2"
+      },
+      {
+        "file": "public/conversation-nav.js",
+        "sha256": "84d68bf478093633349d9d86d1b176766c5ee9fa15426c96d665e63fc440e8e3"
+      },
+      {
+        "file": "public/conversation-work-log.js",
+        "sha256": "9578c70ef5f1c7bdd7aefc3a4c5b960ee2b02924fef1661d694bee02fa3a86cf"
+      },
+      {
+        "file": "public/diagnostics.js",
+        "sha256": "4a2478f6d4cbb26611acdae307b1417e181d9e79a87840ec0c4852a74187a1a3"
+      },
+      {
+        "file": "public/diff-comments.js",
+        "sha256": "64906c26c5ee143e13e2153ca744a53a7e8acc6ef8b8f80f036ecd0263138afc"
+      },
+      {
+        "file": "public/diff.js",
+        "sha256": "55040a05a03390c6c63a8b025a78e354b7c5e0b4e773b0d430311d7556960802"
+      },
+      {
+        "file": "public/draft.js",
+        "sha256": "f3b2e8da81659a4b3c38e6d9bf43903bee48b9db8370537505f06a1715810b7c"
+      },
+      {
+        "file": "public/editor-settings.js",
+        "sha256": "9fdb44de0c124d88c2a25ff12af3bc529d859a9873e6b4d75fe4bc737b53970e"
+      },
+      {
+        "file": "public/environment-setup-model.js",
+        "sha256": "220aef12840ed351dc78d7282519affdf979b2cff2f332f0a321b28c1094b8fa"
+      },
+      {
+        "file": "public/environment-setup.css",
+        "sha256": "4a54e251953bd28a8ad79add659c95555066796fe60b726beb7e15aafb9826a0"
+      },
+      {
+        "file": "public/environment-setup.js",
+        "sha256": "d1018690c1ff21ae4128a3ae7e901087abe4e17a988d185ffb8bce8e181ead49"
+      },
+      {
+        "file": "public/error-recovery.js",
+        "sha256": "c098cb6671b862a09cd404936a4f69e66935562fb7252837242d7f4ab46e1eca"
+      },
+      {
+        "file": "public/execution-call-index.js",
+        "sha256": "9969b722efc7bb98d4cc583818ea63a8376fe09e5d949ba25cad64f8b099361c"
+      },
+      {
+        "file": "public/execution-timeline-adapter.js",
+        "sha256": "21bc4d43a02808a0942654819fe955f5ef8465446eb67ffbd36f2be40de050c1"
+      },
+      {
+        "file": "public/execution-timeline-model.js",
+        "sha256": "6a58fdffc86a7970369e692434890804796bb1b260638c225352d162152d18d6"
+      },
+      {
+        "file": "public/execution-timeline-state.js",
+        "sha256": "df16e22f3fdd205fe98a82d251be8d62ffa5e50fb8769cdcda91a4de9b2c8d68"
+      },
+      {
+        "file": "public/execution-timeline-view.js",
+        "sha256": "78b7bf0742fb522969844227fe057bd97c329513d783f42ff2abb8d1668e2281"
+      },
+      {
+        "file": "public/execution-view-key.js",
+        "sha256": "72379ccb517d1c718d45a918a9d08a24d4673eee4655b5460ca1a9c2a003728b"
+      },
+      {
+        "file": "public/execution-view-preferences.js",
+        "sha256": "18c12995896acc5b35db2e639f4a48f99d4c701a6ea10093169b0e9558c7089e"
+      },
+      {
+        "file": "public/extension-notices.js",
+        "sha256": "fe37aaa0f30ef39a3ce8214de5eaf2b0492eba5b720f19672ed9389b61ac9e24"
+      },
+      {
+        "file": "public/extensions/extensions.css",
+        "sha256": "a12e96e515bbff31d576b1e23e37195fd7f8a0d2a6606cd8f1ac7e6d0a11fa60"
+      },
+      {
+        "file": "public/extensions/installed.js",
+        "sha256": "e1a2cadcc66b82bdeec23769ceffe67b2520eaf3d69d27285412da00908c30f3"
+      },
+      {
+        "file": "public/extensions/market-model.js",
+        "sha256": "28af86c26f4761037d006d79726b4029d3c44099f8abb7f50bee7fa769240cd9"
+      },
+      {
+        "file": "public/extensions/market.js",
+        "sha256": "aba941ab5bbf4aedaa05bb1dc84d220777c0fb8349a7a480b6923a69f1b4f729"
+      },
+      {
+        "file": "public/extensions/model.js",
+        "sha256": "9ca81c07b8e3ee1758f50e359c63281dded2d976fe95d8dc67c78a2465869fc7"
+      },
+      {
+        "file": "public/extensions/operations.js",
+        "sha256": "0f47df10fb0adfe9209c6ad38fdb3422fd25c00b6d2f404acd51243bef5fdc0b"
+      },
+      {
+        "file": "public/extensions/package-detail.js",
+        "sha256": "fc67be6f4c322c60494bb4dad76508dde16e5063f370fc503ab8088266c5a873"
+      },
+      {
+        "file": "public/extensions/page.js",
+        "sha256": "c444b4da1b1d04b81b9d39b8f31aa70dd45e2c9fcc68e435ca70aa3d8c9f2e36"
+      },
+      {
+        "file": "public/extensions/parts.js",
+        "sha256": "05cd379e02b855f8a51958793b0e145bb9cc5a688c652020bd91846339236b4e"
+      },
+      {
+        "file": "public/fallback.js",
+        "sha256": "6c5bae820a81f6aeff04b8789633608c832806de5807a51d64922da846ec0bc2"
+      },
+      {
+        "file": "public/file-actions.js",
+        "sha256": "b2416ad6854f7a41e6f7045c133aa7c4b849a77800b2c782325c4149c69b76c2"
+      },
+      {
+        "file": "public/file-link-model.js",
+        "sha256": "f80dd8a0f7453e80c109da1ec53063e2c53e23e943e3b21d85b2428825060255"
+      },
+      {
+        "file": "public/file-links-ui.js",
+        "sha256": "2edec56f185e09cd695f56bf32c6abdf212e6c9254916323e0172fd8db1e060e"
+      },
+      {
+        "file": "public/file-links.css",
+        "sha256": "c95de51941133283732eb37f53666b54dcdc60f38002687135d39bbd3083c299"
+      },
+      {
+        "file": "public/file-preview/access.js",
+        "sha256": "1f6d30b594a0317e1fe37d2004486bc5ab6e7f41156a472584b47fe89dbf412a"
+      },
+      {
+        "file": "public/file-preview/archive-policy.js",
+        "sha256": "dc0bb04539c7629799a143d4dd577b3573a3bef11a10847f85dd52cede9832ac"
+      },
+      {
+        "file": "public/file-preview/archive.js",
+        "sha256": "cb3763cad878ca25b746b7e22e1204e8e2814d72c5be45f7a091a6e2e22e1df7"
+      },
+      {
+        "file": "public/file-preview/common.js",
+        "sha256": "f1a4336a83dce57473a5b47cddd03c545c67c282dd404584547459996254571b"
+      },
+      {
+        "file": "public/file-preview/html-style.js",
+        "sha256": "3d04884bb69aec63e7b727176144149c8acc70b5dd7fb99a88fd48c01a836a54"
+      },
+      {
+        "file": "public/file-preview/html.js",
+        "sha256": "4db193cbe4090a123ce18c049e87d850ccf4dc62adc56329ba6ecfc2f7e2e36f"
+      },
+      {
+        "file": "public/file-preview/image.js",
+        "sha256": "cc92f9daa4c8907971d54385d73e321474a34939e3f68e5f8f858f032a31ef15"
+      },
+      {
+        "file": "public/file-preview/index.js",
+        "sha256": "27d3945edf1638a954dfb78e2733906440bf9485a0841343d4f988651c32fdff"
+      },
+      {
+        "file": "public/file-preview/markdown.js",
+        "sha256": "6735a460c7d34ce4a8fa3b13c6e110c5c508bb8312348aa4bf558b88c9f9bc04"
+      },
+      {
+        "file": "public/file-preview/media-archive.css",
+        "sha256": "ab7d981150230b30ae6065aed89c2947a17a638ab8b0bcbbe9c97a69c5c3f19d"
+      },
+      {
+        "file": "public/file-preview/media.js",
+        "sha256": "ab87a474f2971a500b6cc53db5b6c9830241cdd0b9182a093f33303a6e515ffd"
+      },
+      {
+        "file": "public/file-preview/office-data.js",
+        "sha256": "482669ba3c0d0853e6cda0dedff0491150121f78c15cbb297370238c97cf5d9e"
+      },
+      {
+        "file": "public/file-preview/office-document.js",
+        "sha256": "243340cd2821c8679bd6869f6bcf583951d52081bc12864638fb779b6e0d51dc"
+      },
+      {
+        "file": "public/file-preview/office-grid.js",
+        "sha256": "09b44f0f44828ad278eff6850b1c551a220a8fc91e93dae489dff84151219f99"
+      },
+      {
+        "file": "public/file-preview/office-parse.js",
+        "sha256": "d8aef1b9a5f3b5e8cb02fe6c9ccc5dff96b7b54744f399baa80460757c9eefd4"
+      },
+      {
+        "file": "public/file-preview/office-policy.js",
+        "sha256": "41b8f9b5f501c977bb937b6855dc83c4022a6c3114fdf78a93d1d790bdd150c2"
+      },
+      {
+        "file": "public/file-preview/office-slides-frame.js",
+        "sha256": "8fc79d41fd7bd9447ea785f33a96dcad12e8c1df2466cc5a8a130c3b8286665c"
+      },
+      {
+        "file": "public/file-preview/office-slides.js",
+        "sha256": "de28714003c67ea7d64c238990515d5ca808e16ca13b504418918e6a2c2a7d85"
+      },
+      {
+        "file": "public/file-preview/office-worker-client.js",
+        "sha256": "6425c54688f9738871aed9a112934229303569bdb8de2990c70661749a919608"
+      },
+      {
+        "file": "public/file-preview/office-worker.js",
+        "sha256": "b58c06d1301ffddf2cd51ef7c6ca689b9868e98f658e83d484a84ec18d95b809"
+      },
+      {
+        "file": "public/file-preview/office.css",
+        "sha256": "27cfd7ec89f8450cb4c8069c55a42fe07b74b7b7ba053f4697c82a85e4e8d565"
+      },
+      {
+        "file": "public/file-preview/office.js",
+        "sha256": "81c24f864c385256aa5caf7ffd16b4c3846d6afda77c3f83ead4de11c41bee00"
+      },
+      {
+        "file": "public/file-preview/pdf.css",
+        "sha256": "27b788c83a5bdc418e99d6bc39be2585800e42a96dbf767126f5d3696133865f"
+      },
+      {
+        "file": "public/file-preview/pdf.js",
+        "sha256": "97abc017447b9691d40b0c64a66a48c0b4ba0a20f9ef4ca721bce52814eb6cb7"
+      },
+      {
+        "file": "public/file-preview/pptx-model.js",
+        "sha256": "26228620854722f656eb8b7bcae6ac2ab4df6242e22c018f553064eaf219bbf4"
+      },
+      {
+        "file": "public/file-preview/pptx-shapes.js",
+        "sha256": "0f1b538ab35a92455f5649963e93ba08ab8521a6707d29008a25c9abcc98485c"
+      },
+      {
+        "file": "public/file-preview/preview.css",
+        "sha256": "544dd051690297b28c52ea75ab5c800674050587c1b23dd94a94aaa97a7453f9"
+      },
+      {
+        "file": "public/file-preview/relative.js",
+        "sha256": "7fa789c3294359e3ba62253a3a580542958d7fcefeeb39f3364a003e24b668e1"
+      },
+      {
+        "file": "public/file-preview/text.js",
+        "sha256": "3dc41dbe3b28178759f161b793b1f14ffec7c78066b3cba2003fc69d0d684504"
+      },
+      {
+        "file": "public/file-preview/zip-policy.js",
+        "sha256": "94263ca16afd525f59f9bd51cf6e893ba38bee762dadfc9709c153d6ceb6a12d"
+      },
+      {
+        "file": "public/files-layout.js",
+        "sha256": "b34f2e370b1df5694477462710b3e32c56fa86acdb98965237d6f1aadc9e3f2e"
+      },
+      {
+        "file": "public/files-panel.js",
+        "sha256": "02882c842d6e18b560546731c1a670ca16930e37f4e5614f41fcbec64572fa1c"
+      },
+      {
+        "file": "public/files-state.js",
+        "sha256": "45f5945a917087f4ecc402fd540afe8717aa1abf6a2b5dd58fbbac72356c1d26"
+      },
+      {
+        "file": "public/files-tabs.js",
+        "sha256": "39187c1045b5486d761a174906d9847d7e59a05a402382a028073f86215784bf"
+      },
+      {
+        "file": "public/files-tree.js",
+        "sha256": "6073fba67ed52d73c7d90275d9ffaa6a909a2fb183b4d05678471b9e5e712fdf"
+      },
+      {
+        "file": "public/fonts.js",
+        "sha256": "904a563c8a6d19e45a5950e2d140122d3d6a766491275290104540d3e9d13ade"
+      },
+      {
+        "file": "public/git.js",
+        "sha256": "438d34a9789156cb90485f32e73b1e30c32a12e5abe382a8da5e35b267c24c38"
+      },
+      {
+        "file": "public/gui-browser-activity.js",
+        "sha256": "79f59dd06962bfcaa82fe57190640cf98ae994c0e4a0060db4b4a7bb069c215b"
+      },
+      {
+        "file": "public/gui-browser-capabilities.js",
+        "sha256": "ac6d365fca6ee12182e339e3172a8fdcc2177bfb61770da7158a4540b039dae6"
+      },
+      {
+        "file": "public/html-artifact-activity.js",
+        "sha256": "e0d498ca7200e448d7e388e1d5c70464f9802d5be823e8ac94c9f894d0b48d47"
+      },
+      {
+        "file": "public/html-artifact-controls.js",
+        "sha256": "aa7cd727fc0618f728548313d911e0f5f457ff1f74d0b6e702fece3d6c9f39d9"
+      },
+      {
+        "file": "public/html-artifact-dialog.js",
+        "sha256": "69b42642f4279f4dd7f95516986ff12f76e4bf4d2c9a694587174bb5e06ecf0d"
+      },
+      {
+        "file": "public/html-artifact-frame.js",
+        "sha256": "e89fc39ba2d9e87b149d0d6b62af23f1b172b866d52cf222c2406e4cfdcf101f"
+      },
+      {
+        "file": "public/html-artifact-interactions.js",
+        "sha256": "1176141e97f068a70cd159322b4c46833f12ac6758c8dc314fbd298bc88c675d"
+      },
+      {
+        "file": "public/html-artifact-layout.js",
+        "sha256": "7ed6001a7c17ab77c37893888f2291b19219b1354b9e413a8d8389574dad27a8"
+      },
+      {
+        "file": "public/html-artifact-measure.js",
+        "sha256": "2e87422da354b04d0f3b2025ac2f7846c528ab9a728ecc5516c1bf9e622a365f"
+      },
+      {
+        "file": "public/html-artifact-model.js",
+        "sha256": "cc127a70a7f6ed2cc3c1eef0e9b29e2e784b2f08f2ba1d02dfdcbdf88303c4c7"
+      },
+      {
+        "file": "public/html-artifact-runtime.js",
+        "sha256": "f49f304d7b373d0e2355e1af8a40f948e49a31d8ef112d5bd950c2ba38451373"
+      },
+      {
+        "file": "public/html-artifact-scroll.js",
+        "sha256": "02eb112321fd67f3d1f8f512f9c96f40ae21316f0f1788b6119c674ee6b5f05e"
+      },
+      {
+        "file": "public/html-artifact-theme.js",
+        "sha256": "6c4460c96bba05f3d35efb041198a9c1cc107794ac608979f268ad481dcd144d"
+      },
+      {
+        "file": "public/html-artifact-viewer.js",
+        "sha256": "0208bbb4f7c5fbdfea785f6397c4cce87585b95acecc6ccc32f96d7c5b136257"
+      },
+      {
+        "file": "public/html-artifact.css",
+        "sha256": "cf03b97fff6bf42e74bdb133703a5f0027f8cf60619acfb789b69baa8918ba49"
+      },
+      {
+        "file": "public/html-escape.js",
+        "sha256": "4754312ae99ecbbd62219f29f0a97d9f2e3efa8ef61f0dd7ee336c5f2b0ae403"
+      },
+      {
+        "file": "public/html-preview-model.js",
+        "sha256": "cc343f46cb38ebec69cfd32dd24616f71dfc8efddac8e410a49d4e7d99f12494"
+      },
+      {
+        "file": "public/index.html",
+        "sha256": "859a044cb425bbd93a300fda0a5af75af249f7bfa1e111e4eebb61480a49dc9f"
+      },
+      {
+        "file": "public/log-client.js",
+        "sha256": "28f6eca8e6100949e571d022260f89f8ab4beb15e2d8cefb0d03282a1271336d"
+      },
+      {
+        "file": "public/logs-export.js",
+        "sha256": "ad711297eb988d9f1ecb973a6f58a961e587c3639e83c8005900e075bd8600d5"
+      },
+      {
+        "file": "public/logs.js",
+        "sha256": "144bee1c3c12fab071b475115f5fa71483c1155175e9f5723dbdd4af33b5cbcb"
+      },
+      {
+        "file": "public/markdown.js",
+        "sha256": "6dec347311906832a18246d72dee94b5b2ad5775b2e155b48a2b63a95360417c"
+      },
+      {
+        "file": "public/mcp-activity.js",
+        "sha256": "947f07ac5ccfdd5db31f88dcf6fc599dd5175bb4e8a17cc28b1284f71e6b4f7b"
+      },
+      {
+        "file": "public/mcp-capabilities.js",
+        "sha256": "8507cf221a618c25181917de1f2b249fed65e3d7615bcc9d25baaf0d7c4d9162"
+      },
+      {
+        "file": "public/mcp-market.js",
+        "sha256": "fa7221a71f5e41bc56b8e5458ec8c81ffa8fb7283973b3a9a18ee1a52856760b"
+      },
+      {
+        "file": "public/mcp-observer.js",
+        "sha256": "9b3528ccbf35fa6779d90eb6841edc5e7de5d1b1d26df432b921f93205609733"
+      },
+      {
+        "file": "public/mcp-settings.js",
+        "sha256": "d54bed3d0a6527e7ca9bbd84a4a31e62a8a1d256d8360ae8f1a765ecb93d8a96"
+      },
+      {
+        "file": "public/mcp-shared.js",
+        "sha256": "e362d94843835833103dd561ff41ffec8f7aae5af03c3b239919178b0addef85"
+      },
+      {
+        "file": "public/mcp.css",
+        "sha256": "6d1f146a86e490f611f181cfa1f0812e3b8d8efd5b39d627d43f60804f828695"
+      },
+      {
+        "file": "public/memory-activity.js",
+        "sha256": "b4e61d81a9d218f16d8c1eb4627198019c0d7f49915d46a8c8c69be9125bad49"
+      },
+      {
+        "file": "public/memory-capabilities.js",
+        "sha256": "e9d24582d9f7e414578fcde693782e5c03f773c4a36d71cceb74bece44493591"
+      },
+      {
+        "file": "public/memory.js",
+        "sha256": "87d9a1304ee1931f63ce5f948ca2233bd57553459649c2cc3886b9c2860d9c9f"
+      },
+      {
+        "file": "public/message-edit.css",
+        "sha256": "9cc3d443be0ea8c8d25ce7193d0bb680cfd24ed391d1035768349069835ceb6b"
+      },
+      {
+        "file": "public/message-meta.js",
+        "sha256": "ee292f9f84c1b66829cef88b89d58089b8dd041bc9c15f8f2f8ad03b07b4b649"
+      },
+      {
+        "file": "public/messages.js",
+        "sha256": "dacd6eaf3afc16be9f7b8d02e5c8274af7a50197dab7341e0d3cc6268c9081c7"
+      },
+      {
+        "file": "public/model-capabilities.js",
+        "sha256": "85950be4a4c699f0a6bde0a0733179dc4deb67aac3b6bb04478476a241b50486"
+      },
+      {
+        "file": "public/model-fallback.js",
+        "sha256": "e942ee6feebd248e39f7e9a32f358886bea690238c4f2c637adbcedfe4594d2a"
+      },
+      {
+        "file": "public/palette-model.js",
+        "sha256": "08afd5c76fe8de679ab2a7890f20f4863d8399539bf4e2543b6d6d2428529fc5"
+      },
+      {
+        "file": "public/pi-update.js",
+        "sha256": "2985e3b106b1855284ae3f5cd790ea3e6cb38d6d79bcf85128be9486fa549bff"
+      },
+      {
+        "file": "public/plan-live.js",
+        "sha256": "c138b764f0e7d097a2b012b2ca9421ad3e792cc2b4bc6926f2b3bec75ca0cfa5"
+      },
+      {
+        "file": "public/plan-model.js",
+        "sha256": "f3a224c43557416efc8af10558bd7e23972c0b20b80fd627932c999c204e2624"
+      },
+      {
+        "file": "public/plan-view.js",
+        "sha256": "9b790f87f3b073e5e8975b00fdae27439ad618acf37e0f1c56150b0a403f8a46"
+      },
+      {
+        "file": "public/planner.js",
+        "sha256": "4a1c90edae6eea2df163c61a471d35e87b767c3f0fc2048799b41c0c2215a79a"
+      },
+      {
+        "file": "public/process-activity.js",
+        "sha256": "ec6cc4afbcd730951019cf6d41418ea192ac4ec0cdd22f9b967c96b786a58fad"
+      },
+      {
+        "file": "public/process-panel.js",
+        "sha256": "b821af1c7d26d7613f710f6144b22780c44eb79a0a45ccb5756b152ea9b3003b"
+      },
+      {
+        "file": "public/process.css",
+        "sha256": "f5c78ea0fbcf0fc11ee7f606ccfb133f928e17ee56839467aa3500082025e517"
+      },
+      {
+        "file": "public/project-config.js",
+        "sha256": "e2942d5b1e36d4a5bdbad06ca09199cec0779767d48b8fd081c7a5e42d392b45"
+      },
+      {
+        "file": "public/project-relative-path.js",
+        "sha256": "8dbaf279e67bdd0a97af9e9356c1b572c86848c28f397226ccd7676d43cbcac2"
+      },
+      {
+        "file": "public/projects.js",
+        "sha256": "fac5e49f9bee18e80ee3a5d9d3a7042302ddab97180b50ae81d905539a336054"
+      },
+      {
+        "file": "public/provider-auth-copy.js",
+        "sha256": "b4f68c200e4c6ce39ba910552b888d2cffea99112798702de07b997fb2090c03"
+      },
+      {
+        "file": "public/provider-auth.js",
+        "sha256": "c8214ee4d47aca6ae40b0dcbae7a579dc476279e731a0fc8b46e2ca62dfde91f"
+      },
+      {
+        "file": "public/provider-management.css",
+        "sha256": "0ead7ef8819847e92b95fa93b105f73327f1b408c66f54e99309c14541ce44d6"
+      },
+      {
+        "file": "public/provider-management/advanced.js",
+        "sha256": "ccf80e782285556700feac0d9853f8daff53e3e77dfa97f75c7212c0122e22f0"
+      },
+      {
+        "file": "public/provider-management/catalog.js",
+        "sha256": "f6219cbd0721a293cb8c76ee39aba70c9822e4875e78693ddcbdcea1e639f2e7"
+      },
+      {
+        "file": "public/provider-management/connection-fields.js",
+        "sha256": "55c2d578dba2202873a59e92297a019c21b6e7f04ff14c52e2026bdc81841b05"
+      },
+      {
+        "file": "public/provider-management/contract.js",
+        "sha256": "5144db9255a13e2d6fd904bd68d1866074bb478694415e9e3073204108dbca73"
+      },
+      {
+        "file": "public/provider-management/credentials.js",
+        "sha256": "20c27a8539d1623c2e3632ee2196ae47ccd92916a00a9dd8d546b3984c22ff7a"
+      },
+      {
+        "file": "public/provider-management/dialog.js",
+        "sha256": "736eba53a5683dd05193c22ef62e6dbf8d15d3b99ef2025ee55ba578eb49d63a"
+      },
+      {
+        "file": "public/provider-management/discovery.js",
+        "sha256": "5fdda44b97dcf42e2d47ad6cd2eca88675cf41479a475f7219f9a7491626b9cc"
+      },
+      {
+        "file": "public/provider-management/dom.js",
+        "sha256": "e67cb6231c0d22b3329bee1b543a7a36999e9d48371d9a542af12f9c267187b4"
+      },
+      {
+        "file": "public/provider-management/import-config.js",
+        "sha256": "f17548b5107b1958b5edc554e4c05a9bbc56cb30986b333023190dae77e56bfa"
+      },
+      {
+        "file": "public/provider-management/model-panes.js",
+        "sha256": "6348c782971d6e300dbd8fdbe0377e6bba347f0063162dff8fd6b0c470aacc45"
+      },
+      {
+        "file": "public/provider-management/model-visibility.js",
+        "sha256": "8e645a4d59967b6ef79a0b2de8232dd8fb708cea19fb401496ae92da6ee960ae"
+      },
+      {
+        "file": "public/provider-management/oauth-account-dialog.js",
+        "sha256": "f27d538dfa4678cb9da192bf37a0290a7220afb48bad704b83a43411955cb154"
+      },
+      {
+        "file": "public/provider-management/oauth-login.css",
+        "sha256": "9467adae1a4b9be4c2513fe3d4f0f4195693a798787739b25442a01516c4205c"
+      },
+      {
+        "file": "public/provider-management/oauth-login.js",
+        "sha256": "44e2a3eced1304c0f9644f00860e5b42cb8512a42998d68f1a07f49f15a7c2ab"
+      },
+      {
+        "file": "public/provider-management/oauth-session.js",
+        "sha256": "5325dc116137d9f2bb01dc4c0f2c682858eacfc00d2e05a8b81b9eda034ee6a3"
+      },
+      {
+        "file": "public/provider-management/recommend.js",
+        "sha256": "c0aace5768b45374a82a8e9d84726dba651dc8e1e369c3b5610d713c4e07796c"
+      },
+      {
+        "file": "public/provider-management/service-chooser.js",
+        "sha256": "a8421139f041afa90ae516443851e0a7c7e3ffcd234338957baca4ae4bf9e9c9"
+      },
+      {
+        "file": "public/provider-management/state.js",
+        "sha256": "e4aaee5a79f692ade6a550fd21d10c39e9e8f8adef9a8bcb54c23b148203f7e3"
+      },
+      {
+        "file": "public/provider-management/sync.js",
+        "sha256": "ab9bd833fa9f185e5e701ebb25b74f17b6888ce98676790022b66d8633f66f36"
+      },
+      {
+        "file": "public/providers.js",
+        "sha256": "731eabc828e7bcdc359058a9a9d812f8b904a31d1d4f3be4fc1aff8777b7f8ae"
+      },
+      {
+        "file": "public/reading-position.js",
+        "sha256": "31b99097f9ea2d9006ef76b86d6bae0c63d58216c149a7e89e165e67642968f4"
+      },
+      {
+        "file": "public/review-comment-data.js",
+        "sha256": "88a52f5d581511da12fcbb21193cdfd1720ae576be4b179b2b068c4140199c59"
+      },
+      {
+        "file": "public/review-comment-limits.js",
+        "sha256": "3bcdf3cb1eeadb9f6bdd5c1501c28f09b45b1644a74481d23a56be0007953575"
+      },
+      {
+        "file": "public/review-comment-persistence.js",
+        "sha256": "4867ee04e1a5d2a9b761758eba88a4efa32ea296dda9977d7892d27be506364e"
+      },
+      {
+        "file": "public/review-comment-range.js",
+        "sha256": "ccc634b7fac41b4e4ae98afa6603c71e6250c2f13fc5672ed67bfcfaf8844bf4"
+      },
+      {
+        "file": "public/review-fill.js",
+        "sha256": "0027e2a5f4ff5f54b32b5f9025d52a8c79dc9a9bc93373a06a8c5ab20bfbf7fe"
+      },
+      {
+        "file": "public/review-task-preview.js",
+        "sha256": "efcccb0432e93d06fca3329163b4692795b1bdfe8c4c972c9bc73cb6800b6bc2"
+      },
+      {
+        "file": "public/review-task.js",
+        "sha256": "07eb25f8580f6394539edd0c5cf1adb1b67e36937bef54c080fc634d08fcb87c"
+      },
+      {
+        "file": "public/right-pane.js",
+        "sha256": "be1c9652ae2bb34ec4bcc34d9641a6de2b3e7b3724a8494137f6ff7e567c6f10"
+      },
+      {
+        "file": "public/rpc.js",
+        "sha256": "599307b633fbdc9d2eebf66c9921630d892bc298346a4cf5741c589d53c54015"
+      },
+      {
+        "file": "public/runtime-attachment-draft.js",
+        "sha256": "e1fb6913ab2c9446e54e6c520f0e2e88a2e17d0244b08958ff6a74f87566f6ac"
+      },
+      {
+        "file": "public/runtime-conversation.css",
+        "sha256": "2bb18bb45c7ede7ebf3e68e332c88e10e7782f8c49bf51544466393ec895e1d1"
+      },
+      {
+        "file": "public/runtime-conversation.js",
+        "sha256": "455033e769abcb7852b5f3904cd83b6003616fc9f9ab82602903ccc5898baec8"
+      },
+      {
+        "file": "public/runtime-display.js",
+        "sha256": "8a6d499179db971babe3d7c39aaaa59786e2ff96b397c67376a0beaa040459ac"
+      },
+      {
+        "file": "public/runtime-draft.js",
+        "sha256": "daeaba68be1e2dac1fdf05eb7465b0e51ef0a9350316313f8e93cae6cd7c7326"
+      },
+      {
+        "file": "public/runtime-fallback.js",
+        "sha256": "068c94c101cd014bf68f220a09de75822f2c928f9ddac5c87db344bca1eefcef"
+      },
+      {
+        "file": "public/runtime-models.js",
+        "sha256": "be2d4defcee958589fd3a492ea892ca8587a214829db5e7eab0278adde9d7485"
+      },
+      {
+        "file": "public/runtime-nav.js",
+        "sha256": "4e6bd84a7657e700bcaa21a3037845216b455344b580816c4551079caea7bd9c"
+      },
+      {
+        "file": "public/runtime-picker.js",
+        "sha256": "0e3dcd7c4977eedd0da5805c086374325a22f5bc360fac0e34cea14e9ac40a5a"
+      },
+      {
+        "file": "public/runtime-recovery.js",
+        "sha256": "fd2f77f2dad0b8fee76132e7d35e6059cab674ff767005bed625a6171f9d4898"
+      },
+      {
+        "file": "public/runtime-resources.js",
+        "sha256": "e7c5871f14c085101311bc0b005aa6d32a51ba8c6b7b57b103f5602831043c1d"
+      },
+      {
+        "file": "public/runtime-secondary.js",
+        "sha256": "ba06474ea57830d8bb706bec06538c655d8f4c96ed1321b57d062f6f28e0a411"
+      },
+      {
+        "file": "public/runtime-sessions.js",
+        "sha256": "9a324473036a134331409eb9ef84c73baa7e1ff43091454d441053e36fd10b71"
+      },
+      {
+        "file": "public/runtime-state.js",
+        "sha256": "d14f389c3f4a2009c9441f2e088f24eb95f0527b602ce1511991c6d69683a7dd"
+      },
+      {
+        "file": "public/runtime-store.js",
+        "sha256": "76e9cfdb0db11cf9dc4c750a3f57c72d05ff25f2a8f6b38d168698830a36f7f4"
+      },
+      {
+        "file": "public/runtime-timeline.js",
+        "sha256": "c09e5103743b78edf1b9f2f9bae5d84be7d81ecfcad6634c226f4b23135b6bab"
+      },
+      {
+        "file": "public/schema-drift.js",
+        "sha256": "341c5dc5e857c17667dfa167c1a20fc98a90fd13d44ce9f8ce102e8224d1c5c6"
+      },
+      {
+        "file": "public/scroll-button.js",
+        "sha256": "9b6bdcb71c45a9db8dd4492756b3c2d1ea9cabe56dd580627828a508ef4bf696"
+      },
+      {
+        "file": "public/session-changes-panel.js",
+        "sha256": "39367b574057de5391212e7d200bce72db2f220ef18004c211e8ec9dee3205a1"
+      },
+      {
+        "file": "public/session-navigation.js",
+        "sha256": "a1753e01837be1eb70b97dfe731dce208fa0d05eeee504960e0d2447259d56ec"
+      },
+      {
+        "file": "public/session-plans.js",
+        "sha256": "16f18dd27ced900aa93dd137aa4e7c9a9be1bad239c40ad66a103d2bb4c83c4c"
+      },
+      {
+        "file": "public/session-revert-object-api.js",
+        "sha256": "dff09e708b73482c899ab205415950603fce3a2549b04f1fe0cfb74be8172ee6"
+      },
+      {
+        "file": "public/session-revert-object-ui.js",
+        "sha256": "eb8764e364027e1902120149ea4a75ef4930ae9032733944ef5c87f8c1716324"
+      },
+      {
+        "file": "public/session-search.js",
+        "sha256": "782b96a44aba1ef2c12a14021ae1fd487b68ba3d9921c56a6bedf544113bd4d0"
+      },
+      {
+        "file": "public/session-selection.js",
+        "sha256": "c45d9c88d79541c6908df040efdd97d17c3e220b889da957b57e706dfb850cf7"
+      },
+      {
+        "file": "public/session-stats.js",
+        "sha256": "439a1f80e4fab7021cd47326516eb1bf5b94411e1e54620974ee95b669a5d74a"
+      },
+      {
+        "file": "public/session-title.js",
+        "sha256": "6ae26b717db4fcdb5060f32b2a0589e3e2607757362b0caa4f14efe6226d7af2"
+      },
+      {
+        "file": "public/session-titles.js",
+        "sha256": "bf88c3b27bcb89fa5ba6290fb53b717b63137f0644666e2ca8b58ee47d791624"
+      },
+      {
+        "file": "public/sessions.js",
+        "sha256": "1839d4974e6d2ca7067bbacffdeebdf8b38252300372e16634976fd98b76b593"
+      },
+      {
+        "file": "public/shell.js",
+        "sha256": "35da37c08cd2c574569c8966e8543b62612aae3a9635ff3353d133514456339f"
+      },
+      {
+        "file": "public/shortcuts.js",
+        "sha256": "59ad5941c9813658b4d29069f21852490c3277fc3614bd043c7682f0c82c11aa"
+      },
+      {
+        "file": "public/sidebar-expansion.js",
+        "sha256": "1a1ad34928b494d4fbc46aef7b9c4e1d319631ab12909ca4842162a36d5ec484"
+      },
+      {
+        "file": "public/sidebar-layout.css",
+        "sha256": "4ec98f9475d349deea6f317c462b6c1c8fb21888d77fad59a01b4ec6d6a6b86d"
+      },
+      {
+        "file": "public/sidebar-notifications.js",
+        "sha256": "65e5b946ca7479822484dd15ebd025be57c792c994b24551ac11e155615b804f"
+      },
+      {
+        "file": "public/sidebar-search.js",
+        "sha256": "b10b4c2a34a719f5ca0eed9649059b327c9f7fc020fd5ee3e8d450a912b6f66f"
+      },
+      {
+        "file": "public/sidebar-update.js",
+        "sha256": "67e9bfc245436ad29b445c805a3f53ec8f01f3234f34c430ace6925a1093bcc3"
+      },
+      {
+        "file": "public/skills/detail.js",
+        "sha256": "43b026e5310674a556608fe20238cd156d8a8fa131554b98a2e81f64bad92003"
+      },
+      {
+        "file": "public/skills/editor.js",
+        "sha256": "ddcee0eafda2e931d1a03f9096dec0740de0326463072e71e8b23415a1033c2c"
+      },
+      {
+        "file": "public/skills/external.js",
+        "sha256": "9523c6bea4b194c889acc4ca00b7e974dcc230b123af251c5389d35a24b7059e"
+      },
+      {
+        "file": "public/skills/import.js",
+        "sha256": "b40ce43baa3a516d02f7f3efcbd48aadb0e5398f55f11b1207f06a040382c5f6"
+      },
+      {
+        "file": "public/skills/market.js",
+        "sha256": "3237dc8da1fa1fc1b51135ffc95b46327bca2ec3cc86e274f4a9b627a37d8e97"
+      },
+      {
+        "file": "public/skills/model.js",
+        "sha256": "d1e0949998202e2e61deb663a7a01c05497c9fa0a1219d4a2a0443fc4f828dc9"
+      },
+      {
+        "file": "public/skills/page.js",
+        "sha256": "354e5fe5929ed265371d2ce174cf0ccd7b5c84301b782c6dcb58c61f2665e9a1"
+      },
+      {
+        "file": "public/skills/skills.css",
+        "sha256": "8e40da63a31807d14f1701d2128a2b77c8283307dfc85eb9ba5da607e7722e37"
+      },
+      {
+        "file": "public/skills/target-picker.js",
+        "sha256": "a5869a5dbda3824e0c6559ab0bf96f5098155074bc665d8fa511b675d9e251fc"
+      },
+      {
+        "file": "public/specs-panel.js",
+        "sha256": "bc35991ac339c140b01e1e7e69b14aa05e8c6eeea518be20526de7f9aa8c6944"
+      },
+      {
+        "file": "public/specs-tree.js",
+        "sha256": "9464d19c0015e674c5fb0016e52da6c711f54558d37f758f3b1fd969bced2cfb"
+      },
+      {
+        "file": "public/specs.css",
+        "sha256": "646a1460995f3040dd41fb8cc967332e346d0c5cdcab102a7ab04cdb719ac04d"
+      },
+      {
+        "file": "public/state.js",
+        "sha256": "7c7ba0eb3454abcad425b320fef6999a9c593615f25f44c9d2945f86fff8e92a"
+      },
+      {
+        "file": "public/status-copy.js",
+        "sha256": "f8aff3e230e551afa0f803bc3471e7c410535d0a2228763265082d9c16c02d28"
+      },
+      {
+        "file": "public/styles.css",
+        "sha256": "52fa6801ffedf55a43f84a4006b2c172c1e856b6cf79f63b64c64ac5ad9fe8c9"
+      },
+      {
+        "file": "public/subagent-activity.js",
+        "sha256": "30af38738830c46b95818f0da31c2120e9267da60777a40e39b0d5d0e765457c"
+      },
+      {
+        "file": "public/subagent-capabilities.js",
+        "sha256": "018c13bff695ecdcbe72a8efbd64bd351af4ad3bd8cf435af05a0a76c0bca16a"
+      },
+      {
+        "file": "public/subagent-conversation.js",
+        "sha256": "a194a07aab1836f3df3538a6eb82a8d634541f49719f367ae2cb14830cb3dab3"
+      },
+      {
+        "file": "public/subagent-history.js",
+        "sha256": "73be146765b7f9f950d99b5b4fac7a7bda6a6af3fe1dc557d775dad6f8fe4c3e"
+      },
+      {
+        "file": "public/subagent-model.js",
+        "sha256": "d878255482204b9a969671ef8d3cb7525be5a409c9f211324a65a28f57287127"
+      },
+      {
+        "file": "public/subagent-tasks.css",
+        "sha256": "4eedfc9092c80c949d585aaf39045b4ee055d73f090e6718a809bf76027905ab"
+      },
+      {
+        "file": "public/subagent-tasks.js",
+        "sha256": "2f2a8d1a8e9fef3603e8000ab03e83a9f5bc6b78dd91f5b485b0e5a686b27c44"
+      },
+      {
+        "file": "public/subagents.js",
+        "sha256": "bea4bf7dc13cc3535c35e734353424a9a0e11310feb3fb6356c2d1c7a739aadc"
+      },
+      {
+        "file": "public/surface-preferences.js",
+        "sha256": "779ae077e3b09c0e373d118c8d1e5f9aa60eb48b2829fdf9d432a63e62230c10"
+      },
+      {
+        "file": "public/system-settings-network.js",
+        "sha256": "8ddf2df9c6119bcbb5bf4c0fd919c9f39f8c7677dfb9fbf1298fce396d2fd490"
+      },
+      {
+        "file": "public/system-settings-storage.js",
+        "sha256": "b19b9d2877e9d82ea533ccce0e861fa0253c0f916e425c82283550e2f46bf2e6"
+      },
+      {
+        "file": "public/system-settings.css",
+        "sha256": "cd8a0a3d88235e155dcbd680412606590be1693061cb48bbfde80406042471c2"
+      },
+      {
+        "file": "public/system-settings.js",
+        "sha256": "3922ab02dfcbcfde0db3e2b0f5716f5c212e01f889a3f57703af4a04424fa64e"
+      },
+      {
+        "file": "public/terminal-panel.js",
+        "sha256": "b89ee57e1d8437f3062a513a18030d53b76dccb022535ff9eb2d0424881ab242"
+      },
+      {
+        "file": "public/terminal-session.js",
+        "sha256": "17ec9a75796fa35d4a246ccdcba8b35e997b903574502adb3e79fce64ac19361"
+      },
+      {
+        "file": "public/terminal-tabs.js",
+        "sha256": "04d10835008912f77b1d174540c64569fc1abfc6aa86e6d53774da781e695e3c"
+      },
+      {
+        "file": "public/terminal-xterm.js",
+        "sha256": "487bdafffbf90eddf9bdc615c6ee4912226826806c9b2026e56bb866b6e132be"
+      },
+      {
+        "file": "public/theme-init.js",
+        "sha256": "f81f595dfb1e9bd12268592d96ab338339fa2758e02bcbbf53c6ff5491b8ebfa"
+      },
+      {
+        "file": "public/theme.js",
+        "sha256": "3e2f40b758656855fbf45b06287a0028d5fd384c1563af7a3f4d7cadd25b88c0"
+      },
+      {
+        "file": "public/thinking-availability.js",
+        "sha256": "774f1caa44af0ff6f0b7c22dcda512201a6381d2bf8d3cc712b7f6f5405b9a5f"
+      },
+      {
+        "file": "public/thinking-dots.css",
+        "sha256": "29c72645a4a9f6cfc81f77dbd0f83682c017ba800b9cb0927c6279c8a15f722c"
+      },
+      {
+        "file": "public/thinking-dots.js",
+        "sha256": "e38d9a69fce2db53bf8db22f9fa2d0b4c42a1c1331aeb72a7f5183263a837e03"
+      },
+      {
+        "file": "public/thinking-float.css",
+        "sha256": "4b0dc955102e84f9b5272f9b4427fd70d32bbae7d6783f79f829e4205abf8af8"
+      },
+      {
+        "file": "public/thinking-float.js",
+        "sha256": "56b129ec0d24d5604f0bc128750a80ce5f045e6a743de62b0d297193ece8e05b"
+      },
+      {
+        "file": "public/title-revision.js",
+        "sha256": "67177c56f57922fc578edaf4e9e9ed0ae43dfec60a37036dde3ea2a1d5e66dba"
+      },
+      {
+        "file": "public/tokens.css",
+        "sha256": "73780e20d75d2a4a484a0510019469559fe68412cc3c13179d6cebc6ca303856"
+      },
+      {
+        "file": "public/tool-history.js",
+        "sha256": "87dd1030eb1819d6fed1d120b641dccea61b98b53a23ec0e371e0d9a89c3ff8c"
+      },
+      {
+        "file": "public/tool-model.js",
+        "sha256": "8d2f4d119df04ba7da13b104187cd912b7ca9794f23d1b850d565d15f78a61e7"
+      },
+      {
+        "file": "public/tool-observation.js",
+        "sha256": "65ca586893e53d8e1b059f84d47031bda415fda262cacff83f1cff844064f4a7"
+      },
+      {
+        "file": "public/tool-view.js",
+        "sha256": "24fa0b61fe29a903987e5aaa951789c2cd889315a84f33568ddf758135e5e178"
+      },
+      {
+        "file": "public/tools.js",
+        "sha256": "843b5786825af0c7fe7f7f99581b24116d5501a2233498b8354893eb15441aec"
+      },
+      {
+        "file": "public/tree.js",
+        "sha256": "ea947d4eeece49dea8dda08e1eaa8facbfb97fd6a1e52ed4221d2b48434781bc"
+      },
+      {
+        "file": "public/turn-outcome.js",
+        "sha256": "e4339e2ce9194449fdb247fae9a3c9d711652953a2cf5d64056bdc2a7d6ba0f1"
+      },
+      {
+        "file": "public/turn-throughput.js",
+        "sha256": "b3f0b87c6ad9a504e29f9917491a25127ab087f1ac090b9c1d68ada770da4faa"
+      },
+      {
+        "file": "public/ui3-composer.css",
+        "sha256": "2aab565e7fd710b2e0c55a0e93779e11d36e683a97cc5b4dd550ad804888c0ee"
+      },
+      {
+        "file": "public/ui3-inline-commands.css",
+        "sha256": "75b977cef7d6373e4ea5071be3a8c563a57fbd480b1fb367c6bcfb351038458c"
+      },
+      {
+        "file": "public/ui3-model-picker.js",
+        "sha256": "c177cdf06df1dce93ab03aef6558e09028ba6baa5d72f3bdd571e86d176a3fe8"
+      },
+      {
+        "file": "public/ui3-model.css",
+        "sha256": "59dc67e1d669e2ce506927e36ab6ada18bbbab6ea308ade8c66c7f0353ae5ad4"
+      },
+      {
+        "file": "public/ui4-approval.css",
+        "sha256": "a50f88d863567617029c5cc067f1186bc0524f0225ec3ebfbc6bfa17ca4f41f9"
+      },
+      {
+        "file": "public/ui4-feedback.css",
+        "sha256": "c4ad42ae9ca17d4d39f91845833cea447e4047f9aace9df23411629e9bf6f6b8"
+      },
+      {
+        "file": "public/ui4-pane.css",
+        "sha256": "60d9a2625325f983995eea3f541e683f8ac36e557652d1c25636e15a3c9c7cb7"
+      },
+      {
+        "file": "public/ui5-logs.css",
+        "sha256": "dedc7586afd09e71bc5b80212126fc4a5943e591ccac4b94a7f35efeb8ba8ef6"
+      },
+      {
+        "file": "public/ui/action-menu.js",
+        "sha256": "ec32232b7e39eb165bbcbef42752d0ab9f78255917f3d2fa0931e180fd6623a7"
+      },
+      {
+        "file": "public/ui/anchored-menu.js",
+        "sha256": "3b95ca2cbb6aa39a867246c023af4de43edd03623468740c5ac945b10b228f15"
+      },
+      {
+        "file": "public/ui/application-notices.js",
+        "sha256": "08bbff26c15eeea7fb4cb7592229c0e21610fc5c3acf94a2d5587bcd4c569ec6"
+      },
+      {
+        "file": "public/ui/capability-setup.js",
+        "sha256": "17d15741bdf7deb7ad17acb7d889f505c61aa6b86bda5b71c81f3563dc207163"
+      },
+      {
+        "file": "public/ui/disclosure-motion.js",
+        "sha256": "d0e5b0d1d1262223e30dddbf47d02037be30419bae8cf1a0e7ec1232cb271ac8"
+      },
+      {
+        "file": "public/ui/fallback-settings.js",
+        "sha256": "376d0b6a9730dd0b2da4a20dedb4eb3052947d1bedeec32773a7d30e1312932f"
+      },
+      {
+        "file": "public/ui/file-icons.js",
+        "sha256": "7fee534a2b29cadaea0d77598a88f11bd1010288f565d70b244318fe8e407ddc"
+      },
+      {
+        "file": "public/ui/font-list.js",
+        "sha256": "189371a27ec2d5ac911579178f8aaacd6cc005c51b50322f81b8724ab98f1603"
+      },
+      {
+        "file": "public/ui/font-picker.js",
+        "sha256": "6deff45258ea67fc62e23070ca8cf9c4b2ee8e594ba631d88bbb9e4a67cc7087"
+      },
+      {
+        "file": "public/ui/icons.js",
+        "sha256": "3648f2970ec077c29d6b873f4b5343430f75d8e34927ab2643ec1bfe78928117"
+      },
+      {
+        "file": "public/ui/inline-command-menu.js",
+        "sha256": "8286c4d21ceb933e2a8f70c063cef8f97831819357de11c301ca88b17ee23df3"
+      },
+      {
+        "file": "public/ui/layout-motion.js",
+        "sha256": "d90c0fd7987ed38f6ee0619179046bedb050b99a3f05d3371134607978712744"
+      },
+      {
+        "file": "public/ui/message-actions.js",
+        "sha256": "4e4095f084ecda3baabed56bf342ae89c4e5fcdc3c9804980e198e5975fce061"
+      },
+      {
+        "file": "public/ui/message-edit.js",
+        "sha256": "bcbde21711cbab77b4bbf477bb5a52c0f5d80dcabce956f014d0a9e0058c6b0a"
+      },
+      {
+        "file": "public/ui/modal-motion.js",
+        "sha256": "402539e7ea0f122cbaa1cf43142a62fd0d4b3dadca779365bd4608aad9e8d9af"
+      },
+      {
+        "file": "public/ui/modal.js",
+        "sha256": "bd376b45e4fc0af05b18f72457baf25de32d3fd01524287f03befd5dcfde3639"
+      },
+      {
+        "file": "public/ui/notice.js",
+        "sha256": "1458293267323a8f5c66465ebc69bedcc5d656773f39935a96801cb5e809b3e5"
+      },
+      {
+        "file": "public/ui/picker.js",
+        "sha256": "9fdc7c2f0d73be38f8d13543adf4a129f89dd5eb11cb145aa66ea0303b8e629d"
+      },
+      {
+        "file": "public/ui/popover.js",
+        "sha256": "109a11fdada93ba9cb8b53ef942f670b56a6f33f7b724eae3dbba71e12d0f161"
+      },
+      {
+        "file": "public/ui/primitives.css",
+        "sha256": "c628f6b58ae6bc1d7649104279322146e5388595c81deca373b549f6acdf833d"
+      },
+      {
+        "file": "public/ui/primitives.js",
+        "sha256": "dfcb8e949370e033a989596173cffbb82570bba0eed23df731b34df8e7cb6f02"
+      },
+      {
+        "file": "public/ui/project-picker.js",
+        "sha256": "ab186f9e9903e697e2da55b9b4bf59d5e607901982cab6979b27a82cadccd0f9"
+      },
+      {
+        "file": "public/ui/resource-dom.js",
+        "sha256": "9ae859973d2e8933fb026d4e0a4f368ede03c661a5e19685b19f9ef1390ab95e"
+      },
+      {
+        "file": "public/ui/search-motion.js",
+        "sha256": "9b050e39fc915f0a747985ba47246410dd5114966622a8d3309371b4513fe584"
+      },
+      {
+        "file": "public/ui/secondary-surface.js",
+        "sha256": "aba0bae653a3ef0825a1c2658acf98465838335db6bcd82b708161fbbc703f5a"
+      },
+      {
+        "file": "public/ui/selection-motion.js",
+        "sha256": "49e7ced4f8d1c17dda0ba1a8de3701f29f9e5dec2035680ea210c02e67991e82"
+      },
+      {
+        "file": "public/ui/session-orbit.js",
+        "sha256": "1f70d35d4b9082c6651ae806101595388e81d388f22d5bf5fa8362d9ec0cdf08"
+      },
+      {
+        "file": "public/ui/settings-surface.js",
+        "sha256": "fb7e42f1238e08350a824228f6528e791cba592bf9b2d37551faa5edfa756067"
+      },
+      {
+        "file": "public/ui/shortcut-help.js",
+        "sha256": "d788d4f6106ffb86bc4afee137edfb32e38876d293abfaf1a9ea53c7944ad885"
+      },
+      {
+        "file": "public/ui/sidebar-layout.js",
+        "sha256": "24f3d1207b4be7a45ec6cdb3ae2e0ac477c8685e3389712d19b3dffacd66d0a4"
+      },
+      {
+        "file": "public/ui/source-highlight.js",
+        "sha256": "eef26ac84e82a663bfc2c8d024227216c887e1c69b782b59f54f68f17cf46d50"
+      },
+      {
+        "file": "public/ui/split-workbench.js",
+        "sha256": "bd6327eb8b66fc6237ba71536e3fd49dcd071f5c6c8f02991bdc5e1aa911a813"
+      },
+      {
+        "file": "public/ui/surface-materials.css",
+        "sha256": "2f714a472728f35fabd82875fc0b6117a4d83ac4334efd83cd78cd464855211d"
+      },
+      {
+        "file": "public/ui/surface-motion.js",
+        "sha256": "88647a48908547d263fc7d4d4b83b12db85f857ddfad2ea44b7b777ccc01b052"
+      },
+      {
+        "file": "public/ui/text-selection.js",
+        "sha256": "6c5589e7ccfdbe4776d992799397a070e72d915526ca7323f25767549b022d2d"
+      },
+      {
+        "file": "public/ui/theme-picker.js",
+        "sha256": "2bf8191bc2432e4470c7b1aa494f337704b955bfb516e0d216fa931ca27dcd59"
+      },
+      {
+        "file": "public/ui/toast.js",
+        "sha256": "92296c36f1f5dbef17d868ee28204f4a6c66efad6fc1bbab883803fa358e6eda"
+      },
+      {
+        "file": "public/ui/tooltip.js",
+        "sha256": "40da2712490abc700680f7919fc494875f1c598da0651abffedd64d5f2063a2c"
+      },
+      {
+        "file": "public/ui/turn-fold.js",
+        "sha256": "d6ef1c9f7d737102f44f77339ba67e1ecc6f3699bca78ee74c3bf8aa8f79367b"
+      },
+      {
+        "file": "public/ui/usage-action.js",
+        "sha256": "0636bbdd73f8ef11af5fab0e41d031f76f052a3f294213fe1e721a184a8d8848"
+      },
+      {
+        "file": "public/ui/usage-popover.js",
+        "sha256": "9e361aab80e645256c3e251075188a0c6b35a4f128f99ece27d56639df221250"
+      },
+      {
+        "file": "public/ui/user-message-body.js",
+        "sha256": "b59435698fa735ff6902285e8cf0e2f3bc31d0215ab002bc1033e35e24836713"
+      },
+      {
+        "file": "public/ui/work-panel-launcher.js",
+        "sha256": "8cbac97c56c4243e7c83ad99509012ebc8e2a13cdf983867f9251160c25e3182"
+      },
+      {
+        "file": "public/ui/work-presentation.js",
+        "sha256": "29d7dc972cd1d0df38e5b9ee486ab597afccb1459e3029c37dd2178046e0e0fe"
+      },
+      {
+        "file": "public/ui/workspace-surface.js",
+        "sha256": "81948a6fd4f8d124fcf83b03d13dc898991bb315d0aacbff8a69da8cd06ff0c8"
+      },
+      {
+        "file": "public/update.js",
+        "sha256": "1537ff52ca45d479c17eae3d9d4a942e8c4879c96ac1af83e01e537425d0bab3"
+      },
+      {
+        "file": "public/usage.js",
+        "sha256": "b254321627884c9b2967b7de5a391decabb0ecdc870cbfc25290f0ead9429f98"
+      },
+      {
+        "file": "public/util.js",
+        "sha256": "faa91efb12cfe47ca679a261b45975f8916916a0b4c20c786026df1c4cd11b53"
+      },
+      {
+        "file": "public/vendor/file-preview/exceljs.js",
+        "sha256": "6777038536c34474c74473081666301ef3229fc25837058da64e041a7cea8234"
+      },
+      {
+        "file": "public/vendor/file-preview/fflate.js",
+        "sha256": "b7ca4450b19559a1d50eb381adcee94b82449674be4cd17789d9beba7e6122a1"
+      },
+      {
+        "file": "public/vendor/file-preview/katex.css",
+        "sha256": "00e0b094171b07f58422075f469b4feac2b2f7bce1aeec943c08da4d697f4dcf"
+      },
+      {
+        "file": "public/vendor/file-preview/katex.js",
+        "sha256": "5f0c3749f8b28ce1a63b68de34d3950bb4aa1a9e0130865e4b09ecc9a250c8b7"
+      },
+      {
+        "file": "public/vendor/file-preview/licenses/jszip%403.10.2/lib/license_header.js",
+        "sha256": "27873abeec2df3693480a8d1b8fe17dd61bee843d1b39c1c9cfab57ffe93099e"
+      },
+      {
+        "file": "public/vendor/file-preview/mammoth.js",
+        "sha256": "c121d3620b8929252af99c47ac9bb72ed688ac5c72755b9fb8fe155b7b16ab7e"
+      },
+      {
+        "file": "public/vendor/file-preview/papaparse.js",
+        "sha256": "b69bbb4696a97fe7325eb7d0f055df3dcf001cf42d576ae2e7f92a42d0ce16ab"
+      },
+      {
+        "file": "public/vendor/file-preview/pdf.js",
+        "sha256": "495588717f62303a839e91a5343deebf1b41f52e2f9f6361e73dee6ea6a4355e"
+      },
+      {
+        "file": "public/vendor/file-preview/pdf/wasm/jbig2_nowasm_fallback.js",
+        "sha256": "04c795a6657a4553a64b781ea3e85256203d913c3b71b72b85fa3ce00622f458"
+      },
+      {
+        "file": "public/vendor/file-preview/pdf/wasm/openjpeg_nowasm_fallback.js",
+        "sha256": "0f998419819da4491d8302222aa9e2ff2494685641aa2a6c21c3760c29f3e319"
+      },
+      {
+        "file": "public/vendor/file-preview/pdf/wasm/quickjs-eval.js",
+        "sha256": "fe7930418e869791ce892567dbd0bc4698152b7e550b5cefa553992c56ddc325"
+      },
+      {
+        "file": "public/vendor/file-preview/purify.js",
+        "sha256": "5e8c53cd086a012531fc754ee6a7ad7a02e8a06fc4dadd805b912e128c3f6c58"
+      },
+      {
+        "file": "public/vendor/file-preview/purify.min.js",
+        "sha256": "f69a46022ab1f53e969c8ebbca98172c8995785a9b3be72ea4a12d25b1a1bf67"
+      },
+      {
+        "file": "public/vendor/file-preview/xml-dom.js",
+        "sha256": "8c1acbffb5b03fd55de93f510f1a3f5757f7036efa507c7dee4de226f1992d78"
+      },
+      {
+        "file": "public/vendor/xterm/xterm.css",
+        "sha256": "854a7c0fb70e8b1a083c16797ab827299fb18744f5ad34f227b48337e33293c6"
+      },
+      {
+        "file": "public/viz-chart.js",
+        "sha256": "3efb6a8757e792b9ae04aebce256c417fd65608a674fd0bcb218b7af0b87579b"
+      },
+      {
+        "file": "public/viz-integration.js",
+        "sha256": "062530e5ea781172c9d6ad6defda2e5e4fcf1f9e534069e6ab459da88be0ffdf"
+      },
+      {
+        "file": "public/viz-panel.js",
+        "sha256": "369dbafb3940fdaf22bd386b8224da48b47fb2257fccf79eea64cd2fb3398f76"
+      },
+      {
+        "file": "public/viz-schema.js",
+        "sha256": "5f57dab79b1c341ec2b98b9350f00304c466ffc583af4b0f803f9fe004110d1a"
+      },
+      {
+        "file": "public/viz.css",
+        "sha256": "cb049b51fc37bf9ee7d4a711c7c965a1d0c459cd380ace59c4a92f1b56ed4b83"
+      },
+      {
+        "file": "public/web-access.js",
+        "sha256": "f380b0cb7bea3e21c343db5e1347e477834911149457193f20edb7df945ecdb5"
+      },
+      {
+        "file": "public/web-activity.js",
+        "sha256": "e99446ce9a1832f4e0925f87fd469770b164e916a42a85879f9d131af7963fd8"
+      },
+      {
+        "file": "public/web-capabilities.js",
+        "sha256": "cac47e333584ae281a1fdc227b110cafac65d46145d45e9d290795b56987daab"
+      },
+      {
+        "file": "public/worktrees.js",
+        "sha256": "9baabc1da2004429343104fb6987e583f85e94cefa966a7fe48d3bc929de869f"
+      },
+      {
+        "file": "scripts/audit-p5-renderer-performance.cjs",
+        "sha256": "d34650db65cd3c17ab88f790ce97f6292040972e94e0e4976cc3f980a3797011"
+      }
+    ],
+    "summary": [
+      {
+        "count": 100,
+        "samples": 5,
+        "metrics": {
+          "eventToPaintMs": {
+            "median": 41.299999952316284,
+            "p95": 70.89999997615814,
+            "min": 36,
+            "max": 70.89999997615814
+          },
+          "clickToPaintMs": {
+            "median": 41.200000047683716,
+            "p95": 70.60000002384186,
+            "min": 35.5,
+            "max": 70.60000002384186
+          },
+          "responseMs": {
+            "median": 6,
+            "p95": 13.800000071525574,
+            "min": 3.6999999284744263,
+            "max": 13.800000071525574
+          },
+          "renderMs": {
+            "median": 13.400000095367432,
+            "p95": 55.39999997615814,
+            "min": 10.200000047683716,
+            "max": 55.39999997615814
+          },
+          "afterRenderFramesMs": {
+            "median": 18.399999976158142,
+            "p95": 22.200000047683716,
+            "min": 8.199999928474426,
+            "max": 22.200000047683716
+          },
+          "maxFrameGapMs": {
+            "median": 16.700000000000045,
+            "p95": 50,
+            "min": 16.700000000000045,
+            "max": 50
+          },
+          "longTaskMaxMs": {
+            "median": 0,
+            "p95": 0,
+            "min": 0,
+            "max": 0
+          }
+        }
+      },
+      {
+        "count": 400,
+        "samples": 5,
+        "metrics": {
+          "eventToPaintMs": {
+            "median": 220.89999997615814,
+            "p95": 244.80000007152557,
+            "min": 216.89999997615814,
+            "max": 244.80000007152557
+          },
+          "clickToPaintMs": {
+            "median": 220.70000004768372,
+            "p95": 244.5,
+            "min": 216.20000004768372,
+            "max": 244.5
+          },
+          "responseMs": {
+            "median": 7,
+            "p95": 16.699999928474426,
+            "min": 3.5,
+            "max": 16.699999928474426
+          },
+          "renderMs": {
+            "median": 187.09999990463257,
+            "p95": 199.5,
+            "min": 175.30000007152557,
+            "max": 199.5
+          },
+          "afterRenderFramesMs": {
+            "median": 35.700000047683716,
+            "p95": 42,
+            "min": 21.600000023841858,
+            "max": 42
+          },
+          "maxFrameGapMs": {
+            "median": 200.00000000000023,
+            "p95": 216.5999999999999,
+            "min": 199.89999999999964,
+            "max": 216.5999999999999
+          },
+          "longTaskMaxMs": {
+            "median": 189,
+            "p95": 201,
+            "min": 177,
+            "max": 201
+          }
+        }
+      },
+      {
+        "count": 1000,
+        "samples": 5,
+        "metrics": {
+          "eventToPaintMs": {
+            "median": 587.2999999523163,
+            "p95": 595.8999999761581,
+            "min": 517.5,
+            "max": 595.8999999761581
+          },
+          "clickToPaintMs": {
+            "median": 574.7000000476837,
+            "p95": 588.7000000476837,
+            "min": 508,
+            "max": 588.7000000476837
+          },
+          "responseMs": {
+            "median": 16.199999928474426,
+            "p95": 19.90000009536743,
+            "min": 10.799999952316284,
+            "max": 19.90000009536743
+          },
+          "renderMs": {
+            "median": 483.59999990463257,
+            "p95": 506.2999999523163,
+            "min": 431.89999997615814,
+            "max": 506.2999999523163
+          },
+          "afterRenderFramesMs": {
+            "median": 66.20000004768372,
+            "p95": 71.39999997615814,
+            "min": 54.60000002384186,
+            "max": 71.39999997615814
+          },
+          "maxFrameGapMs": {
+            "median": 550,
+            "p95": 566.7000000000007,
+            "min": 483.2999999999993,
+            "max": 566.7000000000007
+          },
+          "longTaskMaxMs": {
+            "median": 489,
+            "p95": 513,
+            "min": 438,
+            "max": 513
+          }
+        }
+      }
+    ],
+    "sandbox": {
+      "enabled": true,
+      "nodeIntegration": false,
+      "contextIsolation": true
+    },
+    "samples": 15,
+    "requests": 30
+  },
+  "runtime": {
+    "file": "%TEMP%\\pi-gui-p5-runtime-yPsODc\\candidate-results.json",
+    "sha256": "f612abdc9587502709dd51417f3d8cf07b9ae5917b51131f4705c9c7af396b3d",
+    "summary": [
+      {
+        "operation": "backend-process-to-health",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 797.816,
+          "min": 709.651,
+          "max": 873.02
+        },
+        "nodeCpuMs": {
+          "p50": 532,
+          "min": 485,
+          "max": 641
+        },
+        "rssAfterMiB": {
+          "p50": 94.125,
+          "min": 93.441,
+          "max": 94.645
+        },
+        "maxEventLoopDelayMs": 17.416,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          0
+        ]
+      },
+      {
+        "operation": "runtime-new-through-ready",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 3792.744,
+          "min": 3542.5,
+          "max": 4789.483
+        },
+        "nodeCpuMs": {
+          "p50": 406,
+          "min": 328,
+          "max": 609
+        },
+        "rssAfterMiB": {
+          "p50": 96.859,
+          "min": 96.336,
+          "max": 97.652
+        },
+        "maxEventLoopDelayMs": 79.561,
+        "helperStarts": 10,
+        "nativeReadBytes": [
+          285
+        ]
+      },
+      {
+        "operation": "runtime-model-authoritative-reads",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 326.795,
+          "min": 275.56,
+          "max": 415.82
+        },
+        "nodeCpuMs": {
+          "p50": 125,
+          "min": 78,
+          "max": 187
+        },
+        "rssAfterMiB": {
+          "p50": 97.148,
+          "min": 96.77,
+          "max": 97.934
+        },
+        "maxEventLoopDelayMs": 79.364,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          0
+        ]
+      },
+      {
+        "operation": "runtime-resume-through-ready",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 2383.449,
+          "min": 2188.778,
+          "max": 2893.441
+        },
+        "nodeCpuMs": {
+          "p50": 375,
+          "min": 296,
+          "max": 453
+        },
+        "rssAfterMiB": {
+          "p50": 103.039,
+          "min": 102.859,
+          "max": 104.16
+        },
+        "maxEventLoopDelayMs": 74.711,
+        "helperStarts": 5,
+        "nativeReadBytes": [
+          490
+        ]
+      },
+      {
+        "operation": "history-http-first",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 44.928,
+          "min": 37.85,
+          "max": 58.704
+        },
+        "nodeCpuMs": {
+          "p50": 16,
+          "min": 0,
+          "max": 32
+        },
+        "rssAfterMiB": {
+          "p50": 106.68,
+          "min": 87.273,
+          "max": 107.914
+        },
+        "maxEventLoopDelayMs": 24.281,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          262896
+        ]
+      },
+      {
+        "operation": "history-http-repeat",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 43.579,
+          "min": 41.87,
+          "max": 49.752
+        },
+        "nodeCpuMs": {
+          "p50": 0,
+          "min": 0,
+          "max": 47
+        },
+        "rssAfterMiB": {
+          "p50": 110.566,
+          "min": 92.414,
+          "max": 111.719
+        },
+        "maxEventLoopDelayMs": 21.922,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          262896
+        ]
+      },
+      {
+        "operation": "runtime-open-history-through-ready",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 3284.686,
+          "min": 2653.42,
+          "max": 3936.754
+        },
+        "nodeCpuMs": {
+          "p50": 531,
+          "min": 376,
+          "max": 547
+        },
+        "rssAfterMiB": {
+          "p50": 86.035,
+          "min": 84.879,
+          "max": 103.531
+        },
+        "maxEventLoopDelayMs": 1235.223,
+        "helperStarts": 5,
+        "nativeReadBytes": [
+          394424
+        ]
+      },
+      {
+        "operation": "project-activate-through-ready",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 2406.267,
+          "min": 1876.964,
+          "max": 2762.497
+        },
+        "nodeCpuMs": {
+          "p50": 234,
+          "min": 156,
+          "max": 282
+        },
+        "rssAfterMiB": {
+          "p50": 88.25,
+          "min": 85.816,
+          "max": 104.66
+        },
+        "maxEventLoopDelayMs": 1425.015,
+        "helperStarts": 5,
+        "nativeReadBytes": [
+          128
+        ]
+      },
+      {
+        "operation": "config-http-first-after-activate",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 9.026,
+          "min": 6.265,
+          "max": 11.676
+        },
+        "nodeCpuMs": {
+          "p50": 0,
+          "min": 0,
+          "max": 0
+        },
+        "rssAfterMiB": {
+          "p50": 88.613,
+          "min": 86.227,
+          "max": 105.16
+        },
+        "maxEventLoopDelayMs": 0,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          80
+        ]
+      },
+      {
+        "operation": "config-http-repeat",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 8.424,
+          "min": 6.756,
+          "max": 11.063
+        },
+        "nodeCpuMs": {
+          "p50": 0,
+          "min": 0,
+          "max": 32
+        },
+        "rssAfterMiB": {
+          "p50": 89.027,
+          "min": 86.641,
+          "max": 105.582
+        },
+        "maxEventLoopDelayMs": 0,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          80
+        ]
+      },
+      {
+        "operation": "health-during-three-background-runs",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 0.972,
+          "min": 0.882,
+          "max": 1.132
+        },
+        "nodeCpuMs": {
+          "p50": 0,
+          "min": 0,
+          "max": 16
+        },
+        "rssAfterMiB": {
+          "p50": 91.855,
+          "min": 88.5,
+          "max": 92.707
+        },
+        "maxEventLoopDelayMs": 0,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          0
+        ]
+      },
+      {
+        "operation": "list-during-three-background-runs",
+        "samples": 5,
+        "semanticPass": 5,
+        "wallMs": {
+          "p50": 42.31,
+          "min": 31.982,
+          "max": 51.835
+        },
+        "nodeCpuMs": {
+          "p50": 15,
+          "min": 0,
+          "max": 16
+        },
+        "rssAfterMiB": {
+          "p50": 93.484,
+          "min": 88.625,
+          "max": 94.242
+        },
+        "maxEventLoopDelayMs": 22.348,
+        "helperStarts": 0,
+        "nativeReadBytes": [
+          263921
+        ]
+      }
+    ],
+    "sourceChecks": [
+      {
+        "file": "server.js",
+        "sha256": "dda13c20d3a2a0f38a4243ad38abd933a011ad02149ccf35dedc596dc7537816",
+        "currentMatches": true
+      },
+      {
+        "file": "server/projects.js",
+        "sha256": "3f8082e1b6eb1925ea86fb6726e9bd30288b91ae9da0e5b3d264732296fb1405",
+        "currentMatches": true
+      },
+      {
+        "file": "server/ordinary-sessions.js",
+        "sha256": "5cf34610a9927ab4b0f53c546b4941b617e30fcb5d42320bbe9aba1468c4693f",
+        "currentMatches": true
+      },
+      {
+        "file": "server/rpc-bridge.js",
+        "sha256": "0a54c51672fff685a00d4e01b2418ccfc4a19272201db014af84f5b8d1138324",
+        "currentMatches": true
+      },
+      {
+        "file": "server/session-runtime.js",
+        "sha256": "7b63af0d3d5449e005a26d9dba4cec4d34ff99375f2d3bfbbaca43e002512867",
+        "currentMatches": true
+      },
+      {
+        "file": "server/session-history.js",
+        "sha256": "375c242618f85aa0ca5ee7afa1a44abf420c4f85876b08ad9784e7172d4620cc",
+        "currentMatches": true
+      },
+      {
+        "file": "server/project-config.js",
+        "sha256": "6743cd14d8c5dd68df9867e64ca767627938a610a880dd3144dd5fd178804eb7",
+        "currentMatches": true
+      },
+      {
+        "file": "server/sessions.js",
+        "sha256": "760e64478fc760396dc24fe545eed058456343af774a0401d56dd3d317cfe425",
+        "currentMatches": true
+      },
+      {
+        "file": "server/session-search.js",
+        "sha256": "148dc3ca73590e9c4aa0975192a1e3627f164898d2950f8079110da182f45c5c",
+        "currentMatches": true
+      },
+      {
+        "file": "lib/secure-files.js",
+        "sha256": "f6000d0a8bca1cc613a728b8f8f52c1055f16bc7c216b2f87ce6abf1572c1393",
+        "currentMatches": true
+      },
+      {
+        "file": "lib/assets.js",
+        "sha256": "757ba309153c9a3ec6b61d0b0d7620ae30f0814c24b63c6e15cb38a245eebee1",
+        "currentMatches": true
+      },
+      {
+        "file": "lib/session-jsonl.js",
+        "sha256": "212f4d82f9bd865e81ec48d916149f438e6b809b9d8f1b1dbb125f3470b02319",
+        "currentMatches": true
+      },
+      {
+        "file": "lib/session-derived-cache.js",
+        "sha256": "32cb41ade70bf355360a7ed1a7122d37e7cc7e953e1fd7281b6a68a983ce65d4",
+        "currentMatches": true
+      }
+    ],
+    "allSourcesCurrent": true
+  },
+  "browserEvidence": {
+    "log": "%TEMP%\\pi-gui-p7-final\\final-browser-live-electron.log",
+    "files": []
+  },
+  "corrections": {
+    "baselineIdentityLoad": "The original observer metadata selected ROOT for label session-baseline-observed-v2; its before/after source list describes current files, not baseline. The measured child command correctly passed --source baseline, raw report source/sourceFiles are correct and were verified against pinned git contents. CPU/load records remain valid. Fixed selection in orchestration script afterwards without rerunning measurements.",
+    "harnessScopeError": "First observed runner failed before recording its first sample: responseSha256 was declared inside try. Preserved session-baseline-observed.log and runner; v2 declares the original variables at original scope and wraps assert methods only. No source/product changes."
+  }
+}

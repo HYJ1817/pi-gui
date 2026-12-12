@@ -1,0 +1,182 @@
+[
+  {
+    "name": "git-red.log",
+    "location": "%TEMP%/pi-gui-p7-final/git-red.log",
+    "bytes": 6372,
+    "sha256": "7021547d733841ae512030df34d09ec4325f60d8c388b6b590bc5bbd5419d76e"
+  },
+  {
+    "name": "git-fix-red.log",
+    "location": "%TEMP%/pi-gui-p7-final/git-fix-red.log",
+    "bytes": 18220,
+    "sha256": "d85a0f3964187bb7dee112f6381910448d5e9cb055749d8ebbe65b697ab21fa6"
+  },
+  {
+    "name": "git-fix-green.log",
+    "location": "%TEMP%/pi-gui-p7-final/git-fix-green.log",
+    "bytes": 16526,
+    "sha256": "77fb31c0d27eff060ae72b251dd46c06c82e4f5139420cc59fce3df790b2aad3"
+  },
+  {
+    "name": "git-fix-security.log",
+    "location": "%TEMP%/pi-gui-p7-final/git-fix-security.log",
+    "bytes": 10420,
+    "sha256": "7a2206e7d0173816a0d5fda84abe7219a21b72f8590d7a825175c70533d16f44"
+  },
+  {
+    "name": "transport-final.log",
+    "location": "%TEMP%/pi-gui-p7-final/transport-final.log",
+    "bytes": 9046,
+    "sha256": "69948f72710fab22137b7345567c3e4e70973b19347f49d429426d445b0a3f3a"
+  },
+  {
+    "name": "bridge-final.log",
+    "location": "%TEMP%/pi-gui-p7-final/bridge-final.log",
+    "bytes": 12070,
+    "sha256": "5e967884e2843197354347fc5aa315eb62aa2381b33656063a1660d714ebf49b"
+  },
+  {
+    "name": "app-stall.log",
+    "location": "%TEMP%/pi-gui-p7-final/app-stall.log",
+    "bytes": 2418,
+    "sha256": "7cba820b3a6b54bd2710b46e804249befb9ccc942cf2810f5247608ca5efd611"
+  },
+  {
+    "name": "app-stall-async-confirmed.log",
+    "location": "%TEMP%/pi-gui-p7-final/app-stall-async-confirmed.log",
+    "bytes": 2168,
+    "sha256": "e75e881f0af1c916940ec395014cb8d7846ced4235a07599c9d723fd7512f794"
+  },
+  {
+    "name": "file-preview-ready-green.log",
+    "location": "%TEMP%/pi-gui-p7-final/file-preview-ready-green.log",
+    "bytes": 16550,
+    "sha256": "d9b6366a73bbeb6ef6abca906e075c3c9777f460456ca3f00180662ea2c1eb0e"
+  },
+  {
+    "name": "triple-final.log",
+    "location": "%TEMP%/pi-gui-p7-final/triple-final.log",
+    "bytes": 25180,
+    "sha256": "ac1414be99ada65911fd5cc2df4f14b8fd49c4b3c9eacf15f54f56400ab70482"
+  },
+  {
+    "name": "acceptance-build.status",
+    "location": "%TEMP%/pi-gui-p7-final/acceptance-build.status",
+    "bytes": 37,
+    "sha256": "33ba50c32e8763c8da055f190be63517a39859679d7a507620c46b08a4a8985e"
+  },
+  {
+    "name": "acceptance-app.log",
+    "location": "%TEMP%/pi-gui-p7-final/acceptance-app.log",
+    "bytes": 1336,
+    "sha256": "e9f57b9e47a6d4f6e96d75c391fa3632f56f7d97071167b90a84f6368ddcbf41"
+  },
+  {
+    "name": "acceptance-exe.log",
+    "location": "%TEMP%/pi-gui-p7-final/acceptance-exe.log",
+    "bytes": 3976,
+    "sha256": "33e735c5d70405a3c12767c5548b46a0b7f62817a8cc4ab475d0d6b6d6dfa0d5"
+  },
+  {
+    "name": "canonical-local.exit",
+    "location": "%TEMP%/pi-gui-p7-final/canonical-local.exit",
+    "bytes": 3,
+    "sha256": "f1b2f662800122bed0ff255693df89c4487fbdcf453d3524a42d4ec20c3d9c04"
+  },
+  {
+    "name": "unmodified-probe.log",
+    "location": "%TEMP%/pi-gui-p7-final/unmodified-probe.log",
+    "bytes": 746,
+    "sha256": "00fcd32c4f6aa7cff8218fd05853ed21efb38d79bc37ed60a60b598f688ece53"
+  },
+  {
+    "name": "acceptance-installer.log",
+    "location": "%TEMP%/pi-gui-p7-final/acceptance-installer.log",
+    "bytes": 1934,
+    "sha256": "fe1ed06d549a997322cae960bfb5a4770826743c7dfabdc8fae141bd4e880405"
+  },
+  {
+    "name": "size-final.log",
+    "location": "%TEMP%/pi-gui-p7-final/size-final.log",
+    "bytes": 23152,
+    "sha256": "cc4f11ae2e7efda16e0e1e1587cc2c592044a31daf30d77da1f72db5ca162a65"
+  },
+  {
+    "name": "p4d-final.log",
+    "location": "%TEMP%/p7/p4d-final.log",
+    "bytes": 7910,
+    "sha256": "1143f7a121756a79f8f0cf309011baec387fbc446fd628fa2799ceef02a66366"
+  },
+  {
+    "name": "p4d-original-origin-main-1.log",
+    "location": "%TEMP%/p7/p4d-original-origin-main-1.log",
+    "bytes": 1448,
+    "sha256": "2c4f6879e99179d38598bca002ba8f7dcd5b42999c12f2f78acffd56bd73ad1f"
+  },
+  {
+    "name": "p4d-trace-candidate-1.log",
+    "location": "%TEMP%/p7/p4d-trace-candidate-1.log",
+    "bytes": 27904,
+    "sha256": "3a3022276c2afddf6e79168d21d05198d4158ff14ed6f9cefabcd627d8f7582b"
+  },
+  {
+    "name": "sea-final-isolated.log",
+    "location": "%TEMP%/p7/sea-final-isolated.log",
+    "bytes": 3920,
+    "sha256": "6354843ddf08a0f3734299e63c737e248c14b5aace755a5247d0e62eca25f1b8"
+  },
+  {
+    "name": "update-reuse-2.log",
+    "location": "%TEMP%/p7/update-reuse-2.log",
+    "bytes": 6598,
+    "sha256": "111660a1f096183ecc532187d065ba0be3ae1b3b2f1edf3132bcb6516705e1ef"
+  },
+  {
+    "name": "update-checksum-3.log",
+    "location": "%TEMP%/p7/update-checksum-3.log",
+    "bytes": 940,
+    "sha256": "b92611ec7617c87b9cfc0c08d8e27893190ae2ae0c6b52f8c2681ae77d022f74"
+  },
+  {
+    "name": "p4d-lifecycle-green.log",
+    "location": "%TEMP%/pi-gui-p7-final/p4d-lifecycle-green.log",
+    "bytes": 8102,
+    "sha256": "f01eb722e275491c018c1bc06926017bf4f3a715fe6ae991b274469733a9a32e"
+  },
+  {
+    "name": "p4d-lifecycle-instant-green.log",
+    "location": "%TEMP%/pi-gui-p7-final/p4d-lifecycle-instant-green.log",
+    "bytes": 8102,
+    "sha256": "11e31701e0f7761f2e321e9c9d279c8b80bfb339a9895d077b3f566e98d271ea"
+  },
+  {
+    "name": "file-preview-ready-green.log",
+    "location": "%TEMP%/pi-gui-p7-final/file-preview-ready-green.log",
+    "bytes": 16550,
+    "sha256": "d9b6366a73bbeb6ef6abca906e075c3c9777f460456ca3f00180662ea2c1eb0e"
+  },
+  {
+    "name": "canonical-local.log",
+    "location": "%TEMP%/pi-gui-p7-final/canonical-local.log",
+    "bytes": 834286,
+    "sha256": "c0a44074c6152fbc1a402ac6b4a37b34f2332f4811a20477b055bc31e8ff38f5"
+  },
+  {
+    "name": "triple-final-driver.cjs",
+    "location": "%TEMP%/pi-gui-p7-final/triple-final-driver.cjs",
+    "bytes": 100061,
+    "sha256": "2b7651db87425e168f7136f61a460cd223c1d95e0621caf138821dfd31d86fa6"
+  },
+  {
+    "name": "extra-triple-final.cjs",
+    "location": "%TEMP%/pi-gui-p7-final/extra-triple-final.cjs",
+    "bytes": 5862,
+    "sha256": "902d6c8267a21ff5edf8d05cb5143301eb790ad0c39ada014f04a8385e99d40e"
+  },
+  {
+    "name": "prepare-triple-final.cjs",
+    "location": "%TEMP%/pi-gui-p7-final/prepare-triple-final.cjs",
+    "bytes": 2436,
+    "sha256": "f5c2599d5138e11778c105766269d42422fe3fd21b15d272a0a3dfcc2b4f1faf"
+  }
+]
