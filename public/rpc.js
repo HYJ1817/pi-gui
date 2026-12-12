@@ -65,8 +65,6 @@ let activeThinkingSwitch = null;
 let queuedModelSwitch = null;
 let modelRefresh = null;
 const modelRequestPrefix = 'composer-model-';
-const stateReads = new Map();
-let stateReadSequence = 0;
 let historyLoad = null;
 let historySequence = 0;
 let sessionBootTimer = null;
@@ -212,14 +210,6 @@ function acceptHistoryResponse(evt) {
   return true;
 }
 
-function readState() {
-  const id = 'composer-state-' + (++stateReadSequence);
-  stateReads.set(id, { generation: modelGeneration, workspace: S.workspaceGeneration });
-  sendCommand({ type: 'get_state', id }).then((result) => {
-    if (!result?.ok) stateReads.delete(id);
-  });
-}
-
 function pendingModel() {
   S.thinkingLevels = [];
   S.thinkingReadStatus = 'unconfirmed';
@@ -236,7 +226,6 @@ export function refreshModelState({ pending = true, completion = null } = {}) {
   S.modelSwitchPending = pending;
   renderModelControls();
   const generation = ++modelGeneration;
-  stateReads.clear();
   const prefix = modelRequestPrefix + generation;
   const refresh = modelRefresh = { generation, workspace: S.workspaceGeneration, stateId: prefix + '-state', levelsId: prefix + '-levels', completion };
   refresh.bridgeRun = S.bridgeRun; refresh.bridgeInstance = S.bridgeInstance;
@@ -281,9 +270,7 @@ function acceptModelResponse(evt) {
     return true;
   }
   if (typeof evt.id === 'string' && evt.id.startsWith('composer-state-')) {
-    const read = stateReads.get(evt.id);
-    stateReads.delete(evt.id);
-    if (read && read.generation === modelGeneration && read.workspace === S.workspaceGeneration && !S.modelSwitchPending && evt.success) applyState(evt.data || {});
+    // 旧 composer 的回包仍可能迟到，不能落入通用 get_state 处理。
     return true;
   }
   if (evt.command === 'set_model' && activeModelSwitch) {
@@ -602,7 +589,6 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   pendingModel();
   modelRefresh = null;
   ++modelGeneration;
-  stateReads.clear();
   activeModelSwitch = null;
   activeThinkingSwitch?.resolve?.(false);
   clearTimeout(activeThinkingSwitch?.timer);
@@ -652,7 +638,6 @@ export function setModel(provider, modelId, options = null) {
   pendingModel();
   modelRefresh = null;
   const generation = ++modelGeneration;
-  stateReads.clear();
   let resolve, timer;
   const completed = new Promise(r => { resolve = value => { clearTimeout(timer); r(value); }; });
   const request = { id: modelRequestPrefix + generation + '-set', provider, modelId, workspace: S.workspaceGeneration, resolve, fallbackOwner };

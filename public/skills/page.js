@@ -43,11 +43,6 @@ const STALE_TEXT = '项目已切换，刷新后查看当前项目的技能。';
 const EMPTY_DIR = '此目录中没有技能';
 const EMPTY_NO_PROJECT = '还没有打开项目';
 const EMPTY_FILTERED = '没有符合筛选条件的技能';
-const RESTART_COPY = Object.freeze({
-  title: '需要重启 pi 才生效',
-  message: 'pi 只在启动时读 settings.json，所以这个改动要等 pi 重新启动才起作用。现在就重启吗？（当前会话会被恢复）',
-  okText: '重启 pi',
-});
 
 /** 设置菜单「技能」旁的数字：只显示发现了几个（读失败就清空，不留旧数）。 */
 function writeSkillBadge(result) {

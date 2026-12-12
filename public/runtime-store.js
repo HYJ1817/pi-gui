@@ -47,9 +47,6 @@ function isSameIdentity(prior, nextItem) {
   if (!id1.nativeSessionId && !id2.nativeSessionId) return true;
   return false;
 }
-function canInheritDraft(prior, nextItem) {
-  return Boolean(prior?.draft) && isSameIdentity(prior, nextItem);
-}
 // A startup gap can precede any transcript, including older empty sessions.
 export function hasRuntimeStartupGap(record) {
   return record.truncated && (record.item.provisional === true

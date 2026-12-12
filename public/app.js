@@ -1035,7 +1035,6 @@ function onUiRequest(evt) {  switch (evt.method) {
 
 /* ---------- 选择器 ---------- */
 
-const expandedModelProviders = new Set();
 let inlineCommandMenu = null;
 
 function modelPickerOptions(overrides = {}) {
@@ -1520,8 +1519,6 @@ $('btnProjectSettings').onclick = openProjectSettings;
 $('navExtensions').onclick = () => openExtensions();
 $('navPlanner').onclick = openSelectedPlanner;
 
-const globalMenu = $('globalMoreMenu');
-const globalMore = $('navGlobalMore');
 hydrateIcons(document);
 initFileLinks();
 

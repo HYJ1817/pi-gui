@@ -1443,7 +1443,6 @@ export function openPlanner(focus = null) {
      */
 
     const EVIDENCE_KIND = { modified: 'M', added: 'A', deleted: 'D', renamed: 'R' };
-    const EVIDENCE_LABEL = { modified: '修改', added: '新增', deleted: '删除', renamed: '改名' };
 
     /** 归一化一份历史证据 —— 与后端 `normalizeChangeEvidence` 同一套语义。
      *  老 attempt 根本没有这个字段 → null（界面**不假装**有 Diff）。 */
