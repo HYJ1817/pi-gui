@@ -153,8 +153,6 @@ export function createDiscoveryController({
     return state;
   };
 
-  const notifyTest = (patch) => notify({ test: { ...state.test, ...patch } });
-
   const clearTimer = () => {
     if (timer !== null) {
       clearTimeoutFn(timer);

@@ -11,6 +11,7 @@
  * 先取消录制并 stopPropagation —— 这样 `settings-surface.js` 的 document
  * Escape（返回设置总览）和全局快捷键分发都不会看到它。失去焦点也会退出录制。
  */
+import { resourceEl as node } from './resource-dom.js';
 import { openModal } from './modal.js';
 import { createIcon } from './icons.js';
 import {
@@ -30,13 +31,6 @@ import {
   configureShortcutStorage,
   loadShortcutOverrides,
 } from '../shortcuts.js';
-
-function node(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = String(text);
-  return n;
-}
 
 /** 独立的键帽视觉：每个片段一个 <kbd>，片段之间一个 +。 */
 function keycap(combo) {

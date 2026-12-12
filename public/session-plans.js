@@ -23,6 +23,7 @@
  *    绝不能画到 B 项目的界面上）。这和 session-search 那边是同一套规矩 ——
  *    少了任何一层都会出现「切换后短暂显示上一个上下文的关联」。
  */
+import { resourceEl as el } from './ui/resource-dom.js';
 import { fetchSessionPlans } from './api.js';
 import { S, ownsWorkspace } from './state.js';
 import { openPlanner } from './planner.js';
@@ -35,13 +36,6 @@ let token = 0;
 let currentSessionId = '';
 let currentConversationId = null;
 let expanded = false;
-
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text != null) n.textContent = String(text);
-  return n;
-}
 
 /** 由 app.js 在装配阶段把标题旁的那个容器交给本模块。 */
 export function mountSessionPlans(node) {

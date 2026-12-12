@@ -1,8 +1,7 @@
 /* 技能市场的网络读取：只做 HTTPS GET、只连固定的几个主机、不跟随重定向、
  * 有超时与大小上限，返回原始字节。
  *
- * 线路与地址的判定**逐条照搬 MCP 市场已有的那一套**（server/mcp-market.js 的
- * checkMarketUrl / inspectMarketTarget / resolveMarketRoute / fetchJson）：
+ * 线路判定与直连参数和 MCP 市场共用 server/market-request.js：
  *   - 先判线路：NO_PROXY 命中 → 直连；有代理意图就必须由 Electron 主进程的代理桥确认
  *     是「代理」线路，确认不了（unknown / unsupported）一律拒绝，绝不悄悄退回直连；
  *   - 直连时先解析域名、逐个校验解析结果是公网地址，然后把连接**固定**到校验过的 IP
@@ -10,9 +9,9 @@
  *   - 代理线路上本地解析结果仍要过同一套地址类别判定，fake-IP 只在允许的线路上放行。
  * 地址类别与代理列表的判定本身不在这里，用的是 lib/market-network-policy.cjs 那一份。
  *
- * 为什么不直接调用 MCP 市场的实现：那些函数没有导出，而本阶段不改 MCP 模块；
- * 它也只返回 JSON，技能包里的脚本、图片需要字节。两份流程的等价性由
- * tests/skills-market.cjs 里的对照组断言守着（同一组输入，两边结论必须一致）。
+ * 原来逐条照搬 MCP 市场的线路规则，因为它没有导出这些函数，取数也只返回 JSON。
+ * 技能包里的脚本、图片需要字节，所以仍单独取数。tests/skills-market.cjs 对照两个
+ * 入口的线路、地址和取数结果，并用独立期望校验共享规则。
  *
  * 比 MCP 市场更窄的地方：主机是写死的白名单，调用方传不进别的主机。 */
 import dns from 'node:dns';
@@ -21,12 +20,16 @@ import net from 'node:net';
 import {
   blockedHostname, classifyAddress, hostnameOf, isAcceptableResolvedAddress, isFakeIpAddress,
 } from '../lib/market-network-policy.cjs';
-import { hasSystemProxyCapability } from './system-network-agent.js';
+import {
+  pinnedRequestOptions as marketRequestOptions, resolveMarketRoute, usableNetworkBridge,
+} from './market-request.js';
+
+// unknown 与 unsupported 都必须在发起 DNS 或 HTTP 之前拒绝，不能当成 direct。
+export { resolveMarketRoute };
 
 /** 技能市场会连接的全部主机。界面在用户点「加载目录」之前把这份名单原样列给他看。 */
 export const MARKET_HOSTS = Object.freeze(['api.github.com', 'cdn.jsdelivr.net', 'data.jsdelivr.com', 'raw.githubusercontent.com']);
 
-const PROXY_ENV_KEYS = ['HTTPS_PROXY', 'https_proxy', 'ALL_PROXY', 'all_proxy', 'HTTP_PROXY', 'http_proxy'];
 const MAX_PINNED_ADDRESSES = 4;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_BYTES = 2 * 1024 * 1024;
@@ -96,114 +99,10 @@ export async function inspectMarketTarget(parsed, {
   return { ok: true, url: parsed, hostname, fakeIp, addresses: addresses.slice(0, MAX_PINNED_ADDRESSES) };
 }
 
-function noProxyMatches(host, port, raw) {
-  if (typeof raw !== 'string' || !raw.trim()) return false;
-  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
-  for (const part of raw.split(',')) {
-    const entry = part.trim();
-    if (!entry) continue;
-    if (entry === '*') return true;
-    let entryHost = entry;
-    let entryPort = '';
-    const bracket = /^\[([^\]]+)\](?::(\d+))?$/.exec(entry);
-    if (bracket) {
-      entryHost = bracket[1];
-      entryPort = bracket[2] || '';
-    } else {
-      const plain = /^([^:]+)(?::(\d+))?$/.exec(entry);
-      if (plain) {
-        entryHost = plain[1];
-        entryPort = plain[2] || '';
-      }
-    }
-    if (entryPort && entryPort !== String(port || '443')) continue;
-    entryHost = entryHost.replace(/^\*?\./, '').toLowerCase();
-    if (!entryHost) continue;
-    if (h === entryHost || h.endsWith(`.${entryHost}`)) return true;
-  }
-  return false;
-}
-
-const proxyEnvKeys = (env) => PROXY_ENV_KEYS.filter((key) => typeof env[key] === 'string' && env[key].trim());
-
-const usableBridge = (network) => Boolean(network && typeof network.resolveRoute === 'function' && typeof network.fetchProxied === 'function');
-
-/**
- * 这条 URL 会走哪条线路：direct / proxied / unknown / unsupported。
- * 与 MCP 市场的 resolveMarketRoute 同语义；unknown 与 unsupported 都必须在发起
- * DNS 或 HTTP 之前拒绝，不能当成 direct。
- */
-export async function resolveMarketRoute(parsed, { network = null, env = process.env } = {}) {
-  const host = hostnameOf(parsed);
-  const port = parsed.port || '443';
-  const safeEnv = env || {};
-  if (noProxyMatches(host, port, safeEnv.NO_PROXY || safeEnv.no_proxy)) return { route: 'direct', source: 'no-proxy' };
-  const bridge = usableBridge(network) ? network : null;
-  // 主进程自己的兼容网关不算第二个「用户代理意图」
-  const internal = Boolean(bridge && safeEnv.PI_GUI_DESKTOP === '1' && hasSystemProxyCapability(safeEnv));
-  const envKeys = proxyEnvKeys(safeEnv).filter((key) => !internal || safeEnv[key] !== safeEnv.PI_GUI_SYSTEM_PROXY);
-  if (!bridge) {
-    if (network) {
-      return {
-        route: 'unsupported',
-        source: envKeys.length ? 'env-proxy' : 'system-proxy',
-        reason: 'bridge-incomplete',
-        ...(envKeys.length ? { proxyKey: envKeys[0] } : {}),
-      };
-    }
-    if (envKeys.length) return { route: 'unsupported', source: 'env-proxy', proxyKey: envKeys[0] };
-    return { route: 'direct', source: 'no-proxy-stack' };
-  }
-
-  let route = 'unknown';
-  let reason = '';
-  try {
-    route = await bridge.resolveRoute(parsed.toString());
-  } catch {
-    route = 'unknown';
-    reason = 'resolve-failed';
-  }
-  if (route !== 'direct' && route !== 'proxied') {
-    route = 'unknown';
-    reason = reason || 'invalid-route';
-  }
-  if (envKeys.length) {
-    if (route === 'proxied') return { route, source: 'system-proxy', proxyKey: envKeys[0] };
-    return {
-      route: 'unknown',
-      source: 'env-proxy',
-      reason: route === 'direct' ? 'env-proxy-bypassed' : 'env-proxy-route-unknown',
-      proxyKey: envKeys[0],
-    };
-  }
-  return { route, source: 'system-proxy', ...(reason ? { reason } : {}) };
-}
-
-function pinnedLookupFor(address, family) {
-  const fam = family === 4 || family === 6 ? family : net.isIPv6(address) ? 6 : 4;
-  return (hostname, options, callback) => {
-    if (options && options.all) return callback(null, [{ address, family: fam }]);
-    return callback(null, address, fam);
-  };
-}
-
 /** 真实连接参数：hostname 保持原域名（SNI / 证书校验），lookup 只回已校验的 IP。 */
 export function pinnedRequestOptions(url, address, family, headers = {}) {
-  const hostname = hostnameOf(url);
-  const options = {
-    method: 'GET',
-    protocol: 'https:',
-    hostname,
-    port: url.port ? Number(url.port) : 443,
-    path: `${url.pathname || '/'}${url.search || ''}`,
-    headers: { ...headers, host: url.host },
-    // 每个请求单独建连，不复用别的请求留下的连接
-    agent: false,
-    rejectUnauthorized: true,
-    lookup: pinnedLookupFor(address, family),
-  };
-  if (!net.isIP(hostname)) options.servername = hostname;
-  return options;
+  // 每个请求单独建连，不复用别的请求留下的连接，也不接受 Registry 的 agent。
+  return marketRequestOptions(url, address, family, headers);
 }
 
 /**
@@ -315,7 +214,7 @@ export function createSkillsMarketNetwork({
     }
     const safeEnv = env || {};
     const desktopPolicy = safeEnv.PI_GUI_DESKTOP === '1' && ['0', '1'].includes(safeEnv.PI_GUI_NETWORK_RELAXED);
-    const fakeIpAllowed = desktopPolicy ? safeEnv.PI_GUI_NETWORK_RELAXED === '1' && routeInfo.route === 'proxied' : usableBridge(network);
+    const fakeIpAllowed = desktopPolicy ? safeEnv.PI_GUI_NETWORK_RELAXED === '1' && routeInfo.route === 'proxied' : usableNetworkBridge(network);
     const safe = await inspectMarketTarget(parsed, {
       route: routeInfo.route,
       allowFakeIp: fakeIpAllowed,

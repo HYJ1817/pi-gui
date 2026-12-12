@@ -13,8 +13,9 @@
  *
  * 安装仍然由用户在终端执行固定命令；本模块不含任何安装、qmd 检测或包管理动作。 */
 
+import { acceptToolEvent, createFixedObservation } from './tool-observation.js';
 import { MEMORY_TOOLS } from './memory-activity.js';
-import { registryEvidence, observationFromMap } from './capability-model.js';
+import { extensionSetup, observationFromMap } from './capability-model.js';
 
 export const MEMORY_INSTALL_COMMAND = 'pi install npm:pi-memory';
 
@@ -22,29 +23,10 @@ export const MEMORY_INSTALL_COMMAND = 'pi install npm:pi-memory';
 export const MEMORY_EXTENSION_NAME = 'pi-memory';
 
 /** 共享入口守卫：切换工作区期间的旧事件不能进入新工作区。 */
-export function acceptMemoryEvent(event, scope) {
-  if (!/^tool_execution_(start|update|end)$/.test(event?.type || '')) return true;
-  return !scope.switching && (!Number.isInteger(event.bridgeRun) || event.bridgeRun === scope.bridgeRun);
-}
+export { acceptToolEvent as acceptMemoryEvent };
 
 export function createMemoryObservation() {
-  let key = '';
-  let observed = {};
-  function snapshot(generation, run) {
-    const next = `${generation}/${run}`;
-    if (next !== key) { key = next; observed = {}; }
-    return Object.fromEntries(MEMORY_TOOLS.map(name => [name, observed[name] === true]));
-  }
-  function observe(event, generation, run) {
-    snapshot(generation, run);
-    /* bridge 生命周期一变，旧 run 的观察就没有意义了。maintenance（Pi 正在被
-     * self-update 替换）同样是「那个 runtime 已经不在了」—— 只是它是计划内的。 */
-    if (event?.type === 'bridge_status' && ['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance'].includes(event.state)) observed = {};
-    if (/^tool_execution_(start|update|end)$/.test(event?.type || '') && event.bridgeRun === run && MEMORY_TOOLS.includes(event.toolName)) {
-      observed[event.toolName] = true;
-    }
-  }
-  return { snapshot, observe };
+  return createFixedObservation(MEMORY_TOOLS);
 }
 
 /** 当前 bridge run 的运行观察（统一形状）。 */
@@ -54,16 +36,7 @@ export function memoryObservationState(observation, generation, run) {
 
 /** Registry 证据 → 三值（true / false / null）。缺证据不写成 false。 */
 export function memorySetup(registry) {
-  const evidence = registryEvidence(registry, MEMORY_EXTENSION_NAME);
-  return {
-    installed: evidence.installed,
-    configured: evidence.configured,
-    discovered: evidence.discovered,
-    loaded: evidence.loaded,
-    restartRequired: evidence.restartRequired,
-    diagnostic: evidence.diagnostic,
-    automaticInstall: false,
-  };
+  return extensionSetup(registry, MEMORY_EXTENSION_NAME);
 }
 
 /** 统一 setup 布局用的 descriptor。 */

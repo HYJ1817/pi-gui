@@ -1,5 +1,6 @@
 /* Evidence scoped to workspace generation + bridge run. Not a registered tool list. */
-import { registryEvidence, observationFromMap } from './capability-model.js';
+import { createFixedObservation } from './tool-observation.js';
+import { extensionSetup, observationFromMap } from './capability-model.js';
 
 export const WEB_INSTALL_COMMAND = 'pi install npm:pi-web-access';
 
@@ -7,22 +8,7 @@ export const WEB_INSTALL_COMMAND = 'pi install npm:pi-web-access';
 export const WEB_EXTENSION_NAME = 'pi-web-access';
 
 export function createWebObservation() {
-  let key = '';
-  let observed = {};
-  function snapshot(generation, run) {
-    const next = `${generation}/${run}`;
-    if (next !== key) { key = next; observed = {}; }
-    return Object.fromEntries(['web_search', 'fetch_content', 'get_search_content'].map(name => [name, observed[name] === true]));
-  }
-  function observe(event, generation, run) {
-    snapshot(generation, run);
-    /* bridge 生命周期一变，旧 run 的观察就没有意义了。maintenance（Pi 正在被
-     * self-update 替换）同样是「那个 runtime 已经不在了」—— 只是它是计划内的。 */
-    if (event?.type === 'bridge_status' && ['restarting', 'starting', 'exited', 'error', 'no-project', 'maintenance'].includes(event.state)) observed = {};
-    if (!/^tool_execution_(start|update|end)$/.test(event?.type || '') || event.bridgeRun !== run) return;
-    if (['web_search', 'fetch_content', 'get_search_content'].includes(event.toolName)) observed[event.toolName] = true;
-  }
-  return { snapshot, observe };
+  return createFixedObservation(['web_search', 'fetch_content', 'get_search_content']);
 }
 
 /**
@@ -30,17 +16,7 @@ export function createWebObservation() {
  * 这里不再自己写一份（四份拷贝正是措辞会分叉的原因）。
  */
 export function webSetup(registry) {
-  const evidence = registryEvidence(registry, WEB_EXTENSION_NAME);
-  return {
-    installed: evidence.installed,
-    // Registry's enabled evidence is distinct from presence and runtime tool evidence.
-    configured: evidence.configured,
-    discovered: evidence.discovered,
-    loaded: evidence.loaded,
-    restartRequired: evidence.restartRequired,
-    diagnostic: evidence.diagnostic,
-    automaticInstall: false,
-  };
+  return extensionSetup(registry, WEB_EXTENSION_NAME);
 }
 
 /** 当前 bridge run 的运行观察（统一形状 `{any,count,names}`）。 */

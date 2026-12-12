@@ -1,5 +1,6 @@
+import { acceptToolEvent, createFixedObservation } from './tool-observation.js';
 import { SUBAGENT_TOOLS } from './subagent-activity.js';
-import { registryEvidence, observationFromMap } from './capability-model.js';
+import { extensionSetup, observationFromMap } from './capability-model.js';
 
 export const SUBAGENT_INSTALL_COMMAND = 'pi install npm:pi-subagents';
 
@@ -7,26 +8,10 @@ export const SUBAGENT_INSTALL_COMMAND = 'pi install npm:pi-subagents';
 export const SUBAGENT_EXTENSION_NAME = 'pi-subagents';
 
 /** Shared entry guard: old tool events cannot enter a newly activating workspace. */
-export function acceptSubagentEvent(event, scope) {
-  if (!/^tool_execution_(start|update|end)$/.test(event?.type || '')) return true;
-  return !scope.switching && (!Number.isInteger(event.bridgeRun) || event.bridgeRun === scope.bridgeRun);
-}
+export { acceptToolEvent as acceptSubagentEvent };
 
 export function createSubagentObservation() {
-  let key = '', observed = {};
-  function snapshot(generation, run) {
-    const next = `${generation}/${run}`;
-    if (next !== key) { key = next; observed = {}; }
-    return Object.fromEntries(SUBAGENT_TOOLS.map(name => [name, observed[name] === true]));
-  }
-  function observe(event, generation, run) {
-    snapshot(generation, run);
-    /* bridge 生命周期一变，旧 run 的观察就没有意义了。maintenance（Pi 正在被
-     * self-update 替换）同样是「那个 runtime 已经不在了」—— 只是它是计划内的。 */
-    if (event?.type === 'bridge_status' && ['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance'].includes(event.state)) observed = {};
-    if (/^tool_execution_(start|update|end)$/.test(event?.type || '') && event.bridgeRun === run && SUBAGENT_TOOLS.includes(event.toolName)) observed[event.toolName] = true;
-  }
-  return { snapshot, observe };
+  return createFixedObservation(SUBAGENT_TOOLS);
 }
 
 /** 当前 bridge run 的运行观察（统一形状）。 */
@@ -36,16 +21,7 @@ export function subagentObservationState(observation, generation, run) {
 
 /** Registry 证据 → 统一三值状态（唯一实现在 capability-model）。 */
 export function subagentSetup(registry) {
-  const evidence = registryEvidence(registry, SUBAGENT_EXTENSION_NAME);
-  return {
-    installed: evidence.installed,
-    configured: evidence.configured,
-    discovered: evidence.discovered,
-    loaded: evidence.loaded,
-    restartRequired: evidence.restartRequired,
-    diagnostic: evidence.diagnostic,
-    automaticInstall: false,
-  };
+  return extensionSetup(registry, SUBAGENT_EXTENSION_NAME);
 }
 
 /** 统一 setup 布局用的 descriptor。 */

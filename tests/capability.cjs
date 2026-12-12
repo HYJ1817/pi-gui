@@ -443,6 +443,27 @@ const read = (rel) => fs.readFileSync(path.join(__dirname, '..', rel), 'utf8');
     assert.deepEqual(model.observationFromMap({}), { any: false, count: 0, names: [] });
     assert.deepEqual(model.observationFromMap(null), { any: false, count: 0, names: [] });
   });
+  check('MCP 按 server 去重，隔离实例与快照，维护和切换后不继承观察', () => {
+    const first = mcp.createMcpObservation();
+    const second = mcp.createMcpObservation();
+    const observe = (name, run = 7) => first.observe({
+      type: 'tool_execution_update', bridgeRun: run, toolName: 'mcp__' + name,
+    }, 2, 7);
+    for (const name of ['a', 'b', 'c', 'd', 'e', 'f']) observe(name + '__read');
+    observe('a__write');
+    observe('late__read', 6);
+    first.snapshot(2, 7).names.pop();
+    assert.deepEqual(first.snapshot(2, 7), {
+      any: true, count: 6, names: ['mcp__f', 'mcp__e', 'mcp__d', 'mcp__c', 'mcp__b'],
+    });
+    const empty = { any: false, count: 0, names: [] };
+    assert.deepEqual(second.snapshot(2, 7), empty);
+    first.observe({ type: 'bridge_status', state: 'maintenance' }, 2, 7);
+    assert.deepEqual(first.snapshot(2, 7), empty);
+    observe('g__read');
+    assert.deepEqual(first.snapshot(3, 7), empty);
+    assert.deepEqual(first.snapshot(2, 7), empty);
+  });
   check('web 观察在 bridge 重启后清空', () => {
     const observation = web.createWebObservation();
     observation.observe({ type: 'tool_execution_start', bridgeRun: 1, toolName: 'web_search' }, 0, 1);

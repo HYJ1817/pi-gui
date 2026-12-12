@@ -519,12 +519,6 @@ export function openProviderDialog({
     refreshHeader();
   };
 
-  function focusSetup() {
-    if (!panes && !connectionHost) return;
-    const target = document.querySelector('[data-provider-api-key]:not([disabled]), .pm-model-row input, [data-model-advanced-toggle], [data-custom-model-input]');
-    target?.focus();
-  }
-
   function disposeDiscovery() {
     connectionActionFlight = null;
     if (!discovery) return;

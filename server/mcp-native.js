@@ -114,7 +114,6 @@ const RUNTIME_STATES = new Set(['connecting', 'connected', 'needs-auth', 'discon
  * —— 上游若哪天从 CLI 侧也报这个值，我们不会把它折成 `null`。 */
 const RUNTIME_SCOPES = new Set(['global', 'project', 'extension']);
 const MAX_FILE_BYTES = 256 * 1024;
-const MAX_ERROR_CHARS = 500;
 const MAX_TOOLS = 200;
 /** raw MCP tool name 的展示长度上限（见 `sanitizeMcpRawToolName`）。 */
 const MAX_TOOL_NAME = 128;
@@ -147,11 +146,6 @@ function readJsonSafe(file, maxBytes = MAX_FILE_BYTES) {
 function agentDirOf(env) {
   const home = env.HOME || env.USERPROFILE || os.homedir();
   return env.PI_CODING_AGENT_DIR || path.join(home, '.pi', 'agent');
-}
-
-function clip(s, max = MAX_ERROR_CHARS) {
-  const t = String(s ?? '');
-  return t.length > max ? t.slice(0, max) + '…' : t;
 }
 
 /* 控制字符（C0 + DEL + C1）。任何外部文本进 DOM 之前都要先过这一关 ——

@@ -233,6 +233,34 @@ async function faultCases(tmp) {
       observer.assertBody(await lookup(f), expected); printEvidence(observer);
     } finally { window.close(); observer.close(); }
   });
+  for (const operation of ['list', 'search']) await test('continuous real append makes ' + operation + ' explicitly unconfirmed and quiet recovery restores the session', async () => {
+    const f = await fixture(tmp, 'exhausted-' + operation), before = identity(f.file), observer = protocol(f);
+    const appended = [];
+    const window = gate(f, 'window', () => {
+      const id = 'contention-info-' + (appended.length + 1);
+      const bytes = Buffer.from(JSON.stringify({ type: 'session_info', id,
+        parentId: appended.length ? 'contention-info-' + appended.length : 'initial-user', timestamp,
+        name: 'contention appended title' }) + '\n');
+      fs.appendFileSync(f.file, bytes); appended.push(bytes);
+    }, { once: false });
+    try {
+      const result = operation === 'list' ? await f.sessions.list() : await f.search.search('ORIGINALBODYMARK');
+      window.verify(); observer.verify(); observer.assertOriginalScope();
+      equal(result.ok, false); equal(result.code, 'session_lookup_unconfirmed'); equal(result.hasProject, true);
+      deep(operation === 'list' ? result.sessions : result.results, []);
+      equal(window.calls(), 4, 'one batch plus three retries is the complete bounded read budget');
+      equal(observer.readRequests().length, 4); equal(observer.failures().length, 4); equal(observer.reads.length, 0);
+      truth(observer.failures().every(row => ['secure_files_read_changed', 'secure_files_read_unknown'].includes(row.code)));
+      equal(identity(f.file), before);
+      window.close(); const expected = Buffer.concat([f.initial, ...appended]);
+      observer.assertBody(await lookup(f), expected);
+      const quiet = operation === 'list' ? await f.sessions.list() : await f.search.search('ORIGINALBODYMARK');
+      equal(quiet.ok, true);
+      equal((operation === 'list' ? quiet.sessions : quiet.results).length, 1);
+      equal((operation === 'list' ? quiet.sessions : quiet.results)[0].sessionId, f.nativeId);
+      printEvidence(observer);
+    } finally { window.close(); observer.close(); }
+  });
   for (const target of ['leaf', 'root']) await test('a broken read window followed by ' + target + ' replacement refuses replacement bytes', async () => {
     const f = await fixture(tmp, 'replace-' + target), sentinelBefore = digest(fs.readFileSync(f.sentinel));
     let beforeRoot, replaced = 0;
@@ -352,12 +380,18 @@ async function plainProductCases(tmp) {
     try {
       await ready;
       for (let round = 0; round < 3; round++) {
-        let active = true, dispatches = 0;
-        const observer = protocol(f, { dispatched(item) { if (['readMany', 'read', 'list'].includes(item.request.op)) dispatches++; } });
+        let dispatches = 0, active = true, appendStarted = false, writeResolve, writeReject;
+        const writes = new Promise((resolve, reject) => { writeResolve = resolve; writeReject = reject; });
+        const observer = protocol(f, { dispatched(item) {
+          if (['readMany', 'read', 'list'].includes(item.request.op)) dispatches++;
+          if (appendStarted || !['readMany', 'read'].includes(item.request.op)) return;
+          truth(active, 'the Pi-style append starts while product readers are pending');
+          appendStarted = true;
+          append().then(() => { overlappingAppends++; writeResolve(); }, writeReject);
+        } });
         const readers = Promise.allSettled([f.sessions.list(), f.search.search('ORIGINALBODYMARK'), lookup(f)]).finally(() => { active = false; });
-        const writes = (async () => { for (let count = 0; active && count < 256; count++) { await append(); overlappingAppends++; await tick(); } })();
         writes.catch(() => {});
-        const results = await readers; await writes; observer.verify(); observer.close();
+        const results = await readers; observer.verify(); truth(appendStarted); await writes; observer.close();
         truth(dispatches >= 3, 'all product readers use actual native requests');
         equal(results[0].status, 'fulfilled'); equal(results[0].value.ok, true);
         const listed = results[0].value.sessions.find(item => item.sessionId === f.nativeId);
