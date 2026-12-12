@@ -336,4 +336,5 @@ async function main() {
 }
 
 if (process.env.PI_GUI_AUDIT_PRELOAD === '1') preload();
-else main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+else if (require.main === module) main().catch(error => { console.error(error.stack || error); process.exitCode = 1; });
+module.exports = { fixture };

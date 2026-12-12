@@ -50,6 +50,7 @@ import { json } from './http-utils.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { nativeHistoryWindow } from './session-history.js';
 import { frameSessionJsonl } from '../lib/session-jsonl.js';
+import { createSessionDerivedCache, sessionReadCacheVersion } from '../lib/session-derived-cache.js';
 
 /** Resolve both ordinary-project and managed-worktree Runtime targets.
  * The two workspace systems have distinct project IDs and may fail independently
@@ -113,7 +114,11 @@ export const LIMITS = Object.freeze({
   /** 关键词最短长度 —— 1 个字符的查询几乎必然命中一切。 */
   minQuery: 2,
   /** 缓存里最多留几个会话的解析结果。 */
-  maxCacheEntries: 400,
+  maxCacheEntries: 8192,
+  // At most 48MiB of searched windows: UTF-16 strings plus container headroom.
+  // This is conservative retained-data accounting, not measured V8 heap usage.
+  maxCacheBytes: 128 * 1024 * 1024,
+  cacheTtlMs: 5 * 60 * 1000,
   /** 每处理多少个会话就让出一次事件循环。
    *
    * 搜索是「扫一堆文件 + 同步解析」，如果一口气跑完，几百个大会话会把事件循环
@@ -150,12 +155,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
   const P = sessions.forSearch;
 
   /* 路径 → { version, size, entries, truncated }；每次均重新读取实际正文窗口。 */
-  const cache = new Map();
-  const witnessKey = witness => {
-    const info = value => value && [value.name, value.type, value.identity];
-    return witness && [witness.version, witness.path, info(witness.root), witness.rootChain?.map(info),
-      witness.parents?.map(info), info(witness.target)];
-  };
+  const cache = createSessionDerivedCache({ maxBytes: L.maxCacheBytes, maxEntries: L.maxCacheEntries, ttlMs: L.cacheTtlMs });
   /** 解析一个会话文件 → 可搜索的消息序列。读不出来回 null（坏文件不拖垮搜索）。 */
   function parse(file, maxBytes, verified, expected) {
     const r = verified;
@@ -222,7 +222,6 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
   async function parsed(candidate, maxBytes, prepared) {
     const { file, witness, root, rootWitness } = candidate;
     if (!witness || !rootWitness) { cache.delete(file); return null; }
-    const hit = cache.get(file);
     let read;
     try {
       read = prepared !== undefined ? prepared : await P.readCapped(file, maxBytes, witness, root, rootWitness);
@@ -233,27 +232,18 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     // Native transport validates this digest against the actual returned Buffer.
     // Do not hash the same window again here or treat it as a durable file version.
     // Legacy injectable readers remain usable, but provide no cache proof.
-    const window = read.readVersion;
-    const nativeProof = read.readState === 'complete' && window?.kind === 'ntfs-oplock-v1'
-      && window.identity === read.witness.target?.identity && window.size === read.size
-      && window.offset === 0 && window.offset === read.offset
-      && window.bytes === read.bytesRead && Number.isSafeInteger(window.bytes)
-      && window.bytes >= 0 && window.bytes <= maxBytes
-      && typeof window.sha256 === 'string' && /^[a-f0-9]{64}$/.test(window.sha256);
-    if ((read.readState !== undefined || window !== undefined) && !nativeProof) {
+    const version = sessionReadCacheVersion(read, maxBytes, { rootWitness,
+      owner: [candidate.sessionId, P.normCwd(candidate.cwd)] });
+    if ((read.readState !== undefined || read.readVersion !== undefined) && !version) {
       cache.delete(file); return null;
     }
-    const version = nativeProof ? JSON.stringify([witnessKey(read.witness), witnessKey(rootWitness),
-      candidate.sessionId, P.normCwd(candidate.cwd), maxBytes,
-      window.identity, window.size, window.offset, window.bytes, window.sha256]) : null;
+    const hit = cache.get(file);
     if (version && hit?.version === version) return hit;
     cache.delete(file);
     const p = parse(file, maxBytes, read, candidate);
     if (!p) return null;
     const rec = { ...p, version, cappedAt: maxBytes };
     if (version && !p.unavailable && !p.incompleteTail) cache.set(file, rec);
-    // Bounded insertion order; an evicted parse is reconstructed next request.
-    while (cache.size > L.maxCacheEntries) cache.delete(cache.keys().next().value);
     return rec;
   }
 
@@ -297,7 +287,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
    * @param {string} q      关键词（会被 trim / 截断）
    * @param {string} scope  active | archived | all
    */
-  async function search(q, scope = 'active', project = null) {
+  async function search(q, scope = 'active', project = null, { signal } = {}) {
     const getCwd = () => project === null ? runtime.getCurrentCwd() : P.registeredSessionProject?.(project);
     const requested = getCwd();
     const raw = String(q == null ? '' : q).trim();
@@ -312,11 +302,17 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       results: [],
       scanned: { sessions: 0, bytes: 0, skipped: 0, truncated: false },
     };
+    const aborted = () => ({ ...empty, ok: false, code: 'search_aborted' });
+    if (signal?.aborted) return aborted();
     // 空 / 过短关键词：**一次磁盘都不碰**
     if (query.length < L.minQuery) return { ...empty, tooShort: true };
 
     if (project !== null && !requested) return { ...empty, ok: false, code: 'unknown_project' };
-    const { cwd, items, skipped: unreadable, flagsUnavailable, readUnavailable } = await P.ownedSessions(requested);
+    let inventory;
+    try { inventory = await P.ownedSessions(requested, { signal }); }
+    catch (error) { if (signal?.aborted) return aborted(); throw error; }
+    if (signal?.aborted) return aborted();
+    const { cwd, items, skipped: unreadable, flagsUnavailable, readUnavailable } = inventory;
     if (readUnavailable) {
       cache.clear();
       return { ...empty, ok: false, code: 'session_lookup_unconfirmed' };
@@ -324,6 +320,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     if (!cwd) return { ...empty, hasProject: false };
     const flagsNote = flagsUnavailable ? { flagsUnavailable: true } : {};
     const candidates = readRuntimeCandidate ? await runtimeCandidates(cwd) : [];
+    if (signal?.aborted) return aborted();
     const sameContext = () => P.normCwd(getCwd()) === P.normCwd(cwd);
     if (!sameContext()) return { ...empty, ok: false, code: 'stale_workspace' };
     const nativeByFile = new Map(items.map(item => [physicalFileKey(item.file), item]).filter(([key]) => key));
@@ -363,6 +360,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     let firstNativeBatch = true;
 
     for (let candidateIndex = 0; candidateIndex < want.length; candidateIndex++) {
+      if (signal?.aborted) return aborted();
       const s = want[candidateIndex];
       if (results.length >= L.maxResults) break;
       if (bytes >= L.maxTotalBytes) {
@@ -374,6 +372,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
        * 「连续遇到一堆坏文件」就又变回一次长阻塞。 */
       seen++;
       if (seen % L.yieldEvery === 0) await new Promise((r) => setImmediate(r));
+      if (signal?.aborted) return aborted();
       let rec;
       try {
         /* 每个会话都按**同一个**上限读。不用「剩余预算」去压这一次的上限 ——
@@ -399,6 +398,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
             }
             let reads;
             try { reads = await P.readCappedBatch(group, L.maxSessionBytes); } catch { reads = []; }
+            if (signal?.aborted) return aborted();
             for (let i = 0; i < group.length; i++) prepared.set(group[i], reads?.[i] || null);
           }
           rec = await parsed(s, L.maxSessionBytes, prepared.get(s));
@@ -408,6 +408,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
         if (!s.locator) cache.delete(s.file);
         rec = null; // 单个坏文件绝不能把整次搜索带塌
       }
+      if (signal?.aborted) return aborted();
       if (!rec) {
         skipped++;
         continue;
@@ -430,6 +431,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
           if (proof?.ok && typeof titleTarget.title === 'string' && titleTarget.title) title = titleTarget.title;
         } catch { /* Rejected metadata cannot revoke the scanner's independent authority. */ }
       }
+      if (signal?.aborted) return aborted();
       const matches = [];
       /* 标题命中优先。沿用 scanner 或受信 Registry 经标题服务裁决的显示标题，
        * 不在搜索里重算标题优先级，也不把 Registry locator 当作原生读取权限。 */
@@ -474,6 +476,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     }
     results.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
 
+    if (signal?.aborted) return aborted();
     if (!sameContext()) return { ...empty, ok: false, code: 'stale_workspace' };
     return {
       ok: true,
@@ -493,12 +496,17 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     if (req.method !== 'GET') return json(res, 405, { ok: false, error: 'Method not allowed' });
     const q = url.searchParams.get('q') || '';
     const scope = url.searchParams.get('scope') || 'active';
-    return search(q, scope, url.searchParams.get('project'))
-      .then((r) => json(res, 200, r))
+    const controller = new AbortController();
+    const onAborted = () => controller.abort();
+    const onClose = () => { if (!res.writableEnded) controller.abort(); };
+    req.once?.('aborted', onAborted); res.once?.('close', onClose);
+    if (req.aborted || res.destroyed) controller.abort();
+    return search(q, scope, url.searchParams.get('project'), { signal: controller.signal })
+      .then((r) => { if (!controller.signal.aborted) json(res, 200, r); })
       .catch(() =>
         // 搜索失败不回 500：前端只需要「失败了」，不需要分辨状态码
-        json(res, 200, { ok: false, code: 'search_unavailable', error: '搜索未完成，请重试。', results: [] })
-      );
+        { if (!controller.signal.aborted) json(res, 200, { ok: false, code: 'search_unavailable', error: '搜索未完成，请重试。', results: [] }); }
+      ).finally(() => { req.off?.('aborted', onAborted); res.off?.('close', onClose); });
   }
 
   /** 供测试与调试：清空解析缓存。 */
@@ -506,5 +514,5 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
     cache.clear();
   }
 
-  return { search, handle, clearCache, _limits: L };
+  return { search, handle, clearCache, _limits: L, _cacheStats: cache.stats };
 }

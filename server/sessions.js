@@ -33,6 +33,7 @@ import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.
 import { piState, sessionMessageBody } from './pi-compat.js';
 import { extractSessionTitleText, parseLatestNativeName } from './session-title-context.js';
 import { frameSessionJsonl } from '../lib/session-jsonl.js';
+import { createSessionDerivedCache, sessionReadCacheVersion } from '../lib/session-derived-cache.js';
 
 const MAX_READ_BYTES = 4 * 1024 * 1024;
 /* 头部读满 4MB 仍被截断时，从文件尾部再读一段确认「最后一次改名」。
@@ -299,6 +300,9 @@ export function createSessions({
   const DATA = dataDir || path.join(AGENT_DIR, '.pi-gui');
   const FLAGS = path.join(DATA, FLAGS_FILE);
   const TRASH = path.join(DATA, TRASH_DIR);
+  // Pure summary facts, after each fresh authorized read. Titles and flags are
+  // reconciled on every request; no raw session bodies are retained here.
+  const summaryCache = createSessionDerivedCache({ maxBytes: 4 * 1024 * 1024 });
 
   function ensureSecureDir(location) {
     if (!nativeFiles) throw new Error('secure_files_unsupported');
@@ -337,46 +341,60 @@ export function createSessions({
 
   /** 解析一个会话文件 → 摘要。读不出来就回 null（坏文件不能拖垮整个列表）。 */
   function summarizeFromRead(file, r, root = ROOT, tailReader = readTail, tailValue = undefined) {
-    if (!r) return null;
-    const framed = frameSessionJsonl(r.text, { offset: r.offset || 0 });
-    if (!framed.ok) return null;
-    const lines = framed.lines, header = framed.values[0];
-    if (!header || header.type !== 'session' || !header.id) return null;
+    if (!r) { summaryCache.delete(file); return null; }
+    // The fresh window SHA binds header.id/cwd as well as body facts, and its
+    // witness includes root/parent/leaf identities. ownedSessions still checks
+    // this header's cwd against the requested workspace on every request.
+    const version = sessionReadCacheVersion(r, MAX_READ_BYTES);
+    const hit = version && summaryCache.get(file);
+    let facts = hit?.version === version ? hit : null;
+    if (!facts) {
+      summaryCache.delete(file);
+      const framed = frameSessionJsonl(r.text, { offset: r.offset || 0 });
+      if (!framed.ok) return null;
+      const lines = framed.lines, header = framed.values[0];
+      if (!header || header.type !== 'session' || !header.id) return null;
 
-    let firstUserText = '';
-    let named = '';
-    let sawNestedBody = false;
-    let messageCount = 0;
-    let lastTs = header.timestamp || null;
-    for (let i = 1; i < lines.length; i++) {
-      const line = lines[i];
-      /* 快筛：只关心 message 与 session_info 两类行，其余（模型切换、用量、
-       * 标签、压缩…）不做 JSON.parse。 */
-      if (!line || (line.indexOf('"message"') === -1 && line.indexOf('"session_info"') === -1)) continue;
-      const e = framed.values[i];
-      if (e.type === 'session_info') {
-        /* pi 的 `set_session_name` 把名字写在这里。**用户明确起的名字优先于
-         * 第一条用户消息** —— 不读它的话，改名一刷新就退回原样（列表上看着
-         * 像「改名没生效」），而 P3 的搜索又要按标题搜。
-         * 多条时后者胜（后一次改名覆盖前一次）。 */
-        if (typeof e.name === 'string' && e.name.trim()) named = e.name.trim().replace(/\s+/g, ' ').slice(0, MAX_TITLE);
-        continue;
+      let firstUserText = '';
+      let named = '';
+      let sawNestedBody = false;
+      let messageCount = 0;
+      let lastTs = header.timestamp || null;
+      for (let i = 1; i < lines.length; i++) {
+        const line = lines[i];
+        /* 快筛：只关心 message 与 session_info 两类行，其余（模型切换、用量、
+         * 标签、压缩…）不做 JSON.parse。 */
+        if (!line || (line.indexOf('"message"') === -1 && line.indexOf('"session_info"') === -1)) continue;
+        const e = framed.values[i];
+        if (e.type === 'session_info') {
+          /* pi 的 `set_session_name` 把名字写在这里。**用户明确起的名字优先于
+           * 第一条用户消息** —— 不读它的话，改名一刷新就退回原样（列表上看着
+           * 像「改名没生效」），而 P3 的搜索又要按标题搜。
+           * 多条时后者胜（后一次改名覆盖前一次）。 */
+          if (typeof e.name === 'string' && e.name.trim()) named = e.name.trim().replace(/\s+/g, ' ').slice(0, MAX_TITLE);
+          continue;
+        }
+        if (e.type !== 'message') continue;
+        messageCount++;
+        if (e.timestamp) lastTs = e.timestamp;
+        /* 消息体是**嵌在 `message` 字段下**的：
+         *   {"type":"message","id":…,"timestamp":…,"message":{"role":"user","content":…}}
+         * 不是顶层的 role/content（第一版按顶层读，结果 14 条消息一条标题都抽不出来）。
+         * 两种形状都认（`sessionMessageBody` 是服务端**唯一**一处判形状的地方，
+         * session-search.js 与它共用），免得 pi 换格式时又静默失效。 */
+        if (e.message && typeof e.message === 'object' && !Array.isArray(e.message)) sawNestedBody = true;
+        const body = sessionMessageBody(e);
+        // 标题退路取**第一条用户消息** —— 那是人一眼能认出「这是哪次对话」的东西
+        if (!firstUserText && body && body.role === 'user') {
+          firstUserText = extractSessionTitleText(body.content).replace(/\s+/g, ' ').slice(0, MAX_TITLE);
+        }
       }
-      if (e.type !== 'message') continue;
-      messageCount++;
-      if (e.timestamp) lastTs = e.timestamp;
-      /* 消息体是**嵌在 `message` 字段下**的：
-       *   {"type":"message","id":…,"timestamp":…,"message":{"role":"user","content":…}}
-       * 不是顶层的 role/content（第一版按顶层读，结果 14 条消息一条标题都抽不出来）。
-       * 两种形状都认（`sessionMessageBody` 是服务端**唯一**一处判形状的地方，
-       * session-search.js 与它共用），免得 pi 换格式时又静默失效。 */
-      if (e.message && typeof e.message === 'object' && !Array.isArray(e.message)) sawNestedBody = true;
-      const body = sessionMessageBody(e);
-      // 标题退路取**第一条用户消息** —— 那是人一眼能认出「这是哪次对话」的东西
-      if (!firstUserText && body && body.role === 'user') {
-        firstUserText = extractSessionTitleText(body.content).replace(/\s+/g, ' ').slice(0, MAX_TITLE);
-      }
+      facts = { version, header: { type: header.type, id: header.id, cwd: header.cwd,
+        timestamp: header.timestamp, createdAt: header.createdAt }, firstUserText, named,
+        sawNestedBody, messageCount, lastTs, incompleteTail: framed.incompleteTail };
+      if (version && !facts.incompleteTail) summaryCache.set(file, facts);
     }
+    let { header, firstUserText, named, sawNestedBody, messageCount, lastTs, incompleteTail } = facts;
 
     let mtime = 0;
     try {
@@ -391,7 +409,7 @@ export function createSessions({
     /* 头部被截断时，真正的最后一次 `session_info` 可能在文件后部。
      * 尾部确认到就采用；确认不到就标记「未知」，绝不把截断当成「没有改名」。
      * （`readCapped` 返回 truncated 只在文件超过 4MB 时发生。） */
-    let nativeConfirmed = !r.truncated && !framed.incompleteTail;
+    let nativeConfirmed = !r.truncated && !incompleteTail;
     if (r.truncated) {
       const tail = tailValue === undefined ? tailReader(file, NATIVE_TAIL_BYTES, r.witness, root) : tailValue;
       const framedTail = tail && frameSessionJsonl(tail.text, { offset: tail.offset || 0 });
@@ -438,7 +456,7 @@ export function createSessions({
       readVersion: r.readVersion,
       offset: r.offset,
       bytesRead: r.bytesRead,
-      incompleteTail: framed.incompleteTail,
+      incompleteTail,
       root,
     };
   }
@@ -460,7 +478,7 @@ export function createSessions({
     return result;
   }
 
-  async function summarizeCandidatesAsync(candidates, root = ROOT, { requireComplete = false } = {}) {
+  async function summarizeCandidatesAsync(candidates, root = ROOT, { requireComplete = false, signal } = {}) {
     const summaries = [], pending = [];
     const prefetch = group => nativeFiles.readMany(root, group.map(candidate => ({
       path: relativeUnder(root, candidate.file), witness: candidate.witness,
@@ -472,20 +490,23 @@ export function createSessions({
       try {
         const { reads, error } = await prefetched;
         if (error) throw error;
+        if (signal?.aborted) return;
         if (!Array.isArray(reads) || reads.length !== group.length) throw Error();
         for (let i = 0; i < group.length; i++) {
+          if (signal?.aborted) return;
           const candidate = group[i], value = reads[i];
           let effective = value;
           if (value?.failed && transientRead({ code: value.code, detail: value })) {
             effective = await rereadStaleAsync(root, candidate.file, candidate.rootWitness, MAX_READ_BYTES, 0, candidate.witness, requireComplete);
           }
           if (!effective || effective.failed || !effective.bytes || !effective.witness) {
+            summaryCache.delete(candidate.file);
             if (requireComplete) throw lookupUnconfirmed();
             summaries.unconfirmed = true;
             results.push(null); continue;
           }
           const read = cappedRead(effective);
-          if (!read) { if (requireComplete) throw lookupUnconfirmed(); summaries.unconfirmed = true; results.push(null); continue; }
+          if (!read) { summaryCache.delete(candidate.file); if (requireComplete) throw lookupUnconfirmed(); summaries.unconfirmed = true; results.push(null); continue; }
           const tail = read.truncated ? await readTailAsync(candidate.file, NATIVE_TAIL_BYTES, read.witness, root, candidate.rootWitness, requireComplete) : undefined;
           const summary = summarizeFromRead(candidate.file, read, root, readTail, tail);
           if (!summary && requireComplete) throw lookupUnconfirmed();
@@ -499,6 +520,7 @@ export function createSessions({
           results.push(summary);
         }
       } catch {
+        for (const candidate of group) summaryCache.delete(candidate.file);
         if (requireComplete) throw lookupUnconfirmed();
         summaries.unconfirmed = true;
         // Per-item failures are returned above. A failed transport/root must
@@ -509,6 +531,7 @@ export function createSessions({
       await new Promise(resolve => setImmediate(resolve));
     };
     for (let start = 0; start < candidates.length;) {
+      if (signal?.aborted) return summaries;
       const group = []; let bytes = 0;
       while (start < candidates.length && group.length < 128) {
         const candidate = candidates[start], cost = Math.min(candidate.witness.target.size, MAX_READ_BYTES);
@@ -521,7 +544,7 @@ export function createSessions({
       pending.push({ group, prefetched: prefetch(group) });
       if (pending.length === 2) await consumeFirst();
     }
-    while (pending.length) await consumeFirst();
+    while (pending.length && !signal?.aborted) await consumeFirst();
     return summaries;
   }
 
@@ -617,10 +640,12 @@ export function createSessions({
    * @returns {{cwd:string|null, items:Array, skipped:number}}
    *   items 的每一项都带 `file`（**绝对路径，只给后端内部用，不许出现在响应里**）。
    */
-  async function ownedSessions(cwd = runtime.getCurrentCwd()) {
+  async function ownedSessions(cwd = runtime.getCurrentCwd(), { signal } = {}) {
+    signal?.throwIfAborted();
     if (!cwd) return { cwd: null, items: [], skipped: 0 };
     const want = normCwd(cwd);
     const flags = await readFlagsAsync();
+    signal?.throwIfAborted();
     const deleted = new Set(flags.deleted.map((d) => d && d.sessionId).filter((x) => typeof x === 'string'));
     const archived = new Set(flags.archived);
     const items = [];
@@ -636,7 +661,10 @@ export function createSessions({
     /* No fixed scan/window cap: every retained session of this project must
      * remain listable and resumable. Per-file reads stay size-bounded. */
     const candidates = await candidateFilesAsync(cwd);
-    const summaries = await summarizeCandidatesAsync(candidates);
+    signal?.throwIfAborted();
+    if (candidates.unconfirmed) summaryCache.clear();
+    const summaries = await summarizeCandidatesAsync(candidates, ROOT, { signal });
+    signal?.throwIfAborted();
     for (const s of summaries) {
       attempted++;
       if (!s) {
@@ -1522,7 +1550,8 @@ export function createSessions({
     resolveManyByUuidAsync,
     captureSwitchScope,
     switchToTarget,
-    _internals: { sessionId, dirNameFor, summarize, normCwd, readFlags, writeFlags, isInsideProject, filesInRoot },
+    _internals: { sessionId, dirNameFor, summarize, normCwd, readFlags, writeFlags, isInsideProject, filesInRoot,
+      summaryCacheStats: summaryCache.stats },
     /* 会话搜索（server/session-search.js）用的只读原语。
      *
      * 走**依赖注入**而不是 import —— 模块之间不许互相 import（`server.js → 模块`

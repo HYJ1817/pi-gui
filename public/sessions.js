@@ -755,7 +755,8 @@ function paintOrdinaryRows(area) {
 
   const shown = expanded ? live : live.filter((session, index) => index < COLLAPSED
     || session.conversationId === selectedConversation || Boolean(session.activity && session.activity !== 'idle'));
-  const rows = shown.map(session => cachedRow(area, session, null, currentProject?.path));
+  const existingRows = new Map([...area.children].map(row => [row.dataset.rowKey, row]));
+  const rows = shown.map(session => cachedRow(area, existingRows, session, null, currentProject?.path));
 
   if (live.length > shown.length || expanded && live.length > COLLAPSED) {
     rows.push(
@@ -776,11 +777,11 @@ function paintOrdinaryRows(area) {
     if (archivedOpen || arch.some(session => session.current)) {
       // Archived sessions are still real history; no fixed display cap may make
       // older records unreachable.
-      for (const session of arch) if (archivedOpen || session.current) rows.push(cachedRow(area, session, null, currentProject?.path));
+      for (const session of arch) if (archivedOpen || session.current) rows.push(cachedRow(area, existingRows, session, null, currentProject?.path));
     }
   }
   rows.push(...rowsWithoutHistory(area, withoutHistory, currentProject.path, paintList,
-    session => cachedRow(area, session, null, currentProject?.path)));
+    session => cachedRow(area, existingRows, session, null, currentProject?.path)));
   reconcileRows(area, rows);
   searchRowCaches.delete(area);
 }
@@ -842,9 +843,9 @@ export function projectSessionRows(sessions, project, worktreeProjectId = null) 
   return rows.sort((a, b) => (Date.parse(b.createdAt) || b.updatedAt || 0) - (Date.parse(a.createdAt) || a.updatedAt || 0));
 }
 
-function cachedRow(area, session, onPick, project, refresh = null) {
+function cachedRow(area, existingRows, session, onPick, project, refresh = null) {
   const key = session.conversationId || session.id;
-  const previous = [...area.children].find(row => row.dataset.rowKey === key) || searchRowCaches.get(area)?.get(key);
+  const previous = existingRows.get(key) || searchRowCaches.get(area)?.get(key);
   // Runtime selection changes only the row's selected paint and permissions.
   // Keep its WAAPI target and handlers alive through registration -> present.
   const signature = JSON.stringify(session.conversationId ? { ...session, current: undefined } : session);
@@ -902,7 +903,8 @@ function reconcileRows(area, rows) {
 export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false } = {}) {
   return listMotion(area).update(() => {
     const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
-    const render = session => cachedRow(area, session, pick, project, refresh);
+    const existingRows = new Map([...area.children].map(row => [row.dataset.rowKey, row]));
+    const render = session => cachedRow(area, existingRows, session, pick, project, refresh);
     const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
     rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
       () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));

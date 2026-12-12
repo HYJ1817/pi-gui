@@ -1049,10 +1049,10 @@ async function mkProject(name) {
     const other = await mkProject('route-other');
     const actReq = mockReq({ method: 'POST', url: '/api/projects/activate', headers: { 'x-pi-gui-token': 'T' } });
     const actRes = mockRes();
-    projects.handle(actReq, actRes, new URL('/api/projects/activate', 'http://127.0.0.1:7788'));
+    const activating = projects.handle(actReq, actRes, new URL('/api/projects/activate', 'http://127.0.0.1:7788'));
     actReq.emit('data', Buffer.from(JSON.stringify({ path: other }), 'utf8'));
     actReq.emit('end');
-    await sleep(50);
+    await activating;
     const actBody = actRes.json();
     check('§40. 计划运行中切项目 → 409 且没有真的切（runtime.cwd 未变）', () =>
       (actRes.code === 409 && !switched && runtime.getCurrentCwd() === proj) || JSON.stringify({ code: actRes.code, switched, cwd: runtime.getCurrentCwd() === proj, body: actBody }));
@@ -1064,10 +1064,10 @@ async function mkProject(name) {
     // 停完之后能切
     const actReq2 = mockReq({ method: 'POST', url: '/api/projects/activate', headers: { 'x-pi-gui-token': 'T' } });
     const actRes2 = mockRes();
-    projects.handle(actReq2, actRes2, new URL('/api/projects/activate', 'http://127.0.0.1:7788'));
+    const activating2 = projects.handle(actReq2, actRes2, new URL('/api/projects/activate', 'http://127.0.0.1:7788'));
     actReq2.emit('data', Buffer.from(JSON.stringify({ path: other }), 'utf8'));
     actReq2.emit('end');
-    await sleep(50);
+    await activating2;
     check('§40b. 计划停止后可以正常切项目', () => switched || '闸门一直关着');
 
     // 换成另一个项目后，原项目的计划不可操作

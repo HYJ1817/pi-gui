@@ -84,10 +84,10 @@ async function main() {
     let busy = null; const file = path.join(tmp, 'projects.json');
     const projects = createProjects({ projectsFile: file, runtime, isWin: false, restartPi: bridge.restart, beforeActivate: () => busy });
     projects.write({ active: A, items: [{ path: A }, { path: B }] });
-    const remove = target => { const response = res(); projects.handle({ method: 'DELETE' }, response, new URL('http://fixture/api/projects?path=' + encodeURIComponent(target))); return response; };
-    await check('H7 removing noncurrent B never restarts A', () => { const n = launches.length; assert.equal(remove(B).code, 200); assert.equal(runtime.getCurrentCwd(), A); assert.equal(launches.length, n); });
-    await check('H7 busy removal is rejected before configuration write', () => { busy = '先停止正在运行的工作'; const before = fs.readFileSync(file, 'utf8'); assert.equal(remove(A).code, 409); assert.equal(fs.readFileSync(file, 'utf8'), before); assert.equal(runtime.getCurrentCwd(), A); busy = null; });
-    await check('H7 active removal closes runtime and bridge', async () => { assert.equal(remove(A).code, 200); assert.equal(runtime.getCurrentCwd(), null); await tick(); assert.equal(bridge.getState().hasProject, false); assert.equal(events.at(-1).state, 'no-project'); });
+    const remove = async target => { const response = res(); await projects.handle({ method: 'DELETE' }, response, new URL('http://fixture/api/projects?path=' + encodeURIComponent(target))); return response; };
+    await check('H7 removing noncurrent B never restarts A', async () => { const n = launches.length; assert.equal((await remove(B)).code, 200); assert.equal(runtime.getCurrentCwd(), A); assert.equal(launches.length, n); });
+    await check('H7 busy removal is rejected before configuration write', async () => { busy = '先停止正在运行的工作'; const before = fs.readFileSync(file, 'utf8'); assert.equal((await remove(A)).code, 409); assert.equal(fs.readFileSync(file, 'utf8'), before); assert.equal(runtime.getCurrentCwd(), A); busy = null; });
+    await check('H7 active removal closes runtime and bridge', async () => { assert.equal((await remove(A)).code, 200); assert.equal(runtime.getCurrentCwd(), null); await tick(); assert.equal(bridge.getState().hasProject, false); assert.equal(events.at(-1).state, 'no-project'); });
     await check('H7 deleted old folder cannot spawn or be recreated on restart', async () => { fs.rmSync(A, { recursive: true }); const n = launches.length; bridge.restart(); await tick(); assert.equal(launches.length, n); assert.equal(fs.existsSync(A), false); });
     await check('H7 re-add remains closed until explicit activation', async () => {
       const { Readable } = require('node:stream'); fs.mkdirSync(A);

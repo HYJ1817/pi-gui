@@ -15,7 +15,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { nativeIdentity, readPersistenceFile, replacePersistenceFile } from './persistence-file.js';
-import { captureSync, writeSync, LIMITS } from '../lib/secure-files.js';
+import { capture, captureSync, writeSync, LIMITS } from '../lib/secure-files.js';
 
 const manifestErrors = {
   projects_corrupt: '项目清单格式损坏，请先恢复原文件。',
@@ -50,7 +50,19 @@ function readManifest(file) {
   return { snapshot, active: raw.active || '', items: raw.items };
 }
 
-function saveManifest(file, { active, items }, snapshot) {
+function throwWriteError(error) {
+  if (error.code === 'secure_files_commit_unknown') throw manifestError('projects_commit_unknown');
+  if (['secure_files_unsupported', 'secure_files_root_invalid'].includes(error.code)) {
+    throw manifestError('projects_storage_unsupported');
+  }
+  if (['projects_write_conflict', 'secure_files_stale', 'persistence_stale'].includes(error.code)
+    || error.detail?.status === 'c0190001') {
+    throw manifestError('projects_write_conflict');
+  }
+  throw manifestError('projects_write_failed', writeFailureReason(error));
+}
+
+function saveManifest(file, { active, items }, snapshot, prepared) {
   const bytes = Buffer.from(JSON.stringify({ active, items }, null, 2) + '\n');
   try {
     if (bytes.length > LIMITS.rawBytes) throw manifestError('projects_write_failed');
@@ -59,7 +71,7 @@ function saveManifest(file, { active, items }, snapshot) {
       return replacePersistenceFile(file, bytes, { previous: snapshot, maxBytes: LIMITS.rawBytes, mode });
     }
     const root = path.dirname(file), name = path.basename(file);
-    const expected = captureSync(root, name);
+    const expected = prepared ?? captureSync(root, name);
     if (expected.root.identity !== nativeIdentity(snapshot.root) || (snapshot.target === null
       ? expected.target.type !== 'missing'
       : expected.target.identity !== nativeIdentity(snapshot.target)
@@ -68,15 +80,7 @@ function saveManifest(file, { active, items }, snapshot) {
     }
     writeSync(root, name, bytes, { expected, rootWitness: expected, staged: true });
   } catch (error) {
-    if (error.code === 'secure_files_commit_unknown') throw manifestError('projects_commit_unknown');
-    if (['secure_files_unsupported', 'secure_files_root_invalid'].includes(error.code)) {
-      throw manifestError('projects_storage_unsupported');
-    }
-    if (['projects_write_conflict', 'secure_files_stale', 'persistence_stale'].includes(error.code)
-      || error.detail?.status === 'c0190001') {
-      throw manifestError('projects_write_conflict');
-    }
-    throw manifestError('projects_write_failed', writeFailureReason(error));
+    throwWriteError(error);
   }
 }
 
@@ -92,6 +96,9 @@ export function sendProjectStorageError(res, error) {
 function projectErrorResponse(res, error, fallbackStatus = 500) {
   if (sendRequestError(res, error)) return;
   if (sendProjectStorageError(res, error)) return;
+  if (error?.code === 'stale_workspace') {
+    return json(res, 409, { ok: false, code: 'stale_workspace', error: '工作区已变化，请刷新后重试。' });
+  }
   if (fallbackStatus === 409) {
     return json(res, 409, { ok: false, code: error.code || 'workspace-busy', error: '工作区操作尚未完成，请刷新后重试。' });
   }
@@ -160,17 +167,44 @@ export function resolveCompatibilityRpcEnv(projectsFile, env = process.env, cwd 
  *                     变得说不清（见 server/planner/index.js 的说明）。
  */
 export function createProjects({ projectsFile, runtime, restartPi, isWin, beforeActivate = null,
-  getWorkspaceProject = () => null, withActivation = (_cwd, action) => action(), projectIdentity = () => null }) {
+  getWorkspaceProject = () => null, withActivation = (_cwd, action) => action(), projectIdentity = () => null,
+  captureManifest = capture }) {
   const persisted = () => readManifest(projectsFile);
   function read() {
     const cfg = persisted(), cwd = runtime.getCurrentCwd();
     return { active: (cfg.snapshot.target && getWorkspaceProject(cwd)) || cwd || '', items: cfg.items };
   }
 
-  // Each mutation reads through publication synchronously after any activation
-  // wait. The native writer also rejects stale snapshots from another process.
+  let mutations = Promise.resolve(), pendingMutations = 0;
+  // Acquire the worktree lifecycle lock before this queue. Reading the snapshot
+  // inside the queued action prevents overlapping preparations losing updates.
+  function mutate(action) {
+    pendingMutations++;
+    const result = mutations.then(action);
+    mutations = result.catch(() => {});
+    return result.finally(() => { pendingMutations--; });
+  }
+
+  // Keep the synchronous compatibility API, but never let it overtake a queued
+  // mutation. Other processes remain subject to the native snapshot comparison.
   function write(data, snapshot = persisted().snapshot) {
+    if (pendingMutations) throw manifestError('projects_write_conflict');
     saveManifest(projectsFile, data, snapshot);
+  }
+
+  function owner() {
+    return { cwd: runtime.getCurrentCwd(), generation: runtime.getWorkspaceGeneration?.() };
+  }
+  function checkOwner(expected) {
+    if (runtime.isShuttingDown?.() || runtime.getCurrentCwd() !== expected.cwd
+      || runtime.getWorkspaceGeneration?.() !== expected.generation) {
+      throw Object.assign(new Error('stale_workspace'), { code: 'stale_workspace' });
+    }
+  }
+  async function prepare() {
+    if (process.platform !== 'win32') return undefined;
+    try { return await captureManifest(path.dirname(projectsFile), path.basename(projectsFile)); }
+    catch (error) { throwWriteError(error); }
   }
 
   // 返回 null 表示读不了（不存在 / 无权限），与「空目录」区分开
@@ -249,23 +283,32 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
 
   async function activatePath(target, { validated = false } = {}) {
     const resolved = path.resolve(String(target || ''));
-    const action = () => {
-      try { if (!fs.statSync(resolved).isDirectory()) throw Error(); }
-      catch { return { ok: false, code: 'directory-unavailable', error: '目录不可用，请重新选择工作区。' }; }
-      if (beforeActivate) {
-        const reason = beforeActivate();
-        if (reason) return { ok: false, code: 'plan-running', error: reason };
-      }
+    const action = () => mutate(async () => {
+      const current = owner();
+      const blocked = () => {
+        checkOwner(current);
+        try { if (!fs.statSync(resolved).isDirectory()) throw Error(); }
+        catch { return { ok: false, code: 'directory-unavailable', error: '目录不可用，请重新选择工作区。' }; }
+        const reason = beforeActivate?.();
+        return reason ? { ok: false, code: 'plan-running', error: reason } : null;
+      };
+      const initial = blocked();
+      if (initial) return initial;
       const cfg = persisted();
       const parent = getWorkspaceProject(resolved);
       // Persist the actual workspace for restart, while retaining the original project row/order.
       cfg.active = resolved;
       if (!parent && !cfg.items.some(p => samePath(p.path, resolved))) cfg.items.push({ path: resolved, name: path.basename(resolved) || resolved });
-      write(cfg, cfg.snapshot);
+      const expected = await prepare();
+      const late = blocked();
+      if (late) return late;
+      // Do not await between the final admission check, confirmed staged
+      // publication and live owner change. An unknown result never reaches cwd.
+      saveManifest(projectsFile, cfg, cfg.snapshot, expected);
       runtime.setCurrentCwd(resolved);
       restartPi();
       return { ok: true, cwd: resolved };
-    };
+    });
     return validated ? action() : withActivation(resolved, action);
   }
 
@@ -303,15 +346,23 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
             return json(res, 400, { ok: false, error: `不是目录：${resolved}` });
           }
 
-          const cfg = persisted();
-          if (!cfg.items.some((p) => samePath(p.path, resolved))) {
-            cfg.items.push({
-              path: resolved,
-              name: String(payload.name || '').trim() || path.basename(resolved) || resolved,
-            });
-            write(cfg, cfg.snapshot);
-          }
-          return json(res, 200, { ok: true, path: resolved });
+          return mutate(async () => {
+            const current = owner();
+            checkOwner(current);
+            const cfg = persisted();
+            if (!cfg.items.some((p) => samePath(p.path, resolved))) {
+              cfg.items.push({
+                path: resolved,
+                name: String(payload.name || '').trim() || path.basename(resolved) || resolved,
+              });
+              const expected = await prepare();
+              checkOwner(current);
+              try { if (!fs.statSync(resolved).isDirectory()) throw Error(); }
+              catch { return json(res, 400, { ok: false, code: 'directory-unavailable', error: '目录不可用，请重新选择工作区。' }); }
+              saveManifest(projectsFile, cfg, cfg.snapshot, expected);
+            }
+            return json(res, 200, { ok: true, path: resolved });
+          });
         })
         .catch((err) => projectErrorResponse(res, err));
     }
@@ -320,8 +371,9 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
       const raw = url.searchParams.get('path') || '';
       if (!raw.trim()) return json(res, 400, { ok: false, error: '路径必填' });
       const resolved = path.resolve(raw);
-      const remove = () => {
-        const cwd = runtime.getCurrentCwd();
+      const remove = () => mutate(async () => {
+        const current = owner(), cwd = current.cwd;
+        checkOwner(current);
         const removingCurrent = samePath(resolved, cwd) || samePath(resolved, getWorkspaceProject(cwd));
         if (removingCurrent && beforeActivate) {
           const reason = beforeActivate();
@@ -331,13 +383,19 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
         const before = cfg.items.length;
         cfg.items = cfg.items.filter((p) => !samePath(p.path, resolved));
         if (removingCurrent || samePath(cfg.active, resolved)) cfg.active = '';
-        write(cfg, cfg.snapshot);
+        const expected = await prepare();
+        checkOwner(current);
+        if (removingCurrent && beforeActivate) {
+          const reason = beforeActivate();
+          if (reason) return json(res, 409, { ok: false, code: 'workspace-busy', error: reason });
+        }
+        saveManifest(projectsFile, cfg, cfg.snapshot, expected);
         if (removingCurrent) {
           runtime.setCurrentCwd(null);
           restartPi();
         }
         return json(res, 200, { ok: true, removed: resolved, closedWorkspace: removingCurrent, count: before - cfg.items.length });
-      };
+      });
       try { return Promise.resolve(withActivation(resolved, remove)).catch(err => projectErrorResponse(res, err, 409)); }
       catch (err) { return projectErrorResponse(res, err, 409); }
     }
