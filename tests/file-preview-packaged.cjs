@@ -162,7 +162,8 @@ async function main() {
   }
   check('production modules and public files remain unchanged', true);
   fs.writeFileSync(path.join(out, 'summary.json'), JSON.stringify({ passed: rows.length + report.passed, failed: 0, skipped: 0, rows, artifacts,
-    qualification: report.qualification, processCleanup: { observed: observed.length, residual: residual.length }, desktopReport: 'desktop.json' }, null, 2) + '\n');
+    qualification: report.qualification, scenarioScope: report.scenarioScope,
+    processCleanup: { observed: observed.length, residual: residual.length }, desktopReport: 'desktop.json' }, null, 2) + '\n');
   console.log(`File preview packaged: ${rows.length + report.passed}/${rows.length + report.passed}; public=${artifacts.publicFiles}; residual=${residual.length}; evidence=${out}`);
 }
 main().catch(error => {

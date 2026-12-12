@@ -1,0 +1,52 @@
+[
+  {
+    "file": "screenshots/markdown-rendered.png",
+    "bytes": 747360,
+    "sha256": "0f0d03ecc73c5e0653e6915ee5120e65622d704cb97d9986b2edf835a00b8370"
+  },
+  {
+    "file": "screenshots/motion-background-dark.png",
+    "bytes": 675956,
+    "sha256": "0940372a17f91d7e77ba0fc797d3c0a2d97f7aeaf88c270cfd0c3a857ce98d68"
+  },
+  {
+    "file": "screenshots/motion-background-light-narrow.png",
+    "bytes": 424331,
+    "sha256": "7ed342ae106840ae33fc98c5b265c79c102bd70804cdaf41a39118ca37ae0af1"
+  },
+  {
+    "file": "screenshots/office-docx.png",
+    "bytes": 731343,
+    "sha256": "26b41c3111466bd52888b77c2c3fb6ab71f81734fb115be5f9113f5597b9b9e6"
+  },
+  {
+    "file": "screenshots/p7-cancel-resend-isolated.png",
+    "bytes": 1089871,
+    "sha256": "54203958663d9744a6fcbb651cfb348da249826dfabaa396b1504a03f3802353"
+  },
+  {
+    "file": "screenshots/p7-project-B-three-running.png",
+    "bytes": 715937,
+    "sha256": "3027f8b3264bcc7608ff76ac2bdf34993ef74c9e05888ba720c91374d59714a3"
+  },
+  {
+    "file": "screenshots/p7-runtime-files-three-running.png",
+    "bytes": 962360,
+    "sha256": "fd541cc5838010bc136dde7973b3f6cf677ce2be38c1ad6073a65ddd57611837"
+  },
+  {
+    "file": "screenshots/p7-search-three-running.png",
+    "bytes": 1008317,
+    "sha256": "51e560c466801167ed20a4b30f70c1b0e67beb71302b7290cf369669d8202828"
+  },
+  {
+    "file": "screenshots/packaged-1320-dark.png",
+    "bytes": 750350,
+    "sha256": "30b40b0490525f5245e08a8d655701e499beee4a01fdb1bdd27779e13608b672"
+  },
+  {
+    "file": "screenshots/packaged-700-light.png",
+    "bytes": 389868,
+    "sha256": "c5ada9cce0df353898c430f16bf33d6c446db2d35d10da6ca06bafd485e31f05"
+  }
+]

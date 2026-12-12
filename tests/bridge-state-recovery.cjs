@@ -137,7 +137,7 @@ async function main() {
     w.fetch = async (url, opts = {}) => {
       calls.push([String(url), opts]);
       let value = { ok: true };
-      if (url === '/api/status') value = current;
+      if (url === '/api/status') value = state === null ? { ok: false } : current;
       else if (url === '/api/projects') value = { ok: true, active: current.cwd, items: [] };
       else if (url === '/api/sessions') value.sessions = [];
       else if (url === '/api/provider-auth') value = { ok: true, capability: {}, providers: [], sync: {} };
@@ -153,6 +153,98 @@ async function main() {
     b.w.events.onopen();
     check(state === 'ready' ? b.w.el.connText.textContent === '已连接' : b.w.el.connText.textContent !== '已连接', `SSE open does not invent ready during ${state}`);
     b.dom.window.close();
+  }
+  {
+    const { w, dom } = await browser('ready');
+    const generation = w.S.workspaceGeneration;
+    const ready = { type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 10 };
+    const tools = [
+      ['browser_navigate', w.browserObservation], ['mcp__fixture__read', w.snapshotMcpObservation],
+      ['web_search', w.webObservation], ['memory_search', w.memoryObservation],
+      ['subagent', w.subagentObservation], ['gui_browser_status', w.guiBrowserObservation],
+    ];
+    const observed = () => tools.filter(([, read]) => read()?.any).map(([name]) => name);
+    function emitTools(runtimeId, replay = false) {
+      for (const [toolName] of tools) {
+        w.events.emit({ type: 'tool_execution_start', toolName, toolCallId: runtimeId + toolName,
+          ...(replay ? { _replay: true, _seq: w.S.seq + 1 } : {}),
+          bridgeRun: 5, legacyOwner: { runtimeId, runtimeGeneration: '5' } });
+      }
+    }
+    try {
+      emitTools(ready.bridgeInstance);
+      w.events.emit(ready);
+      check(observed().length === tools.length, 'duplicate ready keeps all current tool observations');
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-2', bridgeRevision: 1 });
+      check(w.S.workspaceGeneration === generation && w.S.bridgeRun === 5 && w.S.bridgeInstance === 'fixture-server-2',
+        'replacement backend can become ready without starting or a generation/run change');
+      const retained = observed();
+      check(!retained.length && w.guiBrowserObservation() === null,
+        'replacement ready clears old tool observations' + (retained.length ? ': ' + retained.join(', ') : ''));
+      emitTools(ready.bridgeInstance);
+      check(!observed().length, 'late tools from retired Classic owner cannot repopulate observations');
+      w.events.emit({ type: 'tool_execution_end', toolName: 'browser_navigate', bridgeRun: 5,
+        bridgeInstance: ready.bridgeInstance, toolCallId: 'late-browser' });
+      check(!w.browserObservation().any, 'explicit old bridge identity cannot repopulate Browser observations');
+      const late = { type: 'tool_execution_update', bridgeRun: 5, legacyOwner: { runtimeId: ready.bridgeInstance } };
+      w.observeMcpEvent({ ...late, toolName: 'mcp__fixture__read' });
+      w.observeGuiBrowserEvent({ ...late, toolName: 'gui_browser_status' });
+      check(!w.snapshotMcpObservation().any && w.guiBrowserObservation() === null,
+        'observers independently reject late updates outside the SSE entry guard');
+      emitTools('fixture-server-2');
+      check(observed().length === tools.length, 'replacement backend can record its own tool observations');
+      w.events.onerror();
+      w.events.onopen();
+      w.events.emit({ type: 'tool_execution_start', toolName: 'mcp__replacement__read', toolCallId: 'new-mcp',
+        _replay: true, _seq: w.S.seq + 1, bridgeRun: 5, legacyOwner: { runtimeId: 'fixture-server-3', runtimeGeneration: '5' } });
+      check(w.snapshotMcpObservation().names.join() === 'mcp__fixture', 'pending replay never changes active observations');
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-3' });
+      check(w.snapshotMcpObservation().names.join() === 'mcp__replacement' && !w.browserObservation().any,
+        'replacement snapshot promotes matching replay and retires previous observations');
+      emitTools('fixture-server-2', true);
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-3' });
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-2' });
+      check(!observed().length, 'a mismatched replay is discarded and cannot revive at a later snapshot');
+      emitTools('fixture-server-4', true);
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-4' });
+      check(observed().length === tools.length, 'all six features keep confirmed replay on a replacement backend');
+      w.S.seq = 100;
+      w.events.emit({ type: 'tool_execution_end', toolName: 'mcp__newrun__read', bridgeRun: 5,
+        _replay: true, _seq: 1, legacyOwner: { runtimeId: 'fixture-server-5', runtimeGeneration: '5' } });
+      check(w.S.seq === 100 && w.snapshotMcpObservation().names.join() === 'mcp__fixture',
+        'new instance replay leaves current sequence and observations untouched');
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-5' });
+      check(w.snapshotMcpObservation().names.join() === 'mcp__newrun' && w.S.seq === 0,
+        'restarted sequence can contribute tool observations without replaying duplicate messages');
+      emitTools('fixture-server-6', true);
+      w.events.onerror();
+      w.events.onopen();
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-6' });
+      check(!observed().length, 'an interrupted replay cannot cross SSE connections');
+      emitTools('fixture-server-7', true);
+      w.events.emit({ ...ready, bridgeInstance: 'fixture-server-7', bridgeRun: 6 });
+      check(!observed().length, 'matching instance with a different run discards pending replay');
+    } finally {
+      await new Promise(r => setImmediate(r));
+      dom.window.close();
+    }
+  }
+  {
+    // The first SSE connection may precede any usable /api/status response.
+    const { w, dom } = await browser(null);
+    try {
+      w.events.onopen();
+      w.events.emit({ type: 'tool_execution_start', toolName: 'browser_navigate', toolCallId: 'first-browser',
+        _seq: 1, _replay: true, bridgeRun: 5, legacyOwner: { runtimeId: 'first', runtimeGeneration: '5' } });
+      check(!w.browserObservation().any, 'first replay awaits an authoritative backend instance');
+      w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+        bridgeInstance: 'first', bridgeRun: 5, bridgeRevision: 1 });
+      check(w.browserObservation().names.join() === 'browser_navigate', 'first snapshot preserves matching tool replay');
+    } finally {
+      await new Promise(r => setImmediate(r));
+      dom.window.close();
+    }
   }
   const b = await browser('ready');
   check(b.w.el.input.placeholder !== '等待 pi 就绪…', 'fresh ready Browser needs no historical ready');

@@ -2,7 +2,7 @@
 // The real updater, preload, main, backend and renderer run unchanged except for
 // the fixture executable/uninstaller identity applied to the copied package.
 const fs=require('node:fs'),path=require('node:path');
-const {app,BrowserWindow,dialog}=require('electron');
+const {app,BrowserWindow,dialog,net}=require('electron');
 const world=process.env.PI_UPDATE_E2E_WORLD;
 if(!world||!path.isAbsolute(world))throw Error('missing isolated acceptance directory');
 // Per-run state (window markers, fault injection, quit log) may live in a
@@ -10,6 +10,8 @@ if(!world||!path.isAbsolute(world))throw Error('missing isolated acceptance dire
 const runDir=process.env.PI_UPDATE_E2E_RUN_DIR||world;
 if(!path.isAbsolute(runDir))throw Error('missing isolated run directory');
 app.commandLine.appendSwitch('remote-debugging-port',process.env.PI_UPDATE_E2E_CDP);
+app.commandLine.appendSwitch('disable-background-networking');
+app.on('session-created',session=>session.webRequest.onBeforeRequest((details,callback)=>callback({cancel:!loopback(details.url)})));
 const release=JSON.parse(fs.readFileSync(path.join(world,'release.json'),'utf8'));
 function info(){return {...release,currentVersion:app.getVersion(),updateAvailable:app.getVersion()!==release.latestVersion};}
 const mode=require('./app-update.cjs'),detect=mode.detectMode;
@@ -19,16 +21,43 @@ mode.detectMode=options=>detect({...options,readInstall:()=>path.dirname(process
 const originalFetch=globalThis.fetch;
 globalThis.fetch=async(url,options)=>{
   if(String(url).includes('/api/update'))return new Response(JSON.stringify(info()));
-  if(String(url)!==release.release.assets[0].url)return originalFetch(url,options);
-  const file=path.join(world,'target-setup.exe'),fd=fs.openSync(file,'r');let position=0;
-  const corrupt=fs.existsSync(path.join(runDir,'corrupt-download'));
-  return new Response(new ReadableStream({async pull(controller){
-    if(options?.signal?.aborted){fs.closeSync(fd);controller.error(Error('cancelled'));return;}
-    const bytes=Buffer.alloc(256*1024),n=fs.readSync(fd,bytes,0,bytes.length,position);
-    if(!n){fs.closeSync(fd);controller.close();return;}
-    if(corrupt&&position===0)bytes[0]^=1;position+=n;controller.enqueue(bytes.subarray(0,n));
-    await new Promise(r=>setTimeout(r,4));
-  },cancel(){fs.closeSync(fd);}}),{headers:{'content-length':String(fs.statSync(file).size)}});
+  if(!loopback(url))throw Error('fixture_external_fetch_blocked');
+  return originalFetch(url,options);
+};
+function loopback(value){try{return ['127.0.0.1','localhost','[::1]'].includes(new URL(String(value)).hostname);}catch{return false;}}
+// The product downloader uses its dedicated Electron Session. Serve real bytes
+// through that request transport; a global fetch override cannot intercept it.
+// No official host is contacted, including on an unexpected fixture request.
+const originalRequest=net.request.bind(net);
+const installerServer=require('node:http').createServer(async(req,res)=>{
+  if(req.url!=='/installer'){res.writeHead(404).end();return;}
+  const file=path.join(world,'target-setup.exe');
+  const stream=fs.createReadStream(file,{highWaterMark:256*1024});
+  const corrupt=fs.existsSync(path.join(runDir,'corrupt-download'));let first=true;
+  res.writeHead(200,{'content-length':String(fs.statSync(file).size),'content-type':'application/octet-stream'});
+  res.once('close',()=>stream.destroy());
+  try{
+    for await(const chunk of stream){
+      if(corrupt&&first)chunk[0]^=1;first=false;
+      if(res.destroyed)break;
+      if(!res.write(chunk))await new Promise(resolve=>{
+        const done=()=>{res.removeListener('drain',done);res.removeListener('close',done);resolve();};
+        res.once('drain',done);res.once('close',done);
+      });
+      await new Promise(resolve=>setTimeout(resolve,4));
+    }
+    res.end();
+  }catch{res.destroy();}
+});
+net.request=options=>{
+  const url=typeof options==='string'?options:options.url;
+  const asset=url===release.release.assets[0].url;
+  const target=asset?`http://127.0.0.1:${installerServer.address().port}/installer`:url;
+  if(!loopback(target))throw Error('fixture_external_request_blocked');
+  if(asset)fs.appendFileSync(path.join(runDir,'download-transport.jsonl'),JSON.stringify({
+    route:'loopback',session:Boolean(options.session),credentials:options.credentials,useSessionCookies:options.useSessionCookies,
+  })+'\n');
+  return originalRequest(typeof options==='string'?target:{...options,url:target});
 };
 const originalDialog=dialog.showMessageBox.bind(dialog);
 const originalQuit=app.quit.bind(app);
@@ -65,4 +94,5 @@ app.on('browser-window-created',(_event,win)=>{
     fs.writeFileSync(path.join(runDir,'window-'+app.getVersion()+'.json'),JSON.stringify({version:app.getVersion(),pid:process.pid,sandbox:!app.commandLine.hasSwitch('no-sandbox')}));
   });
 });
-require('./main.cjs');
+installerServer.listen(0,'127.0.0.1',()=>{installerServer.unref();require('./main.cjs');});
+app.once('will-quit',()=>installerServer.close());

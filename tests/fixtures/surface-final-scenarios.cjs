@@ -240,6 +240,7 @@ module.exports = async function (t, group) {
     // A real renderer reload exercises persisted descriptors, not an injected
     // tab object. The TEMP project, owner and server are unchanged.
     await new Promise(resolve => { win.webContents.once('did-finish-load', resolve); win.webContents.reload(); });
+    await t.ensureClassicScope?.();
     await until(() => read("document.querySelector('#connText')?.textContent.includes('已连接')"), 'restore-connected', 30000);
     await until(() => read("import('/state.js').then(({S})=>!!(S.legacyOwner?.workspaceId&&S.legacyOwner?.workspaceEpoch&&S.legacyOwner?.sessionId&&S.legacyOwner?.backendInstance))"), 'restore-current-owner');
     await until(() => manager('m.secondaryTabs().length===2&&m.secondaryTabs().some(tab=>tab.view==="specs")'), 'restored-descriptors');

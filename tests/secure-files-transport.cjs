@@ -16,6 +16,27 @@ readline.createInterface({input:process.stdin}).on('line', line => {
  if(q.op==='late') return setTimeout(reply,300);
  reply();
 });`;
+// The short protocol deadlines below must exercise an actual request, even
+// when Windows takes longer than the deadline just to load node.exe.
+async function readyHelper(script,args=[]) {
+ const child=require('node:child_process').spawn(process.execPath,
+  ['-e',script+'\nprocess.send("ready");process.disconnect();',...args],
+  {stdio:['pipe','pipe','pipe','ipc'],windowsHide:true});
+ try {
+  await new Promise((resolve,reject)=>{
+   const timer=setTimeout(()=>{reject(Error('fixture startup'));},1000);
+   const fail=error=>{clearTimeout(timer);reject(error);};
+   const exited=()=>fail(Error('fixture exited before readiness'));
+   child.once('error',fail).once('exit',exited).once('message',message=>{
+    clearTimeout(timer);
+    child.off('exit',exited);
+    child.off('error',fail);
+    if(message==='ready') resolve();else reject(Error('invalid readiness'));
+   });
+  });
+  return child;
+ } catch(error){child.kill();throw error;}
+}
 async function make(options={}) {
  const { createNativeTransport }=await import('../lib/secure-files-transport.js');
  let launches=0;
@@ -43,8 +64,9 @@ test('idle leases allow natural parent exit; busy, close and unknown writers ret
  const assert=require('node:assert/strict'), {spawn}=require('node:child_process');
  const [moduleUrl,helper,marker,mode]=process.argv.slice(1);
  const {createNativeTransport}=await import(moduleUrl);let closeSeen=false;
+ const ready=await readyHelper(helper,[marker,mode]);
  const t=createNativeTransport({timeoutMs:120,launch:()=>{
-  const child=spawn(process.execPath,['-e',helper,marker,mode],{stdio:['pipe','pipe','pipe'],windowsHide:true});
+  const child=ready;
   child.on('close',()=>{closeSeen=true;});
   if(mode==='writer'||mode==='close'){
    const kill=child.kill.bind(child);child.kill=()=>{setTimeout(kill,80);return true;};
@@ -65,7 +87,7 @@ test('idle leases allow natural parent exit; busy, close and unknown writers ret
   for (const mode of ['idle','busy','writer','close']) {
    const marker=path.join(root,`${mode}.txt`);
    const result=await new Promise((resolve,reject)=>{
-    const child=spawn(process.execPath,['-e',parent,moduleUrl,helper,marker,mode],{stdio:['ignore','pipe','pipe'],windowsHide:true});
+    const child=spawn(process.execPath,['-e',readyHelper.toString()+'\n'+parent,moduleUrl,helper,marker,mode],{stdio:['ignore','pipe','pipe'],windowsHide:true});
     let stdout='',stderr='',expired=false;
     const watchdog=setTimeout(()=>{expired=true;child.kill();},5000);
     child.stdout.on('data',x=>{stdout+=x;if(stdout.length>4096)child.kill();});
@@ -77,7 +99,7 @@ test('idle leases allow natural parent exit; busy, close and unknown writers ret
    assert.equal(JSON.parse(result.stdout).completed,true);
    if(mode==='idle'){
     const deadline=Date.now()+5000;
-    while(!fs.existsSync(marker)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
+    while((!fs.existsSync(marker)||fs.statSync(marker).size===0)&&Date.now()<deadline)await new Promise(resolve=>setTimeout(resolve,10));
     assert.equal(fs.readFileSync(marker,'utf8'),'EOF','natural parent exit closes native stdin');
    }
   }
@@ -264,11 +286,27 @@ test('native lease reuses compilation process, isolates responses and recycles i
 });
 for(const [op,code] of [['hang','secure_files_timeout'],['exit','secure_files_communication_lost'],['overflow','secure_files_output_budget'],['stderr','secure_files_stderr_budget'],['wrong','secure_files_protocol_invalid']]) {
  test(`native ${op} is bounded and a subsequent request recovers`,async()=>{
-  const {transport:t}=await make({timeoutMs:150});
-  try {await assert.rejects(t.request({op}),e=>e.code===code);assert.equal((await t.request({op:'ok'})).op,'ok');}
-  finally {await t.close();}
+  const helpers=[];
+  try {
+   helpers.push(await readyHelper(fixture));
+   helpers.push(await readyHelper(fixture));
+   let index=0;
+   const {transport:t}=await make({timeoutMs:150,launch:()=>helpers[index++]});
+   try {
+    await assert.rejects(t.request({op}),e=>e.code===code);
+    assert.equal((await t.request({op:'ok'})).op,'ok');
+    assert.equal(index,2);
+   } finally {await t.close();}
+  } finally {for(const child of helpers)child.kill();}
  });
 }
+test('native cold launch without a first frame hits the request deadline',async()=>{
+ const {transport:t,launches}=await make({timeoutMs:120});
+ try {
+  await assert.rejects(t.request({op:'hang'}),e=>e.code==='secure_files_timeout');
+  assert.equal(launches(),1);
+ } finally {await t.close();}
+});
 test('native bounded queue applies backpressure without replaying writer requests',async()=>{
  const {transport:t,launches}=await make({timeoutMs:250,maxConcurrent:1,maxQueue:1});
  try {

@@ -1,17 +1,16 @@
 import { S } from './state.js';
 import { GUI_BROWSER_TOOLS } from './gui-browser-activity.js';
+import { createObservationSet } from './tool-observation.js';
 
 export function createGuiBrowserObservation() {
-  let key = '', names = new Set();
+  const selectRun = createObservationSet();
   function snapshot(generation, run) {
-    const next = `${generation}/${run}`;
-    if (key !== next) { key = next; names.clear(); }
+    const names = selectRun(generation, run);
     return names.size ? { any: true, count: names.size, names: [...names] } : null;
   }
   function observe(event, generation, run, switching = false) {
-    snapshot(generation, run);
-    if (event?.type === 'bridge_status' && ['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance'].includes(event.state)) names.clear();
-    if (switching || !Number.isInteger(run) || event?.bridgeRun !== run) return;
+    const names = selectRun(generation, run, event);
+    if (!names || switching || !Number.isInteger(run) || event?.bridgeRun !== run) return;
     if (/^tool_execution_(start|update|end)$/.test(event.type) && GUI_BROWSER_TOOLS.has(event.toolName)) names.add(event.toolName);
   }
   return { snapshot, observe };

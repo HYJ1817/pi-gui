@@ -39,7 +39,7 @@ async function group(name, action) {
   const at = Date.now();
   try { await action(); }
   catch (error) {
-    check(name + ' completes', false, { type: error.name, stage: error.testLabel || 'interaction' });
+    check(name + ' completes', false, { type: error.name, stage: error.testLabel || 'interaction', message: error.message });
     if (win && !win.isDestroyed()) await shot('failure-' + name).catch(() => {});
   }
   timings.push({ name, elapsedMs: Date.now() - at });
@@ -71,9 +71,38 @@ async function open(name, expected, extra = {}) {
   await read(`Promise.all([import('/files-panel.js'),import('/state.js')]).then(([f,{S}])=>{f.openFileReference({path:${JSON.stringify(name)},name:${JSON.stringify(path.basename(name))},cwd:S.cwd,...${JSON.stringify(extra)}});return true})`);
   if (expected) await until(() => read(`document.querySelector('.files-preview-path')?.textContent===${JSON.stringify(name)}&&!!document.querySelector(${JSON.stringify(expected)})&&!document.querySelector('.fp-loading')`), 'open-' + name, 25000);
 }
+/* These authored-message, attachment and layout scenarios exercise Classic.
+ * Startup now selects an ordinary project session asynchronously; a connected
+ * Classic bridge is not evidence that this navigation has finished. Observe
+ * the real Registry/renderer agreement before returning through production
+ * navigation, including after the scenarios reload the renderer. */
+async function ensureClassicScope() {
+  await until(() => read(`Promise.all([import('/api.js'),import('/runtime-state.js')]).then(async ([Api,{runtimeStore}])=>{
+    const id=Api.gitConversationScope(),record=id?runtimeStore.get(id):null;
+    const snapshot=await Api.fetchRuntimeSessions(),item=snapshot.items?.find(row=>row.conversationId===id);
+    const keys=['backendInstance','projectId','repoId','workspaceId','workspaceEpoch','conversationId','runtimeId','runtimeGeneration','sessionId'];
+    const sameOwner=(a,b)=>!a||!b?a===b:keys.every(key=>a[key]===b[key]);
+    return snapshot.ok===true&&!!id&&!!item&&!!record&&item.kind==='project'
+      &&item.workspace?.cwd===${JSON.stringify(repo)}&&item.workspace.cwd===record.item?.workspace?.cwd
+      &&item.nativeSessionId===record.item?.nativeSessionId&&sameOwner(item.owner,record.owner)
+      &&!document.querySelector('#runtimeView')?.hidden;
+  })`), 'production-ordinary-session-selected', 30000);
+  await read("import('/ui/workspace-surface.js').then(surface=>{surface.showChat({focusComposer:true});return true})");
+  await until(() => read(`Promise.all([import('/api.js'),import('/state.js'),import('/ui/workspace-surface.js')]).then(async ([Api,{S},surface])=>{
+    const status=await Api.fetchStatus();
+    const keys=['backendInstance','projectId','repoId','workspaceId','workspaceEpoch','conversationId','runtimeId','runtimeGeneration','sessionId'];
+    return status.ok!==false&&!Api.gitConversationScope()&&surface.workspaceView()==='chat'
+      &&S.cwd===${JSON.stringify(repo)}&&S.cwd===status.cwd&&S.hasProject&&!S.switching
+      &&S.legacyOwner?.runtimeId===S.bridgeInstance&&String(S.legacyOwner?.runtimeGeneration)===String(S.bridgeRun)
+      &&!!S.state?.sessionId&&S.legacyOwner?.sessionId===S.state.sessionId
+      &&keys.every(key=>(S.legacyOwner?.[key]??null)===(status.legacyOwner?.[key]??null));
+  })`), 'production-classic-scope');
+  notes.push({ kind: 'classic-scenario-scope', backendAndRendererAgree: true, productionNavigation: 'showChat' });
+}
 function report() {
   fs.writeFileSync(path.join(out, 'desktop.json'), JSON.stringify({ qualification: failed ? 'failed' : 'packaged-production-main-normal-sandbox',
     boundary: 'Byte-identical packaged main/preload/backend/public; TEMP manifest observation bootstrap; offline backend preload; no CDP or sandbox bypass',
+    scenarioScope: 'Classic; ordinary startup selection is observed before production navigation returns to Classic',
     passed: rows.filter(row => row.passed).length, failed, skipped: 0, rows, screenshots, geometry, timings, notes, diagnostics,
     electron: process.versions.electron, chromium: process.versions.chrome, elapsedMs: Date.now() - started,
     unverified: ['unmodified manifest launch without observation bootstrap', 'native external-file grant dialogs', 'long-duration memory stability', 'other OS and codecs', 'installer and upgrade', 'full canonical npm test / CI'],
@@ -118,8 +147,9 @@ async function main() {
   check('production backend binds only the temporary fixture', await read(`import('/state.js').then(({S})=>S.cwd===${JSON.stringify(repo)}&&Number.isInteger(S.bridgeRun))`));
   check('offline raw network and fetch guards cover main and backend', globalThis.__systemRawNetworkGuard === true && diagnostics.backendPreloads === 1 && fs.existsSync(path.join(world, 'offline-backend')));
   check('production desktop token protects backend API', (await fetch(origin + '/api/status')).status === 401);
+  await ensureClassicScope();
   const tools = { fs, path, assert, SOURCE, ROOT, world, repo, out, rows, screenshots, geometry, notes, timings, diagnostics,
-    clipboard, win, read, check, sleep, until, shot, click, key, type, value, open };
+    clipboard, win, read, check, sleep, until, shot, click, key, type, value, open, ensureClassicScope };
   await require('./file-preview-desktop-scenarios.cjs')(tools, group);
   await require('./file-preview-desktop-formats.cjs')(tools, group);
   /* Natural scenario order restored: the Surface scenarios deliberately close
@@ -181,7 +211,7 @@ async function main() {
   });
   check('packaged renderer did not crash', diagnostics.rendererGone === 0);
 }
-main().catch(error => { check('packaged boot and integration', false, { type: error.name, stage: error.testLabel || 'boot' }); }).finally(async () => {
+main().catch(error => { check('packaged boot and integration', false, { type: error.name, stage: error.testLabel || 'boot', message: error.message }); }).finally(async () => {
   report();
   fs.writeFileSync(path.join(world, 'ready-for-cleanup'), 'yes');
   try { await until(() => fs.existsSync(path.join(world, 'processes-observed')), 'parent-process-observation'); }

@@ -37,6 +37,7 @@ import { observeMemoryEvent } from './memory.js';
 import { observeBrowserEvent } from './browser.js';
 import { observeGuiBrowserEvent, initGuiBrowserState } from './gui-browser-capabilities.js';
 import { observeMcpEvent } from './mcp-observer.js';
+import { createToolReplay } from './tool-observation.js';
 import { initEnvironmentSetup, observeEnvironmentEvent, openEnvironmentSettings } from './environment-setup.js';
 import { cancelPendingApprovals, expireAll, observeApprovalEvent, approvalSnapshot } from './approval.js';
 import { acceptSubagentEvent } from './subagent-capabilities.js';
@@ -459,6 +460,15 @@ document.addEventListener('pi-gui:open-split-workbench', (event) => {
 
 let sseWasDown = false;
 let sseDownAt = 0;
+const toolReplay = createToolReplay();
+function observeCapabilities(evt) {
+  observeWebEvent(evt);
+  observeSubagentEvent(evt);
+  observeMemoryEvent(evt);
+  observeBrowserEvent(evt);
+  observeGuiBrowserEvent(evt);
+  observeMcpEvent(evt);
+}
 const recoverRuntimes = createRuntimeRecovery({ readSnapshot: fetchRuntimeSessions, read: runtimeSessionAction,
   seed: seedRuntimeSnapshot, store: runtimeStore, observe: observeRuntimeFrame, changed: refreshRuntimeViews,
   executionCursor: runtimeExecutionCursor, executionReplay: acknowledgeRuntimeExecutionReplay,
@@ -466,6 +476,7 @@ const recoverRuntimes = createRuntimeRecovery({ readSnapshot: fetchRuntimeSessio
 function connect() {
   const es = new EventSource('/api/events');
   es.onopen = () => {
+    toolReplay.clear();
     void recoverRuntimes();
     syncClassicSubagentTasks();
     void classicSubagentTasks.refresh();
@@ -478,6 +489,7 @@ function connect() {
     }
   };
   es.onerror = () => {
+    toolReplay.clear();
     setTransportOnline(false);
     if (!sseWasDown) {
       runtimeFallback.cancelAll();
@@ -494,12 +506,15 @@ function connect() {
     } catch {
       return;
     }
+    // 新后端的序号可能比旧序号小。观察等待快照确认，原消息仍按序号去重。
+    if (evt._replay) toolReplay.capture(evt, S);
     // 断线重连时服务端会补发历史事件，用序号去重
     if (typeof evt._seq === 'number') {
       if (evt._seq <= S.seq) return;
       S.seq = evt._seq;
     }
     handle(evt);
+    if (evt.type === 'bridge_snapshot') toolReplay.clear();
   };
 }
 
@@ -639,7 +654,7 @@ function handleEvent(evt) {
   if (!evt._replay && ['agent_start','tool_execution_start','tool_execution_end','agent_settled'].includes(evt.type))
     document.dispatchEvent(new CustomEvent('pi-gui:session-evidence-changed', {detail:{
       workspaceId:S.legacyOwner?.workspaceId,workspaceEpoch:S.legacyOwner?.workspaceEpoch }}));
-  if (evt.type !== 'bridge_status') { observeWebEvent(evt); observeSubagentEvent(evt); observeMemoryEvent(evt); observeBrowserEvent(evt); observeGuiBrowserEvent(evt); observeMcpEvent(evt); observeApprovalEvent(evt); }
+  if (evt.type !== 'bridge_status') { observeCapabilities(evt); observeApprovalEvent(evt); }
   observeFallbackEvent(evt);
   switch (evt.type) {
     case 'bridge_status':
@@ -889,12 +904,8 @@ export function reconcileBridgeSnapshot(snapshot) {
   // Refresh only after this snapshot passed the bridge authority guards.
   void refreshRuntimeResources().catch(() => {});
   bridgeRecovery.observe({ ...evt, hasProject: S.hasProject });
-  observeWebEvent(evt);
-  observeSubagentEvent(evt);
-  observeMemoryEvent(evt);
-  observeBrowserEvent(evt);
-  observeGuiBrowserEvent(evt);
-  observeMcpEvent(evt);
+  observeCapabilities(evt);
+  if (snapshot.type === 'bridge_snapshot') toolReplay.confirm(snapshot, S, observeCapabilities);
   observeApprovalEvent(evt);
   switch (evt.state) {
     case 'environment-required':

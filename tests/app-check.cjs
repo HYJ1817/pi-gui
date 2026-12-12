@@ -15,6 +15,7 @@
  * 用法：npm run build:app && node tests/app-check.cjs
  */
 const { spawn, execFileSync } = require('node:child_process');
+const runProbe = require('node:util').promisify(require('node:child_process').execFile);
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -99,18 +100,21 @@ const WINDOWS_POWERSHELL = path.join(
   process.env.SystemRoot || 'C:\\Windows',
   'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'
 );
-function markerPids(marker) {
+// CIM 查询期间让 fetch 有机会处理空闲连接的关闭。同步等待可能让后续
+// stop 复用已被服务端关闭的 socket；不能重试有副作用的请求。
+async function markerPids(marker) {
   /* 查询脚本本身也在命令行里带着 marker；排除当前 PowerShell，否则永远数到自己。 */
   const script = `$ErrorActionPreference='Stop'; @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -and $_.CommandLine.Contains('${marker}') } | ForEach-Object { [int]$_.ProcessId }) -join ','`;
-  const out = execFileSync(WINDOWS_POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], {
+  const { stdout } = await runProbe(WINDOWS_POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], {
     encoding: 'utf8',
     windowsHide: true,
     timeout: 15000,
-  }).trim();
+  });
+  const out = stdout.trim();
   return out ? out.split(',').map(Number).filter(Number.isInteger) : [];
 }
-function killMarker(marker) {
-  for (const pid of markerPids(marker)) {
+async function killMarker(marker) {
+  for (const pid of await markerPids(marker)) {
     try {
       execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'),
         ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 10000 });
@@ -122,16 +126,16 @@ function killMarker(marker) {
 
 /* 子树子进程的父 PID 就是 PTY 的 shell。失败时用它区分「门控根本没杀」
  * 和「杀了但 ConPTY 没发退出事件」；断言本身仍然只认 state=exited。 */
-function parentPid(pid) {
+async function parentPid(pid) {
   if (process.platform !== 'win32' || !Number.isInteger(pid) || pid <= 0) return 0;
   try {
     const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}' -ErrorAction SilentlyContinue; if ($p) { [int]$p.ParentProcessId }`;
-    const text = execFileSync(WINDOWS_POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], {
+    const { stdout } = await runProbe(WINDOWS_POWERSHELL, ['-NoProfile', '-NonInteractive', '-Command', script], {
       encoding: 'utf8',
       windowsHide: true,
       timeout: 15000,
-    }).trim();
-    const value = Number(text);
+    });
+    const value = Number(stdout.trim());
     return Number.isInteger(value) && value > 0 ? value : 0;
   } catch {
     return 0;
@@ -453,8 +457,8 @@ async function main() {
           const match = seen.match(/TREEPID=(\d+)/);
           if (!match) throw new Error('子树子进程没有启动');
           childPid = Number(match[1]);
-          if (!markerPids(treeMarker).includes(childPid)) throw new Error('子进程 marker 不在');
-          shellPid = parentPid(childPid);
+          if (!(await markerPids(treeMarker)).includes(childPid)) throw new Error('子进程 marker 不在');
+          shellPid = await parentPid(childPid);
         }
         const stopStarted = Date.now();
         const stopped = await (
@@ -491,16 +495,16 @@ async function main() {
           throw new Error(where + (debug ? '\n' + debug : ''));
         }
         if (treeMarker) {
-          let left = markerPids(treeMarker);
+          let left = await markerPids(treeMarker);
           for (let i = 0; i < 60 && left.length; i++) {
             await sleep(250);
-            left = markerPids(treeMarker);
+            left = await markerPids(treeMarker);
           }
           if (left.length) throw new Error('停止后子进程仍存活: ' + left.join(','));
         }
       } catch (e) {
         note = e.message;
-        if (treeMarker) killMarker(treeMarker);
+        if (treeMarker) await killMarker(treeMarker);
         if (id) {
           try {
             await fetch(BASE + '/api/terminal', {
