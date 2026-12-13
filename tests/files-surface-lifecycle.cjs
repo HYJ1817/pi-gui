@@ -227,3 +227,238 @@ test('right-side divider keyboard and drag enlarge the tree towards the content'
   assert.equal(f.host.querySelector('.files-maximize'), null);
   assert.equal(f.host.querySelector('.rp-head-title'), null); f.dispose();
 });
+
+test('message image preview click A then B with out-of-order response keeps B and revokes opened originals on branch/session lifecycle', async () => {
+  const [{ createMessageImagePreviews }, { runtimeStore, seedRuntimeSnapshot }] = await Promise.all([
+    import('../public/ui/message-image-preview.js'),
+    import('../public/runtime-state.js'),
+  ]);
+  const { TINY_PNG_BASE64 } = require('./fixtures/attachment-files.cjs');
+  const pngBytes = Buffer.from(TINY_PNG_BASE64, 'base64');
+  const pngBlob = (tag) => {
+    const blob = new Blob([pngBytes], { type: 'image/png' });
+    blob._tag = tag;
+    return blob;
+  };
+  const origCreate = URL.createObjectURL, origRevoke = URL.revokeObjectURL;
+  const createdUrls = [], revokedUrls = [];
+  let urlSeq = 0;
+  URL.createObjectURL = () => { const u = `blob:fixture-img-${++urlSeq}`; createdUrls.push(u); return u; };
+  URL.revokeObjectURL = u => { revokedUrls.push(u); };
+
+  const owner = { backendInstance: 'b-img', projectId: 'p-img', repoId: 'r-img',
+    workspaceId: 'w-img', workspaceEpoch: '1', conversationId: 'conv-img-a',
+    runtimeId: 'rt-img', runtimeGeneration: 'g-1', sessionId: 'sess-img-a' };
+  const makeItem = (branchEpoch) => ({
+    conversationId: owner.conversationId, owner, revision: branchEpoch + 1, lifecycle: 'ready', activity: 'idle',
+    nativeSessionId: owner.sessionId, workspace: { cwd: 'C:/fixture/conv-img-a', projectId: 'p-img', workspaceId: 'w-img', workspaceEpoch: '1' },
+    execution: { branchEpoch, startSequence: 0, observedAt: 1000 + branchEpoch },
+  });
+  seedRuntimeSnapshot({ backendInstance: 'b-img', items: [makeItem(0)] });
+
+  const f = await fixture();
+  f.change({ cwd: 'C:/fixture/conv-img-a', conversationId: owner.conversationId, sessionId: owner.sessionId }, 'pi-gui:git-scope');
+  await until(() => f.calls.list.length >= 2);
+  await tick();
+
+  const scroller = document.createElement('div');
+  document.body.append(scroller);
+  const calls = [];
+  const read = (scope, image, { signal } = {}) => {
+    const d = deferred();
+    calls.push({ scope, image, signal, resolve: d.resolve });
+    return d.promise;
+  };
+  const preview = createMessageImagePreviews({
+    scroller,
+    read,
+    open: request => f.panel.open(request),
+    thumbnail: async blob => new Blob([pngBytes], { type: 'image/webp' }),
+  });
+  try {
+    let currentBranchEpoch = 0;
+    const scope0 = { conversationId: owner.conversationId, sessionId: owner.sessionId, owner, branchEpoch: 0 };
+    const refs = [
+      { index: 0, mimeType: 'image/png', digest: 'a'.repeat(64) },
+      { index: 1, mimeType: 'image/png', digest: 'b'.repeat(64) },
+    ];
+    const row = preview.row(refs, {
+      scope: scope0, messageId: 'm-1', names: ['first.png', 'second.png'],
+      isCurrent: () => currentBranchEpoch === 0,
+    });
+    scroller.append(row);
+    preview.mount(scroller);
+    // Resolve initial thumbnail reads so buttons are ready.
+    await until(() => calls.length === 2);
+    calls[0].resolve({ ok: true, blob: pngBlob('thumb-A') });
+    calls[1].resolve({ ok: true, blob: pngBlob('thumb-B') });
+    await until(() => createdUrls.length === 2);
+
+    const [btnA, btnB] = [...row.querySelectorAll('button')];
+    // Deterministic out-of-order full open: click A, then click B; B resolves first, A resolves late.
+    btnA.click();
+    await until(() => calls.length === 3);
+    const reqA = calls[2];
+    btnB.click();
+    await until(() => calls.length === 4);
+    const reqB = calls[3];
+    assert.equal(reqA.signal.aborted, true, 'clicking B aborts in-flight full request for A');
+
+    reqB.resolve({ ok: true, blob: pngBlob('full-B') });
+    await until(() => f.panel.getState().tabs.length === 1);
+    assert.equal(f.calls.preview.at(-1).request.name, 'second.png', 'B opens first');
+    const activeKeyB = f.panel.getState().active;
+
+    // Late A resolves ignoring AbortSignal: must NOT overwrite B or open a stale tab.
+    reqA.resolve({ ok: true, blob: pngBlob('full-A') });
+    await tick(); await tick();
+    assert.equal(f.panel.getState().active, activeKeyB, 'late A does not overwrite active selection B');
+    assert.equal(f.panel.getState().tabs.length, 1, 'late A does not create a stale tab');
+    assert.equal(f.calls.preview.at(-1).request.name, 'second.png');
+
+    // Click A -> B -> A rapidly: B resolves late, A wins without getting wedged.
+    btnA.click();
+    await until(() => calls.length === 5);
+    const reqA2 = calls[4];
+    btnB.click();
+    await until(() => calls.length === 6);
+    const reqB2 = calls[5];
+    btnA.click();
+    await until(() => calls.length === 7);
+    const reqA3 = calls[6];
+    assert.equal(reqA2.signal.aborted, true);
+    assert.equal(reqB2.signal.aborted, true);
+    reqA3.resolve({ ok: true, blob: pngBlob('full-A3') });
+    await until(() => f.calls.preview.at(-1).request.name === 'first.png');
+    reqB2.resolve({ ok: true, blob: pngBlob('full-B2-late') });
+    await tick(); await tick();
+    assert.equal(f.calls.preview.at(-1).request.name, 'first.png', 'late B2 does not overwrite final A3');
+
+    // Closing active preview tab via Ctrl+W disposes its preview controller cleanly.
+    const closedPreview = f.calls.preview.at(-1);
+    f.host.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'w', ctrlKey: true, bubbles: true, cancelable: true }));
+    await tick();
+    assert.equal(closedPreview.disposed, true, 'closing preview tab disposes controller');
+    assert.equal(f.panel.getState().tabs.length, 1, 'only remaining B tab stays open');
+
+    // Branch switch / edit-resend invalidates original image even if files panel is hidden and re-shown.
+    f.view.show(false);
+    currentBranchEpoch = 1;
+    seedRuntimeSnapshot({ backendInstance: 'b-img', items: [makeItem(1)] });
+    row.remove();
+    preview.mount(scroller);
+    await tick();
+    assert.equal(f.panel.getState().tabs.length, 0, 'opened original tab is revoked when branch reference becomes invalid');
+    assert.equal(revokedUrls.length, createdUrls.length, 'thumbnail Object URLs revoked when released');
+    const previewsBeforeReshow = f.calls.preview.length;
+    f.view.show(true);
+    await tick();
+    assert.equal(f.calls.preview.length, previewsBeforeReshow, 'reshowing files panel does not reuse revoked branch image');
+    assert.equal(f.panel.getState().tabs.length, 0);
+
+    // Re-open on new branch (branchEpoch=1), then test session switch (clear()) revokes opened original & aborts in-flight.
+    const scope1 = { conversationId: owner.conversationId, sessionId: owner.sessionId, owner, branchEpoch: 1 };
+    const row1 = preview.row(refs, {
+      scope: scope1, messageId: 'm-2', names: ['newA.png', 'newB.png'],
+      isCurrent: () => currentBranchEpoch === 1,
+    });
+    scroller.append(row1);
+    preview.mount(scroller);
+    await until(() => calls.length === 9);
+    calls[7].resolve({ ok: true, blob: pngBlob('thumb-newA') });
+    calls[8].resolve({ ok: true, blob: pngBlob('thumb-newB') });
+    await until(() => createdUrls.length === 4);
+    const [newBtnA, newBtnB] = [...row1.querySelectorAll('button')];
+    newBtnA.click();
+    await until(() => calls.length === 10);
+    calls[9].resolve({ ok: true, blob: pngBlob('full-newA') });
+    await until(() => f.panel.getState().tabs.length === 1);
+    // Start an in-flight click on B, then switch sessions (clear).
+    newBtnB.click();
+    await until(() => calls.length === 11);
+    const inflightB = calls[10];
+    preview.clear();
+    assert.equal(inflightB.signal.aborted, true, 'clear aborts in-flight full preview request');
+    assert.equal(f.panel.getState().tabs.length, 0, 'clear revokes opened original image tab');
+    assert.equal(revokedUrls.length, createdUrls.length, 'clear revokes all thumbnail Object URLs');
+    inflightB.resolve({ ok: true, blob: pngBlob('late-after-clear') });
+    await tick();
+    assert.equal(f.panel.getState().tabs.length, 0, 'late response after clear does not reopen tab');
+
+    // Returning to the same conversation after leave()/pagehide (clear -> mount on reused DOM)
+    // restores placeholders, reloads thumbnails, and keeps full-image clicks working.
+    assert.equal(newBtnA.querySelector('img').hidden, true, 'clear hides image without blank src leak');
+    assert.equal(newBtnA.querySelector('span').hidden, false, 'clear restores placeholder');
+    preview.mount(scroller);
+    await until(() => calls.length === 13);
+    calls[11].resolve({ ok: true, blob: pngBlob('remount-A') });
+    calls[12].resolve({ ok: true, blob: pngBlob('remount-B') });
+    await until(() => createdUrls.length === 6);
+    newBtnA.click();
+    await until(() => calls.length === 14);
+    calls[13].resolve({ ok: true, blob: pngBlob('remount-full-A') });
+    await until(() => f.panel.getState().tabs.length === 1);
+    assert.equal(f.calls.preview.at(-1).request.name, 'newA.png', 're-mounted same-session button opens original');
+    preview.releaseRow(row1);
+    row1.remove();
+    assert.equal(f.panel.getState().tabs.length, 0, 'permanent releaseRow revokes opened original');
+
+    // Real mountFilePreview image Object URL revocation on branchEpoch drift via runtimeStore alone (defense in depth).
+    const [{ mountFilePreview }] = await Promise.all([import('../public/file-preview/index.js')]);
+    const fReal = await fixture({ previewMount: mountFilePreview });
+    try {
+      fReal.change({ cwd: 'C:/fixture/conv-img-a', conversationId: owner.conversationId, sessionId: owner.sessionId }, 'pi-gui:git-scope');
+      await until(() => fReal.calls.list.length >= 2);
+      await tick();
+      const urlsBefore = createdUrls.length;
+      const revokedBefore = revokedUrls.length;
+      await fReal.panel.open({
+        source: 'attachment',
+        attachmentId: 'rtc-message-image-real-1',
+        name: 'original.png',
+        file: new File([pngBytes], 'original.png', { type: 'image/png' }),
+        conversationId: owner.conversationId,
+        messageImageScope: { conversationId: owner.conversationId, sessionId: owner.sessionId, branchEpoch: 1, owner },
+      });
+      await until(() => fReal.host.querySelector('.fp-image-content'));
+      assert.equal(createdUrls.length, urlsBefore + 1, 'real image preview creates one original Object URL');
+      assert.equal(revokedUrls.length, revokedBefore);
+      // Branch epoch advances (e.g. edit-resend): files-panel independently revokes stale original & Object URL.
+      seedRuntimeSnapshot({ backendInstance: 'b-img', items: [makeItem(2)] });
+      await tick();
+      assert.equal(fReal.panel.getState().tabs.length, 0, 'files-panel independently closes stale branch image tab');
+      assert.equal(fReal.host.querySelector('.fp-image-content'), null);
+      assert.equal(revokedUrls.length, createdUrls.length, 'original image Object URL is revoked on branch drift');
+
+      // Dormant original image fails closed when its conversation disappears from runtimeStore.
+      const dormantItem = {
+        conversationId: owner.conversationId, owner: null, revision: 10, lifecycle: 'dormant', activity: 'idle',
+        nativeSessionId: owner.sessionId, workspace: { cwd: 'C:/fixture/conv-img-a', projectId: 'p-img', workspaceId: 'w-img', workspaceEpoch: '1' },
+      };
+      seedRuntimeSnapshot({ backendInstance: 'b-img-dormant', items: [dormantItem] });
+      await fReal.panel.open({
+        source: 'attachment',
+        attachmentId: 'rtc-message-image-dormant-1',
+        name: 'dormant.png',
+        file: new File([pngBytes], 'dormant.png', { type: 'image/png' }),
+        conversationId: owner.conversationId,
+        messageImageScope: { conversationId: owner.conversationId, sessionId: owner.sessionId, branchEpoch: null, owner: null },
+      });
+      await until(() => fReal.host.querySelector('.fp-image-content'));
+      assert.equal(fReal.panel.getState().tabs.length, 1);
+      // Conversation removed from runtimeStore before any git-scope event arrives -> fail closed.
+      seedRuntimeSnapshot({ backendInstance: 'b-img-dormant-gone', items: [] });
+      await tick();
+      assert.equal(fReal.panel.getState().tabs.length, 0, 'dormant original tab fails closed when record vanishes');
+      assert.equal(revokedUrls.length, createdUrls.length, 'dormant original Object URL revoked on store removal');
+    } finally {
+      fReal.dispose();
+    }
+  } finally {
+    preview.dispose();
+    scroller.remove();
+    f.dispose();
+    URL.createObjectURL = origCreate;
+    URL.revokeObjectURL = origRevoke;
+  }
+});

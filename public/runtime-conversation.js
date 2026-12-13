@@ -257,7 +257,6 @@ const EMPTY_TIMELINE_VIEW = () => ({
   nodes: new Map(),
   outcomeNodes: new Map(),
   settledTurns: new Set(),
-  settledActionInputs: new WeakSet(),
   ownerKey: null,
   historyRef: null,
   mode: null,
@@ -1938,7 +1937,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const sessionId = record?.item?.nativeSessionId || owner?.sessionId || view.history?.sessionId;
     if (!conversationId || !sessionId || history && view.history?.sessionId && view.history.sessionId !== sessionId) return null;
     if (!owner) return history && !record.owner ? { conversationId, sessionId } : null;
-    const branchEpoch = record.item?.execution?.branchEpoch;
+    const branchEpoch = Number.isSafeInteger(record.branchEpoch)
+      ? record.branchEpoch
+      : record.item?.execution?.branchEpoch;
     return record.item.lifecycle === 'ready' && owner.sessionId === sessionId && Number.isSafeInteger(branchEpoch)
       ? { conversationId, sessionId, owner, branchEpoch } : null;
   }
@@ -1978,6 +1979,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           const key = refs.length && binding ? JSON.stringify([binding, next.messageId, refs]) : '';
           const shown = key ? messageImageText(next.text, refs.length) : { text: next.text, names: [] };
           if (key !== imagesKey) {
+            if (imageRow) messageImages.releaseRow(imageRow);
             imageRow?.remove(); imageRow = null; imagesKey = key;
             if (key) {
               imageRow = messageImages.row(refs, { scope: binding, messageId: next.messageId || undefined, names: shown.names,
@@ -2222,7 +2224,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   /* 从有界 block 派生轮次终态。只读视图需要的证据，不改 timeline 契约：
    * assistant/thinking 取最后一个终态；工具错误只计失败数，不把整轮判失败。 */
-  function timelineTurnOutcomes(blocks, record, supplemental) {
+  function timelineTurnOutcomes(blocks, record, supplemental, history = false) {
     const turns = [];
     let current = null;
     let blockIndex = -1;
@@ -2233,6 +2235,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (current) turns.push(current);
         current = {
           key: block.id,
+          input: block,
           lastBlockId: block.id,
           lastContentState: null,
           lastContentIndex: -1,
@@ -2285,7 +2288,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           && turn.lastInterruptedToolIndex > turn.lastContentIndex,
       });
       if (!outcome) return null;
-      return { key: turn.key, lastBlockId: turn.lastBlockId, outcome, complete: !isLast || settled };
+      const settlement = history ? null : store.turnSettlement(record, turn.input);
+      const key = settlement ? `${turn.key}:${settlement.attemptId}` : turn.key;
+      const complete = history || (settlement ? settlement.settled === true : (!isLast || settled));
+      return { key, inputId: turn.key, lastBlockId: turn.lastBlockId, outcome, complete };
     }).filter(Boolean);
   }
 
@@ -2719,6 +2725,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       execution.update({ turn, group, items, input: row.info.node, plan, progress,
         steers: steers.map(steer => steer.node), thinking, answer, outcomes, boundaries, workOrder });
       if (canShow(row.block) && !fallbackRunning) applyTurnUsage(answer.at(-1), verifiedUsageRecords(turn), verifiedUsageOptions(turn));
+      else applyTurnUsage(answer.at(-1), [], verifiedUsageOptions(turn));
       nodes.push(execution.node);
       used.add(turn.id);
     }
@@ -2751,6 +2758,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const recordChanged = !history && view.timeline.recordRef !== record;
     if (view.timeline.mode !== mode || recordChanged || historyChanged) {
       clearExecutionViews(view.timeline);
+      messageImages.clear();
       output.replaceChildren();
       view.timeline.nodes.clear();
       view.timeline.outcomeNodes.clear();
@@ -2760,9 +2768,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       /* 换 runtime / 换一份历史时，旧终态的 block id 可能被复用；
        * 不清掉会把上一代运行的终态误挂到新记录上。 */
       disposeTimelineArtifacts(view.timeline);
+      messageImages.prune(output);
       view.timeline.outcomeNodes.clear();
       view.timeline.settledTurns.clear();
-      view.timeline.settledActionInputs = new WeakSet();
     }
     view.timeline.ownerKey = ownerKey;
     view.timeline.recordRef = record;
@@ -2774,27 +2782,38 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       for (const block of blocks) if (block.kind === 'user' && recovered.members.has(block.id)
         && !recovered.byStart.has(block.id)) supplemental.add(block);
     }
-    const turnOutcomes = timelineTurnOutcomes(blocks, record, supplemental);
+    const turnOutcomes = timelineTurnOutcomes(blocks, record, supplemental, history);
     const outcomeByLastBlock = new Map();
     for (const turn of turnOutcomes) outcomeByLastBlock.set(turn.lastBlockId, turn);
-    const outcomeByKey = new Map(turnOutcomes.map(turn => [turn.key, turn]));
+    const outcomeByKey = new Map(turnOutcomes.map(turn => [turn.inputId, turn]));
     /* 每一轮只在最后一条 assistant 正文上放“重新生成”：它代表该轮回复的
      * 可见终点，点它重跑的是这一轮的用户消息。 */
     const actionsByBlock = new Map();
     const actionSupplemental = new Set(supplemental);
     if (!history) for (const block of blocks) if (store.isSupplementalRunInput(block)) actionSupplemental.add(block);
+    const turnOwnerByInput = new Map();
+    let activeOwnerInput = null;
+    for (const block of blocks) {
+      if (block?.kind !== 'user') continue;
+      if (actionSupplemental.has(block)) {
+        if (activeOwnerInput) turnOwnerByInput.set(block, activeOwnerInput);
+      } else {
+        activeOwnerInput = block;
+      }
+    }
     const currentInput = blocks.findLast(block => block?.kind === 'user' && !actionSupplemental.has(block));
     const fallbackPhase = record ? fallback?.snapshot(record.item.conversationId)?.phase : null;
+    const fallbackBusy = ['running', 'switching'].includes(fallbackPhase);
     const currentSettled = record?.settled === true && (record.settledAt != null || record.item?.activity === 'idle')
-      && !['running', 'switching'].includes(fallbackPhase);
+      && !fallbackBusy;
     const canShow = input => {
-      if (history || input && input !== currentInput) return true;
-      if (['running', 'switching'].includes(fallbackPhase)) {
-        if (input) view.timeline.settledActionInputs.delete(input);
-        return false;
-      }
-      if (currentSettled && input) view.timeline.settledActionInputs.add(input);
-      return currentSettled || Boolean(input && view.timeline.settledActionInputs.has(input));
+      if (history) return true;
+      const ownerInput = input && actionSupplemental.has(input) ? (turnOwnerByInput.get(input) ?? currentInput) : input;
+      if (!ownerInput) return currentSettled;
+      if (ownerInput === currentInput && fallbackBusy) return false;
+      const settlement = store.turnSettlement(record, ownerInput);
+      if (settlement) return settlement.settled === true;
+      return ownerInput !== currentInput || currentSettled;
     };
     let turnInput = null, turnLastAssistant = null;
     const recordActions = () => {
@@ -2906,7 +2925,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     for (const key of view.timeline.groupOpen.keys()) if (key.startsWith(prefix) && !blockIds.has(key.slice(prefix.length))) view.timeline.groupOpen.delete(key);
     for (const key of view.timeline.entryOpen.keys()) if (key.startsWith(prefix) && !toolIds.has(key.slice(prefix.length))) view.timeline.entryOpen.delete(key);
     for (const key of view.timeline.workOpen.keys()) if (key.startsWith(prefix) && !blockIds.has(key.slice(prefix.length))) view.timeline.workOpen.delete(key);
-    const turnKeys = new Set(blocks.filter(block => block && block.kind === 'user').map(block => block.id));
+    const turnKeys = new Set(blocks.filter(block => block && block.kind === 'user').map(block => {
+      const settlement = history ? null : store.turnSettlement(record, block);
+      return settlement ? `${block.id}:${settlement.attemptId}` : block.id;
+    }));
     for (const key of view.timeline.settledTurns) if (!turnKeys.has(key)) view.timeline.settledTurns.delete(key);
     /* 顺序由数据决定；这里只是把 DOM 对齐到数据，不猜测事件先后。
      * 只读历史没有 P5 恢复包时也使用原生消息自带的真实时间戳标注，
@@ -3144,6 +3166,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         renderTimeline(blocks, view, r, false);
       } else {
         clearExecutionViews(view.timeline);
+        messageImages.clear();
         view.timeline.mode = null;
         view.timeline.nodes.clear();
         view.timeline.outcomeNodes.clear();
@@ -3165,6 +3188,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
     if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
     if (active && attachmentPageActive) messageImages.mount(output);
+    else messageImages.prune(output);
     if (active) conversationNav?.rebuildConversationNav();
     browserPreview.show(id, { visible: active, history: Boolean(view.history) });
 

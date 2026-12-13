@@ -1131,6 +1131,42 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       return resolve(expected) === live && live.executionBranchEpoch === branchEpoch ? branch : null;
     } catch { return null; }
   }
+  /** Lightweight live branch witness for read-only media checks.
+   * Structurally refuses any full-tree get_entries RPC without a cursor. */
+  function liveBranchWitness(expected, branchEpoch) {
+    try {
+      const live = resolve(expected);
+      if (!live.sessionId || live.lifecycle !== 'ready' || !Number.isSafeInteger(branchEpoch)
+        || live.executionBranchEpoch !== branchEpoch
+        || typeof live.adapter?.readBranchState !== 'function'
+        || typeof live.adapter?.readEntriesSince !== 'function') return null;
+      const current = () => {
+        try {
+          const now = resolve(expected);
+          return now === live && now.lifecycle === 'ready' && now.sessionId === live.sessionId
+            && now.executionBranchEpoch === branchEpoch;
+        } catch { return false; }
+      };
+      return {
+        isCurrent: current,
+        async readState() {
+          if (!current()) return null;
+          const state = await live.adapter.readBranchState();
+          return current() && state && !state.__error ? state : null;
+        },
+        async readEntriesSince(since) {
+          if (!current() || typeof since !== 'string' || !since) return null;
+          const result = await live.adapter.readEntriesSince(since);
+          return current() && result && !result.__error ? result : null;
+        },
+        async resolveLocator(state) {
+          if (!current() || typeof live.adapter?.sessionLocator !== 'function') return null;
+          const locator = await live.adapter.sessionLocator(state);
+          return current() ? locator : null;
+        },
+      };
+    } catch { return null; }
+  }
   async function executionHistory(expected) {
     const unavailable = { ok: false, code: 'history_unavailable' };
     const live = resolve(expected);
@@ -1465,7 +1501,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     });
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
-    resume, close, restart, command, read, branch, focus, blur, events, executionBranch, executionHistory,
+    resume, close, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
     isExecutionBranchCurrent(expected, branchEpoch) {
       try {
         const live = resolve(expected);

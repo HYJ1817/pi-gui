@@ -88,6 +88,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 新的 agent_start。不要用「看到一条 user 消息」当新回合判据。 */
       settled: true,
       runReceivedInput: false,
+      turnAttemptSeq: 0,
+      activeTurnInput: null,
+      turnStates: new WeakMap(),
+      branchEpoch: Number.isSafeInteger(item?.execution?.branchEpoch) ? item.execution.branchEpoch : 0,
       /* Display-only observation time. It is never used as P5 run evidence;
        * the native fallback uses it to label a settled turn's wall clock. */
       settledAt: null,
@@ -117,6 +121,48 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.timelineTruncated = true;
     }
     if (r.timelineChars > MAX_TIMELINE_CHARS) r.timelineTruncated = true;
+  }
+
+  function branchEpochOf(r, frame = null) {
+    if (Number.isSafeInteger(frame?.execution?.branchEpoch)) return frame.execution.branchEpoch;
+    if (Number.isSafeInteger(r?.item?.execution?.branchEpoch)) return r.item.execution.branchEpoch;
+    return Number.isSafeInteger(r?.branchEpoch) ? r.branchEpoch : 0;
+  }
+
+  function beginTurnAttempt(r, block, branchEpoch) {
+    if (!r || !block || block.kind !== 'user') return;
+    r.activeTurnInput = block;
+    r.runReceivedInput = true;
+    r.turnStates.set(block, { attemptId: ++r.turnAttemptSeq, branchEpoch, settled: false });
+  }
+
+  function latestTurnInput(r) {
+    if (!r || !Array.isArray(r.timeline)) return null;
+    for (let index = r.timeline.length - 1; index >= 0; index--) {
+      const block = r.timeline[index];
+      if (block?.kind === 'user' && !subsequentRunInputs.has(block)) return block;
+    }
+    return null;
+  }
+
+  function settleActiveTurn(r, branchEpoch) {
+    if (!r) return;
+    let target = r.activeTurnInput;
+    if (target && !r.timeline.includes(target)) target = null;
+    if (!target) {
+      const latest = latestTurnInput(r);
+      const state = latest ? r.turnStates.get(latest) : null;
+      if (latest && (!state || state.settled === false)) target = latest;
+    }
+    if (target) {
+      const existing = r.turnStates.get(target);
+      r.turnStates.set(target, {
+        attemptId: existing ? existing.attemptId : ++r.turnAttemptSeq,
+        branchEpoch,
+        settled: true,
+      });
+    }
+    r.activeTurnInput = null;
   }
 
   function sameExecutionMetadata(a, b) {
@@ -440,7 +486,13 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     for (const [callId, call] of [...r.planCalls]) {
       if (call.block && oldBlocks.has(call.block)) r.planCalls.delete(callId);
     }
+    for (const block of oldBlocks) {
+      r.turnStates.delete(block);
+      subsequentRunInputs.delete(block);
+    }
+    if (r.activeTurnInput && oldBlocks.has(r.activeTurnInput)) r.activeTurnInput = null;
     r.settled = false;
+    r.settledAt = null;
   }
 
   function applyUserEditInternal(r, pending, text, entryId, hasImages = pending?.target?.hasImages === true) {
@@ -457,6 +509,13 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (index >= 0) r.timeline.splice(index, 1);
     }
     resetEditedTail(r, pending.oldBlocks);
+    const epoch = branchEpochOf(r);
+    const existing = r.turnStates.get(pending.target);
+    if (!pending.applied && !pending.eventApplied || !existing || existing.settled !== false || r.activeTurnInput !== pending.target) {
+      beginTurnAttempt(r, pending.target, epoch);
+    } else if (existing.branchEpoch !== epoch) {
+      r.turnStates.set(pending.target, { ...existing, branchEpoch: epoch, settled: false });
+    }
     // A replacement prunes native user entries, including any fallback echo
     // with no visible block. Only the first acknowledgment resets the index.
     if (!pending.applied) r.userIndexSeq = pending.userIndex + 1;
@@ -531,6 +590,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
             prior.draftRevision = (prior.draftRevision || 0) + 1;
           }
           prior.owner = item.owner; prior.item = item;
+          prior.branchEpoch = branchEpochOf(prior);
           if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
         } else {
           const sameIdentity = prior && isSameIdentity(prior, item);
@@ -547,6 +607,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           prior.draftRevision = (prior.draftRevision || 0) + 1;
         }
         prior.item = item;
+        prior.branchEpoch = branchEpochOf(prior);
         if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
       }
     }
@@ -573,6 +634,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.item = frame.item; r.owner = null; r.approvals = [];
       stopRunningTools(r);
       r.thinkingActive = false;
+      r.activeTurnInput = null;
       r.settled = true;
       r.settledAt = Date.now();
       return { ok: true };
@@ -596,19 +658,43 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     observeExecutionFrame(r, frame, r.cursor);
     r.cursor = frame.eventSequence; const e = frame.event;
+    r.branchEpoch = branchEpochOf(r, frame);
+
+    if (e.type === 'execution_branch') {
+      if (r.pendingEdit?.target && (r.pendingEdit.applied || r.pendingEdit.eventApplied)
+        && r.timeline.includes(r.pendingEdit.target)) {
+        beginTurnAttempt(r, r.pendingEdit.target, r.branchEpoch);
+        r.settled = false;
+        r.settledAt = null;
+      }
+    }
+    if (e.type === 'execution_submission' && e.fallbackOf) {
+      const priorInput = latestTurnInput(r);
+      if (priorInput) {
+        beginTurnAttempt(r, priorInput, r.branchEpoch);
+        r.settled = false;
+        r.settledAt = null;
+      }
+    }
 
     /* ---------- 回合边界：只认 Pi 的真实 agent_start / agent_settled ---------- */
     if (e.type === 'agent_start') {
       /* 上一轮已 settled → 本次是新的 session 级 run（真正的新任务），
        * 旧计划卡片留在时间线里，但「当前计划」从这里切换。
        * 上一轮未 settled → 同一任务内的重试/压缩/继续，不得清计划。 */
-      if (r.settled !== false) { clearCurrentPlan(r); r.runReceivedInput = false; }
+      if (r.settled !== false) {
+        clearCurrentPlan(r);
+        if (!r.activeTurnInput) r.runReceivedInput = false;
+      }
       r.settled = false;
       r.settledAt = null;
       r.thinkingActive = false;
     }
     if (e.type === 'agent_settled' || e.type === 'agent_end' || e.type === 'turn_end') r.thinkingActive = false;
-    if (e.type === 'agent_settled' || e.type === 'execution_stop') r.settled = true;
+    if (e.type === 'agent_settled' || e.type === 'execution_stop') {
+      r.settled = true;
+      settleActiveTurn(r, r.branchEpoch);
+    }
 
     if (e.type === 'message_start' && e.message?.role === 'assistant') {
       /* 新的 assistant 消息 = 上一条消息的工具批次结束。 */
@@ -656,14 +742,18 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         r.userIndexSeq++;
         resetAssistant(r);
         r.executionLive.input = fallbackInput;
-        r.runReceivedInput = true;
+        r.settled = false;
+        r.settledAt = null;
+        beginTurnAttempt(r, fallbackInput, r.branchEpoch);
       } else if (bounded.text || hasImages) {
         resetAssistant(r);
         const input = appendBlock(r, { kind: 'user', text: bounded.text, truncated: bounded.truncated,
           userIndex: r.userIndexSeq++, ...(hasImages ? { hasImages } : {}), ...(imageRefs.length ? { imageRefs } : {}) });
-        if (!r.settled) {
-          if (r.runReceivedInput) subsequentRunInputs.add(input);
+        if (!r.settled && (r.runReceivedInput || r.activeTurnInput)) {
+          subsequentRunInputs.add(input);
           r.runReceivedInput = true;
+        } else {
+          beginTurnAttempt(r, input, r.branchEpoch);
         }
       }
     }
@@ -924,6 +1014,15 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     const knownTools = new Set(tools.map(tool => String(tool.id)));
     r.tools = [...tools, ...r.tools.filter(tool => !knownTools.has(String(tool.id)))].slice(-100);
+    r.turnStates = new WeakMap();
+    r.activeTurnInput = null;
+    r.runReceivedInput = false;
+    const historyEpoch = branchEpochOf(r);
+    for (const block of r.timeline) {
+      if (block.kind === 'user') {
+        r.turnStates.set(block, { attemptId: ++r.turnAttemptSeq, branchEpoch: historyEpoch, settled: true });
+      }
+    }
     r.settled = true;
     trimTimeline(r, null);
   }
@@ -1004,6 +1103,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
+    turnSettlement(record, block) {
+      if (!record || !block || !record.turnStates) return null;
+      return record.turnStates.get(block) || null;
+    },
     /* Appended blocks alone carry accepted live provenance. History copies, stale
      * branch frames and obsolete generations cannot acquire a Timeline binding. */
     executionWitness(record, value) {

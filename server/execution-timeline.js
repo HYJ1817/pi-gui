@@ -203,8 +203,11 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
       }
       entries.push(Object.freeze(row));
     }
-    const again = await readEntries();
+    const tailId = native.entries.at(-1)?.id;
+    const again = await readEntries(tailId ? { since: tailId } : undefined);
     if (!again || again.__error || again.leafId !== native.leafId) return null;
+    if (tailId && Array.isArray(again.entries) && again.entries.length > 0
+      && !again.entries.some(entry => entry?.id === tailId)) return null;
     const last = await readState();
     if (last?.__error || last?.sessionId !== sessionOf(expected) || !await isCurrent(expected)) return null;
     const branch = Object.freeze({ scope: expected, branchEpoch, leafId: native.leafId, entries: Object.freeze(entries) });

@@ -34,9 +34,18 @@ function boundedRequest(source) {
 function parentDescription(request = {}) {
   if (!request || typeof request !== 'object') return {};
   const parent = boundedRequest(request);
-  if (request.source === 'attachment') { parent.source = 'attachment'; parent.attachmentId = String(request.attachmentId || '').slice(0, 256); }
+  if (request.source === 'attachment') {
+    parent.source = 'attachment';
+    parent.attachmentId = String(request.attachmentId || '').slice(0, 256);
+    if (request.messageImageScope) parent.messageImageScope = request.messageImageScope;
+  }
   return parent;
 }
+
+const RUNTIME_IMAGE_OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch',
+  'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
+const sameRuntimeOwner = (left, right) => Boolean(left && right
+  && RUNTIME_IMAGE_OWNER_KEYS.every(key => left[key] === right[key]));
 let activePanel = null;
 let tabSequence = 0;
 let pendingSessionSequence = 0;
@@ -119,6 +128,32 @@ export function mountFilesPanel(host, view, options = {}) {
   const isCurrent = () => alive && view.isCurrent();
   const isVisible = () => isCurrent() && visible && view.isVisible?.() !== false;
   const scopeCurrent = (run) => isCurrent() && scopeEpoch === run && sameScope(identity, effectiveIdentity());
+  function messageImageScopeValid(scope) {
+    if (!scope || typeof scope !== 'object') return true;
+    if (typeof scope.conversationId !== 'string' || !scope.conversationId
+      || scope.conversationId !== identity.conversationId) return false;
+    if (typeof scope.sessionId !== 'string' || !scope.sessionId
+      || identity.sessionId !== scope.sessionId) return false;
+    const record = runtimeStore.get(scope.conversationId);
+    if (!record) return false;
+    if (scope.owner) {
+      const currentBranchEpoch = Number.isSafeInteger(record?.branchEpoch)
+        ? record.branchEpoch
+        : record?.item?.execution?.branchEpoch;
+      return Boolean(record?.owner && sameRuntimeOwner(record.owner, scope.owner)
+        && record.item?.lifecycle === 'ready'
+        && Number.isSafeInteger(scope.branchEpoch)
+        && currentBranchEpoch === scope.branchEpoch);
+    }
+    return !record.owner && record.item?.nativeSessionId === scope.sessionId;
+  }
+  function pruneStaleMessageImages() {
+    const stale = tabs.filter(tab => {
+      const target = tab.request.source === 'archive' ? tab.request.parent : tab.request;
+      return target?.source === 'attachment' && target.messageImageScope && !messageImageScopeValid(target.messageImageScope);
+    }).map(tab => tab.key);
+    if (stale.length) closeTabs(stale);
+  }
   function effectiveIdentity() {
     const result = { ...getIdentity() };
     if (!result.conversationId && sessionOverride) result.sessionId = sessionOverride;
@@ -279,6 +314,10 @@ export function mountFilesPanel(host, view, options = {}) {
       // In-memory archive members inherit their parent's authority and object
       // identity; retaining the bytes is not permission to restore a changed ZIP.
       const target = tab.request.source === 'archive' ? tab.request.parent : tab.request;
+      if (target?.source === 'attachment' && target.messageImageScope && !messageImageScopeValid(target.messageImageScope)) {
+        closeTabs([tab.key]);
+        return;
+      }
       const result = target?.source === 'attachment' ? { ok: true } : await metadata(target, { restore: true });
       if (!isVisible() || !scopeCurrent(run) || previewSequence !== sequence || openSequence !== intent || activeTab() !== tab) return;
       if (!result?.ok) { failure(tab, '文件不存在、已变化或暂不可用，请从文件树重新打开。'); return; }
@@ -362,8 +401,16 @@ export function mountFilesPanel(host, view, options = {}) {
     }
     if (request.source === 'attachment') {
       if (!request.file || typeof request.file !== 'object') return;
+      if (request.conversationId !== undefined && (request.conversationId || null) !== identity.conversationId) return;
+      if (request.messageImageScope && !messageImageScopeValid(request.messageImageScope)) return;
       if (!attachmentKeys.has(request.file)) attachmentKeys.set(request.file, `local-${++tabSequence}`);
-      request = { source: 'attachment', file: request.file, name: String(request.name || request.file.name || '附件').slice(0, 512), attachmentId: request.attachmentId || attachmentKeys.get(request.file), size: request.file.size, cwd: identity.cwd, conversationId: identity.conversationId };
+      request = {
+        source: 'attachment', file: request.file,
+        name: String(request.name || request.file.name || '附件').slice(0, 512),
+        attachmentId: request.attachmentId || attachmentKeys.get(request.file),
+        size: request.file.size, cwd: identity.cwd, conversationId: identity.conversationId,
+        ...(request.messageImageScope ? { messageImageScope: request.messageImageScope } : {}),
+      };
       openTab(request); return;
     }
     request = boundedRequest(request);
@@ -466,13 +513,13 @@ export function mountFilesPanel(host, view, options = {}) {
   function onContext() {
     if (sessionOverride && getIdentity().sessionId && getIdentity().sessionId !== sessionBeforeSwitch) sessionOverride = null;
     const next = effectiveIdentity();
-    if (sameScope(identity, next)) return;
+    if (sameScope(identity, next)) { pruneStaleMessageImages(); return; }
     /* Only an unknown/pending session becoming known is a settle. Two distinct
      * known sessions are a real boundary even when cwd+conversation are unchanged:
      * pending opens and close records must not migrate to the other session. The
      * Surface manager independently fences full runtime/workspace owner changes. */
     if (sameWorkspace(identity, next) && (!identity.sessionId || String(identity.sessionId).startsWith('pending:'))
-      && next.sessionId && !String(next.sessionId).startsWith('pending:')) { settleSession(next); return; }
+      && next.sessionId && !String(next.sessionId).startsWith('pending:')) { settleSession(next); pruneStaleMessageImages(); return; }
     reset();
   }
   /* The tree merge is per-field, never an overwrite. The live tree is the user's

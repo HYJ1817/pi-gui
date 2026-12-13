@@ -638,10 +638,25 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     executionBranch: (scope, branchEpoch, detailTarget, onVerifiedPath) => readExecutionBranch({
       scope, branchEpoch, detailTarget, onVerifiedPath,
       readState: () => rpc.request({ type: 'get_state' }, { timeoutMs: 3000, strict: true }),
-      readEntries: () => rpc.request({ type: 'get_entries' }, { timeoutMs: 3000, strict: true }),
+      readEntries: options => rpc.request(
+        typeof options?.since === 'string' && options.since
+          ? { type: 'get_entries', since: options.since }
+          : { type: 'get_entries' },
+        { timeoutMs: 3000, strict: true },
+      ),
       isCurrent: expected => !disposed && context.isCurrent() && expected.kind === 'runtime' &&
         Object.entries(expected.owner).every(([key, value]) => context.getOwner?.()?.[key] === value),
     }),
+    readBranchState: () => {
+      if (disposed || !context.isCurrent()) return Promise.resolve(null);
+      return rpc.request({ type: 'get_state' }, { timeoutMs: 3000, strict: true });
+    },
+    readEntriesSince: since => {
+      if (disposed || !context.isCurrent() || typeof since !== 'string' || !since || since.length > 160) {
+        return Promise.resolve(null);
+      }
+      return rpc.request({ type: 'get_entries', since }, { timeoutMs: 3000, strict: true });
+    },
     getState: rpc.getState, request: async cmd => {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (cmd?.type === 'abort') return parentStop(cmd);
