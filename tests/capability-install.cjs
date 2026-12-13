@@ -392,10 +392,22 @@ const jsonRecorder = (res) => (r, code, payload) => {
     const miss = want.filter((t) => !src.includes(t));
     return miss.length === 0 || '缺少：' + miss.join(', ');
   });
-  await check('G2. 更新与安装**共用同一份**忙判据（不是各写一套）', () => {
-    const hits = [...read('server.js').matchAll(/busyReason:\s*piBusyReason/g)].length;
-    return hits >= 2 || `只接到 ${hits} 处`;
-  });
+  // 只求值装配参数，工厂和外部依赖均为替身。拒绝与恢复另见 B3、
+  // pi-update 和 app-update-maintenance。检查最终值，避免注释或属性覆盖造成假绿。
+  const vm = require('node:vm');
+  const wiring = read('server.js');
+  for (const factory of ['createPiUpdate', 'createCapabilityInstall', 'createAppUpdateMaintenance']) {
+    await check('G2. 忙判据实际传入 ' + factory, () => {
+      const expression = new RegExp('\\b' + factory + '\\s*\\(\\s*\\{[\\s\\S]*?^\\s*\\}\\s*\\)', 'm').exec(wiring);
+      if (!expression) return '未找到装配调用';
+      const piBusyReason = () => ({ code: 'busy-turn' });
+      const options = vm.runInNewContext(expression[0], {
+        [factory]: config => config,
+        piBusyReason, process: { env: {} }, VERSION: 'fixture', invalidatePiCaches() {},
+      }, { timeout: 1000 });
+      return options.busyReason === piBusyReason || '未接入共享忙判据';
+    });
+  }
   await check('G3. 两个模块共用 launch identity / 缓存失效两个原语', () => {
     const src = read('server.js');
     const want = ['resolveUpdaterTarget: () => resolvePiCliEntry()', 'resolveInstallTarget: () => resolvePiCliEntry()',
