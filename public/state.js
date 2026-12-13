@@ -10,6 +10,8 @@
  * 的歧义。 */
 
 export const $ = (id) => document.getElementById(id);
+// A new renderer can receive the previous document's RPC replies via SSE.
+export const pageId = globalThis.crypto?.randomUUID?.() || Date.now().toString(36) + Math.random().toString(36).slice(2);
 
 export const el = {
   stream: $('stream'),

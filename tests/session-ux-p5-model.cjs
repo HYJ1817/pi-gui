@@ -56,7 +56,8 @@ function compare(value) {
 async function main() {
   const { createExecutionStream, sameExecutionScope } = await import('../public/execution-timeline-adapter.js');
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
-  const { bindExecutionEntries, createExecutionToolProjection, readExecutionBranch } = await import('../server/execution-timeline.js');
+  const { createModelGeneration } = await import('../server/model-generation.js');
+  const { bindExecutionEntries, createExecutionToolProjection, executionSubmission, readExecutionBranch } = await import('../server/execution-timeline.js');
   const { observeRuntimeFrame, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
   const { getRuntimeExecutionTimeline, runtimeExecutionCursor } = await import('../public/execution-timeline-state.js');
   const programs = [createExecutionStream(classic), createExecutionStream(runtime, { startSequence: 40 })];
@@ -102,6 +103,52 @@ async function main() {
   const submitting = id => ({ type: 'execution_submission', command: 'prompt', id });
   const failedAttempt = { type: 'agent_settled', generationResult: { requestId: 'p1', outcome: 'failed', hasVisibleOutput: false } };
   const settle = { type: 'agent_settled', aborted: false };
+  check('Pi retries reset their ordinal after success within one user turn', () => {
+    for (const scope of [classic, runtime]) {
+      const stream = createExecutionStream(scope);
+      let sequence = 0;
+      const send = event => stream.observe(scope === runtime ? projectRuntimeEvent(event) : event,
+        { sequence: ++sequence, observedAt: 1000 + sequence });
+      const turn = () => stream.snapshot().turns[0];
+      send(submitting('retry')); send({ type: 'agent_start' }); send(start(firstInput));
+      const retry = { type: 'auto_retry_start', attempt: 1, maxAttempts: 3, errorMessage: 'private' };
+      const failed = assistant([], 'error');
+      send(start(failed)); send(end(failed)); send(retry); send(retry);
+      assert.equal(turn().status, 'waiting');
+      assert.deepEqual(turn().retry, { attempt: 1, maxAttempts: 3, waiting: true });
+      assert.equal(turn().attempts.length, 2);
+      send({ type: 'agent_start' });
+      assert.equal(turn().status, 'running');
+      assert.equal(turn().retry.waiting, false);
+      send(start(progress)); send(end(progress)); send({ type: 'auto_retry_end', success: true, attempt: 1 });
+      assert.equal(turn().retry, undefined);
+      send(start(failed)); send(end(failed)); send(retry);
+      assert.deepEqual(turn().attempts.map(a => a.status), ['failed', 'failed', 'running']);
+      send({ type: 'stop_state', pending: true });
+      assert.equal(turn().retry, undefined);
+      send({ type: 'auto_retry_end', success: false, attempt: 1 });
+      send({ type: 'agent_settled', aborted: true });
+      assert.equal(turn().attempts.at(-1).status, 'cancelled');
+      assert.equal(turn().status, 'cancelled');
+    }
+  });
+  check('Owned preflight compaction and overflow retry follow native boundaries', () => {
+    const preflight = [{ type: 'compaction_start', reason: 'threshold' },
+      { type: 'compaction_end', reason: 'threshold', aborted: false, willRetry: false }];
+    const failed = assistant([], 'error');
+    const events = [submitting('prepare'), ...preflight, { type: 'agent_start' }, start(firstInput),
+      start(failed), end(failed), { type: 'compaction_start', reason: 'overflow' },
+      { type: 'compaction_end', reason: 'overflow', aborted: false, willRetry: true },
+      { type: 'agent_start' }, start(answer), end(answer), settle];
+    for (const scope of [classic, runtime]) {
+      const state = drive(scope, scope === runtime ? events.map(event => projectRuntimeEvent(event)) : events).snapshot();
+      assert.equal(state.turns.length, 1);
+      assert.deepEqual(state.items.map(item => [item.kind, item.status]), [['compaction', 'completed'], ['compaction', 'completed']]);
+      assert.deepEqual(state.turns[0].attempts.map(a => [a.kind, a.status]), [['initial', 'failed'], ['continue', 'completed']]);
+      assert.equal(drive(scope, preflight).snapshot().turns.length, 0);
+      assert.equal(drive(scope, [submitting('x'), { type: 'compaction_start', reason: 'manual' }]).snapshot().turns.length, 0);
+    }
+  });
   check('Same text in independent requests and delivered steering keep distinct ownership', () => {
     const turns = drive(classic, [
       submitting('p1'), start(firstInput), end(firstInput),
@@ -112,6 +159,65 @@ async function main() {
     assert.notEqual(turns[0].id, turns[1].id);
     assert.equal(turns[0].additionalInputs.length, 1);
     assert.equal(turns[1].additionalInputs.length, 0);
+  });
+  check('Two queued steer commands share a run but get separate native input anchors', () => {
+    for (const scope of [classic, runtime]) {
+      const generation = createModelGeneration();
+      const stream = createExecutionStream(scope);
+      let sequence = 0;
+      const emit = event => stream.observe(scope === runtime ? projectRuntimeEvent(event) : event,
+        { sequence: ++sequence, observedAt: 1000 + sequence });
+      const rpc = event => emit(generation.observe(event));
+      const submit = (type, id) => {
+        const command = { type, id, message: 'Same task' };
+        generation.noteCommandAccepted(command);
+        emit(executionSubmission(command));
+        rpc({ type: 'response', command: type, id, success: true, data: { disposition: type === 'steer' ? 'queued' : 'started' } });
+      };
+      submit('prompt', 'original');
+      rpc({ type: 'agent_start' }); rpc(start(firstInput)); rpc(end(firstInput));
+      rpc(start(progress)); rpc(end(progress)); rpc(toolStart('A', 'read'));
+      submit('steer', 'one'); submit('steer', 'two');
+      assert.equal(stream.snapshot().turns[0].additionalInputs.length, 0);
+      rpc(toolEnd('A'));
+      for (const count of [1, 2]) {
+        const echo = generation.observe(start(firstInput));
+        assert.equal(echo.generationRequestId, undefined);
+        emit(echo); rpc(end(firstInput));
+        const turn = stream.snapshot().turns[0];
+        assert.equal(turn.completeness, 'complete');
+        assert.equal(turn.additionalInputs.length, count);
+        assert.equal(new Set([turn.input, ...turn.additionalInputs].map(input => input.id)).size, count + 1);
+      }
+      rpc(start(answer)); rpc(end(answer)); rpc(settle);
+      submit('prompt', 'next');
+      rpc({ type: 'agent_start' }); rpc(start(firstInput)); rpc(end(firstInput));
+      rpc(start(answer)); rpc(end(answer)); rpc(settle);
+      const state = stream.snapshot();
+      assert.equal(state.completeness, 'complete');
+      assert.deepEqual(state.turns.map(turn => [turn.status, turn.additionalInputs.length]), [['completed', 2], ['completed', 0]]);
+    }
+  });
+  check('An unconsumed steer from a previous run still makes an untagged new prompt ambiguous', () => {
+    const queued = id => ({ type: 'execution_submission', command: 'steer', id });
+    for (const scope of [classic, runtime]) {
+      const turns = drive(scope, [submitting('p1'), start(firstInput), queued('a'), queued('b'),
+        start(firstInput), end(firstInput), settle, submitting('p2'), { type: 'agent_start' }, start(firstInput)]).snapshot().turns;
+      assert.equal(turns[0].completeness, 'complete');
+      assert.equal(turns[0].additionalInputs.length, 1);
+      assert.equal(turns[1].completeness, 'partial');
+    }
+  });
+  check('Late handled and rejected steer responses release only pending entries in the same run', () => {
+    const queued = id => ({ type: 'execution_submission', command: 'steer', id });
+    for (const outcome of [{ success: true, data: { disposition: 'handled' } }, { success: false }]) {
+      const stream = drive(classic, [submitting('p1'), start(firstInput), queued('a'), queued('b'),
+        start(firstInput), end(firstInput), { type: 'response', command: 'steer', id: 'a', ...outcome },
+        settle, submitting('p2'), { type: 'agent_start' }, start(firstInput)]);
+      const state = stream.snapshot();
+      assert.equal(state.completeness, 'complete');
+      assert.deepEqual(state.turns.map(turn => turn.additionalInputs.length), [1, 0]);
+    }
   });
   check('Only server-witnessed fallback reopens the failed task', () => {
     const [turn] = drive(classic, [

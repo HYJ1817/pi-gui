@@ -50,6 +50,24 @@ test('returns one bounded native history turn with safe metadata, exact block an
   assert.doesNotMatch(JSON.stringify(history), /RAW_ARGS_SENTINEL|RAW_RESULT_SENTINEL/);
 });
 
+test('Classic exposes Stop ownership only for the recorded final abort on the selected branch', async () => {
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const stopped = { ...answer, message: { ...answer.message, stopReason: 'aborted' } };
+  const record = { ...checkpoint, status: 'cancelled', stopOwned: true };
+  function recover(overrides = {}, final = stopped) {
+    const history = projectExecutionHistory([input, first, result, final], [{ ...record, ...overrides }],
+      { sessionId: 'native', leafId: final.id, classic: true });
+    return history?.execution.p5.turns[0]?.stopOwned;
+  }
+  assert.equal(recover(), true);
+  assert.equal(recover({ stopOwned: undefined }), undefined);
+  assert.equal(recover({ status: 'failed' }), undefined);
+  assert.equal(recover({ finalResponseId: null }), undefined);
+  assert.equal(recover({ finalResponseId: first.id }), undefined);
+  assert.equal(recover({}, { ...stopped, id: 'sibling' }), undefined);
+  assert.equal(recover({}, { ...stopped, message: { ...stopped.message, stopReason: 'error' } }), undefined);
+});
+
 test('replays parallel activities in witnessed start order, independent of declaration and result order', async () => {
   const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
   const parallel = { ...first, message: { ...first.message, content: [...first.message.content,

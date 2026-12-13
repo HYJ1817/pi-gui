@@ -33,6 +33,7 @@ const RUNTIME_OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspace
   'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
 const CLASSIC_SCOPE_KEYS = ['kind', 'bridgeInstance', 'bridgeRun', 'workspaceKey', 'workspaceGeneration', 'sessionId'];
 const witnessed = new WeakSet(), nativeDetails = new WeakMap();
+const nativeAborts = new WeakMap();
 
 const validId = value => typeof value === 'string' && IDS.test(value);
 const displayId = value => typeof value === 'string' && DISPLAY_ID.test(value);
@@ -109,7 +110,7 @@ function activitySummary(name, event, previous = {}) {
   if ((name === 'edit' || name === 'write') && event.type === 'tool_execution_end' && event.isError !== true
     && typeof details?.diff === 'string' && details.diff.length <= MAX_RESULT_BYTES && Buffer.byteLength(details.diff) <= MAX_RESULT_BYTES) {
     const diff = diffStatOf(details);
-    if (diff) summary.diffStat = diff;
+    if (diff) summary.diffStat = { added: diff.add, removed: diff.del };
   }
   if (name === 'subagent' && object(details) && (!Array.isArray(details.results) || details.results.length <= MAX_PARTS)
     && (!Array.isArray(details.workflowChildren?.children) || details.workflowChildren.children.length <= MAX_PARTS)) {
@@ -212,6 +213,20 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     if (last?.__error || last?.sessionId !== sessionOf(expected) || !await isCurrent(expected)) return null;
     const branch = Object.freeze({ scope: expected, branchEpoch, leafId: native.leafId, entries: Object.freeze(entries) });
     witnessed.add(branch);
+    if (expected.kind === 'classic') {
+      // Provider response IDs are optional and private. A duplicate anywhere
+      // in the native tree (including an edited sibling) invalidates the key.
+      const ids = new Map();
+      const seen = new Set();
+      for (const entry of native.entries) {
+        const message = entry?.message;
+        if (entry?.type !== 'message' || message?.role !== 'assistant' || !validId(message.responseId)) continue;
+        if (seen.has(message.responseId)) ids.delete(message.responseId);
+        else if (message.stopReason === 'aborted') ids.set(message.responseId, entry.id);
+        seen.add(message.responseId);
+      }
+      if (ids.size) nativeAborts.set(branch, ids);
+    }
     if (detailTarget) {
       const detail = projectNativeDetail(branch, path, detailTarget);
       if (detail) nativeDetails.set(branch, detail);
@@ -219,6 +234,10 @@ export async function readExecutionBranch({ scope, readState, readEntries, isCur
     onVerifiedPath?.(path, branch);
     return branch;
   } catch { return null; }
+}
+
+export function nativeAbortedResponse(branch, responseId) {
+  return nativeAborts.get(branch)?.get(responseId) ?? null;
 }
 
 /* The caller supplies the ordered, already attributed message witnesses for

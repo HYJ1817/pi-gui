@@ -487,8 +487,12 @@ export function createExecutionTimeline(initialScope) {
         response.parts.push(part);
       }
       const limit = part.kind === 'thinking' ? MAX_THINKING_TEXT : MAX_BLOCK_TEXT;
-      const bounded = executionBoundText((part.text || '') + text(fact.delta, MAX_TIMELINE_CHARS), limit);
-      contentBytes += bytes(bounded.text) - bytes(part.text);
+      const delta = text(fact.delta, MAX_TIMELINE_CHARS);
+      const bounded = executionBoundText(part.text + delta, limit);
+      // A leading low surrogate can complete a pair split across two deltas.
+      // Otherwise an untruncated append changes the budget by just its bytes.
+      contentBytes += bounded.truncated || /^[\uDC00-\uDFFF]/.test(delta)
+        ? bytes(bounded.text) - bytes(part.text) : bytes(delta);
       part.text = bounded.text;
       if (bounded.truncated || fact.truncated === true || fact.delta.length > MAX_TIMELINE_CHARS) part.truncated = true;
     } else {

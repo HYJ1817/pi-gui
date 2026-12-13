@@ -26,6 +26,34 @@ export const MAX_USER_TEXT = 16 * 1024;
 export const MAX_TOOLS_PER_GROUP = 100;
 export const MAX_CONTENT_SEGMENTS = 100;
 
+/** Pi resets the ordinal after each successful retry, even within a run. */
+export function nextRetryState(retry, event) {
+  switch (event.type) {
+    case 'auto_retry_start': {
+      const attempt = Number.isSafeInteger(event.attempt) && event.attempt > 0 ? event.attempt : null;
+      if (retry && retry.attempt === attempt) return retry;
+      const maxAttempts = Number.isSafeInteger(event.maxAttempts) && event.maxAttempts > 0 ? event.maxAttempts : null;
+      return { attempt, maxAttempts, waiting: true };
+    }
+    case 'agent_start':
+    case 'message_start':
+      if (event.type === 'message_start' && event.message?.role !== 'assistant') return retry;
+      return retry?.waiting ? { ...retry, waiting: false } : retry;
+    case 'auto_retry_end':
+      if (retry?.attempt && Number.isSafeInteger(event.attempt) && event.attempt !== retry.attempt) return retry;
+      return null;
+    case 'stop_state':
+    case 'execution_branch':
+    case 'agent_settled':
+    case 'execution_stop':
+      return null;
+    case 'bridge_status':
+      return event.state === 'ready' ? retry : null;
+    default:
+      return retry;
+  }
+}
+
 const SAFE_TOOL_NAME = /^[a-zA-Z][a-zA-Z0-9_.:-]{0,63}$/;
 
 /* Pi 的 Usage 里可以进入历史投影的字段。它们是每条 assistant 消息自己的
@@ -78,40 +106,41 @@ export function contentThinking(content) {
  * 事件决定，message_end 不能替尚未执行的工具伪造时间线节点；但它是一条
  * 真实的 content 边界，不能把工具两侧的同类文本合并成一段。
  *
- * 上限与有界时间线一致：content 再长也最多保留 100 段。
+ * 从末尾取最近的完整段，保留原生 part 索引，便于与已裁剪的流式节点对齐。
  */
-export function contentSegments(content) {
+export function contentSegments(content, limit = MAX_CONTENT_SEGMENTS) {
   const out = [];
-  /* 与上一段之间是否隔着一次工具调用；初始化 true，保证第一段一定新建。 */
-  let boundary = true;
-  const push = (kind, value) => {
-    if (typeof value !== 'string' || !value) return;
-    const last = out[out.length - 1];
-    if (!boundary && last && last.kind === kind) {
-      last.text += (kind === 'thinking' ? '\n\n' : '\n') + value;
-    } else if (out.length < MAX_CONTENT_SEGMENTS) {
-      out.push({ kind, text: value });
-    }
-    boundary = false;
-  };
   if (typeof content === 'string') {
-    if (content) out.push({ kind: 'assistant', text: content });
+    if (content) out.push({ kind: 'assistant', text: content, index: 0, endIndex: 0 });
     return out;
   }
   if (!Array.isArray(content)) return out;
-  for (const part of content) {
-    if (!part || typeof part !== 'object') continue;
-    if (part.type === 'thinking') push('thinking', part.thinking);
-    else if (part.type === 'text') push('assistant', part.text);
-    else if (part.type === 'toolCall') boundary = true;
+  let current = null;
+  for (let index = content.length - 1; index >= 0; index--) {
+    const part = content[index];
+    if (part?.type === 'toolCall') current = null;
+    if (part?.type !== 'thinking' && part?.type !== 'text') continue;
+    const value = part[part.type];
+    if (typeof value !== 'string' || !value) continue;
+    const kind = part.type === 'thinking' ? 'thinking' : 'assistant';
+    if (current?.kind === kind) {
+      current.text = value + (kind === 'thinking' ? '\n\n' : '\n') + current.text;
+      current.index = index;
+    } else {
+      if (out.length >= limit) break;
+      current = { kind, text: value, index, endIndex: index };
+      out.push(current);
+    }
   }
-  return out;
+  return out.reverse();
 }
 
 /** 与 runtime-store 的正文上限同一条策略：按字节留末尾，不切出半个字符。 */
 export function boundText(value, limit) {
   const text = String(value ?? '');
-  if (!text) return { text: '', truncated: false };
+  // A UTF-16 code unit occupies at most three UTF-8 bytes, including lone
+  // surrogates. Most deltas and short blocks never need an encoder allocation.
+  if (!text || text.length * 3 <= limit) return { text, truncated: false };
   const bytes = new TextEncoder().encode(text);
   if (bytes.length <= limit) return { text, truncated: false };
   return {
@@ -258,7 +287,8 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
       if (!part || typeof part !== 'object') continue;
       if (part.type === 'thinking' && typeof part.thinking === 'string') {
         if (kind !== 'thinking') {
-          current = add({ kind: 'thinking', text: '', state: 'complete', truncated: false });
+          current = add({ kind: 'thinking', text: '', state: 'complete', truncated: false,
+            ...(typeof meta.messageId === 'string' ? { sourceMessageId: meta.messageId } : {}) });
           owned.push(current);
           kind = 'thinking';
         }

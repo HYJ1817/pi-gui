@@ -26,7 +26,7 @@ import { updateThinkingFloatText } from './thinking-float.js';
 import { formatDuration, previewOf, statOf } from './tool-model.js';
 import { preserveScrollAround } from './reading-position.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
-import { preserveTextSelection } from './ui/text-selection.js';
+import { preserveTextSelection, selectionIntersects } from './ui/text-selection.js';
 import { webActivity, webSourceLink } from './web-activity.js';
 import { subagentActivity } from './subagent-activity.js';
 import { nativeTaskActivity, needsNativeTaskCleanup } from './subagent-model.js';
@@ -323,7 +323,7 @@ export function updateEntry(node, entry) {
   setText(p.statusText, native?.nativeState || (status==='running'&&entry.waiting ? '等待写入' : STATUS_TEXT[status] || STATUS_TEXT.unknown));
   node.classList.toggle('tl-native-subagent', Boolean(native));
   if (native) syncNativeActions(node, entry);
-  updateThinkingFloatText(p.arg, entry.summary, moving);
+  updateThinkingFloatText(p.arg, entry.summary, moving && Boolean(entry.summary));
   p.arg.title = String(entry.summary || '');
 
   /* +N −M：Git 的数字优先，退回工具自己给的（见 tool-model.statOf） */
@@ -516,13 +516,6 @@ function argsTextOf(entry) {
 
 let groupId = 0;
 
-function selectionInside(node) {
-  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
-  const selection = window.getSelection();
-  return Boolean(selection && !selection.isCollapsed
-    && (node.contains(selection.anchorNode) || node.contains(selection.focusNode)));
-}
-
 function setGroupOpen(g, group, open) {
   if (g.list.hidden === !open) return;
   preserveScrollAround(group, () => {
@@ -563,7 +556,7 @@ function syncGroup(group) {
   const hasRunning = children.some(node => node.dataset.status === 'running' && node.dataset.waiting !== 'true');
   const hasWaiting = children.some(node => node.dataset.status === 'running' && node.dataset.waiting === 'true');
   const hasOpenChild = children.some(node => node.classList.contains('open'));
-  const focusInside = g.list.contains(document.activeElement) || selectionInside(g.list);
+  const focusInside = g.list.contains(document.activeElement) || selectionIntersects(g.list);
   const explicit = g.userToggled || hasOpenChild;
   group.classList.toggle('is-work-embedded', g.embedded === true);
 

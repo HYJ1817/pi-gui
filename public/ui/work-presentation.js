@@ -8,13 +8,16 @@
  * The organization follows T3 Code's WorkLog presentation; implementation is
  * native DOM for Pi and contains no React or backend code. */
 
+import { BROWSER_TOOLS } from '../browser-activity.js';
+import { MCP_RESOURCE_TOOLS, parseMcpToolName } from '../mcp-activity.js';
+
 const READ_TOOLS = new Set(['read', 'read_file', 'readfile', 'cat', 'ls', 'list', 'view', 'open']);
 const SEARCH_TOOLS = new Set(['grep', 'glob', 'find', 'search', 'search_files', 'searchfiles', 'rg']);
 const COMMAND_TOOLS = new Set(['bash', 'powershell', 'shell', 'sh', 'cmd', 'exec', 'command', 'run', 'terminal', 'process']);
 const EDIT_TOOLS = new Set(['edit', 'write', 'apply_patch', 'applypatch', 'patch', 'create_file', 'createfile']);
 const WEB_TOOLS = new Set(['web', 'web_search', 'websearch', 'fetch', 'browser', 'http', 'curl']);
 
-const ACTION_ORDER = ['command', 'read', 'search', 'edit', 'write', 'web', 'compaction', 'subagent', 'other'];
+const ACTION_ORDER = ['command', 'read', 'search', 'edit', 'write', 'web', 'mcp', 'skill', 'compaction', 'subagent', 'other'];
 
 const ACTION = {
   command: { icon: 'terminal', label: count => `运行 ${count} 条命令` },
@@ -23,6 +26,8 @@ const ACTION = {
   edit: { icon: 'edit', label: count => `编辑 ${count} 次`, identity: 'file', distinct: count => `编辑 ${count} 个文件` },
   write: { icon: 'edit', label: count => `写入 ${count} 次`, identity: 'file', distinct: count => `写入 ${count} 个文件` },
   web: { icon: 'globe', label: count => `浏览 ${count} 次`, identity: 'web', distinct: count => `浏览 ${count} 个页面` },
+  mcp: { icon: 'tool', label: count => `调用 MCP ${count} 次` },
+  skill: { icon: 'tool', label: count => `调用技能 ${count} 次` },
   compaction: { icon: 'layers', label: count => `压缩上下文 ${count} 次` },
   subagent: { icon: 'conversation', label: count => `运行 ${count} 个子代理` },
   other: { icon: 'tool', label: count => `执行 ${count} 项工具` },
@@ -60,7 +65,9 @@ export function workActionKind(value) {
   if (SEARCH_TOOLS.has(name)) return 'search';
   if (COMMAND_TOOLS.has(name)) return 'command';
   if (EDIT_TOOLS.has(name)) return name === 'write' || name === 'create_file' ? 'write' : 'edit';
-  if (WEB_TOOLS.has(name) || name.startsWith('web_')) return 'web';
+  if (WEB_TOOLS.has(name) || BROWSER_TOOLS.has(name) || name.startsWith('web_')) return 'web';
+  if (MCP_RESOURCE_TOOLS.includes(name) || parseMcpToolName(name)) return 'mcp';
+  if (name === 'skill' || name === 'load_skill') return 'skill';
   if (name === 'subagent' || name === 'task') return 'subagent';
   /* A safe display title can still classify older/unknown tool names. */
   if (title.includes('读取') || title.includes('查看')) return 'read';

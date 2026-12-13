@@ -671,6 +671,19 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+/* Keep exceptions legible on their own row, including native fallback rows. */
+.execution-activity-item:not([data-status="running"], [data-status="completed"]) > .execution-head > .execution-activity-status,
+.tl-item:is([data-waiting="true"], [data-status="error"], [data-status="incomplete"], [data-status="interrupted"], [data-status="cancelled"], [data-status="unknown"]) .tl-status {
+  position: static;
+  flex: 0 0 auto;
+  inline-size: auto;
+  block-size: auto;
+  clip-path: none;
+  font-size: var(--text-xs);
+  color: var(--ds-text-secondary);
+}
+.execution-activity-item[data-status="failed"] > .execution-head > .execution-activity-status,
+.tl-item[data-status="error"] .tl-status { color: var(--ds-text-danger); }
 .execution-activity-item > .execution-head > .execution-time {
   position: absolute;
   inline-size: 1px;
@@ -679,6 +692,7 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
+.execution-activity-item[data-status="running"] > .execution-head > .execution-time,
 .execution-activity-item > .execution-head:hover > .execution-time,
 .execution-activity-item > .execution-head:focus-visible > .execution-time {
   position: static;

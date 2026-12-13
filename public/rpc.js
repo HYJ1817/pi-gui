@@ -8,12 +8,13 @@
  *   - pi 对非法的思考档位也回 {ok:true}（medium 被静默夹成 high、bogus 被忽略），
  *     所以设置类命令一律**回读 get_state**，不然界面会显示一个 pi 根本没接受的值。 */
 
-import { el, S, confirmStop, invalidateStop } from './state.js';
+import { el, S, confirmStop, invalidateStop, pageId } from './state.js';
 import { logRendererEvent } from './log-client.js';
 import { sendCommand, downloadSessionHtml, getClassicExecutionHistory } from './api.js';
 import { toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
+  onMessageStart, onMessageUpdate, finishClassicHistoryBeforeLive, showWorking,
   saveClassicReadingPosition, setClassicThinking, setStreaming } from './messages.js';
 import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
@@ -30,6 +31,7 @@ import { modelIdentity } from './model-capabilities.js';
 import { startFallbackRequest, cancelFallback, setFallbackModelSwitcher } from './fallback.js';
 import { classicExecutionBranchEpoch } from './execution-timeline-state.js';
 import { activeMessageEditor } from './ui/message-edit.js';
+import { onToolStart, onToolUpdate, onToolWait, onToolEnd } from './tools.js';
 
 /** pi 就绪后拉一遍初始状态。切换项目 / 重载配置也会走这里。 */
 export function boot() {
@@ -44,18 +46,34 @@ export function boot() {
   S.modelWriteUnconfirmed = false;
   queuedModelSwitch = null;
   const stateId = refreshModelState({ pending: false });
+  const sequence = ++historySequence;
   const load = historyLoad = {
-    stateId, messagesId: 'classic-history-' + (++historySequence),
+    stateId, messagesId: `classic-history-${pageId}-${sequence}`, treeId: `classic-tree-${pageId}-${sequence}`,
     workspace: S.workspaceGeneration, bridgeRun: S.bridgeRun, bridgeInstance: S.bridgeInstance,
-    fence: classicHistoryFence(),
+    fence: classicHistoryFence(), initial: sequence === 1,
   };
-  requestSessionStats();
-  sendCommand({ type: 'get_tree' });
+  const recovering = load.initial && S.streaming;
+  if (recovering && S.working && S.thread?.childElementCount === 1) {
+    if (el.title?.textContent === '新会话') setTitleText('当前会话');
+    load.hint = S.working;
+    load.hint.setAttribute('role', 'status');
+    load.hint.textContent = '正在恢复执行记录…';
+    load.hint.hidden = false;
+  }
+  function requestDetails() {
+    if (sequence !== historySequence || load.workspace !== S.workspaceGeneration
+        || load.bridgeRun !== S.bridgeRun || load.bridgeInstance !== S.bridgeInstance) return;
+    load.statsId = requestSessionStats();
+    sendCommand({ type: 'get_tree', id: load.treeId });
+    refreshModelCatalog();
+  }
   // 切换项目 / 重载配置后 pi 会恢复该目录的历史会话，用 get_messages 重建对话区
   sendCommand({ type: 'get_messages', id: load.messagesId }, { notify: false }).then(result => {
     if (!result?.ok && isCurrentHistoryLoad(load)) historyReadFailed(result?.error);
+    if (recovering) requestDetails();
   });
-  refreshModelCatalog();
+  // 工作区校验可能排队。活动会话先给事件流和停止请求留出连接。
+  if (!recovering) requestDetails();
 }
 
 // Pi 原生回传 request id。仅在前端关联，不改变 RPC 或后端发现来源。
@@ -64,7 +82,7 @@ let activeModelSwitch = null;
 let activeThinkingSwitch = null;
 let queuedModelSwitch = null;
 let modelRefresh = null;
-const modelRequestPrefix = 'composer-model-';
+const modelRequestPrefix = `composer-model-${pageId}-`;
 let historyLoad = null;
 let historySequence = 0;
 let sessionBootTimer = null;
@@ -76,7 +94,7 @@ const HISTORY_SUPPLEMENT_TIMEOUT = 650;
 export function refreshModelCatalog() {
   const owner = JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
   if (modelCatalog?.owner === owner && (modelCatalog.pending || modelCatalog.valid)) return;
-  const catalog = modelCatalog = { owner, id: 'composer-catalog-' + (++modelCatalogRevision), pending: true, valid: false };
+  const catalog = modelCatalog = { owner, id: `composer-catalog-${pageId}-${++modelCatalogRevision}`, pending: true, valid: false };
   sendCommand({ type: 'get_available_models', id: catalog.id }).then(result => {
     if (!result?.ok && modelCatalog === catalog) catalog.pending = false;
   });
@@ -84,6 +102,12 @@ export function refreshModelCatalog() {
 document.addEventListener('pi-gui:model-catalog-change', () => { modelCatalog = null; });
 
 function cancelHistoryLoad() {
+  const hint = historyLoad?.hint;
+  if (hint) {
+    hint.hidden = true;
+    hint.textContent = '';
+    hint.removeAttribute('role');
+  }
   clearTimeout(historyLoad?.timer);
   clearTimeout(historyLoad?.supplementTimer);
   historyLoad?.controller?.abort();
@@ -108,20 +132,20 @@ function sameOwner(left, right) {
     && Object.keys(left).every(key => left[key] === right[key]));
 }
 
-function recoveryAuthority(sessionId) {
+function recoveryAuthority(sessionId, native = null) {
   const owner = S.legacyOwner;
   if (!sessionId || owner?.sessionId !== sessionId || owner.runtimeId !== S.bridgeInstance
       || Number(owner.runtimeGeneration) !== S.bridgeRun || S.streaming || S.current || activeMessageEditor()) return null;
-  const branchEpoch = classicExecutionBranchEpoch(owner);
+  const branchEpoch = classicExecutionBranchEpoch(owner) ?? native?.branchEpoch;
   if (!Number.isSafeInteger(branchEpoch)) return null;
-  return { owner: { ...owner }, branchEpoch, workspace: S.workspaceGeneration, fence: classicHistoryFence() };
+  return { owner: { ...owner }, branchEpoch, native, workspace: S.workspaceGeneration, fence: classicHistoryFence() };
 }
 
 function authorityStillCurrent(authority) {
   return !S.streaming && !S.current && !activeMessageEditor() && authority.workspace === S.workspaceGeneration
     && authority.owner.runtimeId === S.bridgeInstance && Number(authority.owner.runtimeGeneration) === S.bridgeRun
     && authority.fence === classicHistoryFence() && sameOwner(authority.owner, S.legacyOwner)
-    && classicExecutionBranchEpoch(authority.owner) === authority.branchEpoch;
+    && (classicExecutionBranchEpoch(authority.owner) ?? authority.native?.branchEpoch) === authority.branchEpoch;
 }
 
 function useRecoveredHistory(response, authority) {
@@ -132,11 +156,127 @@ function useRecoveredHistory(response, authority) {
     && Array.isArray(p5.turns) && p5.turns.length > 0;
 }
 
+function matchesNativeBranch(load, event) {
+  const authority = load.nativeAuthority;
+  return authority && sameOwner(event.legacyOwner, authority.owner)
+    && event.executionClassic?.sessionId === authority.owner.sessionId
+    && event.executionClassic?.branchEpoch === authority.branchEpoch;
+}
+
+const bootWorkEvents = new Set(['agent_start', 'message_start', 'message_update', 'message_end',
+  'tool_execution_start', 'tool_execution_update', 'tool_wait_state', 'tool_execution_end']);
+
+// Pi commits messages at message_end. Only the unfinished suffix before this
+// page's own get_messages reply needs to be joined to the native branch.
+export function captureClassicBootReplay(event) {
+  const started = event.type === 'agent_start';
+  const settled = event.type === 'agent_settled';
+  // Thinking levels may arrive after both history reads and the end of the run.
+  if (modelRefresh?.stateResult && (started || settled)) modelRefresh.streamingAfterRead = started;
+  const load = historyLoad;
+  if (!load?.initial || !isCurrentHistoryLoad(load)
+      || load.fence !== classicHistoryFence()) return false;
+  if (event._replay && event.type === 'response') {
+    if (event.command === 'get_session_stats') return event.id !== load.statsId;
+    if (event.command === 'get_tree') return event.id !== load.treeId;
+    if (event.command === 'get_available_models') return event.id !== modelCatalog?.id;
+    if (event.command === 'get_messages') return event.id !== load.messagesId;
+    if (event.command === 'get_state' || event.command === 'get_available_thinking_levels') {
+      return event.id !== load.stateId && event.id !== modelRefresh?.levelsId;
+    }
+    return false;
+  }
+  if (load.messages) {
+    // get_messages won the race. A subsequent end or delta is absent from
+    // that snapshot. Restore its authenticated prefix before normal dispatch.
+    if (load.sessionId === undefined && (bootWorkEvents.has(event.type) || settled)
+        && matchesNativeBranch(load, event) && sameOwner(S.legacyOwner, load.nativeAuthority.owner)) {
+      load.sessionId = load.nativeAuthority.owner.sessionId;
+      load.streaming = Boolean(load.tail || S.streaming);
+      renderLoadedHistory(load);
+    }
+    return false;
+  }
+  if (settled || event.type === 'execution_branch') {
+    load.tail = null;
+    if (settled && (!event._replay || load.sessionId !== undefined)) {
+      load.settled = true;
+      if (event._replay && S.streaming) setStreaming(false);
+    }
+    return Boolean(event._replay);
+  }
+  if (!bootWorkEvents.has(event.type)) return false;
+  if (started) {
+    load.settled = false;
+    if (load.sessionId !== undefined) load.streaming = true;
+  }
+  if (!event._replay && (started || event.type === 'message_start' && event.message?.role === 'user'
+      || !load.tail && !load.streaming && !S.streaming)) return false;
+  const tail = load.tail ||= { tools: new Map(), partial: [] };
+  switch (event.type) {
+    case 'message_start':
+      if (event.message?.role === 'assistant') {
+        tail.partial = [event];
+        tail.tools.clear();
+      }
+      break;
+    case 'message_update': tail.partial.push(event); break;
+    case 'message_end':
+      if (event.message?.role === 'assistant') tail.partial = [];
+      if (event.message?.role === 'toolResult') tail.tools.delete(event.message.toolCallId);
+      break;
+    case 'tool_execution_start': tail.tools.set(event.toolCallId, { start: event }); break;
+    case 'tool_execution_update': case 'tool_wait_state': {
+      const tool = tail.tools.get(event.toolCallId);
+      if (tool) tool[event.type] = event;
+      break;
+    }
+    case 'tool_execution_end': {
+      // Parallel calls emit individual ends before Pi commits the batch.
+      const tool = tail.tools.get(event.toolCallId);
+      if (tool) tool.end = event;
+      break;
+    }
+  }
+  return true;
+}
+
+function restoreActiveHistory(load, data) {
+  const matches = event => matchesNativeBranch(load, event);
+  const tools = new Map();
+  for (const [id, tool] of load.tail?.tools || []) if (matches(tool.start)) tools.set(id, tool);
+  // A result in Pi's committed suffix wins even if SSE evicted its end frame.
+  const messages = Array.isArray(data) ? data : data.messages || [];
+  for (let i = messages.length - 1; i >= 0 && tools.size; i--) {
+    const message = messages[i];
+    if (message.role === 'assistant' || message.role === 'user') break;
+    if (message.role === 'toolResult') tools.delete(message.toolCallId);
+  }
+  rebuildFromMessages(data, load.sessionId, { activeTools: tools });
+  finishClassicHistoryBeforeLive();
+  if (S.streaming) showWorking();
+  else setStreaming(true);
+  for (const tool of tools.values()) {
+    onToolStart(tool.start);
+    if (tool.tool_execution_update && matches(tool.tool_execution_update)) onToolUpdate(tool.tool_execution_update);
+    if (tool.tool_wait_state && matches(tool.tool_wait_state)) onToolWait(tool.tool_wait_state);
+    if (tool.end && matches(tool.end)) onToolEnd(tool.end, { recovered: true });
+  }
+  for (const frame of load.tail?.partial || []) {
+    if (!matches(frame)) continue;
+    if (frame.type === 'message_start') onMessageStart(frame);
+    else onMessageUpdate(frame);
+  }
+}
+
 function finishLoadedHistory(load, data = load.messages, authority = null) {
   if (!isCurrentHistoryLoad(load)) return;
   cancelHistoryLoad();
   if (load.fence !== classicHistoryFence() || authority && !authorityStillCurrent(authority)) return;
-  withNotificationSource('history', () => rebuildFromMessages(data, load.sessionId || null));
+  withNotificationSource('history', () => {
+    if (load.initial && load.streaming && !load.settled && load.sessionId) restoreActiveHistory(load, data);
+    else rebuildFromMessages(data, load.sessionId || null);
+  });
 }
 
 function renderLoadedHistory(load) {
@@ -144,11 +284,13 @@ function renderLoadedHistory(load) {
   clearTimeout(load.timer);
   const activeBranch = classicExecutionBranchEpoch(S.legacyOwner);
   if (load.nativeAuthority && (!sameOwner(load.nativeAuthority.owner, S.legacyOwner)
+      || load.sessionId && load.sessionId !== load.nativeAuthority.owner.sessionId
       || activeBranch !== null && load.nativeAuthority.branchEpoch !== activeBranch)) {
     cancelHistoryLoad();
     return;
   }
-  const authority = recoveryAuthority(load.sessionId);
+  if (load.streaming || load.settled) return finishLoadedHistory(load);
+  const authority = recoveryAuthority(load.sessionId, load.initial ? load.nativeAuthority : null);
   if (!authority || load.fence !== authority.fence) return finishLoadedHistory(load);
   load.controller = new AbortController();
   load.supplementTimer = setTimeout(() => finishLoadedHistory(load, load.messages, authority), HISTORY_SUPPLEMENT_TIMEOUT);
@@ -184,6 +326,7 @@ export async function recoverClassicExecutionHistory() {
 function acceptHistoryResponse(evt) {
   const load = historyLoad;
   if (evt.command === 'get_state' && load && evt.id === load.stateId) {
+    load.streaming = evt.success && evt.data?.isStreaming === true;
     load.sessionId = evt.success ? evt.data?.sessionId || null : null;
     if (load.messages) renderLoadedHistory(load);
     return false; // get_state 仍由模型回读逻辑处理
@@ -199,7 +342,8 @@ function acceptHistoryResponse(evt) {
   }
   load.messages = evt.data || [];
   const { legacyOwner: owner, executionClassic: source } = evt;
-  if (owner?.sessionId && owner.sessionId === source?.sessionId && Number.isSafeInteger(source.branchEpoch)) {
+  if (owner?.sessionId && owner.sessionId === source?.sessionId && Number.isSafeInteger(source.branchEpoch)
+      && owner.runtimeId === load.bridgeInstance && Number(owner.runtimeGeneration) === load.bridgeRun) {
     load.nativeAuthority = { owner, branchEpoch: source.branchEpoch };
   }
   if (load.sessionId !== undefined) renderLoadedHistory(load);
@@ -295,7 +439,7 @@ function acceptModelResponse(evt) {
     refreshModelState({ completion: { resolve: request.resolve, success: evt.success === true, provider: request.provider, modelId: request.modelId } });
     return true;
   }
-  if (typeof evt.id === 'string' && evt.id.startsWith(modelRequestPrefix)) {
+  if (typeof evt.id === 'string' && evt.id.startsWith('composer-model-')) {
     const refresh = modelRefresh;
     if (!refresh || refresh.generation !== modelGeneration || refresh.workspace !== S.workspaceGeneration
       || refresh.bridgeRun !== S.bridgeRun || refresh.bridgeInstance !== S.bridgeInstance) return true;
@@ -304,7 +448,10 @@ function acceptModelResponse(evt) {
     else return true;
     if (refresh.stateResult && refresh.levelsResult) {
       S.modelSwitchPending = false;
-      if (refresh.stateResult.success) applyState(refresh.stateResult.data || {});
+      if (refresh.stateResult.success) {
+        const state = refresh.stateResult.data || {};
+        applyState(refresh.streamingAfterRead === undefined ? state : { ...state, isStreaming: refresh.streamingAfterRead });
+      }
       if (refresh.stateResult.success && refresh.levelsResult.success) onThinkingLevels(refresh.levelsResult.data || {});
       else S.thinkingReadStatus = 'error';
       modelRefresh = null;
@@ -350,6 +497,7 @@ export function onResponse(evt) {
     case 'get_state':
       return applyState(d);
     case 'get_session_stats':
+      if (evt.id?.startsWith?.('session-stats-') && !evt.id.startsWith(`session-stats-${pageId}-`)) return;
       return applyStats(d, takeSessionStatsRequest(evt.id));
     case 'get_tree':
       return applyTree(d);

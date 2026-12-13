@@ -6,7 +6,7 @@
  * Pi's native DOM / ToolEntry contract, without copying React or backend code. */
 import { setGroupEmbedded, groupEntries } from './tool-view.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
-import { preserveTextSelection } from './ui/text-selection.js';
+import { preserveTextSelection, selectionIntersects } from './ui/text-selection.js';
 import { iconMarkup } from './ui/icons.js';
 import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, segmentFoldState, turnFoldLabel } from './ui/turn-fold.js';
 import { workSummary, workSummaryIcon } from './ui/work-presentation.js';
@@ -71,6 +71,7 @@ function recordOrderForensics(parent, node, cursor) {
 
 /** State-preserving ordering shared by native and verified timelines. */
 export function orderConversationNodes(parent, nodes) {
+  if (parent.childNodes.length === nodes.length && nodes.every((node, i) => node === parent.childNodes[i])) return;
   return preserveTextSelection(parent, () => {
     const focused = parent.ownerDocument.activeElement;
     /* null 容错必须先成立：下面的循环有 !node 防护，但这里的 contains 解引用
@@ -135,7 +136,7 @@ export function activeNativeWorkStep(nodes) {
       const current = tools.findLast(row => row.dataset.status === 'running' && row.dataset.waiting !== 'true'
         && row._tlEntry?.fromHistory !== true && row._tlEntry?.nativeReadOnly !== true
         && row.querySelector('.tl-label[data-tf-active="true"]'));
-      if (current) return [current._tlEntry?.label, current._tlEntry?.summary].filter(Boolean).join(' ').slice(0, 240);
+      if (current) return [current.querySelector('.tl-label').textContent, current._tlEntry?.summary].filter(Boolean).join(' ').slice(0, 240);
     }
     const preview = node.querySelector?.('.think-preview[data-tf-active="true"], .ui2-runtime-thinking-preview[data-tf-active="true"]');
     if (preview?.closest('[data-state="streaming"]')) return preview.textContent.slice(0, 240);
@@ -252,6 +253,7 @@ function createLog(document, first, preferences) {
   let choice = key ? preferences?.get(key) : undefined;
   let adopted = new Set();
   let runningText = '';
+  let parallelCount = 0;
   let timingOwnerNode = null;
   let latestNote = '';
   let laterSteer = false;
@@ -279,9 +281,9 @@ function createLog(document, first, preferences) {
 
   function foldTiming() {
     const timing = readTiming(timingOwnerNode);
-    if (!timing || !laterSteer || !isActiveTurnStatus(timing.status)) return timing;
+    if (!timing || !isActiveTurnStatus(timing.status)) return timing;
     const fold = segmentFoldState({
-      turn: { status: timing.status, timing }, index: timing.continued ? 1 : 0, lastPart: false,
+      turn: { status: timing.status, timing }, index: timing.continued ? 1 : 0, lastPart: !laterSteer,
       localStatuses, startedAt: timing.startedAt, partEnd: observedEnd,
     });
     return { ...fold.timing, status: fold.status, continued: timing.continued };
@@ -291,7 +293,8 @@ function createLog(document, first, preferences) {
     const timing = foldTiming();
     const note = timing && isAbnormalTurnStatus(timing.status) ? '' : latestNote;
     const label = turnFoldLabel({ status: timing?.status || '', timing, now, continued: timing?.continued === true });
-    const text = (label || '工作记录') + (note ? ' · ' + note : '');
+    const parallel = parallelCount > 1 && runningText ? parallelCount + ' 项并行' : '';
+    const text = [label || '工作记录', parallel, note].filter(Boolean).join(' · ');
     if (title.textContent !== text) title.textContent = text;
     const accessible = [text, summary.textContent, state.textContent].filter(Boolean).join(' · ');
     if (head.title !== accessible) head.title = accessible;
@@ -319,6 +322,8 @@ function createLog(document, first, preferences) {
       if (summary.textContent !== summaryText) summary.textContent = summaryText;
       const tools = [...groups].flatMap(groupEntries);
       runningText = activeNativeWorkStep(nodes);
+      parallelCount = tools.filter(tool => tool.dataset.status === 'running' && tool.dataset.waiting !== 'true'
+        && tool.querySelector('.tl-label[data-tf-active="true"]')).length;
       const statuses = tools.map(tool => tool.dataset.status === 'running' && tool.dataset.waiting === 'true'
         ? 'waiting' : tool.dataset.status || 'unknown');
       laterSteer = hasLaterSteer;
@@ -348,7 +353,7 @@ function createLog(document, first, preferences) {
       const needsAttention = counts.has('error') || counts.has('interrupted')
         || counts.has('cancelled') || counts.has('incomplete');
       // This is an activity summary, never a task/run outcome.
-      node.dataset.status = active ? counts.has('waiting') ? 'waiting' : 'running'
+      node.dataset.status = active ? !counts.has('running') && counts.has('waiting') ? 'waiting' : 'running'
         : counts.has('error') ? 'failed' : counts.has('cancelled') ? 'cancelled'
           : counts.size ? 'incomplete' : 'recorded';
       timingOwnerNode = owner;
@@ -369,8 +374,7 @@ function createLog(document, first, preferences) {
         icon.innerHTML = iconMarkup(iconName); // local constant only
       }
       const viewingDetails = !!list.querySelector('.tl-item.open, .think-head[aria-expanded="true"], details[open]');
-      const selection = document.defaultView.getSelection?.();
-      const selecting = selection && !selection.isCollapsed && (list.contains(selection.anchorNode) || list.contains(selection.focusNode));
+      const selecting = selectionIntersects(list);
       if (choice === undefined) open(active || needsAttention || viewingDetails || list.contains(document.activeElement) || selecting);
       else paintStep();
     },
@@ -489,6 +493,7 @@ export function createConversationFlow({ document = globalThis.document, prefere
         return result;
       });
     },
+    suspend: stopClock,
     restore() {
       stopClock();
       ticking.clear();

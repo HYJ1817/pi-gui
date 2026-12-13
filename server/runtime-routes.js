@@ -72,7 +72,10 @@ export function createRuntimeRoutes({ registry, validateWorkspace = async () => 
         case 'close': await registry.close(body.owner); result = { ok: true }; break;
         case 'restart': result = await registry.restart(body.owner); break;
         case 'command':
-          result = await registry.command(body.owner, body.command, { requestConnected: () => !req.aborted && !res.destroyed });
+          result = await registry.command(body.owner, body.command, {
+            requestConnected: () => !req.aborted && !res.destroyed,
+            ...(body.command?.type === 'steer' && Object.hasOwn(body, 'cursor') ? { steerCursor: body.cursor } : {}),
+          });
           break;
         case 'read': {
           const data = await registry.read(body.owner, body.command);

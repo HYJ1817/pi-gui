@@ -127,11 +127,13 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
   let userIndex = -1;
   for (const entry of branch) {
     const body = sessionMessageBody(entry);
-    if (entry.type !== 'message' || !ROLES.has(body?.role)) continue;
+    // Classic compares the entire native interval with get_messages. Keep
+    // system messages in its source indices, outside the displayed turn.
+    if (entry.type !== 'message' || !(ROLES.has(body?.role) || classic && body?.role === 'system')) continue;
     if (body.role === 'user') userIndex++;
     const row = { id: entry.id, body, userIndex: Math.max(0, userIndex), index: rows.length, timestamp: entry.timestamp || null };
     rows.push(row);
-    rowById.set(row.id, row);
+    if (ROLES.has(body.role)) rowById.set(row.id, row);
   }
   const raw = rows.map(({ body }) => {
     const projected = projectHtmlArtifacts(body);
@@ -186,6 +188,8 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
         .map(row => ({ id: row.id, userIndex: row.userIndex })),
       from: first.index, through: last.index, entryIds: members.map(row => row.id),
       finalResponseId: record.finalResponseId, blockIds: blocks.map(block => block.id),
+      ...(classic && record.stopOwned && last.id === record.finalResponseId && last.body.stopReason === 'aborted'
+        ? { stopOwned: true } : {}),
       ...(record.viewAlias ? { viewAlias: record.viewAlias } : {}),
       usage: usageRows(members), group, items,
     });

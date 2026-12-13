@@ -198,7 +198,8 @@ export function scheduleClassicExecutionView(event) {
   if (scopeKey && scopeKey !== key && !firstBinding) resetClassicExecutionView({ restore: true });
   scopeKey = key;
   accepted.add(event);
-  if (!UPDATE.has(event.type) && !firstBinding) return;
+  const liveChildren = event.type === 'tool_execution_update' && event.activity?.kind === 'subagent';
+  if (!UPDATE.has(event.type) && !firstBinding && !liveChildren) return;
   if (active && !active.settled && event.type === 'agent_settled') {
     const generation = event.generationResult;
     active.fallbackPending = S.fallbackActive === true && generation?.outcome === 'failed'
@@ -372,7 +373,13 @@ function renderRound(round, turn, group, items, scope = null) {
       if (!answer.includes(response.node) || response.node.querySelector('.msg-err')) continue;
       let nodes = round.thoughts.get(response.node);
       if (!nodes || nodes.some(node => !node.isConnected)) {
-        nodes = [...response.node.querySelectorAll('.think')];
+        // Only a leading reasoning prefix can move into the work log without
+        // reversing the order of text and later reasoning in the same reply.
+        nodes = [];
+        for (const part of response.node.querySelectorAll('.think, .assistant-text')) {
+          if (part.classList.contains('assistant-text')) break;
+          nodes.push(part);
+        }
         for (const node of nodes) rememberPosition(round, node);
         round.thoughts.set(response.node, nodes);
       }
@@ -380,7 +387,7 @@ function renderRound(round, turn, group, items, scope = null) {
         if (!node.isConnected) continue;
         if (response.node.contains(node)) response.node.before(node);
         progress.push(node);
-        thoughts.push({ node, sequence: response.sequence, part: -1 - index });
+        thoughts.push({ node, sequence: response.sequence, part: index - nodes.length });
       }
     }
   }

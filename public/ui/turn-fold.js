@@ -25,7 +25,7 @@ export function segmentFoldState({ turn, index, lastPart, localStatuses = [], st
     : localStatuses.findLast(status => ACTIVE.has(status));
   const earlierFinished = !lastPart && !localActive && ACTIVE.has(turn.status);
   const status = earlierFinished ? 'completed'
-    : !lastPart && localActive && turn.status === 'running' ? localActive : turn.status;
+    : localActive && turn.status === 'running' ? localActive : turn.status;
   if (index === 0) return { status, timing: earlierFinished ? {
     startedAt: turn.timing?.startedAt, endedAt: partEnd,
     evidence: Number.isFinite(partEnd) ? turn.timing?.evidence : 'unknown',

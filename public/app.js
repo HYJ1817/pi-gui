@@ -52,6 +52,7 @@ import { samePath } from './util.js';
 import { autoGrow, initComposerLayout, setModelControlsHook, updateSendState } from './composer.js';
 import {
   boot,
+  captureClassicBootReplay,
   compactNow,
   exportHtml,
   forkFrom,
@@ -205,6 +206,7 @@ const runtimeFallback = createRuntimeFallback({
 });
 setRuntimeOperationObserver(runtimeFallback.observeOperation);
 const runtimeConversation = createRuntimeConversation({ host: runtimeViewElement(), models: runtimeModels, onTitle: setRuntimeTitle,
+  batchToolUpdates: true,
   hydrate: (id, owner) => recoverRuntimes.one(id, owner), subagentOpener: openSubagentConversation, fallback: runtimeFallback,
   onBrowserExpand: target => runtimeSecondary?.openBrowserPreview(target) || Promise.resolve({ ok: false, code: 'desktop_required' }),
   onModelSettings: () => $('navProviders').click(), onReviewDraft: id => sessionSelection.select(id) });
@@ -634,6 +636,9 @@ function handleEvent(evt) {
   if (evt.type !== 'bridge_status' && Number.isInteger(evt.bridgeRun)) {
     if (evt.bridgeRun !== S.bridgeRun) return;
   }
+  if (evt._replay && evt.legacyOwner && (evt.legacyOwner.runtimeId !== S.bridgeInstance
+      || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
+  if (evt._replay && captureClassicBootReplay(evt)) return;
   if (evt.legacyOwner && evt.bridgeRun === S.bridgeRun) {
     const previousSession = S.legacyOwner?.sessionId;
     S.legacyOwner = evt.legacyOwner;
@@ -656,6 +661,7 @@ function handleEvent(evt) {
       workspaceId:S.legacyOwner?.workspaceId,workspaceEpoch:S.legacyOwner?.workspaceEpoch }}));
   if (evt.type !== 'bridge_status') { observeCapabilities(evt); observeApprovalEvent(evt); }
   observeFallbackEvent(evt);
+  if (!evt._replay && captureClassicBootReplay(evt)) return;
   switch (evt.type) {
     case 'bridge_status':
       return onBridge(evt);
@@ -684,6 +690,7 @@ function handleEvent(evt) {
        * run = 真正的新任务；运行中重试/压缩也会重发 agent_start，但此时
        * S.streaming 仍为 true，不得重置计划。回放事件不参与。 */
       if (!evt._replay && !S.streaming) {
+        if (!S.stopping && el.statusText.textContent === '已停止') setStatus('');
         beginPlanTaskBoundary();
         beginTurn();
         beginUsageTurn();
@@ -753,12 +760,10 @@ function handleEvent(evt) {
       const captured = captureTrailingError();
       const retryError = captured || (evt.errorMessage ? { raw: String(evt.errorMessage) } : null);
       dropTrailingError();
-      showRetryNotice({ attempt: evt.attempt, maxAttempts: evt.maxAttempts, error: retryError });
-      return setStatus(`请求失败，第 ${evt.attempt}/${evt.maxAttempts} 次重试…`);
+      return showRetryNotice({ attempt: evt.attempt, maxAttempts: evt.maxAttempts, error: retryError });
     }
     case 'auto_retry_end':
-      clearRetryNotice();
-      return setStatus('');
+      return clearRetryNotice();
     case 'extension_error':
       setClassicThinking(false);
       return toast(`扩展错误：${evt.error}`, 'error');
@@ -945,6 +950,9 @@ export function reconcileBridgeSnapshot(snapshot) {
       draftSync();
       loadSkillsBadge();
       loadPlannerBadge();
+      // The initial backlog can be large. Expose Stop as soon as the bridge
+      // confirms agent_start, before the native transcript arrives.
+      if (snapshot.classicRunActive === true && !S.streaming) setStreaming(true);
       boot();
       void resumeClassicPendingEdit();
       /* 项目偏好要在 pi 起来之后再落到会话上。

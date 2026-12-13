@@ -13,7 +13,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   openHistory = openSubagentHistory, getHost = null } = {}) {
   let parent = null, key = '', readOnly = false, alive = true;
   const rows = new Map(), pendingCancels = new Set(), cancelErrors = new Map();
-  let releaseParent = null, snapshot = null;
+  let releaseParent = null, snapshot = null, deferInventory = false;
   const node = el('section', 'native-subagent-tasks'); node.hidden = true;
   node.setAttribute('aria-label', '原生子代理');
   const head = el('div', 'native-subagent-heading');
@@ -51,7 +51,7 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
     node.hidden = !record?.tasks.size && !record?.error;
     if (node.hidden) { node.remove(); return; }
     if (host && node.parentNode !== host) host.append(node);
-    toggle.textContent = record.pending && !record.tasks.size ? '原生子代理'
+    toggle.textContent = !record.tasks.size && (record.pending || record.error) ? '原生子代理'
       : `原生子代理 · ${record.tasks.size} 项${record.cursor ? '（可继续加载）' : ''}`;
     toggle.setAttribute('aria-expanded', String(record.open)); list.hidden = !record.open;
     for (const task of changed || record.tasks.values()) {
@@ -128,9 +128,11 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
   });
   refresh.onclick = () => void load(); more.onclick = () => void load({ more: true });
   const unsubscribe = store.subscribe((changed, tasks) => { if (changed === key) draw(tasks); });
-  return { node, refresh: () => load(), draw,
+  return { node, refresh: ({ reconnect = false } = {}) => reconnect && deferInventory ? false : load(), draw,
     setParent(value, options = {}) {
       const next = subagentParent(value), nextKey = subagentParentKey(next), changed = key !== nextKey;
+      const modeChanged = readOnly !== (options.readOnly === true);
+      deferInventory = options.deferInventory === true;
       parent = next; key = nextKey; readOnly = options.readOnly === true;
       if (changed) {
         if (snapshot) snapshot.expanded = new Set([...rows].filter(([, row]) => row.classList.contains('open')).map(([id]) => id));
@@ -139,8 +141,10 @@ export function createSubagentTasks({ store = nativeSubagentStore, query = query
         snapshot = parent ? store.get(parent) : null;
         rows.clear(); cancelErrors.clear(); list.replaceChildren();
       }
-      draw();
-      if (parent && (changed || !store.get(parent).loaded) && !store.get(parent).pending) void load();
+      if (changed || modeChanged || !node.hidden && node.parentNode !== getHost?.()) draw();
+      // A new live parent may have no persisted native branch until settlement.
+      // Live task events still render immediately. Query when the locator exists.
+      if (parent && !deferInventory && !snapshot.pending && (changed || !snapshot.loaded && !snapshot.error)) void load();
     },
     dispose() { alive = false; unsubscribe(); releaseParent?.(); releaseParent = null; node.remove(); rows.clear(); cancelErrors.clear(); },
   };

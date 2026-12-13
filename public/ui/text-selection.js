@@ -1,3 +1,13 @@
+// A range can cross a row (or a whole fold) without either endpoint inside.
+export function selectionIntersects(node, selection = node.ownerDocument.defaultView?.getSelection?.()) {
+  if (!selection?.rangeCount) return false;
+  for (let index = 0; index < selection.rangeCount; index++) {
+    const range = selection.getRangeAt(index);
+    if (!range.collapsed && range.intersectsNode(node)) return true;
+  }
+  return false;
+}
+
 /* Preserve a reader's text selection through synchronous display updates.
  * Prefer the original DOM endpoints when nodes survive. Markdown replacement
  * uses temporary text offsets, adjusted for the changed prefix/suffix; no
@@ -5,7 +15,7 @@
 export function preserveTextSelection(container, update) {
   const document = container?.ownerDocument;
   const selection = document?.defaultView?.getSelection?.();
-  if (!selection || selection.isCollapsed
+  if (!selection?.rangeCount || selection.getRangeAt(0).collapsed
       || !container.contains(selection.anchorNode) && !container.contains(selection.focusNode)) return update();
   const before = container.textContent;
   const save = (node, offset) => {

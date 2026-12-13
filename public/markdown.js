@@ -27,6 +27,7 @@ import { esc } from './util.js';
 import { parseVizData } from './viz-schema.js';
 import { fileLinkFromHref, fileLinkFromInlineCode, scanPlainTextPaths, fileLinkDisplayLabel, fileLinkAriaLabel } from './file-link-model.js';
 import { fileIconHtml } from './ui/file-icons.js';
+import { preserveTextSelection } from './ui/text-selection.js';
 
 /* ---------- 链接安全 ---------- */
 
@@ -285,7 +286,7 @@ function asTask(text) {
  * 子列表必须塞进**上一个 li 里面**（`<li>甲<ul>…</ul></li>`），
  * 而不是接在它后面 —— 后者是非法 HTML，浏览器会自行修补，
  * 结果就是「缩进看起来生效了，但结构是错的」。 */
-function listHtml(items, ctx) {
+function appendLists(out, items, ctx) {
   let pos = 0;
 
   const level = (indent) => {
@@ -315,9 +316,8 @@ function listHtml(items, ctx) {
     return html + `</${tag}>`;
   };
 
-  let out = '';
-  while (pos < items.length) out += level(items[pos].indent);
-  return out;
+  // 每个顶层列表单独占一个块，混合 ul/ol 时也能与 DOM 一一对应。
+  while (pos < items.length) out.push(level(items[pos].indent));
 }
 
 /* ---------- 表格 ---------- */
@@ -454,7 +454,7 @@ function renderBlocks(lines, ctx) {
         buf.push(lines[i].replace(/^\s*>\s?/, ''));
         i++;
       }
-      out.push('<blockquote>' + renderBlocks(buf, ctx) + '</blockquote>');
+      out.push('<blockquote>' + renderBlocks(buf, ctx).join('') + '</blockquote>');
       continue;
     }
 
@@ -493,7 +493,7 @@ function renderBlocks(lines, ctx) {
         });
         i++;
       }
-      out.push(listHtml(items, ctx));
+      appendLists(out, items, ctx);
       continue;
     }
 
@@ -502,7 +502,7 @@ function renderBlocks(lines, ctx) {
   }
 
   flush();
-  return out.join('');
+  return out;
 }
 
 /** 渲染一段 Markdown 成 HTML。
@@ -511,5 +511,37 @@ function renderBlocks(lines, ctx) {
  *  识别文件，避免 Specs、更新说明等共享渲染器误把普通文本当成文件。 */
 export function md(src, { headingIds = false, documentHeadings = false, fileLinks = null } = {}) {
   const ctx = { headingIds: headingIds === true, documentHeadings: documentHeadings === true, headingSlugs: new Map(), fileLinks };
-  return renderBlocks(String(src ?? '').split(/\r?\n/), ctx);
+  return renderBlocks(String(src ?? '').split(/\r?\n/), ctx).join('');
+}
+
+// 只保存流式正文的上一次绘制。终态即使内容相同也要释放渲染副本。
+const streamingMarkdown = new WeakMap();
+
+export function updateMessageMarkdown(container, source, { fileLinks = null, streaming = false } = {}) {
+  const text = String(source ?? '');
+  const cached = streamingMarkdown.get(container);
+  if (!streaming) streamingMarkdown.delete(container);
+  const previous = cached && cached.cwd === fileLinks?.cwd && cached.conversationId === fileLinks?.conversationId
+    && cached.nodes.length === container.childNodes.length
+    && cached.nodes.every((node, i) => node === container.childNodes[i]) ? cached : null;
+  if (previous?.text === text) return;
+
+  const blocks = renderBlocks(text.split(/\r?\n/), { fileLinks });
+  // 比较转义后的渲染结果。候选文件可能已升级为链接，图表可能已展开，
+  // 直接比较 DOM 的 outerHTML 会丢失这些交互以及用户焦点。
+  let keep = 0;
+  while (previous && keep < blocks.length && previous.blocks[keep] === blocks[keep]) keep++;
+  preserveTextSelection(container, () => {
+    if (!keep) {
+      container.innerHTML = blocks.join('');
+      return;
+    }
+    while (container.childNodes.length > keep) container.lastChild.remove();
+    if (keep < blocks.length) container.insertAdjacentHTML('beforeend', blocks.slice(keep).join(''));
+  });
+  if (streaming && blocks.length === container.childNodes.length) {
+    streamingMarkdown.set(container, {
+      text, blocks, nodes: Array.from(container.childNodes), cwd: fileLinks?.cwd, conversationId: fileLinks?.conversationId,
+    });
+  }
 }

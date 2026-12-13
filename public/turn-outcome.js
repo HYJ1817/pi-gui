@@ -41,6 +41,7 @@ export function formatTurnDuration(ms) {
  * }} evidence
  * @returns {null|{
  *   state: 'completed'|'stopped'|'failed'|'unsettled',
+ *   status: 'completed'|'stopped'|'interrupted'|'failed'|'incomplete',
  *   label: string,
  *   durationMs: number|null,
  *   toolCount: number,
@@ -85,11 +86,14 @@ export function deriveTurnOutcome({
     && lastAssistant?.stopped !== true
     && (lastAssistant?.interrupted === true || terminalInterruption);
   const label = interrupted ? '已中断' : STATE_LABEL[state];
+  // The footer groups both interruptions and user stops under one state.
+  // Work headings need the finer distinction to attribute a stop to the user.
+  const status = interrupted ? 'interrupted' : state === 'unsettled' ? 'incomplete' : state;
   const durationMs = finite(startedAt) && finite(endedAt) && endedAt >= startedAt
     ? endedAt - startedAt
     : null;
 
-  return { state, label, durationMs, toolCount, toolFailures, toolInterruptions, unfinishedTools };
+  return { state, status, label, durationMs, toolCount, toolFailures, toolInterruptions, unfinishedTools };
 }
 
 function span(className, text = '') {
@@ -129,7 +133,12 @@ export function updateTurnOutcome(node, outcome) {
   const duration = formatTurnDuration(outcome.durationMs);
   if (duration) parts.push(duration);
   if (outcome.toolCount > 0) parts.push(`${outcome.toolCount} 次工具`);
-  if (outcome.toolFailures > 0) parts.push(`${outcome.toolFailures} 次工具失败`);
+  // Pi reports an aborted bash and ordinary errors through the same isError
+  // flag. In a stopped turn describe the reported result without guessing why.
+  if (outcome.toolFailures > 0) {
+    const label = outcome.state === 'stopped' ? '工具返回错误' : '工具失败';
+    parts.push(`${outcome.toolFailures} 次${label}`);
+  }
   if (outcome.toolInterruptions > 0) parts.push(`${outcome.toolInterruptions} 次工具中断`);
   if (outcome.unfinishedTools > 0) parts.push(`${outcome.unfinishedTools} 次工具未完成`);
   const meta = parts.length ? ' · ' + parts.join(' · ') : '';
