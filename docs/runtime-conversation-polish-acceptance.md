@@ -113,3 +113,78 @@
 - 未验证项：全量本地 `npm test`（本分支基线已知 456 leaves 中含既有环境/ACL 差异及 `tests/modules.cjs` 来自 `0d25af89` 的 2 项既有依赖方向失败，未执行整包穷举，待 PR CI 给出精确 head 完整证明）、真实远端付费模型、POSIX 平台 `O_NOFOLLOW` 实测、原位安装升级与真实 Pi 进程物理超过 96 MiB 的桌面端到端压测（>96 MiB 已由离线真实 `createRpcBridge` + `createSessionRuntime` + `createRuntimeRegistry` 子进程集成测试覆盖）。单条 JSONL 行硬上限 64 MiB，超出或旧版不支持 `get_entries(since)` 的 Pi 均按安全策略明确降级不可预览而不终止进程。
 - 交付状态：四项整改开发完成，受影响定向与相邻回归、两轮独立功能/安全复审（第 2 轮通过）及隔离 Electron/SEA 候选包桌面实测全部通过；完整 canonical CI 仍待人工审查后按需建 PR 触发。无合并、改版本号、打 Tag 或发布授权。
 - 回滚：无数据迁移或 schema 变更；如需回退本轮整改，直接 `git revert 4184d4a29f76213f2d29e0d45843984a8c49e032`（及对应文档提交）并重建产物即可回到 `11f8ac82`。
+
+## 最终定向整改（基于 `23738d18`）
+
+- 验收基线为 `23738d18d772bc4e5399a105745e5b7db1987102`，本轮行为与回归提交为 `b371ffd6eb4dde03af7cfaf3759cd2bbfeace283`，包含本节记录的文档提交可通过 `git log -1 --format=%H -- docs/runtime-conversation-polish-acceptance.md` 解析。
+- 变更风险等级为高（涉及原生会话文件只读与防篡改边界、隔离探针子进程凭据剥离、RPC 响应预算门控、补充输入编辑轮次隔离与共享纯合同依赖守卫）。本轮无新增依赖、无版本号变动，保留 `server/rpc-bridge.js` 全局 96 MiB 协议上限及其他 RPC 故障保护机制，保留既有思考动画、浮字、双星、模型/思考控件、多会话并行与 CI 分组，授权范围仅限推送至现有 `fix/runtime-conversation-polish` 分支。
+
+### 四项最终整改依据与实现
+
+| 问题 | 根因与修复 |
+| --- | --- |
+| 一、图片读取分支一致性 | 实时恢复会话此前直接依赖磁盘 JSONL 扫描得到的 `parentId` 构造分支拓扑，同 inode 改写父节点可在 Pi 内存活动分支未变的情况下授权废弃分支图片。休眠会话在最终 `await validateWorkspace` 后缺少同步文件戳终检，异步验证窗口内追加新分支仍可能返回旧分支图片。现由 `server/session-runtime.js` 在恢复 Pi 启动前调用 `captureNativeSessionBaseline` 采集仅含拓扑、图片 SHA-256 摘要与字节偏移的冻结基线，并于 `bridge_status: ready` 通过 `verifyFrozenFileStampSync` 同步核验后绑定当前 `bridgeRun`。`server/runtime-message-images.js` 为活会话维护独立于磁盘 `parentId` 的内存 `branchLedger`，尾部行偏移扫描（`indexAppendedLineOffsets`）按 `ledger.indexing` 串行、受 `MAX_NATIVE_ENTRIES` 与 `MAX_LIVE_DELTA_BYTES * 2` 约束、仅索引 `ledger.byId` 含图条目并在尾部 header/stat/截断/realpath 全检后原子提交，单行回读强制校验 `id`/`type`/`parentId` 与 SHA-256 摘要，步骤 2 确认基于串行化 `syncLedger()` 与共享 `ledger.byId` 验证严格前向追加且无针对目标消息的 `context_edit`。休眠会话在最终 `await validateWorkspace` 之后紧接无 `await` 的同步 `verifyFrozenFileStampSync` 与 `current()` 终检，彻底关闭异步竞态窗口。 |
+| 二、关闭图片预览引发的 RPC 超预算风险 | `get_entries({ since })` 仅约束起始游标，旧版 Pi 忽略 `since` 或单次增量异常过大仍可能在收到完整响应前触碰全局 96 MiB 上限并终止工作中的 Pi 进程。现由 `server/session-runtime.js` 在隔离 `--mode rpc --no-session --no-extensions --no-mcp` 子进程中先经 `scrubInternalEnv(env)` 剥离 `PI_GUI_TOKEN` 与全部内部凭据，再执行带 1 MiB 截断与 8 秒超时的行为探针，缓存键涵盖 `launch.identityKey()`、`node`、`entry.version`、`baseArgs` 以及入口、`package.json`、`dist/modes/rpc/rpc-mode.js` 的文件 stat 身份并配置 5 分钟 TTL，仅在会话未释放且收到明确协议应答时写入缓存。同时在 `spawnProcess` 与 `bridge_status: ready` 固化当前活进程的启动期文件指纹 `verifiedLaunchKey`，原地升级或降级磁盘 Pi 包时 `probeEntriesSince()` 立即 fail-closed 返回 `false`。`server/runtime-message-images.js` 叠加 RPC 前 `preStat.size - ledger.diskOffset <= 16 MiB` 盘面增量门控（`diskOffset` 仅推进至 RPC 前 `preStat.size` 下界，无基线并发初始化也在等待 `inflightInits` 后重新 `lstat` 核验 `initCap`），`server/rpc-bridge.js` 为单次可选请求增加严格小于 96 MiB 全局上限的 `maxResponseBytes` 选项，超预算时记录白名单事件 `bridge.request_failed`（`code: 'response_over_budget'`）并仅降级该请求，不终止活动 Pi 进程。 |
+| 三、编辑补充输入导致的结算污染 | 编辑先前的 supplemental/steer 用户消息时，`subsequentRunInputs` 与过期的 `recoveredExecution` 未在编辑生效时清理，导致新轮次仍归属上一主输入，中间回复提前暴露动作栏且重生成目标错指原主输入。现由 `public/runtime-store.js` 在 `applyUserEditInternal` 确认生效时执行 `subsequentRunInputs.delete(pending.target)` 与 `r.recoveredExecution = null` 并开启独立未结算 attempt，取消或失败回滚（`cancelUserEdit`）保持原状。`public/runtime-conversation.js` 统一将 `actionSupplemental` 传入 `timelineTurnOutcomes` 与 `annotateNativeTurnTiming`，同时保留 P5 恢复态含 `additionalInputs` 轮次的唯一重生成按钮挂载在最终回答并指向主输入 `userIndex`。 |
+| 四、模块依赖方向检查失败 | `server/message-image-references.js`、`server/runtime-message-images.js` 与 `server/provider-auth-sdk.js` 直接引用了 `public/message-image-model.js` 与 `public/thinking-availability.js`，触发 `tests/modules.cjs` 127/129 失败。现沿用仓库既有 `lib/attachment-types.js` 与 `lib/model-capabilities.js` 架构模式，新增纯转发入口 `lib/message-image-model.js` 与 `lib/thinking-availability.js`，保持 `tests/modules.cjs` 中 `server/ -> public/` 文件级白名单零扩大，新增 `inspectPureModule` 对转发层本身及目标 `public/` 纯模块强制校验无越权 `import`/`export ... from`/动态 `import()`/`require()` 与零 DOM/I/O，并同步更新 `docs/architecture.md`。 |
+
+### 红基线复现与实测验证（对应提交 `b371ffd6`）
+
+在未修改基线 `23738d18` 上先确认全部问题可复现（红基线）
+
+- 休眠会话异步工作区验证窗口内发生分支变更后仍返回旧分支图片字节。
+- 实时会话同 inode 修改 JSONL `parentId` 在 Pi 内存分支不变时仍返回废弃分支图片字节。
+- 忽略 `since` 并返回 >96 MiB 数据的上游子进程在旧实现下触发超时或终止活动 Pi。
+- 编辑 supplemental/steer 用户消息后 `isSupplementalRunInput` 仍为 `true`。
+- `node tests/modules.cjs` 实测 127/129 失败。
+
+修复并完成三轮独立复审后实测（本机 Windows、Node.js v24.22.1、离线夹具，0 跳过）
+
+| 验证命令 | 实测结果 |
+| --- | --- |
+| `node tests/modules.cjs` | **131/131** 通过（含 209 个 `server/` 模块递归依赖守卫与 `lib/`/`public/` 共享纯合同静态检查）。 |
+| `node --test tests/runtime-message-images.cjs` | **13/13** 通过（连续两轮均耗时约 27 秒，覆盖 >96 MiB 支持游标并发预览、忽略 `since` >96 MiB 零 RPC 降级与 `PI_GUI_TOKEN` 剥离、>16 MiB 超预算增量、盘面增量门控、同 inode 改写拒绝、休眠异步窗口拒绝、并发前向追加、空头基线、RPC 前 `diskOffset` 下界、并发初始化膨胀门控与原地升级 Pi 拒发）。 |
+| `node --test tests/session-ux-p5-runtime.cjs tests/session-ux-p5-runtime-recovery.cjs tests/files-surface-lifecycle.cjs` | **21/21** 通过（`session-ux-p5-runtime` 3/3 含补充输入编辑重发与取消回滚、`session-ux-p5-runtime-recovery` 4/4 含 P5 恢复态补充输入唯一重生成归属、`files-surface-lifecycle` 14/14）。 |
+| `node --test tests/runtime-finish-ui.cjs tests/message-edit-ui.cjs` | **53/53**、**52/52** 通过。 |
+| `node tests/bridge-state-recovery.cjs` / `conversation-flow.cjs` / `runtime-store.cjs` / `runtime-conversation.cjs` / `runtime-registry.cjs` / `session-runtime.cjs` / `runtime-http.cjs` / `runtime-fallback.cjs` | 101/101、23/23、51/51、200/200、77/77（含 15/15 刷新回归）、23/23、18/18、69/69 全部通过。 |
+| `node tests/message-edit-service.cjs` / `provider-auth.cjs` / `thinking-availability.cjs` / `runtime-models.cjs` / `draft-model-options.cjs` / `thinking-dots.cjs` / `execution-step-float.cjs` | 60/60、154/154、41/41、101/101、14/14、100/100、57/57 全部通过。 |
+| `node scripts/run-test-group.mjs --validate` | **456** canonical leaves 与 5 组清单校验通过。 |
+
+### 独立功能与安全复审记录
+
+所有独立复审均在无父历史只读线程中针对 `git diff 23738d18` 与完整目标文件执行，共经三轮收敛至零发现
+
+- **第 1 轮独立功能复审**（结论为不通过，`Blocker 0 / Important 4 / Nit 3`）
+  - `F-1 [Important]`（`public/runtime-conversation.js:2788`、`public/runtime-store.js:1025`）移除误删已恢复 P5 补充输入 `actionSupplemental` 的逻辑并加固 `tests/session-ux-p5-runtime-recovery.cjs` 唯一重生成按钮与主输入 `userIndex` 断言。**已修复并验证**。
+  - `F-2 [Important]`（`server/runtime-message-images.js:757`）抽出由 `ledger.syncing` 串行化的 `syncLedger()`，步骤 2 确认改为基于共享 `ledger.byId` 校验前向追加一致性，并补充并发前向追加回归。**已修复并验证**。
+  - `F-3 [Important]`（`server/session-runtime.js:44,69,154`）缓存键补齐 `launch.packageDir()`、`entry.entryPath`、`entry.version` 与入口/`package.json`/`rpc-mode.js` 文件 stat 并设 5 分钟 TTL，仅在 `!isDisposed()` 明确应答时写入缓存。**已修复并验证**。
+  - `F-4 [Important]`（`server/runtime-message-images.js:711`）`ledger.diskOffset` 改为仅推进至 RPC 前 `preStat.size` 下界并补充 post-RPC >16 MiB 突发写入回归。**已修复并验证**。
+  - `N-1`、`N-2`、`N-3 [Nit]` 分别关闭空头基线卡死、尾部偏移串行与原子合并、以及 `runtime-registry.js` 注释同步。**全部已修复并验证**。
+- **第 1 轮独立安全复审**（结论为不通过，`Blocker 1 / Important 4 / Nit 3`）
+  - `SEC-01 [Blocker]`（`server/session-runtime.js:69`）探针子进程启动前补齐 `scrubInternalEnv(env)` 剥离 `PI_GUI_TOKEN` 及全部内部桥接凭据，并补充真实子进程回归断言。**已修复并验证**。
+  - `SEC-02`–`SEC-05 [Important]` 与 `NIT-01`–`NIT-03 [Nit]` 分别收口探针缓存键与瞬态失败隔离、盘面下界、空账本与尾部偏移上限/串行化、`tests/modules.cjs` 对 `lib/` 转发层与 `public/` 纯模块的全面静态守卫、白名单日志事件 `bridge.request_failed` 与 `closeTimer.unref()`。**全部已修复并验证**。
+- **第 2 轮独立功能复审**（结论为**通过**，`Blocker 0 / Important 0 / Nit 0 / Pre-existing 0`，复审只读实测 `modules.cjs` 131/131 与定向 4 套件 33/33）确认第 1 轮 7 项功能发现全部闭环且保护范围无损。
+- **第 2 轮独立安全复审**（结论为不通过，`Blocker 0 / Important 3 / Nit 1`）确认第 1 轮主体修复到位，并新暴露 3 项重要问题与 1 项 Nit
+  - `SEC2-01 [Important]`（`server/runtime-message-images.js:618,666`）将无基线并发初始化的 `lstat(real)`、文件身份/链接复核与 `initCap` 门控移入 `initPromise` 内部并以最新 `preStat.size` 初始化 `diskOffset`，新增并发膨胀回归。**已修复并验证**。
+  - `SEC2-02 [Important]`（`server/session-runtime.js:71,844`）在 `spawnProcess` 与 `bridge_status: ready` 绑定当前活进程启动期文件指纹 `verifiedLaunchKey`，`probeEntriesSince()` 前后双向核对，原地升级或降级立即 fail-closed，新增原地升级回归。**已修复并验证**。
+  - `SEC2-03 [Important]`（`tests/runtime-message-images.cjs:399,757`）查明两项 >96 MiB 真实子进程用例在 Windows 下耗时 21–26 秒超时的根因是夹具未设置独立 `PI_CODING_AGENT_DIR` 导致 `resolveByUuidAsync` 反复扫描用户真实 `~/.pi/agent/sessions`。为全部 4 个子进程用例隔离临时 `PI_CODING_AGENT_DIR`（未放宽 15 秒超时），耗时由 24–106 秒降至 5.2–15.4 秒并稳定全绿，同步闭环 `SEC-01` 真实子进程实测。**已修复并验证**。
+  - `NIT2-01 [Nit]`（`server/runtime-message-images.js:388`）`indexAppendedLineOffsets` 尾部复核补齐 `afterStat.size < stat.size` 同 inode 截断拒收。**已修复并验证**。
+- **第 3 轮独立安全复审（兼终验第 2 轮功能复审后的增量改动）**（结论为**通过**，`Blocker 0 / Important 0 / Nit 0 / Pre-existing 0`，复审只读实测 `modules.cjs` 131/131 与定向 4 套件 34/34）确认 `SEC2-01`–`SEC2-03`、`SEC-01` 端到端实测与 `NIT2-01` 全部闭环且无功能或安全回归。
+
+### 隔离候选产物与桌面实测（对应提交 `b371ffd6`）
+
+- 隔离构建命令使用锁定官方 ZIP 缓存 `PI_GUI_ELECTRON_ZIP_DIR`，执行 `npm run build:app -- --rebuild --output-root C:\Users\21022\AppData\Local\Temp\pi-conversation-final-r3-eafffec8`，未覆盖任何现有安装或仓库 `build/`、`dist-app/` 目录。
+- 产物位置与 SHA-256
+  - Electron 应用位于 `%TEMP%/pi-conversation-final-r3-eafffec8/dist-app/Pi GUI-win32-x64/Pi GUI.exe`（须保留完整目录），SHA-256 为 `d50ab7888dc632b2d1f42e311133bbfc46ac1e4014b9a0240c749c28685d02a5`。
+  - 后端打包单文件位于 `%TEMP%/pi-conversation-final-r3-eafffec8/build/server.cjs`，SHA-256 为 `501e0422922c1880be68f5ef907c5d4bc6b7bb6082174a30d30b9c591355b0a1`。
+  - SEA 可执行文件位于 `%TEMP%/pi-conversation-final-r3-eafffec8/build/Pi GUI.exe`（连同同级 `node_modules/`），SHA-256 为 `708f1472cad1e700734616875f5aa5e728de5c2b22e052a99c85a14d02168c18`。
+- 打包验证结果
+  - `node tests/attachments-packaged.cjs C:\Users\21022\AppData\Local\Temp\pi-conversation-final-r3-eafffec8` 实测 **38/38** 通过（证据 `%TEMP%/pi-attachments-packaged-kMW0kE`）。
+  - `node tests/unified-session-runtime-electron.cjs --packaged --conversation-polish` 实测 **33/33** 通过（正常沙箱 Electron 44.4.3 + 真实 Pi 1.10.0 + 本地回环模型夹具，含首轮新会话双大图缩略、原图打开、文件链接、导航、思考动画、切会话清理与休眠历史恢复，无残留子进程，证据位于 `%TEMP%/pi-unified-runtime-3r0zjg/evidence/`）。
+
+### 未验证项、剩余风险、结论与回滚
+
+- 未验证项包括本机整包全量 `npm test`（本分支已有前置 canonical 跑批与已知环境/ACL 差异记录，按测试执行政策不重复执行无意义的本地全量穷举，待 PR CI 给出精确 head 全量证明）、非 Windows 平台（macOS/Linux）文件系统及 `O_NOFOLLOW` 实测、真实远端付费模型、以及本机 `1.10.0` 之外其他真实上游 Pi 发行版的实机行为。
+- 剩余边界包括两点。单次实时会话若持续新追加超过 32 MiB（`MAX_LIVE_DELTA_BYTES * 2`）且此前从未触发尾部偏移索引，后续回看该窗口之前的实时旧图会按有界扫描预算 fail-closed 降级返回 `null`（休眠或重开会话后恢复完整流式索引）。若 Pi 在内存中尚未刷盘即构造单条超过 96 MiB 的极端响应，请求前盘面门控无法预见，仍由 `rpc-bridge` 既定 96 MiB 全局故障保护兜底。
+- 交付状态为四项最终整改开发完成，模块依赖守卫（131/131）、受影响与相邻定向回归、三轮独立功能与安全复审（最终结论均为通过且零发现）及最新隔离 Electron/SEA 候选包桌面实测全部通过。按要求仅推送至现有 `fix/runtime-conversation-polish` 分支等待人工验收，不创建新 PR、不合并 `main`、不修改版本号、不打 Tag、不发布。
+- 回滚方式无任何数据迁移或持久化 schema 变动，如需回退本轮最终整改，直接对行为提交 `b371ffd6eb4dde03af7cfaf3759cd2bbfeace283` 及本验收文档提交执行 `git revert` 并重建产物即可回到基线 `23738d18`。
