@@ -4,9 +4,9 @@ import { preserveScrollAround } from './reading-position.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { groupEntries, isEntryExpanded, setEntryExpanded } from './tool-view.js';
 import { formatTurnDuration } from './turn-outcome.js';
-import { orderConversationNodes as order } from './conversation-work-log.js';
+import { activeNativeWorkStep, orderConversationNodes as order } from './conversation-work-log.js';
 import { iconMarkup } from './ui/icons.js';
-import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, turnFoldLabel } from './ui/turn-fold.js';
+import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, segmentFoldState, turnFoldLabel } from './ui/turn-fold.js';
 import { workIconName, workSummary, workSummaryIcon } from './ui/work-presentation.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 
@@ -373,9 +373,7 @@ function workDescriptors(work, items) {
       kind: item.kind === 'tool' ? undefined : item.kind,
       name: item.toolName,
       title: item.title,
-      // P5 already authorizes this display field; it is only used to count a
-      // distinct file when every call of that kind carries one.
-      targetId: typeof item.summary?.fileName === 'string' ? item.summary.fileName : undefined,
+      // A projected basename is display text, not a unique file identity.
     });
   }
   return result;
@@ -386,14 +384,18 @@ function hasFailureStatus(value) {
 }
 
 function nativeStatuses(work) {
-  return work.flatMap(entry => entry.node?.matches?.('.tl-group')
-    ? [...entry.node.querySelectorAll('.tl-item')].map(row => row.dataset.status)
+  return work.flatMap(entry => entry.node?.matches?.('.tl-group, .ui2-runtime-tools')
+    ? [...entry.node.querySelectorAll('.tl-item')].map(row =>
+      row.dataset.status === 'running' && row.dataset.waiting === 'true' ? 'waiting' : row.dataset.status)
     : entry.node?.dataset?.status ? [entry.node.dataset.status] : []);
 }
 
 function segmentActivityStatus(items, work, fallback = null) {
   const states = [...items.map(item => item.status), ...nativeStatuses(work)];
-  if (states.some(status => ACTIVE.has(status))) return 'running';
+  if (states.includes('running')) return 'running';
+  if (states.includes('waiting')) return 'waiting';
+  if (states.includes('stopping')) return 'stopping';
+  if (states.includes('queued')) return 'queued';
   if (states.some(status => status === 'failed' || status === 'error')) return 'failed';
   if (states.some(status => hasFailureStatus(status))) return 'incomplete';
   return fallback || (items.length || work.length ? 'completed' : 'unknown');
@@ -549,7 +551,6 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
   const outcomes = section('outcome');
   node.append(task, planSlot, activityFlow, thinking, answer, outcomes);
 
-  const rows = new Map();
   const openRows = new Set();
   let timer = null;
 
@@ -559,6 +560,9 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
   }
 
   function makeSegment(key, part, anchorId) {
+    // Each segment owns its own row leases and DOM. A steer may leave
+    // another segment expanded (or even still running).
+    const rows = new Map();
     const disclosure = makeDisclosure(make, part, '', 'execution-activity-group');
     const icon = make('span', 'execution-work-icon');
     icon.setAttribute('aria-hidden', 'true');
@@ -569,7 +573,9 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     disclosure.head.prepend(icon);
     disclosure.title.after(summary);
     disclosure.head.append(status, meta, time);
-    disclosure.head.append(disclosure.head.querySelector('.execution-chevron'));
+    const chevron = disclosure.head.querySelector('.execution-chevron');
+    chevron.innerHTML = iconMarkup('chevronRight'); // same local glyph as native work fold
+    disclosure.head.append(chevron);
     const list = make('div', 'execution-activity-list execution-work-list');
     list.dataset.executionPart = part === 'activity' ? 'progress' : 'progress-continued';
     const earlier = make('button', 'btn tiny ghost execution-activity-earlier');
@@ -618,7 +624,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     function paintCurrentStep() {
       const visible = disclosure.body.hidden && turnStatus === 'running' && Boolean(activeStep);
       activeLabel.hidden = !visible;
-      updateThinkingFloatText(activeLabel, visible ? activeStep : '', visible);
+      updateThinkingFloatText(activeLabel, visible ? activeStep.slice(0, 240) : '', visible);
     }
 
     function removeRows() {
@@ -637,7 +643,15 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       const budget = (olderBatches + 1) * ACTIVITY_PAGE;
       const start = shownTail ? Math.max(0, items.length - budget) : 0;
       const end = shownTail ? items.length : Math.min(items.length, budget);
-      const subset = items.filter((item, index) => index >= start && index < end || ACTIVE.has(item.status));
+      const selection = document.defaultView?.getSelection?.();
+      const subset = items.filter((item, index) => {
+        const row = rows.get(item.id)?.node;
+        const interacting = row && (row.contains(document.activeElement)
+          || (selection && !selection.isCollapsed
+            && (row.contains(selection.anchorNode) || row.contains(selection.focusNode)))
+          || row.querySelector(':scope > .execution-head[aria-expanded="true"]'));
+        return index >= start && index < end || ACTIVE.has(item.status) || interacting;
+      });
       const visible = new Set(subset.map(item => item.id));
       for (const [id, row] of rows) {
         if (visible.has(id)) continue;
@@ -685,7 +699,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       labelText = turnFoldLabel({ status: turnStatus, timing, now: instant, continued });
       const visible = labelText + (note ? ' · ' + note : '');
       write(disclosure.title, visible || '工作记录');
-      const accessible = [visible, summaryTextValue, countText].filter(Boolean).join(' · ');
+      const accessible = [visible, turnStatus === 'running' ? activeStep : '', summaryTextValue, countText].filter(Boolean).join(' · ');
       if (disclosure.head.title !== accessible) disclosure.head.title = accessible;
       write(status, '');
       write(time, '');
@@ -699,8 +713,18 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         continued: isContinued, note: nextNote, now: instant }) {
         items = nextItems;
         work = nextWork;
-        const current = items.findLast(item => item.position?.domain === 'live' && item.status === 'running');
-        activeStep = current ? (current.kind === 'compaction' ? '压缩上下文' : current.title) : '';
+        const itemsById = new Map(items.map(item => [item.id, item]));
+        activeStep = '';
+        // Follow the actual ordered entries, including native fallback rows.
+        // Only confirmed running tools/thoughts may supply animated text.
+        for (let index = work.length - 1; index >= 0 && !activeStep; index--) {
+          const entry = work[index];
+          const current = itemsById.get(entry.activityId);
+          if (current?.position?.domain === 'live' && current.status === 'running') {
+            const title = current.kind === 'compaction' ? '压缩上下文' : current.title;
+            activeStep = [title, summaryText(current.summary, title)].filter(Boolean).join(' · ').slice(0, 240);
+          } else if (entry.node) activeStep = activeNativeWorkStep([entry.node]);
+        }
         turnStatus = nextTurnStatus || '';
         timing = nextTiming || null;
         continued = isContinued === true;
@@ -710,7 +734,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         disclosure.node.dataset.turnStatus = turnStatus;
         disclosure.node.dataset.attention = note || hasFailureStatus(statusValue) ? 'true' : 'false';
         disclosure.node.dataset.continued = continued ? 'true' : 'false';
-        disclosure.node.dataset.single = items.length + work.length <= 1 ? 'true' : 'false';
+        disclosure.node.dataset.single = work.length <= 1 ? 'true' : 'false';
         const descriptors = workDescriptors(work, items);
         summaryTextValue = workSummary(descriptors) || (work.length ? work.length + ' 项工作记录' : '');
         write(summary, summaryTextValue);
@@ -735,7 +759,13 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
           || isActiveTurnStatus(turnStatus);
         const attention = items.some(item => hasFailureStatus(item.status))
           || nativeStatuses(work).some(hasFailureStatus);
-        const wantsOpen = chosen ? choice === true : active || attention;
+        const selection = document.defaultView?.getSelection?.();
+        const selecting = selection && !selection.isCollapsed
+          && (list.contains(selection.anchorNode) || list.contains(selection.focusNode));
+        const viewingDetails = Boolean(list.querySelector(
+          '.execution-activity-item > .execution-head[aria-expanded="true"], .tl-item.open, .think-head[aria-expanded="true"], details[open]'));
+        const wantsOpen = chosen ? choice === true
+          : active || attention || viewingDetails || list.contains(document.activeElement) || selecting;
         if (wantsOpen !== !disclosure.body.hidden) disclosure.setOpen(wantsOpen);
         disclosure.node.hidden = items.length === 0 && work.length === 0;
         if (disclosure.body.hidden || !items.length) removeRows();
@@ -748,6 +778,18 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         paintLabel(instant);
         if (disclosure.body.hidden) return;
         for (const row of rows.values()) if (row.active()) row.tick(instant);
+      },
+      retainItems(ids) {
+        // Release old leases before another segment can adopt a moved native
+        // detail (history reconciliation can alter displayed boundaries).
+        for (const [id, row] of rows) {
+          if (ids.has(id)) continue;
+          row.cancel();
+          if (row.node.contains(document.activeElement)) disclosure.head.focus({ preventScroll: true });
+          row.restore();
+          row.node.remove();
+          rows.delete(id);
+        }
       },
       contains(target) {
         return disclosure.body.contains(target);
@@ -784,8 +826,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     let active = false;
     for (const segment of segments.values()) {
       segment.paint(instant);
-      active ||= segment.node.dataset.status === 'running' || segment.node.dataset.status === 'waiting'
-        || segment.node.dataset.turnStatus === 'running' || segment.node.dataset.turnStatus === 'waiting';
+      active ||= !segment.node.hidden && isActiveTurnStatus(segment.node.dataset.turnStatus);
     }
     if (!active) stopClock();
   }
@@ -842,6 +883,10 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       } else tail.entries.push(entry);
     }
 
+    const itemsById = new Map(currentItems.map(item => [item.id, item]));
+    const membersBySegment = new Map(parts.map(part => [part.key,
+      new Set(part.entries.filter(entry => entry.activityId).map(entry => entry.activityId))]));
+    for (const [key, segment] of segments) segment.retainItems(membersBySegment.get(key) || new Set());
     const flow = [];
     const used = new Set();
     for (const [index, part] of parts.entries()) {
@@ -850,25 +895,19 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       if (index > 0) segments.set(part.key, segment);
       used.add(part.key);
       const partItems = part.entries.filter(entry => entry.activityId)
-        .map(entry => currentItems.find(item => item.id === entry.activityId)).filter(Boolean);
-      const normalizedWork = part.entries.filter(entry => entry.node
-        || partItems.some(item => item.id === entry.activityId));
+        .map(entry => itemsById.get(entry.activityId)).filter(Boolean);
+      const normalizedWork = part.entries.filter(entry => entry.node || itemsById.has(entry.activityId));
       const notes = activityNote([...partItems.map(item => item.status), ...nativeStatuses(normalizedWork)]);
       const segmentNote = isAbnormalTurnStatus(turn.status) ? '' : notes;
       const partEnd = latestEnd(part.entries, partItems);
       const lastPart = index === parts.length - 1;
-      const segmentEnd = lastPart && Number.isFinite(turn.timing?.endedAt)
-        ? turn.timing.endedAt : partEnd;
-      const timing = index === 0 ? turn.timing
-        : part.startedAt !== null ? {
-          startedAt: part.startedAt,
-          endedAt: segmentEnd,
-          evidence: Number.isFinite(segmentEnd)
-            ? turn.timing?.evidence === 'estimated' ? 'estimated' : 'observed' : 'unknown',
-        } : null;
+      const { status: segmentStatus, timing } = segmentFoldState({
+        turn, index, lastPart, localStatuses: [...partItems.map(item => item.status), ...nativeStatuses(normalizedWork)],
+        startedAt: part.startedAt, partEnd,
+      });
       const result = segment.update({
-        items: partItems, work: normalizedWork, group: index === 0 ? group : null,
-        turnStatus: turn.status, timing, continued: index > 0, note: segmentNote, now: now(),
+        items: partItems, work: normalizedWork, group: parts.length === 1 ? group : null,
+        turnStatus: segmentStatus, timing, continued: index > 0, note: segmentNote, now: now(),
       });
       if (index > 0) {
         for (const steer of part.steers) flow.push(steer);
@@ -888,7 +927,8 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     render(answer, final);
     render(outcomes, terminal);
 
-    if (isActiveTurnStatus(turn.status) && Number.isFinite(turn.timing?.startedAt)) {
+    if (isActiveTurnStatus(turn.status) && (Number.isFinite(turn.timing?.startedAt)
+      || parts.some(part => Number.isFinite(part.startedAt)) || currentItems.some(item => Number.isFinite(item.timing?.startedAt)))) {
       if (timer === null && document.defaultView) timer = document.defaultView.setInterval(tick, 1000);
     } else stopClock();
   }

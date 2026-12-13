@@ -427,6 +427,11 @@ test('Classic live steers close each work fold at its own observed end', async t
   w.onMessageEnd({ message: { role: 'assistant', content: [{ type: 'thinking', thinking: '检查中' }], timestamp: 7000, stopReason: 'toolUse' } });
   clock = 8000; say('补充二');
   clock = 9000; tool('c');
+  flush(); flush(); w.refreshClassicConversationFlow();
+  const runningTitles = [...w.document.querySelectorAll('.conversation-work-title')].map(node => node.textContent);
+  assert.match(runningTitles[0], /^执行了/);
+  assert.match(runningTitles[1], /^继续执行了/);
+  assert.match(runningTitles[2], /^继续执行中/);
   clock = 11000;
   w.onMessageStart({ message: { role: 'assistant', content: [] } });
   w.onMessageEnd({ message: { role: 'assistant', content: [text('最终回答')], timestamp: clock, stopReason: 'stop' } });
@@ -692,4 +697,48 @@ test('Runtime message actions retain focus and copy the current authoritative st
   assert.equal(row.querySelector('.message-regenerate'), regenerate);
   copy.click(); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(copied, ['first text appended'], 'stable action callback uses the current text, not its creation snapshot');
+});
+
+test('a late Classic edit HTTP acknowledgement preserves the native echo and live timing', async t => {
+  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
+    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  let resolveResend;
+  const preflight = { ok:true,canEdit:true,sessionId:'native-1',userIndex:0,entryId:'u1',
+    parentId:null,leafId:'a1',text:'old message',hasImages:false,hasToolsAfter:false };
+  const response = value => ({ok:true,json:async()=>value});
+  w.fetch = async (url, options) => {
+    if (url !== '/api/message-edit') return response({ok:true});
+    const body = JSON.parse(options.body);
+    if (body.action === 'preflight') return response(preflight);
+    if (body.action === 'resend') return new Promise(resolve => { resolveResend = resolve; });
+    return response({ok:true});
+  };
+  const wait = () => new Promise(resolve => w.setTimeout(resolve, 10));
+  w.eval(bundle(path.join(PUB, 'messages.js')).code);
+  w.onMessageStart({message:{role:'user',content:[text('old message')]}});
+  const input = w.document.querySelector('.msg.user');
+  input.querySelector('button.message-edit').click();
+  await wait();
+  const textarea = input.querySelector('.message-edit-input');
+  assert.ok(textarea);
+  textarea.value = 'edited message';
+  textarea.dispatchEvent(new w.Event('input', { bubbles:true }));
+  input.querySelector('.message-edit-submit').click();
+  for (let i=0; i<20 && !resolveResend; i++) await wait();
+  assert.equal(typeof resolveResend,'function');
+  w.beginTurn();
+  w.onMessageStart({message:{role:'user',content:[text('edited message')]}});
+  const start = input.dataset.turnStartAt;
+  assert.ok(start);
+  assert.equal(input.dataset.turnStatus,'running');
+  resolveResend(response({ok:true,userIndex:0,kind:'edit',text:'edited message',newEntryId:'u2'}));
+  await wait(); await wait();
+  assert.equal(input.dataset.turnStartAt,start);
+  assert.equal(input.dataset.turnStatus,'running');
+  assert.equal(w.document.querySelectorAll('.msg.user').length,1);
+  w.interruptActive();
+  assert.notEqual(input.dataset.turnStatus,'running');
 });

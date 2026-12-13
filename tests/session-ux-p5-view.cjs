@@ -91,6 +91,7 @@ test('orders by recorded start position and retains detail nodes as tool status 
   assert.doesNotMatch(showActivities.textContent, /已运行|用时/);
   // 运行中的工作记录默认展开（T3 的活动组语义）；用户显式折叠后才保持折叠。
   assert.equal(showActivities.getAttribute('aria-expanded'), 'true');
+  assert.ok(showActivities.querySelector('.execution-chevron svg'), 'the fold retains a visible disclosure glyph');
   const rows = node.querySelectorAll('.execution-activity-item');
   assert.equal(rows.length, 5);
   assert.match(rows[0].textContent, /state\.js.*1–8/);
@@ -254,4 +255,53 @@ test('uses authorized file facts without exposing restricted detail', async t =>
   row.click();
   assert.match(row.parentElement.textContent, /当前视图无权读取详情/);
   assert.equal(node.querySelector('.execution-usage'), null);
+});
+
+test('keeps concurrent steer segments independent and preserves the inspected row at settlement', async t => {
+  const { node, document, update } = await surface(t);
+  const first = activity('before', 1, { status: 'running', position: { domain: 'live', sequence: 1, part: 0 } });
+  const second = activity('after', 3, { status: 'running', position: { domain: 'live', sequence: 3, part: 0 } });
+  const steer = document.createElement('article');
+  const detail = document.createElement('div');
+  const origin = document.createElement('div');
+  document.body.append(origin);
+  origin.append(detail);
+  const payload = { turn: { ...turn, timing: { startedAt: 1000, evidence: 'observed' } }, group,
+    items: [first, second], steers: [steer], details: new Map([[first.id, detail]]),
+    workOrder: [{ activityId: first.id }, { node: steer, steer: true, steerKey: 'steer', startedAt: 2000 },
+      { activityId: second.id }] };
+  update(payload);
+  const folds = [...node.querySelectorAll('.execution-activity-group')];
+  const before = folds[0].querySelector('.execution-activity-item');
+  const after = folds[1].querySelector('.execution-activity-item');
+  assert.ok(before && after);
+  before.querySelector('button').click();
+  assert.ok(before.contains(detail));
+  const afterFold = folds[1].querySelector(':scope > button');
+  afterFold.click();
+  assert.ok(before.contains(detail));
+  afterFold.click();
+  assert.ok(folds[1].querySelector('.execution-activity-item'));
+  update(payload);
+  assert.equal(folds[0].querySelector('.execution-activity-item'), before);
+  assert.ok(before.contains(detail));
+  update({ ...payload, turn: { ...payload.turn, status: 'completed' },
+    items: [first, second].map(item => ({ ...item, status: 'completed' })) });
+  assert.equal(folds[0].querySelector(':scope > button').getAttribute('aria-expanded'), 'true');
+  assert.ok(before.contains(detail), 'settlement must not remove a currently inspected detail');
+});
+
+test('uses safe current-step facts and counts basename-only file projections as calls', async t => {
+  const { node, update } = await surface(t);
+  const first = activity('read-a', 1, { kind: 'read', title: '读取文件', summary: { fileName: 'index.js' } });
+  const second = activity('read-b', 2, { kind: 'read', status: 'running', title: '读取文件',
+    position: { domain: 'live', sequence: 2, part: 0 }, summary: { fileName: 'index.js' } });
+  update({ turn, group, items: [first, second] });
+  const fold = node.querySelector('.execution-activity-group');
+  assert.equal(fold.querySelector('.execution-activity-summary').textContent, '读取 2 次');
+  fold.querySelector(':scope > button').click();
+  assert.equal(fold.querySelector('.execution-current-step').textContent, '读取文件 · index.js');
+  assert.equal(fold.querySelector('.execution-current-step').dataset.tfActive, 'true');
+  update({ turn: { ...turn, status: 'waiting' }, group, items: [first, { ...second, status: 'waiting' }] });
+  assert.equal(fold.querySelector('.execution-current-step').hidden, true);
 });

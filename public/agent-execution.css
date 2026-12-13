@@ -543,6 +543,16 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* A folded live group leads with the current action, immediately after its
+ * clock, rather than pushing the action to the far edge of a wide chat. */
+:is(.conversation-work-head, .execution-activity-group > .execution-head):has(> .execution-current-step:not([hidden]))
+  > :is(.conversation-work-title, .execution-head-title) {
+  flex: 0 1 auto;
+  max-inline-size: 58%;
+}
+:is(.conversation-work-head, .execution-activity-group > .execution-head) > .execution-current-step:not([hidden]) {
+  flex: 1 1 0;
+}
 .conversation-work-summary,
 .execution-activity-summary,
 .conversation-work-count,
@@ -579,6 +589,7 @@
   border: 0;
   color: var(--ds-text-secondary);
   opacity: .7;
+  transform: none;
   transition: transform .12s;
 }
 .conversation-work-chevron svg,
@@ -587,7 +598,7 @@
   block-size: 14px;
 }
 .conversation-work-head[aria-expanded="true"] > .conversation-work-chevron svg { transform: rotate(90deg); }
-.execution-activity-group > .execution-head[aria-expanded="true"] > .execution-chevron { transform: rotate(135deg); }
+.execution-activity-group > .execution-head[aria-expanded="true"] > .execution-chevron { transform: rotate(90deg); }
 .execution-activity-group > .execution-head > .execution-activity-status { margin: 0; }
 .execution-activity-group > .execution-head > .execution-activity-status::before,
 .execution-activity-item > .execution-head > .execution-activity-status::before { display: none; }

@@ -425,6 +425,7 @@ export function beginTurn() {
     startedAt: Date.now(),
     seq: 0,
     toolIds: new Set(),
+    nativeTimingNodes: new Set(),
     toolSeqs: new Map(),
     usageRecords: [],
     lastAssistant: null,
@@ -436,6 +437,10 @@ export function beginTurn() {
     finalized: false,
   };
   pendingFallbackUserIndex = null;
+  if (Number.isInteger(liveTurn.userIndex)) {
+    const input = S.thread?.querySelector('.msg.user[data-user-index="' + liveTurn.userIndex + '"]');
+    tagClassicLiveInput(input);
+  }
 }
 
 /** 工具行进入本轮统计；gui_plan 等不进入工具时间线的调用不会走到这里。 */
@@ -484,6 +489,26 @@ function writeTurnTiming(node, { startedAt, endedAt, status, continued }) {
   else delete node.dataset.turnStatus;
   if (continued) node.dataset.turnContinued = '';
   else delete node.dataset.turnContinued;
+}
+
+/** Only the already accepted live turn may start the native fallback clock.
+ * Track the temporary annotations so disconnect/interrupt cannot leave a
+ * previously visible turn ticking. Final settlement writes authoritative
+ * terminal timing through tagClassicTurn. */
+function tagClassicLiveInput(node, { continued = false, at = null } = {}) {
+  if (!node || !liveTurn || liveTurn.finalized) return;
+  liveTurn.nativeTimingNodes.add(node);
+  writeTurnTiming(node, { startedAt: continued ? at : liveTurn.startedAt, endedAt: null,
+    status: 'running', continued });
+}
+
+function clearClassicLiveTiming() {
+  for (const node of liveTurn?.nativeTimingNodes || []) {
+    if (node.dataset.turnStatus !== 'running') continue;
+    writeTurnTiming(node, { startedAt: null, endedAt: null, status: '',
+      continued: node.hasAttribute('data-turn-continued') });
+  }
+  liveTurn?.nativeTimingNodes?.clear();
 }
 
 function turnStatusOf(state) {
@@ -694,6 +719,7 @@ export function interruptActive() {
    * 是不对的：界面会一直显示「运行中」，而且 hasRunning() 恒为真会让
    * 「Pi 正在处理…」再也不出现。 */
   settleRunning();
+  clearClassicLiveTiming();
   refreshClassicConversationFlow();
 }
 
@@ -840,6 +866,10 @@ function trimClassicTail(pending) {
 function applyClassicEditResult(result, pending) {
   if (!pending) return;
   pending.accepted = true;
+  // The native user echo already owns the visible text, tail and live clock.
+  // A delayed HTTP/recovery acknowledgement must not repaint that input or
+  // associate it with a subsequent turn.
+  if (pending.eventApplied) return;
   noteTurnUserIndex(pending.userIndex);
   /* 重新生成不改变目标用户消息的正文；正文与附件由紧随其后的
    * `message_start user` 事件校正，不能拿空 images 重画而丢掉附件。 */
@@ -874,6 +904,7 @@ function applyClassicEditEvent(msg) {
   updateClassicUserArticle(pending.article, text, pending.images, pending.userIndex);
   trimClassicTail(pending);
   pending.eventApplied = true;
+  tagClassicLiveInput(pending.article);
   return true;
 }
 
@@ -1136,6 +1167,8 @@ function renderUser(msg, { userIndex = null } = {}) {
   wrap.dataset.turnObservedAt = String(Date.now());
   if (Number.isFinite(msg?.timestamp)) wrap.dataset.turnTime = String(msg.timestamp);
   if (continuing) wrap.dataset.turnContinued = '';
+  tagClassicLiveInput(wrap, { continued: Boolean(continuing),
+    at: Number.isFinite(msg?.timestamp) ? msg.timestamp : Number(wrap.dataset.turnObservedAt) });
 
   const role = document.createElement('div');
   role.className = 'msg-role';
@@ -1197,8 +1230,10 @@ export function onMessageStart(evt) {
       registerConversationAnchorAlias(retryInput, userIndexSeq++);
       const index = Number(retryInput.dataset.userIndex);
       if (Number.isInteger(index)) {
-        if (liveTurn && !liveTurn.finalized) noteTurnUserIndex(index);
-        else pendingFallbackUserIndex = index;
+        if (liveTurn && !liveTurn.finalized) {
+          noteTurnUserIndex(index);
+          tagClassicLiveInput(retryInput);
+        } else pendingFallbackUserIndex = index;
       }
       return;
     }
