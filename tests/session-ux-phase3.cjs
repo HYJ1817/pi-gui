@@ -352,33 +352,22 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     frame({ type: 'message_update', usage: { ...usage, input: 5, output: 2, totalTokens: 7 },
       assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'live' } });
     await tick();
-    const streamingButton = usageButtonIn(host);
-    const streamingPop = openUsage(streamingButton);
-    equal(streamingPop?.hidden, false, '真实流式帧生成的用量入口可打开');
-    equal(popValue(streamingPop, 'totalTokens'), '7', '首帧只显示 Pi 当前上报的总量');
-    const popStructure = pop => ({
-      hero: pop?.querySelectorAll('.usage-pop-hero').length,
-      bar: pop?.querySelectorAll('.usage-pop-bar').length,
-      breakdown: pop?.querySelectorAll('.usage-pop-breakdown').length,
-      rows: pop?.querySelectorAll('.usage-pop-breakdown .usage-pop-value').length,
-      sections: pop?.querySelectorAll('section').length,
-      blocks: pop?.querySelector('.usage-pop-content')?.childElementCount,
-    });
-    const streamingStructure = popStructure(streamingPop);
-    deep([streamingStructure.hero, streamingStructure.bar, streamingStructure.breakdown,
-      streamingStructure.rows, streamingStructure.sections], [1, 1, 1, 4, 0],
-    '流式累计视图只有一个总量、一条比例条和一组分项');
+    const activeBar = () => host.querySelector('[data-role="assistant"] .message-actions');
+    const openStats = () => d.querySelector('#messageUsagePopover:not([hidden])');
+    equal(usageButtonIn(host), null, '首个真实流式用量帧不创建入口');
+    equal(activeBar(), null, '流式首帧不创建操作槽位');
+    equal(openStats(), null, '流式阶段没有可见用量浮层');
     frame({ type: 'message_update', usage,
       assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' a' } });
     await tick();
-    equal(usageButtonIn(host), streamingButton, '后续真实帧复用同一用量触发器');
-    equal(streamingPop?.hidden, false, '后续真实帧不会关闭已打开的浮层');
-    equal(popValue(streamingPop, 'totalTokens'), '21', '后续真实帧自动刷新已打开浮层的累计 Token');
-    equal(popValue(streamingPop, 'input'), '11', '后续真实帧自动刷新分项，不依赖手动调用更新函数');
-    deep(popStructure(streamingPop), streamingStructure,
-      '帧更新不追加内容分区或行；实际高度由 Chromium 截图验收');
-    closeUsage();
+    equal(usageButtonIn(host), null, '后续真实帧不会让统计按钮提前出现');
+    equal(activeBar(), null, '更新用量不追加操作槽位');
+    equal(openStats(), null, '更新用量不自动打开浮层');
     frame({ type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage, content: [text('live a')] } });
+    await tick();
+    equal(usageButtonIn(host), null, 'message_end 不是整轮结算');
+    equal(openStats(), null, '整轮结算前没有统计浮层');
+    frame({ type: 'agent_settled' });
     await tick();
     const liveButton = usageButtonIn(host.querySelector('.rtc-output .rtc-timeline-message[data-role="assistant"]'));
     ok('实时 usage 成为助手操作栏里唯一的统计入口', Boolean(liveButton)
@@ -400,6 +389,8 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     equal(popValue(livePop, 'totalTokens'), '21');
     equal(livePop?.querySelector('.usage-pop-unit')?.textContent, 'Token');
     equal(livePop?.querySelector('.usage-pop-head > span:first-child')?.textContent, '本轮用量');
+    deep(['.usage-pop-hero', '.usage-pop-bar', '.usage-pop-breakdown', '.usage-pop-breakdown .usage-pop-value', 'section']
+      .map(selector => livePop?.querySelectorAll(selector).length), [1, 1, 1, 4, 0], '结算视图保留原单组用量几何');
     ok('推理显示为总量中的子项', livePop?.textContent.includes('其中推理'));
     const liveSegments = [...(livePop?.querySelectorAll('.usage-pop-segment') || [])];
     deep(liveSegments.map(node => node.dataset.kind), ['input', 'output', 'cacheRead', 'cacheWrite'], '比例条只按四类分项绘制，忽略推理和 cacheWrite1h');

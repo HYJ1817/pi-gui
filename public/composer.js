@@ -71,10 +71,12 @@ export function bindComposerPointerFocus(input) {
   input.addEventListener('blur', () => { delete input.dataset.pointerFocus; });
 }
 
-export function autoGrow() {
-  el.input.style.height = 'auto';
-  el.input.style.height = Math.min(el.input.scrollHeight, 184, window.innerHeight * 0.24) + 'px';
+export function autoGrowTextarea(input) {
+  input.style.height = '0px';
+  input.style.height = Math.min(input.scrollHeight, 184, window.innerHeight * 0.24) + 'px';
 }
+
+export function autoGrow() { autoGrowTextarea(el.input); }
 
 /* 浮动输入区占据的可视高度由浏览器实测。附件、换行和窗口尺寸变化
  * 都会改变它；对话底部用同一高度留白，末条消息才不会被覆盖。 */

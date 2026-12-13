@@ -162,23 +162,22 @@ const { JSDOM } = require('jsdom');
   frame('A', 6, { type: 'message_update', usage: { input: 10, output: 2, cost: { total: 0.001 } },
     assistantMessageEvent: { type: 'text_delta', delta: '!' } });
   await tick();
-  ok('流式 usage 只显示当前真实分项，不虚构总量', (() => {
-    const snapshot = usageSnapshot();
-    return Boolean(usageButton()) && snapshot.values.input === '10'
-      && snapshot.values.output === '2' && snapshot.values.cost === '0.0010' && snapshot.total === null;
-  })());
-  ok('usage 文案不含货币符号与凭据', (() => {
-    const text = usageSnapshot().text;
-    return !text.includes('$') && !/apiKey|token=/i.test(text);
-  })());
+  ok('流式 usage 不提前创建可见入口或用量弹层', !usageButton() && !document.querySelector('#messageUsagePopover:not([hidden])'));
   frame('A', 7, { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', content: [{ type: 'thinking', thinking: '权威思考' }, { type: 'text', text: '权威正文' }],
     usage: { input: 100, output: 20, totalTokens: 120, cost: { total: 0.0025 } } } });
   await tick();
   ok('message_end 的 thinking 是权威值（覆盖流式累积）', thinkingBlock().querySelector('.ui2-runtime-thinking-body').textContent === '权威思考');
-  ok('message_end 的真实 usage 覆盖流式值，不再显示累计提示', (() => {
+  ok('message_end 不提前展示整轮用量', !usageButton());
+  frame('A', 8, { type: 'agent_settled' });
+  await tick();
+  ok('整轮结束后正常展示最终真实 usage，不显示累计提示', (() => {
     const snapshot = usageSnapshot();
     return snapshot.values.input === '100' && snapshot.values.output === '20'
       && snapshot.total === '120' && snapshot.values.cost === '0.0025' && !snapshot.text.includes('流式中');
+  })());
+  ok('usage 文案不含货币符号与凭据', (() => {
+    const text = usageSnapshot().text;
+    return !text.includes('$') && !/apiKey|token=/i.test(text);
   })());
   ok('usage 缺的字段不出现（没有缓存/推理这一轮）', (() => {
     const text = usageSnapshot().text;
@@ -362,9 +361,11 @@ const { JSDOM } = require('jsdom');
   runtimeStore.seed({ backendInstance: 'backend', items: [item('G')] });
   view.show('G'); await tick();
   delta('G', 1, 'G-正文'); thinkDelta('G', 2, 'G-思考');
-  frame('G', 3, { type: 'message_update', usage: { output: 7 }, assistantMessageEvent: { type: 'text_delta', delta: '' } });
+  frame('G', 3, { type: 'message_end', message: { role: 'assistant', stopReason: 'stop', usage: { output: 7 },
+    content: [{ type: 'thinking', thinking: 'G-思考' }, { type: 'text', text: 'G-正文' }] } });
+  frame('G', 4, { type: 'agent_settled' });
   await tick();
-  ok('快照之前：G 有自己的 thinking 与 usage', thinkingBlock().hidden === false
+  ok('快照之前：G 有自己的已结算 thinking 与 usage', thinkingBlock().hidden === false
     && Boolean(usageButton()) && usageSnapshot().values.output === '7');
   /* seedRuntimeSnapshot **不带帧**（runtime-state.js:25 的 broadcast() 无参）。这条路径
    * 在真机上就是「刷新会话列表」——owner 可能已经换代，投影必须自己核对。 */

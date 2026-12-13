@@ -33,6 +33,7 @@ import path from 'node:path';
 import { sessionMessageBody } from './pi-compat.js';
 import { projectHistoryTools } from './history-tool-summary.js';
 import { timelineFromMessages } from '../public/runtime-timeline.js';
+import { projectRuntimeMessageImages } from './message-image-references.js';
 import { projectHtmlArtifacts } from './html-artifact-projection.js';
 import { frameSessionJsonl } from '../lib/session-jsonl.js';
 export { frameSessionJsonl } from '../lib/session-jsonl.js';
@@ -217,16 +218,19 @@ export function readSessionMessages(file, { maxBytes = DEFAULT_MAX_BYTES, maxMes
     if (!body) continue;
     if (!['user', 'assistant'].includes(body.role) && body.role !== 'toolResult') continue;
     const userIndex = body.role === 'user' ? userCount++ : Math.max(0, userCount - 1);
-    nativeMessages.push(projectHtmlArtifacts(body));
+    const imageRefs = nativeBranch && body.role === 'user' ? projectRuntimeMessageImages(body.content) : [];
+    const projected = projectHtmlArtifacts(body);
+    nativeMessages.push(imageRefs.length ? { ...projected, imageRefs } : projected);
     nativeMeta.push({
       messageId: typeof entry.id === 'string' ? entry.id : null,
       userIndex: truncatedBySize ? null : userIndex,
     });
     if (!['user', 'assistant'].includes(body.role)) continue;
     const value = parts(body.content);
-    if (!value) continue;
+    if (!value && !imageRefs.length) continue;
     messages.push({ role: body.role, text: value, timestamp: entry.timestamp || null,
-      messageId: typeof entry.id === 'string' ? entry.id : null, userIndex: truncatedBySize ? null : userIndex });
+      messageId: typeof entry.id === 'string' ? entry.id : null, userIndex: truncatedBySize ? null : userIndex,
+      ...(imageRefs.length ? { imageRefs } : {}) });
     messageLines.push(i);
   }
   const truncated = truncatedBySize || messages.length > maxMessages;

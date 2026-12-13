@@ -58,12 +58,14 @@ import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { userBody } from './ui/user-message-body.js';
+import { createMessageImagePreviews } from './ui/message-image-preview.js';
+import { messageImageReferences, messageImageText } from './message-image-model.js';
 import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress, offerCleanupRetry } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
 import { md, renderVizCardHtml } from './markdown.js';
 import { createRuntimeModelPicker } from './runtime-picker.js';
-import { bindComposerPointerFocus, playSendFlight } from './composer.js';
+import { autoGrowTextarea, bindComposerPointerFocus, playSendFlight } from './composer.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { thinkingPreview } from './ui/work-presentation.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
@@ -87,7 +89,8 @@ import { createExecutionTurnView, executionTurnForInput } from './execution-time
 import { executionLivePreferenceKey, executionViewPreferences } from './execution-view-preferences.js';
 import { deriveTurnOutcome, renderTurnOutcome, updateTurnOutcome } from './turn-outcome.js';
 import { createScrollButton } from './scroll-button.js';
-import { captureReadingPosition, restoreReadingPosition, preserveScrollAround } from './reading-position.js';
+import { captureReadingPosition, restoreReadingPosition, preserveScrollAround, isScrollNavigationPending } from './reading-position.js';
+import { createConversationNav } from './conversation-nav.js';
 import { createConversationFlow, orderConversationNodes } from './conversation-work-log.js';
 import {
   extractStableLocator,
@@ -254,6 +257,7 @@ const EMPTY_TIMELINE_VIEW = () => ({
   nodes: new Map(),
   outcomeNodes: new Map(),
   settledTurns: new Set(),
+  settledActionInputs: new WeakSet(),
   ownerKey: null,
   historyRef: null,
   mode: null,
@@ -491,6 +495,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   output.setAttribute('aria-relevant', 'additions');
   output.setAttribute('aria-atomic', 'false');
   root.append(output);
+  const rail = channel ? null : el('nav', 'convo-nav rtc-convo-nav');
+  if (rail) { rail.setAttribute('aria-label', '会话内提问导航'); output.before(rail); }
+  const conversationNav = rail ? createConversationNav({ scroller: () => output, rail: () => rail, content: () => output,
+    selector: '.rtc-history-message[data-role="user"]', observeMutations: true,
+    getUserIndex: node => node.dataset.historyUserIndex,
+    reveal: node => {
+      const { timeline } = current();
+      for (const execution of timeline?.execution.values() || []) {
+        if (execution.node.contains(node)) { execution.reveal(node); break; }
+      }
+      timeline?.flow?.reveal(node);
+    } }) : null;
+  conversationNav?.initConversationNav();
+  const messageImages = createMessageImagePreviews({ scroller: output });
   const subagentTasks = channel ? null : createSubagentTasks({ getHost: () => output,
     ...(subagentOpener ? { openHistory: subagentOpener } : {}) });
   const browserPreview = createBrowserLivePreview({ getHost: () => output, onExpand: onBrowserExpand });
@@ -518,6 +536,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   let composing = false;
   const input = el('textarea'); input.rows = 3; input.maxLength = 256 * 1024; input.setAttribute('aria-label', '给当前会话的任务'); root.append(input);
   bindComposerPointerFocus(input);
+  let inputWidth = 0;
+  let inputLayoutFrame = 0;
+  const inputSizeObserver = typeof window.ResizeObserver === 'function' ? new window.ResizeObserver(entries => {
+    const width = entries[0]?.contentRect.width;
+    if (!active || !(width > 0) || width === inputWidth) return;
+    inputWidth = width;
+    if (!inputLayoutFrame) inputLayoutFrame = window.requestAnimationFrame(() => {
+      inputLayoutFrame = 0;
+      if (alive && active) autoGrowTextarea(input);
+    });
+  }) : null;
+  inputSizeObserver?.observe(input);
   const draftNotice = el('div', 'rtc-draft-notice'); draftNotice.hidden = true; root.append(draftNotice);
 
   function updateDraftNotice(statusObj) {
@@ -591,6 +621,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   input.addEventListener('compositionstart', () => { composing = true; });
   input.addEventListener('compositionend', () => { composing = false; });
   input.oninput = () => {
+    autoGrowTextarea(input);
     const r = store.get(id);
     if (r && !input.disabled) {
       r.draft = input.value;
@@ -651,7 +682,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const attach = el('button', 'icon-btn rtc-attach');
   attach.type = 'button'; attach.innerHTML = iconMarkup('plus');
   const fileInput = el('input'); fileInput.type = 'file'; fileInput.multiple = true; fileInput.hidden = true;
-  const attachmentTray = el('div', 'rtc-attachment-tray'); attachmentTray.hidden = true;
+  const attachmentTray = el('div', 'attach-tray rtc-attachment-tray'); attachmentTray.hidden = true;
   attachmentTray.setAttribute('role', 'list'); attachmentTray.setAttribute('aria-label', '待发送的附件');
   let filePick = null, renderedAttachments = null, renderedAttachmentRevision = -1, renderedImageBlocked = false;
   const imageBlocked = target => models?.get(target)?.capability?.capabilities?.imageInput === false;
@@ -838,6 +869,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
   const attachmentPageHide = () => {
     attachmentPageActive = false; attachmentPageEpoch++;
+    messageImages.clear();
     for (const view of views.values()) {
       cancelAttachmentRestore(view);
       view.submitController?.abort();
@@ -1495,7 +1527,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
    * 启动/恢复连接、停止、错误、历史视图和空闲均返回 false。 */
   function isSessionThinking(item, record, view) {
     if (!alive || !active || !channelCurrent()) return false;
-    if (view?.history || view?.pendingHistory || !item || item.error) return false;
+    if (view?.history || view?.pendingHistory || view?.pendingStop || !item || item.error) return false;
     if (record?.approvals?.length) return false;
     if (item.lifecycle !== 'ready' || item.activity !== 'running') return false;
     if (record?.tools?.some(t => t.state === 'running' || t.state === 'waiting')) return false;
@@ -1899,6 +1931,22 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return { scope: { conversationId }, deferred: false, key: `dormant:${conversationId}` };
   }
 
+  function messageImageBinding(record, view, history) {
+    if (channel) return null; // Embedded child previews remain on their restricted transport.
+    const conversationId = record?.item?.conversationId;
+    const owner = runtimeOwnerOf(record);
+    const sessionId = record?.item?.nativeSessionId || owner?.sessionId || view.history?.sessionId;
+    if (!conversationId || !sessionId || history && view.history?.sessionId && view.history.sessionId !== sessionId) return null;
+    if (!owner) return history && !record.owner ? { conversationId, sessionId } : null;
+    const branchEpoch = record.item?.execution?.branchEpoch;
+    return record.item.lifecycle === 'ready' && owner.sessionId === sessionId && Number.isSafeInteger(branchEpoch)
+      ? { conversationId, sessionId, owner, branchEpoch } : null;
+  }
+  function messageImageCurrent(record, view, history, binding) {
+    return alive && active && !channel && id === binding.conversationId && store.get(id) === record
+      && Boolean(view.history) === history && JSON.stringify(messageImageBinding(record, view, history)) === JSON.stringify(binding);
+  }
+
   function createTimelineBlockNode(block, view, record, history, options = {}) {
     /* 展开状态按「模式 + block/tool id」存：历史与实时各有一份，互不覆盖；
      * 切换会话、切换模式后都能恢复用户自己的选择。 */
@@ -1922,6 +1970,24 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (Number.isInteger(block.userIndex)) row.dataset.historyUserIndex = String(block.userIndex);
         let contentKey = '';
         let actionText = block.text;
+        let imagesKey = '';
+        let imageRow = null;
+        function drawImages(next) {
+          const binding = messageImageBinding(record, view, history);
+          const refs = messageImageReferences(next.imageRefs).filter(ref => next.messageId || ref.digest);
+          const key = refs.length && binding ? JSON.stringify([binding, next.messageId, refs]) : '';
+          const shown = key ? messageImageText(next.text, refs.length) : { text: next.text, names: [] };
+          if (key !== imagesKey) {
+            imageRow?.remove(); imageRow = null; imagesKey = key;
+            if (key) {
+              imageRow = messageImages.row(refs, { scope: binding, messageId: next.messageId || undefined, names: shown.names,
+                isCurrent: () => messageImageCurrent(record, view, history, binding) });
+              textBody.after(imageRow);
+            }
+            contentKey = '';
+          }
+          return { ...shown, available: Boolean(imageRow) };
+        }
         const updateActions = value => {
           if (actionText === value) return;
           actionText = value;
@@ -1932,38 +1998,40 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           update(next, _, recovered) {
             contentKey = '';
             if (history || recovered || options.nativePrefix) {
-              textBody.hidden = !next.text;
-              missingAttachment.hidden = next.hasImages !== true;
-              if ((recovered || !channel) && next.text) {
-                const body = userBody({ role: 'user', content: next.text });
+              const images = drawImages(next);
+              textBody.hidden = !images.text;
+              missingAttachment.hidden = images.available || next.hasImages !== true;
+              if ((recovered || !channel) && images.text) {
+                const body = userBody({ role: 'user', content: images.text });
                 textBody.replaceChildren(...body.childNodes);
               } else {
-                textBody.textContent = next.text;
+                textBody.textContent = images.text;
               }
-              updateActions(next.text);
+              updateActions(images.text);
             }
           },
           updateInput(snapshot, input) {
             if (options.nativePrefix) return;
             const ref = input?.content;
             const proof = store.executionWitness(record, block);
-            const key = JSON.stringify([ref?.id, ref?.state, proof?.contentSequence, block.hasImages === true]);
+            const images = drawImages(block);
+            const key = JSON.stringify([ref?.id, ref?.state, proof?.contentSequence, block.text, block.hasImages === true, imagesKey]);
             if (key === contentKey) return;
             contentKey = key;
-            const resolved = ref?.state === 'available' ? resolveRuntimeExecutionMessage(snapshot?.scope, ref) : null;
-            textBody.hidden = !resolved && !block.text;
+            const resolved = !images.available && ref?.state === 'available' ? resolveRuntimeExecutionMessage(snapshot?.scope, ref) : null;
+            textBody.hidden = !resolved && !images.text;
             if (resolved) {
               const body = userBody(resolved);
               textBody.replaceChildren(...body.childNodes);
               updateActions(resolved.content.filter(part => part.type === 'text').map(part => part.text).join('\n'));
-            } else if (!channel && block.text) {
-              textBody.replaceChildren(...userBody({ content: block.text }).childNodes);
-              updateActions(block.text);
+            } else if (!channel && images.text) {
+              textBody.replaceChildren(...userBody({ content: images.text }).childNodes);
+              updateActions(images.text);
             } else {
-              textBody.textContent = block.text;
-              updateActions(block.text);
+              textBody.textContent = images.text;
+              updateActions(images.text);
             }
-            missingAttachment.hidden = Boolean(resolved) || !input?.attachments?.length && !block.hasImages;
+            missingAttachment.hidden = images.available || Boolean(resolved) || !input?.attachments?.length && !block.hasImages;
           },
         };
       }
@@ -1978,7 +2046,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       /* 正文不混入重复角色文本；流式替换保留选区，状态更新不重建正文。
        * 操作按钮保持身份，但重新生成的用户目标仍由当前真实轮次边界决定。
        * 历史只读视图也用同一条动作条（复制/用量），但不提供重新生成。 */
-      return { node: row, update(next, regenerateUserIndex) {
+      return { node: row, update(next, actionTarget) {
         if (renderedText !== next.text) {
           preserveTextSelection(body, () => {
             body.replaceChildren();
@@ -1987,14 +2055,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           renderedText = next.text;
         }
         row.dataset.state = next.state || '';
-        regenerateIndex = regenerateUserIndex;
-        if (!channel && Number.isInteger(regenerateIndex)) {
+        regenerateIndex = actionTarget?.userIndex;
+        if (!channel && actionTarget && next.state !== 'streaming') {
           if (!actionBar) {
-            actionBar = messageActions(next.text, history ? {} : { onRegenerate: event =>
-              regenerateRuntimeTurn(event.currentTarget, regenerateIndex, record, options.notify) });
+            actionBar = messageActions(next.text, !history && !options.readOnly && Number.isInteger(regenerateIndex) ? { onRegenerate: event =>
+              regenerateRuntimeTurn(event.currentTarget, regenerateIndex, record, options.notify) } : {});
             row.append(actionBar);
           } else actionBar.updateText(next.text);
         } else if (actionBar) {
+          if (actionBar.contains(document.activeElement)) output.focus({ preventScroll: true });
+          if (actionBar.querySelector('.message-usage[aria-expanded="true"]')) closeUsagePopover();
           actionBar.remove();
           actionBar = null;
         }
@@ -2348,7 +2418,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
-  function syncNativeUsageActions(blocks, view, supplemental) {
+  function syncNativeUsageActions(blocks, view, supplemental, canShow) {
     let owner = null;
     let turnBlocks = [];
     const turns = [];
@@ -2363,8 +2433,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     if (owner) turns.push({ owner, blocks: turnBlocks });
     for (const turn of turns) {
-      const records = usageRecordsFromBlocks(turn.blocks);
-      if (!records.length) continue;
+      const records = canShow(turn.owner) ? usageRecordsFromBlocks(turn.blocks) : [];
       let anchor = null;
       for (let index = turn.blocks.length - 1; index >= 0; index--) {
         const block = turn.blocks[index];
@@ -2390,13 +2459,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
-  /* 实时原生回退的 block 本身不携带 usage；这里的值来自同一 store 广播帧的
-   * 只读投影。只在没有任何已记录 usage 的当前回合上补充，绝不覆盖多响应记录。 */
-  function syncProvisionalUsageAction(blocks, view, supplemental, record) {
+  /* Native fallback may use the final recorded usage, never partial counts. */
+  function syncSettledUsageAction(blocks, view, supplemental, record, canShow) {
     if (!record?.owner) return;
     const currentUsage = projection.usageOf(record.owner.conversationId);
     const recorded = usageProjection(currentUsage);
-    if (!recorded) return;
+    if (!recorded || currentUsage?.source === 'message_update') return;
     let owner = null;
     let terminal = null;
     let hasRecorded = false;
@@ -2413,7 +2481,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (block.kind === 'assistant') terminal = block;
       if (block.usage || (Array.isArray(block.usages) && block.usages.length)) hasRecorded = true;
     }
-    if (!terminal || hasRecorded) return;
+    if (!terminal || hasRecorded || !canShow(owner)) return;
     const node = view.timeline.nodes.get(terminal.id)?.node;
     if (!node) return;
     const ownerNode = owner ? view.timeline.nodes.get(owner.id)?.node || null : null;
@@ -2560,7 +2628,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return { key, node: execution.node };
   }
 
-  function composeExecutionRows(rows, timeline, record, recovered, history) {
+  function composeExecutionRows(rows, timeline, record, recovered, history, canShow) {
     const { snapshot, groups, items: itemsByTurn } = history ? {} : executionSource(timeline, record);
     const used = new Set();
     const nodes = [];
@@ -2650,17 +2718,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       ].sort((a, b) => a.sequence - b.sequence || a.part - b.part);
       execution.update({ turn, group, items, input: row.info.node, plan, progress,
         steers: steers.map(steer => steer.node), thinking, answer, outcomes, boundaries, workOrder });
-      let records = verifiedUsageRecords(turn);
-      /* 当前回复仍在流式时，把它真实上报的累计用量追加为一条部分记录；
-       * 它替代不了已验证记录，也不补缺失字段。 */
-      if (end === rows.length) {
-        const currentUsage = projection.usageOf(record.owner.conversationId);
-        if (currentUsage?.source === 'message_update') {
-          const recorded = usageProjection(currentUsage);
-          if (recorded) records = [...records, { usage: recorded }];
-        }
-      }
-      applyTurnUsage(answer.at(-1), records, verifiedUsageOptions(turn));
+      if (canShow(row.block) && !fallbackRunning) applyTurnUsage(answer.at(-1), verifiedUsageRecords(turn), verifiedUsageOptions(turn));
       nodes.push(execution.node);
       used.add(turn.id);
     }
@@ -2704,6 +2762,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       disposeTimelineArtifacts(view.timeline);
       view.timeline.outcomeNodes.clear();
       view.timeline.settledTurns.clear();
+      view.timeline.settledActionInputs = new WeakSet();
     }
     view.timeline.ownerKey = ownerKey;
     view.timeline.recordRef = record;
@@ -2721,18 +2780,36 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const outcomeByKey = new Map(turnOutcomes.map(turn => [turn.key, turn]));
     /* 每一轮只在最后一条 assistant 正文上放“重新生成”：它代表该轮回复的
      * 可见终点，点它重跑的是这一轮的用户消息。 */
-    const regenerateByBlock = new Map();
-    let turnUserIndex = null, turnLastAssistant = null;
+    const actionsByBlock = new Map();
+    const actionSupplemental = new Set(supplemental);
+    if (!history) for (const block of blocks) if (store.isSupplementalRunInput(block)) actionSupplemental.add(block);
+    const currentInput = blocks.findLast(block => block?.kind === 'user' && !actionSupplemental.has(block));
+    const fallbackPhase = record ? fallback?.snapshot(record.item.conversationId)?.phase : null;
+    const currentSettled = record?.settled === true && (record.settledAt != null || record.item?.activity === 'idle')
+      && !['running', 'switching'].includes(fallbackPhase);
+    const canShow = input => {
+      if (history || input && input !== currentInput) return true;
+      if (['running', 'switching'].includes(fallbackPhase)) {
+        if (input) view.timeline.settledActionInputs.delete(input);
+        return false;
+      }
+      if (currentSettled && input) view.timeline.settledActionInputs.add(input);
+      return currentSettled || Boolean(input && view.timeline.settledActionInputs.has(input));
+    };
+    let turnInput = null, turnLastAssistant = null;
+    const recordActions = () => {
+      if (turnLastAssistant && canShow(turnInput)) actionsByBlock.set(turnLastAssistant.id, { userIndex: turnInput?.userIndex });
+    };
     for (const block of blocks) {
-      if (block?.kind === 'user' && !supplemental.has(block)) {
-        if (turnLastAssistant && Number.isInteger(turnUserIndex)) regenerateByBlock.set(turnLastAssistant.id, turnUserIndex);
-        turnUserIndex = Number.isInteger(block.userIndex) ? block.userIndex : null;
+      if (block?.kind === 'user' && !actionSupplemental.has(block)) {
+        recordActions();
+        turnInput = block;
         turnLastAssistant = null;
       } else if (block?.kind === 'assistant') {
         turnLastAssistant = block;
       }
     }
-    if (turnLastAssistant && Number.isInteger(turnUserIndex)) regenerateByBlock.set(turnLastAssistant.id, turnUserIndex);
+    recordActions();
     const notify = text => {
       const target = viewOf(record?.item?.conversationId);
       if (!target) return;
@@ -2774,16 +2851,17 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         || block.kind === 'assistant' && workText.has(block.id);
       if (work) info.node.dataset.conversationWorkKind = block.kind;
       else delete info.node.dataset.conversationWorkKind;
-      const regenerateUserIndex = prefixBlocks ? null : regenerateByBlock.get(block.id);
+      const actionTarget = actionsByBlock.get(block.id);
       const recoveredBlock = recovered?.members.has(block.id) === true;
       const signature = JSON.stringify(block) + (recoveredBlock ? '|recovered' : '')
-        + (block.kind === 'assistant' ? '|regen:' + (regenerateUserIndex ?? '') : '')
+        + (block.kind === 'user' && block.hasImages ? '|images:' + artifactScopeKey : '')
+        + (block.kind === 'assistant' && actionTarget ? '|actions:' + (actionTarget.userIndex ?? '') : '')
         + (block.kind === 'plan'
         ? `|${record?.item?.lifecycle || ''}|${record?.item?.activity || ''}|${record?.approvals?.length || 0}|${record?.planBlock?.id || ''}`
         : '');
       if (info.signature !== signature) {
         info.signature = signature;
-        info.update(block, regenerateUserIndex, recoveredBlock);
+        info.update(block, actionTarget, recoveredBlock);
       }
       info.setMotion?.(active && !history && !recoveredBlock && isSessionThinking(record?.item, record, view));
       const row = rows && { block, info, outcome: null };
@@ -2834,10 +2912,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
      * 只读历史没有 P5 恢复包时也使用原生消息自带的真实时间戳标注，
      * 否则带历史正文的旧会话永远看不到时长。归属仍只认本段用户消息。 */
     annotateNativeTurnTiming(blocks, view, supplemental, outcomeByKey, history, record);
-    syncNativeUsageActions(blocks, view, supplemental);
-    syncProvisionalUsageAction(blocks, view, supplemental, record);
+    syncNativeUsageActions(blocks, view, actionSupplemental, canShow);
+    syncSettledUsageAction(blocks, view, actionSupplemental, record, canShow);
     const { nodes } = rows
-      ? composeExecutionRows(rows, view.timeline, record, recovered, history)
+      ? composeExecutionRows(rows, view.timeline, record, recovered, history, canShow)
       : { nodes: [...wanted] };
     if (!view.timeline.flow) view.timeline.flow = createConversationFlow({ document, preferences: {
       get: key => view.timeline.workOpen.get(prefix + key),
@@ -2923,12 +3001,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       try { closeMessageEditor({ restore: true, focus: false }); } catch { /* editor may be detached */ }
     }
     // Capture intent before text/thinking/tool changes can increase scrollHeight.
-    const wasNearBottom = !entered && !view.history && shouldFollow(output);
+    const navigating = !entered && isScrollNavigationPending(output);
+    const wasNearBottom = !navigating && !entered && !view.history && shouldFollow(output);
     const prevScrollHeight = output.scrollHeight || 0;
-    const reading = !entered && !wasNearBottom && output.clientHeight > 0
+    const reading = !navigating && !entered && !wasNearBottom && output.clientHeight > 0
       ? captureReadingPosition(output, output, { isPinned: false }) : null;
     root.hidden = !id;
-    if (!id) { setThinkingFloatPaused(output, true); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); return; }
+    if (!id) { setThinkingFloatPaused(output, true); scrollButton.setRunning(false); subagentTasks?.setParent(null); browserPreview.leave(); messageImages.clear(); return; }
     title.textContent = r?.item?.title || r?.item?.sessionName || models?.get(id)?.sessionName || r?.item?.workspace?.branch || '并行会话';
     title.title = title.textContent;
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
@@ -3027,8 +3106,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               appendRuntimeContent(row, message.text, { fileLinks: fileLinksForRecord(r) });
             } else {
               const body = el('div', 'rtc-history-user-text', message.text);
-              if (!channel && message.role === 'user') body.replaceChildren(...userBody({ content: message.text }).childNodes);
+              const binding = messageImageBinding(r, view, true);
+              const refs = messageImageReferences(message.imageRefs).filter(ref => message.messageId || ref.digest);
+              const visibleImages = binding && refs.length;
+              const shown = messageImageText(message.text, visibleImages ? refs.length : 0);
+              if (!channel && message.role === 'user' && shown.text) body.replaceChildren(...userBody({ content: shown.text }).childNodes);
+              else body.textContent = shown.text;
+              body.hidden = !shown.text;
               row.append(body);
+              if (visibleImages) row.append(messageImages.row(refs, { scope: binding, messageId: message.messageId, names: shown.names,
+                isCurrent: () => messageImageCurrent(r, view, true, binding) }));
               if (message.role === 'user') row.append(messageActions(message.text));
             }
             output.append(row);
@@ -3077,6 +3164,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
 
     if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
+    if (active && attachmentPageActive) messageImages.mount(output);
+    if (active) conversationNav?.rebuildConversationNav();
     browserPreview.show(id, { visible: active, history: Boolean(view.history) });
 
     const curLoc = r ? extractStableLocator(r?.item, r?.owner) : null;
@@ -3092,7 +3181,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!channel) maybeRestoreAttachments(id, view);
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
-      input.value = r?.draft || '';
+      const text = r?.draft || '';
+      if (input.value !== text || entered) { input.value = text; autoGrowTextarea(input); }
       if (input.value.length > DRAFT_MAX_CHARS) {
         updateDraftNotice({ status: 'exceeded', notice: '草稿超过本地恢复上限，请复制保存完整文本' });
       } else if (draftNotice.textContent.includes('超过本地恢复上限')) {
@@ -3250,6 +3340,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       flushCurrentDraft(id);
       saveScroll();
       if (id) disposeTimelineArtifacts(viewOf(id).timeline);
+      messageImages.clear();
+      conversationNav?.clearConversationNav();
       id = next || null;
       root.dataset.conversationId = id || '';
       ensureModels();
@@ -3283,6 +3375,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       setThinkingFloatPaused(output, true);
       scrollButton.setRunning(false);
       browserPreview.leave();
+      messageImages.clear();
+      conversationNav?.clearConversationNav();
       modelPicker.close();
       composing = false;
       focusEpoch++;
@@ -3294,11 +3388,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       alive = false;
       setThinkingFloatPaused(output, true);
       modelPicker.dispose();
+      inputSizeObserver?.disconnect();
+      if (inputLayoutFrame) window.cancelAnimationFrame(inputLayoutFrame);
       composing = false;
       flushCurrentDraft(id);
       draftCoordinator.dispose();
       subagentTasks?.dispose();
       browserPreview.dispose();
+      messageImages.dispose();
+      conversationNav?.dispose();
       scrollButton.dispose();
       if (typeof window !== 'undefined' && unloadHandler) {
         window.removeEventListener('beforeunload', unloadHandler);

@@ -1578,7 +1578,9 @@ const { JSDOM } = require('jsdom');
     let previewView;
     const previewModels = createRuntimeModels({ request: async payload => { previewWrites.push(payload); return { ok: false }; }, draftRequest: async scope => {
       previewReads.push(scope);
-      return { ok: true, scope, models: [{ provider: 'demo', id: 'm1', name: '默认模型' }, { provider: 'demo', id: 'm2', name: '用户选择' }], defaultModel: { provider: 'demo', id: 'm1' }, catalogRevision: 'preview' };
+      return { ok: true, scope, models: [{ provider: 'demo', id: 'm1', name: '默认模型', previewThinkingLevels: ['off', 'low'] },
+        { provider: 'demo', id: 'm2', name: '用户选择', previewThinkingLevels: ['off', 'high', 'future'] }],
+        defaultModel: { provider: 'demo', id: 'm1' }, thinkingLevel: 'low', catalogRevision: 'preview' };
     }, onChange: () => previewView?.draw() });
     const beforePreview = requests.length;
     previewView = createRuntimeConversation({ host: draftHost, models: previewModels });
@@ -1588,12 +1590,17 @@ const { JSDOM } = require('jsdom');
     ok('新草稿使用同一模型芯片并标注偏好语义', draftHost.querySelector('.rtc-model-trigger .model-chip-text').textContent === '默认模型' && draftHost.querySelector('.rtc-model-trigger').getAttribute('aria-label').includes('偏好'));
     draftHost.querySelector('.rtc-model-trigger').click(); await tick();
     const previewMenu = document.querySelector('#composerPopover');
-    ok('草稿模型目录可直接打开，未伪造原生推理档位', !previewMenu.hidden && previewMenu.querySelector('.model-thinking').hidden && !previewMenu.querySelector('.model-thinking-range'));
+    ok('草稿在模型弹层原位显示 SDK 推理候选，不启动 Runtime', !previewMenu.hidden && !previewMenu.querySelector('.model-thinking').hidden
+      && [...previewMenu.querySelectorAll('[data-level]')].map(item => item.dataset.level).join(',') === 'off,low');
     [...previewMenu.querySelectorAll('.model-rail-item')].find(button => button.textContent.includes('demo')).click();
     const recentBeforePreference = dom.window.localStorage.getItem('pi-gui.recent-models.v1');
     [...previewMenu.querySelectorAll('.ui3-model-item')].find(button => button.textContent.includes('用户选择')).click(); await tick();
     ok('草稿主动选择模型只修改此会话偏好并保留输入', previewModels.get(draftId).model.modelId === 'm2' && draftInput.value === '保持草稿' && previewWrites.length === 0 && requests.length === beforePreview);
     ok('草稿模型偏好未经 Pi 确认前不写入最近使用', dom.window.localStorage.getItem('pi-gui.recent-models.v1') === recentBeforePreference);
+    const level = previewMenu.querySelector('[data-level="future"]');
+    level.focus(); level.click();
+    ok('首发前可点击非预设档位，立即选中且不会等待 Runtime', previewModels.get(draftId).thinkingLevel === 'future'
+      && previewMenu.querySelector('[data-level="future"]').getAttribute('aria-checked') === 'true' && !previewWrites.length);
     previewModels.invalidate(); await previewModels.prepareDraft(draftId); await tick();
     ok('目录重读不覆盖用户草稿模型选择', previewModels.get(draftId).model.modelId === 'm2' && draftInput.value === '保持草稿');
     previewView.dispose(); previewModels.dispose(); draftHost.remove();

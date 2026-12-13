@@ -157,7 +157,7 @@ test('labels the turn fold from wall-clock timing and keeps each steer segment o
   assert.match(heads[0].title, /执行了 8 秒/);
 });
 
-test('opens a stable 40-row window and releases native details when the window is hidden', async t => {
+test('reveals older work without replacing the live tail and releases native details on collapse', async t => {
   const { document, node, update } = await surface(t);
   const input = document.createElement('div');
   const origin = document.createElement('div');
@@ -177,25 +177,30 @@ test('opens a stable 40-row window and releases native details when the window i
   assert.ok(rows()[0].contains(native));
 
   const earlier = node.querySelector('.execution-activity-earlier');
-  const newer = node.querySelector('.execution-activity-more');
-  assert.match(earlier.textContent, /1921–1960/);
+  assert.equal(earlier.textContent, '显示更早记录');
+  assert.equal(node.querySelector('.execution-activity-range'), null);
+  const nativeRow = rows()[0];
   earlier.click();
-  assert.equal(rows().length, 40);
+  assert.equal(rows().length, 80);
   assert.match(rows()[0].textContent, /item-1921/);
-  assert.ok(origin.contains(native));
-  newer.click();
-  assert.equal(rows()[0].querySelector('button').getAttribute('aria-expanded'), 'true');
-  assert.ok(rows()[0].contains(native));
+  assert.equal(rows()[40], nativeRow, 'earlier batch does not detach the current tail');
+  assert.ok(nativeRow.contains(native));
 
   trigger.click();
   assert.equal(rows().length, 0);
   assert.ok(origin.contains(native));
   trigger.click();
-  assert.ok(rows()[0].contains(native));
-  update({ turn, group, input, details, items: [...items, activity('item-2001', 2001)] });
-  assert.equal(rows().length, 40);
-  assert.match(rows()[0].textContent, /item-1961/);
-  assert.match(newer.textContent, /2001–2001/);
+  assert.ok(rows()[40].contains(native));
+  update({ turn, group, input, details, items: [...items, activity('item-2001', 2001, { status: 'running', position: { domain: 'live', sequence: 2001, part: 0 } })] });
+  assert.equal(rows().length, 80);
+  assert.match(rows()[0].textContent, /item-1922/);
+  assert.match(rows().at(-1).textContent, /item-2001/);
+  assert.equal(rows().at(-1).querySelector('.execution-head-title').dataset.tfActive, 'true');
+  trigger.click();
+  const visibleStep = node.querySelector('.execution-current-step');
+  assert.equal(visibleStep.hidden, false);
+  assert.equal(visibleStep.textContent, 'item-2001');
+  assert.equal(visibleStep.dataset.tfActive, 'true');
 
   const settled = await surface(t);
   settled.update({ turn: { ...turn, status: 'completed' }, group: { ...group, status: 'completed' },

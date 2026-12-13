@@ -386,7 +386,7 @@ async function seedFoldCase(kind) {
       const label = view.node.querySelector('.execution-activity-item .execution-head-title');
       return label ? label.scrollWidth > label.clientWidth + 1 : null;
     })();
-    const more = view.node.querySelector('.execution-activity-more');
+    const more = view.node.querySelector('.execution-activity-earlier');
     if (more && !more.hidden) {
       more.click();
       await raf();
@@ -827,8 +827,8 @@ async function main() {
       stopped: { title: '你在 8 秒后停止', expanded: true, rows: 2 },
       interrupted: { title: '已中断 · 用时 8 秒', expanded: true, rows: 2 },
       continued: { titles: ['执行了 9 秒', '继续执行了 1.5 秒', '继续执行了 4 秒'], steers: 2 },
-      long: { title: '执行了 45 秒', countText: '60 项', visibleRows: 20,
-        rangeText: '41–60 / 60', labelClipped: false, expanded: false },
+      long: { title: '执行了 45 秒', countText: '60 项', visibleRows: 60,
+        rangeText: '', labelClipped: false, expanded: false },
     };
     const variants = {
       completed: [['dark', 1320, 820, 1], ['light', 700, 640, 1]],

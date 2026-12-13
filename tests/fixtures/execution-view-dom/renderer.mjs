@@ -180,7 +180,7 @@ async function runCase(test) {
         actions++;
         const selector = step.action === 'toggle-groups' ? '.execution-activity-group > .execution-head'
           : step.action === 'toggle-rows' ? '.execution-activity-item > .execution-head'
-            : step.action === 'page-earlier' ? '.execution-activity-earlier' : '.execution-activity-more';
+            : '.execution-activity-earlier';
         if (step.action === 'reveal') for (const n of pool.values()) view.reveal(n);
         else for (const button of [...view.node.querySelectorAll(selector)]) if (!button.hidden) {
           actualClicks++; if (step.action.startsWith('page-')) pagerClicks++; button.click();

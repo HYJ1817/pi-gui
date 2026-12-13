@@ -104,19 +104,13 @@ test('Runtime groups only its current owned live evidence and preserves the orig
   emit(start(final));
   emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: '**最后' },
     usage: { input: 0, output: 1 } });
-  const provisionalButton = turn.querySelector('.message-usage');
-  assert.ok(provisionalButton, 'owned provisional usage lives on the answer action bar');
+  const assistantAction = '[data-role="assistant"] :is(.message-regenerate, .message-copy, .message-usage)';
+  assert.equal(turn.querySelector(assistantAction), null, 'no assistant message actions while streaming, including provisional usage');
   assert.equal(turn.querySelector('[data-execution-part="usage"]'), null, 'no separate execution usage part');
   assert.equal(view.element.querySelector('.ui2-runtime-usage'), null, 'no old bottom usage strip');
-  provisionalButton.click();
-  const provisionalPop = d.querySelector('#messageUsagePopover');
-  const provisionalGrid = provisionalPop.querySelector('.usage-pop-breakdown');
-  assert.equal(provisionalPop.querySelector('.usage-pop-total'), null,
-    'streaming projection does not invent a total that Pi has not reported');
-  assert.equal(provisionalGrid.querySelector('.usage-pop-value[data-kind="output"]')?.textContent, '7',
-    'verified responses and the current streaming usage are both real and not double counted');
-  d.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   emit(end(final));
+  assert.equal(turn.querySelector(assistantAction), null, 'the end of one assistant message is not a settled task');
+  assert.equal(d.querySelector('#messageUsagePopover:not([hidden])'), null, 'partial usage has no popup entry');
   emit({ type: 'agent_settled', aborted: false });
 
   assert.equal(turnOf(input), turn, 'render does not replace the input or turn');

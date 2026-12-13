@@ -508,8 +508,8 @@ svg:where([data-icon]:not([width])){width:16px;height:16px}
 :is(#stream,#runtimeView) .msg-body code{background:var(--ds-tile);border:0}
 :is(#stream,#runtimeView) .msg-body pre.code{border:0;border-radius:var(--radius-md)}
 :is(#stream,#runtimeView) .msg-body pre.code code{background:none}
-:is(#stream,#runtimeView) .msg-body a{color:var(--ds-text-primary);border:0;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 32%,transparent)}
-:is(#stream,#runtimeView) .msg-body a:hover{color:var(--ds-text-primary);text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 85%,transparent)}
+:is(#stream,#runtimeView) .msg-body a:not(.md-file-link){color:var(--ds-text-primary);border:0;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 32%,transparent)}
+:is(#stream,#runtimeView) .msg-body a:not(.md-file-link):hover{color:var(--ds-text-primary);text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 85%,transparent)}
 .msg-body em{font-style:italic;color:var(--t1)}
 .msg-body del{color:var(--t3)}
 .msg-body hr{border:0;border-top:1px solid var(--line);margin:14px 0}

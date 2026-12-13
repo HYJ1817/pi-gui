@@ -4,11 +4,11 @@
  * Static capability stays three-valued; this never writes it or invents levels. */
 import { modelIdentity, modelCapability } from './model-capabilities.js';
 
+// Keep native tokens exact. Accept future named levels without a preset table.
+export const isThinkingLevel = value => typeof value === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+
 export function thinkingAvailability({ model = null, levels = [], pending = false, readStatus = 'success' } = {}) {
-  // Keep native tokens exact: trimming/stripping would authorize a different
-  // value than Pi returned. Accept future named levels without a preset table.
-  const list = Array.isArray(levels)
-    ? [...new Set(levels.filter(level => typeof level === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(level)))] : [];
+  const list = Array.isArray(levels) ? [...new Set(levels.filter(isThinkingLevel))] : [];
   const result = (state, label, detail, options = list) => ({ state, levels: options, usable: [], label, detail });
   if (pending || readStatus === 'pending') return result('pending', '', '');
   const identity = modelIdentity(model);

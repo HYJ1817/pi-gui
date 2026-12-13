@@ -63,7 +63,7 @@ const { JSDOM } = require('jsdom');
   const chips = () => [...output().querySelectorAll('a.md-file-link')];
 
   view.show('A');
-  frame('A', 1, '实时改动在 `src/app.js:12`');
+  frame('A', 1, '实时改动在 [app.js:12](/C:/work/project-a/src/app.js:12)');
   await tick();
   const aChip = chips()[0];
   ok('实时消息渲染出文件链接', Boolean(aChip) && aChip.dataset.filePath === 'src/app.js');

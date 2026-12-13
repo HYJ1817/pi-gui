@@ -24,6 +24,7 @@ import { createSessionToolBridge } from './session-tool-bridge.js';
 import { runtimeSessionWitnessAsync } from './provider-config-sync.js';
 import { createExecutionToolProjection, executionSubmission, readExecutionBranch,
   projectRuntimeEntry, projectRuntimeEntryRead } from './execution-timeline.js';
+import { projectRuntimeMessageImages } from './message-image-references.js';
 import { safeToolName, usageProjection } from '../public/runtime-timeline.js';
 import { safeFallbackFailure } from '../lib/model-fallback.js';
 import { createHtmlRenderBridge } from './html-render-bridge.js';
@@ -149,6 +150,10 @@ function projectedMessage(msg) {
     out.usage = usage;
   }
   if (validWireId(msg.id)) out.id = msg.id;
+  if (msg.role === 'user') {
+    const imageRefs = projectRuntimeMessageImages(msg.content);
+    if (imageRefs.length) out.imageRefs = imageRefs;
+  }
   return out;
 }
 export function projectRuntimeEvent(event, activity = null) {

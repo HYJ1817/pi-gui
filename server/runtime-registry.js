@@ -1466,6 +1466,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
     resume, close, restart, command, read, branch, focus, blur, events, executionBranch, executionHistory,
+    isExecutionBranchCurrent(expected, branchEpoch) {
+      try {
+        const live = resolve(expected);
+        return live.lifecycle === 'ready' && Boolean(live.sessionId) && live.executionBranchEpoch === branchEpoch;
+      } catch { return false; }
+    },
     captureExecutionDetail, readExecutionDetail, snapshot, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,
@@ -1501,6 +1507,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const w = record.workspace;
     const title = titleFor(record);
     return { sessionId: record.sessionId || null, sessionLocator: record.sessionLocator || null,
+      ...(isSubagentRequestId(record.requestId) ? { restricted: true } : {}),
       sessionIdentity: record.sessionIdentity || null, cwd: w.cwd,
       title: title.title, titleSource: title.source,
       titleRevision: Number.isSafeInteger(title.revision) ? title.revision : 0,

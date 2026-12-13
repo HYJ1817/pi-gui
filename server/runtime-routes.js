@@ -15,8 +15,24 @@ const closed = (v, keys) => v && typeof v === 'object' && !Array.isArray(v) && O
 const fail = () => { throw Object.assign(Error('invalid_request'), { code: 'invalid_request' }); };
 import { projectSessionLocation } from './provider-auth-sdk.js';
 
-export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, openSession = null, beforeAction = () => {} } = {}) {
-  return { async handle(req, res) {
+export function createRuntimeRoutes({ registry, validateWorkspace = async () => {}, readHistory = null, readMessageImage = null, openSession = null, beforeAction = () => {} } = {}) {
+  async function handleMessageImage(req, res) {
+    if (req.method !== 'POST' || !readMessageImage) return json(res, 405, { ok: false, code: 'invalid_request' });
+    try {
+      const body = parseJsonObject(await readRawBody(req, 4096), { allowEmpty: false });
+      if (!closed(body, ['scope', 'image']) || !closed(body.scope, ['conversationId', 'sessionId', 'owner', 'branchEpoch'])
+        || !closed(body.image, ['messageId', 'index', 'digest'])) fail();
+      const image = await readMessageImage(body.scope, body.image);
+      if (!image || image.busy) return json(res, image?.busy ? 429 : 404, { ok: false, code: image?.busy ? 'image_busy' : 'image_unavailable' });
+      if (res.destroyed || res.writableEnded) return;
+      res.writeHead(200, { 'Content-Type': image.mimeType, 'Content-Length': image.bytes.length,
+        'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', 'Cross-Origin-Resource-Policy': 'same-origin' });
+      return res.end(image.bytes);
+    } catch (error) {
+      if (!sendRequestError(res, error)) return json(res, 400, { ok: false, code: 'invalid_request' });
+    }
+  }
+  return { handleMessageImage, async handle(req, res) {
     try {
       if (req.method === 'GET') {
         /* P32.4：只读历史。**不 spawn** —— 读的是 registry 记录里后端持有、

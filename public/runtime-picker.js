@@ -71,7 +71,8 @@ export function createRuntimeModelPicker({ getState, scope, onSelect, onSelectTh
       badge.hidden = !badge.textContent;
       button.disabled = !state.available || state.pending;
       const thinking = known ? state.currentLevel : availability.label;
-      button.title = state.preview ? `模型偏好：${label.textContent}，发送时由 Pi 确认` : `模型与思考等级：${label.textContent}${thinking ? ' · ' + thinking : ''}`;
+      const selection = label.textContent + (thinking ? ' · ' + thinking : '');
+      button.title = state.preview ? `模型与思考偏好：${selection}，发送时由 Pi 确认` : `模型与思考等级：${selection}`;
       button.setAttribute('aria-label', button.title);
       button.setAttribute('aria-busy', String(availability.state === 'pending' || Boolean(state.preparing)));
       applyChipState(button, availability.state);

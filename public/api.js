@@ -9,6 +9,7 @@
 
 import { feedbackContext, toast } from './ui/toast.js';
 import { S } from './state.js';
+import { MESSAGE_IMAGE_EXTENSIONS, MESSAGE_IMAGE_LIMIT } from './message-image-model.js';
 import { isOpaqueId, providerContractError, validateProviderRequest } from './provider-management/contract.js';
 
 /* 日志模块不直接 import 本文件（会成环）。由装配层注入一个只读报告器，
@@ -169,6 +170,22 @@ export async function fetchRuntimeSessions() {
 }
 /* P32.4：只读历史。只传 conversationId —— 路径由后端从 registry 记录里取。 */
 export const fetchRuntimeHistory = conversationId => getJSON('/api/runtime-sessions?' + new URLSearchParams({ conversationId }));
+
+export async function fetchRuntimeMessageImage(scope, image, { signal } = {}) {
+  try {
+    const response = await fetch('/api/runtime-sessions/message-image', { method: 'POST', signal, redirect: 'error',
+      headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope, image }) });
+    if (!response.ok) return { ok: false, retry: response.status === 429 || response.status === 404 };
+    const mime = response.headers.get('content-type');
+    const bytes = Number(response.headers.get('content-length'));
+    if (!Object.hasOwn(MESSAGE_IMAGE_EXTENSIONS, mime) || !Number.isSafeInteger(bytes) || bytes < 1 || bytes > MESSAGE_IMAGE_LIMIT) {
+      await response.body?.cancel();
+      return { ok: false };
+    }
+    const blob = await response.blob();
+    return blob.size === bytes && blob.type === mime ? { ok: true, blob } : { ok: false };
+  } catch { return { ok: false, retry: !signal?.aborted }; }
+}
 
 /* HTML Artifact bytes are a separate, scoped read. Keep the reference and the
  * complete captured scope together so a late response cannot be retargeted. */

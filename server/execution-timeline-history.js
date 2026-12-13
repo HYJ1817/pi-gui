@@ -3,6 +3,7 @@
 import { activePath } from './session-edit-target.js';
 import { projectHtmlArtifacts } from './html-artifact-projection.js';
 import { readSessionText } from './session-history.js';
+import { projectRuntimeMessageImages } from './message-image-references.js';
 import { sessionMessageBody } from './pi-compat.js';
 import { matchExecutionTimelineRecords } from './execution-timeline-store.js';
 import { createExecutionToolProjection } from './execution-timeline.js';
@@ -132,7 +133,11 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
     rows.push(row);
     rowById.set(row.id, row);
   }
-  const raw = rows.map(row => projectHtmlArtifacts(row.body));
+  const raw = rows.map(({ body }) => {
+    const projected = projectHtmlArtifacts(body);
+    const imageRefs = !classic && body.role === 'user' ? projectRuntimeMessageImages(body.content) : [];
+    return imageRefs.length ? { ...projected, imageRefs } : projected;
+  });
   if (classic && Buffer.byteLength(JSON.stringify(raw)) > MAX_BODY_BYTES) return null;
   const ambiguous = classic ? repeatedCalls(raw) : null;
   const sourceById = new Map();
@@ -193,10 +198,11 @@ export function projectExecutionHistory(entries, records, { sessionId, leafId, c
     const { body, id, userIndex, timestamp } = rows[index];
     if (body.role === 'toolResult') continue;
     const text = boundText(contentText(body.content), body.role === 'user' ? MAX_USER_TEXT : MAX_BLOCK_TEXT);
-    if (!text.text) continue;
+    if (!text.text && !raw[index]?.imageRefs?.length) continue;
     bytes += Buffer.byteLength(text.text);
     if (shown.length >= MAX_MESSAGES || bytes > MAX_BODY_BYTES) { truncated = true; break; }
-    shown.push({ role: body.role, text: text.text, messageId: id, userIndex, timestamp });
+    shown.push({ role: body.role, text: text.text, messageId: id, userIndex, timestamp,
+      ...(raw[index]?.imageRefs?.length ? { imageRefs: raw[index].imageRefs } : {}) });
     truncated ||= text.truncated;
   }
   const p5 = { version: 1, sessionId, leafId, completeness: truncated || turns.some(turn => turn.completeness === 'partial')

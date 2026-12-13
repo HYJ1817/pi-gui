@@ -442,17 +442,17 @@
 .execution-turn :is([data-status="waiting"], [data-status="incomplete"], [data-status="interrupted"]) > .execution-head > .execution-activity-status::before {
   background: var(--ds-warning);
 }
-.execution-activity-pager {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--ui-space-2);
-  padding: 0 var(--ui-space-2) 4px;
-  font-size: var(--text-sm);
-  font-variant-numeric: tabular-nums;
+.execution-activity-earlier { margin-inline-start: var(--ui-space-2); }
+.execution-current-step {
+  flex: 0 1 45%;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ds-text-secondary);
+  font-size: var(--text-sm);
+  font-weight: var(--font-weight-control);
 }
-.execution-activity-range { margin-inline: auto; }
 .execution-activity-item > .execution-head { min-block-size: var(--tool-row-height); }
 .execution-activity-facts {
   flex: 1 1 12ch;

@@ -16,6 +16,7 @@
 
 import { planFromToolEntry, PLAN_TOOL_NAME } from './plan-model.js';
 import { htmlArtifactFromToolResult } from './html-artifact-model.js';
+import { messageImageReferences } from './message-image-model.js';
 
 export const MAX_BLOCKS = 240;
 export const MAX_TIMELINE_CHARS = 1024 * 1024;
@@ -212,8 +213,10 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
       const userIndex = Number.isInteger(meta.userIndex) ? meta.userIndex : userSequence;
       userSequence += 1;
       const bounded = boundText(contentText(message.content), MAX_USER_TEXT);
-      const hasImages = nativePath && Array.isArray(message.content)
-        && message.content.some(part => part?.type === 'image');
+      const parts = Array.isArray(message.content) ? message.content : [];
+      const imageRefs = messageImageReferences(message.imageRefs ?? (meta.messageId
+        ? parts.slice(0, MAX_CONTENT_SEGMENTS).flatMap((part, index) => part?.type === 'image' ? [{ index, mimeType: part.mimeType }] : []) : []));
+      const hasImages = imageRefs.length > 0 || nativePath && parts.some(part => part?.type === 'image');
       if (!bounded.text && !hasImages) continue;
       add({
         kind: 'user',
@@ -222,6 +225,7 @@ export function timelineFromMessages(messages, { messageMeta = null, onBlock = n
         messageId: typeof meta.messageId === 'string' ? meta.messageId : null,
         userIndex,
         ...(hasImages ? { hasImages } : {}),
+        ...(imageRefs.length ? { imageRefs } : {}),
       });
       legacyTurnPlan = null;
       continue;
