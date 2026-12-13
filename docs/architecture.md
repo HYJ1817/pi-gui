@@ -267,7 +267,21 @@ CSP、iframe sandbox 与 Electron frame 注册边界保持不变。行为细节�
 - **崩溃收尾**：桥接退出时把还挂在 `running` 的工具条目收成「未完成」，
   不让界面永远转下去。
 
+### Classic 首次加载与停止归属
+
+`/api/status` 从 Pi 活动状态投影 `classicRunActive`。首次加载有活动任务时，页面优先读取状态、思考档位和原生历史，待 `get_messages` HTTP 请求返回后再取统计、树和模型目录，给事件流和停止操作留出连接。每页生成独立的请求前缀，读取结果同时校验工作区、桥接实例和运行代次。
+
+`rpc.js` 的 `captureClassicBootReplay` 在首次历史读取期间收集当前助手增量及尚未写入原生历史的并行调用。`message_end` 才确认消息提交，单个 `tool_execution_end` 可能先于整批工具的结果。恢复只衔接与本页原生快照的 owner、会话及分支一致的事件，已提交结果优先。续帧先到时先恢复已验证的前缀，旧页回执与旧分支回放不能抢占当前历史。恢复工具详情时跳过变更记账和 Git 刷新。
+
+Classic 停止归属需要同一轮的有效停止屏障、末条助手消息的 `aborted`、原生整树唯一的响应标识和严格的分支区间绑定。提供方响应标识仅在内存中匹配。P5 记录沿用原生条目 `finalResponseId`，增加可选 `stopOwned: true`。读取时再核对末项及原生停止原因，Classic 历史与 `get_messages` 完整区间匹配后经过 `safeMessage` 投影。旧记录按现有证据降级。
+
 ### Runtime 原生会话绑定与刷新
+
+恢复期间捕获的发送意图可以跨越 `starting → ready` 的首次原生身份绑定。该路径要求同一 store 记录、完整运行代次、工作区和预期的 `nativeSessionId`，同时复核用户选择和写入意图。`runtime-models.js` 在已绑定的 owner 上确认模型及思考等级。新会话结算和原生历史定位分两步完成，自动子任务查询与重连刷新须等定位证据，实时任务事件仍按父会话处理。
+
+Runtime 输入框追加携带 `steerCursor`。Registry 用 `agent_start` 序号与当前序号限定可接受范围，在准入前、异步校验后及 `beforeSend` 写入前核对活动轮次。服务端为请求生成独立 RPC ID，匹配 `steer` 回执。明确拒绝返回 `prompt_rejected`，10 秒超时、结算、停止或运行实例失效导致确认丢失时返回 `acceptance_unknown`。回显依据原生事件顺序归入本轮。
+
+`runtime_event` 逐条按序投影。纯增量帧省去重复的 `runtime_state`，进入历史恢复需求时发出状态变化。生产视图合并同一绘制帧内的工具刷新，结构变化及终态及时刷新。正文快速更新须核实会话、记录、分支、块和裁剪边界，权威末帧按原生内容索引校正。历史恢复沿用已有窗口与原生消息回退。
 
 `session-runtime.js` 的 `sessionLocator` 固定 normal/branch 模式与完整 owner，
 按该 Runtime 的 `workspace.cwd` 调用 sessions 的严格 UUID 定位；列表和搜索继续
