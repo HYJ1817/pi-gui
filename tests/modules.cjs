@@ -889,19 +889,48 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   /* 放行 public/runtime-timeline.js 的前提是它始终是纯投影：一旦它开始碰
    * DOM、I/O 或引入其他 renderer 模块，server 侧的历史投影就不再安全，这里
    * 必须变红，而不是继续静默共享。 */
-  check('共享给 server 的 runtime-timeline 保持纯投影（无 DOM/IO，只依赖 plan-model）', () => {
-    const src = fs.readFileSync(SHARED_RUNTIME_TIMELINE, 'utf8');
-    const foreign = [...src.matchAll(/from\s+['"]([^'"]+)['"]/g)]
-      .map((m) => m[1]).filter((spec) => spec !== './plan-model.js' && spec !== './html-artifact-model.js');
-    const io = /\b(document|window|localStorage|node:fs|node:http|node:child_process|process\.)\b/.test(src);
-    return (foreign.length === 0 && !io) || `imports=${foreign.join(',') || 'ok'} io=${io}`;
+  const inspectPureModule = (filePath, allowedSpecs = [], { forwardOnly = false } = {}) => {
+    const src = fs.readFileSync(filePath, 'utf8');
+    const specs = [
+      ...[...src.matchAll(/\bfrom\s*['"]([^'"]+)['"]/g)].map((m) => m[1]),
+      ...[...src.matchAll(/\bimport\s*['"]([^'"]+)['"]/g)].map((m) => m[1]),
+    ];
+    const foreign = specs.filter((spec) => !allowedSpecs.includes(spec));
+    const bareDep = allowedSpecs.length === 0
+      && (/\bimport\s*(?:[({*'"`]|[\w$]+\s)|\bexport\s*(?:\*|\{[^}]*\})\s*from\b/.test(src));
+    const forwardViolation = forwardOnly && (/\bimport\s*(?:[({*'"`]|[\w$]+\s)/.test(src) || specs.length !== allowedSpecs.length);
+    const dynamicOrCjs = /\bimport\s*\(|\brequire\s*\(/.test(src);
+    const io = /\b(document|window|localStorage|fetch|XMLHttpRequest|WebSocket|process)\b|node:/.test(src);
+    if (foreign.length || bareDep || forwardViolation || dynamicOrCjs || io) {
+      return `foreign=${foreign.join(',') || 'ok'} bareDep=${bareDep} forward=${forwardViolation} dynamicOrCjs=${dynamicOrCjs} io=${io}`;
+    }
+    return true;
+  };
+
+  check('共享给 server 的 runtime-timeline 保持纯投影（无 DOM/IO，只依赖纯模型合同）', () => {
+    return inspectPureModule(SHARED_RUNTIME_TIMELINE, ['./plan-model.js', './html-artifact-model.js', './message-image-model.js']);
   });
 
   check('共享给 server 的 html-preview-model 保持无依赖纯投影（无 DOM/IO）', () => {
-    const src = fs.readFileSync(SHARED_HTML_PREVIEW_MODEL, 'utf8');
-    const imports = /\bimport\s*(?:[({*'"`]|[\w$]+\s)/.test(src);
-    const io = /\b(document|window|localStorage|fetch|XMLHttpRequest|WebSocket|process)\b|node:/.test(src);
-    return (!imports && !io) || `imports=${imports} io=${io}`;
+    return inspectPureModule(SHARED_HTML_PREVIEW_MODEL);
+  });
+
+  check('经 lib/ 共享的 message-image-model 保持无依赖纯数据合同（无 DOM/IO）', () => {
+    const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'message-image-model.js')),
+      ['../public/message-image-model.js'], { forwardOnly: true });
+    if (libCheck !== true) return `lib=${libCheck}`;
+    return inspectPureModule(path.resolve(path.join(ROOT, 'public', 'message-image-model.js')));
+  });
+
+  check('经 lib/ 共享的 thinking-availability 与 model-capabilities 保持纯投影（无 DOM/IO）', () => {
+    const libCheck = inspectPureModule(path.resolve(path.join(ROOT, 'lib', 'thinking-availability.js')),
+      ['../public/thinking-availability.js'], { forwardOnly: true });
+    if (libCheck !== true) return `lib=${libCheck}`;
+    const thinkingCheck = inspectPureModule(path.resolve(path.join(ROOT, 'public', 'thinking-availability.js')),
+      ['./model-capabilities.js']);
+    if (thinkingCheck !== true) return `thinking=${thinkingCheck}`;
+    const capsCheck = inspectPureModule(path.resolve(path.join(ROOT, 'public', 'model-capabilities.js')));
+    return capsCheck === true || `caps=${capsCheck}`;
   });
 
   check('没有任何模块 import server.js（否则成环）', () => {

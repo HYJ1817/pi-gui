@@ -8,7 +8,7 @@ import { nativeQuotaWorkerSource } from './quota.js';
 import { mergeModelCapabilities } from '../lib/model-capabilities.js';
 import { systemWorkerProxy, systemWorkerProxyPrelude } from './system-network-agent.js';
 import { scrubInternalEnv } from './child-env.js';
-import { isThinkingLevel } from '../public/thinking-availability.js';
+import { isThinkingLevel } from '../lib/thinking-availability.js';
 
 export function safeAuthUrl(value) {
   if (typeof value !== 'string' || value.length > 8192 || /[\u0000-\u0020\u007f]/.test(value)) return null;

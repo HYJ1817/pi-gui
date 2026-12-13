@@ -252,12 +252,20 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   const recovered = output.querySelector('.execution-turn');
   assert.ok(recovered);
   assert.equal(recovered.querySelector('.message-edit')?.hidden, false);
+  const supplement = recovered.querySelector('[data-history-message-id="R-supplement"]');
+  assert.equal(supplement?.dataset.turnContinued, '',
+    'recovered P5 supplemental input remains attached to its parent turn');
+  const regenButtons = [...recovered.querySelectorAll('.message-regenerate')];
+  assert.equal(regenButtons.length, 1,
+    'recovered P5 turn with supplemental input renders exactly one regenerate action on the final answer');
+  assert.match(regenButtons[0].closest('.message-actions')?.parentElement?.textContent || '', /R answer/,
+    'regenerate action belongs to the final answer rather than the intermediate progress message');
   newUser.querySelector('.message-edit').click();
   await new Promise(resolve => setImmediate(resolve));
   assert.match(newUser.querySelector('.message-edit-status')?.textContent, /会话历史已经变化/);
   newUser.querySelector('.message-edit-submit').click();
   await new Promise(resolve => setImmediate(resolve));
-  recovered.querySelector('.message-regenerate').click();
+  regenButtons[0].click();
   await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(edits.map(edit => [edit.action, edit.edit?.kind, edit.edit?.userIndex]),
     [['edit-preflight', 'edit', 2], ['edit-preflight', 'regenerate', 2]],

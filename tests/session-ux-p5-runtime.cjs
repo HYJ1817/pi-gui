@@ -451,3 +451,118 @@ test('regenerate and edit-resend invalidate prior settlement across intermediate
   assert.equal(output.querySelectorAll('[data-role="assistant"] .message-copy').length, 1);
   assert.equal(output.querySelectorAll('[data-role="assistant"] .message-usage').length, 1);
 });
+
+test('editing a supplemental/steer user message creates a fresh unsettled turn and targets its own userIndex on regenerate', async t => {
+  const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), { url: 'http://fixture.invalid/', pretendToBeVisual: true });
+  const w = dom.window, d = w.document;
+  for (const key of ['window', 'document', 'localStorage', 'HTMLElement', 'Event', 'CustomEvent',
+    'Node', 'MutationObserver']) global[key] = key === 'window' ? w : w[key];
+  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
+  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
+  const fetches = [];
+  global.fetch = async (url, options) => {
+    fetches.push({ url: String(url), options });
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+
+  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+  const { observeRuntimeFrame, runtimeStore, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  const owner = { backendInstance: 'backend-steer-edit', projectId: 'project', repoId: 'repo',
+    workspaceId: 'work-steer', workspaceEpoch: '1', conversationId: 'conv-steer-edit',
+    runtimeId: 'runtime-steer', runtimeGeneration: 'gen-1', sessionId: 'native-steer' };
+  let branchEpoch = 0;
+  let seq = 0;
+  const makeItem = (activity = 'idle', revision = 1) => ({
+    conversationId: owner.conversationId, owner, revision, lifecycle: 'ready', activity,
+    execution: { branchEpoch, startSequence: 0, observedAt: 1000 },
+  });
+  seedRuntimeSnapshot({ backendInstance: 'backend-steer-edit', items: [makeItem()] });
+
+  const host = d.createElement('div');
+  d.body.append(host);
+  const view = createRuntimeConversation({ host });
+  t.after(() => { view.dispose(); w.close(); });
+  view.show(owner.conversationId);
+  const output = view.element.querySelector('.rtc-output');
+
+  const emit = (event, activity = null) => {
+    seq++;
+    if (event.type === 'execution_branch') {
+      branchEpoch++;
+      assert.equal(observeRuntimeFrame({ type: 'runtime_state', owner, item: makeItem('running', branchEpoch + 1) }), true);
+    }
+    assert.equal(observeRuntimeFrame({
+      type: 'runtime_event', owner, eventSequence: seq,
+      execution: { branchEpoch, startSequence: 0, observedAt: 1000 + seq },
+      event: projectRuntimeEvent(event, activity),
+    }), true);
+  };
+
+  // Turn 1: primary user input (userIndex 0) -> mid assistant -> supplemental steer (userIndex 1) -> final assistant -> settled.
+  emit({ type: 'agent_start' });
+  emit(start(user([text('主任务问题')])));
+  emit(end(user([text('主任务问题')])));
+  const midA = assistant([text('主任务前半段说明')], 'stop');
+  emit(start(midA));
+  emit(end(midA));
+  emit(start(user([text('运行中补充要求')])));
+  emit(end(user([text('运行中补充要求')])));
+  const steerBlock = runtimeStore.get(owner.conversationId).timeline.find(b => b.kind === 'user' && b.userIndex === 1);
+  assert.ok(steerBlock);
+  assert.equal(runtimeStore.isSupplementalRunInput(steerBlock), true, 'mid-run steer is marked supplemental');
+  const finalA = assistant([text('合并补充后的答案')], 'stop');
+  emit(start(finalA));
+  emit(end(finalA));
+  emit({ type: 'agent_settled', aborted: false });
+  assert.equal(output.querySelectorAll('[data-role="assistant"] .message-regenerate').length, 1);
+
+  // Cancelling an edit on the supplemental input must preserve its supplemental status and settled actions.
+  const cancelled = runtimeStore.beginUserEdit(owner.conversationId, owner, 1);
+  assert.ok(cancelled);
+  assert.equal(runtimeStore.cancelUserEdit(owner.conversationId, owner, cancelled), true);
+  assert.equal(runtimeStore.isSupplementalRunInput(steerBlock), true, 'cancelled edit preserves supplemental flag');
+  assert.equal(output.querySelectorAll('[data-role="assistant"] .message-regenerate').length, 1);
+
+  // Now edit & resend the supplemental steer (userIndex 1) into an independent new turn!
+  const pendingSteerEdit = runtimeStore.beginUserEdit(owner.conversationId, owner, 1);
+  assert.ok(pendingSteerEdit);
+  assert.equal(runtimeStore.applyUserEdit(owner.conversationId, owner, pendingSteerEdit, { text: '编辑后的独立补充任务', entryId: 'u-steer-edited' }), true);
+  assert.equal(runtimeStore.isSupplementalRunInput(steerBlock), false, 'applied edit clears old supplemental mark');
+  emit({ type: 'execution_branch' });
+  emit({ type: 'agent_start' });
+  emit(start(user([text('编辑后的独立补充任务')])));
+  emit(end(user([text('编辑后的独立补充任务')])));
+
+  // Intermediate reply + tool execution + final message_end before agent_settled MUST NOT show actions on the new turn.
+  const newMid = assistant([text('补充任务中间回复'), call('t-steer', 'read')], 'toolUse');
+  emit(start(newMid));
+  emit(end(newMid));
+  const newMidRow = [...output.querySelectorAll('[data-role="assistant"]')].find(r => r.textContent.includes('补充任务中间回复'));
+  assert.ok(newMidRow);
+  assert.equal(newMidRow.querySelector('.message-actions'), null, 'edited supplemental turn intermediate message_end must not inherit Turn 1 settlement');
+  emit({ type: 'tool_execution_start', toolCallId: 't-steer', toolName: 'read' }, { kind: 'read', title: '读取文件' });
+  assert.equal(newMidRow.querySelector('.message-actions'), null, 'edited supplemental turn during tool execution has no actions');
+  emit({ type: 'tool_execution_end', toolCallId: 't-steer', isError: false });
+
+  const newFinal = assistant([text('补充任务最终答案')], 'stop');
+  emit(start(newFinal));
+  emit(end(newFinal));
+  const newFinalRow = [...output.querySelectorAll('[data-role="assistant"]')].find(r => r.textContent.includes('补充任务最终答案'));
+  assert.ok(newFinalRow);
+  assert.equal(newFinalRow.querySelector('.message-actions'), null, 'edited supplemental final message_end before agent_settled has no actions');
+
+  // Settle the new turn: actions appear on newFinalRow and Regenerate targets userIndex 1 (NOT 0!).
+  emit({ type: 'agent_settled', aborted: false });
+  assert.ok(newFinalRow.querySelector('.message-copy'), 'settled edited supplemental turn shows copy');
+  assert.ok(newFinalRow.querySelector('.message-usage'), 'settled edited supplemental turn shows usage');
+  const regenBtn = newFinalRow.querySelector('.message-regenerate');
+  assert.ok(regenBtn, 'settled edited supplemental turn shows regenerate');
+  fetches.length = 0;
+  regenBtn.click();
+  await new Promise(resolve => setImmediate(resolve));
+  const preflight = fetches.map(({ options }) => {
+    try { return JSON.parse(options?.body); } catch { return null; }
+  }).find(body => body?.action === 'edit-preflight' && body.edit?.kind === 'regenerate');
+  assert.equal(preflight?.edit?.userIndex, 1, 'regenerate on edited supplemental turn targets userIndex 1, not Turn 1 userIndex 0');
+});

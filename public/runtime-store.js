@@ -509,6 +509,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (index >= 0) r.timeline.splice(index, 1);
     }
     resetEditedTail(r, pending.oldBlocks);
+    // Editing a prior supplemental/steer user message starts an independent new
+    // turn at this target; clear its old supplemental mark and stale recovered cut.
+    subsequentRunInputs.delete(pending.target);
+    r.recoveredExecution = null;
     const epoch = branchEpochOf(r);
     const existing = r.turnStates.get(pending.target);
     if (!pending.applied && !pending.eventApplied || !existing || existing.settled !== false || r.activeTurnInput !== pending.target) {

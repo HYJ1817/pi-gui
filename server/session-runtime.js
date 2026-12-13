@@ -25,6 +25,8 @@ import { runtimeSessionWitnessAsync } from './provider-config-sync.js';
 import { createExecutionToolProjection, executionSubmission, readExecutionBranch,
   projectRuntimeEntry, projectRuntimeEntryRead } from './execution-timeline.js';
 import { projectRuntimeMessageImages } from './message-image-references.js';
+import { captureNativeSessionBaseline, verifyFrozenFileStampSync, MAX_LIVE_DELTA_BYTES } from './runtime-message-images.js';
+import { scrubInternalEnv } from './child-env.js';
 import { safeToolName, usageProjection } from '../public/runtime-timeline.js';
 import { safeFallbackFailure } from '../lib/model-fallback.js';
 import { createHtmlRenderBridge } from './html-render-bridge.js';
@@ -37,6 +39,168 @@ const fail = code => Object.assign(Error(code), { code });
 const TASK_READ_COMMANDS = ['get_state', 'get_messages', 'get_entries', 'get_tree', 'get_session_stats',
   'get_available_models', 'get_available_thinking_levels', 'get_commands'];
 const TREE_DISPLAY_LIMIT = 4096;
+const SINCE_PROBE_LIMIT = 16;
+const SINCE_PROBE_MAX_BYTES = 1024 * 1024;
+const SINCE_PROBE_TIMEOUT_MS = 8000;
+const SINCE_PROBE_TTL_MS = 5 * 60 * 1000;
+const sinceCapabilityCache = new Map();
+const inflightSinceProbes = new Map();
+
+function getSinceCapability(key) {
+  const entry = sinceCapabilityCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    sinceCapabilityCache.delete(key);
+    return null;
+  }
+  sinceCapabilityCache.delete(key);
+  sinceCapabilityCache.set(key, entry);
+  return entry.supported;
+}
+
+function putSinceCapability(key, supported) {
+  if (sinceCapabilityCache.has(key)) sinceCapabilityCache.delete(key);
+  while (sinceCapabilityCache.size >= SINCE_PROBE_LIMIT) {
+    const oldest = sinceCapabilityCache.keys().next().value;
+    if (oldest === undefined) break;
+    sinceCapabilityCache.delete(oldest);
+  }
+  sinceCapabilityCache.set(key, { supported: supported === true, expiresAt: Date.now() + SINCE_PROBE_TTL_MS });
+}
+
+function sinceProbeCacheKey(launch, node, entry) {
+  const fileStat = target => {
+    if (typeof target !== 'string' || !target) return null;
+    try {
+      const st = fs.statSync(target);
+      return st.isFile() ? [st.dev, st.ino, st.size, st.mtimeMs] : null;
+    } catch { return null; }
+  };
+  const pkgDir = typeof launch?.packageDir === 'function' ? launch.packageDir() : null;
+  const pkgJson = pkgDir ? path.join(pkgDir, 'package.json') : null;
+  const entryTarget = typeof entry?.entryPath === 'string' && entry.entryPath
+    ? entry.entryPath
+    : entry?.baseArgs?.find(arg => typeof arg === 'string' && !arg.startsWith('-')) || '';
+  return JSON.stringify([
+    launch?.identityKey?.() || '',
+    node,
+    entry?.version || '',
+    entry?.baseArgs || [],
+    fileStat(entryTarget),
+    fileStat(pkgJson),
+    fileStat(pkgDir ? path.join(pkgDir, 'dist', 'modes', 'rpc', 'rpc-mode.js') : null),
+  ]);
+}
+
+/** Behavioral probe of Pi `get_entries({ since })` in an isolated `--no-session`
+ * child with a 1 MiB output cap. Never touches the active working Pi process. */
+function probeGetEntriesSince({ key, node, entry, cwd, env, supervisor, isDisposed = () => false }) {
+  const cached = getSinceCapability(key);
+  if (cached !== null) return Promise.resolve(cached);
+  if (inflightSinceProbes.has(key)) return inflightSinceProbes.get(key);
+  const run = (async () => {
+    let child = null;
+    let settled = false;
+    let outcome = { supported: false, definitive: false };
+    let timer = null;
+    let closeWait = Promise.resolve();
+    try {
+      child = supervisor.spawnProcess(
+        node,
+        [...entry.baseArgs, '--mode', 'rpc', '--no-session', '--no-extensions', '--no-mcp'],
+        {
+          cwd,
+          env: { ...scrubInternalEnv(env), ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1', PI_OFFLINE: '1' },
+          shell: false,
+          stdio: ['pipe', 'pipe', 'pipe'],
+          windowsHide: true,
+        },
+      );
+      closeWait = new Promise(resolve => {
+        child.once('close', resolve);
+        child.once('error', resolve);
+      });
+      outcome = await new Promise(resolve => {
+        let stdoutBuf = '';
+        let totalBytes = 0;
+        let step1 = null;
+        let step2Ok = false;
+        let waitingStep3 = false;
+        const finish = (supported, definitive = false) => {
+          if (settled) return;
+          settled = true;
+          if (timer) clearTimeout(timer);
+          resolve({ supported: supported === true, definitive: definitive === true });
+        };
+        timer = setTimeout(() => finish(false, false), SINCE_PROBE_TIMEOUT_MS);
+        if (typeof timer.unref === 'function') timer.unref();
+        child.once('error', () => finish(false, false));
+        child.once('close', () => finish(false, false));
+        child.stdin?.on('error', () => {});
+        child.stderr?.resume?.();
+        child.stdout?.setEncoding('utf8');
+        child.stdout?.on('data', chunk => {
+          if (settled) return;
+          totalBytes += Buffer.byteLength(chunk);
+          if (totalBytes > SINCE_PROBE_MAX_BYTES) { finish(false, true); return; }
+          stdoutBuf += chunk;
+          let nl;
+          while ((nl = stdoutBuf.indexOf('\n')) !== -1) {
+            const line = stdoutBuf.slice(0, nl).replace(/\r$/, '');
+            stdoutBuf = stdoutBuf.slice(nl + 1);
+            if (!line) continue;
+            let msg;
+            try { msg = JSON.parse(line); } catch { continue; }
+            if (msg?.type !== 'response' || msg.command !== 'get_entries') continue;
+            if (msg.id === 1) {
+              if (msg.success !== true || !Array.isArray(msg.data?.entries)) { finish(false, true); return; }
+              step1 = msg.data;
+              const lastId = step1.entries.at(-1)?.id;
+              if (typeof lastId === 'string' && lastId) {
+                waitingStep3 = true;
+                try { child.stdin.write(JSON.stringify({ type: 'get_entries', since: lastId, id: 3 }) + '\n'); }
+                catch { finish(false, false); return; }
+              }
+              if (step2Ok && !waitingStep3) finish(true, true);
+            } else if (msg.id === 2) {
+              if (msg.success !== false) { finish(false, true); return; }
+              step2Ok = true;
+              if (step1 && !waitingStep3) finish(true, true);
+            } else if (msg.id === 3 && waitingStep3) {
+              const ok = msg.success === true && Array.isArray(msg.data?.entries)
+                && msg.data.entries.length === 0 && msg.data.leafId === step1?.leafId;
+              finish(step2Ok && ok, true);
+            }
+          }
+        });
+        child.once('spawn', () => {
+          if (settled) return;
+          try {
+            child.stdin.write(JSON.stringify({ type: 'get_entries', id: 1 }) + '\n');
+            child.stdin.write(JSON.stringify({ type: 'get_entries', since: '__pi_gui_since_probe__', id: 2 }) + '\n');
+          } catch { finish(false, false); }
+        });
+      });
+    } catch { outcome = { supported: false, definitive: false }; }
+    finally {
+      if (timer) clearTimeout(timer);
+      if (child) {
+        try { child.stdin?.end(); } catch {}
+        try { await supervisor.killProcessTree(child); } catch {}
+        await Promise.race([closeWait, new Promise(r => {
+          const closeTimer = setTimeout(r, 1500);
+          closeTimer.unref?.();
+        })]);
+      }
+    }
+    if (outcome.definitive && !isDisposed()) putSinceCapability(key, outcome.supported);
+    return outcome.supported;
+  })();
+  inflightSinceProbes.set(key, run);
+  return run.finally(() => {
+    if (inflightSinceProbes.get(key) === run) inflightSinceProbes.delete(key);
+  });
+}
 function safeTreeText(value, limit = 320) {
   if (typeof value !== 'string') return '';
   return value.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').slice(0, limit);
@@ -378,6 +542,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const sessions = createSessions({ runtime, env: runtimeEnv, dataDir, extraSessionRoots: sessionDir ? [sessionDir] : [] });
   let resumeFile = null;
   let unflushedSessionId = null;
+  let preSpawnBaseline = null;
+  let verifiedBaseline = null;
+  let spawnedLaunchKey = null;
+  let verifiedLaunchKey = null;
   const resumeCurrent = async file => (await readSessionTextAsync(file, { expected: context, maxBytes: 0 })).ok;
   if (context.sessionId) {
     try {
@@ -453,7 +621,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     processLaunch: restricted ? null : managed,
     sessionChangeLaunch: restricted ? null : changes, toolLaunch, planLaunch: planBridge,
     editLaunch, htmlLaunch: htmlBridge, subagentLaunch: restricted ? null : subagentLaunch || nativeParent,
-    spawnProcess: (_command, args, opts) => supervisor.spawnProcess(node, [...entry.baseArgs, ...args], { ...opts, shell: false }),
+    spawnProcess: (_command, args, opts) => {
+      spawnedLaunchKey = sinceProbeCacheKey(launch, node, entry);
+      return supervisor.spawnProcess(node, [...entry.baseArgs, ...args], { ...opts, shell: false });
+    },
     killProcessTree: supervisor.killProcessTree,
     captureProviderLaunch: captureProviderLaunch && (scope => captureProviderLaunch(scope, launch, entry)),
     publish(event) {
@@ -470,6 +641,29 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
         lateEditAcceptGuard = null;
       }
       if (event.type === 'agent_settled' || event.type === 'bridge_status' && event.state !== 'ready') approvals.clear();
+      if (event.type === 'bridge_status') {
+        if (event.state === 'ready') {
+          const readyLaunchKey = sinceProbeCacheKey(launch, node, entry);
+          verifiedLaunchKey = spawnedLaunchKey && readyLaunchKey === spawnedLaunchKey
+            ? { bridgeRun: event.bridgeRun, key: readyLaunchKey }
+            : null;
+          if (resumeFile && preSpawnBaseline) {
+            const frozen = verifyFrozenFileStampSync(
+              preSpawnBaseline.real, resumeFile,
+              { sessionIdentity: context.sessionIdentity || null },
+              preSpawnBaseline.fileIdentity, preSpawnBaseline.stamp,
+            );
+            verifiedBaseline = frozen ? { bridgeRun: event.bridgeRun, ...preSpawnBaseline } : null;
+          } else if (!resumeFile) {
+            verifiedBaseline = { bridgeRun: event.bridgeRun, empty: true };
+          } else {
+            verifiedBaseline = null;
+          }
+        } else {
+          verifiedBaseline = null;
+          verifiedLaunchKey = null;
+        }
+      }
       // Ownership fields are generated on this side of the child protocol.
       const projected = projectProcessEvent(event);
       const { generationRequestId: _request, generationResult: _result, ...native } = projected;
@@ -626,8 +820,14 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     },
     providerSession: (state, identity) => runtimeSessionWitnessAsync(state, sessions.resolveByUuidAsync, identity),
     start: async () => {
+      preSpawnBaseline = null;
+      verifiedBaseline = null;
       if (resumeFile) {
         if (!context.isCurrent() || !await resumeCurrent(resumeFile) || !context.isCurrent()) throw fail('session_unavailable');
+        preSpawnBaseline = await captureNativeSessionBaseline(resumeFile, {
+          sessionId: context.sessionId, cwd: context.cwd, sessionIdentity: context.sessionIdentity,
+        });
+        if (!context.isCurrent()) { preSpawnBaseline = null; throw fail('session_unavailable'); }
         return rpc.restart({ sessionPath: resumeFile });
       }
       const result = await rpc.start();
@@ -651,11 +851,34 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (disposed || !context.isCurrent()) return Promise.resolve(null);
       return rpc.request({ type: 'get_state' }, { timeoutMs: 3000, strict: true });
     },
-    readEntriesSince: since => {
+    probeEntriesSince: async () => {
+      if (disposed || !context.isCurrent()) return false;
+      const bridgeRun = rpc.getState().bridgeRun;
+      const expectedKey = verifiedLaunchKey?.bridgeRun === bridgeRun ? verifiedLaunchKey.key : null;
+      const currentKey = sinceProbeCacheKey(launch, node, entry);
+      // Fail closed if Pi on disk drifted after this live process spawned.
+      if (!expectedKey || !currentKey || currentKey !== expectedKey) return false;
+      const supported = await probeGetEntriesSince({
+        key: currentKey,
+        node, entry, cwd: context.cwd, env: runtimeEnv, supervisor,
+        isDisposed: () => disposed || !context.isCurrent(),
+      });
+      if (!supported || disposed || !context.isCurrent()) return false;
+      return rpc.getState().bridgeRun === bridgeRun && sinceProbeCacheKey(launch, node, entry) === expectedKey;
+    },
+    getBranchBaseline: () => {
+      if (disposed || !context.isCurrent() || !verifiedBaseline) return null;
+      return verifiedBaseline.bridgeRun === rpc.getState().bridgeRun ? verifiedBaseline : null;
+    },
+    readInitialEntries: ({ maxResponseBytes = MAX_LIVE_DELTA_BYTES } = {}) => {
+      if (disposed || !context.isCurrent()) return Promise.resolve(null);
+      return rpc.request({ type: 'get_entries' }, { timeoutMs: 3000, strict: true, maxResponseBytes });
+    },
+    readEntriesSince: (since, { maxResponseBytes = MAX_LIVE_DELTA_BYTES } = {}) => {
       if (disposed || !context.isCurrent() || typeof since !== 'string' || !since || since.length > 160) {
         return Promise.resolve(null);
       }
-      return rpc.request({ type: 'get_entries', since }, { timeoutMs: 3000, strict: true });
+      return rpc.request({ type: 'get_entries', since }, { timeoutMs: 3000, strict: true, maxResponseBytes });
     },
     getState: rpc.getState, request: async cmd => {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');

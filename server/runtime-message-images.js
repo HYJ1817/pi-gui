@@ -6,17 +6,20 @@ import { sniffImageBytes } from '../lib/attachment-types.js';
 import {
   MESSAGE_IMAGE_LIMIT, MESSAGE_IMAGE_EXTENSIONS, MESSAGE_IMAGE_PART_LIMIT,
   validImagePartIndex, validMessageImageDigest,
-} from '../public/message-image-model.js';
+} from '../lib/message-image-model.js';
 import { runtimeImageDigest, MESSAGE_IMAGE_BASE64_LIMIT } from './message-image-references.js';
 
 const MAX_NATIVE_SESSION_BYTES = 256 * 1024 * 1024;
 const MAX_LINE_BYTES = 64 * 1024 * 1024;
 const MAX_NATIVE_ENTRIES = 100_000;
 const MAX_LIVE_DELTA_ENTRIES = 256;
+export const MAX_LIVE_DELTA_BYTES = 16 * 1024 * 1024;
+const SAFE_SMALL_SESSION_BYTES = 4 * 1024 * 1024;
 const READ_CHUNK_BYTES = 256 * 1024;
 const HEADER_PROBE_BYTES = 64 * 1024;
 const INDEX_CACHE_LIMIT = 8;
 const INDEX_CACHE_MAX_ENTRIES = 50_000;
+const LIVE_LEDGER_LIMIT = 16;
 const OPEN_READ_FLAGS = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
 
 const pathKey = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
@@ -179,8 +182,219 @@ function decodeFromRawEntry(entry, messageId, selector, expectedDigest = null) {
   return decodeImage(part);
 }
 
-function parseDeltaEntries(rawEntries, existingIds) {
-  if (!Array.isArray(rawEntries) || rawEntries.length > MAX_LIVE_DELTA_ENTRIES) return null;
+export function verifyFrozenFileStampSync(real, file, expectedFile, expectedIdentity, expectedStamp) {
+  try {
+    if (pathKey(fs.realpathSync(file)) !== pathKey(real)) return false;
+    const st = fs.lstatSync(real);
+    if (!st.isFile() || st.isSymbolicLink() || st.nlink !== 1) return false;
+    if (expectedIdentity && !sameFile(st, expectedIdentity)) return false;
+    if (expectedFile?.sessionIdentity && !sameFile(st, expectedFile.sessionIdentity)) return false;
+    return sameStamp(stampOf(st), expectedStamp);
+  } catch { return false; }
+}
+
+async function streamSessionFile(real, file, expected, { requireFrozen }) {
+  let handle;
+  try {
+    const beforeLstat = await fs.promises.lstat(real);
+    if (!beforeLstat.isFile() || beforeLstat.isSymbolicLink() || beforeLstat.nlink !== 1) return null;
+    handle = await fs.promises.open(real, OPEN_READ_FLAGS);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || !sameFile(stat, beforeLstat)
+      || (expected.sessionIdentity && !sameFile(stat, expected.sessionIdentity))
+      || stat.size <= 0 || stat.size > MAX_NATIVE_SESSION_BYTES) return null;
+    const beforeStamp = stampOf(stat);
+    const entries = [];
+    const byId = new Map();
+    const offsetsById = new Map();
+    let headerValidated = false;
+    let offset = 0;
+    let lineStart = 0;
+    let pendingParts = [];
+    let pendingBytes = 0;
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+
+    const consumeLine = (lineBuf, startOffset) => {
+      let end = lineBuf.length;
+      if (end > 0 && lineBuf[end - 1] === 0x0d) end--;
+      if (!headerValidated) {
+        const header = JSON.parse(lineBuf.subarray(0, end).toString('utf8'));
+        if (!validateSessionHeader(header, expected)) return false;
+        headerValidated = true;
+        return true;
+      }
+      if (end === 0) return true;
+      const text = lineBuf.subarray(0, end).toString('utf8');
+      if (!text.trim()) return true;
+      if (entries.length >= MAX_NATIVE_ENTRIES) return false;
+      const parsed = JSON.parse(text);
+      const meta = summarizeEntry(parsed, startOffset, end, false);
+      if (!meta || byId.has(meta.id)) return false;
+      entries.push(meta);
+      byId.set(meta.id, meta);
+      if (meta.images) offsetsById.set(meta.id, { lineOffset: startOffset, lineLength: end });
+      return true;
+    };
+
+    while (offset < stat.size) {
+      const toRead = Math.min(READ_CHUNK_BYTES, stat.size - offset);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, offset);
+      if (bytesRead <= 0) return null;
+      let cursor = 0;
+      while (cursor < bytesRead) {
+        const nl = chunk.indexOf(0x0a, cursor);
+        if (nl >= 0 && nl < bytesRead) {
+          const segLen = nl - cursor;
+          if (pendingBytes + segLen > MAX_LINE_BYTES) return null;
+          const lineBuf = pendingParts.length
+            ? Buffer.concat([...pendingParts, chunk.subarray(cursor, nl)], pendingBytes + segLen)
+            : chunk.subarray(cursor, nl);
+          if (!consumeLine(lineBuf, lineStart)) return null;
+          pendingParts = [];
+          pendingBytes = 0;
+          lineStart = offset + nl + 1;
+          cursor = nl + 1;
+        } else {
+          const tail = Buffer.from(chunk.subarray(cursor, bytesRead));
+          if (pendingBytes + tail.length > MAX_LINE_BYTES) return null;
+          pendingParts.push(tail);
+          pendingBytes += tail.length;
+          cursor = bytesRead;
+        }
+      }
+      offset += bytesRead;
+    }
+    if (pendingBytes > 0) {
+      const lineBuf = pendingParts.length === 1 ? pendingParts[0] : Buffer.concat(pendingParts, pendingBytes);
+      if (!consumeLine(lineBuf, lineStart)) return null;
+    }
+    if (!headerValidated || !await verifyHandleHeader(handle, expected)) return null;
+    const afterStat = await handle.stat();
+    const namedLstat = await fs.promises.lstat(real);
+    const stillReal = await fs.promises.realpath(file);
+    if (!sameFile(stat, afterStat) || !sameFile(stat, namedLstat) || afterStat.nlink !== 1
+      || namedLstat.isSymbolicLink() || pathKey(stillReal) !== pathKey(real)) return null;
+    const frozen = sameStamp(beforeStamp, stampOf(afterStat)) && sameStamp(beforeStamp, stampOf(namedLstat));
+    if (requireFrozen && !frozen) return null;
+    if (!requireFrozen && afterStat.size < stat.size) return null;
+    return {
+      real,
+      fileIdentity: fileIdentityOf(stat),
+      stamp: beforeStamp,
+      size: stat.size,
+      frozen,
+      entries,
+      byId,
+      offsetsById,
+      lastEntryId: entries.at(-1)?.id ?? null,
+    };
+  } catch { return null; }
+  finally { if (handle) await handle.close().catch(() => {}); }
+}
+
+/** Capture a frozen startup baseline for a resumed native session BEFORE Pi opens it.
+ * Retains only tree topology, image SHA-256 digests and line offsets — zero image bytes. */
+export async function captureNativeSessionBaseline(file, expected) {
+  if (typeof file !== 'string' || !file || !expected?.sessionId || !expected?.cwd) return null;
+  try {
+    const real = await fs.promises.realpath(file);
+    if (pathKey(real) !== pathKey(file)) return null;
+    return await streamSessionFile(real, file, expected, { requireFrozen: true });
+  } catch { return null; }
+}
+
+/** Map byte offsets ONLY for newly appended tail lines; never modifies ledger topology. */
+async function indexAppendedLineOffsets(real, file, expected, fileIdentity, startOffset, ledgerById) {
+  let handle;
+  try {
+    const beforeLstat = await fs.promises.lstat(real);
+    if (!beforeLstat.isFile() || beforeLstat.isSymbolicLink() || beforeLstat.nlink !== 1) return null;
+    handle = await fs.promises.open(real, OPEN_READ_FLAGS);
+    const stat = await handle.stat();
+    if (!stat.isFile() || stat.nlink !== 1 || !sameFile(stat, beforeLstat) || !sameFile(stat, fileIdentity)
+      || (expected.sessionIdentity && !sameFile(stat, expected.sessionIdentity))
+      || stat.size < startOffset || stat.size > MAX_NATIVE_SESSION_BYTES) return null;
+    if (stat.size - startOffset > MAX_LIVE_DELTA_BYTES * 2) return null;
+    if (!await verifyHandleHeader(handle, expected)) return null;
+    let offset = startOffset;
+    let lineStart = startOffset;
+    let safeNextOffset = startOffset;
+    let sawUnknown = false;
+    let scannedLines = 0;
+    let pendingParts = [];
+    let pendingBytes = 0;
+    const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
+    const found = new Map();
+    const recordLine = (lineBuf, lineOffset, lineEndOffset) => {
+      let end = lineBuf.length;
+      if (end > 0 && lineBuf[end - 1] === 0x0d) end--;
+      if (end === 0) { if (!sawUnknown) safeNextOffset = lineEndOffset; return true; }
+      const text = lineBuf.subarray(0, end).toString('utf8');
+      if (!text.trim()) { if (!sawUnknown) safeNextOffset = lineEndOffset; return true; }
+      if (scannedLines >= MAX_NATIVE_ENTRIES) return false;
+      scannedLines++;
+      const parsed = JSON.parse(text);
+      if (lineOffset === 0 && parsed?.type === 'session') {
+        if (!validateSessionHeader(parsed, expected)) return false;
+        if (!sawUnknown) safeNextOffset = lineEndOffset;
+        return true;
+      }
+      if (!isObject(parsed) || !validEntryId(parsed.id)) return false;
+      const known = ledgerById.get(parsed.id);
+      if (known) {
+        if (known.images && !found.has(parsed.id)) found.set(parsed.id, { lineOffset, lineLength: end });
+        if (!sawUnknown) safeNextOffset = lineEndOffset;
+      } else {
+        sawUnknown = true;
+      }
+      return true;
+    };
+    while (offset < stat.size) {
+      const toRead = Math.min(READ_CHUNK_BYTES, stat.size - offset);
+      const { bytesRead } = await handle.read(chunk, 0, toRead, offset);
+      if (bytesRead <= 0) return null;
+      let cursor = 0;
+      while (cursor < bytesRead) {
+        const nl = chunk.indexOf(0x0a, cursor);
+        if (nl >= 0 && nl < bytesRead) {
+          const segLen = nl - cursor;
+          if (pendingBytes + segLen > MAX_LINE_BYTES) return null;
+          const lineBuf = pendingParts.length
+            ? Buffer.concat([...pendingParts, chunk.subarray(cursor, nl)], pendingBytes + segLen)
+            : chunk.subarray(cursor, nl);
+          if (!recordLine(lineBuf, lineStart, offset + nl + 1)) return null;
+          pendingParts = [];
+          pendingBytes = 0;
+          lineStart = offset + nl + 1;
+          cursor = nl + 1;
+        } else {
+          const tail = Buffer.from(chunk.subarray(cursor, bytesRead));
+          if (pendingBytes + tail.length > MAX_LINE_BYTES) return null;
+          pendingParts.push(tail);
+          pendingBytes += tail.length;
+          cursor = bytesRead;
+        }
+      }
+      offset += bytesRead;
+    }
+    if (pendingBytes > 0) {
+      const lineBuf = pendingParts.length === 1 ? pendingParts[0] : Buffer.concat(pendingParts, pendingBytes);
+      if (!recordLine(lineBuf, lineStart, stat.size)) return null;
+    }
+    if (!await verifyHandleHeader(handle, expected)) return null;
+    const afterStat = await handle.stat();
+    const namedLstat = await fs.promises.lstat(real);
+    const stillReal = await fs.promises.realpath(file);
+    if (!sameFile(stat, afterStat) || !sameFile(stat, namedLstat) || afterStat.nlink !== 1
+      || afterStat.size < stat.size
+      || namedLstat.isSymbolicLink() || pathKey(stillReal) !== pathKey(real)) return null;
+    return { nextOffset: safeNextOffset, found };
+  } catch { return null; }
+  finally { if (handle) await handle.close().catch(() => {}); }
+}
+
+function parseDeltaEntries(rawEntries, existingIds, maxCount = MAX_LIVE_DELTA_ENTRIES) {
+  if (!Array.isArray(rawEntries) || rawEntries.length > maxCount) return null;
   const list = [];
   const byId = new Map();
   for (const raw of rawEntries) {
@@ -192,20 +406,17 @@ function parseDeltaEntries(rawEntries, existingIds) {
   return { list, byId };
 }
 
-function isForwardAppendConsistent(delta2, previousLeafId, matchedMessageId) {
-  if (delta2.leafId === previousLeafId) return delta2.list.length === 0;
-  if (!validEntryId(delta2.leafId) || !delta2.list.length) return false;
-  for (const entry of delta2.list) {
-    if (entry.type === 'context_edit' && entry.targetId === matchedMessageId) return false;
-  }
+function isForwardAppendConsistent(currentLeafId, previousLeafId, matchedMessageId, byId) {
+  if (currentLeafId === previousLeafId) return byId.has(previousLeafId);
+  if (!validEntryId(currentLeafId)) return false;
   const seen = new Set();
-  let cursor = delta2.byId.get(delta2.leafId);
-  if (!cursor) return false;
+  let cursor = byId.get(currentLeafId);
   while (cursor) {
     if (seen.has(cursor.id)) return false;
     seen.add(cursor.id);
+    if (cursor.type === 'context_edit' && cursor.targetId === matchedMessageId) return false;
     if (cursor.parentId === previousLeafId) return true;
-    cursor = delta2.byId.get(cursor.parentId);
+    cursor = byId.get(cursor.parentId);
   }
   return false;
 }
@@ -216,7 +427,26 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
   // Never retains raw image bytes or base64 strings.
   const indexCache = new Map();
   const inflightScans = new Map();
+  const liveLedgers = new Map();
+  const inflightInits = new Map();
   let cachedTotalEntries = 0;
+
+  function getLiveLedger(key) {
+    const hit = liveLedgers.get(key);
+    if (!hit) return null;
+    liveLedgers.delete(key);
+    liveLedgers.set(key, hit);
+    return hit;
+  }
+  function putLiveLedger(key, ledger) {
+    if (liveLedgers.has(key)) liveLedgers.delete(key);
+    while (liveLedgers.size >= LIVE_LEDGER_LIMIT) {
+      const oldest = liveLedgers.keys().next().value;
+      if (oldest === undefined) break;
+      liveLedgers.delete(oldest);
+    }
+    liveLedgers.set(key, ledger);
+  }
 
   function putCachedIndex(key, index) {
     if (index.entries.length > INDEX_CACHE_MAX_ENTRIES) return;
@@ -268,93 +498,18 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
         if (!requireFrozen && afterStat.size < stat.size) return null;
         return cached;
       }
+      await handle.close().catch(() => {});
+      handle = null;
       if (inflightScans.has(inflightKey)) {
-        await handle.close().catch(() => {});
-        handle = null;
         return await inflightScans.get(inflightKey);
       }
 
       const scanPromise = (async () => {
-        const entries = [];
-        const byId = new Map();
-        let headerValidated = false;
-        let offset = 0;
-        let lineStart = 0;
-        let pendingParts = [];
-        let pendingBytes = 0;
-        const chunk = Buffer.allocUnsafe(READ_CHUNK_BYTES);
-
-        const consumeLine = (lineBuf, startOffset) => {
-          let end = lineBuf.length;
-          if (end > 0 && lineBuf[end - 1] === 0x0d) end--;
-          if (!headerValidated) {
-            const header = JSON.parse(lineBuf.subarray(0, end).toString('utf8'));
-            if (!validateSessionHeader(header, expected)) return false;
-            headerValidated = true;
-            return true;
-          }
-          if (end === 0) return true;
-          const text = lineBuf.subarray(0, end).toString('utf8');
-          if (!text.trim()) return true;
-          if (entries.length >= MAX_NATIVE_ENTRIES) return false;
-          const parsed = JSON.parse(text);
-          const meta = summarizeEntry(parsed, startOffset, end, false);
-          if (!meta || byId.has(meta.id)) return false;
-          entries.push(meta);
-          byId.set(meta.id, meta);
-          return true;
-        };
-
-        while (offset < stat.size) {
-          const toRead = Math.min(READ_CHUNK_BYTES, stat.size - offset);
-          const { bytesRead } = await handle.read(chunk, 0, toRead, offset);
-          if (bytesRead <= 0) return null;
-          let cursor = 0;
-          while (cursor < bytesRead) {
-            const nl = chunk.indexOf(0x0a, cursor);
-            if (nl >= 0 && nl < bytesRead) {
-              const segLen = nl - cursor;
-              if (pendingBytes + segLen > MAX_LINE_BYTES) return null;
-              const lineBuf = pendingParts.length
-                ? Buffer.concat([...pendingParts, chunk.subarray(cursor, nl)], pendingBytes + segLen)
-                : chunk.subarray(cursor, nl);
-              if (!consumeLine(lineBuf, lineStart)) return null;
-              pendingParts = [];
-              pendingBytes = 0;
-              lineStart = offset + nl + 1;
-              cursor = nl + 1;
-            } else {
-              const tail = Buffer.from(chunk.subarray(cursor, bytesRead));
-              if (pendingBytes + tail.length > MAX_LINE_BYTES) return null;
-              pendingParts.push(tail);
-              pendingBytes += tail.length;
-              cursor = bytesRead;
-            }
-          }
-          offset += bytesRead;
+        const result = await streamSessionFile(real, file, expected, { requireFrozen });
+        if (result?.frozen) {
+          const key = JSON.stringify([pathKey(real), ...result.stamp, expected.sessionId, pathKey(expected.cwd)]);
+          putCachedIndex(key, result);
         }
-        if (pendingBytes > 0) {
-          const lineBuf = pendingParts.length === 1 ? pendingParts[0] : Buffer.concat(pendingParts, pendingBytes);
-          if (!consumeLine(lineBuf, lineStart)) return null;
-        }
-        if (!headerValidated || !await verifyHandleHeader(handle, expected)) return null;
-        const afterStat = await handle.stat();
-        const namedLstat = await fs.promises.lstat(real);
-        const stillReal = await fs.promises.realpath(file);
-        if (!sameFile(stat, afterStat) || !sameFile(stat, namedLstat) || afterStat.nlink !== 1
-          || namedLstat.isSymbolicLink() || pathKey(stillReal) !== pathKey(real)) return null;
-        const frozen = sameStamp(beforeStamp, stampOf(afterStat)) && sameStamp(beforeStamp, stampOf(namedLstat));
-        if (requireFrozen && !frozen) return null;
-        if (!requireFrozen && afterStat.size < stat.size) return null;
-        const result = {
-          real,
-          fileIdentity: fileIdentityOf(stat),
-          stamp: beforeStamp,
-          entries,
-          byId,
-          lastEntryId: entries.at(-1)?.id ?? null,
-        };
-        if (frozen) putCachedIndex(cacheKey, result);
         return result;
       })();
 
@@ -365,12 +520,11 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
     finally { if (handle) await handle.close().catch(() => {}); }
   }
 
-  async function readSingleEntryImage(real, file, expected, fileIdentity, matched, selector, { requireFrozen, expectedStamp }) {
+  async function readSingleEntryImage(real, file, expected, fileIdentity, matched, location, selector, { requireFrozen, expectedStamp }) {
     const source = matched.source;
-    if (source.rawEntry) return decodeFromRawEntry(source.rawEntry, matched.messageId, selector, matched.partDigest);
-    if (!Number.isSafeInteger(source.lineOffset) || source.lineOffset < 0
-      || !Number.isSafeInteger(source.lineLength) || source.lineLength <= 0
-      || source.lineLength > MAX_LINE_BYTES) return null;
+    if (!Number.isSafeInteger(location?.lineOffset) || location.lineOffset < 0
+      || !Number.isSafeInteger(location?.lineLength) || location.lineLength <= 0
+      || location.lineLength > MAX_LINE_BYTES) return null;
     let handle;
     try {
       const beforeLstat = await fs.promises.lstat(real);
@@ -379,10 +533,10 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
       const stat = await handle.stat();
       if (!stat.isFile() || stat.nlink !== 1 || !sameFile(stat, beforeLstat) || !sameFile(stat, fileIdentity)
         || (expected.sessionIdentity && !sameFile(stat, expected.sessionIdentity))
-        || source.lineOffset + source.lineLength > stat.size) return null;
+        || location.lineOffset + location.lineLength > stat.size) return null;
       if (requireFrozen && !sameStamp(expectedStamp, stampOf(stat))) return null;
       if (!await verifyHandleHeader(handle, expected)) return null;
-      const rawLine = await readExact(handle, source.lineLength, source.lineOffset);
+      const rawLine = await readExact(handle, location.lineLength, location.lineOffset);
       if (!rawLine || !await verifyHandleHeader(handle, expected)) return null;
       const afterStat = await handle.stat();
       const namedLstat = await fs.promises.lstat(real);
@@ -391,10 +545,25 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
         || namedLstat.isSymbolicLink() || pathKey(stillReal) !== pathKey(real)) return null;
       if (requireFrozen && (!sameStamp(expectedStamp, stampOf(afterStat)) || !sameStamp(expectedStamp, stampOf(namedLstat)))) return null;
       const parsed = JSON.parse(rawLine.toString('utf8'));
-      if (parsed?.id !== source.id || parsed?.type !== source.type) return null;
+      if (parsed?.id !== source.id || parsed?.type !== source.type || (parsed?.parentId ?? null) !== (source.parentId ?? null)) return null;
       return decodeFromRawEntry(parsed, matched.messageId, selector, matched.partDigest);
     } catch { return null; }
     finally { if (handle) await handle.close().catch(() => {}); }
+  }
+
+  function appendLedgerEntries(ledger, list) {
+    if (ledger.entries.length + list.length > MAX_NATIVE_ENTRIES) return false;
+    for (const meta of list) {
+      const stripped = { ...meta };
+      delete stripped.rawEntry;
+      ledger.entries.push(stripped);
+      ledger.byId.set(stripped.id, stripped);
+    }
+    if (list.length) {
+      ledger.lastEntryId = list.at(-1).id;
+      ledger.appendsObserved = true;
+    }
+    return true;
   }
 
   return async (scope, selector) => {
@@ -447,43 +616,189 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
         const stateReal = await fs.promises.realpath(beforeState.sessionFile);
         if (pathKey(real) !== pathKey(locator) || pathKey(stateReal) !== pathKey(real)) return null;
         resolvedReal = real;
-        const expectedFile = { sessionId, cwd: target.cwd, sessionIdentity: boundIdentity };
-        const index = await scanNativeIndex(real, locator, expectedFile, { requireFrozen: false });
-        if (!index || !index.lastEntryId) return null;
-        resolvedFileIdentity = index.fileIdentity;
+        const fileStat = await fs.promises.lstat(real);
+        if (!fileStat.isFile() || fileStat.isSymbolicLink() || fileStat.nlink !== 1
+          || fileStat.size <= 0 || fileStat.size > MAX_NATIVE_SESSION_BYTES
+          || (boundIdentity && !sameFile(fileStat, boundIdentity))) return null;
+        resolvedFileIdentity = fileIdentityOf(fileStat);
         if (!current()) return null;
+        const expectedFile = { sessionId, cwd: target.cwd, sessionIdentity: boundIdentity };
+        const ledgerKey = JSON.stringify([owner.backendInstance, owner.runtimeId, owner.runtimeGeneration, sessionId]);
+        while (inflightInits.has(ledgerKey)) {
+          await inflightInits.get(ledgerKey).catch(() => {});
+          if (!current()) return null;
+        }
+        let ledger = getLiveLedger(ledgerKey);
+        if (ledger && (pathKey(ledger.real) !== pathKey(real) || !sameFile(ledger.fileIdentity, resolvedFileIdentity))) {
+          liveLedgers.delete(ledgerKey);
+          ledger = null;
+        }
+        const freshRawById = new Map();
+        let liveLeafId = null;
 
-        const rawDelta1 = await witness.readEntriesSince(index.lastEntryId);
-        if (!rawDelta1 || !Object.hasOwn(rawDelta1, 'leafId')
-          || (rawDelta1.leafId !== null && !validEntryId(rawDelta1.leafId)) || !current()) return null;
-        const delta1 = parseDeltaEntries(rawDelta1.entries, index.byId);
-        if (!delta1 || rawDelta1.leafId === null) return null;
-        const lookup = id => delta1.byId.get(id) || index.byId.get(id) || null;
-        const branchNodes = activeBranchFrom(lookup, rawDelta1.leafId);
+        if (!ledger) {
+          const baseline = witness.getBranchBaseline?.() || null;
+          if (baseline && !baseline.empty && baseline.lastEntryId && baseline.real
+            && pathKey(baseline.real) === pathKey(real) && sameFile(baseline.fileIdentity, resolvedFileIdentity)) {
+            ledger = {
+              real,
+              fileIdentity: baseline.fileIdentity,
+              baselineStamp: baseline.stamp,
+              baselineLastEntryId: baseline.lastEntryId,
+              diskOffset: baseline.size,
+              lastIndexedOffset: baseline.size,
+              entries: [...baseline.entries],
+              byId: new Map(baseline.byId),
+              offsetsById: new Map(baseline.offsetsById),
+              lastEntryId: baseline.lastEntryId,
+              appendsObserved: false,
+              syncing: null,
+              indexing: null,
+            };
+            putLiveLedger(ledgerKey, ledger);
+          } else {
+            // Without a pre-spawn frozen baseline, only a bounded small/fresh
+            // session may initialize directly from Pi's live in-memory entries.
+            const baselineEmpty = baseline?.empty === true
+              || Boolean(baseline && !baseline.lastEntryId && baseline.real
+                && pathKey(baseline.real) === pathKey(real)
+                && sameFile(baseline.fileIdentity, resolvedFileIdentity));
+            const initCap = baselineEmpty ? MAX_LIVE_DELTA_BYTES : SAFE_SMALL_SESSION_BYTES;
+            if (typeof witness.readInitialEntries !== 'function') return null;
+            const initPromise = (async () => {
+              // Re-stat AFTER awaiting any prior inflight init so a concurrent
+              // writer growing the file past initCap can never reuse a stale stat.
+              const preStat = await fs.promises.lstat(real);
+              if (!preStat.isFile() || preStat.isSymbolicLink() || preStat.nlink !== 1
+                || !sameFile(preStat, resolvedFileIdentity)
+                || preStat.size <= 0 || preStat.size > initCap) return null;
+              const initial = await witness.readInitialEntries({ maxResponseBytes: MAX_LIVE_DELTA_BYTES });
+              if (!initial || !Object.hasOwn(initial, 'leafId')
+                || (initial.leafId !== null && !validEntryId(initial.leafId))) return null;
+              const parsedInit = parseDeltaEntries(initial.entries, new Set(), MAX_NATIVE_ENTRIES);
+              if (!parsedInit) return null;
+              const created = {
+                real,
+                fileIdentity: resolvedFileIdentity,
+                baselineStamp: null,
+                baselineLastEntryId: null,
+                diskOffset: preStat.size,
+                lastIndexedOffset: 0,
+                entries: [],
+                byId: new Map(),
+                offsetsById: new Map(),
+                lastEntryId: null,
+                appendsObserved: parsedInit.list.length > 0,
+                syncing: null,
+                indexing: null,
+              };
+              if (!appendLedgerEntries(created, parsedInit.list)) return null;
+              if (created.lastEntryId) putLiveLedger(ledgerKey, created);
+              return { ledger: created, parsedInit, leafId: initial.leafId };
+            })();
+            inflightInits.set(ledgerKey, initPromise);
+            let initialized;
+            try { initialized = await initPromise; }
+            finally { inflightInits.delete(ledgerKey); }
+            if (!initialized || !current()) return null;
+            ledger = initialized.ledger;
+            for (const meta of initialized.parsedInit.list) if (meta.rawEntry) freshRawById.set(meta.id, meta.rawEntry);
+            liveLeafId = initialized.leafId;
+          }
+        }
+
+        const syncLedger = async () => {
+          if (!ledger.lastEntryId) return null;
+          // Pre-request capability & delta byte budget gates: never risk sending
+          // get_entries(since) to an upstream whose cursor support is unproven or
+          // whose appended tail already exceeds the live delta budget.
+          if (typeof witness.probeEntriesSince === 'function' && await witness.probeEntriesSince() !== true) return null;
+          if (!current()) return null;
+          while (ledger.syncing) {
+            await ledger.syncing.catch(() => {});
+            if (!current()) return null;
+          }
+          const syncPromise = (async () => {
+            const preStat = await fs.promises.lstat(real);
+            if (!preStat.isFile() || preStat.isSymbolicLink() || preStat.nlink !== 1
+              || !sameFile(preStat, ledger.fileIdentity) || preStat.size < ledger.diskOffset
+              || preStat.size - ledger.diskOffset > MAX_LIVE_DELTA_BYTES) return null;
+            const rawDelta = await witness.readEntriesSince(ledger.lastEntryId, { maxResponseBytes: MAX_LIVE_DELTA_BYTES });
+            if (!rawDelta || !Object.hasOwn(rawDelta, 'leafId')
+              || (rawDelta.leafId !== null && !validEntryId(rawDelta.leafId))) return null;
+            const delta = parseDeltaEntries(rawDelta.entries, ledger.byId);
+            if (!delta) return null;
+            if (delta.list.length === 0 && !ledger.appendsObserved && ledger.baselineStamp
+              && !sameStamp(stampOf(preStat), ledger.baselineStamp)) return null;
+            if (!appendLedgerEntries(ledger, delta.list)) return null;
+            // Advance diskOffset only to pre-RPC preStat.size (true lower bound of synced bytes).
+            if (preStat.size > ledger.diskOffset) ledger.diskOffset = preStat.size;
+            return { delta, leafId: rawDelta.leafId };
+          })();
+          ledger.syncing = syncPromise;
+          try { return await syncPromise; }
+          finally { if (ledger.syncing === syncPromise) ledger.syncing = null; }
+        };
+
+        if (liveLeafId === null) {
+          const syncResult = await syncLedger();
+          if (!syncResult || !current()) return null;
+          for (const meta of syncResult.delta.list) if (meta.rawEntry) freshRawById.set(meta.id, meta.rawEntry);
+          liveLeafId = syncResult.leafId;
+        }
+
+        if (liveLeafId === null) return null;
+        const branchNodes = activeBranchFrom(id => ledger.byId.get(id) || null, liveLeafId);
         if (!branchNodes) return null;
         const matched = findTargetOnBranch(branchNodes, selector);
         if (!matched) return null;
 
-        image = await readSingleEntryImage(real, locator, expectedFile, index.fileIdentity, matched, selector, {
-          requireFrozen: false, expectedStamp: index.stamp,
-        });
+        if (freshRawById.has(matched.source.id)) {
+          image = decodeFromRawEntry(freshRawById.get(matched.source.id), matched.messageId, selector, matched.partDigest);
+        } else {
+          let loc = ledger.offsetsById.get(matched.source.id) || null;
+          if (!loc) {
+            while (ledger.indexing) {
+              await ledger.indexing.catch(() => {});
+              if (!current()) return null;
+            }
+            loc = ledger.offsetsById.get(matched.source.id) || null;
+            if (!loc) {
+              const indexPromise = indexAppendedLineOffsets(real, locator, expectedFile, ledger.fileIdentity,
+                ledger.lastIndexedOffset, ledger.byId);
+              ledger.indexing = indexPromise;
+              let indexed = null;
+              try { indexed = await indexPromise; }
+              finally { if (ledger.indexing === indexPromise) ledger.indexing = null; }
+              if (!indexed || !current()) return null;
+              for (const [entryId, entryLoc] of indexed.found) {
+                if (!ledger.offsetsById.has(entryId)) ledger.offsetsById.set(entryId, entryLoc);
+              }
+              if (indexed.nextOffset > ledger.lastIndexedOffset) ledger.lastIndexedOffset = indexed.nextOffset;
+              loc = ledger.offsetsById.get(matched.source.id) || null;
+            }
+          }
+          if (!loc) return null;
+          image = await readSingleEntryImage(real, locator, expectedFile, ledger.fileIdentity, matched, loc, selector, {
+            requireFrozen: false, expectedStamp: null,
+          });
+        }
         if (!image || !current()) return null;
 
-        const confirmSince = delta1.list.at(-1)?.id ?? index.lastEntryId;
-        const rawDelta2 = await witness.readEntriesSince(confirmSince);
-        if (!rawDelta2 || !Object.hasOwn(rawDelta2, 'leafId')
-          || (rawDelta2.leafId !== null && !validEntryId(rawDelta2.leafId)) || !current()) return null;
-        const existingAfterDelta1 = { has: id => index.byId.has(id) || delta1.byId.has(id) };
-        const delta2 = parseDeltaEntries(rawDelta2.entries, existingAfterDelta1);
-        if (!delta2 || !isForwardAppendConsistent({ ...delta2, leafId: rawDelta2.leafId }, rawDelta1.leafId, matched.messageId)) {
-          return null;
+        await validateWorkspace(target.locator);
+        if (!current()) return null;
+        if (ledger.lastEntryId) {
+          const confirm = await syncLedger();
+          if (!confirm || !current()
+            || !isForwardAppendConsistent(confirm.leafId, liveLeafId, matched.messageId, ledger.byId)) {
+            return null;
+          }
         }
         const afterState = await witness.readState();
         if (!afterState || afterState.sessionId !== sessionId || typeof afterState.sessionFile !== 'string'
           || !afterState.sessionFile) return null;
         const afterReal = await fs.promises.realpath(afterState.sessionFile);
         if (pathKey(afterReal) !== pathKey(real)) return null;
-        await validateWorkspace(target.locator);
       } else {
         const real = await fs.promises.realpath(boundLocator);
         if (pathKey(real) !== pathKey(boundLocator)) return null;
@@ -494,11 +809,13 @@ export function createRuntimeMessageImageReader({ registry, validateWorkspace, g
         if (!branchNodes) return null;
         const matched = findTargetOnBranch(branchNodes, selector);
         if (!matched) return null;
-        image = await readSingleEntryImage(real, boundLocator, expectedFile, index.fileIdentity, matched, selector, {
+        const loc = index.offsetsById.get(matched.source.id) || matched.source;
+        image = await readSingleEntryImage(real, boundLocator, expectedFile, index.fileIdentity, matched, loc, selector, {
           requireFrozen: true, expectedStamp: index.stamp,
         });
         if (!image) return null;
         await validateWorkspace(target.locator);
+        if (!verifyFrozenFileStampSync(real, boundLocator, expectedFile, index.fileIdentity, index.stamp)) return null;
       }
       // No additional await may intervene between the final identity check and the response.
       return current() ? image ?? null : null;

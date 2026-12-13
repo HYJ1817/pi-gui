@@ -1132,7 +1132,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     } catch { return null; }
   }
   /** Lightweight live branch witness for read-only media checks.
-   * Structurally refuses any full-tree get_entries RPC without a cursor. */
+   * Uses cursor-gated incremental reads (get_entries since) for normal/large
+   * histories and response-byte-bounded initial sync only for fresh/small sessions. */
   function liveBranchWitness(expected, branchEpoch) {
     try {
       const live = resolve(expected);
@@ -1154,9 +1155,23 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
           const state = await live.adapter.readBranchState();
           return current() && state && !state.__error ? state : null;
         },
-        async readEntriesSince(since) {
+        async probeEntriesSince() {
+          if (!current() || typeof live.adapter?.probeEntriesSince !== 'function') return false;
+          const supported = await live.adapter.probeEntriesSince();
+          return current() && supported === true;
+        },
+        getBranchBaseline() {
+          if (!current() || typeof live.adapter?.getBranchBaseline !== 'function') return null;
+          return live.adapter.getBranchBaseline();
+        },
+        async readInitialEntries(options) {
+          if (!current() || typeof live.adapter?.readInitialEntries !== 'function') return null;
+          const result = await live.adapter.readInitialEntries(options);
+          return current() && result && !result.__error ? result : null;
+        },
+        async readEntriesSince(since, options) {
           if (!current() || typeof since !== 'string' || !since) return null;
-          const result = await live.adapter.readEntriesSince(since);
+          const result = await live.adapter.readEntriesSince(since, options);
           return current() && result && !result.__error ? result : null;
         },
         async resolveLocator(state) {

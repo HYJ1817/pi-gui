@@ -3,7 +3,7 @@
 import { createHash } from 'node:crypto';
 import {
   MESSAGE_IMAGE_LIMIT, MESSAGE_IMAGE_EXTENSIONS, MESSAGE_IMAGE_PART_LIMIT,
-} from '../public/message-image-model.js';
+} from '../lib/message-image-model.js';
 
 export const MESSAGE_IMAGE_BASE64_LIMIT = Math.ceil(MESSAGE_IMAGE_LIMIT / 3) * 4;
 

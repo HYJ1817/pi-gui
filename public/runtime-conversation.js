@@ -2782,15 +2782,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       for (const block of blocks) if (block.kind === 'user' && recovered.members.has(block.id)
         && !recovered.byStart.has(block.id)) supplemental.add(block);
     }
-    const turnOutcomes = timelineTurnOutcomes(blocks, record, supplemental, history);
+    const actionsByBlock = new Map();
+    const actionSupplemental = new Set(supplemental);
+    if (!history) for (const block of blocks) if (store.isSupplementalRunInput(block)) actionSupplemental.add(block);
+    const turnOutcomes = timelineTurnOutcomes(blocks, record, actionSupplemental, history);
     const outcomeByLastBlock = new Map();
     for (const turn of turnOutcomes) outcomeByLastBlock.set(turn.lastBlockId, turn);
     const outcomeByKey = new Map(turnOutcomes.map(turn => [turn.inputId, turn]));
     /* 每一轮只在最后一条 assistant 正文上放“重新生成”：它代表该轮回复的
      * 可见终点，点它重跑的是这一轮的用户消息。 */
-    const actionsByBlock = new Map();
-    const actionSupplemental = new Set(supplemental);
-    if (!history) for (const block of blocks) if (store.isSupplementalRunInput(block)) actionSupplemental.add(block);
     const turnOwnerByInput = new Map();
     let activeOwnerInput = null;
     for (const block of blocks) {
@@ -2933,7 +2933,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     /* 顺序由数据决定；这里只是把 DOM 对齐到数据，不猜测事件先后。
      * 只读历史没有 P5 恢复包时也使用原生消息自带的真实时间戳标注，
      * 否则带历史正文的旧会话永远看不到时长。归属仍只认本段用户消息。 */
-    annotateNativeTurnTiming(blocks, view, supplemental, outcomeByKey, history, record);
+    annotateNativeTurnTiming(blocks, view, actionSupplemental, outcomeByKey, history, record);
     syncNativeUsageActions(blocks, view, actionSupplemental, canShow);
     syncSettledUsageAction(blocks, view, actionSupplemental, record, canShow);
     const { nodes } = rows
