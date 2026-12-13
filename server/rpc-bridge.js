@@ -640,6 +640,11 @@ export function createRpcBridge({
           if (msg.command !== entry.command || sessionMutation(entry.command) && typeof msg.success !== 'boolean') continue;
           pending.delete(msg.id);
           clearTimeout(entry.timer);
+          if (entry.maxResponseBytes && Buffer.byteLength(line) > entry.maxResponseBytes) {
+            safeLog('bridge.request_failed', { operation: entry.command, code: 'response_over_budget', bridgeRun: run });
+            entry.resolve(entry.strictCommand ? null : { __error: 'response_over_budget', __code: 'response_over_budget' });
+            continue;
+          }
           entry.resolve(entry.strictCommand && (msg.success !== true || msg.command !== entry.strictCommand) ? null
             : msg.success === false ? { __error: msg.error || '命令失败' } : (msg.data ?? {}));
           continue; // Backend requests close here; compatibility already observed them.
@@ -818,7 +823,7 @@ export function createRpcBridge({
    *       超时 / 子进程没起来 / 进程退出 → null。
    *
    * 注意这里**不**校验 cmd.id —— 由本模块发号，调用方传的 id 会被覆盖。 */
-  function request(cmd, { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, onId = null, strict = false } = {}) {
+  function request(cmd, { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS, onId = null, strict = false, maxResponseBytes = null } = {}) {
     return new Promise((resolve) => {
       /* 停止屏障对内部调用同样成立 —— 没有哪条内部路径需要绕开它。
        * （clear_queue / abort / get_state 回读都不在阻断名单里。） */
@@ -855,7 +860,9 @@ export function createRpcBridge({
       }, timeoutMs);
       // timer.unref() 让一个挂起的请求不会拖住进程退出
       if (typeof timer.unref === 'function') timer.unref();
-      pending.set(id, { resolve, timer, command: cmd.type, strictCommand: strict ? cmd.type : null });
+      const responseBudget = Number.isSafeInteger(maxResponseBytes) && maxResponseBytes > 0 && maxResponseBytes < maxOutputLineBytes
+        ? maxResponseBytes : null;
+      pending.set(id, { resolve, timer, command: cmd.type, strictCommand: strict ? cmd.type : null, maxResponseBytes: responseBudget });
       if (changesSession) {
         providerSessionEpoch++;
         // A timeout or a partial pipe write is not evidence that Pi did not

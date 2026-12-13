@@ -243,6 +243,8 @@ export function createRouter({
       if (!environment) return json(res, 503, { ok: false, code: 'not-wired', error: '环境模块未装配' });
       return environment.handle(req, res, url);
     }
+    if (url.pathname === '/api/runtime-sessions/message-image') return runtimeSessions?.handleMessageImage
+      ? runtimeSessions.handleMessageImage(req, res) : json(res, 503, { ok: false, code: 'runtime_unavailable' });
     if (url.pathname === '/api/runtime-sessions') return runtimeSessions ? runtimeSessions.handle(req, res) : json(res,503,{ok:false,code:'runtime_unavailable'});
     if (url.pathname.startsWith('/api/subagents/')) return subagents ? subagents.handle(req, res, url) : json(res,503,{ok:false,code:'subagent_operation_unavailable'});
     // Scope authority belongs to the artifact reader, not the focused Classic chat.

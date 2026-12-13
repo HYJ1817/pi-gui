@@ -269,6 +269,41 @@ const assert = require('node:assert/strict');
   lateDraftGate.resolve({ ok: true, scope: draftScope('draft-B'), models: [model('a')], defaultModel: { provider: 'fixture', id: 'a' } });
   ok('late draft catalog is rejected after backend identity replacement', await lateDraft === false && !draftController.get('draft-B')?.model);
   draftController.dispose();
+  for (const available of [true, false]) {
+    const scopedStore = createRuntimeStore(), id = 'draft-level-' + available, writes = [];
+    scopedStore.seed({ backendInstance: 'backend', items: [draftItem(id)] });
+    const native = { model: model('a'), thinkingLevel: 'low' };
+    let listener;
+    const scoped = createRuntimeModels({ store: scopedStore, subscribe: callback => { listener = callback; return () => {}; },
+      draftRequest: async scope => ({ ok: true, scope, models: [
+        { ...model('a'), previewThinkingLevels: ['off', 'low'] }, { ...model('b'), previewThinkingLevels: ['off', 'medium', 'future'] },
+      ], defaultModel: { provider: 'fixture', id: 'a' }, thinkingLevel: 'low' }),
+      request: async payload => {
+        if (payload.action === 'read') return { ok: true, data: payload.command.type === 'get_state' ? { ...native }
+          : payload.command.type === 'get_available_models' ? { models: [model('a'), model('b')] }
+            : { levels: native.model.id === 'a' ? ['off', 'low'] : available ? ['off', 'medium', 'future'] : ['off', 'medium'] } };
+        const { command, owner } = payload;
+        writes.push(command.type);
+        if (command.type === 'set_model') { native.model = model(command.modelId); native.thinkingLevel = 'medium'; }
+        else native.thinkingLevel = command.level;
+        queueMicrotask(() => listener({ type: 'runtime_event', owner, event: { type: 'response', id: command.id, command: command.type, success: true } }));
+        return { ok: true };
+      } });
+    try {
+      await scoped.prepareDraft(id);
+      ok('draft SDK levels are model-specific and initially show the SDK preference', scoped.get(id).thinkingLevel === 'low'
+        && scoped.get(id).availability.levels.join(',') === 'off,low');
+      await scoped.setModel(id, { providerId: 'fixture', modelId: 'b' });
+      ok('first-send draft accepts only the selected model levels, with no Runtime write', !await scoped.setThinking(id, 'low')
+        && await scoped.setThinking(id, 'future') && scoped.get(id).thinkingLevel === 'future' && !writes.length);
+      const intent = scoped.captureSendIntent(id);
+      scopedStore.seed({ backendInstance: 'backend', items: [{ ...draftItem(id), owner: owner(id), lifecycle: 'ready', revision: 2 }] });
+      ok('explicit draft level is verified against the native model before send; available=' + available,
+        await intent.confirm(owner(id)) === available
+          && writes.join(',') === (available ? 'set_model,set_thinking_level' : 'set_model')
+          && native.thinkingLevel === (available ? 'future' : 'medium'));
+    } finally { scoped.dispose(); }
+  }
   for (const scenario of [
     { name: 'native preview remains a preference and never overwrites the actual project default', preferred: 'a', nativeId: 'b', nativeLevel: 'low' },
     { name: 'unknown initial default waits for native confirmation without an arbitrary model write', preferred: null, nativeId: 'b', nativeLevel: 'low' },

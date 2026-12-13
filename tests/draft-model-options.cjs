@@ -17,7 +17,7 @@ const check = async (name, run) => { await run(); passed++; console.log('PASS ' 
   fs.writeFileSync(settingsPath, JSON.stringify({ defaultProvider: 'fixture', defaultModel: 'reasoner', defaultThinkingLevel: 'high' }));
   fs.writeFileSync(modelsPath, '{}'); fs.writeFileSync(authPath, '{}');
   let calls = 0, release;
-  const model = { provider: 'fixture', id: 'reasoner', name: 'Reasoner', reasoning: true, headers: { Authorization: 'NEVER-LEAK' }, apiKey: 'NEVER-LEAK' };
+  const model = { provider: 'fixture', id: 'reasoner', name: 'Reasoner', reasoning: true, previewThinkingLevels: ['off', 'high', 'deep'], headers: { Authorization: 'NEVER-LEAK' }, apiKey: 'NEVER-LEAK' };
   const models = [model, { provider: 'fixture', id: 'plain', reasoning: false }];
   const fixtureCatalog = async ({ globalSettings, projectSettings, preferredModel, preferredThinking, cli, projectModelSettingsUnknown }) => {
     calls++; if (release) await release.promise;
@@ -38,6 +38,8 @@ const check = async (name, run) => { await run(); passed++; console.log('PASS ' 
       const result = await options.read({ config: {} });
       assert.equal(result.ok, true); assert.deepEqual(result.defaultModel, { provider: 'fixture', id: 'reasoner' }); assert.equal(result.thinkingLevel, 'high');
       assert.equal(result.models.length, 2); assert.ok(!JSON.stringify(result).includes('NEVER-LEAK')); assert.ok(!JSON.stringify(result).includes(world));
+      assert.deepEqual(result.models[0].previewThinkingLevels, ['off', 'high', 'deep']);
+      assert.equal(result.models[1].previewThinkingLevels, undefined);
       assert.equal(result.levels, undefined); assert.equal(result.confirmed, undefined);
     });
     await check('explicit preview scope is resolved once and reused', async () => {

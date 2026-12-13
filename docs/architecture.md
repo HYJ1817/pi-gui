@@ -563,6 +563,11 @@ Classic 的 start/end 接线，Runtime 则把计划放进 `runtime-store` 的每
 - `lib/redact.js` — **脱敏唯一实现**（第一行 + 路径 / `Bearer <值>` / `token=` /
   `npm_` 形态 → 占位符）。Pi 运行时更新与 Capability 安装共用它：
   这条边界各写一份正则迟早会分叉，而分叉的那份就是泄露面
+- `lib/message-image-model.js` / `lib/thinking-availability.js` — 与 `lib/attachment-types.js`、
+  `lib/model-capabilities.js` 相同的后端共享纯合同入口，分别转发 `public/message-image-model.js`
+  （无依赖图片引用与容量白名单纯合同）和 `public/thinking-availability.js`（仅依赖
+  `public/model-capabilities.js` 的思考档位纯校验）；`tests/modules.cjs` 校验其零 DOM / I/O 纯度，
+  不扩大 `server/` 直接引用 `public/` 的白名单
 - `server/pi-compat-matrix.js` / `server/pi-probes.js` — P23 兼容矩阵与 probe registry
   （纯 metadata + 只读探测；不联网、不 spawn、不执行第三方代码）
 

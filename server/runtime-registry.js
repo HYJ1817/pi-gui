@@ -1131,6 +1131,57 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       return resolve(expected) === live && live.executionBranchEpoch === branchEpoch ? branch : null;
     } catch { return null; }
   }
+  /** Lightweight live branch witness for read-only media checks.
+   * Uses cursor-gated incremental reads (get_entries since) for normal/large
+   * histories and response-byte-bounded initial sync only for fresh/small sessions. */
+  function liveBranchWitness(expected, branchEpoch) {
+    try {
+      const live = resolve(expected);
+      if (!live.sessionId || live.lifecycle !== 'ready' || !Number.isSafeInteger(branchEpoch)
+        || live.executionBranchEpoch !== branchEpoch
+        || typeof live.adapter?.readBranchState !== 'function'
+        || typeof live.adapter?.readEntriesSince !== 'function') return null;
+      const current = () => {
+        try {
+          const now = resolve(expected);
+          return now === live && now.lifecycle === 'ready' && now.sessionId === live.sessionId
+            && now.executionBranchEpoch === branchEpoch;
+        } catch { return false; }
+      };
+      return {
+        isCurrent: current,
+        async readState() {
+          if (!current()) return null;
+          const state = await live.adapter.readBranchState();
+          return current() && state && !state.__error ? state : null;
+        },
+        async probeEntriesSince() {
+          if (!current() || typeof live.adapter?.probeEntriesSince !== 'function') return false;
+          const supported = await live.adapter.probeEntriesSince();
+          return current() && supported === true;
+        },
+        getBranchBaseline() {
+          if (!current() || typeof live.adapter?.getBranchBaseline !== 'function') return null;
+          return live.adapter.getBranchBaseline();
+        },
+        async readInitialEntries(options) {
+          if (!current() || typeof live.adapter?.readInitialEntries !== 'function') return null;
+          const result = await live.adapter.readInitialEntries(options);
+          return current() && result && !result.__error ? result : null;
+        },
+        async readEntriesSince(since, options) {
+          if (!current() || typeof since !== 'string' || !since) return null;
+          const result = await live.adapter.readEntriesSince(since, options);
+          return current() && result && !result.__error ? result : null;
+        },
+        async resolveLocator(state) {
+          if (!current() || typeof live.adapter?.sessionLocator !== 'function') return null;
+          const locator = await live.adapter.sessionLocator(state);
+          return current() ? locator : null;
+        },
+      };
+    } catch { return null; }
+  }
   async function executionHistory(expected) {
     const unavailable = { ok: false, code: 'history_unavailable' };
     const live = resolve(expected);
@@ -1465,7 +1516,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     });
   }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
-    resume, close, restart, command, read, branch, focus, blur, events, executionBranch, executionHistory,
+    resume, close, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
+    isExecutionBranchCurrent(expected, branchEpoch) {
+      try {
+        const live = resolve(expected);
+        return live.lifecycle === 'ready' && Boolean(live.sessionId) && live.executionBranchEpoch === branchEpoch;
+      } catch { return false; }
+    },
     captureExecutionDetail, readExecutionDetail, snapshot, dispose, healthCheck, invalidateWorkspace, bindResource,
     editPreflight, editResend, editStatus, editRecover,
     providerSyncTargets,
@@ -1501,6 +1558,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const w = record.workspace;
     const title = titleFor(record);
     return { sessionId: record.sessionId || null, sessionLocator: record.sessionLocator || null,
+      ...(isSubagentRequestId(record.requestId) ? { restricted: true } : {}),
       sessionIdentity: record.sessionIdentity || null, cwd: w.cwd,
       title: title.title, titleSource: title.source,
       titleRevision: Number.isSafeInteger(title.revision) ? title.revision : 0,

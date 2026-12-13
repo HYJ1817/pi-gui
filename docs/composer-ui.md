@@ -6,7 +6,7 @@ Composer 保留原有的 `composerBox`、`input` 和所有控制按钮 ID。它�
 
 ## 高度与滚动
 
-`composer.js` 对 `.composer` 外层建立一个 `ResizeObserver`，把实际高度写入 `.stage` 的 `--composer-reserved-height`。`.thread` 的底部 padding 使用这个变量加少量间隙，因此附件和多行输入增加高度时，末条消息仍能滚到面板上方。Observer 只读外层矩形、只写 CSS 变量。textarea 的 `autoGrow` 仍由原来的 input 事件触发，高度不超过 `min(184px, 24vh)`，超出时在 textarea 内滚动。窗口变小时重新计算上限。
+`composer.js` 对 `.composer` 外层建立一个 `ResizeObserver`，把实际高度写入 `.stage` 的 `--composer-reserved-height`。`.thread` 的底部 padding 使用这个变量加少量间隙，因此附件和多行输入增加高度时，末条消息仍能滚到面板上方。Observer 只读外层矩形、只写 CSS 变量。Classic / Runtime textarea 共用限高自动增高，高度不超过 `min(184px, 24vh)`，超出时在 textarea 内滚动。输入或布局宽度变化时重新测量，两个界面都不绘制 textarea 原生拖拽调高柄。
 
 ## 控件与业务映射
 
@@ -60,7 +60,7 @@ P14-E 统一了灰阶控件：Send 用较亮的中性背景表达主操作，Sto
 
 模型操作保留真实 pending、请求保护和 ARIA，移除「正在切换」「同步中」「正在读取思考等级」等重复过程文字及其占位。Pi 原生设置响应后并行读取 `get_state` 与 `get_available_thinking_levels`，确认对应会话当前模型及档位，不能以 HTTP ack 或缓存判成功。同一 owner 的重复读取合并，普通模型/思考切换复用有效目录，配置、认证、重载与 owner 变化时失效。具体档位完全来自 Pi，不按 `reasoning` 推断；不支持推理、读取失败和配置错误仍可见。档位滑块（`Notch Slider`，`public/ui3-model-picker.js` 与 `public/ui3-model.css`）的既有视觉、曲线、周期、拖动和键盘行为保持：动态等分标签/刻度、进度、圆囊、拖动零 RPC、松手一次提交与失败回弹，刷新复用 DOM。
 
-新草稿通过 captured 项目作用域自动读取本地目录和默认偏好，立即显示可用默认模型；不要求打开弹层、不提前创建 Runtime/空会话文件。用户选择优先于迟到初始化，输入、焦点和未发送草稿不丢。首次发送前由真正创建的 Runtime 确认模型与思考等级，之后才发 prompt；目录只是预览，不能提供原生可用等级或冒充当前模型成功状态。
+新草稿通过 captured 项目作用域自动读取本地目录和默认偏好，立即显示可用默认模型；不提前创建 Runtime 或空会话文件。统一本地目录使用 Pi 的公开 SDK 列出该模型的预览档位，在原弹层位置可直接选择，用户选择优先于迟到初始化。预览不是当前 Pi 回读：首次发送前由真正创建的 Runtime 重新确认同一模型和显式档位；已不支持时保留草稿并提示重选，不静默发送。SDK 不提供候选时不从模型名称或 `reasoning` 推算。
 
 命令沿用 Pi 原生请求 `id`；前端以 generation 和 workspace generation 关联响应，丢弃旧切换与旧回读（含思考设置的 state 回读）。连续选择时等待在途 `set_model` 确认，再发送最后一次选择，避免异步模型设置反序完成。读取失败不会恢复旧候选；再次点击 Thinking 可重试。未收到 Pi 响应时保持等待，不以定时器伪造完成。
 

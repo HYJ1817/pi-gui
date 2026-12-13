@@ -572,14 +572,13 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     disclosure.head.append(disclosure.head.querySelector('.execution-chevron'));
     const list = make('div', 'execution-activity-list execution-work-list');
     list.dataset.executionPart = part === 'activity' ? 'progress' : 'progress-continued';
-    const pager = make('div', 'execution-activity-pager');
-    const prevPage = make('button', 'btn tiny ghost execution-activity-earlier');
-    prevPage.type = 'button';
-    const pageRange = make('span', 'execution-activity-range');
-    const nextPage = make('button', 'btn tiny ghost execution-activity-more');
-    nextPage.type = 'button';
-    pager.append(prevPage, pageRange, nextPage);
-    disclosure.body.append(pager, list);
+    const earlier = make('button', 'btn tiny ghost execution-activity-earlier');
+    earlier.type = 'button';
+    earlier.hidden = true;
+    const activeLabel = make('span', 'execution-current-step');
+    activeLabel.hidden = true;
+    disclosure.title.after(activeLabel);
+    disclosure.body.append(earlier, list);
     if (anchorId) disclosure.node.dataset.anchorId = anchorId;
 
     const preferenceKey = part === 'activity' ? 'activity' : 'activity:' + key;
@@ -591,10 +590,9 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
 
     let items = EMPTY_NODES;
     let work = EMPTY_NODES;
-    let pageStart = 0;
-    let pageEnd = 0;
-    let pageAnchor = null;
-    let pageLength = ACTIVITY_PAGE;
+    let olderBatches = 0;
+    let shownTail = false;
+    let activeStep = '';
     let timing = null;
     let turnStatus = '';
     let continued = false;
@@ -617,6 +615,12 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       list.hidden = disclosure.body.hidden;
     }
 
+    function paintCurrentStep() {
+      const visible = disclosure.body.hidden && turnStatus === 'running' && Boolean(activeStep);
+      activeLabel.hidden = !visible;
+      updateThinkingFloatText(activeLabel, visible ? activeStep : '', visible);
+    }
+
     function removeRows() {
       for (const row of rows.values()) { row.cancel(); row.restore(); }
       rows.clear();
@@ -627,13 +631,13 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
 
     function renderRows() {
       if (disclosure.body.hidden) return;
-      const total = items.length;
-      const anchoredIndex = pageAnchor === null ? -1 : items.findIndex(item => item.id === pageAnchor);
-      const firstPage = ACTIVE.has(statusValue) ? Math.max(0, total - ACTIVITY_PAGE) : 0;
-      pageStart = anchoredIndex >= 0 ? anchoredIndex : pageAnchor === null ? firstPage : Math.min(pageStart, Math.max(0, total - 1));
-      pageEnd = Math.min(total, pageStart + pageLength);
-      const subset = items.slice(pageStart, pageEnd);
-      pageAnchor = subset[0]?.id ?? null;
+      // Grow the visible slice in batches, keeping the live tail and any
+      // genuinely active tools regardless of their start position.
+      shownTail ||= isActiveTurnStatus(turnStatus);
+      const budget = (olderBatches + 1) * ACTIVITY_PAGE;
+      const start = shownTail ? Math.max(0, items.length - budget) : 0;
+      const end = shownTail ? items.length : Math.min(items.length, budget);
+      const subset = items.filter((item, index) => index >= start && index < end || ACTIVE.has(item.status));
       const visible = new Set(subset.map(item => item.id));
       for (const [id, row] of rows) {
         if (visible.has(id)) continue;
@@ -652,28 +656,19 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         row.update(item, currentDetails.get(item.id), instant);
       }
       alignWork();
-      prevPage.hidden = pageStart === 0;
-      nextPage.hidden = pageEnd === total;
-      pager.hidden = prevPage.hidden && nextPage.hidden;
-      write(prevPage, '显示更早记录（' + (Math.max(0, pageStart - ACTIVITY_PAGE) + 1) + '–' + pageStart + '）');
-      write(pageRange, (pageStart + 1) + '–' + pageEnd + ' / ' + total);
-      write(nextPage, '显示较新记录（' + (pageEnd + 1) + '–' + Math.min(total, pageEnd + ACTIVITY_PAGE) + '）');
+      earlier.hidden = visible.size === items.length;
+      earlier.textContent = shownTail ? '显示更早记录' : '显示更多记录';
     }
 
-    function movePage(earlier) {
-      const control = earlier ? prevPage : nextPage;
-      if (control.hidden) return;
-      preserveScrollAround(pager, () => {
-        const start = earlier ? Math.max(0, pageStart - ACTIVITY_PAGE) : pageEnd;
-        pageLength = earlier ? pageStart - start : ACTIVITY_PAGE;
-        pageAnchor = items[start]?.id ?? null;
+    earlier.addEventListener('click', () => {
+      if (earlier.hidden) return;
+      const firstVisible = list.firstElementChild || disclosure.head;
+      preserveScrollAround(firstVisible, () => {
+        olderBatches++;
         renderRows();
-        if (control.hidden) {
-          const otherControl = earlier ? nextPage : prevPage;
-          (otherControl.hidden ? disclosure.head : otherControl).focus({ preventScroll: true });
-        }
+        if (earlier.hidden && document.activeElement === earlier) disclosure.head.focus({ preventScroll: true });
       });
-    }
+    });
 
     disclosure.head.addEventListener('click', () => disclosure.motion.run(() => {
       const opening = disclosure.body.hidden;
@@ -683,9 +678,8 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       preferences?.set(preferenceKey, opening);
       if (opening) renderRows();
       alignWork();
+      paintCurrentStep();
     }, { onSettled: () => { if (disclosure.body.hidden) removeRows(); } }));
-    prevPage.addEventListener('click', () => movePage(true));
-    nextPage.addEventListener('click', () => movePage(false));
 
     function paintLabel(instant) {
       labelText = turnFoldLabel({ status: turnStatus, timing, now: instant, continued });
@@ -705,6 +699,8 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         continued: isContinued, note: nextNote, now: instant }) {
         items = nextItems;
         work = nextWork;
+        const current = items.findLast(item => item.position?.domain === 'live' && item.status === 'running');
+        activeStep = current ? (current.kind === 'compaction' ? '压缩上下文' : current.title) : '';
         turnStatus = nextTurnStatus || '';
         timing = nextTiming || null;
         continued = isContinued === true;
@@ -745,6 +741,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         if (disclosure.body.hidden || !items.length) removeRows();
         if (!disclosure.body.hidden) renderRows();
         alignWork();
+        paintCurrentStep();
         return { active, hidden: disclosure.node.hidden };
       },
       paint(instant) {
@@ -762,6 +759,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         disclosure.setOpen(true);
         renderRows();
         alignWork();
+        paintCurrentStep();
         return true;
       },
       cleanup() {

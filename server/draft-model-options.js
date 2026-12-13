@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { publicModel } from './provider-auth-sdk.js';
+import { projectDraftCatalogModel } from './provider-auth-sdk.js';
 
 const text = value => typeof value === 'string' && value.length <= 300 && !/[\u0000-\u001f\u007f]/.test(value) ? value.trim() : '';
 const stamp = file => { try { const stat = fs.statSync(file, { bigint: true }); return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`; } catch { return 'missing'; } };
@@ -32,7 +32,7 @@ export function createDraftModelOptions({ catalog, identityKey, settingsPath, mo
         cli: { provider: text(env.PI_PROVIDER), model: text(env.PI_MODEL), thinking: text(env.PI_THINKING) },
         preferredModel: config.model || null, preferredThinking: text(config.thinking) || null, projectModelSettingsUnknown: projectUnknown });
       if (!result?.ok || !Array.isArray(result.models) || key !== identity(cwd, config, projectModelSettingsUnknown(cwd))) return null;
-      const models = result.models.map(model => publicModel(model)).filter(model => model?.providerId && model?.modelId);
+      const models = result.models.map(projectDraftCatalogModel).filter(model => model?.providerId && model?.modelId);
       const preferred = result.implicitDefaultModel;
       const selected = models.find(model => model.provider === preferred?.provider && model.id === preferred?.id);
       const implicitDefaultModel = selected ? { provider: selected.provider, id: selected.id } : null;

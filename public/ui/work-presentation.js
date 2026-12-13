@@ -91,6 +91,8 @@ export function thinkingPreview(text, maximum = 180) {
     .replace(/^#{1,6}\s+/, '')
     .replace(/^>\s?/, '')
     .replace(/`{1,3}([^`]+)`{1,3}/g, '$1')
+    .replace(/(\*\*[^*]+\*\*)(?=\*\*[^*]+\*\*)/g, '$1 · ')
+    .replace(/(__[^_]+__)(?=__[^_]+__)/g, '$1 · ')
     .replace(/\*\*([^*]+)\*\*/g, '$1')
     .replace(/__([^_]+)__/g, '$1')
     .replace(/[*_~]+/g, '')

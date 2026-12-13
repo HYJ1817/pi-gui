@@ -4,7 +4,7 @@
 import { runtimeSessionAction, fetchDraftModelOptions } from './api.js';
 import { runtimeStore, onRuntimeChange } from './runtime-state.js';
 import { modelIdentity, modelCapability } from './model-capabilities.js';
-import { thinkingAvailability } from './thinking-availability.js';
+import { isThinkingLevel, thinkingAvailability } from './thinking-availability.js';
 
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
 const same = (a, b) => Boolean(a && b && OWNER_KEYS.every(k => Object.hasOwn(a, k) && Object.hasOwn(b, k) && a[k] === b[k]));
@@ -20,6 +20,17 @@ function safeModel(raw) {
     name: text(raw.name) || identity.modelId, reasoning: capability.reasoning.supported, capability };
 }
 const empty = () => ({ model: null, models: [], thinkingLevel: null, levels: null, readStatus: 'unconfirmed', reasoning: null, capability: null, sessionName: null, pending: false, notice: '' });
+const matchesModel = (left, right) => left?.providerId === right?.providerId && left?.modelId === right?.modelId;
+const previewLevels = raw => Array.isArray(raw?.previewThinkingLevels) && raw.previewThinkingLevels.length <= 32
+  && raw.previewThinkingLevels.every(isThinkingLevel) ? [...new Set(raw.previewThinkingLevels)] : null;
+function draftSelection(draft, model) {
+  const listed = model && draft.value.models.find(candidate => matchesModel(candidate, model));
+  const levels = previewLevels(listed);
+  const preference = draft.thinkingChoice ?? (model && matchesModel(model, draft.defaultModel) ? draft.defaultLevel : null)
+    ?? draft.value.preferredThinking;
+  return { model, levels, thinkingLevel: levels?.includes(preference) ? preference : null,
+    capability: model?.capability ?? null, readStatus: levels ? 'success' : 'unconfirmed' };
+}
 
 export function createRuntimeModels({ store = runtimeStore, request = runtimeSessionAction,
   draftRequest = fetchDraftModelOptions, subscribe = onRuntimeChange, onChange = () => {}, timeoutMs = 10000 } = {}) {
@@ -47,11 +58,20 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         const result = await draftRequest(draft.scope);
         if (!alive || draftFor(id) !== draft || draft.token !== token) return false;
         if (!result?.ok || JSON.stringify(result.scope) !== JSON.stringify(draft.scope) || !Array.isArray(result.models)) return false;
-        const models = result.models.map(safeModel).filter(Boolean);
+        const models = result.models.flatMap(raw => {
+          const model = safeModel(raw);
+          if (!model) return [];
+          const levels = previewLevels(raw);
+          return [levels ? { ...model, previewThinkingLevels: levels } : model];
+        });
         const preferred = modelIdentity(result.defaultModel);
-        const selected = draft.selected ? draft.value.model : models.find(model => model.providerId === preferred.providerId && model.modelId === preferred.modelId) || null;
-        draft.value = { ...draft.value, models, model: selected, preferredThinking: text(result.thinkingOverride), modelOverride: result.modelOverride === true,
-          notice: text(result.notice) || '', catalogRevision: text(result.catalogRevision) };
+        draft.defaultModel = models.find(model => matchesModel(model, preferred)) || null;
+        draft.defaultLevel = isThinkingLevel(result.thinkingLevel) ? result.thinkingLevel : null;
+        const selected = draft.selected
+          ? models.find(model => matchesModel(model, draft.value.model)) || draft.value.model : draft.defaultModel;
+        Object.assign(draft.value, { models, preferredThinking: isThinkingLevel(result.thinkingOverride) ? result.thinkingOverride : null,
+          modelOverride: result.modelOverride === true, notice: text(result.notice) || '', catalogRevision: text(result.catalogRevision) });
+        Object.assign(draft.value, draftSelection(draft, selected));
         draft.valid = true;
         draft.loadedAt = Date.now();
         return true;
@@ -71,7 +91,20 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
   function setDraftModel(id, identity) {
     const draft = alive && draftFor(id), model = draft?.value.models.find(candidate => candidate.providerId === identity.providerId && candidate.modelId === identity.modelId);
     if (!model) return Promise.resolve(false);
-    draft.selection++; draft.selected = true; draft.confirmedOwner = null; draft.value.model = model; draft.value.notice = ''; notify(id);
+    if (!matchesModel(model, draft.value.model)) draft.thinkingChoice = null;
+    draft.selection++; draft.selected = true; draft.confirmedOwner = null;
+    Object.assign(draft.value, draftSelection(draft, model), { notice: '' });
+    if (!draft.valid) Object.assign(draft.value, { levels: null, thinkingLevel: null, readStatus: 'unconfirmed' });
+    notify(id);
+    return Promise.resolve(true);
+  }
+  function setDraftThinking(id, level) {
+    const draft = alive && draftFor(id), availability = draft && thinkingAvailability(draft.value);
+    if (!draft?.valid || availability?.state !== 'ready' || !availability.levels.includes(level)) return Promise.resolve(false);
+    draft.selection++; draft.selected = true; draft.confirmedOwner = null;
+    draft.thinkingChoice = level;
+    draft.value.thinkingLevel = level;
+    notify(id);
     return Promise.resolve(true);
   }
   function retire(entry) { entry.token++; entry.cancel?.(); entry.cancel = null; }
@@ -204,7 +237,11 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
   }
   function invalidate() {
     for (const entry of entries.values()) { entry.catalogValid = false; entry.catalogEpoch++; entry.confirmedIntent = null; }
-    for (const [id, draft] of drafts) { draft.valid = false; draft.token++; draft.flight = null; notify(id); }
+    for (const [id, draft] of drafts) {
+      draft.valid = false; draft.token++; draft.flight = null;
+      Object.assign(draft.value, { preparing: false, levels: null, thinkingLevel: null, readStatus: 'unconfirmed' });
+      notify(id);
+    }
   }
   const catalogChanged = () => invalidate();
   globalThis.document?.addEventListener('pi-gui:model-catalog-change', catalogChanged);
@@ -248,7 +285,8 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         const ownsDraft = draft && same(draft.owner, owner) && !selection && !confirmedForOwner && scopeOf(draft.record) === scope;
         const preferred = ownsDraft && (draft.selected || draft.value.modelOverride) ? draft.value.model : null;
         if (ownsDraft && draft.value.modelOverride && !preferred) return false;
-        const level = ownsDraft ? draft.value.preferredThinking : null;
+        const explicitThinking = ownsDraft ? draft.thinkingChoice : null;
+        const level = ownsDraft ? explicitThinking ?? draft.value.preferredThinking : null;
         const requested = bound.requested;
         const modelMatches = model => !model || bound.value.model?.providerId === model.providerId && bound.value.model?.modelId === model.modelId;
         if (bound.confirmedIntent !== bound.intent || bound.value.readStatus !== 'success' || bound.value.pending || bound.writeTail) {
@@ -260,6 +298,11 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         if (requested && (requested.type === 'set_model'
           ? !modelMatches({ providerId: requested.provider, modelId: requested.modelId }) : bound.value.thinkingLevel !== requested.level)) {
           if (!await mutate(id, requested) || !matches(owner)) return false;
+        }
+        if (explicitThinking && !bound.value.levels?.includes(explicitThinking)) {
+          bound.value.notice = '实际会话不支持草稿选择的思考等级，请重新选择；消息尚未发送。';
+          notify(id);
+          return false;
         }
         if (level && bound.value.levels?.includes(level) && bound.value.thinkingLevel !== level) {
           if (!await mutate(id, { type: 'set_thinking_level', level }) || !matches(owner)) return false;
@@ -286,6 +329,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       if (draft) {
         const selected = draft.value.models.find(candidate => candidate.providerId === model.providerId && candidate.modelId === model.modelId);
         draft.selected = true;
+        if (!matchesModel(model, draft.value.model)) draft.thinkingChoice = null;
         draft.value.model = selected || { ...model, provider: model.providerId, id: model.modelId };
         draft.confirmedOwner = null;
         draft.confirmedSelection = undefined;
@@ -294,14 +338,17 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       return mutate(id, entry.requested);
     },
     setThinking(id, level) {
-      const entry = alive && entryFor(id), availability = entry && thinkingAvailability(entry.value);
-      if (availability?.state !== 'ready' || !availability.levels.includes(level)) return Promise.resolve(false);
+      const entry = alive && entryFor(id);
+      if (!entry) return setDraftThinking(id, level);
+      const availability = thinkingAvailability(entry.value);
+      if (availability.state !== 'ready' || !availability.levels.includes(level)) return Promise.resolve(false);
       if (entry.requested?.type === 'set_model' && (entry.value.model?.providerId !== entry.requested.provider
         || entry.value.model?.modelId !== entry.requested.modelId)) return Promise.resolve(false);
       const command = { type: 'set_thinking_level', level };
       const draft = drafts.get(id);
       if (draft) {
         draft.value.preferredThinking = level;
+        draft.thinkingChoice = null;
         draft.confirmedOwner = null;
         draft.confirmedSelection = undefined;
       }

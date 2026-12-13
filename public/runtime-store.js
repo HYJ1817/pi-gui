@@ -16,6 +16,7 @@ import {
   USAGE_BLOCK_KINDS,
 } from './runtime-timeline.js';
 import { htmlArtifactFromToolResult, projectHtmlArtifactReference } from './html-artifact-model.js';
+import { messageImageReferences } from './message-image-model.js';
 
 const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
 function stableIdentity(item, owner) {
@@ -56,6 +57,8 @@ export function hasRuntimeStartupGap(record) {
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   let backend = null, resources = null, resourceReadSequence = 0; const records = new Map();
   const executionWitnesses = new WeakMap();
+  // Native start/end events can still bind a steer when P5 coverage is partial.
+  const subsequentRunInputs = new WeakSet();
   let rejectObserver = null;
   const reject = (reason, extra = {}) => { try { rejectObserver?.(reason, extra); } catch { /* observation only */ } };
   const bound = text => {
@@ -84,6 +87,11 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 若发生在 settled 之后，才是真正的新用户任务；运行中追加消息不会发
        * 新的 agent_start。不要用「看到一条 user 消息」当新回合判据。 */
       settled: true,
+      runReceivedInput: false,
+      turnAttemptSeq: 0,
+      activeTurnInput: null,
+      turnStates: new WeakMap(),
+      branchEpoch: Number.isSafeInteger(item?.execution?.branchEpoch) ? item.execution.branchEpoch : 0,
       /* Display-only observation time. It is never used as P5 run evidence;
        * the native fallback uses it to label a settled turn's wall clock. */
       settledAt: null,
@@ -113,6 +121,48 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.timelineTruncated = true;
     }
     if (r.timelineChars > MAX_TIMELINE_CHARS) r.timelineTruncated = true;
+  }
+
+  function branchEpochOf(r, frame = null) {
+    if (Number.isSafeInteger(frame?.execution?.branchEpoch)) return frame.execution.branchEpoch;
+    if (Number.isSafeInteger(r?.item?.execution?.branchEpoch)) return r.item.execution.branchEpoch;
+    return Number.isSafeInteger(r?.branchEpoch) ? r.branchEpoch : 0;
+  }
+
+  function beginTurnAttempt(r, block, branchEpoch) {
+    if (!r || !block || block.kind !== 'user') return;
+    r.activeTurnInput = block;
+    r.runReceivedInput = true;
+    r.turnStates.set(block, { attemptId: ++r.turnAttemptSeq, branchEpoch, settled: false });
+  }
+
+  function latestTurnInput(r) {
+    if (!r || !Array.isArray(r.timeline)) return null;
+    for (let index = r.timeline.length - 1; index >= 0; index--) {
+      const block = r.timeline[index];
+      if (block?.kind === 'user' && !subsequentRunInputs.has(block)) return block;
+    }
+    return null;
+  }
+
+  function settleActiveTurn(r, branchEpoch) {
+    if (!r) return;
+    let target = r.activeTurnInput;
+    if (target && !r.timeline.includes(target)) target = null;
+    if (!target) {
+      const latest = latestTurnInput(r);
+      const state = latest ? r.turnStates.get(latest) : null;
+      if (latest && (!state || state.settled === false)) target = latest;
+    }
+    if (target) {
+      const existing = r.turnStates.get(target);
+      r.turnStates.set(target, {
+        attemptId: existing ? existing.attemptId : ++r.turnAttemptSeq,
+        branchEpoch,
+        settled: true,
+      });
+    }
+    r.activeTurnInput = null;
   }
 
   function sameExecutionMetadata(a, b) {
@@ -175,12 +225,15 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (!sameExecutionMetadata(proof, frame)) return;
     proof.contentSequence = frame.sequence;
     setTimelineText(r, echo, contentText(message.content), MAX_USER_TEXT);
-    echo.hasImages = Array.isArray(message.content) && message.content.some(part => part?.type === 'image');
+    const imageRefs = messageImageReferences(message.imageRefs);
+    echo.hasImages = imageRefs.length > 0 || Array.isArray(message.content) && message.content.some(part => part?.type === 'image');
+    if (imageRefs.length) echo.imageRefs = imageRefs;
+    else if (!echo.hasImages) delete echo.imageRefs;
   }
 
   function ensureAssistant(r) {
     if (!r.assistant) {
-      r.assistant = { text: null, thinking: null, tools: null, tail: null, texts: [], thinkings: [], toolGroups: [] };
+      r.assistant = { text: null, thinking: null, thinkingPart: null, tools: null, tail: null, texts: [], thinkings: [], toolGroups: [] };
     }
     return r.assistant;
   }
@@ -433,7 +486,13 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     for (const [callId, call] of [...r.planCalls]) {
       if (call.block && oldBlocks.has(call.block)) r.planCalls.delete(callId);
     }
+    for (const block of oldBlocks) {
+      r.turnStates.delete(block);
+      subsequentRunInputs.delete(block);
+    }
+    if (r.activeTurnInput && oldBlocks.has(r.activeTurnInput)) r.activeTurnInput = null;
     r.settled = false;
+    r.settledAt = null;
   }
 
   function applyUserEditInternal(r, pending, text, entryId, hasImages = pending?.target?.hasImages === true) {
@@ -450,6 +509,17 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (index >= 0) r.timeline.splice(index, 1);
     }
     resetEditedTail(r, pending.oldBlocks);
+    // Editing a prior supplemental/steer user message starts an independent new
+    // turn at this target; clear its old supplemental mark and stale recovered cut.
+    subsequentRunInputs.delete(pending.target);
+    r.recoveredExecution = null;
+    const epoch = branchEpochOf(r);
+    const existing = r.turnStates.get(pending.target);
+    if (!pending.applied && !pending.eventApplied || !existing || existing.settled !== false || r.activeTurnInput !== pending.target) {
+      beginTurnAttempt(r, pending.target, epoch);
+    } else if (existing.branchEpoch !== epoch) {
+      r.turnStates.set(pending.target, { ...existing, branchEpoch: epoch, settled: false });
+    }
     // A replacement prunes native user entries, including any fallback echo
     // with no visible block. Only the first acknowledgment resets the index.
     if (!pending.applied) r.userIndexSeq = pending.userIndex + 1;
@@ -524,6 +594,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
             prior.draftRevision = (prior.draftRevision || 0) + 1;
           }
           prior.owner = item.owner; prior.item = item;
+          prior.branchEpoch = branchEpochOf(prior);
           if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
         } else {
           const sameIdentity = prior && isSameIdentity(prior, item);
@@ -540,6 +611,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
           prior.draftRevision = (prior.draftRevision || 0) + 1;
         }
         prior.item = item;
+        prior.branchEpoch = branchEpochOf(prior);
         if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
       }
     }
@@ -566,6 +638,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.item = frame.item; r.owner = null; r.approvals = [];
       stopRunningTools(r);
       r.thinkingActive = false;
+      r.activeTurnInput = null;
       r.settled = true;
       r.settledAt = Date.now();
       return { ok: true };
@@ -589,18 +662,43 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     observeExecutionFrame(r, frame, r.cursor);
     r.cursor = frame.eventSequence; const e = frame.event;
+    r.branchEpoch = branchEpochOf(r, frame);
+
+    if (e.type === 'execution_branch') {
+      if (r.pendingEdit?.target && (r.pendingEdit.applied || r.pendingEdit.eventApplied)
+        && r.timeline.includes(r.pendingEdit.target)) {
+        beginTurnAttempt(r, r.pendingEdit.target, r.branchEpoch);
+        r.settled = false;
+        r.settledAt = null;
+      }
+    }
+    if (e.type === 'execution_submission' && e.fallbackOf) {
+      const priorInput = latestTurnInput(r);
+      if (priorInput) {
+        beginTurnAttempt(r, priorInput, r.branchEpoch);
+        r.settled = false;
+        r.settledAt = null;
+      }
+    }
 
     /* ---------- 回合边界：只认 Pi 的真实 agent_start / agent_settled ---------- */
     if (e.type === 'agent_start') {
       /* 上一轮已 settled → 本次是新的 session 级 run（真正的新任务），
        * 旧计划卡片留在时间线里，但「当前计划」从这里切换。
        * 上一轮未 settled → 同一任务内的重试/压缩/继续，不得清计划。 */
-      if (r.settled !== false) clearCurrentPlan(r);
+      if (r.settled !== false) {
+        clearCurrentPlan(r);
+        if (!r.activeTurnInput) r.runReceivedInput = false;
+      }
       r.settled = false;
+      r.settledAt = null;
       r.thinkingActive = false;
     }
     if (e.type === 'agent_settled' || e.type === 'agent_end' || e.type === 'turn_end') r.thinkingActive = false;
-    if (e.type === 'agent_settled') r.settled = true;
+    if (e.type === 'agent_settled' || e.type === 'execution_stop') {
+      r.settled = true;
+      settleActiveTurn(r, r.branchEpoch);
+    }
 
     if (e.type === 'message_start' && e.message?.role === 'assistant') {
       /* 新的 assistant 消息 = 上一条消息的工具批次结束。 */
@@ -622,7 +720,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       const bounded = boundText(contentText(e.message.content), MAX_USER_TEXT);
       r.executionLive.echo = null;
       r.executionLive.responseSequence = null;
-      const hasImages = Boolean(r.executionLive.frame && Array.isArray(e.message.content)
+      const imageRefs = messageImageReferences(e.message.imageRefs);
+      const hasImages = imageRefs.length > 0 || Boolean(r.executionLive.frame && Array.isArray(e.message.content)
         && e.message.content.some(part => part?.type === 'image'));
       const fallbackInput = r.executionLive.frame && Number.isSafeInteger(fallbackInputSequence)
         ? r.timeline.find(block => {
@@ -631,8 +730,14 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
             && proof.inputSequence === fallbackInputSequence && sameExecutionMetadata(proof, frame.execution);
         }) : null;
       if (r.pendingEdit && !r.pendingEdit.eventApplied && (bounded.text || hasImages)) {
+        const acceptedBeforeEcho = r.pendingEdit.applied;
         if (applyUserEditInternal(r, r.pendingEdit, bounded.text, null, hasImages || r.pendingEdit.target.hasImages === true)) {
           witness(r, r.pendingEdit.target, true);
+          if (imageRefs.length) {
+            r.pendingEdit.target.imageRefs = imageRefs;
+            if (!acceptedBeforeEcho) delete r.pendingEdit.target.messageId;
+          }
+          r.runReceivedInput = true;
           r.pendingEdit.eventApplied = true;
         }
       } else if (fallbackInput) {
@@ -641,10 +746,19 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         r.userIndexSeq++;
         resetAssistant(r);
         r.executionLive.input = fallbackInput;
+        r.settled = false;
+        r.settledAt = null;
+        beginTurnAttempt(r, fallbackInput, r.branchEpoch);
       } else if (bounded.text || hasImages) {
         resetAssistant(r);
-        appendBlock(r, { kind: 'user', text: bounded.text, truncated: bounded.truncated,
-          userIndex: r.userIndexSeq++, ...(hasImages ? { hasImages } : {}) });
+        const input = appendBlock(r, { kind: 'user', text: bounded.text, truncated: bounded.truncated,
+          userIndex: r.userIndexSeq++, ...(hasImages ? { hasImages } : {}), ...(imageRefs.length ? { imageRefs } : {}) });
+        if (!r.settled && (r.runReceivedInput || r.activeTurnInput)) {
+          subsequentRunInputs.add(input);
+          r.runReceivedInput = true;
+        } else {
+          beginTurnAttempt(r, input, r.branchEpoch);
+        }
       }
     }
     if (e.type === 'message_update') {
@@ -655,15 +769,25 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         r.thinkingActive = true;
         if (typeof update.delta === 'string' && update.delta) {
           const block = assistantThinkingBlock(r);
+          const index = Number.isSafeInteger(update.contentIndex) ? update.contentIndex : null;
+          const priorPart = r.assistant.thinkingPart;
+          const prefix = index !== null && priorPart?.index !== index
+            ? (block.text ? block.text + '\n\n' : '') : priorPart?.prefix || '';
+          r.assistant.thinkingPart = index === null ? null : { index, prefix };
+          const separator = index !== null && priorPart?.index !== index && block.text ? '\n\n' : '';
           block.state = 'streaming';
-          setTimelineText(r, block, block.text + update.delta, MAX_THINKING_TEXT);
+          setTimelineText(r, block, block.text + separator + update.delta, MAX_THINKING_TEXT);
         }
       } else if (update?.type === 'thinking_end') {
         r.thinkingActive = false;
         if (typeof update.content === 'string') {
           const block = assistantThinkingBlock(r);
           block.state = 'returned';
-          setTimelineText(r, block, update.content, MAX_THINKING_TEXT);
+          const index = Number.isSafeInteger(update.contentIndex) ? update.contentIndex : null;
+          const part = r.assistant.thinkingPart;
+          const prefix = index === null ? '' : part?.index === index ? part.prefix : block.text ? block.text + '\n\n' : '';
+          setTimelineText(r, block, prefix + update.content, MAX_THINKING_TEXT);
+          r.assistant.thinkingPart = index === null ? null : { index, prefix };
         } else if (r.assistant?.thinking?.state === 'streaming') {
           r.assistant.thinking.state = 'returned';
         }
@@ -752,14 +876,15 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (['stop_state', 'auto_retry_start', 'compaction_start', 'execution_branch', 'extension_error'].includes(e.type)) {
       r.thinkingActive = false;
     }
-    if (e.type === 'agent_settled' || e.type === 'bridge_status' && e.state !== 'ready' || e.type === 'stop_state' && e.pending === false) {
+    if (e.type === 'agent_settled' || e.type === 'execution_stop' || e.type === 'bridge_status' && e.state !== 'ready' || e.type === 'stop_state' && e.pending === false) {
       r.approvals = [];
       r.thinkingActive = false;
       stopRunningTools(r);
       if (r.assistant?.thinking?.state === 'streaming') r.assistant.thinking.state = 'interrupted';
-      if (e.type === 'agent_settled') { r.settled = true; r.settledAt = Date.now(); r.pendingEdit = null; }
+      if (r.assistant?.text?.state === 'streaming') r.assistant.text.state = 'interrupted';
+      if (e.type === 'agent_settled' || e.type === 'execution_stop') { r.settled = true; r.settledAt = Date.now(); r.pendingEdit = null; }
     }
-    if (e.type === 'agent_settled') {
+    if (e.type === 'agent_settled' || e.type === 'execution_stop') {
       r.executionLive.input = null;
       r.executionLive.echo = null;
       r.executionLive.responseSequence = null;
@@ -793,6 +918,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (block.kind === 'user') {
       copy = { kind: 'user', text: typeof block.text === 'string' ? block.text : '', truncated: block.truncated === true };
       if (block.hasImages === true) copy.hasImages = true;
+      const imageRefs = messageImageReferences(block.imageRefs);
+      if (imageRefs.length) copy.imageRefs = imageRefs;
       if (typeof block.messageId === 'string') copy.messageId = block.messageId;
       if (Number.isInteger(block.userIndex)) copy.userIndex = block.userIndex;
     } else if (block.kind === 'assistant' || block.kind === 'thinking') {
@@ -891,6 +1018,15 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     const knownTools = new Set(tools.map(tool => String(tool.id)));
     r.tools = [...tools, ...r.tools.filter(tool => !knownTools.has(String(tool.id)))].slice(-100);
+    r.turnStates = new WeakMap();
+    r.activeTurnInput = null;
+    r.runReceivedInput = false;
+    const historyEpoch = branchEpochOf(r);
+    for (const block of r.timeline) {
+      if (block.kind === 'user') {
+        r.turnStates.set(block, { attemptId: ++r.turnAttemptSeq, branchEpoch: historyEpoch, settled: true });
+      }
+    }
     r.settled = true;
     trimTimeline(r, null);
   }
@@ -970,6 +1106,11 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
+    isSupplementalRunInput: block => subsequentRunInputs.has(block),
+    turnSettlement(record, block) {
+      if (!record || !block || !record.turnStates) return null;
+      return record.turnStates.get(block) || null;
+    },
     /* Appended blocks alone carry accepted live provenance. History copies, stale
      * branch frames and obsolete generations cannot acquire a Timeline binding. */
     executionWitness(record, value) {

@@ -9,6 +9,7 @@ const {pathToFileURL}=require('node:url');
 const ROOT=path.resolve(__dirname,'..'),FIXTURE=path.join(__dirname,'fixtures/unified-session-runtime-observer.cjs');
 const REAL_FIXTURE=path.join(__dirname,'fixtures/unified-real-model-observer.cjs');
 const PICKER_FIXTURE=path.join(__dirname,'fixtures/unified-model-picker-scenarios.cjs');
+const POLISH_FIXTURE=path.join(__dirname,'fixtures/conversation-polish-desktop.cjs');
 const sha=x=>createHash('sha256').update(x).digest('hex'),digest=f=>sha(fs.readFileSync(f));
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 const ATTACHMENT_RESTART='--attachment-restart';
@@ -18,10 +19,10 @@ function environment(world){
  const env={};for(const k of ['PATH','Path','SystemRoot','SYSTEMROOT','WINDIR','COMSPEC','PATHEXT','ProgramFiles','ProgramFiles(x86)'])if(process.env[k])env[k]=process.env[k];
  return {...env,HOME:path.join(world,'home'),USERPROFILE:path.join(world,'home'),APPDATA:path.join(world,'appdata'),LOCALAPPDATA:path.join(world,'localappdata'),TEMP:path.join(world,'tmp'),TMP:path.join(world,'tmp'),TMPDIR:path.join(world,'tmp'),PI_GUI_DATA:path.join(world,'data'),PI_CODING_AGENT_DIR:path.join(world,'agent'),PI_GUI_RUNTIME_DIR:path.join(world,'runtime'),PI_GUI_LOG_DIR:path.join(world,'logs'),PI_GUI_OPEN:'0',PI_OFFLINE:'1',PI_GUI_OFFLINE:'1',PI_TELEMETRY:'0',PI_THINKING:'off',Z4_NETWORK_ROLE:'backend',Z4_NETWORK_TRACE:path.join(world,'tmp/network/trace.jsonl'),NODE_OPTIONS:'--require="'+path.join(ROOT,'tests/fixtures/z4-offline-network.cjs').replaceAll('\\','/')+'"',GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:path.join(world,'no-global'),GIT_TERMINAL_PROMPT:'0'};
 }
-function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE,PICKER_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 4/4');}
-function largePng(){
+function syntax(){for(const f of [__filename,FIXTURE,REAL_FIXTURE,PICKER_FIXTURE,POLISH_FIXTURE])new(require('node:vm').Script)(fs.readFileSync(f,'utf8'),{filename:path.basename(f)});console.log('Unified driver syntax: 5/5');}
+function largePng(width=2048,height=1536){
  const {crc32,deflateSync}=require('node:zlib');
- const width=2048,height=1536,stride=1+3*width,header=Buffer.alloc(13),pixels=Buffer.alloc(stride*height);
+ const stride=1+3*width,header=Buffer.alloc(13),pixels=Buffer.alloc(stride*height);
  header.writeUInt32BE(width);header.writeUInt32BE(height,4);header[8]=8;header[9]=2;
  for(let y=0;y<height;y++)pixels.fill(y&255,y*stride+1,(y+1)*stride);
  const chunk=(type,data)=>{
@@ -70,6 +71,8 @@ async function main(){
  const realModel=process.argv.includes('--real-model');
  const attachmentRestart=process.argv.includes(ATTACHMENT_RESTART);
  const modelPicker=process.argv.includes('--model-picker');
+ const polish=process.argv.includes('--conversation-polish');
+ if(polish&&(!packaged||noSandbox||attachmentRestart||modelPicker||realModel||soak||['--preflight','--exercise','--rename-probe'].some(f=>process.argv.includes(f))))throw Error('conversation_polish_requires_offline_normal_package');
  if(modelPicker&&(attachmentRestart||realModel||soak||['--preflight','--exercise','--rename-probe'].some(f=>process.argv.includes(f))))throw Error('choose_one_acceptance_mode');
  if(packaged&&noSandbox)throw Error('packaged_acceptance_requires_normal_sandbox');
  if(realModel&&!packaged)throw Error('real_model_acceptance_requires_packaged');
@@ -89,6 +92,9 @@ async function main(){
   for(const cwd of projects){fs.writeFileSync(path.join(cwd,'seed.txt'),'SYNTHETIC_UNIFIED_INPUT\n');execFileSync('git',['init','-b','main'],{cwd,env,stdio:'ignore',windowsHide:true});}
   fs.writeFileSync(path.join(world,'recovery-attachment.png'),require('./fixtures/attachment-files.cjs').tinyPng());
   if(attachmentRestart)seedAttachmentDraft(world);
+  if(polish){fs.writeFileSync(path.join(world,'preview-fixture.png'),largePng(650,580));
+   fs.writeFileSync(path.join(world,'第二张.png'),largePng(600,440));}
+
   fs.writeFileSync(path.join(world,'data/projects.json'),JSON.stringify({active:projects[0],items:projects.map((p,i)=>({path:p,name:i?'项目二 Long English project label for navigation isolation':'项目一 Unified session acceptance'}))}));
   fs.writeFileSync(path.join(world,'data/session-title-settings.json'),JSON.stringify({version:1,autoEnabled:false,revision:1,enabledAt:new Date().toISOString()}));
   modelServer=http.createServer(async(req,res)=>{
@@ -97,7 +103,7 @@ async function main(){
    const chunks=[];let bytes=0;
    for await(const b of req){
     bytes+=b.length;
-    if(bytes>(attachmentRestart?48*1024*1024:2000000)){res.writeHead(413).end();return;}
+    if(bytes>(attachmentRestart||polish?48*1024*1024:2000000)){res.writeHead(413).end();return;}
     chunks.push(b);
    }
    let body;try{body=JSON.parse(Buffer.concat(chunks,bytes).toString('utf8'));}catch{res.writeHead(400).end();return;}
@@ -112,14 +118,18 @@ async function main(){
    chunk({role:'assistant'});
    const finish=()=>{
     if(res.destroyed||fact.finishedAt)return;
-    chunk({content:label+'_DONE'});chunk({},'stop');
+    const fileLink=polish&&label==='FILELINK'?'\n\n[seed.txt:1](/'+projects[1].replaceAll('\\','/')+'/seed.txt:1)':'';
+    chunk({content:label+'_DONE'+fileLink});chunk({},'stop');
     res.write('data: '+JSON.stringify({id:'fixture-'+fact.number,object:'chat.completion.chunk',created:1,model:'fixture',choices:[],
       usage:{prompt_tokens:120,completion_tokens:12,total_tokens:132}})+'\n\n');
     fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();
    };
    const tail=messages.slice(messages.lastIndexOf(last)+1),called=name=>tail.some(m=>m.role==='assistant'&&m.tool_calls?.some(t=>t.function?.name===name));
    const call=(name,args)=>{fact.called=name;chunk({tool_calls:[{index:0,id:name+'-'+fact.number,type:'function',function:{name,arguments:JSON.stringify(args)}}]});chunk({},'tool_calls');fact.finishedAt=Date.now();res.end('data: [DONE]\n\n');save();};
-   if(kind==='TOOLS'&&!called('write'))call('write',{path:'native-'+label+'.txt',content:label+'_NATIVE_WRITE'});
+   if(polish&&kind==='HOLD'&&label==='POLISH'){
+    chunk({reasoning_content:'**核对已发送的图片预览****Check the active reading anchor**'});
+    controls.set(label,finish);const timer=setTimeout(finish,30000);timer.unref();res.on('close',()=>clearTimeout(timer));
+   }else if(kind==='TOOLS'&&!called('write'))call('write',{path:'native-'+label+'.txt',content:label+'_NATIVE_WRITE'});
    else if((kind==='TOOLS'||kind==='CHILD')&&!called('read'))call('read',{path:kind==='TOOLS'?'native-'+label+'.txt':'seed.txt'});
    else if(kind==='SUBAGENT'&&!called('gui_subagent_spawn'))call('gui_subagent_spawn',{tasks:[{key:'child-'+label,name:'Offline child '+label,access:'read',workspace:'shared',task:'Authorized TEMP protocol-fixture task. Read seed.txt with the native read tool. Do not write, run a shell, or delegate. UNIFIED_CHILD_'+label}]});
    else if(kind==='HOLD'||kind==='CHILD'){chunk({content:label+'_STREAM '});controls.set(label,finish);let tick=0;const interval=setInterval(()=>{if(!res.destroyed&&!fact.finishedAt)chunk({content:label+'_T'+(++tick)+' '});},2000);interval.unref();const timer=setTimeout(finish,soak?960000:450000);timer.unref();res.on('close',()=>{clearTimeout(timer);clearInterval(interval);});}
@@ -156,7 +166,7 @@ async function main(){
   // sending them. Disable that transform only in the isolated byte-witness
   // profile so the JSONL and the provider request can both prove the input.
   fs.writeFileSync(path.join(world,'agent/settings.json'),JSON.stringify({defaultProvider:env.PI_PROVIDER,defaultModel:env.PI_MODEL,defaultThinkingLevel:'off',packages:[],extensions:[],skills:[],promptTemplates:[],themes:[],retry:{enabled:false},quietStartup:true,
-    ...(attachmentRestart?{images:{autoResize:false}}:{})}));
+    ...(attachmentRestart||polish?{images:{autoResize:false}}:{})}));
   }
   const installedExe=require('electron');
   const dist=process.env.UNIFIED_ELECTRON_DIST||(packaged?path.join(ROOT,'dist-app/Pi GUI-win32-x64'):path.dirname(installedExe));
@@ -205,7 +215,7 @@ async function main(){
   fs.writeFileSync(path.join(world,'seed.json'),JSON.stringify({sessionId:native.getSessionId(),file:native.getSessionFile()}));
   for(const key of ['PI_PROVIDER','PI_MODEL','PI_THINKING'])delete env[key];
   summary.identity={head:execFileSync('git',['rev-parse','HEAD'],{cwd:ROOT,encoding:'utf8'}).trim(),pi:entry.version,piEntrySha256:digest(entry.entryPath),executableSha256:digest(exe),...(packageIdentity?{package:packageIdentity}:{}),source:Object.fromEntries(['server.js','server/sessions.js','server/router.js','electron/main.cjs','public/api.js','public/app.js','public/sessions.js','public/runtime-resources.js','public/runtime-conversation.js','public/runtime-recovery.js','public/runtime-store.js'].map(f=>[f,digest(path.join(ROOT,f))]))};save();
-  const phases=modelPicker?['model-picker']:attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
+  const phases=polish?['conversation-polish']:modelPicker?['model-picker']:attachmentRestart?['attachment-prepare','attachment-recover']:process.argv.includes('--preflight')?['preflight']:process.argv.includes('--exercise')?['exercise']:process.argv.includes('--rename-probe')?['rename-probe']:['exercise','recovery'];
   // localStorage is origin-scoped. Reusing one port keeps the selected ordinary
   // session and per-session drafts available to the restart phase; a fresh port
   // per phase would silently replace the restart premise with a fresh origin.

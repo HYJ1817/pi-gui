@@ -10,6 +10,7 @@ import { preserveTextSelection } from './ui/text-selection.js';
 import { iconMarkup } from './ui/icons.js';
 import { activityNote, isAbnormalTurnStatus, turnFoldLabel } from './ui/turn-fold.js';
 import { workSummary, workSummaryIcon } from './ui/work-presentation.js';
+import { updateThinkingFloatText } from './thinking-float.js';
 
 const CONTROLS = 'button:not(:disabled), a[href], summary, [tabindex="0"]';
 function visibleControl(node) {
@@ -209,6 +210,9 @@ function createLog(document, first, preferences) {
   title.textContent = '工作记录';
   const summary = document.createElement('span');
   summary.className = 'conversation-work-summary';
+  const currentStep = document.createElement('span');
+  currentStep.className = 'execution-current-step';
+  currentStep.hidden = true;
   const count = document.createElement('span');
   count.className = 'conversation-work-count';
   const state = document.createElement('span');
@@ -217,7 +221,7 @@ function createLog(document, first, preferences) {
   chevron.className = 'conversation-work-chevron';
   chevron.setAttribute('aria-hidden', 'true');
   chevron.innerHTML = iconMarkup('chevronRight'); // local constant only
-  head.append(icon, title, summary, count, state, chevron);
+  head.append(icon, title, currentStep, summary, count, state, chevron);
   const list = document.createElement('div');
   list.className = 'conversation-work-list';
   list.id = 'conversation-work-' + ++logId;
@@ -228,12 +232,19 @@ function createLog(document, first, preferences) {
   node.dataset.collapsible = '';
   let choice = key ? preferences?.get(key) : undefined;
   let adopted = new Set();
+  let runningText = '';
   const disclosure = createDisclosureMotion(list, { anchor: head, container: node });
 
+  function paintStep() {
+    const visible = list.hidden && Boolean(runningText);
+    currentStep.hidden = !visible;
+    updateThinkingFloatText(currentStep, visible ? runningText : '', visible);
+  }
   function open(value) {
     if (!value && list.contains(document.activeElement)) head.focus({ preventScroll: true });
     list.hidden = !value;
     head.setAttribute('aria-expanded', String(value));
+    paintStep();
   }
   open(choice === true);
   head.addEventListener('click', () => disclosure.run(() => {
@@ -257,6 +268,9 @@ function createLog(document, first, preferences) {
       const summaryText = workSummary(descriptors) || nodes.length + ' 项工作记录';
       if (summary.textContent !== summaryText) summary.textContent = summaryText;
       const tools = [...groups].flatMap(groupEntries);
+      const currentTool = tools.findLast(tool => tool.dataset.status === 'running' && tool.dataset.waiting !== 'true'
+        && tool._tlEntry?.fromHistory !== true && tool._tlEntry?.nativeReadOnly !== true);
+      runningText = [currentTool?._tlEntry?.label, currentTool?._tlEntry?.summary].filter(Boolean).join(' ').slice(0, 240);
       const statuses = tools.map(tool => tool.dataset.status === 'running' && tool.dataset.waiting === 'true'
         ? 'waiting' : tool.dataset.status || 'unknown');
       const counts = new Map();
@@ -297,6 +311,7 @@ function createLog(document, first, preferences) {
       const selection = document.defaultView.getSelection?.();
       const selecting = selection && !selection.isCollapsed && (list.contains(selection.anchorNode) || list.contains(selection.focusNode));
       if (choice === undefined) open(active || needsAttention || viewingDetails || list.contains(document.activeElement) || selecting);
+      else paintStep();
     },
     reveal(target) {
       if (list.contains(target)) open(true);

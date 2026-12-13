@@ -8,7 +8,8 @@
 .runtime-conversation[data-channel="subagent"] .rtc-title{overflow-wrap:anywhere}
 .runtime-conversation[data-channel="subagent"] .rtc-composer-note{font-size:var(--text-xs);line-height:var(--leading-caption)}
 .runtime-conversation-view{overflow:hidden;align-items:stretch;padding:0 24px 16px}
-.runtime-conversation{font-weight:var(--font-weight-normal);height:100%;--rtc-gap:10px;gap:var(--rtc-gap);min-width:0}
+.runtime-conversation{position:relative;font-weight:var(--font-weight-normal);height:100%;--rtc-gap:10px;gap:var(--rtc-gap);min-width:0}
+.rtc-convo-nav{left:4px}
 .runtime-conversation .rtc-head{flex-shrink:0;gap:4px 10px}
 .runtime-conversation .rtc-title{font-size:13px;font-weight:500}
 .runtime-conversation .rtc-head>.rtc-state{font-size:11px}
@@ -16,7 +17,7 @@
 .runtime-conversation .rtc-controls>.btn{min-height:28px;height:28px;padding:0 8px;font-size:11px}
 .runtime-conversation>.rtc-state{flex-shrink:0;padding-inline:var(--ui-space-5);font-size:var(--text-sm);line-height:var(--leading-caption);color:var(--ds-text-secondary)}
 .runtime-conversation>.rtc-retry-resume{align-self:flex-start;margin-inline:var(--ui-space-5)}
-/* Keep the textarea's resizable height and notices in normal flow. With no
+/* Keep the textarea and notices in normal flow. With no
  * approval in between, extend only the scroller's painted edge into the first
  * 64px of the composer. Equal end padding and negative margin preserve the
  * original last-row clearance and scroll range (including at narrow widths). */
@@ -51,10 +52,15 @@
 .runtime-conversation>.ui2-runtime-tools{flex-shrink:0;max-height:100px;overflow:auto}
 .runtime-conversation>.rtc-approvals{flex-shrink:0;max-height:30vh;overflow:auto}
 .rtc-composer{flex-shrink:0;min-width:0;padding:10px 12px 8px;border:0;border-radius:var(--ds-composer-radius);background:var(--ds-material-background, var(--ds-bg-composer));box-shadow:var(--ds-shadow-composer)}
-.runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:vertical;background:transparent;font-size:var(--text-base);font-weight:var(--font-weight-control);line-height:var(--leading-message);outline:none}
+.runtime-conversation .rtc-composer>textarea{display:block;min-height:62px;max-height:min(200px,25vh);height:64px;padding:2px 4px 8px;border:0;border-radius:0;resize:none;background:transparent;font-size:var(--text-base);font-weight:var(--font-weight-control);line-height:var(--leading-message);outline:none}
 .runtime-conversation .rtc-composer>textarea:focus-visible{outline:none}
 .rtc-composer-bar{display:flex;align-items:center;gap:8px;min-width:0}
 .rtc-composer>.rtc-attachment-tray{margin-block:var(--ui-space-2)}
+.rtc-message-images{justify-content:flex-end;margin:var(--ui-space-1) 0}
+.rtc-message-image{inline-size:64px;block-size:64px;padding:0;justify-content:center;overflow:hidden;cursor:pointer}
+.rtc-message-image img{inline-size:100%;block-size:100%;object-fit:cover}
+.rtc-message-image span{padding:var(--ui-space-1);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.rtc-message-image:focus-visible{outline:2px solid var(--ds-focus);outline-offset:2px}
 .rtc-composer-bar>.rtc-attach{flex-shrink:0}
 .rtc-composer .rtc-models{display:flex;flex:1;align-items:center;flex-wrap:nowrap;justify-content:flex-end;gap:6px;min-width:0}
 .rtc-composer .rtc-model-field{display:block;flex:0 1 auto;min-width:0;max-width:100%}
@@ -77,8 +83,8 @@
 .rtc-markdown :is(ul,ol){padding-left:22px;margin:12px 0}
 .rtc-markdown h4{font-size:var(--text-base);margin:16px 0 8px}
 .rtc-markdown code{overflow-wrap:anywhere}
-.rtc-markdown a{color:var(--ds-text-primary);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 32%,transparent)}
-.rtc-markdown a:hover{text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 85%,transparent)}
+.rtc-markdown a:not(.md-file-link){color:var(--ds-text-primary);text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px;text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 32%,transparent)}
+.rtc-markdown a:not(.md-file-link):hover{text-decoration-color:color-mix(in oklab,var(--ds-text-primary) 85%,transparent)}
 .runtime-conversation :is(.rtc-output,.rtc-composer>textarea){scrollbar-width:thin;scrollbar-color:var(--ds-bg-active) transparent}
 @media(max-width:900px){.rtc-composer .rtc-models{gap:2px}.rtc-composer{padding:9px 9px 7px}}
 @media(max-width:700px){.runtime-conversation-view{padding:10px}.runtime-conversation .rtc-output{padding-inline:var(--ui-space-5)}.rtc-composer-bar{flex-wrap:wrap;gap:4px}.rtc-composer .rtc-models{flex-basis:100%}.rtc-composer-actions{margin-top:-1px}.rtc-composer-note{padding-top:3px}}

@@ -826,7 +826,6 @@ export function renderModelPicker({
   const canSelectThinking = availability.state === 'ready' && !pending && !thinkingBusy;
   const thinkSection = pop.querySelector(':scope > .model-thinking') || document.createElement('div');
   thinkSection.className = 'model-thinking';
-  thinkSection.hidden = preview;
   thinkSection.setAttribute('aria-busy', String(modelBusy || Boolean(thinkingBusy)));
 
   const sliderLevels = availability.levels;
@@ -1005,10 +1004,11 @@ export function renderModelPicker({
           focusThinkingSliderOnNextReady = true;
         }
         state.dragVisualIndex = fromDrag ? sliderLevels.indexOf(level) : null;
-        beginThinkingBusy(level);
+        const isDraft = state.renderOptions.preview;
+        if (!isDraft) beginThinkingBusy(level);
         state.renderOptions.onSelectThinking(level);
-        // A synchronous native-state notification may already redraw or close it.
-        if (menuLive()) renderModelPicker({ ...activeMenuOptions, preserve: true, keepBusy: true });
+        // Draft choices update synchronously; only live Pi writes need a lock.
+        if (menuLive()) renderModelPicker({ ...activeMenuOptions, preserve: true, keepBusy: !isDraft });
         return true;
       };
 

@@ -8,6 +8,7 @@ import { nativeQuotaWorkerSource } from './quota.js';
 import { mergeModelCapabilities } from '../lib/model-capabilities.js';
 import { systemWorkerProxy, systemWorkerProxyPrelude } from './system-network-agent.js';
 import { scrubInternalEnv } from './child-env.js';
+import { isThinkingLevel } from '../lib/thinking-availability.js';
 
 export function safeAuthUrl(value) {
   if (typeof value !== 'string' || value.length > 8192 || /[\u0000-\u0020\u007f]/.test(value)) return null;
@@ -107,6 +108,10 @@ export function resolveAuthSdk(packageDir) {
 const WORKER_SOURCE = String.raw`
 const { parentPort, workerData } = require('node:worker_threads');
 const { createHash } = require('node:crypto');
+const { findPackageJSON } = require('node:module');
+const { readFile } = require('node:fs/promises');
+const { resolve, dirname, relative, isAbsolute } = require('node:path');
+const { pathToFileURL } = require('node:url');
 ` + nativeQuotaWorkerSource() + String.raw`
 let sdk, runtime, initialization, runtimeInitialization, sdkReady=false;
 const operations = new Map(); const answers = new Map(); let promptSequence = 0;
@@ -206,13 +211,34 @@ async function list(signal) {
   }
   return providers;
 }
+const nativeLevels = value => Array.isArray(value) && value.length <= 32
+  && value.every(level => typeof level === 'string' && /^[a-z][a-z0-9_-]{0,31}$/.test(level)) ? [...new Set(value)] : null;
+let modelLevelReader;
+function readPublicModelLevels() {
+  return modelLevelReader ||= (async () => {
+    // Resolve the Pi installation's own public pi-ai/models export, never an
+    // application-installed version or a path supplied by the renderer.
+    try {
+      const file = findPackageJSON('@earendil-works/pi-ai/models', workerData.entry);
+      if (!file) return null;
+      const pkg = JSON.parse(await readFile(file, 'utf8'));
+      const target = pkg.exports?.['./models'];
+      const entry = typeof target === 'string' ? target : target?.import;
+      if (pkg.name !== '@earendil-works/pi-ai' || typeof entry !== 'string' || !entry.startsWith('./')) return null;
+      const root = dirname(file), resolved = resolve(root, entry), rel = relative(root, resolved);
+      if (!rel || rel.startsWith('..') || isAbsolute(rel)) return null;
+      const module = await import(pathToFileURL(resolved).href);
+      return typeof module.getSupportedThinkingLevels === 'function' ? module.getSupportedThinkingLevels : null;
+    } catch { return null; }
+  })();
+}
 async function catalog(signal, options={}) {
   const snapshot = await createRuntime();
   if (typeof snapshot.getAvailable !== 'function') throw Error('unsupported');
   const models = await snapshot.getAvailable(undefined, {signal});
   signal.throwIfAborted();
   const preferredRequested=Boolean((options.preferredModel?.provider&&options.preferredModel?.id)||options.cli?.model||options.cli?.provider);
-  let implicitDefaultModel=null, thinkingLevel=null, thinkingOverride=null, thinkingExplicit=false, session;
+  let implicitDefaultModel=null, thinkingLevel=null, thinkingOverride=null, thinkingExplicit=false, selectedLevels=null, session;
   if(typeof sdk.createAgentSession==='function'&&typeof sdk.createExtensionRuntime==='function'
     &&typeof sdk.SettingsManager?.fromStorage==='function'&&typeof sdk.SessionManager?.inMemory==='function') {
     try {
@@ -257,9 +283,13 @@ async function catalog(signal, options={}) {
       if(thinkingOverride&&thinkingOverride!==session.thinkingLevel)session.setThinkingLevel(thinkingOverride);
       const selected=models.find(model=>model.provider===session?.model?.provider&&model.id===session?.model?.id);
       const explicitSatisfied=!preferredRequested||Boolean(explicitTarget&&selected?.provider===explicitTarget.provider&&selected?.id===explicitTarget.id);
-      if(selected&&explicitSatisfied){implicitDefaultModel={provider:selected.provider,id:selected.id};thinkingLevel=session.thinkingLevel;}
+      if(selected&&explicitSatisfied){
+        implicitDefaultModel={provider:selected.provider,id:selected.id};thinkingLevel=session.thinkingLevel;
+        selectedLevels=nativeLevels(session.getAvailableThinkingLevels?.());
+      }
     } catch {} finally { session?.dispose(); }
   }
+  const modelLevels=await readPublicModelLevels();
   signal.throwIfAborted();
   const projected=models.map(model => {
     const out = {};
@@ -267,12 +297,15 @@ async function catalog(signal, options={}) {
     if (typeof model.reasoning === 'boolean') out.reasoning = model.reasoning;
     for (const key of ['contextWindow','maxTokens']) if (Number.isFinite(model[key])) out[key] = model[key];
     if (Array.isArray(model.input)) out.input = model.input.filter(value => value === 'text' || value === 'image');
+    let levels = model.provider === implicitDefaultModel?.provider && model.id === implicitDefaultModel?.id ? selectedLevels : null;
+    if (levels === null && modelLevels) { try { levels = nativeLevels(modelLevels(model)); } catch {} }
+    if (levels !== null) out.previewThinkingLevels=levels;
     return out;
   });
   const implicit=projected.find(model=>model.provider===implicitDefaultModel?.provider&&model.id===implicitDefaultModel?.id);
   const suppressImplicit=options.projectModelSettingsUnknown===true&&!preferredRequested;
   const suppressThinking=options.projectModelSettingsUnknown===true&&!thinkingOverride;
-  const level=value=>['off','minimal','low','medium','high','xhigh','max'].includes(value)?value:null;
+  const level=value=>nativeLevels([value]) ? value : null;
   return {models:projected,implicitDefaultModel:implicit&&!suppressImplicit?{provider:implicit.provider,id:implicit.id}:null,thinkingLevel:implicit&&!suppressImplicit&&!suppressThinking?level(thinkingLevel):null,
     modelOverride:preferredRequested,thinkingOverride:level(thinkingOverride)};
 }
@@ -402,9 +435,9 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
     identityKey,
     async catalog(options = {}) {
       const result = await call('catalog', { options });
-      const models = result.ok && Array.isArray(result.models) ? result.models.map(model => publicModel(model)).filter(Boolean) : [];
+      const models = result.ok && Array.isArray(result.models) ? result.models.map(projectDraftCatalogModel).filter(Boolean) : [];
       const implicit = models.find(model => model.provider === result.implicitDefaultModel?.provider && model.id === result.implicitDefaultModel?.id);
-      const level = value => ['off','minimal','low','medium','high','xhigh','max'].includes(value) ? value : null;
+      const level = value => isThinkingLevel(value) ? value : null;
       return { ok: result.ok === true, models, implicitDefaultModel: implicit ? { provider: implicit.provider, id: implicit.id } : null,
         thinkingLevel: implicit ? level(result.thinkingLevel) : null, modelOverride: result.modelOverride === true, thinkingOverride: level(result.thinkingOverride) };
     },
@@ -431,6 +464,16 @@ export function createAuthSdk({ resolvePackageDir, identityKey = () => '', env =
     },
     dispose,
   };
+}
+
+export function projectDraftCatalogModel(raw) {
+  const model = publicModel(raw);
+  if (!model) return null;
+  const levels = raw?.previewThinkingLevels;
+  if (Array.isArray(levels) && levels.length <= 32 && levels.every(isThinkingLevel)) {
+    model.previewThinkingLevels = [...new Set(levels)];
+  }
+  return model;
 }
 
 export function publicModel(model, userModel = null) {

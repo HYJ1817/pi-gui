@@ -1047,6 +1047,12 @@ asset 和 content 返回受控字节。后端按会话归属和 workspace identi
 经过授权的 `POST /api/files/open-target` 才返回原生打开、编辑、定位或显式复制
 完整路径所需的 canonical `absolutePath`。逐接口证据见 [P4 验收](audit-evidence/pi-gui-2026-12/p4-credential-privacy-acceptance.md)。
 
+### 普通会话已发送图片只读预览
+
+`POST /api/runtime-sessions/message-image` 仍经过本机 Host、Origin 与令牌闸门；请求上限 4 KiB，只收会话/原生身份、内容索引与消息 ID 或摘要。后端从已注册会话取自己的工作区与定位，不接收路径或偏移。Live 必须同一 owner、同一 branch epoch 并通过 Pi 活动分支回读；休眠只读同一已证明的稳定原生文件当前持久分支，若该原生会话仍有运行持有者则拒绝。受限子聊天不复用此入口。旧引用有摘要时必须仍与原生有效内容匹配。
+
+只返回实际属于用户消息的白名单栅格字节（单图 8 MiB、最多两路读取），核对 MIME 与文件签名；`no-store`、`nosniff`、同源资源限制。前端仅按需保留小缩略图，读原图时再次授权，切换/离开取消在途或释放资源。没有任意文件读取、新写权限、会话格式变更、外发或明文日志。读取过大、改写中的文件、无活动分支证据或失效身份时拒绝。
+
 ### 会话内文件引用与工作区外授权
 
 **威胁**：Markdown 里的路径由模型输出，不能等于读取权限；工作区外路径尤其不能

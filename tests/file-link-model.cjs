@@ -32,6 +32,13 @@ async function main() {
   const WIN = 'C:\\pi-GUI';
   const POSIX = '/home/user/proj';
 
+  check('Markdown Windows URL path with leading slash retains line position without widening access', () => {
+    const link = fileLinkFromHref('/C:/pi-GUI/public/popover.js:300', WIN);
+    assert.equal(link.path, 'public/popover.js'); assert.equal(link.line, 300);
+    assert.equal(fileLinkFromHref('/D:/outside/file.js', WIN), null);
+    assert.equal(fileLinkFromHref('//C:/pi-GUI/private.txt', WIN, { allowExternal: true }), null);
+  });
+
   /* ---------- 行号与范围 ---------- */
 
   check('splitPosition: 单行', () => {
@@ -368,7 +375,7 @@ async function main() {
     assert.equal(external.absolutePath, 'D:/资料/报告.md');
   });
   check('外部绝对路径：行号、空格与中文由链接/行内代码路径保留', () => {
-    const href = fileLinkFromHref('D:/资料/报告 v1.md:12:3', WIN, { allowExternal: true });
+    const href = fileLinkFromHref('/D:/资料/报告 v1.md:12:3', WIN, { allowExternal: true });
     assert.equal(href.external, true);
     assert.equal(href.line, 12);
     assert.equal(href.column, 3);

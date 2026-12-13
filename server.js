@@ -78,6 +78,7 @@ import { createCollabProposalSource } from './server/collab-proposal-source.js';
 import { createProposalQueue } from './server/collab-proposal-queue.js';
 import { createSessionExport } from './server/session-export.js';
 import { readSessionMessages, readSessionText } from './server/session-history.js';
+import { createRuntimeMessageImageReader } from './server/runtime-message-images.js';
 import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
@@ -1776,14 +1777,19 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
     return adapter;
   },
 });
+const validateRuntimeWorkspace = owner => withWorkspaceIdentity({ id: owner.workspaceId, epoch: owner.workspaceEpoch }, () => {});
 const runtimeRoutes = createRuntimeRoutes({ registry: runtimeRegistry,
+  readMessageImage: createRuntimeMessageImageReader({ registry: runtimeRegistry,
+    validateWorkspace: validateRuntimeWorkspace, getClassicOwner: primaryOwner }),
   beforeAction:body=>{if(candidateRunsRef?.busy()&&(['start','resume'].includes(body.action)||body.action==='open-session'&&body.args?.readOnly!==true))throw Object.assign(Error('runtime_busy'),{code:'runtime_busy'});},
   openSession:args=>ordinarySessions.open(args),
-  validateWorkspace: owner => withWorkspaceIdentity({ id: owner.workspaceId, epoch: owner.workspaceEpoch }, () => {}),
+  validateWorkspace: validateRuntimeWorkspace,
   /* P32.4：只读历史。目标路径来自 registry 记录（后端持有、绑定时已证明），
    * Renderer 只给 conversationId —— 不接受任何来自前端的路径。 */
   readHistory: (locator, target) => readStoredExecutionHistory(locator, target,
-    executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, { expected: target, nativeBranch: true }) });
+    executionTimelineStore.list(runtimeExecutionIdentity(target.locator))) || readSessionMessages(locator, {
+      expected: target, nativeBranch: true, maxBytes: 24 * 1024 * 1024,
+    }) });
 const htmlArtifacts = createHtmlArtifactHttp({ store: htmlArtifactStore, resolveScope: createHtmlArtifactAuthority({
   registry: runtimeRegistry, sessions, getClassicOwner: primaryOwner,
   getClassicCwd: () => runtime.getCurrentCwd(), readClassicBranch: classicExecutionBranch,

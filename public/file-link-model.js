@@ -325,7 +325,6 @@ export function fileLinkFromHref(href, cwd, { allowExternal = false } = {}) {
       rest = rest.slice(slash);
     }
     text = rest;
-    if (/^\/[A-Za-z]:[\\/]/.test(text)) text = text.slice(1);
   }
 
   /* 查询串与片段不属于路径；`#L12C3-L20` 是位置信息，要保留给 splitPosition。
@@ -343,6 +342,8 @@ export function fileLinkFromHref(href, cwd, { allowExternal = false } = {}) {
 
   text = decodePercent(text);
   if (!text) return null;
+  // Browser-style Windows links may use /C:/ even without the file: scheme.
+  if (/^\/[A-Za-z]:[\\/]/.test(text)) text = text.slice(1);
   const { path: pathPart } = splitPosition(text);
   if (!validFilePathShape(pathPart, { allowBare: true })) return null;
   return makeMeta(text, cwd, 'markdown', { allowExternal });
