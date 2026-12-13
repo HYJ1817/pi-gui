@@ -9,6 +9,8 @@
 | --- | --- |
 | [AGENTS.md](../AGENTS.md) | 开发规则、安全硬约束与操作授权 |
 | [REVIEW.md](../REVIEW.md) | 代码审查、验收结论与合并门槛 |
+| [security.md](security.md) | 安全、凭据、身份隔离、真实数据与受控写入边界 |
+| [ui/design-system.md](ui/design-system.md) | 唯一全局视觉、交互与实际渲染验收规范 |
 | [coding-style.md](coding-style.md) | 代码风格、模块组织、异步生命周期与规模软阈值 |
 | [acceptance.md](acceptance.md) | 开发者验收材料、证据分层与精简模板；审查标准仍依 REVIEW |
 | [architecture.md](architecture.md) | 系统结构、依赖方向、状态归属与模块地图 |
@@ -17,26 +19,32 @@
 | [releasing.md](releasing.md) | 唯一正式发版流程与发布证明 |
 | [reviews.md](reviews.md) | 产品内 Planner 的人工审阅功能，与仓库代码审查不同 |
 
+任务目标与授权按当前用户要求确定，判断顺序见 [AGENTS.md](../AGENTS.md#二任务范围与判断顺序)。
+安全与数据保护规则按对应权威文档执行。架构原则约束职责、依赖和状态归属，技术方案可在任务范围内依据证据调整。
+示例、参考、阶段分工和历史验收不增加当前强制规则。发现冲突时核对适用范围和实际调用链，修改唯一来源，其余位置保留链接。
+
 ## 按任务选择
+
+优先阅读现行契约。以下阶段方案、参考和验收只对各自提交与环境有效，按需展开。
 
 | 任务 | 优先阅读 | 按影响追加 |
 | --- | --- | --- |
 | 代码规范与开发验收材料 | [代码规范](coding-style.md)、[验收材料](acceptance.md) | [开发约束](../AGENTS.md)、[审查规则](../REVIEW.md)、[测试政策](testing.md#测试执行政策) |
 | 日常交付工具 | [PR 模板](../.github/PULL_REQUEST_TEMPLATE.md)、[EditorConfig](../.editorconfig)、[文件规模报告](../scripts/report-file-size.mjs) | [代码规范](coding-style.md)、[验收材料](acceptance.md)、[审查规则](../REVIEW.md) |
 | UI 开发与审查 | [全局 UI/UX 设计规范](ui/design-system.md)，唯一全局视觉与交互规范，含实际渲染验收 | [工作区与生命周期](work-surfaces.md)、[应用外壳](app-shell.md)、[会话界面](conversation-ui.md)、[输入区](composer-ui.md)、[能力展示](capability-ux.md)、[六处局部动效](ui/ui-moments-effects.md) |
-| 模型加载与会话运行动效 | [实施计划](model-loading-session-motion-plan.md)、[验收材料与待验证项](model-loading-session-motion-acceptance.md)、[代表证据](ui/model-loading-session-motion-evidence/README.md) | [架构](architecture.md#模型目录预览与会话确认)、[全局 UI](ui/design-system.md)、[局部动效](ui/ui-moments-effects.md)、[测试政策](testing.md#测试执行政策) |
-| 侧栏调宽与统一材质（开发验收中） | [T3 固定源码对照](sidebar-surface-reference.md)、[设计与验收记录](sidebar-surface-acceptance.md) | [全局 UI/UX 设计规范](ui/design-system.md)、[应用外壳](app-shell.md)、[测试政策](testing.md#测试执行政策)；状态按实际证据更新，不代表允许合并或发布 |
-| Visual Replies P2（集成验收中） | [逐项覆盖、真实样例矩阵与未验证索引](visual-replies-p2-coverage.md) | [E 规范链与准确 CI 证据](visual-replies-p2-e-acceptance.md)、[测试政策](testing.md#测试执行政策)；模拟、真实 Pi/模型、正常沙箱与产物分别证明，索引不代表整体通过 |
+| 模型加载与会话运行动效 | [模型目录与会话确认](architecture.md#模型目录预览与会话确认) | [实施计划](model-loading-session-motion-plan.md)、[验收材料与待验证项](model-loading-session-motion-acceptance.md)、[代表证据](ui/model-loading-session-motion-evidence/README.md)、[全局 UI](ui/design-system.md)、[局部动效](ui/ui-moments-effects.md)、[测试政策](testing.md#测试执行政策) |
+| 侧栏调宽与统一材质 | [全局 UI](ui/design-system.md)、[应用外壳](app-shell.md) | [源码对照](sidebar-surface-reference.md)、[阶段验收](sidebar-surface-acceptance.md) |
+| Visual Replies P2（阶段记录） | [逐项覆盖、真实样例矩阵与未验证索引](visual-replies-p2-coverage.md) | [E 规范链与准确 CI 证据](visual-replies-p2-e-acceptance.md)、[测试政策](testing.md#测试执行政策)；模拟、真实 Pi/模型、正常沙箱与产物分别证明，索引不代表整体通过 |
 | 会话内文件引用、工作区外访问与外部编辑器 | [功能与安全边界](file-links.md) | [验收材料](file-links-acceptance.md)、[截图证据](file-links-evidence/README.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策) |
-| Surface 与通用文件预览（最终整改验收中） | [工作区与生命周期](work-surfaces.md)、[统一预览契约](unified-file-viewer-contract.md)、[最终整改验收与未决项](surface-final-acceptance.md) | [最终整改参考调用链](surface-final-reference.md)、[第二阶段历史验收](unified-file-viewer-acceptance.md)、[早期参考调研](unified-file-viewer-reference.md)、[选中态白线历史专项](unified-file-viewer-selection-fix.md)；局部通过不代表整体通过 |
-| 会话过程审计与 P4-A/B/C/E | [源码对照审计](session-ux-comparison-audit.md)、[P4 规划](session-ux-phase4-plan.md)、[第一阶段验收](session-ux-phase1-acceptance.md)、[第二阶段验收](session-ux-phase2-acceptance.md)、[第三阶段验收](session-ux-phase3-acceptance.md)、[第四阶段 A 验收](session-ux-phase4a-acceptance.md)、[第四阶段 B/C 验收](session-ux-phase4bc-acceptance.md)、[P4-C 方案与实施](session-ux-phase4c-visual-proposal.md)、[P4-E 验收](session-ux-phase4e-acceptance.md) | [会话界面](conversation-ui.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策)、[一阶段截图](ui/session-ux-phase1-evidence/README.md)、[二阶段证据](ui/session-ux-phase2-evidence/README.md)、[P4-A 证据](ui/session-ux-phase4a-evidence/after/measurements.json)、[P4-B/C 证据](ui/session-ux-phase4bc-evidence/p4c/measurements.json)、[P4-E 证据](ui/session-ux-phase4e-evidence/measurements.json) |
+| Surface 与通用文件预览（阶段记录） | [工作区与生命周期](work-surfaces.md)、[统一预览契约](unified-file-viewer-contract.md)、[最终整改验收与未决项](surface-final-acceptance.md) | [最终整改参考调用链](surface-final-reference.md)、[第二阶段历史验收](unified-file-viewer-acceptance.md)、[早期参考调研](unified-file-viewer-reference.md)、[选中态白线历史专项](unified-file-viewer-selection-fix.md)；局部通过不代表整体通过 |
+| 会话过程审计与 P4-A/B/C/E | [会话界面](conversation-ui.md)、[全局 UI](ui/design-system.md) | [源码对照审计](session-ux-comparison-audit.md)、[P4 规划](session-ux-phase4-plan.md)、[第一阶段验收](session-ux-phase1-acceptance.md)、[第二阶段验收](session-ux-phase2-acceptance.md)、[第三阶段验收](session-ux-phase3-acceptance.md)、[第四阶段 A 验收](session-ux-phase4a-acceptance.md)、[第四阶段 B/C 验收](session-ux-phase4bc-acceptance.md)、[P4-C 方案与实施](session-ux-phase4c-visual-proposal.md)、[P4-E 验收](session-ux-phase4e-acceptance.md)、[测试政策](testing.md#测试执行政策)、[一阶段截图](ui/session-ux-phase1-evidence/README.md)、[二阶段证据](ui/session-ux-phase2-evidence/README.md)、[P4-A 证据](ui/session-ux-phase4a-evidence/after/measurements.json)、[P4-B/C 证据](ui/session-ux-phase4bc-evidence/p4c/measurements.json)、[P4-E 证据](ui/session-ux-phase4e-evidence/measurements.json) |
 | Conversation 展示重构（工作记录） | [源码对照审计](conversation-timeline-audit.md)、[验收材料](conversation-timeline-acceptance.md) | [会话界面](conversation-ui.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策) |
 | PI-Desktop 重构历史 | [修复与验收材料](ui/pi-desktop-final-remediation-acceptance.md) | [原独立审计](ui/pi-desktop-final-audit.md)、[分批修复计划](ui/pi-desktop-final-remediation-plan.md)、[参考档案](ui/pi-desktop-reference/README.md) |
 | Git Changes 与 Diff | [Git Changes](git-changes.md)、[工作区](work-surfaces.md) | [架构](architecture.md)、[安全](security.md)；行级评论当前设计见 [持久化说明](git-changes.md#九行级评论持久化t3-b)，历史 [T3-A 验收](T3-A-acceptance.md) 与 [T3-B 验收](T3-B-acceptance.md) 仅证明各自提交 |
 | 协同流程图编辑 | [Z4-2 契约](Z4-2-contract.md)、[验收状态](Z4-2-acceptance.md) | [独立审查](Z4-2-reviews.md)、[Agent 来源研究](Z4-2-agent-source-research.md)；Z4-3 接入真实 Agent 建议来源：[来源契约](Z4-3-agent-source-contract.md)、[验收状态](Z4-3-acceptance.md) |
-| 并行输入、思考等级与历史工具摘要 | [Z5 规划](Z5-roadmap.md)、[Z5 审计](Z5-0-product-audit.md) | [Z5-1 验收](Z5-1-acceptance.md)、[Z5-2 验收](Z5-2-acceptance.md)、[Z5-3 验收](Z5-3-acceptance.md)、[Z5-3B 验收](Z5-3B-acceptance.md)、[Z5-Final 验收](Z5-final-acceptance.md) |
+| 并行输入、思考等级与历史工具摘要 | [会话界面](conversation-ui.md)、[输入区](composer-ui.md)、[模型与架构](architecture.md) | [Z5 规划](Z5-roadmap.md)、[Z5 审计](Z5-0-product-audit.md)、[Z5-1 验收](Z5-1-acceptance.md)、[Z5-2 验收](Z5-2-acceptance.md)、[Z5-3 验收](Z5-3-acceptance.md)、[Z5-3B 验收](Z5-3B-acceptance.md)、[Z5-Final 验收](Z5-final-acceptance.md) |
 | Planner、Review、Verification | [Planner](planner.md)、[工作流与数据契约](workflows.md)、[人工审阅](reviews.md) | [审批](approvals.md)、[测试政策](testing.md#测试执行政策) |
-| 普通多会话统一运行时（整改验收中） | [固定源码对照](unified-session-runtime-reference.md)、[目标矩阵与验收记录](unified-session-runtime-acceptance.md) | [会话](sessions.md)、[架构](architecture.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策)；专项证据不代表完整验收、合并或发布许可 |
+| 普通多会话统一运行时（阶段记录） | [会话](sessions.md)、[架构](architecture.md) | [固定源码对照](unified-session-runtime-reference.md)、[目标矩阵与验收记录](unified-session-runtime-acceptance.md)、[全局 UI/UX 设计规范](ui/design-system.md)、[测试政策](testing.md#测试执行政策)；专项证据不代表完整验收、合并或发布许可 |
 | Runtime、Worktree、多会话 | [会话](sessions.md)、[Worktree](worktrees.md)、[架构](architecture.md) | [运行恢复](runtime-recovery.md)、[进程管理](p31-managed-process.md)、[安全](security.md)、[并行专项验收与待验证项](parallel-runtime-acceptance.md)、[无数量上限增量验收](parallel-runtime-unlimited-acceptance.md)、[T3 源码参考](parallel-runtime-reference-t3.md)、[PI-Desktop 源码参考](parallel-runtime-reference-pi-desktop.md) |
 | AI 会话标题（自动 / 手动） | [会话：AI 自动标题](sessions.md#ai-自动标题与手动标题的优先级) | [供应商认证](provider-auth.md)、[架构](architecture.md)、[验收记录](ai-session-title-acceptance.md) |
 | 历史消息编辑 / 重新发送 / 重新生成 | [会话界面：历史消息编辑](conversation-ui.md#历史消息编辑与重新生成)、[验收记录](message-edit-resend-acceptance.md) | [会话](sessions.md)、[安全](security.md)、[测试政策](testing.md#测试执行政策) |
@@ -45,10 +53,15 @@
 | 安全、路径及权限 | [安全](security.md)、[架构](architecture.md) | [审批](approvals.md)、相关功能的写入/恢复设计；历史 P33 材料见下文 |
 | CI 与测试 | [测试政策与分层](testing.md)、[开发构建](development.md) | 当前 `package.json`、`scripts/test-group-plan.mjs`、`scripts/run-test-group.mjs` 和相关 workflow/测试；不从旧验收报告抄测试清单 |
 | 安装、更新及发布 | [发版](releasing.md)、[更新](updates.md)、[应用内更新](windows-in-app-update.md)、[首次环境安装](environment-setup.md) | [构建](development.md)、[签名](code-signing.md)、[兼容升级](upgrade-playbook.md)、[安全](security.md)、[应用更新偏好验收](in-app-update-preferences-acceptance.md) |
-| Pi、供应商与扩展兼容 | [Pi 兼容](pi-compatibility.md)、[兼容升级](upgrade-playbook.md) | [供应商认证](provider-auth.md)、[MCP](mcp.md)、[扩展](extensions.md)、[项目配置](project-config.md) |
-| 技能 / 扩展 / MCP 页面与并行开发 | [Agent 能力入口与边界](agent-capabilities.md)（文件归属、共享文件）、[第三阶段集成验收与截图](agent-capabilities-phase3-final-acceptance.md) | [扩展](extensions.md)、[能力展示](capability-ux.md)、[MCP](mcp.md)、[工作区与生命周期](work-surfaces.md) |
+| 供应商表单、Key、授权与保存 | [安全条件](security.md#p25-原生认证边界)、[前端合同](provider-management-frontend-contract.md)、[认证与接口地图](provider-auth.md) | [历史重构与替代说明](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整) |
+| Pi 与扩展兼容 | [Pi 兼容](pi-compatibility.md)、[兼容升级](upgrade-playbook.md) | [供应商认证](provider-auth.md)、[MCP](mcp.md)、[扩展](extensions.md)、[项目配置](project-config.md) |
+| 技能 / 扩展 / MCP 页面与并行开发 | [Agent 能力入口与边界](agent-capabilities.md)（协作与信任来源）、[第三阶段集成验收与截图](agent-capabilities-phase3-final-acceptance.md) | [扩展](extensions.md)、[能力展示](capability-ux.md)、[MCP](mcp.md)、[工作区与生命周期](work-surfaces.md) |
 
 ## 当前设计、历史方案和验收记录
+
+<details>
+<summary>按阶段追溯方案、证据与未决项</summary>
+
 
 - **全项目 UI 审计**记录已审计代码基线的具体问题、截图、待验证项及整改顺序。开展整改前核对目标代码与报告基线。[全项目 UI/UX 审计报告](ui/PI-GUI-UI-FULL-AUDIT.md)
 - **设计系统建立时的现状审查**保留当时的 Token、组件实现与历史发现，便于追溯规范来源。[设计系统现状审查](ui/design-system-audit.md)
@@ -83,3 +96,5 @@ T4-C 的[采纳设计](T4-C-design.md)沿可信快照冲突检查进入明确确
 - Provider Auth 重构的作者自测、冻结失败与证据范围见[重构验收材料](provider-auth-rebuild-acceptance.md)，[41 张永久代表图与最小摘要](ui/provider-auth-rebuild-evidence/README.md)可直接审查。[PR #117](https://github.com/HYJ1817/pi-gui/pull/117)现已合并；原报告中 CI run `46171569428`、`46209346577` 的失败及当时待新 CI、无合并授权，均属于对应阶段历史，不追认成功。报告分别保留真实形状 OAuth fixture、私有 TEMP 存储、Chromium、凭据窗口及隔离 SEA 的实测范围；正常生产沙箱/完整桌面资格与真实 OAuth 的未验证项仍按该报告记账。
 
 2026-12-06 导航状态核对：[Legacy UI 与 Browser 集中验收](ui/legacy-ui-browser-cleanup-acceptance.md)对应的 [PR #134](https://github.com/HYJ1817/pi-gui/pull/134)已合并。合并提交 `c3e85ce4e32c7cdd9044f4df0c4b4b24b0e40e2a` 的 [main CI](https://github.com/HYJ1817/pi-gui/actions/runs/47629248235) 已通过，各报告仍以其标明的提交和环境为准。
+
+</details>

@@ -1,5 +1,7 @@
 # pi-GUI 只读工程审计报告（2026-12-09）
 
+> 历史审计 · 下文源码定位均相对于「代码与 CI 身份」记录的本地提交，请使用该提交的 Git 对象复核。后续处置见[证据索引](audit-evidence/pi-gui-2026-12/evidence-index.md)。
+
 ## 审计结论
 
 本报告记录对 `C:\pi-GUI` 的只读工程审计。审计目标来自四项要求：性能提升 100 倍、删除一半代码并保持功能、发现边界条件和逻辑漏洞、重新审视整体技术方案。
@@ -42,7 +44,7 @@
 
 ### F-01：Git 撤销未跟踪文件存在项目外删除窗口（Blocker，已复现）
 
-位置：[lib/git.js:651](/C:/pi-GUI/lib/git.js:651) 的共享 `applyRestore()`，未跟踪文件删除在约第 663 行直接对此前解析的绝对路径调用 `fs.unlinkSync`。
+位置：`lib/git.js:651` 的共享 `applyRestore()`，未跟踪文件删除在约第 663 行直接对此前解析的绝对路径调用 `fs.unlinkSync`。
 
 触发条件：用户已经确认删除未跟踪文件；路径校验和 Git 状态读取完成后，另一个写入者把中间父目录替换为指向项目外的 junction；删除动作随后沿替换后的父目录解析。
 
@@ -54,7 +56,7 @@ TEMP 注入在 `unlinkSync` 前完成父目录替换，结果是 `gitRestore` �
 
 ### F-02：普通 legacy 会话删除存在回收站路径穿越（Blocker，已复现）
 
-位置：[server/sessions.js:771](/C:/pi-GUI/server/sessions.js:771) 到 [server/sessions.js:774](/C:/pi-GUI/server/sessions.js:774)。普通路径只在 `readId()` 检查 ID 非空和长度，删除目标文件名由 `flagKey(target)` 拼接到回收站路径。此前 TEMP fixture 已用恶意 native `id` 复现目标脱离预期回收目录。
+位置：`server/sessions.js:771` 到 `server/sessions.js:774`。普通路径只在 `readId()` 检查 ID 非空和长度，删除目标文件名由 `flagKey(target)` 拼接到回收站路径。此前 TEMP fixture 已用恶意 native `id` 复现目标脱离预期回收目录。
 
 项目 scoped 删除有额外的安全 ID 和身份 witness，因此不能用普通路径的输入直接推断 scoped 路径同样可达；两条路径必须分别修复和回归。
 
@@ -64,13 +66,13 @@ TEMP 注入在 `unlinkSync` 前完成父目录替换，结果是 `gitRestore` �
 
 审计专项把 sessions 根或其父目录替换为外部 junction，在 scoped 删除的身份检查和动作之间制造路径重定向，已复现外部目标被删除。该路径拥有 workspace、file 和 bucket witness，但 witness 只比较对象身份，没有在最终 writer 之前重新确认 containment。
 
-位置：`server/sessions.js` 的 `projectMutationTarget()`、`mutateProject()` 和 `removeTarget()`，约 [server/sessions.js:662](/C:/pi-GUI/server/sessions.js:662)、[server/sessions.js:683](/C:/pi-GUI/server/sessions.js:683)、[server/sessions.js:771](/C:/pi-GUI/server/sessions.js:771)。
+位置：`server/sessions.js` 的 `projectMutationTarget()`、`mutateProject()` 和 `removeTarget()`，约 `server/sessions.js:662`、`server/sessions.js:683`、`server/sessions.js:771`。
 
 状态：未修复；与 F-01 一起作为文件写入/删除边界阻断项处理。
 
 ### F-04：会话列表扫描会跟随外部 junction（Important，已复现）
 
-位置：[server/sessions.js:306](/C:/pi-GUI/server/sessions.js:306) 到 [server/sessions.js:331](/C:/pi-GUI/server/sessions.js:331)。`candidateFiles()` 对候选目录执行 `readdirSync`，列表路径没有与搜索路径等价的 realpath containment 检查。TEMP junction 指向外部目录、外部 JSONL header 伪造当前项目 `cwd` 时，侧栏可以显示外部摘要和标题。
+位置：`server/sessions.js:306` 到 `server/sessions.js:331`。`candidateFiles()` 对候选目录执行 `readdirSync`，列表路径没有与搜索路径等价的 realpath containment 检查。TEMP junction 指向外部目录、外部 JSONL header 伪造当前项目 `cwd` 时，侧栏可以显示外部摘要和标题。
 
 搜索路径在读取正文前有 realpath 检查，但列表先行摘要扫描，因此两条路径的边界不一致。
 
@@ -78,7 +80,7 @@ TEMP 注入在 `unlinkSync` 前完成父目录替换，结果是 `gitRestore` �
 
 ### F-05：项目配置 `.pi-gui` junction 可把读写导向项目外部（Blocker，已复现）
 
-位置：[server/project-config.js:283](/C:/pi-GUI/server/project-config.js:283) 到 [server/project-config.js:302](/C:/pi-GUI/server/project-config.js:302)、读路径约 [server/project-config.js:384](/C:/pi-GUI/server/project-config.js:384)、同步指令约 [server/project-config.js:445](/C:/pi-GUI/server/project-config.js:445) 到 [server/project-config.js:470](/C:/pi-GUI/server/project-config.js:470)。
+位置：`server/project-config.js:283` 到 `server/project-config.js:302`、读路径约 `server/project-config.js:384`、同步指令约 `server/project-config.js:445` 到 `server/project-config.js:470`。
 
 TEMP fixture 创建 `project/.pi-gui -> outside` junction 后，已复现读取外部配置、修改外部 `config.json`、在外部创建 `instructions.generated.md`，以及清空指令时删除外部生成文件。
 
@@ -88,7 +90,7 @@ TEMP fixture 创建 `project/.pi-gui -> outside` junction 后，已复现读取�
 
 ### F-06：畸形 Host 请求可使后端退出（Important，已复现）
 
-位置：[server/router.js:190](/C:/pi-GUI/server/router.js:190) 直接构造 `new URL(req.url, ...)`；[server.js:2269](/C:/pi-GUI/server.js:2269) 到 [server.js:2278](/C:/pi-GUI/server.js:2278) 的 HTTP listener 没有统一异常边界。`uncaughtExceptionMonitor` 只记录，不改变 Node 退出语义。
+位置：`server/router.js:190` 直接构造 `new URL(req.url, ...)`；`server.js:2269` 到 `server.js:2278` 的 HTTP listener 没有统一异常边界。`uncaughtExceptionMonitor` 只记录，不改变 Node 退出语义。
 
 TEMP HTTP fixture 发送 `Host: [` 后服务 `exitCode=1`，堆栈落在 `router.js:190`，请求在鉴权前触发。
 
@@ -96,13 +98,13 @@ TEMP HTTP fixture 发送 `Host: [` 后服务 `exitCode=1`，堆栈落在 `router
 
 ### F-07：JSON `null` 会使会话删除请求触发后端退出（Important，已复现）
 
-位置：[server/sessions.js:897](/C:/pi-GUI/server/sessions.js:897)。合法 JSON `null` 通过解析后直接访问 `body.id`，没有先确认对象类型。对 `/api/sessions/delete` 的 TEMP 请求结果为 `ECONNRESET`，后端 `exitCode=1`。
+位置：`server/sessions.js:897`。合法 JSON `null` 通过解析后直接访问 `body.id`，没有先确认对象类型。对 `/api/sessions/delete` 的 TEMP 请求结果为 `ECONNRESET`，后端 `exitCode=1`。
 
 状态：未修复。应审查所有接收 JSON 的路由，统一拒绝 `null`、数组和非对象原型。
 
 ### F-08：MCP legacy add 会把 URL/args 中的凭据送进 Pi CLI（Important，已复现）
 
-位置：[server/mcp-native.js:1237](/C:/pi-GUI/server/mcp-native.js:1237) 的 `scanSecrets()`，以及 [server/mcp-native.js:1347](/C:/pi-GUI/server/mcp-native.js:1347) 到 [server/mcp-native.js:1376](/C:/pi-GUI/server/mcp-native.js:1376) 的 argv 组装。
+位置：`server/mcp-native.js:1237` 的 `scanSecrets()`，以及 `server/mcp-native.js:1347` 到 `server/mcp-native.js:1376` 的 argv 组装。
 
 当前扫描覆盖 headers、env、oauth、auth 和顶层 secret 字段，但没有覆盖 URL userinfo、敏感 query 参数、`--token sentinel`、`--key=value`、敏感 flag 后继参数。注入 runner 实测两类输入均进入 runner，stderr 含 `Authorization: Bearer sentinel`，失败响应只做路径脱敏。
 
@@ -112,25 +114,25 @@ TEMP HTTP fixture 发送 `Host: [` 后服务 `exitCode=1`，堆栈落在 `router
 
 ### F-09：项目清单直接覆盖，ENOSPC 可损坏旧状态（Blocker，已复现）
 
-位置：[server/projects.js:96](/C:/pi-GUI/server/projects.js:96) 到 [server/projects.js:97](/C:/pi-GUI/server/projects.js:97)。TEMP 注入先截断 `projects.json` 再抛 `ENOSPC`，旧 JSON 不再有效，后续 `read()` 将项目列表当成空列表。
+位置：`server/projects.js:96` 到 `server/projects.js:97`。TEMP 注入先截断 `projects.json` 再抛 `ENOSPC`，旧 JSON 不再有效，后续 `read()` 将项目列表当成空列表。
 
 影响：短暂磁盘写入失败即可破坏仍有效的项目清单并使后续读取呈现空列表。状态：未修复，合并前阻断。应使用同目录独占临时文件、完整写入后 rename，并在失败时保留旧文件。
 
 ### F-10：标题存储备份失败会删除唯一原件（Blocker，已复现）
 
-位置：[server/session-title-store.js:115](/C:/pi-GUI/server/session-title-store.js:115) 到 [server/session-title-store.js:119](/C:/pi-GUI/server/session-title-store.js:119)。损坏文件 rename 为 `.corrupt-*` 失败时调用 `unlinkSync(file)`；后续保存继续运行。TEMP 注入 `EIO` 后，原件被删除，没有备份，新文件替换成功。
+位置：`server/session-title-store.js:115` 到 `server/session-title-store.js:119`。损坏文件 rename 为 `.corrupt-*` 失败时调用 `unlinkSync(file)`；后续保存继续运行。TEMP 注入 `EIO` 后，原件被删除，没有备份，新文件替换成功。
 
 影响：备份失败会删除唯一原件并继续覆盖写入。状态：未修复，合并前阻断。备份失败应保留原件并拒绝覆盖。
 
 ### F-11：准入拒绝会持续积累托管进程失败记录（Important，已复现）
 
-位置：[server/managed-processes.js:138](/C:/pi-GUI/server/managed-processes.js:138) 到约第 142 行。代码先写记录再调用 `canStart()`；准入拒绝标记失败并抛错，历史清理没有执行。TEMP 重复拒绝 700 次留下 700 条记录，状态 JSON 达到 **149,170 字节**，超过 [extensions/pi-gui-process/index.js:11](/C:/pi-GUI/extensions/pi-gui-process/index.js:11) 的 131,072 字节响应上限。
+位置：`server/managed-processes.js:138` 到约第 142 行。代码先写记录再调用 `canStart()`；准入拒绝标记失败并抛错，历史清理没有执行。TEMP 重复拒绝 700 次留下 700 条记录，状态 JSON 达到 **149,170 字节**，超过 `extensions/pi-gui-process/index.js:11` 的 131,072 字节响应上限。
 
 状态：未修复。
 
 ### F-12：DOCX 解压预算晚于展开（Important，已验证资源风险）
 
-位置：[lib/extract.js:61](/C:/pi-GUI/lib/extract.js:61) 到 [lib/extract.js:109](/C:/pi-GUI/lib/extract.js:109)。一个 8,353 字节压缩 DOCX 在上传上限内，解压成 8,388,683 字节文本，之后才由 `clampInline()` 截到 120,000 字符；TEMP 运行 RSS 增加约 17 MiB。
+位置：`lib/extract.js:61` 到 `lib/extract.js:109`。一个 8,353 字节压缩 DOCX 在上传上限内，解压成 8,388,683 字节文本，之后才由 `clampInline()` 截到 120,000 字符；TEMP 运行 RSS 增加约 17 MiB。
 
 浏览器文件预览已有 ZIP entry、ratio、total budget。上传抽取链路没有复用相同的展开预算。
 
@@ -138,13 +140,13 @@ TEMP HTTP fixture 发送 `Host: [` 后服务 `exitCode=1`，堆栈落在 `router
 
 ### F-13：Browser runtime permit 无硬容量上限（Important，私有 token 条件，已复现）
 
-位置：[electron/browser-agent-bridge.cjs:62](/C:/pi-GUI/electron/browser-agent-bridge.cjs:62) 到 [electron/browser-agent-bridge.cjs:73](/C:/pi-GUI/electron/browser-agent-bridge.cjs:73)。`/state` nonce permit 放入 `issued`，过期清理只在后续 `/state` 请求触发，没有条数上限。持有私有 loopback token 的 TEMP fixture 在约 1 秒内成功产生 5,000 个 permit，未执行动作。
+位置：`electron/browser-agent-bridge.cjs:62` 到 `electron/browser-agent-bridge.cjs:73`。`/state` nonce permit 放入 `issued`，过期清理只在后续 `/state` 请求触发，没有条数上限。持有私有 loopback token 的 TEMP fixture 在约 1 秒内成功产生 5,000 个 permit，未执行动作。
 
 状态：未修复。不是未认证远程入口，但会话内 token 泄露或异常 renderer 可造成内存和状态积累。
 
 ### F-14：普通会话删除在 await 窗口后使用旧路径（Blocker，已复现）
 
-位置：[server/sessions.js:756](/C:/pi-GUI/server/sessions.js:756) 到 [server/sessions.js:793](/C:/pi-GUI/server/sessions.js:793)。删除目标先被解析并完成 `currentSessionId()` 异步等待，等待返回后没有重新确认路径仍指向原文件的 realpath、inode 和受控 sessions root，随后 [server/sessions.js:771](/C:/pi-GUI/server/sessions.js:771) 直接执行移动。
+位置：`server/sessions.js:756` 到 `server/sessions.js:793`。删除目标先被解析并完成 `currentSessionId()` 异步等待，等待返回后没有重新确认路径仍指向原文件的 realpath、inode 和受控 sessions root，随后 `server/sessions.js:771` 直接执行移动。
 
 TEMP fixture 在该 await 窗口内把 bucket 改名并将原路径替换为指向项目外的 junction；接口仍返回 `{ok:true}`，实际移动了外部目录中同名的 victim，而原会话留在改名后的目录。回收站记录也把外部文件标成了原会话名。
 
@@ -154,7 +156,7 @@ TEMP fixture 在该 await 窗口内把 bucket 改名并将原路径替换为指�
 
 ### F-15：回收站目录本身可被 junction 重定向（Blocker，已复现）
 
-位置：[server/sessions.js:771](/C:/pi-GUI/server/sessions.js:771) 到 [server/sessions.js:783](/C:/pi-GUI/server/sessions.js:783)。`removeTarget()` 直接在 `<dataDir>/trash-sessions` 下创建或 rename，没有在最终 writer 前确认该目录是受控 data root 内的普通目录。
+位置：`server/sessions.js:771` 到 `server/sessions.js:783`。`removeTarget()` 直接在 `<dataDir>/trash-sessions` 下创建或 rename，没有在最终 writer 前确认该目录是受控 data root 内的普通目录。
 
 TEMP fixture 预先把 `trash-sessions` 建成指向 data root 外部的 junction；普通删除返回成功，会把会话移到外部目录。该问题即使目标文件 identity 校验通过也成立，因为目的地本身没有 containment witness。
 
@@ -162,7 +164,7 @@ TEMP fixture 预先把 `trash-sessions` 建成指向 data root 外部的 junctio
 
 ### F-16：状态与 SSE 投影仍暴露会话绝对路径（Important，已确认暴露）
 
-位置：[server/provider-auth-sdk.js:468](/C:/pi-GUI/server/provider-auth-sdk.js:468) 到 [server/provider-auth-sdk.js:476](/C:/pi-GUI/server/provider-auth-sdk.js:476) 的状态 sanitizer 保留 `sessionFile`；[public/app.js:1166](/C:/pi-GUI/public/app.js:1166) 到 [public/app.js:1170](/C:/pi-GUI/public/app.js:1170) 将其用于 renderer 统计显示。状态桥接和 SSE 事件因此可以把本机 session 文件的绝对路径带到前端。
+位置：`server/provider-auth-sdk.js:468` 到 `server/provider-auth-sdk.js:476` 的状态 sanitizer 保留 `sessionFile`；`public/app.js:1166` 到 `public/app.js:1170` 将其用于 renderer 统计显示。状态桥接和 SSE 事件因此可以把本机 session 文件的绝对路径带到前端。
 
 现有文档和相邻诊断模块把绝对路径列为不应进入 renderer/诊断的隐私数据，但本路径没有复用同一投影规则。当前没有证据表明它可跨源越权读取文件，因此影响定为隐私契约与信息暴露，而不是文件读写越权；仍需在修复前决定 UI 是否只保留 basename、受控占位符或 `null`。
 
@@ -174,7 +176,7 @@ TEMP fixture 预先把 `trash-sessions` 建成指向 data root 外部的 junctio
 
 - `server/session-search.js:159` 附近 realpath 失败时 fail-open，可能继续读取越界文件；触发频率未测定。
 - Git restore 状态读取到实际操作之间的 TOCTOU，除 F-01 已复现的未跟踪删除路径外，其他变体尚未完成竞态注入。
-- [lib/git.js:131](/C:/pi-GUI/lib/git.js:131) 超时/输出超限按裸 PID kill tree，未做与 Terminal 同等级的 PID identity recheck。
+- `lib/git.js:131` 超时/输出超限按裸 PID kill tree，未做与 Terminal 同等级的 PID identity recheck。
 - Terminal identity 查询和 taskkill 之间仍有非原子窗口；Job Object 模式尚未跨 Windows/ARM64/签名产物验证。
 - Git 子进程杀树失败时 Promise 可能没有硬 settle 截止。
 - Browser live stream 迟到 CDP 命令可能影响新订阅；原生截图等待没有显式超时。

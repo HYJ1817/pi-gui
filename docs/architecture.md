@@ -87,25 +87,15 @@ Auth、Quota、Planner 与能力目录保持原职责。详见 [model-fallback.m
 聊天仍由 `rpc-bridge` 通过 stdio 驱动；认证另走同一 launch identity 的 Pi
 **公开 ModelRuntime SDK**。`provider-auth-sdk` 在私有 worker 中读取认证元数据并
 调用原生 OAuth，`provider-auth` 管理用户级单航班流程与聊天同步；
-`public/provider-auth.js` 仅渲染安全快照。OAuth token、SDK Credential 和旧 Key 原值不从
+认证交互由 `public/provider-management/oauth-login.js` 和账户对话框渲染，`public/provider-auth.js` 仅校验授权 URL。OAuth token、SDK Credential 和旧 Key 原值不从
 worker 投影给页面，模型仍由聊天 RPC 回读。
 
-2026-12-08 的 API Key 收集面按用户明确授权改为供应商主表单内联输入：
-`connection-fields.js` 的输入 DOM 与 `dialog.js` 局部状态短暂持有新值；`public/api.js`
-经应用级认证调用管理 `/credential-stage`，由 `provider-credential-bridge.stageInline`
-进入既有凭据 worker。页面不再打开 CredentialSheet，`set/clear/discard` 只操作内存暂存，
-`/commit` 继续消费与草稿/连接/凭据代次绑定的批准并通过 Pi SDK 落盘。Key 不进入配置草稿、
-管理快照、SSE、日志或 journal，原生 `auth.json` 没有原值读回接口。桌面 status/IPC
-handshake、正常沙箱/无调试资格与 SDK 门控成立才开放输入/内存 stage；ACL 资格独立投影为
-`nativeCredentialPersistence`，不阻止暂存。主保存 fresh prepare 存储后才将原生 login/logout
-交给私有 worker/Pi，准备期间迟到的取消须在派发前阻止写入；停止后通过 fresh 回读与资格
-核对解除隔离，不追认旧提交成功。独立 CredentialSheet、其页面/preload 和凭据 open/cancel、
-flow/nonce 协议已移除；桌面模块仅保留 status、closeDraft 与原生 ACL 修复确认。
-普通 renderer 与这一个 HTTP 请求体现在属于秘密收集信任面，不能沿用旧独立窗口隔离结论。
-具体风险、网络例外与新流程待验收范围见[认证边界](provider-auth.md#凭据边界与聊天同步)及
-[本轮变更记录](provider-management-rebuild-plan.md#13-2026-12-08-内联-key-与网络兼容调整)。
+合格桌面的供应商表单经受认证的 `credential-stage` 路由向私有 worker 暂存本次新值。
+内存暂存、网络使用和原生保存各自核验。Electron 持有桌面资格与原生权限修复确认。
+[认证模块地图](provider-auth.md#凭据边界与聊天同步) · [安全条件](security.md#p25-原生认证边界) · [接口合同](provider-management-frontend-contract.md)
 
-Windows 凭据资格与确认修复由 `server/provider-config-store.js` / `server/provider-storage-acl.js` 持有，ACL 子进程异步执行。只读存储资格在同一文件/目录见证下单飞，正向结果缓存至多 5 秒；见证变化、写事务、修复和保存准备使旧证据失效，负结果不长期缓存。主保存仍 fresh prepare，不依赖只读缓存。普通页面只能发出无参数 `repairStorage()`；Electron main 经直属后端 IPC 获取固定目录计划，在原生对话框展示路径、账户 SID、精确权限及 auth.json 加固影响。后端绑定计划 ID、期限、身份、DACL 和 token，原生句柄固定整条路径，同句柄写入仅本节点的 DENY；不继承、不遍历子目录、不把 SID 或路径返回普通 renderer。默认用户目录也须用户明确确认；不能安全处理的 ACL 继续拒绝持久化。修复完成后重新探测，原生确认成功不直接生成存储资格；Pi AuthStorage 仍是唯一持久凭据体系。详见 [P0 整改记录](provider-key-p0-remediation.md)。
+Windows 存储资格和权限修复由 `server/provider-config-store.js`、`server/provider-storage-acl.js` 与 Electron 原生确认协作。
+参见[权限修复守卫](security.md#windows-凭据权限的确认修复)与[保存前复核](security.md#p25-原生认证边界)。
 
 供应商对话框先呈现已有快照，后台单飞获取桌面 status，只更新凭据区域；管理快照请求也
 复用在飞读取，不在窗口重新获焦时全量刷新。发现模式来自后端真实 transport 的四个原生
@@ -177,46 +167,22 @@ HTML 查看器的资源归属来自 `html-artifact-http` 的 authority 与原生
 CSP、iframe sandbox 与 Electron frame 注册边界保持不变。行为细节见
 [历史消息编辑与重新生成](conversation-ui.md#历史消息编辑与重新生成)。
 
-## 一、三个进程，两条边界
+## 一、进程与信任边界
 
-```
-┌─────────────────────────────────────────────────────────────┐
-│ Electron 主进程（electron/main.cjs）                        │
-│  · 生成令牌、拉起内嵌后端、管窗口与导航                      │
-│  · 唯一持有令牌的地方；经 onBeforeSendHeaders 注入到请求头   │
-└───────────────┬─────────────────────────────────────────────┘
-                │ 只经 preload 桥（contextBridge）暴露一个入口
-┌───────────────▼─────────────────────────────────────────────┐
-│ 渲染进程（public/）                                         │
-│  · 原生 ES Module，零构建、零前端依赖                        │
-│  · 拿不到令牌，也拿不到任何绝对路径                          │
-└───────────────┬─────────────────────────────────────────────┘
-                │ HTTP + SSE（127.0.0.1，令牌 + Origin 校验）
-┌───────────────▼─────────────────────────────────────────────┐
-│ 后端（server.js + server/，纯 Node HTTP）                   │
-│  · 唯一能 spawn pi 的地方                                    │
-│  · 唯一能读文件系统 / 跑 git 的地方                          │
-└───────────────┬─────────────────────────────────────────────┘
-                │ JSONL over stdin/stdout（--mode rpc）
-┌───────────────▼─────────────────────────────────────────────┐
-│ pi（本机安装的 pi-coding-agent）                            │
-└─────────────────────────────────────────────────────────────┘
-```
+| 所有者 | 能力与责任 |
+| --- | --- |
+| Electron 主进程 | 启动直属后端，生成应用令牌，按目标注入请求头。核验 IPC 来源，管理窗口、原生 Browser、系统网络、权限修复与安装更新。通过 preload 仅暴露对应能力。 |
+| Renderer | 原生 ESM 表单、状态投影与交互。路径按用途最小展示。合格桌面的受控表单可短暂持有本次新 Key，既有凭据不回填。页面不裁定后端或原生权限。 |
+| Node 后端 | 对本地 HTTP / SSE 按入口校验 Host、Origin 和应用认证。持有资源身份、执行与文件写入守卫、Pi 启动身份及私有 worker 生命周期。 |
+| Pi 与受控适配器 | 公开 RPC、SDK、扩展和 CLI 各自遵守功能合同。凭据、标题等 worker 只向调用方投影允许的结果。 |
 
-切法的理由：
-
-- **Electron 只做窗口**，不承载业务。它一换（换成 Tauri、或者干脆只跑浏览器），
-  后端一行都不用改 —— `npm start` 那条路就是这么来的。
-- **后端是唯一的能力出口**。它能驱动 pi 执行任意命令，所以安全边界只有它一处
-  （见 [security.md](security.md)）。把校验散到渲染进程等于没有校验。
-- **渲染进程什么都不知道**：不知道令牌、不知道会话文件路径、不知道项目绝对路径
-  以外的东西（项目路径本来就是用户自己选的）。
+浏览器、远程或复用后端的能力按资格降级。涉及多个进程时沿实际调用链分别检查[安全边界](security.md)，不能把 UI 状态当作操作授权。
 
 ## 二、pi RPC bridge（`server/rpc-bridge.js`）
 
 聊天桥接只把 pi 当子进程按官方 RPC 协议对话（`pi --mode rpc`）。
-P25 的认证 adapter 是独立例外：它只在私有 worker 内 import 同一 Pi 安装包的
-公开 SDK；不 import 私有内部模块、不修改 Pi。缺 SDK 时认证降级，聊天桥接仍可用。
+认证、目录解析和标题服务可在受控 worker 使用同一启动身份的公开 SDK。禁止导入上游私有模块或让 HTTP 指定加载路径。缺少能力时按对应功能降级。
+维护 CLI、扩展及会话文件的适用范围见 [Pi 兼容边界](pi-compatibility.md#一边界在哪)。
 
 几个必须守住的点：
 
@@ -354,9 +320,8 @@ Electron 应用覆盖消息发送与错误呈现、窗口内 A→B→A、配置�
 
 ## 六、前端渲染管线
 
-**零构建、零前端依赖**：`public/` 就是浏览器直接跑的原生 ES Module，
-`app.js` 只做装配。好处是改一行刷新就见效，没有构建产物与源码不同步的问题
-（打包形态另说，见 [development.md](development.md)）。
+应用壳默认使用浏览器直接加载的原生 ES Modules，`app.js` 负责装配。终端和预览使用本地分发依赖。
+涉及 vendor 时核对同步脚本、清单、许可和离线可用性。源码刷新、SEA 内嵌与 Electron 组装分别见[开发与构建](development.md)。
 
 ### Tool Timeline：一套中间结构，两条数据来源
 
@@ -726,7 +691,8 @@ anthropic/claude-sonnet-4|Claude Sonnet 4|contextWindow=200000|maxTokens=64000|r
 | `<PI_GUI_DATA>/session-flags.json` | 归档列表 + 已删除记录 | Pi GUI |
 | `<PI_GUI_DATA>/.uploads/` | 附件缓存 | Pi GUI |
 | `<项目>/.pi-gui/config.json` | 项目偏好 | Pi GUI（跟着项目走） |
-| `~/.pi/agent/models.json` | 模型供应商与 API Key | pi（Pi GUI 代写，不额外存） |
+| `~/.pi/agent/models.json` | 供应商、模型、允许的变量引用和既有配置兼容 | Pi 配置，普通写入不接收新 Key 原文 |
+| Pi 的 `auth.json` | 原生 API Key 和 OAuth 凭据 | 由 Pi AuthStorage 管理，原生保存需独立存储资格 |
 | `~/.pi/agent/sessions/<cwd 编码>/` | 会话 `.jsonl` | **pi** |
 | `~/.pi/agent/skills/`、`~/.agents/skills/`、`<项目>/.pi/skills/`、`<项目>/.agents/skills/` | Skills | 用户；Pi GUI 在确认后写入（可撤销） |
 | `<PI_GUI_DATA>/skills-trash/` | 删除 / 覆盖 / 编辑前的技能备份（撤销令牌在内存里，30 分钟） | Pi GUI |
@@ -740,10 +706,8 @@ Electron 版由主进程指到 `%APPDATA%\Pi GUI`（装在 Program Files 下时�
 
 ## 十、贯穿全局的设计原则
 
-1. **依赖方向单向**：`server.js → 模块`，跨模块共享一律「工厂函数 + 依赖注入」
-   （`createProjects({ restartPi })`）而不是 import，这样不会成环。
-2. **单一权威**：`runtime` 里的 `currentCwd`、`assets.js` 里的资源解析、
-   `server.js` 里的数据目录 —— 每个概念只有一个地方说了算。
+1. **依赖方向**：有状态的跨子系统协作默认由组合入口注入。纯契约与工具按模块地图及 `tests/modules.cjs` 的导入边界共享，禁止引入环或复制可写状态。
+2. **单一权威**：经典 cwd 由 runtime 持有，并行会话以 registry 的完整 owner 和代次为准。资源解析与数据目录各有权威来源。
 3. **测试守卫要跟着目录结构走**。`tests/modules.cjs` 的依赖方向守卫与
    `tests/server-security.cjs` 的源码集合都必须是**递归**的：加了子目录之后
    只看顶层会让守卫整个漏出扫描范围却仍然全绿，那种假绿比没有守卫更危险。

@@ -112,6 +112,6 @@ Copyright (c) 2026, Anomaly.
 
 `terminal-xterm.js` 在打开或终端字体变化时等待 `document.fonts.load` 的 Regular/Bold 请求，再经公开 `options.fontFamily` 变更触发 xterm 字符重新测量，随后 `fit` / 全可见行 `refresh`；同栈重新加载也必须走测量路径。它保留终端实例、buffer 与输入/输出连接，拒绝过期加载结果，不以清空、reset 或重建终端刷新字体。终端关闭 `liga` / `calt` 与 CSS 连字，不加载 ligature joiner。
 
-品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿、外部网页及隔离凭据窗口保留各自字体边界；普通 UI 的 Allo 轴设置不应传入静态代码或终端字体。字库加载、fallback、ANSI 粗斜体、中文字格与切换后 buffer 保留须用真实渲染验证。
+品牌 π、图标、KaTeX、Office/PDF/PPTX 原稿、外部网页保留各自字体边界；普通 UI 的 Allo 轴设置不应传入静态代码或终端字体。字库加载、fallback、ANSI 粗斜体、中文字格与切换后 buffer 保留须用真实渲染验证。
 
 现有 SEA 与 App 打包路径分别递归收集/复制 `public/`，无需新增路由或依赖；源码路径检查不代替最终产物中的字体摘要、完整许可与实际渲染验收。本轮验证命令、实测结果、截图、产物重建和仍待验证的层级统一见 [OpenMono 验收记录](../../docs/ui/openmono-acceptance.md)，不从旧阶段记录继承完成结论。

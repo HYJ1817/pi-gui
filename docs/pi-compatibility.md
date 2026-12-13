@@ -387,26 +387,13 @@ success 必须由 result 的 `details` 证明，不靠 `isError` 推断。这条
 
 ## 一、边界在哪
 
-```
-   Pi GUI（本仓库）                     pi（外部程序，本机安装）
-   ├─ Electron 窗口                     ├─ 自己管模型供应商与密钥
-   ├─ HTTP + SSE 后端                   ├─ 自己的配置文件（~/.pi/agent/）
-   ├─ 项目 / 会话列表 / 文件变更          ├─ 自己的会话文件（JSONL）
-   ├─ Planner 编排（**自己的**，不是 pi 的）└─ `pi --mode rpc`
-   └─ 全部 UI
-                    │
-                    └─── 唯一的集成边界：**RPC**（stdio 上的 JSONL）
-```
-
-- **RPC 是唯一边界。** Pi GUI 通过 `pi --mode rpc` 的子进程 stdio 说话：
-  每行一个 JSON 对象；命令写进 stdin，事件与应答从 stdout 出来。
-  **没有插件、没有 monkey patch、不 fork pi、不改 pi 的任何文件。**
-- **会话文件是第二条（只读的）边界。** 会话列表与搜索要扫
-  `<agentDir>/sessions/`，所以会话 JSONL 的形状也算集成面。Pi GUI **只读**它，
-  归档 / 删除这些动作只动 Pi GUI 自己的目录。
-- **Planner / 多 Agent 不是 pi 的能力。** pi 没有原生 sub-agent、没有 plan mode，
-  那是 Pi GUI 自己做的编排层。所以兼容报告里**不会**出现「pi 支持 planner」
-  这种说法 —— 它区分的是「Pi GUI 的能力」与「pi 的能力」。
+| 能力 | 集成方式及限制 |
+| --- | --- |
+| 聊天 | 官方 `pi --mode rpc` 子进程 stdio，JSONL 按 LF 分帧。 |
+| 认证、目录、标题 | 按[架构](architecture.md)核实同一安装身份的公开 SDK、功能版本和隔离条件，不导入上游私有模块。 |
+| 扩展与维护 | 扩展依公开契约加载。首次安装、官方升级、扩展管理按各自授权和固定参数执行，禁止修改上游实现。 |
+| 会话文件 | 列表和搜索只读，归档更新 GUI 元数据。软删除会把 Pi 会话源文件移至 GUI 回收区，须验证授权、活动状态、owner、源和目标身份。保持原 schema，详见[会话操作](sessions.md)。 |
+| 编排 | 区分 GUI Planner、扩展、GUI 调度与上游内建能力。按目标版本、协议探测和运行证据记录支持、不支持或未知。不得从命名或一次未观察到直接推断。 |
 
 ## 二、我们依赖哪些能力
 

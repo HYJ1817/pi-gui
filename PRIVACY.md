@@ -1,10 +1,8 @@
 # Privacy Policy
 
-**Pi GUI** is a local desktop application. It is not a service, it has no user accounts, and
-it does not operate any server of its own. This policy describes every network request the
-application can make and what leaves your machine.
+**Pi GUI** runs locally. The project operates no account service or telemetry backend. This policy explains what the app stores and when it contacts outside services.
 
-Last updated: 2026-10-03.
+Last updated 2026-12-13.
 
 ---
 
@@ -14,11 +12,8 @@ Last updated: 2026-10-03.
 - Pi GUI does not collect, store or transmit any usage data, and it does not have a
   backend that could receive it. Diagnostic logs and crash clues are written **locally**
   (see [Local diagnostic logs](#local-diagnostic-logs)), never uploaded automatically.
-- The only automatic network requests are **two version checks** against public
-  endpoints, described below. They send no data about you.
-- Everything else that touches the network is started by **you**, and uses credentials
-  **you** configured. Pi GUI does not store them; it reads them back from `pi`, in memory,
-  only for the quota and model-list requests in sections 4 and 5.
+- The app checks versions at startup. Automatic titles are on by default for new sessions. Automatic update downloads and installation on safe exit require a separate opt-in on supported installations.
+- Provider features can use credentials and send requests to configured services. Sections 3–6 explain the data involved and how new keys are saved.
 
 ## What Pi GUI itself sends
 
@@ -33,8 +28,7 @@ Pi GUI asks GitHub for the latest public release metadata of this project:
 - Failure is silent and does not affect the application.
 
 This request reveals your IP address to GitHub, as any web request does. GitHub's handling
-of it is governed by GitHub's own privacy statement. Pi GUI never downloads or installs
-anything from it — it only displays a version number and a download link.
+of it is governed by GitHub's own privacy statement. The web interface provides links. On supported Windows installations you can choose automatic updates in Settings → App & Updates. This permits background downloads from approved GitHub release hosts and installation on a safe exit after maintenance and package checks. Manual mode disables that automation. Downloads expose your IP address to the download host.
 
 ### 2. Update check for the `pi` runtime (automatic once per launch, and on demand)
 
@@ -47,17 +41,9 @@ is current:
   then performed by pi's own official updater.
 - Sent: the same minimal headers as above. No identifier, no machine information.
 
-### 3. Model inference — performed by the `pi` process you configured
+### 3. Chat and session titles
 
-Pi GUI does not perform model inference and does not send your prompts to a model provider.
-It drives a `pi` process **you already installed and configured**, over a local stdio pipe.
-Prompts, files and tool results go to that local process; whatever `pi` then sends to a
-model provider is controlled by your `pi` configuration and your credentials, and is sent
-by `pi`, not by Pi GUI.
-
-Pi GUI does contact some providers **directly** for two things: displaying your **quota**
-(section 4) and fetching a **model list** (section 5). Both are initiated by you, and both
-are described precisely below.
+Chat runs through your local Pi process. Your configuration determines which provider receives prompts, selected files and tool results. Manual or enabled automatic AI titles use the Pi SDK to send a limited excerpt of the first user message and a qualifying reply to the associated model. This may consume model usage. Automatic titles are enabled by default for new sessions. Disable them in General settings to stop automatic title requests.
 
 ### 4. Provider quota display — only for providers you configure
 
@@ -81,27 +67,14 @@ to it:
   credential invalidates the cached quota for that provider. The hash is a cache identity
   only: it is not transmitted anywhere, and it cannot be reversed back into the credential.
 - Provider response text is scrubbed of the credential before it is displayed or cached.
-- Pi GUI does not store credentials itself. They remain stored, owned and managed by `pi`;
-  Pi GUI only reads the resolved value back out of `pi`, in memory, for this one request.
 
-### 5. Model list fetch — only when you click the button
+### 5. Provider forms, model lists and tests
 
-The "Model providers" settings can fetch the available model list from a provider's
-`/models` endpoint. This runs **only when you press "Fetch"**. Pi GUI makes this request
-itself: it goes to the base URL **you** typed, with the authentication scheme you selected
-and the API key from that provider's entry in your `pi` model configuration.
+On a qualified desktop, the provider form accepts a new API key. You can reveal only the new input. While editing, the page and its scripts can access that value. An authenticated local staging request carries it to a private worker. The input and request can exist transiently in memory. Closing the form discards pending changes. Clearing fields does not guarantee memory erasure.
 
-This is the **second** path on which Pi GUI briefly holds a provider credential (the first
-is section 4). The handling is the same in the ways that matter:
+Fetching models or testing a connection requests a directory. A single-model test sends a limited inference request and may use paid quota. The backend checks the destination, credential source and purpose for each operation. A separate directory origin receives no inference key. Environment references are optional and subject to the supported endpoint and variable policy.
 
-- resolved in memory for that request only — never written to disk, never displayed in the
-  interface, and never logged;
-- sent **only** to that provider's own endpoint, over HTTPS — never to the pi-GUI project,
-  and never to any other third party.
-
-One difference from section 4: this path keeps **no** cache keyed by the credential, so no
-hash of it is produced at all. (Pi GUI also deliberately does **not** execute
-`!command`-style keys, which would run a program to obtain the value.)
+Saving can write the key through Pi's native credential store. Its local file can contain plaintext and relies on operating-system permissions. Storage eligibility is checked separately from staging. Permission repair needs explicit confirmation. Existing secrets are never returned to the form. Ordinary configuration drafts, logs, diagnostic reports and server events exclude new key values.
 
 ### 6. Sign-in (OAuth) — performed by `pi`, not by Pi GUI
 
@@ -112,14 +85,9 @@ public SDK: the browser callback, credential storage and token refresh are all d
 ## Things Pi GUI does **not** do
 
 - It does not collect telemetry, analytics, or crash reports.
-- It does not upload your prompts, files, repository contents, or usage statistics to the
-  pi-GUI project or anyone else.
-- It does not create or require an account.
-- It does not **persist**, display, log, or forward your provider credentials. The two
-  in-memory exceptions are described in sections 4 and 5 (quota, and model list); in both,
-  the credential is sent only to the provider it belongs to.
-- It does not automatically download, install, or silently update anything — including
-  itself.
+- It does not upload conversations, files, credentials or diagnostics to the Pi GUI project automatically.
+- It does not require a Pi GUI account.
+- Provider requests and local credential storage follow the controls described above.
 - It does not modify your system configuration without warning.
 
 ## Extensions you install
@@ -171,29 +139,25 @@ All state is local:
 - `%APPDATA%\Pi GUI` — window layout, your project list, interface preferences, and the
   private local diagnostic logs described above. (When running from source instead of
   the installed build, this is `%APPDATA%\pi-gui`.)
-- Your own `pi` configuration, sessions and credentials live in pi's own directories and
-  are managed by `pi`, not by Pi GUI.
+- Pi configuration, sessions and credentials live in Pi's own directories. Pi GUI can edit configuration, use Pi's credential store and move a session to its local trash on an authorized deletion.
 
-Nothing in these folders is uploaded anywhere. Uninstalling the application removes the
+Uninstalling the application removes the
 program files but leaves `%APPDATA%\Pi GUI` alone (see
 [CODE_SIGNING_POLICY.md](CODE_SIGNING_POLICY.md#uninstallation)); delete that folder
 manually to remove the remaining settings and logs.
 
-## Disabling the automatic checks
+## Network controls and optional services
 
-The two automatic version checks (sections 1 and 2) are the only requests Pi GUI makes
-without you asking. They send no personal data and can fail silently, and the application
-works fully without them. They are not currently exposed as a toggle; if you want no
-outbound request at all, run the app on a machine or network where those endpoints are
-unreachable — no feature other than the version display is affected.
+The startup version checks are separate from the Windows automatic update preference. Manual updates and disabling AI titles control those optional actions. Requests can also follow user actions such as environment setup, browsing, installing extensions or testing a provider. Setup downloads selected components from the approved distribution services, including the npm registry for Pi. Browser pages and external services see the requests you send to them. The checks and these features require access to their respective endpoints.
 
 ## Third parties
 
 | Service | Why | Governed by |
 | --- | --- | --- |
-| GitHub (`api.github.com`) | Pi GUI release metadata | GitHub Privacy Statement |
+| GitHub and its release hosts | Update metadata and packages | GitHub Privacy Statement |
 | pi.dev | `pi` runtime version metadata | The pi project |
-| Your model provider(s) | Model inference, quotas, model lists | That provider's policy |
+| Component distributors and npm | Confirmed environment setup and package installation | Each distributor’s policy |
+| Your model provider(s) | Chat, session titles, quotas, directories and tests | That provider's policy |
 | Providers you sign into via `pi` OAuth | Authentication | That provider's policy |
 
 ## Changes and contact
@@ -205,16 +169,13 @@ Questions: <https://github.com/HYJ1817/pi-gui/issues>.
 
 ## 中文摘要
 
-Pi GUI 是**纯本地**桌面程序：没有账号、**没有遥测 / 埋点 / 崩溃上报 / 广告**，也不上传
-任何使用数据。只有两类网络请求：① 启动后各**自动检查一次**版本（Pi GUI 官方 Release、
-`pi` 运行时版本），只发 GitHub 要求的必备请求头、不含任何身份信息，失败即静默；
-② **你自己触发**的操作 —— 模型对话与 OAuth 登录由你本机装的 `pi` 完成；用量配额与模型
-列表由 Pi GUI 自己发请求，只针对**你配置的**供应商。**这两条路径都会在内存里短暂取得**该
-供应商的凭据（配额经 Pi 的认证 SDK 解析，模型列表用 Pi 模型配置里存的 Key），一律
-**不落盘、不显示、不记日志、不发给 pi-GUI 项目**，只发给该供应商自己的官方接口。配额那条
-另取其**不可逆 SHA-256 哈希**做本地缓存键；模型列表那条**没有**任何以凭据为键的缓存，
-因此不产生哈希。
-你装的 Pi Extension 可能自行联网，那由该 Extension 自己负责。
+Pi GUI 在本地运行，无项目账号、遥测、广告或自动故障上报。启动会检查应用和 Pi 版本。合格的 Windows 安装版启用自动更新后，可从 GitHub 发布服务后台下载，在安全退出并通过维护与包校验后尝试安装。切回手动可关闭该行为。首次环境安装按确认范围访问组件分发服务和 npm，浏览网页、安装扩展也可能访问对应服务。接收方可看到请求来源 IP。
+
+聊天按 Pi 配置向模型服务发送提示、选定文件和工具结果。手动或已启用的自动标题可通过 Pi SDK 发送首条用户消息与有效回复的有限摘录，可能消耗额度。自动标题默认开启，仅适用于开关开启后新建的会话，可在「常规」设置中关闭。查询配额时在私有 worker 解析凭据，使用本地摘要作为缓存标识。
+
+合格桌面的供应商表单允许直接输入和显隐本次新 Key。同页脚本可接触新值，受认证的本机请求将其送入私有 worker 暂存。关闭表单丢弃未保存的暂存，清除输入不能保证内存清零。拉取模型和连接测试请求目录，单模型测试发出可能计费的推理请求。后端核对用途、目标和凭据来源，跨来源目录不携带推理 Key。允许的环境变量引用可选。
+
+用户保存时独立复核存储资格，经 Pi 原生凭据库落盘。原生文件可能含明文，依赖系统权限保护，修复权限须另行确认。旧密钥不回填，新值不进入普通配置草稿、事件、日志和诊断。详见[安全边界](docs/security.md#p25-原生认证边界)。
 
 Pi GUI 还会在本机写一份**结构化诊断日志**（默认开启，标准级别，保留 7 天、总上限
 20 MB、单文件 4 MB），用来查偶发故障。它只记录稳定事件代码、时间、来源、关联标识、
@@ -225,5 +186,5 @@ Pi GUI 还会在本机写一份**结构化诊断日志**（默认开启，标准
 不附截图、不含聊天历史与项目文件）；是否发送由你自己决定。完整边界见
 [docs/diagnostic-logging.md](docs/diagnostic-logging.md)。
 
-本机数据都在 `%APPDATA%\Pi GUI`（窗口布局、项目列表、本地诊断日志）：不卸载不删除，
+应用设置与诊断日志等位于 `%APPDATA%\Pi GUI`。Pi 配置、会话与凭据另存于 Pi 目录，授权软删除会移动会话至本机回收区。
 卸载程序**只删程序文件、保留这份数据**。完整说明见 [PRIVACY.md](PRIVACY.md) 英文部分。

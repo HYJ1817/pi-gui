@@ -125,32 +125,11 @@ Pi 原生 MCP 协议都**没有改**，变的只是前端承载。
 - 页面状态只活在页面实例里：没有模块级可变状态，不写 `S`，每次读取整体替换。
 - document 级监听：技能页 1 个、扩展页 3 个通知事件 + 「已安装」1 个工作区事件、MCP 页 1 个 Pi 就绪事件；关闭后净增为 0。
 
-## 并行开发的文件归属
+## 并行协作与信任来源
 
-| 归属 | 独占文件（可自由修改） |
-|---|---|
-| **Agent A：技能（2A）** | `public/skills/**`、`server/skills.js` 及新增的技能服务端模块、`tests/skills.cjs` 的 Skills 段（同一文件里 `server/mcp.js` 能力报告那段属于 MCP，不改）、`tests/skills-live.cjs`、新增的技能测试 |
-| **Agent B：扩展 / 插件市场（2B）** | `public/extensions/**`、`server/capability-install.js`、新增的扩展市场服务端模块、`tests/extensions.cjs`、`tests/capability-install.cjs`、`tests/capability.cjs`、新增的扩展测试 |
-| 都不改（除非单独协调） | `server/extension-registry.js`（只读 Registry，B 也只消费它）、MCP 全部文件（`public/mcp-*.js`、`public/mcp.css`、`server/mcp*.js`）、已知能力的 feature 模块（`public/web-access.js` / `subagents.js` / `memory.js` / `browser.js` / `approval.js` 及各自的 `*-capabilities.js`，「已安装」只调用它们的 `render*Setup`）、`public/extension-notices.js`（全局通知路由） |
-
-`server/skills.js` 虽归 A，但它的 `readIndex().trust` 是全仓库唯一的项目信任来源：`server.js`
-把它注入 `extension-registry`、`mcp-config`、`mcp-import`、`mcp-native`。A 改动信任判定或
-`readIndex()` 的返回形状，等于同时改了扩展与 MCP 的判定，须先协调。
-
-**共享文件：不得并行修改**，同一时间只允许一个分支改动，另一方 rebase 后再动：
-
-| 文件 | 为什么会冲突 |
-|---|---|
-| `public/index.html` | 主导航、设置分组、样式表链接 |
-| `public/app.js` | 入口 import、导航绑定、快捷键、命令列表、徽标 |
-| `public/api.js`、`server/router.js`、`server.js` | 两边都要加接口、路由与服务端装配（信任源注入也在 `server.js`） |
-| `public/state.js`、`public/ui/workspace-surface.js`、`public/ui/settings-surface.js` | 工作区代号、Work Surface 标题 / 导航投影、设置菜单开合 |
-| `public/ui/resource-dom.js`、`public/ui/capability-setup.js`、`public/capability-model.js` | 两个页面共用（`skills/detail.js` 用 `capability-setup.js` 的 `copyButton`） |
-| `public/ui/primitives.*`、`public/ui/icons.js`、`public/tokens.css` | 设计系统公共实现（规范见 [design-system.md](ui/design-system.md)） |
-| `package.json` | `test` 链与脚本 |
-| `tests/smoke.cjs`、`tests/ui-ia.cjs`、`tests/agent-capability-pages.cjs`、`tests/visual-harness.cjs`、`tests/shortcut-electron.cjs`、`tests/cdp-shot.cjs`、`tests/primitives.cjs` | 两边的断言、fixture 与截图步骤在同一文件 |
-| `public/styles.css` | 拆分前的 `.ext-*` 旧规则仍在（扩展页按 `.extensions-page` 作用域覆盖）；谁要清理先协调 |
-| 本文件、`docs/testing.md`、`docs/README.md` | 文档索引与测试清单 |
+2A / 2B 的独占文件分工已随阶段结束。按当前写集协调，集成时核对共享入口、路由、样式与测试链。
+Skills 持有项目信任语义。经典入口读取 `readIndex().trust`，指定工作区通过 `readProjectTrust(cwd)` 查询。
+修改返回形状或信任判定时同时核对 Extensions、MCP 和各 Runtime 的作用域，禁止以当前焦点代替目标身份。
 
 ## 2A 已实现：技能完整管理
 
@@ -236,7 +215,7 @@ Pi 原生 Extension 由 pi 自己加载：`~/.pi/agent/extensions`、`<项目>/.
   读各自的接口、无模块级状态、市场无安装路径、导出名唯一）、纯投影的三值语义、
   三个页面的生命周期（迟到结果丢弃、换项目提示、监听器净增为 0、页签复用不重复请求）、
   两个页面的版式结构（单标题、分组顺序与组头路径、空状态、「临时」页签、未信任提示、卡片分组与详情）。
-- Skills 2A（`npm run test:skills`，8 个套件，1080 条通过 + 5 条因环境跳过）：
+- Skills 2A 的历史实测（`npm run test:skills`，当期 8 个套件，1080 条通过 + 5 条因环境跳过）：
   `skills.cjs` 196（索引 / 启停 / 信任 / 加载三值）、`skills-document.cjs` 53、
   `skills-files.cjs` 181、`skills-manage.cjs` 218、`skills-manage-edit.cjs` 180、
   `skills-import.cjs` 123、`skills-market.cjs` 113、`skills-ui.cjs` 16。

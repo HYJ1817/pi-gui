@@ -1,5 +1,7 @@
 # P25 Provider / Authentication 设计
 
+> 历史方案 · 2026-12-08 起，合格桌面内联输入与专用暂存已替代旧收集限制。当前以[认证边界](../../provider-auth.md#凭据边界与聊天同步)为准。
+
 设计已由用户以“继续”确认。基线 c7b7b5d，Pi GUI 0.18.1；本机 Pi 1.0.0。
 
 Provider 描述可供选择的模型与认证方法；Auth 描述 Pi 确认的本地凭据状态，不能推断远端有效性。GUI 仅接收白名单 descriptor，未知值保持 null。Pi 公开 ModelRuntime SDK 是认证入口；RPC 实测没有 login/logout，也没有刷新认证快照的管理命令。

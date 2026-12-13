@@ -1,5 +1,7 @@
 # Extensions 第二阶段 B 验收
 
+> 阶段记录 · 下表的 `test:extensions:electron` 已非当前 npm 别名。复核时查阅[桌面驱动](../tests/extension-market-electron.cjs)与 [package.json](../package.json)，普通扩展测试不覆盖桌面布局。
+
 基线是 `origin/main` 的 `3850e7811fa33cca9eacf3a01f7c69e0e0b77909`。基线 [CI 44918456748](https://github.com/HYJ1817/pi-gui/actions/runs/44918456748) 为 push、attempt 1，CI gate 成功。
 
 ## 页面与操作

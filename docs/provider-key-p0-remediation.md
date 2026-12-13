@@ -1,5 +1,7 @@
 # PR #138：供应商管理简化与性能整改
 
+> 历史状态 · [PR #138](https://github.com/HYJ1817/pi-gui/pull/138) 于 2026-12-09 合入 `ba1fbf0f`。下文分支状态、当期授权和未验项仅对应原记录。
+
 更新：2026-12-09；分支 `feat/provider-management-overhaul`；本轮基线 `fc22ee5783c92a4eeadd945d7c667b44318b4c30`。[PR #138](https://github.com/HYJ1817/pi-gui/pull/138) 保持 draft/open，只提交和推送，不合并、不发布。
 
 ## 当前结论
