@@ -700,4 +700,4 @@ npm run test:pi-update        # 126 项（已纳入 npm test）
 - [testing.md](testing.md) — 测试分层（`test:update` 与 `test:pi-update`）
 - [upgrade-playbook.md](upgrade-playbook.md) — 升级 pi 的完整流程（内置更新器只是它的便利层）
 - [pi-compatibility.md](pi-compatibility.md) — 更新之后「这个版本我们核过没有」
-- [development.md](development.md) — 发版流程（发完版更新检查就能看到）
+- [releasing.md](releasing.md) — 发版流程（发完版更新检查就能看到）

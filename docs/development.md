@@ -31,15 +31,13 @@ npm run app        # 桌面窗口（Electron 会自己拉起一份后端，不�
 |---|---|---|
 | `node server.js` / `npm start` / `npm run app` | 直接读项目里的 `public/` | **不用**，刷新即可 |
 | `build/Pi GUI.exe`（Node SEA 单文件） | **内嵌在 exe 里**（`sea.getAsset`） | **必须 `npm run build:exe`** |
-| `dist-app/Pi GUI-win32-x64/`（Electron） | 构建时**拷到** `resources/app/public/` | **必须 `npm run build:app -- --rebuild`** |
+| `dist-app/Pi GUI-win32-x64/`（Electron） | 组装时复制至 `resources/app/public/` | 按下文核对生成物，重新组装并验证对应入口 |
 
 判定代码在 `lib/assets.js`：`IN_SEA` 为真走内嵌，否则读 `ROOT/public/...`
 （Electron 下 `ROOT` 就是 `resources/app`）。
 
-> **在说「改完了」之前，要么重建产物，要么明确告诉用户「跑源码版才看得到」。**
-> 只跑测试就宣布改完，用户打开打包版看到的还是旧界面 —— 这件事发生过。
-
-验证产物里到底有没有新代码，最快的办法是**直接在文件里搜标记**：
+交付源码时注明入口及未验证的产物。交付可执行程序时保留来源、摘要和对应入口的运行证据。
+文件标记只辅助确认内容进入产物。
 
 ```bash
 grep -c "某个新标记" "dist-app/Pi GUI-win32-x64/resources/app/public/xxx.js"
@@ -59,17 +57,10 @@ node -e "const fs=require('fs');console.log(fs.readFileSync('build/Pi GUI.exe').
 
 ### `--rebuild` 是什么意思
 
-`build:app` 默认会**复用已有的** `build/server.cjs`。改了 `server.js` 或
-`public/` 之后要加 `--rebuild`，否则改动不会进包：
-
-```bash
-npm run build:app -- --rebuild
-```
-
-`--rebuild` 影响的是后端产物；前端 `public/` 每次构建都会重新拷进包里。
-
-> `build:app --rebuild` 内部会先跑一遍 `build:exe`，所以两条打包链路
-> （SEA 与 Electron）一次都能验到。
+`build:app` 每次复制 `public/`，已有 `build/server.cjs` 和私有凭据 worker 时默认复用后端构建结果及资源清单。
+仅改同名静态文件且已核对生成物和清单匹配时，可运行 `npm run build:app`。
+后端、worker、资源集合、生成输入、版本变化或一致性不明确时，运行 `npm run build:app -- --rebuild`。
+它先执行 `build:exe`，无需重复构建。对 SEA 与 Electron 分别运行需要验收的入口，构建成功只证明生成产物。
 
 ### 离线 / 代理构建
 
@@ -88,14 +79,12 @@ Node 内置 `fetch`（undici）默认**不读** `HTTPS_PROXY` / `http_proxy`，
 `NODE_USE_ENV_PROXY=1` 是 Node 24 的开关，开了之后这条链路才认环境变量。
 这条路**保留了校验和验证**。
 
-**兜底解法（跳过校验，只在上面那条也不行时用）：**
+**离线原包**。将 `PI_GUI_ELECTRON_ZIP_DIR` 指向含锁定版本 Windows x64 官方 ZIP 的目录。
+构建核对安装版本和 lock，复制到独立临时目录，按 Electron 包所带 `checksums.json` 复核 SHA-256 后再交给 packager。
+目录名是 URL 摘要，不能证明内容。缺少对应原包、摘要或校验失败时停止，检查来源。
 
-```bash
-PI_GUI_ELECTRON_ZIP_DIR="$LOCALAPPDATA/electron/Cache/<hash>" npm run build:app
-```
-
-`<hash>` 是缓存目录名，按 URL 的 sha256 算出来，不同版本不一样 ——
-进去看一眼哪个目录里有对应的 `electron-v<版本>-win32-x64.zip` 就知道。
+CI 准备器在缓存缺失时只允许从本次全新安装且符合锁定版本、平台和架构的 Electron 重组。
+重组摘要及路径另记在受信的 Electron 包目录，打包前复核。外部缓存提供的摘要和既有 dist 均不能替代上述来源。
 
 **注意两条链路要分别设**：`git` 走的是自己的 `http.proxy` 配置（不是环境变量），
 `gh` 走环境变量。
@@ -119,10 +108,7 @@ Release 一发出来，Pi GUI 的「诊断 → 版本」就会读到它（[updat
 
 - **缓存 30 分钟**。刚发完版自己测的时候要点 `[检查更新]`（它带 `?force=1`），
   自动检查走的是缓存。
-- **版本号只有一个来源**：`server.js` 的 `VERSION`（打包期由 esbuild 写死，
-  开发期读 `package.json`），它同时喂给 `/api/health`、诊断快照和更新检查。
-  所以发版时改 `package.json` 就够，**不要**在别处再写一份版本号 ——
-  `scripts/check-version.mjs` 会扫构建 / 发布链路，写死就红。
+- 运行版本由根包派生。版本同步、摘要和检查统一见[正式发布流程](releasing.md#二版本号只有一个来源)。
 
 ### 核实要做两条独立路径
 

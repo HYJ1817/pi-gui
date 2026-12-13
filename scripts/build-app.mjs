@@ -20,6 +20,7 @@ import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { packager } from '@electron/packager';
+import { withElectronZip } from './prepare-electron-ci.mjs';
 import * as esbuild from 'esbuild';
 // 删目录 / 算体积 / 拷文件这套东西安装程序脚本也要用，统一放 scripts/util.mjs
 import { sizeOf, mb, copyInto, removePaths, clearDir, COPYRIGHT } from './util.mjs';
@@ -231,56 +232,40 @@ if (!fs.existsSync(ICON)) {
 /* packager 的 overwrite 走 fs.promises.rm，在带「批量删除保护」的环境里
  * 会因为文件数超阈值直接抛错。所以先自己把旧产物挪开（见 clearDir 的说明）——
  * dist-app/ 完全是可再生的构建输出，挪走没有任何风险。 */
-clearDir(OUT);
-
-/* 离线打包的逃生口。
- *
- * packager 默认让 @electron/get 去 GitHub 取 Electron 发行包，**同时**取一份
- * SHASUMS256.txt 来校验。网络不通时，即使 zip 早就躺在
- * `%LOCALAPPDATA%\electron\Cache\` 里，它也会因为拿不到校验和而判定
- * 「缓存不匹配」，退回重新下载，最后整个构建挂掉 —— 日志里那句
- * `Cache hit` 后面紧跟 `Artifact in cache didn't match checksums` 就是它。
- *
- * 给了 PI_GUI_ELECTRON_ZIP_DIR 就直接用本机的 zip，一次网络都不走。
- * 代价是**跳过校验和**，所以只在你自己确认过那个 zip 可信时才用
- * （正常来源就是本机 Electron 缓存 —— npm install 时已经校验并解压过一次）。
- *
- * 不做自动探测：缓存目录名是 URL 的 sha256，属于 @electron/get 的内部实现，
- * 跟着它猜迟早会错。宁可让用的人显式给一次。 */
-const electronZipDir = process.env.PI_GUI_ELECTRON_ZIP_DIR;
-if (electronZipDir && !fs.existsSync(electronZipDir)) {
-  throw new Error(`PI_GUI_ELECTRON_ZIP_DIR 指向的目录不存在：${electronZipDir}`);
-}
-if (electronZipDir) console.log(`  离线模式：用本机 zip（${electronZipDir}）`);
-
-const appPaths = await packager({
-  dir: STAGE,
-  name: APP_NAME,
-  platform: 'win32',
-  arch: 'x64',
-  out: OUT,
-  overwrite: true,
-  asar: false, // 后端要往磁盘写上传临时文件，asar 里写不了
-  prune: false,
-  quiet: true,
-  icon: ICON,
-  appVersion: VERSION,
-  // An independent output root has no ancestor repository package.json.
-  ...(outputAt >= 0 ? { electronVersion: JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/electron/package.json'), 'utf8')).version } : {}),
-  ...(electronZipDir ? { electronZipDir } : {}),
-  /* LegalCopyright 必须显式给。
-   *
-   * packager 不传 appCopyright 时会**保留上游 electron.exe 自带的那行**，
-   * 于是一个以「Pi GUI」为 ProductName 的程序，版权行写的是
-   * "Copyright (C) 2015 GitHub, Inc." —— 既误导用户，也是签名侧 metadata
-   * 约束里最不该错的一项。串的唯一出处是 util.mjs 的 COPYRIGHT。 */
-  appCopyright: COPYRIGHT,
-  win32metadata: {
-    CompanyName: 'Pi GUI',
-    FileDescription: 'Pi Coding Agent 桌面客户端',
-    ProductName: APP_NAME,
-    OriginalFilename: APP_NAME + '.exe',
-  },
+const appPaths = await withElectronZip({
+  root: ROOT,
+  zipDir: process.env.PI_GUI_ELECTRON_ZIP_DIR,
+}, async electronZipDir => {
+  clearDir(OUT);
+  return packager({
+    dir: STAGE,
+    name: APP_NAME,
+    platform: 'win32',
+    arch: 'x64',
+    out: OUT,
+    overwrite: true,
+    asar: false, // 后端要往磁盘写上传临时文件，asar 里写不了
+    prune: false,
+    quiet: true,
+    icon: ICON,
+    appVersion: VERSION,
+    // 与已校验的本地包固定到同一 Electron 版本。
+    electronVersion: JSON.parse(fs.readFileSync(path.join(ROOT, 'node_modules/electron/package.json'), 'utf8')).version,
+    ...(electronZipDir ? { electronZipDir } : {}),
+    /* LegalCopyright 必须显式给。
+     *
+     * packager 不传 appCopyright 时会**保留上游 electron.exe 自带的那行**，
+     * 于是一个以「Pi GUI」为 ProductName 的程序，版权行写的是
+     * "Copyright (C) 2015 GitHub, Inc." —— 既误导用户，也是签名侧 metadata
+     * 约束里最不该错的一项。串的唯一出处是 util.mjs 的 COPYRIGHT。 */
+    appCopyright: COPYRIGHT,
+    win32metadata: {
+      CompanyName: 'Pi GUI',
+      FileDescription: 'Pi Coding Agent 桌面客户端',
+      ProductName: APP_NAME,
+      OriginalFilename: APP_NAME + '.exe',
+    },
+  });
 });
 
 const appDir = appPaths[0];

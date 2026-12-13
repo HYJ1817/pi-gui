@@ -11,12 +11,14 @@
 
 | 时机 | 执行要求 |
 | --- | --- |
-| 开发前 | 核对准确基线 SHA 的成功完整 CI，记录 run URL/ID、event、attempt 和 gate 结论，并跑必要的本地受影响套件基线。没有可信基线或涉及高风险边界时，补完整基线测试 |
+| 开发前 | 核对基线 SHA、完整 CI 的 run、event、attempt 与 gate，运行必要的本地定向基线。有可信覆盖时复用。缺少完整证明、测试链或环境的实质差异影响结论时，补完整基线。高风险另做相关安全与故障基线 |
 | 开发循环 | 运行新增功能、缺陷回归、受影响模块与相邻边界的定向测试；不要求每次小修改重跑完整 `npm test` |
-| 功能稳定后 | 默认完成一次本地完整 `npm test`；用户可预先选择由当前 PR 的完整 canonical CI 提供证明。未完成前明确标为「待验证」，不得称为通过 |
+| 功能稳定后 | 需要完整证明时，已有推送和 PR 授权且完整 CI 可用，默认使用覆盖最终行为的当前 PR CI。无可信完整 CI 时运行本地 `npm test`。用户指定入口时依其要求。结果未出标「待验证」，失败须保留并处置 |
 | PR / main | 保留当前 workflow 的完整 canonical 分组、打包检查与最终 `CI gate`；PR 证明不替代发布所需的 main 精确 SHA 证明 |
 | 正式发布 | 只按 [releasing.md](releasing.md) 的精确 SHA CI 证明复用已验证测试；构建、安装、产物和上传校验继续执行 |
 | 纯文档 / 无行为影响的说明 | 自查 diff、链接与事实一致性，说明原因后可跳过完整 `npm test`；影响测试/发布输入的文件须另核对实际影响，不能仅因扩展名为 Markdown 就免验 |
+
+用户明确排除的验证不执行，也不通过分组或逐套件穷举绕过。已启动的相关执行应停止并保留中断记录，缺少的完整证明继续标为未验证。
 
 - **证明绑定代码状态。** 同一代码状态已有有效完整证明时不无故重复；记录被验证提交、工作区差异、命令、环境、退出码和实际数量。基线 CI 只证明基线，不证明新增改动；旧验收报告不能替代新行为提交的证据。
 - **变化后补验。** 完整验证后又改行为、测试链、构建/发布输入或权限边界，重跑受影响检查并使最终完整证明覆盖新代码状态。若随后只补验收文字，区分行为提交与文档提交，不把旧运行声称为新 SHA 的 CI；正式发布仍须取得发布提交自身的成功 main push CI。
@@ -26,6 +28,8 @@
 - **审查按增量收敛。** 验证与独立审查分别提供证据；审查轮次和复审范围按 [REVIEW.md](../REVIEW.md#4-审查轮次与收敛)，不因一次小修复自动重启整套审查或无故重复已完成的全量验证。
 
 以上不改变 CI 触发、测试清单、gate 或发布脚本，也不授予联网模型调用、推送、合并、tag 或发布权限。
+
+下文按领域检索。阶段标题下的命令、版本与计数只记录对应提交。当前清单用 `node scripts/run-test-group.mjs --validate` 核对，按输入、行为、失败边界和执行层判断覆盖是否重复。
 
 ## 多会话并行专项验证
 
@@ -803,15 +807,16 @@ Retry 冻结新值、两次互不覆盖、老 attempt 走 fallback 且**标记�
 
 | workflow | 触发 | 内容 | 为什么这样分 |
 |---|---|---|---|
-| `ci.yml` | main push、PR 到 main、手动 | `test-plan` → Node 24.22.1 的五组测试 matrix（`core` / `ui` / `security` / `native` / `faults`）→ `build-check`（`build:app --rebuild` → `test:app` → `test:exe`）→ 最终 `ci-gate` | 完整 canonical 检查。Native 组内串行、组间独立 runner；任何组失败、取消、跳过或未执行均不得提供成功 gate |
+| `ci.yml` | main push、PR 到 main、手动 | `test-plan` 通过后，五组测试 matrix 与 `build-check` 并行，最终由 `ci-gate` 汇总 | 完整 canonical 检查。Native 组内串行、组间独立 runner；任何组失败、取消、跳过或未执行均不得提供成功 gate |
 | `release-check.yml` | **手动**（`workflow_dispatch`） | 始终运行完整 `npm test` 和 App/SEA 打包检查；可选 installer job 再构建并验证 portable/安装程序与正式资产 | 不创建 Release；安装验证以手动输入 `installer` 为条件，默认 true，实际耗时以运行记录为准 |
 | `release.yml` | **推送 tag `v*`** | 精确 SHA 的 main push CI 证明 → `release:check`（含 `--ci-sha`、`--with-installer`）→ 已验证资产 → 独立 publish job | 正式发布复用已成功的完整测试证明，其余验证和 draft/上传/发布守卫见 [releasing.md](releasing.md) |
 
 三者调用的是**同一套 npm 脚本**，没有各自手写构建逻辑 ——
 `release.yml` 更是直接调那一条 `npm run release:check` 入口。
 
-`ci.yml` 的 `build-check` 只验两条打包链路能出产物；安装程序 / 便携版的真装真跑
-放在后面两个 workflow 里，因为那要 NSIS 与 ~430MB 产物。见下一节。
+`build-check` 先重建，再由 `test:app` 启动包内后端、`test:exe` 启动 SEA 验证运行行为。
+Electron 界面需另行实测。安装和便携版由启用对应选项的手动检查或正式发布工作流验证。
+[独立 Visual Replies 安全专项](../.github/workflows/visual-replies-security.yml)仅手动触发，不能替代默认链。
 
 ### Node 版本：产品最低 22.19，CI 固定 24.22.1
 
@@ -820,7 +825,7 @@ Retry 冻结新值、两次互不覆盖、老 attempt 走 fallback 且**标记�
 
 | 来源 | 要求 | 说明 |
 |---|---|---|
-| `pi-coding-agent`（被 GUI 驱动的那个 pi） | `>= 22.19.0` | 装 pi 本身的要求，也是这里的上限来源 |
+| `pi-coding-agent`（被 GUI 驱动的那个 pi） | `>= 22.19.0` | 装 pi 本身的要求，也是这里的下限来源 |
 | `pdfjs-dist` | `>=22.13.0 \|\| >=24` | **运行时依赖**，PDF 抽取用 |
 | `electron` / `@electron/packager` 等 11 个 | `>= 22.12.0` | 开发依赖（打包链路） |
 
@@ -1054,7 +1059,7 @@ CI 上这些坑大多不会触发（干净检出里没有 `projects.json`、runn
 
 `shots:harness` 的 86–104 场景覆盖空态、单行、三行、textarea 达到高度上限、单/多/解析中附件、拖入态、Model/Thinking/Context 弹层、运行态 Stop、无项目锁定视觉夹具、700/900/1200/1536px、700×600，以及长 URL/路径/中文。`mustTrue` 检查真实矩形：Composer 与 `#stream` 同轴且在视口内；CSS 留白变量与实测高度相符；末条消息能滚到 Composer 上方；达到上限时 textarea 内滚；弹层在 Composer 上方且不被裁切；窄屏控件都在容器内且页面无横向溢出。锁定场景只在浏览器测试夹具中模拟已有的禁用状态，不修改项目选择逻辑。
 
-修改 `public/` 后须重建可执行产物，避免源码验证与用户打开的打包版不一致。完整回归仍以 `npm test` 为准。
+源码与产物按[实际交付入口](development.md)分别验收，完整回归按[测试执行政策](#测试执行政策)执行。
 
 ## 十一、P14-D Work Surface 验证
 
@@ -1646,9 +1651,8 @@ disabled**、到终态**停止轮询**、以及「更新失败经轮询到达界
 - **事实边界**：成功只回 `commandCompleted:true` + `loaded:null`；
   响应里没有 stdout / stderr / 绝对 Pi 路径 / 入口 / 环境变量。
 - **脱敏**：`C:\Users\...` 路径、`Bearer <值>`、`token=`、`npm_...` 全部变占位符。
-- **装配**：`server.js` 的 `piBusyReason()` 覆盖五个来源，且**更新与安装共用同一份**
-  （`busyReason: piBusyReason` 出现两次）；两个模块共用 `resolvePiCliEntry()` /
-  `invalidatePiCaches()`；`runPiCliCommand` 只传 `env: {}`；
+- **装配**：分别检查 Pi 更新、能力安装和应用更新维护工厂实际收到共享忙判据。各入口验证忙时拒绝、不启动执行及空闲恢复。Pi 更新与能力安装另核对
+  `resolvePiCliEntry()` 与 `invalidatePiCaches()`；`runPiCliCommand` 只传 `env: {}`；
   router 的 `/api/capabilities/install` 排在 405 兜底之前。
 
 ### 侧栏动作菜单（`tests/sidebar-menu.cjs`，jsdom）

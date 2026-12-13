@@ -1,5 +1,7 @@
 # 供应商管理 P2 验收报告
 
+> 历史验收 · 独立输入窗已移除。本文仅证明当期运行，现行[凭据合同](provider-management-frontend-contract.md#oauth-和内联凭据输入)另列。
+
 设计基线 `docs/provider-management-rebuild-plan.md`（P2 行，Codex 负责，文件边界一致）。实现分支 `codex/provider-management-p2`，基于 main 合并 PR#59 后的 `61aba82`。本报告交付提交可用 `git log -1 --format=%H -- docs/provider-management-p2-acceptance.md` 查询。
 
 **修订 2（独立验收修复后）**：首轮交付（`ed47000`…`011c7e0`，PR #60 CI run 42389222994）经独立验收发现 6 类问题，全部在本分支修复；修复内容见第 9 节。
@@ -10,8 +12,8 @@
 
 | 功能 | 位置 |
 | --- | --- |
-| CredentialSheet 受限输入窗（modal 子窗、独立非持久化 partition、显式隔离参数、固定本地文档 + strict CSP/nonce、提交守卫、四种 purpose 模式、延迟销毁与焦点恢复、深浅主题/窄窗） | [electron/provider-credentials.cjs](../electron/provider-credentials.cjs)、[electron/provider-credential-page.cjs](../electron/provider-credential-page.cjs)、[electron/main.cjs](../electron/main.cjs)（P2 区块） |
-| sheet 专属 preload（submit/cancel/status/info/onState + getTarget/getPurpose 经函数跨桥） | [electron/provider-credential-preload.cjs](../electron/provider-credential-preload.cjs) |
+| CredentialSheet 受限输入窗（modal 子窗、独立非持久化 partition、显式隔离参数、固定本地文档 + strict CSP/nonce、提交守卫、四种 purpose 模式、延迟销毁与焦点恢复、深浅主题/窄窗） | [electron/provider-credentials.cjs](../electron/provider-credentials.cjs)、[electron/provider-credential-page.cjs](https://github.com/HYJ1817/pi-gui/blob/fc22ee5783c92a4eeadd945d7c667b44318b4c30/electron/provider-credential-page.cjs)、[electron/main.cjs](../electron/main.cjs)（P2 区块） |
+| sheet 专属 preload（submit/cancel/status/info/onState + getTarget/getPurpose 经函数跨桥） | [electron/provider-credential-preload.cjs](https://github.com/HYJ1817/pi-gui/blob/fc22ee5783c92a4eeadd945d7c667b44318b4c30/electron/provider-credential-preload.cjs) |
 | 主窗口安全入口（open/cancel/status/onState，无密钥字段） | [electron/preload.cjs](../electron/preload.cjs) |
 | backend 私有桥（epoch 握手、flow/nonce 绑定与单飞、维护互斥、async capability 快照） | [server/provider-credential-bridge.js](../server/provider-credential-bridge.js)、[server.js](../server.js) 的 `provider-credential` IPC 分发 |
 | 凭据生命周期（暂存/取消/清除/authorize-target，全程复用 P1 worker） | [server/provider-credential-bridge.js](../server/provider-credential-bridge.js) + [server/provider-credential-sdk.js](../server/provider-credential-sdk.js)（新增只读 `qualified()` 探测）+ [server/provider-credentials.js](../server/provider-credentials.js)（新增 `probe` 动作一行） |

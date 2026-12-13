@@ -16,7 +16,7 @@
 
 **保留的抽象**：`server/providers.js` 的安全投影与模型字段清洗、`lib/models-api.js` 的协议归一化、P25 私有 Auth worker 与 flow、统一 launch identity、RPC 模型/思考档位回读、Settings surface 生命周期、modal 的焦点/取消出口及 `public/tokens.css`。
 
-**最终整改决定**：①Electron 正式纳入应用内 API Key 输入：截图右上区域打开预先设计的独立受限输入窗，经私有 IPC 与 Pi SDK 暂存/保存；普通主页面和 Web 仍不收原文；②首次授权精确目标后自动发现，编辑先显示缓存，再按有效授权刷新；③参考数据库/secret store 不移植，Pi 配置与原生凭据仍由各自 owner 管理；④内置模型未选只影响 GUI 候选，宽窗四列/窄窗降列；⑤同步保护全部 Runtime。专用输入 renderer 的狭窄例外及非加密持久化风险须经本方案验收及 P0–P3 验证，不能把整改文字视为已经解除现行安全限制。
+**历史决定（凭据收集与发现交互已由第 13 节替代）**：①Electron 正式纳入应用内 API Key 输入：截图右上区域打开预先设计的独立受限输入窗，经私有 IPC 与 Pi SDK 暂存/保存；普通主页面和 Web 仍不收原文；②首次授权精确目标后自动发现，编辑先显示缓存，再按有效授权刷新；③参考数据库/secret store 不移植，Pi 配置与原生凭据仍由各自 owner 管理；④内置模型未选只影响 GUI 候选，宽窗四列/窄窗降列；⑤同步保护全部 Runtime。专用输入 renderer 的狭窄例外及非加密持久化风险须经本方案验收及 P0–P3 验证，不能把整改文字视为已经解除现行安全限制。
 
 实现路线比较：直接翻译参考全栈会引入 React、专有 host 与密钥库；只换皮现有表单无法满足编辑、选择持久化与安全同步；**采用原生组件 + 现有协议适配 + 有版本的配置事务/GUI 元数据**。下述功能和接口构成选定方案。
 
@@ -118,6 +118,8 @@ Settings 模型配置：服务列表 + 添加服务 + 全局同步状态
 - 搜索匹配名称/别名/域名；无结果显示清除搜索。加载显示等尺寸骨架；目录读取失败显示重试和自定义端点入口。Pi 不支持的订阅卡保留“当前 Pi 不支持”及说明，不允许点后假成功。
 
 ### 配置阶段（图二）
+
+> 历史设计。当前表单与当次点击授权见[安全边界](security.md#供应商目录测试与导入)。
 
 - 标题、右上高级/取消/保存与图相同。首行严格两列：左侧服务身份、灰色 Endpoint、右对齐“更换”；右侧凭据卡。预设 URL 可在高级修改；自定义端点初次进入在左卡内直接输入 URL/API 类型，校验错误就在字段下。
 - 已有服务若绑定任意native/env/literal/command/header或不透明认证，规范化Endpoint/API类型不能原地跨目标修改；高级页将该目标字段锁定并提供“复制到新 Endpoint”。复制分配新providerId、清凭据，旧服务不变；随后在新目标输入/授权新key。仅能证明完全无认证的服务可原地修改。此限制同时保护后续Pi聊天，不仅保护模型发现。
@@ -359,7 +361,7 @@ Settings 模型配置：服务列表 + 添加服务 + 全局同步状态
 | 问题与根因 | 当前实现及源码位置 | 保留的边界 |
 | --- | --- | --- |
 | 密钥入口受 SDK 固定版本名单与存储资格双重限制；旧负握手被缓存会让修复后的能力仍保持禁用 | [凭据 SDK](../server/provider-credential-sdk.js) 的固定名单纳入 1.8.0；[管理快照](../server/provider-management.js) 同步增加 modelOverrides 版本；[桌面桥](../electron/provider-credentials.cjs) 只复用完整正握手，下次操作/status 重探负资格并区分 SDK、存储与桥原因 | SDK 探针不替代权限检查；真实用户目录 ACL 不安全时继续拒绝输入，不放宽 ACL，不因单次失败要求用户重启 |
-| 新建 API 预设沿用内置身份/默认 env 会混淆 API Key 与 OAuth 槽位，也把普通配置流程变成环境配置流程 | [state.js](../public/provider-management/state.js) 默认手工密钥与独立 `-api` 身份，冲突时生成新 ID；[连接字段](../public/provider-management/connection-fields.js) 展示主操作；[可信输入页](../electron/provider-credential-page.cjs) 以 password 输入及本次输入显隐处理新值 | 旧 Key 不回填；原文不进入普通 DOM/HTTP；同槽 OAuth 替换与清除仍明确确认；应用仅暂存、主保存才持久化 |
+| 新建 API 预设沿用内置身份/默认 env 会混淆 API Key 与 OAuth 槽位，也把普通配置流程变成环境配置流程 | [state.js](../public/provider-management/state.js) 默认手工密钥与独立 `-api` 身份，冲突时生成新 ID；[连接字段](../public/provider-management/connection-fields.js) 展示主操作；[可信输入页](https://github.com/HYJ1817/pi-gui/blob/fc22ee5783c92a4eeadd945d7c667b44318b4c30/electron/provider-credential-page.cjs) 以 password 输入及本次输入显隐处理新值 | 旧 Key 不回填；原文不进入普通 DOM/HTTP；同槽 OAuth 替换与清除仍明确确认；应用仅暂存、主保存才持久化 |
 | 打开凭据输入时临时切换认证方式，取消、准备失败或换目标后可能遗留 `pi-credential`，使无 Key 草稿被误判为需要原生凭据 | [dialog.js](../public/provider-management/dialog.js) 在未完成输入时恢复此前认证方式及 env 引用；[state.js](../public/provider-management/state.js) 撤销暂存或目标资格时，未持有已存 Pi 凭据的临时模式回到 `none` | 既有 `credentialState.source:pi-credential` 保留原生认证方式；取消不清除已存 Key，也不把暂存批准转移到新目标 |
 | 原流程要求先创建草稿、独立授权、再拉取，未保存服务难以直接试用；单一目录测试也不能证明模型能回答 | [discovery.js](../public/provider-management/discovery.js) 与 [dialog.js](../public/provider-management/dialog.js) 在操作前更新草稿，直接提交 `confirm:true`；[后端 discovery](../server/provider-management-discovery.js) 和[私有凭据桥](../server/provider-credential-bridge.js) 重读来源并签 permit；新增 `/model-test` 与 [planModelTest](../server/provider-network.js) 的四协议最小 POST | 明确点击只授权本次请求，不解除精确目标/凭据代次/私有桥/网络策略；目录 GET 与推理许可按 purpose/modelId 隔离；每次只测一个模型，最多 16 输出 token，可能产生用量；不返回正文 |
 | 部分目录与推理 URL 不同；把目录地址当推理连接或转发同一 Key 会造成误路由或跨 origin 泄露 | [合同](../public/provider-management/contract.js) 增加可选 `connection.modelsUrl`；[配置记录](../server/provider-config-records.js) 和 [metadata schema](../lib/provider-management-metadata.mjs) 仅把它写入 GUI metadata；[consent](../server/provider-discovery-consent.js) 按实际用途选目标，跨 origin 使用无认证来源；[worker](../server/provider-credentials.js) 临时 Pi 配置只含推理 baseUrl/api | 不为目录增加第二 Key；HTTP(S) URL 拒绝用户信息、query/hash；同 origin 也不能越过路径/DNS/redirect/响应上限检查 |

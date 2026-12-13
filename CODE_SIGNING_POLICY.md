@@ -97,7 +97,7 @@ Pi GUI is installed with a normal Windows installer and uninstalls through
 menu group). Uninstalling removes the program files and shortcuts. It deliberately leaves
 `%APPDATA%\Pi GUI` (the user's own project list and window layout) in place; that folder
 can be deleted manually if the user wants it gone. See
-[README.md](README.md#windows-安装).
+[README.md](README.md#1-下载-pi-gui).
 
 ## Contact
 

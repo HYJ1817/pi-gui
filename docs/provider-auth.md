@@ -227,7 +227,7 @@ worker 环境会剥掉 `PI_GUI_TOKEN`。worker 身份包含 auth / models 文件
 | 已有回归与视觉 | `tests/smoke.cjs`、`tests/models-api.cjs`、`tests/capability-install.cjs`、`tests/visual-harness.cjs`、`tests/cdp-shot.cjs` |
 | 测试入口 | `package.json` |
 | 文档 | `README.md`、`docs/architecture.md`、`docs/security.md`、`docs/testing.md`、`docs/provider-auth.md` |
-| 实施记录 | `docs/superpowers/specs/2026-10-03-provider-auth-design.md`、`docs/superpowers/plans/2026-10-03-provider-auth.md` |
+| 实施记录 | `docs/superpowers/specs/2026-10-03-provider-auth-design.md`（历史设计，现行入口见本表） |
 
 本次供应商专项的源码对照和验证限制见[重构方案](provider-management-rebuild-plan.md#12-2026-12-07-供应商专项实现对照)。
 受控 socket 与 UI fixture 只证明对应受控路径；本机曾出现普通 Windows 沙箱

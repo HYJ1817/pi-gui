@@ -411,7 +411,8 @@ export function createProviderManagement({ store, inspectCredential, readAuth = 
       }
       if (kind === 'credential-stage') {
         /* 表单内直接输入（用户明确撤销渲染进程边界后）：暂存/清除/放弃都经 nativeCredentials
-         * 的同一 worker 管道；不支持的环境（web、无直属后端、存储资格不足）一律 unsupported。
+         * 的同一 worker 管道；合格桌面允许内存暂存。
+         * 持久化资格在保存前独立复核，存储不合格时仍可暂存。
          * 响应只有状态与错误码，密钥值从不回传。 */
         const controller = new AbortController();
         const abort = () => controller.abort();

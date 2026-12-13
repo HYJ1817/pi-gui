@@ -1,7 +1,6 @@
 # 发版
 
-一条可以照着敲的流程。目标是「人决定版本，机器验证并发布」——
-版本号由人定，其余（构建、测试、打包、校验和、上传、核对）全部交给脚本与 CI。
+Agent 按完整发布范围自主选择候选版本并说明依据。具体数字无需维护者逐次指定。
 
 本文是唯一正式发版步骤清单。开发与操作授权以 [AGENTS.md](../AGENTS.md) 为准，
 代码验收与合并门槛见 [REVIEW.md](../REVIEW.md)，测试执行政策见
@@ -9,15 +8,30 @@
 和正式发布必须分别处于用户明确授权范围内；下列示例不构成授权。
 `READY TO RELEASE` 只表示所执行预检范围通过，不代表已获发布许可或全部生产安全资格。
 
+### 候选版本决策
+
+1. 从最近一次正式发布（排除草稿和预发布）对应的 Tag 到候选 SHA，确认提交关系，检查完整提交列表、最终文件树差异、回退和迁移影响。分叉维护线另核所属基线与已发布版本。仅凭最后一个 PR 或提交数量不能定级。
+2. 记录基准 Tag、候选 SHA、实际用户影响、最高级别和候选值。混合变更取最高实际影响。普通提交和 PR 合并不自动升号。纯仓库治理、测试或开发文档默认不单独发版。
+3. 已正式发布的版本号只向前递增，禁止复用、覆盖或回退。已发布问题用后续新版本修正。准备写盘前和创建 Tag 前复核远端，基线或范围变化时重新判断。
+4. 数值判断本身不授权写入或发布。一次用户指令可覆盖多项操作，已明确覆盖的范围无需重复请示。只授权评估时仅报告候选值。
+
+| 级别 | 判断标准 |
+| --- | --- |
+| Patch | 向后兼容的缺陷、安全、兼容性修复与性能优化，递增第三段 |
+| Minor | 向后兼容的新功能或显著产品能力扩展，递增第二段并清零第三段 |
+| Major | 稳定期破坏已承诺的公开接口、既有配置、数据格式、关键工作流或支持环境，递增第一段并清零其余段。说明迁移与恢复途径 |
+| 开发期 0.y.z | 项目约定兼容修复升 z，新增能力或有迁移说明的不兼容变更升 y 并清零 z |
+| 进入 1.0.0 | 核心工作流成熟，稳定性、升级和恢复有证据，明确支持范围及兼容承诺。进入稳定期后按上表前三项判定 |
+
 ### 版本准备（独立分支）
 
 从最新 main 建版本准备分支，确认工作区改动与发布范围，再执行已授权的版本准备。
-下面是 PowerShell 示例，版本号仅作占位，替换为维护者已批准的实际版本：
+下面的 PowerShell 示例使用占位符，执行时填入按上表确定的版本。
 
 ```powershell
 git status -sb
 git fetch origin main --tags
-$releaseVersion = '<维护者批准的三段版本号>'
+$releaseVersion = '<候选三段版本号>'
 npm run version:set -- $releaseVersion
 
 # 2. 更新本版摘要（首行版本标记也要同步）
@@ -47,7 +61,7 @@ gh run watch $ciRunId --exit-status
 gh run view $ciRunId --json headSha,event,headBranch,status,conclusion,jobs
 
 # 5. 确认上述身份、完整成功和 CI gate，再按明确的 tag/发布授权执行
-$releaseVersion = '<该提交内已批准的版本号>'
+$releaseVersion = (Get-Content -Raw package.json | ConvertFrom-Json).version
 git tag "v$releaseVersion" $releaseSha
 git push origin "v$releaseVersion"
 ```
@@ -85,8 +99,7 @@ gh release view "v$releaseVersion" --json isDraft,assets
 
 ## 二、版本号只有一个来源
 
-`package.json` 是唯一需要手改的地方（`version:set` 会连同 `package-lock.json`
-一起改）。其余全是**派生**的：
+`package.json` 是版本源。用 `version:set` 同步根包与锁文件，另更新发布摘要，再执行 `version:check`。
 
 | 地方 | 怎么来的 |
 |---|---|
@@ -115,10 +128,9 @@ npm run version:set -- 0.13.0-beta.1     # 允许（本地迭代）
 npm run version:check -- --tag=v0.13.0-beta.1   # 拒绝（发布时）
 ```
 
-理由：P5 的应用内更新检查读的是 GitHub 的 `/releases/latest`，它按定义
-**不含 prerelease** —— 发一个 beta 出去，应用内根本发现不了，
-用户会以为「发布成功了但没生效」。所以宁可明确拒绝，
-也不要发一个「发得出去但看不到」的版本。
+正式链仅接受数字三段 `x.y.z`。本地解析器能接受部分后缀，带 Tag 的版本检查会拒绝 alpha、beta、rc 等预发布。
+更新发现读取 `/releases/latest` 并保护稳定用户，Windows 更新策略要求数字三段，NSIS 的 PE 版本补 `.0` 成四段纯数字。
+正式版本也不附加 `+build`。保持现有稳定通道。
 
 ## 三、正式资产与命名契约
 
@@ -230,7 +242,7 @@ permissions:
   contents: read       # workflow 默认只读
 ```
 
-**不挂 `push main`** —— 每次合并都发版不可接受，而且版本号必须由人决定。
+正式发布由授权的发布 Tag 触发。普通 main 合并不触发发布。
 
 顺序（查询 GitHub CI 证明在前；全部发布预检通过之后才创建/复用 Release draft）：
 

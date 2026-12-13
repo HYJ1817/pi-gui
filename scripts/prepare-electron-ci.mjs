@@ -20,6 +20,8 @@ import { pathToFileURL } from 'node:url';
 
 const ELECTRON = path.join('node_modules', 'electron');
 const ATTEMPTS = 4;
+// 与锁定的 Electron 包共享信任边界，绝不接受外部缓存自带的校验文件。
+const REPACK_RECEIPT = 'pi-gui-repack.json';
 
 export function electronZipName(version, { platform = process.platform, arch = process.arch } = {}) {
   return `electron-v${version}-${platform}-${arch}.zip`;
@@ -83,9 +85,53 @@ export function createZipFromDist(dist, zipPath, run = spawnSync) {
   }
 }
 
+// 打包目标固定为 Windows x64。只把验证后的私有副本交给 packager，
+// 避免校验后重新打开外部缓存路径。CI 重组仅使用本次安装的 dist。
+export async function withElectronZip({ root, zipDir }, pack) {
+  if (!zipDir) return pack();
+  const electron = path.join(root, ELECTRON);
+  const { version } = JSON.parse(fs.readFileSync(path.join(electron, 'package.json'), 'utf8'));
+  const lock = JSON.parse(fs.readFileSync(path.join(root, 'package-lock.json'), 'utf8'));
+  if (!version || lock.packages?.['node_modules/electron']?.version !== version) {
+    throw new Error('Electron version mismatch with package-lock.json');
+  }
+  const name = electronZipName(version, { platform: 'win32', arch: 'x64' });
+  const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-electron-zip-'));
+  try {
+    const target = path.join(staging, name);
+    const source = path.resolve(zipDir, name);
+    const checksums = JSON.parse(fs.readFileSync(path.join(electron, 'checksums.json'), 'utf8'));
+    const receipt = path.join(electron, REPACK_RECEIPT);
+    if (fs.existsSync(receipt)) {
+      const rebuilt = JSON.parse(fs.readFileSync(receipt, 'utf8'));
+      if (rebuilt.zip === source) checksums[name] = rebuilt.sha256;
+    }
+    fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
+    verifyElectronZip(target, checksums);
+    return await pack(staging);
+  } finally {
+    fs.rmSync(staging, { recursive: true, force: true });
+  }
+}
+
+function isWindowsX64(executable) {
+  const fd = fs.openSync(executable, 'r');
+  try {
+    const header = Buffer.alloc(64);
+    if (fs.readSync(fd, header, 0, 64, 0) !== 64 || header.readUInt16LE() !== 0x5a4d) return false;
+    const offset = header.readUInt32LE(60);
+    return fs.readSync(fd, header, 0, 6, offset) === 6 &&
+      header.readUInt32LE() === 0x4550 && header.readUInt16LE(4) === 0x8664;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 export async function prepareElectronRuntime({
   root = process.cwd(),
   cacheRoot = fs.mkdtempSync(path.join(process.env.RUNNER_TEMP || os.tmpdir(), 'pi-gui-electron-cache-')),
+  defaultCache = defaultCacheRoot(),
+  env = process.env,
   attempts = ATTEMPTS,
   mirror = process.env.PI_GUI_ELECTRON_MIRROR,
   run = spawnSync,
@@ -98,7 +144,19 @@ export async function prepareElectronRuntime({
   const executable = path.join(dist, process.platform === 'win32' ? 'electron.exe' : 'electron');
   const pathFile = path.join(root, ELECTRON, 'path.txt');
   const installed = () => fs.existsSync(executable) && fs.existsSync(pathFile);
-  const baseEnv = { ...process.env, electron_config_cache: cacheRoot };
+  const fresh = !fs.existsSync(dist) && !fs.existsSync(pathFile);
+  let installedHere = false;
+  // Windows 子进程环境不区分大小写，先清理所有同名变体，再写入本次目标。
+  const baseEnv = { ...env };
+  const overrides = new Set(['electron_install_arch', 'electron_install_platform',
+    'electron_config_cache', 'electron_override_dist_path', 'electron_use_remote_checksums',
+    'npm_config_electron_use_remote_checksums']);
+  for (const key of Object.keys(baseEnv)) {
+    if (overrides.has(key.toLowerCase())) delete baseEnv[key];
+  }
+  baseEnv.electron_config_cache = cacheRoot;
+  baseEnv.ELECTRON_INSTALL_PLATFORM = process.platform;
+  baseEnv.ELECTRON_INSTALL_ARCH = process.arch;
   const sources = [
     { name: 'GitHub', env: baseEnv },
     ...(mirror ? [{ name: `镜像 ${mirror}`, env: { ...baseEnv, ELECTRON_MIRROR: mirror } }] : []),
@@ -111,7 +169,10 @@ export async function prepareElectronRuntime({
       const result = run(process.execPath, [path.join(root, ELECTRON, 'install.js')], {
         cwd: root, env: source.env, stdio: 'inherit', windowsHide: true, timeout: 180000,
       });
-      if (result.status === 0 && installed()) break;
+      if (result.status === 0 && installed()) {
+        installedHere = true;
+        break;
+      }
       if (attempt === attempts) break;
       const delay = 5000 * attempt;
       log(`Electron 下载失败；${delay / 1000}s 后重试`);
@@ -122,25 +183,34 @@ export async function prepareElectronRuntime({
   if (!installed()) throw new Error(`Electron 运行时安装失败（已重试 ${attempts} 次${mirror ? '，并尝试镜像' : ''}）`);
 
   const checksums = JSON.parse(fs.readFileSync(path.join(root, ELECTRON, 'checksums.json'), 'utf8'));
-  let zip = findElectronZip([cacheRoot, defaultCacheRoot()], zipName);
-  if (zip) {
-    verifyElectronZip(zip, checksums);
-  } else {
-    if (!installed()) throw new Error('Electron 已安装但找不到 zip，且 dist 不完整');
+  const zip = findElectronZip([cacheRoot, defaultCache], zipName);
+  if (!zip) {
+    // install.js 对既有 dist 可以直接返回成功。只有本次从空目录安装且成功时，
+    // 才能沿用安装器的包内校验结果。重组摘要独立于官方原包摘要。
+    if (!fresh || !installedHere) throw new Error('Electron repack requires a fresh install or verified original zip');
+    const version = fs.readFileSync(path.join(dist, 'version'), 'utf8').trim().replace(/^v/, '');
+    if (process.platform !== 'win32' || process.arch !== 'x64' || version !== pkg.version ||
+        !checksums[zipName] || !isWindowsX64(executable)) {
+      throw new Error('Expected the locked Windows x64 Electron dist');
+    }
     const zipDir = fs.mkdtempSync(path.join(cacheRoot, 'zip-'));
-    zip = path.join(zipDir, zipName);
-    log('Electron 缓存 zip 不存在；从已校验的 dist 生成（跳过远端 SHASUMS）');
-    createZipFromDist(dist, zip, run);
+    const rebuilt = path.resolve(zipDir, zipName);
+    createZipFromDist(dist, rebuilt);
+    const sha256 = createHash('sha256').update(fs.readFileSync(rebuilt)).digest('hex');
+    fs.writeFileSync(path.join(root, ELECTRON, REPACK_RECEIPT), JSON.stringify({ zip: rebuilt, sha256 }), { flag: 'wx' });
+    log('Electron 缓存缺失，已记录本次安装重组包的独立摘要');
+    return { version: pkg.version, zip: rebuilt, zipDir };
   }
+  verifyElectronZip(zip, checksums);
   return { version: pkg.version, zip, zipDir: path.dirname(zip) };
 }
 
 async function main() {
   const result = await prepareElectronRuntime();
   if (process.env.GITHUB_ENV) {
-    fs.appendFileSync(process.env.GITHUB_ENV, `PI_GUI_ELECTRON_ZIP_DIR=${result.zipDir}\n`);
+    fs.appendFileSync(process.env.GITHUB_ENV, 'PI_GUI_ELECTRON_ZIP_DIR=' + result.zipDir + '\n');
   }
-  console.log(`Electron ${result.version} runtime ready: ${result.zip} (${fs.statSync(result.zip).size} bytes)`);
+  console.log('Electron ' + result.version + ' runtime ready: ' + result.zip);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
