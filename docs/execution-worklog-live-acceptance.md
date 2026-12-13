@@ -200,3 +200,9 @@ jsdom 三批结束时两侧输出元素数均依次为 982、1,182、1,382。流
 功能和故障复核均已收敛，已确认且待解决的 Blocker 0、Important 0。末轮 `node --test --test-reporter=spec` 初测 19 文件 64/65。修复状态清理后，加入 `runtime-store.cjs` 并重跑全部 20 文件，66/66，跳过 0，耗时 74 秒。内部断言含桥接恢复 154/154、思考动画 100/100、Runtime store 73/73。P5 恢复四组 10/10、9/9、1/1、4/4，P5 UI 三组 14/14、21/21、3/3。先前开发过程还修正了测试中缺失的活动状态接口和历史 DOM 残留。
 
 代码与回归测试提交为 `c72ba1bdb8a589e3acc690c11ec2c52f6c1a4b72`。桌面证据按各次运行时的整改工作树记录，末次 Runtime 空闲转换调整由状态、动画和快照竞态测试覆盖。完整测试分组、Electron 构建检查和最终 gate 以 [PR #150](https://github.com/HYJ1817/pi-gui/pull/150) 对应推送提交的 CI 为准。原提交的运行 `49148299994` 仅用于基线核对。
+
+### 推送后的故障回归
+
+`d00aea15` 的 [CI 运行 49163980260](https://github.com/HYJ1817/pi-gui/actions/runs/49163980260) 有 6 项通过。`faults` 在第 6 条命令 `gui-browser-stop.cjs` 退出，余下 16 条未执行。`CI gate` 因测试矩阵失败而阻断，测试计划和构建检查均通过。
+
+本地复现 `TypeError: piActivity.state is not a function`。浏览器停止测试模拟的活动对象只记录已接受命令，缺少 `/api/status` 读取 Classic 运行状态所需的 `state()`。测试改用生产 `createPiActivity()`，保留命令断言，并通过 HTTP 验证接受提示时尚未运行、`agent_start` 后运行、`agent_end` 后仍在结算、`agent_settled` 后清除。Windows x64、Node 24.22.1 下修复工作树的浏览器停止用例 14/14，完整 `faults` 分组 22/22 条命令通过。
