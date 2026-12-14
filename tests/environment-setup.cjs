@@ -147,6 +147,7 @@ function writePiPackage(root, engines) {
 (async () => {
   const { createEnvironmentStore, PI_MIN_NODE } = await import('../server/environment-store.js');
   const { createEnvironmentSetup, findNpmCli, probePiRpc } = await import('../server/environment-setup.js');
+  const { createPiLaunch } = await import('../server/pi-launch.js');
   const { NODE_LTS, GIT_MINIGIT } = await import('../server/environment-store.js');
 
   function buildSetup(fx, opts = {}) {
@@ -527,10 +528,15 @@ process.stdin.once('data', () => {
     };
     const { deferKey } = (await setup.check()).setup;
     assert.match(deferKey, /^[a-f0-9]{64}$/);
+    const tabs = await Promise.all([setup.check({ force: true }), setup.check({ force: true }), setup.check()]);
+    for (const report of tabs) assert.equal(report.setup.deferKey, deferKey);
     assert.equal((await acknowledge({ deferKey, completed: true })).status, 400);
     assert.equal((await acknowledge({ deferKey: '0'.repeat(64) })).status, 409);
     assert.equal((await acknowledge({ deferKey })).status, 200);
+    assert.equal((await setup.check({ force: true })).setup.deferKey, deferKey);
+    assert.equal((await acknowledge({ deferKey: tabs[1].setup.deferKey })).status, 200);
     const rebooted = await buildSetup(fx).setup.check();
+    assert.notEqual(rebooted.setup.deferKey, deferKey);
     assert.equal(rebooted.shouldPrompt, false);
     assert.equal(rebooted.setup.deferred, true);
     assert.equal(rebooted.firstRun, true);
@@ -545,17 +551,289 @@ process.stdin.once('data', () => {
     assert.equal((await buildSetup(fx).setup.check()).shouldPrompt, true);
     const completedAt = '2026-11-15T00:00:00.000Z';
     store.recordSetup({ completedAt, skippedOptionalAt: completedAt });
-    await setup.check({ force: true });
-    assert.equal((await acknowledge({ deferKey })).status, 200);
+    const nextFailure = await setup.check({ force: true });
+    assert.equal((await acknowledge({ deferKey })).status, 409);
+    assert.equal((await acknowledge({ deferKey: nextFailure.setup.deferKey })).status, 200);
+    assert.equal((await setup.check()).setup.hasDeferral, true);
     fx.callbacks.rpcOk = true;
     const restored = await setup.check({ force: true });
     assert.equal(restored.firstRun, false);
-    assert.equal(restored.setup.hasDeferral, true);
+    assert.equal(restored.setup.hasDeferral, false);
+    assert.deepEqual(store.read().setup, { completedAt, lastRequiredReady: true, skippedOptionalAt: completedAt });
     assert.equal((await acknowledge({ completed: true })).status, 200);
     assert.equal(store.read().setup.completedAt, completedAt);
     assert.equal(store.read().setup.skippedOptionalAt, completedAt);
     fx.callbacks.rpcOk = false;
     assert.equal((await buildSetup(fx).setup.check()).shouldPrompt, true);
+  });
+
+  await check('重新检查已就绪后立即退出，复发会重新提示，首次完成和跳过推荐记录独立', async () => {
+    const { createEnvironmentRoutes } = await import('../server/environment-routes.js');
+    const { Readable } = require('node:stream');
+    const fx = makeFixture({ label: 'recheck-exit', rpcOk: false });
+    const { setup, store } = buildSetup(fx);
+    const routes = createEnvironmentRoutes({ setup });
+    async function post(endpoint, body) {
+      const request = Readable.from([Buffer.from(JSON.stringify(body))]);
+      request.method = 'POST';
+      const response = { writeHead(status) { this.status = status; }, end(data) { this.body = JSON.parse(data); } };
+      await routes.handle(request, response, new URL('http://localhost/api/environment/' + endpoint));
+      assert.equal(response.status, 200);
+      return response.body;
+    }
+    const initial = store.read().setup;
+    const { deferKey } = (await setup.check()).setup;
+    await post('ack', { deferKey });
+    assert.equal((await buildSetup(fx).setup.check()).setup.deferred, true);
+    fx.callbacks.rpcOk = true;
+    const { environment } = await post('recheck', {});
+    assert.equal(environment.requiredReady, true);
+    assert.equal(environment.setup.hasDeferral, false);
+    assert.deepEqual(store.read().setup, initial);
+    fx.callbacks.rpcOk = false;
+    const recurring = await buildSetup(fx).setup.check();
+    assert.equal(recurring.firstRun, true);
+    assert.equal(recurring.shouldPrompt, true);
+    assert.equal(recurring.setup.deferred, false);
+  });
+
+  await check('推迟只覆盖连续的同类故障，A → B → A 不会重新启用 A 的旧推迟', async () => {
+    const fx = makeFixture({ label: 'changed-failure', rpcOk: false });
+    let rpcCode = 'timeout';
+    const { setup, store } = buildSetup(fx, { runRpc: async () => ({ ok: false, code: rpcCode }) });
+    const a = await setup.check();
+    assert.equal(setup.recordSetup({ deferredKey: a.setup.deferKey }), true);
+    assert.equal((await setup.check({ force: true })).setup.deferred, true);
+    rpcCode = 'unsupported-no-mcp';
+    const b = await setup.check({ force: true });
+    assert.equal(b.shouldPrompt, true);
+    assert.equal(b.components.pi.rpc.code, rpcCode);
+    assert.equal(store.read().setup.deferredKey, undefined);
+    rpcCode = 'timeout';
+    const again = await setup.check({ force: true });
+    assert.equal(again.shouldPrompt, true);
+    assert.notEqual(again.setup.deferKey, a.setup.deferKey);
+    assert.equal(setup.recordSetup({ deferredKey: a.setup.deferKey }), false);
+    assert.equal((await buildSetup(fx).setup.check()).shouldPrompt, true);
+  });
+
+  await check('迟到的成功或失败探测都不能回写 RPC、报告缓存或覆盖新推迟，普通读取等待在途复检', async () => {
+    for (const lateReady of [true, false]) {
+      const fx = makeFixture({ label: 'late-check' });
+      const probes = [];
+      const { setup, store } = buildSetup(fx, { runRpc: () => new Promise(resolve => probes.push(resolve)) });
+      const first = setup.check({ force: true });
+      await new Promise(resolve => setImmediate(resolve));
+      const second = setup.check({ force: true });
+      const read = setup.check();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(probes.length, 2);
+      probes[1]({ ok: !lateReady, code: 'timeout' });
+      const current = await second;
+      assert.equal(current.requiredReady, !lateReady);
+      assert.equal((await read).requiredReady, !lateReady);
+      if (lateReady) assert.equal(setup.recordSetup({ deferredKey: current.setup.deferKey }), true);
+      probes[0]({ ok: lateReady, code: 'timeout' });
+      assert.equal((await first).requiredReady, !lateReady);
+      const fresh = await setup.check();
+      assert.equal(fresh.requiredReady, !lateReady);
+      assert.equal(fresh.setup.deferred, lateReady);
+      assert.equal(Boolean(store.read().setup.deferredKey), lateReady);
+      assert.equal(probes.length, 2);
+    }
+  });
+
+  for (const stage of ['读取版本', 'RPC 探测']) {
+    await check(`${stage}期间 Pi 安装身份变化，旧复检不能清理推迟或覆盖缓存`, async () => {
+      const fx = makeFixture({ label: 'changed-identity', rpcOk: false });
+      let identity = 'A';
+      let replace = false;
+      const { setup, store } = buildSetup(fx, {
+        piLaunch: { ...fx.piLaunch, identityKey: () => identity },
+        piVersion: { ...fx.piVersion, readAsync: async () => {
+          if (replace && stage === '读取版本') identity = 'B';
+          return fx.piVersion.read();
+        } },
+        runRpc: async args => {
+          if (replace && stage === 'RPC 探测') identity = 'B';
+          return fx.runRpc(args);
+        },
+      });
+      const initial = await setup.check();
+      const deferredKey = initial.setup.deferKey;
+      assert.equal(setup.recordSetup({ deferredKey }), true);
+      const saved = fs.readFileSync(store.configFile);
+      const current = await setup.check({ force: true });
+      assert.equal(current.setup.deferred, true);
+      const calls = fx.mocks.rpcCalls;
+      replace = true;
+      fx.callbacks.rpcOk = true;
+      await assert.rejects(setup.check({ force: true }), /identity-changed/);
+      assert.equal(setup.isCurrent(current), false);
+      assert.equal(setup.recordSetup({ deferredKey }), false);
+      assert.equal(setup.diagnosticsSummary().ready, null);
+      assert.equal(fx.mocks.rpcCalls, calls + (stage === 'RPC 探测' ? 1 : 0));
+      assert.deepEqual(fs.readFileSync(store.configFile), saved);
+      replace = false;
+      identity = 'A';
+      fx.callbacks.rpcOk = false;
+      assert.equal(setup.recordSetup({ deferredKey }), true);
+      const cached = await setup.check();
+      assert.equal(cached.components.pi.rpc.cached, true);
+      assert.equal(cached.setup.deferred, true);
+      assert.equal((await setup.check({ force: true })).setup.deferKey, deferredKey);
+      assert.equal((await buildSetup(fx).setup.check()).setup.deferred, true);
+    });
+  }
+
+  for (const stage of ['取得入口后', '读取版本后']) {
+    await check(`${stage}切换安装目标，不能将 A 的成功缓存给已推迟的 B`, async () => {
+      const fx = makeFixture({ label: 'launch-snapshot' });
+      const a = write(path.join(fx.root, 'a', 'pi.cmd'));
+      const b = write(path.join(fx.root, 'b', 'pi.cmd'));
+      let selected = b;
+      let switchOnRead = 0;
+      const piLaunch = createPiLaunch({
+        env: fx.env, isWin: true,
+        getPiBin() {
+          if (switchOnRead && --switchOnRead === 0) selected = b;
+          return selected;
+        },
+      });
+      const { setup, store } = buildSetup(fx, {
+        piLaunch,
+        piVersion: { read() {
+          if (selected === a && stage === '读取版本后') switchOnRead = 2;
+          return fx.piVersion.read();
+        } },
+        runRpc: async ({ bin }) => bin === a ? { ok: true } : { ok: false, code: 'timeout' },
+      });
+      const initial = await setup.check();
+      assert.equal(initial.requiredReady, false);
+      assert.equal(setup.recordSetup({ deferredKey: initial.setup.deferKey }), true);
+      const saved = fs.readFileSync(store.configFile);
+      selected = a;
+      if (stage === '取得入口后') switchOnRead = 2;
+      await assert.rejects(setup.check({ force: true }), /identity-changed/);
+      const current = await setup.check();
+      assert.equal(current.requiredReady, false);
+      assert.equal(current.setup.deferred, true);
+      assert.equal(current.setup.deferKey, initial.setup.deferKey);
+      assert.deepEqual(fs.readFileSync(store.configFile), saved);
+    });
+  }
+
+  for (const stage of ['RPC 返回后', '收集报告字段时']) {
+    await check(`${stage}身份变化，失效结果不能更新 RPC 缓存或清除原推迟`, async () => {
+      const fx = makeFixture({ label: 'rpc-publication', rpcOk: false });
+      let key = 'A';
+      let finishRpc;
+      let reads = 0;
+      const { setup, store } = buildSetup(fx, {
+        piLaunch: { ...fx.piLaunch, identityKey: () => key },
+        runRpc: args => fx.callbacks.rpcOk ? new Promise(resolve => { finishRpc = resolve; }) : fx.runRpc(args),
+      });
+      const initial = await setup.check();
+      assert.equal(setup.recordSetup({ deferredKey: initial.setup.deferKey }), true);
+      const saved = fs.readFileSync(store.configFile);
+      const effectivePiBin = store.effectivePiBin;
+      store.effectivePiBin = () => {
+        if (stage === '收集报告字段时' && ++reads === 2) key = 'B';
+        return effectivePiBin();
+      };
+      fx.callbacks.rpcOk = true;
+      const recheck = setup.check({ force: true });
+      await new Promise(resolve => setImmediate(resolve));
+      finishRpc({ ok: true });
+      if (stage === 'RPC 返回后') queueMicrotask(() => { key = 'B'; });
+      await assert.rejects(recheck, /identity-changed/);
+      assert.deepEqual(fs.readFileSync(store.configFile), saved);
+      key = 'A';
+      fx.callbacks.rpcOk = false;
+      const current = await setup.check();
+      assert.equal(current.requiredReady, false);
+      assert.equal(current.components.pi.rpc.cached, true);
+      assert.equal(current.setup.deferred, true);
+      assert.equal(current.setup.deferKey, initial.setup.deferKey);
+      assert.deepEqual(fs.readFileSync(store.configFile), saved);
+    });
+  }
+
+  await check('清除推迟写盘失败会保留原配置，当前进程仍提示复发并在下次检测重试', async () => {
+    const fx = makeFixture({ label: 'clear-failed', rpcOk: false });
+    let blocked = false;
+    const fsApi = { ...fs, renameSync(from, to) {
+      if (blocked) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      fs.renameSync(from, to);
+    } };
+    const store = createEnvironmentStore({ dataDir: fx.dataDir, env: fx.env, fsApi });
+    const { setup } = buildSetup(fx, { store });
+    const failure = await setup.check();
+    assert.equal(setup.recordSetup({ deferredKey: failure.setup.deferKey }), true);
+    const original = fs.readFileSync(store.configFile);
+    blocked = true;
+    fx.callbacks.rpcOk = true;
+    const ready = await setup.check({ force: true });
+    assert.equal(ready.requiredReady, true);
+    assert.equal(ready.setup.deferralClearFailed, true);
+    assert.equal(ready.setup.hasDeferral, true);
+    assert.deepEqual(fs.readFileSync(store.configFile), original);
+    fx.callbacks.rpcOk = false;
+    const recurring = await setup.check({ force: true });
+    assert.equal(recurring.shouldPrompt, true);
+    assert.equal(recurring.setup.deferred, false);
+    assert.equal(recurring.setup.deferralClearFailed, true);
+    blocked = false;
+    assert.equal((await setup.check()).setup.hasDeferral, false);
+    assert.equal(store.read().setup.deferredKey, undefined);
+    assert.equal((await buildSetup(fx).setup.check()).shouldPrompt, true);
+  });
+
+  await check('恢复时配置暂不可读，保留原件并在下次读取成功时仅清理旧推迟', async () => {
+    const fx = makeFixture({ label: 'unreadable-recovery', rpcOk: false });
+    let blocked = false;
+    const fsApi = { ...fs, readFileSync(file, ...args) {
+      if (blocked) throw Object.assign(new Error('EACCES'), { code: 'EACCES' });
+      return fs.readFileSync(file, ...args);
+    } };
+    const store = createEnvironmentStore({ dataDir: fx.dataDir, env: fx.env, fsApi });
+    const { setup } = buildSetup(fx, { store });
+    const preferences = { completedAt: '2026-11-15T00:00:00.000Z', lastRequiredReady: true, skippedOptionalAt: '2026-11-16T00:00:00.000Z' };
+    store.recordSetup(preferences);
+    const failure = await setup.check();
+    assert.equal(setup.recordSetup({ deferredKey: failure.setup.deferKey }), true);
+    const original = fs.readFileSync(store.configFile);
+    blocked = true;
+    fx.callbacks.rpcOk = true;
+    const ready = await setup.check({ force: true });
+    assert.equal(ready.requiredReady, true);
+    assert.equal(ready.setup.deferralClearFailed, true);
+    assert.deepEqual(fs.readFileSync(store.configFile), original);
+    blocked = false;
+    fx.callbacks.rpcOk = false;
+    assert.equal((await setup.check()).shouldPrompt, true);
+    assert.deepEqual(store.read().setup, preferences);
+  });
+
+  await check('旧清理失败后的重试保留另一窗口新保存的不同故障推迟', async () => {
+    const fx = makeFixture({ label: 'changed-decision', rpcOk: false });
+    let next = { ok: false, code: 'timeout' };
+    const runRpc = async () => next;
+    const { setup, store } = buildSetup(fx, { runRpc });
+    const old = await setup.check();
+    assert.equal(setup.recordSetup({ deferredKey: old.setup.deferKey }), true);
+    const clear = store.clearDeferral;
+    store.clearDeferral = () => false;
+    next = { ok: true };
+    assert.equal((await setup.check({ force: true })).setup.deferralClearFailed, true);
+    store.clearDeferral = clear;
+    next = { ok: false, code: 'unsupported-no-mcp' };
+    const other = buildSetup(fx, { runRpc }).setup;
+    const replacement = await other.check();
+    assert.equal(other.recordSetup({ deferredKey: replacement.setup.deferKey }), true);
+    const updated = store.read().setup;
+    assert.equal((await setup.check()).setup.deferred, true);
+    assert.deepEqual(store.read().setup, updated);
   });
 
   await check('向导完成记录后 firstRun=false，且不影响就绪判定', async () => {

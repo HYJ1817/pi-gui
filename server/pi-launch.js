@@ -370,6 +370,12 @@ export function createPiLaunch({
     return cache ? cache.identityKey : 'v1-missing';
   }
 
+  // 入口可能由动态配置选出。探测调用方须使用同一次解析的入口和缓存键。
+  function identitySnapshot(options) {
+    const data = identity(options);
+    return { identity: data, key: cache.identityKey };
+  }
+
   /** 只要包目录（拿不到就是 null）。pi-version / pi-builtins / mcp / approval 都读它。 */
   function packageDir() {
     const id = identity();
@@ -421,6 +427,7 @@ export function createPiLaunch({
   return {
     identity,
     identityKey,
+    identitySnapshot,
     packageDir,
     cliEntry,
     summary,

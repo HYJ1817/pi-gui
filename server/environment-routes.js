@@ -28,6 +28,9 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
   async function report(res, force = false) {
     try {
       const environment = await setup.check({ force });
+      if (setup.isCurrent && !setup.isCurrent(environment)) {
+        return json(res, 409, { ok: false, code: 'environment-changed', error: '环境已变化，请重新检查。' });
+      }
       if (force && environment.requiredReady) onReady?.();
       return json(res, 200, { ok: true, environment });
     } catch {
@@ -149,6 +152,9 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       }
       const completed = body.completed === true;
       const skippedOptional = body.skippedOptional === true;
+      if (setup.isCurrent && !setup.isCurrent(current)) {
+        return json(res, 409, { ok: false, code: 'environment-changed', error: '环境已变化，请重新检查。' });
+      }
       if (Object.hasOwn(body, 'deferKey')) {
         if (completed || skippedOptional || typeof body.deferKey !== 'string' || !/^[a-f0-9]{64}$/.test(body.deferKey)) {
           return json(res, 400, { ok: false, code: 'invalid-ack', error: '推迟设置的请求无效。' });

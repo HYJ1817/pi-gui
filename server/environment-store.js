@@ -183,7 +183,7 @@ export function createEnvironmentStore({
 
   // 探测可用默认值继续，写入必须先读到原配置或确认文件尚未创建。
   function read() {
-    return readConfig() ?? defaultConfig();
+    return readConfig() ?? { ...defaultConfig(), unreadable: true };
   }
 
   function write(next) {
@@ -347,6 +347,13 @@ export function createEnvironmentStore({
     });
   }
 
+  function clearDeferral(expectedKey) {
+    const config = readConfig();
+    if (!config || config.setup.deferredKey !== expectedKey) return false;
+    delete config.setup.deferredKey;
+    return write(config);
+  }
+
   function recordJob(job) {
     if (!job || typeof job !== 'object') return false;
     return patch((cfg) => {
@@ -392,6 +399,7 @@ export function createEnvironmentStore({
     setPiBinOverride,
     recordManaged,
     recordSetup,
+    clearDeferral,
     recordJob,
     markInterruptedJob,
   };
