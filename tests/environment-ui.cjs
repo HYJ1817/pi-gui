@@ -194,6 +194,12 @@ function makeJob(patch = {}) {
     assert.equal(noNpm.ok, false);
     assert.equal(noNpm.required, false);
     assert.match(noNpm.detail, /只影响安装与更新/);
+
+    const unsupported = missingReport();
+    unsupported.components.pi.rpc = { state: 'failed', code: 'unsupported-no-mcp', ms: 297 };
+    unsupported.components.pi.detail = '隔离检查需要 Pi 1.0.4 或更高版本。';
+    const rpc = model.verificationItems(unsupported).find((item) => item.id === 'pi-rpc');
+    assert.equal(rpc.detail, unsupported.components.pi.detail);
   });
 
   await check('自动弹出：只在缺必需项或上次任务未结束时', () => {
@@ -246,8 +252,11 @@ function makeJob(patch = {}) {
     } else if (target.pathname === '/api/environment/job') {
       payload = { ok: true, job: installJob };
     } else if (target.pathname === '/api/environment/ack') {
-      currentReport = verifyReport;
-      payload = { ok: true, environment: verifyReport };
+      if (body.deferKey) payload = { ok: true };
+      else {
+        currentReport = verifyReport;
+        payload = { ok: true, environment: verifyReport };
+      }
     } else if (target.pathname === '/api/status') {
       payload = { ok: true };
     } else {
@@ -423,6 +432,96 @@ function makeJob(patch = {}) {
     assert.ok(intent); assert.equal(intent.cancelable, true); assert.equal(intent.detail.initialTab, 'export');
     assert.equal(intent.defaultPrevented, true); assert.equal(apiCalls.length, before); assert.equal(confirmCalls.length, installs);
     assert.equal(document.getElementById('modalCard').innerHTML, '');
+  });
+
+  // 重新加载模块分别覆盖后端持久化和旧报告的同标签页回退。
+  const { closeModal } = await import('../public/ui/modal.js');
+  let loadCount = 0;
+  async function reloadWizard(report) {
+    closeModal();
+    currentReport = report;
+    const fresh = await import(`../public/environment-setup.js?reload=${++loadCount}`);
+    await fresh.initEnvironmentSetup();
+    return fresh;
+  }
+
+  await check('仅显式稍后设置能跨刷新推迟，保留状态提示和手动入口，完成记录独立', async () => {
+    const before = apiCalls.length;
+    await reloadWizard(missingReport());
+    closeModal();
+    await reloadWizard(missingReport());
+    assert.ok(textButton('稍后设置'));
+    textButton('稍后设置').click();
+    const repeated = missingReport();
+    repeated.generatedAt = new Date().toISOString();
+    repeated.components.pi.detail = 'private-sentinel';
+    repeated.components.pi.rpc.ms = 802;
+    const fresh = await reloadWizard(repeated);
+    assert.equal(document.getElementById('modal').hidden, true);
+    assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+    assert.equal(JSON.stringify(window.sessionStorage).includes('private-sentinel'), false);
+    assert.ok(apiCalls.slice(before).every(call => call.method === 'GET'));
+    fresh.openEnvironmentSettings();
+    assert.ok(textButton('重新检查'));
+    closeModal();
+  });
+
+  await check('显式推迟只提交本次检测标识，新窗口使用后端决定', async () => {
+    window.sessionStorage.clear();
+    const report = missingReport();
+    report.setup.deferKey = 'e'.repeat(64);
+    await reloadWizard(report);
+    textButton('稍后设置').click();
+    await waitFor(() => document.getElementById('modal').hidden);
+    assert.deepEqual(apiCalls.at(-1).body, { deferKey: report.setup.deferKey });
+    window.sessionStorage.clear();
+    report.setup.deferred = true;
+    report.shouldPrompt = false;
+    await reloadWizard(report);
+    assert.equal(document.getElementById('modal').hidden, true);
+    assert.equal(document.getElementById('settingsEnvironmentDot').hidden, false);
+    const recovered = readyReport();
+    recovered.setup.hasDeferral = true;
+    await reloadWizard(recovered);
+    assert.equal(apiCalls.at(-1).path, '/api/environment/ack');
+    assert.equal(apiCalls.at(-1).body.completed, true);
+  });
+
+  await check('推迟仅限同一次环境问题，RPC 变化、环境恢复后再次缺失和进行中安装重新提示', async () => {
+    window.sessionStorage.clear();
+    const report = missingReport();
+    report.components.pi = { ...readyReport().components.pi, status: 'incompatible', rpc: { state: 'failed', code: 'unsupported-no-mcp' } };
+    report.items[1] = report.components.pi;
+    await reloadWizard(report);
+    textButton('稍后设置').click();
+    report.components.pi.rpc.code = 'timeout';
+    await reloadWizard(report);
+    assert.ok(textButton('稍后设置'));
+    textButton('稍后设置').click();
+    await reloadWizard(readyReport());
+    await reloadWizard(report);
+    assert.ok(textButton('稍后设置'));
+    textButton('稍后设置').click();
+    report.install = { ...report.install, busy: true, job: makeJob() };
+    await reloadWizard(report);
+    assert.ok(textButton('后台继续'));
+    closeModal();
+  });
+
+  await check('会话存储被禁用时依然可推迟和手动打开', async () => {
+    const storage = Object.getOwnPropertyDescriptor(window, 'sessionStorage');
+    Object.defineProperty(window, 'sessionStorage', { configurable: true, get() { throw new Error('storage blocked'); } });
+    try {
+      const fresh = await reloadWizard(missingReport());
+      textButton('稍后设置').click();
+      await fresh.initEnvironmentSetup();
+      assert.equal(document.getElementById('modal').hidden, true);
+      fresh.openEnvironmentSettings();
+      assert.ok(textButton('重新检查'));
+    } finally {
+      Object.defineProperty(window, 'sessionStorage', storage);
+      closeModal();
+    }
   });
 
   section('静态边界');

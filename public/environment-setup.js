@@ -24,10 +24,24 @@ import {
   cancelEnvironmentInstall, setEnvironmentPiPath, ackEnvironmentSetup,
 } from './api.js';
 import {
-  ENV_PHASES, defaultSelection, formatBytes, isJobActive, isJobTerminal,
+  ENV_PHASES, defaultSelection, deferredSetupKey, formatBytes, isJobActive, isJobTerminal,
   jobPercent, kindLabel, nextPhaseAfterJob, phaseLabel, selectableComponents, selectionError,
   shouldAutoOpen, statusLabel, verificationItems,
 } from './environment-setup-model.js';
+
+const DEFERRED_SETUP = 'pi-gui:environment-deferred:v1';
+
+function readDeferral() {
+  try { return window.sessionStorage.getItem(DEFERRED_SETUP); } catch { return null; }
+}
+
+function setDeferral(key) {
+  state.deferred = key;
+  try {
+    if (key) window.sessionStorage.setItem(DEFERRED_SETUP, key);
+    else window.sessionStorage.removeItem(DEFERRED_SETUP);
+  } catch { /* 存储被禁用时仍记住当前页面上的选择。 */ }
+}
 
 const state = {
   report: null,
@@ -39,7 +53,7 @@ const state = {
   skippedOptional: false,
   verifying: false,
   fromSettings: false,
-  dismissed: false,
+  deferred: readDeferral(),
   openedOnce: false,
   pollTimer: null,
   handledJob: null,
@@ -95,6 +109,7 @@ function syncBadge(requiredReady) {
 
 function applyReport(report) {
   if (!report || typeof report !== 'object') return;
+  if (state.deferred && (report.setup?.deferKey || state.deferred !== deferredSetupKey(report))) setDeferral(null);
   state.report = report;
   if (!state.job && report.install && report.install.job) state.job = report.install.job;
   if (report.install && report.install.busy && report.install.job) state.job = report.install.job;
@@ -150,7 +165,6 @@ function openWizard({ fromSettings = false, job = null } = {}) {
   }, () => {
     clearModal();
     if (!state.report || !state.report.requiredReady) {
-      state.dismissed = true;
       if (!fromSettings) toast('可以随时在 设置 → 环境与依赖 中继续。', 'info');
     }
   }, {
@@ -172,6 +186,22 @@ function openWizard({ fromSettings = false, job = null } = {}) {
 
 function handleModalCancel() {
   if ([ENV_PHASES.INSTALLING, ENV_PHASES.VERIFYING].includes(state.phase)) return;
+  closeModal();
+}
+
+async function deferSetup(event) {
+  const report = state.report;
+  const deferKey = report?.setup?.deferKey;
+  if (!deferKey) {
+    setDeferral(deferredSetupKey(report));
+    closeModal();
+    return;
+  }
+  const button = event.currentTarget;
+  button.disabled = true;
+  const result = await ackEnvironmentSetup({ deferKey });
+  if (!button.isConnected || report !== state.report) return;
+  if (!result?.ok) toast('未能保存推迟设置的选择，下次启动时可能再次提示。', 'warn');
   closeModal();
 }
 
@@ -324,7 +354,7 @@ function renderCheck() {
   }
   state.footer.append(secondaryButton('重新检查', () => refreshReport({ force: true })));
   if (!state.fromSettings) {
-    state.footer.append(textButton('稍后设置', () => closeModal()));
+    state.footer.append(textButton('稍后设置', deferSetup));
   }
 }
 
@@ -592,7 +622,7 @@ function renderError() {
   }));
   state.footer.append(secondaryButton('重新检查', () => { state.error = null; refreshReport({ force: true }); }));
   state.footer.append(textButton('打开日志与诊断', openDiagnosticsFromWizard));
-  if (!state.fromSettings) state.footer.append(textButton('稍后设置', () => closeModal()));
+  if (!state.fromSettings) state.footer.append(textButton('稍后设置', deferSetup));
 }
 
 function noticeBox(text) {
@@ -798,12 +828,12 @@ export async function initEnvironmentSetup() {
     openWizard({ job: state.job });
     return;
   }
-  if (result.environment.firstRun && result.environment.requiredReady) {
-    // 环境本来就齐：静默记一次完成，不弹向导。
+  if (result.environment.requiredReady && (result.environment.firstRun || result.environment.setup?.hasDeferral)) {
+    // 首次就绪或故障恢复时确认完成，让下次复发能再次提醒。
     void ackEnvironmentSetup({ completed: true }).then((ack) => {
-      if (ack && ack.environment) applyReport(ack.environment);
+      if (ack?.environment && state.report === result.environment) applyReport(ack.environment);
     }).catch(() => {});
     return;
   }
-  if (shouldAutoOpen(result.environment) && !state.dismissed) openWizard();
+  if (shouldAutoOpen(result.environment) && !state.deferred) openWizard();
 }

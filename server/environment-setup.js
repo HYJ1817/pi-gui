@@ -29,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 import { formatLaunch, resolveExecutable } from './pi-launch.js';
 import { compareVersions, PI_BASELINES } from './pi-compat-matrix.js';
 import { PI_MIN_NODE, PI_PACKAGE, NODE_LTS, GIT_MINIGIT } from './environment-store.js';
@@ -143,13 +144,14 @@ export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill()
     let timer = null;
     let buf = '';
     let bytes = 0;
+    let stderr = '';
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       try {
-        if (child) killTree(child);
+        if (child && child.exitCode === null && child.signalCode === null) killTree(child);
       } catch {
         /* 收尸失败不改变探测结论 */
       }
@@ -163,7 +165,7 @@ export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill()
         env: safeEnv(env),
         shell: spec.shell,
         windowsHide: true,
-        stdio: ['pipe', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch {
       resolve({ ok: false, code: 'spawn-failed', ms: Date.now() - startedAt });
@@ -173,7 +175,16 @@ export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill()
     timer = setTimeout(() => finish({ ok: false, code: 'timeout' }), Math.max(2000, timeoutMs));
 
     child.on('error', () => finish({ ok: false, code: 'spawn-failed' }));
-    child.on('exit', () => finish({ ok: false, code: 'exited' }));
+    // Windows 的启动外壳可能先退出，等管道关闭后再认 CLI 的完整诊断行。
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      if (!settled && stderr.length < MAX_PROBE_OUTPUT) stderr += chunk.slice(0, MAX_PROBE_OUTPUT - stderr.length);
+    });
+    child.on('close', () => {
+      if (settled) return;
+      const rejected = /^(?:Error: )?Unknown option: --no-mcp$/m.test(stripVTControlCharacters(stderr));
+      finish({ ok: false, code: rejected ? 'unsupported-no-mcp' : 'exited' });
+    });
     child.stdin.on('error', () => finish({ ok: false, code: 'write-failed' }));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
@@ -551,6 +562,13 @@ export function createEnvironmentSetup({
       detail = locked
         ? '已通过 PI_BIN 或手动路径指定 Pi，但这个入口不可用。请修正路径，或清除指定后由向导安装。'
         : '尚未找到 Pi。向导可以把它安装到当前用户目录，不会覆盖系统里已有的安装。';
+    } else if (rpc.code === 'unsupported-no-mcp') {
+      // 官方 Pi 从 1.0.4 起支持该开关。以实际能力判定，始终保留隔离参数。
+      status = 'incompatible';
+      action = locked || !version ? 'manual' : 'update-pi';
+      detail = '当前 Pi 不支持隔离检查所需的 --no-mcp。' + (effective.source === 'env'
+        ? '请将 PI_BIN 指向官方 Pi 1.0.4 或更高版本，然后重启 Pi GUI。'
+        : '请更新到官方 Pi 1.0.4 或更高版本，或手动指定新版 Pi 的路径。');
     } else if (malformed) {
       status = 'incompatible';
       action = locked ? 'manual' : 'update-pi';
@@ -713,6 +731,14 @@ export function createEnvironmentSetup({
     const activeJob = typeof getJob === 'function' ? sanitizeJob(getJob()) : null;
     const lastJob = activeJob || sanitizeJob(config.lastJob);
     const interrupted = config.lastJob && config.lastJob.state === 'interrupted' ? sanitizeJob(config.lastJob) : null;
+    const busy = Boolean(activeJob && ['queued', 'running', 'cancelling'].includes(activeJob.state));
+    // Only the required component state matters. Paths, optional Git, elapsed
+    // times and user-provided strings must not appear in a saved deferral.
+    const deferKey = requiredReady || busy ? null : crypto.createHash('sha256').update(JSON.stringify([
+      node.status, node.version, node.source, pi.status, pi.version, pi.source, pi.locked,
+      pi.rpc?.state, pi.rpc?.code, Boolean(interrupted),
+    ])).digest('hex');
+    const deferred = Boolean(deferKey && deferKey === config.setup.deferredKey);
 
     const clean = (c) => {
       const { _primary, _system, _managed, _exe, _force, _identity, ...rest } = c;
@@ -726,8 +752,9 @@ export function createEnvironmentSetup({
       requiredReady,
       needsSetup: !requiredReady,
       firstRun: config.setup.completedAt === null,
-      shouldPrompt: config.setup.completedAt === null || !requiredReady,
+      shouldPrompt: !deferred && (config.setup.completedAt === null || !requiredReady),
       setup: {
+        deferKey, deferred, hasDeferral: Boolean(config.setup.deferredKey),
         completedAt: config.setup.completedAt,
         lastRequiredReady: config.setup.lastRequiredReady,
         skippedOptionalAt: config.setup.skippedOptionalAt || null,
@@ -739,11 +766,11 @@ export function createEnvironmentSetup({
       plan,
       install: {
         supported: isWin,
-        busy: Boolean(activeJob && ['queued', 'running', 'cancelling'].includes(activeJob.state)),
+        busy,
         job: activeJob,
         lastJob,
         interrupted,
-        canInstall: isWin && plan.steps.length > 0 && !(activeJob && ['queued', 'running', 'cancelling'].includes(activeJob.state)),
+        canInstall: isWin && plan.steps.length > 0 && !busy,
         requiresAdmin: false,
         scope: 'user',
       },
@@ -804,7 +831,9 @@ export function createEnvironmentSetup({
       return store.effectivePiBin().source;
     },
     recordSetup(patch) {
-      return store.recordSetup(patch);
+      const saved = store.recordSetup(patch);
+      if (saved) reportCache = null;
+      return saved;
     },
     setJobProvider(fn) {
       getJob = typeof fn === 'function' ? fn : null;

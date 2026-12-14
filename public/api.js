@@ -371,9 +371,9 @@ export const cancelEnvironmentInstall = (id) =>
 export const setEnvironmentPiPath = (path) =>
   sendJSON('/api/environment/pi-path', { applicationScoped: true, body: { path } });
 
-/** 记下向导已完成（仅必需项就绪时后端才接受），避免下次启动重复弹向导。 */
-export const ackEnvironmentSetup = ({ completed = false, skippedOptional = false } = {}) =>
-  sendJSON('/api/environment/ack', { applicationScoped: true, body: { completed, skippedOptional } });
+/** 推迟独立于完成记录，只有完成向导才要求必需项就绪。 */
+export const ackEnvironmentSetup = ({ completed = false, skippedOptional = false, deferKey } = {}) =>
+  sendJSON('/api/environment/ack', { applicationScoped: true, body: deferKey ? { deferKey } : { completed, skippedOptional } });
 
 export const createProject = (path, name) => sendJSON('/api/projects', { body: { path, name } });
 export const deleteProject = (path) => sendJSON('/api/projects?path=' + encodeURIComponent(path), { method: 'DELETE' });

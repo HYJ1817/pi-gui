@@ -332,6 +332,59 @@ function writePiPackage(root, engines) {
 
   section('RPC 缓存与探测判据');
 
+  await check('旧 Pi 拒绝 --no-mcp 时明确提示隔离要求，保留 PI_BIN，绝不降级或重装', async () => {
+    const fx = makeFixture({ label: 'rpc-no-mcp', piVersionValue: '1.0.0' });
+    fx.env.PI_BIN = fx.piEntry;
+    const attempts = path.join(fx.root, 'attempts.jsonl');
+    const cli = write(path.join(fx.root, 'pi-1.0.0.cjs'), `
+require('node:fs').appendFileSync(${JSON.stringify(attempts)}, JSON.stringify(process.argv.slice(2)) + '\\n');
+if (process.argv.includes('--no-mcp')) {
+  process.stderr.write('private-sentinel\\n\\x1b[31mError: Unknown option: --no-');
+  process.stderr.write('mcp\\x1b[39m\\r\\n');
+  process.exitCode = 1;
+} else {
+  console.log(JSON.stringify({ type: 'response', id: 1, command: 'get_state', success: true }));
+}
+`);
+    write(fx.piEntry, `@echo off\r\n"${process.execPath}" "${cli}" %*\r\n`);
+    const { setup } = buildSetup(fx, { runRpc: null });
+    const report = await setup.check({ force: true });
+    const pi = report.components.pi;
+    assert.equal(pi.rpc.code, 'unsupported-no-mcp');
+    assert.equal(pi.rpc.state, 'failed');
+    assert.equal(pi.status, 'incompatible');
+    assert.equal(pi.action, 'manual');
+    assert.match(pi.detail, /--no-mcp/);
+    assert.match(pi.detail, /PI_BIN/);
+    assert.match(pi.detail, /1\.0\.4/);
+    assert.equal(JSON.stringify(report).includes('private-sentinel'), false);
+    assert.equal(report.requiredReady, false);
+    assert.equal(setup.hasRuntimeDependencies(), true);
+    assert.equal(report.plan.steps.includes('pi'), false);
+    const calls = fs.readFileSync(attempts, 'utf8').trim().split('\n').map(JSON.parse);
+    assert.deepEqual(calls, [[
+      '--mode', 'rpc', '--no-session', '--no-extensions', '--no-mcp', '--no-skills',
+      '--no-prompt-templates', '--no-context-files', '--offline',
+    ]]);
+  });
+
+  await check('按 CLI 实际拒绝的参数给出更新入口，版本号和其它失败不触发该诊断', async () => {
+    const fx = makeFixture({ label: 'rpc-options', piVersionValue: '1.0.0' });
+    assert.equal((await buildSetup(fx).setup.check()).requiredReady, true);
+    const rejected = buildSetup(fx, { runRpc: async () => ({ ok: false, code: 'unsupported-no-mcp' }) });
+    const pi = (await rejected.setup.check()).components.pi;
+    assert.equal(pi.action, 'update-pi');
+    assert.match(pi.detail, /1\.0\.4/);
+    const cli = write(path.join(fx.root, 'other-error.cjs'), `
+console.error('Error: Unknown option: --no-mcp-other');
+process.exitCode = 1;
+`);
+    write(fx.piEntry, `@echo off\r\n"${process.execPath}" "${cli}" %*\r\n`);
+    const other = (await buildSetup(fx, { runRpc: null }).setup.check()).components.pi;
+    assert.equal(other.rpc.code, 'exited');
+    assert.doesNotMatch(other.detail, /1\.0\.4/);
+  });
+
   await check('RPC 结果缓存到 invalidate，force 才重探', async () => {
     const fx = makeFixture({ label: 'rpc-cache' });
     const { setup } = buildSetup(fx);
@@ -457,6 +510,52 @@ process.stdin.once('data', () => {
     assert.match(GIT_MINIGIT.sha256, /^[a-f0-9]{64}$/);
     assert.equal(NODE_LTS.archive.endsWith('.zip'), true);
     assert.equal(GIT_MINIGIT.url.startsWith('https://github.com/'), true);
+  });
+
+  await check('稍后设置按数据目录跨重启保存，旧检测结果不能覆盖新环境或标记完成', async () => {
+    const { createEnvironmentRoutes } = await import('../server/environment-routes.js');
+    const { Readable } = require('node:stream');
+    const fx = makeFixture({ label: 'defer', rpcOk: false });
+    const { setup, store } = buildSetup(fx);
+    const routes = createEnvironmentRoutes({ setup });
+    const acknowledge = async body => {
+      const request = Readable.from([Buffer.from(JSON.stringify(body))]);
+      request.method = 'POST';
+      const response = { writeHead(status) { this.status = status; }, end(data) { this.body = JSON.parse(data); } };
+      await routes.handle(request, response, new URL('http://localhost/api/environment/ack'));
+      return response;
+    };
+    const { deferKey } = (await setup.check()).setup;
+    assert.match(deferKey, /^[a-f0-9]{64}$/);
+    assert.equal((await acknowledge({ deferKey, completed: true })).status, 400);
+    assert.equal((await acknowledge({ deferKey: '0'.repeat(64) })).status, 409);
+    assert.equal((await acknowledge({ deferKey })).status, 200);
+    const rebooted = await buildSetup(fx).setup.check();
+    assert.equal(rebooted.shouldPrompt, false);
+    assert.equal(rebooted.setup.deferred, true);
+    assert.equal(rebooted.firstRun, true);
+    assert.equal(rebooted.requiredReady, false);
+    assert.equal(store.read().setup.skippedOptionalAt, null);
+    assert.equal((await buildSetup(makeFixture({ label: 'other', rpcOk: false })).setup.check()).shouldPrompt, true);
+    fx.callbacks.rpcOk = true;
+    await setup.check({ force: true });
+    assert.equal((await acknowledge({ deferKey })).status, 409);
+    assert.equal((await acknowledge({ completed: true })).status, 200);
+    fx.callbacks.rpcOk = false;
+    assert.equal((await buildSetup(fx).setup.check()).shouldPrompt, true);
+    const completedAt = '2026-11-15T00:00:00.000Z';
+    store.recordSetup({ completedAt, skippedOptionalAt: completedAt });
+    await setup.check({ force: true });
+    assert.equal((await acknowledge({ deferKey })).status, 200);
+    fx.callbacks.rpcOk = true;
+    const restored = await setup.check({ force: true });
+    assert.equal(restored.firstRun, false);
+    assert.equal(restored.setup.hasDeferral, true);
+    assert.equal((await acknowledge({ completed: true })).status, 200);
+    assert.equal(store.read().setup.completedAt, completedAt);
+    assert.equal(store.read().setup.skippedOptionalAt, completedAt);
+    fx.callbacks.rpcOk = false;
+    assert.equal((await buildSetup(fx).setup.check()).shouldPrompt, true);
   });
 
   await check('向导完成记录后 firstRun=false，且不影响就绪判定', async () => {

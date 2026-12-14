@@ -24,8 +24,11 @@
 1. 主界面加载后请求一次 `GET /api/environment`。
 2. 必需项缺失 → 自动打开向导；必需项齐全 → 不打扰用户，只静默记录一次「已完成」。
 3. 上次安装被应用退出打断 → 报告里带 `install.interrupted`，向导说明进度并允许继续。
-4. 用户点「稍后设置」后，本次运行不再自动弹出；入口保留在
-   **设置 → 应用与更新 → 环境与依赖**，侧栏图标会带提示点。
+4. 点击「稍后设置」后，同一个数据目录在刷新、重开窗口和重启后都会记住这次选择。
+   后端保存本次必需组件和 RPC 状态的摘要。检测结果变化时重新判断，环境恢复就绪时清除推迟记录，
+   之后同类故障再次发生也会提醒。进行中的安装仍会显示进度。
+   用户可从 **设置 → 应用与更新 → 环境与依赖** 继续，侧栏图标会带提示点。
+   推迟、向导完成和跳过推荐组件各自独立。连接缺少推迟标识的旧服务时，使用当前标签页的 `sessionStorage`。
 5. 页面关闭、应用退出不会把任务当成成功；下次启动重新检测，已完成的组件保留。
 
 检测本身失败（例如某个探测抛异常）只会让对应组件显示「检查失败」，
@@ -43,6 +46,11 @@
 | Pi RPC | `pi --mode rpc` 的 `get_state` 握手 | 只认匹配 id 的响应；超时或协议不符记为未通过 |
 | Git | 可执行且能报版本 | **推荐项**，缺失只影响 Diff/Worktree 相关功能 |
 | 内置 Node | Electron 自带的 Node 版本 | 仅展示；它不等于系统 Node，也不能代替 Pi 需要的运行时 |
+
+隔离探测始终传入 `--no-mcp`。官方 Pi 从 1.0.4 起提供此开关。CLI 明确拒绝该参数时，
+`pi.rpc.code` 为 `unsupported-no-mcp`，向导会提示更新或指定新版 Pi。
+若入口由 `PI_BIN` 指定，请调整该变量后重启 Pi GUI。`pi.compat.status` 仅表示版本矩阵的核对记录，
+本机是否通过隔离检查由实际 RPC 应答决定。
 
 报告区分三类：
 
@@ -183,7 +191,7 @@ queued → running → verifying → succeeded
 | `GET /api/environment/job?id=…` | 读取任务快照 |
 | `POST /api/environment/cancel` | 取消任务 |
 | `POST /api/environment/pi-path` | Web 手动 Pi 路径。桌面使用原生选择或清除确认 |
-| `POST /api/environment/ack` | 记录向导完成 / 跳过可选项 |
+| `POST /api/environment/ack` | 记录向导完成、跳过可选项，或单独提交当前检测的 `deferKey` 推迟设置 |
 
 进度通过现有 SSE 事件 `environment_job` 推送；断线后前端用 `GET job` 轮询补齐。
 桌面 renderer 通过 `window.piGuiDesktop.environmentSetup.install(planId, components)` 请求安装。
