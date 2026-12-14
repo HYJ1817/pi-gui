@@ -48,6 +48,15 @@ GET https://api.github.com/repos/HYJ1817/pi-gui/releases/latest
 部分文件不可用时，下次检查会重新查询。此路径只提供版本与文件信息，
 更新说明可通过 Release 页面查看。
 
+后端依据 [GitHub REST API 限流规则](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#exceeding-the-rate-limit)
+识别 `429` 和带有限流证据的 `403`。证据包括配额用尽、有效 `Retry-After`，
+或 8 KiB 以内 JSON 错误消息明确指出主限流或次级限流。普通 `403` 返回 `github-error`。
+`Retry-After` 支持秒数与 HTTP 日期。配额用尽时同时核对 `x-ratelimit-reset`，
+两个时限取较晚者。缺少有效时限时等待一分钟，连续次级限流按指数退避，
+单次等待上限为 24 小时。冷却期内手动检查、下载前和安装前复查都直接查询
+官方 Release 响应头。备用查询遇到限流时单独计算等待时间，两个入口都限流时
+暂停请求，任一入口到期后即可使用。普通网络故障可立即重试。
+
 桌面系统代理或 PAC 选中上游代理时，`api.github.com`、`github.com`、
 `release-assets.githubusercontent.com`、`objects.githubusercontent.com`
 和 `pi.dev` 的 HTTPS 443 更新请求可由代理解析域名。直连和 TUN 仍按本机

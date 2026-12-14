@@ -366,6 +366,130 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
   }
   {
     const base = 'https://github.com/HYJ1817/pi-gui/releases/';
+    const head = () => jsonResponse(302, {}, { location: base + 'tag/v1.0.0' });
+    const start = Date.UTC(2026, 11, 14);
+    const secondary = 'You have exceeded a secondary rate limit. Please wait a few minutes before you try again.';
+    for (const [label, status, headers, message, delay] of [
+      ['次级限流仍有配额', 403, { 'Retry-After': '7', 'X-RateLimit-Remaining': '46',
+        'X-RateLimit-Reset': String(start / 1000 + 900) }, '', 7000],
+      ['次级限流仅有错误消息', 403, {}, secondary, 60000],
+      ['主限流仅有错误消息', 403, {}, 'API rate limit exceeded for 192.0.2.1.', 60000],
+      ['主限流取两个时限中较晚者', 403, { 'X-RateLimit-Remaining': '0',
+        'X-RateLimit-Reset': String(start / 1000 + 300), 'Retry-After': '3' }, '', 300000],
+      ['无响应头的 429', 429, {}, '', 60000],
+      ['429 HTTP 日期', 429, { 'Retry-After': new Date(start + 15000).toUTCString() }, '', 15000],
+      ['429 无效时限', 429, { 'Retry-After': '-1', 'X-RateLimit-Reset': 'invalid' }, '', 60000],
+    ]) {
+      let clock = start;
+      const fetchImpl = fakeFetch((url, opts, n) => {
+        if (url === RELEASE_API) return n === 1 ? Response.json({ message }, { status, headers }) : jsonResponse(200, releaseFixture());
+        assert.equal(url, base + 'latest');
+        assert.equal(opts.method, 'HEAD');
+        assert.equal(opts.redirect, 'manual');
+        return head();
+      });
+      const checker = createUpdateCheck({ version: '1.0.0', fetchImpl, now: () => clock });
+      const result = await checker.readUpdate();
+      check(`${label}使用官方 HEAD`, () => result.ok && result.latestVersion === '1.0.0' && fetchImpl.calls.length === 2);
+      clock += delay - 1;
+      const [a, b] = await Promise.all([checker.readUpdate({ force: true }), checker.readUpdate()]);
+      check(`${label}冷却内并发强查合并为一次 HEAD`, () => a === b && a.ok && !a.cached &&
+        fetchImpl.calls.length === 3 && fetchImpl.calls[2].method === 'HEAD');
+      clock++;
+      const recovered = await checker.readUpdate({ force: true });
+      check(`${label}冷却到期恢复 API`, () => recovered.ok && recovered.latestVersion === '0.12.0' &&
+        fetchImpl.calls.length === 4 && fetchImpl.calls[3].url === RELEASE_API);
+    }
+    for (const denied of [
+      Response.json({ message: 'Resource not accessible by integration' }, { status: 403 }),
+      Response.json({ message: 'Forbidden' }, { status: 403, headers: { 'Retry-After': 'bad', 'X-RateLimit-Reset': '123' } }),
+      new Response('<html>rate limit exceeded</html>', { status: 403 }),
+      Response.json({ message: secondary, padding: 'x'.repeat(65536) }, { status: 403 }),
+    ]) {
+      const fetchImpl = fakeFetch((_url, _opts, n) => n === 1 ? denied : jsonResponse(200, releaseFixture()));
+      const checker = createUpdateCheck({ version: '1.0.0', fetchImpl });
+      const first = await checker.readUpdate();
+      const retry = await checker.readUpdate();
+      check('无有效限流证据的 403 只报 github-error，允许立即重试 API', () =>
+        first.code === 'github-error' && retry.ok && fetchImpl.calls.length === 2 && fetchImpl.calls.every(c => c.url === RELEASE_API));
+    }
+    let clock = start;
+    let apiCalls = 0;
+    const fetchImpl = fakeFetch((url, opts, n) => {
+      if (url !== RELEASE_API) return n === 2 ? hangingFetch()(url, opts) : head();
+      apiCalls++;
+      if (apiCalls === 3) return jsonResponse(200, releaseFixture());
+      return jsonResponse(403, { message: secondary + ' PRIVATE_SENTINEL' });
+    });
+    const checker = createUpdateCheck({ version: '1.0.0', fetchImpl, timeoutMs: 40, now: () => clock });
+    const failed = await checker.readUpdate();
+    const retry = await checker.readUpdate();
+    check('次级限流后 HEAD 超时，保留脱敏错误，立即重试只查 HEAD', () => failed.code === 'rate-limit' &&
+      !JSON.stringify(failed).includes('PRIVATE_SENTINEL') && retry.ok && fetchImpl.calls[1].signal.aborted && apiCalls === 1);
+    clock += 60000;
+    await checker.readUpdate({ force: true });
+    clock += 119999;
+    await checker.readUpdate({ force: true });
+    check('连续无时限的次级限流按指数退避', () => apiCalls === 2);
+    clock++;
+    await checker.readUpdate({ force: true });
+    await checker.readUpdate({ force: true });
+    clock += 60000;
+    await checker.readUpdate({ force: true });
+    check('恢复成功后重置限流退避', () => apiCalls === 5);
+
+    const lastRequest = fakeFetch(url => url === RELEASE_API ? jsonResponse(200, releaseFixture(), {
+      'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(clock / 1000 + 120),
+    }) : head());
+    const quota = createUpdateCheck({ version: '1.0.0', fetchImpl: lastRequest, now: () => clock });
+    const lastSuccess = await quota.readUpdate();
+    const after = await quota.readUpdate({ force: true });
+    check('成功响应耗尽配额后，强查也遵守 reset', () => lastSuccess.ok && after.ok && lastRequest.calls[1].method === 'HEAD');
+
+    for (const [apiSeconds, headSeconds] of [[5, 10], [10, 5]]) {
+      let time = start;
+      const throttled = fakeFetch((url, opts, n) => {
+        if (url === RELEASE_API) return n === 1 ? jsonResponse(429, {}, { 'retry-after': apiSeconds }) : jsonResponse(200, releaseFixture());
+        return n === 2 ? jsonResponse(429, {}, { 'retry-after': headSeconds }) : head();
+      });
+      const both = createUpdateCheck({ version: '1.0.0', fetchImpl: throttled, now: () => time });
+      const rejected = await both.readUpdate();
+      time += 4999;
+      const blocked = await both.readUpdate({ force: true });
+      check('API 与 HEAD 均限流时强查不发请求', () => rejected.code === 'rate-limit' && blocked.code === 'rate-limit' && throttled.calls.length === 2);
+      time++;
+      const allowed = await both.readUpdate({ force: true });
+      check(`仅恢复先到期的 ${apiSeconds < headSeconds ? 'API' : 'HEAD'}`, () => allowed.ok && throttled.calls.length === 3 &&
+        throttled.calls[2].url === (apiSeconds < headSeconds ? RELEASE_API : base + 'latest'));
+    }
+  }
+  {
+    // 即使传输层不响应 abort，或者取消正文的 Promise 永远不返回，检查也必须 settle。
+    const pending = () => new Promise(() => {});
+    for (const [name, response, code] of [
+      ['429 取消卡住', new Response(new ReadableStream({ cancel: pending }), { status: 429 }), 'rate-limit'],
+      ['403 正文与取消均卡住', new Response(new ReadableStream({ cancel: pending }), { status: 403 }), 'timeout'],
+      ['成功响应正文卡住', { status: 200, json: pending }, 'timeout'],
+    ]) {
+      const fetchImpl = fakeFetch((url, opts, n) => {
+        if (n === 1) return response;
+        if (n === 2) return pending();
+        return url === RELEASE_API ? jsonResponse(200, releaseFixture()) : jsonResponse(302, {}, {
+          location: 'https://github.com/HYJ1817/pi-gui/releases/tag/v1.0.0',
+        });
+      });
+      const uc = createUpdateCheck({ version: '1.0.0', fetchImpl, timeoutMs: 20 });
+      let watchdog;
+      const deadline = new Promise(resolve => { watchdog = setTimeout(() => resolve(null), 1000); });
+      const result = await Promise.race([uc.readUpdate(), deadline]);
+      const retry = result && await Promise.race([uc.readUpdate({ force: true }), deadline]);
+      clearTimeout(watchdog);
+      check(`${name}且 HEAD 无响应，释放单飞后可重试`, () => result?.code === code && fetchImpl.calls[1]?.signal.aborted &&
+        retry?.ok && fetchImpl.calls.length === 3);
+    }
+  }
+  {
+    const base = 'https://github.com/HYJ1817/pi-gui/releases/';
     const latest = base + 'latest';
     const tag = base + 'tag/v1.0.0';
     const limited = jsonResponse(403, {}, { 'x-ratelimit-remaining': '0' });
