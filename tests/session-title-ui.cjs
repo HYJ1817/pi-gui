@@ -295,6 +295,10 @@ async function makeSidebarWorld(handler = null) {
     });
     const first = w.win.generateAiTitle({ scope: 'classic', id: ID1 });
     await tick();
+    check('C0. 菜单关闭后仅目标会话行显示生成中', () =>
+      w.row(S1).querySelector('.pj-sess-time').textContent.includes('生成标题中')
+      && w.row(S1).querySelector('.pj-sess-primary').getAttribute('aria-busy') === 'true'
+      && !w.row(S2).textContent.includes('生成标题中'));
     const second = await w.win.generateAiTitle({ scope: 'classic', id: ID1 });
     check('C1. 同一会话在途时重复点击返回 busy', () => second.ok === false && second.code === 'busy');
     const generateCalls = w.calls.filter((c) => c.url === '/api/session-titles/generate');
@@ -308,6 +312,8 @@ async function makeSidebarWorld(handler = null) {
       result.applied === true && w.titleText(S1) === '手动生成标题');
     check('C5. 成功是安静的（不弹 info toast）', () => w.toastTexts().length === 0);
     check('C6. 完成后解除忙碌状态', () => w.win.isTitleGenerating('classic:' + ID1) === false);
+    check('C6a. 完成后恢复会话行原有状态', () =>
+      !w.row(S1).querySelector('[aria-busy="true"]') && !w.row(S1).textContent.includes('生成标题中'));
     w.close();
   }
   {

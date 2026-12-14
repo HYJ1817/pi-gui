@@ -21,6 +21,17 @@ export function subagentParent(value) {
 }
 export const subagentParentKey = value => { const p = subagentParent(value); return p ? JSON.stringify(p) : ''; };
 
+// A worker may return arbitrary error codes. Only present known, actionable reasons.
+const taskFailures = {
+  model_selection_unconfirmed: '未能确认子代理模型。请检查模型和思考级别设置后重试。',
+  model_selection_unavailable: '子代理模型不可用。请选择可用模型后重试。',
+  model_contract_unavailable: '无法确认 Pi 的模型选择能力。请检查 Pi 版本后重试。',
+  tool_guard_unavailable: '子代理工具保护未就绪。请重启会话后重试。',
+  child_generation_failed: '子代理生成失败。请查看执行过程并检查模型配置。',
+  child_runtime_failed: '子代理运行失败。请检查 Pi 运行状态后重试。',
+  child_result_unconfirmed: '无法确认子任务结果。请先核对执行记录和工作区变更。',
+};
+
 /** Deliberately reconstruct every field; never retain a raw event/details object. */
 export function projectNativeTask(value) {
   if (!object(value) || value.version !== 1 || value.origin !== 'app_owned' || !uuid(value.taskId) || !uuid(value.rootJobId)
@@ -37,6 +48,8 @@ export function projectNativeTask(value) {
     version: 1, origin: 'app_owned', taskId: value.taskId.toLowerCase(), rootJobId: value.rootJobId.toLowerCase(), revision: value.revision,
     childConversationId: uuid(value.childConversationId) ? value.childConversationId.toLowerCase() : null,
     name: text(value.name, 512) || '子任务', task: text(value.task, 48 * 1024), state,
+    errorCode: state === 'failed' && typeof value.errorCode === 'string' && Object.hasOwn(taskFailures, value.errorCode)
+      ? value.errorCode : null,
     actualModel: model(value.actualModel), requestedModel: model(value.requestedModel),
     result: object(value.result) ? { summary: text(value.result.summary, 8192), truncated: value.result.truncated === true } : null,
     cleanup: ['not_started', 'pending', 'confirmed', 'unknown'].includes(value.cleanup) ? value.cleanup : 'unknown',
@@ -137,8 +150,9 @@ export function nativeTaskActivity(entry) {
   // Keep the shortest useful progress facts before the long task preview, so
   // narrow compact rows show them before ellipsis. The disclosure remains the
   // keyboard-accessible full-text path for names and model identifiers.
-  const summary = [selection, progress, preview].filter(Boolean).join(' · ');
-  const facts = [task.name, (actual ? '实际模型 ' : '') + selection, progress, task.task, task.result?.summary, task.result?.truncated ? '结果摘要已截断；可用执行记录见「执行过程」。' : '',
+  const failure = task.state === 'failed' ? taskFailures[task.errorCode] || '子任务执行失败。请查看执行记录。' : '';
+  const summary = [failure.split('。')[0], selection, progress, preview].filter(Boolean).join(' · ');
+  const facts = [task.name, failure, (actual ? '实际模型 ' : '') + selection, progress, task.task, task.result?.summary, task.result?.truncated ? '结果摘要已截断；可用执行记录见「执行过程」。' : '',
     task.recoveryRequired ? '运行已中断，未自动恢复。' : '',
     task.cleanup === 'pending' ? '资源清理待确认' : task.cleanup === 'unknown' && terminal.has(task.state) ? '资源清理状态未知' : ''].filter(Boolean).join('\n\n');
   return { label: task.name, known: true, summary, facts, sources: [], resultLine: '',
