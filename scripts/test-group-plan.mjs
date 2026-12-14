@@ -1,65 +1,60 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-export const GROUPS = Object.freeze(['core', 'ui', 'security', 'native', 'faults']);
+export const GROUPS = Object.freeze(['core', 'ui', 'security', 'native', 'faults', 'integration', 'runtime']);
 
-// These two suites own fresh TEMP roots and do not consume another suite's
-// mutable fixture. Keep each suite intact; isolate their expensive Native work
-// on a separate runner instead of running assertions concurrently.
-const NATIVE_TESTS = new Set([
-  'candidate-writer.cjs',
-  'candidate-apply.cjs',
-  'secure-files.cjs',
-  'p1-native-module-resolution.cjs',
-  'p1-session-budget.cjs',
-  'p1-git-security.cjs',
-  'p1-project-config-security.cjs',
-  'p1-session-security.cjs',
-  'session-revert-object-runtime.cjs',
-  'session-revert-object-writer.cjs',
+// Rounded Windows medians >= 20s from six successful runs (docs/testing.md).
+// These are costs keyed by the first test file, never executable commands.
+// Short and unseen leaves use the remaining cohort's mean. A multi-file
+// node --test invocation is one process tree with one measured cost.
+const SECONDS = new Map(Object.entries({
+  'session-revert-object-faults': 606,
+  'session-revert-object-writer': 354,
+  'session-revert-object-runtime': 321,
+  'session-revert-sacl-witness': 284,
+  'session-revert-object-service': 234,
+  'candidate-apply': 158,
+  'candidate-runs': 138,
+  'candidate-adoption': 127,
+  'provider-management-contract': 121,
+  'session-change-store': 116,
+  'session-revert-object-confirmation': 99,
+  'session-revert-inplace': 99,
+  'provider-auth-rebuild-integration': 88,
+  'sea-assets': 82,
+  'secure-files': 80,
+  'native-subagent-worktrees': 78,
+  'session-revert-store': 78,
+  'session-scoped-mutations': 70,
+  'smoke': 69,
+  'git': 68,
+  'p1-git-security': 58,
+  'p1-project-config-security': 57,
+  'session-revert-inplace-safety': 56,
+  'session-revert-apply': 56,
+  'native-subagent-protocol': 55,
+  'mcp-management-ui': 41,
+  'project-config': 38,
+  'execution-view-dom-ordering': 36,
+  'session-title-store': 34,
+  'session-ux-phase4d': 33,
+  'native-subagent-workspace': 29,
+  'system-storage-p2': 26,
+  'parallel-runtime-integration': 24,
+  'sessions': 23,
+  'worktrees': 21,
+}));
+
+// Only real desktop tests need the preinstalled, checksum-verified runtime.
+// The historical store reader uses git show v0.24.0:server/session-change-store.js.
+const AFFINITY = new Map([
+  ['provider-credential-desktop.cjs', 'core'],
+  ['execution-view-dom-ordering.cjs', 'core'],
+  ['design-system-buttons.cjs', 'core'],
+  ['session-revert-object-store.cjs', 'security'],
+  ['html-artifact-security.cjs', 'security'],
+  ['html-artifact-process.cjs', 'faults'],
 ]);
-
-const FAULT_TESTS = new Set([
-  'session-change-store.cjs',
-  'session-change-startup.cjs',
-  'bridge-state-recovery.cjs',
-  'gui-browser-stop.cjs',
-  'stop-barrier.cjs',
-  'managed-processes.cjs',
-  'process-tools.cjs',
-  'process-stop.cjs',
-  'process-runner.cjs',
-  'process-budget.cjs',
-  'pi-supervisor.cjs',
-  'runtime-resource-cleanup.cjs',
-  'runtime-processes.cjs',
-  'html-artifact-process.cjs',
-  'candidate-write-faults.cjs',
-  'candidate-transactions.cjs',
-  'candidate-recovery-errors.cjs',
-  'session-revert-windows-faults.cjs',
-  'session-revert-inplace-safety.cjs',
-  'session-revert-recovery.cjs',
-  'session-revert-object-recovery.cjs',
-  'session-revert-object-faults.cjs',
-]);
-
-const UI_PATTERNS = [
-  /^ui[234]?-/,
-  /^ui-ia\.cjs$/,
-  /^smoke\.cjs$/,
-  /^theme\.cjs$/,
-  /^daily-use\.cjs$/,
-  /^sidebar-menu\.cjs$/,
-  /^hotfix-ui\.cjs$/,
-  /^logging-ui\.cjs$/,
-  /^process-ui\.cjs$/,
-  /^runtime-.*ui\.cjs$/,
-  /^worktrees-ui\.cjs$/,
-  /^session-change-ui\.cjs$/,
-  /^gui-browser-ui\.cjs$/,
-  /^html-artifact-(?:ui|viewer|frame|layout|reading|theme|activity|lifecycle)(?:[.-])/,
-];
 
 function validateGroupNames(groups) {
   if (!Array.isArray(groups) || groups.length === 0) throw new Error('test groups must be a non-empty array');
@@ -84,6 +79,7 @@ function expandLeafCommands(packageJson) {
 
   const leaves = [];
   const seen = new Set();
+  const batches = [];
 
   function expandScript(name, stack) {
     if (stack.includes(name)) throw new Error(`cyclic npm script: ${[...stack, name].join(' -> ')}`);
@@ -103,14 +99,20 @@ function expandLeafCommands(packageJson) {
 
   function expandRun(name, stack) {
     if (stack.includes(name)) throw new Error(`cyclic npm script: ${[...stack, name].join(' -> ')}`);
+    // Keep nested aliases with lifecycle setup/teardown in one VM. Root
+    // hooks are themselves independent suites in this repository.
+    const start = leaves.length;
     for (const hook of [`pre${name}`, name, `post${name}`]) {
       if (hook !== name && !(typeof scripts[hook] === 'string' && scripts[hook].trim())) continue;
       expandScript(hook, hook === name ? stack : [...stack, name]);
     }
+    if (scripts[`post${name}`] || (name !== 'test' && scripts[`pre${name}`])) {
+      batches.push(leaves.slice(start));
+    }
   }
 
   expandRun('test', []);
-  return leaves;
+  return { leaves, batches };
 }
 
 // Inspect the two canonical Node forms without expanding or executing shell
@@ -123,34 +125,60 @@ export function testFilesForCommand(command) {
     .filter(value => /^tests\//.test(value));
 }
 
-function groupForTestFile(file) {
+function affinity(file) {
   const name = file.slice('tests/'.length);
-  if (FAULT_TESTS.has(name)) return 'faults';
-  if (NATIVE_TESTS.has(name)) return 'native';
-  if (/^session-(?:change|revert)-/.test(name) || name === 'html-artifact-security.cjs') return 'security';
-  if (UI_PATTERNS.some((pattern) => pattern.test(name))) return 'ui';
-  return 'core';
+  if (AFFINITY.has(name)) return AFFINITY.get(name);
+  if (/^html-artifact-(?:ui|viewer|frame|layout|reading|theme|activity|lifecycle)[.-]/.test(name)) return 'ui';
+  if (name.startsWith('html-artifact-')) return 'core';
+  return null;
 }
 
 export function classifyTestCommand(command, groups = GROUPS) {
   validateGroupNames(groups);
-  const assigned = new Set(testFilesForCommand(command).map(groupForTestFile));
-  // Keep multi-file Node invocations intact; mixed boundaries use core instead
-  // of splitting a single process into a second executable suite list.
-  return assigned.size === 1 ? [...assigned][0] : 'core';
+  const pinned = new Set(testFilesForCommand(command).map(affinity).filter(Boolean));
+  if (pinned.size > 1 && testFilesForCommand(command).includes('tests/session-revert-object-store.cjs')) {
+    throw new Error('conflicting checkout requirements in multi-file command');
+  }
+  if (pinned.size > 1) return 'core';
+  return pinned.values().next().value ?? null;
 }
 
 export function createTestGroupPlan({ root = process.cwd(), packageJson, groups = GROUPS } = {}) {
   validateGroupNames(groups);
   if (!packageJson) throw new Error('packageJson is required');
-  const leaves = expandLeafCommands(packageJson);
-  const byGroup = new Map(groups.map((group) => [group, []]));
-  const groupByCommand = new Map();
-  for (const command of leaves) {
-    const group = classifyTestCommand(command, groups);
-    byGroup.get(group).push(command);
-    groupByCommand.set(command, group);
+  const { leaves, batches } = expandLeafCommands(packageJson);
+  const batchByCommand = new Map();
+  for (const batch of batches) {
+    for (const command of batch) batchByCommand.set(command, batch);
   }
+  const byGroup = new Map(groups.map(group => [group, []]));
+  const groupByCommand = new Map();
+  const load = new Map(groups.map(group => [group, 0]));
+  const pending = [];
+  function assign(batch, group, cost) {
+    if (!load.has(group)) throw new Error(`required runner missing: ${group}`);
+    for (const command of batch) groupByCommand.set(command, group);
+    load.set(group, load.get(group) + cost);
+  }
+  for (const command of leaves) {
+    const batch = batchByCommand.get(command) ?? [command];
+    if (command !== batch[0]) continue;
+    const pins = new Set(batch.map(item => classifyTestCommand(item)).filter(Boolean));
+    if (pins.size > 1) throw new Error(`conflicting lifecycle requirements: ${command}`);
+    const cost = batch.reduce((sum, item) => {
+      const file = testFilesForCommand(item)[0];
+      return sum + (SECONDS.get(file?.slice('tests/'.length).replace(/\.cjs$/, '')) ?? 2.4);
+    }, 0);
+    if (pins.size) assign(batch, pins.values().next().value, cost);
+    else pending.push({ batch, cost });
+  }
+  // Stable longest-processing-time first. Break ties by canonical order and
+  // fixed runner order, then restore original relative order inside each VM.
+  for (const { batch, cost } of pending.sort((a, b) => b.cost - a.cost)) {
+    const group = groups.reduce((a, b) => load.get(a) <= load.get(b) ? a : b);
+    assign(batch, group, cost);
+  }
+  for (const command of leaves) byGroup.get(groupByCommand.get(command)).push(command);
   return { root, groups, leaves, byGroup, groupByCommand };
 }
 
@@ -164,7 +192,7 @@ export function validateTestGroupPlan(plan) {
     const commands = plan.byGroup.get(group);
     if (!commands || commands.length === 0) throw new Error(`test group is empty: ${group}`);
     const canonicalOrder = plan.leaves.filter((command) => plan.groupByCommand.get(command) === group);
-    if (commands.some((command, index) => command !== canonicalOrder[index])) {
+    if (commands.length !== canonicalOrder.length || commands.some((command, index) => command !== canonicalOrder[index])) {
       throw new Error(`test group order differs from canonical test chain: ${group}`);
     }
     grouped.push(...commands);

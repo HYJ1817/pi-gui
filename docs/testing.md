@@ -82,7 +82,7 @@ Stop 隔离、单次启动失败隔离、持久化、确认清理和重启 dorma
 
 ## G3 调度与文档候选分类
 
-打包检查在 test-plan 成功后与五组测试运行于不同 runner，各自 checkout、准备依赖和 fixture；
+打包检查在 test-plan 成功后与七组测试运行于不同 runner，各自 checkout、准备依赖和 fixture；
 不共享测试组产物。最终 CI gate 仍同时要求计划、完整测试矩阵和打包成功，G2 证据完整性检查保持。
 组内顺序、C: profile TEMP、端口与 Native 安全标准不变；实际 wall 收益须由同状态 PR CI 证明。
 
@@ -94,7 +94,7 @@ Stop 隔离、单次启动失败隔离、持久化、确认清理和重启 dorma
 
 ## G2 CI 证据与离线桌面 smoke
 
-`scripts/run-test-group.mjs` 仍是唯一分组执行器；每组内顺序、TEMP 隔离、五组及失败短路保持不变。
+`scripts/run-test-group.mjs` 仍是唯一分组执行器；每组内顺序、TEMP 隔离和失败短路由执行器保证。
 `--results` 输出 schema v2：初始化、每个叶命令开始/结束均通过同目录临时文件、flush、rename 保存。
 记录 GitHub SHA/run/attempt/event、Node/OS/arch、完整有序计划摘要及 pending/running/passed/failed/cancelled/interrupted/skipped 状态。
 没有结果不等于成功；强杀留下 running 时，只能解释为未完成。可处理信号尽力存 cancelled，无法保证硬终止后的 artifact 上传。
@@ -102,11 +102,13 @@ Stop 隔离、单次启动失败隔离、持久化、确认清理和重启 dorma
 `scripts/ci-results.mjs` 可只读解析 v1 的数字 status 为 exitCode，但 v1 缺少 run attempt 和计划身份，不能作本轮完整 CI 证明。
 v2 的 sha 为 `GITHUB_SHA`（PR 可能为合成 merge SHA）；历史 Actions API 的 head_sha 另列，不能混为同一身份。
 `scripts/summarize-ci-results.mjs --input <artifact目录> --json <报告路径> --summary <Markdown路径> --require-complete`
-按当前 package 的 canonical 计划核对五组 artifact、命令顺序、SHA、run、attempt 和计划摘要；缺失、错误身份或未完成记录返回非零。
+按当前 package 的 canonical 计划核对全部分片 artifact、命令顺序、SHA、run、attempt 和计划摘要；缺失、错误身份或未完成记录返回非零。
 每组诊断 summary 不改变测试退出码；最终 CI gate 仍检查所有既有上游成功，新增完整证据检查也不得放行缺失结果。
+离线核对同一轮时设置 `GITHUB_SHA`、`GITHUB_RUN_ID`、`GITHUB_RUN_ATTEMPT`、`GITHUB_EVENT_NAME`，将各组 `results.json` 放在与产物同名的子目录中。兼容旧的无编号目录，同组同时存在两个版本时拒绝。跨轮核对还需 `GITHUB_REPOSITORY`、`CI_HEAD_SHA` 和只读 `GITHUB_TOKEN`。
+Actions gate 另加 `--actions`，按 `test-results-<group>-attempt-<n>` 和 `ci-evidence-summary-<n>` 隔离尝试。首次只接受当前尝试。单独重跑时用只读 Jobs API 的 `filter=all` 核对同一 run、PR head（或 push SHA）、组名和尝试。GitHub 给沿用的成功 job 分配新 ID，只有相邻尝试均成功且 runner ID、开始与结束时间完全相同，才追溯到原始尝试的证据。新执行必须有自己的结果，旧结果无法补位。任何来源无法确认、记录过期、API 失败或分片缺失都阻断 gate。证据过期后应完整重跑。历史统计按实际执行去重，累计重跑需同时报告首次结果和重跑等待。
 组 artifact 和汇总保留 7 天，只上传结构化 JSON；不归档凭据、用户会话或原始模型 payload。
 
-定向回归：`npm run test:ci`，包含持久化/中断、汇总和历史统计 fixture；新增三套件已注册在 canonical，旧安全命令及组别保留。
+定向回归：`npm run test:ci`，包含持久化/中断、汇总和历史统计 fixture；新增三套件已注册在 canonical，安全命令继续在 Windows 执行。
 历史性能采样与口径见 [G2 性能基线](G2-ci-baseline.md)，它只读已有 Actions，不触发大量新运行。
 
 `npm run test:electron-smoke` 是独立 Windows 正常沙箱专项：生产 server/renderer/preload、既有 Browser 控制器及假 Pi，
@@ -380,20 +382,17 @@ P2 还通过界面按钮创建三个标签、验证并行输出与各自视图�
 
 **`package.json` 的 `test` 链及 npm 前后置生命周期是测试入口的唯一真相。** 本地 `npm test`
 完整串行执行；CI 用 `scripts/run-test-group.mjs` 在运行时递归展开同一份链，再按
-`core` / `ui` / `security` / `native` / `faults` 分到独立 runner。workflow 不保存第二份套件清单，
-未知新套件默认进入 `core`。提交前可运行：
+`core` / `ui` / `security` / `native` / `faults` / `integration` / `runtime` 分到独立 Windows runner。
+提交前运行 `node scripts/run-test-group.mjs --validate --list` 检查并集、顺序、重复和文件存在性，再运行 `npm run test:ci` 验证故障与证据路径。此次基线展开 456 条，分片依次为 78、72、69、38、67、66、66 条。实际数量以当次计划为准。
 
-```text
-node scripts/run-test-group.mjs --validate
-```
+### CI 负载均衡维护
 
-它会检查各组是否恰好覆盖 canonical 链、是否重复、测试文件是否存在。`npm test` 的
-`pretest` 还会运行 `tests/ci-test-plan.cjs` 与 `tests/ci-workflow.cjs`，保证这套编排水位
-本身不会静默漂移。
-当前 P1 入口展开为 447 个 canonical 叶命令（core 359 / ui 28 / security 28 /
-native 10 / faults 22）；这是计划覆盖数量，不是执行通过数量，后续以实际展开与运行记录为准。
+- 分片名用于定位 runner。`scripts/test-group-plan.mjs` 先放置真实 Electron（core）、需要 `v0.24.0` 历史的读取测试（security）和已有 HTML Artifact 分组约束。多文件 `node --test` 整条执行。嵌套 npm 生命周期在同机顺序执行。当前根 `pretest` 只包含相互独立的检查。增加跨命令前置状态时必须显式审查依赖，根 `posttest` 将使整条链绑定到同一组，空组校验会阻止直接并行。
+- 其余命令按耗时从长到短分配给累计负载最小的组，同分依次采用原命令次序和固定组序，最后恢复各组内原顺序。`SECONDS` 仅记录首个测试文件对应的重命令秒数，删除或新增命令只需通过 npm 测试链。新命令和短命令初始按 2.4 秒分配。增加运行环境依赖时同步检查亲和规则和 workflow 准备步骤。
+- 首次采样使用成功运行 49134151929、49137940294、49148299994、49168231895、49188195759、49195995703。维护时取近期至少五次完整成功的同平台运行，从每组 JSON 提取 `durationMs`，按完整命令取中位数，更新 ≥20 秒的成本和其余均值。单列失败、取消、缺失和重试，禁止将未执行计为零。检查新增慢命令和最长分片与组中位数的比值。若最近五次有三次超过 1.25，或完整 CI 经常超过 20 分钟，复查排队、安装、慢命令和并行配额，回放候选权重后用实际 PR CI 验收。调整组数还要比较所有 runner 累计占用和峰值并发。
+- 计划与 gate 关闭自动 npm 缓存，避免安装前抢占不可变缓存键。安装任务按 `package-lock.json` 和 `package.json` 缓存 npm 下载，始终执行 `npm ci` 和 postinstall。仅 security 拉取历史，其余浅检出。Electron 在 core 和独立 build 内分别准备和校验。禁止跨任务复用可写工作区、`node_modules`、测试数据或已解包运行时。冷热对照同时检查实际缓存字节数、恢复、安装、保存和总耗时。
 
-P1 文件系统安全回归已登记进同一 canonical 链，并归入 `native` 组：
+P1 文件系统安全回归已登记进同一 canonical 链，在 Windows 分片中执行。
 `tests/secure-files.cjs` 直接验证统一 Windows writer 的对象身份、relative open、
 事务提交 / 回滚、move、mutate、大文件流式哈希、nested lock 拒绝与最终 writer
 reparse 注入；`tests/p1-git-security.cjs` 覆盖 Git restore 的 tracked/untracked、
@@ -407,7 +406,7 @@ await 窗口、sessions root、workspace、DATA/trash、hardlink、列表与搜�
 也不得因事务或原生能力失败而降低断言、静默 skip 或吞异常。
 
 `tests/p1-native-module-resolution.cjs` 由 `test:p1-closeout` 进入同一 canonical 链，
-归入 `native` 组。async/sync 各用独立 Node 子进程与 TEMP `PSModulePath`，放入导出
+按历史耗时分配到 Windows 分片。async/sync 各用独立 Node 子进程与 TEMP `PSModulePath`，放入导出
 `Add-Type` 的模块及同名系统模块 fixture；固定系统 manifest 导入后不得出现环境模块
 导入标记。断言真实 capture/read 的字节、hash、truncated、stale writer、create-only
 碰撞拒绝、sentinel 不变及后续读取恢复，不用耗时阈值代替模块身份判据。
@@ -452,8 +451,7 @@ serial proof 和替代 leaf/root 拒绝；每次请求都须实际读取 bounded
 metadata proof 不能恢复旧正文。断言正文 bytes/hash、完整响应、截断预算与后续请求恢复，
 不以调用计数代替语义。
 
-`tests/p1-session-read-contention.cjs` 同样经 `test:p1-closeout` 进入 canonical，按现有
-分组规则归入 core。使用 TEMP 中真实 Windows native R-only oplock，观察原始
+`tests/p1-session-read-contention.cjs` 同样经 `test:p1-closeout` 进入 canonical，按历史耗时调度。使用 TEMP 中真实 Windows native R-only oplock，观察原始
 请求/响应而不改字节：覆盖窗口内追加触发 break、原授权有限重试及耗尽 unknown、
 leaf/root 替换拒绝、预存 writable mapping 拒绝 grant，以及非共享拒绝不重试授权。
 断言原 root witness、同一 leaf identity、实际 raw 正文 bytes/hash、summary 与恢复结果，
@@ -807,7 +805,7 @@ Retry 冻结新值、两次互不覆盖、老 attempt 走 fallback 且**标记�
 
 | workflow | 触发 | 内容 | 为什么这样分 |
 |---|---|---|---|
-| `ci.yml` | main push、PR 到 main、手动 | `test-plan` 通过后，五组测试 matrix 与 `build-check` 并行，最终由 `ci-gate` 汇总 | 完整 canonical 检查。Native 组内串行、组间独立 runner；任何组失败、取消、跳过或未执行均不得提供成功 gate |
+| `ci.yml` | main push、PR 到 main、手动 | `test-plan` 通过后，七组测试 matrix 与 `build-check` 并行，最终由 `ci-gate` 汇总 | 完整 canonical 检查。每个分片内串行、组间独立 runner；任何组失败、取消、跳过或未执行均不得提供成功 gate |
 | `release-check.yml` | **手动**（`workflow_dispatch`） | 始终运行完整 `npm test` 和 App/SEA 打包检查；可选 installer job 再构建并验证 portable/安装程序与正式资产 | 不创建 Release；安装验证以手动输入 `installer` 为条件，默认 true，实际耗时以运行记录为准 |
 | `release.yml` | **推送 tag `v*`** | 精确 SHA 的 main push CI 证明 → `release:check`（含 `--ci-sha`、`--with-installer`）→ 已验证资产 → 独立 publish job | 正式发布复用已成功的完整测试证明，其余验证和 draft/上传/发布守卫见 [releasing.md](releasing.md) |
 

@@ -8,8 +8,8 @@ let checks = 0;
 const check = (name, action) => { action(); checks++; console.log('ok ' + name); };
 async function main() {
   const { createGroupRecord } = await import('../scripts/ci-results.mjs');
-  const { summarizeResults, renderSummary } = await import('../scripts/summarize-ci-results.mjs');
-  const groups = ['core', 'ui', 'security', 'native', 'faults'];
+  const { summarizeResults, renderSummary, resolveAttempts } = await import('../scripts/summarize-ci-results.mjs');
+  const { GROUPS: groups } = await import('../scripts/test-group-plan.mjs');
   const plan = { groups, leaves: groups.map(group => `node tests/${group}.cjs`), byGroup: new Map(groups.map(group => [group, [`node tests/${group}.cjs`]])) };
   const env = { GITHUB_SHA: 'a'.repeat(40), GITHUB_RUN_ID: '123', GITHUB_RUN_ATTEMPT: '2', GITHUB_EVENT_NAME: 'pull_request' };
   const identity = { sha: env.GITHUB_SHA, runId: '123', runAttempt: '2', event: 'pull_request' };
@@ -25,7 +25,7 @@ async function main() {
   check('all required groups with exact provenance pass and preserve counts', () => {
     const summary = summarize();
     assert.equal(summary.allPassed, true); assert.equal(summary.dataComplete, true);
-    assert.equal(summary.counts.passed, 5); assert.equal(summary.unexecuted, 0);
+    assert.equal(summary.counts.passed, groups.length); assert.equal(summary.unexecuted, 0);
   });
   for (const [name, change] of [
     ['missing group start', { startedAt: null }],
@@ -84,7 +84,7 @@ async function main() {
       const input = records(); input.ui[field] = 'mismatch';
       assert.equal(summarize(input).allPassed, false);
       assert.equal(summarize(input).dataComplete, false);
-      assert.equal(summarize(input).counts.passed, 4);
+      assert.equal(summarize(input).counts.passed, groups.length - 1);
       assert.notEqual(summarize(input).groups.find(row => row.group === 'ui').status, 'passed');
     });
   }
@@ -97,7 +97,7 @@ async function main() {
   check('slowest commands are sorted by actual duration, unknown time remains unavailable', () => {
     const input = records(); input.core.results[0].durationMs = null;
     const summary = summarize(input);
-    assert.equal(summary.slowest[0].group, 'faults');
+    assert.equal(summary.slowest[0].group, groups.at(-1));
     assert.equal(summary.timings.testExecutionMs, null);
     assert.equal(summary.timings.runnerTimeMs, null);
     assert.equal(summary.timings.queueWaitMs, null);
@@ -119,11 +119,76 @@ async function main() {
     const input = records(); input.core.results.push({ ...input.core.results[0] });
     assert.equal(summarize(input).allPassed, false);
   });
+  const headSha = 'b'.repeat(40); // PR head differs from the merge SHA in the artifacts.
+  function jobs() {
+    return groups.flatMap((group, index) => [1, 2, 3].map(attempt => {
+      const retried = group === 'core' && attempt > 1;
+      return {
+        name: `Tests (${group})`, run_id: 123, run_attempt: attempt, head_sha: headSha,
+        status: 'completed', conclusion: group === 'core' && !retried ? 'failure' : 'success',
+        runner_id: (retried ? 100 : 10) + index,
+        started_at: retried ? '2026-10-24T00:01:00Z' : '2026-10-24T00:00:00Z',
+        completed_at: retried ? '2026-10-24T00:01:10Z' : '2026-10-24T00:00:10Z',
+      };
+    }));
+  }
+  const third = { ...identity, runAttempt: '3' };
+  check('only continuously carried successes can complete a partial rerun', () => {
+    const attempts = resolveAttempts(groups, jobs(), third, headSha);
+    const input = records();
+    for (const group of groups) {
+      const expected = group === 'core' ? '2' : '1';
+      assert.equal(attempts[group], expected);
+      input[group].runAttempt = expected;
+    }
+    assert.equal(summarizeResults(plan, input, third, groups, attempts).allPassed, true);
+    assert.equal(summarizeResults(plan, input, third).allPassed, false);
+    for (const runAttempt of ['1', '3']) {
+      input.core.runAttempt = runAttempt;
+      assert.equal(summarizeResults(plan, input, third, groups, attempts).allPassed, false);
+    }
+    delete input.core;
+    assert.equal(summarizeResults(plan, input, third, groups, attempts).allPassed, false);
+  });
+  check('missing, duplicated, failed, cancelled or foreign Actions jobs cannot authorize reuse', () => {
+    for (const change of [{ conclusion: 'failure' }, { conclusion: 'cancelled' }, { status: 'in_progress' },
+      { run_id: 999 }, { head_sha: identity.sha }, { runner_id: null }, { completed_at: null }, { run_attempt: 4 }]) {
+      const history = jobs();
+      Object.assign(history.at(-1), change);
+      assert.throws(() => resolveAttempts(groups, history, third, headSha));
+    }
+    const history = jobs();
+    assert.throws(() => resolveAttempts(groups, [...history, history[1]], third, headSha));
+    history.splice(2, 1);
+    assert.throws(() => resolveAttempts(groups, history, third, headSha));
+    const interrupted = jobs();
+    interrupted.at(-2).conclusion = 'cancelled';
+    assert.throws(() => resolveAttempts(groups, interrupted, third, headSha));
+  });
+  check('rerun after an unexpanded matrix requires fresh JSON after the gap', () => {
+    const history = jobs().filter(job => job.run_attempt !== 2);
+    const attempts = resolveAttempts(groups, history, third, headSha);
+    const input = records();
+    for (const group of groups) {
+      assert.equal(attempts[group], '3');
+      input[group].runAttempt = '3';
+    }
+    assert.equal(summarizeResults(plan, input, third, groups, attempts).allPassed, true);
+    input.ui.runAttempt = '1';
+    assert.equal(summarizeResults(plan, input, third, groups, attempts).allPassed, false);
+  });
+  check('new execution requires fresh evidence even after an earlier success', () => {
+    for (const change of [{ runner_id: 999 }, { started_at: '2026-10-24T00:00:01Z' }, { completed_at: '2026-10-24T00:00:11Z' }]) {
+      const history = jobs();
+      Object.assign(history.at(-1), change);
+      assert.equal(resolveAttempts(groups, history, third, headSha)[groups.at(-1)], '3');
+    }
+  });
   check('CLI writes parseable JSON and fails closed for a missing artifact', () => {
     const fixture = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-ci-summary-中文 空格-'));
     try {
       fs.mkdirSync(path.join(fixture, 'tests'));
-      const names = ['core.cjs', 'ui-fixture.cjs', 'session-revert-fixture.cjs', 'session-revert-object-runtime.cjs', 'stop-barrier.cjs'];
+      const names = groups.map(group => `fixture-${group}.cjs`);
       const pkg = { scripts: { test: names.map(name => `node tests/${name}`).join(' && ') } };
       fs.writeFileSync(path.join(fixture, 'package.json'), JSON.stringify(pkg));
       for (const name of names) fs.writeFileSync(path.join(fixture, 'tests', name), '');
@@ -158,8 +223,47 @@ async function main() {
       }
       fs.writeFileSync(coreFile, JSON.stringify(coreRecord));
       assert.equal(spawnSync(process.execPath, args, options).status, 0);
-      fs.unlinkSync(path.join(fixture, 'artifacts/test-results-native/results.json'));
-      assert.equal(spawnSync(process.execPath, args, options).status, 1);
+      assert.equal(spawnSync(process.execPath, [...args, '--group', 'core'], options).status, 1);
+      for (const group of groups) {
+        const dir = path.join(fixture, 'artifacts', `test-results-${group}-attempt-1`);
+        fs.mkdirSync(dir);
+        const file = path.join(fixture, 'artifacts', `test-results-${group}`, 'results.json');
+        const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+        fs.writeFileSync(path.join(dir, 'results.json'), JSON.stringify({ ...record, runAttempt: '1' }));
+        fs.renameSync(path.dirname(file), `${path.dirname(file)}-attempt-2`);
+      }
+      const actionArgs = [...args, '--actions'];
+      const fixtureJobs = jobs().filter(job => job.run_attempt <= 2).map((job, index) => ({ ...job, id: index + 1 }));
+      fs.writeFileSync(path.join(fixture, 'mock.cjs'), `
+        global.fetch = async url => {
+          if (url !== 'https://api.github.com/repos/owner/repo/actions/runs/123/jobs?filter=all&per_page=100') throw Error();
+          return { ok: true, json: async () => (${JSON.stringify({ total_count: fixtureJobs.length, jobs: fixtureJobs })}) };
+        };
+      `);
+      const actionOptions = { ...options, env: { ...options.env, GITHUB_REPOSITORY: 'owner/repo',
+        CI_HEAD_SHA: headSha, GITHUB_TOKEN: 'fixture', NODE_OPTIONS: '--require=./mock.cjs' } };
+      const runGate = () => spawnSync(process.execPath, actionArgs, actionOptions).status;
+      assert.equal(runGate(), 1, 'carried shard claiming an extra attempt is invalid');
+      for (const group of groups.slice(1)) {
+        fs.rmSync(path.join(fixture, 'artifacts', `test-results-${group}-attempt-2`), { recursive: true });
+      }
+      assert.equal(runGate(), 0, 'failed shard replaced, remaining successes verified');
+      const rerun = JSON.parse(fs.readFileSync(path.join(fixture, 'summary.json')));
+      assert.deepEqual(rerun.groups.map(row => row.runAttempt), groups.map(group => group === 'core' ? '2' : '1'));
+      fs.rmSync(path.join(fixture, 'artifacts/test-results-core-attempt-2'), { recursive: true });
+      assert.equal(runGate(), 1, 'missing retry cannot fall back to a stale success');
+      actionOptions.env.GITHUB_RUN_ATTEMPT = '1';
+      assert.equal(runGate(), 0);
+      assert.equal(spawnSync(process.execPath, args, actionOptions).status, 0, 'offline review of versioned artifacts');
+      const legacy = path.join(fixture, 'artifacts/test-results-core');
+      fs.mkdirSync(legacy);
+      assert.equal(spawnSync(process.execPath, args, actionOptions).status, 1, 'ambiguous offline evidence');
+      fs.rmdirSync(legacy);
+      fs.mkdirSync(path.join(fixture, 'artifacts/test-results-unknown-attempt-1'));
+      assert.equal(runGate(), 1);
+      fs.rmdirSync(path.join(fixture, 'artifacts/test-results-unknown-attempt-1'));
+      fs.unlinkSync(path.join(fixture, 'artifacts/test-results-native-attempt-1/results.json'));
+      assert.equal(runGate(), 1);
       assert.equal(JSON.parse(fs.readFileSync(path.join(fixture, 'summary.json'))).allPassed, false);
       assert.ok(!fs.readFileSync(path.join(fixture, 'summary.md'), 'utf8').includes('DO_NOT_RECORD_ME'));
     } finally { fs.rmSync(fixture, { recursive: true, force: true }); }

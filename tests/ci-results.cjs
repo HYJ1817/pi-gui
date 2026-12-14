@@ -1,5 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const net = require('node:net');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn, spawnSync } = require('node:child_process');
@@ -40,12 +41,82 @@ function capture(child) {
   return () => chunks.join('').trim();
 }
 function stop(child) {
-  if (child.exitCode !== null) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
   if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
   else child.kill('SIGKILL');
 }
+
+// This body runs in the actual leaf process. Keep every socket alive until
+// the parent has observed all the shards running at the same time.
+function parallelLeaf() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const temp = require('node:os').tmpdir();
+  const group = process.env.CI_TEST_GROUP;
+  const ports = ['TEST_PORT', 'GUARD_PORT', 'SEC_PORT', 'GIT_PORT'].map(name => Number(process.env[name]));
+  fs.writeFileSync(path.join(temp, 'owner'), group, { flag: 'wx' });
+  const server = require('node:net').createServer(socket => {
+    socket.end(group);
+    server.close();
+  });
+  server.listen(Number(process.env.HARNESS_PORT), '127.0.0.1', () => {
+    fs.writeFileSync('probe.tmp', JSON.stringify({ temp, ports, port: server.address().port }));
+    fs.renameSync('probe.tmp', 'probe.json');
+  });
+  setTimeout(() => process.exit(9), 30000).unref();
+}
+
+async function parallelShards(world, groups) {
+  const env = { ...process.env, TEMP: world, TMP: world, TMPDIR: world };
+  for (const key of ['PI_GUI_CI_TEMP', 'TEST_PORT', 'GUARD_PORT', 'SEC_PORT', 'GIT_PORT', 'HARNESS_PORT']) delete env[key];
+  const test = groups.map(group => `node tests/probe.cjs ${group}`).join(' && ');
+  const workers = [];
+  try {
+    for (const group of groups) {
+      const cwd = path.join(world, group);
+      fs.mkdirSync(path.join(cwd, 'tests'), { recursive: true });
+      fs.writeFileSync(path.join(cwd, 'package.json'), JSON.stringify({ scripts: { test } }));
+      fs.writeFileSync(path.join(cwd, 'tests/probe.cjs'), `(${parallelLeaf.toString()})();`);
+      const child = spawn(process.execPath, [runner, '--group', group, '--results', 'results.json'], {
+        cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      const closed = new Promise(resolve => child.once('close', resolve));
+      workers.push({ group, cwd, child, closed, tail: capture(child) });
+    }
+    const ports = new Set();
+    for (const { group, cwd, child, tail } of workers) {
+      const file = path.join(cwd, 'probe.json');
+      await until(() => fs.existsSync(file), `${group} listening`, child, tail);
+      const probe = JSON.parse(fs.readFileSync(file, 'utf8'));
+      assert.equal(path.dirname(probe.temp), world);
+      assert.equal(fs.readFileSync(path.join(probe.temp, 'owner'), 'utf8'), group);
+      for (const port of probe.ports) {
+        assert.ok(Number.isInteger(port) && port > 0 && port < 65536);
+        assert.ok(!ports.has(port), `overlapping port ${port}`);
+        ports.add(port);
+      }
+    }
+    await Promise.all(workers.map(async ({ group, cwd, closed, tail }) => {
+      const { port } = JSON.parse(fs.readFileSync(path.join(cwd, 'probe.json'), 'utf8'));
+      const socket = net.connect(port, '127.0.0.1').setEncoding('utf8');
+      let owner = '';
+      for await (const chunk of socket) owner += chunk;
+      assert.equal(owner, group);
+      assert.equal(await closed, 0, tail());
+      const record = JSON.parse(fs.readFileSync(path.join(cwd, 'results.json'), 'utf8'));
+      assert.equal(record.group, group);
+      assert.equal(record.status, 'passed');
+      assert.deepEqual(record.results.map(row => row.command), [`node tests/probe.cjs ${group}`]);
+    }));
+  } finally {
+    for (const { child } of workers) stop(child);
+    await Promise.all(workers.map(worker => worker.closed));
+  }
+}
+
 async function main() {
   const mod = await import(pathToFileURL(path.join(ROOT, 'scripts/ci-results.mjs')));
+  const { GROUPS } = await import('../scripts/test-group-plan.mjs');
   const { createGroupRecord, saveRecord, readRecord, atomicWriteJson, planDigest } = mod;
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-ci-evidence-中文 空格-'));
   try {
@@ -102,14 +173,21 @@ async function main() {
     });
 
     fs.mkdirSync(path.join(world, 'tests'));
-    const names = ['pass.cjs', 'hold.cjs', 'fail.cjs', 'not-run.cjs', 'ui-fixture.cjs', 'session-revert-fixture.cjs', 'session-revert-object-runtime.cjs', 'stop-barrier.cjs'];
-    fs.writeFileSync(path.join(world, 'package.json'), JSON.stringify({ scripts: { test: names.map(name => `node tests/${name}`).join(' && ') } }));
+    const siblings = GROUPS.slice(1).map(group => `sibling-${group}.cjs`);
+    const names = ['pass.cjs', 'hold.cjs', 'fail.cjs', 'not-run.cjs', ...siblings];
+    fs.writeFileSync(path.join(world, 'package.json'), JSON.stringify({ scripts: {
+      test: ['npm run contract', ...siblings.map(name => `node tests/${name}`)].join(' && '),
+      precontract: 'node tests/pass.cjs',
+      contract: 'node tests/hold.cjs && node tests/fail.cjs',
+      postcontract: 'node tests/not-run.cjs',
+    } }));
     for (const name of names) fs.writeFileSync(path.join(world, 'tests', name), '');
     fs.writeFileSync(path.join(world, 'tests/hold.cjs'), "const fs=require('node:fs');const t=setInterval(()=>{if(fs.existsSync('release'))clearInterval(t)},20);setTimeout(()=>process.exit(9),30000).unref();");
     fs.writeFileSync(path.join(world, 'tests/fail.cjs'), 'process.exitCode = 17;');
     fs.writeFileSync(path.join(world, 'tests/not-run.cjs'), "require('node:fs').writeFileSync('must-not-exist','bad')");
     const resultFile = path.join(world, 'results.json');
-    const child = spawn(process.execPath, [runner, '--group', 'core', '--results', resultFile], { cwd: world, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const options = { cwd: world, windowsHide: true, env: { ...process.env, PI_GUI_CI_TEMP: world } };
+    const child = spawn(process.execPath, [runner, '--group', 'core', '--results', resultFile], options);
     const childTail = capture(child);
     const exited = new Promise(resolve => child.once('exit', resolve));
     try {
@@ -136,7 +214,7 @@ async function main() {
       });
     } finally { stop(child); }
     fs.unlinkSync(path.join(world, 'release'));
-    const killed = spawn(process.execPath, [runner, '--group', 'core', '--results', resultFile], { cwd: world, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const killed = spawn(process.execPath, [runner, '--group', 'core', '--results', resultFile], options);
     const killedTail = capture(killed);
     const killedExit = new Promise(resolve => killed.once('exit', resolve));
     try {
@@ -155,7 +233,7 @@ async function main() {
     fs.unlinkSync(path.join(world, 'release'));
     fs.writeFileSync(path.join(world, 'signal-runner.mjs'), `import fs from 'node:fs';import {main} from ${JSON.stringify(pathToFileURL(runner).href)};const timer=setInterval(()=>{try{if(JSON.parse(fs.readFileSync('results.json')).results[1].status==='running'){clearInterval(timer);process.emit('SIGINT')}}catch{}},25);try{await main()}finally{clearInterval(timer)}`);
     fs.unlinkSync(resultFile);
-    const cancelled = spawnSync(process.execPath, [path.join(world, 'signal-runner.mjs'), '--group', 'core', '--results', resultFile], { cwd: world, windowsHide: true, encoding: 'utf8', timeout: 12000 });
+    const cancelled = spawnSync(process.execPath, [path.join(world, 'signal-runner.mjs'), '--group', 'core', '--results', resultFile], { ...options, encoding: 'utf8', timeout: 12000 });
     await check('handled cancellation records cancelled, preserves success, and exits nonzero', () => {
       assert.equal(cancelled.status, 130, cancelled.stderr);
       const saved = readRecord(resultFile);
@@ -168,7 +246,7 @@ async function main() {
     fs.writeFileSync(path.join(world, 'release'), 'yes');
     fs.writeFileSync(path.join(world, 'tests/fail.cjs'), '');
     fs.writeFileSync(path.join(world, 'tests/not-run.cjs'), '');
-    const successful = spawnSync(process.execPath, [runner, '--group', 'core', '--results', resultFile], { cwd: world, windowsHide: true, encoding: 'utf8', timeout: 12000 });
+    const successful = spawnSync(process.execPath, [runner, '--group', 'core', '--results', resultFile], { ...options, encoding: 'utf8', timeout: 12000 });
     await check('only a complete successful group writes final passed', () => {
       assert.equal(successful.status, 0, successful.stderr);
       const saved = readRecord(resultFile);
@@ -177,6 +255,7 @@ async function main() {
       assert.equal(saved.results.filter(row => row.status === 'passed').length, 4);
       assert.ok(saved.finishedAt);
     });
+    await check('parallel runners isolate TEMP, port ranges, live sockets and results, then exit', () => parallelShards(world, GROUPS));
     console.log(`ci-results: ${checks}/${checks} passed`);
   } finally {
     fs.rmSync(world, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });

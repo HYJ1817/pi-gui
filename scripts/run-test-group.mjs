@@ -10,13 +10,11 @@ import {
   validateTestGroupPlan,
 } from './test-group-plan.mjs';
 
-const GROUP_PORTS = Object.freeze({
-  core: { TEST_PORT: '17881', GUARD_PORT: '17882', SEC_PORT: '17883', GIT_PORT: '17884' },
-  ui: { TEST_PORT: '17891', GUARD_PORT: '17892', SEC_PORT: '17893', GIT_PORT: '17894' },
-  security: { TEST_PORT: '17901', GUARD_PORT: '17902', SEC_PORT: '17903', GIT_PORT: '17904' },
-  faults: { TEST_PORT: '17911', GUARD_PORT: '17912', SEC_PORT: '17913', GIT_PORT: '17914' },
-  native: { TEST_PORT: '17921', GUARD_PORT: '17922', SEC_PORT: '17923', GIT_PORT: '17924' },
-});
+function groupPorts(group) {
+  const base = 17881 + GROUPS.indexOf(group) * 10;
+  return Object.fromEntries(['TEST_PORT', 'GUARD_PORT', 'SEC_PORT', 'GIT_PORT']
+    .map((name, index) => [name, String(base + index)]));
+}
 
 function parseArgs(argv) {
   const options = { group: null, results: null, githubOutput: null, list: false, validate: false };
@@ -94,7 +92,7 @@ export async function main() {
     TMPDIR: tempRoot,
     HARNESS_PORT: process.env.HARNESS_PORT || '0',
     ...Object.fromEntries(
-      Object.entries(GROUP_PORTS[options.group]).filter(([name]) => !process.env[name]),
+      Object.entries(groupPorts(options.group)).filter(([name]) => !process.env[name]),
     ),
   };
   const record = createGroupRecord(options.group, plan);

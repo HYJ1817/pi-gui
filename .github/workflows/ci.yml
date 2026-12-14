@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   # 先验证“分组并集 == package.json 的完整测试链”。该 job 的 groups
-  # output 是下面 matrix 的唯一来源；新增测试默认归入 core，不能静默漏跑。
+  # output 是下面 matrix 的唯一来源；按历史耗时分配未固定的命令。
   test-plan:
     name: Validate complete test plan
     runs-on: windows-latest
@@ -38,20 +38,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
+          persist-credentials: false
           fetch-depth: 1
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: npm
+          package-manager-cache: false
 
       - name: Validate canonical test chain and emit matrix
         id: plan
         shell: pwsh
         run: node scripts/run-test-group.mjs --validate --github-output "$env:GITHUB_OUTPUT"
 
-  # 五个独立 runner 并行。组内仍按 package.json 中的原始顺序串行执行；
+  # 七个独立 Windows runner 并行。组内仍按 package.json 中的原始顺序串行执行；
   # Native 文件身份、句柄和权限用例不共享 runner 或可变目标。
   test:
     name: Tests (${{ matrix.group }})
@@ -60,7 +61,7 @@ jobs:
     timeout-minutes: 60
     strategy:
       fail-fast: false
-      max-parallel: 5
+      max-parallel: 7
       matrix:
         group: ${{ fromJSON(needs.test-plan.outputs.groups) }}
     env:
@@ -69,14 +70,19 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
         with:
-          # Compatibility tests execute published historical code.
-          fetch-depth: 0
+          persist-credentials: false
+          # The security shard executes the v0.24.0 store implementation.
+          fetch-depth: ${{ matrix.group == 'security' && '0' || '1' }}
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
+          # Isolate the old lock-only key populated before any npm ci ran.
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            package.json
 
       - name: Install dependencies
         run: npm ci
@@ -114,7 +120,7 @@ jobs:
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: test-results-${{ matrix.group }}
+          name: test-results-${{ matrix.group }}-attempt-${{ github.run_attempt }}
           if-no-files-found: error
           retention-days: 7
           path: ${{ runner.temp }}/pi-gui-ci-${{ matrix.group }}/results/results.json
@@ -134,12 +140,18 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
+          # Isolate the old lock-only key populated before any npm ci ran.
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            package.json
 
       - name: Install dependencies
         run: npm ci
@@ -168,6 +180,9 @@ jobs:
   # 唯一汇总门。矩阵里任一格失败，或依赖未执行 / 被取消 / 跳过，均不得显示成功。
   ci-gate:
     name: CI gate
+    permissions:
+      contents: read
+      actions: read
     needs: [test-plan, test, build-check]
     if: ${{ always() }}
     runs-on: windows-latest
@@ -175,29 +190,37 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v5
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v5
         with:
           node-version: ${{ env.NODE_VERSION }}
+          package-manager-cache: false
 
       - name: Download group evidence
         if: ${{ always() }}
         uses: actions/download-artifact@v8
         with:
+          # REST access includes successful shards from preceding attempts.
+          github-token: ${{ github.token }}
           pattern: test-results-*
           path: ci-evidence
 
       - name: Summarize complete test evidence
         if: ${{ always() }}
         shell: pwsh
-        run: node scripts/summarize-ci-results.mjs --input ci-evidence --json ci-summary.json --summary "$env:GITHUB_STEP_SUMMARY" --require-complete
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: node scripts/summarize-ci-results.mjs --actions --input ci-evidence --json ci-summary.json --summary "$env:GITHUB_STEP_SUMMARY" --require-complete
 
       - name: Upload evidence summary
         if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: ci-evidence-summary
+          name: ci-evidence-summary-${{ github.run_attempt }}
           path: ci-summary.json
           if-no-files-found: error
           retention-days: 7
