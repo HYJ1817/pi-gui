@@ -14,7 +14,7 @@ import { sendCommand, downloadSessionHtml, getClassicExecutionHistory } from './
 import { toast, withNotificationSource } from './ui/toast.js';
 import { setStatus, setTitleText } from './shell.js';
 import { classicHistoryFence, classicHistoryHasLiveChanges, classicThreadSessionId, clearThread, rebuildFromMessages, noteLoadFailure,
-  onMessageStart, onMessageUpdate, finishClassicHistoryBeforeLive, showWorking,
+  onMessageStart, onMessageUpdate, onMessageEnd, interruptActive, finishClassicHistoryBeforeLive, showWorking,
   saveClassicReadingPosition, setClassicThinking, setStreaming } from './messages.js';
 import { applyTree } from './tree.js';
 import { applyState, applyStats, onModels, onThinkingLevels, renderUsageState } from './usage.js';
@@ -50,8 +50,13 @@ export function boot() {
   const load = historyLoad = {
     stateId, messagesId: `classic-history-${pageId}-${sequence}`, treeId: `classic-tree-${pageId}-${sequence}`,
     workspace: S.workspaceGeneration, bridgeRun: S.bridgeRun, bridgeInstance: S.bridgeInstance,
-    fence: classicHistoryFence(), initial: sequence === 1,
+    fence: classicHistoryFence(), initial: sequence === 1, activeAtBoot: S.streaming, frames: [], frameLength: 0,
   };
+  load.deadline = setTimeout(() => {
+    if (!isCurrentHistoryLoad(load) || load.messages) return;
+    historyReadFailed(load, '读取超时，请刷新重试。', { inlineOnly: true });
+    requestDetails();
+  }, HISTORY_READ_TIMEOUT);
   const recovering = load.initial && S.streaming;
   if (recovering && S.working && S.thread?.childElementCount === 1) {
     if (el.title?.textContent === '新会话') setTitleText('当前会话');
@@ -61,7 +66,7 @@ export function boot() {
     load.hint.hidden = false;
   }
   function requestDetails() {
-    if (sequence !== historySequence || load.workspace !== S.workspaceGeneration
+    if (load.statsId || sequence !== historySequence || load.workspace !== S.workspaceGeneration
         || load.bridgeRun !== S.bridgeRun || load.bridgeInstance !== S.bridgeInstance) return;
     load.statsId = requestSessionStats();
     sendCommand({ type: 'get_tree', id: load.treeId });
@@ -69,7 +74,7 @@ export function boot() {
   }
   // 切换项目 / 重载配置后 pi 会恢复该目录的历史会话，用 get_messages 重建对话区
   sendCommand({ type: 'get_messages', id: load.messagesId }, { notify: false }).then(result => {
-    if (!result?.ok && isCurrentHistoryLoad(load)) historyReadFailed(result?.error);
+    if (!result?.ok) historyReadFailed(load, result?.error);
     if (recovering) requestDetails();
   });
   // 工作区校验可能排队。活动会话先给事件流和停止请求留出连接。
@@ -85,11 +90,17 @@ let modelRefresh = null;
 const modelRequestPrefix = `composer-model-${pageId}-`;
 let historyLoad = null;
 let historySequence = 0;
+let initialBacklog = true;
+let backlogAuthority = null;
 let sessionBootTimer = null;
 let modelCatalog = null;
 let modelCatalogRevision = 0;
 let reconnectRead = null;
 const HISTORY_SUPPLEMENT_TIMEOUT = 650;
+const HISTORY_READ_TIMEOUT = 5000;
+// Count the full SSE strings, including Pi's cumulative partial messages.
+const HISTORY_FRAME_LIMIT = 800;
+const HISTORY_LENGTH_LIMIT = 8 * 1024 * 1024;
 
 export function refreshModelCatalog() {
   const owner = JSON.stringify([S.workspaceGeneration, S.bridgeInstance, S.bridgeRun]);
@@ -101,14 +112,21 @@ export function refreshModelCatalog() {
 }
 document.addEventListener('pi-gui:model-catalog-change', () => { modelCatalog = null; });
 
-function cancelHistoryLoad() {
-  const hint = historyLoad?.hint;
+function clearRecoveryHint(load) {
+  const hint = load?.hint;
   if (hint) {
     hint.hidden = true;
     hint.textContent = '';
     hint.removeAttribute('role');
+    load.hint = null;
   }
+}
+
+function cancelHistoryLoad() {
+  clearRecoveryHint(historyLoad);
+  if (historyLoad) clearBootFrames(historyLoad);
   clearTimeout(historyLoad?.timer);
+  clearTimeout(historyLoad?.deadline);
   clearTimeout(historyLoad?.supplementTimer);
   historyLoad?.controller?.abort();
   historyLoad = null;
@@ -116,10 +134,69 @@ function cancelHistoryLoad() {
   reconnectRead = null;
 }
 
-function historyReadFailed(error) {
-  cancelHistoryLoad();
-  toast(error || '命令 get_messages 执行失败', 'error');
+function historyReadFailed(load, error, { inlineOnly = false } = {}) {
+  if (historyLoad !== load || load.messages) return;
+  if (!isCurrentHistoryLoad(load) || load.fence !== classicHistoryFence()) return cancelHistoryLoad();
+  if (initialBacklog && load.initial) backlogAuthority = bootAuthority(load);
+  clearRecoveryHint(load);
+  if (!inlineOnly) toast(error || '命令 get_messages 执行失败', 'error');
   noteLoadFailure(`无法读取历史消息：${error || '上游没有说明原因'}`);
+  flushBootFrames(load);
+  cancelHistoryLoad();
+}
+
+function bootAuthority(load) {
+  const owner = S.legacyOwner;
+  const branchEpoch = classicExecutionBranchEpoch(owner) ?? load.stateAuthority?.branchEpoch;
+  if (!owner?.sessionId || !Number.isSafeInteger(branchEpoch) || owner.runtimeId !== load.bridgeInstance
+      || Number(owner.runtimeGeneration) !== load.bridgeRun || load.sessionId && load.sessionId !== owner.sessionId
+      || load.stateAuthority && !sameOwner(load.stateAuthority.owner, owner)) return null;
+  return { owner, branchEpoch };
+}
+
+function clearBootFrames(load) {
+  load.frames = [];
+  load.frameLength = 0;
+  load.replayedSettlement = null;
+}
+
+// Only replay presentation. Dispatching the same events through app.js again
+// would repeat settlement RPCs and tool side effects.
+function flushBootFrames(load) {
+  const authority = bootAuthority(load);
+  const frames = load.frames;
+  clearBootFrames(load);
+  if (!authority) return;
+  withNotificationSource('history', () => {
+    for (const frame of frames) {
+      if (!matchesBranch(authority, frame)) continue;
+      switch (frame.type) {
+        case 'message_start':
+          if (frame.message.role === 'assistant') onMessageStart(frame);
+          break;
+        case 'message_update': onMessageUpdate(frame); break;
+        case 'message_end':
+          if (frame.message.role !== 'assistant') break;
+          if (!S.current) onMessageStart(frame);
+          onMessageEnd(frame);
+          break;
+        case 'tool_execution_start': onToolStart(frame); break;
+        case 'tool_execution_update': onToolUpdate(frame); break;
+        case 'tool_wait_state': onToolWait(frame); break;
+        case 'tool_execution_end': onToolEnd(frame, { recovered: true }); break;
+      }
+    }
+  });
+}
+
+function settleBootFrames(load, replay) {
+  load.settled = true;
+  clearRecoveryHint(load);
+  flushBootFrames(load);
+  if (replay) interruptActive(); // Live settlement still goes through onSettled.
+  // The provisional answer may be replaced by this page's complete native
+  // history until the original deadline, unless another turn intervenes.
+  load.fence = classicHistoryFence();
 }
 
 function isCurrentHistoryLoad(load) {
@@ -156,11 +233,18 @@ function useRecoveredHistory(response, authority) {
     && Array.isArray(p5.turns) && p5.turns.length > 0;
 }
 
-function matchesNativeBranch(load, event) {
-  const authority = load.nativeAuthority;
+function matchesBranch(authority, event) {
   return authority && sameOwner(event.legacyOwner, authority.owner)
     && event.executionClassic?.sessionId === authority.owner.sessionId
     && event.executionClassic?.branchEpoch === authority.branchEpoch;
+}
+
+function stateAuthority(event) {
+  const owner = event.legacyOwner;
+  const source = event.executionClassic;
+  if (!event.success || !owner?.sessionId || event.data?.sessionId !== owner.sessionId
+      || source?.sessionId !== owner.sessionId || !Number.isSafeInteger(source.branchEpoch)) return null;
+  return { owner, branchEpoch: source.branchEpoch };
 }
 
 const bootWorkEvents = new Set(['agent_start', 'message_start', 'message_update', 'message_end',
@@ -168,51 +252,98 @@ const bootWorkEvents = new Set(['agent_start', 'message_start', 'message_update'
 
 // Pi commits messages at message_end. Only the unfinished suffix before this
 // page's own get_messages reply needs to be joined to the native branch.
-export function captureClassicBootReplay(event) {
+export function captureClassicBootReplay(event, frameLength) {
+  if (event.type === 'bridge_snapshot') {
+    initialBacklog = false;
+    backlogAuthority = null;
+    return false;
+  }
   const started = event.type === 'agent_start';
   const settled = event.type === 'agent_settled';
+  const load = historyLoad;
+  const reading = load?.initial && isCurrentHistoryLoad(load) && load.fence === classicHistoryFence();
+  if (event._replay && event.type === 'response' && event.command === 'get_messages') {
+    return !load || event.id !== load.messagesId;
+  }
+  // The first SSE backlog can arrive after the read timed out. Never let it
+  // update S.legacyOwner or render a previous session as live output.
+  if (event._replay && initialBacklog && !reading && historySequence > 0) {
+    if ((bootWorkEvents.has(event.type) || settled || event.type === 'execution_branch')
+        && !matchesBranch(backlogAuthority, event)) return true;
+    if (event.type === 'response' && event.command === 'get_state') {
+      if (!modelRefresh || event.id !== modelRefresh.stateId) return true;
+      backlogAuthority = stateAuthority(event);
+      return false;
+    }
+    if (event.legacyOwner && !sameOwner(event.legacyOwner, S.legacyOwner)) return true;
+  }
   // Thinking levels may arrive after both history reads and the end of the run.
   if (modelRefresh?.stateResult && (started || settled)) modelRefresh.streamingAfterRead = started;
-  const load = historyLoad;
-  if (!load?.initial || !isCurrentHistoryLoad(load)
-      || load.fence !== classicHistoryFence()) return false;
+  if (!reading) return false;
   if (event._replay && event.type === 'response') {
     if (event.command === 'get_session_stats') return event.id !== load.statsId;
     if (event.command === 'get_tree') return event.id !== load.treeId;
     if (event.command === 'get_available_models') return event.id !== modelCatalog?.id;
-    if (event.command === 'get_messages') return event.id !== load.messagesId;
     if (event.command === 'get_state' || event.command === 'get_available_thinking_levels') {
       return event.id !== load.stateId && event.id !== modelRefresh?.levelsId;
     }
     return false;
   }
   if (load.messages) {
+    if (event._replay && (bootWorkEvents.has(event.type) || settled) && !matchesBranch(load.nativeAuthority, event)) return true;
     // get_messages won the race. A subsequent end or delta is absent from
     // that snapshot. Restore its authenticated prefix before normal dispatch.
     if (load.sessionId === undefined && (bootWorkEvents.has(event.type) || settled)
-        && matchesNativeBranch(load, event) && sameOwner(S.legacyOwner, load.nativeAuthority.owner)) {
+        && matchesBranch(load.nativeAuthority, event) && sameOwner(S.legacyOwner, load.nativeAuthority.owner)) {
       load.sessionId = load.nativeAuthority.owner.sessionId;
-      load.streaming = Boolean(load.tail || S.streaming);
+      load.streaming = Boolean(load.frames.length || S.streaming);
       renderLoadedHistory(load);
     }
     return false;
   }
-  if (settled || event.type === 'execution_branch') {
-    load.tail = null;
-    if (settled && (!event._replay || load.sessionId !== undefined)) {
-      load.settled = true;
-      if (event._replay && S.streaming) setStreaming(false);
-    }
+  if (event.type === 'execution_branch') {
+    clearBootFrames(load);
+    return Boolean(event._replay);
+  }
+  if (settled) {
+    if (!event._replay || matchesBranch(bootAuthority(load), event)) settleBootFrames(load, event._replay);
+    else if (load.activeAtBoot && load.sessionId === undefined) {
+      load.replayedSettlement = { legacyOwner: event.legacyOwner, executionClassic: event.executionClassic };
+    } else clearBootFrames(load);
     return Boolean(event._replay);
   }
   if (!bootWorkEvents.has(event.type)) return false;
+  const userInput = event.type === 'message_start' && event.message?.role === 'user';
+  if (!event._replay && (userInput || started && !S.streaming)) {
+    flushBootFrames(load);
+    cancelHistoryLoad();
+    return false;
+  }
+  if (load.replayedSettlement) clearBootFrames(load);
   if (started) {
     load.settled = false;
     if (load.sessionId !== undefined) load.streaming = true;
+    return Boolean(event._replay);
   }
-  if (!event._replay && (started || event.type === 'message_start' && event.message?.role === 'user'
-      || !load.tail && !load.streaming && !S.streaming)) return false;
-  const tail = load.tail ||= { tools: new Map(), partial: [] };
+  if (!event._replay && !load.frames.length && !load.streaming && !S.streaming) return false;
+  if ((event.type === 'message_start' || event.type === 'message_end')
+      && !['assistant', 'toolResult'].includes(event.message?.role)) return true;
+  if (load.frames.length >= HISTORY_FRAME_LIMIT || load.frameLength + frameLength > HISTORY_LENGTH_LIMIT) {
+    if (event._replay && !matchesBranch(bootAuthority(load), event)) {
+      // Unconfirmed backlog cannot displace a healthy native history read.
+      clearBootFrames(load);
+      if (frameLength > HISTORY_LENGTH_LIMIT) return true;
+    } else {
+      historyReadFailed(load, '恢复内容过多，请刷新重试。', { inlineOnly: true });
+      return false;
+    }
+  }
+  load.frames.push(event);
+  load.frameLength += frameLength;
+  return true;
+}
+
+function collectUncommitted(tail, event) {
   switch (event.type) {
     case 'message_start':
       if (event.message?.role === 'assistant') {
@@ -238,13 +369,14 @@ export function captureClassicBootReplay(event) {
       break;
     }
   }
-  return true;
 }
 
-function restoreActiveHistory(load, data) {
-  const matches = event => matchesNativeBranch(load, event);
+function restoreActiveHistory(load, data, frames) {
   const tools = new Map();
-  for (const [id, tool] of load.tail?.tools || []) if (matches(tool.start)) tools.set(id, tool);
+  const tail = { tools, partial: [] };
+  for (const event of frames) {
+    if (matchesBranch(load.nativeAuthority, event)) collectUncommitted(tail, event);
+  }
   // A result in Pi's committed suffix wins even if SSE evicted its end frame.
   const messages = Array.isArray(data) ? data : data.messages || [];
   for (let i = messages.length - 1; i >= 0 && tools.size; i--) {
@@ -258,12 +390,11 @@ function restoreActiveHistory(load, data) {
   else setStreaming(true);
   for (const tool of tools.values()) {
     onToolStart(tool.start);
-    if (tool.tool_execution_update && matches(tool.tool_execution_update)) onToolUpdate(tool.tool_execution_update);
-    if (tool.tool_wait_state && matches(tool.tool_wait_state)) onToolWait(tool.tool_wait_state);
-    if (tool.end && matches(tool.end)) onToolEnd(tool.end, { recovered: true });
+    if (tool.tool_execution_update) onToolUpdate(tool.tool_execution_update);
+    if (tool.tool_wait_state) onToolWait(tool.tool_wait_state);
+    if (tool.end) onToolEnd(tool.end, { recovered: true });
   }
-  for (const frame of load.tail?.partial || []) {
-    if (!matches(frame)) continue;
+  for (const frame of tail.partial) {
     if (frame.type === 'message_start') onMessageStart(frame);
     else onMessageUpdate(frame);
   }
@@ -271,10 +402,12 @@ function restoreActiveHistory(load, data) {
 
 function finishLoadedHistory(load, data = load.messages, authority = null) {
   if (!isCurrentHistoryLoad(load)) return;
+  const frames = load.frames;
   cancelHistoryLoad();
   if (load.fence !== classicHistoryFence() || authority && !authorityStillCurrent(authority)) return;
+  if (initialBacklog && load.initial) backlogAuthority = load.nativeAuthority;
   withNotificationSource('history', () => {
-    if (load.initial && load.streaming && !load.settled && load.sessionId) restoreActiveHistory(load, data);
+    if (load.initial && load.streaming && !load.settled && load.sessionId) restoreActiveHistory(load, data, frames);
     else rebuildFromMessages(data, load.sessionId || null);
   });
 }
@@ -328,6 +461,11 @@ function acceptHistoryResponse(evt) {
   if (evt.command === 'get_state' && load && evt.id === load.stateId) {
     load.streaming = evt.success && evt.data?.isStreaming === true;
     load.sessionId = evt.success ? evt.data?.sessionId || null : null;
+    load.stateAuthority = stateAuthority(evt);
+    if (load.replayedSettlement && isCurrentHistoryLoad(load) && load.fence === classicHistoryFence()) {
+      if (!load.streaming && matchesBranch(load.stateAuthority, load.replayedSettlement)) settleBootFrames(load, true);
+      else clearBootFrames(load);
+    }
     if (load.messages) renderLoadedHistory(load);
     return false; // get_state 仍由模型回读逻辑处理
   }
@@ -337,9 +475,10 @@ function acceptHistoryResponse(evt) {
   }
   if (!load || evt.id !== load.messagesId || !isCurrentHistoryLoad(load)) return true;
   if (!evt.success) {
-    historyReadFailed(evt.error);
+    historyReadFailed(load, evt.error);
     return true;
   }
+  clearTimeout(load.deadline);
   load.messages = evt.data || [];
   const { legacyOwner: owner, executionClassic: source } = evt;
   if (owner?.sessionId && owner.sessionId === source?.sessionId && Number.isSafeInteger(source.branchEpoch)

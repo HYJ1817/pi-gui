@@ -633,7 +633,7 @@ async function makeSidebarWorld(handler = null) {
     const rpcSrc = read('public/rpc.js');
 
     check('D1. app.js 在项目 / bridgeRun 过滤之前路由标题事件', () => {
-      const start = appSrc.indexOf('function handleEvent(evt)');
+      const start = appSrc.indexOf('function handleEvent(evt, frameLength)');
       const end = appSrc.indexOf('switch (evt.type)', start);
       const body = start >= 0 && end > start ? appSrc.slice(start, end) : '';
       const route = body.indexOf("evt.type === 'session_title'");

@@ -119,11 +119,12 @@ async function main() {
   const { bundle } = require('./esm-bundle.cjs');
   const pub = path.resolve(__dirname, '../public');
   const app = bundle(path.join(pub, 'app.js')).code;
-  async function browser(state, { status, pendingHistory } = {}) {
+  async function browser(state, { status, pendingHistory, historyTimers } = {}) {
     const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { url: 'http://fixture', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window, calls = [], recoveryTimers = [];
     const nativeTimer = w.setTimeout.bind(w);
     w.setTimeout = (fn, ms, ...args) => {
+      if (historyTimers && ms === 5000) historyTimers.push(fn);
       if (ms === 10000 || ms === 20000) { recoveryTimers.push(fn); return nativeTimer(() => {}, 60000); }
       return nativeTimer(fn, ms, ...args);
     };
@@ -157,6 +158,133 @@ async function main() {
     w.events.emit({ bridgeRun: 5, _seq: w.S.seq + 1, _replay: replay,
       legacyOwner: { ...owner, sessionId: branch.sessionId },
       executionClassic: { ...branch, observedAt: Date.now() }, ...event });
+  }
+  for (const mode of ['timeout', 'early settlement', 'frame limit', 'size limit', 'read failure', 'superseded',
+    'late backlog', 'full backlog', 'settled before state', 'next turn', 'steer', 'healthy history', 'replay suffix']) {
+    const historyTimers = [];
+    const { w, dom, calls } = await browser('ready', {
+      status: { classicRunActive: true, legacyOwner: owner }, historyTimers,
+    });
+    try {
+      const commands = calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const reply = (command, data, success = true) => bootFrame(w, { type: 'response', command, success, data,
+        id: commands.find(request => request.type === command).id }, false);
+      const delta = text => ({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } });
+      const emit = event => bootFrame(w, event, false);
+      const expire = () => historyTimers.forEach(fn => fn());
+      const answer = { role: 'assistant', content: [{ type: 'text', text: 'final answer' }], stopReason: 'stop' };
+      const finish = (replay = false) => {
+        bootFrame(w, { type: 'message_end', message: answer }, replay);
+        bootFrame(w, { type: 'agent_settled' }, replay);
+      };
+      if (mode === 'late backlog' || mode === 'full backlog') {
+        if (mode === 'late backlog') expire();
+        const old = { sessionId: 'previous', branchEpoch: 2 };
+        if (mode === 'full backlog') {
+          // The server adds _replay after measuring its 8 MiB backlog.
+          const bus = createEventBus();
+          const frame = { ...delta('foreign'), bridgeRun: 5, legacyOwner: { ...owner, sessionId: old.sessionId }, executionClassic: old };
+          const budget = 8 * 1024 * 1024;
+          for (let i = 1; i <= 100; i++) {
+            const size = Math.floor(budget / 100) + Number(i <= budget % 100);
+            const overhead = JSON.stringify({ ...frame, padding: '', _seq: i }).length + 8;
+            bus.publish({ ...frame, padding: 'x'.repeat(size - overhead) });
+          }
+          try {
+            bus.subscribe({ on() {} }, { writeHead() {}, end() {}, write(line) {
+              if (line.startsWith('data: ')) w.events.onmessage({ data: line.slice(6, -2) });
+            } });
+          } finally { bus.closeAll(); }
+        }
+        bootFrame(w, delta('foreign'), true, old);
+        bootFrame(w, delta('foreign'), true, { ...currentBranch, branchEpoch: 2 });
+        check(w.S.legacyOwner.sessionId === owner.sessionId && !w.S.current, `${mode} isolates the entire initial replay`);
+        w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', bridgeRun: 5, bridgeRevision: 10 });
+        reply('get_state', { sessionId: owner.sessionId, isStreaming: true });
+        reply('get_messages', { messages: [{ role: 'user', content: 'current history' }] });
+        emit(delta('live'));
+        check(w.S.blocks.get(0)?.text === 'live' && w.S.thread.textContent.includes('current history') === (mode === 'full backlog'),
+          `${mode} keeps the live stream and respects the original read deadline`);
+        continue;
+      }
+      bootFrame(w, delta('foreign'), true, { ...currentBranch, branchEpoch: 2 });
+      bootFrame(w, delta('prefix'), true);
+      if (mode === 'settled before state') {
+        finish(true);
+        reply('get_state', { sessionId: owner.sessionId, isStreaming: false });
+        expire();
+        check(!w.S.streaming && w.S.thread.textContent.includes('final answer'), 'replayed settlement survives until state confirms its branch');
+        continue;
+      }
+      reply('get_state', { sessionId: owner.sessionId, isStreaming: true });
+      reply('get_available_thinking_levels', { levels: [] });
+      if (mode === 'replay suffix') {
+        reply('get_messages', { messages: [{ role: 'user', content: 'current history' }] });
+        bootFrame(w, delta(' suffix'), true);
+        check(w.S.blocks.get(0)?.text === 'prefix suffix', 'authenticated replay continues after a successful native read');
+        continue;
+      }
+      emit(delta(' suffix'));
+      if (mode === 'next turn' || mode === 'steer') {
+        emit({ type: 'message_end', message: answer });
+        if (mode === 'next turn') {
+          emit({ type: 'agent_settled' });
+          emit({ type: 'agent_start' });
+        }
+        emit({ type: 'message_start', message: { role: 'user', content: 'new input' } });
+        expire();
+        check(w.S.thread.textContent.includes('final answer') && w.S.thread.textContent.includes('new input'), `${mode} preserves the previous answer`);
+        continue;
+      }
+      if (mode === 'healthy history') {
+        finish();
+        await new Promise(resolve => setTimeout(resolve, 300));
+        reply('get_messages', { messages: [{ role: 'user', content: 'current history' }, answer] });
+        expire();
+        check(w.S.thread.textContent.includes('current history') && !w.S.thread.textContent.includes('读取超时')
+          && w.S.thread.querySelectorAll('.msg.assistant').length === 1, 'healthy history replaces the provisional answer once');
+        continue;
+      }
+      if (mode === 'superseded') {
+        w.document.dispatchEvent(new w.CustomEvent('pi-gui:reload-classic-history'));
+        historyTimers[0]();
+        check(!w.S.current && !w.S.thread.textContent.includes('无法读取'), 'retired timer cannot flush into the next boot');
+        continue;
+      }
+      if (mode === 'early settlement') {
+        finish();
+        check(w.S.thread.textContent.includes('final answer'), 'fast settlement preserves the committed output before the read deadline');
+      } else {
+        let expected = 'prefix suffix';
+        if (mode === 'timeout') expire();
+        if (mode === 'read failure') reply('get_messages', null, false);
+        if (mode === 'frame limit') {
+          for (let i = 0; i < 800; i++) emit(delta('x'));
+          expected += 'x'.repeat(800);
+        }
+        if (mode === 'size limit') {
+          emit({ ...delta('!'), message: { role: 'assistant', content: [{ type: 'text', text: 'x'.repeat(8 * 1024 * 1024) }] } });
+          expected += '!';
+        }
+        check(w.S.streaming && !w.el.btnStop.hidden && w.S.blocks.get(0)?.text === expected
+          && !w.S.thread.textContent.includes('正在恢复执行记录'), `${mode} drains only current output once and keeps Stop`);
+        emit(delta(' live'));
+        check(w.S.blocks.get(0)?.text === expected + ' live', `${mode} accepts subsequent live output`);
+        finish();
+      }
+      expire();
+      if (mode !== 'read failure') {
+        check(w.S.thread.textContent.includes('无法读取历史消息') && !w.el.toasts.textContent.includes('请刷新重试'),
+          `${mode} reports the recovery limit inline without covering the answer`);
+      }
+      reply('get_messages', { messages: [{ role: 'user', content: 'stale history' }] });
+      check(!w.S.streaming && w.S.thread.querySelectorAll('.msg.assistant').length === 1
+        && w.S.thread.textContent.includes('final answer') && !w.S.thread.textContent.includes('stale history'),
+      `${mode} ignores late history after settlement`);
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      dom.window.close();
+    }
   }
   {
     const pending = Promise.withResolvers();

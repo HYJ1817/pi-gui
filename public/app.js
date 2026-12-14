@@ -515,13 +515,13 @@ function connect() {
       if (evt._seq <= S.seq) return;
       S.seq = evt._seq;
     }
-    handle(evt);
+    handle(evt, e.data.length);
     if (evt.type === 'bridge_snapshot') toolReplay.clear();
   };
 }
 
-function handle(evt) {
-  return withNotificationSource(evt._replay ? 'history' : 'live', () => handleEvent(evt));
+function handle(evt, frameLength) {
+  return withNotificationSource(evt._replay ? 'history' : 'live', () => handleEvent(evt, frameLength));
 }
 
 /* ---------- P4-B：结构化生成失败的恢复入口 ----------
@@ -593,7 +593,7 @@ function attachGenerationRecovery(evt) {
   attachErrorRecovery(action, { run: id => runRecoveryAction(id, expected) });
 }
 
-function handleEvent(evt) {
+function handleEvent(evt, frameLength) {
   /* 授权撤销可能来自另一个 HTTP 调用（例如设置页/另一个客户端），不一定经过
    * preload 的本地事件。SSE 是后端通知所有窗口关闭外部标签、清缓存的通道。 */
   if (evt.type === 'external_grants') {
@@ -628,6 +628,7 @@ function handleEvent(evt) {
   }
   if (evt.type === 'bridge_status' || evt.type === 'bridge_snapshot') {
     if (evt._replay) return;
+    if (evt.type === 'bridge_snapshot') captureClassicBootReplay(evt, frameLength);
     return reconcileBridgeSnapshot(evt);
   }
   if (!S.hasProject && evt.type !== 'bridge_status' && Number.isInteger(evt.bridgeRun)) return;
@@ -638,7 +639,7 @@ function handleEvent(evt) {
   }
   if (evt._replay && evt.legacyOwner && (evt.legacyOwner.runtimeId !== S.bridgeInstance
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
-  if (evt._replay && captureClassicBootReplay(evt)) return;
+  if (evt._replay && captureClassicBootReplay(evt, frameLength)) return;
   if (evt.legacyOwner && evt.bridgeRun === S.bridgeRun) {
     const previousSession = S.legacyOwner?.sessionId;
     S.legacyOwner = evt.legacyOwner;
@@ -661,7 +662,7 @@ function handleEvent(evt) {
       workspaceId:S.legacyOwner?.workspaceId,workspaceEpoch:S.legacyOwner?.workspaceEpoch }}));
   if (evt.type !== 'bridge_status') { observeCapabilities(evt); observeApprovalEvent(evt); }
   observeFallbackEvent(evt);
-  if (!evt._replay && captureClassicBootReplay(evt)) return;
+  if (!evt._replay && captureClassicBootReplay(evt, frameLength)) return;
   switch (evt.type) {
     case 'bridge_status':
       return onBridge(evt);
