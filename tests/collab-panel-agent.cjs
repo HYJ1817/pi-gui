@@ -251,6 +251,69 @@ const check = async (name, fn) => { await fn(); checks++; console.log('ok ' + na
       assert.equal(peak, 1, 'one outstanding status request per panel');
     } finally { slow.close(); await new Promise(resolve => setTimeout(resolve, 60)); global.fetch = originalFetch; }
   });
+  await check('同一编辑器开始新生成后，旧轮询的取消终态不能停掉新建议的投递', async () => {
+    const generate = view => {
+      const input = view.host.querySelector('.collab-agent-input');
+      input.value = '更新节点';
+      input.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+      button(view.host, '让 Agent 修改').click();
+    };
+    const originalFetch = global.fetch;
+    const old = mount(); await tick(2);
+    generate(old); await tick(2);
+    source.observeClassic({ type: 'agent_start', bridgeRun: 7 });
+    source.observeClassic({ type: 'agent_settled', aborted: true, bridgeRun: 7 });
+    old.close();
+    let release, previous;
+    global.fetch = async (url, options) => {
+      const result = await originalFetch(url, options);
+      if (JSON.parse(options.body).action !== 'proposal_status' || previous) return result;
+      previous = await result.json();
+      await new Promise(resolve => { release = resolve; });
+      return result;
+    };
+    const next = mount();
+    try {
+      await tick();
+      assert.equal(previous?.generation?.state, 'failed');
+      const before = prompts.length;
+      generate(next); await tick();
+      assert.equal(prompts.length, before + 1);
+      release(); await tick();
+      feedRun({ version: 1, rationale: '新一轮建议', ops: [{ type: 'node.update', params: { id: 'n1', label: '下一轮' } }] });
+      for (let i = 0; i < 40 && !next.host.querySelector('.collab-rationale')?.textContent.includes('新一轮建议'); i++) await tick();
+      assert.match(next.host.querySelector('.collab-rationale')?.textContent ?? '', /新一轮建议/);
+    } finally { release?.(); next.close(); global.fetch = originalFetch; }
+  });
+  await check('轮询失去 Git 授权时停止并释放画布，迟到的旧查询不能覆盖后续保存', async () => {
+    const originalFetch = global.fetch;
+    let failPoll;
+    global.fetch = async (url, options) => {
+      if (JSON.parse(options.body).action !== 'proposal_status') return originalFetch(url, options);
+      return new Promise(resolve => {
+        failPoll = () => resolve({ json: async () => ({ ok: false, code: 'collab_git_required', error: COLLAB_MESSAGES.collab_git_required }) });
+      });
+    };
+    const waiting = mount();
+    try {
+      await tick(); failPoll(); await tick();
+      assert.equal(button(waiting.host, '重新检查').hidden, false);
+      assert.equal(waiting.host.querySelector('.collab-canvas'), null);
+      assert.match(waiting.host.querySelector('.collab-panel-status').textContent, /Git 项目/);
+      waiting.close(); failPoll = null;
+      const next = mount();
+      try {
+        await tick();
+        const revision = doc.revision;
+        button(next.host, '新增节点').click(); await tick();
+        assert.equal(doc.revision, revision + 1);
+        failPoll(); await tick();
+        assert.equal(button(next.host, '重新检查').hidden, true);
+        assert.ok(next.host.querySelector('.collab-canvas'));
+        assert.match(next.host.querySelector('.collab-panel-status').textContent, /已保存/);
+      } finally { next.close(); }
+    } finally { global.fetch = originalFetch; }
+  });
   dom.window.close();
   console.log(`Collab panel agent: ${checks}/${checks}; assertions=${assertions}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

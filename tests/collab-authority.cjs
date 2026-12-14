@@ -115,6 +115,10 @@ const denied = action => assert.rejects(action, e => e.code === 'collab_scope_un
         await denied(() => authority(req({ ...runtimeOwner, runtimeGeneration: 'stale' }, focused), () => {}));
         await assert.rejects(() => createReviewCommentAuthority(options)(req(runtimeOwner, focused), () => {}),
           error => error.code === 'comment_scope_unavailable');
+        execFileSync('git', ['init', '-q'], { cwd: plain, windowsHide: true, stdio: 'ignore' });
+        assert.equal((await open()).status, 200, 'the same Runtime can recheck newly available Git evidence');
+        assert.equal(opens, 2);
+        await denied(() => authority(req({ ...runtimeOwner, runtimeGeneration: 'stale' }, focused), () => {}));
       } finally { workspace = original; cwd = project; }
     });
     await check('pending native history requires a confirmed empty session and no previously bound identity', async () => {

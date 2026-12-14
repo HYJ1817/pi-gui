@@ -12,21 +12,23 @@ const check=async(name,fn)=>{await fn();checks++;console.log('ok '+name);};
 (async()=>{
   const dom=new JSDOM(fs.readFileSync(path.join(__dirname,'../public/index.html'),'utf8'),{url:'http://127.0.0.1/'});
   Object.assign(global,{window:dom.window,document:dom.window.document,localStorage:dom.window.localStorage,CustomEvent:dom.window.CustomEvent,
+    sessionStorage:dom.window.sessionStorage,MutationObserver:dom.window.MutationObserver,
     requestAnimationFrame:fn=>setTimeout(fn,0),cancelAnimationFrame:clearTimeout});
   const {S}=await import('../public/state.js');
   const api=await import('../public/api.js');
-  const {mountCollabPanel}=await import('../public/collab-panel.js');
+  const {mountCollabPanel,openCollabPanel}=await import('../public/collab-panel.js');
   const {createCollabService,COLLAB_MESSAGES}=await import('../server/collab-service.js');
   const {validateDocument}=await import('../lib/collab-doc.js');
   S.cwd='C:\\temp-fixture';S.workspaceGeneration=1;S.bridgeRun=1;S.state={sessionId:'native-a'};S.legacyOwner={sessionId:'native-a',runtimeGeneration:'1'};
-  let doc=null,hold=null,pending=null,failSave=false,openFailure=null;
+  let doc=null,hold=null,pending=null,failSave=false,openFailure=null,operationFailure=null;
   const scope={key:'a'.repeat(64),token:'b'.repeat(64),sessionId:'scope-session',assertCurrent(){}};
   const service=createCollabService({store:{read:()=>({doc}),write(_scope,base,value){assert.equal(base,doc?.revision??null);doc=validateDocument(value);return {doc};}}});
   const calls=[];
   global.fetch=async(url,options)=>{
     assert.equal(url,'/api/collab-documents');const body=JSON.parse(options.body);calls.push({body,headers:options.headers});
     let answer;
-    if(body.action==='open' && openFailure) answer={ok:false,code:openFailure,error:COLLAB_MESSAGES[openFailure]};
+    const failure = body.action === 'open' ? openFailure : body.action === 'operations' ? operationFailure : null;
+    if(failure) answer={ok:false,code:failure,error:COLLAB_MESSAGES[failure]};
     else try{answer=failSave&&body.action==='operations'?{ok:false,code:'collab_storage_write_failed',error:'保存失败'}:service.execute(scope,body);}
     catch(e){answer={ok:false,code:e.code,error:'操作未确认'};}
     if(hold===body.action){hold=null;return new Promise(resolve=>{pending=()=>resolve({json:async()=>answer});});}
@@ -115,6 +117,7 @@ const check=async(name,fn)=>{await fn();checks++;console.log('ok '+name);};
       assert.match(panel.host.querySelector('.collab-panel-status').textContent, message);
       assert.equal(button(panel.host, '新建流程图').hidden, true);
       assert.equal(button(panel.host, '重新打开').hidden, true);
+      assert.equal(button(panel.host, '重新检查').hidden, false);
       assert.equal(panel.host.querySelector('.collab-agent-row').hidden, true);
       assert.equal(panel.host.querySelector('.collab-panel-source').hidden, true);
       panel.close();
@@ -141,6 +144,7 @@ const check=async(name,fn)=>{await fn();checks++;console.log('ok '+name);};
     S.state = { sessionId: 'native-a', messageCount: 2 };
     await tick();
     assert.equal(reopen.hidden, false);
+    assert.equal(button(panel.host, '重新检查').hidden, true);
     panel.close(); openFailure = null;
   });
   await check('a provisional Runtime draft explains first send without issuing an ownerless request', async () => {
@@ -177,5 +181,97 @@ const check=async(name,fn)=>{await fn();checks++;console.log('ok '+name);};
     api.setGitConversationScope('runtime-b');assert.equal(panel.host.querySelectorAll('[data-node-id]').length,0);
     panel.close();runtimeStore.get=original;api.setGitConversationScope(null);showChat();
   });
+  const { initRightPane } = await import('../public/right-pane.js');
+  const surfaces = await import('../public/ui/secondary-surface.js');
+  const pane = initRightPane();
+  surfaces.configureSecondaryPane(pane, { getScope: () => S.workspaceGeneration });
+  surfaces.registerSecondaryTool({ id: 'collab', label: '协同文档', icon: 'diagram', open: openCollabPanel });
+  const open = () => surfaces.openSecondaryTool('collab');
+  const active = () => surfaces.secondarySurfaceInstance('collab');
+  const actions = start => calls.slice(start).map(c => c.body.action);
+  await check('rechecking Git obtains fresh authority and rejects duplicate clicks during the new open', async () => {
+    openFailure = 'collab_git_required';
+    const blocked = open(); await tick();
+    const recheck = button(blocked.host, '重新检查');
+    const start = calls.length;
+    openFailure = null; hold = 'open';
+    recheck.focus(); recheck.click();
+    const loading = active();
+    assert.equal(blocked.disposed, true);
+    assert.notEqual(loading, blocked);
+    assert.equal(document.activeElement.getAttribute('role'), 'tab');
+    recheck.click(); assert.equal(open(), loading);
+    assert.deepEqual(actions(start), ['open']);
+    assert.deepEqual(calls.at(-1).body, { action: 'open' });
+    pending(); await tick();
+    assert.equal(loading.host.querySelectorAll('[data-node-id]').length, doc.graph.nodes.length);
+    assert.equal(open(), loading);
+    assert.deepEqual(actions(start), ['open']);
+  });
+  await check('losing Git during a save releases the old editor and selecting the tool rechecks the current session', async () => {
+    const previous = active(), start = calls.length;
+    operationFailure = 'collab_git_required';
+    button(previous.host, '新增节点').click(); await tick();
+    assert.deepEqual(actions(start), ['operations']);
+    assert.equal(previous.host.querySelectorAll('[data-node-id]').length, 0);
+    assert.equal(button(previous.host, '重新检查').hidden, false);
+    operationFailure = null;
+    const restored = open(); await tick();
+    assert.equal(previous.disposed, true);
+    assert.equal(restored.host.querySelectorAll('[data-node-id]').length, doc.graph.nodes.length);
+    assert.deepEqual(actions(start), ['operations', 'close', 'open']);
+    assert.equal(calls[start + 1].body.editorId, calls[start].body.editorId);
+    assert.deepEqual(calls.at(-1).body, { action: 'open' });
+    button(restored.host, '新增节点').click(); await tick();
+    assert.notEqual(calls.at(-1).body.editorId, calls[start].body.editorId);
+  });
+  await check('a pending session can retry without a history notification and workspace retirement rejects late opens', async () => {
+    active().close(); openFailure = 'collab_session_pending';
+    const waiting = open(); await tick();
+    const recheck = button(waiting.host, '重新检查');
+    openFailure = null; hold = 'open';
+    const oldOwner = JSON.stringify(S.legacyOwner), start = calls.length;
+    recheck.click(); const loading = active();
+    S.workspaceGeneration++;
+    S.legacyOwner = { ...S.legacyOwner, sessionId: 'new-session' };
+    doc = null;
+    document.dispatchEvent(new window.CustomEvent('pi-gui:workspace-generation'));
+    assert.equal(loading.disposed, true);
+    recheck.click(); assert.deepEqual(actions(start), ['open']);
+    const next = open(); await tick(); pending(); await tick();
+    assert.deepEqual(actions(start), ['open', 'open', 'close']);
+    assert.equal(calls.at(-1).headers['X-Pi-Gui-Owner'], oldOwner);
+    assert.equal(calls[start + 1].headers['X-Pi-Gui-Owner'], JSON.stringify(S.legacyOwner));
+    assert.equal(active(), next); assert.equal(next.disposed, false);
+    assert.equal(next.host.querySelectorAll('[data-node-id]').length, 0);
+    assert.equal(button(next.host, '新建流程图').hidden, false);
+  });
+  await check('a Runtime replacement retires blocked controls and only its current owner can reopen', async () => {
+    const {runtimeStore,refreshRuntimeViews} = await import('../public/runtime-state.js');
+    const {showRuntimeConversation,showChat} = await import('../public/ui/workspace-surface.js');
+    const original = runtimeStore.get;
+    const record = {owner:{sessionId:'native-runtime',runtimeGeneration:'1'},item:{lifecycle:'ready'}};
+    runtimeStore.get = id => id === 'runtime-a' ? record : original.call(runtimeStore,id);
+    try {
+      active().close(); api.setGitConversationScope('runtime-a'); showRuntimeConversation();
+      openFailure = 'collab_git_required';
+      const blocked = open(); await tick();
+      const oldCheck = button(blocked.host, '重新检查');
+      const start = calls.length;
+      record.owner = { ...record.owner, runtimeGeneration: '2' };
+      refreshRuntimeViews();
+      assert.equal(oldCheck.hidden, true);
+      oldCheck.click(); assert.equal(calls.length, start);
+      openFailure = null; button(blocked.host, '重新打开').click(); await tick();
+      assert.equal(blocked.disposed, true);
+      assert.deepEqual(actions(start), ['open']);
+      assert.equal(calls.at(-1).headers['X-Pi-Gui-Owner'], JSON.stringify(record.owner));
+      assert.equal(calls.at(-1).headers['X-Pi-Gui-Conversation'], 'runtime-a');
+      assert.equal(button(active().host, '新建流程图').hidden, false);
+    } finally {
+      active()?.close(); runtimeStore.get = original; api.setGitConversationScope(null); showChat();
+    }
+  });
+  surfaces.configureSecondaryPane(null);
   dom.window.close();console.log(`Collab panel: ${checks}/${checks}; assertions=${assertions}`);
 })().catch(e=>{console.error(e);process.exitCode=1;});
