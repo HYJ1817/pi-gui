@@ -85,7 +85,7 @@ function prepareFakePi(world) {
   fs.writeFileSync(path.join(pkg, 'dist/core/extensions/types.d.ts'), '"tool_call" "tool_execution_end" getAllTools() registerTool<');
   fs.writeFileSync(path.join(pkg, 'dist/cli/args.js'), 'if (arg === "--extension") {}');
   const shim = path.join(world, 'pi.cmd');
-  fs.writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${path.join(pkg, 'cli.cjs')}" %*\r\n`, { flag: 'wx' });
+  fs.writeFileSync(shim, require('./pi-npm-shim.cjs').npmShim('cli.cjs'), { flag: 'wx' });
   return shim;
 }
 async function freePort() {
