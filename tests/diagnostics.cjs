@@ -303,6 +303,74 @@ const path = require('node:path');
     assert.equal(noProject.checks.find((x) => x.id === 'pi-running').ok, null);
   });
 
+  const { createPiVersion } = await import('../server/pi-version.js');
+  let clock = 0;
+  let syncCalls = 0;
+  let asyncCalls = 0;
+  let identity = 'A';
+  const version = createPiVersion({
+    identityKey: () => identity,
+    ttlMs: 10,
+    now: () => clock,
+    probeVersion: () => { syncCalls++; return '1.0.0'; },
+    probeVersionAsync: async () => {
+      asyncCalls++;
+      await new Promise(resolve => setImmediate(resolve));
+      return '1.1.0';
+    },
+  });
+  const about = createDiagnostics({
+    runtime, rpc, agentRegistry, mcp, dataDir, env: {},
+    withPreparedVersion: version.withPreparedVersion,
+    piVersion: () => version.read(),
+  });
+  ok('直接读取诊断快照保留同步契约', () => {
+    assert.equal(about.readSnapshot().pi.version, '1.0.0');
+    assert.equal(syncCalls, 1);
+    assert.equal(asyncCalls, 0);
+  });
+  clock = 10;
+  async function request(method) {
+    const response = {
+      writeHead(code) { this.statusCode = code; },
+      end(text) { this.body = JSON.parse(text); },
+    };
+    await about.handle({ method }, response);
+    return response;
+  }
+  const rejected = await request('POST');
+  ok('非 GET 请求不触发诊断预读', () => {
+    assert.equal(rejected.statusCode, 405);
+    assert.equal(asyncCalls, 0);
+  });
+  const responses = await Promise.all([request('GET'), request('GET')]);
+  ok('版本 TTL 到期的并发诊断等待同一个异步探测，避免同步启动 CLI', () => {
+    assert.equal(syncCalls, 1);
+    assert.equal(asyncCalls, 1);
+    for (const response of responses) {
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.body.diagnostics.pi.version, '1.1.0');
+    }
+  });
+
+  clock = 20;
+  const changed = request('GET');
+  identity = 'B';
+  const stale = await changed;
+  ok('预读期间安装变化时诊断不会同步启动替代 CLI', () => {
+    assert.equal(stale.statusCode, 200);
+    assert.equal(stale.body.diagnostics.pi.version, null);
+    assert.equal(syncCalls, 1);
+    assert.equal(asyncCalls, 2);
+    assert.equal(version.peek(), null);
+  });
+  const retry = await request('GET');
+  ok('下一次诊断异步重新核对新安装', () => {
+    assert.equal(retry.body.diagnostics.pi.version, '1.1.0');
+    assert.equal(syncCalls, 1);
+    assert.equal(asyncCalls, 3);
+  });
+
   fs.rmSync(root, { recursive: true, force: true });
   console.log(`diagnostics: ${pass} passed`);
 })().catch((err) => {

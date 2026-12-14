@@ -455,6 +455,9 @@ GET https://pi.dev/api/latest-version
 
 - **超时 8 秒**，**TTL 30 分钟**，**single-flight**（并发调用只打一次公网），
   **只缓存成功结果**（失败不写缓存，点「重试」立刻可以重来）。
+- 每次检查都重新核对本机安装。优先复用同一次入口验证读到的 `package.json`，
+  需要 `--version` 时按安装身份合并并发异步探测，限时 8 秒、输出上限 16 KiB。
+  安装变化时撤销旧结果。信息页诊断与检查共享探测，读取失败显示未知。
 - 请求里**只有** `User-Agent: pi-gui/<GUI 版本>` 与 `Accept: application/json`；
   `redirect: 'error'`（`packageName` 这类判据不能被一次跳转绕过去）。
   没有 cookie / token / cwd / 项目名 / 会话 / 模型 / provider。
@@ -491,7 +494,7 @@ idle → checking → available → updating → verifying → restarting → la
 
 | | 内容 | 谁写 | 谁读 |
 |---|---|---|---|
-| 检查状态 | 公网检查结果 + TTL（`{at, payload}`） | `readStatus()` 走公网那一次 | 只有「没有更新状态」或**用户显式 `force=1`** 时 |
+| 检查状态 | 公网版本及 TTL，另存最近一次本机比较和确认 ID | `readStatus()` | 空闲检查和用户显式刷新 |
 | 更新执行状态 | 相位（`updating`/`verifying`/`restarting`）+ 终态（`latest`/`failed`）+ `installedVersion` / `errorCode` / 脱敏 `error` | `POST` 起的那次执行 | 只要存在，`GET` 一律回它 |
 
 规则：
@@ -503,7 +506,7 @@ idle → checking → available → updating → verifying → restarting → la
 3. **失败后**：`phase:'failed'`、`running:false`、`errorCode` + 脱敏 `error`
    （有证据时带上 current/latest）。**轮询里的普通 GET 不会**用一次新的公网检查
    把它覆盖掉 —— 连续轮询都保持 `failed`。
-4. **只有用户显式点「检查 Pi 更新」（`?force=1`）** 才允许用新的检查覆盖终态。
+4. 同一安装保留终态，显式刷新（`?force=1`）可重新检查。安装身份变化时清除旧终态、诊断结果和确认 ID，继续使用有效的公网版本缓存。
 5. **「一个字节都没改」的失败也是失败**：暂停失败（`pause-timeout` /
    `pause-failed` / `already-in-maintenance` → `update-running`）同样必须落
    `phase:'failed'` + `errorCode` + 脱敏 error，`updateAvailable:false`，
@@ -543,6 +546,7 @@ pi 包的读盘）。它**不阻塞启动、不轮询、绝不安装**，吃 TTL
   "confirm": true,
   "expectedCurrentVersion": "0.99.2",
   "expectedLatestVersion": "1.0.0",
+  "confirmationId": "<GET 返回的确认 ID>",
   "__expectedCwd": "C:\\项目"
 }
 ```
@@ -554,7 +558,8 @@ pi 包的读盘）。它**不阻塞启动、不轮询、绝不安装**，吃 TTL
 `__expectedCwd` 是既有的工作区过期守卫（切换项目会让 pi 以新 cwd 重启，
 在那次重启里替换 runtime 文件正是要避免的）：对不上是 `workspace-stale`。
 
-**renderer 不能传执行参数。** 只认上面这五个字段；`command` / `args` /
+`confirmationId` 绑定本机入口、当前版本和目标版本。同版本切换安装也需要重新确认。
+**renderer 不能传执行参数。** 只认上面这六个字段。`command` / `args` /
 `packageName` / `version` / `url` / `env` **一律忽略** ——
 所以这个端点不可能是「任意命令执行器」。
 
@@ -601,9 +606,11 @@ no-project / maintenance 六种状态，以及 `new_session`（换时间线）�
 <当前 launch identity 的官方入口> update --self
 ```
 
-入口由 `piLaunch.packageDir()` → `buildPiEntry()` 派生，并且**在闸门那一步解析一次之后
-一路带下去**（执行时用的就是闸门解析出来的那个 entry 对象，不是重新找的一份）——
-身份同源，不存在「检查的是 A、更新的是 B」。证明不了就是 `unsupported`：
+入口由 `piLaunch.cliEntry()` 从同一份验证记录派生。暂停 bridge 后再次核对安装和版本，
+启动前比对确认过的入口身份与真实路径。更新后允许同一包目录内的 npm 原位替换。
+GUI 使用临时工作目录和独立 Pi 配置运行官方更新器，跳过自定义更新命令及 `npmCommand`。
+已验证的 Windows npm 安装只在子进程中设置对应的 `NPM_CONFIG_PREFIX`，保留代理设置。
+证明不了入口时返回 `unsupported`。
 「当前这份 Pi 无法通过官方 self-update 更新」—— **绝不退回 PATH 上的另一份 `pi`**
 （P20.5「两份 identity」的老坑），不 `npm install -g`、不 pnpm / bun / curl、
 不下载执行安装包、不更新 Extension / Node / `models.json`。
@@ -617,7 +624,7 @@ no-project / maintenance 六种状态，以及 `new_session`（换时间线）�
 - **闸门层**（还没有暂停 bridge，一个字节都没改）：`confirm-required` / `bad-action` /
   `update-running` / `workspace-stale` / `offline` / `stale-current` / `stale-target` /
   `no-update` / `check-failed` / `busy-*`（`busy-turn`、`busy-cli`、`busy-plan`、
-  `busy-unknown`）/ `unsupported`。
+  `busy-unknown`）/ `unsupported` / `identity-changed` / `version-unknown`。
 - **执行层**（bridge 已经被暂停）：`pause-failed`（**没停成，所以不 resume** ——
   那不是我们停的 bridge，掀掉别人的维护态只会更糟）/ `update-timeout` /
   `update-spawn-failed` / `update-failed` / `verify-failed`（这几个都在 `finally` 里

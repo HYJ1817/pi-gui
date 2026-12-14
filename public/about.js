@@ -11,7 +11,7 @@
  */
 import { fetchDiagnostics } from './api.js';
 import { appUpdateSnapshot } from './app-update.js';
-import { getPiUpdateState, renderPiUpdateSection } from './pi-update.js';
+import { getPiUpdateState, reconcilePiVersion, renderPiUpdateSection } from './pi-update.js';
 import { getUpdateState, openExternal, renderUpdateSection } from './update.js';
 import { restartPi } from './providers.js';
 import { createIcon } from './ui/icons.js';
@@ -158,9 +158,11 @@ export function openAboutSettings({
 
     const hero = buildHero(card);
     let heroSeq = 0;
+    let checkedVersion = '';
 
     const loadHero = async () => {
       const seq = ++heroSeq;
+      checkedVersion = '';
       const retryHadFocus = hero.error.contains(document.activeElement);
       hero.version.textContent = '版本 读取中…';
       hero.meta.textContent = '正在读取应用信息…';
@@ -172,6 +174,9 @@ export function openAboutSettings({
         paintHeroError(hero, '无法读取应用信息，请重试。', loadHero);
       } else {
         paintHero(hero, diagnostics);
+        // 检查完成后，迟到的诊断快照不能覆盖更新接口刚核对的版本。
+        if (checkedVersion) hero.meta.textContent = `Pi ${checkedVersion}`;
+        else if (diagnostics.pi?.available !== false) reconcilePiVersion(diagnostics.pi?.version);
       }
       /* 旧的「重试」按钮已经随错误行一起被替换；焦点回到 hero。 */
       if (retryHadFocus) hero.focus({ preventScroll: true });
@@ -202,7 +207,13 @@ export function openAboutSettings({
       title: 'Pi 运行时',
       description: '更新 Pi GUI 驱动的外部 Pi 程序；与 pi-GUI 自身更新相互独立。',
     });
-    renderPiUpdateSection(piUpdate.body, getPiUpdateState().currentVersion || '', { heading: false });
+    renderPiUpdateSection(piUpdate.body, getPiUpdateState().currentVersion || '', {
+      heading: false,
+      onVersion(version) {
+        checkedVersion = version;
+        if (hero.error.hidden) hero.meta.textContent = `Pi ${version}`;
+      },
+    });
     card.appendChild(piUpdate.panel);
 
     card.appendChild(createSettingsCard({

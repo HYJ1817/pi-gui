@@ -20,9 +20,10 @@ function methodNotAllowed(res) {
 /**
  * @param setup       `createEnvironmentSetup()`
  * @param install     `createEnvironmentInstall()`
+ * @param pathBusyReason  写入前同步核对当前 Pi 是否仍被占用
  * @param onPiPathChanged  Pi 路径改变后清 identity 缓存（server.js 注入）
  */
-export function createEnvironmentRoutes({ setup, install = null, desktop = false, onPiPathChanged = null, onReady = null, now = () => new Date() } = {}) {
+export function createEnvironmentRoutes({ setup, install = null, desktop = false, pathBusyReason = null, onPiPathChanged = null, onReady = null, now = () => new Date() } = {}) {
   if (!setup) throw new Error('environment routes require setup');
 
   async function report(res, force = false) {
@@ -40,6 +41,12 @@ export function createEnvironmentRoutes({ setup, install = null, desktop = false
       return { status: 409, ok: false, code: 'env-locked', error: '已通过环境变量 PI_BIN 指定 Pi，向导不会覆盖它。' };
     }
     if (install?.busy?.()) return { status: 409, ok: false, code: 'busy', error: '请等待当前安装结束。' };
+    try {
+      const busy = pathBusyReason?.();
+      if (busy) return { status: 409, ok: false, code: busy.code, error: busy.error };
+    } catch {
+      return { status: 409, ok: false, code: 'busy-unknown', error: '无法确认 Pi 是否空闲，请稍后重试。' };
+    }
     const result = setup.setPiBinOverride(value);
     if (!result.ok) return { status: 400, ok: false, code: result.code || 'bad-path', error: result.error || 'Pi 路径不合法。' };
     try { onPiPathChanged?.(); } catch { /* 下一次检测会重新解析 */ }

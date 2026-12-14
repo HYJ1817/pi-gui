@@ -21,6 +21,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { npmShim } = require('./fixtures/pi-npm-shim.cjs');
 
 const TMP_ROOT = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-env-install-'));
 const ORIGINAL_PATH = process.env.PATH;
@@ -88,8 +89,11 @@ function makeHarness({
   steps = ['node', 'pi', 'git'],
   locked = false,
   verifyReady = true,
+  piShim = npmShim(),
+  probePi = () => '1.5.2',
   blockingDownload = false,
   verifyGate = null,
+  fsApi = fs,
   onInstalled = null,
   badChecksum = false,
   missingOfficialChecksum = false,
@@ -161,14 +165,14 @@ function makeHarness({
           bin: { pi: 'dist/bundle/cli.js' },
         }));
         write(path.join(pkgDir, 'dist', 'bundle', 'cli.js'), '// fake pi');
-        write(path.join(prefix, 'pi.cmd'), '@echo off\r\n');
+        write(path.join(prefix, 'pi.cmd'), piShim);
         return ok('');
       }
       return ok('');
     }
     if (/node(?:\.exe)?$/i.test(cmd)) {
       if (list[0] === '--version') return ok(`v${NODE_LTS.version}`);
-      if (list[list.length - 1] === '--version') return ok('1.5.2');
+      if (list[list.length - 1] === '--version') return ok(probePi(list[0], store.paths()));
       return ok('');
     }
     if (/git(?:\.exe)?$/i.test(cmd)) return ok(`git version ${GIT_MINIGIT.version}.windows.1`);
@@ -226,6 +230,7 @@ function makeHarness({
     },
     env,
     isWin: true,
+    fsApi,
     io,
     desktop,
     now,
@@ -446,6 +451,96 @@ async function waitFor(fn, timeoutMs = 8000) {
       process.chdir(previousCwd);
       await h.instance.dispose();
     }
+  });
+
+  for (const [label, options, code, probes] of [
+    ['提前退出的 shim', { piShim: npmShim().replace('SETLOCAL', 'EXIT /b\r\nSETLOCAL') }, 'install-incomplete', 0],
+    ['转发到其他 CLI 的 shim', { piShim: npmShim('dist/other.js') }, 'install-incomplete', 0],
+    ['暂存 CLI 报告预发行版', { probePi: () => '1.5.2-beta.1' }, 'verify-failed', 1],
+    ['最终目录版本变化', { probePi: (cli, paths) => cli.startsWith(paths.piPrefix + path.sep) ? '1.6.0' : '1.5.2' }, 'verify-failed', 2],
+    ['最终目录探测中 shim 被替换', { probePi(cli, paths) {
+      if (cli.startsWith(paths.piPrefix + path.sep)) write(paths.piBin, npmShim('dist/other.js'));
+      return '1.5.2';
+    } }, 'verify-failed', 2],
+    ['最终 RPC 复检失败', { verifyReady: false }, 'verify-failed', 2],
+    ['最终版本写入失败', {}, 'config-write-failed', 2],
+  ]) {
+    await checkWin(`Pi 安装拒绝${label}，原目录与版本记录保持一致`, async () => {
+      const h = makeHarness({ steps: ['pi'], ...options });
+      write(path.join(h.env.PATH, 'node.exe'));
+      write(path.join(h.env.PATH, 'node_modules', 'npm', 'bin', 'npm-cli.js'));
+      const { piBin, piPrefix } = h.store.paths();
+      const pkg = path.join(piPrefix, 'node_modules', STORE_MOD.PI_PACKAGE);
+      write(piBin, npmShim());
+      write(path.join(pkg, 'package.json'), JSON.stringify({ name: STORE_MOD.PI_PACKAGE, version: '1.4.0', bin: { pi: 'dist/bundle/cli.js' } }));
+      const old = write(path.join(pkg, 'dist/bundle/cli.js'), '// previous');
+      assert.equal(h.store.recordManaged({ piVersion: '1.4.0' }), true);
+      if (code === 'config-write-failed') h.store.recordManaged = () => false;
+      try {
+        const result = await h.instance.start({ planId: PLAN_ID, components: ['pi'], consent: true });
+        assert.equal(result.ok, true);
+        const job = await waitFor(() => {
+          const current = h.instance.getJob(result.job.id);
+          return current?.finishedAt ? current : null;
+        });
+        assert.equal(job.state, 'failed');
+        assert.equal(job.errorCode, code);
+        assert.equal(job.completedSteps, 0);
+        assert.equal(job.components[0].status, 'failed');
+        assert.equal(job.components[0].version, null);
+        assert.equal(h.calls.filter(call => call.list[1] === '--version' && call.list[0].endsWith('cli.js')).length, probes);
+        assert.equal(fs.readFileSync(piBin, 'utf8'), npmShim());
+        assert.equal(fs.readFileSync(old, 'utf8'), '// previous');
+        assert.equal(h.store.read().managed.piVersion, '1.4.0');
+        assert.equal(h.counters.onInstalled, 0);
+      } finally { await h.instance.dispose(); }
+    });
+  }
+
+  await checkWin('恢复旧目录被文件占用阻止时，报告替换失败并保留独立备份', async () => {
+    const fsApi = { ...fs, renameSync(source, target) {
+      if (path.basename(source).includes('pi-backup')) throw Object.assign(Error('fixture locked'), { code: 'EPERM' });
+      fs.renameSync(source, target);
+    } };
+    const h = makeHarness({ steps: ['pi'], fsApi, verifyReady: false });
+    write(path.join(h.env.PATH, 'node.exe'));
+    write(path.join(h.env.PATH, 'node_modules/npm/bin/npm-cli.js'));
+    write(path.join(h.store.paths().piPrefix, 'previous'), 'original');
+    try {
+      const result = await h.instance.start({ planId: PLAN_ID, components: ['pi'], consent: true });
+      assert.equal(result.ok, true);
+      await waitFor(() => !h.instance.busy());
+      const job = h.instance.getJob(result.job.id);
+      assert.equal(job.state, 'failed');
+      assert.equal(job.errorCode, 'swap-failed');
+      const backup = fs.readdirSync(h.runtimeDir).find(name => name.includes('pi-backup'));
+      assert.equal(fs.readFileSync(path.join(h.runtimeDir, backup, 'previous'), 'utf8'), 'original');
+    } finally { await h.instance.dispose(); }
+  });
+
+  await checkWin('首次安装复检失败后释放临时选中的托管路径，原进程允许重试', async () => {
+    const gate = deferred();
+    const h = makeHarness({ steps: ['pi'], verifyGate: gate, verifyReady: false });
+    write(path.join(h.env.PATH, 'node.exe'));
+    write(path.join(h.env.PATH, 'node_modules/npm/bin/npm-cli.js'));
+    try {
+      const request = { planId: PLAN_ID, components: ['pi'], consent: true };
+      const result = await h.instance.start(request);
+      assert.equal(result.ok, true);
+      await waitFor(() => h.instance.currentJob()?.state === 'verifying');
+      assert.equal(h.store.effectivePiBin().source, 'managed');
+      gate.resolve();
+      await waitFor(() => !h.instance.busy());
+      assert.equal(h.instance.getJob(result.job.id).state, 'failed');
+      assert.equal(h.store.effectivePiBin().locked, false);
+      assert.equal(fs.existsSync(h.store.paths().piPrefix), false);
+      h.setup.check = async () => h.instance.currentJob()?.state === 'verifying' ? readyReport() : planReport(['pi']);
+      const retry = await h.instance.start(request);
+      assert.equal(retry.ok, true);
+      await waitFor(() => !h.instance.busy());
+      assert.equal(h.instance.getJob(retry.job.id).state, 'succeeded');
+      assert.equal(h.store.effectivePiBin().source, 'managed');
+    } finally { gate.resolve(); await h.instance.dispose(); }
   });
 
   await checkWin('只请求计划里的组件：不装 Git 时任务里根本没有它', async () => {
@@ -755,6 +850,43 @@ async function waitFor(fn, timeoutMs = 8000) {
     } finally {
       await new Promise((resolve) => server.close(resolve));
     }
+  });
+
+  await check('Pi 正忙时 HTTP 和原生路径更改均返回 409，空闲后允许重新选择', async () => {
+    const writes = [];
+    let busy = true;
+    const setup = {
+      setPiBinOverride: value => { writes.push(value); return { ok: true }; },
+      check: async () => readyReport(),
+    };
+    const routes = createEnvironmentRoutes({ setup,
+      pathBusyReason: () => busy ? { code: 'busy-runtime', error: '正在运行会话。' } : null,
+    });
+    const server = http.createServer((req, res) => routes.handle(req, res, new URL(req.url, 'http://127.0.0.1')));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const response = await fetch(`http://127.0.0.1:${server.address().port}/api/environment/pi-path`, {
+        method: 'POST', body: JSON.stringify({ path: null }),
+      });
+      assert.equal(response.status, 409);
+      assert.equal((await response.json()).code, 'busy-runtime');
+      assert.equal((await routes.setPiPath('C:/new/pi.exe')).status, 409);
+      assert.deepEqual(writes, []);
+      busy = false;
+      assert.equal((await routes.setPiPath('C:/new/pi.exe')).status, 200);
+      assert.deepEqual(writes, ['C:/new/pi.exe']);
+    } finally { await new Promise(resolve => server.close(resolve)); }
+  });
+
+  await check('忙状态核对异常时拒绝写入路径且隐藏异常内容', async () => {
+    const routes = createEnvironmentRoutes({
+      setup: { setPiBinOverride: () => assert.fail('不得修改路径') },
+      pathBusyReason: () => { throw Error('private fixture'); },
+    });
+    const result = await routes.setPiPath(null);
+    assert.equal(result.status, 409);
+    assert.equal(result.code, 'busy-unknown');
+    assert.equal(JSON.stringify(result).includes('private fixture'), false);
   });
 
   await check('PI_BIN 锁定时 pi-path 返回 409，不会接受页面送来的路径', async () => {

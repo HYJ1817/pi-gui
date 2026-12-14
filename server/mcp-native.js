@@ -85,6 +85,8 @@
  */
 
 import fs from 'node:fs';
+import { isSea } from '../lib/assets.js';
+import { resolveExecutable } from './process-runner.js';
 import os from 'node:os';
 import path from 'node:path';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
@@ -114,6 +116,7 @@ const RUNTIME_STATES = new Set(['connecting', 'connected', 'needs-auth', 'discon
  * —— 上游若哪天从 CLI 侧也报这个值，我们不会把它折成 `null`。 */
 const RUNTIME_SCOPES = new Set(['global', 'project', 'extension']);
 const MAX_FILE_BYTES = 256 * 1024;
+const PI_PACKAGE = '@earendil-works/pi-coding-agent';
 const MAX_TOOLS = 200;
 /** raw MCP tool name 的展示长度上限（见 `sanitizeMcpRawToolName`）。 */
 const MAX_TOOL_NAME = 128;
@@ -574,20 +577,31 @@ export function parseMcpServers(data, { scope = null, takenNames = null, knownBa
 }
 
 /** 从 launch identity 派生可执行的 pi 入口（与 bridge 同一份包，无 PATH、无 shim）。 */
-export function buildPiEntry(packageDir) {
+export function buildPiEntry(packageDir, manifest = null) {
   if (typeof packageDir !== 'string' || !packageDir) return null;
   try {
-    const file = path.join(packageDir, 'package.json');
-    const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
-    const pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    let pkg = manifest;
+    if (!pkg) {
+      const file = path.join(packageDir, 'package.json');
+      const stat = fs.statSync(file);
+      if (!stat.isFile() || stat.size > MAX_FILE_BYTES) return null;
+      pkg = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+    }
+    if (!pkg || pkg.name !== PI_PACKAGE) return null;
     const bin = pkg && pkg.bin;
     const rel = typeof bin === 'string' ? bin : bin && bin.pi;
     if (typeof rel !== 'string' || !rel) return null;
-    const entryPath = path.join(packageDir, rel);
+    const entryPath = path.resolve(packageDir, rel);
+    const relative = path.relative(packageDir, entryPath);
+    if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative)) return null;
     const ext = path.extname(entryPath).toLowerCase();
     if ((ext !== '.js' && ext !== '.mjs' && ext !== '.cjs') || !fs.statSync(entryPath).isFile()) return null;
-    return { ok: true, kind: 'node', cmd: process.execPath, baseArgs: [entryPath], packageDir, version: '', entryPath };
+    const realPackage = fs.realpathSync.native(packageDir);
+    const realEntry = fs.realpathSync.native(entryPath);
+    const realRelative = path.relative(realPackage, realEntry);
+    if (!realRelative || realRelative === '..' || realRelative.startsWith(`..${path.sep}`) || path.isAbsolute(realRelative)) return null;
+    const cmd = isSea() ? resolveExecutable('node', []).command : process.execPath;
+    return { ok: true, kind: 'node', cmd, baseArgs: [realEntry], packageDir: realPackage, version: '', entryPath: realEntry };
   } catch {
     return null;
   }
@@ -612,6 +626,7 @@ export function createMcpNative({
   runtime,
   env = process.env,
   resolvePackageDir = null,
+  resolveEntry = null,
   resolveLaunchIdentity = null,
   readTrust = null,
   rpc = null,
@@ -686,6 +701,10 @@ export function createMcpNative({
   }
 
   function entry() {
+    if (resolveEntry) {
+      const selected = resolveEntry();
+      return selected?.ok ? selected : null;
+    }
     return buildPiEntry(packageDir());
   }
 

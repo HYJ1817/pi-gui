@@ -330,7 +330,10 @@ function writePiPackage(root, engines) {
 
   await check('报告里的 Pi 来源区分 managed / override，而不是一律叫 env', async () => {
     const fx = makeFixture({ label: 'pi-source' });
-    write(path.join(fx.runtimeDir, 'pi', 'pi.cmd'), '@echo off\r\n');
+    const piDir = path.join(fx.runtimeDir, 'pi', 'node_modules', '@earendil-works', 'pi-coding-agent');
+    write(path.join(piDir, 'package.json'), JSON.stringify({ name: '@earendil-works/pi-coding-agent', version: '1.5.2', bin: { pi: 'cli.js' } }));
+    write(path.join(piDir, 'cli.js'), '// fixture');
+    write(path.join(fx.runtimeDir, 'pi', 'pi.cmd'), require('./fixtures/pi-npm-shim.cjs').npmShim('cli.js'));
     write(path.join(fx.dataDir, 'environment.json'), JSON.stringify({
       version: 1,
       managed: { piVersion: '1.5.2' },
@@ -339,6 +342,21 @@ function writePiPackage(root, engines) {
     const report = await setup.check({ force: true });
     assert.equal(report.components.pi.source, 'managed');
     assert.equal(report.setup.piBinSource, 'managed');
+  });
+
+  await check('身份变更使环境报告和 RPC 缓存失效，拒绝探测时替换的结果', async () => {
+    const fx = makeFixture({ label: 'identity' });
+    let key = 'A';
+    fx.piLaunch.identityKey = () => key;
+    const { setup } = buildSetup(fx);
+    await setup.check();
+    key = 'B';
+    assert.equal(setup.diagnosticsSummary().ready, null);
+    await setup.check();
+    assert.equal(fx.mocks.rpcCalls, 2);
+    fx.piVersion.readAsync = async () => { key = 'C'; return fx.piVersion.read(); };
+    await assert.rejects(setup.check({ force: true }), /identity-changed/);
+    assert.equal(setup.diagnosticsSummary().ready, null);
   });
 
   section('RPC 缓存与探测判据');

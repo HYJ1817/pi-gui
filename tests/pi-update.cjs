@@ -15,6 +15,7 @@
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
@@ -80,6 +81,9 @@ function fakeChild() {
     busy = null,
     pause = { ok: true },
     currentCwd = null,
+    resolveIdentity = null,
+    readVersion = null,
+    timeoutMs,
     ttlMs = 30 * 60 * 1000,
     /* 让 updater 卡住不返回：用来在「更新中」采样 GET 的真实相位。 */
     runGate = null,
@@ -107,10 +111,12 @@ function fakeChild() {
       guiVersion: '0.17.0',
       now: () => clock,
       ttlMs,
-      readVersion: (opts = {}) => {
+      timeoutMs,
+      resolveIdentity,
+      readVersion: readVersion || ((opts = {}) => {
         state.sequence.push(opts.force ? 'read:force' : 'read');
         return { value: state.current, source: 'package.json', status: 'known', verification };
-      },
+      }),
       resolveUpdaterTarget: () => {
         state.resolved += 1;
         return resolveOk ? { ok: true, entry } : { ok: false, code: 'no-proven-entry' };
@@ -269,6 +275,213 @@ function fakeChild() {
 
   const good = () => ({ action: 'update', confirm: true, expectedCurrentVersion: '0.99.2', expectedLatestVersion: '1.0.0' });
 
+  for (const stage of ['fetch', 'json']) {
+    const delayed = Promise.withResolvers();
+    const { update, state } = harness({
+      timeoutMs: 25,
+      fetchImpl: () => {
+        if (state.calls.length > 1) return okFetch()();
+        return stage === 'fetch' ? delayed.promise : { ok: true, json: () => delayed.promise };
+      },
+    });
+    const requests = Promise.all([update.readStatus(), update.startUpdate(good())]);
+    const watchdog = setTimeout(() => delayed.resolve(null), 1000);
+    const [status, posted] = await requests;
+    clearTimeout(watchdog);
+    check(`${stage} 忽略 abort 时并发 GET 和 POST 仍按超时收口`, () =>
+      status.errorCode === 'timeout' && posted.code === 'timeout' && state.calls.length === 1 &&
+      state.calls[0].init.signal.aborted && !state.paused && !state.runArgs.length);
+    const retry = await update.readStatus();
+    const late = await okFetch('2.0.0')();
+    delayed.resolve(stage === 'fetch' ? late : await late.json());
+    await tick();
+    check(`${stage} 超时立即释放单飞，迟到的响应不能覆盖重试结果`, () =>
+      retry.canUpdate && state.calls.length === 2 && update.snapshot().latestVersion === '1.0.0');
+  }
+  {
+    let key = 'A';
+    const { update, state } = harness({ resolveIdentity: () => ({ key, packageDir: 'pkg' }) });
+    const a = await update.readStatus();
+    key = 'B';
+    const snap = update.snapshot();
+    check('换安装后诊断快照清除旧版本与更新许可，且不触发请求或版本探测', () =>
+      snap.phase === 'idle' && !snap.canUpdate && !snap.currentVersion && !snap.cached &&
+      state.calls.length === 1 && state.sequence.length === 1);
+    key = 'A';
+    const posted = await update.startUpdate({ ...good(), confirmationId: a.confirmationId });
+    check('A → B → A 后不能重用旧确认，远端 TTL 保留', () =>
+      posted.code === 'identity-changed' && !state.paused && state.calls.length === 1);
+  }
+  {
+    let key = 'A';
+    const delayed = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const { update, state } = harness({
+      resolveIdentity: () => ({ key, packageDir: 'pkg' }),
+      readVersion: () => {
+        if (key === 'B') return { value: '0.99.3' };
+        started.resolve();
+        return delayed.promise;
+      },
+    });
+    const old = update.readStatus();
+    await started.promise;
+    key = 'B';
+    const fresh = update.readStatus();
+    delayed.resolve({ value: '0.99.2' });
+    const [a, b] = await Promise.all([old, fresh]);
+    check('旧安装仍在探测时，新安装独立重读本机版本并复用远端结果', () =>
+      !a.canUpdate && b.canUpdate && b.currentVersion === '0.99.3' && b.cached &&
+      update.snapshot().currentVersion === b.currentVersion && state.calls.length === 1);
+  }
+
+  {
+    let identity = 'A';
+    const { update, state } = harness({ resolveIdentity: () => ({ key: identity, packageDir: 'pkg-' + identity }) });
+    const a = await update.readStatus();
+    const again = await update.readStatus({ force: true });
+    check('同一安装和版本可复用确认，确认 ID 不包含本机身份', () =>
+      /^[a-f0-9-]{36}$/.test(a.confirmationId) && a.confirmationId === again.confirmationId &&
+      !JSON.stringify(a).includes('pkg-A') && !JSON.stringify(update.snapshot()).includes(a.confirmationId));
+    const plain = await harness().update.readStatus();
+    check('启用身份校验的可更新状态只多一个确认 ID', () =>
+      JSON.stringify(Object.keys(a).sort()) === JSON.stringify([...Object.keys(plain), 'confirmationId'].sort()));
+    identity = 'B';
+    const b = await update.readStatus();
+    check('同版本换安装后仍复用远端版本，旧确认作废', () =>
+      b.cached && state.calls.length === 2 && b.confirmationId !== a.confirmationId);
+    const stale = await update.runUpdate({ ...good(), confirmationId: a.confirmationId });
+    const missing = await update.runUpdate(good());
+    check('另一个窗口确认旧安装或缺少确认 ID 均不得进入维护', () =>
+      stale.code === 'identity-changed' && missing.code === 'identity-changed' && !state.paused && !state.runArgs.length);
+  }
+  {
+    let reads = 0;
+    const pending = Promise.withResolvers();
+    const { update, state } = harness({
+      resolveIdentity: () => ({ key: 'A', packageDir: 'pkg-A' }),
+      readVersion: () => {
+        reads++;
+        if (reads === 2) return pending.promise;
+        return { value: reads === 1 ? '0.99.2' : '0.99.3' };
+      },
+    });
+    const { confirmationId } = await update.readStatus();
+    const earlier = update.readStatus();
+    const posted = update.startUpdate({ ...good(), confirmationId });
+    pending.resolve({ value: '0.99.2' });
+    await earlier;
+    const rejected = await posted;
+    check('POST 不能以确认前发起的 GET 探测结果进入维护', () =>
+      rejected.code === 'stale-current' && !state.paused && !state.runArgs.length && state.calls.length === 1);
+  }
+  {
+    const pending = Promise.withResolvers();
+    let cwd = 'A';
+    const { update, state } = harness({ currentCwd: () => cwd, readVersion: () => pending.promise });
+    const posted = update.startUpdate({ ...good(), __expectedCwd: cwd });
+    cwd = 'B';
+    pending.resolve({ value: '0.99.2' });
+    const rejected = await posted;
+    check('POST 异步确认期间切换工作区，拒绝进入维护', () =>
+      rejected.code === 'workspace-stale' && !state.paused && !state.runArgs.length);
+  }
+  {
+    let local = null;
+    const { update, state } = harness({ readVersion: async () => ({ value: local }) });
+    const failed = await update.readStatus();
+    check('本机版本探测失败保持未知，不能报已是最新', () => !failed.ok && failed.phase === 'failed' &&
+      failed.errorCode === 'version-unknown' && !failed.canUpdate && !failed.currentVersion);
+    local = '0.99.2';
+    const retried = await update.readStatus();
+    check('本机探测失败后重试复用已验证的远端版本', () => retried.canUpdate && retried.cached && state.calls.length === 1);
+  }
+  {
+    let identity = 'A';
+    const { update } = harness({
+      resolveIdentity: () => ({ key: identity, packageDir: 'pkg-' + identity }),
+      readVersion: async () => { identity = 'B'; return { value: '0.99.2' }; },
+    });
+    const changed = await update.readStatus();
+    check('探测过程中换安装，拒绝把旧版本绑给新入口', () => changed.errorCode === 'identity-changed' &&
+      !changed.canUpdate && !update.snapshot().canUpdate);
+  }
+  {
+    let localReads = 0, remoteReads = 0;
+    const delayed = Promise.withResolvers();
+    const { update } = harness({
+      readVersion: async () => ++localReads === 2 ? delayed.promise : { value: '0.99.2' },
+      fetchImpl: () => okFetch(++remoteReads === 1 ? '1.0.0' : '1.1.0')(),
+    });
+    await update.readStatus();
+    const cached = [update.readStatus(), update.readStatus(), update.readStatus()];
+    check('并发缓存命中合并一次本机检查', () => localReads === 2 && remoteReads === 1);
+    const manual = update.readStatus({ force: true });
+    await tick();
+    delayed.resolve({ value: '0.99.2' });
+    const forced = await manual;
+    await Promise.all(cached);
+    check('手动刷新越过在飞缓存，旧比较不能覆盖新结果', () => remoteReads === 2 &&
+      forced.latestVersion === '1.1.0' && update.snapshot().latestVersion === '1.1.0');
+  }
+  {
+    const delayed = Promise.withResolvers();
+    const probeStarted = Promise.withResolvers();
+    const { update } = harness({ readVersion: () => { probeStarted.resolve(); return delayed.promise; } });
+    const pending = update.readStatus();
+    await probeStarted.promise;
+    update.reset();
+    delayed.resolve({ value: '0.99.2' });
+    const stale = await pending;
+    check('reset 后迟到的版本结果不能恢复缓存或允许更新', () =>
+      !stale.canUpdate && !update.snapshot().cached && update.snapshot().phase === 'idle');
+  }
+  for (const sameDir of [true, false]) {
+    const gate = Promise.withResolvers();
+    let key = 'old', dir = '/pkg';
+    const { update, state } = harness({ resolveIdentity: () => ({ key, packageDir: dir }),
+      afterUpgrade: '1.0.0', runGate: gate.promise });
+    const first = await update.readStatus();
+    const result = update.runUpdate({ ...good(), confirmationId: first.confirmationId });
+    await tick();
+    update.reset();
+    check(`reset 不能清除正在进行的更新（${sameDir ? '原位' : '换目录'}）`, () =>
+      update.snapshot().running && update.snapshot().phase === 'updating');
+    key = 'new';
+    if (!sameDir) dir = '/different';
+    gate.resolve();
+    const done = await result;
+    check(sameDir ? '同目录升级允许版本及文件身份变化' : '另一安装即使版本相符也不能证明更新成功', () =>
+      state.runArgs.length === 1 && state.resumed === 1 &&
+      (sameDir ? done.ok : done.code === 'identity-changed' && state.sequence.at(-1) === 'invalidate'));
+    if (sameDir) {
+      const terminal = await update.readStatus();
+      check('更新后以复验过的新 key 保留成功终态', () =>
+        terminal.installedVersion === '1.0.0' && update.snapshot().phase === 'latest' && state.calls.length === 1);
+      key = 'external';
+      state.current = '0.99.3';
+      const next = await update.readStatus();
+      check('同目录再次换安装，普通 GET 重新核对版本，释放旧成功终态', () =>
+        next.currentVersion === '0.99.3' && next.canUpdate && !next.installedVersion && state.calls.length === 2);
+    }
+  }
+  {
+    let key = 'A';
+    const { update, state } = harness({
+      resolveIdentity: () => ({ key, packageDir: `pkg-${key}` }),
+      runResult: { ok: false, error: 'update failed' },
+    });
+    const { confirmationId } = await update.readStatus();
+    await update.runUpdate({ ...good(), confirmationId });
+    const failed = await update.readStatus();
+    check('原安装保留失败终态', () => failed.errorCode === 'update-failed' && state.calls.length === 1);
+    key = 'B';
+    const snap = update.snapshot();
+    const next = await update.readStatus();
+    check('切换安装后快照与普通 GET 清除旧失败终态', () =>
+      snap.phase === 'idle' && !snap.errorCode && !snap.currentVersion && next.canUpdate && state.calls.length === 2);
+  }
+
   {
     const { update, state } = harness();
     await update.readStatus();
@@ -415,6 +628,47 @@ function fakeChild() {
     check('B19. 已经在维护中 → update-running（不嵌套）', () =>
       (r.ok === false && r.code === 'update-running' && state.runArgs.length === 0) || JSON.stringify(r));
   }
+  {
+    let identity = 'A';
+    let current = '0.99.2';
+    let runs = 0;
+    const entry = { ok: true, kind: 'node', cmd: process.execPath, baseArgs: ['pi.js'] };
+    const update = createPiUpdate({
+      env: {},
+      readVersion: async () => ({ value: current, verification: 'verified' }),
+      resolveIdentity: () => ({ key: identity, packageDir: `pkg-${identity}` }),
+      resolveUpdaterTarget: () => ({ ok: true, entry, identity: { key: identity, packageDir: `pkg-${identity}` } }),
+      fetchImpl: okFetch('1.0.0'),
+      pauseBridge: async () => { identity = 'B'; return { ok: true }; },
+      resumeBridge: () => {},
+      runUpdater: async () => { runs += 1; return { ok: true }; },
+      invalidateCaches: () => {},
+    });
+    const { confirmationId } = await update.readStatus();
+    const changed = await update.runUpdate({ ...good(), confirmationId });
+    check('B20. pause 成功后入口 identity 变化 → identity-changed，spawn 前拒绝', () =>
+      (changed.ok === false && changed.code === 'identity-changed' && runs === 0) || JSON.stringify(changed));
+  }
+  {
+    let current = '0.99.2';
+    let runs = 0;
+    const entry = { ok: true, kind: 'node', cmd: process.execPath, baseArgs: ['pi.js'] };
+    const update = createPiUpdate({
+      env: {},
+      readVersion: async () => ({ value: current, verification: 'verified' }),
+      resolveIdentity: () => ({ key: 'A', packageDir: 'pkg-A' }),
+      resolveUpdaterTarget: () => ({ ok: true, entry, identity: { key: 'A', packageDir: 'pkg-A' } }),
+      fetchImpl: okFetch('1.0.0'),
+      pauseBridge: async () => { current = '0.99.3'; return { ok: true }; },
+      resumeBridge: () => {},
+      runUpdater: async () => { runs += 1; return { ok: true }; },
+      invalidateCaches: () => {},
+    });
+    const { confirmationId } = await update.readStatus();
+    const changed = await update.runUpdate({ ...good(), confirmationId });
+    check('B21. pause 成功后当前版本变化 → stale-current，spawn 前拒绝', () =>
+      (changed.ok === false && changed.code === 'stale-current' && runs === 0) || JSON.stringify(changed));
+  }
 
   /* ================= C. maintenance（真 bridge） ================= */
   section('C. maintenance：停得干净、不自动重启、resume 只启动一次');
@@ -522,18 +776,69 @@ function fakeChild() {
   }
   {
     const serverSrc = fs.readFileSync(path.join(__dirname, '..', 'server.js'), 'utf8');
-    check('D5. server 装配里 CLI 入口来自 launch identity（buildPiEntry(piLaunch.packageDir())）', () => {
+    check('D5. server 装配里 CLI 入口来自 launch identity（piLaunch.cliEntry()）', () => {
       /* P24 起「这份 Pi 的官方 CLI 入口」抽成了一个共享原语
        * （`resolvePiCliEntry()`）—— Pi 自更新与 Capability 安装共用它，
        * 免得两条路各解析一次、又各解析出不同的 pi。所以这里同时钉两件事：
        * 原语本身来自 launch identity，且 updater 接的就是它。 */
-      const helper = /function resolvePiCliEntry\(\)[\s\S]{0,400}buildPiEntry\(piLaunch\.packageDir\(\)\)/.test(serverSrc);
+      const helper = /function resolvePiCliEntry\(\)[\s\S]{0,400}piLaunch\.cliEntry\(\)/.test(serverSrc);
       const wired = /resolveUpdaterTarget:\s*\(\)\s*=>\s*resolvePiCliEntry\(\)/.test(serverSrc);
       if (!helper) return '没有从 launch identity 派生 CLI 入口';
       return wired || 'updater 目标没有接到共享的 launch identity 原语上';
     });
     check('D6. 没有「PATH 再找一份 pi」的 fallback 分支（modify 里没有 bin="pi"）', () =>
       !/resolveUpdaterTarget[\s\S]{0,600}['"]pi['"]/.test(serverSrc) || '看起来有 fallback 到裸 pi 的路径');
+  }
+
+  {
+    const { runPiSelfUpdate } = await import('../server/agents/cli.js');
+    const { createPiLaunch } = await import('../server/pi-launch.js');
+    const { npmShim } = require('./fixtures/pi-npm-shim.cjs');
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-self-update-test-'));
+    try {
+      const npmPrefix = path.join(root, 'managed pi');
+      const packageDir = path.join(npmPrefix, 'node_modules', ...PI_PACKAGE.split('/'));
+      const file = path.join(packageDir, 'cli.cjs');
+      fs.mkdirSync(packageDir, { recursive: true });
+      fs.writeFileSync(file, `
+        const fs = require('node:fs');
+        const env = process.env;
+        console.log(JSON.stringify({
+          args: process.argv.slice(2), cwd: process.cwd(), files: fs.readdirSync('.'),
+          prefixes: Object.keys(env).filter(key => key.toUpperCase() === 'NPM_CONFIG_PREFIX').map(key => env[key]),
+          agent: env.PI_CODING_AGENT_DIR, proxy: env.HTTPS_PROXY,
+          overrides: Object.keys(env).filter(key => /^(PI_SELF_UPDATE_COMMAND|PI_PACKAGE_DIR|PI_GUI_TOKEN)$/i.test(key)),
+        }));
+      `);
+      const piBin = path.join(npmPrefix, 'pi.cmd');
+      fs.writeFileSync(piBin, npmShim('cli.cjs'));
+      fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name: PI_PACKAGE, version: '1.0.0', bin: { pi: 'cli.cjs' } }));
+      const entry = createPiLaunch({ piBin, isWin: true }).cliEntry();
+      const env = Object.freeze({
+        SystemRoot: process.env.SystemRoot, HTTPS_PROXY: 'http://localhost:1234',
+        npm_config_prefix: path.join(root, 'user npm'), NPM_CONFIG_PREFIX: path.join(root, 'other'),
+        PI_CODING_AGENT_DIR: root, PI_PACKAGE_DIR: root, PI_SELF_UPDATE_COMMAND: 'other', PI_GUI_TOKEN: 'fixture',
+      });
+      const args = ['update', '--self'];
+      const result = await runPiSelfUpdate({ entry, args, env });
+      assert.equal(result.ok, true);
+      const observed = JSON.parse(result.stdout);
+      check('D7. self-update 使用固定参数和唯一的已验证 npm prefix', () =>
+        observed.args.join(' ') === 'update --self' && observed.prefixes.length === 1 && observed.prefixes[0] === fs.realpathSync.native(npmPrefix));
+      check('D8. 自更新使用空目录和隔离的 Pi 设置，执行后清理', () =>
+        observed.files.length === 0 && observed.agent === path.join(observed.cwd, 'agent') && !fs.existsSync(observed.cwd));
+      check('D9. 自更新保留代理、移除命令和包覆盖，父进程配置不变', () =>
+        observed.proxy === env.HTTPS_PROXY && !observed.overrides.length && env.npm_config_prefix === path.join(root, 'user npm'));
+      const wrongTarget = await runPiSelfUpdate({ entry: { ...entry, npmPrefix: root }, args, env });
+      const wrongArgs = await runPiSelfUpdate({ entry, args: [...args, '--all'], env });
+      check('D10. 拒绝不匹配的前缀或额外参数', () => wrongTarget.spawnFailed && wrongArgs.spawnFailed);
+      const direct = createPiLaunch({ piBin: file }).cliEntry();
+      const standalone = await runPiSelfUpdate({ entry: direct, args, env: { SystemRoot: process.env.SystemRoot } });
+      check('D11. 直接 JS 入口不会被当作 Windows npm 全局安装', () =>
+        standalone.ok && JSON.parse(standalone.stdout).prefixes.length === 0);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   }
 
   /* ================= E. 缓存失效与版本复验 ================= */

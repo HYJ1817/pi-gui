@@ -27,6 +27,7 @@
  */
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 
 /** 默认单任务超时。coding agent 跑测试可能很久，给 30 分钟。 */
@@ -190,15 +191,16 @@ export function killTree(child, { signal = 'SIGTERM', confirm = false } = {}) {
   }
   if (!child || child.exitCode !== null || child.signalCode) return;
   if (process.platform === 'win32' && child.pid) {
+    function killDirectly() {
+      if (child.exitCode !== null || child.signalCode) return;
+      try { child.kill(signal); } catch { /* 已退出 */ }
+    }
     try {
-      spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+      // 找不到 taskkill 时 spawn 通过 error 事件报告 ENOENT。
+      killer.once('error', killDirectly);
     } catch {
-      /* 退回到直接 kill */
-      try {
-        child.kill();
-      } catch {
-        /* noop */
-      }
+      killDirectly();
     }
     return;
   }
@@ -361,6 +363,35 @@ export function runCli({
       });
     });
   });
+}
+
+/** 官方更新器会从 Pi 设置读取自定义命令，并对照 npm root -g 判断全局安装。
+ * 让这两步在隔离的空目录中执行，只有已验证的 Windows npm shim 提供 prefix。 */
+export async function runPiSelfUpdate({ entry, args, timeoutMs, maxStdoutBytes, env = process.env }) {
+  if (!entry?.ok || !Array.isArray(args) || args.length !== 2 || args[0] !== 'update' || args[1] !== '--self') {
+    return { ok: false, spawnFailed: true, error: 'Pi 自更新入口或参数无效' };
+  }
+  const childEnv = { ...env };
+  for (const key of Object.keys(childEnv)) {
+    if (/^(PI_SELF_UPDATE_COMMAND|PI_PACKAGE_DIR|PI_CODING_AGENT_DIR|PI_GUI_TOKEN|NODE_OPTIONS)$/i.test(key)) delete childEnv[key];
+  }
+  if (entry.npmPrefix) {
+    const expected = path.join(entry.npmPrefix, 'node_modules', '@earendil-works', 'pi-coding-agent');
+    if (!path.isAbsolute(entry.npmPrefix) || !entry.packageDir || path.relative(expected, entry.packageDir)) {
+      return { ok: false, spawnFailed: true, error: 'Pi 与 npm 安装目录不一致' };
+    }
+    for (const key of Object.keys(childEnv)) {
+      if (/^(NPM_CONFIG_PREFIX|PI_MANAGED_INSTALL_ROOT)$/i.test(key)) delete childEnv[key];
+    }
+    childEnv.NPM_CONFIG_PREFIX = entry.npmPrefix;
+  }
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-self-update-'));
+  try {
+    childEnv.PI_CODING_AGENT_DIR = path.join(cwd, 'agent');
+    return await runCli({ entry, args, cwd, env: childEnv, inheritEnv: false, timeoutMs, maxStdoutBytes });
+  } finally {
+    try { await fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 2 }); } catch { /* 文件仍被占用时保留临时目录。 */ }
+  }
 }
 
 /* ---------- 跑一条**命令字符串**（P9 独立验证） ---------- */

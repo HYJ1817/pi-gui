@@ -3,6 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { npmShim } = require('./fixtures/pi-npm-shim.cjs');
 
 async function fixture(t) {
   const { createEnvironmentStore, NODE_LTS, GIT_MINIGIT } = await import('../server/environment-store.js');
@@ -24,11 +25,118 @@ function installPi(prefix, version, { name = '@earendil-works/pi-coding-agent', 
   const cli = 'dist/bundle/cli.js';
   touch(path.join(packageDir, cli));
   fs.writeFileSync(path.join(packageDir, 'package.json'), JSON.stringify({ name, version, bin: { pi: cli } }));
-  const target = `node_modules/@earendil-works/pi-coding-agent/${shimTarget}`.replaceAll('/', '\\');
-  fs.writeFileSync(bin, `@ECHO off\r\nSET dp0=%~dp0\r\nSET "_prog=node"\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\${target}" %*\r\n`);
+  fs.writeFileSync(bin, npmShim(shimTarget));
   touch(path.join(prefix, 'pi'));
   return bin;
 }
+
+for (const line of ['EXIT /b', 'GOTO start', 'other.exe %*']) {
+  test(`Windows 拒绝转发前额外执行 ${line} 的 shim`, async t => {
+    const { root, options, createEnvironmentStore } = await fixture(t);
+    const prefix = path.join(root, 'npm');
+    const bin = installPi(prefix, '1.10.0');
+    fs.writeFileSync(bin, npmShim().replace('SETLOCAL', `SETLOCAL\r\n${line}`));
+    const store = createEnvironmentStore({ ...options, isWin: true, env: { APPDATA: root, PATH: prefix } });
+    const managed = installPi(store.paths().piPrefix, '1.8.0');
+    assert.equal(store.effectivePiBin().bin, managed);
+    const { createPiLaunch } = await import('../server/pi-launch.js');
+    const explicit = createPiLaunch({ piBin: bin });
+    assert.equal(explicit.packageDir(), null);
+    assert.equal(explicit.cliEntry().ok, false);
+  });
+}
+
+test('选定用户 npm 后重验同长度同时间替换，删除期间拒绝启动，同位置升级后恢复', async t => {
+  const { root, options, createEnvironmentStore } = await fixture(t);
+  const { createPiLaunch } = await import('../server/pi-launch.js');
+  const prefix = path.join(root, 'npm');
+  const bin = installPi(prefix, '1.10.0');
+  const env = { APPDATA: root, PATH: prefix };
+  const store = createEnvironmentStore({ ...options, isWin: true, env });
+  installPi(store.paths().piPrefix, '1.8.0');
+  const launch = createPiLaunch({ getSelection: store.resolvePiSelection, isWin: true, env });
+  assert.equal(launch.bin, bin);
+  const key = launch.identityKey();
+  const stamp = fs.statSync(bin);
+  fs.writeFileSync(bin, npmShim().replace('cli.js', 'alt.js'));
+  fs.utimesSync(bin, stamp.atime, stamp.mtime);
+  assert.equal(launch.bin, null);
+  assert.equal(launch.launcher(['--mode', 'rpc']), null);
+  assert.equal(launch.packageDir(), null);
+  assert.equal(launch.cliEntry().ok, false);
+  fs.unlinkSync(bin);
+  assert.equal(launch.bin, null);
+  installPi(prefix, '1.11.0');
+  assert.equal(launch.bin, bin);
+  assert.notEqual(launch.identityKey(), key);
+  assert.equal(launch.cliEntry().version, '1.11.0');
+  const rpc = launch.launcher(['--mode', 'rpc']);
+  assert.equal(rpc.shell, false);
+  assert.deepEqual(rpc.spawnArgs, [launch.cliEntry().entryPath, '--mode', 'rpc']);
+  fs.unlinkSync(launch.cliEntry().entryPath);
+  assert.equal(launch.bin, null);
+});
+
+test('无托管版按绝对 PATH 顺序选定首个安装，同一快照只读取一次 shim 与清单', async t => {
+  const { root, options, createEnvironmentStore } = await fixture(t);
+  const { createPiLaunch } = await import('../server/pi-launch.js');
+  const { createPiVersion } = await import('../server/pi-version.js');
+  const custom = path.join(root, 'custom prefix');
+  const standard = path.join(root, 'npm');
+  const bin = installPi(custom, '1.15.0');
+  installPi(standard, '1.10.0');
+  const env = { APPDATA: root, PATH: ['.', `"${custom}"`, standard].join(path.delimiter), PATHEXT: '.cmd' };
+  const store = createEnvironmentStore({ ...options, env, isWin: true });
+  const launch = createPiLaunch({ getSelection: store.resolvePiSelection, isWin: true, env, getCwd: () => standard });
+  assert.equal(launch.bin, bin);
+  assert.equal(launch.cliEntry().npmPrefix, fs.realpathSync.native(custom));
+  const version = createPiVersion({ resolveIdentity: launch.resolveIdentity });
+  const read = fs.readFileSync;
+  const files = [];
+  t.mock.method(fs, 'readFileSync', function(file, ...args) {
+    files.push(path.basename(file));
+    return read.call(this, file, ...args);
+  });
+  assert.equal((await version.readAsync()).value, '1.15.0');
+  assert.deepEqual(files, ['pi.cmd', 'package.json']);
+  env.PATH = standard;
+  installPi(store.paths().piPrefix, '1.16.0');
+  fs.unlinkSync(bin);
+  assert.equal(launch.launcher(['--version']), null);
+  installPi(custom, '1.17.0');
+  assert.equal(version.read().value, '1.17.0');
+  fs.writeFileSync(bin, 'exit /b');
+  assert.equal(launch.launcher(['--mode', 'rpc']), null);
+});
+
+test('Windows 自动发现跳过未加入 PATH 的项目入口，随后可发现新安装', async t => {
+  const { root, options, createEnvironmentStore } = await fixture(t);
+  const { createPiLaunch } = await import('../server/pi-launch.js');
+  const project = path.join(root, 'project');
+  installPi(project, '1.15.0');
+  const env = { APPDATA: root, PATH: '', PATHEXT: '.cmd' };
+  const store = createEnvironmentStore({ ...options, env, isWin: true });
+  const launch = createPiLaunch({ getSelection: store.resolvePiSelection, isWin: true, env, getCwd: () => project });
+  assert.deepEqual(store.effectivePiBin(), { bin: null, source: 'path', locked: false });
+  assert.equal(launch.cliEntry().ok, false);
+  assert.equal(launch.launcher(['--version']), null);
+  env.PATH = path.join(root, 'npm');
+  touch(path.join(env.PATH, 'pi'));
+  assert.equal(launch.bin, null, 'npm 原位替换期间不锁定无后缀的 POSIX 脚本');
+  installPi(env.PATH, '1.10.0');
+  assert.equal(launch.cliEntry().version, '1.10.0');
+});
+
+test('仅有标准用户 npm 时错误 shim 拒绝启动，原位修复恢复', async t => {
+  const { root, options, createEnvironmentStore } = await fixture(t);
+  const prefix = path.join(root, 'npm');
+  const env = { APPDATA: root, PATH: prefix, PATHEXT: '.cmd' };
+  const store = createEnvironmentStore({ ...options, env, isWin: true });
+  const bin = installPi(prefix, '1.10.0', { shimTarget: 'other.js' });
+  assert.deepEqual(store.effectivePiBin(), { source: 'path', bin: null, locked: true });
+  installPi(prefix, '1.11.0');
+  assert.equal(store.effectivePiBin().bin, bin);
+});
 
 test('Windows 双安装选用 PATH 中更新的用户 npm Pi，RPC 和包版本指向同一份安装', async t => {
   const { root, options, createEnvironmentStore } = await fixture(t);
@@ -85,7 +193,7 @@ test('managed versions survive reopening and only the supplied PATH is updated',
   assert.equal(store.managedNodeDir(), null);
   touch(path.join(paths.nodeDir(NODE_LTS.version), 'node.exe'));
   touch(paths.gitBin(GIT_MINIGIT.version));
-  touch(paths.piBin);
+  installPi(paths.piPrefix, '1.5.2');
   assert.equal(store.recordManaged({ nodeVersion: NODE_LTS.version, gitVersion: GIT_MINIGIT.version, piVersion: '1.5.2' }), true);
   const reopened = createEnvironmentStore(options);
   assert.equal(reopened.managedNodeDir(), paths.nodeDir(NODE_LTS.version));

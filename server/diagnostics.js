@@ -83,6 +83,8 @@ export function createDiagnostics({
    * 都不注入时（老调用方 / 单测）给 null，既有断言不受影响。 */
   launch = null,
   piVersion = null,
+  // HTTP 入口先异步预读版本，避免同步快照在缓存到期时等待 CLI。
+  withPreparedVersion = null,
   /* P23：能力 probe 表 / 兼容矩阵摘要 / 原生 MCP 摘要 / Extension 发现报告。
    * 同样是**惰性函数**，同样全部可选 —— 不注入时这些块是 null。 */
   probes = null,
@@ -360,7 +362,7 @@ export function createDiagnostics({
       pi: {
         configuredBin: safeBasename(env.PI_BIN || 'pi'),
         available: piAgent ? piAgent.available : null,
-        version: canon?.value || piAgent?.version || mcpReport.piVersion || null,
+        version: canon ? canon.value ?? null : piAgent?.version || mcpReport.piVersion || null,
         /* 版本值的出处（`package.json` / `pi --version` / `unknown`）。
          * 让故障报告能区分「读到的版本」和「哪一步读到的」。 */
         versionSource: canon ? canon.source : null,
@@ -426,12 +428,13 @@ export function createDiagnostics({
     });
   }
 
-  function handle(req, res) {
+  async function handle(req, res) {
     if (req.method !== 'GET') {
       return json(res, 405, { ok: false, error: 'Method not allowed' });
     }
     try {
-      return json(res, 200, { ok: true, diagnostics: readSnapshot() });
+      const diagnostics = withPreparedVersion ? await withPreparedVersion(readSnapshot) : readSnapshot();
+      return json(res, 200, { ok: true, diagnostics });
     } catch (err) {
       return json(res, 500, { ok: false, error: '诊断信息生成失败', detail: String(err?.message || err) });
     }
