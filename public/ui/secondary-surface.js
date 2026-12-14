@@ -14,6 +14,7 @@ const PANE_STATE_KEY = 'pi-gui:secondary-pane-state:v2';
 const TAB_LIMIT = 16;
 const SCOPE_LIMIT = 8;
 const RESTORABLE = new Set(['changes', 'specs']);
+const AUTO_OPEN = new Set(['changes', 'specs', 'files']);
 const tools = new Map();
 const toolListeners = new Set();
 let pane = null;
@@ -93,7 +94,7 @@ function rememberTabs() {
   const descriptors = tabs.map(tab => ({ id: tab.id, view: toolFor(tab.view)?.id || tab.view }))
     .filter(tab => tab.view === 'work-tools' || tools.has(tab.view)).slice(0, TAB_LIMIT);
   values.delete(scope);
-  values.set(scope, { tabs: descriptors, active: selected?.id || null });
+  values.set(scope, { tabs: descriptors, active: selected?.id || null, open: pane.isOpen() });
   writeMap(TABS_KEY, values);
 }
 
@@ -196,12 +197,16 @@ export function syncSecondaryScope(event) {
   if (!pane) return;
   const hard = ['pi-gui:workspace-generation', 'pi-gui:session-switch'].includes(event?.type);
   const previous = scope, previousIdentity = identity;
+  const mountedView = pane.isOpen() && selected?.instance && AUTO_OPEN.has(selected.view) ? selected.view : null;
   ensureScope(event, hard);
   if (hard || previous !== scope || previousIdentity !== identity) {
     // Reconstruct descriptors lazily, never replay an old payload or implicitly
     // open a Browser / start a PTY during an identity transition.
     restoreSecondaryTabs({ reveal: false });
-    if (pane.isOpen() && tabs.length) activateRecord(selected || tabs[0], { lazy: true });
+    if (pane.isOpen() && tabs.length) {
+      const remount = !hard && previous === scope && mountedView === selected?.view;
+      activateRecord(selected || tabs[0], { lazy: !remount });
+    }
     else if (pane.isOpen() && !tabs.length && !emptyState) presentEmptyState({ focus: false });
   }
 }
@@ -566,6 +571,18 @@ export function showSecondaryPane() {
   }
   return activateRecord(selected || tabs[0]);
 }
+// Boot may reveal a saved ordinary view only. A descriptor alone cannot start a
+// terminal or navigate a browser, including when the saved active tab vanished.
+export function restoreOrdinaryPanel() {
+  if (!pane || pane.isOpen()) return;
+  const saved = readMap(TABS_KEY).get(scopeNow());
+  if (!Array.isArray(saved?.tabs) || saved.open === false || !saved.active) return;
+  const active = saved.tabs.slice(0, TAB_LIMIT).find(tab => tab?.id === saved.active);
+  if (!AUTO_OPEN.has(active?.view)) return;
+  ensureScope();
+  restoreSecondaryTabs();
+  if (selected?.view === active.view) activateRecord(selected);
+}
 export function restoreSecondaryTabs({ reveal = false } = {}) {
   if (!pane || tabs.length) return;
   ensureScope();
@@ -610,6 +627,7 @@ export function configureSecondaryPane(nextPane, { getScope, getIdentity } = {})
   });
   const onPane = () => {
     clearRestoredSurface(); syncVisibility();
+    if (tabs.length) rememberTabs();
     const maximize = pane.root.querySelector('#workPanelMaximize');
     if (maximize) {
       const expanded = Boolean(pane.isMaximized?.());

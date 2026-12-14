@@ -150,7 +150,7 @@ import { openFilesPanel } from './files-panel.js';
 import { openSplitWorkbench } from './ui/split-workbench.js';
 import { openSessionChangesPanel } from './session-changes-panel.js';
 import { attachBrowserPane, isBrowserAvailable } from './browser-pane.js';
-import { configureSecondaryPane, registerSecondaryTool, openSecondaryTool, showSecondaryPane, restoreSecondaryTabs, secondaryTabs } from './ui/secondary-surface.js';
+import { configureSecondaryPane, registerSecondaryTool, openSecondaryTool, showSecondaryPane, restoreOrdinaryPanel } from './ui/secondary-surface.js';
 import { openProcessPanel as openClassicProcessPanel } from './process-panel.js';
 import { openAboutSettings } from './about.js';
 import { openSystemSettings } from './system-settings.js';
@@ -1578,15 +1578,22 @@ for (const [id, render] of [
   $(id).onclick = () => render({ present: presentSettingsDetail(id) });
 }
 $('navSkills').onclick = () => {
-  const id = scopedRuntimeConversation();
-  const project = projectForConversation(runtimeStore.get(id)?.item)?.path;
+  const id = gitConversationScope();
+  const record = id && runtimeStore.get(id);
+  const project = id ? projectForConversation(record?.item)?.skillsProjectId || 'none' : undefined;
+  const target = record?.owner && { id, owner: { ...record.owner } };
+  const canRestart = targetProject => Boolean(target && project !== 'none' && project === targetProject
+    && gitConversationScope() === id && currentActionOwner(target)
+    && projectForConversation(runtimeStore.get(id)?.item)?.skillsProjectId === project);
   openSkillsSettings({
     present: presentSettingsDetail('navSkills'),
     project,
-    restart: project ? async targetProject => {
-      const owner = runtimeStore.get(id)?.owner;
-      if (!owner || !samePath(project, targetProject)) return { ok: false, error: '会话未运行或工作区已变化。' };
-      return restartSelectedRuntime({ id, owner: { ...owner } });
+    canRestart: id ? canRestart : undefined,
+    restart: id ? async targetProject => {
+      if (!canRestart(targetProject)) {
+        return { ok: false, error: '会话未运行或工作区已变化，请回到对应会话后重启。' };
+      }
+      return restartSelectedRuntime(target);
     } : undefined,
   });
 };
@@ -1852,7 +1859,6 @@ loadStatus().then(async () => {
   draftSync();
   syncNotice();
   connect();
-  restoreOrdinaryPanel();
   void initEnvironmentSetup();
   await projectsLoaded;
   await recoverRuntimes();
@@ -1860,20 +1866,16 @@ loadStatus().then(async () => {
     let restored = null;
     try { restored = runtimeStore.get(localStorage.getItem(sessionSelectionKey)); } catch { /* preference only */ }
     if (restored?.item.kind === 'project' && registeredProject(restored.item.workspace.cwd)) {
-      sessionSelection.select(restored.item.conversationId);
+      if (!sessionSelection.select(restored.item.conversationId)) return;
     } else {
       const project = registeredProject(S.cwd);
-      if (project && ['ready', 'starting'].includes(S.bridgeState)) void openProjectConversation(project);
+      if (project && ['ready', 'starting'].includes(S.bridgeState) && !await openProjectConversation(project)) return;
     }
+    if (startedOrdinarySelection || rightPane?.isOpen()) return;
+    const id = gitConversationScope();
+    if (id ? workspaceView() === 'runtime' && sessionSelection.selected === id : S.hasProject) restoreOrdinaryPanel();
   }
 });
-
-function restoreOrdinaryPanel() {
-  if (!S.hasProject) return;
-  restoreSecondaryTabs();
-  // A descriptor is not permission to navigate a Browser or start a PTY.
-  if (['changes', 'specs', 'files'].includes(secondaryTabs().find(tab => tab.active)?.view)) showSecondaryPane();
-}
 
 /* 版本检查：启动后**延迟**跑一次，不阻塞启动、不在启动瞬间请求
  * （那时 pi 桥接正在拉起，任何并发都只会互相干扰）。

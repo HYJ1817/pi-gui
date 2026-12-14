@@ -65,11 +65,11 @@ export async function loadSkillsBadge() {
   if (ownsWorkspace(generation)) writeSkillBadge(result);
 }
 
-export function openSkillsSettings({ present, project = null, restart = restartBackend }) {
+export function openSkillsSettings({ present, project = null, restart = restartBackend, canRestart }) {
   let page = null;
   present((card) => {
     card.setAttribute('aria-label', '技能');
-    page = createSkillsPage(card, { project, restart });
+    page = createSkillsPage(card, { project, restart, canRestart });
   }, () => {
     page?.dispose();
     page = null;
@@ -107,7 +107,8 @@ function emptyState(text, { icon = 'book', hint = '', action = null, className =
   return box;
 }
 
-function createSkillsPage(card, { project, restart }) {
+function createSkillsPage(card, { project, restart, canRestart }) {
+  const scoped = project !== null;
   const state = {
     data: null, loading: false, stale: false, error: '', diagnostics: [],
     loadedGeneration: S.workspaceGeneration,
@@ -210,6 +211,12 @@ function createSkillsPage(card, { project, restart }) {
   card.append(inner);
 
   /* ---------- 操作结果：内联提示（成功不弹 Toast） ---------- */
+  // 服务端的 restartRequired 依据 Classic 进程。Runtime 只认打开页面时的运行实例。
+  function needsRestart(result, changed) {
+    if (!scoped) return result.restartRequired === true;
+    return (result.restartRequired === true || changed) && canRestart?.(state.project) === true;
+  }
+
   function setNotice(notice) {
     if (notice && notice.restart) {
       const details = notice.details || [];
@@ -249,7 +256,7 @@ function createSkillsPage(card, { project, restart }) {
           tone: 'success',
           text: result.name ? `已撤销：${result.name}` : '已撤销这次改动。',
           details: result.warnings || [],
-          restart: result.restartRequired === true,
+          restart: needsRestart(result, notice.restart),
         });
         await load(operation.project ?? undefined);
       });
@@ -288,7 +295,7 @@ function createSkillsPage(card, { project, restart }) {
       text: result.notice || fallbackText,
       details: result.warnings || [],
       undo: typeof result.undo === 'string' ? result.undo : '',
-      restart: result.restartRequired === true,
+      restart: needsRestart(result, result.metaChanged === true || Boolean(result.scope) || result.imported > 0),
     });
     state.needsReload = true;
     if (state.view !== 'market') void load(state.project ?? undefined, { animate });
@@ -356,7 +363,7 @@ function createSkillsPage(card, { project, restart }) {
     if (state.stale) {
       content.append(emptyState(STALE_TEXT, {
         icon: 'refresh',
-        action: { label: '刷新', icon: 'refresh', onClick: () => { state.project = null; void load(undefined); } },
+        action: { label: '刷新', icon: 'refresh', onClick: () => { void load(scoped ? state.project : undefined); } },
       }));
       return;
     }
@@ -533,7 +540,7 @@ function createSkillsPage(card, { project, restart }) {
       tone: 'success',
       text: result.notice || (want ? `已启用 ${skill.name}。` : `已停用 ${skill.name}。`),
       details: result.warnings || [],
-      restart: result.restartRequired === true,
+      restart: needsRestart(result, result.changed === true),
     });
     await load(operation.project);
   }
@@ -701,7 +708,7 @@ function createSkillsPage(card, { project, restart }) {
       state.data = null;
       state.error = (result && result.error) || '读取技能失败';
       state.diagnostics = (result && result.diagnostics) || [];
-      if (result && result.code === 'project-gone') state.project = null;
+      if (result && result.code === 'project-gone') state.project = scoped ? 'none' : null;
     } else {
       state.data = result;
       state.error = '';

@@ -57,6 +57,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { json, readBody, parseJsonObject } from './http-utils.js';
 import { readFrontmatterScalar } from './skills-document.js';
+import { pathKey, skillId } from './skills-identity.js';
 import { createSkillsRoutes } from './skills-routes.js';
 
 const CONFIG_DIR = '.pi';
@@ -454,17 +455,6 @@ function ancestorAgentsSkillDirs(cwd) {
     dir = parent;
   }
   return dirs;
-}
-
-/** 路径归一化 key（Windows 大小写不敏感）。用于把 pi 报的 sourceInfo.path 与磁盘文件配对。 */
-function pathKey(p) {
-  const resolved = path.resolve(p);
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
-}
-
-/** 稳定 ID：路径的 sha1 前 16 位。前端只拿得到它，传不了也猜不出绝对路径。 */
-function skillId(absPath) {
-  return crypto.createHash('sha1').update(pathKey(absPath)).digest('hex').slice(0, 16);
 }
 
 /**

@@ -15,6 +15,7 @@ import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { json, readBody, parseJsonObject, sendRequestError } from './http-utils.js';
 import { nativeIdentity, readPersistenceFile, replacePersistenceFile } from './persistence-file.js';
+import { skillId } from './skills-identity.js';
 import { capture, captureSync, writeSync, LIMITS } from '../lib/secure-files.js';
 
 const manifestErrors = {
@@ -317,7 +318,7 @@ export function createProjects({ projectsFile, runtime, restartPi, isWin, before
       try {
         const listing = read();
         return json(res, 200, { ok: true, ...listing, cwd: runtime.getCurrentCwd(),
-          items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path) })) });
+          items: listing.items.map(item => ({ ...item, worktreeProjectId: projectIdentity(item.path), skillsProjectId: skillId(item.path) })) });
       } catch (error) { return projectErrorResponse(res, error); }
     }
 

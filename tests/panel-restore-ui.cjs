@@ -3,6 +3,75 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
+const { bundle } = require('./esm-bundle.cjs');
+
+// Exercise the real startup order with a registered Runtime and no Classic project.
+async function checkRuntimeRestore(html, ok) {
+  const code = bundle(path.resolve(__dirname, '../public/app.js')).code;
+  const project = { path: 'C:\\fixture\\example', name: 'example', skillsProjectId: '12345678abcdef00' };
+  const id = 'fdb2a6e7-e18d-4cb7-a0d5-90b6771199d4';
+  const workspace = { projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch', cwd: project.path };
+  const owner = { backendInstance: 'backend', projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch',
+    conversationId: id, runtimeId: 'rt', runtimeGeneration: 'one', sessionId: '90243267-5c96-494b-805d-837647a745b1' };
+  const item = { kind: 'project', conversationId: id, owner, nativeSessionId: owner.sessionId, workspace,
+    lifecycle: 'ready', activity: 'idle', revision: 1, hasHistory: true };
+  const key = 'pi-gui:secondary-tabs:v1';
+  const scope = JSON.stringify([id, workspace.workspaceId, owner.sessionId]);
+  const checkpoint = (view, target = scope) => JSON.stringify([[target, { tabs: [{ id: 'tab', view }], active: 'tab' }]]);
+  const launch = async (tabs, paneState = '') => {
+    const { window: w } = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true });
+    const requests = [];
+    w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
+    w.sessionStorage.setItem(key, tabs);
+    w.sessionStorage.setItem('pi-gui:secondary-pane-state:v2', paneState);
+    w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
+    w.ResizeObserver = class { observe() {} disconnect() {} };
+    w.HTMLElement.prototype.scrollIntoView = () => {};
+    w.EventSource = class { close() {} };
+    w.fetch = async (url, options = {}) => {
+      requests.push(url);
+      const json = data => ({ ok: true, status: 200, json: async () => ({ ok: true, ...data }) });
+      if (url === '/api/status') return json({ cwd: '', hasProject: false, state: 'no-project', bridgeState: 'no-project' });
+      if (url === '/api/projects') return json({ items: [project] });
+      if (url === '/api/runtime-sessions' && !options.body) return json({ backendInstance: 'backend', items: [item] });
+      if (url.startsWith('/api/git/status')) return json({ isRepo: true, projectRoot: project.path,
+        files: Array.from({ length: 50 }, (_, i) => ({ path: `file${i}.js`, status: 'M', working: 'M' })) });
+      if (url.startsWith('/api/skills')) return json({ skills: [], context: { project: project.skillsProjectId } });
+      return json({ data: { messages: [] }, sessions: [], providers: [], counts: {}, plans: [], agents: [] });
+    };
+    w.eval(code);
+    await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
+    return { w, requests, find: selector => w.document.querySelector(selector) };
+  };
+
+  const state = JSON.stringify([[scope, { changes: { lastChangesListScroll: 600 } }]]);
+  const { w, find, requests } = await launch(checkpoint('changes'), state);
+  let closed;
+  try {
+    ok('startup selects the saved Runtime', find('#workspace').dataset.workspaceView === 'runtime');
+    ok('startup reopens Changes for the recovered Runtime and restores scroll',
+      !find('#rightPane').hidden && find('.chg-list')?.scrollTop === 600);
+    const replacement = { ...owner, runtimeGeneration: 'two', runtimeId: 'next' };
+    for (const [index, lifecycle] of ['starting', 'ready'].entries()) {
+      w.observeRuntimeFrame({ type: 'runtime_state', owner: replacement, item: { ...item, owner: replacement, lifecycle, revision: index + 2 } });
+    }
+    await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
+    ok('owner replacement in the same session rebuilds the mounted view', find('.chg-list')?.scrollTop === 600);
+    find('#workPanelClose').click();
+    closed = w.sessionStorage.getItem(key);
+    find('#navSkills').click();
+    await new Promise(resolve => w.requestAnimationFrame(resolve));
+    ok('Skills navigation sends the registered Skills id', requests.includes('/api/skills?project=' + project.skillsProjectId));
+  } finally { w.close(); }
+
+  for (const [reason, tabs] of [['user closed', closed], ['other session', checkpoint('changes', 'another')],
+    ['terminal', checkpoint('terminal')], ['browser', checkpoint('browser')]]) {
+    const reload = await launch(tabs);
+    try {
+      ok('startup keeps panel hidden for ' + reason, reload.find('#rightPane').hidden && !reload.find('.chg-list'));
+    } finally { reload.w.close(); }
+  }
+}
 
 (async () => {
   const indexHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
@@ -119,6 +188,7 @@ const { JSDOM } = require('jsdom');
   ok('workspace generation automatically clears restored surface', readRestoredSurface() === null);
   ok('workspace generation automatically clears specs pane state', readPaneState('specs') === null);
 
-  console.log(`Panel restore UI: ${checks}/${checks} passed`);
   dom.window.close();
+  await checkRuntimeRestore(indexHtml, ok);
+  console.log(`Panel restore UI: ${checks}/${checks} passed`);
 })();
