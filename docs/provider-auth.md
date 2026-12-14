@@ -22,6 +22,9 @@ Pi 1.0.0 作为当前版本事实。聊天 RPC 没有 login/logout 命令；GUI 
 
 2026-12-07 供应商专项把凭据适配和管理页 modelOverrides 的固定版本资格扩展至
 Pi 1.8.0（保留 1.5.0、1.6.0），不按方法存在或 semver 范围放行任意版本。
+Pi 1.10.0 的凭据适配仅开放只读 `inspect`。隔离 worker 使用 `ModelRuntime.create` 的离线模式，
+通过 `getProviders` 确认内置身份，并在凭据文件存在时交叉核对 `listCredentials` 与
+`readStoredCredential`。新自定义标识必须确认不属于内置供应商且凭据槽为空才能保存。
 OAuth SDK 是否可用、凭据适配是否合格、Windows 存储权限、桌面隔离和 Runtime 同步仍各自门控。
 桌面私有桥不永久缓存 SDK/存储失败的资格；后续状态检查可重新探测，并区分
 `sdk_unqualified`、`storage_unqualified`、桥不可用与功能关闭。修复资格不要求重启应用，

@@ -72,10 +72,15 @@ export function guardNativeCredentialTarget({ config, metadata }, draft, credent
   }
 }
 
-function checkNewId(providerId, credential) {
-  if (credential?.present !== false) providerFailure('credential_conflict');
+function checkNewId(credential, { preset = false, legacy = false } = {}) {
+  // The legacy route has always used 409 for an unproven empty slot and
+  // 422 for an unknown identity. Management distinguishes both from occupancy.
+  if (credential?.present !== false) {
+    providerFailure(legacy || credential?.present === true ? 'credential_conflict' : 'credential_unavailable');
+  }
+  if (preset) return;
   if (credential.builtIn === true) providerFailure('credential_target_conflict');
-  if (credential.builtIn !== false) providerFailure('unsupported');
+  if (credential.builtIn !== false) providerFailure(legacy ? 'unsupported' : 'credential_unavailable');
 }
 
 export function applyLegacyProvider(snapshot, providerId, next, credential) {
@@ -85,8 +90,7 @@ export function applyLegacyProvider(snapshot, providerId, next, credential) {
   if (previous) guardExistingTarget(providerId, previous, next, credential);
   else {
     const preset = presetTargets.get(providerId);
-    if (!preset || targetChanged(preset, next)) checkNewId(providerId, credential);
-    else if (credential?.present !== false) providerFailure('credential_conflict');
+    checkNewId(credential, { preset: preset && !targetChanged(preset, next), legacy: true });
   }
   const previousModels = Array.isArray(previous?.models) ? previous.models : [];
   if ((Object.hasOwn(previous ?? {}, 'models') && !Array.isArray(previous.models)) ||
@@ -270,7 +274,7 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
         if (!previous) {
           const preset = presetTargets.get(id);
           if (!preset || targetChanged(preset, draft.connection)) providerFailure('credential_target_conflict');
-          if (credential?.present !== false) providerFailure('credential_conflict');
+          checkNewId(credential, { preset: true });
           config.providers[id] = { baseUrl: preset.baseUrl, api: preset.api, models: [] };
         }
         config.providers[id] = { ...config.providers[id], apiKey: request.credentialAction.reference };
@@ -279,10 +283,10 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
         delete next.apiKey;
         config.providers[id] = next;
       }
-      if (draft.modelPatches.length && credential?.builtIn !== true) providerFailure('unsupported');
+      if (draft.modelPatches.length && (credential?.builtIn !== true || credential.inspectionOnly)) providerFailure('unsupported');
       applyBuiltin(config, service, draft);
     } else {
-      if (!previous) checkNewId(id, credential);
+      if (!previous) checkNewId(credential);
       else {
         // The non-secret local compatibility value must never be forwarded
         // when this service is moved to another target.

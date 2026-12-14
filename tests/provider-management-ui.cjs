@@ -1801,7 +1801,9 @@ test('reload and continue rotates request ids for the new revision', async () =>
 
 test('create credential conflict does not offer a clone with no source service', async () => {
   const { window, snapshot, api } = boot();
-  api.commitProviderDraft = async () => ({ ok: false, code: 'credential_conflict', message: '该目标已有凭据。' });
+  const { providerContractError } = await import('../public/provider-management/contract.js');
+  let error = 'credential_unavailable';
+  api.commitProviderDraft = async () => providerContractError(error);
   const { card } = openCreate(window, snapshot, api);
   pick(window, card, 'custom');
   card.querySelector('[aria-label="服务名称"]').value = 'Fixture';
@@ -1819,9 +1821,20 @@ test('create credential conflict does not offer a clone with no source service',
   addCustom(card, 'fixture-model');
   card.querySelector('.pm-dialog-actions .pm-primary').click();
   await tick(30);
+  const inaccessible = card.querySelector('.pm-status-banner');
+  assert.match(inaccessible.textContent, /无法确认 Pi/);
+  assert.doesNotMatch(inaccessible.textContent, /已有认证凭据|修改供应商标识/);
+  assert.equal(card.querySelectorAll('[data-chosen-model]').length, 1);
+  error = 'credential_conflict';
+  card.querySelector('.pm-dialog-actions .pm-primary').click();
+  await tick(30);
   const actions = [...card.querySelectorAll('.pm-status-banner button')].map(button => button.textContent);
   assert.ok(!actions.includes('保留草稿并复制为新服务'));
   assert.ok(actions.includes('修改供应商标识'));
+  card.querySelector('.pm-status-banner button').click();
+  const focused = card.querySelector('[data-advanced-view] .pm-provider-id');
+  assert.equal(focused.value, 'fixture-create');
+  assert.equal(window.document.activeElement, focused);
 });
 
 test('network failure keeps draft and does not close', async () => {
