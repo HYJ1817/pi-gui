@@ -458,7 +458,8 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch } = {}) {
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch,
+  workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
   const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
@@ -468,13 +469,14 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchTo
   t.after(() => { view?.dispose(); dom.window.close(); });
   const w = dom.window, d = w.document;
   w.TextEncoder = TextEncoder;
+  w.TextDecoder = TextDecoder;
   w.fetch = fetch || (async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) }));
   w.eval(bundle(path.join(PUB, 'runtime-conversation.js')).code);
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
-  const owner = { backendInstance: 'fixture', projectId: 'project', repoId: 'repo', workspaceId: 'workspace', workspaceEpoch: 1,
+  const owner = { backendInstance: 'fixture', ...workspace, repoId: 'repo',
     conversationId, runtimeId: 'fixture-runtime', runtimeGeneration: 1, sessionId: 'fixture-session' };
   w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: owner.conversationId, owner, hasHistory,
-    workspace: { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 }, lifecycle: 'ready', activity: 'idle' },
+    workspace, lifecycle: 'ready', activity: 'idle' },
   ...extraItems] });
   const host = d.createElement('div'); d.body.append(host);
   view = w.createRuntimeConversation({ host, batchToolUpdates });
@@ -781,6 +783,183 @@ test('Runtime retry and preflight compaction have visible lifetimes without an a
   emit({ type: 'auto_retry_end', success: true, attempt: 1 });
   assert.doesNotMatch(status(), /重试/);
 });
+
+test('Runtime manual compaction shows its own result without exposing native output', async t => {
+  const { host, emit, view } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  const status = () => host.querySelector('.rtc-state').textContent;
+  for (const [fields, expected] of [
+    [{ errorMessage: 'Compaction failed: Nothing to compact (session too small)' }, /上下文较短.*无需压缩/],
+    [{ errorMessage: 'Compaction failed: Already compacted' }, /已压缩.*无需重复/],
+    [{ errorMessage: 'Compaction failed: SENSITIVE_RAW_ERROR' }, /压缩失败/],
+    [{ aborted: true }, /压缩已取消/],
+    [{ result: { summary: 'SENSITIVE_SUMMARY', tokensBefore: 123 } }, /上下文压缩完成/],
+  ]) {
+    emit({ type: 'compaction_start', reason: 'manual' });
+    assert.match(status(), /正在压缩上下文/);
+    emit({ type: 'compaction_end', reason: 'manual', ...fields });
+    assert.match(status(), expected);
+    assert.doesNotMatch(host.textContent, /SENSITIVE/);
+    view.show('other'); assert.doesNotMatch(status(), /压缩/);
+    view.show('focus'); assert.match(status(), expected);
+  }
+  emit({ type: 'agent_start' });
+  assert.doesNotMatch(status(), /压缩/);
+});
+
+test('Runtime blocked Enter keeps unsent text and Escape honors overlays, IME and the active owner', async t => {
+  const { w, d, host, owner, view } = await runtimeSurface(t);
+  const commands = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) commands.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const record = w.runtimeStore.get(owner.conversationId);
+  record.item.activity = 'running'; view.draw();
+  const input = host.querySelector('textarea');
+  input.value = 'second message'; input.dispatchEvent(new w.Event('input'));
+  const key = (key, extra) => input.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+  key('Enter', { shiftKey: true }); key('Enter', { isComposing: true });
+  assert.doesNotMatch(host.textContent, /未发送/);
+  key('Enter');
+  assert.match(host.querySelector('.rtc-notice').textContent, /未发送.*草稿已保留/);
+  assert.equal(input.value, 'second message'); assert.equal(record.draft, input.value);
+  key('Escape', { isComposing: true }); key('Escape', { repeat: true });
+  d.getElementById('modal').hidden = false; key('Escape'); d.getElementById('modal').hidden = true;
+  assert.equal(commands.length, 0);
+  key('Escape'); key('Escape');
+  await wait(5);
+  assert.deepEqual(commands.map(c => [c.command.type, c.owner.conversationId]), [['abort', owner.conversationId]]);
+  assert.equal(input.value, 'second message');
+});
+
+test('Runtime failed generation offers one owner-bound retry for empty-output text and keeps a new draft', async t => {
+  const { w, view, owner, host, emit } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  const commands = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) commands.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const record = w.runtimeStore.get(owner.conversationId);
+  const input = host.querySelector('textarea');
+  const retry = () => host.querySelector('.rtc-retry-generation');
+  const failure = { class: 'rate_limited', source: 'pi-assistant', retryable: true, statusCode: 429, reason: 'RAW_FAILURE' };
+  function fail(message, fields = {}) {
+    emit({ type: 'agent_start', generationRequestId: 'r1' });
+    emit({ type: 'message_start', generationRequestId: 'r1', message: { role: 'user', content: message } });
+    emit({ type: 'agent_settled', generationResult: { requestId: 'r1', outcome: 'failed', hasVisibleOutput: false, failure, ...fields } });
+    w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...record.item, activity: 'idle', error: 'generation_failed' } });
+  }
+  fail('retry fixture');
+  assert.match(host.querySelector('.rtc-state').textContent, /限流.*429/);
+  assert.doesNotMatch(host.textContent, /RAW_FAILURE/);
+  const stale = retry(); assert.ok(stale);
+  view.show('other'); stale.click(); assert.equal(commands.length, 0);
+  view.show('focus');
+  input.value = 'new draft'; input.dispatchEvent(new w.Event('input'));
+  retry()?.click(); assert.equal(input.value, 'new draft'); assert.equal(commands.length, 0);
+  input.value = ''; input.dispatchEvent(new w.Event('input'));
+  const button = retry(); button.click(); button.click(); await wait(5);
+  assert.deepEqual(commands.map(c => [c.owner.conversationId, c.command.type, c.command.message]), [['focus', 'prompt', 'retry fixture']]);
+  assert.equal(retry(), null, 'the HTTP receipt does not re-enable retry before agent_start');
+  view.show('other'); view.show('focus');
+  assert.equal(retry(), null, 'returning to this session cannot replay the accepted request');
+  for (const [message, fields] of [
+    ['partial', { hasVisibleOutput: true }], ['mismatched', { requestId: 'r2' }],
+    ['untrusted', { failure: { class: 'unknown', reason: 'RAW_FAILURE', retryable: true } }],
+    ['<pi-file name="test" meta="file">content</pi-file>'], ['x'.repeat(17000)], ['/command'],
+  ]) {
+    fail(message, fields); assert.equal(retry(), null);
+  }
+  emit({ type: 'response', command: 'prompt', id: 'preflight', success: false, generationResult: {
+    requestId: 'preflight', outcome: 'failed', hasVisibleOutput: false, failure: { class: 'auth_error', statusCode: 401 },
+  } });
+  assert.match(host.querySelector('.rtc-state').textContent, /认证失败.*401/);
+  assert.equal(retry(), null);
+});
+
+test('a second draft entered before the prompt response keeps its own unsent notice', async t => {
+  for (const accepted of [true, false]) {
+    const { w, host } = await runtimeSurface(t);
+    let release;
+    const sent = [];
+    w.fetch = async (_url, options) => {
+      const command = JSON.parse(options.body).command;
+      sent.push(command.message);
+      return new Promise(resolve => { release = resolve; });
+    };
+    const input = host.querySelector('textarea');
+    const enter = text => {
+      input.value = text;
+      input.dispatchEvent(new w.Event('input'));
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    };
+    enter('first'); await wait(5);
+    enter('second');
+    assert.match(host.querySelector('.rtc-notice').textContent, /正在确认上次发送/);
+    release({ ok: accepted, json: async () => accepted ? { ok: true } : { ok: false, code: 'runtime_busy' } });
+    await wait(5);
+    assert.deepEqual(sent, ['first']);
+    assert.equal(input.value, 'second');
+    assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /正在确认上次发送/);
+    assert.match(host.querySelector('.rtc-notice').textContent, /新消息未发送/);
+  }
+});
+
+for (const order of [['focus', 'other'], ['other', 'focus']]) {
+  test(`Runtime A→B→A keeps drafts and rejection notices local when ${order[0]} replies first`, async t => {
+    for (const rejected of ['focus', 'other']) {
+      const workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch-1' };
+      const otherOwner = { ...workspace, backendInstance: 'fixture', conversationId: 'other', runtimeId: 'runtime-b',
+        runtimeGeneration: 1, sessionId: 'session-b' };
+      const { w, host, view, owner } = await runtimeSurface(t, { workspace, hasHistory: false, extraItems: [{
+        conversationId: 'other', owner: otherOwner, workspace, lifecycle: 'ready', activity: 'idle', hasHistory: false,
+      }] });
+      const sent = [], replies = new Map();
+      w.fetch = async (_url, options) => {
+        const body = options?.body && JSON.parse(options.body);
+        if (body?.action !== 'command') return { ok: true, json: async () => ({ ok: true, items: [] }) };
+        sent.push([body.owner, body.command.type, body.command.message]);
+        return new Promise(resolve => replies.set(body.owner.conversationId, resolve));
+      };
+      const input = host.querySelector('textarea');
+      const notice = () => host.querySelector('.rtc-notice').textContent;
+      function enter(value) {
+        input.value = value;
+        input.dispatchEvent(new w.Event('input'));
+        input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      }
+      enter('A prompt'); enter('A draft');
+      view.show('other');
+      assert.equal(input.value, '');
+      assert.equal(notice(), '');
+      enter('B prompt'); enter('B draft');
+      view.show('focus');
+      assert.equal(input.value, 'A draft');
+      assert.match(notice(), /正在确认上次发送/);
+      assert.deepEqual(sent, [[owner, 'prompt', 'A prompt'], [otherOwner, 'prompt', 'B prompt']]);
+
+      for (const target of order) {
+        const ok = target !== rejected;
+        replies.get(target)({ ok, status: ok ? 200 : 409, json: async () => ok ? { ok } : { ok, code: 'runtime_busy' } });
+        replies.delete(target);
+        await new Promise(resolve => setImmediate(resolve));
+        for (const [id, draft] of [['focus', 'A draft'], ['other', 'B draft']]) {
+          if (view.conversationId !== id) view.show(id);
+          const record = w.runtimeStore.get(id);
+          assert.equal(input.value, draft);
+          assert.equal(record.draft, draft);
+          const key = w.runtimeDraftKey(w.extractStableLocator(record.item, record.owner));
+          assert.equal(w.restoreRuntimeDraft(key), draft);
+          assert.equal(host.querySelector('.rtc-send').disabled, replies.has(id));
+          assert.match(notice(), replies.has(id) ? /正在确认上次发送/ : /新消息未发送/);
+          assert.equal(notice().includes('已有任务正在执行'), id === rejected && !replies.has(id));
+        }
+        view.show('focus');
+      }
+      assert.equal(sent.length, 2);
+    }
+  });
+}
 
 test('Runtime sends repeated Enter as steer only within an observed active turn', async t => {
   const { w, host, emit, owner, view } = await runtimeSurface(t);

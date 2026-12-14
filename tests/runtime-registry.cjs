@@ -48,6 +48,33 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   }
   try {
     await check('列举不 spawn', () => { assert.equal(registry.snapshot().items.length, 0); assert.equal(spawnCount, 0); });
+    await check('手动压缩独占当前会话，匹配应答释放，失败不污染生成状态', async () => {
+      const f = controlled('manual-compact');
+      try {
+        await f.instance.start({}); await tick();
+        const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+        const sent = [];
+        child.send = async (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
+        const compact = () => f.instance.command(owner, { type: 'compact' });
+        const prompt = () => f.instance.command(owner, { type: 'prompt', message: 'next task' });
+        await compact();
+        assert.equal(item().compacting, true);
+        await reject(compact, 'runtime_busy'); await reject(prompt, 'runtime_busy');
+        child.emit({ type: 'response', command: 'compact', id: 'unrelated', success: false });
+        assert.equal(item().compacting, true); assert.equal(sent.length, 1);
+        child.emit({ type: 'compaction_start', reason: 'manual' });
+        child.emit({ type: 'compaction_end', reason: 'manual', compactionCode: 'too_small' });
+        child.emit({ type: 'response', command: 'compact', id: sent[0].id, success: false });
+        assert.ok(!item().compacting); assert.equal(item().error, null); assert.equal(item().activity, 'idle');
+        await prompt(); await reject(compact, 'runtime_busy');
+        child.emit({ type: 'agent_start' }); child.emit({ type: 'agent_end' });
+        await reject(compact, 'runtime_busy');
+        child.emit({ type: 'agent_settled' });
+        child.send = () => { throw Error('fixture send failed'); };
+        await assert.rejects(compact, /fixture send failed/);
+        assert.ok(!item().compacting);
+      } finally { await f.instance.dispose(); }
+    });
     await check('追加要求原轮仍在执行，按 Pi 对应请求的应答确认，结算释放等待', async () => {
       const f = controlled('steer-proof');
       try {

@@ -1220,11 +1220,15 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget()) {
 function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
   if (!target) return type === 'abort' ? stop() : compactNow();
   if (!currentActionOwner(target)) return toast('会话未运行或已变化。请恢复会话后重试。', 'warn');
+  if (type === 'compact') {
+    const record = runtimeStore.get(target.id);
+    if (record.compacting || record.item.compacting) return toast('正在压缩上下文，请稍候。', 'warn');
+    if (record.item.activity !== 'idle') return toast('请等当前任务结束后再压缩上下文。', 'warn');
+  }
   return runtimeSessionAction({ action: 'command', owner: target.owner, command: { type } }).then(result => {
     if (workspaceView() !== 'runtime' || sessionSelection.selected !== target.id || !currentActionOwner(target)) return;
     const notice = runtimeActionNotice(result);
     if (!result.ok) toast(notice || '会话操作未获确认。', 'warn');
-    else if (type === 'compact') toast('已请求压缩上下文', 'info');
   });
 }
 

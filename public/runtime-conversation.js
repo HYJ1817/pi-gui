@@ -56,6 +56,7 @@ import { launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction, r
 import { createRuntimeDisplay, shouldFollow } from './runtime-display.js';
 import { messageActions } from './ui/message-actions.js';
 import { closeUsagePopover } from './ui/usage-popover.js';
+import { popVisible } from './ui/popover.js';
 import { preserveTextSelection } from './ui/text-selection.js';
 import { userBody } from './ui/user-message-body.js';
 import { createMessageImagePreviews } from './ui/message-image-preview.js';
@@ -648,6 +649,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (r && !input.disabled) {
       r.draft = input.value;
       r.draftRevision++;
+      if (!channel && (current().unsent || r.generationFailure?.retryInput)) {
+        current().unsent = '';
+        drawSubmissionNotice(r, current());
+        drawGenerationRetry(r, current());
+      }
       const key = textDraftKey(r);
       if (key) {
         if (!input.value.trim()) {
@@ -668,9 +674,25 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   };
   input.onkeydown = event => {
-    if (event.isComposing || event.keyCode === 229 || composing) return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || composing || !alive || !active) return;
+    if (event.key === 'Escape' && !channel && !event.repeat && !stop.disabled && !stop.hidden
+      && !popVisible() && !document.querySelector('.modal:not([hidden])')) {
+      event.preventDefault();
+      stop.click();
+      return;
+    }
     if (event.key === 'Enter' && !event.shiftKey) {
-      event.preventDefault(); if (!send.disabled) send.click();
+      event.preventDefault();
+      if (!send.disabled) send.click();
+      else if (!channel && id && !input.readOnly && (input.value.trim() || current().attachments.length)) {
+        const view = current(), r = store.get(id);
+        view.unsent = view.pending ? '正在确认上次发送，请稍后再试。'
+          : view.pendingStop || r?.item.activity === 'stopping' ? '任务正在停止，消息未发送，草稿已保留。'
+            : r?.item.compacting || r?.compacting ? '上下文正在压缩，消息未发送，草稿已保留。'
+              : r?.item.activity === 'running' ? '当前任务暂时无法追加指令，消息未发送，草稿已保留。'
+                : '消息未发送，草稿已保留。请在发送按钮可用后重试。';
+        drawSubmissionNotice(r, view);
+      }
     }
   };
 
@@ -1218,7 +1240,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
-    view.pending = true; view.notice = '';
+    view.pending = true; view.notice = ''; view.unsent = '';
     // The new user intent supersedes any previous replay before image I/O,
     // history hydration, or even the next fallback configuration read.
     fallback?.cancel?.(target, { dropSnapshot: true });
@@ -1371,6 +1393,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.submitOwner = null;
       if (view.dispatching) { view.dispatching = false; view.attachmentRevision++; }
       view.pending = false;
+      if (view.unsent) {
+        const latest = store.get(target);
+        view.unsent = latest?.draft && latest.draftRevision !== revision ? '新消息未发送，草稿已保留。' : '';
+      }
       if (alive && id === target) draw();
     }
   }
@@ -1551,11 +1577,63 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
-  function statusLine(item) {
+  function drawSubmissionNotice(record, view) {
+    const awaitingReview = pendingDraftFor(record) && !view.pending;
+    notice.textContent = [view.unsent, view.notice || (view.pendingSteer ? '正在确认追加指令…' : ''),
+      !record?.owner ? view.autoResumeNotice : ''].filter(Boolean).join(' ') || (awaitingReview ? '发送结果待确认，请查看会话。' : '');
+  }
+
+  let retryButton = null, retryFailure = null;
+  function drawGenerationRetry(record, view) {
+    const failure = record?.generationFailure;
+    const canRetry = failure?.retryInput && record.item.error === 'generation_failed' && record.item.activity === 'idle'
+      && record.timeline.at(-1) === failure.retryInput && !record.pendingEdit && !record.needsNativeHistory
+      && !view.pendingHistory && !view.history && !view.attachments.length && !input.value && !send.disabled
+      && !fallback?.active?.(id);
+    if (retryButton && (!canRetry || failure !== retryFailure)) {
+      retryButton.remove(); retryButton = null; retryFailure = null;
+    }
+    if (!canRetry || retryButton) return;
+    const target = id;
+    const button = el('button', 'btn tiny rtc-retry-generation', '重试发送');
+    button.type = 'button';
+    button.onclick = () => {
+      if (!alive || !active || id !== target || button !== retryButton || store.get(target) !== record
+        || record.generationFailure !== failure || input.value || view.attachments.length || send.disabled) return;
+      // Re-enter the normal send path, including model confirmation, draft
+      // persistence and rejection handling. Never replay without a user click.
+      input.value = failure.retryInput.text;
+      failure.retryInput = null;
+      drawGenerationRetry(record, view);
+      input.oninput();
+      send.click();
+    };
+    retryButton = button; retryFailure = failure;
+    state.after(button);
+  }
+
+  function failureReason(failure) {
+    if (!failure) return '';
+    return failure.reason + (failure.statusCode ? `（HTTP ${failure.statusCode}）` : '');
+  }
+
+  function compactionStatus(result) {
+    switch (result?.code) {
+      case 'too_small': return '上下文较短，无需压缩。';
+      case 'already_compacted': return '上下文已压缩，无需重复操作。';
+      case 'cancelled': return '上下文压缩已取消。';
+      case 'completed': return '上下文压缩完成。';
+      case 'failed': return `上下文压缩失败，${failureReason(result.failure) || '请检查模型后重试'}。`;
+      case 'unknown': return '上下文压缩结果未确认，请检查会话状态。';
+      default: return '';
+    }
+  }
+
+  function statusLine(item, failure) {
     if (!item) return '';
     const life = LIFECYCLE[item.lifecycle] || item.lifecycle;
     const act = item.lifecycle === 'ready' ? (ACTIVITY[item.activity] || item.activity) : '';
-    const reason = item.error === 'generation_failed' ? ' · 生成失败，请重试或检查模型' : item.error ? ' · 运行异常' : '';
+    const reason = item.error === 'generation_failed' ? ' · 生成失败，' + (failureReason(failure) || '请重试或检查模型') : item.error ? ' · 运行异常' : '';
     if (item.error === 'cleanup_pending') return '清理未完成';
     return `${life}${act ? ' · ' + act : ''}${reason}`;
   }
@@ -3137,8 +3215,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
     drawModels(r, view);
     const awaitingDraftReview = !channel && Boolean(pendingDraftFor(r));
-    const notices = [view.notice || (view.pendingSteer ? '正在确认追加指令…' : ''), !r?.owner ? view.autoResumeNotice : '', child.notice].filter(Boolean);
-    notice.textContent = notices.length ? notices.join(' ') : (awaitingDraftReview && !view.pending ? '发送结果待确认，请查看会话。' : '');
+    if (channel) notice.textContent = [view.notice, child.notice].filter(Boolean).join(' ');
+    else drawSubmissionNotice(r, view);
     if (retryResume) {
       retryResume.hidden = !view.autoResumeFailed || Boolean(r?.owner) || view.autoResuming;
       retryResume.disabled = !active || view.autoResuming;
@@ -3151,7 +3229,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const thinkingNow = isSessionThinking(r?.item, r, view);
     if (!channel) {
       let status = '';
-      if (r?.item?.error || r?.item?.lifecycle === 'disposing' || r?.item?.activity === 'stopping') status = statusLine(r.item);
+      if (r?.item?.error || r?.item?.lifecycle === 'disposing' || r?.item?.activity === 'stopping') status = statusLine(r.item, r.generationFailure);
       else if (view.pendingHistory) status = '读取会话记录…';
       else if (view.autoResuming && !r?.owner) status = '正在恢复会话…';
       else if (r?.item?.lifecycle === 'starting') status = '启动会话…';
@@ -3164,10 +3242,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (retry) {
           activity = retry.waiting ? '等待重试' : '正在重试';
           if (retry.attempt) activity += ` · ${retry.attempt}` + (retry.maxAttempts ? `/${retry.maxAttempts}` : '');
-        } else if (r.compacting && !executionSource(view.timeline, r).snapshot?.items?.some(item =>
+        } else if ((r.compacting || r.item.compacting) && !executionSource(view.timeline, r).snapshot?.items?.some(item =>
           item.kind === 'compaction' && item.status === 'running' && view.timeline.execution.has(item.turnId))) {
           activity = '正在压缩上下文';
-        }
+        } else if (r.compactionResult) activity = compactionStatus(r.compactionResult);
         status = [activity, status].filter(Boolean).join(' · ');
       }
       setState(status);
@@ -3359,7 +3437,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       send.title = steer ? '追加指令' : '发送消息';
       send.setAttribute('aria-label', send.title);
       if (steer) input.placeholder = '向当前任务追加指令…';
-      send.disabled = busy || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || (live && !restoringInFlight
+      send.disabled = busy || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || r?.item.compacting === true || (live && !restoringInFlight
         ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || (r.item.activity !== 'idle' && !steer)
         : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
       attach.disabled = busy || awaitingDraftReview || !uploadScope(id);
@@ -3367,6 +3445,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       attach.setAttribute('aria-label', attach.title);
       drawAttachments(id, view, blocked);
       drawFallbackStatus();
+      drawGenerationRetry(r, view);
       stop.hidden = !live || (r?.item?.activity === 'idle' && !fallbackActive);
       stop.disabled = stop.hidden || view.pendingStop || (busy && !fallbackActive && !view.pendingSteer);
       send.setAttribute('aria-busy', String(busy || view.attachments.some(a => a.restore === 'pending')));
