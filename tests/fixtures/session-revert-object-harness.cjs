@@ -26,7 +26,12 @@ async function prepare(root,C,R,{relativePath='workspace/file.txt',helperBytes,e
  const currentRef=await store.restorePut(scope,C),candidateRef=await store.restorePut(scope,R);
  const observation=await observeFileObject({root,relativePath,scope,operationId:'d2-fixture'});
  const authority=Object.freeze({root,scope:Object.freeze({...scope,runtimeOwner:Object.freeze({...owner})}),planId:crypto.randomUUID(),intentRevision:1});const capabilities=new WeakSet([authority]);
- const materials=async(a,c,r)=>{assert.equal(capabilities.has(a),true);return [await store.restoreDescriptor(scope,c),await store.restoreDescriptor(scope,r)];};
+ let materialRequests = 0;
+ const materials = async (a, c, r) => {
+  materialRequests++;
+  assert.equal(capabilities.has(a), true);
+  return [await store.restoreDescriptor(scope, c), await store.restoreDescriptor(scope, r)];
+ };
  const admit=o=>{
   assert.equal(o.status,'observed');assert.equal(o.profileId,'windows-original-object-v1');assert.equal(o.platform.fileSystem,'NTFS');assert.equal(o.platform.driveType,3);assert.equal(o.file.links,1);assert.equal(o.file.encoding,'utf8');assert.ok([32,34,8224,8226].includes(o.file.attributes));
   for(const k of ['owner','group','dacl'])assert.equal(o.security[k].state,'known');assert.equal(o.streams.state,'known');assert.equal(o.ea.state,'known');
@@ -36,6 +41,7 @@ async function prepare(root,C,R,{relativePath='workspace/file.txt',helperBytes,e
  const args={authority,relativePath,currentRef,candidateRef,expectedObject:observation,proofId:'p33-d2-isolated'};
  const binding=a=>({planId:authority.planId,attemptId:a.attemptId,intentRevision:1,bindingDigest:a.bindingDigest});
  return {open,args,authority,currentRef,candidateRef,observation,scope,options,binding,async reopen(){store=await createSessionChangeStore(options);return store;},read:ref=>store.restoreRead(scope,ref),revoke:()=>capabilities.delete(authority),
+  get materialRequests(){return materialRequests;},
   async retainFailure(observed,label){
    assert.ok(activeRoots.has(root));retainedRoots.add(root);const observedRef=await store.restorePut(scope,observed);
    // Private local inspection inventory, not a product plan or recovery journal.

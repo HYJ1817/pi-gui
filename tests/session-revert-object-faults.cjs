@@ -39,24 +39,43 @@ if(require.main===module)(async()=>{
   };return child;};
   const m=await h.prepare(root,C,R,{spawnProcess}),a=await m.open(m.args);attempts.push(a);assert.equal((await a.commit(m.binding(a))).status,'refused');assert.deepEqual(await fs.readFile(path.join(root,'workspace/file.txt')),C);
  }));
- for(const action of ['content','replacement','hardlink','junction','badC','badR','proof','unknownVersion','arbitraryPath','oversize','readonly','profile','helper','network','filesystem','unknownEA','unknownADS','unknownDACL','attributes','invalidUTF8','controlText'])await check('pre-ready refusal '+action,()=>h.fixture(C,async(root,attempts)=>{
+ // These malformed requests are rejected before material lookup. Keep the real
+ // authority identity and give each case its own copy of the observed request.
+ await h.fixture(C, async root => {
+  const m = await h.prepare(root, C, R);
+  const target = path.join(root, 'workspace/file.txt');
+  const cases = [
+   ['proof', 'object_proof_mismatch', args => { args.proofId = 'unknown'; }],
+   ['unknownVersion', 'object_proof_mismatch', args => { args.expectedObject.version = 2; }],
+   ['arbitraryPath', 'unsupported_path', args => { args.relativePath = target; }],
+   ['profile', 'object_profile_mismatch', args => { args.expectedObject.profileId = 'unknown'; }],
+   ['helper', 'object_profile_mismatch', args => { args.expectedObject.source.helperHash = '0'.repeat(64); }],
+   ['network', 'object_platform_unsupported', args => { args.expectedObject.platform.driveType = 4; }],
+   ['filesystem', 'object_platform_unsupported', args => { args.expectedObject.platform.fileSystem = 'FAT32'; }],
+   // The isolated harness's admission assertions enforce these metadata checks.
+   ['unknownEA', 'ERR_ASSERTION', args => { args.expectedObject.ea.state = 'unavailable'; }],
+   ['unknownADS', 'ERR_ASSERTION', args => { args.expectedObject.streams.state = 'unavailable'; }],
+   ['unknownDACL', 'ERR_ASSERTION', args => { args.expectedObject.security.dacl.state = 'unavailable'; }],
+   ['attributes', 'ERR_ASSERTION', args => { args.expectedObject.file.attributes = 8192; }],
+  ];
+  for (const [action, code, mutate] of cases) {
+   await check('pre-ready refusal ' + action, async () => {
+    const args = structuredClone(m.args);
+    args.authority = m.authority;
+    mutate(args);
+    await assert.rejects(() => m.open(args), { code });
+    assert.equal(m.materialRequests, 0);
+    assert.deepEqual(await fs.readFile(target), C);
+   });
+  }
+ });
+ for(const action of ['content','replacement','hardlink','junction','badC','badR','oversize','readonly','invalidUTF8','controlText'])await check('pre-ready refusal '+action,()=>h.fixture(C,async(root,attempts)=>{
   const m=await h.prepare(root,C,action==='invalidUTF8'?Buffer.from([0xff]):action==='controlText'?Buffer.from([1]):R);const target=path.join(root,'workspace/file.txt');
   if(action==='content')await fs.writeFile(target,'external D');
   if(action==='replacement'){await fs.rename(target,target+'.old');await fs.writeFile(target,C);}
   if(action==='hardlink')await fs.link(target,target+'.link');
   if(action==='junction'){await fs.rename(path.join(root,'workspace'),path.join(root,'real'));await fs.symlink(path.join(root,'real'),path.join(root,'workspace'),'junction');}
   if(action==='badC'||action==='badR'){const d=await (await m.reopen()).restoreDescriptor(h.scope,action==='badC'?m.currentRef:m.candidateRef);await fs.writeFile(d.privatePath,'bad');}
-  if(action==='proof')m.args.proofId='unknown';
-  if(action==='unknownVersion')m.args.expectedObject.version=2;
-  if(action==='profile')m.args.expectedObject.profileId='unknown';
-  if(action==='helper')m.args.expectedObject.source.helperHash='0'.repeat(64);
-  if(action==='network')m.args.expectedObject.platform.driveType=4;
-  if(action==='filesystem')m.args.expectedObject.platform.fileSystem='FAT32';
-  if(action==='unknownEA')m.args.expectedObject.ea.state='unavailable';
-  if(action==='unknownADS')m.args.expectedObject.streams.state='unavailable';
-  if(action==='unknownDACL')m.args.expectedObject.security.dacl.state='unavailable';
-  if(action==='attributes')m.args.expectedObject.file.attributes=8192;
-  if(action==='arbitraryPath')m.args.relativePath=target;
   if(action==='oversize'){m.args.candidateRef={...m.candidateRef,bytes:2097153};}
   if(action==='readonly')await old.fixturePowerShell("[IO.File]::SetAttributes((Join-Path $env:PI_INPLACE_ROOT 'workspace/file.txt'),[IO.FileAttributes]33)",root);
   await assert.rejects(()=>m.open(m.args));assert.deepEqual(await fs.readFile(target),action==='content'?Buffer.from('external D'):C);
