@@ -420,7 +420,8 @@ export async function extractZipSafe({
 /** 目录替换：目标先备份，rename 失败立即恢复。 */
 export function swapDirectory({ staging, target, backup, fsApi = fs } = {}) {
   if (!isDir(fsApi, staging)) throw errorWith('staging-missing');
-  if (fsApi.existsSync(target)) {
+  const hadTarget = fsApi.existsSync(target);
+  if (hadTarget) {
     const st = fsApi.lstatSync(target);
     if (!st.isDirectory() || st.isSymbolicLink()) throw errorWith('unsafe-target');
     if (fsApi.existsSync(backup)) fsApi.rmSync(backup, { recursive: true, force: true });
@@ -440,9 +441,10 @@ export function swapDirectory({ staging, target, backup, fsApi = fs } = {}) {
     },
     restore() {
       try {
-        if (fsApi.existsSync(target)) fsApi.rmSync(target, { recursive: true, force: true });
-        if (fsApi.existsSync(backup)) fsApi.renameSync(backup, target);
-      } catch { /* 恢复失败由调用方标成失败，不假装成功 */ }
+        fsApi.rmSync(target, { recursive: true, force: true });
+        if (hadTarget) fsApi.renameSync(backup, target);
+        return true;
+      } catch { return false; }
     },
   };
 }

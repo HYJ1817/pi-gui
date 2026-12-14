@@ -348,14 +348,21 @@ function writePiPackage(root, engines) {
     const fx = makeFixture({ label: 'identity' });
     let key = 'A';
     fx.piLaunch.identityKey = () => key;
-    const { setup } = buildSetup(fx);
+    const { setup, store } = buildSetup(fx);
     await setup.check();
     key = 'B';
     assert.equal(setup.diagnosticsSummary().ready, null);
     await setup.check();
     assert.equal(fx.mocks.rpcCalls, 2);
+    let staleReads = 0;
+    const read = store.read;
+    store.read = () => {
+      if (key === 'C') staleReads++;
+      return read();
+    };
     fx.piVersion.readAsync = async () => { key = 'C'; return fx.piVersion.read(); };
     await assert.rejects(setup.check({ force: true }), /identity-changed/);
+    assert.equal(staleReads, 0);
     assert.equal(setup.diagnosticsSummary().ready, null);
   });
 

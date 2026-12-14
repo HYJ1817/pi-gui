@@ -215,7 +215,7 @@ function makeHarness({
     windowsPowerShellPath: () => write(path.join(root, 'powershell.exe'), 'fake'),
   };
 
-  const store = createEnvironmentStore({ dataDir, env, runtimeDirOverride: runtimeDir });
+  const store = createEnvironmentStore({ dataDir, env, runtimeDirOverride: runtimeDir, fsApi });
   const instance = createEnvironmentInstall({
     setup,
     store,
@@ -464,6 +464,10 @@ async function waitFor(fn, timeoutMs = 8000) {
     } }, 'verify-failed', 2],
     ['最终 RPC 复检失败', { verifyReady: false }, 'verify-failed', 2],
     ['最终版本写入失败', {}, 'config-write-failed', 2],
+    ['提交时验证标记被占用', { fsApi: { ...fs, unlinkSync(file) {
+      if (path.basename(file).startsWith('.pi-pending-')) throw Object.assign(Error('fixture locked'), { code: 'EPERM' });
+      fs.unlinkSync(file);
+    } } }, 'swap-failed', 2],
   ]) {
     await checkWin(`Pi 安装拒绝${label}，原目录与版本记录保持一致`, async () => {
       const h = makeHarness({ steps: ['pi'], ...options });
@@ -492,6 +496,8 @@ async function waitFor(fn, timeoutMs = 8000) {
         assert.equal(fs.readFileSync(piBin, 'utf8'), npmShim());
         assert.equal(fs.readFileSync(old, 'utf8'), '// previous');
         assert.equal(h.store.read().managed.piVersion, '1.4.0');
+        assert.equal(h.store.managedPiBin(), piBin);
+        assert.deepEqual(fs.readdirSync(h.runtimeDir).filter(name => name.startsWith('.pi-pending-')), []);
         assert.equal(h.counters.onInstalled, 0);
       } finally { await h.instance.dispose(); }
     });
@@ -513,6 +519,8 @@ async function waitFor(fn, timeoutMs = 8000) {
       const job = h.instance.getJob(result.job.id);
       assert.equal(job.state, 'failed');
       assert.equal(job.errorCode, 'swap-failed');
+      assert.equal(fs.existsSync(h.store.paths().piPrefix), false);
+      assert.deepEqual(fs.readdirSync(h.runtimeDir).filter(name => name.startsWith('.pi-pending-')), []);
       const backup = fs.readdirSync(h.runtimeDir).find(name => name.includes('pi-backup'));
       assert.equal(fs.readFileSync(path.join(h.runtimeDir, backup, 'previous'), 'utf8'), 'original');
     } finally { await h.instance.dispose(); }
@@ -542,6 +550,71 @@ async function waitFor(fn, timeoutMs = 8000) {
       assert.equal(h.store.effectivePiBin().source, 'managed');
     } finally { gate.resolve(); await h.instance.dispose(); }
   });
+
+  for (const prior of [false, true]) {
+    await checkWin(`${prior ? '替换' : '首次安装'}复检失败且 EPERM 阻止清理时，隔离残留并允许重试`, async () => {
+      const gate = deferred();
+      let locked = true;
+      const fsApi = { ...fs, rmSync(target, options) {
+        if (locked && target === h.store.paths().piPrefix) throw Object.assign(Error('fixture locked'), { code: 'EPERM' });
+        return fs.rmSync(target, options);
+      } };
+      const h = makeHarness({ steps: ['pi'], verifyReady: false, verifyGate: gate, fsApi });
+      const { piPrefix, piBin } = h.store.paths();
+      const markers = () => fs.readdirSync(h.runtimeDir).filter(name => name.startsWith('.pi-pending-'));
+      const reopen = () => STORE_MOD.createEnvironmentStore({ dataDir: h.dataDir, env: h.env, runtimeDirOverride: h.runtimeDir });
+      const { createPiLaunch } = await import('../server/pi-launch.js');
+      const launch = store => createPiLaunch({ getSelection: store.resolvePiSelection, env: h.env });
+      write(path.join(h.env.PATH, 'node.exe'));
+      write(path.join(h.env.PATH, 'node_modules/npm/bin/npm-cli.js'));
+      if (prior) {
+        write(path.join(piPrefix, 'previous'), 'original');
+        assert.equal(h.store.recordManaged({ piVersion: '1.4.0' }), true);
+      }
+      try {
+        const request = { planId: PLAN_ID, components: ['pi'], consent: true };
+        const result = await h.instance.start(request);
+        assert.equal(result.ok, true);
+        await waitFor(() => h.instance.currentJob()?.state === 'verifying');
+        assert.equal(h.store.effectivePiBin().source, 'managed');
+        assert.equal(markers().length, 1);
+        assert.equal(launch(reopen()).cliEntry().ok, false);
+        gate.resolve();
+        await waitFor(() => !h.instance.busy());
+        const job = h.instance.getJob(result.job.id);
+        assert.equal(job.state, 'failed');
+        assert.equal(job.errorCode, 'swap-failed');
+        assert.equal(job.components[0].errorCode, 'swap-failed');
+        assert.equal(fs.existsSync(piBin), true);
+        assert.equal(h.store.read().managed.piVersion, prior ? '1.4.0' : null);
+        h.env.PATH += path.delimiter + piPrefix;
+        for (const store of [h.store, reopen()]) {
+          assert.equal(store.managedPiBin(), null);
+          assert.equal(store.effectivePiBin().locked, false);
+          assert.equal(launch(store).launcher(['--mode', 'rpc']), null);
+        }
+        locked = false;
+        const failedAgain = await h.instance.start(request);
+        assert.equal(failedAgain.ok, true);
+        await waitFor(() => !h.instance.busy());
+        assert.equal(h.instance.getJob(failedAgain.job.id).errorCode, 'verify-failed');
+        assert.equal(launch(reopen()).cliEntry().ok, false);
+        assert.equal(markers().length, 1);
+        h.setup.check = async () => h.instance.currentJob()?.state === 'verifying' ? readyReport() : planReport(['pi']);
+        const retry = await h.instance.start(request);
+        assert.equal(retry.ok, true);
+        await waitFor(() => !h.instance.busy());
+        assert.equal(h.instance.getJob(retry.job.id).state, 'succeeded');
+        assert.equal(launch(h.store).cliEntry().version, '1.5.2');
+        assert.equal(launch(reopen()).cliEntry().version, '1.5.2');
+        assert.deepEqual(markers(), []);
+        if (prior) {
+          const backup = fs.readdirSync(h.runtimeDir).find(name => name.includes('pi-backup'));
+          assert.equal(fs.readFileSync(path.join(h.runtimeDir, backup, 'previous'), 'utf8'), 'original');
+        }
+      } finally { gate.resolve(); await h.instance.dispose(); }
+    });
+  }
 
   await checkWin('只请求计划里的组件：不装 Git 时任务里根本没有它', async () => {
     const h = makeHarness({ steps: ['node', 'pi'] });

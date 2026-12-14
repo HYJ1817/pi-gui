@@ -676,6 +676,9 @@ export function createEnvironmentSetup({
       };
     }
 
+    // 版本或 RPC 等待期间入口可能改变，旧结果不能参与后续配置与计划计算。
+    if (key === null || key !== launchKey()) throw new Error('identity-changed');
+
     let git;
     try {
       git = detectGit(force);

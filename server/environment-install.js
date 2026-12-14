@@ -448,6 +448,8 @@ export function createEnvironmentInstall({
     publish();
     // 最终目录的 CLI 与 RPC 均验证通过后再提交备份与版本记录。
     internal.piBackup = backup;
+    try { internal.piVerification = store.beginPiVerification(staging); }
+    catch { throw fail('swap-failed'); }
     internal.piSwap = wire.swapDirectory({ staging, target, backup, fsApi });
     internal.verifiedPi = await verifyPi(target, node.exe, signal, staged.version);
     comp.version = internal.verifiedPi.version;
@@ -586,9 +588,17 @@ export function createEnvironmentInstall({
       if (internal.piSwap) {
         const { bin, fingerprint, version } = internal.verifiedPi;
         if (report.components.pi.version !== version || inspectPiEntry(bin).fingerprint !== fingerprint) throw fail('verify-failed');
+        const previous = store.read().managed.piVersion;
         if (!store.recordManaged({ piVersion: version })) throw fail('config-write-failed');
+        try { internal.piVerification.commit(); }
+        catch {
+          store.recordManaged({ piVersion: previous });
+          throw fail('swap-failed');
+        }
         internal.piSwap.commit();
         internal.piSwap = null;
+        try { internal.piVerification.discardPrevious(internal.piBackup); }
+        catch { /* 已删除的旧目录不再参与入口选择 */ }
       }
       job.state = 'succeeded';
       job.phase = 'done';
@@ -601,10 +611,12 @@ export function createEnvironmentInstall({
       }
     } catch (err) {
       let code = signal.aborted || (err && err.code === 'cancelled') ? 'cancelled' : (err && err.code ? err.code : 'failed');
-      if (internal.piSwap) {
-        internal.piSwap.restore();
-        if (fsApi.existsSync(internal.piBackup)) code = 'swap-failed';
-        else store.clearRolledBackPiSelection?.();
+      if (internal.piVerification) {
+        const restored = !internal.piSwap || internal.piSwap.restore();
+        try { internal.piVerification.rollback(restored); }
+        catch { code = 'swap-failed'; }
+        if (!restored) code = 'swap-failed';
+        store.clearRolledBackPiSelection();
         invalidatePi();
         const pi = component(job, 'pi');
         if (pi.status === 'done') job.completedSteps--;
