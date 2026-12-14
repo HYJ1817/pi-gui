@@ -48,6 +48,57 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   }
   try {
     await check('列举不 spawn', () => { assert.equal(registry.snapshot().items.length, 0); assert.equal(spawnCount, 0); });
+    await check('追加要求原轮仍在执行，按 Pi 对应请求的应答确认，结算释放等待', async () => {
+      const f = controlled('steer-proof');
+      try {
+        await f.instance.start({}); await tick();
+        const owner = f.instance.snapshot().items[0].owner, child = f.children[0];
+        const startRun = () => child.emit({ type: 'agent_start', bridgeRun: 1 });
+        const submit = cursor => f.instance.command(owner, { type: 'steer', message: 'next', id: 'caller' }, { steerCursor: cursor });
+        await reject(() => submit(0), 'stale_history');
+        startRun();
+        const cursor = f.events.findLast(frame => frame.type === 'runtime_event').eventSequence;
+        const sent = [];
+        child.send = async (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd); };
+        const ack = (id, success, command = 'steer') => child.emit({ type: 'response', id, command, success });
+        let accepted = false;
+        const first = submit(cursor).then(() => { accepted = true; });
+        await tick();
+        assert.notEqual(sent[0].id, 'caller');
+        ack('caller', true); ack(sent[0].id, true, 'prompt'); await tick();
+        assert.equal(accepted, false);
+        ack(sent[0].id, true); await first;
+        const second = submit(cursor); await tick();
+        assert.notEqual(sent[0].id, sent[1].id);
+        ack(sent[1].id, false); await reject(() => second, 'prompt_rejected');
+        const third = submit(cursor); await tick();
+        child.emit({ type: 'agent_settled' }); await reject(() => third, 'acceptance_unknown');
+        startRun();
+        await reject(() => submit(cursor), 'stale_history');
+        child.send = async (cmd, { beforeSend }) => {
+          child.emit({ type: 'agent_settled' }); startRun(); beforeSend(); sent.push(cmd);
+        };
+        await reject(() => submit(f.events.findLast(frame => frame.type === 'runtime_event').eventSequence), 'stale_history');
+        assert.equal(sent.length, 3);
+      } finally { await f.instance.dispose(); }
+    });
+    await check('内容增量逐帧送达，只有首次超出回放窗口才补发摘要', async () => {
+      const f = controlled('delta-summary');
+      try {
+        await f.instance.start({}); await tick();
+        const child = f.children[0];
+        child.emit({ type: 'agent_start' });
+        const before = f.events.length;
+        for (let i = 0; i < 220; i++) child.emit({ type: 'message_update', assistantMessageEvent: {
+          type: i % 2 ? 'text_delta' : 'thinking_delta', contentIndex: i, delta: 'x'.repeat(8000) } });
+        const frames = f.events.slice(before), content = frames.filter(frame => frame.type === 'runtime_event');
+        assert.equal(content.length, 220);
+        assert.equal(content.at(-1).eventSequence - content[0].eventSequence, 219);
+        assert.deepEqual(frames.filter(frame => frame.type === 'runtime_state').map(frame => frame.item.historyRequired), [true]);
+        child.emit({ type: 'agent_settled' });
+        assert.equal(f.events.at(-1).item.activity, 'idle');
+      } finally { await f.instance.dispose(); }
+    });
     const a = await start('A'); await tick(); const ao = registry.snapshot().items[0].owner;
     const b = await start('B'); await tick(); const bo = registry.snapshot().items.find(e => e.owner.workspaceId === 'B').owner;
     await check('A/B child 与 immutable cwd 独立', () => { assert.equal(spawnCount, 2); assert.notEqual(ao.runtimeId, bo.runtimeId); assert.notEqual(contexts.get(ao.conversationId).cwd, contexts.get(bo.conversationId).cwd); });

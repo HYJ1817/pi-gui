@@ -427,6 +427,11 @@ test('Classic live steers close each work fold at its own observed end', async t
   w.onMessageEnd({ message: { role: 'assistant', content: [{ type: 'thinking', thinking: '检查中' }], timestamp: 7000, stopReason: 'toolUse' } });
   clock = 8000; say('补充二');
   clock = 9000; tool('c');
+  flush(); flush(); w.refreshClassicConversationFlow();
+  const runningTitles = [...w.document.querySelectorAll('.conversation-work-title')].map(node => node.textContent);
+  assert.match(runningTitles[0], /^执行了/);
+  assert.match(runningTitles[1], /^继续执行了/);
+  assert.match(runningTitles[2], /^继续执行中/);
   clock = 11000;
   w.onMessageStart({ message: { role: 'assistant', content: [] } });
   w.onMessageEnd({ message: { role: 'assistant', content: [text('最终回答')], timestamp: clock, stopReason: 'stop' } });
@@ -453,7 +458,7 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null } = {}) {
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
   const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
@@ -463,16 +468,16 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null } = {}) 
   t.after(() => { view?.dispose(); dom.window.close(); });
   const w = dom.window, d = w.document;
   w.TextEncoder = TextEncoder;
-  w.fetch = async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) });
+  w.fetch = fetch || (async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) }));
   w.eval(bundle(path.join(PUB, 'runtime-conversation.js')).code);
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
   const owner = { backendInstance: 'fixture', projectId: 'project', repoId: 'repo', workspaceId: 'workspace', workspaceEpoch: 1,
-    conversationId: 'focus', runtimeId: 'fixture-runtime', runtimeGeneration: 1, sessionId: 'fixture-session' };
-  w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: owner.conversationId, owner,
+    conversationId, runtimeId: 'fixture-runtime', runtimeGeneration: 1, sessionId: 'fixture-session' };
+  w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: owner.conversationId, owner, hasHistory,
     workspace: { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 }, lifecycle: 'ready', activity: 'idle' },
   ...extraItems] });
   const host = d.createElement('div'); d.body.append(host);
-  view = w.createRuntimeConversation({ host });
+  view = w.createRuntimeConversation({ host, batchToolUpdates });
   view.show(owner.conversationId);
   let sequence = 0;
   const emit = (event, targetOwner = owner) => w.observeRuntimeFrame({ type: 'runtime_event', owner: targetOwner,
@@ -692,4 +697,172 @@ test('Runtime message actions retain focus and copy the current authoritative st
   assert.equal(row.querySelector('.message-regenerate'), regenerate);
   copy.click(); await new Promise(resolve => setImmediate(resolve));
   assert.deepEqual(copied, ['first text appended'], 'stable action callback uses the current text, not its creation snapshot');
+});
+
+test('a late Classic edit HTTP acknowledgement preserves the native echo and live timing', async t => {
+  const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
+    url: 'http://fixture.invalid/', runScripts: 'outside-only', pretendToBeVisual: true,
+  });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  let resolveResend;
+  const preflight = { ok:true,canEdit:true,sessionId:'native-1',userIndex:0,entryId:'u1',
+    parentId:null,leafId:'a1',text:'old message',hasImages:false,hasToolsAfter:false };
+  const response = value => ({ok:true,json:async()=>value});
+  w.fetch = async (url, options) => {
+    if (url !== '/api/message-edit') return response({ok:true});
+    const body = JSON.parse(options.body);
+    if (body.action === 'preflight') return response(preflight);
+    if (body.action === 'resend') return new Promise(resolve => { resolveResend = resolve; });
+    return response({ok:true});
+  };
+  const wait = () => new Promise(resolve => w.setTimeout(resolve, 10));
+  w.eval(bundle(path.join(PUB, 'messages.js')).code);
+  w.onMessageStart({message:{role:'user',content:[text('old message')]}});
+  const input = w.document.querySelector('.msg.user');
+  input.querySelector('button.message-edit').click();
+  await wait();
+  const textarea = input.querySelector('.message-edit-input');
+  assert.ok(textarea);
+  textarea.value = 'edited message';
+  textarea.dispatchEvent(new w.Event('input', { bubbles:true }));
+  input.querySelector('.message-edit-submit').click();
+  for (let i=0; i<20 && !resolveResend; i++) await wait();
+  assert.equal(typeof resolveResend,'function');
+  w.beginTurn();
+  w.onMessageStart({message:{role:'user',content:[text('edited message')]}});
+  const start = input.dataset.turnStartAt;
+  assert.ok(start);
+  assert.equal(input.dataset.turnStatus,'running');
+  resolveResend(response({ok:true,userIndex:0,kind:'edit',text:'edited message',newEntryId:'u2'}));
+  await wait(); await wait();
+  assert.equal(input.dataset.turnStartAt,start);
+  assert.equal(input.dataset.turnStatus,'running');
+  assert.equal(w.document.querySelectorAll('.msg.user').length,1);
+  w.interruptActive();
+  assert.notEqual(input.dataset.turnStatus,'running');
+});
+
+test('Runtime streams into the current block without touching history or a hidden surface', async t => {
+  const { w, view, emit, output } = await runtimeSurface(t);
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'first' } });
+  emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+  const delta = value => emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: value } });
+  delta('**fixed**\n\nparagraph');
+  const previous = output.firstElementChild;
+  const prefix = output.querySelector('.rtc-markdown strong');
+  const observer = new w.MutationObserver(() => {});
+  observer.observe(previous, { attributes: true, childList: true, subtree: true, characterData: true });
+  delta(' more');
+  assert.equal(observer.takeRecords().length, 0);
+  assert.equal(output.querySelector('.rtc-markdown strong'), prefix);
+  view.leave();
+  delta(' background');
+  assert.doesNotMatch(output.textContent, /background/);
+  view.show('focus');
+  assert.match(output.textContent, /paragraph more background/);
+  observer.disconnect();
+});
+
+test('Runtime retry and preflight compaction have visible lifetimes without an assistant body', async t => {
+  const { host, emit } = await runtimeSurface(t);
+  const status = () => host.querySelector('.rtc-state').textContent;
+  emit({ type: 'compaction_start', reason: 'threshold' });
+  assert.match(status(), /压缩上下文/);
+  emit({ type: 'compaction_end' });
+  assert.doesNotMatch(status(), /压缩/);
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'retry' } });
+  emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3, delayMs: 3000 });
+  assert.match(status(), /等待重试.*1\/3/);
+  emit({ type: 'agent_start' });
+  assert.match(status(), /正在重试.*1\/3/);
+  emit({ type: 'auto_retry_end', success: true, attempt: 1 });
+  assert.doesNotMatch(status(), /重试/);
+});
+
+test('Runtime sends repeated Enter as steer only within an observed active turn', async t => {
+  const { w, host, emit, owner, view } = await runtimeSurface(t);
+  const record = w.runtimeStore.get(owner.conversationId);
+  record.item.activity = 'running';
+  view.draw();
+  const send = host.querySelector('.rtc-send');
+  assert.equal(send.disabled, true);
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'work' } });
+  const commands = [];
+  w.fetch = async (url, options) => {
+    const payload = options?.body && JSON.parse(options.body);
+    if (payload?.command) commands.push(payload);
+    return { ok: true, json: async () => ({ ok: true, version: 1, tasks: [] }) };
+  };
+  const input = host.querySelector('textarea');
+  for (const message of ['one', 'two']) {
+    assert.equal(send.disabled, false);
+    input.value = message;
+    input.dispatchEvent(new w.Event('input'));
+    input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    await wait(5);
+    assert.equal(input.value, '');
+  }
+  assert.deepEqual(commands.map(p => [p.owner.conversationId, p.command.type, p.command.message]),
+    [['focus', 'steer', 'one'], ['focus', 'steer', 'two']]);
+  emit({ type: 'agent_settled' });
+  assert.equal(send.disabled, true, 'settled before idle cannot enqueue a steer');
+});
+
+test('pending steer preserves the draft on rejection and keeps Stop available', async t => {
+  const { w, host, emit, owner } = await runtimeSurface(t);
+  w.runtimeStore.get(owner.conversationId).item.activity = 'running';
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'work' } });
+  let reply;
+  w.fetch = async (url, options) => {
+    const payload = JSON.parse(options.body);
+    if (payload.command?.type === 'steer') return new Promise(resolve => { reply = resolve; });
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const input = host.querySelector('textarea');
+  input.value = 'keep this draft'; input.dispatchEvent(new w.Event('input'));
+  host.querySelector('.rtc-send').click(); await wait(5);
+  assert.equal(host.querySelector('.rtc-stop').disabled, false);
+  assert.equal(input.readOnly, true);
+  assert.match(host.textContent, /正在确认追加指令/);
+  reply({ ok: false, json: async () => ({ ok: false, code: 'prompt_rejected' }) }); await wait(5);
+  assert.equal(input.value, 'keep this draft');
+  assert.equal(input.readOnly, false);
+  assert.match(host.textContent, /拒绝了追加指令/);
+});
+
+test('desktop coalesces tool paints while applying every event and flushing at settlement', async t => {
+  const { w, emit, output, owner } = await runtimeSurface(t, { batchToolUpdates: true });
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'burst' } });
+  const start = id => emit({ type: 'tool_execution_start', toolCallId: id, toolName: 'read' });
+  start('a'); start('b');
+  assert.equal(w.runtimeStore.get(owner.conversationId).timeline.at(-1).tools.length, 2);
+  assert.equal(output.querySelectorAll('.tl-item').length, 0);
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  assert.equal(output.querySelectorAll('.tl-item').length, 2);
+  start('c'); emit({ type: 'agent_settled' });
+  assert.equal(output.querySelectorAll('.tl-item').length, 3);
+});
+
+test('a settled new session waits for native history proof before querying subagents', async t => {
+  const queries = [];
+  const fetch = async (url, options) => {
+    if (url === '/api/subagents/query') queries.push(JSON.parse(options.body).parent.conversationId);
+    return { ok: true, json: async () => ({ ok: true, version: 1, tasks: [] }) };
+  };
+  const { w, emit, view, owner } = await runtimeSurface(t, { hasHistory: false, fetch,
+    conversationId: 'fc29a226-302b-4008-a24e-5ee93488b2ba' });
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'new session' } });
+  emit({ type: 'agent_settled' });
+  await view.refreshSubagents();
+  assert.equal(queries.length, 0);
+  const record = w.runtimeStore.get(owner.conversationId);
+  assert.ok(w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...record.item, revision: 3, hasHistory: true } }));
+  assert.deepEqual(queries, [owner.conversationId]);
 });

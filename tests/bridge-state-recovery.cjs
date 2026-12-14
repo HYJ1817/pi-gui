@@ -119,7 +119,7 @@ async function main() {
   const { bundle } = require('./esm-bundle.cjs');
   const pub = path.resolve(__dirname, '../public');
   const app = bundle(path.join(pub, 'app.js')).code;
-  async function browser(state) {
+  async function browser(state, { status, pendingHistory } = {}) {
     const dom = new JSDOM(fs.readFileSync(path.join(pub, 'index.html'), 'utf8'), { url: 'http://fixture', runScripts: 'outside-only', pretendToBeVisual: true });
     const w = dom.window, calls = [], recoveryTimers = [];
     const nativeTimer = w.setTimeout.bind(w);
@@ -129,13 +129,14 @@ async function main() {
     };
     let current = { ok: true, cwd: 'C:\\fixture', hasProject: true, bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 10,
       bridgeState: state, piRunning: true, maintenance: state === 'maintenance' ? { reason: 'pi-update' } : null,
-      bridgeError: state === 'error' ? 'safe launch failure' : '', bridgeHint: 'safe hint' };
+      bridgeError: state === 'error' ? 'safe launch failure' : '', bridgeHint: 'safe hint', ...status };
     w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
     w.ResizeObserver = class { observe() {} disconnect() {} };
     w.HTMLElement.prototype.scrollIntoView = () => {};
     w.EventSource = class { constructor() { w.events = this; } close() {} emit(e) { this.onmessage({ data: JSON.stringify(e) }); } };
     w.fetch = async (url, opts = {}) => {
       calls.push([String(url), opts]);
+      if (pendingHistory && url === '/api/command' && JSON.parse(opts.body).type === 'get_messages') await pendingHistory;
       let value = { ok: true };
       if (url === '/api/status') value = state === null ? { ok: false } : current;
       else if (url === '/api/projects') value = { ok: true, active: current.cwd, items: [] };
@@ -145,6 +146,299 @@ async function main() {
     };
     w.eval(app); await new Promise(r => setTimeout(r, 20));
     return { dom, w, calls, recoveryTimers, setStatus: x => { current = { ...current, ...x }; } };
+  }
+  // Match primaryOwner() and publishClassicExecution(). All of these sessions
+  // and branches can share one bridge run, including the stale backlog.
+  const owner = { backendInstance: 'fixture-backend', projectId: 'workspace', repoId: null,
+    workspaceId: 'workspace', workspaceEpoch: '1', conversationId: 'classic-chat',
+    runtimeId: 'fixture-server-1', runtimeGeneration: '5', sessionId: 'native' };
+  const currentBranch = { sessionId: owner.sessionId, branchEpoch: 3 };
+  function bootFrame(w, event, replay, branch = currentBranch) {
+    w.events.emit({ bridgeRun: 5, _seq: w.S.seq + 1, _replay: replay,
+      legacyOwner: { ...owner, sessionId: branch.sessionId },
+      executionClassic: { ...branch, observedAt: Date.now() }, ...event });
+  }
+  {
+    const pending = Promise.withResolvers();
+    const { w, dom, calls } = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner }, pendingHistory: pending.promise });
+    try {
+      const commands = () => calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const first = commands();
+      check(w.events && first.length === 3 && first.some(cmd => cmd.type === 'get_messages'),
+        'active boot leaves connections available for the event stream and Stop');
+      check(!w.document.getElementById('btnStop').hidden && w.document.getElementById('title').textContent === '当前会话'
+        && w.S.working && !w.S.working.hidden && w.S.working.textContent === '正在恢复执行记录…',
+      'active reload identifies the pending history while Stop is available');
+      for (const [command, data] of [['get_state', { isStreaming: true, sessionId: owner.sessionId }],
+        ['get_messages', [{ role: 'user', content: 'active request', timestamp: 1000 }]]]) {
+        bootFrame(w, { type: 'response', command, success: true, data, id: first.find(cmd => cmd.type === command).id }, false);
+      }
+      check(w.S.thread.textContent.includes('active request') && !w.S.thread.textContent.includes('正在恢复执行记录'),
+        'native history replaces the recovery hint before the command HTTP response');
+      pending.resolve();
+      await new Promise(resolve => setImmediate(resolve));
+      check(['get_tree', 'get_session_stats', 'get_available_models'].every(type => commands().some(cmd => cmd.type === type)),
+        'secondary reads still run when the event stream wins the HTTP race');
+    } finally { pending.resolve(); dom.window.close(); }
+  }
+  // A new SSE subscription can begin before the first native read finishes.
+  // Its backlog may contain an older session in the same bridge generation.
+  for (const cut of ['before connection', 'within backlog', 'after snapshot', 'between native replies']) {
+    const { w, dom, calls } = await browser('ready');
+    try {
+      const commands = calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const reply = (command, data) => bootFrame(w, { type: 'response', command, success: true, data,
+        id: commands.find(request => request.type === command).id }, false);
+      const snapshot = () => w.events.emit({ type: 'bridge_snapshot', bridgeInstance: owner.runtimeId,
+        bridgeState: 'ready', bridgeRun: 5, bridgeRevision: 10, legacyOwner: owner });
+      const reconnect = () => { w.events.onerror(); w.events.onopen(); };
+      const user = text => ({ role: 'user', content: [{ type: 'text', text }], timestamp: 1000 });
+      const old = { sessionId: 'previous', branchEpoch: 2 };
+      if (cut === 'before connection') reconnect();
+      bootFrame(w, { type: 'agent_start' }, true, old);
+      if (cut === 'within backlog') reconnect();
+      bootFrame(w, { type: 'message_start', message: user('previous input') }, true, old);
+      bootFrame(w, { type: 'agent_settled' }, true, old);
+      bootFrame(w, { type: 'agent_start' }, true);
+      bootFrame(w, { type: 'message_start', message: { role: 'assistant', content: [] } }, true);
+      const delta = text => bootFrame(w, { type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } }, true);
+      delta('prefix');
+      snapshot();
+      const state = { sessionId: owner.sessionId, isStreaming: true };
+      if (cut === 'between native replies') reply('get_state', state);
+      const resumedAfterSnapshot = cut === 'after snapshot' || cut === 'between native replies';
+      if (resumedAfterSnapshot) {
+        reconnect();
+        delta(' suffix');
+        snapshot();
+      }
+      if (cut !== 'between native replies') reply('get_state', state);
+      reply('get_messages', { messages: [user('current input')] });
+      reply('get_available_thinking_levels', { levels: ['off', 'low'] });
+      await new Promise(resolve => setImmediate(resolve));
+      check(w.S.state.sessionId === owner.sessionId && w.S.thread.querySelectorAll('.msg.user').length === 1
+        && w.S.thread.textContent.includes('current input') && !w.S.thread.textContent.includes('previous input'),
+        `${cut} reconnect keeps only the active native input`);
+      const expected = resumedAfterSnapshot ? 'prefix suffix' : 'prefix';
+      check(w.S.current && w.S.blocks.get(0)?.text === expected, `${cut} reconnect joins the in-flight answer exactly once`);
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      dom.window.close();
+    }
+  }
+  for (const mode of ['replayed reply', 'live reply', 'live race', 'streaming', 'command']) {
+    const { w, dom, calls } = await browser('ready');
+    try {
+      const commands = () => calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const id = type => commands().find(command => command.type === type).id;
+      const emit = (event, replay = true) => bootFrame(w, event, replay);
+      const user = text => ({ role: 'user', content: [{ type: 'text', text }] });
+      const response = (command, data) => emit({ type: 'response', command, id: id(command), success: true, data }, mode !== 'live reply');
+      emit({ type: 'response', command: 'get_messages', id: 'classic-history-1', success: true, data: { messages: [user('old reply')] } });
+      emit({ type: 'agent_start' });
+      emit({ type: 'message_start', message: user('discarded branch') });
+      emit({ type: 'agent_settled' });
+      const messages = [user('native branch')];
+      const active = mode === 'streaming' || mode === 'command';
+      if (active) emit({ type: 'agent_start' });
+      if (mode === 'streaming') {
+        emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'partial' } });
+      }
+      if (mode === 'command') {
+        messages.push({ role: 'assistant', content: [{ type: 'toolCall', name: 'bash', id: 'job', arguments: { command: 'echo ok' } }] });
+        emit({ type: 'tool_execution_start', toolCallId: 'job', toolName: 'bash', args: { command: 'echo ok' } });
+      }
+      if (mode === 'live reply') w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', bridgeRun: 5, bridgeRevision: 10 });
+      if (mode === 'live race') emit({ type: 'message_start', message: user('new input') }, false);
+      response('get_state', { sessionId: 'native', isStreaming: active });
+      response('get_available_thinking_levels', { levels: [] });
+      response('get_messages', { messages });
+      await new Promise(resolve => setImmediate(resolve)); // allow the optional P5 history read to settle
+      check(w.S.thread.querySelectorAll('.msg.user').length === 1 && w.S.thread.textContent.includes(mode === 'live race' ? 'new input' : 'native branch'),
+        `${mode} keeps only the current path and protects live input`);
+      check(commands().filter(command => command.type === 'get_state').length === 1, `${mode} past settlements issue no extra RPC`);
+      if (mode === 'streaming') {
+        emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' output' } }, false);
+        check(w.S.current && w.S.blocks.get(0).text === 'partial output', 'current partial survives boot and receives next delta');
+      }
+      if (mode === 'command') {
+        check(w.S.tools.get('job')?.entry.status === 'running' && w.S.thread.querySelectorAll('.tl-item').length === 1, 'boot joins in-flight tool with native declaration once');
+        emit({ type: 'tool_execution_end', toolCallId: 'job', result: { content: [{ type: 'text', text: 'ok' }] } }, false);
+        check(w.S.tools.get('job')?.entry.status === 'success', 'boot tool accepts the real end');
+      }
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      dom.window.close();
+    }
+  }
+  for (const mode of ['live delta', 'live end', 'live settlement', 'late levels', 'wrong session', 'wrong branch', 'completed tool']) {
+    const { w, dom, calls } = await browser('ready');
+    try {
+      const commands = calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const reply = (command, data) => bootFrame(w, { type: 'response', command, success: true, data,
+        id: commands.find(request => request.type === command).id }, false);
+      const messages = [{ role: 'user', content: [{ type: 'text', text: 'current question' }] }];
+      const start = { type: 'tool_execution_start', toolCallId: 'job', toolName: 'bash', args: { command: 'echo fixture' } };
+      const result = { content: [{ type: 'text', text: 'fixture' }] };
+      const end = { type: 'tool_execution_end', toolCallId: 'job', result, isError: false };
+      const delta = (text, type = 'text_delta') => ({ type: 'message_update',
+        assistantMessageEvent: { type, contentIndex: 0, delta: text } });
+      const wrong = mode === 'wrong session' || mode === 'wrong branch';
+      const source = mode === 'wrong session' ? { ...currentBranch, sessionId: 'previous' }
+        : mode === 'wrong branch' ? { ...currentBranch, branchEpoch: 2 } : currentBranch;
+      const replay = event => bootFrame(w, event, true, source);
+      replay({ type: 'agent_start' });
+      if (mode === 'live end' || mode === 'completed tool') {
+        messages.push({ role: 'assistant', content: [{ type: 'toolCall', name: 'bash', id: 'job', arguments: start.args }] });
+        replay(start);
+        if (mode === 'live end') messages.push({ role: 'toolResult', toolCallId: 'job', toolName: 'bash', isError: false, ...result });
+        // A bounded backlog can omit an end already present in native history.
+        else messages.push({ role: 'toolResult', toolCallId: 'job', toolName: 'bash', isError: true, ...result });
+      } else {
+        if (wrong) replay(start);
+        replay({ type: 'message_start', message: { role: 'assistant', content: [] } });
+        replay(delta('prefix', mode === 'late levels' ? 'thinking_delta' : 'text_delta'));
+      }
+      w.events.emit({ type: 'bridge_snapshot', bridgeInstance: owner.runtimeId, bridgeState: 'ready', bridgeRun: 5, bridgeRevision: 10 });
+      reply('get_state', { sessionId: owner.sessionId, isStreaming: true });
+      if (mode !== 'late levels') reply('get_available_thinking_levels', { levels: [] });
+      if (mode === 'live delta') bootFrame(w, delta(' suffix'), false);
+      if (mode === 'live end') bootFrame(w, end, false);
+      if (mode === 'live settlement') bootFrame(w, { type: 'agent_settled' }, false);
+      reply('get_messages', { messages });
+      if (mode === 'late levels') reply('get_available_thinking_levels', { levels: [] });
+      await new Promise(resolve => setImmediate(resolve));
+      check(w.S.thread?.querySelectorAll('.msg.user').length === 1 && w.S.thread.textContent.includes('current question'),
+        `${mode} retains the committed current input once`);
+      if (wrong) {
+        check(!w.S.current && !w.S.blocks.size && !w.S.tools.size && !w.S.thread.querySelector('.tl-item, .msg.assistant'),
+          `${mode} cannot restore a foreign tool or assistant tail`);
+      } else if (mode === 'live end' || mode === 'completed tool') {
+        const rows = w.S.thread.querySelectorAll('.tl-item');
+        check(rows.length === 1 && rows[0].dataset.status === (mode === 'live end' ? 'success' : 'error')
+          && w.S.tools.get('job')?.entry.status !== 'running', `${mode} never revives a finished tool`);
+      } else if (mode === 'live settlement') {
+        check(!w.S.streaming && !w.S.current && !w.S.blocks.size && !w.S.thread.querySelector('.working'),
+          'live settlement supersedes the earlier streaming snapshot');
+      } else if (mode === 'late levels') {
+        check(w.S.streaming && w.S.thinkingActive && w.S.blocks.get(0)?.text === 'prefix',
+          'late levels preserve the active Thinking block and animation');
+      } else {
+        check(w.S.current && w.S.blocks.get(0)?.text === 'prefix suffix', 'live delta extends the replay prefix during initial history read');
+      }
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      dom.window.close();
+    }
+  }
+  // The native reads travel independently. A delta can follow get_messages
+  // before get_state, and the levels reply may lag behind agent_settled.
+  for (const mode of ['messages first', 'replayed settlement', 'settled before levels']) {
+    const { w, dom, calls } = await browser('ready');
+    try {
+      const commands = calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const replay = mode === 'replayed settlement';
+      const snapshot = () => w.events.emit({ type: 'bridge_snapshot', bridgeInstance: owner.runtimeId,
+        bridgeState: 'ready', bridgeRun: 5, bridgeRevision: 10, legacyOwner: owner });
+      const reply = (command, data) => bootFrame(w, { type: 'response', command, success: true, data,
+        id: commands.find(request => request.type === command).id }, replay);
+      const user = { role: 'user', content: [{ type: 'text', text: 'current question' }], timestamp: Date.now() };
+      const assistant = { role: 'assistant', content: [], stopReason: 'stop', timestamp: Date.now() };
+      const answer = { ...assistant, content: [{ type: 'text', text: 'prefix' }] };
+      const delta = (text, fromReplay) => bootFrame(w, { type: 'message_update',
+        assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } }, fromReplay);
+      bootFrame(w, { type: 'agent_start' }, true);
+      bootFrame(w, { type: 'message_start', message: assistant }, true);
+      delta('prefix', true);
+      if (!replay) snapshot();
+      const state = { sessionId: owner.sessionId, isStreaming: true };
+      if (mode === 'messages first') {
+        reply('get_messages', { messages: [user] });
+        delta(' suffix', false);
+        reply('get_state', state);
+      } else {
+        reply('get_state', state);
+        if (!replay) reply('get_messages', { messages: [user] });
+        bootFrame(w, { type: 'message_end', message: answer }, replay);
+        bootFrame(w, { type: 'agent_end', messages: [user, answer] }, replay);
+        bootFrame(w, { type: 'agent_settled', aborted: false }, replay);
+        if (replay) reply('get_messages', { messages: [user, answer] });
+      }
+      reply('get_available_thinking_levels', { levels: ['off', 'low'] });
+      if (replay) snapshot();
+      await new Promise(resolve => setImmediate(resolve));
+      check(w.S.thread?.querySelectorAll('.msg.user').length === 1 && w.S.thread.textContent.includes('current question'),
+        `${mode} keeps the committed input exactly once`);
+      if (mode === 'messages first') {
+        check(w.S.streaming && w.S.current && w.S.blocks.get(0)?.text === 'prefix suffix',
+          'out-of-order state preserves both sides of the get_messages boundary');
+      } else {
+        check(w.S.thread.querySelectorAll('.msg.assistant').length === 1 && w.S.thread.textContent.includes('prefix'),
+          `${mode} keeps the finished answer exactly once`);
+        check(!w.S.streaming && !w.S.current && !w.S.blocks.size && !w.S.thread.querySelector('.working'),
+          `${mode} supersedes the streaming snapshot even when the levels reply arrives last`);
+      }
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      dom.window.close();
+    }
+  }
+  // Pi's executeToolCallsParallel emits each end immediately, but writes the
+  // toolResult messages in declaration order only after the whole batch ends.
+  for (const mode of ['messages before live end', 'replayed parallel end']) {
+    const { w, dom, calls } = await browser('ready');
+    try {
+      const commands = calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+      const emit = (event, replay = false) => bootFrame(w, event, replay);
+      const reply = (command, data) => emit({ type: 'response', command, success: true, data,
+        id: commands.find(request => request.type === command).id });
+      const user = { role: 'user', content: [{ type: 'text', text: 'run both commands' }], timestamp: Date.now() };
+      const tools = ['slow', 'quick'].map(id => ({ type: 'toolCall', id, name: 'bash', arguments: { command: `echo ${id}` } }));
+      const assistant = { role: 'assistant', timestamp: Date.now(), stopReason: 'toolUse', content: tools };
+      const finish = toolCallId => ({ type: 'tool_execution_end', toolCallId, toolName: 'bash', isError: false,
+        result: { content: [{ type: 'text', text: `${toolCallId} output` }] } });
+      emit({ type: 'agent_start' }, true);
+      for (const tool of tools) emit({ type: 'tool_execution_start', toolCallId: tool.id, toolName: tool.name, args: tool.arguments }, true);
+      if (mode === 'replayed parallel end') emit(finish('quick'), true);
+      w.events.emit({ type: 'bridge_snapshot', bridgeInstance: owner.runtimeId, bridgeState: 'ready',
+        bridgeRun: 5, bridgeRevision: 10, legacyOwner: owner });
+      const state = { sessionId: owner.sessionId, isStreaming: true };
+      if (mode === 'replayed parallel end') reply('get_state', state);
+      reply('get_messages', { messages: [user, assistant] });
+      if (mode === 'messages before live end') {
+        emit(finish('quick'));
+        reply('get_state', state);
+      }
+      reply('get_available_thinking_levels', { levels: ['off', 'low'] });
+      const rows = () => [...w.S.thread.querySelectorAll('.tl-item')];
+      const [slow, quick] = rows();
+      check(w.S.thread.querySelectorAll('.msg.user').length === 1 && rows().length === 2
+        && slow.dataset.status === 'running' && quick.dataset.status === 'success' && quick.textContent.includes('quick output'),
+        `${mode} restores both tools in order with the early result visible`);
+      emit(finish('slow'));
+      const results = tools.map(tool => ({ role: 'toolResult', toolCallId: tool.id, toolName: tool.name,
+        timestamp: Date.now(), isError: false, ...finish(tool.id).result }));
+      for (const message of results) {
+        emit({ type: 'message_start', message });
+        emit({ type: 'message_end', message });
+      }
+      const answer = { role: 'assistant', timestamp: Date.now(), stopReason: 'stop', content: [{ type: 'text', text: 'both done' }] };
+      emit({ type: 'message_start', message: { ...answer, content: [] } });
+      emit({ type: 'message_end', message: answer });
+      emit({ type: 'agent_end', messages: [user, assistant, ...results, answer] });
+      emit({ type: 'agent_settled', aborted: false });
+      await new Promise(resolve => setImmediate(resolve));
+      check(rows().length === 2 && rows().every((row, i) => row.dataset.status === 'success'
+        && row.textContent.includes(`${tools[i].id} output`)), `${mode} retains both outputs exactly once after settlement`);
+      const outcome = w.S.thread.querySelector('.turn-outcome');
+      check(!w.S.streaming && outcome?.dataset.state === 'completed' && outcome.textContent.includes('2 次工具')
+        && !outcome.textContent.includes('未完成'), `${mode} counts the pair once and completes the turn`);
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      dom.window.close();
+    }
   }
   for (const state of ['ready', 'starting', 'restarting', 'maintenance', 'exited', 'error', 'environment-required']) {
     const b = await browser(state);

@@ -51,7 +51,7 @@ const contentFor = (filePath) => {
 };
 
 (async () => {
-  const { md } = await import('../public/markdown.js');
+  const { md, updateMessageMarkdown } = await import('../public/markdown.js');
   const { openFilesPanel } = await import('../public/files-panel.js');
   const { initRightPane } = await import('../public/right-pane.js');
   const { configureSecondaryPane, closeSecondarySurface } = await import('../public/ui/secondary-surface.js');
@@ -219,7 +219,7 @@ const contentFor = (filePath) => {
 
   resetFileLinkCaches();
   const candidateWrap = document.createElement('div');
-  candidateWrap.innerHTML = md('`README.md`', { fileLinks: links });
+  updateMessageMarkdown(candidateWrap, '`README.md`', { fileLinks: links, streaming: true });
   document.getElementById('host').append(candidateWrap);
   await enhanceFileCandidates(candidateWrap);
   ok('a unique bare filename upgrades in place to a real file link', () => {
@@ -228,6 +228,14 @@ const contentFor = (filePath) => {
     assert.ok(upgraded);
     assert.equal(upgraded.dataset.filePath, 'README.md');
     assert.equal(upgraded.querySelector('.md-file-name').textContent, 'README.md');
+  });
+  ok('streamed suffix and equal final text preserve a verified file chip', () => {
+    const upgraded = candidateWrap.querySelector('a.md-file-link');
+    const text = '`README.md`\n\nfinal';
+    updateMessageMarkdown(candidateWrap, text, { fileLinks: { ...links }, streaming: true });
+    assert.equal(candidateWrap.querySelector('a.md-file-link'), upgraded);
+    updateMessageMarkdown(candidateWrap, text, { fileLinks: links });
+    assert.equal(candidateWrap.querySelector('a.md-file-link'), upgraded);
   });
 
   const ambiguousWrap = document.createElement('div');
@@ -888,6 +896,38 @@ const contentFor = (filePath) => {
     assert.equal(streaming.querySelectorAll('a.md-file-link').length, 0);
     streaming.innerHTML = md('正在看 `src/app.js`', { fileLinks: links });
     assert.equal(streaming.querySelectorAll('a.md-file-link').length, 1);
+  });
+  ok('identical plain text on settlement preserves the actual text node', () => {
+    updateMessageMarkdown(streaming, 'plain', { streaming: true });
+    const textNode = streaming.firstChild.firstChild;
+    updateMessageMarkdown(streaming, 'plain');
+    assert.equal(streaming.firstChild.firstChild, textNode);
+  });
+  ok('scope changes invalidate the previous streaming chip even for equal text', () => {
+    const source = '`src/app.js`';
+    updateMessageMarkdown(streaming, source, { fileLinks: links, streaming: true });
+    const other = { cwd: WIN, conversationId: '99999999-8888-7777-6666-555555555555' };
+    updateMessageMarkdown(streaming, source, { fileLinks: other, streaming: true });
+    assert.equal(streaming.querySelector('a').dataset.fileConversation, other.conversationId);
+    other.cwd = 'C:/fixture/other';
+    updateMessageMarkdown(streaming, source, { fileLinks: other, streaming: true });
+    assert.equal(streaming.querySelector('a').dataset.fileCwd, other.cwd);
+    updateMessageMarkdown(streaming, source);
+    assert.equal(streaming.querySelector('a'), null);
+  });
+  ok('streaming reinterprets unfinished lists, tables and fences like full escaped Markdown', () => {
+    const expected = document.createElement('div');
+    let source = 'prefix\n\n';
+    for (const delta of ['- a\n1. b', '\n   - c\n\n> quote\n\n', 'a | b', '\n-- | --', '\na | b\n\n',
+      '```js\n\n<img src=x>', '\n```\n\n', '[x](javascript:alert(1)) <script>']) {
+      source += delta;
+      updateMessageMarkdown(streaming, source, { fileLinks: links, streaming: true });
+      expected.innerHTML = md(source, { fileLinks: links });
+      assert.equal(streaming.innerHTML, expected.innerHTML);
+      assert.equal(streaming.querySelector('script,img,a'), null);
+    }
+    updateMessageMarkdown(streaming, 'new authority');
+    assert.equal(streaming.innerHTML, '<p>new authority</p>');
   });
 
   /* 收尾 */

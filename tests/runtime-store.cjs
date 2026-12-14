@@ -5,6 +5,235 @@ const assert = require('node:assert/strict');
   const store = createRuntimeStore(), owner = id => ({ backendInstance: 'backend', conversationId: id, runtimeId: id, runtimeGeneration: 'one', sessionId: 'native-' + id });
   const A = owner('A'), B = owner('B'); store.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }, { conversationId: 'B', owner: B }] });
   const event = (o, seq, e) => ({ type: 'runtime_event', owner: o, eventSequence: seq, event: e });
+  const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  const { MAX_BLOCKS, MAX_TIMELINE_CHARS, blockChars, timelineFromMessages } = await import('../public/runtime-timeline.js');
+  function streamingStore() {
+    const live = createRuntimeStore();
+    const execution = { startSequence: 0, branchEpoch: 3 };
+    const item = { conversationId: 'A', owner: A, lifecycle: 'ready', activity: 'running', execution };
+    live.seed({ backendInstance: 'backend', items: [item] });
+    let seq = 0;
+    const send = (type, fields = {}) => {
+      const projected = projectRuntimeEvent({ type, ...fields });
+      assert.equal(live.apply({ ...event(A, ++seq, projected), execution }), true);
+    };
+    const delta = (kind, contentIndex, text) => send('message_update', {
+      assistantMessageEvent: { type: kind + '_delta', contentIndex, delta: text },
+    });
+    return { live, record: live.get('A'), send, delta, item };
+  }
+  function assertBounded(record) {
+    const { timeline, assistant } = record;
+    assert.ok(timeline.length <= MAX_BLOCKS);
+    assert.ok(record.timelineChars <= MAX_TIMELINE_CHARS);
+    assert.equal(record.timelineChars, timeline.reduce((sum, block) => sum + blockChars(block), 0));
+    const retained = [...assistant.texts, ...assistant.thinkings, ...assistant.toolGroups];
+    assert.equal(retained.length, timeline.length);
+    assert.equal(new Set(retained).size, retained.length);
+    for (const block of retained) assert.ok(timeline.includes(block));
+  }
+  for (const count of [101, 240, 300]) {
+    for (const streamed of [false, true]) {
+      const { live, record, send, delta } = streamingStore();
+      send('agent_start');
+      send('message_start', { message: { role: 'assistant' } });
+      const content = Array.from({ length: count }, (_, index) => {
+        const type = index % 2 ? 'text' : 'thinking';
+        if (streamed) delta(type, index, 'draft-' + index);
+        return { type, [type]: 'final-' + index };
+      });
+      const message = { role: 'assistant', content, stopReason: 'stop' };
+      if (streamed) assertBounded(record);
+      const draft = [...record.timeline];
+      send('message_end', { message });
+      assertBounded(record);
+      const expected = content.slice(-MAX_BLOCKS).map(part => part[part.type]);
+      assert.deepEqual(record.timeline.map(block => block.text), expected);
+      assert.equal(record.timelineTruncated, count > MAX_BLOCKS);
+      assert.ok(record.timeline.every(block => block.state === 'complete'));
+      draft.forEach((block, index) => assert.equal(record.timeline[index], block));
+      const final = [...record.timeline];
+      send('message_end', { message });
+      final.forEach((block, index) => assert.equal(record.timeline[index], block));
+      const history = timelineFromMessages([message], { messageMeta: [{ messageId: 'source' }] });
+      assert.equal(live.history('A', [message], A, record.cursor, { timeline: history.blocks, truncated: history.truncated }), true);
+      assert.deepEqual(record.timeline.map(block => block.text), expected);
+      assert.equal(record.timeline.find(block => block.kind === 'thinking').sourceMessageId, 'source');
+      checks++;
+    }
+  }
+  {
+    const { record, send, delta } = streamingStore();
+    delta('thinking', 0, 'old');
+    const content = [{ type: 'thinking', thinking: 'first' }];
+    for (let index = 0; index < MAX_BLOCKS; index++) {
+      content.push({ type: 'toolCall', id: 'part-' + index, name: 'read' }, { type: 'text', text: 'step-' + index });
+    }
+    content.push({ type: 'text', text: 'a' }, { type: 'text', text: 'b' });
+    send('message_end', { message: { role: 'assistant', content } });
+    assertBounded(record);
+    assert.equal(record.timeline.length, MAX_BLOCKS);
+    assert.equal(record.timeline[0].text, 'step-0');
+    assert.equal(record.timeline.at(-1).text, `step-${MAX_BLOCKS - 1}\na\nb`);
+    assert.equal(record.assistant.thinking, null);
+    assert.equal(record.thinkingBlock, null);
+    checks++;
+  }
+  {
+    const { record, send, delta } = streamingStore();
+    const content = Array.from({ length: 48 }, (_, index) => {
+      const type = index % 2 ? 'text' : 'thinking';
+      delta(type, index, 'd'.repeat(40000));
+      return { type, [type]: 'x'.repeat(30000) + index };
+    });
+    assertBounded(record);
+    const last = record.timeline.at(-1);
+    send('message_end', { message: { role: 'assistant', content } });
+    assertBounded(record);
+    assert.equal(record.timeline.at(-1), last);
+    assert.deepEqual(record.timeline.map(block => block.text.slice(30000)), content.slice(-34).map(part => part[part.type].slice(30000)));
+    checks++;
+  }
+  {
+    const { record, send, delta } = streamingStore();
+    for (let index = 0; index < 300; index++) {
+      delta('text', index, 'step-' + index);
+      send('tool_execution_start', { toolName: 'read', toolCallId: 'call-' + index });
+    }
+    assertBounded(record);
+    assert.equal(record.tools.length, 100);
+    assert.equal(record.timelineTruncated, true);
+    checks++;
+  }
+  for (const terminal of ['error', 'exited', 'runtime_closed', 'runtime_state', 'execution_stop', 'stop_state']) {
+    const { live, record, send, delta, item } = streamingStore();
+    send('agent_start');
+    send('message_start', { message: { role: 'user', content: 'request' } });
+    const input = record.activeTurnInput;
+    const attempt = live.turnSettlement(record, input);
+    send('message_start', { message: { role: 'assistant' } });
+    send('message_end', { message: { role: 'assistant', content: 'complete' } });
+    for (const toolCallId of ['done', 'waiting', 'running']) send('tool_execution_start', { toolName: 'read', toolCallId });
+    send('tool_execution_end', { toolCallId: 'done', toolName: 'read' });
+    send('tool_wait_state', { toolCallId: 'waiting', waiting: true });
+    send('message_start', { message: { role: 'assistant' } });
+    delta('text', 0, 'a');
+    delta('thinking', 1, 'b');
+    delta('text', 2, 'c');
+    delta('thinking', 3, 'd');
+    assert.equal(record.executionLive.input, input);
+    assert.equal(record.thinkingActive, true);
+    assert.deepEqual(record.tools.map(tool => tool.state), ['done', 'waiting', 'running']);
+    if (terminal === 'runtime_closed') {
+      assert.equal(live.apply({ type: terminal, conversationId: 'A', owner: A, backendInstance: 'backend', item: { ...item, owner: null, lifecycle: 'dormant' } }), true);
+    } else if (terminal === 'runtime_state') {
+      assert.equal(live.apply({ type: terminal, owner: A, item: { ...item, lifecycle: 'error', error: 'runtime_unavailable', activity: 'idle' } }), true);
+    } else if (terminal === 'stop_state' || terminal === 'execution_stop') {
+      send('stop_state', { pending: true });
+      assert.equal(record.settled, false);
+      send(terminal, { pending: false });
+    } else send('bridge_status', { state: terminal });
+    assert.equal(record.settled, true, terminal);
+    assert.ok(Number.isFinite(record.settledAt));
+    assert.equal(record.activeTurnInput, null);
+    assert.deepEqual(live.turnSettlement(record, input), { ...attempt, settled: true });
+    assert.deepEqual(record.executionLive, { frame: null, input: null, echo: null, responseSequence: null });
+    assert.equal(record.thinkingActive, false);
+    assert.equal(record.timeline[1].state, 'complete');
+    assert.deepEqual(record.timeline.slice(-4).map(block => block.state), ['interrupted', 'returned', 'interrupted', 'interrupted']);
+    assert.deepEqual(record.tools.map(tool => tool.state), ['done', 'interrupted', 'interrupted']);
+    assert.deepEqual(record.timeline[2].tools.map(tool => tool.state), ['success', 'interrupted', 'interrupted']);
+    assert.ok(record.timeline[2].tools.every(tool => !tool.waiting));
+    checks++;
+  }
+  {
+    const { record, send } = streamingStore();
+    send('bridge_status', { state: 'exited' });
+    assert.equal(record.settledAt, null, 'an idle disconnect has no turn to settle');
+    checks++;
+  }
+  {
+    const live = createRuntimeStore();
+    live.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }, { conversationId: 'B', owner: B }] });
+    let sequence = 0;
+    const send = (type, fields = {}) => live.apply(event(A, ++sequence, { type, ...fields }));
+    const update = (type, contentIndex, delta) => send('message_update', { assistantMessageEvent: { type, contentIndex, delta } });
+    const record = live.get('A');
+    send('agent_start'); send('message_start', { message: { role: 'assistant' } });
+    update('thinking_delta', 0, 'first'); update('text_delta', 1, 'progress'); update('thinking_delta', 2, 'next');
+    assert.deepEqual(record.timeline.map(block => block.text), ['first', 'progress', 'next']);
+    assert.equal(record.timeline[0].state, 'returned');
+    assert.equal(record.thinkingBlock, record.timeline[2]);
+    const blocks = [...record.timeline];
+    send('message_end', { message: { role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'thinking', thinking: 'first' }, { type: 'text', text: 'progress' }, { type: 'thinking', thinking: 'next' },
+    ] } });
+    blocks.forEach((block, index) => assert.equal(record.timeline[index], block));
+    checks++;
+    send('tool_execution_start', { toolCallId: 'first', toolName: 'read' });
+    send('tool_execution_start', { toolCallId: 'plan', toolName: 'gui_plan',
+      plan: { version: 1, tasks: [{ id: 'a', title: 'work', status: 'in_progress' }] } });
+    send('tool_execution_start', { toolCallId: 'last', toolName: 'bash' });
+    assert.deepEqual(record.timeline.slice(-3).map(block => block.kind), ['tools', 'plan', 'tools']);
+    send('tool_execution_end', { toolCallId: 'first', toolName: 'read', isError: false });
+    send('tool_execution_end', { toolCallId: 'last', toolName: 'bash', isError: true });
+    send('agent_settled'); send('agent_start'); send('message_start', { message: { role: 'assistant' } });
+    send('tool_execution_start', { toolCallId: 'first', toolName: 'write' });
+    send('tool_execution_end', { toolCallId: 'first', toolName: 'read', isError: false });
+    assert.equal(record.timeline.at(-1).tools[0].state, 'running');
+    send('tool_execution_end', { toolCallId: 'first', toolName: 'write', isError: true });
+    assert.deepEqual(record.tools.map(tool => tool.state), ['done', 'error', 'error']);
+    checks++;
+    send('auto_retry_start', { attempt: 1, maxAttempts: 2, errorMessage: 'discard this' });
+    assert.deepEqual(record.retry, { attempt: 1, maxAttempts: 2, waiting: true });
+    assert.equal(live.get('B').retry, null);
+    send('agent_start'); assert.equal(record.retry.waiting, false);
+    send('auto_retry_end', { success: true, attempt: 1 }); assert.equal(record.retry, null);
+    send('auto_retry_start', { attempt: 1, maxAttempts: 2 }); send('stop_state', { pending: true });
+    assert.equal(record.retry, null);
+    checks++;
+    send('agent_settled');
+    const snapshot = (branchEpoch, owner = A) => live.seed({ backendInstance: 'backend', items: [
+      { conversationId: 'A', owner, lifecycle: 'ready', activity: 'idle', execution: { branchEpoch } },
+    ] });
+    for (const activity of ['running', 'stopping']) {
+      live.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A, lifecycle: 'ready', activity }] });
+      send('auto_retry_start', { attempt: 1 });
+      send('compaction_start');
+      snapshot(0);
+      assert.equal(record.retry, null, `${activity} to idle ends the retry`);
+      assert.equal(record.compacting, false, `${activity} to idle ends compaction`);
+      checks++;
+    }
+    send('compaction_start', { reason: 'threshold' });
+    snapshot(0);
+    assert.equal(record.compacting, true);
+    assert.equal(live.get('B').compacting, false);
+    send('compaction_end', { willRetry: false });
+    assert.equal(record.compacting, false);
+    for (const [type, fields] of [['stop_state', { pending: true }], ['bridge_status', { state: 'exited' }],
+      ['execution_branch'], ['agent_settled'], ['execution_stop']]) {
+      send('compaction_start', { reason: 'manual' });
+      assert.equal(record.compacting, true);
+      send(type, fields);
+      assert.equal(record.compacting, false, type);
+    }
+    send('compaction_start');
+    sequence++;
+    send('turn_end');
+    assert.equal(record.compacting, false, 'event gap');
+    send('compaction_start');
+    assert.equal(live.history('A', [], A, sequence), true);
+    assert.equal(record.compacting, false, 'history reload');
+    for (const [branch, identity] of [[1, A], [1, { ...A, sessionId: 'other' }]]) {
+      send('auto_retry_start', { attempt: 1 });
+      send('compaction_start');
+      snapshot(branch, identity);
+      assert.equal(record.compacting, false);
+      assert.equal(record.retry, null);
+    }
+    checks++;
+  }
   store.apply(event(A, 1, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'only A' } }));
   store.apply(event(B, 1, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'only B' } }));
   assert.equal(store.get('A').text, 'only A'); assert.equal(store.get('B').text, 'only B'); checks++;

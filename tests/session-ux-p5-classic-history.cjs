@@ -99,6 +99,29 @@ test('Classic mounts only owned history, keeps native tools, ordinals, answer an
   assert.equal(S.thread.querySelector('[data-execution-turn]'), null);
   assert.equal(S.thread.querySelector('strong').textContent, 'Verified answer');
 
+  const cancelled = structuredClone(history);
+  const stoppedTurn = cancelled.execution.p5.turns[0];
+  stoppedTurn.status = stoppedTurn.group.status = 'cancelled';
+  stoppedTurn.stopOwned = true;
+  for (const index of [1, 6]) Object.assign(cancelled.messages[index], { stopReason: 'aborted', errorMessage: '请求已取消' });
+  S.stopOwnedTurn = true;
+  rebuildFromMessages(cancelled, sessionId);
+  assert.equal(S.thread.querySelectorAll('.msg-err').length, 1, 'live stop cannot own a historical abort');
+  assert.equal(S.thread.querySelector('[data-execution-turn] .msg-err'), null, 'only the confirmed stopped response is neutral');
+  const title = () => S.thread.querySelector('[data-execution-turn] .execution-activity-group .execution-head-title').textContent;
+  assert.match(title(), /^你.*停止/, 'confirmed Stop keeps user attribution');
+  delete stoppedTurn.stopOwned;
+  rebuildFromMessages(cancelled, sessionId);
+  assert.equal(S.thread.querySelectorAll('.msg-err').length, 2, 'old cancelled status alone does not establish stop ownership');
+  assert.match(title(), /^已中断/, 'an old cancellation cannot attribute the abort to the user');
+  stoppedTurn.stopOwned = true;
+  cancelled.messages[6].stopReason = 'error';
+  rebuildFromMessages(cancelled, sessionId);
+  assert.equal(S.thread.querySelectorAll('.msg-err').length, 2, 'a real failure keeps its error detail');
+  assert.match(title(), /失败/, 'a real error takes precedence over historical cancellation');
+  S.stopOwnedTurn = false;
+  rebuildFromMessages(corrupt, sessionId);
+
   const requests = [];
   let resolveRead;
   let p5Reads = 0;

@@ -337,6 +337,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     totalCount: lives.size + externalCount(), items: [...records.values()].map(summary) }; }
   function touch(live) { revisions.set(live.record.conversationId, ++revision); }
   function changed(live) { if (belongs(live)) { touch(live); publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); } }
+  function endSteering(live) {
+    live.steerStart = null;
+    for (const finish of live.steerReceipts.values()) finish('acceptance_unknown');
+    live.steerReceipts.clear();
+  }
   function emit(live, event) {
     if (!belongs(live) || live.branching || !event || typeof event.type !== 'string') return;
     let executionBoundary = false;
@@ -360,6 +365,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       executionBoundary = true;
     }
     if (executionBoundary) delete live.pendingTitleObservation;
+    if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready'
+      || ['agent_settled', 'execution_stop', 'stop_state'].includes(event.type)) endSteering(live);
     if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready') live.executionCapture?.reset();
     if (event.type === 'bridge_status') {
       /* 只有 bridge 在**一次已观察/已提交的运行**中退出，才是「中断」；
@@ -382,6 +389,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       applyEditStatus(live, event.requestId, { state: event.state });
     }
     if (event.type === 'agent_start') {
+      live.steerStart = live.sequence + 1;
       live.agentActive = true; live.runObserved = true;
       live.editTurn = false;
       /* 若仍有未确认编辑事务（live.editing），不能单方面抹掉 editUnresolved
@@ -443,6 +451,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // awaiting acknowledgement, even before the first agent_start arrives.
     if (event.type === 'response' && typeof event.success === 'boolean' && TURNS.has(event.command) && live.pendingTurns.get(event.id) === event.command) {
       live.pendingTurns.delete(event.id);
+      if (event.command === 'steer') live.steerReceipts.get(event.id)?.(event.success ? null : 'prompt_rejected');
       if (event.success === true && event.data?.disposition !== 'handled') live.agentActive = true;
       if (!live.agentActive && !live.pendingTurns.size && live.activity !== 'stopping') live.activity = 'idle';
     }
@@ -465,6 +474,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     try {
       live.executionCapture?.observe(event, { sequence: frame.eventSequence, observedAt: frame.execution.observedAt });
     } catch { /* history evidence can never gate event publication */ }
+    const historyRequired = live.historyRequired;
     const bytes = Buffer.byteLength(JSON.stringify(frame));
     if (bytes <= maxBytes) { live.events.push({ frame, bytes }); live.bytes += bytes; }
     else live.historyRequired = true;
@@ -473,7 +483,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // branch, so receivers need not infer a predecessor from a sequence gap.
     if (executionBoundary) changed(live);
     publish(frame);
-    if (!executionBoundary) changed(live);
+    // Content and tool frames carry their own cursor and change no session summary.
+    // Crossing the backlog limit still requires a fresh historyRequired flag.
+    const contentOnly = event.type === 'message_update' || event.type.startsWith('tool_execution_')
+      || (event.type === 'message_start' || event.type === 'message_end') && event.message?.role === 'toolResult';
+    if (!executionBoundary && (!contentOnly || historyRequired !== live.historyRequired)) changed(live);
   }
   async function refreshSession(live) {
     const token = Symbol('session-refresh'), expected = owner(live);
@@ -615,6 +629,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (!options.deferFactory) await proveShared();
     }
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
+      steerStart: null, steerReceipts: new Map(),
       providerSessionIdentity: record.sessionIdentity,
       /* 启动时捕获的协调键：与闸门（Planner 互斥）使用同一份同步算法。
        * 同一仓库的所有工作树得到同一个键，路径包含之外的同库并发因此
@@ -1008,10 +1023,18 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (failure) throw fail(failure.code || 'branch_unconfirmed');
     return openProjectSession(native);
   }
-  async function command(expected, cmd, { requestConnected = () => true } = {}) {
+  async function command(expected, cmd, { requestConnected = () => true, steerCursor } = {}) {
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
     if (!live.adapter) throw fail('runtime_not_ready');
+    const confirmedSteer = cmd.type === 'steer' && steerCursor !== undefined;
+    function requireActiveTurn() {
+      if (confirmedSteer && (!Number.isSafeInteger(steerCursor) || live.steerStart === null
+        || steerCursor < live.steerStart || steerCursor > live.sequence || !live.agentActive || live.activity !== 'running')) {
+        throw fail('stale_history');
+      }
+    }
+    requireActiveTurn();
     // An abandoned turn or automatic switch must not become a delayed native
     // write. Stop is still honored when its caller loses the HTTP connection.
     const admittedConnection = TURNS.has(cmd.type) || cmd.__fallbackOwner ? requestConnected : () => true;
@@ -1069,19 +1092,31 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if ((live.editing || live.editTurn || live.editUnresolved) && !EDIT_READ_ONLY.has(cmd.type) && !EDIT_ALLOWED.has(cmd.type)) throw fail('edit_in_progress');
     if (TURNS.has(cmd.type) && live.activity === 'stopping') throw fail('stop_in_progress');
     if (cmd.type === 'prompt' && (live.agentActive || live.pendingTurns.size)) throw fail('runtime_busy');
+    requireActiveTurn();
     if (TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
-      cmd = { ...cmd, id: typeof cmd.id === 'string' ? cmd.id : randomUUID() };
+      cmd = { ...cmd, id: !confirmedSteer && typeof cmd.id === 'string' ? cmd.id : randomUUID() };
       if (live.pendingTurns.has(cmd.id)) throw fail('invalid_command');
       if (live.pendingTurns.size >= MAX_PENDING_TURNS) throw fail('runtime_request_limit');
       live.pendingTurns.set(cmd.id, cmd.type);
       /* 新的一轮提交意味着上一轮结果已被用户处理；清掉旧终态与属于上一轮的
        * 停止证据，agent_start 还会再清一次以覆盖自动续跑/重试。 */
-      live.outcome = null; live.outcomeClaimed = false; live.runObserved = false;
-      live.lastAssistantStop = null; live.abortRequested = false;
+      if (!confirmedSteer) {
+        live.outcome = null; live.outcomeClaimed = false; live.runObserved = false;
+        live.lastAssistantStop = null; live.abortRequested = false;
+      }
       live.error = null; live.activity = 'running'; changed(live);
     }
+    let receipt, receiptTimer;
     const beforeSend = () => {
       live = resolve(expected);
+      requireActiveTurn();
+      if (confirmedSteer) {
+        if (live.pendingTurns.get(cmd.id) !== 'steer') throw fail('stale_history');
+        receipt = new Promise(finish => {
+          live.steerReceipts.set(cmd.id, finish);
+          receiptTimer = setTimeout(finish, 10000, 'acceptance_unknown');
+        });
+      }
       if (!admittedConnection()) throw fail('cancelled');
       // Adapter admission awaits tool/config proofs. A session refresh may
       // fail during that wait; recheck immediately before the actual send.
@@ -1093,7 +1128,15 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       catch (error) { provisional.add(live.record.conversationId); throw error; }
       changed(live);
     };
-    try { await live.adapter.send(cmd, { requestConnected: admittedConnection, beforeSend }); resolve(expected); if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id); }
+    try {
+      await live.adapter.send(cmd, { requestConnected: admittedConnection, beforeSend });
+      if (confirmedSteer) {
+        const failure = receipt ? await receipt : 'acceptance_unknown';
+        if (failure) throw fail(failure);
+      }
+      resolve(expected);
+      if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id);
+    }
     catch (error) {
       if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
         live.pendingTurns.delete(cmd.id);
@@ -1101,6 +1144,11 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         changed(live);
       }
       throw error;
+    } finally {
+      if (receipt) {
+        clearTimeout(receiptTimer);
+        live.steerReceipts.delete(cmd.id);
+      }
     }
     changed(live); return { ok: true };
   }
@@ -1434,6 +1482,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     settleResources(live); changed(live); return { ok: true };
   }); }
   function retire(live) {
+    endSteering(live);
     pendingResumes.delete(live.record.conversationId);
     if (live.retirePromise) return live.retirePromise;
     live.executionCapture?.reset();

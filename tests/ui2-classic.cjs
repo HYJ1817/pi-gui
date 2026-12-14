@@ -80,6 +80,46 @@ async function unit() {
     }
     check('live final authoritative usage equals historical usage', () => assert.deepEqual(usageState(), historyUsage));
     check('live authoritative body replaces streamed draft', () => equal(all('.msg.assistant')[0].querySelector('.msg-body').textContent, 'first'));
+    reset();
+    w.onMessageStart({ message: { role: 'assistant' } });
+    const prefix = '[docs](https://example.com)\n\n- first\n1. second\n\n```js\nvalue\n```\n\n';
+    w.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', delta: prefix + 'draft' } });
+    await pause();
+    const link = one('.assistant-text a'), code = one('.assistant-text pre code');
+    link.focus();
+    w.getSelection().setBaseAndExtent(code.firstChild, 1, code.firstChild, 4);
+    w.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', delta: ' tail' } });
+    await pause();
+    check('streaming preserves earlier markdown nodes, keyboard focus and selection', () => {
+      equal(one('.assistant-text a'), link);
+      equal(d.activeElement, link);
+      equal(w.getSelection().anchorNode, code.firstChild);
+      equal(w.getSelection().toString(), 'alu');
+      equal(one('.assistant-text p:last-child').textContent, 'draft tail');
+    });
+    w.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', delta: ' pending' } });
+    w.onMessageUpdate({ assistantMessageEvent: { type: 'text_end', content: prefix + 'corrected' } });
+    const painted = one('.assistant-text p:last-child');
+    await pause();
+    check('text_end consumes the queued paint exactly once', () => {
+      equal(painted.textContent, 'corrected');
+      equal(one('.assistant-text p:last-child'), painted);
+    });
+    w.onMessageEnd({ message: assistant(prefix + 'corrected') });
+    check('matching message_end keeps the settled text and previous selection', () => {
+      equal(one('.assistant-text p:last-child'), painted);
+      equal(one('.assistant-text pre code'), code);
+      equal(d.activeElement, link);
+      equal(w.getSelection().toString(), 'alu');
+    });
+    w.getSelection().removeAllRanges();
+    reset();
+    w.onMessageStart({ message: { role: 'assistant' } });
+    w.onMessageUpdate({ assistantMessageEvent: { type: 'text_delta', delta: 'last visible delta' } });
+    w.interruptActive();
+    check('interruption flushes the last received markdown before the next frame', () => {
+      equal(one('.assistant-text').textContent, 'last visible delta');
+    });
     w.rebuildFromMessages([question('bad'), assistant('bad', { input: '12', output: NaN, totalTokens: Infinity, reasoning: -1, cacheRead: null }), question('partial'), assistant('partial', { input: 4, output: 2 })]);
     check('malformed usage cannot create numeric metadata', () => equal(all('.msg.assistant')[0].querySelector('.message-usage'), null));
     check('missing total stays absent instead of being inferred', () => equal(usageValue(all('.msg.assistant')[1], 'totalTokens'), ''));

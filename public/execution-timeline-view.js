@@ -1,13 +1,14 @@
 /* Shared, live execution-turn layout. Hosts supply their authorized native message
  * and tool nodes. The layout never requests data or revises the P5-A event model. */
 import { preserveScrollAround } from './reading-position.js';
+import { selectionIntersects } from './ui/text-selection.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { groupEntries, isEntryExpanded, setEntryExpanded } from './tool-view.js';
 import { formatTurnDuration } from './turn-outcome.js';
-import { orderConversationNodes as order } from './conversation-work-log.js';
+import { activeNativeWorkStep, orderConversationNodes as order } from './conversation-work-log.js';
 import { iconMarkup } from './ui/icons.js';
-import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, turnFoldLabel } from './ui/turn-fold.js';
-import { workIconName, workSummary, workSummaryIcon } from './ui/work-presentation.js';
+import { activityNote, isAbnormalTurnStatus, isActiveTurnStatus, segmentFoldState, turnFoldLabel } from './ui/turn-fold.js';
+import { workActionKind, workIconName, workSummary, workSummaryIcon } from './ui/work-presentation.js';
 import { setThinkingFloatPaused, updateThinkingFloatText } from './thinking-float.js';
 
 const ACTIVITY_PAGE = 40;
@@ -71,6 +72,7 @@ function latestEnd(entries, items) {
   for (const item of items) considerEntry(item.timing);
   for (const entry of entries) {
     if (entry.activityId || !entry.node) continue;
+    consider(Number(entry.node.dataset.turnObservedAt));
     considerEntry(entry.node._tlEntry);
     for (const child of groupEntries(entry.node)) considerEntry(child._tlEntry);
   }
@@ -81,8 +83,22 @@ function rangeText(range) {
   return range.end == null || range.end === range.start ? String(range.start) : range.start + '–' + range.end;
 }
 
+function activityTitle(item) {
+  if (item.kind === 'compaction') return '压缩上下文';
+  if (item.title !== '执行工具') return item.title;
+  switch (workActionKind(item)) {
+    case 'web': return '浏览网页';
+    case 'mcp': return '调用 MCP 工具';
+    case 'skill': return '调用技能';
+    default: return item.title;
+  }
+}
+
 function summaryText(summary = {}, title = '') {
+  const added = summary.diffStat?.added ?? summary.diffStat?.add;
+  const removed = summary.diffStat?.removed ?? summary.diffStat?.del;
   const actionFact = summary.command || summary.query || summary.pattern || summary.search;
+  const runningChildren = summary.children?.filter(child => child.status === 'running').length;
   const withoutTitle = value => value && !(` ${title} `).includes(' ' + value + ' ') ? value : '';
   return [
     withoutTitle(summary.fileName),
@@ -92,8 +108,9 @@ function summaryText(summary = {}, title = '') {
     Number.isInteger(summary.hitCount) ? summary.hitCount + ' 个命中' : '',
     Number.isInteger(summary.fileCount) ? summary.fileCount + ' 个文件' : '',
     Number.isInteger(summary.exitCode) ? '退出码 ' + summary.exitCode : '',
-    summary.diffStat ? `+${summary.diffStat.added} −${summary.diffStat.removed}` : '',
+    Number.isSafeInteger(added) && Number.isSafeInteger(removed) ? `+${added} −${removed}` : '',
     summary.children?.length ? summary.children.length + ' 个子代理' : '',
+    runningChildren ? runningChildren + ' 个运行中' : '',
   ].filter(Boolean).join(' · ');
 }
 
@@ -207,10 +224,7 @@ function taskPreview(host, toggle, preferences) {
     update();
     queue();
   }) : null;
-  if (rootStyle && resize) rootStyle.observe(host.ownerDocument.documentElement, {
-    attributes: true, attributeFilter: ['style', 'class', 'data-font-scale'],
-  });
-  bodyChange?.observe(host, { childList: true, characterData: true, subtree: true });
+  let observing = false;
   toggle.addEventListener('click', () => taskMotion.run(() => {
     expanded = !expanded;
     preferences?.set('task', expanded);
@@ -218,6 +232,13 @@ function taskPreview(host, toggle, preferences) {
   }));
 
   function update() {
+    if (!observing) {
+      observing = true;
+      if (rootStyle && resize) rootStyle.observe(host.ownerDocument.documentElement, {
+        attributes: true, attributeFilter: ['style', 'class', 'data-font-scale'],
+      });
+      bodyChange?.observe(host, { childList: true, characterData: true, subtree: true });
+    }
     const next = host.querySelector('.rtc-history-user-text, .msg.user .msg-body');
     if (next !== body) {
       resetClip();
@@ -249,10 +270,14 @@ function taskPreview(host, toggle, preferences) {
     stop() {
       taskMotion.cancel();
       if (job !== null) win.cancelAnimationFrame(job);
+      job = null;
+      observing = false;
       resize?.disconnect();
       rootStyle?.disconnect();
       bodyChange?.disconnect();
       resetClip();
+      body = null;
+      segments = [];
     },
   };
 }
@@ -373,9 +398,7 @@ function workDescriptors(work, items) {
       kind: item.kind === 'tool' ? undefined : item.kind,
       name: item.toolName,
       title: item.title,
-      // P5 already authorizes this display field; it is only used to count a
-      // distinct file when every call of that kind carries one.
-      targetId: typeof item.summary?.fileName === 'string' ? item.summary.fileName : undefined,
+      // A projected basename is display text, not a unique file identity.
     });
   }
   return result;
@@ -386,17 +409,20 @@ function hasFailureStatus(value) {
 }
 
 function nativeStatuses(work) {
-  return work.flatMap(entry => entry.node?.matches?.('.tl-group')
-    ? [...entry.node.querySelectorAll('.tl-item')].map(row => row.dataset.status)
+  return work.flatMap(entry => entry.node?.matches?.('.tl-group, .ui2-runtime-tools')
+    ? [...entry.node.querySelectorAll('.tl-item')].map(row =>
+      row.dataset.status === 'running' && row.dataset.waiting === 'true' ? 'waiting' : row.dataset.status)
     : entry.node?.dataset?.status ? [entry.node.dataset.status] : []);
 }
 
-function segmentActivityStatus(items, work, fallback = null) {
-  const states = [...items.map(item => item.status), ...nativeStatuses(work)];
-  if (states.some(status => ACTIVE.has(status))) return 'running';
+function segmentActivityStatus(states, fallback = null) {
+  if (states.includes('running')) return 'running';
+  if (states.includes('waiting')) return 'waiting';
+  if (states.includes('stopping')) return 'stopping';
+  if (states.includes('queued')) return 'queued';
   if (states.some(status => status === 'failed' || status === 'error')) return 'failed';
   if (states.some(status => hasFailureStatus(status))) return 'incomplete';
-  return fallback || (items.length || work.length ? 'completed' : 'unknown');
+  return fallback || 'completed';
 }
 
 function makeActivityRow(make, item, expanded, onToggle) {
@@ -491,14 +517,14 @@ function makeActivityRow(make, item, expanded, onToggle) {
   return {
     node: row.node, restore, tick, cancel: row.motion.cancel,
     active: () => ACTIVE.has(latest.status),
-    update(value, detail, now) {
+    update(value, detail, now, live) {
       if (row.body.hidden) restore();
       latest = value;
       native = detail || null;
       row.node.dataset.status = value.status;
       row.node.dataset.anchorId = 'activity-' + value.id;
-      const moving = value.position?.domain === 'live' && value.status === 'running';
-      updateThinkingFloatText(row.title, value.kind === 'compaction' ? '压缩上下文' : value.title, moving);
+      const moving = live && value.position?.domain === 'live' && value.status === 'running';
+      updateThinkingFloatText(row.title, activityTitle(value), moving);
       const iconName = workIconName({
         kind: value.kind === 'tool' ? undefined : value.kind,
         name: value.toolName,
@@ -508,7 +534,8 @@ function makeActivityRow(make, item, expanded, onToggle) {
         icon.dataset.icon = iconName;
         icon.innerHTML = iconMarkup(iconName); // local constant only
       }
-      updateThinkingFloatText(facts, summaryText(value.summary, row.title.textContent), moving);
+      const summary = summaryText(value.summary, row.title.textContent);
+      updateThinkingFloatText(facts, summary, moving && Boolean(summary));
       if (facts.title !== facts.textContent) facts.title = facts.textContent;
       write(status, label(value.status));
       tick(now);
@@ -549,7 +576,6 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
   const outcomes = section('outcome');
   node.append(task, planSlot, activityFlow, thinking, answer, outcomes);
 
-  const rows = new Map();
   const openRows = new Set();
   let timer = null;
 
@@ -558,7 +584,10 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     timer = null;
   }
 
-  function makeSegment(key, part, anchorId) {
+  function makeSegment(key, part, legacyKey) {
+    // Each segment owns its own row leases and DOM. A steer may leave
+    // another segment expanded (or even still running).
+    const rows = new Map();
     const disclosure = makeDisclosure(make, part, '', 'execution-activity-group');
     const icon = make('span', 'execution-work-icon');
     icon.setAttribute('aria-hidden', 'true');
@@ -569,7 +598,9 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     disclosure.head.prepend(icon);
     disclosure.title.after(summary);
     disclosure.head.append(status, meta, time);
-    disclosure.head.append(disclosure.head.querySelector('.execution-chevron'));
+    const chevron = disclosure.head.querySelector('.execution-chevron');
+    chevron.innerHTML = iconMarkup('chevronRight'); // same local glyph as native work fold
+    disclosure.head.append(chevron);
     const list = make('div', 'execution-activity-list execution-work-list');
     list.dataset.executionPart = part === 'activity' ? 'progress' : 'progress-continued';
     const earlier = make('button', 'btn tiny ghost execution-activity-earlier');
@@ -579,10 +610,10 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     activeLabel.hidden = true;
     disclosure.title.after(activeLabel);
     disclosure.body.append(earlier, list);
-    if (anchorId) disclosure.node.dataset.anchorId = anchorId;
 
     const preferenceKey = part === 'activity' ? 'activity' : 'activity:' + key;
     let choice = preferences?.get(preferenceKey);
+    if (legacyKey && typeof choice !== 'boolean') choice = preferences?.get('activity:' + legacyKey);
     if (part === 'activity' && typeof choice !== 'boolean') choice = preferences?.get('progress');
     let chosen = typeof choice === 'boolean';
     disclosure.setOpen(choice === true);
@@ -618,7 +649,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     function paintCurrentStep() {
       const visible = disclosure.body.hidden && turnStatus === 'running' && Boolean(activeStep);
       activeLabel.hidden = !visible;
-      updateThinkingFloatText(activeLabel, visible ? activeStep : '', visible);
+      updateThinkingFloatText(activeLabel, visible ? activeStep.slice(0, 240) : '', visible);
     }
 
     function removeRows() {
@@ -637,7 +668,14 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       const budget = (olderBatches + 1) * ACTIVITY_PAGE;
       const start = shownTail ? Math.max(0, items.length - budget) : 0;
       const end = shownTail ? items.length : Math.min(items.length, budget);
-      const subset = items.filter((item, index) => index >= start && index < end || ACTIVE.has(item.status));
+      const selection = document.defaultView?.getSelection?.();
+      const subset = items.filter((item, index) => {
+        const row = rows.get(item.id)?.node;
+        if (index >= start && index < end || ACTIVE.has(item.status)) return true;
+        return row && (row.contains(document.activeElement)
+          || selectionIntersects(row, selection)
+          || row.querySelector(':scope > .execution-head[aria-expanded="true"]'));
+      });
       const visible = new Set(subset.map(item => item.id));
       for (const [id, row] of rows) {
         if (visible.has(id)) continue;
@@ -653,11 +691,11 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
           openRows.has(item.id) || preferences?.get('activity-item:' + item.id) === true,
           open => setOpenRow(item.id, open)));
         const row = rows.get(item.id);
-        row.update(item, currentDetails.get(item.id), instant);
+        row.update(item, currentDetails.get(item.id), instant, turnStatus === 'running');
       }
       alignWork();
       earlier.hidden = visible.size === items.length;
-      earlier.textContent = shownTail ? '显示更早记录' : '显示更多记录';
+      write(earlier, shownTail ? '显示更早记录' : '显示更多记录');
     }
 
     earlier.addEventListener('click', () => {
@@ -677,7 +715,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       disclosure.setOpen(opening);
       preferences?.set(preferenceKey, opening);
       if (opening) renderRows();
-      alignWork();
+      else list.hidden = true;
       paintCurrentStep();
     }, { onSettled: () => { if (disclosure.body.hidden) removeRows(); } }));
 
@@ -685,7 +723,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       labelText = turnFoldLabel({ status: turnStatus, timing, now: instant, continued });
       const visible = labelText + (note ? ' · ' + note : '');
       write(disclosure.title, visible || '工作记录');
-      const accessible = [visible, summaryTextValue, countText].filter(Boolean).join(' · ');
+      const accessible = [visible, turnStatus === 'running' ? activeStep : '', summaryTextValue, countText].filter(Boolean).join(' · ');
       if (disclosure.head.title !== accessible) disclosure.head.title = accessible;
       write(status, '');
       write(time, '');
@@ -695,30 +733,38 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
       key, node: disclosure.node, head: disclosure.head, body: disclosure.body,
       list,
       setOpen: disclosure.setOpen,
-      update({ items: nextItems, work: nextWork, group, turnStatus: nextTurnStatus, timing: nextTiming,
+      update({ items: nextItems, work: nextWork, states, group, turnStatus: nextTurnStatus, timing: nextTiming,
         continued: isContinued, note: nextNote, now: instant }) {
         items = nextItems;
         work = nextWork;
-        const current = items.findLast(item => item.position?.domain === 'live' && item.status === 'running');
-        activeStep = current ? (current.kind === 'compaction' ? '压缩上下文' : current.title) : '';
+        const itemsById = new Map(items.map(item => [item.id, item]));
+        activeStep = '';
+        // Follow the actual ordered entries, including native fallback rows.
+        // Only confirmed running tools/thoughts may supply animated text.
+        for (let index = work.length - 1; index >= 0 && !activeStep; index--) {
+          const entry = work[index];
+          const current = itemsById.get(entry.activityId);
+          if (current?.position?.domain === 'live' && current.status === 'running') {
+            const title = activityTitle(current);
+            activeStep = [title, summaryText(current.summary, title)].filter(Boolean).join(' · ').slice(0, 240);
+          } else if (entry.node) activeStep = activeNativeWorkStep([entry.node]);
+        }
         turnStatus = nextTurnStatus || '';
         timing = nextTiming || null;
         continued = isContinued === true;
-        statusValue = segmentActivityStatus(items, work, group?.status || null);
-        note = nextNote || '';
+        statusValue = segmentActivityStatus(states, group?.status);
+        const running = turnStatus === 'running' ? items.filter(item => item.status === 'running'
+          && item.position?.domain === 'live').length : 0;
+        note = [running > 1 ? running + ' 项并行' : '', nextNote].filter(Boolean).join(' · ');
         disclosure.node.dataset.status = statusValue;
         disclosure.node.dataset.turnStatus = turnStatus;
-        disclosure.node.dataset.attention = note || hasFailureStatus(statusValue) ? 'true' : 'false';
+        disclosure.node.dataset.attention = nextNote || hasFailureStatus(statusValue) ? 'true' : 'false';
         disclosure.node.dataset.continued = continued ? 'true' : 'false';
-        disclosure.node.dataset.single = items.length + work.length <= 1 ? 'true' : 'false';
+        disclosure.node.dataset.single = work.length <= 1 ? 'true' : 'false';
         const descriptors = workDescriptors(work, items);
         summaryTextValue = workSummary(descriptors) || (work.length ? work.length + ' 项工作记录' : '');
         write(summary, summaryTextValue);
-        const activeCount = items.filter(item => ACTIVE.has(item.status)).length;
-        const failed = items.filter(item => item.status === 'failed').length;
-        countText = [items.length ? items.length + ' 项' : work.length ? work.length + ' 条记录' : '',
-          activeCount > 1 ? activeCount + ' 项同时执行' : '', failed ? failed + ' 项失败' : '']
-          .filter(Boolean).join(' · ');
+        countText = items.length ? items.length + ' 项' : work.length ? work.length + ' 条记录' : '';
         write(meta, countText);
         const summaryIcon = workSummaryIcon(descriptors);
         const iconName = turnStatus === 'failed' || statusValue === 'failed' ? 'circleAlert'
@@ -730,17 +776,17 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
           icon.innerHTML = iconMarkup(iconName); // local constant only
         }
         paintLabel(instant);
-        const active = items.some(item => ACTIVE.has(item.status))
-          || nativeStatuses(work).some(status => status === 'running' || status === 'waiting')
-          || isActiveTurnStatus(turnStatus);
-        const attention = items.some(item => hasFailureStatus(item.status))
-          || nativeStatuses(work).some(hasFailureStatus);
-        const wantsOpen = chosen ? choice === true : active || attention;
+        const active = states.some(status => ACTIVE.has(status)) || isActiveTurnStatus(turnStatus);
+        const attention = states.some(hasFailureStatus);
+        const selecting = selectionIntersects(list);
+        const viewingDetails = Boolean(list.querySelector(
+          '.execution-activity-item > .execution-head[aria-expanded="true"], .tl-item.open, .think-head[aria-expanded="true"], details[open]'));
+        const wantsOpen = chosen ? choice === true
+          : active || attention || viewingDetails || list.contains(document.activeElement) || selecting;
         if (wantsOpen !== !disclosure.body.hidden) disclosure.setOpen(wantsOpen);
         disclosure.node.hidden = items.length === 0 && work.length === 0;
-        if (disclosure.body.hidden || !items.length) removeRows();
-        if (!disclosure.body.hidden) renderRows();
-        alignWork();
+        if (disclosure.body.hidden) removeRows();
+        else renderRows();
         paintCurrentStep();
         return { active, hidden: disclosure.node.hidden };
       },
@@ -748,6 +794,18 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         paintLabel(instant);
         if (disclosure.body.hidden) return;
         for (const row of rows.values()) if (row.active()) row.tick(instant);
+      },
+      retainItems(ids) {
+        // Release old leases before another segment can adopt a moved native
+        // detail (history reconciliation can alter displayed boundaries).
+        for (const [id, row] of rows) {
+          if (ids.has(id)) continue;
+          row.cancel();
+          if (row.node.contains(document.activeElement)) disclosure.head.focus({ preventScroll: true });
+          row.restore();
+          row.node.remove();
+          rows.delete(id);
+        }
       },
       contains(target) {
         return disclosure.body.contains(target);
@@ -758,7 +816,6 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         choice = true;
         disclosure.setOpen(true);
         renderRows();
-        alignWork();
         paintCurrentStep();
         return true;
       },
@@ -784,8 +841,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     let active = false;
     for (const segment of segments.values()) {
       segment.paint(instant);
-      active ||= segment.node.dataset.status === 'running' || segment.node.dataset.status === 'waiting'
-        || segment.node.dataset.turnStatus === 'running' || segment.node.dataset.turnStatus === 'waiting';
+      active ||= !segment.node.hidden && isActiveTurnStatus(segment.node.dataset.turnStatus);
     }
     if (!active) stopClock();
   }
@@ -828,47 +884,45 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     // real user message, so it stays visible between two work folds; only the
     // work around it is collapsed.
     const parts = [{ key: 'main', steers: [], entries: [], startedAt: null, index: 0 }];
+    let inputOrdinal = 0;
     for (const entry of orderedWork) {
       const tail = parts[parts.length - 1];
       if ((entry.steer || entry.boundary) && entry.node) {
-        if (!tail.entries.length && tail.steers.length) {
-          tail.steers.push(entry.node);
-          if (Number.isFinite(entry.startedAt)) tail.startedAt = entry.startedAt;
-        } else {
-          parts.push({ key: entry.steerKey || entry.node.dataset?.anchorId || entry.node.dataset?.blockId
-            || 'steer:' + parts.length, steers: [entry.node], entries: [],
-          startedAt: Number.isFinite(entry.startedAt) ? entry.startedAt : null, index: parts.length });
-        }
+        // Live and restored block ids differ. The input order is verified by
+        // the host within the aliased turn. Artifacts never consume an input.
+        const legacyKey = entry.steerKey || entry.node.dataset?.anchorId || entry.node.dataset?.blockId;
+        const key = entry.steer ? 'input:' + ++inputOrdinal : 'boundary:' + (legacyKey || parts.length);
+        parts.push({ key, legacyKey, steers: [entry.node], entries: [],
+          startedAt: Number.isFinite(entry.startedAt) ? entry.startedAt : null });
       } else tail.entries.push(entry);
     }
 
+    const itemsById = new Map(currentItems.map(item => [item.id, item]));
+    const membersBySegment = new Map(parts.map(part => [part.key,
+      new Set(part.entries.filter(entry => entry.activityId).map(entry => entry.activityId))]));
+    for (const [key, segment] of segments) segment.retainItems(membersBySegment.get(key) || new Set());
     const flow = [];
     const used = new Set();
     for (const [index, part] of parts.entries()) {
       const segment = index === 0 ? main : (segments.get(part.key)
-        || makeSegment(part.key, 'activity-continued', null));
+        || makeSegment(part.key, 'activity-continued', part.legacyKey));
       if (index > 0) segments.set(part.key, segment);
       used.add(part.key);
       const partItems = part.entries.filter(entry => entry.activityId)
-        .map(entry => currentItems.find(item => item.id === entry.activityId)).filter(Boolean);
-      const normalizedWork = part.entries.filter(entry => entry.node
-        || partItems.some(item => item.id === entry.activityId));
-      const notes = activityNote([...partItems.map(item => item.status), ...nativeStatuses(normalizedWork)]);
+        .map(entry => itemsById.get(entry.activityId)).filter(Boolean);
+      const normalizedWork = part.entries.filter(entry => entry.node || itemsById.has(entry.activityId));
+      const states = [...partItems.map(item => item.status), ...nativeStatuses(normalizedWork)];
+      const notes = activityNote(states);
       const segmentNote = isAbnormalTurnStatus(turn.status) ? '' : notes;
       const partEnd = latestEnd(part.entries, partItems);
       const lastPart = index === parts.length - 1;
-      const segmentEnd = lastPart && Number.isFinite(turn.timing?.endedAt)
-        ? turn.timing.endedAt : partEnd;
-      const timing = index === 0 ? turn.timing
-        : part.startedAt !== null ? {
-          startedAt: part.startedAt,
-          endedAt: segmentEnd,
-          evidence: Number.isFinite(segmentEnd)
-            ? turn.timing?.evidence === 'estimated' ? 'estimated' : 'observed' : 'unknown',
-        } : null;
+      const { status: segmentStatus, timing } = segmentFoldState({
+        turn, index, lastPart, localStatuses: states,
+        startedAt: part.startedAt, partEnd,
+      });
       const result = segment.update({
-        items: partItems, work: normalizedWork, group: index === 0 ? group : null,
-        turnStatus: turn.status, timing, continued: index > 0, note: segmentNote, now: now(),
+        items: partItems, work: normalizedWork, states, group: parts.length === 1 ? group : null,
+        turnStatus: segmentStatus, timing, continued: index > 0, note: segmentNote, now: now(),
       });
       if (index > 0) {
         for (const steer of part.steers) flow.push(steer);
@@ -888,13 +942,18 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     render(answer, final);
     render(outcomes, terminal);
 
-    if (isActiveTurnStatus(turn.status) && Number.isFinite(turn.timing?.startedAt)) {
+    if (isActiveTurnStatus(turn.status) && (Number.isFinite(turn.timing?.startedAt)
+      || parts.some(part => Number.isFinite(part.startedAt)) || currentItems.some(item => Number.isFinite(item.timing?.startedAt)))) {
       if (timer === null && document.defaultView) timer = document.defaultView.setInterval(tick, 1000);
     } else stopClock();
   }
 
   return {
     node, update,
+    suspend() {
+      stopClock();
+      preview.stop();
+    },
     reveal(messageNode) {
       for (const segment of segments.values()) {
         if (segment.contains(messageNode) && segment.reveal()) return;

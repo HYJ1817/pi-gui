@@ -204,6 +204,63 @@ test('tool-free replies with no native identity evidence stay on the fallback pa
   assert.deepEqual(store.list(identity), []);
 });
 
+test('Classic Stop requires the bridge barrier and a unique native aborted response across edits', async t => {
+  const { createExecutionTimelineStore } = await import('../server/execution-timeline-store.js');
+  const { createExecutionTimelineCapture } = await import('../server/execution-timeline-capture.js');
+  const { projectExecutionHistory } = await import('../server/execution-timeline-history.js');
+  const { validateExecutionTimelineBytes } = require('../lib/execution-timeline-schema.cjs');
+  for (const scenario of ['text', 'empty', 'no barrier', 'missing', 'duplicate', 'mismatch', 'error', 'late stop']) {
+    const dataDir = temp(t);
+    const store = createExecutionTimelineStore({ dataDir });
+    const native = [rootEntry];
+    const capture = createExecutionTimelineCapture({ store, identity: () => identity,
+      readBranch: () => witness(() => ({ entries: native, leafId: native.at(-1).id })) });
+    assert.equal(await capture.checkpoint(), true);
+    const system = makeEntry('system', rootEntry.id, 'system', { content: '' });
+    const user = { ...input, parentId: system.id };
+    const stopped = makeEntry('stopped', user.id, 'assistant', {
+      content: scenario === 'empty' ? [] : [{ type: 'text', text: 'PRIVATE TEXT' }],
+      responseId: scenario === 'missing' ? undefined : 'PRIVATE-RESPONSE',
+      stopReason: 'aborted', errorMessage: 'PRIVATE ERROR',
+    });
+    const stop = () => capture.observe({ type: 'stop_state', pending: true, state: 'stopping' },
+      { stopPending: scenario !== 'no barrier' });
+    capture.observe({ type: 'execution_submission', id: 'request', command: 'prompt' });
+    capture.observe({ type: 'agent_start' });
+    for (const entry of [system, user, stopped]) {
+      capture.observe({ type: 'message_start', message: { role: entry.message.role } });
+      if (entry === stopped && scenario !== 'late stop') stop();
+      capture.observe({ type: 'message_end', message: entry.message });
+      native.push(entry);
+    }
+    if (scenario === 'late stop') stop();
+    if (scenario === 'mismatch') stopped.message.responseId = 'different';
+    if (scenario === 'error') stopped.message.stopReason = 'error';
+    if (scenario === 'duplicate') native.unshift({ ...stopped, id: 'other', parentId: rootEntry.id });
+    capture.observe({ type: 'agent_settled', aborted: true });
+    await capture.idle();
+    const records = createExecutionTimelineStore({ dataDir }).list(identity);
+    if (!['text', 'empty'].includes(scenario)) {
+      assert.deepEqual(records, [], scenario);
+      continue;
+    }
+    assert.equal(records[0]?.stopOwned, true, scenario);
+    assert.equal(records[0].finalResponseId, stopped.id);
+    const bytes = fs.readFileSync(path.join(dataDir, 'execution-timeline.json'));
+    assert.equal(validateExecutionTimelineBytes(bytes), true);
+    assert.doesNotMatch(bytes.toString(), /PRIVATE/);
+    const original = makeEntry('original', stopped.id, 'user');
+    const edited = makeEntry('edited', stopped.id, 'user');
+    const history = projectExecutionHistory([...native, original, edited], records,
+      { classic: true, sessionId: scope.sessionId, leafId: edited.id });
+    assert.deepEqual(history.messages, [system, user, stopped, edited].map(entry => entry.message));
+    const turn = history.execution.p5.turns[0];
+    assert.equal(turn.stopOwned, true);
+    assert.deepEqual(turn.entryIds, [user.id, stopped.id]);
+    assert.equal(turn.from, 1);
+  }
+});
+
 test('Runtime keeps its witnessed prefix partial when the live sequence has a gap', async t => {
   const { createExecutionTimelineStore } = await import('../server/execution-timeline-store.js');
   const { createExecutionTimelineCapture } = await import('../server/execution-timeline-capture.js');

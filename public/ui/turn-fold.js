@@ -16,6 +16,30 @@ export function isAbnormalTurnStatus(status) {
   return ['failed', 'interrupted', 'cancelled', 'stopped', 'incomplete', 'detached'].includes(status);
 }
 
+/** Project a work fold from the turn and one ordered segment. The primary
+ * settled fold retains the whole-turn total; a continuation has its own
+ * start/end. A prior segment never keeps ticking on behalf of the live tail.
+ * Active calls crossing a boundary are retained as genuine parallel work. */
+export function segmentFoldState({ turn, index, lastPart, localStatuses = [], startedAt = null, partEnd = null }) {
+  const localActive = localStatuses.includes('running') ? 'running'
+    : localStatuses.findLast(status => ACTIVE.has(status));
+  const earlierFinished = !lastPart && !localActive && ACTIVE.has(turn.status);
+  const status = earlierFinished ? 'completed'
+    : localActive && turn.status === 'running' ? localActive : turn.status;
+  if (index === 0) return { status, timing: earlierFinished ? {
+    startedAt: turn.timing?.startedAt, endedAt: partEnd,
+    evidence: Number.isFinite(partEnd) ? turn.timing?.evidence : 'unknown',
+  } : turn.timing };
+  if (!Number.isFinite(startedAt)) return { status, timing: null };
+  const segmentEnd = lastPart && Number.isFinite(turn.timing?.endedAt) ? turn.timing.endedAt : partEnd;
+  return { status, timing: {
+    startedAt,
+    endedAt: ACTIVE.has(status) ? null : segmentEnd,
+    evidence: Number.isFinite(segmentEnd) || ACTIVE.has(status)
+      ? turn.timing?.evidence === 'estimated' ? 'estimated' : 'observed' : 'unknown',
+  } };
+}
+
 /** Chinese wall-clock duration. Missing / negative evidence returns ''. */
 export function formatElapsed(ms) {
   if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0) return '';
@@ -85,6 +109,9 @@ export function turnFoldLabel({ status = '', timing = null, now = Date.now(), co
       return duration ? joinDuration(waiting + ' · 已运行', duration) : waiting;
     }
     if (state === 'failed') return joinMeta('继续执行失败', duration);
+    if (state === 'interrupted') return joinMeta('继续执行已中断', duration);
+    if (state === 'cancelled' || state === 'stopped') return joinMeta('继续执行已停止', duration);
+    if (state === 'detached') return joinMeta('继续执行已分离', duration);
     if (state === 'incomplete' || state === 'unknown') return joinMeta('继续执行未完成', duration);
     return duration ? joinDuration('继续执行了', duration) : '继续执行';
   }

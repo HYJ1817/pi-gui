@@ -132,7 +132,8 @@ export function onToolStart(evt) {
   setClassicThinking(false);
   /* 计划工具被消费成任务列表，不进入 Tool Timeline（否则同一件事出现两次）。 */
   if (handlePlanToolStart(evt)) { scrollBottom(); return; }
-  const entry = registerEntry(makeEntry(evt));
+  const observedAt = evt.executionClassic?.observedAt;
+  const entry = registerEntry(makeEntry(evt, Number.isFinite(observedAt) ? observedAt : Date.now()));
   noteTurnTool(entry.id);
   const t = ensureThread();
   /* 上一条 assistant 消息已经结束（message_end 早于 tool_execution_start），
@@ -168,7 +169,7 @@ export function onToolWait(evt) {
   refreshClassicConversationFlow();
 }
 
-export function onToolEnd(evt) {
+export function onToolEnd(evt, { recovered = false } = {}) {
   /* 计划结束事件也可能新建/改挂计划卡（handlePlanToolEnd），同样先补完历史。 */
   finishClassicHistoryBeforeLive();
   /* end 事件不带 toolName，按 start 时记下的 callId 认领（见 plan-live.js）。 */
@@ -178,12 +179,13 @@ export function onToolEnd(evt) {
   const rec = S.tools.get(evt.toolCallId);
   if (!rec) { if (artifactNode) refreshClassicConversationFlow(); return; }
 
-  applyEnd(rec.entry, evt);
+  const observedAt = evt.executionClassic?.observedAt;
+  applyEnd(rec.entry, evt, Number.isFinite(observedAt) ? observedAt : Date.now());
   updateEntry(rec.node, rec.entry);
 
   // 记一笔「改动了哪些文件」。只在成功时记 —— 失败的工具没真正改到磁盘，
   // 记进去会让变更列表出现幽灵条目。
-  if (!evt.isError) {
+  if (!evt.isError && !recovered) {
     recordToolChange(rec.entry.name, rec.entry.args);
     /* 顺带安排一次 Git 状态刷新（防抖 450ms）。一次 Agent 回合里连改 5 个文件
      * 只会产生 1 次 git status —— 见 git.js 的 scheduleGitRefresh。

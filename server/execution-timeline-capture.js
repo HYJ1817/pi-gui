@@ -1,6 +1,6 @@
 import { createExecutionStream, executionLivePreferenceKey } from '../lib/execution-timeline-contract.js';
 import { MAX_CONTENT_SEGMENTS } from '../public/runtime-timeline.js';
-import { bindExecutionEntries } from './execution-timeline.js';
+import { bindExecutionEntries, nativeAbortedResponse } from './execution-timeline.js';
 
 const SAVE_INTERVAL_MS = 1500;
 const TERMINAL = new Set(['unknown', 'completed', 'failed', 'interrupted', 'cancelled']);
@@ -56,7 +56,9 @@ function structuralEvent(event) {
       return { type, attempt: time(event.attempt), success: event.success };
     case 'compaction_start':
     case 'compaction_end':
-      return { type, aborted: event.aborted === true, success: event.success };
+      return { type, reason: ['manual', 'threshold', 'overflow'].includes(event.reason) ? event.reason : undefined,
+        aborted: event.aborted === true, willRetry: event.willRetry === true,
+        success: event.errorMessage || event.error ? false : event.success };
     case 'message_edit':
       return { type, state: event.state, sessionId: scalarId(event.sessionId),
         requestId: scalarId(event.requestId), targetEntryId: scalarId(event.targetEntryId),
@@ -74,8 +76,13 @@ function closeEvent(event) {
     || event.type === 'response' && event.command === 'prompt' && (event.success === false || event.data?.disposition === 'handled');
 }
 
-function boundTurn(branch, { checkpoint, turn, witnesses, items, finished }) {
+function boundTurn(branch, { checkpoint, turn, witnesses, items, finished, stoppedResponse }) {
   if (!turn?.input || !witnesses.length) return null;
+  const abortedId = finished && turn.completeness === 'complete' && turn.status === 'cancelled'
+    && witnesses.at(-1).role === 'assistant' && nativeAbortedResponse(branch, stoppedResponse);
+  // The ordinary binder still requires exact ancestry, scope, role and tool
+  // shape. It rejects a matching provider ID outside this response's slot.
+  if (abortedId) witnesses.at(-1).nativeEntryId = abortedId;
   const binding = bindExecutionEntries(branch, { checkpoint, messages: witnesses });
   if (!binding) return null;
   const aliases = new Map(binding.aliases.map(({ from, to }) => [from, to]));
@@ -103,7 +110,8 @@ function boundTurn(branch, { checkpoint, turn, witnesses, items, finished }) {
     entries: suffix.map(row => ({ id: row.id, role: row.role ?? null })), tools,
     status: finished && turn.completeness === 'complete' && TERMINAL.has(turn.status) ? turn.status : 'unknown',
     timing: { startedAt: time(turn.timing?.startedAt), endedAt: finished ? time(turn.timing?.endedAt) : null },
-    finalResponseId: final ? mapped.get(final.message.id) ?? null : null,
+    finalResponseId: abortedId || (final ? mapped.get(final.message.id) ?? null : null),
+    ...(abortedId ? { stopOwned: true } : {}),
     viewAlias: executionLivePreferenceKey({ ...branch.scope, branchEpoch: branch.branchEpoch }, inputSequence),
   };
 }
@@ -164,7 +172,7 @@ export function createExecutionTimelineCapture({ store, identity, readBranch }) 
   function sample(task, finished, snapshot = task.stream?.snapshot()) {
     const turn = snapshot?.turns.at(-1);
     const job = {
-      epoch, cut: changes, finished, turn, checkpoint: task.checkpoint,
+      epoch, cut: changes, finished, turn, checkpoint: task.checkpoint, stoppedResponse: task.stoppedResponse,
       witnesses: turn ? task.stream.nativeWitnesses(turn.id) : [],
       items: turn ? snapshot.items.filter(item => item.turnId === turn.id) : [],
     };
@@ -182,7 +190,7 @@ export function createExecutionTimelineCapture({ store, identity, readBranch }) 
     baseline = null;
   }
 
-  function observe(event, { sequence = cursor + 1, observedAt = Date.now() } = {}) {
+  function observe(event, { sequence = cursor + 1, observedAt = Date.now(), stopPending = false } = {}) {
     if (!event || event._replay || !Number.isSafeInteger(sequence) || sequence <= cursor) return;
     cursor = sequence;
     if (event.type === 'execution_branch' || event.type === 'bridge_status' && event.state !== 'ready'
@@ -197,6 +205,16 @@ export function createExecutionTimelineCapture({ store, identity, readBranch }) 
     if (prompt && active.submission !== event.id) {
       active.stream = null;
       active.checkpoint = null; // Two independently submitted prompts cannot share an idle anchor.
+    }
+    if (active.checkpoint?.scope.kind === 'classic') {
+      if (stopPending && event.type === 'stop_state' && event.state === 'stopping' && event.pending === true) {
+        active.stopRequested = true;
+      }
+      if (event.type === 'message_start') active.stoppedResponse = undefined;
+      if (event.type === 'message_end' && event.message?.role === 'assistant') {
+        active.stoppedResponse = active.stopRequested && event.message.stopReason === 'aborted'
+          ? scalarId(event.message.responseId) : undefined;
+      }
     }
     active.stream?.observe(structuralEvent(event), { sequence, observedAt });
     if (closeEvent(event)) {

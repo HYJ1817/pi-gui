@@ -102,3 +102,39 @@ test('uses distinct file counts only when every call carries a target identity',
   assert.equal(workSummary([{ name: 'mystery-tool' }]), '执行 1 项工具');
   assert.equal(workSummary([]), '');
 });
+
+test('keeps a continuation clock running from its own input, not the latest completed tool', async () => {
+  const { segmentFoldState, turnFoldLabel } = await foldModule;
+  const turn = { status: 'running', timing: timing(1000, null) };
+  const args = { turn, index: 1, lastPart: true, startedAt: 2000, partEnd: 3000,
+    localStatuses: ['completed', 'running'] };
+  const fold = segmentFoldState(args);
+  assert.equal(fold.timing.endedAt, null);
+  assert.equal(turnFoldLabel({ ...fold, now: 4000, continued: true }), '继续执行中 · 已运行 2 秒');
+  assert.equal(turnFoldLabel({ ...fold, now: 6000, continued: true }), '继续执行中 · 已运行 4 秒');
+  const first = segmentFoldState({ ...args, partEnd: null, localStatuses: ['running'] });
+  assert.equal(turnFoldLabel({ ...first, now: 4000, continued: true }), '继续执行中 · 已运行 2 秒');
+});
+
+test('isolates the earlier segment status and retains genuine cross-boundary parallel calls', async () => {
+  const { segmentFoldState, turnFoldLabel } = await foldModule;
+  const turn = { status: 'running', timing: timing(1000, null) };
+  const args = { turn, index: 0, lastPart: false, partEnd: 1800, localStatuses: ['completed'] };
+  const closed = segmentFoldState(args);
+  assert.equal(closed.status, 'completed');
+  assert.equal(turnFoldLabel({ ...closed, now: 9000 }), '执行了不到 1 秒');
+  const parallel = segmentFoldState({ ...args, localStatuses: ['running', 'waiting'] });
+  assert.equal(parallel.status, 'running');
+  const waiting = segmentFoldState({ ...args, localStatuses: ['waiting'] });
+  assert.equal(waiting.status, 'waiting');
+  const settled = segmentFoldState({ ...args, turn: { status: 'completed', timing: timing(1000, 9000) } });
+  assert.equal(turnFoldLabel(settled), '执行了 8 秒');
+});
+
+test('continued abnormal outcomes never use ordinary completion wording', async () => {
+  const { turnFoldLabel } = await foldModule;
+  const input = { timing: timing(1000, 3000), continued: true };
+  assert.equal(turnFoldLabel({ ...input, status: 'interrupted' }), '继续执行已中断 · 用时 2 秒');
+  assert.equal(turnFoldLabel({ ...input, status: 'cancelled' }), '继续执行已停止 · 用时 2 秒');
+  assert.equal(turnFoldLabel({ ...input, status: 'detached' }), '继续执行已分离 · 用时 2 秒');
+});

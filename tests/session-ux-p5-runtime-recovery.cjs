@@ -57,7 +57,8 @@ function nativePacket(project, o) {
     [id + '-tool', { role: 'toolResult', content: [textPart('RAW_RESULT_SENTINEL')],
       toolCallId: 'call', toolName: 'read', isError: false }],
     [id + '-supplement', { role: 'user', content: [textPart(id + ' follow-up')] }],
-    [leafId, { role: 'assistant', stopReason: 'stop', content: [textPart('**' + id + ' answer**')],
+    [leafId, { role: 'assistant', stopReason: 'stop', content: [textPart('**' + id + ' answer**'),
+      { type: 'thinking', thinking: 'interleaved thought' }, textPart('closing text')],
       usage: { input: 0, output: 4 }, model: 'final-model' }],
   ];
   const entries = rows.map(([entryId, message], index) => ({ type: 'message', id: entryId, message,
@@ -162,6 +163,8 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   const bTurn = output.querySelector('.execution-turn');
   assert.ok(bTurn, 'authorized native blocks become the shared Timeline');
   assert.match(bTurn.querySelector('[data-execution-part="answer"]').textContent, /B answer/);
+  assert.match(bTurn.querySelector('[data-execution-part="answer"]').textContent, /B answer.*interleaved thought.*closing text/s);
+  assert.equal(bTurn.querySelector('.ui2-runtime-thinking')?.hasAttribute('data-history-message-id'), false);
   assert.equal(output.dataset.historyMatchState, 'found');
   bTurn.querySelector('.execution-activity-group button').click();
   bTurn.querySelector('.execution-activity-item button').click();

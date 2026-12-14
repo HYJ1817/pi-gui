@@ -69,6 +69,10 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     const stopped = TO.deriveTurnOutcome({ tools: [{ status: 'incomplete' }], lastAssistant: { stopped: true } });
     equal(stopped.state, 'stopped', '用户主动停止优先于未完成工具');
     equal(stopped.label, '已停止', '用户停止用中性文案');
+    const stoppedWithError = TO.deriveTurnOutcome({ tools: [{ status: 'error' }], lastAssistant: { stopped: true } });
+    const stoppedRow = TO.renderTurnOutcome(stoppedWithError);
+    equal(stoppedWithError.toolFailures, 1, '停止时完整保留 Pi 报告的工具错误计数');
+    equal(stoppedRow.textContent, '已停止 · 1 次工具 · 1 次工具返回错误', '停止轮次报告工具错误，保留原因未定的语义');
     const interrupted = TO.deriveTurnOutcome({ tools: [{ status: 'interrupted' }], lastAssistant: { interrupted: true } });
     equal(interrupted.label, '已中断', '非用户停止的中断不冒充“已停止”');
     const unsettled = TO.deriveTurnOutcome({ tools: [{ status: 'incomplete' }], lastAssistant: { failed: false } });
@@ -254,6 +258,11 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     const failedOutcome = liveTurn({ stopReason: 'error', errorMessage: '429 Too Many Requests' });
     equal(failedOutcome.dataset.state, 'failed', 'assistant 轮次级错误使轮次失败');
 
+    const aborted = liveTurn({ stopReason: 'aborted', errorMessage: '请求已取消' });
+    equal(aborted.querySelector('.turn-outcome-label').textContent, '已中断', '实时非用户取消保留中断语义');
+    equal(d.querySelector('#stream .msg.user').dataset.turnStatus, 'interrupted', '实时非用户取消的标题使用中断状态');
+    ok('实时非用户取消保留错误卡片', Boolean(d.querySelector('#stream .msg-err')));
+
     M.clearThread();
     S.stopOwnedTurn = true;
     M.beginTurn();
@@ -264,6 +273,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     const stopped = d.querySelector('#stream .turn-outcome');
     equal(stopped?.dataset.state, 'stopped', '用户主动停止是 stopped');
     equal(stopped?.textContent.includes('已停止'), true, '用户停止用“已停止”文案');
+    equal(d.querySelector('#stream .msg.user').dataset.turnStatus, 'stopped', '实时用户停止保留停止标题');
     S.stopOwnedTurn = false;
 
     /* 早前工具被中断，但 Agent 后来恢复并给出最终成功回答：整轮仍是 completed。 */
@@ -312,6 +322,11 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     equal(outcome?.dataset.state, 'completed', '历史工具失败不把轮次判失败');
     ok('历史显示工具失败数', outcome?.textContent.includes('1 次工具失败'));
     equal((outcome?.textContent.match(/1\.0s|0\.3s/) || []).length, 1, '历史时长来自真实时间戳');
+
+    M.rebuildFromMessages([user, { role: 'assistant', timestamp: 1100, stopReason: 'toolUse', content: [call] }, result,
+      { ...answer, stopReason: 'aborted', errorMessage: '请求已取消' }]);
+    equal(d.querySelector('#stream .msg.user').dataset.turnStatus, 'interrupted', '历史非用户取消的标题使用中断状态');
+    ok('历史非用户取消的工作记录不归因于用户', d.querySelector('#stream .conversation-work-title')?.textContent.startsWith('已中断'));
 
     M.rebuildFromMessages([user, { role: 'assistant', timestamp: 1100, stopReason: 'error', errorMessage: '429', content: [] }]);
     equal(d.querySelector('#stream .turn-outcome')?.dataset.state, 'failed', '历史轮次级错误判失败');
@@ -420,6 +435,7 @@ const deep = (a, b, label) => ok(label, () => assert.deepEqual(a, b));
     const terminalRuntime = output().querySelector('.turn-outcome');
     equal(terminalRuntime?.dataset.state, 'stopped', 'Runtime 最后内容之后的中断仍判为已停止');
     equal(terminalRuntime?.textContent.includes('已中断'), true, 'Runtime 非用户停止的中断使用“已中断”文案');
+    ok('Runtime 工具中断工作记录使用中断标题', output().querySelector('.conversation-work-title')?.textContent.startsWith('已中断'));
     view.dispose();
   }
 

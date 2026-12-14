@@ -215,3 +215,50 @@ test('gives each supplemental input its own timed fold while keeping the user ro
   assert.ok(order.indexOf(logs[0]) < order.indexOf(steer));
   assert.ok(order.indexOf(steer) < order.indexOf(logs[1]));
 });
+
+test('ticks the native fallback clock without tool events and clears it on restore', async t => {
+  const s = await surface(t);
+  const win = s.document.defaultView;
+  let tick = null;
+  let cleared = false;
+  win.setInterval = callback => { tick = callback; return 42; };
+  win.clearInterval = id => { assert.equal(id, 42); cleared = true; };
+  const start = Date.now() - 2000;
+  const input = user(s.document, { start, status: 'running' });
+  const tools = group(s, 'clock', ['running']);
+  s.parent.append(input, tools);
+  const flow = s.createConversationFlow();
+  flow.render(s.parent);
+  const title = s.parent.querySelector('.conversation-work-title');
+  const initial = title.textContent;
+  assert.match(initial, /执行中/);
+  assert.equal(typeof tick, 'function');
+  // Simulate the next tick with a different observed wall clock, no redraw.
+  const originalNow = Date.now;
+  try {
+    Date.now = () => start + 9000;
+    tick();
+    assert.equal(title.textContent, '执行中 · 已运行 9 秒');
+  } finally { Date.now = originalNow; }
+  flow.restore();
+  assert.equal(cleared, true);
+});
+
+test('an observed later steer closes only the prior inactive native work clock', async t => {
+  const s = await surface(t);
+  const input = user(s.document, { start: 1000, status: 'running' });
+  const steer = user(s.document, { start: 3000, status: 'running', continued: true });
+  const first = group(s, 'before', ['success']);
+  const tool = s.groupEntries(first)[0];
+  tool._tlEntry.startedAt = 1200;
+  tool._tlEntry.endedAt = 2500;
+  const second = group(s, 'after', ['running']);
+  s.parent.append(input, first, steer, second);
+  const flow = s.createConversationFlow();
+  try {
+    flow.render(s.parent);
+    const titles = [...s.parent.querySelectorAll('.conversation-work-title')].map(node => node.textContent);
+    assert.equal(titles[0], '执行了 1.5 秒');
+    assert.match(titles[1], /继续执行中/);
+  } finally { flow.restore(); }
+});

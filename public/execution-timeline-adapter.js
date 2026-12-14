@@ -1,7 +1,7 @@
 import { createExecutionTimeline, executionBoundText as boundText, executionTextBytes } from './execution-timeline-model.js';
 import { createExecutionCallIndex } from './execution-call-index.js';
 import { normalizePlan, PLAN_TOOL_NAME } from './plan-model.js';
-import { MAX_CONTENT_SEGMENTS, MAX_BLOCK_TEXT, MAX_THINKING_TEXT, MAX_USER_TEXT, safeToolName } from './runtime-timeline.js';
+import { MAX_CONTENT_SEGMENTS, MAX_BLOCK_TEXT, MAX_THINKING_TEXT, MAX_USER_TEXT, nextRetryState, safeToolName } from './runtime-timeline.js';
 
 const MAX_PENDING = 200;
 const MAX_PENDING_BYTES = 1024 * 1024;
@@ -168,12 +168,29 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
     return { id, sessionId: sessionOf(scope), turnId: active.id, parentId, position: position(),
       source, evidence, timing: span, status };
   }
+  function reconcileSteers() {
+    if (!active?.steerEchoes) return;
+    const pending = [...submissions.values()].filter(entry => entry.steerRun === active.runSequence
+      && !entry.delivered && !entry.rejected);
+    if (active.steerEchoes < pending.length) return;
+    for (const entry of pending) entry.delivered = true;
+    active.steerEchoes = 0;
+  }
   function locate(event, command) {
     const requestId = idOf(event.generationRequestId) || idOf(event.id);
     const exact = requestId && submissions.get(requestId);
     if (exact && (!command || exact.command === command)) return exact;
     const candidates = [...submissions.values()].filter(entry => !entry.delivered && !entry.rejected
       && (!command || entry.command === command));
+    // Pi echoes queued user messages without request IDs. Their native event
+    // positions are distinct, but handlers may transform or consume inputs.
+    // Retire a same-run batch only once every remaining steer has an echo.
+    if (!command && !requestId && active?.input && !active.stop && candidates.length > 1
+        && candidates.every(entry => entry.steerRun === active.runSequence)) {
+      active.steerEchoes++;
+      reconcileSteers();
+      return null;
+    }
     if (candidates.length === 1) return candidates[0];
     if (candidates.length > 1) partial();
     return null;
@@ -191,8 +208,9 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
     if (active) return;
     const id = entry?.turnId || 'turn:' + frame.sequence;
     const fallback = Boolean(entry?.fallbackOf && entry.turnId);
-    active = { id, startedAt: frame.at, input: fallback, inputSequence: entry?.inputSequence, stop: false, stopReason: null,
-      attempt: null, compaction: null, retryId: null, hadFallback: fallback, submissions: new Set() };
+    active = { id, runSequence: frame.sequence, steerEchoes: 0, startedAt: frame.at,
+      input: fallback, inputSequence: entry?.inputSequence, stop: false, stopReason: null,
+      attempt: null, compaction: null, retry: null, hadFallback: fallback, submissions: new Set() };
     response = null;
     responseEnded = false;
     userEcho = null;
@@ -209,6 +227,9 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
     const entry = { id, command: event.command, fallbackOf: previous?.settled && previous.canFallback ? fallbackOf : null,
       turnId: previous?.settled && previous.canFallback ? previous.turnId : null, delivered: false, replied: false,
       editOf: idOf(event.editOf), inputId: null, inputSequence: previous?.inputSequence };
+    if (event.command === 'steer' && !event.editOf && !event.fallbackOf && active?.input && !active.stop) {
+      entry.steerRun = active.runSequence;
+    }
     // Private edit RPC replies may resolve after their user echo in the same
     // stdout chunk. The successful navigation created a fresh branch stream;
     // only its one otherwise unattributed initial input is eligible.
@@ -229,6 +250,7 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
       entry.delivered = true;
       entry.turnId = active.id;
       active.submissions.add(entry.id);
+      reconcileSteers();
     }
     const id = active.id + ':input:' + frame.sequence;
     userEcho = { id, sequence: frame.sequence, skipped: Boolean(entry?.fallbackOf && active.input) };
@@ -298,13 +320,10 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
     const entry = exact || (candidates.length === 1 ? candidates[0] : null);
     if (!entry || entry.command !== event.command) return;
     entry.replied = true;
-    if (event.success === true && event.data?.disposition === 'handled') {
+    if (event.success === false || event.success === true && event.data?.disposition === 'handled') {
       entry.rejected = true;
-      return;
-    }
-    if (event.success === false) {
-      entry.rejected = true;
-      if (entry.command === 'prompt' && (!event.generationResult || event.generationResult.requestId === entry.id)) {
+      reconcileSteers();
+      if (event.success === false && entry.command === 'prompt' && (!event.generationResult || event.generationResult.requestId === entry.id)) {
         if (!active) open(entry);
         if (active.id === entry.turnId) settle(event);
       }
@@ -403,10 +422,15 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
       fact({ type: 'activity.start', item: { ...scoped(id, active.id + ':activity', 'running', timing(frame.at)),
         kind: 'compaction', attemptId: active.attempt.id, childIds: [], title: 'compaction' } });
     } else if (active.compaction) {
+      const status = event.aborted ? 'cancelled' : event.error || event.errorMessage || event.success === false ? 'failed' : 'completed';
       fact({ type: 'activity.update', itemId: active.compaction.id,
-        patch: { status: event.aborted ? 'cancelled' : event.error || event.errorMessage || event.success === false ? 'failed' : 'completed',
-          timing: timing(active.compaction.time, frame.at) } });
+        patch: { status, timing: timing(active.compaction.time, frame.at) } });
       active.compaction = null;
+      if (event.willRetry === true && status === 'completed' && !active.stop) {
+        closeAttempt(active.stopReason === 'error' ? 'failed' : 'unknown');
+        active.stopReason = null;
+        attempt('continue', active.id + ':continue:' + frame.sequence);
+      }
     }
   }
   function settle(event) {
@@ -457,10 +481,32 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
       recentUnattributed = null;
       return;
     }
+    // _prepareRun can compact the previous context before agent_start. Only
+    // attach this to a unique outstanding prompt, never to manual maintenance.
+    if (!active && event.type === 'compaction_start' && ['threshold', 'overflow'].includes(event.reason)) {
+      const entry = locate(event, 'prompt');
+      if (entry && !entry.delivered && !entry.rejected && !entry.settled) open(entry);
+    }
+    if (active && !active.stop) {
+      const prior = active.retry;
+      active.retry = nextRetryState(prior, event);
+      if (prior !== active.retry) {
+        if (event.type === 'auto_retry_start') {
+          retireCalls(abandonCall);
+          closeAttempt('failed');
+          active.stopReason = null;
+          attempt('auto-retry', active.id + ':retry:' + frame.sequence);
+          fact({ type: 'turn.state', status: 'waiting' });
+        } else if (prior?.waiting && (active.retry || event.type === 'auto_retry_end')) {
+          fact({ type: 'turn.state', status: 'running' });
+        }
+      }
+    }
     if (event.type === 'agent_start') {
+      if (active) return;
       const entry = locate(event, 'prompt');
       if (entry) open(entry);
-      else if (!active) partial();
+      else partial();
       return;
     }
     if (event.type === 'message_start' && event.message?.role === 'user') return receiveUser(event);
@@ -489,19 +535,6 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
     if (event.type === 'tool_execution_end') return finishCall(event);
     if (event.type === 'tool_execution_update' || event.type === 'tool_wait_state') return updateCall(event);
     if (event.type === 'compaction_start' || event.type === 'compaction_end') return compact(event);
-    if (event.type === 'auto_retry_start') {
-      const retryId = Number.isSafeInteger(event.attempt) ? event.attempt : frame.sequence;
-      if (active.retryId === retryId) return;
-      active.retryId = retryId;
-      retireCalls(abandonCall);
-      closeAttempt('failed');
-      active.stopReason = null;
-      return attempt('auto-retry', active.id + ':retry:' + frame.sequence);
-    }
-    if (event.type === 'auto_retry_end') {
-      if (event.success === false) closeAttempt('failed');
-      return;
-    }
     if (event.type === 'stop_state') {
       if (event.pending) {
         active.stop = true;
@@ -616,6 +649,7 @@ export function createExecutionStream(initialScope, { startSequence = 0, maxPend
       const snapshot = model.snapshot();
       if (pending.size) snapshot.completeness = 'partial';
       for (const turn of snapshot.turns) {
+        if (turn.id === active?.id && active.retry && turn.position.domain === 'live') turn.retry = { ...active.retry };
         for (const input of [turn.input, ...turn.additionalInputs]) {
           if (input?.content?.source === 'live-buffer' && !messages.has(input.content.id)) input.content.state = 'unavailable';
           const witness = input && nativeWitnesses.get(input.id);

@@ -163,6 +163,36 @@ test('Runtime groups only its current owned live evidence and preserves the orig
   assert.equal(turnOf(input), turn);
   assert.equal(turn.querySelector('.execution-activity-group button').getAttribute('aria-expanded'), 'true');
 
+  emit({ type: 'execution_submission', id: 'steer-batch', command: 'prompt' });
+  emit({ type: 'agent_start' });
+  emit(start(otherInput)); emit(end(otherInput));
+  const batchTurn = turnOf([...output.querySelectorAll('[data-role="user"]')].at(-1));
+  const inFlight = assistant([call('pending-read', 'read')], 'toolUse');
+  emit(start(inFlight)); emit(end(inFlight));
+  emit({ type: 'tool_execution_start', toolCallId: 'pending-read', toolName: 'read' });
+  const batchHead = batchTurn.querySelector('.execution-activity-group > button');
+  if (batchHead.getAttribute('aria-expanded') === 'true') batchHead.click();
+  for (const id of ['steer-one', 'steer-two']) {
+    emit({ type: 'execution_submission', id, command: 'steer' });
+    emit({ type: 'response', id, command: 'steer', success: true, data: { disposition: 'queued' } });
+  }
+  emit({ type: 'tool_execution_end', toolCallId: 'pending-read', toolName: 'read' });
+  for (const count of [2, 3]) {
+    emit(start(steer)); emit(end(steer));
+    const inputs = batchTurn.querySelectorAll('[data-role="user"]');
+    assert.equal(inputs.length, count);
+    assert.equal(inputs[count - 1].closest('[hidden]'), null);
+    assert.equal(batchHead.isConnected, true);
+    assert.equal(batchHead.getAttribute('aria-expanded'), 'false');
+  }
+  emit(start(final)); emit(end(final)); emit({ type: 'agent_settled', aborted: false });
+  assert.equal(batchTurn.dataset.status, 'completed');
+  emit({ type: 'execution_submission', id: 'after-steers', command: 'prompt' });
+  emit({ type: 'agent_start' }); emit(start(otherInput)); emit(end(otherInput));
+  assert.equal(output.querySelectorAll('.execution-turn').length, 3);
+  assert.equal(batchTurn.querySelectorAll('[data-role="user"]').length, 3);
+  emit(start(final)); emit(end(final)); emit({ type: 'agent_settled', aborted: false });
+
   // A legacy run stays usable when no P5 execution provenance is on the frame.
   assert.equal(observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: sequences.get(owner.conversationId) + 1,
     event: start(user([text('旧协议任务')])) }), true);

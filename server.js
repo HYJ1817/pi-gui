@@ -61,7 +61,7 @@ import { createProviderCredentialSdk } from './server/provider-credential-sdk.js
 import { createProviderCredentialBridge } from './server/provider-credential-bridge.js';
 import { createDiscoveryConsentStore } from './server/provider-discovery-consent.js';
 import { createAuthSdk, sanitizeModelEvent } from './server/provider-auth-sdk.js';
-import { createModelGeneration } from './server/model-generation.js';
+import { createModelGeneration, safeMessage } from './server/model-generation.js';
 import { createProviderAuth } from './server/provider-auth.js';
 import { createDraftModelOptions } from './server/draft-model-options.js';
 import { createProviderConfigSync, runtimeSessionWitnessAsync, runtimeWitnessCurrent } from './server/provider-config-sync.js';
@@ -558,7 +558,8 @@ function publishClassicExecution(event) {
   sse.publish(outbound);
   frame._seq = outbound._seq;
   try {
-    classicExecutionCapture.observe(event, { observedAt, sequence: frame._seq });
+    classicExecutionCapture.observe(event, { observedAt, sequence: frame._seq,
+      stopPending: event.type === 'stop_state' && event.pending === true && rpc.stopState()?.pending === true });
     if (sessionId && !piActivity.busy() && (!previous || sessionBound
         || event.type === 'response' && event.command === 'get_state')) void classicExecutionCapture.checkpoint();
   } catch { /* history evidence cannot gate the Classic bridge */ }
@@ -1840,9 +1841,10 @@ async function serveClassicExecutionHistory(req, res) {
     const raw = await rpc.request({ type: 'get_messages' }, { strict: true, timeoutMs: 3000 });
     // The old response is the content boundary, including its compaction semantics.
     // Equality fences the complete native interval; no individual message is paired by text.
-    if (!current() || !Array.isArray(raw?.messages)
-        || JSON.stringify(projectHtmlArtifacts(raw.messages)) !== JSON.stringify(history.messages)) return unavailable();
-    return json(res, 200, { ...history, owner: primaryOwner(), branchEpoch, messages: projectHtmlArtifacts(raw.messages) });
+    if (!current() || !Array.isArray(raw?.messages)) return unavailable();
+    const messages = projectHtmlArtifacts(raw.messages);
+    if (JSON.stringify(messages) !== JSON.stringify(history.messages)) return unavailable();
+    return json(res, 200, { ...history, owner: primaryOwner(), branchEpoch, messages: messages.map(safeMessage) });
   } catch { return unavailable(); }
 }
 
@@ -2173,7 +2175,7 @@ const route = createRouter({
    * 悄悄漏过守卫。 */
   rpc: {
     ...rpc,
-    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner() }),
+    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive }),
     send: (cmd) => {
       if (['new_session', 'switch_session', 'fork'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
       /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。

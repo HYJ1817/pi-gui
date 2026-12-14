@@ -46,6 +46,7 @@ async function waitFor(what, fn, timeoutMs = 4000) {
 
 async function main() {
   const { createRpcBridge } = await import('../server/rpc-bridge.js');
+  const { createPiActivity } = await import('../server/pi-activity.js');
   const { createRouter } = await import('../server/router.js');
   const { createSystemStorage } = await import('../server/system-storage.js');
   const { createEnvironmentRoutes } = await import('../server/environment-routes.js');
@@ -79,6 +80,7 @@ async function main() {
   let ack, entered, stopped = false, writeError = null, lastSendResult, parentStopCalls = 0;
   let abortReply = true;
   const writes = [], guarded = [], modelAccepted = [], activityAccepted = [];
+  const activity = createPiActivity();
   const raw = createRpcBridge({
     runtime: { getCurrentCwd: () => os.tmpdir(), isShuttingDown: () => stopped },
     publish() {}, piBin: 'fixture-pi', isWin: false, env: {},
@@ -204,7 +206,13 @@ async function main() {
       guardCommand(command) { if (guardError) throw guardError; guarded.push(command); },
       noteCommandAccepted: (command) => modelAccepted.push(command),
     },
-    piActivity: { noteCommandAccepted: (command) => activityAccepted.push(command) },
+    piActivity: {
+      ...activity,
+      noteCommandAccepted(command) {
+        activity.noteCommandAccepted(command);
+        activityAccepted.push(command);
+      },
+    },
     primaryToolGuard: { resume() {} },
     /* server.js routes abort through the native parent Stop fence. This fixture
      * has no native parent scope, so use its documented no-anchor passthrough:
@@ -246,6 +254,17 @@ async function main() {
       const job = await fetch(jobUrl);
       assert.equal(job.status, 200);
       assert.deepEqual(await job.json(), { ok: true, job: environmentJob });
+    });
+    await check('装配：Classic 活动状态在 agent_start 后生效，agent_settled 后清除', async () => {
+      const active = async () => (await (await fetch(new URL('/api/status', url))).json()).classicRunActive;
+      activity.noteCommandAccepted({ type: 'prompt' });
+      assert.equal(await active(), false);
+      activity.observe({ type: 'agent_start' });
+      assert.equal(await active(), true);
+      activity.observe({ type: 'agent_end' });
+      assert.equal(await active(), true);
+      activity.observe({ type: 'agent_settled' });
+      assert.equal(await active(), false);
     });
     await check('A 浏览器未确认时，HTTP 与 Pi 都压着；确认后按 clear_queue → abort 的顺序发出，abort 应答回来才算成功', async () => {
       ack = deferred(); entered = deferred(); responseFinished = false;

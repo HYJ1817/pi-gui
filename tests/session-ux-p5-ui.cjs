@@ -40,6 +40,7 @@ async function main() {
     if (type === 'message_end') M.onMessageEnd(event);
     if (type === 'agent_settled') M.onSettled();
     if (type === 'tool_execution_start') T.onToolStart(event);
+    if (type === 'tool_execution_update') T.onToolUpdate(event);
     if (type === 'tool_execution_end') T.onToolEnd(event);
     return event;
   };
@@ -231,6 +232,56 @@ async function main() {
       assert.ok(scrollToUserTurn(1));
       assert.ok(scrollToUserTurn(2));
     });
+    const interleaved = message([{ type: 'thinking', thinking: 'first thought' }, text('progress'),
+      { type: 'thinking', thinking: 'second thought' }, text('answer')], 'stop');
+    send('message_start', { message: interleaved }, 3);
+    send('message_end', { message: interleaved }, 3);
+    send('agent_settled', { aborted: false }, 3);
+    await frame();
+    check('multiple final reasoning parts preserve their native order', () => {
+      const turn = [...S.thread.querySelectorAll('[data-execution-turn]')].at(-1);
+      const group = turn.querySelector('.execution-activity-group > .execution-head');
+      if (group?.getAttribute('aria-expanded') === 'false') group.click();
+      assert.deepEqual([...turn.querySelectorAll('.think-body')].map(node => node.textContent), ['first thought', 'second thought']);
+      assert.deepEqual([...turn.querySelectorAll('.think-body, .assistant-text')].map(node => node.textContent),
+        ['first thought', 'progress', 'second thought', 'answer']);
+    });
+    send('execution_submission', { id: 'children', command: 'prompt' }, 3);
+    send('agent_start', {}, 3);
+    send('message_start', { message: user }, 3);
+    const activity = { kind: 'subagent', title: '子代理' };
+    const call = { toolCallId: 'child-task', toolName: 'subagent', args: {}, activity };
+    send('tool_execution_start', call, 3);
+    await frame();
+    const childRow = [...S.thread.querySelectorAll('.execution-activity-item')].at(-1);
+    send('tool_execution_update', { ...call, activity: { ...activity, children: [{ id: 'child-1', status: 'running' }] } }, 3);
+    await frame();
+    check('updates the mounted subagent summary before tool completion', () => {
+      assert.ok(childRow.isConnected);
+      assert.match(childRow.querySelector('.execution-head').textContent, /1 个子代理/);
+    });
+    const lastTurn = childRow.closest('[data-execution-turn]');
+    const workHead = childRow.closest('.execution-activity-group').querySelector('.execution-head');
+    if (workHead.getAttribute('aria-expanded') === 'true') workHead.click();
+    for (const id of ['steer-one', 'steer-two']) {
+      send('execution_submission', { id, command: 'steer' }, 3);
+      send('response', { id, command: 'steer', success: true, data: { disposition: 'queued' } }, 3);
+    }
+    send('tool_execution_end', { ...call, result: { content: [] } }, 3);
+    for (const count of [2, 3]) {
+      const steer = { role: 'user', content: [text('Identical steer')] };
+      send('message_start', { message: steer }, 3);
+      send('message_end', { message: steer }, 3);
+      await frame();
+      check('keeps the inspected fold and queued input ' + count + ' in the original turn', () => {
+        assert.ok(workHead.isConnected);
+        assert.equal(workHead.getAttribute('aria-expanded'), 'false');
+        const inputs = lastTurn.querySelectorAll('.msg.user');
+        assert.equal(inputs.length, count);
+        assert.equal(inputs[count - 1].closest('[hidden]'), null);
+      });
+    }
+    send('agent_settled', { aborted: false }, 3);
   } finally {
     M.clearThread();
     T.resetTimeline();

@@ -8,7 +8,7 @@
  * 单独成模块是为了避开 messages.js ↔ usage.js 的环：两边都只依赖
  * 这里，不互相 import。
  */
-import { S } from './state.js';
+import { S, pageId } from './state.js';
 import { modelIdentity } from './model-capabilities.js';
 import { sendCommand } from './api.js';
 
@@ -18,7 +18,7 @@ const pending = new Map();
 
 /** 发一次 get_session_stats，并登记请求时的上下文身份。 */
 export function requestSessionStats() {
-  const id = 'session-stats-' + (++sequence);
+  const id = `session-stats-${pageId}-${++sequence}`;
   pending.set(id, {
     seq: sequence,
     identity: modelIdentity(S.state?.model),

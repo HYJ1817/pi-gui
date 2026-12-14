@@ -63,7 +63,7 @@ import { messageImageReferences, messageImageText } from './message-image-model.
 import { openMessageEditor, closeMessageEditor, messageEditErrorText, messageEditRequestId, messageEditorBusy, resolveEditAcceptance, rememberPendingMessageEdit, retainMessageEditDraft, clearPendingMessageEdit, readPendingMessageEdit, resumePendingMessageEdit, isEditInProgress, offerCleanupRetry } from './ui/message-edit.js';
 import { confirmModal } from './ui/modal.js';
 import { toast } from './ui/toast.js';
-import { md, renderVizCardHtml } from './markdown.js';
+import { md, renderVizCardHtml, updateMessageMarkdown } from './markdown.js';
 import { createRuntimeModelPicker } from './runtime-picker.js';
 import { autoGrowTextarea, bindComposerPointerFocus, playSendFlight } from './composer.js';
 import { thinkingAvailability } from './thinking-availability.js';
@@ -293,7 +293,7 @@ export function scrollRowIntoView(output, row, block = 'center') {
   output.scrollTop = Math.max(0, Math.min(maxScroll, targetScrollTop));
 }
 
-export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onModelSettings = null, onBrowserExpand = null, onReviewDraft = null }) {
+export function createRuntimeConversation({ host, onNotice = () => {}, onTitle = () => {}, models = null, display = null, channel = null, subagentOpener = null, hydrate = null, onResume = null, fallback = null, onModelSettings = null, onBrowserExpand = null, onReviewDraft = null, batchToolUpdates = false }) {
   // An embedded restricted child shares rendering, never the ordinary runtime
   // action transport. Its channel owns explicit send/stop authorization.
   // Restricted children never arm model failover: their execution profile owns
@@ -359,8 +359,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       view.history = null; view.historyPosition = null; view.pendingHistory = false; view.historyToken++;
     }
   }
+  let toolFrame = 0;
+  function cancelToolDraw() {
+    if (toolFrame) window.cancelAnimationFrame(toolFrame);
+    toolFrame = 0;
+  }
   const unsubscribe = onRuntimeChange(frame => {
     if (!alive) return;
+    if (!channel && frame?.type === 'runtime_event') {
+      const delta = frame.event?.type === 'message_update' && frame.event.assistantMessageEvent;
+      if (delta?.type === 'text_delta' || delta?.type === 'thinking_delta') {
+        if (!active || frame.owner?.conversationId !== id || updateStreamingTail(delta.type)) return;
+      }
+    }
     invalidateHistory();
     if (!channel && frame?.type !== 'runtime_event') {
       for (const [target, view] of views) {
@@ -375,6 +386,18 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
     if (!channel && frame?.type === 'runtime_event' && frame.owner?.conversationId !== id) return;
+    if (!channel && !active) return;
+    // The store has already applied every event in order. Paint a burst of
+    // parallel tool rows together, but never defer approvals or settlement.
+    const event = frame?.event;
+    if (batchToolUpdates && !channel && frame?.type === 'runtime_event' && (event?.type?.startsWith('tool_execution_')
+      || event?.assistantMessageEvent?.type?.startsWith('toolcall_') || event?.message?.role === 'toolResult')) {
+      if (!toolFrame) toolFrame = window.requestAnimationFrame(() => {
+        toolFrame = 0;
+        if (alive && active) draw();
+      });
+      return;
+    }
     ensureModels(); draw();
     if (active && !channel) loadOrdinaryHistory();
   });
@@ -1170,10 +1193,20 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return flight;
   }
 
+  function steeringInput(record, view) {
+    if (record?.item.activity !== 'running' || record.settled !== false || record.pendingEdit
+      || view.pendingStop || view.pendingHistory || isBlockingHistory(view)) return null;
+    return record.activeTurnInput;
+  }
+
   async function submitOrdinary(target, record, text, attachments) {
     if (pendingDraftFor(record)) return;
     const firstProjectSend = record.item.projectDraft === true && projectRuntimeDraftKey(record.item);
     const view = viewOf(target), draft = input.value, revision = record.draftRevision;
+    const steer = steeringInput(record, view);
+    view.pendingSteer = Boolean(steer);
+    const steerCursor = record.cursor;
+    const sameTurn = current => steer ? steeringInput(current, view) === steer : current.item.activity === 'idle';
     const locator = extractStableLocator(record.item, record.owner), selection = focusEpoch;
     const workspace = resumeWorkspace(record.item);
     const fromDormant = !record.owner || Boolean(view.autoResumeFlight);
@@ -1230,7 +1263,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const currentRecord = store.get(target);
       if (!alive) return;
       if (!owner?.sessionId || !same(currentRecord?.owner, owner) || !same(owner, currentRecord?.owner)
-        || currentRecord.item.lifecycle !== 'ready' || currentRecord.item.activity !== 'idle') {
+        || currentRecord.item.lifecycle !== 'ready' || !sameTurn(currentRecord)) {
         view.notice = '会话尚未就绪或运行身份已变化，草稿已保留。';
         return;
       }
@@ -1263,7 +1296,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const currentOwner = () => {
         const current = store.get(target);
         return alive && (!modelIntent || modelIntent.current(owner)) && same(current?.owner, owner) && same(owner, current?.owner)
-          && current.item.lifecycle === 'ready' && current.item.activity === 'idle';
+          && current.item.lifecycle === 'ready' && sameTurn(current);
       };
       const images = [];
       for (const image of imageAttachments) {
@@ -1278,14 +1311,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         }
         if (!currentOwner() || !attached()) return;
       }
-      let command = { type: 'prompt', message: buildMessage(text, attachments, a => a.kind === 'image'),
+      let command = { type: steer ? 'steer' : 'prompt', message: buildMessage(text, attachments, a => a.kind === 'image'),
         ...(images.length ? { images } : {}) };
       /* P1 自动备用：发送前装配逐会话故障转移。装配内部会按会话守卫读项目
        * 配置，可能改变命令（绑上客户端生成的 requestId）；装配失败一律返回
        * null —— 这里继续走普通发送，用户输入绝不因备用配置问题丢失。
        * await 之后 owner 可能已变化：重新证明后才发送（arm 内部也有判据，
        * 但发送判据属于这里）。 */
-      if (fallback) {
+      if (fallback && !steer) {
         try {
           const armed = await fallback.arm(target, command);
           if (armed === false) return;
@@ -1307,7 +1340,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
-      const result = await runtimeSessionAction({ action: 'command', owner, command }, { signal: fallback?.signal?.(target, armedId) });
+      const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
+        { signal: fallback?.signal?.(target, armedId) });
       fallback?.submissionResult?.(target, armedId, result?.ok === true);
       armedId = undefined;
       if (result.ok) {
@@ -1324,13 +1358,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       } else {
         if (firstProjectSend && ['maintenance', 'auth_syncing', 'runtime_busy', 'tool_guard_unavailable',
           'stop_in_progress', 'empty_message', 'cleanup_pending', 'metadata_write_failed'].includes(result.code)) finishProjectDraftSend(currentRecord.item, target);
-        view.notice = runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
+        view.notice = steer && result.code === 'prompt_rejected' ? 'Pi 拒绝了追加指令，草稿已保留。'
+          : steer && result.code === 'stale_history' ? '任务已变化，追加指令未发送，草稿已保留。'
+            : runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
       }
     } catch {
       view.notice = '发送未获确认，草稿已保留。';
     } finally {
       if (armedId) fallback?.submissionResult?.(target, armedId, false);
       view.submitController = null;
+      view.pendingSteer = false;
       view.submitOwner = null;
       if (view.dispatching) { view.dispatching = false; view.attachmentRevision++; }
       view.pending = false;
@@ -1357,6 +1394,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   async function action(target, payload) {
     const view = viewOf(target);
     const stopping = payload.command?.type === 'abort';
+    if (stopping && view.pendingSteer && !view.dispatching) view.submitController?.abort();
     if (channel || !alive || (view.pending && !stopping) || (stopping && view.pendingStop)) return null;
     const pendingKey = stopping ? 'pendingStop' : 'pending';
     view[pendingKey] = true; if (id === target) draw();
@@ -2038,25 +2076,38 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         };
       }
       const body = el('div', 'rtc-assistant-text');
-      appendRuntimeContent(body, block.text, { fileLinks: fileLinksForRecord(record) });
       row.append(body);
       if (block.messageId) row.dataset.historyMessageId = block.messageId;
       row.dataset.state = block.state || '';
       let actionBar = null;
-      let renderedText = block.text;
+      let renderedText, markdown, streaming = false;
       let regenerateIndex = null;
       /* 正文不混入重复角色文本；流式替换保留选区，状态更新不重建正文。
        * 操作按钮保持身份，但重新生成的用户目标仍由当前真实轮次边界决定。
        * 历史只读视图也用同一条动作条（复制/用量），但不提供重新生成。 */
       return { node: row, update(next, actionTarget) {
-        if (renderedText !== next.text) {
-          preserveTextSelection(body, () => {
-            body.replaceChildren();
-            appendRuntimeContent(body, next.text, { fileLinks: fileLinksForRecord(record) });
-          });
+        if (renderedText !== next.text || streaming && next.state !== 'streaming') {
+          const fileLinks = fileLinksForRecord(record);
+          streaming = next.state === 'streaming';
+          VIZ_BLOCK_RE.lastIndex = 0;
+          if (!VIZ_BLOCK_RE.test(next.text)) {
+            if (!markdown) {
+              markdown = el('div', 'rtc-markdown msg-body');
+              preserveTextSelection(body, () => {
+                updateMessageMarkdown(markdown, next.text, { fileLinks, streaming });
+                body.replaceChildren(markdown);
+              });
+            } else updateMessageMarkdown(markdown, next.text, { fileLinks, streaming });
+          } else if (renderedText !== next.text) {
+            markdown = null;
+            preserveTextSelection(body, () => {
+              body.replaceChildren();
+              appendRuntimeContent(body, next.text, { fileLinks });
+            });
+          }
           renderedText = next.text;
         }
-        row.dataset.state = next.state || '';
+        if (row.dataset.state !== next.state) row.dataset.state = next.state || '';
         regenerateIndex = actionTarget?.userIndex;
         if (!channel && actionTarget && next.state !== 'streaming') {
           if (!actionBar) {
@@ -2333,11 +2384,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     for (const [index, segment] of segments.entries()) {
       const entry = outcomeByKey.get(segment.initial.id) || null;
       const complete = history || entry?.complete === true;
-      const outcomeState = entry?.outcome?.state || '';
-      const status = complete
-        ? outcomeState === 'unsettled' ? 'incomplete' : outcomeState || 'unknown'
-        : outcomeState && outcomeState !== 'completed' ? outcomeState : 'running';
       const last = index === segments.length - 1;
+      const status = complete
+        ? entry?.outcome?.status || 'unknown'
+        : last && record?.item.activity === 'stopping' ? 'stopping'
+          : last && (record?.retry?.waiting || record?.approvals?.length) ? 'waiting' : 'running';
       const settledAt = last && !history && Number.isFinite(record?.settledAt) ? record.settledAt : null;
       const observedEnd = Math.max(segment.answerEnd ?? 0, segment.toolEnd ?? 0,
         segment.contentEnd ?? 0, settledAt ?? 0);
@@ -2518,7 +2569,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
   }
 
+  function suspendTimeline(timeline) {
+    disposeTimelineArtifacts(timeline);
+    timeline.flow?.suspend();
+    for (const execution of timeline.execution.values()) execution.suspend();
+  }
+
   function clearExecutionViews(timeline) {
+    timeline.stream = null;
     disposeTimelineArtifacts(timeline);
     timeline.flow?.restore();
     timeline.flow = null;
@@ -2612,10 +2670,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const progress = [], steers = [], answer = [], boundaries = [], workOrder = [];
     const activities = [...turn.items].sort((a, b) => a.position.sequence - b.position.sequence || a.position.part - b.position.part);
     let activityIndex = 0;
-    let plan = null;
+    let plan = null, lastAnswer;
     for (const { block, info } of rows.slice(1)) {
       if (block.kind === 'plan') plan = info.node;
-      else if (block.kind === 'assistant' && block.messageId === turn.finalResponseId) answer.push(info.node);
+      else if (turn.finalResponseId && (block.kind === 'assistant' && block.messageId === turn.finalResponseId
+        || block.kind === 'thinking' && lastAnswer && block.sourceMessageId === turn.finalResponseId)) {
+        if (block.kind === 'assistant') lastAnswer = info.node;
+        answer.push(info.node);
+      }
       else if (block.kind === 'tools') {
         for (const tool of block.tools) workOrder.push({ activityId: activities[activityIndex++]?.id });
       } else if (block.kind === 'user') {
@@ -2630,7 +2692,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       plan, progress, steers, answer, boundaries, workOrder, outcomes: execution.outcome ? [execution.outcome] : [] });
     /* Verified whole-turn usage replaces the per-block fallback on the closing
      * assistant answer. */
-    applyTurnUsage(answer.at(-1), verifiedUsageRecords(turn), verifiedUsageOptions(turn));
+    applyTurnUsage(lastAnswer, verifiedUsageRecords(turn), verifiedUsageOptions(turn));
     return { key, node: execution.node };
   }
 
@@ -2681,6 +2743,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         .map(part => part.message.id));
       const inputsByStart = new Map(turn.additionalInputs.map(input => [input.id, input]));
       const progress = [], steers = [], thinking = [], answer = [], outcomes = [], boundaries = [];
+      let answerSequence, lastAnswer;
       const fallbackRunning = turn.attempts.some(attempt => attempt.kind === 'fallback' && attempt.status === 'running');
       let plan = null;
       for (const member of members) {
@@ -2694,10 +2757,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (!info.node.hidden) plan = info.node;
         } else if (block.kind === 'html_artifact') {
           boundaries.push(info.node);
-        } else if (block.kind === 'thinking' && block.state === 'streaming') {
+        } else if (block.kind === 'thinking' && block.state === 'streaming' && !answer.length) {
           thinking.push(info.node);
+        } else if (block.kind === 'thinking' && answer.length && responseSequence === answerSequence) {
+          answer.push(info.node);
         } else if (block.kind === 'assistant' && (answerResponses.has(turn.id + ':response:' + responseSequence)
             || block.state === 'streaming' && responseSequence === record.executionLive.responseSequence)) {
+          answerSequence = responseSequence;
+          lastAnswer = info.node;
           answer.push(info.node);
         } else if (block.kind !== 'tools') {
           progress.push(info.node);
@@ -2724,8 +2791,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       ].sort((a, b) => a.sequence - b.sequence || a.part - b.part);
       execution.update({ turn, group, items, input: row.info.node, plan, progress,
         steers: steers.map(steer => steer.node), thinking, answer, outcomes, boundaries, workOrder });
-      if (canShow(row.block) && !fallbackRunning) applyTurnUsage(answer.at(-1), verifiedUsageRecords(turn), verifiedUsageOptions(turn));
-      else applyTurnUsage(answer.at(-1), [], verifiedUsageOptions(turn));
+      if (canShow(row.block) && !fallbackRunning) applyTurnUsage(lastAnswer, verifiedUsageRecords(turn), verifiedUsageOptions(turn));
+      else applyTurnUsage(lastAnswer, [], verifiedUsageOptions(turn));
       nodes.push(execution.node);
       used.add(turn.id);
     }
@@ -2866,6 +2933,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.timeline.nodes.set(block.id, info);
       }
       info.node.dataset.blockId = block.id;
+      if (Number.isFinite(block.at)) info.node.dataset.turnObservedAt = String(block.at);
+      else delete info.node.dataset.turnObservedAt;
       const work = block.kind === 'thinking' && !['streaming', 'error', 'interrupted'].includes(block.state)
         || block.kind === 'assistant' && workText.has(block.id);
       if (work) info.node.dataset.conversationWorkKind = block.kind;
@@ -2944,6 +3013,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       set: (key, value) => view.timeline.workOpen.set(prefix + key, value),
     } });
     view.timeline.flow.render(output, nodes);
+    const tail = blocks.at(-1);
+    view.timeline.stream = !history && tail?.state === 'streaming' && tail === record?.assistant?.tail
+      ? { tail, owner: record.owner, revision: record.executionRevision, input: record.executionLive.input,
+        branch: record.branchEpoch, size: blocks.length, truncated: record.truncated, clipped: record.timelineTruncated,
+        thinking: record.thinkingActive } : null;
     mountHtmlArtifacts(output);
     /* 只有工作记录的回合没有助手正文可挂动作条；把统计入口放到折叠头
      * 所属的工作记录外层，避免入口随折叠列表一起藏掉。 */
@@ -2951,6 +3025,33 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const log = bar.closest('[data-conversation-work]');
       if (log && bar.parentElement !== log) log.append(bar);
     }
+  }
+
+  // The store has already accepted the frame. Only a stable, previously drawn
+  // live tail can bypass grouping, ownership checks and history reconciliation.
+  function updateStreamingTail(type) {
+    const view = current(), record = store.get(id), timeline = view.timeline;
+    const stream = timeline?.stream;
+    if (!stream || !record || id !== renderedId || view.history || view.pendingHistory || view.pendingStop
+      || timeline.recordRef !== record || stream.owner !== record.owner || stream.revision !== record.executionRevision
+      || stream.input !== record.executionLive.input || stream.branch !== record.branchEpoch
+      || stream.size !== record.timeline.length || stream.truncated !== record.truncated
+      || stream.clipped !== record.timelineTruncated || stream.thinking !== record.thinkingActive) return false;
+    const block = stream.tail, info = timeline.nodes.get(block.id);
+    if (block.kind !== (type === 'text_delta' ? 'assistant' : 'thinking') || block.state !== 'streaming'
+      || block !== record.assistant?.tail || block !== record.timeline.at(-1)
+      || info?.block !== block || !output.contains(info.node)) return false;
+    const navigating = isScrollNavigationPending(output);
+    const follow = !navigating && shouldFollow(output);
+    const reading = !navigating && !follow && output.clientHeight > 0
+      ? captureReadingPosition(output, output, { isPinned: false }) : null;
+    const height = output.scrollHeight;
+    info.update(block);
+    info.signature = null;
+    if (follow && output.scrollHeight > height) output.scrollTop = output.scrollHeight;
+    else if (reading) restoreReadingPosition(output, output, reading);
+    scrollButton.update();
+    return true;
   }
 
   /** 只读历史里的搜索落点。
@@ -2999,6 +3100,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   function draw() {
+    cancelToolDraw();
     if (!host || !alive) return;
     const r = store.get(id), view = current(), child = channelState();
     setThinkingFloatPaused(output, !active || Boolean(view.history) || view.pendingHistory || view.pendingStop
@@ -3035,7 +3137,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (active) onTitle(title.textContent, r?.item?.workspace?.cwd || '');
     drawModels(r, view);
     const awaitingDraftReview = !channel && Boolean(pendingDraftFor(r));
-    const notices = [view.notice, !r?.owner ? view.autoResumeNotice : '', child.notice].filter(Boolean);
+    const notices = [view.notice || (view.pendingSteer ? '正在确认追加指令…' : ''), !r?.owner ? view.autoResumeNotice : '', child.notice].filter(Boolean);
     notice.textContent = notices.length ? notices.join(' ') : (awaitingDraftReview && !view.pending ? '发送结果待确认，请查看会话。' : '');
     if (retryResume) {
       retryResume.hidden = !view.autoResumeFailed || Boolean(r?.owner) || view.autoResuming;
@@ -3055,6 +3157,19 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       else if (r?.item?.lifecycle === 'starting') status = '启动会话…';
       else if (r?.timelineTruncated || view.history?.execution?.truncated) status = '仅显示最近输出与执行记录';
       else if (r?.truncated || view.history?.truncated) status = '仅显示最近输出';
+      if (!view.history && !view.pendingHistory && !view.pendingStop && r?.item?.lifecycle === 'ready'
+        && r.item.activity !== 'stopping') {
+        const retry = r.retry;
+        let activity = '';
+        if (retry) {
+          activity = retry.waiting ? '等待重试' : '正在重试';
+          if (retry.attempt) activity += ` · ${retry.attempt}` + (retry.maxAttempts ? `/${retry.maxAttempts}` : '');
+        } else if (r.compacting && !executionSource(view.timeline, r).snapshot?.items?.some(item =>
+          item.kind === 'compaction' && item.status === 'running' && view.timeline.execution.has(item.turnId))) {
+          activity = '正在压缩上下文';
+        }
+        status = [activity, status].filter(Boolean).join(' · ');
+      }
       setState(status);
     } else setState(child.statusText || '读取子聊天状态…');
 
@@ -3186,7 +3301,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
 
-    if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, { readOnly: Boolean(view.history) || !r?.owner });
+    if (subagentTasks) subagentTasks.setParent(r?.item?.provisional ? null : { kind: 'runtime', conversationId: id }, {
+      readOnly: Boolean(view.history) || !r?.owner,
+      // Settlement precedes the asynchronous native locator proof. A request
+      // crossing that change loses its parent identity and returns 409.
+      deferInventory: Boolean(r?.owner && (r.item.hasHistory === false
+        || r.item.lifecycle !== 'ready' || !r.owner.sessionId)),
+    });
     if (active && attachmentPageActive) messageImages.mount(output);
     else messageImages.prune(output);
     if (active) conversationNav?.rebuildConversationNav();
@@ -3215,7 +3336,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     }
     renderedId = id;
     input.disabled = !channelCurrent();
-    input.readOnly = awaitingDraftReview;
+    input.readOnly = awaitingDraftReview || Boolean(view.pendingSteer);
     draftReviewButton.hidden = !awaitingDraftReview;
     draftReviewButton.disabled = view.pending;
     input.placeholder = channel ? '给子代理发送消息…'
@@ -3234,8 +3355,12 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // During automatic background restore of an opened historical session,
       // allow submitting so submitOrdinary joins the in-flight restore flight.
       const restoringInFlight = Boolean(view.autoResumeFlight) && r?.item?.lifecycle === 'starting';
+      const steer = steeringInput(r, view);
+      send.title = steer ? '追加指令' : '发送消息';
+      send.setAttribute('aria-label', send.title);
+      if (steer) input.placeholder = '向当前任务追加指令…';
       send.disabled = busy || Boolean(modelBlocked) || awaitingDraftReview || Boolean(attachmentsInvalid) || (live && !restoringInFlight
-        ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle'
+        ? !r.owner.sessionId || r.item.lifecycle !== 'ready' || (r.item.activity !== 'idle' && !steer)
         : !restoringInFlight && (r?.item?.lifecycle !== 'dormant' || !resumeWorkspace(r.item) || (!curLoc && r.item.hasHistory === true)));
       attach.disabled = busy || awaitingDraftReview || !uploadScope(id);
       attach.title = blocked ? '添加文件：当前模型不支持图片，普通文件仍可用' : '添加文件：图片 / PDF / Word / 文本';
@@ -3243,7 +3368,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       drawAttachments(id, view, blocked);
       drawFallbackStatus();
       stop.hidden = !live || (r?.item?.activity === 'idle' && !fallbackActive);
-      stop.disabled = stop.hidden || view.pendingStop || (busy && !fallbackActive);
+      stop.disabled = stop.hidden || view.pendingStop || (busy && !fallbackActive && !view.pendingSteer);
       send.setAttribute('aria-busy', String(busy || view.attachments.some(a => a.restore === 'pending')));
     }
     if (channel) {
@@ -3363,7 +3488,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       flushCurrentDraft(id);
       saveScroll();
-      if (id) disposeTimelineArtifacts(viewOf(id).timeline);
+      if (id) suspendTimeline(viewOf(id).timeline);
       messageImages.clear();
       conversationNav?.clearConversationNav();
       id = next || null;
@@ -3376,7 +3501,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       void resumeRuntimePendingEdit(id);
     },
     draw,
-    refreshSubagents: () => subagentTasks?.refresh(),
+    refreshSubagents: () => subagentTasks?.refresh({ reconnect: true }),
     /** Embedded child reads use the same proven history endpoint; never resume. */
     async readHistory() {
       const record = store.get(id), locator = extractStableLocator(record?.item, record?.owner);
@@ -3395,6 +3520,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     },
     /** 离开中央视图时记下滚动位置。 */
     leave() {
+      cancelToolDraw();
       active = false;
       setThinkingFloatPaused(output, true);
       scrollButton.setRunning(false);
@@ -3406,9 +3532,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       focusEpoch++;
       flushCurrentDraft(id);
       saveScroll();
-      if (id) disposeTimelineArtifacts(viewOf(id).timeline);
+      if (id) suspendTimeline(viewOf(id).timeline);
     },
     dispose() {
+      cancelToolDraw();
       alive = false;
       setThinkingFloatPaused(output, true);
       modelPicker.dispose();

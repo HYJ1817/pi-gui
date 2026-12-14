@@ -11,6 +11,7 @@ import {
   boundText,
   contentText,
   contentSegments,
+  nextRetryState,
   timelineFromMessages,
   usageProjection,
   USAGE_BLOCK_KINDS,
@@ -57,11 +58,13 @@ export function hasRuntimeStartupGap(record) {
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   let backend = null, resources = null, resourceReadSequence = 0; const records = new Map();
   const executionWitnesses = new WeakMap();
+  const contentIndices = new WeakMap();
   // Native start/end events can still bind a steer when P5 coverage is partial.
   const subsequentRunInputs = new WeakSet();
   let rejectObserver = null;
   const reject = (reason, extra = {}) => { try { rejectObserver?.(reason, extra); } catch { /* observation only */ } };
   const bound = text => {
+    if (text.length * 3 <= limit) return text;
     const bytes = new TextEncoder().encode(text);
     if (bytes.length <= limit) return text;
     return new TextDecoder().decode(bytes.slice(-limit)).replace(/^�+/, '');
@@ -86,7 +89,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 重试、压缩、steering/follow-up 都在它之前跑完）。下一次 `agent_start`
        * 若发生在 settled 之后，才是真正的新用户任务；运行中追加消息不会发
        * 新的 agent_start。不要用「看到一条 user 消息」当新回合判据。 */
-      settled: true,
+      settled: true, retry: null, compacting: false,
       runReceivedInput: false,
       turnAttemptSeq: 0,
       activeTurnInput: null,
@@ -107,9 +110,11 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   }
 
   function trimTimeline(r, keep) {
+    if (r.timeline.length <= MAX_BLOCKS && r.timelineChars <= MAX_TIMELINE_CHARS) return;
     const current = r.assistant;
     const protectedBlocks = new Set([keep, r.planBlock, r.thinkingBlock, current?.text, current?.thinking, current?.tools]);
-    for (const block of [...(current?.texts || []), ...(current?.thinkings || []), ...(current?.toolGroups || [])]) protectedBlocks.add(block);
+    // Older segments of the same streaming reply count toward the window too.
+    // Keep only the open tails and drop evicted references from reconciliation.
     while (r.timeline.length > MAX_BLOCKS || r.timelineChars > MAX_TIMELINE_CHARS) {
       let index = -1;
       for (let i = 0; i < r.timeline.length; i++) {
@@ -117,6 +122,12 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       }
       if (index < 0) break;
       const [removed] = r.timeline.splice(index, 1);
+      if (current) {
+        const parts = removed.kind === 'assistant' ? current.texts : removed.kind === 'thinking'
+          ? current.thinkings : removed.kind === 'tools' ? current.toolGroups : null;
+        const at = parts?.indexOf(removed) ?? -1;
+        if (at >= 0) parts.splice(at, 1);
+      }
       r.timelineChars -= blockChars(removed);
       r.timelineTruncated = true;
     }
@@ -245,10 +256,11 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   /* 实时 delta 的顺序就是 Pi 推送的真实顺序。`tail` 记录这条 assistant 消息
    * 最近写过的 block：正文/思考/工具交错出现时，各自另起一个新 block，而不是
    * 追加到更早的同类 block 上（那会把后来的正文挪到工具前面）。 */
-  function assistantTextBlock(r) {
+  function assistantTextBlock(r, index) {
     const assistant = ensureAssistant(r);
     if (assistant.text && assistant.tail === assistant.text) return assistant.text;
     const block = { kind: 'assistant', text: '', state: 'streaming', truncated: false };
+    if (Number.isSafeInteger(index)) contentIndices.set(block, index);
     assistant.text = block;
     assistant.texts.push(block);
     assistant.tail = block;
@@ -256,15 +268,17 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return block;
   }
 
-  /* 一条 assistant 消息只有一个 Thinking 段、一个工具批次（与 Classic 的
-   * 「一条 assistant 消息中的连续 tool calls」同一分组口径）。delta 即使晚于
-   * 正文到达，也回到本消息已有的段里，不能把用户展开的 Thinking/工具组拆成
-   * 两个节点；位置仍取该段第一次真实出现的时刻。 */
-  function assistantThinkingBlock(r) {
+  /* Indexed Thinking can resume after a text or tool part. Keep the original
+   * segment for legacy unindexed continuations, which may arrive late. */
+  function assistantThinkingBlock(r, index) {
     const assistant = ensureAssistant(r);
-    if (!assistant.thinking) {
+    if (!assistant.thinking || (index !== null && assistant.tail !== assistant.thinking
+        && index !== assistant.thinkingPart?.index)) {
+      if (assistant.thinking?.state === 'streaming') assistant.thinking.state = 'returned';
       const block = { kind: 'thinking', text: '', state: 'streaming', truncated: false };
+      if (index !== null) contentIndices.set(block, index);
       assistant.thinking = block;
+      assistant.thinkingPart = null;
       assistant.thinkings.push(block);
       r.thinkingBlock = block;
       appendBlock(r, block);
@@ -275,7 +289,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   function assistantToolGroup(r) {
     const assistant = ensureAssistant(r);
-    if (!assistant.tools) {
+    if (!assistant.tools || assistant.tail !== assistant.tools) {
       const block = { kind: 'tools', tools: [], truncated: false };
       assistant.tools = block;
       assistant.toolGroups.push(block);
@@ -301,42 +315,46 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     const index = anchor ? r.timeline.indexOf(anchor) : -1;
     if (index >= 0) r.timeline.splice(index + (afterAnchor ? 1 : 0), 0, block);
     else r.timeline.push(block);
-    r.timelineChars += blockChars(block);
-    trimTimeline(r, block);
-  }
-
-  function setContentText(r, block, text, limit) {
-    const bounded = boundText(text, limit);
-    block.text = bounded.text;
-    block.truncated = block.truncated || bounded.truncated;
   }
 
   function reconcileAssistantContent(r, assistant, message, textState, thinkingState) {
-    const segments = contentSegments(message.content);
-    const existing = { assistant: [...assistant.texts], thinking: [...assistant.thinkings] };
+    // The display window can be larger than the P5 part index budget. Read
+    // one extra segment to distinguish a full window from a clipped one.
+    const segments = contentSegments(message.content, MAX_BLOCKS + 1);
+    const clipped = segments.length > MAX_BLOCKS;
+    if (clipped) {
+      segments.shift();
+      r.timelineTruncated = true;
+    }
+    const existing = { assistant: assistant.texts, thinking: assistant.thinkings };
     const used = new Set();
     const plans = segments.map(segment => {
-      let block = existing[segment.kind].find(candidate => !used.has(candidate));
-      const created = !block;
-      if (block) used.add(block);
-      else {
-        block = contentBlock(segment.kind);
-        /* 先挂到本轮消息的数组里，trimTimeline 会把它们当作当前消息保护。 */
-        (segment.kind === 'thinking' ? assistant.thinkings : assistant.texts).push(block);
-      }
-      return { segment, block, created };
+      // Match the source part even when older blocks were evicted. Legacy
+      // deltas without indices still reuse their nodes in arrival order.
+      const found = existing[segment.kind].find(candidate => {
+        if (used.has(candidate)) return false;
+        const index = contentIndices.get(candidate);
+        return index === undefined || index >= segment.index && index <= segment.endIndex;
+      });
+      const block = found || contentBlock(segment.kind);
+      used.add(block);
+      contentIndices.set(block, segment.index);
+      return { segment, block, created: !found };
     });
-    const limitOf = kind => kind === 'thinking' ? MAX_THINKING_TEXT : MAX_BLOCK_TEXT;
 
     for (let i = 0; i < plans.length; i++) {
       const plan = plans[i];
+      const limit = plan.segment.kind === 'thinking' ? MAX_THINKING_TEXT : MAX_BLOCK_TEXT;
+      const bounded = boundText(plan.segment.text, limit);
+      plan.block.text = bounded.text;
+      plan.block.truncated = bounded.truncated;
+      plan.block.at = Date.now();
       if (!plan.created) continue;
-      setContentText(r, plan.block, plan.segment.text, limitOf(plan.segment.kind));
       /* 链式锚点：每一段接在前一段之后。前一段要么是已有节点，要么是上一轮
        * 刚插入、已经在 timeline 里的节点；这样连续补建多段时顺序不会倒置。
        * 若改用「最近的已有前驱」或「后面的已有节点」当锚点，多段会堆在同一
        * 锚点一侧（思考一 → 思考二 → 正文一）。 */
-      const previous = i > 0 && r.timeline.includes(plans[i - 1].block) ? plans[i - 1].block : null;
+      const previous = plans[i - 1]?.block;
       if (previous) {
         insertBlockAt(r, plan.block, previous, true);
         continue;
@@ -344,52 +362,51 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       const next = plans.slice(i + 1).find(candidate => !candidate.created && r.timeline.includes(candidate.block));
       insertBlockAt(r, plan.block, next ? next.block : null, false);
     }
-    for (const plan of plans) {
-      if (plan.created) continue;
-      const limit = limitOf(plan.segment.kind);
-      setTimelineText(r, plan.block, plan.segment.text, limit);
-    }
 
     /* 权威 content 覆盖了某类内容时，该类型的多余流式残片必须移除，避免
      * 同一段正文/思考显示两次；权威 content 完全没有该类型时保留流式输出
      * （中断或空正文场景下，已经真实出现过的内容不能凭空消失）。 */
-    const keep = { assistant: new Set(), thinking: new Set() };
-    for (const plan of plans) keep[plan.segment.kind].add(plan.block);
     for (const kind of ['assistant', 'thinking']) {
-      if (!plans.some(plan => plan.segment.kind === kind)) continue;
+      if (!clipped && !plans.some(plan => plan.segment.kind === kind)) {
+        for (const block of existing[kind]) used.add(block);
+        continue;
+      }
       for (const block of existing[kind]) {
-        if (keep[kind].has(block)) continue;
+        if (used.has(block)) continue;
         removeBlock(r, block);
-        if (r.thinkingBlock === block) r.thinkingBlock = null;
       }
     }
 
-    const ownedTexts = new Set([...assistant.texts, ...plans.filter(p => p.segment.kind === 'assistant').map(p => p.block)]);
-    const ownedThinkings = new Set([...assistant.thinkings, ...plans.filter(p => p.segment.kind === 'thinking').map(p => p.block)]);
-    assistant.texts = r.timeline.filter(block => block.kind === 'assistant' && ownedTexts.has(block));
-    assistant.thinkings = r.timeline.filter(block => block.kind === 'thinking' && ownedThinkings.has(block));
+    assistant.texts = r.timeline.filter(block => block.kind === 'assistant' && used.has(block));
+    assistant.thinkings = r.timeline.filter(block => block.kind === 'thinking' && used.has(block));
     assistant.text = assistant.texts.at(-1) || null;
     assistant.thinking = assistant.thinkings.at(-1) || null;
     r.thinkingBlock = assistant.thinking;
     if (plans.length) assistant.tail = plans.at(-1).block;
+    // Apply the budget once after all replacements. Trimming against both
+    // stale drafts and new text could evict a node still needed by a later part.
+    recomputeTimelineChars(r);
+    trimTimeline(r, assistant.tail);
     for (const block of assistant.texts) block.state = textState;
     for (const block of assistant.thinkings) block.state = thinkingState;
   }
 
-  function findTimelineTool(r, id) {
+  function findTimelineTool(r, event) {
     for (let i = r.timeline.length - 1; i >= 0; i--) {
       const block = r.timeline[i];
       if (block.kind !== 'tools') continue;
-      const tool = block.tools.find(item => item.id === id);
-      if (tool) return tool;
+      const tool = block.tools.findLast(item => item.id === event.toolCallId);
+      if (!tool) continue;
+      if (!['running', 'waiting'].includes(tool.state) || event.toolName != null && tool.name !== event.toolName) return null;
+      return { tool, block };
     }
     return null;
   }
 
-  function stopRunningTools(r) {
+  function interruptOpenBlocks(r) {
     for (const tool of r.tools) if (['running', 'waiting'].includes(tool.state)) tool.state = 'interrupted';
     for (const block of r.timeline) {
-      if (block.kind === 'thinking' && block.state === 'streaming') block.state = 'interrupted';
+      if (block.state === 'streaming') block.state = 'interrupted';
       if (block.kind !== 'tools') continue;
       for (const tool of block.tools) {
         if (!['running', 'waiting'].includes(tool.state)) continue;
@@ -427,6 +444,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (!plan) return;
     if (!r.planBlock) {
       const block = appendBlock(r, { kind: 'plan', plan });
+      if (r.assistant) r.assistant.tail = block;
       r.planBlock = block;
       call.createdBlock = block;
     } else {
@@ -553,6 +571,27 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return true;
   }
 
+  function clearTransientActivity(record) {
+    record.thinkingActive = false;
+    record.retry = null;
+    record.compacting = false;
+  }
+
+  function finishRun(r, confirmed = false) {
+    const active = (confirmed && r.settledAt === null) || !r.settled || r.activeTurnInput || r.executionLive.input
+      || r.timeline.some(block => block.state === 'streaming')
+      || r.tools.some(tool => tool.state === 'running' || tool.state === 'waiting');
+    r.approvals = [];
+    clearTransientActivity(r);
+    interruptOpenBlocks(r);
+    if (active) {
+      settleActiveTurn(r, r.branchEpoch);
+      r.settledAt = Date.now();
+    }
+    r.settled = true;
+    r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
+  }
+
   function seed(snapshot) {
     if (!snapshot || snapshot.ok === false || typeof snapshot.backendInstance !== 'string' || !Array.isArray(snapshot.items)) return false;
     const sequence = snapshot._runtimeReadSequence;
@@ -586,34 +625,34 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (prior && Number.isInteger(item.revision) && item.revision < (prior.item.revision || 0)) { reject('stale_revision'); continue; }
       // 两次没有 owner 的快照仍是同一条关闭记录；只读资源预检不能换掉它。
       const ownerUnchanged = prior && (prior.owner === item.owner || same(prior.owner, item.owner));
-      if (!ownerUnchanged) {
-        if (prior?.owner && item.owner && prior.owner.runtimeId === item.owner.runtimeId && prior.owner.runtimeGeneration === item.owner.runtimeGeneration) {
-          if (prior.owner.sessionId && !item.owner.sessionId) continue;
-          if (!isSameIdentity(prior, item)) {
-            prior.draft = '';
-            prior.draftRevision = (prior.draftRevision || 0) + 1;
-          }
-          prior.owner = item.owner; prior.item = item;
-          prior.branchEpoch = branchEpochOf(prior);
-          if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
-        } else {
-          const sameIdentity = prior && isSameIdentity(prior, item);
-          const nextRevision = prior ? (sameIdentity ? prior.draftRevision : (prior.draftRevision || 0) + 1) : 0;
-          const next = fresh(item, nextRevision);
-          if (sameIdentity) {
-            next.draft = prior.draft;
-          }
-          records.set(item.conversationId, next);
-        }
-      } else {
-        if (prior && !isSameIdentity(prior, item)) {
-          prior.draft = '';
-          prior.draftRevision = (prior.draftRevision || 0) + 1;
-        }
-        prior.item = item;
-        prior.branchEpoch = branchEpochOf(prior);
-        if (item.lifecycle !== 'ready' || item.activity !== 'running' || item.error) prior.thinkingActive = false;
+      const sameRuntime = prior?.owner && item.owner && prior.owner.runtimeId === item.owner.runtimeId
+        && prior.owner.runtimeGeneration === item.owner.runtimeGeneration;
+      const sameIdentity = prior && isSameIdentity(prior, item);
+      if (!ownerUnchanged && !sameRuntime) {
+        const nextRevision = prior ? (sameIdentity ? prior.draftRevision : (prior.draftRevision || 0) + 1) : 0;
+        const next = fresh(item, nextRevision);
+        if (sameIdentity) next.draft = prior.draft;
+        records.set(item.conversationId, next);
+        continue;
       }
+      if (sameRuntime && prior.owner.sessionId && !item.owner.sessionId) continue;
+      if (!sameIdentity) {
+        prior.draft = '';
+        prior.draftRevision = (prior.draftRevision || 0) + 1;
+      }
+      const becameIdle = item.activity === 'idle' && ['running', 'stopping'].includes(prior.item.activity);
+      prior.owner = item.owner;
+      prior.item = item;
+      const branchEpoch = branchEpochOf(prior);
+      // An idle transition ends pending retries. Repeated idle snapshots can
+      // still describe threshold compaction before the first agent_start.
+      if (becameIdle || !sameIdentity || prior.branchEpoch !== branchEpoch || item.error || (item.lifecycle && item.lifecycle !== 'ready')) {
+        clearTransientActivity(prior);
+      }
+      prior.branchEpoch = branchEpoch;
+      // A snapshot may be the only evidence of a failed bridge after an SSE gap.
+      if (item.lifecycle === 'error' && item.error === 'runtime_unavailable') finishRun(prior);
+      if (item.lifecycle !== 'ready' || item.activity !== 'running') prior.thinkingActive = false;
     }
     return true;
   }
@@ -635,12 +674,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         reject('closed_owner_mismatch');
         return { ok: false, reason: 'closed_owner_mismatch' };
       }
-      r.item = frame.item; r.owner = null; r.approvals = [];
-      stopRunningTools(r);
-      r.thinkingActive = false;
-      r.activeTurnInput = null;
-      r.settled = true;
-      r.settledAt = Date.now();
+      r.item = frame.item; r.owner = null;
+      finishRun(r);
       return { ok: true };
     }
     if (frame.type !== 'runtime_event' || frame.owner?.backendInstance !== backend) {
@@ -656,13 +691,16 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       reject('sequence_not_advanced', { sequenceGap: 0 });
       return { ok: false, reason: 'sequence_not_advanced' };
     }
-    if (frame.eventSequence > r.cursor + 1) {
-      r.truncated = true;
-      r.thinkingActive = false;
-    }
+    const branchEpoch = branchEpochOf(r, frame);
+    const gap = frame.eventSequence > r.cursor + 1;
+    if (gap) r.truncated = true;
+    if (gap || branchEpoch !== r.branchEpoch) clearTransientActivity(r);
     observeExecutionFrame(r, frame, r.cursor);
     r.cursor = frame.eventSequence; const e = frame.event;
-    r.branchEpoch = branchEpochOf(r, frame);
+    r.branchEpoch = branchEpoch;
+    r.retry = nextRetryState(r.retry, e);
+    if (e.type === 'compaction_start') r.compacting = true;
+    if (['compaction_end', 'agent_start', 'execution_branch', 'stop_state'].includes(e.type)) r.compacting = false;
 
     if (e.type === 'execution_branch') {
       if (r.pendingEdit?.target && (r.pendingEdit.applied || r.pendingEdit.eventApplied)
@@ -695,10 +733,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.thinkingActive = false;
     }
     if (e.type === 'agent_settled' || e.type === 'agent_end' || e.type === 'turn_end') r.thinkingActive = false;
-    if (e.type === 'agent_settled' || e.type === 'execution_stop') {
-      r.settled = true;
-      settleActiveTurn(r, r.branchEpoch);
-    }
+    const ended = e.type === 'agent_settled' || e.type === 'execution_stop'
+      || e.type === 'bridge_status' && ['error', 'exited'].includes(e.state) || e.type === 'stop_state' && e.pending === false;
 
     if (e.type === 'message_start' && e.message?.role === 'assistant') {
       /* 新的 assistant 消息 = 上一条消息的工具批次结束。 */
@@ -768,8 +804,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       } else if (update?.type === 'thinking_delta') {
         r.thinkingActive = true;
         if (typeof update.delta === 'string' && update.delta) {
-          const block = assistantThinkingBlock(r);
           const index = Number.isSafeInteger(update.contentIndex) ? update.contentIndex : null;
+          const block = assistantThinkingBlock(r, index);
           const priorPart = r.assistant.thinkingPart;
           const prefix = index !== null && priorPart?.index !== index
             ? (block.text ? block.text + '\n\n' : '') : priorPart?.prefix || '';
@@ -781,9 +817,9 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       } else if (update?.type === 'thinking_end') {
         r.thinkingActive = false;
         if (typeof update.content === 'string') {
-          const block = assistantThinkingBlock(r);
-          block.state = 'returned';
           const index = Number.isSafeInteger(update.contentIndex) ? update.contentIndex : null;
+          const block = assistantThinkingBlock(r, index);
+          block.state = 'returned';
           const part = r.assistant.thinkingPart;
           const prefix = index === null ? '' : part?.index === index ? part.prefix : block.text ? block.text + '\n\n' : '';
           setTimelineText(r, block, prefix + update.content, MAX_THINKING_TEXT);
@@ -795,7 +831,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         r.thinkingActive = false;
         if (typeof update.delta === 'string' && update.delta) {
           r.text += update.delta;
-          const block = assistantTextBlock(r);
+          const block = assistantTextBlock(r, update.contentIndex);
           setTimelineText(r, block, block.text + update.delta, MAX_BLOCK_TEXT);
         }
       } else if (update && ['text_start', 'text_end', 'toolcall_start', 'toolcall_delta', 'toolcall_end', 'done', 'error'].includes(update.type)) {
@@ -836,18 +872,26 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         trimTimeline(r, group);
       }
     }
-    if (e.type === 'tool_execution_end') {
-      const flat = r.tools.find(t => t.id === e.toolCallId);
-      if (flat) flat.state = e.isError ? 'error' : 'done';
-      const tool = findTimelineTool(r, e.toolCallId);
-      if (tool) {
-        tool.state = e.isError ? 'error' : 'success';
-        tool.waiting = false;
-        if (Number.isFinite(e.durationMs) && e.durationMs >= 0) tool.durationMs = Math.min(e.durationMs, 24 * 60 * 60 * 1000);
+    if (e.type === 'tool_execution_end' || e.type === 'tool_wait_state') {
+      const flat = r.tools.findLast(tool => tool.id === e.toolCallId);
+      const ended = e.type === 'tool_execution_end';
+      const waiting = !ended && e.waiting === true;
+      const state = waiting ? 'waiting' : 'running';
+      if (flat && ['running', 'waiting'].includes(flat.state) && (e.toolName == null || flat.name === e.toolName)) {
+        flat.state = ended ? e.isError ? 'error' : 'done' : state;
       }
-      const group = r.timeline.find(block => block.kind === 'tools'
-        && block.tools?.some(item => item.id === e.toolCallId));
-      if (group) group.at = Date.now();
+      const match = findTimelineTool(r, e);
+      if (match) {
+        const { tool, block } = match;
+        tool.state = ended ? e.isError ? 'error' : 'success' : state;
+        tool.waiting = waiting;
+        if (ended) {
+          block.at = Date.now();
+          if (Number.isFinite(e.durationMs) && e.durationMs >= 0) tool.durationMs = Math.min(e.durationMs, 24 * 60 * 60 * 1000);
+        }
+      }
+    }
+    if (e.type === 'tool_execution_end') {
       /* html_render is a typed sibling block, not a detail row. It is appended
        * at the result event's real position and contains only the reference. */
       const artifact = e.isError === true ? null : htmlArtifactFromToolResult(e.result);
@@ -859,15 +903,6 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         assistant.tail = block;
       }
     }
-    if (e.type === 'tool_wait_state') {
-      const flat = r.tools.find(t => t.id === e.toolCallId);
-      if (flat && ['running', 'waiting'].includes(flat.state)) flat.state = e.waiting ? 'waiting' : 'running';
-      const tool = findTimelineTool(r, e.toolCallId);
-      if (tool && ['running', 'waiting'].includes(tool.state)) {
-        tool.state = e.waiting ? 'waiting' : 'running';
-        tool.waiting = e.waiting === true;
-      }
-    }
     if (e.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(e.method)) {
       r.thinkingActive = false;
       r.approvals.push({ id: e.id, method: e.method, title: String(e.title || '').slice(0, 1024), options: Array.isArray(e.options) ? e.options.slice(0, 100).map(String) : [] });
@@ -876,21 +911,19 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     if (['stop_state', 'auto_retry_start', 'compaction_start', 'execution_branch', 'extension_error'].includes(e.type)) {
       r.thinkingActive = false;
     }
-    if (e.type === 'agent_settled' || e.type === 'execution_stop' || e.type === 'bridge_status' && e.state !== 'ready' || e.type === 'stop_state' && e.pending === false) {
+    if (ended) {
+      finishRun(r, e.type !== 'bridge_status');
+      if (e.type === 'agent_settled' || e.type === 'execution_stop') r.pendingEdit = null;
+    } else if (e.type === 'bridge_status' && e.state !== 'ready') {
       r.approvals = [];
-      r.thinkingActive = false;
-      stopRunningTools(r);
-      if (r.assistant?.thinking?.state === 'streaming') r.assistant.thinking.state = 'interrupted';
-      if (r.assistant?.text?.state === 'streaming') r.assistant.text.state = 'interrupted';
-      if (e.type === 'agent_settled' || e.type === 'execution_stop') { r.settled = true; r.settledAt = Date.now(); r.pendingEdit = null; }
-    }
-    if (e.type === 'agent_settled' || e.type === 'execution_stop') {
-      r.executionLive.input = null;
-      r.executionLive.echo = null;
-      r.executionLive.responseSequence = null;
+      clearTransientActivity(r);
+      interruptOpenBlocks(r);
     }
     r.executionLive.frame = null;
-    const bounded = bound(r.text); if (bounded !== r.text) { r.text = bounded; r.truncated = true; }
+    if (e.type === 'message_start' || e.assistantMessageEvent?.type === 'text_delta') {
+      const bounded = bound(r.text);
+      if (bounded !== r.text) { r.text = bounded; r.truncated = true; }
+    }
     return { ok: true };
   }
   function apply(frame, execution) { return applyDetailed(frame, execution).ok; }
@@ -930,6 +963,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         truncated: block.truncated === true,
       };
       if (block.kind === 'assistant' && typeof block.messageId === 'string') copy.messageId = block.messageId;
+      if (block.kind === 'thinking' && typeof block.sourceMessageId === 'string') copy.sourceMessageId = block.sourceMessageId;
     } else if (block.kind === 'tools') {
       copy = {
         kind: 'tools',
@@ -991,13 +1025,13 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     r.userIndexSeq = Math.max(r.userIndexSeq, r.timeline.filter(block => block.kind === 'user').length);
     r.pendingEdit = null;
     r.recoveredExecution = null;
+    clearTransientActivity(r);
     r.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
     recomputeTimelineChars(r);
     r.timelineTruncated = truncated === true;
     r.assistant = null;
     r.planBlock = null;
     r.thinkingBlock = null;
-    r.thinkingActive = false;
     trimTimeline(r, null);
     const planBlocks = r.timeline.filter(block => block.kind === 'plan');
     r.planBlock = planBlocks.length ? planBlocks[planBlocks.length - 1] : null;
@@ -1065,7 +1099,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (typeof block?.id !== 'string' || !/^h[1-9][0-9]*$/.test(block.id) || ids.has(block.id)) return false;
       ids.add(block.id);
     }
-    stopRunningTools(record);
+    interruptOpenBlocks(record);
     setHistoryTimeline(record, execution.timeline, execution.truncated === true, true);
     const plain = payload.messages.filter(message => ['user', 'assistant'].includes(message?.role))
       .map(message => typeof message.text === 'string' ? message.text : contentText(message.content)).join('\n\n');
@@ -1098,7 +1132,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   function recoverLegacyExecutionHistory(record, expected, messages) {
     if (!canRecoverExecutionHistory(record, expected)) return false;
-    stopRunningTools(record);
+    interruptOpenBlocks(record);
     if (!loadHistory(expected.owner.conversationId, messages, expected.owner, expected.cursor)) return false;
     record.cursor = expected.serverCursor ?? expected.cursor;
     return true;

@@ -276,7 +276,7 @@ async function main() {
       guardCommand(command) { guarded.push(command); },
       noteCommandAccepted: (command) => modelAccepted.push(command),
     },
-    piActivity: { noteCommandAccepted: (command) => activityAccepted.push(command) },
+    piActivity: { noteCommandAccepted: (command) => activityAccepted.push(command), state: () => ({ runActive: false }) },
     primaryToolGuard: { resume() {} },
     /* The real parent has no active native scope here; its documented no-anchor
      * branch awaits the original Stop and returns its real result. */
@@ -311,6 +311,7 @@ async function main() {
   const resetLog = () => { pi.writes.length = 0; };
 
   try {
+    assert.equal((await status()).classicRunActive, false);
     /* ================= 核心时序：屏障真的挡住新命令 ================= */
 
     await check('1. 停止未确认期间，prompt / steer / follow_up 全部被后端拒绝，且不进 Pi stdin', async () => {

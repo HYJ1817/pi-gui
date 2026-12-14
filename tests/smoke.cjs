@@ -1731,6 +1731,12 @@ staticCheck();
 
   // 重试开始时撤掉上一次的错误块，避免重试成功后还留着一张失败卡片
   es.emit({ type: 'auto_retry_start', attempt: 1, maxAttempts: 3 });
+  check('重试进度只在会话中播报，错误详情可查', () => {
+    const retry = window.document.querySelector('.msg-retry');
+    return retry?.querySelector('[role="status"]')?.textContent.includes('第 1/3 次重试')
+      && retry.querySelector('.msg-retry-raw')?.textContent.includes('Insufficient Balance')
+      && !$('statusText').textContent.includes('重试');
+  });
   check('重试时撤掉错误块', () => window.document.querySelectorAll('.msg-err').length === 0);
   /* 光撤错误块不够：pi 每重试一次就重发一次 message_start，所以失败那轮已经
    * 建好了一个「Pi」外壳，撤掉错误块后它就成了一条没有正文的空白。
@@ -1739,7 +1745,11 @@ staticCheck();
   check('没有留下没有正文的助手消息', () =>
     [...window.document.querySelectorAll('.msg.assistant .msg-body')].every((b) => b.childElementCount > 0)
   );
+  es.emit({ type: 'extension_ui_request', method: 'setStatus', statusText: '独立扩展状态' });
   es.emit({ type: 'auto_retry_end' });
+  check('重试结束移除会话提示并保留独立状态', () =>
+    !window.document.querySelector('.msg-retry') && $('statusText').textContent === '独立扩展状态');
+  es.emit({ type: 'extension_ui_request', method: 'setStatus', statusText: '' });
 
   // 失败前已经流出来的正文不该跟着错误块一起消失 —— 那种情况下外壳是有意义的
   es.emit({ type: 'message_start', message: { role: 'assistant', content: [] } });
@@ -3644,6 +3654,10 @@ staticCheck();
     es.emit({ type: 'stop_state', state: 'stopped', evidence: 'abort-response' });
     check('stop_state 事件收口 stopping 与 streaming', () => window.S.stopping === false && window.S.streaming === false);
     check('stop_state 之后状态栏是「已停止」', () => $('statusText').textContent === '已停止');
+    es.emit({ type: 'agent_start' });
+    check('下一轮开始清理上一轮已确认的停止状态', () => $('statusText').textContent === '');
+    es.emit({ type: 'agent_settled' });
+    check('下一轮完成没有遗留已停止', () => $('statusText').textContent === '');
 
     /* 换进程/换代：旧停止的应答不许再动界面。 */
     const run = Number.isInteger(window.S.bridgeRun) ? window.S.bridgeRun : 1;

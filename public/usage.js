@@ -456,7 +456,8 @@ export function applyState(d) {
   renderAttachments();
 
   el.footName.textContent = d.sessionName || '本地会话';
-  setStreaming(Boolean(d.isStreaming));
+  // A late model/levels read must not restart the active Thinking animation.
+  if (S.streaming !== Boolean(d.isStreaming)) setStreaming(Boolean(d.isStreaming));
   /* 模型/会话身份变化后立刻重画：侧栏、chip、浮层、统计面板都从
    * contextUsage() 这一份投影取值，不各自缓存容量。 */
   renderUsageState();

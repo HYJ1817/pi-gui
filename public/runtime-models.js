@@ -264,12 +264,20 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const scopeOf = currentRecord => JSON.stringify([id, ...['projectId', 'workspaceId', 'workspaceEpoch'].map(key => currentRecord?.item.workspace?.[key] || currentRecord?.owner?.[key])]);
     const scope = scopeOf(record);
     const selection = initialEntry?.selection || 0, draftSelection = draft?.selection;
+    // A resumed runtime initially owns a known history but Pi has not yet
+    // confirmed its session ID. Only that exact binding may retire the entry.
+    const resuming = record?.item.lifecycle === 'starting' && initialEntry?.owner.sessionId === null
+      && record.item.nativeSessionId && !selection && !initialEntry.intent
+      ? { ...initialEntry.owner, sessionId: record.item.nativeSessionId } : null;
     let bound = initialEntry, confirmedToken = null;
     const matches = owner => {
       const currentRecord = store.get(id), entry = entryFor(id);
+      const resumed = resuming && bound === initialEntry && currentRecord === record
+        && currentRecord.item.lifecycle === 'ready' && currentRecord.item.nativeSessionId === owner?.sessionId
+        && same(resuming, owner) && !initialEntry.selection && !initialEntry.intent;
       return alive && owner?.sessionId && same(currentRecord?.owner, owner)
         && scopeOf(currentRecord) === scope
-        && entry && (!bound || entry === bound) && entry.selection === selection
+        && entry && (!bound || entry === bound || resumed) && entry.selection === selection
         && (!draft || drafts.get(id) === draft && draft.selection === draftSelection);
     };
     const confirmed = owner => matches(owner) && bound && !bound.blocked && !bound.value.pending && !bound.writeTail

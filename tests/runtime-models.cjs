@@ -361,6 +361,30 @@ const assert = require('node:assert/strict');
         return { ok: true };
       } });
     try {
+      for (const variant of ['resume', 'generation', 'session', 'selection']) {
+        const target = 'starting-' + variant, ready = owner(target);
+        const starting = { ...intentItem(target), lifecycle: 'starting', nativeSessionId: ready.sessionId,
+          owner: { ...ready, sessionId: null } };
+        intentStore.seed({ backendInstance: 'backend', items: [starting] });
+        scoped.get(target);
+        const intent = scoped.captureSendIntent(target);
+        if (variant === 'generation') ready.runtimeGeneration = 'two';
+        if (variant === 'session') ready.sessionId = 'another-session';
+        const frame = { type: 'runtime_state', owner: ready, item: { ...intentItem(target),
+          revision: 2, owner: ready, nativeSessionId: ready.sessionId } };
+        assert.ok(intentStore.apply(frame));
+        accept(frame);
+        if (variant === 'selection') await scoped.setModel(target, { providerId: 'fixture', modelId: 'a' });
+        const count = calls.length;
+        if (variant === 'resume') {
+          ok('send captured during resume binds to the ready native session after fresh readback',
+            await intent.confirm(ready) && intent.current(ready) && calls.length === count + 3
+            && calls.slice(count).every(call => call.owner.sessionId === ready.sessionId));
+        } else {
+          ok('resume rejects a changed ' + variant + ' before any additional RPC',
+            !await intent.confirm(ready) && !intent.current(ready) && calls.length === count);
+        }
+      }
       const initial = scoped.captureSendIntent(id);
       ok('captured send requires an authoritative state and levels pair', !initial.current(owner(id)) && await initial.confirm(owner(id)) && initial.current(owner(id)));
       const cachedCalls = calls.length;

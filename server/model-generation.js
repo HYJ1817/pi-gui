@@ -2,7 +2,7 @@
  * Never stores user message/images. Pi's own retries finish at agent_settled. */
 import { classifyGenerationError } from '../lib/model-fallback.js';
 const TURN_EVENTS=new Set(['agent_start','agent_end','agent_settled','message_start','message_update','message_end','auto_retry_start','auto_retry_end','tool_execution_start','tool_execution_update','tool_execution_end']);
-function safeMessage(message) {
+export function safeMessage(message) {
   if(!message || typeof message!=='object') return message;
   if(typeof message.errorMessage!=='string') return message;
   return {...message,errorMessage:classifyGenerationError({message:message.errorMessage,source:'pi-assistant',stopReason:message.stopReason}).reason};

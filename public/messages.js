@@ -25,7 +25,7 @@ import { resetThroughput } from './turn-throughput.js';
 import { registerConversationAnchor, registerConversationAnchorAlias, clearConversationAnchorAliases,
   rebuildConversationNav, clearConversationNav } from './conversation-nav.js';
 import { workspaceView } from './ui/workspace-surface.js';
-import { md } from './markdown.js';
+import { updateMessageMarkdown } from './markdown.js';
 import { htmlArtifactFromToolResult, projectHtmlArtifactReference } from './html-artifact-model.js';
 import { createHtmlArtifactViewer, mountHtmlArtifacts, disposeHtmlArtifacts } from './html-artifact-viewer.js';
 import { sendCommand } from './api.js';
@@ -241,6 +241,7 @@ export function syncWelcome() {
 }
 
 export function clearThread() {
+  cancelPendingPaint();
   cancelQueuedFollow();
   followReleased = false;
   resetThroughput();
@@ -425,6 +426,7 @@ export function beginTurn() {
     startedAt: Date.now(),
     seq: 0,
     toolIds: new Set(),
+    nativeTimingNodes: new Set(),
     toolSeqs: new Map(),
     usageRecords: [],
     lastAssistant: null,
@@ -436,6 +438,10 @@ export function beginTurn() {
     finalized: false,
   };
   pendingFallbackUserIndex = null;
+  if (Number.isInteger(liveTurn.userIndex)) {
+    const input = S.thread?.querySelector('.msg.user[data-user-index="' + liveTurn.userIndex + '"]');
+    tagClassicLiveInput(input);
+  }
 }
 
 /** 工具行进入本轮统计；gui_plan 等不进入工具时间线的调用不会走到这里。 */
@@ -486,8 +492,24 @@ function writeTurnTiming(node, { startedAt, endedAt, status, continued }) {
   else delete node.dataset.turnContinued;
 }
 
-function turnStatusOf(state) {
-  return state === 'unsettled' ? 'incomplete' : state || '';
+/** Only the already accepted live turn may start the native fallback clock.
+ * Track the temporary annotations so disconnect/interrupt cannot leave a
+ * previously visible turn ticking. Final settlement writes authoritative
+ * terminal timing through tagClassicTurn. */
+function tagClassicLiveInput(node, { continued = false, at = null } = {}) {
+  if (!node || !liveTurn || liveTurn.finalized) return;
+  liveTurn.nativeTimingNodes.add(node);
+  writeTurnTiming(node, { startedAt: continued ? at : liveTurn.startedAt, endedAt: null,
+    status: 'running', continued });
+}
+
+function clearClassicLiveTiming() {
+  for (const node of liveTurn?.nativeTimingNodes || []) {
+    if (node.dataset.turnStatus !== 'running') continue;
+    writeTurnTiming(node, { startedAt: null, endedAt: null, status: '',
+      continued: node.hasAttribute('data-turn-continued') });
+  }
+  liveTurn?.nativeTimingNodes?.clear();
 }
 
 /** Latest real end observed between two supplemental user inputs. Tool rows
@@ -539,9 +561,8 @@ function finalizeTurn() {
   if (!turn || turn.finalized) return;
   turn.finalized = true;
   const endedAt = Date.now();
-  const tools = [...turn.toolIds]
-    .map(id => S.tools.get(id)?.entry)
-    .filter(Boolean);
+  const liveTools = [...turn.toolIds].map(id => S.tools.get(id)?.entry).filter(Boolean);
+  const tools = turn.historyTools ? turn.historyTools.concat(liveTools) : liveTools;
   const outcome = deriveTurnOutcome({
     tools,
     lastAssistant: turn.lastAssistant,
@@ -561,7 +582,7 @@ function finalizeTurn() {
     tagClassicTurn(input, additional, {
       startedAt: Number.isFinite(outcome.durationMs) ? turn.startedAt : null,
       endedAt: Number.isFinite(outcome.durationMs) ? endedAt : null,
-      status: turnStatusOf(outcome.state),
+      status: outcome.status,
     });
   }
   /* 轮次结束后才挂“重新生成”：运行中的回复不应允许把当前 turn 替换掉。
@@ -570,7 +591,7 @@ function finalizeTurn() {
     label: '本轮用量',
     timing: outcome && Number.isFinite(outcome.durationMs)
       ? { startedAt: turn.startedAt, endedAt, durationMs: null, evidence: 'observed' } : null,
-    status: outcome ? turnStatusOf(outcome.state) : '',
+    status: outcome?.status || '',
   });
   if (!outcome) {
     settleClassicExecutionView(null);
@@ -684,7 +705,9 @@ export function interruptActive() {
   settlePlanTaskBoundary();
   /* 计划数据不被改写；只是不再把残留的 in_progress 显示成「还在跑」。 */
   markLivePlanStalled();
+  cancelPendingPaint();
   for (const block of S.blocks.values()) {
+    paint(block, false);
     if (block.kind === 'think' && block.node) setThinkingState(block.node, 'interrupted');
   }
   S.current = null;
@@ -694,6 +717,7 @@ export function interruptActive() {
    * 是不对的：界面会一直显示「运行中」，而且 hasRunning() 恒为真会让
    * 「Pi 正在处理…」再也不出现。 */
   settleRunning();
+  clearClassicLiveTiming();
   refreshClassicConversationFlow();
 }
 
@@ -827,6 +851,7 @@ function trimClassicTail(pending) {
     if (node?.isConnected) node.remove();
   }
   if (S.current && pending.oldTail.has(S.current.wrap)) {
+    cancelPendingPaint();
     S.current = null;
     S.blocks.clear();
   }
@@ -840,6 +865,10 @@ function trimClassicTail(pending) {
 function applyClassicEditResult(result, pending) {
   if (!pending) return;
   pending.accepted = true;
+  // The native user echo already owns the visible text, tail and live clock.
+  // A delayed HTTP/recovery acknowledgement must not repaint that input or
+  // associate it with a subsequent turn.
+  if (pending.eventApplied) return;
   noteTurnUserIndex(pending.userIndex);
   /* 重新生成不改变目标用户消息的正文；正文与附件由紧随其后的
    * `message_start user` 事件校正，不能拿空 images 重画而丢掉附件。 */
@@ -874,6 +903,7 @@ function applyClassicEditEvent(msg) {
   updateClassicUserArticle(pending.article, text, pending.images, pending.userIndex);
   trimClassicTail(pending);
   pending.eventApplied = true;
+  tagClassicLiveInput(pending.article);
   return true;
 }
 
@@ -1136,6 +1166,8 @@ function renderUser(msg, { userIndex = null } = {}) {
   wrap.dataset.turnObservedAt = String(Date.now());
   if (Number.isFinite(msg?.timestamp)) wrap.dataset.turnTime = String(msg.timestamp);
   if (continuing) wrap.dataset.turnContinued = '';
+  tagClassicLiveInput(wrap, { continued: Boolean(continuing),
+    at: Number.isFinite(msg?.timestamp) ? msg.timestamp : Number(wrap.dataset.turnObservedAt) });
 
   const role = document.createElement('div');
   role.className = 'msg-role';
@@ -1197,8 +1229,10 @@ export function onMessageStart(evt) {
       registerConversationAnchorAlias(retryInput, userIndexSeq++);
       const index = Number(retryInput.dataset.userIndex);
       if (Number.isInteger(index)) {
-        if (liveTurn && !liveTurn.finalized) noteTurnUserIndex(index);
-        else pendingFallbackUserIndex = index;
+        if (liveTurn && !liveTurn.finalized) {
+          noteTurnUserIndex(index);
+          tagClassicLiveInput(retryInput);
+        } else pendingFallbackUserIndex = index;
       }
       return;
     }
@@ -1219,7 +1253,7 @@ export function onMessageStart(evt) {
 
 /* ---------- 流式块组装 ---------- */
 
-const pendingPaint = new Map();
+const pendingPaint = new Set();
 let rafId = null;
 
 /* Classic 会话只有当前项目一个工作区，没有并行会话 id；文件引用按 S.cwd
@@ -1229,21 +1263,27 @@ function classicFileLinks() {
 }
 
 function schedulePaint(block) {
-  pendingPaint.set(block, true);
-  if (rafId) return;
+  pendingPaint.add(block);
+  if (rafId !== null) return;
   rafId = requestAnimationFrame(() => {
     rafId = null;
-    for (const b of pendingPaint.keys()) paint(b);
+    for (const b of pendingPaint) paint(b);
     pendingPaint.clear();
   });
 }
 
-function paint(b) {
+function cancelPendingPaint() {
+  pendingPaint.clear();
+  if (rafId !== null) cancelAnimationFrame(rafId);
+  rafId = null;
+}
+
+function paint(b, streaming = true) {
   if (!b.node) return;
   if (b.kind === 'text') {
-    preserveTextSelection(b.node, () => { b.node.innerHTML = md(b.text, { fileLinks: classicFileLinks() }); });
+    updateMessageMarkdown(b.node, b.text, { fileLinks: classicFileLinks(), streaming });
   } else if (b.bodyEl) {
-    preserveTextSelection(b.bodyEl, () => { b.bodyEl.textContent = b.text; });
+    if (b.bodyEl.textContent !== b.text) preserveTextSelection(b.bodyEl, () => { b.bodyEl.textContent = b.text; });
     if (b.headEl) updateThinkingFloatText(b.headEl, b.text.trim() ? thinkingPreview(b.text) : '思考中…',
       S.thinkingActive === true && b === activeThinkingBlock && b.node.dataset.state === 'streaming');
   }
@@ -1282,6 +1322,7 @@ function appendBlock(idx, kind, delta) {
 function setBlockText(idx, kind, text) {
   const b = ensureBlock(idx, kind);
   b.text = text;
+  if (pendingPaint.delete(b) && !pendingPaint.size) cancelPendingPaint();
   paint(b);
 }
 
@@ -1334,6 +1375,15 @@ export function onMessageUpdate(evt) {
   }
 }
 
+function assistantOutcome(msg, stopped) {
+  const aborted = msg.stopReason === 'aborted';
+  return {
+    failed: !aborted && (msg.stopReason === 'error' || Boolean(msg.errorMessage)),
+    stopped: aborted && stopped === true,
+    interrupted: aborted && stopped !== true,
+  };
+}
+
 export function onMessageEnd(evt) {
   setClassicThinking(false);
   const msg = evt.message;
@@ -1354,18 +1404,15 @@ export function onMessageEnd(evt) {
     if (liveTurn && !liveTurn.finalized) {
       const record = classicUsageRecord(msg);
       if (record) liveTurn.usageRecords.push(record);
-      const ownedAbort = msg.stopReason === 'aborted' && S.stopOwnedTurn === true;
       liveTurn.lastAssistant = {
-        failed: !ownedAbort && (msg.stopReason === 'error' || Boolean(msg.errorMessage)),
-        stopped: ownedAbort,
-        interrupted: msg.stopReason === 'aborted' && !ownedAbort,
+        ...assistantOutcome(msg, S.stopOwnedTurn),
         at: Number.isFinite(msg.timestamp) ? msg.timestamp : Date.now(),
         seq: ++liveTurn.seq,
       };
     }
     if (S.current) {
       // 最终消息是权威值；丢弃尚未执行的流式绘制，避免下一帧把旧草稿写回复用节点。
-      pendingPaint.clear();
+      cancelPendingPaint();
       // message_end.message 是权威，用它校正渲染结果
       const keep = preserveTextSelection(S.current.body, () => rebuildAssistant(S.current.body, msg));
       /* 只有工具调用、没有正文时整条外壳收掉。
@@ -1427,7 +1474,7 @@ export function errorBlock(msg, { announce = true } = {}) {
   const head = document.createElement('div');
   head.className = 'me-head';
   const t = document.createElement('span');
-  t.textContent = title;
+  t.textContent = msg?.stopReason === 'aborted' ? '请求中断' : title;
   head.appendChild(t);
   d.appendChild(head);
 
@@ -1655,7 +1702,7 @@ export function clearRetryNotice() {
  *   - 有 toolCall 之类不可渲染的 part → 什么都不加，返回 false（收掉外壳）
  *   - content 真的为空、也不是失败/中断 → 加一句提示，返回 true（不是空白）
  *   - 失败 / 中断 → 加错误卡片或「已中断」，返回 true */
-export function rebuildAssistant(bodyEl, msg) {
+export function rebuildAssistant(bodyEl, msg, { stopped = S.stopOwnedTurn } = {}) {
   const announceError = S.current?.body === bodyEl && !bodyEl.querySelector('.msg-err');
   const content = Array.isArray(msg.content) ? msg.content : [];
   const aborted = msg?.stopReason === 'aborted';
@@ -1670,7 +1717,7 @@ export function rebuildAssistant(bodyEl, msg) {
    *
    * 只认 stopReason、不认文案：`errorMessage` 是已经被分类过的结果
    * （见 model-generation.js），拿它反推「是不是取消」会把无关错误也吞掉。 */
-  const ownedAbort = aborted && S.stopOwnedTurn === true;
+  const ownedAbort = aborted && stopped === true;
   const failed = !ownedAbort && (msg?.stopReason === 'error' || Boolean(msg?.errorMessage));
 
   const liveBlocks = S.current?.body === bodyEl ? S.blocks : null;
@@ -1683,7 +1730,7 @@ export function rebuildAssistant(bodyEl, msg) {
       const node = old?.kind === 'text' ? old.node : document.createElement('div');
       node.className = 'assistant-text';
       // b.text 是已收到的流式数据，不代表待执行的 rAF 已把它画进 DOM。
-      node.innerHTML = md(text, { fileLinks: classicFileLinks() });
+      updateMessageMarkdown(node, text, { fileLinks: classicFileLinks() });
       nodes.push(node);
     } else if (part.type === 'thinking') {
       const old = liveBlocks?.get(idx);
@@ -1696,7 +1743,7 @@ export function rebuildAssistant(bodyEl, msg) {
   // pi 报错时可能不给最终 content；保留已经流给用户的正文。
   if (!content.length && (failed || aborted) && liveBlocks) {
     for (const block of liveBlocks.values()) if (block.text && block.node) {
-      paint(block); // message_end cleared pending rAF; keep its received tail too.
+      paint(block, false); // message_end cleared pending rAF; keep its received tail too.
       if (block.kind === 'think') setThinkingState(block.node, aborted ? 'interrupted' : 'error');
       nodes.push(block.node);
     }
@@ -1714,7 +1761,7 @@ export function rebuildAssistant(bodyEl, msg) {
   return bodyEl.childElementCount > 0;
 }
 
-export function rebuildFromMessages(data, sessionId = threadSessionId || S.state?.sessionId || null) {
+export function rebuildFromMessages(data, sessionId = threadSessionId || S.state?.sessionId || null, { activeTools = null } = {}) {
   const msgs = Array.isArray(data) ? data : data?.messages || [];
   // 同一会话原地刷新时保存已有位置。切换后的空线程由其原会话保存入口负责。
   saveClassicReadingPosition(sessionId);
@@ -1731,6 +1778,7 @@ export function rebuildFromMessages(data, sessionId = threadSessionId || S.state
   const p5 = data?.execution?.p5;
   const hasRecovery = p5?.sessionId === sessionId;
   const items = hasRecovery ? planHistory(msgs, { withPosition: true }) : planHistory(msgs);
+  const activeInput = activeTools && items.findLast(item => item.kind === 'user');
   const owners = hasRecovery ? indexClassicHistoryTurns(p5, msgs, items, sessionId) : null;
   /* 每个用户回合最多一张计划卡，内容取该回合最后一次有效更新。 */
   const planTurns = collectPlanTurns(items);
@@ -1762,21 +1810,37 @@ export function rebuildFromMessages(data, sessionId = threadSessionId || S.state
     if (!historyTurn) return;
     const turn = historyTurn;
     historyTurn = null;
-    const recovered = turn.record;
+    if (turn.active) {
+      beginTurn();
+      liveTurn.startedAt = turn.startedAt;
+      liveTurn.userIndex = turn.userIndex;
+      liveTurn.usageRecords = turn.usageRecords;
+      liveTurn.historyTools = turn.tools;
+      liveTurn.lastAssistantNode = turn.lastAssistantNode;
+      liveTurn.lastAssistant = turn.lastAssistant;
+      tagClassicLiveInput(turn.nodes.input);
+      return;
+    }
+    let recovered = turn.record;
     if (!turn.hasEvidence && !recovered) return;
     let outcome = turn.hasEvidence && deriveTurnOutcome({
       tools: turn.tools, lastAssistant: turn.lastAssistant,
       interruptedToolTerminal: interruptedToolTerminal(turn.tools, turn.lastAssistant),
       startedAt: turn.startedAt, endedAt: turn.endedAt,
     });
+    // Older cancellation records have no proof of which response was stopped.
+    // Keep the native final failure or unowned interruption visible in P5 too.
+    if (recovered?.status === 'cancelled' && (turn.lastAssistant?.interrupted || turn.lastAssistant?.failed)) {
+      recovered = { ...recovered, status: outcome.status };
+    }
     if (recovered) {
       const [state, label] = HISTORY_OUTCOME[recovered.status];
-      outcome = { ...outcome, state, label, durationMs: null };
+      outcome = { ...outcome, state, label, status: recovered.status, durationMs: null };
     }
     const timing = recovered?.timing;
     const startedAt = Number.isFinite(timing?.startedAt) ? timing.startedAt : turn.startedAt;
     const endedAt = Number.isFinite(timing?.endedAt) ? timing.endedAt : turn.endedAt;
-    const status = recovered?.status || (outcome ? turnStatusOf(outcome.state) : '');
+    const status = outcome?.status || '';
     if (turn.nodes?.input) {
       tagClassicTurn(turn.nodes.input, turn.nodes.additional, { startedAt, endedAt, status });
     }
@@ -1837,21 +1901,23 @@ export function rebuildFromMessages(data, sessionId = threadSessionId || S.state
         wrap.dataset.turnContinued = '';
         historyTurn.nodes.additional.push({ node: wrap, sequence: item.sourceIndex,
           at: Number.isFinite(item.message?.timestamp) ? item.message.timestamp : null });
-      } else startHistoryTurn(item.message, index, owner, wrap);
+      } else {
+        startHistoryTurn(item.message, index, owner, wrap);
+        historyTurn.active = item === activeInput;
+      }
       return;
     }
 
     if (item.kind === 'assistant') {
       const msg = item.message;
+      const responseId = owner?.entryIds[item.sourceIndex - owner.from];
+      const stopped = msg.stopReason === 'aborted' && owner?.status === 'cancelled' && owner.stopOwned === true
+        && Boolean(responseId) && responseId === owner.finalResponseId;
       if (historyTurn) {
         const usageRecord = classicUsageRecord(msg);
         if (usageRecord) historyTurn.usageRecords.push(usageRecord);
-        const failed = msg.stopReason === 'error' || Boolean(msg.errorMessage);
-        const interrupted = msg.stopReason === 'aborted' && !failed;
         historyTurn.lastAssistant = {
-          failed,
-          stopped: false,
-          interrupted,
+          ...assistantOutcome(msg, stopped),
           at: Number.isFinite(msg.timestamp) ? msg.timestamp : null,
         };
         markHistoryEnd(msg.timestamp);
@@ -1866,10 +1932,9 @@ export function rebuildFromMessages(data, sessionId = threadSessionId || S.state
       body.className = 'msg-body';
       /* 重建历史时同样不留空白「Pi」：只有工具调用的那轮没有正文可渲染，
        * 整条跳过。那次工具调用不会因此消失 —— 紧跟其后的 tools 计划项会画它。 */
-      if (!rebuildAssistant(body, msg)) return;
+      if (!rebuildAssistant(body, msg, { stopped })) return;
       if (historyTurn) {
         historyTurn.hasEvidence = true;
-        const responseId = owner?.entryIds[item.sourceIndex - owner.from];
         if (!owner?.finalResponseId || responseId === owner.finalResponseId) historyTurn.lastAssistantNode = wrap;
         historyTurn.nodes?.responses.push({ node: wrap, sequence: item.sourceIndex, responseId });
       }
@@ -1900,7 +1965,8 @@ export function rebuildFromMessages(data, sessionId = threadSessionId || S.state
         }
       }
       /* gui_plan 的调用行由上面的任务列表承担，不再重复画成工具记录。 */
-      const entries = item.entries.filter(entry => !isPlanTool(entry.name));
+      const entries = item.entries.filter(entry => !isPlanTool(entry.name)
+        && !(historyTurn?.active && entry.status === 'incomplete' && activeTools.has(entry.id)));
       if (entries.length) {
         if (historyTurn) {
           historyTurn.tools.push(...entries);
