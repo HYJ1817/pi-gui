@@ -372,6 +372,7 @@ async function pollOnce() {
       if (!running) return;
     } else if (j.running === false || serverPhase === 'failed' || serverPhase === 'latest') {
       /* 终态：吸收它（absorbStatus 会把 running 置 false 并停掉轮询）。 */
+      failedKind = 'update';
       absorbStatus(j);
       return;
     }
@@ -496,7 +497,20 @@ export async function confirmAndRunPiUpdate() {
 
 /** 信息页重开时，本机可能已经被外部升级。先撤销旧确认，再按需复核远端缓存。 */
 export function reconcilePiVersion(version) {
-  if (!str(version) || version === currentVersion || running) return;
+  if (running) return;
+  if (!str(version)) {
+    // 入口已移除或身份无法核实时，旧版本、提示点和确认一起失效。
+    // 保留失败文案和在途检查，后续 GET 仍能带回恢复后的版本。
+    confirmationId = '';
+    fallbackVersionText = '';
+    setState({
+      phase: checking || phase === 'failed' ? phase : 'idle',
+      currentVersion: '', latestVersion: '', updateAvailable: false, canUpdate: false,
+      verification: 'unchecked', reason: 'version-unknown',
+    });
+    return;
+  }
+  if (version === currentVersion) return;
   const recheck = phase === 'available' || phase === 'latest';
   confirmationId = '';
   fallbackVersionText = version;

@@ -176,7 +176,7 @@ export function openAboutSettings({
         paintHero(hero, diagnostics);
         // 检查完成后，迟到的诊断快照不能覆盖更新接口刚核对的版本。
         if (checkedVersion) hero.meta.textContent = `Pi ${checkedVersion}`;
-        else if (diagnostics.pi?.available !== false) reconcilePiVersion(diagnostics.pi?.version);
+        else reconcilePiVersion(diagnostics.pi?.available === false ? null : diagnostics.pi?.version);
       }
       /* 旧的「重试」按钮已经随错误行一起被替换；焦点回到 hero。 */
       if (retryHadFocus) hero.focus({ preventScroll: true });

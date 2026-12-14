@@ -179,13 +179,16 @@ HTTPS 与每一跳重定向都要过白名单，包大小有上限并校验 SHA2
   真正更新必须用户显式确认（`confirm === true`），且确认框里先说明「更新期间会暂时
   停止当前 Pi 进程」与「不会更新 Extension、模型目录或 Node」。
 - **只跑官方 self-update，只跑一份证明过的 pi。** 命令永远是 `['update', '--self']`；
-  入口由**当前 launch identity** 派生（`piLaunch.packageDir()` → `buildPiEntry()`）。
+  入口由 `piLaunch.cliEntry()` 从当前安装派生，暂停后复核身份和版本，执行前再核对入口。
+  `runPiSelfUpdate()` 使用临时工作目录和独立 Pi 配置，对已验证的 Windows npm 安装
+  在子进程中指定对应的 `NPM_CONFIG_PREFIX`。工作区 cwd 只用于检查确认是否过期。
   证明不了就拒绝（`unsupported`：「当前这份 Pi 无法通过官方 self-update 更新」），
   **绝不退回 PATH 上的另一份 `pi`** —— 那正是 P20.5「两份 identity」的老坑。
   不 `npm install -g`、不 pnpm / bun / curl、不下载执行安装包、不更新 Extension /
   Node / `models.json`。
 - **renderer 不能传执行参数。** 只认 `action` / `confirm` / `expectedCurrentVersion` /
-  `expectedLatestVersion`（外加工作区过期守卫 `__expectedCwd`）；
+  `expectedLatestVersion` / `confirmationId`（外加工作区过期守卫 `__expectedCwd`）。
+  `confirmationId` 绑定入口身份、当前版本和目标版本，切换到相同版本的另一安装须重新确认。
   `command` / `args` / `packageName` / `version` / `url` / `env` **一律忽略** ⇒
   它在结构上不可能是「任意命令执行器」。
 - **目标版本不采信前端口述。** 更新前服务端重新确认一次，当前版本与目标版本各自再校一遍；
@@ -218,8 +221,8 @@ HTTPS 与每一跳重定向都要过白名单，包大小有上限并校验 SHA2
   执行结构上只有一个终态出口（`finishUpdate`），并且对「终态却没有结果」
   这种自相矛盾状态 **fail closed**（报失败，不报成功）。
 - **更新结果不会被下一次检查悄悄改写。** 检查缓存与更新执行状态是两份状态：
-  更新中 / 更新终态（`latest` / `failed`）的 `GET` 一律回真实执行状态，不回旧缓存、
-  不打公网；**只有用户显式点「检查 Pi 更新」（`force=1`）** 才允许用新检查覆盖终态。
+  更新中及同一安装的终态（`latest` / `failed`）由普通 `GET` 返回真实执行状态。
+  显式检查（`force=1`）可重新检查。切换安装或后续外部替换会使原终态失效。
   失败原因（`errorCode` + 脱敏 `error`）因此不会被覆盖成「有新版本可用」。
 - **退出码 0 不是成功。** 官方 updater 正常结束之后，先清掉所有与 pi 包 identity 绑定的
   缓存（launch → version → builtins → probes → native MCP → compat，顺序即语义），

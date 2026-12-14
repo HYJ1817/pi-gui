@@ -465,6 +465,44 @@ function fakeChild() {
         next.currentVersion === '0.99.3' && next.canUpdate && !next.installedVersion && state.calls.length === 2);
     }
   }
+  for (const sample of [
+    { version: '0.99.2', code: 'update-failed' },
+    { version: '1.0.0', code: 'update-timeout' },
+    { version: '1.0.0', code: 'update-spawn-failed', throws: true },
+    { version: '0.99.2', code: 'update-failed', moved: true },
+  ]) {
+    const gate = Promise.withResolvers();
+    let key = 'before';
+    let packageDir = '/pkg';
+    const { update, state } = harness({
+      resolveIdentity: () => ({ key, packageDir }),
+      runGate: gate.promise,
+      afterUpgrade: sample.version,
+      runResult: sample.throws ? new Error('updater stopped') : { ok: false, timedOut: sample.code === 'update-timeout' },
+    });
+    const { confirmationId } = await update.readStatus();
+    const started = await update.startUpdate({ ...good(), confirmationId });
+    // 202 返回时可能仍在暂停和核对入口。等 updater 进入 gate 后再模拟文件替换。
+    await tick();
+    check(`替换前已启动 updater（${sample.code}，${sample.moved ? '换目录' : '原位'}）`, () =>
+      state.runArgs.length === 1 && update.isRunning());
+    key = 'replaced';
+    if (sample.moved) packageDir = '/another';
+    gate.resolve();
+    await tick();
+    const terminal = await update.readStatus();
+    if (sample.moved) {
+      check('失败期间切到另一目录不保留原安装错误', () => started.accepted && terminal.canUpdate && !terminal.errorCode);
+      continue;
+    }
+    check(`原位替换后保留 ${sample.code}，磁盘版本 ${sample.version}`, () =>
+      started.accepted && state.runArgs.length === 1 && state.resumed === 1 && state.calls.length === 1 &&
+      state.invalidated === 1 && terminal.phase === 'failed' && terminal.errorCode === sample.code && !terminal.canUpdate &&
+      terminal.currentVersion === sample.version && update.snapshot().errorCode === sample.code);
+    key = 'later-external';
+    const next = await update.readStatus();
+    check(`随后外部替换清除 ${sample.code}`, () => !next.errorCode && next.currentVersion === sample.version && state.calls.length === 2);
+  }
   {
     let key = 'A';
     const { update, state } = harness({

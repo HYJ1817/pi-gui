@@ -505,7 +505,8 @@ idle → checking → available → updating → verifying → restarting → la
    `currentVersion` 等于新版本、`updateAvailable:false`。
 3. **失败后**：`phase:'failed'`、`running:false`、`errorCode` + 脱敏 `error`
    （有证据时带上 current/latest）。**轮询里的普通 GET 不会**用一次新的公网检查
-   把它覆盖掉 —— 连续轮询都保持 `failed`。
+   把它覆盖掉。即使 updater 在超时或非零退出前已经原位写入目标版本，后端也会
+   复核同一包目录下的新身份和实际版本，保留原失败码。信息页显示「Pi 更新没有成功」。
 4. 同一安装保留终态，显式刷新（`?force=1`）可重新检查。安装身份变化时清除旧终态、诊断结果和确认 ID，继续使用有效的公网版本缓存。
 5. **「一个字节都没改」的失败也是失败**：暂停失败（`pause-timeout` /
    `pause-failed` / `already-in-maintenance` → `update-running`）同样必须落
@@ -564,7 +565,7 @@ pi 包的读盘）。它**不阻塞启动、不轮询、绝不安装**，吃 TTL
 所以这个端点不可能是「任意命令执行器」。
 
 **目标版本不采信前端口述。** 服务端重新确认一次最新版本，并把前端带上来的
-`currentVersion` / `latestVersion` 各自再校一遍：对不上就是 `stale-current` /
+`expectedCurrentVersion` / `expectedLatestVersion` 各自再校一遍：对不上就是 `stale-current` /
 `stale-target`（不更新，请刷新再来）。
 
 **闸门在后端，前端的 disabled 按钮不算数。** 服务端自己再查一遍，命中任何一条都拒绝：

@@ -113,7 +113,7 @@ export function createPiUpdate({
   /** 维护暂停 / 恢复（rpc-bridge）。 */
   pauseBridge = null,
   resumeBridge = null,
-  /** 更新成功后清掉所有与 Pi 包 identity 绑定的缓存。 */
+  /** updater 结束后清掉所有与 Pi 包 identity 绑定的缓存，失败也可能已替换文件。 */
   invalidateCaches = null,
   /** 服务端闸门：返回 `{code, error}` 或 null（忙就别更新）。 */
   busyReason = null,
@@ -538,18 +538,20 @@ export function createPiUpdate({
       });
     }
 
-    let raw;
+    let updaterFailure = null;
     try {
       // 使用闸门核验过的同一个 entry，参数固定，不另行解析 PATH。
-      raw = await runUpdater(['update', '--self'], { timeoutMs: updateTimeoutMs, maxStdoutBytes: MAX_OUTPUT_CHARS, entry });
+      const raw = await runUpdater(['update', '--self'], { timeoutMs: updateTimeoutMs, maxStdoutBytes: MAX_OUTPUT_CHARS, entry });
+      if (raw?.ok !== true) {
+        const code = raw?.timedOut ? 'update-timeout' : raw?.spawnFailed ? 'update-spawn-failed' : 'update-failed';
+        updaterFailure = fail(code, raw?.error || raw?.stderr || '官方 updater 没有成功结束', versions);
+      }
     } catch (err) {
-      return fail('update-spawn-failed', err?.message || 'updater 启动失败', versions);
-    }
-    if (raw?.ok !== true) {
-      const code = raw?.timedOut ? 'update-timeout' : raw?.spawnFailed ? 'update-spawn-failed' : 'update-failed';
-      return fail(code, raw?.error || raw?.stderr || '官方 updater 没有成功结束', versions);
+      updaterFailure = fail('update-spawn-failed', err?.message || 'updater 启动失败', versions);
     }
 
+    // 原位替换可能先于超时或非零退出。只把本次结果绑定到同目录复核过的身份，
+    // 读到目标版本也不能覆盖 updater 的失败。
     if (updateState) updateState.phase = 'verifying';
     try {
       invalidateCaches?.();
@@ -558,11 +560,14 @@ export function createPiUpdate({
     }
     const installed = currentIdentity();
     if (resolveIdentity && (!installed?.key || !installed.packageDir || installed.packageDir !== identity.packageDir)) {
-      return changed();
+      return updaterFailure || changed();
     }
     const after = await currentVersionInfo();
-    if (!sameLaunchIdentity(installed, currentIdentity())) return changed();
+    if (!sameLaunchIdentity(installed, currentIdentity())) return updaterFailure || changed();
     if (updateState) updateState.identity = installed;
+    if (updaterFailure) {
+      return { ...updaterFailure, currentVersion: after.value, verification: after.verification };
+    }
     const installedVersion = after.value;
     if (installedVersion !== latestVersion) {
       return fail('verify-failed', `更新后读到的仍是 ${installedVersion || '未知版本'}，没有变成 ${latestVersion}`, {
