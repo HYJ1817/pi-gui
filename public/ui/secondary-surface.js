@@ -20,6 +20,7 @@ const toolListeners = new Set();
 let pane = null;
 let scopeReader = () => String(S.workspaceGeneration || 0);
 let identityReader = null;
+let rebindKeyReader = null;
 let scope = null;
 let identity = null;
 let serial = 0;
@@ -197,14 +198,15 @@ export function syncSecondaryScope(event) {
   if (!pane) return;
   const hard = ['pi-gui:workspace-generation', 'pi-gui:session-switch'].includes(event?.type);
   const previous = scope, previousIdentity = identity;
-  const mountedView = pane.isOpen() && selected?.instance && AUTO_OPEN.has(selected.view) ? selected.view : null;
+  const mounted = pane.isOpen() && selected?.instance && AUTO_OPEN.has(selected.view) ? selected : null;
   ensureScope(event, hard);
   if (hard || previous !== scope || previousIdentity !== identity) {
     // Reconstruct descriptors lazily, never replay an old payload or implicitly
     // open a Browser / start a PTY during an identity transition.
     restoreSecondaryTabs({ reveal: false });
     if (pane.isOpen() && tabs.length) {
-      const remount = !hard && previous === scope && mountedView === selected?.view;
+      const remount = !hard && previous === scope && mounted?.rebindKey && mounted.view === selected?.view
+        && mounted.rebindKey === rebindKeyReader();
       activateRecord(selected || tabs[0], { lazy: !remount });
     }
     else if (pane.isOpen() && !tabs.length && !emptyState) presentEmptyState({ focus: false });
@@ -431,6 +433,7 @@ function createRecord(view, label) {
 }
 function attachInstance(tab, mount) {
   const capturedScope = scope, capturedIdentity = identity;
+  tab.rebindKey = rebindKeyReader?.();
   tab.host.replaceChildren();
   const instance = {
     view: tab.view, token: ++serial, host: tab.host, disposed: false, restored: tab.restored === true,
@@ -605,7 +608,7 @@ export function restoreSecondaryTabs({ reveal = false } = {}) {
   } finally { restoring = false; }
 }
 
-export function configureSecondaryPane(nextPane, { getScope, getIdentity } = {}) {
+export function configureSecondaryPane(nextPane, { getScope, getIdentity, getRebindKey } = {}) {
   for (const tab of [...tabs]) retire(tab, 'scope');
   tabs = []; selected = null; tabSelectionMotion?.dispose(); tabSelectionMotion = null;
   resumeTabLayout?.(); resumeTabLayout = null;
@@ -613,6 +616,7 @@ export function configureSecondaryPane(nextPane, { getScope, getIdentity } = {})
   unsubPane?.(); pane = nextPane;
   scopeReader = typeof getScope === 'function' ? getScope : () => String(S.workspaceGeneration || 0);
   identityReader = typeof getIdentity === 'function' ? getIdentity : null;
+  rebindKeyReader = typeof getRebindKey === 'function' ? getRebindKey : null;
   scope = scopeNow(); identity = identityNow();
   if (!pane) return;
   const tabHost = pane.root.querySelector('#workPanelTabs');

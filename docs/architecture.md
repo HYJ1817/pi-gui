@@ -204,14 +204,15 @@ CSP、iframe sandbox 与 Electron frame 注册边界保持不变。行为细节�
 - **停止是一座屏障**（`abortAndWait()`）。`abort` 的官方契约是「中止当前操作
   **并等会话变成空闲之后**才应答」，所以「写进 stdin」不等于停了 —— 这中间那段
   窗口正是「新消息被当成 steer 排进旧 run」的入口。屏障立起来之后
-  `prompt` / `steer` / `follow_up` 一律拒绝（稳定错误 `stop_in_progress`），
+  `prompt` / `steer` / `follow_up` / `compact` 一律拒绝（稳定错误 `stop_in_progress`），
   **写不到 pi 的 stdin**：前端 disabled、双击、旧 tab、手工 HTTP 都绕不过它。
   顺序固定：browser 取消确认（P29）→ `clear_queue` → `abort` → 等权威应答。
   `clear_queue` 必须在 abort **之前**：官方文档明确说 abort 会把**还留在队列里**的
   steering / follow-up 继续跑完（不先清队列 = 旧队列把 agent 重新拉起来）。
-  解除只认权威证据：abort 应答、`agent_settled` 后回读 `get_state` 确认 idle、
-  或 bridge 换代（旧 run 随进程消失）。**超时不解除** —— 超时只说明「没问到」，
-  不代表旧 run 已经结束；宁可暂时不让发，也不把新任务塞进旧 run。
+  解除依据为本次 `abort` 的成功应答、`agent_settled` 后原生空闲读回，或旧进程退出与换代。
+  Runtime 手动压缩已确认启动时，还可凭 `abort` 写出后发起的同一停止代际、同一原生会话空闲读回解除。
+  空闲读回要求 `get_state` 成功，且 `isStreaming === false`、`isCompacting === false`、
+  `pendingMessageCount === 0` 同时成立。超时只触发核对，缺少证据时继续阻止发送。
   重复点 Stop 复用同一个 Promise，不会写出第二条 clear_queue / abort。
 - **没有项目就不启动 pi**。pi 的 cwd 只能在启动时确定；随便挑一个目录当 cwd
   会凭空造出一批会话文件，还会把那个目录的历史会话显示给用户。

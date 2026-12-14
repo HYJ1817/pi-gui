@@ -48,6 +48,7 @@ const file=resumed||path.join(sessionDir,new Date().toISOString().replace(/[:.]/
 const ctx={cwd,sessionManager:{getSessionId:()=>native}},send=value=>console.log(JSON.stringify(value));
 const models=['primary','backup'].map(id=>({provider:'fixture',id,name:id,input:['text','image']}));
 let model=models[0],streaming=false,current=null,helloAttempts=0,prompts=0,delayedStartup=null,firstState=true,helloBeforeStartup=false;
+let compacting=false;
 const failFirst=process.argv.includes('--fixture-first-hello-fails'),failAll=process.argv.includes('--fixture-hello-always-fails'),delayStartup=process.argv.includes('--fixture-delay-startup-state');
 const append=message=>fs.appendFileSync(file,JSON.stringify({type:'message',id:randomUUID(),message})+'\n');
 if(!resumed)fs.writeFileSync(file,JSON.stringify({type:'session',version:3,id:native,cwd,timestamp:new Date().toISOString()})+'\n');
@@ -112,13 +113,23 @@ rl.on('line',async line=>{
     const run=current;append({role:'assistant',content:[{type:'text',text:'finished-'+run?.label}]});
     if(run)await settle(run);response(c);return;
   }
+  if(c.type==='compact'){
+    send({type:'compaction_start',reason:'manual'});
+    compacting=c.customInstructions==='hold';
+    if(!compacting)send({type:'compaction_end',reason:'manual',aborted:false,willRetry:false,result:{summary:'fixture'}});
+    return; // Drop the RPC response even though the native operation ended.
+  }
+  if(c.type==='abort'&&compacting){
+    compacting=false;send({type:'compaction_end',reason:'manual',aborted:true,willRetry:false});
+    return; // Drop the abort response too. No surrounding agent_settled.
+  }
   if(c.type==='abort'){if(current){current.cancelled=true;await settle(current,true);}response(c);return;}
   if(c.type==='fixture_metrics'){response(c,{fixturePid:process.pid,fixtureHelloAttempts:helloAttempts,fixturePrompts:prompts,fixtureHelloBeforeStartup:helloBeforeStartup});return;}
   // This fixture has one native session; reject a mutation rather than claiming
   // success while silently keeping the old native/extension session unchanged.
   if(c.type==='new_session'){send({type:'response',id:c.id,command:c.type,success:false,error:'fixture mutation rejected'});return;}
   if(c.type==='get_state'){
-    const reply=()=>response(c,{sessionId:native,sessionFile:file,model,thinkingLevel:'off',isStreaming:streaming,isCompacting:false});
+    const reply=()=>response(c,{sessionId:native,sessionFile:file,model,thinkingLevel:'off',isStreaming:streaming,isCompacting:compacting,pendingMessageCount:0});
     if(delayStartup&&firstState){firstState=false;delayedStartup=reply;}else reply();return;
   }
   if(c.type==='get_messages'){response(c,{messages:fs.readFileSync(file,'utf8').trim().split('\n').slice(1).map(line=>JSON.parse(line).message)});return;}
@@ -197,6 +208,24 @@ rl.on('line',async line=>{
       assert.deepEqual(ids.map(owner), owners);
     });
     await registry.focus(owners[1]);
+    await check('lost manual compact response retires only the matching guardian command after native idle', async () => {
+      const item = index => registry.snapshot().items.find(value => value.conversationId === ids[index]);
+      await registry.command(owners[0], { type: 'compact' });
+      await until(() => events(ids[0], 'compaction_end').length === 1 && !item(0).compacting);
+      assert.equal(children[0].updateBusy(), false);
+      assert.equal(events(ids[0], 'response').some(frame => frame.event.command === 'compact'), false);
+      await registry.command(owners[0], { type: 'compact', customInstructions: 'hold' });
+      await until(() => events(ids[0], 'compaction_start').length === 2);
+      const compactionId = item(0).compactionId;
+      assert.equal(children[0].updateBusy(), true);
+      assert.equal(item(1).compacting, false);
+      await assert.rejects(registry.command(owners[1], { type: 'abort', compactionId }), { code: 'stale_runtime' });
+      const stopped = await registry.command(owners[0], { type: 'abort', compactionId });
+      assert.equal(stopped.ok, true); assert.equal(stopped.evidence, 'compaction-idle');
+      assert.equal(item(0).compacting, false); assert.equal(item(0).stop, null);
+      assert.equal(children[0].updateBusy(), false);
+      assert.equal(events(ids[1], 'stop_state').length, 0);
+    });
     await registry.command(owners[0], { type: 'prompt', id: 'same-request', message: 'A' });
     await until(() => events(ids[0], 'extension_ui_request').length > 0);
     await Promise.all(owners.slice(1).map((value, index) => registry.command(value, { type: 'prompt', id: 'same-request', message: labels[index + 1] })));

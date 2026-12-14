@@ -902,12 +902,13 @@ export function createRpcBridge({
    *
    * ---------- 规则 ----------
    *
-   *   1. 屏障立起来之后，`prompt` / `steer` / `follow_up` 一律拒绝（稳定错误
+   *   1. 屏障立起来之后，`prompt` / `steer` / `follow_up` / `compact` 一律拒绝（稳定错误
    *      `stop_in_progress`），**写不进 pi 的 stdin**。这是后端自己的保护 ——
    *      前端 disabled、双击、旧 tab、手工 HTTP 都绕不过它。
    *   2. 屏障只在拿到**权威证据**时解除（`releaseStop`）：
    *        - Pi 回 `{type:'response',command:'abort',success:true}`（官方语义保证此时已空闲）
    *        - `agent_settled` 之后再回读 `get_state` 确认 idle
+   *        - 手动压缩已开始，abort 写出后由 Runtime 核对同会话原生空闲
    *        - bridge 换代 / 进程退出 / 维护暂停（旧 run 随进程消失）
    *      **超时不解除**。宁可暂时不让发，也不把新任务塞进旧 run。
    *   3. 同一时刻只有一次停止在飞：重复调用**复用同一个 Promise**，
@@ -922,8 +923,8 @@ export function createRpcBridge({
    *   的 steering / follow-up 继续跑完 —— 不先清队列，就是「provider 请求被 abort，
    *   旧队列又把 agent 拉起来」。 */
 
-  /** 停止期间不允许写进 pi 的命令：会开一次新 run 的三条。 */
-  const STOP_BLOCKED_COMMANDS = new Set(['prompt', 'steer', 'follow_up']);
+  /** 停止期间同时禁止开启新回合、追加指令和手动压缩。 */
+  const STOP_BLOCKED_COMMANDS = new Set(['prompt', 'steer', 'follow_up', 'compact']);
 
   /** 当前在飞的停止。null = 没有屏障。 */
   let stopRun = null;
@@ -975,6 +976,14 @@ export function createRpcBridge({
     const run = stopRun;
     if (!run) return;
     stopRun = null;
+    // A verified readback can finish this Stop before its own response.
+    // Retire only that private request so updates do not wait for its timeout.
+    const abort = pending.get(run.abortRequestId);
+    if (abort?.command === 'abort') {
+      pending.delete(run.abortRequestId);
+      clearTimeout(abort.timer);
+      abort.resolve(null);
+    }
     safeLog('bridge.stop_result', { result: evidence === 'bridge-reset' ? 'reset' : 'stopped', durationMs: Date.now() - run.startedAt, bridgeRun: run.run });
     /* bridge 换代 = 旧 run 已经随进程消失：停止的目标达成了，但这不是
      * 「Pi 确认停止」，所以要如实分开，不谎报一次 abort 确认。 */
@@ -1033,7 +1042,7 @@ export function createRpcBridge({
 
     /* 3. abort —— 走 request() 的 id 配对，等的是 Pi 那条**权威应答**。
      *    stdin.write 成功不算数。官方语义保证应答发出时会话已经空闲。 */
-    const aborted = await request({ type: 'abort' }, { timeoutMs: stopTimeoutMs, onId: id => {
+    const aborted = await request({ type: 'abort' }, { timeoutMs: stopTimeoutMs, strict: true, onId: id => {
       run.abortRequestId = id;
       run.abortWritten = true;
     } });
@@ -1043,7 +1052,7 @@ export function createRpcBridge({
       return;
     }
     /* 没等到应答 / Pi 明确报错：**不解除屏障**。
-     * 剩下的出路只有「agent_settled 后回读确认 idle」与 bridge 换代。 */
+     * 等待迟到的成功回执、已结算回合或手动压缩的原生空闲证明、bridge 换代。 */
     run.abortError = aborted ? String(aborted.__error || '') : '';
     safeLog('bridge.stop_result', { result: 'unconfirmed', durationMs: Date.now() - run.startedAt, bridgeRun: run.run });
     run.resolveReport({
@@ -1076,13 +1085,25 @@ export function createRpcBridge({
     run.settledSeen = true;
     if (!run.abortWritten || run.readback) return;
     run.readback = true;
-    request({ type: 'get_state' }, { timeoutMs: Math.min(STOP_ASSIST_TIMEOUT_MS, stopTimeoutMs) }).then((state) => {
+    request({ type: 'get_state' }, { timeoutMs: Math.min(STOP_ASSIST_TIMEOUT_MS, stopTimeoutMs), strict: true }).then((state) => {
       if (stopRun !== run) return;
       /* 只在**确实读到 idle** 时解除；读不到（超时 / 报错）就继续挂着。 */
-      if (state && !state.__error && state.isStreaming === false && state.isCompacting !== true) {
+      if (state && !state.__error && state.isStreaming === false && state.isCompacting === false && state.pendingMessageCount === 0) {
         releaseStop('agent-settled-idle');
       }
     });
+  }
+
+  // Manual compact has no enclosing agent_settled. The Runtime owner checks
+  // the native session and idle fields in a read started after this abort.
+  function confirmCompactionStop(generation) {
+    if (stopRun?.abortWritten && stopRun.generation === generation) releaseStop('compaction-idle');
+  }
+
+  function retireCompaction(id) {
+    // Only retire this exact fire-and-forget command from the update ledger.
+    // An eventual response is still subject to the Registry's request check.
+    updateCommands.delete(updateKey(id, 'compact'));
   }
 
   /**
@@ -1462,7 +1483,8 @@ export function createRpcBridge({
     };
   }
 
-  return { start, send, request, abortAndWait, stopState, captureCommandGuard, restart, stop, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
+  return { start, send, request, abortAndWait, stopState, captureCommandGuard, confirmCompactionStop, retireCompaction,
+    restart, stop, getState, buildArgs, pauseForMaintenance, resumeFromMaintenance, maintenanceState,
     providerLaunch: () => pi && pi !== retiringChild && providerLaunch?.bridgeRun === bridgeRun ? providerLaunch.witness : null,
     providerSessionEpoch: () => providerSessionEpoch,
     providerSessionChanging: () => [...updateCommands.values()].some(entry => sessionMutation(entry.command)),

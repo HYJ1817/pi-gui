@@ -18,8 +18,9 @@ Pi 原生 MCP 协议都**没有改**，变的只是前端承载。
   `public/ui/project-picker.js` 的主题 listbox（`anchored-menu` 浮层、方向键 / Home / End /
   Enter / Escape / Tab、`aria-haspopup="listbox"` 与 `aria-selected`），不交给系统原生 select
   弹窗；多项目、无项目、读取中禁用及项目列表变化都在同一控件里处理。窄窗按内容宽度换行。
-  从 Runtime 打开时，使用项目列表返回的 16 位十六进制 `skillsProjectId` 查询技能。项目已移除时按
-  `project=none` 读取全局技能。重启应用变更前需确认当前会话、运行实例和目标项目仍匹配打开时的身份。
+  从 Runtime 打开时，按 `workspace.cwd` 匹配已登记项目，用该目录的 16 位十六进制 `skillsProjectId` 查询和修改技能。
+  Worktree 在侧栏按主项目归组，技能配置取自工作树自己的目录。工作目录未登记或项目已移除时按 `project=none`
+  读取全局技能。仅当当前会话、运行实例、工作区及所选技能项目都匹配打开时的身份时，才可重启对应 Runtime。
   列表按作用域分组（全局级 / 项目级 / 临时（--skill）/ 其他），组头显示图标、标题、条数与发现目录
   （`/api/skills` 的 `roots`：磁盘上存在的根，一个都不存在时给 pi 的默认位置）；全局级与项目级组头
   另带「导入文件 / 导入目录」。整宽行显示图标及状态点、名称、有值的描述，行尾放状态徽标与可用开关。作用域只在分组显示。每行一个状态徽标，已确认加载时显示「已加载」，其余

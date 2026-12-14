@@ -28,11 +28,11 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
   let registry = createRuntimeRegistry(options);
   const reject = (fn, code) => assert.rejects(fn, e => e.code === code);
   const start = (id, extra = {}) => registry.start({ id, epoch: 'epoch-' + id, ...extra });
-  function controlled(name, { locator = () => null, cleanup = async () => {}, beforeAdapter = async () => {}, admission, adapterExtra = null, sessionTitle } = {}) {
+  function controlled(name, { locator = () => null, cleanup = async () => {}, beforeAdapter = async () => {}, admission, adapterExtra = null, sessionTitle, compactionCheckMs } = {}) {
     const scopedEvents = [], children = [];
     const w = { ...workspaces.get('A') };
     const instance = createRuntimeRegistry({ dataDir: path.join(dir, name), resolveWorkspace: async () => ({ ...w }),
-      validateWorkspace: async () => {}, admission, sessionTitle, publish: e => scopedEvents.push(e),
+      validateWorkspace: async () => {}, admission, sessionTitle, compactionCheckMs, publish: e => scopedEvents.push(e),
       factory: async (context, emit) => {
         const index = children.length; let disposed = false;
         const adapter = { emit, context, disposeCalls: 0,
@@ -73,6 +73,179 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         child.send = () => { throw Error('fixture send failed'); };
         await assert.rejects(compact, /fixture send failed/);
         assert.ok(!item().compacting);
+      } finally { await f.instance.dispose(); }
+    });
+    await check('手动压缩缺少回执，结束事件和 Stop 后仍可继续发送', async () => {
+      const f = controlled('compact-missing-response');
+      try {
+        await f.instance.start({}); await tick();
+        const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+        const sent = [];
+        child.send = (cmd, { beforeSend }) => { beforeSend(); sent.push(cmd.type); };
+        child.request = async () => ({ sessionId: owner.sessionId, isCompacting: false, isStreaming: false, pendingMessageCount: 0 });
+        child.abortAndWait = async () => ({ ok: true, evidence: 'abort-response' });
+        await f.instance.command(owner, { type: 'compact' });
+        child.emit({ type: 'compaction_start', reason: 'manual', bridgeRun: 1 });
+        child.emit({ type: 'compaction_end', reason: 'manual', bridgeRun: 1, success: true });
+        assert.equal((await f.instance.command(owner, { type: 'abort' })).ok, true);
+        await f.instance.command(owner, { type: 'prompt', message: '继续' });
+        assert.deepEqual(sent, ['compact', 'prompt']);
+        assert.ok(!item().compacting);
+      } finally { await f.instance.dispose(); }
+    });
+    await check('手动压缩的停止被拒绝或抛错且没有 Stop 屏障，原生空闲后允许继续发送', async () => {
+      for (const throws of [true, false]) {
+        const f = controlled('compact-stop-failed-' + throws);
+        try {
+          await f.instance.start({}); await tick();
+          const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+          let active = true;
+          child.request = async () => ({ sessionId: owner.sessionId, isCompacting: active, isStreaming: false, pendingMessageCount: 0 });
+          child.abortAndWait = async () => {
+            if (throws) throw Error('parent stop failed');
+            return { ok: false, code: 'stop_unconfirmed' };
+          };
+          await f.instance.command(owner, { type: 'compact' });
+          child.emit({ type: 'compaction_start', reason: 'manual' });
+          const stop = f.instance.command(owner, { type: 'abort', compactionId: item().compactionId });
+          if (throws) await assert.rejects(stop, /parent stop failed/);
+          else assert.equal((await stop).ok, false);
+          await reject(() => f.instance.command(owner, { type: 'prompt' }), 'runtime_busy');
+          active = false;
+          child.emit({ type: 'compaction_end', reason: 'manual' }); await tick();
+          assert.equal(item().compacting, false);
+          assert.equal(item().activity, 'idle');
+          await f.instance.command(owner, { type: 'prompt', message: '继续' });
+        } finally { await f.instance.dispose(); }
+      }
+    });
+    await check('自动和扩展压缩结束前停止失败，保留原回合并按真实结算继续', async () => {
+      for (const reason of ['overflow', 'threshold', 'manual']) {
+        const f = controlled('native-stop-failed-' + reason);
+        try {
+          await f.instance.start({}); await tick();
+          const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+          const running = reason !== 'manual';
+          if (running) child.emit({ type: 'agent_start' });
+          child.emit({ type: 'compaction_start', reason });
+          const id = item().compactionId;
+          child.emit({ type: 'compaction_start', reason });
+          assert.equal(item().compactionId, id);
+          child.abortAndWait = async () => ({ ok: false, code: 'stop_unconfirmed' });
+          await f.instance.command(owner, { type: 'abort', compactionId: id });
+          assert.equal(item().activity, running ? 'running' : 'idle');
+          for (const type of ['prompt', 'steer', 'follow_up', 'compact']) {
+            await reject(() => f.instance.command(owner, { type, message: 'blocked' }), 'runtime_busy');
+          }
+          child.emit({ type: 'compaction_end', reason, willRetry: running });
+          assert.equal(item().compacting, false);
+          if (running) {
+            assert.equal(item().activity, 'running');
+            await reject(() => f.instance.command(owner, { type: 'prompt' }), 'runtime_busy');
+            child.emit({ type: 'agent_settled' }); await tick();
+          }
+          assert.equal(item().activity, 'idle');
+          await f.instance.command(owner, { type: 'prompt', message: '继续' });
+        } finally { await f.instance.dispose(); }
+      }
+    });
+    await check('同一手动压缩的应答先到而停止失败，迟到停止也不能清除新任务', async () => {
+      const f = controlled('compact-stop-race');
+      try {
+        await f.instance.start({}); await tick();
+        const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+        await f.instance.command(owner, { type: 'compact' });
+        const first = item().compactionId;
+        child.abortAndWait = async () => {
+          child.emit({ type: 'response', command: 'compact', success: true, id: first });
+          throw Error('parent failed');
+        };
+        await assert.rejects(f.instance.command(owner, { type: 'abort', compactionId: first }), /parent failed/);
+        assert.equal(item().activity, 'idle');
+        await f.instance.command(owner, { type: 'compact' });
+        const second = item().compactionId;
+        await reject(() => f.instance.command(owner, { type: 'abort', compactionId: first }), 'stale_runtime');
+        child.emit({ type: 'response', command: 'compact', success: true, id: first });
+        assert.notEqual(second, first); assert.equal(item().compactionId, second);
+        let finish;
+        child.abortAndWait = () => new Promise(resolve => { finish = resolve; });
+        const stopping = f.instance.command(owner, { type: 'abort', compactionId: second });
+        child.emit({ type: 'stop_state', pending: false, state: 'stopped' });
+        await f.instance.command(owner, { type: 'prompt', message: '下一轮' });
+        finish({ ok: true }); await stopping;
+        assert.equal(item().activity, 'running');
+        await reject(() => f.instance.command(owner, { type: 'prompt' }), 'runtime_busy');
+      } finally { await f.instance.dispose(); }
+    });
+    await check('压缩超时只触发核对，预检空闲、错会话、模拟丢包、排队或字段缺失均保持占用', async () => {
+      const f = controlled('compact-state-readback', { compactionCheckMs: 5 });
+      const waitUntil = async condition => {
+        const deadline = Date.now() + 3000;
+        while (!condition()) {
+          if (Date.now() >= deadline) assert.fail('等待原生压缩状态超时');
+          await new Promise(resolve => setTimeout(resolve, 5));
+        }
+      };
+      try {
+        await f.instance.start({}); await tick();
+        const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+        const idle = { sessionId: owner.sessionId, isCompacting: false, isStreaming: false, pendingMessageCount: 0 };
+        let probe, reads = 0;
+        child.request = (cmd, options) => {
+          assert.equal(cmd.type, 'get_state'); assert.equal(options.strict, true);
+          return new Promise(resolve => { reads++; probe = resolve; });
+        };
+        await f.instance.command(owner, { type: 'compact' });
+        const id = item().compactionId;
+        await waitUntil(() => reads === 1);
+        const respond = async state => {
+          const count = reads;
+          probe(state);
+          await waitUntil(() => reads > count);
+          assert.equal(item().compactionId, id);
+          assert.equal(f.instance.busy(), true); assert.equal(f.instance.updateBusy(), true);
+        };
+        await respond(idle);
+        assert.equal(item().compactionUnconfirmed, true);
+        child.emit({ type: 'compaction_end', reason: 'manual' }); // A late end may belong to a prior request.
+        await respond(idle); await respond(idle);
+        await respond({ ...idle, isCompacting: true });
+        assert.equal(item().compactionUnconfirmed, false);
+        for (const state of [null, { ...idle, sessionId: 'other' }, { ...idle, isCompacting: undefined },
+          { ...idle, isStreaming: true }, { ...idle, pendingMessageCount: 1 }, { ...idle, pendingMessageCount: undefined }]) {
+          await respond(state);
+          await reject(() => f.instance.command(owner, { type: 'prompt', message: 'blocked' }), 'runtime_busy');
+        }
+        probe(idle); await waitUntil(() => !item().compacting);
+        assert.equal(f.instance.busy(), false); assert.equal(f.instance.updateBusy(), false);
+        await f.instance.command(owner, { type: 'prompt', message: '恢复' });
+      } finally { await f.instance.dispose(); }
+    });
+    await check('压缩结束读回与退出换代交错，旧进程事件及异步结果不影响新请求', async () => {
+      const f = controlled('compact-exit');
+      try {
+        await f.instance.start({}); await tick();
+        const item = () => f.instance.snapshot().items[0], owner = item().owner, child = f.children[0];
+        const read = child.request;
+        let release;
+        child.request = () => new Promise(resolve => { release = resolve; });
+        await f.instance.command(owner, { type: 'compact' });
+        const first = item().compactionId;
+        child.emit({ type: 'compaction_start', reason: 'manual', bridgeRun: 1 });
+        child.emit({ type: 'compaction_end', reason: 'manual', bridgeRun: 1 });
+        child.emit({ type: 'bridge_status', state: 'exited', bridgeRun: 1 });
+        child.emit({ type: 'compaction_start', reason: 'manual', bridgeRun: 1 });
+        assert.equal(item().compacting, false);
+        child.request = read;
+        child.emit({ type: 'bridge_status', state: 'ready', bridgeRun: 2 }); await tick();
+        const next = item().owner;
+        await reject(() => f.instance.command(owner, { type: 'abort' }), 'stale_runtime');
+        await f.instance.command(next, { type: 'compact' });
+        const second = item().compactionId;
+        child.emit({ type: 'response', command: 'compact', id: first, success: true, bridgeRun: 1 });
+        release({ sessionId: owner.sessionId, isCompacting: false, isStreaming: false, pendingMessageCount: 0 }); await tick();
+        assert.equal(item().compactionId, second);
+        await reject(() => f.instance.command(next, { type: 'prompt' }), 'runtime_busy');
       } finally { await f.instance.dispose(); }
     });
     await check('追加要求原轮仍在执行，按 Pi 对应请求的应答确认，结算释放等待', async () => {

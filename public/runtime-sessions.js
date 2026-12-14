@@ -1,6 +1,8 @@
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
 import { runtimeStore as store, observeRuntimeFrame, onRuntimeChange, seedRuntimeSnapshot, respondToRuntimeApproval } from './runtime-state.js';
-import { launchRuntimeSession, resourceText, runtimeActionNotice } from './runtime-resources.js';
+import { launchRuntimeSession, resourceText, runtimeActionNotice,
+  compactionStopPending, runtimeCompactionStatus, stopRuntimeCompaction } from './runtime-resources.js';
+import { isRuntimeCompacting } from './runtime-store.js';
 import { openModal } from './ui/modal.js';
 
 const same = (a, b) => a && b && Object.keys(a).every(k => a[k] === b[k]);
@@ -41,7 +43,8 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
     const input = node('textarea'); input.rows = 3; input.maxLength = 256 * 1024; input.setAttribute('aria-label', '给当前独立会话的任务'); body.append(input);
     input.oninput = () => { const r = store.get(selected); if (r) { r.draft = input.value; r.draftRevision++; } };
     const send = button('发送', async () => {
-      const r = store.get(selected), text = input.value.trim(); if (!r?.owner || !text || busy || r.item.activity !== 'idle') return;
+      const r = store.get(selected), text = input.value.trim();
+      if (!r?.owner || !text || busy || r.item.activity !== 'idle' || isRuntimeCompacting(r)) return;
       const owner = { ...r.owner }, id = selected;
       const draft = input.value, draftRevision = r.draftRevision;
       await action({ action: 'command', owner, command: { type: 'prompt', message: text } }, result => {
@@ -52,7 +55,12 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         }
       });
     }); send.classList.add('primary'); controls.append(send);
-    const stop = button('停止', () => owned('command', { command: { type: 'abort' } })); stop.classList.add('ghost'); controls.append(stop);
+    const stop = button('停止', () => {
+      const record = store.get(selected);
+      if (isRuntimeCompacting(record)) return stopRuntimeCompaction(record);
+      return owned('command', { command: { type: 'abort' } });
+    });
+    stop.classList.add('ghost'); controls.append(stop);
     const restart = button('重启', () => owned('restart')); restart.classList.add('ghost'); controls.append(restart);
     const end = button('关闭会话', () => owned('close')); end.classList.add('ghost'); controls.append(end);
     const browse = button('Browser', async () => {
@@ -131,8 +139,9 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
       const focused = document.activeElement, focusId = focused?.dataset.conversationId;
       list.replaceChildren();
       for (const r of store.values()) {
-        const kind = outcomeOf(r.item);
-        const runtimeState = labels[r.item.lifecycle !== 'ready' ? r.item.lifecycle : r.item.activity] || r.item.lifecycle;
+        const compacting = isRuntimeCompacting(r);
+        const kind = compacting ? null : outcomeOf(r.item);
+        const runtimeState = compacting ? '压缩中' : labels[r.item.lifecycle !== 'ready' ? r.item.lifecycle : r.item.activity] || r.item.lifecycle;
         const b = button(`${r.item.workspace.branch || '工作区'} · ${kind ? OUTCOME[kind] : runtimeState}${r.item.attention ? ' · 未读' : ''}`, () => choose(r.item.conversationId)); b.classList.add('ghost');
         b.dataset.conversationId = r.item.conversationId; b.setAttribute('aria-pressed', String(selected === r.item.conversationId));
         if (kind) b.dataset.outcome = kind;
@@ -147,10 +156,13 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         + `${r.item.error === 'generation_failed' && kind !== 'interrupted' ? ' · 生成失败，请重试或检查模型' : r.item.error && kind !== 'interrupted' ? ' · 运行异常' : ''}`
         + `${r.truncated ? ' · 显示最近输出' : ''}`;
       if (r.item.error === 'cleanup_pending') state.textContent = '清理未完成';
+      const compacting = isRuntimeCompacting(r);
+      if (compacting && r.item.lifecycle === 'ready') state.textContent = runtimeCompactionStatus(r);
       output.textContent = r.text || '等待任务'; tools.textContent = r.tools.map(t => `${t.name} · ${t.state}`).join(' / ');
       if (renderedId !== selected || document.activeElement !== input) input.value = r.draft;
       renderedId = selected;
-      send.disabled = busy || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle'; stop.disabled = busy || !r.owner || r.item.activity === 'idle';
+      send.disabled = busy || r.item.lifecycle !== 'ready' || r.item.activity !== 'idle' || compacting;
+      stop.disabled = busy || !r.owner || (compacting ? compactionStopPending(r) : r.item.activity === 'idle');
       restart.disabled = end.disabled = processes.disabled = browse.disabled = busy || !r.owner;
       if (!r.owner && !controls.querySelector('[data-resume]')) { const resume = button('恢复会话', () => launch({ action: 'resume', conversationId: selected })); resume.dataset.resume = 'true'; resume.classList.add('primary'); controls.append(resume); }
       if (r.owner) controls.querySelector('[data-resume]')?.remove();

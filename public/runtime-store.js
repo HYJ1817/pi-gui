@@ -56,6 +56,17 @@ export function hasRuntimeStartupGap(record) {
     || (record.item.hasHistory === false && !record.text && !record.timeline.length));
 }
 
+// A start frame can precede its Registry snapshot. The snapshot can also keep
+// a reservation after the end frame, while Pi's idle state is being checked.
+export function isRuntimeCompacting(record) {
+  return record?.compacting === true || record?.item?.compacting === true;
+}
+
+export function runtimeCompactionId(record) {
+  if (record?.compacting && record.compactionId) return record.compactionId;
+  return record?.item?.compactionId;
+}
+
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   let backend = null, resources = null, resourceReadSequence = 0; const records = new Map();
   const executionWitnesses = new WeakMap();
@@ -90,7 +101,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
        * 重试、压缩、steering/follow-up 都在它之前跑完）。下一次 `agent_start`
        * 若发生在 settled 之后，才是真正的新用户任务；运行中追加消息不会发
        * 新的 agent_start。不要用「看到一条 user 消息」当新回合判据。 */
-      settled: true, retry: null, compacting: false, compactionResult: null,
+      settled: true, retry: null, compacting: false, compactionId: null, compactionSequence: 0,
+      compactionRevision: 0, compactionResult: null,
       generationFailure: null, generationInputId: null,
       runReceivedInput: false,
       turnAttemptSeq: 0,
@@ -573,10 +585,18 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     return true;
   }
 
+  function clearCompaction(record) {
+    record.compacting = false;
+    record.compactionId = null;
+    record.compactionSequence = 0;
+  }
+
   function clearTransientActivity(record) {
     record.thinkingActive = false;
     record.retry = null;
-    record.compacting = false;
+    // A history refresh, event gap or turn settlement is not a readback of a
+    // specific compaction. Legacy frames have no request id to reconcile.
+    if (!record.compactionId) clearCompaction(record);
   }
 
   function clearOperationResults(record) {
@@ -592,6 +612,31 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       return { code: 'failed', failure: event.failure ? safeFallbackFailure(event.failure) : null };
     }
     return { code: event.success === true ? 'completed' : 'unknown' };
+  }
+
+  function observeCompaction(record, event) {
+    const response = event.type === 'response' && event.command === 'compact';
+    const covered = record.item.eventSequence >= record.cursor;
+    if (event.type === 'compaction_start') {
+      if (covered) return;
+      if (!isRuntimeCompacting(record) || event.compactionId !== runtimeCompactionId(record)) record.compactionRevision++;
+      record.compacting = true;
+      record.compactionId = event.compactionId || null;
+      record.compactionSequence = record.cursor;
+      record.compactionResult = null;
+    } else if (event.type === 'compaction_end' || response) {
+      const incoming = event.compactionId || (response && event.id);
+      const active = runtimeCompactionId(record);
+      if ((incoming && active && incoming !== active) || (covered && !active)) return;
+      // Only legacy frames lack the request-bound snapshot. An end result
+      // with an id may still be awaiting the Registry's native-state check.
+      if (!record.compactionId) clearCompaction(record);
+      if ((response || event.reason === 'manual') && (!record.compactionResult || record.compactionResult.code === 'unknown')) {
+        record.compactionResult = compactionResult(event);
+      }
+    } else if (!record.compactionId && ['agent_start', 'execution_branch', 'stop_state'].includes(event.type)) {
+      clearCompaction(record);
+    }
   }
 
   function rememberFailure(r, event) {
@@ -674,14 +719,21 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         prior.draftRevision = (prior.draftRevision || 0) + 1;
       }
       const becameIdle = item.activity === 'idle' && ['running', 'stopping'].includes(prior.item.activity);
-      const startedCompaction = item.compacting && !prior.item.compacting;
+      const coversStart = item.eventSequence >= prior.compactionSequence;
+      const startedCompaction = item.compacting && (!prior.compactionId || coversStart)
+        && (!isRuntimeCompacting(prior) || item.compactionId !== runtimeCompactionId(prior));
       const startedRun = item.activity === 'running' && prior.item.activity === 'idle';
       prior.owner = item.owner;
       prior.item = item;
+      // Only a snapshot covering the observed start may retire its local flag.
+      // Old servers omit both fields, including during preflight compaction.
+      if (typeof item.compacting === 'boolean' && coversStart) clearCompaction(prior);
       const branchEpoch = branchEpochOf(prior);
       if (!sameIdentity || prior.branchEpoch !== branchEpoch || item.lifecycle && item.lifecycle !== 'ready') {
+        clearCompaction(prior);
         clearOperationResults(prior);
       } else if (startedCompaction) {
+        prior.compactionRevision++;
         prior.compactionResult = null;
       } else if (startedRun) {
         prior.generationFailure = null;
@@ -718,6 +770,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         return { ok: false, reason: 'closed_owner_mismatch' };
       }
       r.item = frame.item; r.owner = null;
+      clearCompaction(r);
       clearOperationResults(r);
       finishRun(r);
       return { ok: true };
@@ -738,6 +791,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     const branchEpoch = branchEpochOf(r, frame);
     const gap = frame.eventSequence > r.cursor + 1;
     if (gap) r.truncated = true;
+    if (branchEpoch !== r.branchEpoch || frame.event.type === 'execution_branch'
+      || frame.event.type === 'bridge_status' && frame.event.state !== 'ready') clearCompaction(r);
     if (gap || branchEpoch !== r.branchEpoch) {
       clearTransientActivity(r);
       clearOperationResults(r);
@@ -748,16 +803,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     r.retry = nextRetryState(r.retry, e);
     if (e.type === 'execution_submission' || e.type === 'execution_branch' || e.type === 'agent_start' && r.settled
       || e.type === 'bridge_status' && e.state !== 'ready') clearOperationResults(r);
-    if (e.type === 'compaction_start') {
-      r.compacting = true;
-      r.compactionResult = null;
-    }
-    if (e.type === 'compaction_end' && e.reason === 'manual') r.compactionResult = compactionResult(e);
-    if (e.type === 'response' && e.command === 'compact') {
-      r.compacting = false;
-      if (!r.compactionResult || r.compactionResult.code === 'unknown') r.compactionResult = compactionResult(e);
-    }
-    if (['compaction_end', 'agent_start', 'execution_branch', 'stop_state'].includes(e.type)) r.compacting = false;
+    observeCompaction(r, e);
     if (e.type === 'agent_settled' || e.type === 'response' && e.command === 'prompt') rememberFailure(r, e);
 
     if (e.type === 'execution_branch') {
@@ -1204,6 +1250,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   }
 
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
+    backendInstance: () => backend,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
     turnSettlement(record, block) {

@@ -325,6 +325,8 @@ async function main() {
       await waitFor('clear_queue / abort 到达 Pi', () => has((c) => c.type === 'abort'));
 
       const before = pi.writes.length;
+      assert.throws(() => raw.send({ type: 'compact' }), { code: 'stop_in_progress' });
+      assert.equal((await raw.request({ type: 'compact' })).__code, 'stop_in_progress');
       for (const type of ['prompt', 'steer', 'follow_up']) {
         const result = await post({ type, message: 'B' });
         assert.equal(result.status, 503, `${type} 必须被拒绝`);

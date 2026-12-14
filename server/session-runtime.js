@@ -902,11 +902,12 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       }
       return rpc.request({ type: 'get_entries', since }, { timeoutMs: 3000, strict: true, maxResponseBytes });
     },
-    getState: rpc.getState, request: async cmd => {
+    confirmCompactionStop: rpc.confirmCompactionStop, retireCompaction: rpc.retireCompaction,
+    getState: rpc.getState, request: async (cmd, options) => {
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (cmd?.type === 'abort') return parentStop(cmd);
       assertTaskCommand(cmd);
-      const result = await rpc.request(cmd);
+      const result = await rpc.request(cmd, options);
       if (disposed || !context.isCurrent()) throw fail('stale_runtime');
       if (!result) throw fail('pi_request_unconfirmed');
       // Private RPC requests encode native failure as __error. Never turn that

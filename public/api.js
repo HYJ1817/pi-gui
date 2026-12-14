@@ -160,9 +160,9 @@ export const stopSubagentConversation = body => sendJSON('/api/subagents/convers
 
 export const fetchStatus = () => getJSON('/api/status');
 let runtimeReadSequence = 0;
-export async function fetchRuntimeSessions() {
+export async function fetchRuntimeSessions({ signal } = {}) {
   const sequence = ++runtimeReadSequence;
-  const snapshot = await getJSON('/api/runtime-sessions');
+  const snapshot = await getJSON('/api/runtime-sessions', undefined, { signal });
   // Local ordering only; never sent to backend or displayed. Resource counts
   // have no backend revision, so views must reject delayed earlier readbacks.
   if (snapshot && typeof snapshot === 'object') Object.defineProperty(snapshot, '_runtimeReadSequence', { value: sequence });
@@ -348,7 +348,7 @@ export const postPiUpdate = (body) =>
 export const fetchEnvironment = (force = false) =>
   getJSON('/api/environment' + (force ? '?recheck=1' : ''));
 
-/** 用户主动点「重新检查」—— 清缓存后重新探测（只读，不写盘、不联网）。 */
+/** 用户主动点「重新检查」时清缓存并在本地探测，由后端清理已失效的推迟记录。 */
 export const recheckEnvironment = () => sendJSON('/api/environment/recheck', { applicationScoped: true });
 
 /** 启动安装任务。`planId` 是检测时报告给出的计划指纹：环境在确认期间变了，

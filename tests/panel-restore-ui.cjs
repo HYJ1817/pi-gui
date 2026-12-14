@@ -8,19 +8,24 @@ const { bundle } = require('./esm-bundle.cjs');
 // Exercise the real startup order with a registered Runtime and no Classic project.
 async function checkRuntimeRestore(html, ok) {
   const code = bundle(path.resolve(__dirname, '../public/app.js')).code;
-  const project = { path: 'C:\\fixture\\example', name: 'example', skillsProjectId: '12345678abcdef00' };
+  const project = { path: 'C:\\fixture\\example', name: 'example', skillsProjectId: '12345678abcdef00', worktreeProjectId: 'p' };
+  const worktree = { path: 'C:\\fixture\\worktree', name: 'worktree', skillsProjectId: '12345678abcdef01', worktreeProjectId: 'other' };
   const id = 'fdb2a6e7-e18d-4cb7-a0d5-90b6771199d4';
   const workspace = { projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch', cwd: project.path };
   const owner = { backendInstance: 'backend', projectId: 'p', repoId: 'repo', workspaceId: 'project-ws', workspaceEpoch: 'epoch',
     conversationId: id, runtimeId: 'rt', runtimeGeneration: 'one', sessionId: '90243267-5c96-494b-805d-837647a745b1' };
   const item = { kind: 'project', conversationId: id, owner, nativeSessionId: owner.sessionId, workspace,
     lifecycle: 'ready', activity: 'idle', revision: 1, hasHistory: true };
+  const worktreeOwner = { ...owner, conversationId: '98e79ae3-cdac-4a4d-b388-93fe1faa6dc0', workspaceId: 'worktree-ws',
+    runtimeId: 'worktree-rt', sessionId: 'a4657d77-8d1f-47a6-9110-be96833fae77' };
+  const worktreeItem = { ...item, kind: 'worktree', conversationId: worktreeOwner.conversationId, owner: worktreeOwner,
+    nativeSessionId: worktreeOwner.sessionId, workspace: { ...workspace, cwd: worktree.path, workspaceId: worktreeOwner.workspaceId } };
   const key = 'pi-gui:secondary-tabs:v1';
   const scope = JSON.stringify([id, workspace.workspaceId, owner.sessionId]);
   const checkpoint = (view, target = scope) => JSON.stringify([[target, { tabs: [{ id: 'tab', view }], active: 'tab' }]]);
-  const launch = async (tabs, paneState = '') => {
+  const launch = async (tabs, paneState = '', projects = [project]) => {
     const { window: w } = new JSDOM(html, { url: 'http://127.0.0.1/', runScripts: 'outside-only', pretendToBeVisual: true });
-    const requests = [];
+    const requests = [], restarts = [], writes = [];
     w.localStorage.setItem('pi-gui.selected-conversation.v1', id);
     w.sessionStorage.setItem(key, tabs);
     w.sessionStorage.setItem('pi-gui:secondary-pane-state:v2', paneState);
@@ -32,16 +37,31 @@ async function checkRuntimeRestore(html, ok) {
       requests.push(url);
       const json = data => ({ ok: true, status: 200, json: async () => ({ ok: true, ...data }) });
       if (url === '/api/status') return json({ cwd: '', hasProject: false, state: 'no-project', bridgeState: 'no-project' });
-      if (url === '/api/projects') return json({ items: [project] });
-      if (url === '/api/runtime-sessions' && !options.body) return json({ backendInstance: 'backend', items: [item] });
+      if (url === '/api/projects') return json({ items: projects });
+      if (url === '/api/runtime-sessions') {
+        if (!options.body) return json({ backendInstance: 'backend', items: [item, worktreeItem] });
+        const body = JSON.parse(options.body);
+        if (body.action === 'restart') restarts.push(body.owner);
+      }
       if (url.startsWith('/api/git/status')) return json({ isRepo: true, projectRoot: project.path,
         files: Array.from({ length: 50 }, (_, i) => ({ path: `file${i}.js`, status: 'M', working: 'M' })) });
-      if (url.startsWith('/api/skills')) return json({ skills: [], context: { project: project.skillsProjectId } });
+      if (url.startsWith('/api/skills')) {
+        if (options.method === 'PUT') {
+          writes.push({ url, body: JSON.parse(options.body) });
+          return json({ changed: true, restartRequired: false, warnings: [] });
+        }
+        const target = new URL(url, w.location.href).searchParams.get('project');
+        const selected = projects.find(entry => entry.skillsProjectId === target);
+        return json({ context: { project: target || 'none', live: false }, hasProject: Boolean(selected),
+          projects: projects.map(entry => ({ id: entry.skillsProjectId, name: entry.name, path: entry.path, active: false })),
+          skills: selected ? [{ id: 'aaaaaaaaaaaaa001', scope: 'project', name: 'lint', state: 'enabled', toggleable: true,
+            disablePattern: '-skills/lint/SKILL.md', settingsPath: selected.path + '\\.pi\\settings.json' }] : [] });
+      }
       return json({ data: { messages: [] }, sessions: [], providers: [], counts: {}, plans: [], agents: [] });
     };
     w.eval(code);
     await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
-    return { w, requests, find: selector => w.document.querySelector(selector) };
+    return { w, requests, restarts, writes, find: selector => w.document.querySelector(selector) };
   };
 
   const state = JSON.stringify([[scope, { changes: { lastChangesListScroll: 600 } }]]);
@@ -51,12 +71,24 @@ async function checkRuntimeRestore(html, ok) {
     ok('startup selects the saved Runtime', find('#workspace').dataset.workspaceView === 'runtime');
     ok('startup reopens Changes for the recovered Runtime and restores scroll',
       !find('#rightPane').hidden && find('.chg-list')?.scrollTop === 600);
+    const initial = w.secondarySurfaceInstance('changes');
     const replacement = { ...owner, runtimeGeneration: 'two', runtimeId: 'next' };
     for (const [index, lifecycle] of ['starting', 'ready'].entries()) {
       w.observeRuntimeFrame({ type: 'runtime_state', owner: replacement, item: { ...item, owner: replacement, lifecycle, revision: index + 2 } });
     }
     await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
     ok('owner replacement in the same session rebuilds the mounted view', find('.chg-list')?.scrollTop === 600);
+    const current = w.secondarySurfaceInstance('changes');
+    ok('the old instance is retired before the replacement is used', initial.disposed && current !== initial && current.isCurrent());
+    w.observeRuntimeFrame({ type: 'runtime_closed', backendInstance: owner.backendInstance, owner: replacement,
+      conversationId: id, item: { ...item, lifecycle: 'dormant', owner: null, revision: 4 } });
+    const next = { ...owner, runtimeGeneration: 'three', runtimeId: 'third' };
+    const starting = { ...next, sessionId: null };
+    w.observeRuntimeFrame({ type: 'runtime_state', owner: starting, item: { ...item, lifecycle: 'starting', owner: starting, revision: 5 } });
+    w.observeRuntimeFrame({ type: 'runtime_state', owner: next, item: { ...item, owner: next, revision: 6 } });
+    await new Promise(resolve => w.requestAnimationFrame(() => w.requestAnimationFrame(resolve)));
+    ok('close, starting without a bound session, then ready restore the same native session', current.disposed
+      && w.secondarySurfaceInstance('changes')?.isCurrent() && find('.chg-list')?.scrollTop === 600);
     find('#workPanelClose').click();
     closed = w.sessionStorage.getItem(key);
     find('#navSkills').click();
@@ -70,6 +102,75 @@ async function checkRuntimeRestore(html, ok) {
     try {
       ok('startup keeps panel hidden for ' + reason, reload.find('#rightPane').hidden && !reload.find('.chg-list'));
     } finally { reload.w.close(); }
+  }
+
+  const switching = await launch(checkpoint('changes'), state);
+  try {
+    const { w, find } = switching;
+    const changes = w.secondarySurfaceInstance('changes');
+    const newBackend = { ...owner, backendInstance: 'other' };
+    w.seedRuntimeSnapshot({ backendInstance: 'other', items: [{ ...item, owner: newBackend }] });
+    ok('backend replacement restores only the descriptor', changes.disposed && !find('.chg-list')
+      && w.secondaryTabs().some(tab => tab.active && tab.view === 'changes' && !tab.mounted));
+    w.seedRuntimeSnapshot({ backendInstance: 'backend', items: [item, worktreeItem] });
+    w.showSecondaryPane();
+    const original = w.secondarySurfaceInstance('changes');
+    const moved = { ...owner, workspaceEpoch: 'changed' };
+    w.observeRuntimeFrame({ type: 'runtime_state', owner: moved, item: { ...item, revision: 2, owner: moved,
+      workspace: { ...workspace, workspaceEpoch: moved.workspaceEpoch } } });
+    ok('a new workspace epoch retires the old surface and leaves the descriptor lazy', original.disposed && !find('.chg-list')
+      && w.secondaryTabs().some(tab => tab.active && !tab.mounted));
+    w.showSecondaryPane();
+    const pending = w.secondarySurfaceInstance('changes');
+    await w.focusRuntimeById(worktreeItem.conversationId);
+    w.observeRuntimeFrame({ type: 'runtime_state', owner: moved, item: { ...item, revision: 3, owner: moved,
+      workspace: { ...workspace, workspaceEpoch: moved.workspaceEpoch } } });
+    await new Promise(resolve => w.requestAnimationFrame(resolve));
+    ok('switching during restore discards the previous owner and its late work', pending.disposed && !find('.chg-list')
+      && w.gitConversationScope() === worktreeItem.conversationId && !w.secondaryTabs().some(tab => tab.view === 'changes'));
+  } finally { switching.w.close(); }
+
+  for (const registered of [true, false]) {
+    const app = await launch('[]', '', registered ? [project, worktree] : [project]);
+    const tick = () => new Promise(resolve => app.w.requestAnimationFrame(resolve));
+    try {
+      await app.w.focusRuntimeById(worktreeItem.conversationId);
+      ok('Worktree stays grouped under the parent project', app.w.projectForConversation(worktreeItem)?.path === project.path);
+      app.find('#navSkills').click();
+      await tick();
+      const expected = registered ? worktree.skillsProjectId : 'none';
+      ok('Skills resolves the actual Worktree directory to ' + expected,
+        app.requests.filter(url => url.startsWith('/api/skills?')).at(-1) === '/api/skills?project=' + expected);
+      if (!registered) {
+        ok('an unregistered Worktree offers no parent-project toggle or restart',
+          !app.find('.skill-toggle') && !app.find('.skills-notice-actions button') && !app.writes.length && !app.restarts.length);
+        continue;
+      }
+      const toggle = async () => {
+        app.find('.skill-toggle').click();
+        await tick();
+        const text = app.find('#confirmCard').textContent;
+        ok('the confirmation names the Worktree settings file only',
+          text.includes(worktree.path + '\\.pi\\settings.json') && !text.includes(project.path));
+        [...app.w.document.querySelectorAll('#confirmCard button')].find(button => button.textContent === '停用').click();
+        await tick();
+        const write = app.writes.at(-1);
+        ok('the confirmed PUT uses the same Worktree project', write?.body.enabled === false
+          && write.url === '/api/skills/aaaaaaaaaaaaa001?project=' + worktree.skillsProjectId);
+        return [...app.w.document.querySelectorAll('.skills-notice-actions button')].find(button => button.textContent === '重启 pi');
+      };
+      (await toggle()).click();
+      await tick();
+      ok('restart reaches only the Worktree owner', app.restarts.length === 1
+        && app.restarts[0].workspaceId === worktreeOwner.workspaceId && app.restarts[0].conversationId === worktreeItem.conversationId);
+      const restart = await toggle();
+      restart.click();
+      app.w.observeRuntimeFrame({ type: 'runtime_state', owner: worktreeOwner,
+        item: { ...worktreeItem, revision: 2, workspace: { ...worktreeItem.workspace, cwd: project.path } } });
+      await tick();
+      ok('a changed workspace invalidates the queued restart even with the same owner',
+        app.restarts.length === 1 && !app.requests.includes('/api/restart') && app.writes.length === 2);
+    } finally { app.w.close(); }
   }
 }
 
