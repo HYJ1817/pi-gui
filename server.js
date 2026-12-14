@@ -307,9 +307,8 @@ const runtime = createRuntime({ initialCwd: resolveInitialCwd(PROJECTS_FILE) });
  * 紧跟着它更好懂）。 */
 const piLaunch = createPiLaunch({
   piBin: PI_BIN,
-  /* 环境安装完成后，受管目录里会出现一份新的 Pi。后端不重启，但下一次
-   * spawn / 版本探测 / 能力检视都必须接到这份新入口上 —— 所以 bin 是动态的：
-   * PI_BIN > 用户手动路径 > 受管 Pi > PATH 上的 `pi`（顺序在 store 里）。 */
+  /* 启动、版本探测和能力检视共用 store 的入口选择。显式配置优先，
+   * Windows 同时存在托管版和用户 npm 版时由 store 比较版本。 */
   getPiBin: () => environmentStore.effectivePiBin().bin,
   env: process.env,
   getCwd: () => runtime.getCurrentCwd(),
@@ -1588,7 +1587,10 @@ function piBusyReason(includeAuth = true) {
 const piUpdate = createPiUpdate({
   env: process.env,
   guiVersion: VERSION,
-  readVersion: (opts) => piVersion.read(opts),
+  readVersion: (opts) => {
+    if (opts?.force) piLaunch.identity({ force: true });
+    return piVersion.read(opts);
+  },
   currentCwd: () => runtime.getCurrentCwd(),
   resolveUpdaterTarget: () => resolvePiCliEntry(),
   runUpdater: (args, opts) => {

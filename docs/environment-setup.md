@@ -57,11 +57,15 @@
 
 1. `PI_BIN` 环境变量（最高优先级，向导只读不写）；
 2. 用户在向导里手动指定的路径（存在数据目录的配置里）；
-3. 向导自己的托管安装目录；
+3. 向导自己的托管安装目录，Windows 双安装时按下面的规则比较；
 4. PATH / npm 全局安装（由 `pi-launch.js` 解析出的唯一启动身份）。
 
-这个顺序与 `environment-store.js` 的 `effectivePiBin()` 一致；向导装过 Pi 后，
-下一次启动不需要用户再指定路径。
+Windows 首次发现托管版时，`effectivePiBin()` 会按 PATH 顺序检查其中的
+`%APPDATA%\npm` 和 `%LOCALAPPDATA%\npm`。两份安装的包名、版本、CLI 和
+`pi.cmd` 转发目标都能确认，且用户 npm 版为更高的正式版时，启动和版本检测
+共用该 `pi.cmd` 的绝对路径。其余情况沿用托管版。自动选择在后端进程内复用，
+重启时重新比较。需要固定使用托管版时，可在向导中手动指定
+`%LOCALAPPDATA%\pi-gui\runtime\pi\pi.cmd` 对应的完整路径。
 
 `PI_BIN` 指向一个不存在的入口时，报告会标记 `locked` 与 `action: manual`，
 **不会**擅自安装另一份 Pi。用户需要修正环境变量，或清除指定后再由向导安装。

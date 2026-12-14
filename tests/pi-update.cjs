@@ -271,6 +271,45 @@ function fakeChild() {
 
   {
     const { update, state } = harness();
+    await update.readStatus();
+    state.current = '1.0.0';
+    const cached = await update.readStatus();
+    check('命中远端缓存时重新比较本机安装，保留检查时间', () =>
+      cached.cached && cached.currentVersion === '1.0.0' && cached.phase === 'latest' && !cached.canUpdate &&
+      !update.snapshot().updateAvailable && state.calls.length === 1);
+    const stale = await update.runUpdate(good());
+    check('外部升级后拒绝旧确认，不暂停 Pi', () => stale.code === 'stale-current' && !state.paused && !state.runArgs.length);
+  }
+  {
+    const { createPiVersion } = await import('../server/pi-version.js');
+    let local = '1.8.0';
+    const versions = createPiVersion({ probeVersion: () => local, now: () => 0 });
+    const update = createPiUpdate({ env: {}, readVersion: versions.read, fetchImpl: okFetch('1.10.0') });
+    await update.readStatus();
+    local = '1.10.0';
+    const status = await update.readStatus({ force: true });
+    check('手动更新检查穿透本机 30 秒版本缓存', () => status.currentVersion === local && status.phase === 'latest');
+    local = '1.8.0';
+    await update.readStatus({ force: true });
+    local = '1.10.0';
+    const result = await update.runUpdate({ ...good(), expectedCurrentVersion: '1.8.0', expectedLatestVersion: '1.10.0' });
+    check('确认前独立复验，不使用刚才的本机版本缓存', () => result.code === 'stale-current');
+  }
+  {
+    let calls = 0;
+    const update = createPiUpdate({ env: {}, timeoutMs: 25, readVersion: () => ({ value: '1.0.0' }),
+      fetchImpl: async (url, init) => {
+        if (++calls > 1) return okFetch()(url, init);
+        return { ok: true, json: () => new Promise((resolve, reject) => {
+          init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+          setTimeout(() => resolve(null), 150);
+        }) };
+      } });
+    const status = await update.readStatus();
+    check('正文等待超时后释放单飞，下一次检查能恢复', status.errorCode === 'timeout' && (await update.readStatus()).ok);
+  }
+  {
+    const { update, state } = harness();
     const r = await update.runUpdate({ action: 'update' });
     check('B1. confirm !== true → 拒绝（confirm-required），不暂停也不跑 updater', () =>
       (r.ok === false && r.code === 'confirm-required' && state.paused === 0 && state.runArgs.length === 0) || JSON.stringify(r));
@@ -504,7 +543,7 @@ function fakeChild() {
     const { update, state } = harness({ afterUpgrade: '1.0.0' });
     await update.runUpdate(good());
     const iInvalidate = state.sequence.indexOf('invalidate');
-    const iForceRead = state.sequence.findIndex((s) => s === 'read:force');
+    const iForceRead = state.sequence.indexOf('read:force', iInvalidate + 1);
     check('E1. 成功路径：先清 identity-bound 缓存，再**强制**重读版本', () =>
       (state.invalidated === 1 && iInvalidate >= 0 && iForceRead > iInvalidate) || JSON.stringify(state.sequence));
     const afterCheck = await update.readStatus({});

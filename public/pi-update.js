@@ -264,7 +264,7 @@ async function runCheck({ auto = false, force = false } = {}) {
     /* 自动检查失败**完全静默**，并且回到 idle（不留一个用户没请求过的错误态）。
      * 手动检查则明确说失败 —— 绝不能显示成「已是最新版本」。 */
     if (auto) {
-      setState({ phase: 'idle', error: '', errorCode: '' });
+      setState({ phase: 'idle', latestVersion: '', error: '', errorCode: '', updateAvailable: false, canUpdate: false, reason: null });
       return getPiUpdateState();
     }
     failedKind = 'check';
@@ -272,12 +272,18 @@ async function runCheck({ auto = false, force = false } = {}) {
       phase: 'failed',
       error: str(j && j.error) || ERROR_TEXT[str(j && j.errorCode)] || '暂时无法检查 Pi 更新',
       errorCode: str(j && j.errorCode),
+      updateAvailable: false,
+      canUpdate: false,
+      reason: null,
     });
     return getPiUpdateState();
   }
 
   absorbStatus(j);
-  if (auto && j.updateAvailable) notifyOnce(j.latestVersion);
+  if (running) {
+    pollTicks = 0;
+    schedulePoll();
+  } else if (auto && j.updateAvailable) notifyOnce(j.latestVersion);
   return getPiUpdateState();
 }
 
@@ -397,9 +403,12 @@ export async function runPiUpdate() {
       error: str(j && j.error) || 'Pi 更新没有开始',
       errorCode: code,
     };
-    /* 拒绝可能带来新的事实（stale-current / stale-target 会回它认定的版本号）。
-     * **只在真有值时才覆盖** —— 无条件写空串会把「更新到 1.1.0」这个按钮
-     * 连同目标版本一起抹掉，用户就再也没有重试入口了。 */
+    // 版本变化后必须重新检查。忙碌等临时拒绝仍可重试同一目标。
+    if (['stale-current', 'stale-target', 'no-update'].includes(code)) {
+      next.updateAvailable = false;
+      next.canUpdate = false;
+      next.reason = null;
+    }
     if (str(j && j.currentVersion)) next.currentVersion = j.currentVersion;
     if (str(j && j.latestVersion)) next.latestVersion = j.latestVersion;
     setState(next);
@@ -438,7 +447,10 @@ function reasonText(s) {
  *  POST 是同一份，否则用户确认的是一个版本、更新的是另一个。
  *  只有 `=== true`（点了「更新」）才发；遮罩关闭 / Esc / 「取消」都算取消。 */
 export async function confirmAndRunPiUpdate() {
-  const s = getPiUpdateState();
+  if (isBusy()) return getPiUpdateState();
+  // 普通 GET 会重读本机版本，同时复用仍有效的远端版本。
+  const s = await runCheck();
+  if (s.busy || s.phase === 'failed') return s;
   if (!s.canUpdate || !s.latestVersion) {
     /* 按钮本来只在 canUpdate 时出现；走到这里说明状态在两次点击之间变了
      * （后端刚发现入口证明不了 / 目标变了）。不去更新，但要说清为什么。 */
@@ -463,6 +475,9 @@ export async function confirmAndRunPiUpdate() {
     cancelText: '取消',
   });
   if (answer !== true) return getPiUpdateState();
+  if (isBusy() || !canUpdate || currentVersion !== s.currentVersion || latestVersion !== s.latestVersion) {
+    return getPiUpdateState();
+  }
   return runPiUpdate();
 }
 
@@ -546,6 +561,7 @@ function paint(box, fallbackVersion = fallbackVersionText) {
   if (failed) {
     box.appendChild(node('div', 'update-hint warn', failedKind === 'update' ? 'Pi 更新没有成功' : '暂时无法检查 Pi 更新'));
     if (errorText) box.appendChild(node('div', 'diag-note', errorText));
+    if (failedKind === 'update' && !canUpdate) return;
     box.appendChild(
       node(
         'div',

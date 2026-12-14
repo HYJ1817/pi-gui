@@ -16,6 +16,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { compareVersions } from './pi-compat-matrix.js';
+import { createPiLaunch } from './pi-launch.js';
+import { parsePiVersion } from './pi-version.js';
 
 /** 官方 Pi 包名。与 pi-launch / pi-update / capability-install 同一个常量语义。 */
 export const PI_PACKAGE = '@earendil-works/pi-coding-agent';
@@ -81,6 +84,44 @@ function isDir(fsApi, dir) {
   } catch {
     return false;
   }
+}
+
+// Windows npm 同时生成无后缀的 shell 脚本和 pi.cmd。只认该前缀自己的
+// 官方包、存在的 CLI 和转发到它的 npm shim，不执行任何候选程序。
+function npmPiVersion(bin, fsApi) {
+  const prefix = path.dirname(bin);
+  const expected = path.join(prefix, 'node_modules', ...PI_PACKAGE.split('/'));
+  const entry = createPiLaunch({ piBin: bin, isWin: true }).cliEntry();
+  if (!entry.ok || entry.packageDir !== expected || !entry.entryPath.startsWith(expected + path.sep)) return null;
+  const version = parsePiVersion(entry.version).value;
+  if (!version) return null;
+  try {
+    if (fsApi.statSync(bin).size > MAX_CONFIG_BYTES) return null;
+    const shim = fsApi.readFileSync(bin, 'utf8').trimEnd().replaceAll('/', '\\').toLowerCase();
+    const target = path.relative(prefix, entry.entryPath).replaceAll('/', '\\').toLowerCase();
+    return shim.endsWith(`"%dp0%\\${target}" %*`) || shim.endsWith(`"%~dp0\\${target}" %*`) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+function newerUserPi(managed, env, fsApi) {
+  const roots = [env.APPDATA, env.LOCALAPPDATA].filter(dir => dir && path.isAbsolute(dir));
+  const prefixes = roots.map(dir => path.join(dir, 'npm'));
+  const searchPath = env.PATH ?? env.Path ?? env.path ?? '';
+  const managedVersion = npmPiVersion(managed, fsApi);
+  if (!managedVersion) return null;
+  for (const part of searchPath.split(path.delimiter)) {
+    const dir = part.trim().replace(/^"(.*)"$/, '$1');
+    if (!path.isAbsolute(dir)) continue;
+    const prefix = prefixes.find(root => path.relative(root, dir) === '');
+    if (!prefix) continue;
+    const bin = path.join(prefix, 'pi.cmd');
+    if (!validatePiBinOverride(bin, { fsApi, isWin: true }).ok) continue;
+    const version = npmPiVersion(bin, fsApi);
+    if (version && !version.split('+')[0].includes('-') && compareVersions(version, managedVersion) === 1) return bin;
+  }
+  return null;
 }
 
 /** 手动路径的字符白名单。pi-launch 在 Windows 上会把 bin 拼进一条 cmd 命令串，
@@ -149,6 +190,7 @@ export function createEnvironmentStore({
   fsApi = fs,
   now = () => Date.now(),
   runtimeDirOverride = null,
+  isWin = process.platform === 'win32',
 } = {}) {
   if (typeof dataDir !== 'string' || !dataDir) throw new Error('environment store requires dataDir');
   const configFile = path.join(dataDir, 'environment.json');
@@ -161,7 +203,7 @@ export function createEnvironmentStore({
     return path.join(dataDir, 'runtime');
   })();
 
-  const isWin = process.platform === 'win32';
+  let preferredUserPi;
 
   function read() {
     try {
@@ -239,7 +281,8 @@ export function createEnvironmentStore({
 
   /**
    * 实际要交给 `pi-launch` 的命令。
-   * 优先级：`PI_BIN` 环境变量 > 用户在设置里指定的路径 > Pi GUI 自己装的 Pi > `pi`。
+   * 显式路径优先。Windows 双安装只在首次发现受管 Pi 时比较一次，
+   * 进程运行中升级或更改版本不会让现有会话切换到另一份安装。
    * 环境变量是用户已有配置，**永不覆盖、永不忽略**。
    */
   function effectivePiBin({ envPiBin = env.PI_BIN } = {}) {
@@ -247,6 +290,8 @@ export function createEnvironmentStore({
     const cfg = read();
     if (cfg.piBinOverride) return { bin: cfg.piBinOverride, source: 'override', locked: true };
     const managed = managedPiBin();
+    if (managed && isWin && preferredUserPi === undefined) preferredUserPi = newerUserPi(managed, env, fsApi);
+    if (preferredUserPi && isFile(fsApi, preferredUserPi)) return { bin: preferredUserPi, source: 'path', locked: false };
     if (managed) return { bin: managed, source: 'managed', locked: false };
     return { bin: 'pi', source: 'path', locked: false };
   }

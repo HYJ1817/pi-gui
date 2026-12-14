@@ -173,6 +173,17 @@ function writePiPackage(root, engines) {
 
   section('完整环境');
 
+  await check('自动选中的 PATH 绝对入口来源仍显示为 path', async () => {
+    const fx = makeFixture({ label: 'absolute-path' });
+    const identity = fx.piLaunch.identity();
+    fx.piLaunch.identity = () => ({ ...identity, source: 'env' });
+    const { setup } = buildSetup(fx);
+    const report = await setup.check({ force: true });
+    assert.equal(report.components.pi.source, 'path');
+    assert.equal(report.components.pi.locked, false);
+    assert.deepEqual(fx.mocks.rpcCodes, [fx.piEntry]);
+  });
+
   await check('Node/npm/Pi/Git 都就绪时 requiredReady=true 且没有安装计划', async () => {
     const fx = makeFixture({ label: 'ready' });
     const { setup } = buildSetup(fx);

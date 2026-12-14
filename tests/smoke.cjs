@@ -8100,9 +8100,10 @@ staticCheck();
       if (b && typeof b.onclick === 'function') b.onclick();
       return Boolean(b);
     };
-    check('Pi 更新：点更新会先弹确认框（不是直接发请求）', () => {
+    check('Pi 更新：弹窗前只发一次普通 GET 复核本机版本', () => {
       const open = !$('confirmLayer').hidden;
-      return (open && /更新 Pi 到 1\.0\.0/.test(confirmCard.textContent) && piUpdateCalls.length === 0) ||
+      return (open && /更新 Pi 到 1\.0\.0/.test(confirmCard.textContent) && piUpdateCalls.length === 1 &&
+        piUpdateCalls[0].method === 'GET' && !piUpdateCalls[0].force) ||
         JSON.stringify({ open, text: confirmCard.textContent.slice(0, 80), calls: piUpdateCalls.length });
     });
     check('Pi 更新：确认框正文说清停机+自动重启、不动 Extension/模型/Node、当前与目标版本', () => {
@@ -8114,13 +8115,76 @@ staticCheck();
       const t = $('confirmCard').textContent;
       return /尚未经过 Pi GUI 的完整兼容验收/.test(t) || t.slice(0, 160);
     });
-    /* 取消 → 不发请求 */
+    /* 取消后没有额外请求 */
     clickConfirm('.btn:not(.primary)');
     await pending;
     await waitPi(20);
-    check('Pi 更新：确认框点取消 → 一个请求都不发', () => piUpdateCalls.length === 0 || JSON.stringify(piUpdateCalls));
+    check('Pi 更新：取消后只留下复核请求', () =>
+      (piUpdateCalls.length === 1 && piUpdateCalls[0].method === 'GET' && !piUpdateCalls[0].force) || JSON.stringify(piUpdateCalls));
+
+    for (const recheck of [
+      { ...PI_UPDATE_LATEST, currentVersion: '1.0.0', latestVersion: '1.0.0' },
+      { ok: false, phase: 'failed', errorCode: 'timeout', error: '检查超时' },
+    ]) {
+      await window.checkPiUpdate({ force: true });
+      piUpdateCalls.length = 0;
+      planPiUpdate(recheck);
+      const attempt = window.confirmAndRunPiUpdate();
+      await waitPi(20);
+      const opened = !$('confirmLayer').hidden;
+      if (opened) clickConfirm('.btn:not(.primary)');
+      await attempt;
+      check(`Pi 更新：复核为 ${recheck.phase} 时撤掉旧按钮并跳过弹窗`, () =>
+        (!opened && state().phase === recheck.phase && !state().canUpdate && !state().updateAvailable &&
+          !host.querySelector('.update-acts') && piUpdateCalls.length === 1 && piUpdateCalls[0].method === 'GET' && !piUpdateCalls[0].force &&
+          host.textContent.includes(recheck.ok ? '已是最新版本' : recheck.error)) || JSON.stringify(state()));
+      piUpdatePlan = [];
+    }
+
+    await window.checkPiUpdate({ force: true });
+    planPiUpdate({ ok: false, errorCode: 'network', error: '网络不可用' });
+    await window.checkPiUpdate({ force: true });
+    check('Pi 更新：手动检查失败清除旧更新资格并保留重试入口', () =>
+      (!state().canUpdate && !state().updateAvailable && !host.querySelector('.update-acts') &&
+        host.textContent.includes('重试') && host.textContent.includes('网络不可用')) || JSON.stringify(state()));
+
+    await window.checkPiUpdate({ force: true });
+    planPiUpdate({ ok: false, errorCode: 'network' });
+    await window.checkPiUpdate();
+    check('Pi 更新：自动检查失败时不把旧结论画成最新', () =>
+      (state().phase === 'idle' && !state().canUpdate && !host.textContent.includes('已是最新版本')) || host.textContent);
+
+    await window.checkPiUpdate({ force: true });
+    planPiUpdate({ ...PI_UPDATE_AVAILABLE, phase: 'updating', running: true, canUpdate: false }, PI_UPDATE_LATEST);
+    await window.confirmAndRunPiUpdate();
+    await waitPi(2600);
+    check('Pi 更新：复核遇到其它窗口正在更新，轮询至终态', () =>
+      (state().phase === 'latest' && !state().busy && !piUpdatePlan.length) || JSON.stringify(state()));
+    piUpdatePlan = [];
+
+    for (const refusal of [
+      { code: 'stale-current', currentVersion: '1.0.0' },
+      { code: 'stale-target', latestVersion: '1.1.0' },
+      { code: 'no-update' },
+    ]) {
+      await window.checkPiUpdate({ force: true });
+      stubPiUpdateStart = { ok: false, ...refusal, error: '版本已变化' };
+      piUpdateCalls.length = 0;
+      const attempt = window.confirmAndRunPiUpdate();
+      await waitPi(20);
+      clickConfirm('.btn.primary');
+      await attempt;
+      check(`Pi 更新：确认后 ${refusal.code} 撤掉旧按钮并接收版本变更`, () => {
+        const s = state();
+        return (piUpdateCalls.filter(c => c.method === 'POST').length === 1 && !s.canUpdate && !s.updateAvailable &&
+          !host.querySelector('.update-acts') && (!refusal.currentVersion || s.currentVersion === refusal.currentVersion) &&
+          (!refusal.latestVersion || s.latestVersion === refusal.latestVersion)) || JSON.stringify(s);
+      });
+    }
 
     /* 确认 → POST 恰好带这四个字段 */
+    await window.checkPiUpdate({ force: true });
+    piUpdateCalls.length = 0;
     stubPiUpdateStart = { ok: true, accepted: true, phase: 'updating', currentVersion: '0.99.2', latestVersion: '1.0.0' };
     const p2 = window.confirmAndRunPiUpdate();
     await waitPi(20);

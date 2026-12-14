@@ -422,7 +422,7 @@ npm run test:info            # 信息页（含更新偏好与状态展示）
 ## 十三、检查（`GET /api/pi-update`）
 
 ```
-GET /api/pi-update              走缓存（30 分钟内直接复用）
+GET /api/pi-update              远端版本可复用 30 分钟，每次重新核对本机版本
 GET /api/pi-update?force=1      绕过缓存（用户点「检查 Pi 更新」时用）
 ```
 
@@ -525,6 +525,9 @@ pi 包的读盘）。它**不阻塞启动、不轮询、绝不安装**，吃 TTL
   "__expectedCwd": "C:\\项目"
 }
 ```
+
+点击更新按钮后，页面先用普通 GET 复核当前安装，仍有可用更新才弹出确认框。
+确认期间安装或目标发生变化时，页面收回过期的更新按钮并显示复核结果。
 
 **`confirm: true` 是硬要求**，缺了就是 `confirm-required`，一个字都不执行。
 `__expectedCwd` 是既有的工作区过期守卫（切换项目会让 pi 以新 cwd 重启，

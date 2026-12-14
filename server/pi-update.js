@@ -242,6 +242,28 @@ export function createPiUpdate({
     });
   }
 
+  // TTL 只适用于远端版本。外部升级、切换启动入口都可能在 TTL 内发生。
+  function compareInstalled(latestVersion, at, cached) {
+    const cur = currentVersionInfo(true);
+    const updateAvailable = Boolean(cur.value && compareVersions(latestVersion, cur.value) === 1);
+    const target = updateAvailable ? resolveTarget() : null;
+    checkPhase = updateAvailable ? 'available' : 'latest';
+    const status = payload({
+      currentVersion: cur.value,
+      latestVersion,
+      packageName: PI_PACKAGE,
+      updateAvailable,
+      verification: cur.verification,
+      canUpdate: updateAvailable && target.ok,
+      reason: !cur.value ? 'version-unknown' : (!updateAvailable ? 'latest' : (target.ok ? null : target.code)),
+      checkedAt: new Date(at).toISOString(),
+      cached,
+    });
+    checkCache = { at, payload: status };
+    lastError = null;
+    return { ...status };
+  }
+
   /**
    * 检查有没有新版本。**单飞 + TTL 缓存**：并发调用只会打一次公网，
    * 失败一律不缓存（下次仍可重试），且永不抛。
@@ -262,16 +284,17 @@ export function createPiUpdate({
     if (!doFetch) {
       return Promise.resolve(payload({ ok: false, error: '当前环境没有可用的 fetch', errorCode: 'no-fetch' }));
     }
-    if (checkCache && !force && now() - checkCache.at < ttlMs) {
-      return Promise.resolve({ ...checkCache.payload, cached: true });
-    }
     if (checkInflight) return checkInflight;
+    if (checkCache && !force && now() - checkCache.at < ttlMs) {
+      return Promise.resolve(compareInstalled(checkCache.payload.latestVersion, checkCache.at, true));
+    }
 
+    checkCache = null;
     checkPhase = 'checking';
     checkInflight = (async () => {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), timeoutMs);
-      let res;
+      let res, body;
       try {
         res = await doFetch(LATEST_VERSION_URL, {
           method: 'GET',
@@ -283,27 +306,21 @@ export function createPiUpdate({
           redirect: 'error',
           signal: controller.signal,
         });
-      } catch (err) {
-        clearTimeout(timer);
-        const code = err && err.name === 'AbortError' ? 'timeout' : 'network';
-        checkPhase = 'failed';
-        lastError = { code, error: code === 'timeout' ? '检查超时' : '网络不可用' };
-        return payload({ ok: false, errorCode: code, error: lastError.error, phase: 'failed' });
-      }
-      clearTimeout(timer);
-      if (!res || !res.ok) {
-        checkPhase = 'failed';
-        const code = 'http-error';
-        lastError = { code, error: `检查失败（HTTP ${res ? res.status : '?'}）` };
-        return payload({ ok: false, errorCode: code, error: lastError.error, phase: 'failed' });
-      }
-      let body;
-      try {
+        if (!res || !res.ok) {
+          void res?.body?.cancel?.().catch(() => {});
+          checkPhase = 'failed';
+          lastError = { code: 'http-error', error: `检查失败（HTTP ${res ? res.status : '?'}）` };
+          return payload({ ok: false, errorCode: lastError.code, error: lastError.error, phase: 'failed' });
+        }
         body = await res.json();
-      } catch {
+      } catch (err) {
         checkPhase = 'failed';
-        lastError = { code: 'invalid-response', error: '检查响应不是合法 JSON' };
-        return payload({ ok: false, errorCode: 'invalid-response', error: lastError.error, phase: 'failed' });
+        if (controller.signal.aborted || err?.name === 'AbortError') lastError = { code: 'timeout', error: '检查超时' };
+        else if (res) lastError = { code: 'invalid-response', error: '检查响应不是合法 JSON' };
+        else lastError = { code: 'network', error: '网络不可用' };
+        return payload({ ok: false, errorCode: lastError.code, error: lastError.error, phase: 'failed' });
+      } finally {
+        clearTimeout(timer);
       }
       /* 形状校验：ok / version / packageName 三者都要对。
        * packageName 陌生 → 直接判失败，**绝不**据此执行更新。 */
@@ -319,23 +336,7 @@ export function createPiUpdate({
         lastError = { code: 'foreign-package', error: '官方 endpoint 报的是另一个包，已忽略' };
         return payload({ ok: false, errorCode: 'foreign-package', error: lastError.error, phase: 'failed' });
       }
-      const cur = currentVersionInfo();
-      const updateAvailable = Boolean(cur.value && compareVersions(latestVersion, cur.value) === 1);
-      const target = resolveTarget();
-      const ok = payload({
-        phase: updateAvailable ? 'available' : 'latest',
-        currentVersion: cur.value,
-        latestVersion,
-        packageName,
-        updateAvailable,
-        verification: cur.verification,
-        canUpdate: updateAvailable && target.ok,
-        reason: !cur.value ? 'version-unknown' : (!updateAvailable ? 'latest' : (target.ok ? null : target.code)),
-        checkedAt: new Date(now()).toISOString(),
-      });
-      checkPhase = ok.phase;
-      checkCache = { at: now(), payload: ok };
-      return { ...ok, cached: false };
+      return compareInstalled(latestVersion, now(), false);
     })().finally(() => {
       checkInflight = null;
     });

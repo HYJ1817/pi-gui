@@ -534,9 +534,7 @@ export function createEnvironmentSetup({
      * 展示的来源要区分 PI_BIN / 手动覆盖 / 受管目录，所以以 store 为准。 */
     const effective = store.effectivePiBin();
     const locked = Boolean(effective.locked);
-    const source = present
-      ? (effective.source === 'path' ? identity.source : effective.source)
-      : (locked ? 'locked' : 'none');
+    const source = present ? effective.source : (locked ? 'locked' : 'none');
     const baseline = oldestBaseline();
     const belowOldest = Boolean(version && baseline && compareVersions(version, baseline.version) < 0);
     const malformed = state.status === 'malformed';
