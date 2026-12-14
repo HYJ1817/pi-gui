@@ -18,6 +18,9 @@ function context() {
   const owner=conversationId?record?.owner:S.legacyOwner;
   const headers={...(conversationId?{'X-Pi-Gui-Conversation':conversationId}:{}),'X-Pi-Gui-Owner':JSON.stringify(owner??null)};
   return {valid:Boolean(owner?.sessionId && !S.switching && (view==='chat'&&!conversationId || view==='runtime'&&conversationId&&record?.item?.lifecycle==='ready')),headers,
+    draft:record?.item?.provisional===true && record.item.lifecycle==='dormant',
+    hasHistory:conversationId ? record?.item?.hasHistory===true
+      : S.state?.sessionId===owner?.sessionId && Number.isSafeInteger(S.state?.messageCount) && S.state.messageCount>0,
     signature:JSON.stringify([S.workspaceGeneration,S.cwd,conversationId?null:S.bridgeRun,view,conversationId,headers])};
 }
 
@@ -49,9 +52,11 @@ export function mountCollabPanel(host,view) {
   agentRow.append(instruction,generateBtn);
   const canvasHost=node('div','collab-canvas-host'),productivityHost=node('div','collab-productivity-host'),proposalHost=node('div','collab-proposal-host');
   const source=node('p','collab-panel-source','Agent 建议来源尚未接入；当前支持用户编辑与保存。');
+  agentRow.hidden=source.hidden=true;
   body.append(status,controls,agentRow,canvasHost,productivityHost,proposalHost,source);host.append(head,body);
   let alive=true,invalid=false,busy=false,generating=false,sequence=0,pollSequence=0,snapshot=null,canvas=null,productivity=null,proposal=null;
   let polling=null,pollPending=false,lastInstruction='';
+  let waitingForHistory=false;
   const confirmationOwner=crypto.randomUUID();
   const dismissOwnedConfirmation=()=>{if(confirmSurfaceMeta()?.collabSurface===confirmationOwner)dismissConfirm();};
   const current=()=>alive && !invalid && view.isCurrent() && context().valid && context().signature===captured.signature;
@@ -111,6 +116,7 @@ export function mountCollabPanel(host,view) {
     subtitle.hidden=!subtitle.textContent;
     subtitle.title=subtitle.textContent;
     help.hidden=!doc;
+    agentRow.hidden=source.hidden=!doc;
     status.textContent=error || (busy?(doc?'正在保存…':'正在读取文档…'):generating?'正在生成建议…（可在会话工具栏停止 Agent 取消）':doc?`版本 ${doc.revision} · 已保存`:'当前会话还没有协同文档。');
     source.textContent=snapshot?.proposalSourceAvailable===false
       ?'Agent 建议来源尚未接入；当前支持用户编辑与保存。'
@@ -137,6 +143,27 @@ export function mountCollabPanel(host,view) {
    * 轮询只在「生成终局」或「拾取到建议」时停止；idle 继续轮询，
    * 因为 generate 返回成功时 Pi 的 run 往往尚未产出任何事件。 */
   function stopPolling(){ if(polling!==null){window.clearInterval(polling);polling=null;} }
+  function offerReopenAfterHistory() {
+    if (!alive || !waitingForHistory) return;
+    const next = context();
+    if (!next.valid || next.signature !== captured.signature || !next.hasHistory || captured.hasHistory) return;
+    waitingForHistory = false;
+    status.textContent = '会话记录已更新，可以重新打开协同文档。';
+    reload.hidden = false;
+  }
+  function showMissingPrerequisite(result) {
+    if (result?.code !== 'collab_git_required' && result?.code !== 'collab_session_pending') return false;
+    invalid = true;
+    stopPolling();
+    busy = false;
+    generating = false;
+    waitingForHistory = result.code === 'collab_session_pending';
+    reload.hidden = true;
+    render(result.error);
+    create.hidden = agentRow.hidden = source.hidden = true;
+    offerReopenAfterHistory();
+    return true;
+  }
   function startPolling(){ stopPolling(); polling=window.setInterval(()=>void pollStatus(),1500); }
   async function pollStatus() {
     if(!current()||busy||pollPending)return false;
@@ -145,6 +172,7 @@ export function mountCollabPanel(host,view) {
       const myPoll=++pollSequence;
       const result=await collabDocumentAction({action:'proposal_status',editorId:snapshot?.editorId,expectedRevision:snapshot?.document?.revision??null},captured.headers);
       if(!current()||myPoll!==pollSequence)return false;
+      if(showMissingPrerequisite(result))return false;
       if(!result?.ok){stopPolling();generating=false;reload.hidden=false;render(result?.error||'建议状态查询失败。');return false;}
       if(result.generating){generating=true;render();return true;}
       const generation=result.generation||null;
@@ -185,6 +213,7 @@ export function mountCollabPanel(host,view) {
     if(!current()||requestSequence!==sequence){if(action==='open'&&result?.ok)closeEditor(result.editorId);return;}
     busy=false;
     if(!result?.ok) {
+      if(showMissingPrerequisite(result))return;
       reload.hidden=false;
       const conflict=['collab_conflict','collab_editor_expired','collab_scope_unavailable'].includes(result?.code);
       if(conflict){canvas?.update({readOnly:true,canUndo:false,canRedo:false});reload.hidden=false;invalid=true;}
@@ -199,21 +228,30 @@ export function mountCollabPanel(host,view) {
     else if(action==='open'&&result.proposalSourceAvailable){void pollStatus().then(stillGenerating=>{if(stillGenerating)startPolling();});}
   }
   function invalidate(event) {
+    if (!alive) return;
     const hardBoundary=['pi-gui:session-switch','pi-gui:workspace-generation'].includes(event?.type);
-    if(!alive||!hardBoundary&&context().signature===captured.signature && context().valid)return;
+    const next = context();
+    if (!hardBoundary && next.signature === captured.signature && next.valid === captured.valid) {
+      // Classic announces the owner synchronously before applying get_state.
+      if (waitingForHistory && event?.type === 'pi-gui:session-evidence-context') queueMicrotask(offerReopenAfterHistory);
+      else if (waitingForHistory) offerReopenAfterHistory();
+      return;
+    }
+    waitingForHistory = false;
     invalid=true;sequence++;pollSequence++;stopPolling();generating=false;closeEditor(snapshot?.editorId);snapshot=null;busy=false;
     dismissOwnedConfirmation();
     revokeDownloads();
     closeHelp();help.hidden=true;subtitle.hidden=true;subtitle.textContent=subtitle.title='';
     canvas?.destroy();productivity?.destroy();proposal?.destroy();canvas=productivity=proposal=null;
     canvasHost.replaceChildren();productivityHost.replaceChildren();proposalHost.replaceChildren();
-    create.hidden=true;reload.hidden=false;
+    create.hidden=agentRow.hidden=source.hidden=true;
+    reload.hidden=reload.disabled=false;
     status.textContent='会话或工作区已变化，旧编辑器已失效。请重新打开。';
   }
   create.onclick=()=>void request('create');
   // Recovery is a fresh content intent, unlike an ordinary singleton activation.
   // Dispose first so the old editor, polling, downloads and confirmation retire.
-  reload.onclick=()=>{if(alive&&view.isCurrent())openCollabPanel({replace:true});};
+  reload.onclick=()=>{if(alive&&!reload.hidden&&view.isCurrent())openCollabPanel({replace:true});};
   const events=['pi-gui:workspace-generation','pi-gui:session-switch','pi-gui:git-scope','pi-gui:workspace-view','pi-gui:session-evidence-context'];
   for(const event of events)document.addEventListener(event,invalidate);
   const offRuntime=onRuntimeChange(invalidate);
@@ -226,5 +264,8 @@ export function mountCollabPanel(host,view) {
     canvas?.destroy();productivity?.destroy();proposal?.destroy();create.onclick=reload.onclick=null;generateBtn.onclick=null;
   });
   if(captured.valid)void request('open');
-  else {invalid=true;status.textContent='请先打开一个已就绪的会话。';reload.hidden=false;}
+  else {
+    invalid = true;
+    status.textContent = captured.draft ? '请先在 Git 项目的会话中发送一条消息，收到回复后再打开协同文档。' : '请先打开一个已就绪的会话。';
+  }
 }

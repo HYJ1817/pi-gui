@@ -22,6 +22,14 @@ editorState 为不持久化的 `{undoStack,redoStack}`，历史上限 100。接�
 
 `createCollabAuthority({classic,registry,withWorkspace}) -> withAuthority(req,action)`。复用现有完整 review-comment-authority 取证流程，使用独立 collab 命名空间。回调 scope 至少 `{key,token,sessionId,assertCurrent,projectRoot,workspaceCwd,gitCommon}`；key/token 为 64 位 hex，sessionId 是服务端根据已验证身份派生的 64 字符以内不透明 ID，不泄漏原生路径。key 稳定用于重开；token 绑定完整活 owner/context，代次变化失效。校验 focused conversation、runtime generation、workspace epoch、backendInstance、原生 session 文件身份。安全错误闭集 `collab_*`，禁止原始 message 泄漏。
 
+### 当前工作区与打开条件（补充）
+
+协同文档依赖可验证的 Git 工作区和原生会话记录。已聚焦的 Runtime 会话使用自己的 owner、工作区和原生记录，Classic 可以没有打开项目。服务端验证通过后才允许读取或新建文档。以下错误均返回 HTTP 409。
+
+- `collab_git_required` 表示当前目录缺少可用的 Git 工作区，包括普通目录、Git 不可用或仓库无法解析。面板提示切换到 Git 项目中的会话或检查本机 Git 和仓库状态。
+- `collab_session_pending` 仅用于会话身份一致、`get_state` 明确报告零条消息并提供原生文件绝对路径、当前仍无可绑定记录的情形。面板提示先发送一条消息，收到回复后再打开。会话记录更新后可重新打开并由后端再次验证。
+- `collab_scope_unavailable` 用于会话或工作区已变化、已绑定的文件身份失效或证据不足等情况。面板保留「重新打开」以重新取得当前身份。前两种情况在条件未改变时隐藏该操作。
+
 ## UI 边界（Z1/Z2）
 
 `mountCollabCanvas(host,{document,readOnly=false,onOperations=()=>{},onUndo=()=>{},onRedo=()=>{},confirmDelete?}) -> {update({document,readOnly?,busy?,error?,canUndo?,canRedo?}),destroy()}`。
