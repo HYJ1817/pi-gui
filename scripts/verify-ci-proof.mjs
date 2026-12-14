@@ -148,10 +148,12 @@ export async function resolveTagCommit({ api, repo, tag }) {
   return sha;
 }
 
-async function fetchJobs(api, repo, runId) {
+export async function fetchJobs(api, repo, runId, { allAttempts = false } = {}) {
+  validateRepo(repo);
+  if (!/^[1-9]\d*$/.test(String(runId))) throw apiError('invalid_run_id', 'Invalid Actions run ID.');
   return readPages(
     api,
-    `/repos/${repo}/actions/runs/${runId}/jobs?filter=latest&per_page=${PAGE_SIZE}`,
+    `/repos/${repo}/actions/runs/${runId}/jobs?filter=${allAttempts ? 'all' : 'latest'}&per_page=${PAGE_SIZE}`,
     'jobs',
   );
 }

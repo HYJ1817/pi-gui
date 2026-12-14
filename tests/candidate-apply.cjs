@@ -12,10 +12,34 @@ const check=async(name,fn)=>{await fn();n++;console.log('ok '+name);};
  git('init','-b','main');git('config','user.name','fixture');git('config','user.email','f@example.invalid');git('config','core.autocrlf','false');fs.writeFileSync(path.join(root,'a.txt'),'base\n');fs.writeFileSync(path.join(root,'delete.txt'),'delete\n');git('add','.');git('commit','-m','base');
  const worktrees=createWorktrees({dataDir:data,getProjects:()=>[{path:root}],getContext:()=>({cwd:root,generation:1})});
  const scope={key:'a'.repeat(64),token:'owner-1',projectRoot:root,assertCurrent(){}};
- async function scenario(){git('reset','--hard','HEAD');if(fs.existsSync(path.join(root,'new.txt')))fs.unlinkSync(path.join(root,'new.txt'));fs.writeFileSync(path.join(root,'a.txt'),'staged\n');git('add','a.txt');fs.writeFileSync(path.join(root,'a.txt'),'working\n');const source=await captureCandidateInput(root),ob=observeAdoptionSnapshot(source);
-  const p=await worktrees.prepareCandidate({project:root,source:source.head,branch:'fixture/'+randomUUID()},1),made=await worktrees.createCandidate({nonce:p.nonce},1),workspace=made.workspace;const pre=await installCandidateInput(source,workspace.path),input=observeAdoptionSnapshot(pre);
-  fs.writeFileSync(path.join(workspace.path,'a.txt'),'result\n');fs.writeFileSync(path.join(workspace.path,'new.txt'),'new\n');fs.unlinkSync(path.join(workspace.path,'delete.txt'));
-  const post=await captureCandidateInput(workspace.path,{includeNew:true}),result={...await compareCandidateInput(pre,post),reliable:true,unconfirmedReasons:[]},run={id:randomUUID(),state:'completed',sourceScope:scope.key,inputId:source.contentId,workspace};return{run,result,adoptionEvidence:createAdoptionEvidence({run,result,source:ob,input,output:observeAdoptionSnapshot(post)})};
+ // Only the source and transaction store are written by apply/recovery. Keep
+ // one real candidate worktree for the identical input. Production preflight
+ // rechecks its original file identities and bytes on every prepare/confirm.
+ async function buildCandidate(source){
+  const prepared=await worktrees.prepareCandidate({project:root,source:source.head,branch:'fixture/'+randomUUID()},1);
+  const {workspace}=await worktrees.createCandidate({nonce:prepared.nonce},1);
+  const pre=await installCandidateInput(source,workspace.path);
+  const input=observeAdoptionSnapshot(pre);
+  fs.writeFileSync(path.join(workspace.path,'a.txt'),'result\n');
+  fs.writeFileSync(path.join(workspace.path,'new.txt'),'new\n');
+  fs.unlinkSync(path.join(workspace.path,'delete.txt'));
+  const post=await captureCandidateInput(workspace.path,{includeNew:true});
+  const result={...await compareCandidateInput(pre,post),reliable:true,unconfirmedReasons:[]};
+  return {workspace,input,output:observeAdoptionSnapshot(post),result};
+ }
+ let candidate;
+ async function scenario(){
+  git('reset','--hard','HEAD');
+  if(fs.existsSync(path.join(root,'new.txt')))fs.unlinkSync(path.join(root,'new.txt'));
+  fs.writeFileSync(path.join(root,'a.txt'),'staged\n');
+  git('add','a.txt');
+  fs.writeFileSync(path.join(root,'a.txt'),'working\n');
+  const source=await captureCandidateInput(root);
+  candidate ??= await buildCandidate(source);
+  const {workspace,input,output,result}=structuredClone(candidate);
+  assert.equal(source.contentId,input.contentId,'fresh source must match the retained candidate input');
+  const run={id:randomUUID(),state:'completed',sourceScope:scope.key,inputId:source.contentId,workspace};
+  return {run,result,adoptionEvidence:createAdoptionEvidence({run,result,source:observeAdoptionSnapshot(source),input,output})};
  }
  const options={dataDir:data,worktrees,assertIdle(){},protectedRoots:()=>[root]};let app=createCandidateApply(options),saved;
  const until=async predicate=>{for(let i=0;i<300;i++){if(predicate())return;await new Promise(r=>setTimeout(r,20));}throw Error('fixture timeout');};

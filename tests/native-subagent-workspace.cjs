@@ -2,6 +2,7 @@ const baseAssert = require('node:assert/strict'), fs = require('node:fs'), os = 
 const {execFileSync} = require('node:child_process');
 const {randomUUID,createHash} = require('node:crypto');
 const {writePackage,builtin,control,send} = require('./native-subagent-tool-policy.cjs');
+const { createRepositoryFixture } = require('./fixtures/native-subagent-repository.cjs');
 let assertions = 0, scenarios = 0;
 const assert = new Proxy(baseAssert,{get:(target,name) => typeof target[name] === 'function'
   ? (...args) => {assertions++; return target[name](...args);} : target[name]});
@@ -25,12 +26,12 @@ function git(cwd,...args) {
   const {createSessionToolBridge} = await import('../server/session-tool-bridge.js');
   const {createNativeToolPolicy,createSubagentToolPolicy,bindNativeToolPolicy} = await import('../server/subagents/tool-policy.js');
   const began = Date.now();
+  const copyRepository = createRepositoryFixture(git);
   async function fixture(action) {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(),'native-workspace-composition-')), world = canonicalPath(temp);
-    const repo = path.join(world,'repo 中文'), data = path.join(world,'data'); fs.mkdirSync(repo); fs.mkdirSync(data);
-    git(repo,'init','-b','main');git(repo,'config','user.name','Fixture');git(repo,'config','user.email','fixture@example.invalid');git(repo,'config','core.autocrlf','false');
-    fs.writeFileSync(path.join(repo,'file.txt'),'base\n');fs.writeFileSync(path.join(repo,'.gitignore'),'*.local\n');git(repo,'add','.');git(repo,'commit','-m','base');
-    const base = git(repo,'rev-parse','HEAD'), common = canonicalPath(path.join(repo,'.git'));
+    const repo = path.join(world,'repo 中文'), data = path.join(world,'data'); fs.mkdirSync(data);
+    const base = copyRepository(repo);
+    const common = canonicalPath(path.join(repo,'.git'));
     const workspace = {root:repo,cwd:repo,projectId:'fixture-project',repoId:'fixture-repo',workspaceId:'fixture-main',workspaceEpoch:'fixture-epoch',branch:'main'};
     const state = {current:true,participants:true,canCreate:true,publicBusy:true,activated:0,scope:1};
     const parent = {workspace,witness:{cwd:repo},check(){if(!state.current)throw Object.assign(Error('stale_parent_scope'),{code:'stale_parent_scope'});},valid:()=>state.current};

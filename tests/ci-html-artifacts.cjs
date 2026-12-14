@@ -156,7 +156,7 @@ test('clock and normal sample helpers never execute as standalone canonical suit
 });
 
 test('Artifact UI/security/process boundaries get intentional groups, including node --test', async () => {
-  const { classifyTestCommand } = await planner;
+  const { classifyTestCommand, createTestGroupPlan } = await planner;
   for (const mode of ['node ', 'node --test ']) {
     for (const name of ['ui', 'frame', 'layout', 'reading', 'viewer']) {
       assert.equal(classifyTestCommand(`${mode}tests/html-artifact-${name}.cjs`), 'ui');
@@ -165,7 +165,13 @@ test('Artifact UI/security/process boundaries get intentional groups, including 
     assert.equal(classifyTestCommand(`${mode}tests/html-artifact-process.cjs`), 'faults');
     assert.equal(classifyTestCommand(`${mode}tests/html-artifact-backend.cjs`), 'core');
   }
-  assert.equal(classifyTestCommand('node --test tests/future-one.cjs tests/future-two.cjs'), 'core');
+  const future = 'node --test tests/future-one.cjs tests/future-two.cjs';
+  assert.equal(classifyTestCommand(future), null);
+  const plan = createTestGroupPlan({ root, packageJson: { scripts: {
+    ...packageJson.scripts, test: `${packageJson.scripts.test} && ${future}`,
+  } } });
+  const scheduled = [...plan.byGroup.values()].flat().filter(command => command.includes('tests/future-'));
+  assert.deepEqual(scheduled, [future], 'keep new multi-file invocations intact on exactly one runner');
   assert.equal(classifyTestCommand('node --test tests/html-artifact-ui.cjs tests/html-artifact-security.cjs'), 'core',
     'a mixed multi-file invocation stays intact on one runner');
 });

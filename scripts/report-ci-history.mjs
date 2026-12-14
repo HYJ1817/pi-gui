@@ -21,14 +21,24 @@ export function statistics(input) {
 
 export function analyzeHistory(input) {
   const runs = input.map(run => {
-    const attempts = run.attempts.map(attempt => {
-      const jobs = attempt.jobs.map(job => ({ ...job, durationMs: job.conclusion === 'skipped' ? null : duration(job.startedAt, job.completedAt) }));
-      const executed = jobs.filter(job => job.conclusion !== 'skipped');
-      const ends = jobs.map(job => job.completedAt).filter(validTime).sort();
+    const attempts = run.attempts.map((attempt, index) => {
+      // GitHub copies untouched jobs into the rerun with new job IDs. Older
+      // saved reports have no runnerId, but retain the exact execution span.
+      const previous = run.attempts[index - 1]?.jobs ?? [];
+      const jobs = attempt.jobs.map(job => {
+        const carriedOver = Date.parse(job.completedAt) <= Date.parse(attempt.startedAt) && previous.some(prior =>
+          prior.name === job.name && prior.runnerId === job.runnerId && prior.conclusion === job.conclusion &&
+          prior.startedAt === job.startedAt && prior.completedAt === job.completedAt);
+        const durationMs = carriedOver || job.conclusion === 'skipped' ? null : duration(job.startedAt, job.completedAt);
+        return { ...job, carriedOver, durationMs, testExecutionMs: carriedOver ? null : job.testExecutionMs };
+      });
+      const current = jobs.filter(job => !job.carriedOver);
+      const executed = current.filter(job => job.conclusion !== 'skipped');
+      const ends = current.map(job => job.completedAt).filter(validTime).sort();
       const completedAt = ends.at(-1) || null;
       return { ...attempt, jobs, completedAt, wallTimeMs: duration(attempt.startedAt, completedAt),
         runnerTimeMs: executed.length && executed.every(job => job.durationMs !== null) ? executed.reduce((sum, job) => sum + job.durationMs, 0) : null,
-        cause: attempt.conclusion === 'success' ? null : attempt.conclusion === 'timed_out' || jobs.some(job => job.conclusion === 'timed_out') ? 'timeout' : attempt.conclusion === 'cancelled' ? 'cancelled_source_unknown' : 'unknown',
+        cause: attempt.conclusion === 'success' ? null : attempt.conclusion === 'timed_out' || current.some(job => job.conclusion === 'timed_out') ? 'timeout' : attempt.conclusion === 'cancelled' ? 'cancelled_source_unknown' : 'unknown',
       };
     });
     const gaps = attempts.slice(1).map((attempt, index) => duration(attempts[index].completedAt, attempt.startedAt));
@@ -39,7 +49,7 @@ export function analyzeHistory(input) {
     };
   });
   const all = runs.flatMap(run => run.attempts);
-  const jobs = all.flatMap(attempt => attempt.jobs);
+  const jobs = all.flatMap(attempt => attempt.jobs).filter(job => !job.carriedOver);
   const first = runs.map(run => run.attempts[0]);
   const ratio = outcome => first.length ? first.filter(attempt => attempt.conclusion === outcome).length / first.length : null;
   return {
@@ -52,7 +62,7 @@ export function analyzeHistory(input) {
     firstAttemptGroups: Object.fromEntries([...new Set(jobs.map(job => job.name))].sort().map(name => [name, statistics(runs.flatMap(run => run.attempts[0].jobs).filter(job => job.name === name).map(job => job.durationMs))])),
     groupOutcomes: Object.fromEntries([...new Set(jobs.map(job => job.name))].sort().map(name => [name, Object.fromEntries(['success', 'failure', 'cancelled', 'skipped', 'timed_out', null].map(outcome => [outcome || 'unknown', jobs.filter(job => job.name === name && job.conclusion === outcome).length]))])),
     quantilePolicy: 'P90/P95 unavailable below 20 observations; empirical nearest rank otherwise; descriptive only, no stable-tail claim',
-    timingPolicy: 'wall: first attempt run_started_at to latest observed job completion; runner: sum non-skipped job start/end spans across attempts; retryGap: observed inter-attempt gaps; queue unavailable; skipped job duration unavailable',
+    timingPolicy: 'wall: first attempt run_started_at to latest observed job completion; runner: sum job spans excluding skipped and carried-over jobs; retryGap: observed inter-attempt gaps; queue unavailable; skipped job duration unavailable',
     runs,
   };
 }
@@ -71,7 +81,7 @@ function collect(repository, limit) {
       const jobs = [];
       for (let page = 1; ; page++) {
         const response = api(`repos/${repository}/actions/runs/${run.id}/attempts/${attempt}/jobs?per_page=100&page=${page}`);
-        jobs.push(...response.jobs.map(job => ({ id: job.id, name: job.name, startedAt: job.started_at, completedAt: job.completed_at, conclusion: job.conclusion,
+        jobs.push(...response.jobs.map(job => ({ id: job.id, runnerId: job.runner_id, name: job.name, startedAt: job.started_at, completedAt: job.completed_at, conclusion: job.conclusion,
           testExecutionMs: (() => { const step = job.steps?.find(step => step.name === 'Run canonical test group'); return step ? duration(step.started_at, step.completed_at) : null; })(),
         })));
         if (jobs.length >= response.total_count) break;

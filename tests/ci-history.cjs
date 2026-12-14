@@ -29,5 +29,22 @@ const assert = require('node:assert/strict');
   assert.equal(report.runs[1].attempts[0].cause, 'cancelled_source_unknown');
   const skipped = analyzeHistory([{ id: 3, attempts: [{ attempt: 1, conclusion: 'failure', startedAt: at(0), jobs: [job('Electron build check', 1, 2, 'skipped')] }] }]);
   assert.equal(skipped.groups['Electron build check'].n, 0, 'skipped job timestamps are not runner execution evidence');
-  console.log('ci-history: 21 assertions passed (unique runs, attempts, timing and unavailable quantiles)');
+  // Rerunning failed jobs creates new job IDs for carried-over executions too.
+  const core = { ...job('Tests (core)', 1, 10, 'success'), id: 10, runnerId: 7, testExecutionMs: 8000 };
+  const retry = analyzeHistory([{ id: 4, attempts: [
+    { attempt: 1, startedAt: at(0), conclusion: 'failure', jobs: [core, job('Tests (security)', 1, 3, 'failure')] },
+    { attempt: 2, startedAt: at(20), conclusion: 'success', jobs: [{ ...core, id: 20 }, job('Tests (security)', 21, 26, 'success')] },
+    { attempt: 3, startedAt: at(30), conclusion: 'success', jobs: [{ ...core, id: 30 }, job('Tests (security)', 21, 26, 'success'), job('CI gate', 30, 31, 'success')] },
+  ] }]);
+  assert.equal(retry.runs[0].runnerTimeMs, 17000);
+  assert.deepEqual(retry.runs[0].attempts.map(attempt => attempt.runnerTimeMs), [11000, 5000, 1000]);
+  assert.equal(retry.runs[0].attempts[1].jobs[0].carriedOver, true);
+  assert.equal(retry.runs[0].attempts[1].jobs[0].testExecutionMs, null);
+  assert.equal(retry.groups['Tests (core)'].n, 1);
+  assert.equal(retry.groupOutcomes['Tests (core)'].success, 1);
+  assert.equal(retry.groups['Tests (security)'].n, 2);
+  assert.equal(retry.groupOutcomes['Tests (security)'].failure, 1);
+  assert.equal(retry.groupOutcomes['Tests (security)'].success, 1);
+  assert.equal(retry.runs[0].wallTimeMs, 31000);
+  console.log('ci-history: 31 assertions passed (unique executions, attempts, timing and unavailable quantiles)');
 })().catch(error => { console.error(error); process.exitCode = 1; });

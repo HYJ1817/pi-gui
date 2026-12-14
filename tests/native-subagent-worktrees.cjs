@@ -5,6 +5,7 @@ const path = require('node:path');
 const { randomUUID, createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { Readable } = require('node:stream');
+const { createRepositoryFixture } = require('./fixtures/native-subagent-repository.cjs');
 
 let count = 0;
 const started = Date.now();
@@ -28,15 +29,13 @@ async function check(name, fn) { await fn(); count++; console.log('  ok  ' + nam
 (async () => {
   const { createWorktrees } = await import('../server/worktrees.js');
   const { canonicalPath } = await import('../lib/safe-path.js');
+  const copyRepository = createRepositoryFixture(git, { includeSource: true });
   async function fixture(action) {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'native-task-worktrees-'));
     const repo = path.join(canonicalPath(temp), 'repo 中文'), data = path.join(canonicalPath(temp), 'data');
-    fs.mkdirSync(repo); fs.mkdirSync(data); fs.mkdirSync(path.join(repo, 'src'));
-    git(repo, 'init', '-b', 'main'); git(repo, 'config', 'core.autocrlf', 'false');
-    git(repo, 'config', 'user.name', 'Fixture'); git(repo, 'config', 'user.email', 'fixture@example.invalid');
-    fs.writeFileSync(path.join(repo, 'file.txt'), 'base\n'); fs.writeFileSync(path.join(repo, 'src/keep.txt'), 'source\n');
-    fs.writeFileSync(path.join(repo, '.gitignore'), '*.local\n'); git(repo, 'add', '.'); git(repo, 'commit', '-m', 'base');
-    const common = canonicalPath(path.join(repo, '.git')), base = git(repo, 'rev-parse', 'HEAD');
+    fs.mkdirSync(data);
+    const base = copyRepository(repo);
+    const common = canonicalPath(path.join(repo, '.git'));
     const state = { cwd: repo, generation: 1, scope: 1, kind: 'classic', activeParent: true, stop: false, maintenance: false,
       cleanup: false, writer: false, lease: false, activated: 0, project: repo,
       parent: { root: repo, cwd: repo, common }, registered: [{ path: repo }, { path: path.join(repo, 'src') }], accepted: new Set(), phases: [], hook: () => {} };

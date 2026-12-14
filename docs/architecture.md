@@ -12,6 +12,12 @@
 代码审查见 [REVIEW.md](../REVIEW.md)，按任务选择文档见 [文档导航](README.md)。
 文中的阶段记录须结合当前代码阅读，不替代测试执行政策或正式发布流程。
 
+## CI 调度与验收证据
+
+`package.json` 持有完整测试链。`scripts/test-group-plan.mjs` 递归展开生命周期，按环境依赖和历史耗时分配不可拆的命令批次。`scripts/run-test-group.mjs` 校验计划、输出矩阵，再在各自 Windows VM 的独立 checkout、用户目录 TEMP 和端口段内串行执行。打包使用另一台 VM，在计划通过后并行运行。调度规则和权重更新见[测试规范](testing.md#ci-负载均衡维护)。
+
+`scripts/ci-results.mjs` 持久化每组进度和有序计划摘要。`scripts/summarize-ci-results.mjs` 从同一 checkout 重建计划，单独重跑时向 Actions 核对每个分片实际执行的尝试。`CI gate` 同时要求证据完整、计划成功、测试矩阵成功和 Electron 构建验证成功。发布仍由 `scripts/verify-ci-proof.mjs` 独立验证精确提交的 main push 和最终 gate，详见[发布流程](releasing.md)。
+
 ## T1 只读 Specs
 
 `server/specs.js` 只发现当前项目的根 `SPEC.md` 与 `specs/` 下 Markdown，返回不透明文档 ID；

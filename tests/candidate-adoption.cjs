@@ -33,8 +33,9 @@ const check=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
    return {saved,workspace,pre,post};
  }
  try{
-   for(const kind of ['clean','working','staged','both']){
-     const {saved,pre}=await scenario(kind),index=fs.readFileSync(file('.git/index')),original=fs.readFileSync(file('file.txt'));
+   async function checkInput(kind){
+     const current=await scenario(kind);
+     const {saved,pre}=current,index=fs.readFileSync(file('.git/index')),original=fs.readFileSync(file('file.txt'));
      await check(kind+' input checks exact dirty bytes and keeps index unchanged',async()=>{
        const r=await api.checkCandidateAdoption({saved,scope,worktrees:manager,assertIdle(){}});
        assert.equal(r.state,'checked_readonly');assert.equal(r.canApply,false);assert.equal(r.code,'candidate_apply_unavailable');assert(!r.nonce);
@@ -49,12 +50,19 @@ const check=async(name,fn)=>{await fn();passed++;console.log('ok '+name);};
          assert.equal((await api.checkCandidateAdoption({saved,scope,worktrees:manager,assertIdle(){}})).state,'checked_readonly');
        }finally{Object.assign(fs,originals);fs.openSync=open;}
      });
+     return current;
    }
-   let s=await scenario('both'),saved=s.saved;
+   for(const kind of ['clean','working','staged'])await checkInput(kind);
+   // Keep the verified staged + working input for source-only conflicts.
+   // Candidate mutations below still use separate, freshly created worktrees.
+   let s=await checkInput('both'),saved=s.saved;
    await check('observation refuses traversal before filesystem inspection',()=>assert.throws(()=>api.observeAdoptionSnapshot({...s.pre,files:[{...s.pre.files[0],path:'../outside'}]}),e=>e.code==='candidate_unsafe'));
    await check('same status but different bytes conflicts',async()=>{write('file.txt','new user change\r\n');await rejects(saved);write('file.txt','working\r\n');});
-   await check('logical staged changes conflict',async()=>{git('add','file.txt');await rejects(saved);});
-   s=await scenario('both');saved=s.saved;
+   await check('logical staged changes conflict',async()=>{
+     const index=fs.readFileSync(file('.git/index'));
+     git('add','file.txt');
+     try{await rejects(saved);}finally{fs.writeFileSync(file('.git/index'),index);}
+   });
    await check('index cache format alone does not change logical input',async()=>{git('update-index','--index-version','4');const r=await api.checkCandidateAdoption({saved,scope,worktrees:manager,assertIdle(){}});assert.equal(r.state,'checked_readonly');});
    await check('new target occupied refuses overwrite',async()=>{write('new.txt','user occupant');await rejects(saved,'candidate_untracked');assert.equal(fs.readFileSync(file('new.txt'),'utf8'),'user occupant');fs.unlinkSync(file('new.txt'));});
    await check('empty directory occupying creation target refuses',async()=>{fs.mkdirSync(file('new.txt'));try{await rejects(saved);}finally{fs.rmdirSync(file('new.txt'));}});
