@@ -273,6 +273,10 @@ async function main() {
         finish();
       }
       expire();
+      if (mode !== 'read failure') {
+        check(w.S.thread.textContent.includes('无法读取历史消息') && !w.el.toasts.textContent.includes('请刷新重试'),
+          `${mode} reports the recovery limit inline without covering the answer`);
+      }
       reply('get_messages', { messages: [{ role: 'user', content: 'stale history' }] });
       check(!w.S.streaming && w.S.thread.querySelectorAll('.msg.assistant').length === 1
         && w.S.thread.textContent.includes('final answer') && !w.S.thread.textContent.includes('stale history'),

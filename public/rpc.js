@@ -54,7 +54,7 @@ export function boot() {
   };
   load.deadline = setTimeout(() => {
     if (!isCurrentHistoryLoad(load) || load.messages) return;
-    historyReadFailed(load, '读取超时，请刷新重试。');
+    historyReadFailed(load, '读取超时，请刷新重试。', { inlineOnly: true });
     requestDetails();
   }, HISTORY_READ_TIMEOUT);
   const recovering = load.initial && S.streaming;
@@ -134,12 +134,12 @@ function cancelHistoryLoad() {
   reconnectRead = null;
 }
 
-function historyReadFailed(load, error) {
+function historyReadFailed(load, error, { inlineOnly = false } = {}) {
   if (historyLoad !== load || load.messages) return;
   if (!isCurrentHistoryLoad(load) || load.fence !== classicHistoryFence()) return cancelHistoryLoad();
   if (initialBacklog && load.initial) backlogAuthority = bootAuthority(load);
   clearRecoveryHint(load);
-  toast(error || '命令 get_messages 执行失败', 'error');
+  if (!inlineOnly) toast(error || '命令 get_messages 执行失败', 'error');
   noteLoadFailure(`无法读取历史消息：${error || '上游没有说明原因'}`);
   flushBootFrames(load);
   cancelHistoryLoad();
@@ -334,7 +334,7 @@ export function captureClassicBootReplay(event, frameLength) {
       clearBootFrames(load);
       if (frameLength > HISTORY_LENGTH_LIMIT) return true;
     } else {
-      historyReadFailed(load, '恢复内容过多，请刷新重试。');
+      historyReadFailed(load, '恢复内容过多，请刷新重试。', { inlineOnly: true });
       return false;
     }
   }
