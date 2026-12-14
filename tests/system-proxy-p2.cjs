@@ -104,15 +104,62 @@ test('PAC fallback tries the next supported proxy but never a DIRECT fallback', 
   assert.throws(() => route('SOCKS 127.0.0.1:1080'), { code: 'proxy_unreachable' });
 });
 
-async function gatewayConnect(gateway, host, port) {
+async function gatewayConnect(gateway, host, port, routeHost) {
   const endpoint = new URL(gateway.bootstrapURL());
   return new Promise((resolve, reject) => {
     const req = http.request({ host: endpoint.hostname, port: endpoint.port, method: 'CONNECT', path: `${host}:${port}`,
-      headers: { 'Proxy-Authorization': 'Basic ' + Buffer.from(endpoint.username + ':' + endpoint.password).toString('base64') } });
+      headers: { 'Proxy-Authorization': 'Basic ' + Buffer.from(endpoint.username + ':' + endpoint.password).toString('base64'),
+        ...(routeHost && { 'x-pi-gui-route-host': routeHost }) } });
     req.once('connect', (res, socket) => resolve({ status: res.statusCode, socket }));
     req.once('error', reject); req.end();
   });
 }
+
+test('desktop update hosts use proxy DNS across HTTP, SOCKS5 and PAC with a DIRECT tail', async t => {
+  const port = await echo(t), proxy = await httpProxy(t, port), socks = await socksProxy(t, port);
+  const lookups = [];
+  let proxyRoute = `PROXY 127.0.0.1:${proxy.port}`;
+  const gateway = createSystemProxy({ resolveProxy: async () => proxyRoute,
+    lookup(host, _options, callback) {
+      lookups.push(host);
+      if (host === 'pi.dev') return callback(Error('DNS unavailable'));
+      callback(null, [{ address: host === 'github.com' ? '198.18.0.1' : '93.184.216.34', family: 4 }]);
+    } });
+  await gateway.start(); t.after(() => gateway.stop());
+  const githubHosts = ['api.github.com', 'github.com', 'release-assets.githubusercontent.com', 'objects.githubusercontent.com'];
+  for (const host of [...githubHosts, 'pi.dev']) {
+    if (host === 'github.com') proxyRoute += '; DIRECT';
+    if (host === 'pi.dev') proxyRoute = `SOCKS5 127.0.0.1:${socks.port}`;
+    const result = await gatewayConnect(gateway, host, 443);
+    t.after(() => result.socket.destroy());
+    assert.equal(result.status, 200, host);
+    await roundtrip(result.socket);
+  }
+  assert.deepEqual(lookups, []);
+  assert.deepEqual(proxy.seen, githubHosts.map(host => ({ authority: `${host}:443`, auth: undefined })));
+  assert.deepEqual(socks.seen, ['pi.dev']);
+});
+
+test('update routing preserves pinned IPs, direct DNS and ordinary checks outside exact HTTPS authorities', async t => {
+  const proxy = await httpProxy(t, await echo(t));
+  let proxyRoute = `PROXY 127.0.0.1:${proxy.port}`;
+  const gateway = createSystemProxy({ resolveProxy: async () => proxyRoute,
+    lookup: (_host, _options, callback) => callback(null, [{ address: '127.0.0.1', family: 4 }]) });
+  await gateway.start(); t.after(() => gateway.stop());
+  const pinned = await gatewayConnect(gateway, '93.184.216.34', 443, 'github.com');
+  assert.equal(pinned.status, 200);
+  await roundtrip(pinned.socket);
+  for (const [host, port] of [['api.github.com.example', 443], ['github.com', 8443], ['mirror.pi.dev', 443]]) {
+    const result = await gatewayConnect(gateway, host, port);
+    result.socket.destroy();
+    assert.equal(result.status, 502);
+  }
+  proxyRoute = 'DIRECT';
+  const direct = await gatewayConnect(gateway, 'api.github.com', 443);
+  direct.socket.destroy();
+  assert.equal(direct.status, 502);
+  assert.deepEqual(proxy.seen, [{ authority: '93.184.216.34:443', auth: undefined }]);
+});
 
 test('authenticated gateway accepts a public PAC proxy prefix without ever using its DIRECT fallback', async t => {
   let directAttempts = 0;

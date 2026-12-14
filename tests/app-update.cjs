@@ -53,6 +53,66 @@ test('busy multiple sessions refuse install without launching or quitting',async
   let launched=0,quit=0;const {u}=setup(t,{prepare:async()=>({ok:false,code:'busy-runtime'}),launch:async()=>launched++,quit:async()=>quit++});
   await u.download({confirm:true});assert.equal((await u.install({confirm:true})).code,'busy-runtime');assert.equal(launched+quit,0);assert.equal(u.state().phase,'ready');
 });
+test('temporary metadata failures allow installation retry without another download', async t => {
+  let metadata = release, launches = 0, prepares = 0;
+  const { u, calls } = setup(t, {
+    readUpdate: async () => {
+      if (metadata instanceof Error) throw metadata;
+      return metadata;
+    },
+    prepare: async () => { prepares++; return { ok: true }; },
+    launch: async () => { launches++; },
+  });
+  assert.equal((await u.download({ confirm: true })).ok, true);
+  const versionOnly = { ...release, release: { tag: release.release.tag, partial: true, assets: [] } };
+  for (const unavailable of [null, { ok: false, code: 'network' }, { ok: false, code: 'timeout' },
+    { ok: false, code: 'rate-limit' }, { ok: false, code: 'github-error' }, Error('offline'), versionOnly]) {
+    metadata = unavailable;
+    const result = await u.install({ confirm: true });
+    assert.equal(result.code, 'metadata_unavailable');
+    assert.equal(u.state().phase, 'ready');
+    assert.equal(prepares + launches, 0);
+  }
+  metadata = release;
+  assert.equal((await u.install({ confirm: true })).ok, true);
+  assert.equal(launches, 1);
+  assert.equal(calls.length, 1);
+});
+test('metadata failure blocks download and changed official assets still invalidate a ready package', async t => {
+  let metadata = { ok: false, code: 'timeout' };
+  const { u, calls } = setup(t, { readUpdate: async () => metadata });
+  assert.equal((await u.download({ confirm: true })).code, 'metadata_unavailable');
+  metadata = { ...release, release: { ...release.release, partial: true, assets: [release.release.assets[1]] } };
+  assert.equal((await u.download({ confirm: true })).code, 'metadata_unavailable');
+  assert.equal(calls.length, 0);
+  metadata = release;
+  assert.equal((await u.download({ confirm: true })).ok, true);
+  metadata = releaseFor('0.28.0');
+  assert.equal((await u.install({ confirm: true })).code, 'invalid_asset');
+  assert.equal(u.state().phase, 'failed');
+});
+test('partial release needs only the current package and checksum', async t => {
+  for (const mode of ['installed', 'portable']) {
+    const info = structuredClone(release);
+    info.release.partial = true;
+    const pkg = info.release.assets[0];
+    delete pkg.digest;
+    if (mode === 'portable') {
+      pkg.name = 'Pi-GUI-0.27.0-portable.zip';
+      pkg.url = base + pkg.name;
+    }
+    const { u } = setup(t, {
+      mode, readUpdate: async () => info,
+      fetchImpl: async url => new Response(url.endsWith('.txt') ? `${hash}  ${pkg.name}\n` : bytes),
+    });
+    assert.equal((await u.download({ confirm: true })).ok, true);
+    if (mode === 'installed') {
+      info.release.assets.pop();
+      assert.equal((await u.install({ confirm: true })).code, 'metadata_unavailable');
+      assert.equal(u.state().phase, 'ready');
+    }
+  }
+});
 test('install ordered after prepare and verified package; duplicate install denied',async t=>{
   const order=[];const {u}=setup(t,{prepare:async()=>{order.push('prepare');return {ok:true};},launch:async()=>{order.push('launch');},quit:async()=>order.push('quit')});
   await u.download({confirm:true});assert.equal((await u.install({confirm:true})).ok,true);assert.deepEqual(order,['prepare','launch','quit']);assert.equal((await u.install({confirm:true})).ok,false);

@@ -31,7 +31,7 @@ Release 页面或安装包。
 
 ## 一、数据源
 
-固定的一个公开接口：
+优先查询本仓库的公开 Release API。
 
 ```
 GET https://api.github.com/repos/HYJ1817/pi-gui/releases/latest
@@ -40,6 +40,18 @@ GET https://api.github.com/repos/HYJ1817/pi-gui/releases/latest
 `/releases/latest` 按 GitHub 的定义**只返回最新的非草稿、非预发布 Release**，
 所以「稳定版用户拿到的是稳定版」这件事首先由数据源保证，代码里再判一次
 （见下面的稳定版策略）只是双保险。
+
+匿名 API 限流、连接失败或超时时，后端用 `HEAD` 查询同仓库的
+`https://github.com/HYJ1817/pi-gui/releases/latest`，只接受跳转到该仓库
+`tag/v主版本.次版本.修订号` 的结果。发现新版后并行查询安装版、便携包和
+`SHA256SUMS.txt` 的响应头，保留成功取得大小的文件及其固定下载地址。
+部分文件不可用时，下次检查会重新查询。此路径只提供版本与文件信息，
+更新说明可通过 Release 页面查看。
+
+桌面系统代理或 PAC 选中上游代理时，`api.github.com`、`github.com`、
+`release-assets.githubusercontent.com`、`objects.githubusercontent.com`
+和 `pi.dev` 的 HTTPS 443 更新请求可由代理解析域名。直连和 TUN 仍按本机
+解析结果连接，已绑定 IP 的请求继续使用原地址。
 
 **renderer 不直接访问 GitHub。** 链路是：
 
@@ -321,7 +333,7 @@ isSafeReleaseUrl(url)      // ① 先过白名单（两种形态都执行）
 
 - `server.js` 启动、Electron 启动、pi bridge、会话、Git、Planner、Diagnostics、
   附件、供应商 —— 一条链路都不依赖它
-- 请求有 **8 秒超时**（`AbortController`），不会挂住任何东西
+- API 和后备查询各有 8 秒超时，含读取响应正文，桌面主进程最多等待 18 秒
 - DNS 失败 / timeout / 403 / rate-limit / 404 / 5xx / 非 JSON / 缺 `tag_name` /
   没有 Release / assets 为空 —— 每一种都被收成一个结构化结果，
   在模块内部处理掉，**绝不向上抛**
@@ -333,7 +345,7 @@ isSafeReleaseUrl(url)      // ① 先过白名单（两种形态都执行）
 
 **更新检查只读取公开的 GitHub Release 元数据，不上传 Pi GUI 使用数据。**
 
-请求里**只有**两项 header，都是 GitHub API 必需的：
+后端为 GitHub API 设置以下请求头，后备 HEAD 只显式设置 User-Agent。
 
 ```
 User-Agent: pi-gui/<当前版本>

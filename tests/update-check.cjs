@@ -365,6 +365,67 @@ function mockReq({ method = 'GET', url = '/', headers = {} } = {}) {
     check('16. 403（不是限流）→ github-error', () => r.ok === false && r.code === 'github-error' || JSON.stringify(r));
   }
   {
+    const base = 'https://github.com/HYJ1817/pi-gui/releases/';
+    const latest = base + 'latest';
+    const tag = base + 'tag/v1.0.0';
+    const limited = jsonResponse(403, {}, { 'x-ratelimit-remaining': '0' });
+    const fetchImpl = fakeFetch((url, opts) => {
+      if (url === RELEASE_API) return limited;
+      assert.equal(opts.method, 'HEAD');
+      assert.equal(opts.redirect, 'manual');
+      if (url === latest) return jsonResponse(302, {}, { location: tag });
+      if (url.startsWith(base + 'download/v1.0.0/')) return jsonResponse(302, {}, {
+        location: 'https://release-assets.githubusercontent.com/' + url.split('/').pop() + '?temporary=1',
+      });
+      assert.equal(new URL(url).hostname, 'release-assets.githubusercontent.com');
+      return jsonResponse(200, {}, { 'content-length': url.includes('Setup') ? '138781118' : '181' });
+    });
+    const old = await createUpdateCheck({ version: '0.36.0', fetchImpl }).readUpdate();
+    check('GitHub API 限流时经同仓 latest 识别实际版本、安装包大小与校验和', () =>
+      old.updateAvailable && old.latestVersion === '1.0.0' && old.release.url === tag &&
+      old.release.assets.find(a => a.kind === 'installer')?.size === 138781118 &&
+      old.release.assets.some(a => a.kind === 'checksums') && !JSON.stringify(old).includes('temporary'));
+    fetchImpl.calls.length = 0;
+    const fresh = await createUpdateCheck({ version: '1.0.0', fetchImpl }).readUpdate();
+    check('已是最新版时后备检查只读 tag', () => fresh.ok && !fresh.updateAvailable && fetchImpl.calls.length === 2);
+    for (const location of [tag + '?query=1', tag.replace('HYJ1817', 'other'), tag.replace('github.com', 'example.org')]) {
+      const invalid = fakeFetch(url => url === RELEASE_API ? limited : jsonResponse(302, {}, { location }));
+      const result = await createUpdateCheck({ version: '0.36.0', fetchImpl: invalid }).readUpdate();
+      check('拒绝不属于当前仓库正式 tag 的重定向', () => result.code === 'rate-limit' && invalid.calls.length === 2);
+    }
+    const partial = fakeFetch(url => {
+      if (url === RELEASE_API) throw Error('network');
+      return jsonResponse(302, {}, { location: url === latest ? tag : 'https://example.org/file' });
+    });
+    const result = await createUpdateCheck({ version: '0.36.0', fetchImpl: partial }).readUpdate();
+    check('资产跳转不可用时仍可查看版本，只向 GitHub 发请求', () => result.updateAvailable &&
+      result.release.partial && !result.release.assets.length && partial.calls.every(c => !c.url.includes('example.org')));
+    const unavailableZip = fakeFetch(url => {
+      if (url === RELEASE_API) return limited;
+      if (url === latest) return jsonResponse(302, {}, { location: tag });
+      if (url.endsWith('.zip')) return jsonResponse(504, {});
+      return jsonResponse(200, {}, { 'content-length': '181' });
+    });
+    const checker = createUpdateCheck({ version: '0.36.0', fetchImpl: unavailableZip });
+    const incomplete = await checker.readUpdate();
+    const next = await checker.readUpdate();
+    check('便携包超时仍保留安装包与校验和，下次重新查询', () => incomplete.release.partial &&
+      incomplete.release.assets.map(a => a.kind).join(',') === 'installer,checksums' && !next.cached);
+  }
+  {
+    const fetchImpl = fakeFetch((_url, opts, n) => {
+      if (n > 1) return jsonResponse(200, releaseFixture());
+      return { status: 200, json: () => new Promise((resolve, reject) => {
+        opts.signal.addEventListener('abort', () => reject(opts.signal.reason), { once: true });
+        setTimeout(() => resolve(null), 150);
+      }) };
+    });
+    const uc = createUpdateCheck({ version: '0.11.1', fetchImpl, timeoutMs: 25 });
+    const stalled = await uc.readUpdate();
+    const retry = await uc.readUpdate({ force: true });
+    check('响应正文也有超时，释放单飞后可以重试', () => stalled.code === 'timeout' && retry.ok);
+  }
+  {
     const fetchImpl = fakeFetch(() => jsonResponse(404, { message: 'Not Found' }));
     const uc = createUpdateCheck({ version: '0.11.1', fetchImpl });
     const r = await uc.readUpdate({});
