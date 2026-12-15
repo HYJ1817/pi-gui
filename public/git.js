@@ -1988,12 +1988,19 @@ async function restoreFile(f) {
     return;
   }
   if (!r.ok) {
-    toast(r.error || '撤销失败', 'error');
+    toast(restoreFailureText(r, '撤销失败'), 'error');
     return;
   }
 
   toast(restoreDoneText(r.action), 'info');
   await refreshGitNow();
+}
+
+function restoreFailureText(result, fallback) {
+  if (result.code === 'secure_files_unsupported' && !result.partial) {
+    return '当前平台不支持安全撤销，请在 Windows 端操作。';
+  }
+  return result.error || fallback;
 }
 
 /** 把后端的 action 翻成一句人话。action 可能是 `unstaged-` 前缀的复合值。 */
@@ -2041,7 +2048,7 @@ async function restoreAll() {
       return;
     }
     if (!plan.ok && !plan.needsPlan) {
-      toast(plan.error || '无法读取变更', 'error');
+      toast(restoreFailureText(plan, '无法读取变更'), 'error');
       return;
     }
 
@@ -2073,7 +2080,7 @@ async function restoreAll() {
       return;
     }
     if (!r.ok) {
-      toast(r.error || '撤销全部失败', 'error');
+      toast(restoreFailureText(r, '撤销全部失败'), 'error');
       return;
     }
 

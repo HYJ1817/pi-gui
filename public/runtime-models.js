@@ -65,6 +65,10 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       try {
         const result = await draftRequest(draft.scope);
         if (!alive || draftFor(id) !== draft || draft.token !== token) return false;
+        if (result?.ok === false && result.code === 'secure_files_unsupported') {
+          draft.value.notice = '当前平台不支持安全读取项目模型偏好，请在 Windows 端查看。';
+          return false;
+        }
         if (!result?.ok || JSON.stringify(result.scope) !== JSON.stringify(draft.scope) || !Array.isArray(result.models)) return false;
         const models = result.models.flatMap(raw => {
           const model = safeModel(raw);
@@ -87,7 +91,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       finally {
         if (alive && drafts.get(id) === draft && draft.token === token) {
           draft.value.preparing = false;
-          if (!draft.valid) draft.value.notice = '未能读取模型偏好，请重新打开模型列表重试。';
+          if (!draft.valid && !draft.value.notice) draft.value.notice = '未能读取模型偏好，请重新打开模型列表重试。';
           notify(id);
         }
       }

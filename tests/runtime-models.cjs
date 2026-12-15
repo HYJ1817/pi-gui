@@ -151,6 +151,16 @@ const assert = require('node:assert/strict');
   const draftStore = createRuntimeStore(), draftScope = id => ({ conversationId: id, workspaceId: 'ws-' + id, workspaceEpoch: 'epoch', owner: null });
   const draftItem = id => ({ conversationId: id, owner: null, provisional: true, lifecycle: 'dormant', workspace: { projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'epoch' } });
   draftStore.seed({ backendInstance: 'backend', items: [draftItem('draft-A'), draftItem('draft-B')] });
+  for (const code of ['secure_files_unsupported', 'stale_workspace']) {
+    const denied = createRuntimeModels({ store: draftStore, subscribe: () => () => {},
+      draftRequest: async () => ({ ok: false, code, error: 'PRIVATE_DETAIL' }) });
+    ok('BUG-V100-04: failed draft directory stays unauthorized: ' + code, await denied.prepareDraft('draft-A') === false);
+    const value = denied.get('draft-A');
+    ok('BUG-V100-04: only explicit platform denial gets Windows guidance: ' + code,
+      value.models.length === 0 && !value.notice.includes('PRIVATE_DETAIL')
+        && /当前平台.*Windows/.test(value.notice) === (code === 'secure_files_unsupported'));
+    denied.dispose();
+  }
   let draftGate = null, draftListener; const draftRequests = [], draftWrites = [];
   const draftNative = { model: model('a'), thinkingLevel: 'low' };
   const draftController = createRuntimeModels({ store: draftStore, subscribe: listener => { draftListener = listener; return () => {}; }, request: async payload => {

@@ -82,6 +82,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let holdSearch = false;
   let heldSearch = null;
   let hideLong = false;
+  let nativeHistoryUnsupported = false;
   let openFailure = null;
   let registerRuntimeRows = false;
   let holdRuntimePost = false;
@@ -103,6 +104,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     }
     if (u.pathname === '/api/sessions') {
       const project = u.searchParams.get('project') || active;
+      if (nativeHistoryUnsupported) return json({ ok: true, hasProject: true, sessions: [], nativeHistoryIssue: 'secure_files_unsupported' });
       if (project === holdPreviewPath) {
         holdPreviewPath = null;
         return new Promise((resolve) => { heldPreview = () => resolve(json({ ok: true, hasProject: true, sessions: fixtureSessions[project] })); });
@@ -115,6 +117,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     }
     if (u.pathname === '/api/sessions/search') {
       searchCalls.push({ q: u.searchParams.get('q'), scope: u.searchParams.get('scope') });
+      if (nativeHistoryUnsupported) return json({ ok: true, nativeHistoryIssue: 'secure_files_unsupported', results: [] });
       if (holdSearch) {
         holdSearch = false;
         return new Promise((resolve) => {
@@ -520,6 +523,27 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
     click($('navSearch')); // debounce 还没到就关闭
     await tick(400);
     assert.equal(searchCalls.length, before, 'debounced search fired after close');
+  });
+
+  await check('BUG-V100-07: 不把不支持的原生历史读取误报成没有会话或没有匹配', async () => {
+    nativeHistoryUnsupported = true;
+    try {
+      await w.refreshSidebarSessions();
+      await tick(80);
+      assert.match(activeBox().textContent, /当前平台.*原生历史/);
+      assert.doesNotMatch(activeBox().textContent, /还没有会话/);
+      click($('navSearch')); await tick(40);
+      const input = activeBox().querySelector('.pj-search-input');
+      input.value = '原生历史'; input.dispatchEvent(new w.Event('input', { bubbles: true }));
+      await tick(360);
+      assert.equal(activeBox().querySelector('.pj-sess-list').dataset.view, 'search');
+      assert.match(activeBox().textContent, /当前平台.*原生历史/);
+      assert.doesNotMatch(activeBox().textContent, /没有找到相关会话/);
+    } finally {
+      nativeHistoryUnsupported = false;
+      if ($('navSearch').getAttribute('aria-expanded') === 'true') click($('navSearch'));
+      await w.refreshSidebarSessions(); await tick(80);
+    }
   });
 
   await check('有结果时关闭恢复到普通列表；迟到结果不能覆盖', async () => {
