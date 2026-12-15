@@ -40,6 +40,7 @@ PPTX 已移除 `pptx-preview@1.0.7` 及其独占依赖/预打包代码，改由�
 所有内容读均重新 lexical/realpath/lstat/O_NOFOLLOW/fstat/读后对象及scope/grant复核。JSON/错误不回显原始解析 payload。支持单个合法 Range，限制每次响应至8MiB（媒体可以多个Range逐步读取）；Range为206/416有真实Content-Range。不因Range放大可访问路径。非媒体全读取限额由格式策略决定；拒绝可执行 magic伪装为文档/图片/媒体。危险HTML/SVG不可作为可信DOM载入，字节接口带nosniff/no-store/attachment+CSP，不允许任意顶层脚本执行。
 
 文件树搜索：新增 `/api/files/search?q=...`，复用workspace身份/有界遍历，不扫外部授权目录，不无界递归；最多4000条、深度8、结果100。隐藏项显式控制。
+兼容字段 `truncated` 表示搜索不完整或结果超出上限；仅当有界扫描确实遇到第 101 个匹配项才置 `moreMatches` 并提示只显示前 100 项。深度、扫描预算或目录不可读导致的部分搜索按已显示的匹配数提示，未找到不等于确认零结果。
 
 后端实施代理拥有 server/files.js、新增 lib/file-preview-*.js 叶子、相关专用tests；不改api.js/package.json/构建脚本（交主代理）。可不修改第一阶段grant账本；需要时报告接口原因。
 
