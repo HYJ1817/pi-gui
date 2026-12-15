@@ -1089,6 +1089,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     projectPath: getWorkspace()?.projectPath || '',
     projectName: '',
     projectData: null,
+    projectTrust: null,
+    trustError: '',
     filter: 'all',
     query: '',
     switching: false,
@@ -1104,6 +1106,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   let refreshOrder = 0;
   let syncDetail = null;
   const isCurrentWorkspace = workspace => !disposed && workspace === getWorkspace();
+  const hasRestartTarget = workspace => !workspace || Boolean(workspace.conversationId);
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
    * 浮层还挂在 body 上，而锚点已经随着旧工具栏被移除。 */
   let toolbarPicker = null;
@@ -1167,6 +1170,9 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }
     state.error = '';
     state.data = serversResult;
+    const preview = configResult?.ok === true ? configResult.projectTrust : null;
+    state.projectTrust = preview?.token && typeof preview.trusted === 'boolean' && preview.trusted === trust()
+      ? preview : null;
     if (configResult && configResult.ok === true && configResult.revisions) {
       state.revisions = {
         user: String(configResult.revisions.user || ''),
@@ -1372,10 +1378,17 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       }
       wrap.appendChild(banner);
     };
+    if (state.trustError) add('err', state.trustError);
     if (state.reloadNotice) {
-      const restart = button('btn tiny ghost', '重启 Pi…');
-      restart.onclick = () => { restartRuntime().catch(() => {}); };
-      add('info', state.reloadNotice, [restart]);
+      const actions = [];
+      // Switching projects in a Runtime settings page selects the config
+      // directory, not a conversation we are allowed to restart.
+      if (hasRestartTarget(getWorkspace())) {
+        const restart = button('btn tiny ghost', '重启 Pi…');
+        restart.onclick = () => { restartRuntime().catch(() => {}); };
+        actions.push(restart);
+      }
+      add('info', state.reloadNotice, actions);
     }
     const latest = state.lastTest;
     if (latest && !latest.pending && latest.status.tone !== 'ok') {
@@ -1406,11 +1419,12 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
      * 没有项目级配置可言，不出这条提示。旧「Skills 与扩展 › MCP」标签移除后由本页承接。 */
     const tr = state.data?.trust;
     const hasProject = Boolean(state.data?.files?.project) || state.data?.files === undefined;
-    if ((tr && tr.trusted !== true) || (tr === null && hasProject)) {
-      const text = tr && tr.trusted === false
-        ? '当前项目未被信任：Pi 不会读取项目级 .pi/mcp.json，项目条目不会生效，项目级写入也会被拒绝。用户级配置不受影响。'
-        : '读不到当前项目的信任状态：按“未确证”处理，项目条目不会标记为生效，项目级写入会被拒绝。';
-      add('warn', text);
+    if (hasProject && trust() !== true) {
+      const text = tr?.trusted === false
+        ? '当前项目未被信任：Pi 的 MCP 命令会忽略 .pi/mcp.json，项目级写入也会被拒绝。仅重启不会改变信任决定。'
+        : '读不到当前项目的信任状态，已禁止写入项目配置。';
+      const approve = trustButton(true);
+      add('warn', approve ? text : text + ' 请在项目目录中运行 pi，使用 /trust 后重新打开此页。', approve ? [approve] : []);
     }
     const invalid = Array.isArray(state.data?.configInvalid) ? state.data.configInvalid : [];
     if (invalid.length) {
@@ -1422,6 +1436,57 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }
     return wrap;
   }
+  function trustButton(trusted) {
+    const preview = state.projectTrust;
+    const workspace = getWorkspace();
+    const cwd = state.projectPath;
+    if (!cwd || !preview || preview.trusted === trusted) return null;
+    const action = button('btn tiny ghost', trusted ? '信任此项目…' : '撤销信任…');
+    action.dataset.focusKey = 'project-trust';
+    action.disabled = state.busyKeys.has('project-trust') || state.switching;
+    action.onclick = async () => {
+      if (action.disabled || state.busyKeys.has('project-trust')) return;
+      const go = await confirmModal({
+        title: trusted ? '信任此项目？' : '撤销此项目的信任？',
+        context: cwd,
+        message: trusted
+          ? 'Pi 会记住这个目录的决定。除非另有设置，子目录也会继承。'
+          : 'Pi 会将此目录记为不信任，覆盖上级决定。没有单独设置的子目录也会继承。',
+        risk: trusted
+          ? '这不只授权 MCP。Pi 还可加载项目设置、技能和扩展，安装依赖并运行本地代码。仅信任你已检查的项目。'
+          : '现有进程不会立即停止。请重启对应会话，已保存的配置不会被删除。',
+        okText: trusted ? '确认信任' : '撤销信任',
+        danger: !trusted,
+        meta: { enterBlocked: true },
+      });
+      if (go !== true || !isCurrentWorkspace(workspace)) return;
+      if (state.projectTrust !== preview || cwd !== (workspace?.projectPath || S.cwd) || state.switching) {
+        toast('项目状态已变化，请重新核对。', 'warn');
+        return;
+      }
+      state.busyKeys.add('project-trust');
+      action.disabled = true;
+      action.setAttribute('aria-busy', 'true');
+      const result = await mcpConfigAction({
+        action: 'set-project-trust', scope: 'project', confirm: true, trusted, token: preview.token,
+      }, workspace).catch(() => null);
+      if (!isCurrentWorkspace(workspace)) return;
+      state.busyKeys.delete('project-trust');
+      state.statusNote = '';
+      state.reloadNotice = '';
+      state.trustError = '';
+      if (result?.ok === true && result.trusted === trusted) {
+        state.reloadNotice = trusted
+          ? '已信任此项目。' + (hasRestartTarget(workspace)
+            ? '重启对应的 Pi 会话以加载项目资源；「刷新状态」只测试连接。'
+            : '请打开该项目的 Pi 会话以加载项目资源。如果会话已经在运行，请先重启它。')
+          : '已撤销此项目的信任。如果该项目的 Pi 会话已在运行，请重启它以停止使用先前加载的项目资源。';
+      } else state.trustError = result?.error || '未能确认信任决定，请核对当前状态。';
+      await load({ silent: true });
+    };
+    return action;
+  }
+
   async function restartRuntime() {
     const workspace = getWorkspace();
     const result = await restart(workspace);
@@ -1543,6 +1608,10 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }
     head.appendChild(copy);
     const headActs = node('div', 'mcp-group-actions');
+    if (scope === 'project') {
+      const revoke = trustButton(false);
+      if (revoke) headActs.appendChild(revoke);
+    }
     if (rows.length !== all.length) headActs.appendChild(node('span', 'mcp-group-filtered', `${rows.length} / ${all.length}`));
     if (scope === 'user' || (state.projectPath && trust() === true)) {
       const add = button('btn tiny ghost mcp-group-add', '');
@@ -2070,6 +2139,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       setWorkspace({ projectPath: project.path });
       state.projectPath = project.path;
       state.reloadNotice = '';
+      state.trustError = '';
+      state.projectTrust = null;
       state.revisionsKnown = false;
       state.busyKeys.clear();
       state.data = null;

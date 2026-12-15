@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createRuntime } from './runtime.js';
+import { createRuntimeGitEdits } from './runtime-git-edits.js';
 import { createPiLaunch } from './pi-launch.js';
 import { createRpcBridge } from './rpc-bridge.js';
 import { createPlanBridge } from './plan-bridge.js';
@@ -492,7 +493,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const node = isSea() ? resolveExecutable('node', [], env).command : process.execPath;
   const supervisor = supervisorFactory({ node });
   const activity = createPiActivity(), generation = createModelGeneration(), approvals = new Map();
-  const executionTools = createExecutionToolProjection();
+  const edits = restricted ? null : createRuntimeGitEdits(context);
+  const executionTools = createExecutionToolProjection({ edits });
   let rpc, disposed = false, cleanup = false, disposal = null, cleanupFailed = false;
   const cleanedResources = new Map();
   function cleanResource(key, action) {
@@ -872,6 +874,9 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   }
   return {
     assertToolGuardReady,
+    markSessionEdits(status, exclusions) {
+      if (!disposed && context.isCurrent()) edits?.markStatus(status, exclusions);
+    },
     configureTaskSelection,
     captureCommandGuard: rpc.captureCommandGuard,
     providerLaunch: rpc.providerLaunch,

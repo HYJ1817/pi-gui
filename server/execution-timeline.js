@@ -127,16 +127,16 @@ function activitySummary(name, event, previous = {}) {
   return summary;
 }
 
-export function createExecutionToolProjection() {
+export function createExecutionToolProjection({ edits = null } = {}) {
   let bridgeRun = null;
   const calls = createExecutionCallIndex(MAX_ACTIVITY_CALLS);
   return {
     observe(event) {
       if (Number.isSafeInteger(event?.bridgeRun) && event.bridgeRun !== bridgeRun) {
         if (bridgeRun !== null && event.bridgeRun < bridgeRun) return null;
-        bridgeRun = event.bridgeRun; calls.reset();
+        bridgeRun = event.bridgeRun; calls.reset(); edits?.clear();
       }
-      if (event?.type === 'execution_branch') calls.reset();
+      if (event?.type === 'execution_branch') { calls.reset(); edits?.clear(); }
       if (['agent_settled', 'auto_retry_start'].includes(event?.type)
           || event?.type === 'bridge_status' && event.state !== 'ready'
           || event?.type === 'stop_state' && event.pending === false && ['stopped', 'reset'].includes(event.state)) {
@@ -148,12 +148,21 @@ export function createExecutionToolProjection() {
       if (event.type === 'tool_execution_start') {
         const current = { name: safeToolName(event.toolName) };
         if (calls.begin(callId, current) !== 'started' || current.name === 'gui_plan') return null;
+        // Private correlation only: never add a path to the public summary.
+        if (edits) current.editTarget = edits.candidate(event);
         current.summary = activitySummary(current.name, event);
         return current.summary;
       }
       const current = calls.get(callId);
-      if (!current || event.toolName != null && event.toolName !== current.name) return null;
-      if (event.type === 'tool_execution_end') calls.retire(callId);
+      if (!current) return null;
+      if (event.toolName != null && event.toolName !== current.name) {
+        delete current.editTarget; // A later nameless end cannot disambiguate this call.
+        return null;
+      }
+      if (event.type === 'tool_execution_end') {
+        calls.retire(callId);
+        if (current.editTarget) edits.complete(current.editTarget, event);
+      }
       if (current.name === 'gui_plan') return null;
       current.summary = activitySummary(current.name, event, current.summary);
       return current.summary;

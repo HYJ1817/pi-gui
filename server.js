@@ -145,6 +145,7 @@ import { createMcpMarket } from './server/mcp-market.js';
 import { createParentMarketNetwork } from './server/market-network.js';
 import { createMcpImporter } from './server/mcp-import.js';
 import { createMcpManager } from './server/mcp-manager.js';
+import { createProjectTrust, scopedProjectTrustIdentity } from './server/project-trust.js';
 import { createPiBuiltins } from './server/pi-builtins.js';
 import { createPiLaunch } from './server/pi-launch.js';
 import { createPiVersion, createPiVersionProbe, createPiVersionProbeAsync } from './server/pi-version.js';
@@ -959,7 +960,17 @@ const gitRoutes = createGitRoutes({
     if (id === undefined) return action(null);
     const identity = typeof id === 'string' && id ? runtimeRegistryRef?.workspaceIdentityOf?.(id) : null;
     if (!identity) throw Object.assign(Error('unknown_conversation'), { code: 'unknown_conversation' });
-    return withWorkspaceIdentity(identity, workspace => action(workspace.root));
+    return withWorkspaceIdentity(identity, workspace => {
+      // A dormant conversation still has a Git workspace, but no live ledger.
+      // Revalidate the captured owner after Git returns, never borrow a restart.
+      const owner = runtimeRegistryRef.getOwner(id);
+      return action(workspace.root, (status, exclusions) => {
+        if (!owner || owner.workspaceId !== identity.id || owner.workspaceEpoch !== identity.epoch) return;
+        let adapter;
+        try { adapter = runtimeRegistryRef.getAdapter(owner); } catch { return; }
+        adapter?.markSessionEdits?.(status, exclusions);
+      });
+    });
   },
 });
 /* Specs, Files and Terminal share the focused conversation's project cwd.
@@ -1112,8 +1123,7 @@ const mcpRpc = {
   },
 };
 function mcpTrust() {
-  const scope = mcpWorkspace.getStore();
-  return scope ? skills.readProjectTrust(mcpRuntime.getCurrentCwd()) : skills.readIndex().then(result => result.trust);
+  return skills.readProjectTrust(mcpRuntime.getCurrentCwd(), { requireSaved: true });
 }
 /* P20.6 Native MCP 状态与受控动作。
  *
@@ -1231,6 +1241,15 @@ const mcpImporter = createMcpImporter({
 });
 const mcpManager = createMcpManager({
   runtime: mcpRuntime,
+  // No persistent grant from an unauthenticated development server.
+  projectTrust: auth.isDevMode ? null : createProjectTrust({
+    runtime: mcpRuntime, agentDir: skills.agentDir, homeDir: skills.homeDir,
+    scope() {
+      const current = mcpWorkspace.getStore();
+      return current ? scopedProjectTrustIdentity(current, runtimeRegistryRef) : ['classic', runtime.getWorkspaceGeneration()];
+    },
+    assertAllowed: cwd => mutationAdmission.assertAllowed(cwd),
+  }),
   mcpNative,
   configStore: mcpConfigStore,
   market: mcpMarket,
@@ -1265,7 +1284,7 @@ async function handleScopedMcp(req, res, url) {
         } catch { return false; }
       };
       if (!current()) throw Error('stale_workspace');
-      const scope = { cwd: workspace.cwd, epoch: workspace.workspaceEpoch, owner: id ? runtimeRegistryRef.getOwner(id) : null, current };
+      const scope = { cwd: workspace.cwd, epoch: workspace.workspaceEpoch, conversationId: id, owner: id ? runtimeRegistryRef.getOwner(id) : null, current };
       return mcpWorkspace.run(scope, () => {
         if (url.pathname === '/api/mcp') return mcp.handle(req, res, url);
         if (url.pathname === '/api/mcp/servers') return mcpNative.handleServers(req, res);

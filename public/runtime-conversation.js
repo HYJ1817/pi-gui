@@ -48,7 +48,7 @@ import { allCommands } from './palette-model.js';
  */
 import { runtimeSessionAction, fetchRuntimeHistory, fetchRuntimeSessions, runtimeEditPreflight, runtimeEditResend, runtimeEditStatus, runtimeEditRecover,
   uploadFile, rehydrateUploads, readUploadFile, retireUpload, fetchFiles, searchWorkspaceFiles } from './api.js';
-import { buildMessage, discardAttachment, filesFromDataTransfer, intakeAttachments, releaseAttachment, readNativeDraftImage } from './attachments.js';
+import { bindAttachmentPicker, buildMessage, discardAttachment, filesFromDataTransfer, intakeAttachments, releaseAttachment, readNativeDraftImage } from './attachments.js';
 import { attachmentFileType, attachmentSendBlocked } from './attachment-types.js';
 import { prepareAttachmentPreview } from './attachment-preview.js';
 import { renderAttachmentTray } from './attachment-view.js';
@@ -948,7 +948,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const fileInput = el('input'); fileInput.type = 'file'; fileInput.multiple = true; fileInput.hidden = true;
   const attachmentTray = el('div', 'attach-tray rtc-attachment-tray'); attachmentTray.hidden = true;
   attachmentTray.setAttribute('role', 'list'); attachmentTray.setAttribute('aria-label', '待发送的附件');
-  let filePick = null, renderedAttachments = null, renderedAttachmentRevision = -1, renderedImageBlocked = false;
+  let renderedAttachments = null, renderedAttachmentRevision = -1, renderedImageBlocked = false;
   const imageBlocked = target => models?.get(target)?.capability?.capabilities?.imageInput === false;
   const uploadScope = target => {
     const item = store.get(target)?.item;
@@ -1108,13 +1108,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       notify: (...args) => { if (active && id === target) toast(...args); },
     });
   }
-  if (!channel) {
-    attach.onclick = () => { filePick = { target: id, scope: uploadScope(id) }; fileInput.click(); };
-    fileInput.onchange = () => {
-      if (filePick) addDraftFiles(fileInput.files, filePick.target, filePick.scope);
-      filePick = null; fileInput.value = '';
+  const presentAttachmentPicker = channel ? null : bindAttachmentPicker(attach, fileInput, () => {
+    if (!active || !attachmentPageActive) return null;
+    const target = id, scope = uploadScope(target), key = attachmentKey(target), pageEpoch = attachmentPageEpoch;
+    return files => {
+      if (pageEpoch !== attachmentPageEpoch || (key && key !== attachmentKey(target))) return;
+      addDraftFiles(files, target, scope);
     };
-    fileInput.oncancel = () => { filePick = null; };
+  });
+  if (!channel) {
     composer.addEventListener('paste', event => {
       const files = filesFromDataTransfer(event.clipboardData);
       if (!active || !files.length) return;
@@ -3925,6 +3927,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   return {
     element: root,
+    presentAttachmentPicker,
     get conversationId() { return id; },
     /** 会话选择只影响显示。普通历史会话立即呈现历史并在后台自动恢复运行实例。 */
     show(next, { automaticHistory = true, autoResume = true } = {}) {

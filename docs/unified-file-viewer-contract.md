@@ -18,6 +18,8 @@
 
 草稿只在内存中按工作区、代次、会话和相对路径隔离。放弃未保存的更改须确认。发生冲突或重开时 `fileId`、`revision` 任一变化，旧草稿只供查看和复制。用户确认「载入磁盘版本」并成功重读元数据和正文后，才能基于新版本编辑。
 
+可见预览重新核对文件身份时，文件被替换或删除会立即撤下旧预览与文件操作。同一工作区内未保存的编辑仍可复制，不再允许覆盖；已确认并提交的保存等待原回执，成功后改用返回的新文件身份。切换会话、工作区失效或访问被撤销时，编辑器随原预览一起关闭。
+
 ## 预览接口（所有实现共同遵守）
 
 `mountFilePreview(host, request, options={})` 从 `public/file-preview/index.js` 导出，**同步**返回 `{ready:Promise, dispose(), getState()}`。options 包括 `{toolbar:HTMLElement, state:Object, transport:Object, onMetadata(file), onOpen(request), onSaved(file)}`。面板切换前通过 getState 保存，再 dispose，过期 ready 不得写回。

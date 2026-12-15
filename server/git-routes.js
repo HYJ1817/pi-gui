@@ -38,26 +38,30 @@ function gitStatusOf(result) {
  *        完成后才释放 P32.2 lifecycle lock；action(null) 仅用于经典请求。
  */
 export function createGitRoutes({ runtime, withScopedWorkspace = null, admission = null, protectedRoots = [] }) {
-  async function admitted(req, res, url, cwd) {
+  async function admitted(req, res, url, cwd, markSessionEdits) {
     const writing = req.method === 'POST' && ['restore', 'restore-all'].includes(url.pathname.slice('/api/git/'.length));
     const release = writing && cwd ? admission?.enterWriter(cwd) : null;
-    try { return await operate(req, res, url, cwd); } finally { release?.(); }
+    try { return await operate(req, res, url, cwd, markSessionEdits); } finally { release?.(); }
   }
   async function handle(req, res, url) {
     try {
       if (!withScopedWorkspace) return await admitted(req, res, url, runtime.getCurrentCwd());
-      return await withScopedWorkspace(req, cwd => admitted(req, res, url, cwd === null ? runtime.getCurrentCwd() : cwd));
+      return await withScopedWorkspace(req, (cwd, markSessionEdits) => cwd === null
+        ? admitted(req, res, url, runtime.getCurrentCwd()) : admitted(req, res, url, cwd, markSessionEdits));
     } catch (error) {
       return json(res, 409, { ok: false, isRepo: false, code: error.code || 'workspace_unavailable',
         error: '这条会话的工作区当前不可用，请刷新后重试。' });
     }
   }
-  function operate(req, res, url, cwd) {
+  function operate(req, res, url, cwd, markSessionEdits) {
     const sub = url.pathname.slice('/api/git/'.length);
 
     if (sub === 'status' && req.method === 'GET') {
       return gitStatus(cwd, { protectedRoots })
-        .then((r) => json(res, 200, r))
+        .then(r => {
+          if (r.ok && r.isRepo) markSessionEdits?.(r, protectedRoots);
+          return json(res, 200, r);
+        })
         .catch((err) => json(res, 200, { ok: false, isRepo: false, files: [], error: String(err.message) }));
     }
 

@@ -73,6 +73,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
   let projectItems = [{ name: 'Workspace', path: 'C:\\workspace' }];
   let serversFail = false;
   let serversGate = null;
+  let trustPreview = null;
   let forceArgsProtected = false;
   let forceUrlProtected = false;
   let testResponse = null;
@@ -184,7 +185,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     if (typeof opts.body === 'string') {
       try { body = JSON.parse(opts.body); } catch { body = null; }
     }
-    calls.push({ target, method, body });
+    calls.push({ target, method, body, mcpScope: opts.headers?.['X-Pi-Gui-Mcp-Workspace'] });
     const ok = (data) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
     const pathOnly = target.split('?')[0];
 
@@ -196,6 +197,12 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     }
     if (target === '/api/mcp/servers' && method === 'POST') return ok({ ok: true, action: body?.action, name: body?.name });
     if (pathOnly === '/api/mcp/config' && method === 'POST') {
+      if (body?.action === 'set-project-trust') {
+        summary.trust = { trusted: body.trusted, requiresTrust: true };
+        summary.runtime = null;
+        trustPreview = { trusted: body.trusted, token: 'revoked-token' };
+        return ok({ ok: true, trusted: body.trusted });
+      }
       const action = body?.action;
       if (action === 'save') return ok({ ok: true, scope: body.scope, name: body.name, revision: 'rev-next', revisions: { user: 'rev-next', project: 'rev-project' }, backup: null });
       if (action === 'test') {
@@ -215,7 +222,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       }
       return ok({ ok: false, code: 'bad-action', error: '未知动作' });
     }
-    if (target === '/api/mcp/config' && method === 'GET') return ok({ ok: true, revisions: { user: 'rev-user', project: 'rev-project' }, limits: {} });
+    if (target === '/api/mcp/config' && method === 'GET') return ok({ ok: true, revisions: { user: 'rev-user', project: 'rev-project' }, limits: {}, projectTrust: trustPreview });
     if (pathOnly === '/api/mcp/config' && method === 'GET') {
       const u = new URL(target, 'http://fixture');
       const name = u.searchParams.get('name');
@@ -1885,6 +1892,112 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     await tick(40);
     assert.equal($('modal').hidden, true);
     assert.equal(d.activeElement, add);
+  });
+
+  await check('项目 MCP 的信任需二次确认，取消无副作用，信任后不自动运行或伪报连接，可显式撤销', async () => {
+    summary.trust = { trusted: false, requiresTrust: true };
+    trustPreview = { trusted: false, token: 'grant-token' };
+    $('navMcp').click();
+    await tick(160);
+    const writes = () => postBodies('/api/mcp/config').filter(b => b.action === 'set-project-trust');
+    const runs = () => postBodies('/api/mcp/status').length + postBodies('/api/mcp/config').filter(b => b.action === 'test').length;
+    const before = runs();
+    const approve = clickText(page(), 'button', '信任此项目…');
+    await tick(30);
+    assert.equal($('ui4ConfirmContext').textContent, 'C:\\workspace');
+    assert.match($('confirmCard').textContent, /子目录/);
+    assert.match($('confirmCard').textContent, /运行本地代码/);
+    assert.equal(writes().length, 0);
+    confirmYes('取消');
+    await tick(40);
+    assert.equal(writes().length, 0);
+    approve.click();
+    await tick(30);
+    confirmYes('确认信任');
+    await tick(90);
+    assert.deepEqual(writes(), [{ action: 'set-project-trust', scope: 'project', trusted: true, confirm: true,
+      token: 'grant-token', __expectedCwd: 'C:\\workspace' }]);
+    assert.match(page().textContent, /已信任此项目.*重启/);
+    assert.ok([...page().querySelectorAll('.mcp-banners button')].some(b => b.textContent === '重启 Pi…'));
+    assert.equal(d.querySelector('[data-focus-key="toggle:project:proj"]').disabled, false);
+    assert.match(d.querySelector('.mcp-server[data-name="proj"]').textContent, /未测试/);
+    clickText(page(), 'button', '撤销信任…');
+    await tick(30);
+    confirmYes('撤销信任');
+    await tick(90);
+    assert.equal(writes().at(-1).trusted, false);
+    assert.equal(writes().at(-1).token, 'revoked-token');
+    assert.equal(d.querySelector('[data-focus-key="toggle:project:proj"]').disabled, true);
+    assert.equal(runs(), before);
+    trustPreview = null;
+  });
+
+  await check('运行时会话的信任结果可以重启本会话，切换到其他项目后只能提示', async () => {
+    $('settingsReturn').click();
+    await tick(40);
+    const card = d.createElement('section');
+    d.body.appendChild(card);
+    const current = { conversationId: '00000000-0000-4000-8000-000000000000', projectPath: 'C:\\workspace' };
+    projectItems = [{ name: 'Workspace', path: current.projectPath }, { name: 'Second', path: 'C:\\second' }];
+    const needsApproval = () => {
+      summary.trust = { trusted: false, requiresTrust: true };
+      trustPreview = { trusted: false, token: 'grant-token' };
+    };
+    const restartButton = () => [...card.querySelectorAll('.mcp-banners button')].find(b => b.textContent === '重启 Pi…');
+    const grant = async path => {
+      clickText(card, 'button', '信任此项目…');
+      await tick(30);
+      assert.equal($('ui4ConfirmContext').textContent, path);
+      confirmYes('确认信任');
+      await tick(90);
+    };
+    const target = () => {
+      const posted = calls.findLast(c => c.body?.action === 'set-project-trust');
+      return JSON.parse(decodeURIComponent(posted.mcpScope));
+    };
+    const restarts = [];
+    let close;
+    try {
+      needsApproval();
+      w.openMcpSettings({ workspace: current,
+        present: (build, dispose) => { close = dispose; build(card); },
+        restart: async workspace => { restarts.push(workspace); return { ok: true }; } });
+      await tick(120);
+      await grant(current.projectPath);
+      assert.deepEqual(target(), { conversationId: current.conversationId });
+      assert.ok(restartButton());
+      restartButton().click();
+      assert.deepEqual(restarts, [current]);
+      needsApproval();
+      const trigger = card.querySelector('.project-picker-trigger');
+      trigger.getBoundingClientRect = () => ({
+        x: 100, y: 100, top: 100, bottom: 134, left: 100, right: 340, width: 240, height: 34, toJSON() {},
+      });
+      trigger.click();
+      await tick(40);
+      clickText(d, '.ds-picker-menu [role="option"]', 'Second');
+      await tick(90);
+      await grant('C:\\second');
+      assert.deepEqual(target(), { project: 'C:\\second' });
+      assert.match(card.textContent, /请打开该项目的 Pi 会话.*如果会话已经在运行，请先重启它/);
+      assert.equal(restartButton(), undefined);
+      assert.deepEqual(restarts, [current]);
+    } finally {
+      close?.();
+      card.remove();
+      projectItems = [{ name: 'Workspace', path: 'C:\\workspace' }];
+      trustPreview = null;
+    }
+  });
+
+  await check('读不到信任决定时即使有旧令牌也不展示授权按钮', async () => {
+    summary.trust = null;
+    trustPreview = { trusted: false, token: 'stale' };
+    $('navMcp').click();
+    await tick(160);
+    assert.equal(page().querySelector('[data-focus-key="project-trust"]'), null);
+    assert.match(page().textContent, /读不到当前项目的信任状态/);
+    trustPreview = null;
   });
 
   await check('项目未信任时禁止项目写入并如实标注', async () => {

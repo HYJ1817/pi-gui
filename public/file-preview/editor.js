@@ -152,6 +152,21 @@ export async function openFileEditor(ctx, metadata) {
     dialogOpen = false;
     closeModal();
   };
+  const lockConflict = () => {
+    if (conflictLocked) return;
+    conflictLocked = true;
+    conflictContent = textarea.value;
+    textarea.readOnly = true;
+    reloadButton.hidden = false;
+    saveButton.disabled = true;
+  };
+  ctx.onFileChange?.(message => {
+    if (!dialogOpen || (!dirty() && !conflictLocked && !saving && !reloading)) return false;
+    if (confirmSurfaceMeta()?.owner === owner) dismissConfirm();
+    lockConflict();
+    if (!saving && !reloading) setStatus(message, true);
+    return true;
+  });
   const save = async () => {
     if (saving || conflictLocked || !dirty() || !ctx.resources.isCurrent()) return;
     rememberDraft();
@@ -161,7 +176,7 @@ export async function openFileEditor(ctx, metadata) {
       okText: uiText('保存文件', 'Save file'), cancelText: uiText('返回编辑', 'Return to editor'),
       meta: { owner },
     });
-    if (!confirmed || !dialogOpen || !ctx.resources.isCurrent()) return;
+    if (!confirmed || conflictLocked || !dialogOpen || !ctx.resources.isCurrent()) return;
     saving = true;
     const controls = [textarea, closeButton, reloadButton, saveButton];
     for (const control of controls) control.disabled = true;
@@ -177,11 +192,7 @@ export async function openFileEditor(ctx, metadata) {
           /* A failed compare is a terminal state for this editor instance.
            * Keep the draft visible, disable overwrite, and require a fresh
            * backend read before another save can be attempted. */
-          conflictLocked = true;
-          conflictContent = textarea.value;
-          textarea.readOnly = true;
-          reloadButton.hidden = false;
-          saveButton.disabled = true;
+          lockConflict();
         }
         setStatus(result?.error || uiText('保存失败。草稿仍保留，可重试或复制。', 'Save failed. Your draft is preserved so you can retry or copy it.'), true);
         return;
@@ -283,6 +294,7 @@ export async function openFileEditor(ctx, metadata) {
   saveButton.addEventListener('click', () => void save());
   const onClose = () => {
     dialogOpen = false;
+    ctx.onFileChange?.(null);
     abort.abort();
     for (const dispose of disposers) dispose();
     if (discardOnClose) {

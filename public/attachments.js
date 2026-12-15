@@ -53,6 +53,40 @@ export function releaseAttachment(attachment) {
   releaseAttachmentPreview(attachment);
 }
 
+// Keep one native file selector in the active composer. A pending dialog
+// retains the draft it was opened for, even if another composer takes over.
+// Some entry points deliver change directly, without a preceding click.
+export function bindAttachmentPicker(button, input, capture) {
+  let pending = null;
+  const current = () => input.isConnected && !button.disabled ? capture() : null;
+  button.onclick = () => input.click();
+  input.onclick = event => {
+    pending = current();
+    if (!pending) event.preventDefault();
+  };
+  input.oncancel = () => { pending = null; };
+  input.onchange = () => {
+    const accept = pending || current();
+    pending = null;
+    try { accept?.(input.files); }
+    finally { input.value = ''; } // Allow the same file to be selected again.
+  };
+  return visible => {
+    if (!visible) { input.remove(); return; }
+    input.id = 'fileInput';
+    if (!input.isConnected) button.after(input);
+  };
+}
+
+export function bindClassicAttachmentPicker() {
+  return bindAttachmentPicker(el.btnAttach, el.fileInput, () => {
+    const generation = intakeGeneration, workspace = S.workspaceGeneration;
+    return files => {
+      if (generation === intakeGeneration && workspace === S.workspaceGeneration) handleFiles(files);
+    };
+  });
+}
+
 export function handleFiles(fileList) {
   const generation = intakeGeneration;
   const workspace = S.workspaceGeneration;

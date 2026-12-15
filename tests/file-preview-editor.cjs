@@ -244,6 +244,109 @@ const button = (root, text) => [...root.querySelectorAll('button')].find(node =>
   identityASecondReturn.dispose();
   disk = previousDisk;
 
+  // Wire up the real panel + editor: a metadata probe can observe a completed
+  // disk replacement before the initiating save's response reaches the UI.
+  const { mountFilesPanel } = await import('../public/files-panel.js');
+  const host = document.createElement('section');
+  document.getElementById('rightPane').append(host);
+  host.getBoundingClientRect = () => ({ width: 1000, height: 700 });
+  const disposers = [];
+  const workspace = metadata.editWorkspace;
+  const file = () => ({ path: 'watched.txt', name: 'watched.txt', editWorkspace: workspace,
+    bytes: Buffer.byteLength(disk.content), fileId: disk.fileId });
+  let failureCode = null;
+  const probes = [];
+  const until = async predicate => {
+    for (let i = 0; i < 100; i++) { if (predicate()) return; await tick(); }
+    assert.fail('timed out waiting for the watched editor');
+  };
+  const panel = mountFilesPanel(host, {
+    isCurrent: () => true, isVisible: () => true,
+    onDispose: fn => disposers.push(fn), onVisibility: () => () => {},
+  }, {
+    getIdentity: () => ({ cwd: 'C:/fixture', sessionId: 'watch', conversationId: null }),
+    transport: {
+      async list() { return { ok: true, workspace, entries: [{ path: 'watched.txt', name: 'watched.txt', type: 'file' }] }; },
+      async metadata(path, conversation, options) {
+        if (options?.fileId) probes.push(options.fileId);
+        return failureCode ? { ok: false, code: failureCode } : { ok: true, file: file() };
+      },
+      async content() { return { ok: true, bytes: new TextEncoder().encode(disk.content) }; },
+    },
+  });
+  const edit = async value => {
+    await until(() => host.querySelector('.fp-file-edit'));
+    host.querySelector('.fp-file-edit').click();
+    await until(() => document.getElementById('fileEditorContent'));
+    const input = document.getElementById('fileEditorContent');
+    assert.equal(input.value, disk.content);
+    assert.equal(input.readOnly, false);
+    input.value = value;
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    return input;
+  };
+  const probe = async () => {
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => host.querySelector('.files-preview [role="alert"]'));
+    assert.equal(host.querySelector('.fp-file-menu,.fp-file-edit,.files-preview-open,.fp-text-source'), null);
+    assert.equal(document.getElementById('modal').hidden, false, 'a file probe does not discard a live editor');
+  };
+  const modalButton = text => button(document.getElementById('modalCard'), text);
+  const confirmButton = text => button(document.getElementById('confirmCard'), text);
+  try {
+    await until(() => host.querySelector('.files-entry'));
+    await panel.open({ path: 'watched.txt', cwd: 'C:/fixture', conversationId: null });
+    await edit('saved before acknowledgement');
+    let acknowledge;
+    saveResult = new Promise(resolve => { acknowledge = resolve; });
+    const priorSaves = calls.save.length;
+    modalButton('保存').click(); await tick(); confirmButton('保存文件').click();
+    await until(() => calls.save.length === priorSaves + 1);
+    disk = { content: calls.save.at(-1).content, revision: 'saved', fileId: 'new-object' };
+    await probe();
+    acknowledge({ ok: true, file: file() });
+    await until(() => host.querySelector('.files-preview').textContent.includes(disk.content));
+    assert.equal(document.getElementById('modal').hidden, true);
+    window.dispatchEvent(new window.Event('focus')); await tick();
+    assert.equal(probes.at(-1), disk.fileId, 'the replacement preview watches the acknowledged object');
+
+    const pending = await edit('copy this unsaved text');
+    modalButton('保存').click(); await tick();
+    failureCode = 'file_missing';
+    await probe();
+    assert.equal(document.getElementById('confirmLayer').hidden, true);
+    assert.equal(document.getElementById('fileEditorContent'), pending);
+    assert.equal(pending.readOnly, true);
+    assert.equal(pending.disabled, false);
+    pending.select();
+    assert.equal(pending.value.slice(pending.selectionStart, pending.selectionEnd), 'copy this unsaved text');
+    assert.equal(modalButton('保存').disabled, true);
+    assert.equal(calls.save.length, priorSaves + 1);
+    modalButton('关闭').click(); await tick(); confirmButton('放弃更改').click(); await tick();
+    assert.equal(document.getElementById('modal').hidden, true);
+
+    failureCode = null;
+    host.querySelector('.files-entry').click();
+    await edit('draft belongs to this workspace');
+    failureCode = 'stale_workspace';
+    window.dispatchEvent(new window.Event('focus'));
+    await until(() => document.getElementById('modal').hidden);
+    assert.equal(document.getElementById('fileEditorContent'), null, 'workspace loss also retires the editor');
+    assert.equal(host.querySelector('.fp-file-menu,.fp-file-edit,.files-preview-open'), null);
+    // Return with the original binding to explicitly discard its in-memory draft.
+    failureCode = null;
+    host.querySelector('.files-entry').click();
+    await until(() => host.querySelector('.fp-file-edit'));
+    host.querySelector('.fp-file-edit').click();
+    await until(() => document.getElementById('fileEditorContent'));
+    assert.equal(document.getElementById('fileEditorContent').value, 'draft belongs to this workspace');
+    modalButton('关闭').click(); await tick(); confirmButton('放弃更改').click(); await tick();
+  } finally {
+    for (const dispose of disposers.reverse()) dispose();
+    host.remove();
+    disk = previousDisk;
+  }
+
   const ownerB = scopedContext('session-b');
   await openFileEditor(ownerB, { ...metadata, editWorkspace: { id: 'workspace-b', generation: '1' }, fileId: disk.fileId }); await tick();
   assert.equal(document.getElementById('fileEditorContent').value, 'changed on disk', 'same path in another session never inherits A content');

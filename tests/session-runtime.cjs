@@ -31,6 +31,13 @@ rl.on('line',line=>{const c=JSON.parse(line);
   send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'output-'+name}});
   const message={role:'assistant',content:[{type:'text',text:'output-'+name}],usage:{input:name==='A'?11:22,output:1,totalTokens:name==='A'?12:23}};
   append(message);send({type:'message_end',message});
+  if(name==='A'){
+    const target=path.join(process.cwd(),'private-folder','changed.txt');
+    fs.mkdirSync(path.dirname(target),{recursive:true});
+    send({type:'tool_execution_start',toolCallId:'write-1|call',toolName:'write',args:{path:target,content:'private payload'}});
+    fs.writeFileSync(target,'real change');
+    send({type:'tool_execution_end',toolCallId:'write-1|call',toolName:'write',isError:false});
+  }
   send({type:'tool_execution_start',toolCallId:'shared-tool',toolName:'read'});
   send({type:'extension_ui_request',id:'shared-approval',method:'confirm',title:'permission-'+name,
    ...(c.message==='expiring-approval'?{timeout:65}:{})});
@@ -134,6 +141,15 @@ rl.on('line',line=>{const c=JSON.parse(line);
       assert.equal(bEvents.find(e => e.type === 'message_end').message.usage.input, 22);
       assert.equal(aEvents.find(e => e.type === 'extension_ui_request').title, 'permission-A');
       assert.equal(bEvents.find(e => e.type === 'extension_ui_request').title, 'permission-B');
+    });
+    await check('Runtime 成功 write 只标记本会话 Git 行，不把路径或内容塞进工具事件', () => {
+      const status = cwd => ({projectRoot:fs.realpathSync.native(cwd),files:[{path:'private-folder/changed.txt'},{path:'other/changed.txt'}]});
+      const first = status(aDir), second = status(bDir);
+      a.markSessionEdits(first); b.markSessionEdits(second);
+      assert.equal(first.sessionEditCount, 1);
+      assert.deepEqual(first.files.map(f => !!f.sessionEdited), [true,false]);
+      assert.equal(second.sessionEditCount, 0);
+      assert.doesNotMatch(JSON.stringify(aEvents), /private-folder|private payload/);
     });
     const result = await a.abortAndWait({ type: 'abort' });
     await check('A 权威 Stop 后 B仍streaming', async () => { assert.equal(result.ok, true); assert.equal((await a.request({ type: 'get_state' })).isStreaming, false); assert.equal((await b.request({ type: 'get_state' })).isStreaming, true); });

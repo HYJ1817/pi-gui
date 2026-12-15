@@ -1745,6 +1745,7 @@ const { JSDOM } = require('jsdom');
     const rehydrateCalls = [];
     const commands = [];
     const deleted = [];
+    const pickedImages = [];
     let rehydrateResponse = () => ({ ok: true, results: [] });
     let readImage = async () => new dom.window.Blob([Buffer.from(TINY_PNG_BASE64, 'base64')], { type: 'image/png' });
     global.File = dom.window.File;
@@ -1763,6 +1764,13 @@ const { JSDOM } = require('jsdom');
         if (opts.method === 'DELETE') {
           deleted.push(new URL(u, 'http://fixture.invalid').searchParams.get('serverId'));
           return { ok: true };
+        }
+        if (opts.body.type === 'image/png') {
+          const name = new URL(u, 'http://fixture.invalid').searchParams.get('name');
+          pickedImages.push({ name, scope: JSON.parse(opts.headers['X-Pi-Gui-Upload-Conversation']),
+            legacyOwner: opts.headers['X-Pi-Gui-Owner'] });
+          return { ok: true, id: hex + '_' + name, name, kind: 'image', mimeType: 'image/png',
+            path: 'C:/fixture/.uploads/' + name, size: opts.body.size };
         }
         return { ok: true, id: hex + '_新附件.txt', name: '新附件.txt', kind: 'text', text: '新正文',
           chars: 3, path: 'C:/fixture/.uploads/new', size: opts.body.size };
@@ -2009,6 +2017,47 @@ const { JSDOM } = require('jsdom');
     tray().querySelector('.att-x').click(); await settle();
     reopened.dispose();
     for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind, handoff]) localStorage.removeItem(attachKey(key));
+
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
+    const pickerView = createRuntimeConversation({ host, onNotice: () => {} });
+    // File selection can emit change without an earlier button click. It must
+    // use the visible draft. A dialog already opened in A still belongs to A.
+    const picker = host.querySelector('.rtc-composer input[type=file]');
+    const selectPng = name => {
+      const file = new dom.window.File([Buffer.from(TINY_PNG_BASE64, 'base64')], name, { type: 'image/png' });
+      Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+      picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+    pickerView.show(peer); typeDraft('图片是什么？');
+    selectPng('photo.png'); await settle();
+    ok('直接选择 ASCII PNG 即在当前会话显示就绪预览，只上传到该工作区一次',
+      !tray().hidden && tray().querySelector('.att-preview')?.title.includes('photo.png')
+      && !tray().querySelector('.att.loading,.att.err') && !btn('发送').disabled
+      && pickedImages.length === 1 && pickedImages[0].scope.conversationId === peer
+      && pickedImages[0].scope.workspaceId === 'ws-' + peer && pickedImages[0].scope.workspaceEpoch === 'epoch'
+      && pickedImages[0].legacyOwner === undefined);
+    const beforePrompt = commands.length;
+    pressEnter();
+    for (let i = 0; commands.length === beforePrompt && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const last = commands.at(-1);
+    ok('已建立会话的原生 prompt 携带准确图像字节而非本地路径，发送成功清空托盘',
+      commands.length === beforePrompt + 1 && last.owner.conversationId === peer && last.command.images?.length === 1
+      && last.command.images[0].type === 'image' && last.command.images[0].mimeType === 'image/png'
+      && last.command.images[0].data === TINY_PNG_BASE64 && last.command.message.includes('图片是什么？')
+      && !JSON.stringify(last.command).includes('C:/fixture') && tray().hidden);
+    host.querySelector('.rtc-attach').click();
+    pickerView.show(target); selectPng('late.png'); await settle();
+    ok('选择文件期间切到另一会话，迟到结果仍按打开时归属上传且不出现在新会话',
+      tray().hidden && pickedImages.length === 2 && pickedImages[1].scope.conversationId === peer);
+    pickerView.show(peer);
+    ok('返回原会话才显示迟到图片', !tray().hidden && tray().querySelector('.att-preview')?.title.includes('late.png'));
+    host.querySelector('.rtc-attach').click();
+    seedRuntimeSnapshot({ backendInstance: 'replacement', items: [{ ...ready(target),
+      owner: { ...owner(target), backendInstance: 'replacement' } }] });
+    pickerView.show(target); selectPng('retired.png'); await settle();
+    ok('选择器原会话已退出 Registry 时丢弃结果，不得转投当前会话', pickedImages.length === 2 && tray().hidden);
+    pickerView.dispose();
+    for (const key of [target, peer]) localStorage.removeItem(attachKey(key));
   }
 
   const pristineId = '00000000-0000-4000-8000-000000000099';
