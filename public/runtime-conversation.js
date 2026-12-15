@@ -1695,8 +1695,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!channel && (currentTransport.epoch !== transport.epoch || !currentTransport.online || currentTransport.recovering)) return null;
       const result = await runtimeSessionAction(payload);
       const currentOwner = store.get(target)?.owner;
-      if (!alive || store.backendEpoch() !== backendEpoch || !same(currentOwner, payload.owner)
+      if (store.backendEpoch() !== backendEpoch || !same(currentOwner, payload.owner)
         || !same(payload.owner, currentOwner)) return null;
+      // Closing one view must not prevent the shared approval store from
+      // settling this exact current request for other mounted surfaces.
+      if (!alive) return result;
       /* 迟到响应只更新 **target** 那一格：切到别的会话时既不改当前 DOM，
        * 也不改当前会话的 notice —— 切回去才看得到它自己的结果。 */
       view.notice = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || '操作未完成'}${result.code ? ' (' + result.code + ')' : ''}` : '');
