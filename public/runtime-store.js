@@ -69,7 +69,7 @@ export function runtimeCompactionId(record) {
 }
 
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
-  let backend = null, resources = null, resourceReadSequence = 0, approvalExpiredObserver = null; const records = new Map();
+  let backend = null, backendEpoch = 0, resources = null, resourceReadSequence = 0, approvalExpiredObserver = null; const records = new Map();
   /* Backend replacement removes old rows from the visible registry, but keep a
    * bounded-in-memory handoff until the new registry proves the same stable
    * conversation. This lets a delayed ready row inherit draft/history without
@@ -709,6 +709,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       records.clear();
       resources = null;
       backend = snapshot.backendInstance;
+      backendEpoch++;
     }
     // Only complete authoritative snapshots update occupancy. SSE items cannot
     // prove that cleanup finished, or account for the classic external child.
@@ -1357,6 +1358,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
     backendInstance: () => backend,
+    // Records may survive handoff for recovery; backend-scoped work may not.
+    backendEpoch: () => backendEpoch,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
     turnSettlement(record, block) {

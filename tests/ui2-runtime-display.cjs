@@ -436,7 +436,11 @@ const { JSDOM } = require('jsdom');
   const closedFrame = { type: 'runtime_closed', backendInstance: 'backend', conversationId: 'I', owner: owner('I'), item: item('I', { owner: null, lifecycle: 'closed' }) };
   if (isolatedStore.apply(closedFrame)) accepted(closedFrame);
   ok('集成：原位关闭仍保留本次已观察展示', isolatedDisplay.thinkingOf('I')?.text === 'old backend thinking');
-  isolatedStore.seed({ backendInstance: 'replacement', items: [item('I', { owner: null, lifecycle: 'closed' })] }); accepted();
+  const beforeHandoff = isolatedStore.get('I');
+  isolatedStore.seed({ backendInstance: 'replacement', items: [item('I', { owner: null, lifecycle: 'closed' })] });
+  ok('换代保留同一恢复记录，但广播之前读取也不能看到旧用量',
+    isolatedStore.get('I') === beforeHandoff && isolatedDisplay.usageOf('I') === null);
+  accepted();
   ok('集成：后端换代同id dormant不继承旧thinking或usage', isolatedDisplay.thinkingOf('I') === null && isolatedDisplay.usageOf('I') === null);
   isolatedStore.seed({ backendInstance: 'backend', items: [item('I')] });
   if (isolatedStore.apply(isolatedFrame)) accepted(isolatedFrame);

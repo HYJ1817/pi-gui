@@ -693,7 +693,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const record = id ? store.get(id) : null;
     const item = record?.item;
     const workspace = item?.workspace;
-    const contextKey = JSON.stringify([id || '', item?.conversationId || '', item?.nativeSessionId || '',
+    const contextKey = JSON.stringify([store.backendEpoch(), id || '', item?.conversationId || '', item?.nativeSessionId || '',
       workspace?.projectId || '', workspace?.workspaceId || '', workspace?.workspaceEpoch || '',
       record?.owner?.backendInstance, record?.owner?.runtimeId, record?.owner?.runtimeGeneration, record?.owner?.sessionId]);
     return { conversationId: id || '', contextKey, workspace };
@@ -980,7 +980,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function restoreOwnerIsCurrent(target, flight) {
     const record = store.get(target);
     const owner = record?.owner || null;
-    return record === flight.record && ownsUpload(target, flight.scope) && attachmentKey(target) === flight.key
+    return store.backendEpoch() === flight.backendEpoch && record === flight.record && ownsUpload(target, flight.scope) && attachmentKey(target) === flight.key
       && (owner === flight.owner || same(flight.owner, owner));
   }
   function syncAttachmentDraft(target, view) {
@@ -1007,7 +1007,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const items = view.attachments.filter(a => a.restore === 'pending');
     if (!items.length) return;
     const record = store.get(target);
-    const flight = { key, scope, record, owner: record?.owner || null, controller: new AbortController() };
+    const flight = { key, scope, record, backendEpoch: store.backendEpoch(), owner: record?.owner || null, controller: new AbortController() };
     view.restoreFlight = flight;
     const current = () => view.restoreFlight === flight && restoreOwnerIsCurrent(target, flight);
     void (async () => {
@@ -1423,6 +1423,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         if (hydrate && readyRecord && (readyRecord.needsNativeHistory || hasRuntimeStartupGap(readyRecord))
           && same(readyRecord.owner, readyOwner)) {
           view.hydrationRecord = readyRecord;
+          view.hydrationOwner = { ...readyOwner };
           view.hydrationCursor = readyRecord.cursor;
           void hydrate(target, { ...readyOwner }).catch(() => {});
         }
@@ -1469,7 +1470,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const workspace = resumeWorkspace(record.item);
     const fromDormant = !record.owner || Boolean(view.autoResumeFlight);
     const inFlightRestore = view.autoResumeFlight;
-    const scope = view.uploadScope;
+    const scope = view.uploadScope, backendEpoch = store.backendEpoch();
     const controller = new AbortController();
     view.submitController = controller;
     let armedId, modelIntent;
@@ -1608,6 +1609,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         { signal: fallback?.signal?.(target, armedId) });
       fallback?.submissionResult?.(target, armedId, result?.ok === true);
       armedId = undefined;
+      // A receipt from a retired writer cannot consume the durable draft or attachments.
+      const latestOwner = store.get(target)?.owner;
+      if (!alive || store.backendEpoch() !== backendEpoch || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
       if (result.ok) {
         clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         if (firstProjectSend) {
@@ -1673,16 +1677,15 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const transport = channel ? { online: true, recovering: false, epoch: null } : getRuntimeTransport();
     if (channel || !alive || !transport.online || transport.recovering || (view.pending && !stopping) || (stopping && view.pendingStop)) return null;
     const pendingKey = stopping ? 'pendingStop' : 'pending';
+    const backendEpoch = store.backendEpoch();
     view[pendingKey] = true; if (id === target) draw();
     try {
       const currentTransport = channel ? transport : getRuntimeTransport();
       if (!channel && (currentTransport.epoch !== transport.epoch || !currentTransport.online || currentTransport.recovering)) return null;
       const result = await runtimeSessionAction(payload);
-      if (!alive) return result;
-      if (payload.command?.type === 'extension_ui_response') {
-        const currentOwner = store.get(target)?.owner;
-        if (!same(currentOwner, payload.owner) || !same(payload.owner, currentOwner)) return null;
-      }
+      const currentOwner = store.get(target)?.owner;
+      if (!alive || store.backendEpoch() !== backendEpoch || !same(currentOwner, payload.owner)
+        || !same(payload.owner, currentOwner)) return null;
       /* 迟到响应只更新 **target** 那一格：切到别的会话时既不改当前 DOM，
        * 也不改当前会话的 notice —— 切回去才看得到它自己的结果。 */
       view.notice = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || '操作未完成'}${result.code ? ' (' + result.code + ')' : ''}` : '');
@@ -1718,8 +1721,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       // history cut as first-send resume; none starts another turn.
       // Recover startup gaps in new drafts without re-reading capped transcripts.
       if (hydrate && (record.needsNativeHistory || hasRuntimeStartupGap(record)) && owner.sessionId && record.item.lifecycle === 'ready'
-        && record.item.activity === 'idle' && (view.hydrationRecord !== record || view.hydrationCursor !== record.cursor)) {
+        && record.item.activity === 'idle' && (view.hydrationRecord !== record || !same(owner, view.hydrationOwner) || view.hydrationCursor !== record.cursor)) {
         view.hydrationRecord = record;
+        view.hydrationOwner = { ...owner };
         view.hydrationCursor = record.cursor;
         void hydrate(id, { ...owner }).catch(() => {});
       }

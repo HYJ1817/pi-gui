@@ -35,14 +35,22 @@ function draftSelection(draft, model) {
 export function createRuntimeModels({ store = runtimeStore, request = runtimeSessionAction,
   draftRequest = fetchDraftModelOptions, subscribe = onRuntimeChange, onChange = () => {}, timeoutMs = 10000 } = {}) {
   const entries = new Map(), drafts = new Map(); let alive = true;
+  const backendEpoch = () => store.backendEpoch?.();
   function draftFor(id) {
     const record = store.get(id), workspace = record?.item?.workspace;
     if (record?.owner || record?.item.provisional !== true || record.item.lifecycle !== 'dormant'
       || !workspace?.workspaceId || !workspace.workspaceEpoch) return null;
     const scope = { conversationId: id, workspaceId: workspace.workspaceId, workspaceEpoch: workspace.workspaceEpoch, owner: null };
     let draft = drafts.get(id);
-    if (!draft || draft.record !== record || JSON.stringify(draft.scope) !== JSON.stringify(scope)) {
-      draft = { record, scope, value: { ...empty(), preview: true }, valid: false, flight: null, token: 0, selected: false, selection: 0, owner: null, confirmedOwner: null };
+    const epoch = backendEpoch();
+    const sameScope = draft?.record === record && JSON.stringify(draft.scope) === JSON.stringify(scope);
+    if (!sameScope || draft.epoch !== epoch) {
+      // Keep explicit local intent on the same draft, never the old catalog or its authority.
+      const chosenModel = sameScope ? draft.chosenModel : null;
+      const thinkingChoice = sameScope ? draft.thinkingChoice : null;
+      draft = { record, scope, epoch, chosenModel, thinkingChoice, value: { ...empty(), preview: true },
+        valid: false, flight: null, token: 0, selected: Boolean(sameScope && draft.selected),
+        selection: sameScope ? draft.selection : 0, owner: null, confirmedOwner: null };
       drafts.set(id, draft);
     }
     return draft;
@@ -68,7 +76,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         draft.defaultModel = models.find(model => matchesModel(model, preferred)) || null;
         draft.defaultLevel = isThinkingLevel(result.thinkingLevel) ? result.thinkingLevel : null;
         const selected = draft.selected
-          ? models.find(model => matchesModel(model, draft.value.model)) || draft.value.model : draft.defaultModel;
+          ? models.find(model => matchesModel(model, draft.chosenModel)) || null : draft.defaultModel;
         Object.assign(draft.value, { models, preferredThinking: isThinkingLevel(result.thinkingOverride) ? result.thinkingOverride : null,
           modelOverride: result.modelOverride === true, notice: text(result.notice) || '', catalogRevision: text(result.catalogRevision) });
         Object.assign(draft.value, draftSelection(draft, selected));
@@ -92,6 +100,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const draft = alive && draftFor(id), model = draft?.value.models.find(candidate => candidate.providerId === identity.providerId && candidate.modelId === identity.modelId);
     if (!model) return Promise.resolve(false);
     if (!matchesModel(model, draft.value.model)) draft.thinkingChoice = null;
+    draft.chosenModel = modelIdentity(model);
     draft.selection++; draft.selected = true; draft.confirmedOwner = null;
     Object.assign(draft.value, draftSelection(draft, model), { notice: '' });
     if (!draft.valid) Object.assign(draft.value, { levels: null, thinkingLevel: null, readStatus: 'unconfirmed' });
@@ -102,6 +111,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     const draft = alive && draftFor(id), availability = draft && thinkingAvailability(draft.value);
     if (!draft?.valid || availability?.state !== 'ready' || !availability.levels.includes(level)) return Promise.resolve(false);
     draft.selection++; draft.selected = true; draft.confirmedOwner = null;
+    draft.chosenModel ||= modelIdentity(draft.value.model);
     draft.thinkingChoice = level;
     draft.value.thinkingLevel = level;
     notify(id);
@@ -260,7 +270,10 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     }
   });
   function captureSendIntent(id) {
-    const record = store.get(id), initialEntry = entryFor(id), draft = drafts.get(id);
+    const record = store.get(id), initialEntry = entryFor(id);
+    const epoch = backendEpoch();
+    const cachedDraft = drafts.get(id);
+    const draft = draftFor(id) || (cachedDraft?.epoch === epoch ? cachedDraft : null);
     const scopeOf = currentRecord => JSON.stringify([id, ...['projectId', 'workspaceId', 'workspaceEpoch'].map(key => currentRecord?.item.workspace?.[key] || currentRecord?.owner?.[key])]);
     const scope = scopeOf(record);
     const selection = initialEntry?.selection || 0, draftSelection = draft?.selection;
@@ -275,7 +288,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       const resumed = resuming && bound === initialEntry && currentRecord === record
         && currentRecord.item.lifecycle === 'ready' && currentRecord.item.nativeSessionId === owner?.sessionId
         && same(resuming, owner) && !initialEntry.selection && !initialEntry.intent;
-      return alive && owner?.sessionId && same(currentRecord?.owner, owner)
+      return alive && backendEpoch() === epoch && owner?.sessionId && same(currentRecord?.owner, owner)
         && scopeOf(currentRecord) === scope
         && entry && (!bound || entry === bound || resumed) && entry.selection === selection
         && (!draft || drafts.get(id) === draft && draft.selection === draftSelection);
@@ -292,7 +305,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
         const confirmedForOwner = draft && draft.confirmedOwner && same(draft.confirmedOwner, owner) && draft.confirmedSelection === draft.selection;
         const ownsDraft = draft && same(draft.owner, owner) && !selection && !confirmedForOwner && scopeOf(draft.record) === scope;
         const preferred = ownsDraft && (draft.selected || draft.value.modelOverride) ? draft.value.model : null;
-        if (ownsDraft && draft.value.modelOverride && !preferred) return false;
+        if (ownsDraft && (draft.selected || draft.value.modelOverride) && !preferred) return false;
         const explicitThinking = ownsDraft ? draft.thinkingChoice : null;
         const level = ownsDraft ? explicitThinking ?? draft.value.preferredThinking : null;
         const requested = bound.requested;
