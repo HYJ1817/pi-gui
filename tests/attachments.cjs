@@ -46,6 +46,12 @@ async function main() {
   w.fetch = async (url, options) => ({ json: async () => success(options.body, new URL(url, w.location.href).searchParams.get('name')) });
   const file = (name, type = '', content = 'fixture bytes') => new w.File([content], name, { type });
   try {
+    await check('Classic warns before refresh while an unscoped attachment is present', async () => {
+      await w.handleFiles([file('临时附件.txt')]);
+      const hint = d.getElementById('classicAttachmentNotice');
+      assert.ok(hint && !hint.hidden && hint.textContent.includes('刷新') && hint.textContent.includes('重新添加'));
+      tray.querySelector('.att-x').click(); assert.equal(hint.hidden, true);
+    });
     await check('successful files show only real filename/size with no ready/unreadable status', async () => {
       await w.handleFiles([file('说明.md', 'text/markdown'), file('归档.zip', 'application/zip')]);
       assert.equal(tray.querySelectorAll('.att').length, 2);

@@ -180,6 +180,8 @@ export function removeAttachment(id) {
 export function renderAttachments({ animateLayout = false } = {}) {
   reconcileAttachmentPreviews(S.attachments);
   if (!el.attachTray) return;
+  const notice = document.getElementById('classicAttachmentNotice');
+  if (notice) notice.hidden = !S.attachments.length;
   renderAttachmentTray(el.attachTray, S.attachments, {
     imageBlocked: imageInputBlocked(), remove: removeAttachment, emptyFocus: el.btnAttach, animateLayout,
   });

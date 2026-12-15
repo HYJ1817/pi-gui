@@ -111,7 +111,10 @@ import {
 import { hasRuntimeStartupGap, isRuntimeCompacting } from './runtime-store.js';
 import {
   saveAttachmentDraft,
-  readAttachmentDraft,
+  readAttachmentSnapshot,
+  provisionalAttachmentKey,
+  clearAttachmentDraft,
+  clearAcceptedAttachments,
   attachmentFromRehydrated,
 } from './runtime-attachment-draft.js';
 
@@ -740,14 +743,21 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const ownsUpload = (target, scope) => alive && attachmentPageActive && same(scope, uploadScope(target));
   const attachmentKey = target => {
     const record = store.get(target);
-    return runtimeDraftKey(extractStableLocator(record?.item, record?.owner));
+    return runtimeDraftKey(extractStableLocator(record?.item, record?.owner))
+      || provisionalAttachmentKey(record, store.backendInstance());
   };
   function persistAttachmentDraft(target, view) {
     const key = attachmentKey(target);
-    if (key && key === view.attachmentKey && ownsUpload(target, view.uploadScope)
-      && !saveAttachmentDraft(key, view.attachments)) {
-      view.notice = '附件草稿未能保存到本地，重启前请保留原文件。';
+    if (!ownsUpload(target, view.uploadScope)) return;
+    if (!key) {
+      view.attachmentNotice = view.attachments.length ? '此会话尚不能恢复附件，刷新后需重新添加。' : '';
+      return;
     }
+    if (key !== view.attachmentKey) return;
+    const saved = saveAttachmentDraft(key, view.attachments);
+    // Keep the window-scoped receipt until its native replacement is durable.
+    if (saved && view.temporaryBackup && clearAttachmentDraft(view.temporaryBackup)) view.temporaryBackup = null;
+    view.attachmentNotice = saved && !view.temporaryBackup ? '' : '附件草稿未能保存到本地，刷新前请保留原文件。';
   }
   function attachmentsChanged(target, view) {
     view.attachmentRevision++;
@@ -773,15 +783,35 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function syncAttachmentDraft(target, view) {
     const key = attachmentKey(target), scope = uploadScope(target);
     if (!key || !scope || key === view.attachmentKey) return;
-    if (view.attachmentKey || (view.uploadScope && !same(view.uploadScope, scope))) discardDraftAttachments(view);
+    const record = store.get(target);
+    const temporary = provisionalAttachmentKey(record, store.backendInstance(), {
+      binding: Boolean(view.temporaryKey) || pendingDraftFor(record) === target,
+    });
+    const binding = temporary && temporary !== key && view.attachmentKey === temporary && same(view.uploadScope, scope);
+    if (binding) cancelAttachmentRestore(view);
+    else if (view.attachmentKey || (view.uploadScope && !same(view.uploadScope, scope))) discardDraftAttachments(view);
     view.attachmentKey = key;
+    view.temporaryKey = key === temporary ? key : null;
+    view.temporaryBackup = binding ? temporary : null;
     view.uploadScope = scope;
+    let saved = readAttachmentSnapshot(key);
+    view.attachmentNotice = saved.unavailable ? '无法读取本地附件草稿，请核对附件后再发送。' : '';
+    // The server may have bound the first native session while this renderer
+    // was away. Reuse only this conversation's exact receipt, never a peer's.
+    if (!binding && temporary && temporary !== key && !saved.items.length && !saved.missing) {
+      saved = readAttachmentSnapshot(temporary);
+      if (saved.items.length || saved.missing) view.temporaryBackup = temporary;
+    }
     const existing = new Set(view.attachments.map(a => a.serverId));
-    const stored = readAttachmentDraft(key).filter(item => !existing.has(item.serverId));
+    const stored = saved.items.filter(item => !existing.has(item.serverId));
     view.attachments.unshift(...stored.map(item => ({
       ...item, id: 'attachment-restored-' + item.serverId, name: item.name || item.serverId.slice(25),
       loading: true, restore: 'pending',
     })));
+    if (saved.missing && !view.attachments.some(a => a.interrupted)) {
+      view.attachments.push({ id: 'attachment-interrupted', name: '未恢复的附件', kind: 'binary', size: 0,
+        interrupted: true, uploadFailed: true, error: '附件未保存或已过期，请移除后重新添加。' });
+    }
     view.attachmentRevision++;
     if (view.attachments.length) persistAttachmentDraft(target, view);
   }
@@ -806,7 +836,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const signal = AbortSignal.any([flight.controller.signal, AbortSignal.timeout(30_000)]);
         const result = await rehydrateUploads(batch.map(({ serverId }) => ({ serverId })), scope, { signal });
         if (!current()) return;
-        const byId = new Map((Array.isArray(result?.results) ? result.results : []).map(entry => [entry?.serverId, entry]));
+        const byId = new Map((result?.ok === true && Array.isArray(result.results) ? result.results : []).map(entry => [entry?.serverId, entry]));
         for (const item of batch) {
           const index = view.attachments.indexOf(item);
           if (index < 0) continue; // Explicitly removed while the response was in flight.
@@ -1298,6 +1328,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '历史尚未同步，草稿已保留。请重试发送。';
         return;
       }
+      if (attachments.length) syncAttachmentDraft(target, view);
       if (modelIntent ? !await modelIntent.confirm(owner) : models?.applyDraft && !await models.applyDraft(target)) {
         view.notice = '模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。';
         return;
@@ -1365,6 +1396,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           view.notice = '无法保存发送状态，草稿已保留。'; return;
         }
       }
+      const submittedKeys = attachments.length ? [view.attachmentKey, view.temporaryBackup].filter(Boolean) : [];
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
       const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
@@ -1377,10 +1409,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           clearRuntimeDraft(firstProjectSend, draft);
           finishProjectDraftSend(currentRecord.item, target);
         }
-        if (attachments.every(a => view.attachments.includes(a))) {
+        if (attachments.length && attachments.every(a => view.attachments.includes(a))) {
           for (const a of attachments) discardAttachment(view.attachments, a.id);
           view.attachmentRevision++;
-          persistAttachmentDraft(target, view);
+          view.attachmentNotice = '';
+        }
+        for (const key of submittedKeys) {
+          if (!clearAcceptedAttachments(key, attachments)) view.attachmentNotice = '附件已发送，请刷新后核对本地草稿。';
         }
       } else {
         if (firstProjectSend && ['maintenance', 'auth_syncing', 'runtime_busy', 'tool_guard_unavailable',
@@ -1590,7 +1625,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
 
   function drawSubmissionNotice(record, view) {
     const awaitingReview = pendingDraftFor(record) && !view.pending;
-    notice.textContent = [view.unsent, view.notice || (view.pendingSteer ? '正在确认追加指令…' : ''),
+    notice.textContent = [view.attachmentNotice, view.unsent, view.notice || (view.pendingSteer ? '正在确认追加指令…' : ''),
       !record?.owner ? view.autoResumeNotice : ''].filter(Boolean).join(' ') || (awaitingReview ? '发送结果待确认，请查看会话。' : '');
   }
 
@@ -3413,7 +3448,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!view.draftRestored) {
       maybeRestoreDraft(id);
     }
-    if (!channel) maybeRestoreAttachments(id, view);
+    if (!channel) {
+      const previousNotice = view.attachmentNotice;
+      maybeRestoreAttachments(id, view);
+      if (view.attachmentNotice !== previousNotice) drawSubmissionNotice(r, view);
+    }
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
       const text = r?.draft || '';
