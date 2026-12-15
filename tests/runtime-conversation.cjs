@@ -2304,6 +2304,39 @@ const { JSDOM } = require('jsdom');
     }
   }
 
+  {
+    const target = 'handoff-during-send-preflight';
+    const dormant = { conversationId: target, owner: null, provisional: true, lifecycle: 'dormant',
+      activity: 'idle', workspace: workspace(target), hasHistory: false };
+    const replacementOwner = { ...owner(target), backendInstance: 'send-preflight-replacement' };
+    const scopedHost = document.createElement('div'); document.body.append(scopedHost);
+    let deferPrepare = false, releasePrepare, captured = 0;
+    const modelStub = {
+      get: () => null, refresh: async () => true,
+      prepareDraft: () => deferPrepare ? new Promise(resolve => { releasePrepare = resolve; }) : Promise.resolve(true),
+      captureSendIntent() { captured++; return { confirm: async () => true, current: () => true }; },
+    };
+    const scoped = createRuntimeConversation({ host: scopedHost, models: modelStub });
+    ownedViews.add(scoped);
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant] });
+    scoped.show(target); await tick();
+    const composer = scopedHost.querySelector('textarea');
+    composer.value = '换代时仍保留这条草稿';
+    composer.dispatchEvent(new dom.window.Event('input'));
+    const before = requests.length;
+    deferPrepare = true;
+    scopedHost.querySelector('.rtc-send').click();
+    ok('首发在模型准备期间挂起，尚未捕获拥有者或发请求', typeof releasePrepare === 'function' && captured === 0);
+    deferPrepare = false;
+    seedRuntimeSnapshot({ backendInstance: replacementOwner.backendInstance, items: [
+      { ...dormant, owner: replacementOwner, nativeSessionId: replacementOwner.sessionId, lifecycle: 'ready' },
+    ] });
+    releasePrepare(true); await tick();
+    ok('无 transport 变化的后端换代阻止旧发送预检捕获新 owner，草稿仍在',
+      captured === 0 && requests.length === before && runtimeStore.get(target).draft === '换代时仍保留这条草稿');
+    scoped.dispose(); scopedHost.remove();
+  }
+
   console.log(`Runtime conversation: ${checks}/${checks}`);
   } finally {
     for (const view of ownedViews) { view.element.querySelectorAll('.thinking-dots').forEach(stopThinkingDotsCycle); view.dispose(); }
