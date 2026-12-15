@@ -8,6 +8,10 @@ import { createTokenStore } from './skills-files.js';
 
 const MAX_BYTES = 1024 * 1024;
 const key = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
+function covers(dir, target) {
+  const relative = path.relative(key(dir), key(target));
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
 const identity = stat => [stat.dev, stat.ino, stat.birthtimeMs].join(':');
 const requireSafe = ok => { if (!ok) throw Error('trust-unavailable'); };
 const lstat = p => fs.lstatSync(p, { throwIfNoEntry: false });
@@ -76,9 +80,9 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
     const trusted = nearest(data, dir)?.decision === true;
     let mcp = null;
     if (!trusted) {
-      // A workspace must never turn into a grant for the whole drive,
-      // the home folder or Pi's own configuration directory.
-      requireSafe(path.dirname(dir) !== dir && key(dir) !== key(homeDir) && key(dir) !== key(agentDir));
+      // Decisions inherit down the directory tree. Do not grant a drive,
+      // home or Pi's agent directory, directly or by trusting an ancestor.
+      requireSafe(path.dirname(dir) !== dir && !covers(dir, fs.realpathSync(homeDir)) && !covers(dir, agentDir));
       const pi = path.join(dir, '.pi');
       if (lstat(pi)) {
         const parent = directory(pi);

@@ -737,6 +737,30 @@ const resetFiles = () => {
     assert.deepEqual(read(trustFile), { [parent]: true, [other]: null, [canonical]: false });
     assert.equal(nearestTrustDecision(trustFile, PROJECT).decision, false);
   });
+  check('J·不能通过父目录信任 HOME 或 agent，前缀相同的兄弟目录可用，已有决定可撤销', () => {
+    const home = path.join(TMP, 'isolated-home', 'home');
+    const agent = path.join(TMP, 'isolated-agent', 'agent');
+    const sibling = path.join(TMP, 'isolated-home-source');
+    for (const dir of [home, agent, sibling]) fs.mkdirSync(dir, { recursive: true });
+    let cwd = '';
+    const isolated = createProjectTrust({ runtime: { getCurrentCwd: () => cwd }, agentDir: agent, homeDir: home,
+      scope: () => 1, assertAllowed() {} });
+    for (const dir of [home, agent, path.dirname(home), path.dirname(agent), TMP]) {
+      cwd = dir;
+      assert.equal(isolated.preview(), null);
+    }
+    cwd = sibling;
+    assert.equal(isolated.preview()?.trusted, false);
+    cwd = path.dirname(home);
+    const file = path.join(agent, 'trust.json');
+    const parent = fs.realpathSync(cwd);
+    write(file, { [parent]: true });
+    const plan = isolated.preview();
+    assert.equal(plan.trusted, true);
+    assert.equal(isolated.apply({ action: 'set-project-trust', scope: 'project', confirm: true,
+      trusted: false, token: plan.token }).ok, true);
+    assert.deepEqual(read(file), { [parent]: false });
+  });
   check('J·陈旧记录、其他 Pi 持有锁、项目目录替换都不能授权', () => {
     const plan = trust.preview();
     write(trustFile, {});

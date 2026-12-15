@@ -1103,6 +1103,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   let disposed = false;
   let loadToken = 0;
   const isCurrentWorkspace = workspace => !disposed && workspace === getWorkspace();
+  const hasRestartTarget = workspace => !workspace || Boolean(workspace.conversationId);
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
    * 浮层还挂在 body 上，而锚点已经随着旧工具栏被移除。 */
   let toolbarPicker = null;
@@ -1346,9 +1347,15 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     };
     if (state.trustError) add('err', state.trustError);
     if (state.reloadNotice) {
-      const restart = button('btn tiny ghost', '重启 Pi…');
-      restart.onclick = () => { restartRuntime().catch(() => {}); };
-      add('info', state.reloadNotice, [restart]);
+      const actions = [];
+      // Switching projects in a Runtime settings page selects the config
+      // directory, not a conversation we are allowed to restart.
+      if (hasRestartTarget(getWorkspace())) {
+        const restart = button('btn tiny ghost', '重启 Pi…');
+        restart.onclick = () => { restartRuntime().catch(() => {}); };
+        actions.push(restart);
+      }
+      add('info', state.reloadNotice, actions);
     }
     if (state.runtimeError) add('warn', `运行时状态刷新失败：${state.runtimeError}`);
     if (state.statusNote) add('info', state.statusNote);
@@ -1424,8 +1431,10 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       state.trustError = '';
       if (result?.ok === true && result.trusted === trusted) {
         state.reloadNotice = trusted
-          ? '已信任此项目。重启对应的 Pi 会话以加载项目资源；「刷新状态」只测试连接。'
-          : '已撤销此项目的信任。请重启对应的 Pi 会话，停止使用先前加载的项目资源。';
+          ? '已信任此项目。' + (hasRestartTarget(workspace)
+            ? '重启对应的 Pi 会话以加载项目资源；「刷新状态」只测试连接。'
+            : '请打开该项目的 Pi 会话以加载项目资源。如果会话已经在运行，请先重启它。')
+          : '已撤销此项目的信任。如果该项目的 Pi 会话已在运行，请重启它以停止使用先前加载的项目资源。';
       } else state.trustError = result?.error || '未能确认信任决定，请核对当前状态。';
       await load({ silent: true });
     };

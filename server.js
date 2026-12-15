@@ -1219,8 +1219,13 @@ const mcpManager = createMcpManager({
     runtime: mcpRuntime, agentDir: skills.agentDir, homeDir: skills.homeDir,
     scope() {
       const current = mcpWorkspace.getStore();
-      return current ? ['scoped', current.epoch, current.conversationId, current.owner?.runtimeId, current.owner?.runtimeGeneration]
-        : ['classic', runtime.getWorkspaceGeneration()];
+      if (!current) return ['classic', runtime.getWorkspaceGeneration()];
+      // MCP RPC calls stay pinned to the request's owner. Trust, however,
+      // must compare the preview with the *live* owner after reading the
+      // confirmation body (the conversation may have restarted meanwhile).
+      const owner = current.conversationId ? runtimeRegistryRef.getOwner(current.conversationId) : null;
+      return ['scoped', current.epoch, current.conversationId,
+        owner && [owner.backendInstance, owner.runtimeId, owner.runtimeGeneration, owner.sessionId]];
     },
     assertAllowed: cwd => mutationAdmission.assertAllowed(cwd),
   }),
