@@ -549,6 +549,43 @@ async function mutationLedgerCases() {
       assert.deepEqual(branch.reconcile(state), source);
       assert.equal(branch.pending(), false);
     });
+    for (const first of ['a', 'b']) {
+      await check('concurrent copy readbacks retire the original once, first reply ' + first, async () => {
+        const event = await startClone('paired-' + first, {});
+        await confirm(event);
+        const state = id => ({ type: 'response', command: 'get_state', id, bridgeRun: event.bridgeRun,
+          success: true, data: { sessionId: 'copy' } });
+        for (const id of ['a', 'b']) branch.send({ type: 'get_state', id });
+        activeSource = { ...source, sessionId: 'copy' };
+        assert.deepEqual(branch.reconcile(state(first)), source);
+        assert.equal(branch.pending(), false);
+        assert.equal(branch.reconcile({ ...state(first === 'a' ? 'b' : 'a'), data: { sessionId: 'source' } }), false);
+        activeSource = { ...source };
+      });
+    }
+    await check('public state observed ahead of the clone confirmation survives a missing private readback', async () => {
+      const event = await startClone('early-copy', {});
+      branch.send({ type: 'get_state', id: 'early-read' });
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'early-read', bridgeRun: event.bridgeRun,
+        success: true, data: { sessionId: 'copy' } }), null);
+      activeSource = { ...source, sessionId: 'copy' };
+      await confirm(event);
+      assert.equal(published.at(-1).result.data.sessionId, 'copy');
+      assert.deepEqual(published.at(-1).owner, source);
+      assert.equal(branch.pending(), false);
+      activeSource = { ...source };
+    });
+    await check('only a host-verified unconfirmed clone retains the safe code after model projection', async () => {
+      const { sanitizeModelEvent } = await load('server/provider-auth-sdk.js');
+      const event = await startClone('project-unknown', {});
+      await confirm(event);
+      const result = { ...published.at(-1).result, error: 'raw-secret', data: { sessionFile: 'raw-secret' } };
+      assert.equal(sanitizeModelEvent(result).code, undefined);
+      assert.equal(sanitizeModelEvent(result, null, 'raw-secret').code, undefined);
+      const safe = sanitizeModelEvent(result, null, result.code);
+      assert.equal(safe.code, 'branch_unconfirmed'); assert.doesNotMatch(JSON.stringify(safe), /raw-secret|重试/);
+      branch.reset();
+    });
     const pending = rpc.request({ type: 'switch_session', sessionPath: 'next' }, { timeoutMs: 1000 });
     const interrupted = lastMutation();
     const epoch = rpc.providerSessionEpoch();

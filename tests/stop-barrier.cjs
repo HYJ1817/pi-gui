@@ -295,6 +295,8 @@ async function main() {
     'approvalProbe', 'extensions', 'sessions', 'sessionSearch', 'sessionTitles', 'planner', 'gitRoutes',
     'uploads', 'diagnostics', 'updateCheck', 'piUpdate', 'capabilityInstall', 'quota', 'piCompat']) context[name] = {};
   Object.assign(context, { runtimeRoutes: null, htmlArtifacts: null, primaryOwner: () => null, runtimeRegistry: { liveCount: () => 0 } });
+  const { createClassicBranch } = await import('../server/classic-branch.js');
+  context.classicBranch = createClassicBranch({ rpc: context.rpc, owner: context.primaryOwner });
   const route = vm.runInNewContext(source.slice(start, end) + '\nroute;', context);
 
   const server = http.createServer(route);

@@ -735,6 +735,7 @@ const rpc = createRpcBridge({
       classicBranch.reset();
     }
     const recoveredSource = classicBranch.reconcile(event);
+    if (recoveredSource === false) return;
     if (event.type === 'response' && (event.command === 'get_state' || cloneSource && event.success)
         && typeof event.data?.sessionId === 'string') {
       primaryNativeSession = event.data.sessionId;
@@ -763,7 +764,8 @@ const rpc = createRpcBridge({
     const { generationRequestId: _requestId, generationResult: _result, ...observed } = event;
     const projected = modelGeneration.observe(event?.type === 'extension_error'
       ? { ...observed, error: '扩展执行或加载错误；详情请查看本机 Pi 日志。' }
-      : sanitizeModelEvent(observed, event?.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? providers.readModelsConfig() : null));
+      : sanitizeModelEvent(observed, event?.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? providers.readModelsConfig() : null,
+        cloneSource && event.code === 'branch_unconfirmed' ? 'branch_unconfirmed' : null));
     /* 自动标题只消费 model-generation 已归一化的终态；失败/中断/空回复
      * 不会提交任务。这里不等待模型调用，也不改变任何 SSE 帧。 */
     try { sessionTitlesRef?.observeClassic(projected); } catch { /* observation only */ }
