@@ -3,6 +3,7 @@
 import * as Api from './api.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { mountFilePreview } from './file-preview/index.js';
+import { unavailableFileMessage } from './file-preview/common.js';
 import { createFilesLayout } from './files-layout.js';
 import { createFilesTabs } from './files-tabs.js';
 import { createFilesTree } from './files-tree.js';
@@ -109,6 +110,7 @@ export function mountFilesPanel(host, view, options = {}) {
   let previewSequence = 0;
   let controller = null;
   let controllerTab = null;
+  let stopFileCheck = null;
   let tabs = [];
   let activeKey = null;
   let tree = null;
@@ -162,6 +164,7 @@ export function mountFilesPanel(host, view, options = {}) {
   const activeTab = () => tabs.find((tab) => tab.key === activeKey) || null;
   function disposePreview({ save = true } = {}) {
     previewSequence++;
+    stopFileCheck?.(); stopFileCheck = null;
     if (controller) {
       if (save && controllerTab) {
         try { controllerTab.state = readingState(controller.getState?.()); } catch { /* A failed plugin must not prevent disposal. */ }
@@ -235,12 +238,13 @@ export function mountFilesPanel(host, view, options = {}) {
     for (const request of metadataRequests) request.abort();
     metadataRequests.clear();
   }
-  async function metadata(request, { restore = false } = {}) {
-    const abort = new AbortController(); metadataRequests.add(abort);
+  async function metadata(request, { restore = false, abort = new AbortController() } = {}) {
+    metadataRequests.add(abort);
     try {
       if (request.external) {
         if (typeof transport.externalMetadata !== 'function') return { ok: !restore, request };
         const result = await transport.externalMetadata(request.path, request.grantId, request.conversationId, { signal: abort.signal });
+        if (!result?.ok) return result;
         if (request.fileId && result?.file?.fileId && request.fileId !== result.file.fileId) return { ok: false, code: 'file_changed' };
         if (restore && (!request.fileId || result?.file?.fileId !== request.fileId)) return { ok: false, code: 'file_changed' };
         return { ...result, request: { ...request, path: result?.file?.path || request.path, fileId: result?.file?.fileId || request.fileId || '', name: result?.file?.name || request.name, bytes: result?.file?.bytes } };
@@ -256,6 +260,34 @@ export function mountFilesPanel(host, view, options = {}) {
       return { ok: true, request: { ...request, fileId: result.file?.fileId || request.fileId || '', bytes: result.file?.bytes, name: result.file?.name || request.name } };
     } catch { return { ok: false, code: abort.signal.aborted ? 'aborted' : 'unavailable' }; }
     finally { metadataRequests.delete(abort); }
+  }
+  // Only the visible reader owns a probe. Recheck its original object token,
+  // never the bytes or a replacement at the same path.
+  function watchActiveFile(tab, current) {
+    const target = tab.request.source === 'archive' ? tab.request.parent : tab.request;
+    if (!target?.fileId || localSource(target)) return null;
+    let pending = null;
+    async function check() {
+      if (pending || document.hidden || !current()) return;
+      const abort = new AbortController(); pending = abort;
+      const result = await metadata(target, { restore: true, abort });
+      pending = null;
+      if (abort.signal.aborted || !current() || result?.ok) return;
+      const message = unavailableFileMessage(result?.code);
+      if (!message) return;
+      tab.needsValidation = true;
+      failure(tab, message);
+    }
+    const timer = window.setInterval(check, 3000);
+    window.addEventListener('focus', check);
+    document.addEventListener('visibilitychange', check);
+    document.addEventListener('pi-gui:files-refresh', check);
+    return () => {
+      pending?.abort(); window.clearInterval(timer);
+      window.removeEventListener('focus', check);
+      document.removeEventListener('visibilitychange', check);
+      document.removeEventListener('pi-gui:files-refresh', check);
+    };
   }
   function mountPreview(tab) {
     if (!isVisible() || activeTab() !== tab) return;
@@ -288,6 +320,7 @@ export function mountFilesPanel(host, view, options = {}) {
       });
       if (!mounted || typeof mounted.dispose !== 'function') throw new Error('Preview controller unavailable');
       controller = mounted; controllerTab = tab;
+      stopFileCheck = watchActiveFile(tab, current);
       Promise.resolve(mounted.ready).then(() => { if (current()) persistSoon(); }, () => {
         if (current()) failure(tab, '无法预览此文件，请重新打开。');
       });
@@ -309,7 +342,7 @@ export function mountFilesPanel(host, view, options = {}) {
     const run = scopeEpoch;
     const sequence = previewSequence;
     const intent = openSequence;
-    if (tab.needsValidation && validate) {
+    if ((tab.needsValidation || tab.request.source === 'archive') && validate) {
       preview.replaceChildren(node('p', 'files-tree-status', '正在核对文件…'));
       // In-memory archive members inherit their parent's authority and object
       // identity; retaining the bytes is not permission to restore a changed ZIP.
@@ -320,7 +353,7 @@ export function mountFilesPanel(host, view, options = {}) {
       }
       const result = target?.source === 'attachment' ? { ok: true } : await metadata(target, { restore: true });
       if (!isVisible() || !scopeCurrent(run) || previewSequence !== sequence || openSequence !== intent || activeTab() !== tab) return;
-      if (!result?.ok) { failure(tab, '文件不存在、已变化或暂不可用，请从文件树重新打开。'); return; }
+      if (!result?.ok) { failure(tab, unavailableFileMessage(result?.code) || '文件不存在、已变化或暂不可用，请从文件树重新打开。'); return; }
       if (result.request && tab.request.source !== 'archive') tab.request = result.request;
       tab.needsValidation = false;
     }

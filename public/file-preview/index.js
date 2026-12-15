@@ -2,7 +2,7 @@
 import * as Api from '../api.js';
 import { createAccess, previewTypeFor } from './access.js';
 import { relativeRequest } from './relative.js';
-import { node, button, loadStyle, shortError, formatBytes } from './common.js';
+import { node, button, loadStyle, shortError, unavailableFileMessage, formatBytes } from './common.js';
 import { openActionMenu, closeActionMenu } from '../ui/action-menu.js';
 import { copyRelativePath, copyAbsolutePath, openInSystemProgram, openInExternalEditor, revealInFileManager } from '../file-actions.js';
 
@@ -53,7 +53,7 @@ export function mountFilePreview(host, source, options = {}) {
   }
   function fallback(message, code) {
     if (disposed) return;
-    const allowActions = code !== 'image_unsafe';
+    const allowActions = metadata && code !== 'image_unsafe';
     release(); toolbar.replaceChildren();
     if (allowActions) appendFileMenu();
     const summary = node('p', 'files-preview-note fp-fallback', message || '此格式暂不支持内联预览。');
@@ -71,6 +71,7 @@ export function mountFilePreview(host, source, options = {}) {
   }
   async function start(typeOverride) {
     release();
+    metadata = null;
     const run = { abort: new AbortController(), owned: new Set(), urls: new Set(), engine: null };
     active = run;
     const signal = run.abort.signal, current = () => !disposed && active === run && !signal.aborted;
@@ -99,12 +100,19 @@ export function mountFilePreview(host, source, options = {}) {
         url(blob) { if (!current()) throw new Error('cancelled'); const url = URL.createObjectURL(blob); run.urls.add(url); return url; },
       };
       let relativeReads = 0, relativeBytes = 0;
+      // A file can disappear between metadata and a content chunk. Preserve
+      // that error before format plugins turn it into a generic decode error.
+      const readFailed = error => {
+        const message = unavailableFileMessage(error?.code);
+        if (current() && message) { metadata = null; fallback(message); }
+        throw error;
+      };
       const ctx = {
         host, toolbar, request, meta: metadata, state, resources,
         resolve: href => relativeRequest(request, href),
         access: {
-          bytes: cap => access.readAll(cap, signal),
-          text: (cap, encoding) => access.text(cap, signal, encoding || 'auto'),
+          bytes: cap => access.readAll(cap, signal).catch(readFailed),
+          text: (cap, encoding) => access.text(cap, signal, encoding || 'auto').catch(readFailed),
           async relative(href, maxBytes = 2 * 1024 * 1024) {
             const related = relativeRequest(request, href);
             if (!current() || !related || ++relativeReads > 32 || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 2 * 1024 * 1024) throw new Error('relative_unavailable');
