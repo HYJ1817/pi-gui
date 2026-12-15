@@ -2161,6 +2161,9 @@ const server = http.createServer(async (req, res) => {
     return json(res, 200, { ok: true, planId: 'plan-1', taskId: 'backend', title: '修复 bridgeRun stale response' });
   }
 
+  // 此夹具只提供旧供应商目录，显式声明管理能力关闭，不把 404 当作完整目录。
+  if (p === '/api/provider-management') return json(res, 422, { ok: false, code: 'unsupported' });
+
   if (p === '/api/providers') {
     return json(res, 200, {
       ok: true,

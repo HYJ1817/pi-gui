@@ -48,6 +48,7 @@ import { renderServiceChooser } from './service-chooser.js';
 import { renderConnectionFields } from './connection-fields.js';
 import { renderModelPanes } from './model-panes.js';
 import { renderAdvanced } from './advanced.js';
+import { applyPickerServiceReceipt } from './picker-visibility.js';
 import {
   createDiscoveryController,
   discoveryModes,
@@ -590,6 +591,7 @@ export function openProviderDialog({
       consentExpiresAt: result.consentExpiresAt || null,
       sourceKind: result.sourceKind || 'none',
       cachedModels: Array.isArray(result.cachedModels) ? result.cachedModels : [],
+      pickerService: { providerId: payload.providerId, enabled: payload.enabled },
       payloadSignature,
     };
     if (previousId !== draftHandle.draftId) {
@@ -1428,6 +1430,7 @@ export function openProviderDialog({
         renderStatus();
         return;
       }
+      applyPickerServiceReceipt(result, handle.pickerService);
       // 配置已落盘但凭据失败/未确认：不能当成“保存失败”，也不能自动重发。
       if (!result?.ok && result?.saved === true
         && (result.credentialSaved === false || result.credentialSaved === null)) {

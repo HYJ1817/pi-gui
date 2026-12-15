@@ -1,6 +1,7 @@
 /* A Pi account is a single provider credential slot, not a second account DB.
  * Account metadata, native sign-out and provider configuration remain separate. */
 import { fetchProviderManagement, saveProviderDraft, commitProviderDraft } from '../api.js';
+import { applyPickerServiceReceipt } from './picker-visibility.js';
 import { t as defaultTranslate } from '../provider-auth-copy.js';
 import { confirmModal, openModal } from '../ui/modal.js';
 import { startProviderOAuthLogout } from './oauth-login.js';
@@ -156,6 +157,7 @@ export function openProviderAccountDialog({ service, snapshot, present = openMod
       }));
       if (disposed) return;
       if (result?.ok !== true || result.saved !== true) { notify(translate('saveFailed'), 'error'); return; }
+      applyPickerServiceReceipt(result, payload);
       setBusy(false); closeCard(); invoke(onSaved, result);
     } catch { notify(translate('saveFailed'), 'error'); }
     finally { if (!disposed) setBusy(false); }

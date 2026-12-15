@@ -4,6 +4,7 @@ import { createPicker } from './picker.js';
 import { S } from '../state.js';
 import { modelIdentity, modelCapabilitySummary } from '../model-capabilities.js';
 import { normalizeFallbackConfig, sameModel } from '../model-fallback.js';
+import { pickerProviderEnabled } from '../provider-management/picker-visibility.js';
 export function createFallbackSettings(initial,primary) {
   let config=normalizeFallbackConfig(initial),onChange=()=>{},available=[],selectedIdentity=null;
   const box=document.createElement('section');box.className='field fallback-settings';
@@ -46,8 +47,10 @@ export function createFallbackSettings(initial,primary) {
       list.appendChild(row);
     });
     available=[];
-    S.models.forEach(m=>{if(sameModel(m,primary()) || config.chain.some(id=>sameModel(id,m)))return;
-      available.push(modelIdentity(m));
+    S.models.forEach(m=>{
+      const id=modelIdentity(m);
+      if(!pickerProviderEnabled(id.providerId) || sameModel(m,primary()) || config.chain.some(item=>sameModel(item,m)))return;
+      available.push(id);
     });
     const selectedIndex=Math.max(0,available.findIndex(id=>selectedIdentity && sameModel(id,selectedIdentity)));
     selectedIdentity=available[selectedIndex]||null;
@@ -63,7 +66,7 @@ export function createFallbackSettings(initial,primary) {
     add.disabled=!available.length || config.chain.length>=20;
     validation.textContent=error();validation.classList.toggle('over',!!error());onChange(!error());
   }
-  enabled.onchange=draw;add.onclick=()=>{const id=available[Number(picker._state().value)];if(id && !sameModel(id,primary()) && !config.chain.some(m=>sameModel(id,m)))config.chain.push(id);draw();};
+  enabled.onchange=draw;add.onclick=()=>{const id=available[Number(picker._state().value)];if(id && pickerProviderEnabled(id.providerId) && !sameModel(id,primary()) && !config.chain.some(m=>sameModel(id,m)))config.chain.push(id);draw();};
   draw();
   return {element:box,refresh:draw,valid:()=>!error(),value:()=>({enabled:enabled.checked,chain:config.chain.map(id=>({...id}))}),
     reset(value){config=normalizeFallbackConfig(value);enabled.checked=config.enabled;selectedIdentity=null;draw();},onChange(fn){onChange=fn;draw();},

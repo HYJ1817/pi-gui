@@ -34,6 +34,7 @@ import { createIcon } from './ui/icons.js';
 import { createSurfaceMotion } from './ui/surface-motion.js';
 import { modelIdentity, modelCapability, modelCapabilitySummary } from './model-capabilities.js';
 import { thinkingAvailability as sharedThinkingAvailability } from './thinking-availability.js';
+import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 
 /* Thinking 档位的说明文案。这是**展示文案**不是档位清单 —— 档位一律来自 Pi 的
  * get_available_thinking_levels；这里只是给已知的名字配一句人话，配不上就不配。 */
@@ -60,6 +61,14 @@ let activeOptions = null;
  * 用户重新打开菜单时从空状态开始。 */
 let menuState = null;
 let activeMenuOptions = null;
+
+// 迟到的管理快照只刷新仍归当前触发器与会话持有的菜单。保留搜索、焦点和档位短锁。
+pop.ownerDocument.addEventListener('pi-gui:provider-visibility-change', () => {
+  const options = activeMenuOptions;
+  if (!options || !popVisible() || pop.hidden || !pop.classList.contains('model-menu')
+      || currentAnchor() !== options.anchor || !options.isCurrent()) return;
+  renderModelPicker({ ...options, preserve: true, keepBusy: true });
+});
 /* 滑动提交后紧接着会重绘（滑杆短暂禁用）。如果用户是用
  * 键盘/拖动操作的，回读完成后的那次重绘要把焦点还给滑杆，否则下一次方向键
  * 会落到模型行上。它只影响焦点，不持有任何档位状态。 */
@@ -594,7 +603,12 @@ export function renderModelPicker({
   };
   const renderOptions = activeMenuOptions;
 
-  const list = Array.isArray(models) ? models.filter((model) => modelIdentity(model).modelId) : [];
+  // 必须在共享视图末端过滤：Runtime 可能为当前选中项补行，Pi 刷新也会再次
+  // 返回停用服务的模型。分组、最近使用和搜索都只能从同一个可见集合派生。
+  const list = Array.isArray(models) ? models.filter(model => {
+    const { providerId, modelId } = modelIdentity(model);
+    return modelId && pickerProviderEnabled(providerId);
+  }) : [];
   const groups = groupByProvider(list);
   const providerIds = [...groups.keys()];
   const recent = recentModelsFor(list, current);
@@ -743,7 +757,7 @@ export function renderModelPicker({
         /* pending 时仍允许点下一个：setModel 自己维护 queuedModelSwitch，
          * 这是既有行为，选择器不额外把连点变成静默丢弃。
          * 最近使用不在这里写：调用方要等 Pi 回读确认身份一致后才记录。 */
-        if (on || !menuCurrent()) return;
+        if (on || !menuCurrent() || !pickerProviderEnabled(providerId)) return;
         onSelect(provider, id);
       },
     });
@@ -773,7 +787,16 @@ export function renderModelPicker({
     if (!preparing && !pending) {
       const empty = document.createElement('div');
       empty.className = 'model-menu-empty';
-      empty.textContent = '还没有可用的模型';
+      const notice = pickerProvidersNotice();
+      empty.textContent = notice?.message || '还没有可用的模型';
+      if (notice?.retryable) {
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'btn tiny';
+        retry.textContent = '重试';
+        retry.onclick = () => { if (menuCurrent()) retryPickerProviders(); };
+        empty.appendChild(retry);
+      }
       listWrap.appendChild(empty);
     }
   } else if (query) {

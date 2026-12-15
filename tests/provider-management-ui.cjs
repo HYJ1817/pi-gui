@@ -17,6 +17,7 @@ const appBundle = bundle(path.join(pub, 'providers.js'));
 const clone = value => JSON.parse(JSON.stringify(value));
 
 function boot({
+  fullApp = false,
   fetchImpl,
   snapshot: snapshotOverride = null,
   legacyData: legacyOverride = null,
@@ -81,6 +82,7 @@ function boot({
         return { status: 200, json: async () => ({ ok: true, serviceId: body?.serviceId || 'new-service', saved: true, credentialSaved: null, credentialState: 'saved', sync: { state: 'pending' }, revision: 'config-rev-next' }) };
       }
       calls.managementGets.push(target);
+      if (managementReply.pending) await managementReply.pending;
       if (managementReply.network) throw new Error('fixture management network down');
       return { status: managementReply.status ?? 200, json: async () => {
         if (managementReply.malformed) throw new SyntaxError('fixture invalid management response');
@@ -112,7 +114,13 @@ function boot({
     }
     return { status: 200, json: async () => (fetchImpl ? fetchImpl(target, options) : { ok: true }) };
   };
-  window.eval(appBundle.code);
+  if (fullApp) {
+    window.matchMedia = () => ({ matches: false, addEventListener() {} });
+    window.ResizeObserver = class { observe() {} disconnect() {} unobserve() {} };
+    window.HTMLElement.prototype.scrollIntoView = () => {};
+    window.EventSource = class { close() {} };
+    window.eval(bundle(path.join(pub, 'app.js')).code);
+  } else window.eval(appBundle.code);
   return { dom, window, snapshot, managementReply, legacyDeleteReply, restartReply, api, calls };
 }
 
@@ -2949,3 +2957,247 @@ test('an edit blocked by a credential-bound endpoint recovers as a new credentia
   assert.equal(calls.drafts[1].draft.environmentReference, undefined);
   assert.equal(calls.drafts[1].draft.authMode, 'none');
 });
+
+async function bootPicker(t, { disabled = false } = {}) {
+  const commands = [];
+  const data = clone(fixture.live.snapshot);
+  data.services[0].enabled = !disabled;
+  // Catalog availability is not a service's enabled flag.
+  data.catalog.push({ providerId: 'example-ai-other', enabled: false });
+  const env = boot({ fullApp: true, snapshot: data, fetchImpl: (url, options) => {
+    if (url === '/api/command') commands.push(JSON.parse(options.body));
+    return { ok: true, projects: [], providers: [], models: [], items: [], files: [], sessions: [],
+      hasProject: false, piRunning: false, isRepo: false };
+  } });
+  const { window: w, dom, calls } = env;
+  t.after(() => dom.window.close());
+  assert.ok(await uiWaitFor(() => calls.legacy.length > 0));
+  await tick();
+  const current = { provider: 'example-ai', id: 'fast', name: 'Selected', reasoning: true };
+  const models = [current, { providerId: 'example-ai', modelId: 'vision' },
+    { provider: 'example-ai-other', id: 'fast', name: 'Other' }];
+  Object.assign(w.S, { hasProject: true, bridgeState: 'ready', switching: false, submitting: false,
+    stopping: false, fallbackActive: false, modelSwitchPending: false, attachments: [],
+    thinkingLevels: ['off', 'high'], state: { model: current, thinkingLevel: 'high' }, models });
+  w.applyProjectState();
+  w.renderModelControls();
+  w.rememberRecentModel('example-ai', 'vision');
+  w.rememberRecentModel('example-ai-other', 'fast');
+  const doc = w.document;
+  const pop = doc.getElementById('composerPopover');
+  const has = id => !!pop.querySelector('.model-rail-item[data-provider="' + id + '"]');
+  const rows = () => [...pop.querySelectorAll('.ui3-model-item')].map(node => node.dataset.provider + '/' + node.dataset.modelId);
+  const classic = () => {
+    doc.getElementById('btnModel').click();
+    assert.equal(pop.hidden, false);
+    assert.equal(w.currentAnchor(), doc.getElementById('btnModel'));
+  };
+  return { ...env, doc, pop, has, rows, classic, models, current, commands };
+}
+
+test('row disable/enable updates Classic candidates and recents even if the next management read fails', async t => {
+  const { window: w, doc, pop, has, rows, classic, models, current, calls, snapshot, commands, managementReply } = await bootPicker(t);
+  const original = w.fetch;
+  w.fetch = async (url, options) => {
+    if (url === '/api/provider-management/commit') {
+      const body = JSON.parse(options.body);
+      snapshot.services[0].enabled = body.action === 'enable';
+      managementReply.network = true;
+    }
+    return original(url, options);
+  };
+  classic();
+  assert.equal(has('example-ai'), true);
+  assert.ok(rows().includes('example-ai/vision'));
+  w.closePop();
+  for (const label of ['停用', '启用']) {
+    managementReply.network = false;
+    w.openProvidersPanel();
+    const card = doc.getElementById('modalCard');
+    const row = await uiWaitFor(() => card.querySelector('[data-service-id="example-ai"]'));
+    row.querySelector('.pm-row-more').click();
+    row.querySelector('[data-service-action="' + label + '"]').click();
+    if (label === '停用') {
+      const button = await uiWaitFor(() => [...doc.querySelectorAll('#confirmCard button')].find(b => b.textContent === label));
+      button.click();
+    }
+    assert.ok(await uiWaitFor(() => managementReply.network && card.querySelector('.pm-management-error')));
+    card.querySelector('.modal-actions button').click();
+    classic();
+    const enabled = label === '启用';
+    assert.equal(has('example-ai'), enabled);
+    assert.equal(has('example-ai-other'), true);
+    if (!enabled) assert.deepEqual(rows(), ['example-ai-other/fast']);
+    else assert.ok(rows().includes('example-ai/vision'));
+    const search = pop.querySelector('.ui3-model-search');
+    search.value = 'fast';
+    search.dispatchEvent(new w.Event('input', { bubbles: true }));
+    assert.deepEqual(rows(), enabled ? ['example-ai/fast', 'example-ai-other/fast'] : ['example-ai-other/fast']);
+    assert.equal(w.S.state.model, current);
+    assert.equal(w.S.models, models);
+    w.closePop();
+  }
+  assert.deepEqual(calls.commits.map(c => c.action), ['disable', 'enable']);
+  assert.equal(calls.drafts.length, 0);
+  assert.equal(commands.some(c => c.type === 'set_model'), false);
+});
+
+test('Runtime preview and live picker follow accepted snapshots, not a late read, stale row, or another owner', async t => {
+  const { window: w, doc, pop, has, rows, models, current, snapshot, managementReply } = await bootPicker(t, { disabled: true });
+  let owner = 'draft-A';
+  const changes = [];
+  const state = { current, models, available: true, preview: true, levels: ['off', 'high'], currentLevel: 'high' };
+  const picker = w.createRuntimeModelPicker({ getState: () => state, scope: () => owner, onSelect: v => changes.push(v) });
+  doc.body.append(picker.button);
+  picker.sync();
+  picker.button.click();
+  assert.deepEqual(rows(), ['example-ai-other/fast']);
+  assert.equal(has('example-ai'), false);
+  assert.match(picker.button.textContent, /Selected/);
+  const search = pop.querySelector('.ui3-model-search');
+  search.value = 'example-ai';
+  search.dispatchEvent(new w.Event('input', { bubbles: true }));
+  snapshot.services[0].enabled = true;
+  await w.loadProviders();
+  assert.equal(has('example-ai'), true);
+  assert.equal(pop.querySelector('.ui3-model-search'), search);
+  assert.equal(search.value, 'example-ai');
+  const staleRow = pop.querySelector('.ui3-model-item[data-model-id="vision"]');
+  assert.ok(staleRow);
+  const delayed = Promise.withResolvers();
+  const oldSnapshot = clone(snapshot);
+  const fetch = w.fetch;
+  w.fetch = url => url === '/api/provider-management' ? delayed.promise : fetch(url);
+  const lateRead = w.loadProviders();
+  w.fetch = fetch;
+  snapshot.services[0].enabled = false;
+  await w.loadProviders();
+  delayed.resolve({ status: 200, json: async () => oldSnapshot });
+  await lateRead;
+  assert.equal(has('example-ai'), false);
+  staleRow.click();
+  assert.deepEqual(changes, []);
+  managementReply.malformed = true;
+  await w.loadProviders();
+  state.preview = false;
+  state.models = [...models, { providerId: 'example-ai', modelId: 'late' }];
+  picker.sync();
+  assert.deepEqual(rows(), ['example-ai-other/fast']);
+  assert.equal(state.current, current);
+  state.models = [current];
+  picker.sync();
+  assert.equal(rows().length, 0);
+  assert.ok(pop.querySelector('.model-menu-empty'));
+  owner = 'runtime-B';
+  managementReply.malformed = false;
+  snapshot.services[0].enabled = true;
+  await w.loadProviders();
+  assert.equal(rows().length, 0, 'do not redraw a previous owner');
+  picker.sync();
+  assert.equal(pop.hidden, true);
+  await w.loadProviders();
+  assert.equal(pop.hidden, true);
+  picker.button.click();
+  assert.deepEqual(rows(), ['example-ai/fast']);
+  assert.deepEqual(changes, []);
+  picker.dispose();
+});
+
+test('cold Runtime picker waits for service visibility, offers retry on failure, and honors explicit legacy mode', async t => {
+  const first = Promise.withResolvers();
+  const reply = { pending: first.promise, network: true };
+  const { window: w, dom, calls, snapshot } = boot({ fullApp: true, managementReply: reply });
+  const selected = { provider: 'example-ai', id: 'fast', name: 'Selected' };
+  const models = [selected, { provider: 'example-ai', id: 'vision' }, { provider: 'other', id: 'fast' }];
+  const changes = [];
+  const picker = w.createRuntimeModelPicker({ getState: () => ({ current: selected, models, available: true }),
+    scope: () => 'cold', onSelect: m => changes.push(m) });
+  t.after(() => { picker.dispose(); dom.window.close(); });
+  const doc = w.document;
+  const pop = doc.getElementById('composerPopover');
+  doc.body.append(picker.button);
+  picker.sync();
+  picker.button.click();
+  assert.equal(calls.managementGets.length, 1);
+  assert.equal(pop.querySelector('.ui3-model-item'), null);
+  assert.match(pop.querySelector('.model-menu-empty').textContent, /正在读取供应商状态/);
+  assert.match(picker.button.textContent, /Selected/);
+  first.resolve();
+  const retry = await uiWaitFor(() => pop.querySelector('.model-menu-empty button'));
+  assert.ok(retry);
+  assert.equal(pop.querySelector('.ui3-model-item'), null);
+  snapshot.services[0].enabled = false;
+  Object.assign(reply, { network: false, body: snapshot, status: 200, pending: null });
+  retry.click();
+  assert.ok(await uiWaitFor(() => pop.querySelector('.model-rail-item[data-provider="other"]')));
+  assert.equal(pop.querySelector('[data-provider="example-ai"]'), null);
+  assert.deepEqual(changes, []);
+  Object.assign(reply, { status: 422, body: { ok: false, code: 'unsupported' } });
+  await w.loadProviders();
+  assert.ok(pop.querySelector('[data-provider="example-ai"]'));
+  assert.match(picker.button.textContent, /Selected/);
+  assert.deepEqual(changes, []);
+});
+
+test('project defaults and fallback only offer enabled providers, without rewriting saved identities', async t => {
+  const { window: w, doc, snapshot } = await bootPicker(t, { disabled: true });
+  const config = { model: { provider: 'example-ai', id: 'fast' },
+    fallback: { enabled: true, chain: [{ providerId: 'example-ai', modelId: 'vision' }] } };
+  w.S.cwd = 'fixture';
+  const calls = [];
+  const fetch = w.fetch;
+  w.fetch = async (url, options) => {
+    if (url !== '/api/project-config') return fetch(url, options);
+    if (options?.method === 'PUT') calls.push(JSON.parse(options.body));
+    return { ok: true, status: 200, json: async () => ({ ok: true, hasProject: true, cwd: 'fixture', config }) };
+  };
+  w.S.models.push({ provider: 'example-ai', id: 'extra', name: 'Hidden extra' });
+  await w.openProjectSettings();
+  const card = doc.getElementById('modalCard');
+  const primary = card.querySelector('.project-config-picker .ds-picker-trigger');
+  const fallback = card.querySelector('.fallback-model-picker .ds-picker-trigger');
+  assert.ok(primary && fallback);
+  assert.match(primary.textContent, /已停用/);
+  assert.match(fallback.textContent, /example-ai-other/);
+  primary.getBoundingClientRect = () => ({ left: 12, right: 212, top: 100, bottom: 140, width: 200, height: 40 });
+  primary.click();
+  assert.ok(![...doc.querySelectorAll('.ds-picker-option:not(:disabled)')].some(o => o.textContent.includes('example-ai ·')));
+  assert.equal(card.querySelectorAll('.fallback-row').length, 1);
+  snapshot.services[0].enabled = true;
+  await w.loadProviders();
+  assert.doesNotMatch(primary.textContent, /已停用/);
+  assert.ok([...doc.querySelectorAll('.ds-picker-option')].some(o => o.textContent.includes('Hidden extra')));
+  snapshot.services[0].enabled = false;
+  await w.loadProviders();
+  assert.match(primary.textContent, /已停用/);
+  card.querySelector('.modal-actions .primary').click();
+  assert.ok(await uiWaitFor(() => calls.length));
+  assert.deepEqual(calls[0].model, config.model);
+  assert.deepEqual(calls[0].fallback, config.fallback);
+});
+
+for (const [label, success] of [['停用', false], ['删除', true]]) {
+  test(label === '停用' ? 'a rejected disable does not hide any models'
+    : 'delete can disable a built-in service and must hide its stale rows before the next successful read', async t => {
+    const { window: w, doc, classic, has, managementReply } = await bootPicker(t);
+    const fetch = w.fetch;
+    w.fetch = async (url, options) => {
+      if (url !== '/api/provider-management/commit') return fetch(url, options);
+      managementReply.network = true;
+      if (success) return fetch(url, options);
+      return { ok: false, status: 409, json: async () => ({ ok: false, code: 'config_conflict' }) };
+    };
+    w.openProvidersPanel();
+    const card = doc.getElementById('modalCard');
+    const row = await uiWaitFor(() => card.querySelector('[data-service-id="example-ai"]'));
+    row.querySelector('.pm-row-more').click();
+    row.querySelector('[data-service-action="' + label + '"]').click();
+    const confirm = await uiWaitFor(() => [...doc.querySelectorAll('#confirmCard button')].find(b => b.textContent === label));
+    confirm.click();
+    assert.ok(await uiWaitFor(() => card.querySelector('.pm-management-error')));
+    card.querySelector('.modal-actions button').click();
+    classic();
+    assert.equal(has('example-ai'), !success);
+    assert.equal(has('example-ai-other'), true);
+  });
+}

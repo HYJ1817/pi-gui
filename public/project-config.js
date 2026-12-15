@@ -35,6 +35,8 @@ import { toast } from './ui/toast.js';
 import { createPicker } from './ui/picker.js';
 import { setModel } from './rpc.js';
 import { createFallbackSettings } from './ui/fallback-settings.js';
+import { modelIdentity } from './model-capabilities.js';
+import { pickerProviderEnabled, pickerProvidersNotice, retryPickerProviders } from './provider-management/picker-visibility.js';
 import { whenModels } from './usage.js';
 
 /** 已经提示过「模型不可用」的那个「项目 + 模型」，避免每次重启都弹一遍。
@@ -201,12 +203,15 @@ export async function openProjectSettings() {
   const choices = [{ value: null, label: '（不指定，跟随 pi 的默认）' }];
   const groups = new Map();
   for (const m of S.models) {
-    const key = m.provider || '默认';
+    const key = modelIdentity(m).providerId || '默认';
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(m);
   }
   for (const [provider, list] of groups) {
-    for (const m of list) choices.push({ value: { provider: m.provider, id: m.id || m.name }, label: m.name || m.id, group: provider });
+    for (const m of list) {
+      const { providerId, modelId } = modelIdentity(m);
+      choices.push({ value: { provider: providerId, id: modelId || m.name }, label: m.name || modelId, group: provider });
+    }
   }
   // 配置里存的模型当前不在可用列表里（供应商删了模型、没配 key…）——
   // 补一个占位项，否则一打开设置就会被下拉框悄悄改成别的模型。
@@ -217,6 +222,20 @@ export async function openProjectSettings() {
   }
   const modelValue = cfg.model ? String(choices.findIndex((c) => c.value && c.value.provider === cfg.model.provider && c.value.id === cfg.model.id)) : '0';
 
+  // 不重排 choices 的稳定下标。已选值即使停用也保留为不可点的占位，
+  // 因此编辑项目的其他字段不会把原偏好覆盖成另一模型或“不指定”。
+  function modelOptions(selected) {
+    return choices.flatMap((choice, index) => {
+      const blocked = choice.value && !pickerProviderEnabled(choice.value.provider);
+      if (blocked && String(index) !== selected) return [];
+      const status = blocked ? (pickerProvidersNotice() ? '状态待确认' : '服务已停用') : '';
+      const label = choice.group ? choice.group + ' · ' + choice.label : choice.label;
+      return [{ value: String(index), label: status ? label + '（' + status + '）' : label,
+        title: status || (choice.stale ? '当前不可用' : ''), disabled: Boolean(blocked) }];
+    });
+  }
+
+  let refreshModelChoices = null;
   let modelPicker = null;
   let thinkingPicker = null;
   let fallbackEditor = null;
@@ -261,16 +280,16 @@ export async function openProjectSettings() {
       : '切换到这个项目时自动使用。模型失效时会沿用当前模型并提示一次，不会让项目打不开。');
     modelPicker = createPicker({
       value: modelValue,
-      options: choices.map((choice, index) => ({
-        value: String(index),
-        label: choice.group ? `${choice.group} · ${choice.label}` : choice.label,
-        title: choice.stale ? '当前不可用' : '',
-      })),
+      options: modelOptions(modelValue),
       label: '默认模型',
       fallbackLabel: '（不指定，跟随 pi 的默认）',
       tabBehavior: 'advance',
       className: 'project-config-picker',
-      onSelect: () => { fallbackEditor.refresh(); },
+      onSelect: value => {
+        const target = choices[Number(value)]?.value;
+        if (target && !pickerProviderEnabled(target.provider)) return false;
+        fallbackEditor.refresh();
+      },
     });
     fModel.insertBefore(modelPicker.element, fModel.querySelector('.hint'));
     card.appendChild(fModel);
@@ -280,6 +299,28 @@ export async function openProjectSettings() {
 
     fallbackEditor = createFallbackSettings(cfg.fallback, () => choices[Number(modelPicker._state().value)]?.value || cur.model);
     card.appendChild(fallbackEditor.element);
+    const providerNotice = note('');
+    providerNotice.setAttribute('role', 'status');
+    fModel.appendChild(providerNotice);
+    function showProviderNotice() {
+      const notice = pickerProvidersNotice();
+      providerNotice.hidden = !notice;
+      providerNotice.textContent = notice?.message || '';
+      if (notice?.retryable) {
+        const retry = document.createElement('button');
+        retry.type = 'button'; retry.className = 'btn tiny'; retry.textContent = '重试';
+        retry.onclick = retryPickerProviders;
+        providerNotice.appendChild(retry);
+      }
+    }
+    showProviderNotice();
+    refreshModelChoices = () => {
+      if (!modelPicker.element.isConnected || !targetCurrent(target)) return;
+      modelPicker.setOptions(modelOptions(modelPicker._state().value));
+      fallbackEditor.refresh();
+      showProviderNotice();
+    };
+    document.addEventListener('pi-gui:provider-visibility-change', refreshModelChoices);
 
     /* ---- 思考强度 ---- */
     // 用 pi 的**完整**档位列表，而不是当前模型支持的那几个 ——
@@ -466,6 +507,7 @@ export async function openProjectSettings() {
     card.appendChild(actions);
   }, () => {
     active = false;
+    if (refreshModelChoices) document.removeEventListener('pi-gui:provider-visibility-change', refreshModelChoices);
     modelPicker?.destroy();
     thinkingPicker?.destroy();
     fallbackEditor?.dispose();

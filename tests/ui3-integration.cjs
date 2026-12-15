@@ -10,7 +10,7 @@ const pause=()=>new Promise(r=>setTimeout(r,30));
  const w=dom.window,d=w.document,calls=[];
  w.matchMedia=()=>({matches:false,addEventListener(){}});w.ResizeObserver=class{observe(){}};
  w.HTMLElement.prototype.scrollIntoView=()=>{};w.EventSource=class{close(){}};
- w.fetch=async(url,o={})=>{if(url==='/api/command')calls.push(JSON.parse(o.body));return{ok:true,json:async()=>({ok:true,projects:[],providers:[],models:[],items:[],files:[],sessions:[],hasProject:false,piRunning:false,isRepo:false})};};
+ w.fetch=async(url,o={})=>{if(url==='/api/provider-management')return{status:422,json:async()=>({ok:false,code:'unsupported'})};if(url==='/api/command')calls.push(JSON.parse(o.body));return{ok:true,json:async()=>({ok:true,projects:[],providers:[],models:[],items:[],files:[],sessions:[],hasProject:false,piRunning:false,isRepo:false})};};
  w.eval(bundle(path.join(root,'public/app.js')).code);await pause();
  Object.assign(w.S,{hasProject:true,bridgeState:'ready',switching:false,submitting:false,stopping:false,fallbackActive:false,modelSwitchPending:false,attachments:[],thinkingLevels:['off','high'],state:{model:{provider:'a',id:'same',reasoning:true,input:['text','image']},thinkingLevel:'high'}});
  const input=d.getElementById('input');input.disabled=false;w.applyProjectState();w.renderModelControls();

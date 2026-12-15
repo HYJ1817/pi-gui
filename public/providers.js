@@ -27,6 +27,7 @@ import { t as defaultTranslate } from './provider-auth-copy.js';
 import { openProviderOAuthLogin } from './provider-management/oauth-login.js';
 import { openProviderAccountDialog } from './provider-management/oauth-account-dialog.js';
 import { openProviderDialog } from './provider-management/dialog.js';
+import { applyPickerServiceReceipt, beginPickerProvidersRead, failPickerProvidersRead, replacePickerProviders } from './provider-management/picker-visibility.js';
 import {
   credentialSourceLabel,
   endpointLabel,
@@ -735,7 +736,7 @@ async function toggleService(service) {
   if (service.enabled !== false) {
     const ok = await confirmModal({
       title: '停用服务？',
-      message: `停用后 ${service.displayName || service.serviceId} 不会出现在模型选择器里；配置和凭据都保留。`,
+      message: `停用后 ${service.displayName || service.serviceId} 的模型不会出现在选择器里。已选模型不会自动切换，配置和凭据都保留。`,
       okText: '停用',
       cancelText: '取消',
     });
@@ -746,7 +747,8 @@ async function toggleService(service) {
       await refreshManagement();
       return;
     }
-    toast('服务已停用，等待 Runtime 同步。', 'info', { important: true });
+    applyPickerServiceReceipt(result, { providerId: service.providerId, enabled: false });
+    toast('服务已停用。', 'info', { important: true });
     await refreshManagement();
     return;
   }
@@ -758,7 +760,8 @@ async function toggleService(service) {
     await refreshManagement();
     return;
   }
-  toast('服务已启用，等待 Runtime 同步。', 'info', { important: true });
+  applyPickerServiceReceipt(result, { providerId: service.providerId, enabled: true });
+  toast('服务已启用。', 'info', { important: true });
   await refreshManagement();
 }
 
@@ -783,7 +786,8 @@ async function removeService(service) {
     await refreshManagement();
     return;
   }
-  // 后端对内置服务是停用、对自定义服务是删除；不要用一句“已删除”覆盖两种语义。
+  // 后端对内置服务是停用、对自定义服务是删除；下次完整读取前先隐藏旧目录里的候选。
+  applyPickerServiceReceipt(result, { providerId: service.providerId, enabled: false });
   toast('服务变更已保存，等待 Runtime 同步。', 'info', { important: true });
   await refreshManagement();
 }
@@ -1065,6 +1069,7 @@ export async function loadProviders(container) {
 
 async function loadProvidersNow(container) {
   const request = ++providerRequest;
+  beginPickerProvidersRead(() => loadProviders());
   // 先单独判定管理接口：只有明确 unsupported 才读取旧路由。
   // 旧路由的读取本身仍然保留（管理可用时用于密钥状态提示；关闭时用于兼容列表）。
   const management = await fetchProviderManagement().catch(() => null);
@@ -1072,6 +1077,7 @@ async function loadProvidersNow(container) {
   const probe = classifyManagement(management);
   if (probe.state === 'available') {
     managementSnapshot = probe.snapshot;
+    replacePickerProviders(managementSnapshot.services);
     legacyMode = false;
     managementAvailability = 'available';
     managementError = '';
@@ -1082,6 +1088,7 @@ async function loadProvidersNow(container) {
     }
     providerError = '';
   } else if (probe.state === 'disabled') {
+    replacePickerProviders([]);
     managementSnapshot = null;
     legacyMode = true;
     managementAvailability = 'disabled';
@@ -1096,6 +1103,7 @@ async function loadProvidersNow(container) {
     }
   } else {
     // 服务器错误、网络失败、权限异常、合同异常都不是「功能关闭」。
+    failPickerProvidersRead();
     managementSnapshot = null;
     legacyMode = false;
     managementAvailability = 'error';
@@ -1154,6 +1162,7 @@ export function renderProviders(box) {
 
 export function setProvidersData(data) {
   providerRequest += 1;
+  replacePickerProviders([]);
   managementSnapshot = null;
   legacyMode = true;
   managementAvailability = 'disabled';

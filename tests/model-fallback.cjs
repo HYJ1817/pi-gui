@@ -102,7 +102,7 @@ async function uiChecks(){
   w.matchMedia=()=>({matches:false,addEventListener(){}});w.ResizeObserver=class{observe(){}};w.HTMLElement.prototype.scrollIntoView=()=>{};
   w.EventSource=class{constructor(){emit=e=>this.onmessage?.({data:JSON.stringify(e)});}close(){}};
   let cfg={fallback:{enabled:true,chain:[B,C]}};
-  w.fetch=async(url,opts={})=>{if(url==='/api/command')calls.push(JSON.parse(opts.body));
+  w.fetch=async(url,opts={})=>{if(url==='/api/provider-management')return{status:422,json:async()=>({ok:false,code:'unsupported'})};if(url==='/api/command')calls.push(JSON.parse(opts.body));
     return {ok:true,json:async()=>url==='/api/project-config'?{ok:true,hasProject:true,cwd:'fixture',config:cfg,defaults:{},thinkingLevels:[]}:({ok:true,items:[],sessions:[]})};};
   w.eval(bundle(path.join(pub,'app.js')).code);await new Promise(r=>setTimeout(r,30));
   const tick=()=>new Promise(r=>setTimeout(r,5));
