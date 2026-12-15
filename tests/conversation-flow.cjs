@@ -458,7 +458,8 @@ test('Classic live steers close each work fold at its own observed end', async t
   assert.ok(steers.every(node => node.parentElement && !node.closest('[hidden]')), 'supplemental inputs stay visible');
 });
 
-async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch } = {}) {
+async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchToolUpdates = false, hasHistory, conversationId = 'focus', fetch, fallback,
+  workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 } } = {}) {
   // Use the real document and an isolated renderer module graph. state.js caches
   // modal references at import time; reusing another test's document is not valid.
   const dom = new JSDOM(fs.readFileSync(path.join(PUB, 'index.html'), 'utf8'), {
@@ -468,16 +469,17 @@ async function runtimeSurface(t, { extraItems = [], fetchHistory = null, batchTo
   t.after(() => { view?.dispose(); dom.window.close(); });
   const w = dom.window, d = w.document;
   w.TextEncoder = TextEncoder;
+  w.TextDecoder = TextDecoder;
   w.fetch = fetch || (async () => ({ json: async () => fetchHistory || ({ ok: true, items: [], files: [], isRepo: false }) }));
   w.eval(bundle(path.join(PUB, 'runtime-conversation.js')).code);
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
-  const owner = { backendInstance: 'fixture', projectId: 'project', repoId: 'repo', workspaceId: 'workspace', workspaceEpoch: 1,
+  const owner = { backendInstance: 'fixture', ...workspace, repoId: 'repo',
     conversationId, runtimeId: 'fixture-runtime', runtimeGeneration: 1, sessionId: 'fixture-session' };
   w.runtimeStore.seed({ backendInstance: 'fixture', items: [{ conversationId: owner.conversationId, owner, hasHistory,
-    workspace: { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 1 }, lifecycle: 'ready', activity: 'idle' },
+    workspace, lifecycle: 'ready', activity: 'idle' },
   ...extraItems] });
   const host = d.createElement('div'); d.body.append(host);
-  view = w.createRuntimeConversation({ host, batchToolUpdates });
+  view = w.createRuntimeConversation({ host, batchToolUpdates, fallback });
   view.show(owner.conversationId);
   let sequence = 0;
   const emit = (event, targetOwner = owner) => w.observeRuntimeFrame({ type: 'runtime_event', owner: targetOwner,
@@ -781,6 +783,384 @@ test('Runtime retry and preflight compaction have visible lifetimes without an a
   emit({ type: 'auto_retry_end', success: true, attempt: 1 });
   assert.doesNotMatch(status(), /重试/);
 });
+
+test('Runtime manual compaction shows its own result without exposing native output', async t => {
+  const { host, emit, view } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  const status = () => host.querySelector('.rtc-state').textContent;
+  for (const [fields, expected] of [
+    [{ errorMessage: 'Compaction failed: Nothing to compact (session too small)' }, /上下文较短.*无需压缩/],
+    [{ errorMessage: 'Compaction failed: Already compacted' }, /已压缩.*无需重复/],
+    [{ errorMessage: 'Compaction failed: SENSITIVE_RAW_ERROR' }, /压缩失败/],
+    [{ aborted: true }, /压缩已取消/],
+    [{ result: { summary: 'SENSITIVE_SUMMARY', tokensBefore: 123 } }, /上下文压缩完成/],
+  ]) {
+    emit({ type: 'compaction_start', reason: 'manual' });
+    assert.match(status(), /正在压缩上下文/);
+    emit({ type: 'compaction_end', reason: 'manual', ...fields });
+    assert.match(status(), expected);
+    assert.doesNotMatch(host.textContent, /SENSITIVE/);
+    view.show('other'); assert.doesNotMatch(status(), /压缩/);
+    view.show('focus'); assert.match(status(), expected);
+  }
+  emit({ type: 'agent_start' });
+  assert.doesNotMatch(status(), /压缩/);
+});
+
+test('Runtime compaction keeps the draft and scopes Stop to the active request across A→B→A', async t => {
+  const { w, host, owner, view } = await runtimeSurface(t);
+  const peer = { ...owner, conversationId: 'peer', runtimeId: 'other', sessionId: 'other-session' };
+  const item = w.runtimeStore.get('focus').item;
+  w.seedRuntimeSnapshot({ backendInstance: owner.backendInstance, items: [{ ...item, conversationId: 'peer', owner: peer }] });
+  const sent = [], replies = [];
+  w.fetch = async (_url, options) => {
+    if (!options?.body) return { json: async () => ({ ok: false }) };
+    const body = JSON.parse(options.body);
+    sent.push(body);
+    return { json: () => body.command.type === 'abort' ? new Promise(resolve => replies.push(resolve)) : { ok: true } };
+  };
+  const stop = host.querySelector('.rtc-stop'), send = host.querySelector('.rtc-send');
+  const input = host.querySelector('textarea'), status = () => host.querySelector('.rtc-state').textContent;
+  const state = (revision, props = {}, current = owner) => w.observeRuntimeFrame({ type: 'runtime_state', owner: current,
+    item: { ...item, owner: current, revision, compacting: false, ...props } });
+  const key = key => input.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
+  const a = '2647d853-8eec-4af7-a180-0244d04e3272', b = 'f43436f4-dd64-4317-96be-78448cd7e387';
+  input.value = 'preserved while compacting'; input.dispatchEvent(new w.Event('input'));
+  state(1, { eventSequence: 0, compacting: true, compactionId: a });
+  assert.equal(stop.hidden, false); assert.equal(stop.disabled, false); assert.equal(send.disabled, true);
+  key('Enter'); key('Enter');
+  assert.match(host.querySelector('.rtc-notice').textContent, /未发送.*草稿已保留/);
+  key('Escape'); stop.click(); await wait(0);
+  assert.deepEqual(sent.map(r => [r.owner.conversationId, r.command]), [['focus', { type: 'abort', compactionId: a }]]);
+  view.show('peer'); assert.equal(send.disabled, false); assert.equal(stop.hidden, true);
+  state(2, { eventSequence: 2, compacting: true, compactionId: a, compactionUnconfirmed: true });
+  replies[0]({ ok: false, code: 'stop_timeout', error: 'RAW_STOP_FAILURE' }); await wait(0);
+  assert.doesNotMatch(host.textContent, /压缩|RAW_STOP_FAILURE/);
+  view.show('focus'); assert.match(status(), /未确认.*停止.*重启/);
+  assert.equal(input.value, 'preserved while compacting'); assert.equal(send.disabled, true);
+  state(3, { eventSequence: 2, compacting: true, compactionId: a, compactionUnconfirmed: true,
+    activity: 'stopping', stop: { pending: true } });
+  assert.equal(stop.disabled, true); assert.match(status(), /重启/);
+  state(4, { eventSequence: 3, compacting: true, compactionId: a, compactionUnconfirmed: true });
+  stop.click(); await wait(0);
+  assert.equal(sent[1].command.compactionId, a);
+  // A lost HTTP reply must not hold the next operation or cancel the replacement.
+  state(5, { eventSequence: 4 });
+  assert.equal(send.disabled, false); assert.equal(stop.hidden, true);
+  state(6, { eventSequence: 4, compacting: true, compactionId: b });
+  stop.click(); await wait(0);
+  assert.equal(sent[2].command.compactionId, b);
+  replies[1]({ ok: false, error: 'OLD_STOP' }); await wait(0);
+  assert.equal(stop.disabled, true); assert.doesNotMatch(host.textContent, /OLD_STOP|RAW_STOP_FAILURE/);
+  const replacement = { ...owner, runtimeGeneration: 2 };
+  state(7, { eventSequence: 0 }, replacement);
+  replies[2]({ ok: false, error: 'OLD_OWNER' }); await wait(0);
+  assert.equal(send.disabled, false); assert.equal(input.value, 'preserved while compacting');
+  assert.doesNotMatch(host.textContent, /OLD_OWNER|正在压缩|停止.*未确认/);
+  assert.equal(sent.length, 3, 'never replay the draft on recovery');
+  key('Enter'); key('Enter'); await wait(0);
+  assert.equal(sent.length, 4); assert.equal(sent.at(-1).command.type, 'prompt');
+  assert.equal(sent.at(-1).owner.runtimeGeneration, 2);
+});
+
+test('Runtime compaction events guard send before the snapshot and cannot supersede newer evidence', async t => {
+  const { w, host, owner } = await runtimeSurface(t);
+  const sent = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) sent.push(JSON.parse(options.body).command);
+    return { json: async () => ({ ok: true }) };
+  };
+  const send = host.querySelector('.rtc-send'), stop = host.querySelector('.rtc-stop');
+  const item = w.runtimeStore.get('focus').item;
+  const state = (revision, eventSequence, props = {}) => w.observeRuntimeFrame({ type: 'runtime_state', owner,
+    item: { ...item, revision, eventSequence, compacting: false, ...props } });
+  const event = (eventSequence, event) => w.observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence, event });
+  const a = '2647d853-8eec-4af7-a180-0244d04e3272', b = 'f43436f4-dd64-4317-96be-78448cd7e387';
+  state(1, 0);
+  event(1, { type: 'compaction_start', reason: 'threshold', compactionId: a });
+  state(2, 0);
+  assert.equal(send.disabled, true); assert.equal(stop.hidden, false);
+  stop.click(); await wait(0); assert.deepEqual(sent, [{ type: 'abort', compactionId: a }]);
+  state(3, 2); // Only the readback survived. Do not require an end event to re-enable the Composer.
+  assert.equal(send.disabled, false); assert.equal(stop.hidden, true);
+  event(2, { type: 'compaction_start', reason: 'threshold', compactionId: a });
+  assert.equal(send.disabled, false);
+  state(4, 2, { compacting: true, compactionId: b });
+  event(3, { type: 'compaction_start', reason: 'manual', compactionId: b });
+  event(4, { type: 'response', command: 'compact', id: a, success: false });
+  event(5, { type: 'compaction_end', reason: 'manual', compactionId: a, aborted: true });
+  assert.equal(send.disabled, true); assert.equal(w.runtimeStore.get('focus').compactionResult, null);
+  event(6, { type: 'compaction_end', reason: 'manual', compactionId: b, success: true });
+  event(7, { type: 'compaction_end', reason: 'manual', compactionId: b });
+  assert.equal(send.disabled, true);
+  state(5, 7);
+  assert.equal(send.disabled, false); assert.match(host.querySelector('.rtc-state').textContent, /压缩完成/);
+  state(4, 2, { compacting: true, compactionId: b });
+  assert.equal(send.disabled, false);
+  event(8, { type: 'compaction_start', reason: 'manual', compactionId: a });
+  event(9, { type: 'compaction_end', reason: 'manual', compactionId: a, aborted: true });
+  assert.equal(send.disabled, true, 'an end without a covering snapshot cannot prove the reservation is released');
+  state(6, 9);
+  assert.equal(send.disabled, false); assert.match(host.querySelector('.rtc-state').textContent, /已取消/);
+  event(10, { type: 'compaction_start', reason: 'threshold', compactionId: b });
+  event(12, { type: 'stop_state', pending: false });
+  assert.equal(send.disabled, true, 'a missing event and a stopped turn cannot release another reservation');
+  assert.equal(w.runtimeStore.history('focus', [], owner, 12), true);
+  state(7, 9, { error: 'generation_failed' });
+  assert.equal(send.disabled, true, 'history and an old error snapshot are not evidence of compaction completion');
+  stop.click(); await wait(0);
+  assert.deepEqual(sent.at(-1), { type: 'abort', compactionId: b });
+  state(8, 12);
+  assert.equal(send.disabled, false);
+});
+
+test('Runtime compaction suspends steering during overflow and restores only the original running turn', async t => {
+  const { w, host, owner, emit } = await runtimeSurface(t);
+  const record = w.runtimeStore.get('focus');
+  record.item.activity = 'running';
+  emit({ type: 'agent_start' });
+  emit({ type: 'message_start', message: { role: 'user', content: 'work' } });
+  const input = host.querySelector('textarea'), send = host.querySelector('.rtc-send');
+  const commands = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) commands.push(JSON.parse(options.body).command);
+    return { json: async () => ({ ok: true }) };
+  };
+  assert.equal(send.disabled, false);
+  const compactionId = '2647d853-8eec-4af7-a180-0244d04e3272';
+  w.observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: 3, event: { type: 'compaction_start', reason: 'overflow', compactionId } });
+  input.value = 'follow up'; input.dispatchEvent(new w.Event('input'));
+  input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+  assert.equal(send.disabled, true); assert.equal(input.value, 'follow up'); assert.equal(commands.length, 0);
+  w.observeRuntimeFrame({ type: 'runtime_event', owner, eventSequence: 4, event: { type: 'compaction_end', reason: 'overflow', compactionId } });
+  w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...record.item, revision: 1, eventSequence: 4, compacting: false } });
+  assert.equal(send.disabled, false); assert.equal(commands.length, 0);
+  send.click(); await wait(0);
+  assert.deepEqual(commands, [{ type: 'steer', message: 'follow up' }]);
+});
+
+test('Runtime compaction during send preflight invalidates the old submission even after recovery', async t => {
+  let release;
+  const fallback = { snapshot: () => null, arm: () => new Promise(resolve => { release = resolve; }) };
+  const { w, host, owner } = await runtimeSurface(t, { fallback });
+  const commands = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) commands.push(JSON.parse(options.body).command);
+    return { json: async () => ({ ok: true }) };
+  };
+  const input = host.querySelector('textarea');
+  input.value = 'preflight'; input.dispatchEvent(new w.Event('input'));
+  host.querySelector('.rtc-send').click();
+  assert.equal(typeof release, 'function');
+  const item = w.runtimeStore.get('focus').item;
+  const compactionId = '2647d853-8eec-4af7-a180-0244d04e3272';
+  w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...item, revision: 1, eventSequence: 0, compacting: true, compactionId } });
+  host.querySelector('.rtc-stop').click();
+  w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...item, revision: 2, eventSequence: 1, compacting: false } });
+  release(null); await wait(0);
+  assert.deepEqual(commands, [{ type: 'abort', compactionId }]);
+  assert.equal(input.value, 'preflight');
+  assert.match(host.querySelector('.rtc-notice').textContent, /草稿已保留/);
+  assert.equal(host.querySelector('.rtc-send').disabled, false);
+});
+
+test('Runtime compaction holds Stop through readback and admits recovery only for the same owner', async t => {
+  const { w, host, owner } = await runtimeSurface(t);
+  const item = w.runtimeStore.get('focus').item, compactionId = '2647d853-8eec-4af7-a180-0244d04e3272';
+  const stop = host.querySelector('.rtc-stop'), send = host.querySelector('.rtc-send');
+  const commands = [], readbacks = [];
+  w.fetch = async (_url, options) => {
+    if (!options.body) return { json: () => new Promise(resolve => readbacks.push(resolve)) };
+    commands.push(JSON.parse(options.body).command);
+    return { json: async () => ({ ok: true }) };
+  };
+  w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...item, revision: 1, eventSequence: 1, compacting: true, compactionId } });
+  stop.click(); await wait(0); stop.click();
+  assert.equal(readbacks.length, 1); assert.equal(commands.length, 1);
+  assert.equal(send.disabled, true); assert.equal(stop.disabled, true);
+  const recovered = { ...item, revision: 2, eventSequence: 2, compacting: false };
+  readbacks[0]({ ok: true, backendInstance: 'different', items: [recovered] }); await wait(0);
+  assert.equal(send.disabled, true); assert.equal(stop.disabled, false);
+  assert.match(host.querySelector('.rtc-state').textContent, /重试停止/);
+  stop.click(); await wait(0);
+  readbacks[1]({ ok: true, backendInstance: owner.backendInstance, items: [recovered] }); await wait(0);
+  assert.equal(send.disabled, false); assert.equal(stop.hidden, true);
+  assert.deepEqual(commands.map(cmd => cmd.compactionId), [compactionId, compactionId]);
+
+  const nextId = 'f43436f4-dd64-4317-96be-78448cd7e387';
+  w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...item, revision: 3, eventSequence: 3, compacting: true, compactionId: nextId } });
+  for (const items of [
+    [{ ...recovered, revision: 3, owner: { ...owner, runtimeGeneration: 0 } }],
+    [{ ...item, revision: 4 }],
+    { invalid: true },
+  ]) {
+    stop.click(); await wait(0);
+    readbacks.at(-1)({ ok: true, backendInstance: owner.backendInstance, items }); await wait(0);
+    assert.equal(send.disabled, true, 'invalid readback must not release a different request');
+    assert.equal(stop.disabled, false, 'failed readback permits another stop attempt');
+    assert.equal(commands.at(-1).compactionId, nextId);
+  }
+  stop.click(); await wait(0);
+  const replacement = { ...owner, runtimeGeneration: 2 };
+  readbacks.at(-1)({ ok: true, backendInstance: owner.backendInstance, items: [{ ...recovered, owner: replacement, revision: 5 }] });
+  await wait(0);
+  assert.equal(w.runtimeStore.get('focus').owner.runtimeGeneration, 2);
+  assert.equal(send.disabled, false);
+});
+
+test('Runtime blocked Enter keeps unsent text and Escape honors overlays, IME and the active owner', async t => {
+  const { w, d, host, owner, view } = await runtimeSurface(t);
+  const commands = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) commands.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const record = w.runtimeStore.get(owner.conversationId);
+  record.item.activity = 'running'; view.draw();
+  const input = host.querySelector('textarea');
+  input.value = 'second message'; input.dispatchEvent(new w.Event('input'));
+  const key = (key, extra) => input.dispatchEvent(new w.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...extra }));
+  key('Enter', { shiftKey: true }); key('Enter', { isComposing: true });
+  assert.doesNotMatch(host.textContent, /未发送/);
+  key('Enter');
+  assert.match(host.querySelector('.rtc-notice').textContent, /未发送.*草稿已保留/);
+  assert.equal(input.value, 'second message'); assert.equal(record.draft, input.value);
+  key('Escape', { isComposing: true }); key('Escape', { repeat: true });
+  d.getElementById('modal').hidden = false; key('Escape'); d.getElementById('modal').hidden = true;
+  assert.equal(commands.length, 0);
+  key('Escape'); key('Escape');
+  await wait(5);
+  assert.deepEqual(commands.map(c => [c.command.type, c.owner.conversationId]), [['abort', owner.conversationId]]);
+  assert.equal(input.value, 'second message');
+});
+
+test('Runtime failed generation offers one owner-bound retry for empty-output text and keeps a new draft', async t => {
+  const { w, view, owner, host, emit } = await runtimeSurface(t, { extraItems: [{ conversationId: 'other', lifecycle: 'dormant' }] });
+  const commands = [];
+  w.fetch = async (_url, options) => {
+    if (options?.body) commands.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  const record = w.runtimeStore.get(owner.conversationId);
+  const input = host.querySelector('textarea');
+  const retry = () => host.querySelector('.rtc-retry-generation');
+  const failure = { class: 'rate_limited', source: 'pi-assistant', retryable: true, statusCode: 429, reason: 'RAW_FAILURE' };
+  function fail(message, fields = {}) {
+    emit({ type: 'agent_start', generationRequestId: 'r1' });
+    emit({ type: 'message_start', generationRequestId: 'r1', message: { role: 'user', content: message } });
+    emit({ type: 'agent_settled', generationResult: { requestId: 'r1', outcome: 'failed', hasVisibleOutput: false, failure, ...fields } });
+    w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...record.item, activity: 'idle', error: 'generation_failed' } });
+  }
+  fail('retry fixture');
+  assert.match(host.querySelector('.rtc-state').textContent, /限流.*429/);
+  assert.doesNotMatch(host.textContent, /RAW_FAILURE/);
+  const stale = retry(); assert.ok(stale);
+  view.show('other'); stale.click(); assert.equal(commands.length, 0);
+  view.show('focus');
+  input.value = 'new draft'; input.dispatchEvent(new w.Event('input'));
+  retry()?.click(); assert.equal(input.value, 'new draft'); assert.equal(commands.length, 0);
+  input.value = ''; input.dispatchEvent(new w.Event('input'));
+  const button = retry(); button.click(); button.click(); await wait(5);
+  assert.deepEqual(commands.map(c => [c.owner.conversationId, c.command.type, c.command.message]), [['focus', 'prompt', 'retry fixture']]);
+  assert.equal(retry(), null, 'the HTTP receipt does not re-enable retry before agent_start');
+  view.show('other'); view.show('focus');
+  assert.equal(retry(), null, 'returning to this session cannot replay the accepted request');
+  for (const [message, fields] of [
+    ['partial', { hasVisibleOutput: true }], ['mismatched', { requestId: 'r2' }],
+    ['untrusted', { failure: { class: 'unknown', reason: 'RAW_FAILURE', retryable: true } }],
+    ['<pi-file name="test" meta="file">content</pi-file>'], ['x'.repeat(17000)], ['/command'],
+  ]) {
+    fail(message, fields); assert.equal(retry(), null);
+  }
+  emit({ type: 'response', command: 'prompt', id: 'preflight', success: false, generationResult: {
+    requestId: 'preflight', outcome: 'failed', hasVisibleOutput: false, failure: { class: 'auth_error', statusCode: 401 },
+  } });
+  assert.match(host.querySelector('.rtc-state').textContent, /认证失败.*401/);
+  assert.equal(retry(), null);
+});
+
+test('a second draft entered before the prompt response keeps its own unsent notice', async t => {
+  for (const accepted of [true, false]) {
+    const { w, host } = await runtimeSurface(t);
+    let release;
+    const sent = [];
+    w.fetch = async (_url, options) => {
+      const command = JSON.parse(options.body).command;
+      sent.push(command.message);
+      return new Promise(resolve => { release = resolve; });
+    };
+    const input = host.querySelector('textarea');
+    const enter = text => {
+      input.value = text;
+      input.dispatchEvent(new w.Event('input'));
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    };
+    enter('first'); await wait(5);
+    enter('second');
+    assert.match(host.querySelector('.rtc-notice').textContent, /正在确认上次发送/);
+    release({ ok: accepted, json: async () => accepted ? { ok: true } : { ok: false, code: 'runtime_busy' } });
+    await wait(5);
+    assert.deepEqual(sent, ['first']);
+    assert.equal(input.value, 'second');
+    assert.doesNotMatch(host.querySelector('.rtc-notice').textContent, /正在确认上次发送/);
+    assert.match(host.querySelector('.rtc-notice').textContent, /新消息未发送/);
+  }
+});
+
+for (const order of [['focus', 'other'], ['other', 'focus']]) {
+  test(`Runtime A→B→A keeps drafts and rejection notices local when ${order[0]} replies first`, async t => {
+    for (const rejected of ['focus', 'other']) {
+      const workspace = { projectId: 'project', workspaceId: 'workspace', workspaceEpoch: 'epoch-1' };
+      const otherOwner = { ...workspace, backendInstance: 'fixture', conversationId: 'other', runtimeId: 'runtime-b',
+        runtimeGeneration: 1, sessionId: 'session-b' };
+      const { w, host, view, owner } = await runtimeSurface(t, { workspace, hasHistory: false, extraItems: [{
+        conversationId: 'other', owner: otherOwner, workspace, lifecycle: 'ready', activity: 'idle', hasHistory: false,
+      }] });
+      const sent = [], replies = new Map();
+      w.fetch = async (_url, options) => {
+        const body = options?.body && JSON.parse(options.body);
+        if (body?.action !== 'command') return { ok: true, json: async () => ({ ok: true, items: [] }) };
+        sent.push([body.owner, body.command.type, body.command.message]);
+        return new Promise(resolve => replies.set(body.owner.conversationId, resolve));
+      };
+      const input = host.querySelector('textarea');
+      const notice = () => host.querySelector('.rtc-notice').textContent;
+      function enter(value) {
+        input.value = value;
+        input.dispatchEvent(new w.Event('input'));
+        input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      }
+      enter('A prompt'); enter('A draft');
+      view.show('other');
+      assert.equal(input.value, '');
+      assert.equal(notice(), '');
+      enter('B prompt'); enter('B draft');
+      view.show('focus');
+      assert.equal(input.value, 'A draft');
+      assert.match(notice(), /正在确认上次发送/);
+      assert.deepEqual(sent, [[owner, 'prompt', 'A prompt'], [otherOwner, 'prompt', 'B prompt']]);
+
+      for (const target of order) {
+        const ok = target !== rejected;
+        replies.get(target)({ ok, status: ok ? 200 : 409, json: async () => ok ? { ok } : { ok, code: 'runtime_busy' } });
+        replies.delete(target);
+        await new Promise(resolve => setImmediate(resolve));
+        for (const [id, draft] of [['focus', 'A draft'], ['other', 'B draft']]) {
+          if (view.conversationId !== id) view.show(id);
+          const record = w.runtimeStore.get(id);
+          assert.equal(input.value, draft);
+          assert.equal(record.draft, draft);
+          const key = w.runtimeDraftKey(w.extractStableLocator(record.item, record.owner));
+          assert.equal(w.restoreRuntimeDraft(key), draft);
+          assert.equal(host.querySelector('.rtc-send').disabled, replies.has(id));
+          assert.match(notice(), replies.has(id) ? /正在确认上次发送/ : /新消息未发送/);
+          assert.equal(notice().includes('已有任务正在执行'), id === rejected && !replies.has(id));
+        }
+        view.show('focus');
+      }
+      assert.equal(sent.length, 2);
+    }
+  });
+}
 
 test('Runtime sends repeated Enter as steer only within an observed active turn', async t => {
   const { w, host, emit, owner, view } = await runtimeSurface(t);

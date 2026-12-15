@@ -340,6 +340,31 @@ test('restored tool order is adopted only when it matches the native tool sequen
   assert.match(turn.textContent, /E answer/);
 });
 
+test('a matching history cut retains failure and compaction feedback without replaying old input', async () => {
+  const { createRuntimeStore } = await import('../public/runtime-store.js');
+  const current = owner('feedback');
+  const store = createRuntimeStore();
+  const item = { ...liveItem(current), hasHistory: true, error: 'generation_failed' };
+  store.seed({ backendInstance: current.backendInstance, items: [item] });
+  const record = store.get(current.conversationId);
+  const emit = event => assert.equal(store.apply(frame(current, record.cursor + 1, event)), true);
+  emit({ type: 'agent_start', generationRequestId: 'r1' });
+  emit({ type: 'message_start', generationRequestId: 'r1', message: { role: 'user', content: 'retry fixture' } });
+  emit({ type: 'agent_settled', generationResult: { requestId: 'r1', outcome: 'failed', hasVisibleOutput: false,
+    failure: { class: 'rate_limited', statusCode: 429, source: 'pi-assistant', retryable: true } } });
+  assert.ok(record.generationFailure.retryInput);
+  emit({ type: 'compaction_end', reason: 'manual', compactionCode: 'too_small' });
+  const recover = cursor => store.recoverExecutionHistory(record, { owner: current, branchEpoch: 1, cursor: record.cursor,
+    serverCursor: cursor, idleItem: item }, packet(current, { cursor }));
+  assert.equal(recover(record.cursor), true);
+  assert.equal(record.generationFailure?.statusCode, 429);
+  assert.equal(record.generationFailure.retryInput, null);
+  assert.equal(record.compactionResult?.code, 'too_small');
+  assert.equal(recover(record.cursor + 1), true);
+  assert.equal(record.generationFailure, null);
+  assert.equal(record.compactionResult, null);
+});
+
 test('native history retries one fresh cut after metadata-only revision changes, never across execution identity', async () => {
   const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');

@@ -78,6 +78,20 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   check('tool receipt is not an authoritative task', () => assert.equal(nativeTaskActivity({ name: 'gui_subagent_spawn', details: task() }), null));
   check('third-party details cannot masquerade as native', () => assert.equal(renderEntry({ ...makeEntry({ toolName: 'subagent', toolCallId: 'external' }), details: { tasks: [task()] } }).querySelector('.native-subagent-cancel'), null));
   check('requested model not misrepresented as actual', () => assert.match(nativeTaskActivity({ nativeTask: task(2, { actualModel: null }) }).summary, /请求模型 test\/requested/));
+  const failedSelection = task(24, { state: 'failed', errorCode: 'model_selection_unconfirmed', actualModel: null });
+  check('model failure survives store and presentation projection', () => {
+    const view = nativeTaskActivity({ nativeTask: projectNativeTask(failedSelection) });
+    assert.match(view.summary, /^未能确认子代理模型/);
+    assert.match(view.facts, /检查.*模型.*重试/);
+  });
+  check('unrecognized errors never surface as raw details', () => {
+    for (const errorCode of ['private_fixture', '__proto__', ['model_selection_unconfirmed']]) {
+      const nativeTask = projectNativeTask({ ...failedSelection, errorCode });
+      assert.equal(nativeTask.errorCode, null);
+      assert.match(nativeTaskActivity({ nativeTask }).summary, /^子任务执行失败/);
+    }
+    assert.doesNotMatch(nativeTaskActivity({ nativeTask: { ...failedSelection, state: 'running' } }).summary, /未能确认/);
+  });
   check('disclosure exposes full name and model for keyboard readers', () => assert.match(nativeTaskActivity({ nativeTask: task() }).facts, /核对任务 1\n\n实际模型 test\/actual/));
   const progressTask = task(1, { progress: { currentTool: 'read', toolCount: 0, turnCount: 2, durationMs: 1200 } });
   check('optional progress uses actual backend projection', () => assert.deepEqual(progressTask.progress, { currentTool: 'read', toolCount: 0, turnCount: 2, durationMs: 1200 }));
@@ -99,7 +113,8 @@ const id = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
     assert.equal(host.contains(ui.node), false);
     assert.equal(ui.node.hidden, true);
   });
-  resolveQuery({ version: 1, tasks: Array.from({ length: 25 }, (_, i) => task(i + 1)), cursor: 'page2' }); await tick();
+  resolveQuery({ version: 1, tasks: Array.from({ length: 25 }, (_, i) => i === 23 ? failedSelection : task(i + 1)), cursor: 'page2' }); await tick();
+  check('collapsed task row explains the failed model selection', () => assert.match(host.textContent, /未能确认子代理模型/));
   check('25th task is not dropped at legacy limit', () => assert.equal(host.querySelectorAll('.tl-native-subagent').length, 25));
   check('native state visible in each row', () => assert.equal(host.querySelector('.tl-status').textContent, '运行中'));
   check('native actual model and summary are present', () => assert.match(host.querySelector('.tl-arg').textContent, /test\/actual.*只读检查/));

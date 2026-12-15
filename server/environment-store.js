@@ -150,6 +150,7 @@ function normalizeConfig(raw) {
   out.setup.completedAt = typeof setup.completedAt === 'string' ? setup.completedAt : null;
   out.setup.lastRequiredReady = typeof setup.lastRequiredReady === 'boolean' ? setup.lastRequiredReady : null;
   out.setup.skippedOptionalAt = typeof setup.skippedOptionalAt === 'string' ? setup.skippedOptionalAt : null;
+  if (typeof setup.deferredKey === 'string' && /^[a-f0-9]{64}$/.test(setup.deferredKey)) out.setup.deferredKey = setup.deferredKey;
   out.piBinOverride = typeof raw.piBinOverride === 'string' && raw.piBinOverride ? raw.piBinOverride : null;
   const managed = raw.managed && typeof raw.managed === 'object' ? raw.managed : {};
   out.managed.nodeVersion = isVersionText(managed.nodeVersion) ? managed.nodeVersion : null;
@@ -196,30 +197,39 @@ export function createEnvironmentStore({
   let selectedPi;
   let verifyingPi = null;
 
-  function read() {
+  function readConfig() {
+    let stat;
     try {
-      const stat = fsApi.statSync(configFile);
-      if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return defaultConfig();
+      stat = fsApi.statSync(configFile);
+    } catch (error) {
+      return error.code === 'ENOENT' ? defaultConfig() : null;
+    }
+    if (!stat.isFile() || stat.size > MAX_CONFIG_BYTES) return null;
+    try {
       const raw = JSON.parse(fsApi.readFileSync(configFile, 'utf8').replace(/^﻿/, ''));
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
       return normalizeConfig(raw);
     } catch {
-      return defaultConfig();
+      return null;
     }
+  }
+
+  // 探测可用默认值继续，写入必须先读到原配置或确认文件尚未创建。
+  function read() {
+    return readConfig() ?? { ...defaultConfig(), unreadable: true };
   }
 
   function write(next) {
     const normalized = normalizeConfig(next);
+    const temp = path.join(dataDir, `.environment-${process.pid}-${Math.random().toString(16).slice(2)}.tmp`);
     try {
       fsApi.mkdirSync(dataDir, { recursive: true });
-      const temp = path.join(dataDir, `.environment-${process.pid}-${Math.random().toString(16).slice(2)}.tmp`);
       fsApi.writeFileSync(temp, JSON.stringify(normalized, null, 2) + '\n', { encoding: 'utf8', mode: 0o600 });
       fsApi.renameSync(temp, configFile);
       return true;
     } catch {
       try {
-        for (const name of fsApi.readdirSync(dataDir)) {
-          if (name.startsWith('.environment-') && name.endsWith('.tmp')) fsApi.rmSync(path.join(dataDir, name), { force: true });
-        }
+        fsApi.rmSync(temp, { force: true });
       } catch {
         /* 清理失败不影响「没写成」这个结论 */
       }
@@ -228,7 +238,8 @@ export function createEnvironmentStore({
   }
 
   function patch(mutator) {
-    const next = read();
+    const next = readConfig();
+    if (!next) return false;
     try {
       mutator(next);
     } catch {
@@ -424,12 +435,21 @@ export function createEnvironmentStore({
     });
   }
 
-  function recordSetup({ completedAt, lastRequiredReady, skippedOptionalAt }) {
+  function recordSetup({ completedAt, lastRequiredReady, skippedOptionalAt, deferredKey }) {
     return patch((cfg) => {
       if (completedAt !== undefined) cfg.setup.completedAt = typeof completedAt === 'string' ? completedAt : null;
       if (lastRequiredReady !== undefined) cfg.setup.lastRequiredReady = Boolean(lastRequiredReady);
       if (skippedOptionalAt !== undefined) cfg.setup.skippedOptionalAt = typeof skippedOptionalAt === 'string' ? skippedOptionalAt : null;
+      if (completedAt) delete cfg.setup.deferredKey;
+      else if (deferredKey !== undefined) cfg.setup.deferredKey = deferredKey;
     });
+  }
+
+  function clearDeferral(expectedKey) {
+    const config = readConfig();
+    if (!config || config.setup.deferredKey !== expectedKey) return false;
+    delete config.setup.deferredKey;
+    return write(config);
   }
 
   function recordJob(job) {
@@ -480,6 +500,7 @@ export function createEnvironmentStore({
     setPiBinOverride,
     recordManaged,
     recordSetup,
+    clearDeferral,
     recordJob,
     markInterruptedJob,
   };

@@ -36,7 +36,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
   publish = () => {}, externalCount = () => 0, beforeStart = () => null, beforeCommand = () => null,
   admission = (_args, action) => action(), onFocus = async () => {}, maxEvents = 200, maxBytes = 1024 * 1024,
   logEvent = null, providerLifecycle = () => {}, sharedAdmission = async () => { throw fail('tool_guard_unavailable'); },
-  sessionTitle = null, executionValidation = false, executionStore = null, resolveExecutionProfile = null } = {}) {
+  sessionTitle = null, executionValidation = false, executionStore = null, resolveExecutionProfile = null,
+  compactionCheckMs = 30000 } = {}) {
   const diagLog = typeof logEvent === 'function' ? logEvent : () => {};
   const safeLog = (event, details = {}) => { try { diagLog(event, details); } catch { /* observation only */ } };
   const backendInstance = randomUUID(), records = new Map(), lives = new Map(), leases = new Map(), revisions = new Map();
@@ -327,6 +328,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       titleRevision: Number.isSafeInteger(title.revision) ? title.revision : 0,
       revision: revisions.get(record.conversationId) || 0,
       owner: live ? owner(live) : null, lifecycle: live?.lifecycle || 'dormant', activity: live?.activity || 'idle',
+      eventSequence: live?.sequence ?? 0, compacting: Boolean(live?.compactRequest),
+      ...(live?.compactRequest ? { compactionId: live.compactRequest.id,
+        compactionUnconfirmed: live.compactRequest.unconfirmed } : {}),
       attention: live?.attention === true, focused: focused === record.conversationId, historyRequired: live?.historyRequired === true,
       outcome: live?.outcome ? { kind: live.outcome.kind, reason: live.outcome.reason, sequence: live.outcome.sequence } : null,
       error: live?.error || null, stop: live?.adapter?.getState().stop || null,
@@ -341,6 +345,103 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     live.steerStart = null;
     for (const finish of live.steerReceipts.values()) finish('acceptance_unknown');
     live.steerReceipts.clear();
+  }
+  function clearCompaction(live) {
+    const request = live.compactRequest;
+    if (!request) return;
+    clearTimeout(request.timer);
+    live.compactRequest = null;
+    if (request.manual) live.adapter?.retireCompaction?.(request.id);
+  }
+  function scheduleCompactionCheck(live, request) {
+    clearTimeout(request.timer);
+    request.timer = setTimeout(() => void checkCompaction(live, request), compactionCheckMs);
+    request.timer.unref?.();
+  }
+  function beginCompaction(live, reason, manual = false) {
+    const request = { id: randomUUID(), reason, manual, started: !manual, unconfirmed: false };
+    live.compactRequest = request;
+    live.compactionRevision++;
+    scheduleCompactionCheck(live, request);
+    return request;
+  }
+  function recoverFailedStop(live, request) {
+    // A parent wrapper can reject before the bridge creates a Stop, or
+    // after the compact response has already arrived. Retire only the local
+    // stopping state. An active reservation still blocks every turn.
+    if (live.activity === 'stopping' && !live.adapter.getState().stop?.pending) {
+      live.activity = live.agentActive || live.pendingTurns.size ? 'running' : 'idle';
+    }
+    if (request && live.compactRequest === request) {
+      request.unconfirmed = true;
+      void checkCompaction(live, request);
+    }
+  }
+  // Pi emits unnumbered start/end events. A timeout only asks for a new
+  // observation. In particular, idle before compact() finishes its initial
+  // await abort() does not prove the command has even started.
+  async function checkCompaction(live, request) {
+    if (!belongs(live) || live.compactRequest !== request || request.checking) return;
+    clearTimeout(request.timer);
+    const sessionId = live.sessionId, stop = live.adapter.getState().stop;
+    const observation = request.observation;
+    request.checking = true;
+    let state;
+    try { state = await live.adapter.request({ type: 'get_state' }, { strict: true, timeoutMs: 3000 }); }
+    catch { /* A failed read is not an idle receipt. */ }
+    request.checking = false;
+    if (!belongs(live) || live.compactRequest !== request) return;
+    if (observation !== request.observation) return checkCompaction(live, request);
+    const sameSession = sessionId && sessionId === live.sessionId && state?.sessionId === sessionId
+      && live.adapter.getState().state === 'ready';
+    if (sameSession && state.isCompacting === true) request.started = true;
+    const idle = sameSession && state.isCompacting === false && state.isStreaming === false && state.pendingMessageCount === 0;
+    const pendingStop = live.adapter.getState().stop;
+    const manualStop = request.manual && stop?.abortWritten && pendingStop?.generation === stop.generation;
+    if (idle && request.started && (!pendingStop || manualStop)) {
+      if (pendingStop) live.adapter.confirmCompactionStop?.(stop.generation);
+      if (live.compactRequest === request && !live.adapter.getState().stop?.pending) clearCompaction(live);
+    }
+    if (live.compactRequest === request) {
+      scheduleCompactionCheck(live, request);
+      const unconfirmed = !sameSession || state.isCompacting !== true;
+      if (request.unconfirmed === unconfirmed) return;
+      request.unconfirmed = unconfirmed;
+    }
+    changed(live);
+  }
+  function observeCompaction(live, event) {
+    let request = live.compactRequest;
+    if (event.type === 'response' && event.command === 'compact') {
+      if (!request?.manual || event.id !== request.id || typeof event.success !== 'boolean') return null;
+      if (live.adapter.getState().stop?.pending) {
+        request.started = true;
+        request.observation = 'response';
+        void checkCompaction(live, request);
+      } else clearCompaction(live);
+      return event;
+    }
+    if (event.type === 'compaction_start') {
+      if (live.lifecycle !== 'ready') return null;
+      if (!request) request = beginCompaction(live, event.reason);
+      if (request.reason !== event.reason || request.observedStart) return null;
+      request.started = request.observedStart = true;
+      request.observation = 'started';
+      request.unconfirmed = false;
+      return { ...event, compactionId: request.id };
+    }
+    if (event.type === 'compaction_end') {
+      if (!request || request.reason !== event.reason || request.observation === 'ended') return null;
+      request.observation = 'ended';
+      // Automatic compaction may continue the same turn (willRetry). Only
+      // retire that phase; agent_settled still owns the enclosing turn.
+      if (!request.manual && !live.adapter.getState().stop?.pending) clearCompaction(live);
+      else void checkCompaction(live, request);
+      return { ...event, compactionId: request.id };
+    }
+    if (request && event.type === 'stop_state' && event.state === 'stopped' && event.pending === false) clearCompaction(live);
+    if (request && !request.manual && event.type === 'agent_settled' && !live.adapter.getState().stop?.pending) clearCompaction(live);
+    return event;
   }
   function emit(live, event) {
     if (!belongs(live) || live.branching || !event || typeof event.type !== 'string') return;
@@ -365,6 +466,12 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       executionBoundary = true;
     }
     if (executionBoundary) delete live.pendingTitleObservation;
+    if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready') {
+      clearCompaction(live);
+      live.stopAttempt = null;
+    }
+    event = observeCompaction(live, event);
+    if (!event) return;
     if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready'
       || ['agent_settled', 'execution_stop', 'stop_state'].includes(event.type)) endSteering(live);
     if (executionBoundary || event.type === 'bridge_status' && event.state !== 'ready') live.executionCapture?.reset();
@@ -629,7 +736,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (!options.deferFactory) await proveShared();
     }
     const live = { record, id: randomUUID(), generation: randomUUID(), sessionId: null, lifecycle: 'starting', activity: 'idle', agentActive: false, pendingTurns: new Map(),
-      steerStart: null, steerReceipts: new Map(),
+      steerStart: null, steerReceipts: new Map(), compactRequest: null, compactionRevision: 0, stopAttempt: null,
       providerSessionIdentity: record.sessionIdentity,
       /* 启动时捕获的协调键：与闸门（Planner 互斥）使用同一份同步算法。
        * 同一仓库的所有工作树得到同一个键，路径包含之外的同库并发因此
@@ -975,7 +1082,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     await validateWorkspace(source.workspace);
     resolve(expected);
     if (live.lifecycle !== 'ready' || !source.sessionIdentity || !source.sessionLocator) throw fail('session_unavailable');
-    if (live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.approvals.size
+    if (live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.compactRequest || live.approvals.size
       || live.editing || live.editTurn || live.editUnresolved || live.adapter.updateBusy?.()) throw fail('runtime_busy');
     if (!readSessionText(source.sessionLocator, { maxBytes: 0, expected: historyTarget(source) }).ok) throw fail('session_unavailable');
     live.branching = true;
@@ -1027,6 +1134,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     let live = resolve(expected);
     if (!cmd || !COMMANDS.has(cmd.type) || typeof cmd.id === 'number' || Object.hasOwn(cmd, 'sessionPath') || Object.hasOwn(cmd, '__owner')) throw fail('invalid_command');
     if (!live.adapter) throw fail('runtime_not_ready');
+    if (cmd.type === 'abort' && Object.hasOwn(cmd, 'compactionId')) {
+      if (!live.compactRequest || cmd.compactionId !== live.compactRequest.id) throw fail('stale_runtime');
+      cmd = { type: 'abort' };
+    }
+    const compactionRevision = live.compactionRevision;
+    const enteringTurn = TURNS.has(cmd.type) || cmd.type === 'compact';
+    if (enteringTurn && live.compactRequest) throw fail('runtime_busy');
     const confirmedSteer = cmd.type === 'steer' && steerCursor !== undefined;
     function requireActiveTurn() {
       if (confirmedSteer && (!Number.isSafeInteger(steerCursor) || live.steerStart === null
@@ -1059,6 +1173,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       throw fail('runtime_not_ready');
     }
     if (cmd.type === 'abort') {
+      const request = live.compactRequest;
+      const attempt = live.stopAttempt = Symbol('stop');
       const runActive = live.agentActive || live.pendingTurns.size > 0;
       const seenOutcome = live.outcome, priorOutcomeRevision = live.outcomeRevision;
       if (runActive) live.abortRequested = true;
@@ -1067,11 +1183,19 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       try { result = await live.adapter.abortAndWait(cmd); }
       catch (error) {
         /* adapter 自身异常同样表示 Stop 未被确认，不能留下取消证据。 */
-        if (belongs(live)) { live.abortRequested = false; changed(live); }
+        if (belongs(live) && live.stopAttempt === attempt) {
+          live.stopAttempt = null;
+          live.abortRequested = false;
+          recoverFailedStop(live, request);
+          changed(live);
+        }
         throw error;
       }
       live = resolve(expected);
+      if (live.stopAttempt !== attempt) return result;
+      live.stopAttempt = null;
       if (result.ok) {
+        if (request && live.compactRequest === request) clearCompaction(live);
         live.activity = 'idle'; live.agentActive = false; live.pendingTurns.clear(); live.approvals.clear();
         /* 有些 adapter 的 abort 不保证补发 agent_settled；成功停下且此前确有
          * 运行，就由命令结果收口。若期间已收到真实终态，不覆盖它。 */
@@ -1082,7 +1206,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         if (runActive && noTerminal) {
           emit(live, { type: 'execution_stop', bridgeRun: live.bridgeRun });
         }
-      }
+      } else recoverFailedStop(live, request);
       /* Stop 无论是否确认成功，都不再把这次请求留成后续终态的取消证据：
        * 失败时运行可能仍在继续，成功时终态已由上面的命令结果收口。
        * 后续正常完成不能被误报成「已中断」。 */
@@ -1091,9 +1215,21 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     if ((live.editing || live.editTurn || live.editUnresolved) && !EDIT_READ_ONLY.has(cmd.type) && !EDIT_ALLOWED.has(cmd.type)) throw fail('edit_in_progress');
     if (TURNS.has(cmd.type) && live.activity === 'stopping') throw fail('stop_in_progress');
+    if (enteringTurn && (live.compactRequest || compactionRevision !== live.compactionRevision)) throw fail('runtime_busy');
+    // Pi's manual compact aborts the active turn before it starts. Reserve the
+    // idle session through preflight and until native completion is proven.
+    let compact;
+    if (cmd.type === 'compact') {
+      if (live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.approvals.size) throw fail('runtime_busy');
+      live.stopAttempt = null;
+      compact = beginCompaction(live, 'manual', true);
+      cmd = { ...cmd, id: compact.id };
+      changed(live);
+    }
     if (cmd.type === 'prompt' && (live.agentActive || live.pendingTurns.size)) throw fail('runtime_busy');
     requireActiveTurn();
     if (TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
+      live.stopAttempt = null;
       cmd = { ...cmd, id: !confirmedSteer && typeof cmd.id === 'string' ? cmd.id : randomUUID() };
       if (live.pendingTurns.has(cmd.id)) throw fail('invalid_command');
       if (live.pendingTurns.size >= MAX_PENDING_TURNS) throw fail('runtime_request_limit');
@@ -1110,6 +1246,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const beforeSend = () => {
       live = resolve(expected);
       requireActiveTurn();
+      if (compact && (live.compactRequest !== compact || live.activity !== 'idle' || live.agentActive)) throw fail('runtime_busy');
+      if (TURNS.has(cmd.type) && (live.compactRequest || live.compactionRevision !== compactionRevision)) throw fail('runtime_busy');
       if (confirmedSteer) {
         if (live.pendingTurns.get(cmd.id) !== 'steer') throw fail('stale_history');
         receipt = new Promise(finish => {
@@ -1138,6 +1276,10 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       if (cmd.type === 'extension_ui_response') live.approvals.delete(cmd.id);
     }
     catch (error) {
+      if (belongs(live) && compact && live.compactRequest === compact) {
+        clearCompaction(live);
+        changed(live);
+      }
       if (belongs(live) && TURNS.has(cmd.type) && !isLocalCommand(cmd)) {
         live.pendingTurns.delete(cmd.id);
         if (!live.agentActive && !live.pendingTurns.size && live.activity !== 'stopping') live.activity = 'idle';
@@ -1234,7 +1376,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     const unavailable = { ok: false, code: 'history_unavailable' };
     const live = resolve(expected);
     const idle = () => live.lifecycle === 'ready' && live.activity === 'idle' && !live.agentActive
-      && !live.pendingTurns.size && !live.approvals.size && !live.editing && !live.editTurn && !live.editUnresolved;
+      && !live.pendingTurns.size && !live.compactRequest && !live.approvals.size && !live.editing && !live.editTurn && !live.editUnresolved;
     if (!executionStore || !idle() || !live.sessionId) return unavailable;
     const records = executionStore.list(runtimeExecutionIdentity(expected));
     if (!records.length) return unavailable;
@@ -1302,7 +1444,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       busyReason: () => {
         if (live.editTurn && live.editing !== requestId) return 'edit_in_progress';
         if (live.editing && live.editing !== requestId) return 'edit_in_progress';
-        if (live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.approvals.size
+        if (live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.compactRequest || live.approvals.size
           || live.adapter?.getState?.().stop?.pending) return 'runtime_busy';
         return null;
       },
@@ -1396,7 +1538,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     if (live.lifecycle !== 'ready') throw fail('runtime_not_ready');
     if (!live.sessionId) throw fail('stale_runtime');
     if (live.editing || live.editUnresolved) throw fail('edit_in_progress');
-    if (live.editTurn || live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.approvals.size
+    if (live.editTurn || live.activity !== 'idle' || live.agentActive || live.pendingTurns.size || live.compactRequest || live.approvals.size
       || live.adapter?.getState?.().stop?.pending) throw fail('runtime_busy');
     if (typeof live.adapter?.messageEdit?.resend !== 'function') throw fail('edit_unavailable');
     const requestId = typeof input?.requestId === 'string' && /^[A-Za-z0-9-]{8,64}$/.test(input.requestId)
@@ -1482,6 +1624,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     settleResources(live); changed(live); return { ok: true };
   }); }
   function retire(live) {
+    clearCompaction(live);
     endSteering(live);
     pendingResumes.delete(live.record.conversationId);
     if (live.retirePromise) return live.retirePromise;
@@ -1556,7 +1699,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         ready: Boolean(expected.sessionId && live.lifecycle === 'ready' && launch),
         current: () => belongs(live) && key === JSON.stringify(owner(live)) && live.lifecycle === 'ready' &&
           adapter.providerLaunch() === launch && adapter.providerLaunchCurrent(launch),
-        busy: () => live.activity !== 'idle' || live.approvals.size > 0 || adapter.updateBusy() || Boolean(adapter.getState().stop?.pending) ||
+        busy: () => live.activity !== 'idle' || Boolean(live.compactRequest) || live.approvals.size > 0 || adapter.updateBusy() || Boolean(adapter.getState().stop?.pending) ||
           Boolean(adapter.managed?.manager.snapshot().processes.some(process => !process.cleanupConfirmed)),
         request: type => adapter.providerRead(type),
         async session(state) { await validateWorkspace(live.record.workspace); return witness(state); },
@@ -1589,8 +1732,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
         return Boolean(key) && key === live.gitCommon;
       });
     },
-    busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.editing || l.editTurn || l.editUnresolved),
-    updateBusy: () => [...lives.values()].some(l => l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
+    busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.compactRequest || l.editing || l.editTurn || l.editUnresolved),
+    updateBusy: () => [...lives.values()].some(l => l.compactRequest || l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
     async closeAll() { const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); },
     getAdapter: expected => resolve(expected).adapter, getOwner: id => lives.has(id) ? owner(lives.get(id)) : null,
     /* P32.4：只给**后端**用的历史定位 —— **不进 snapshot**，也不出现在任何 SSE 帧里。

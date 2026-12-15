@@ -221,3 +221,22 @@ test('startup recovers interrupted state and preserves explicit Pi precedence', 
   const projection = reopened.redactPath(store.paths().piBin);
   assert.ok(!projection.includes(root));
 });
+
+test('an unreadable or malformed existing environment cannot be replaced by display defaults', async t => {
+  const { options, store, createEnvironmentStore } = await fixture(t);
+  const file = path.join(options.dataDir, 'environment.json');
+  assert.equal(store.recordSetup({ completedAt: 'completed', skippedOptionalAt: 'skipped' }), true);
+  const saved = fs.readFileSync(file);
+  for (const code of ['EBUSY', 'EACCES', 'ENOENT']) {
+    const fsApi = { ...fs, readFileSync() { throw Object.assign(new Error(code), { code }); } };
+    const blocked = createEnvironmentStore({ ...options, fsApi });
+    assert.equal(blocked.read().setup.completedAt, null);
+    assert.equal(blocked.recordSetup({ deferredKey: 'e'.repeat(64) }), false, code);
+    assert.deepEqual(fs.readFileSync(file), saved);
+  }
+  for (const source of ['{', 'null', '[]', '"text"', ' '.repeat(65536) + '{}']) {
+    fs.writeFileSync(file, source);
+    assert.equal(store.recordSetup({ deferredKey: 'e'.repeat(64) }), false);
+    assert.equal(fs.readFileSync(file, 'utf8'), source);
+  }
+});

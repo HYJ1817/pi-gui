@@ -49,7 +49,13 @@ export function createCollabAuthority(options = {}) {
         try { return { value: await action(scope) }; }
         catch (error) { return { error: ACTION_CODES.has(error?.code) ? error.code : 'collab_scope_unavailable' }; }
       });
-    } catch { throw fail('collab_scope_unavailable'); }
+    } catch (error) {
+      if (error?.code === 'comment_scope_unavailable') {
+        if (error.reason === 'git_required') fail('collab_git_required');
+        if (error.reason === 'session_pending') fail('collab_session_pending');
+      }
+      fail('collab_scope_unavailable');
+    }
     if (outcome.error) throw fail(outcome.error);
     return outcome.value;
   };

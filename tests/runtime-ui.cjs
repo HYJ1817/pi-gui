@@ -69,6 +69,19 @@ const { JSDOM } = require('jsdom');
   await new Promise(r => setImmediate(r));
   ok('中央接管后 Escape 不撤销会话 focus', document.querySelector('#modal').hidden && blurs() === beforeBlur);
   openRuntimeSessions({ path: '/fixture' }); await until(() => modal.querySelectorAll('[data-conversation-id]').length === 2);
+  const compactionId = '2647d853-8eec-4af7-a180-0244d04e3272';
+  const stateA = props => observeRuntimeEvent({ type: 'runtime_state', owner: A, item: { ...records[0], ...props } });
+  stateA({ revision: 1, compacting: true, compactionId, compactionUnconfirmed: true });
+  ok('独立会话压缩未确认时保留草稿并允许停止', btn('发送').disabled && !btn('停止').disabled
+    && modal.textContent.includes('压缩状态未确认') && modal.querySelector('textarea').value === 'draft A');
+  completeStop = null;
+  btn('停止').click(); btn('停止').click(); await until(() => completeStop);
+  ok('独立会话只停止一次原压缩请求', requests.filter(r => r.command?.compactionId === compactionId).length === 1
+    && requests.at(-1).owner.conversationId === 'A' && requests.at(-1).command.type === 'abort');
+  stateA({ revision: 2, compacting: false });
+  completeStop({ ok: false, error: 'OBSOLETE_ABORT' }); await until(() => !btn('发送').disabled);
+  ok('已结束的压缩不会覆盖下次操作', !modal.textContent.includes('OBSOLETE_ABORT') && btn('停止').disabled
+    && modal.querySelector('textarea').value === 'draft A');
   btn('关闭').click(); await new Promise(r => setImmediate(r));
   ok('已在中央查看会话时打开关闭弹窗不 blur', blurs() === beforeBlur && centralId === 'A');
   console.log(`Runtime UI: ${checks}/${checks}`);

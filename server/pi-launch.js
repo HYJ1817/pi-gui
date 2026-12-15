@@ -293,6 +293,12 @@ export function createPiLaunch({
 
   const identity = () => snapshot().data;
   const identityKey = () => snapshot().key;
+  // 环境检测的入口和缓存键必须来自同一次解析。
+  function identitySnapshot() {
+    const { data, key } = snapshot();
+    return { identity: data, key };
+  }
+
   const packageDir = () => identity().packageDir;
   function resolveIdentity() {
     const { key, data, inspected } = snapshot();
@@ -339,6 +345,7 @@ export function createPiLaunch({
   return {
     identity,
     identityKey,
+    identitySnapshot,
     resolveIdentity,
     packageDir,
     cliEntry,

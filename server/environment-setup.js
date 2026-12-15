@@ -1,4 +1,4 @@
-/* 首次启动的环境检测 —— 只读、可解释、不会把应用带崩。
+/* 首次启动的环境检测。探测只读，确认环境变化后只清理失效的向导推迟记录。
  *
  * 回答四件事：本机有什么、能不能用、缺的怎么补、补之前要不要用户知情。
  *
@@ -29,6 +29,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn, spawnSync } from 'node:child_process';
+import { stripVTControlCharacters } from 'node:util';
 import { formatLaunch, resolveExecutable } from './pi-launch.js';
 import { compareVersions, PI_BASELINES } from './pi-compat-matrix.js';
 import { PI_MIN_NODE, PI_PACKAGE, NODE_LTS, GIT_MINIGIT } from './environment-store.js';
@@ -143,13 +144,14 @@ export function probePiRpc({ bin, launcher, env, isWin, killTree = (child) => ch
     let timer = null;
     let buf = '';
     let bytes = 0;
+    let stderr = '';
 
     const finish = (result) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
       try {
-        if (child) killTree(child);
+        if (child && child.exitCode === null && child.signalCode === null) killTree(child);
       } catch {
         /* 收尸失败不改变探测结论 */
       }
@@ -164,7 +166,7 @@ export function probePiRpc({ bin, launcher, env, isWin, killTree = (child) => ch
         env: safeEnv(env),
         shell: spec.shell,
         windowsHide: true,
-        stdio: ['pipe', 'pipe', 'ignore'],
+        stdio: ['pipe', 'pipe', 'pipe'],
       });
     } catch {
       resolve({ ok: false, code: 'spawn-failed', ms: Date.now() - startedAt });
@@ -174,7 +176,16 @@ export function probePiRpc({ bin, launcher, env, isWin, killTree = (child) => ch
     timer = setTimeout(() => finish({ ok: false, code: 'timeout' }), Math.max(2000, timeoutMs));
 
     child.on('error', () => finish({ ok: false, code: 'spawn-failed' }));
-    child.on('exit', () => finish({ ok: false, code: 'exited' }));
+    // Windows 的启动外壳可能先退出，等管道关闭后再认 CLI 的完整诊断行。
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => {
+      if (!settled && stderr.length < MAX_PROBE_OUTPUT) stderr += chunk.slice(0, MAX_PROBE_OUTPUT - stderr.length);
+    });
+    child.on('close', () => {
+      if (settled) return;
+      const rejected = /^(?:Error: )?Unknown option: --no-mcp$/m.test(stripVTControlCharacters(stderr));
+      finish({ ok: false, code: rejected ? 'unsupported-no-mcp' : 'exited' });
+    });
     child.stdin.on('error', () => finish({ ok: false, code: 'write-failed' }));
     child.stdout.setEncoding('utf8');
     child.stdout.on('data', (chunk) => {
@@ -251,6 +262,9 @@ export function createEnvironmentSetup({
   const redact = (p) => store.redactPath(p);
   let reportCache = null;
   let rpcCache = null;
+  let pendingCheck = null;
+  let currentFailure = null;
+  let pendingClear = null;
   let getJob = null;
 
   /**
@@ -374,8 +388,8 @@ export function createEnvironmentSetup({
     try { return piLaunch?.identityKey?.() ?? ''; } catch { return null; }
   }
 
-  async function runPiRpcOnce(bin, force) {
-    const key = launchKey();
+  async function runPiRpcOnce(bin, force, request) {
+    const key = request.key;
     const t = now();
     if (!force && rpcCache && rpcCache.key === key && t - rpcCache.at < rpcTtlMs) {
       return { ...rpcCache.result, cached: true };
@@ -392,12 +406,12 @@ export function createEnvironmentSetup({
     } catch {
       result = { state: 'failed', code: 'probe-error', checkedAt: new Date(now()).toISOString(), ms: null };
     }
-    if (key === null || key !== launchKey()) throw new Error('identity-changed');
-    rpcCache = { key, at: now(), result };
+    // 异步探测完成后，整份检测仍可能失效。最终核对通过前只保存在当前请求上。
+    request.rpc = { key, at: now(), result };
     return result;
   }
 
-  function detectNode(minNode) {
+  function detectNode(minNode, packageDir) {
     const systemExe = resolveExecutable('node', { env: baseEnv, cwd: null, isWin });
     const managedExe = (() => {
       const dir = store.managedNodeDir();
@@ -423,7 +437,7 @@ export function createEnvironmentSetup({
      * 所以这条也必须是可安装的理由，否则计划里会出现一个装不了的 Pi ——
      * 用户点完一键安装，最后在 npm-missing 上失败。Pi 已经装好时则不需要
      * npm，缺失只给警告，不阻塞对话。 */
-    const npmBlocksPi = meetsMinimum && !npm.present && !piLaunchPackageDir();
+    const npmBlocksPi = meetsMinimum && !npm.present && !packageDir;
     if (meetsMinimum && !npm.present) {
       warnings.push('npm-missing');
       if (npmBlocksPi) action = isWin ? 'install-node' : 'manual';
@@ -484,14 +498,7 @@ export function createEnvironmentSetup({
     return result.ok && Boolean(version) && compareVersions(version, minimum) >= 0;
   }
 
-  async function detectPi(force, nodeReady) {
-    const identity = (() => {
-      try {
-        return piLaunch && typeof piLaunch.identity === 'function' ? piLaunch.identity({ force }) : null;
-      } catch {
-        return null;
-      }
-    })() || { bin: 'pi', source: 'path', entryKnown: false, packageDir: null, packageDirKnown: false };
+  async function detectPi(force, nodeReady, identity, request) {
     const present = Boolean(identity.entryKnown);
     /* 入口都没解析到就不要去跑 `pi --version`：那会执行一个不存在/错误的
      * 路径，得到的错误文本还会被当成「畸形版本」。缺失就是未知，不猜。 */
@@ -502,6 +509,8 @@ export function createEnvironmentSetup({
     }
     state ??= { value: null, status: 'unknown' };
     const version = state.value;
+    if (request !== pendingCheck) return null;
+    if (request.key !== launchKey()) throw new Error('identity-changed');
     const compat = {
       status: state.verification || 'unchecked',
       relative: state.relative || 'unknown',
@@ -509,7 +518,7 @@ export function createEnvironmentSetup({
     };
     let rpc = { state: 'skipped', code: null, checkedAt: null, ms: null };
     if (present && nodeReady) {
-      rpc = await runPiRpcOnce(identity.bin, force);
+      rpc = await runPiRpcOnce(identity.bin, force, request);
     }
 
     /* `pi-launch` 把「显式路径」统一叫 env（它只关心启动方式）；对用户
@@ -531,6 +540,13 @@ export function createEnvironmentSetup({
       detail = locked && effective.bin === null ? '已选定的 Pi 入口发生变化，请修复原安装或手动选择路径。' : locked
         ? '已通过 PI_BIN 或手动路径指定 Pi，但这个入口不可用。请修正路径，或清除指定后由向导安装。'
         : '尚未找到 Pi。向导可以把它安装到当前用户目录，不会覆盖系统里已有的安装。';
+    } else if (rpc.code === 'unsupported-no-mcp') {
+      // 官方 Pi 从 1.0.4 起支持该开关。以实际能力判定，始终保留隔离参数。
+      status = 'incompatible';
+      action = locked || !version ? 'manual' : 'update-pi';
+      detail = '当前 Pi 不支持隔离检查所需的 --no-mcp。' + (effective.source === 'env'
+        ? '请将 PI_BIN 指向官方 Pi 1.0.4 或更高版本，然后重启 Pi GUI。'
+        : '请更新到官方 Pi 1.0.4 或更高版本，或手动指定新版 Pi 的路径。');
     } else if (malformed) {
       status = 'incompatible';
       action = locked ? 'manual' : 'update-pi';
@@ -641,15 +657,49 @@ export function createEnvironmentSetup({
     };
   }
 
-  async function check({ force = false } = {}) {
-    const t = now();
-    const key = launchKey();
-    if (!force && reportCache?.key === key && t - reportCache.at < reportTtlMs) return reportCache.report;
+  function reconcileDeferral(config, requiredReady, signature) {
+    const saved = config.setup.deferredKey;
+    if (config.unreadable) {
+      if (requiredReady) pendingClear ??= { key: currentFailure?.signature };
+      return;
+    }
+    // 另一个窗口可能在上次清理失败后保存了新选择。重试只针对当时失效的摘要。
+    if (!saved || (pendingClear?.key && pendingClear.key !== saved)) pendingClear = null;
+    if (saved && (requiredReady || (signature && signature !== saved))) pendingClear = { key: saved };
+    if (pendingClear && store.clearDeferral(saved)) {
+      delete config.setup.deferredKey;
+      pendingClear = null;
+    }
+  }
 
-    const minNode = readPiMinNode(piLaunchPackageDir(), fsApi) || PI_MIN_NODE;
+  // 普通读取加入进行中的复检。强制复检和路径失效会淘汰旧探测，旧调用者拿到最新报告。
+  function check({ force = false } = {}) {
+    if (!force && pendingCheck) return pendingCheck.promise;
+    const request = {};
+    pendingCheck = request;
+    request.promise = inspect(request, force || Boolean(reportCache?.report.setup.deferralClearFailed))
+      .finally(() => { if (pendingCheck === request) pendingCheck = null; });
+    return request.promise;
+  }
+
+  async function inspect(request, force) {
+    // 强制复检先刷新入口。旧适配器只有 identity 和 identityKey 两个接口。
+    const snapshot = piLaunch?.identitySnapshot?.({ force });
+    let identity = snapshot?.identity;
+    if (!snapshot) {
+      try { identity = piLaunch?.identity?.({ force }); } catch { /* 入口未知 */ }
+    }
+    identity ??= { bin: 'pi', source: 'path', entryKnown: false, packageDir: null, packageDirKnown: false };
+    const t = now();
+    const key = snapshot ? snapshot.key : launchKey();
+    if (key === null) throw new Error('identity-changed');
+    if (!force && reportCache?.key === key && t - reportCache.at < reportTtlMs) return reportCache.report;
+    request.key = key;
+    const packageDir = identity.packageDir === undefined ? piLaunchPackageDir() : identity.packageDir;
+    const minNode = readPiMinNode(packageDir, fsApi) || PI_MIN_NODE;
     let node;
     try {
-      node = detectNode(minNode);
+      node = detectNode(minNode, packageDir);
     } catch {
       node = {
         id: 'node', kind: 'required', status: 'failed', present: false, version: null,
@@ -664,8 +714,9 @@ export function createEnvironmentSetup({
 
     let pi;
     try {
-      pi = await detectPi(force, node.status === 'ready');
-    } catch {
+      pi = await detectPi(force, node.status === 'ready', identity, request);
+    } catch (error) {
+      if (error?.message === 'identity-changed') throw error;
       pi = {
         id: 'pi', kind: 'required', status: 'failed', present: false, version: null,
         versionStatus: 'unknown', versionSource: 'none', compat: { status: 'unknown', relative: 'unknown', verifiedAgainst: null },
@@ -675,9 +726,10 @@ export function createEnvironmentSetup({
         warnings: [], detail: 'Pi 检测没有完成。可以重试，或在诊断中查看脱敏信息。',
       };
     }
+    if (request !== pendingCheck) return check();
 
     // 版本或 RPC 等待期间入口可能改变，旧结果不能参与后续配置与计划计算。
-    if (key === null || key !== launchKey()) throw new Error('identity-changed');
+    if (key !== launchKey()) throw new Error('identity-changed');
 
     let git;
     try {
@@ -697,6 +749,23 @@ export function createEnvironmentSetup({
     const activeJob = typeof getJob === 'function' ? sanitizeJob(getJob()) : null;
     const lastJob = activeJob || sanitizeJob(config.lastJob);
     const interrupted = config.lastJob && config.lastJob.state === 'interrupted' ? sanitizeJob(config.lastJob) : null;
+    const busy = Boolean(activeJob && ['queued', 'running', 'cancelling'].includes(activeJob.state));
+    // Only the required component state matters. Paths, optional Git, elapsed
+    // times and user-provided strings must not appear in a saved deferral.
+    const signature = requiredReady || busy ? null : crypto.createHash('sha256').update(JSON.stringify([
+      node.status, node.version, node.source, pi.status, pi.version, pi.source, pi.locked,
+      pi.rpc?.state, pi.rpc?.code, Boolean(interrupted),
+    ])).digest('hex');
+    const selectedPi = store.effectivePiBin();
+    // 最后一次读取安装配置后再提交本次推迟状态、RPC 缓存和报告。
+    if (request !== pendingCheck) return check();
+    if (key !== launchKey()) throw new Error('identity-changed');
+    reconcileDeferral(config, requiredReady, signature);
+    // 落盘摘要沿用旧格式。对外标识只在一次连续故障中有效，A → 就绪 → A 的旧请求不能再次推迟。
+    if (signature !== currentFailure?.signature || key !== currentFailure?.launchKey) {
+      currentFailure = signature ? { signature, launchKey: key, key: crypto.randomBytes(32).toString('hex') } : null;
+    }
+    const deferred = Boolean(!pendingClear && signature && signature === config.setup.deferredKey);
 
     const clean = (c) => {
       const { _primary, _system, _managed, _exe, _force, _identity, ...rest } = c;
@@ -710,34 +779,36 @@ export function createEnvironmentSetup({
       requiredReady,
       needsSetup: !requiredReady,
       firstRun: config.setup.completedAt === null,
-      shouldPrompt: config.setup.completedAt === null || !requiredReady,
+      shouldPrompt: !deferred && (config.setup.completedAt === null || !requiredReady),
       setup: {
+        deferKey: currentFailure?.key ?? null, deferred, hasDeferral: Boolean(config.setup.deferredKey),
+        deferralClearFailed: Boolean(pendingClear),
         completedAt: config.setup.completedAt,
         lastRequiredReady: config.setup.lastRequiredReady,
         skippedOptionalAt: config.setup.skippedOptionalAt || null,
         piBinOverride: config.piBinOverride ? redact(config.piBinOverride) : null,
-        piBinSource: store.effectivePiBin().source,
+        piBinSource: selectedPi.source,
       },
       components: { node: clean(node), pi: clean(pi), git: clean(git) },
       items: [clean(node), clean(pi), clean(git)],
       plan,
       install: {
         supported: isWin,
-        busy: Boolean(activeJob && ['queued', 'running', 'cancelling'].includes(activeJob.state)),
+        busy,
         job: activeJob,
         lastJob,
         interrupted,
-        canInstall: isWin && plan.steps.length > 0 && !(activeJob && ['queued', 'running', 'cancelling'].includes(activeJob.state)),
+        canInstall: isWin && plan.steps.length > 0 && !busy,
         requiresAdmin: false,
         scope: 'user',
       },
       notes: [
-        pi.locked && store.effectivePiBin().bin ? '已检测到 PI_BIN 或手动 Pi 路径，向导不会覆盖它。' : null,
+        pi.locked && selectedPi.bin ? '已检测到 PI_BIN 或手动 Pi 路径，向导不会覆盖它。' : null,
         node.npm.present ? null : 'npm 未找到；安装 Pi 前需要先补齐 Node.js 自带的 npm。',
         isWin ? null : '当前平台只提供检测；自动安装目前仅支持 Windows。',
       ].filter(Boolean),
     };
-    if (key === null || key !== launchKey()) throw new Error('identity-changed');
+    if (request.rpc) rpcCache = request.rpc;
     reportCache = { key, at: t, report };
     return report;
   }
@@ -770,6 +841,8 @@ export function createEnvironmentSetup({
   }
 
   function invalidate() {
+    pendingCheck = null;
+    currentFailure = null;
     reportCache = null;
     rpcCache = null;
   }
@@ -777,6 +850,7 @@ export function createEnvironmentSetup({
   return {
     hasRuntimeDependencies,
     check,
+    isCurrent: report => !pendingCheck && reportCache?.report === report && reportCache.key === launchKey(),
     invalidate,
     diagnosticsSummary,
     probe: probePiRpc,
@@ -789,7 +863,17 @@ export function createEnvironmentSetup({
       return store.effectivePiBin().source;
     },
     recordSetup(patch) {
-      return store.recordSetup(patch);
+      if (pendingCheck || (reportCache && reportCache.key !== launchKey())) return false;
+      if (patch.deferredKey !== undefined) {
+        if (!currentFailure || currentFailure.key !== patch.deferredKey || currentFailure.launchKey !== launchKey()) return false;
+        patch = { deferredKey: currentFailure.signature };
+      }
+      const saved = store.recordSetup(patch);
+      if (saved) {
+        reportCache = null;
+        if (patch.completedAt || patch.deferredKey) pendingClear = null;
+      }
+      return saved;
     },
     setJobProvider(fn) {
       getJob = typeof fn === 'function' ? fn : null;

@@ -127,10 +127,13 @@ import { createRuntimeSecondary } from './runtime-secondary.js';
 import { openBrowserSettings } from './browser-settings.js';
 import { setGitConversationScope, gitConversationScope } from './api.js';
 import { setRuntimeFocusHandler } from './runtime-nav.js';
-import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction } from './runtime-resources.js';
+import { refreshRuntimeResources, launchRuntimeSession, runtimeActionNotice, runRuntimeLifecycleAction,
+  compactionStopPending, stopRuntimeCompaction } from './runtime-resources.js';
+import { isRuntimeCompacting } from './runtime-store.js';
 import { createRuntimeModels } from './runtime-models.js';
 import { createRuntimeFallback } from './runtime-fallback.js';
 import { createRuntimeRecovery } from './runtime-recovery.js';
+import { extractStableLocator } from './runtime-draft.js';
 import { onRuntimeChange, runtimeStore, setRuntimeStoreRejectObserver, seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews } from './runtime-state.js';
 /* P24：日常使用面 —— 命令注册表、快捷键、草稿恢复、状态条。
  * 全部由这一层装配：它们要调的动作都在别的模块里，装配层是唯一同时认识
@@ -150,7 +153,7 @@ import { openFilesPanel } from './files-panel.js';
 import { openSplitWorkbench } from './ui/split-workbench.js';
 import { openSessionChangesPanel } from './session-changes-panel.js';
 import { attachBrowserPane, isBrowserAvailable } from './browser-pane.js';
-import { configureSecondaryPane, registerSecondaryTool, openSecondaryTool, showSecondaryPane, restoreSecondaryTabs, secondaryTabs } from './ui/secondary-surface.js';
+import { configureSecondaryPane, registerSecondaryTool, openSecondaryTool, showSecondaryPane, restoreOrdinaryPanel } from './ui/secondary-surface.js';
 import { openProcessPanel as openClassicProcessPanel } from './process-panel.js';
 import { openAboutSettings } from './about.js';
 import { openSystemSettings } from './system-settings.js';
@@ -423,6 +426,15 @@ configureSecondaryPane(rightPane, {
     const owner = id ? record?.owner : S.legacyOwner;
     return JSON.stringify([S.workspaceGeneration, id || 'classic',
       ...secondaryOwnerFields.map(key => owner?.[key] ?? null)]);
+  },
+  // A restart briefly has no live owner. The Registry snapshot still identifies
+  // the backend, workspace and native session that can re-open an ordinary tab.
+  getRebindKey: () => {
+    const record = runtimeStore.get(gitConversationScope());
+    const locator = extractStableLocator(record?.item, record?.owner);
+    if (!locator) return null;
+    const { repoId, cwd } = record.item.workspace;
+    return JSON.stringify([S.workspaceGeneration, runtimeStore.backendInstance(), locator, repoId, cwd]);
   },
 });
 const runtimeSecondary = rightPane ? createRuntimeSecondary({ pane: rightPane }) : null;
@@ -1202,10 +1214,11 @@ function currentActionOwner(target) {
   return target.owner && owner && secondaryOwnerFields.every(key => target.owner[key] === owner[key]);
 }
 
-async function restartSelectedRuntime(target = selectedRuntimeActionTarget()) {
+async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), checkWorkspace = null) {
   if (!target?.owner || !currentActionOwner(target)) return toast('请先恢复这条会话，再重启。', 'warn');
   return runRuntimeLifecycleAction(target.id, async () => {
     if (!currentActionOwner(target)) return;
+    if (checkWorkspace && !checkWorkspace()) return { ok: false, error: '工作区已变化，请回到对应会话后重启。' };
     const result = await runtimeSessionAction({ action: 'restart', owner: target.owner });
     try { await refreshRuntimeResources({ afterMutation: true }); }
     catch { /* Readback must not hide an accepted restart or trigger another one. */ }
@@ -1220,11 +1233,16 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget()) {
 function dispatchSessionCommand(type, target = selectedRuntimeActionTarget()) {
   if (!target) return type === 'abort' ? stop() : compactNow();
   if (!currentActionOwner(target)) return toast('会话未运行或已变化。请恢复会话后重试。', 'warn');
+  const record = runtimeStore.get(target.id);
+  if (type === 'abort' && isRuntimeCompacting(record)) return stopRuntimeCompaction(record);
+  if (type === 'compact') {
+    if (isRuntimeCompacting(record)) return toast('正在压缩上下文，请稍候。', 'warn');
+    if (record.item.activity !== 'idle') return toast('请等当前任务结束后再压缩上下文。', 'warn');
+  }
   return runtimeSessionAction({ action: 'command', owner: target.owner, command: { type } }).then(result => {
     if (workspaceView() !== 'runtime' || sessionSelection.selected !== target.id || !currentActionOwner(target)) return;
     const notice = runtimeActionNotice(result);
     if (!result.ok) toast(notice || '会话操作未获确认。', 'warn');
-    else if (type === 'compact') toast('已请求压缩上下文', 'info');
   });
 }
 
@@ -1574,15 +1592,28 @@ for (const [id, render] of [
   $(id).onclick = () => render({ present: presentSettingsDetail(id) });
 }
 $('navSkills').onclick = () => {
-  const id = scopedRuntimeConversation();
-  const project = projectForConversation(runtimeStore.get(id)?.item)?.path;
+  const id = gitConversationScope();
+  const record = id && runtimeStore.get(id);
+  // Worktrees share a sidebar group but each Pi process reads its own cwd.
+  const cwd = record?.item?.workspace?.cwd;
+  const project = id ? registeredProject(cwd)?.skillsProjectId || 'none' : undefined;
+  const target = record?.owner && { id, owner: { ...record.owner } };
+  function canRestart(targetProject) {
+    const workspace = runtimeStore.get(id)?.item?.workspace;
+    return Boolean(target && project !== 'none' && project === targetProject
+      && gitConversationScope() === id && currentActionOwner(target) && samePath(workspace?.cwd, cwd)
+      && ['projectId', 'repoId', 'workspaceId', 'workspaceEpoch'].every(key => workspace[key] === target.owner[key])
+      && registeredProject(workspace.cwd)?.skillsProjectId === project);
+  }
   openSkillsSettings({
     present: presentSettingsDetail('navSkills'),
     project,
-    restart: project ? async targetProject => {
-      const owner = runtimeStore.get(id)?.owner;
-      if (!owner || !samePath(project, targetProject)) return { ok: false, error: '会话未运行或工作区已变化。' };
-      return restartSelectedRuntime({ id, owner: { ...owner } });
+    canRestart: id ? canRestart : undefined,
+    restart: id ? async targetProject => {
+      if (!canRestart(targetProject)) {
+        return { ok: false, error: '会话未运行或工作区已变化，请回到对应会话后重启。' };
+      }
+      return restartSelectedRuntime(target, () => canRestart(targetProject));
     } : undefined,
   });
 };
@@ -1768,7 +1799,11 @@ defineCommands([
   { id: 'session.rename', title: '重命名会话', group: '会话', keywords: 'rename 改名 标题', when: () => workspaceView() === 'runtime' || S.hasProject, run: () => renameSession() },
   { id: 'session.export', title: '导出会话为 HTML', group: '会话', keywords: 'export share 导出 分享', when: canUseLiveSession, run: () => exportSelectedSession() },
   { id: 'run.stop', title: '停止生成', group: '执行', keywords: 'stop abort 中断 取消',
-    when: () => workspaceView() === 'runtime' ? runtimeStore.get(sessionSelection.selected)?.item?.activity === 'running' : workspaceView() === 'chat' && S.streaming,
+    when: () => {
+      if (workspaceView() !== 'runtime') return workspaceView() === 'chat' && S.streaming;
+      const record = runtimeStore.get(sessionSelection.selected);
+      return isRuntimeCompacting(record) ? !compactionStopPending(record) : record?.item.activity === 'running';
+    },
     run: () => dispatchSessionCommand('abort') },
   { id: 'run.compact', title: '压缩上下文', group: '执行', keywords: 'compact 压缩 context', when: canUseLiveSession, run: () => dispatchSessionCommand('compact') },
   { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => workspaceView() === 'runtime' && Boolean(selectedRuntimeActionTarget()?.owner), run: () => restartSelectedRuntime() },
@@ -1848,7 +1883,6 @@ loadStatus().then(async () => {
   draftSync();
   syncNotice();
   connect();
-  restoreOrdinaryPanel();
   void initEnvironmentSetup();
   await projectsLoaded;
   await recoverRuntimes();
@@ -1856,20 +1890,16 @@ loadStatus().then(async () => {
     let restored = null;
     try { restored = runtimeStore.get(localStorage.getItem(sessionSelectionKey)); } catch { /* preference only */ }
     if (restored?.item.kind === 'project' && registeredProject(restored.item.workspace.cwd)) {
-      sessionSelection.select(restored.item.conversationId);
+      if (!sessionSelection.select(restored.item.conversationId)) return;
     } else {
       const project = registeredProject(S.cwd);
-      if (project && ['ready', 'starting'].includes(S.bridgeState)) void openProjectConversation(project);
+      if (project && ['ready', 'starting'].includes(S.bridgeState) && !await openProjectConversation(project)) return;
     }
+    if (startedOrdinarySelection || rightPane?.isOpen()) return;
+    const id = gitConversationScope();
+    if (id ? workspaceView() === 'runtime' && sessionSelection.selected === id : S.hasProject) restoreOrdinaryPanel();
   }
 });
-
-function restoreOrdinaryPanel() {
-  if (!S.hasProject) return;
-  restoreSecondaryTabs();
-  // A descriptor is not permission to navigate a Browser or start a PTY.
-  if (['changes', 'specs', 'files'].includes(secondaryTabs().find(tab => tab.active)?.view)) showSecondaryPane();
-}
 
 /* 版本检查：启动后**延迟**跑一次，不阻塞启动、不在启动瞬间请求
  * （那时 pi 桥接正在拉起，任何并发都只会互相干扰）。

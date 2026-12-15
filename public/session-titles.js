@@ -22,7 +22,7 @@ import { applySearchTitle } from './session-search.js';
 import { patchRuntimeTitle } from './runtime-state.js';
 import { acceptTitleEvent, resolveTitleSnapshot, titleKey } from './title-revision.js';
 import { confirmModal } from './ui/modal.js';
-import { toast } from './ui/toast.js';
+import { feedbackContext, toast } from './ui/toast.js';
 
 const listeners = new Set();
 const generating = new Set();
@@ -212,15 +212,18 @@ export async function generateAiTitle(target = {}) {
   const scope = target.scope === 'runtime' ? 'runtime' : 'classic';
   const key = scope === 'runtime' ? `runtime:${target.conversationId || ''}` : `classic:${target.id || ''}`;
   if (generating.has(key)) return { ok: false, code: 'busy' };
+  const context = feedbackContext();
+  const notifyRow = () => document.dispatchEvent(new CustomEvent('pi-gui:title-generating', { detail: { key } }));
   generating.add(key);
   try {
+    notifyRow();
     const body = scope === 'runtime'
       ? { scope, conversationId: target.conversationId }
       : { scope, id: target.id, ...(target.project ? { project: target.project } : {}) };
     const res = await generateSessionTitle(body);
     if (!res || res.ok !== true) {
       if (res?.code === 'unsupported') void loadSessionTitleSettings({ force: true });
-      toast((res && res.error) || '标题生成失败，已保留原标题', 'error');
+      toast((res && res.error) || '标题生成失败，已保留原标题', 'error', { context });
       return res || { ok: false, code: 'failed' };
     }
     if (res.requiresConfirmation && res.proposal) {
@@ -235,7 +238,7 @@ export async function generateAiTitle(target = {}) {
       if (ok !== true) return { ok: false, code: 'cancelled' };
       const applied = await applySessionTitle(res.proposal.id);
       if (!applied || applied.ok !== true) {
-        toast((applied && applied.error) || '标题未能应用，已保留原标题', 'error');
+        toast((applied && applied.error) || '标题未能应用，已保留原标题', 'error', { context });
         return applied || { ok: false, code: 'failed' };
       }
       applyTitleEvent({
@@ -258,9 +261,10 @@ export async function generateAiTitle(target = {}) {
     }
     return res;
   } catch (err) {
-    toast('标题生成失败：' + (err?.message || err), 'error');
+    toast('标题生成失败，已保留原标题', 'error', { context });
     return { ok: false, code: 'failed' };
   } finally {
     generating.delete(key);
+    notifyRow();
   }
 }

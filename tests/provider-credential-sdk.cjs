@@ -12,7 +12,7 @@ export class CredentialSynchronizationError extends Error {
   constructor(credential) { super(credential.key); this.credential = credential; this.cause = { raw: credential.key }; }
 }
 export function readStoredCredential(id, authPath) {
-  try { return JSON.parse(fs.readFileSync(authPath, 'utf8'))[id]; } catch { return undefined; }
+  try { return JSON.parse(fs.readFileSync(authPath, 'utf8').replace(/^\uFEFF/, ''))[id]; } catch { return undefined; }
 }
 export class ModelRuntime {
   static async create(opts) {
@@ -32,7 +32,7 @@ export class ModelRuntime {
     if (!this.credentials || !options.baseUrl || !Array.isArray(options.models)) throw new Error('invalid provider registration');
     this.ids.add(id);
   }
-  read() { try { return JSON.parse(fs.readFileSync(this.authPath, 'utf8')); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; } }
+  read() { try { return JSON.parse(fs.readFileSync(this.authPath, 'utf8').replace(/^\uFEFF/, '')); } catch (e) { if (e.code === 'ENOENT') return {}; throw e; } }
   async listCredentials(opts) {
     opts?.signal?.throwIfAborted();
     if (this.credentials) return this.credentials.list(opts);
@@ -84,6 +84,15 @@ async function stage(sdk, key, context = binding, confirmOAuthReplacement = fals
   return sdk.stageNativeLogin(context, key, { expectedCredentialRevision: state.credentialRevision, confirmOAuthReplacement });
 }
 
+function managementPost(management, route, value) {
+  return new Promise((resolve, reject) => {
+    const req = Readable.from([Buffer.from(JSON.stringify(value))]);
+    req.method = 'POST';
+    management.handle(req, { writeHead() {}, end(body) { resolve(JSON.parse(body)); } },
+      new URL(`/api/provider-management/${route}`, 'http://localhost')).catch(reject);
+  });
+}
+
 test('Pi 1.6 private public contract qualifies and round-trips literal input without resolving or leaking secrets', async t => {
   const { sdk, authPath } = await setup(t, { version: '1.6.0' });
   assert.equal(await sdk.qualified(), true);
@@ -126,6 +135,62 @@ test('reviewed Pi 1.8 credential contract supports staging, persistence and clea
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), {});
 });
 
+test('Pi 1.10.0 checks new custom IDs offline without granting key input, discovery or storage writes', async t => {
+  const authorizeStorage = t.mock.fn(() => true);
+  const { sdk, authPath } = await setup(t, { version: '1.10.0', authorizeStorage });
+  const { createProviderConfigStore } = await import('../server/provider-config-store.js');
+  const { createProviderManagement } = await import('../server/provider-management.js');
+  const folder = path.dirname(authPath);
+  const modelsJson = path.join(folder, 'models.json');
+  const metadataPath = path.join(folder, 'provider-management.json');
+  const store = createProviderConfigStore({ modelsJson, metadataPath });
+  const management = createProviderManagement({ store, enabled: true, inspectCredential: sdk.inspect });
+  const expectedRevision = store.read().revision;
+  const connection = { baseUrl: 'https://invalid.example.local/v1', api: 'openai-completions' };
+  const form = { providerId: 'r3fake', displayName: 'r3-fake-provider', authMode: 'none', connection, enabled: true,
+    modelPatches: [{ modelId: 'fake-model-1', operation: 'upsert', set: { name: 'Model' } }],
+    selectedModelIds: ['fake-model-1'], modelOrder: ['fake-model-1'] };
+  const draft = await managementPost(management, 'drafts', { requestId: 'create-r3', expectedRevision, draft: form });
+  assert.equal(draft.ok, true);
+  const save = requestId => managementPost(management, 'commit', { requestId, action: 'create', expectedRevision,
+    draftId: draft.draftId, draftRevision: draft.draftRevision });
+
+  assert.equal((await sdk.inspect('builtin-fixture')).builtIn, true);
+  assert.equal(fs.existsSync(authPath), false);
+  const builtin = await managementPost(management, 'drafts', { requestId: 'builtin-draft', expectedRevision,
+    draft: { ...form, providerId: 'builtin-fixture', confirmBuiltinOverride: true } });
+  const override = await managementPost(management, 'commit', { requestId: 'builtin-commit', action: 'create',
+    expectedRevision, draftId: builtin.draftId, draftRevision: builtin.draftRevision });
+  assert.equal(override.code, 'unsupported', 'read-only inspection cannot authorize built-in model overrides');
+  fs.writeFileSync(authPath, '{}');
+  const empty = await sdk.inspect('r3fake');
+  assert.equal(empty.present, false);
+  assert.equal(empty.builtIn, false);
+  assert.equal(await sdk.qualified(), false, 'a cached inspection worker cannot be used for staging');
+  assert.equal((await sdk.inspectDiscovery('r3fake')).code, 'unsupported');
+  assert.equal((await stage(sdk, 'must-not-stage')).code, 'unsupported');
+  assert.equal((await sdk.persistNative(binding)).credentialSaved, false);
+  assert.equal((await sdk.clearNative(binding)).credentialSaved, false);
+  assert.equal(authorizeStorage.mock.callCount(), 0);
+  assert.equal(fs.readFileSync(authPath, 'utf8'), '{}');
+
+  fs.writeFileSync(authPath, '{bad');
+  assert.equal((await save('unknown-r3')).code, 'credential_unavailable');
+  fs.writeFileSync(authPath, '[]');
+  assert.equal((await save('invalid-r3')).code, 'credential_unavailable');
+  const occupied = { type: 'api_key', key: 'fixture-only' };
+  fs.writeFileSync(authPath, JSON.stringify({ r3fake: occupied }));
+  assert.equal((await save('occupied-r3')).code, 'credential_conflict');
+  assert.equal(fs.existsSync(modelsJson), false);
+  assert.equal(fs.existsSync(metadataPath), false);
+  const other = '\uFEFF' + JSON.stringify({ other: occupied });
+  fs.writeFileSync(authPath, other);
+  assert.equal((await save('free-r3')).saved, true);
+  assert.deepEqual(JSON.parse(fs.readFileSync(modelsJson)).providers.r3fake,
+    { ...connection, models: [{ id: 'fake-model-1', name: 'Model' }] });
+  assert.equal(fs.readFileSync(authPath, 'utf8'), other);
+});
+
 test('successful SDK probes are shared per worker identity without qualifying persistence', async t => {
   let probes = 0;
   const { sdk } = await setup(t, { authorizeStorage: () => { throw Error('not a read capability'); },
@@ -159,7 +224,7 @@ test('fresh storage preparation may replace an unchanged auth file before native
   assert.deepEqual(JSON.parse(fs.readFileSync(authPath)), { other, fixture: { type: 'api_key', key: 'fixture-after-private-copy' } });
 });
 
-for (const version of ['1.4.9', '1.6.1', '1.6.0-beta.1', '2.0.0']) {
+for (const version of ['1.4.9', '1.6.1', '1.6.0-beta.1', '1.10.0-beta.1', '1.10.1', '2.0.0']) {
   test('unreviewed credential SDK version cannot start a private worker: ' + version, async t => {
     let workers = 0;
     const { sdk, authPath } = await setup(t, { version, workerFactory(entry, options) { workers++; return new Worker(entry, options); } });
@@ -438,12 +503,7 @@ test('private bridge staging reaches config-first save and clear through the rea
   const bridge = createProviderCredentialBridge({ sdk, draftLookup: management.draftSnapshot, draftFrozen: management.draftFrozen,
     nativePersistence: () => true, enabled: true });
   const frame = { type: 'provider-credential', backendEpoch: bridge.epoch, requestId: 'fixture' };
-  const post = (route, value) => new Promise((resolve, reject) => {
-    const req = Readable.from([Buffer.from(JSON.stringify(value))]);
-    req.method = 'POST';
-    management.handle(req, { writeHead() {}, end(body) { resolve(JSON.parse(body)); } },
-      new URL(`/api/provider-management/${route}`, 'http://localhost')).catch(reject);
-  });
+  const post = (route, value) => managementPost(management, route, value);
   const createDraft = (id, serviceId) => post('drafts', { requestId: id, expectedRevision: store.read().revision, serviceId,
     draft: { providerId: 'fixture', authMode: 'pi-credential', displayName: 'Fixture', connection: binding.connection,
       modelPatches: [], selectedModelIds: [], modelOrder: [], enabled: true } });

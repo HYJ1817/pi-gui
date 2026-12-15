@@ -67,6 +67,14 @@ async function main() {
     catch (error) { failed++; console.error(' FAIL ' + name + ': ' + error.message); }
   }
 
+  await check('GET provides the Skills project key without changing the manifest', async () => {
+    const f = fixture('skills');
+    const listing = await request(f.make(), 'GET');
+    const key = isWin ? f.a.toLowerCase() : f.a;
+    assert.equal(listing.body.items[0].skillsProjectId, require('node:crypto').createHash('sha1').update(key).digest('hex').slice(0, 16));
+    assert.deepEqual(fs.readFileSync(f.file), f.old);
+  });
+
   for (const [code, stage] of scenarios) {
     await check(`${code} ${stage} preserves bytes, live list and cold-start list`, async () => {
       const f = fixture(stage), service = f.make();
