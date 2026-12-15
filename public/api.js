@@ -1109,7 +1109,7 @@ export const stopPlan = (id, conversationId) => plannerSend('/api/plans/' + enco
 const taskUrl = (id, taskId, action) =>
   '/api/plans/' + encodeURIComponent(id) + '/tasks/' + encodeURIComponent(taskId) + '/' + action;
 export const retryPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'retry'), {}, conversationId);
-export const cancelPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'cancel'), {}, conversationId);
+export const cancelPlanTask = (id, taskId, conversationId, expected) => plannerSend(taskUrl(id, taskId, 'cancel'), { body: expected }, conversationId);
 export const skipPlanTask = (id, taskId, conversationId) => plannerSend(taskUrl(id, taskId, 'skip'), {}, conversationId);
 
 /* ---------- 人工审阅（P8-C） ---------- */

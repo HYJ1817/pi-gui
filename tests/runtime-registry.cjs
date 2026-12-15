@@ -1098,6 +1098,12 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           assert.equal(coord.inUseOverlapping(treeB), true, 'same common-dir must overlap even without path containment');
           assert.equal(coord.inUseOverlapping(treeA), true);
         });
+        await check('Planner 重叠摘要只给类别与数量，不暴露路径、标题和 owner', () => {
+          assert.deepEqual(coord.overlapSummary(treeB),
+            { kind: 'sessions', ordinary: 0, isolated: 1, child: 0, cleaning: 0, unknown: 0 });
+          assert.equal(coord.overlapSummary(plain).isolated, 0);
+          assert.equal(coord.overlapSummary(path.join(dir, 'coord-missing')).unknown, 1);
+        });
         await check('非 Git 目录与同库 worktree 不重叠', () => {
           assert.equal(coord.inUseOverlapping(plain), false);
         });
@@ -1108,6 +1114,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         await coord.close(coord.getOwner(opened.conversationId));
         await check('关闭后协调重叠随之解除', () => {
           assert.equal(coord.inUseOverlapping(treeB), false);
+          assert.equal(coord.overlapSummary(treeB).isolated, 0);
         });
       } finally { await coord.dispose().catch(() => {}); }
     }

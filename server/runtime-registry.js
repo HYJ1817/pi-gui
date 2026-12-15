@@ -1767,6 +1767,30 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       };
     });
   }
+  // Planner runs outside the tool scheduler. Include retired owners until
+  // cleanup, all linked worktrees, and uncertain Git coordination keys.
+  function visitOverlapping(root, visit) {
+    const key = syncGitCommonKey(root);
+    for (const live of lives.values()) {
+      const related = rootsOverlap(root, live.record.workspace.root) || (key && key === live.gitCommon && !gitCoordinationUnknown(key));
+      const unknown = gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon);
+      if ((related || unknown) && visit(live, !related)) return true;
+    }
+    return false;
+  }
+  function overlapSummary(root) {
+    // Keep cross-project labels, paths, owner tokens and conversation IDs out
+    // of the Planner response. Counts are hints only, never an admission proof.
+    const counts = { kind: 'sessions', ordinary: 0, isolated: 0, child: 0, cleaning: 0, unknown: 0 };
+    visitOverlapping(root, (live, uncertain) => {
+      if (uncertain) counts.unknown++;
+      else if (live.retired) counts.cleaning++;
+      else if (isSubagentRequestId(live.record.requestId)) counts.child++;
+      else if (projectWorkspace(live.record.workspace)) counts.ordinary++;
+      else counts.isolated++;
+    });
+    return counts;
+  }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
     resume, close, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
     isExecutionBranchCurrent(expected, branchEpoch) {
@@ -1784,17 +1808,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // Include retired owners until disposal and resource cleanup are confirmed.
     // cwd identifies the registered project; repository roots can be shared.
     usesWorkspace: owns => [...lives.values()].some(live => owns(live.record.workspace.cwd)),
-    inUseOverlapping: root => {
-      /* 协调键语义：路径包含之外，同一个 git common-dir 的所有工作树也
-       * 互相重叠 —— 它们共享 refs/objects，而计划执行进程不走工具调度
-       * 通道，彼此没有任何协调器。键未知（error:）按保守重叠处理。 */
-      const key = syncGitCommonKey(root);
-      return [...lives.values()].some(live => {
-        if (rootsOverlap(root, live.record.workspace.root)) return true;
-        if (gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon)) return true;
-        return Boolean(key) && key === live.gitCommon;
-      });
-    },
+    inUseOverlapping: root => visitOverlapping(root, () => true),
+    overlapSummary,
     busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.compactRequest || l.editing || l.editTurn || l.editUnresolved),
     updateBusy: () => [...lives.values()].some(l => l.compactRequest || l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
     async closeAll() { const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); },

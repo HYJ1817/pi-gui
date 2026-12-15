@@ -1149,6 +1149,7 @@ window.fetch = async (url, opts) => {
     }
     plannerCalls.push({ method, url: u, body });
     if (u.includes('/generate')) return { json: async () => stubGenerate };
+    if (u.endsWith('/tasks/stale-case/cancel')) return { json: async () => ({ ok: false, code: 'stale_task', error: '任务状态已变化，请重新确认。' }) };
     /* ⚠️ 顺序要紧：`relations` 与 `open-session` 都必须排在下面那条「:id」之前，
      * 否则会被当成「查一个 id 叫 relations 的计划」。这和 router.js 里
      * 「顺序即语义」是同一类坑。 */
@@ -4867,6 +4868,59 @@ staticCheck();
       const box = card.querySelector('.planner-next');
       return (box && !/开始执行/.test(T(box)) && /执行/.test(T(box))) || (box ? T(box) : '没有 .planner-next');
     });
+
+    // A confirmation belongs to one plan/task/attempt, never a later attempt.
+    {
+      const fixture = { ...stubPlanRunning, id: 'plan-1', tasks: [
+        mkTask('running-case', [], { status: 'running', attempt: 1 }),
+        mkTask('cancelled-case', [], { status: 'cancelled' }),
+        mkTask('skipped-case', [], { status: 'skipped' }),
+      ] };
+      const button = (id, label) => [...(taskEl(card, id)?.querySelectorAll('button') || [])].find(b => T(b) === label);
+      const cancel = () => button('running-case', '取消这个任务')?.click();
+      const confirm = label => [...$('confirmCard').querySelectorAll('button')].find(b => T(b) === label)?.click();
+      const count = action => plannerCalls.filter(c => c.method === 'POST' && c.url.endsWith('/' + action)).length;
+      card = await openFixture(fixture);
+      const before = count('cancel');
+      cancel(); await wait(10);
+      check('V100-40 取消前明确提示任务、影响及恢复路径，未发请求', () =>
+        !$('confirmLayer').hidden && /running-case/.test(T($('confirmCard'))) && /重试/.test(T($('confirmCard')))
+        && count('cancel') === before);
+      confirm('返回'); await wait(10);
+      check('V100-40 返回不取消', () => count('cancel') === before && $('confirmLayer').hidden);
+      cancel();
+      window.onExecutionEvent({ planId: 'plan-1', taskId: 'running-case', kind: 'task_start', data: { attempt: 2 } });
+      confirm('确认取消'); await wait(10);
+      check('V100-40 迟到确认不能取消另一轮任务', () => count('cancel') === before);
+      cancel(); confirm('确认取消'); await wait(30);
+      check('V100-40 确认后只取消指定任务一次', () =>
+        count('cancel') === before + 1 && plannerCalls.some(c => c.url.endsWith('/plan-1/tasks/running-case/cancel')
+          && c.body?.expectedAttempt === 2 && c.body?.expectedStatus === 'running'));
+      check('V100-40 尚在执行时不能重试取消或跳过的任务', () =>
+        ['cancelled-case', 'skipped-case'].every(id => button(id, '重试')?.disabled === true));
+      const stopped = { ...fixture, status: 'cancelled', tasks: fixture.tasks.slice(1) };
+      stubPlanDetail = { ...stopped, tasks: [...stopped.tasks, mkTask('waiting-case', [], { status: 'cancelled' })] };
+      window.onExecutionEvent({ planId: 'plan-1', kind: 'plan_cancelled' });
+      await wait(420);
+      check('V100-40 停止计划后补读收尾时批量取消的任务', () => button('waiting-case', '重试')?.disabled === false);
+      card = await openFixture({ ...stopped, executionActive: true });
+      check('V100-40 执行器仍在收尾时不提前开放重试', () => button('cancelled-case', '重试')?.disabled === true);
+      card = await openFixture(stopped);
+      const retried = count('retry'), started = count('start');
+      for (const id of ['cancelled-case', 'skipped-case']) {
+        button(id, '重试')?.click(); await wait(30);
+        check('V100-40 停止后可手动重试 ' + id, () =>
+          plannerCalls.some(c => c.method === 'POST' && c.url.endsWith('/plan-1/tasks/' + id + '/retry')));
+      }
+      check('V100-40 重试不自动执行', () => count('retry') === retried + 2 && count('start') === started);
+      card = await openFixture({ ...fixture, tasks: [mkTask('stale-case', [], { status: 'running', attempt: 1 })] });
+      button('stale-case', '取消这个任务')?.click();
+      stubPlanDetail = { ...fixture, tasks: [mkTask('stale-case', [], { status: 'running', attempt: 2 })] };
+      confirm('确认取消'); await wait(30);
+      check('V100-40 后端拒绝旧确认后刷新当前轮次，不自动重发', () =>
+        /第 2 次/.test(T(taskEl(card, 'stale-case'))) && plannerCalls.filter(c => c.url.endsWith('/tasks/stale-case/cancel')).length === 1);
+      card = await openFixture(stubPlanRunning);
+    }
 
     check('P13-A5. waiting-review → 下一步指向「验收 … 的最新成功结果」', () => {
       /* 门控夹具里带两条**真的失败**的任务 —— 那种情况下失败就该优先（见 A6），

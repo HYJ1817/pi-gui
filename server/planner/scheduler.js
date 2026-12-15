@@ -809,12 +809,16 @@ export function createScheduler({
   }
 
   /** 取消单个 task：在跑就 abort，没跑就标 cancelled。 */
-  function cancelTask(plan, taskId) {
+  function cancelTask(plan, taskId, expected = null) {
     /* 运行期改 active.plan —— 否则 Scheduler 收尾时整份写盘会把这次取消冲掉，
      * 而且 pump 会因为内存里它还是 pending 而真的把它启动（见 planForMutation）。 */
     const target = planForMutation(plan);
     const task = target.tasks.find((t) => t.id === taskId);
     if (!task) return { ok: false, code: 'not-found', error: '找不到这个任务' };
+    // 最后一道确认必须看 active.plan，不依赖渲染器是否已经收到了新一轮的 task_start。
+    if (expected && (expected.expectedAttempt !== (task.attempt ?? 0) || expected.expectedStatus !== task.status)) {
+      return { ok: false, code: 'stale_task', error: '任务状态已变化，请核对后重新确认。' };
+    }
     if (TERMINAL_TASK_STATUS.includes(task.status)) {
       return { ok: false, code: 'settled', error: `任务已经结束（${task.status}），不能取消` };
     }
