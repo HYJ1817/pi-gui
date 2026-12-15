@@ -248,7 +248,10 @@ export function applyProviderCommit(snapshot, request, draft, credential) {
     if (draft.connection.modelsUrl) service.modelsUrl = draft.connection.modelsUrl;
     else delete service.modelsUrl;
     if (builtin) {
-      if (cloning || draft.piRegistrationReference) providerFailure('unsupported');
+      // A built-in ID is reserved even if there is no configured service row.
+      // Treat this like any other occupied destination, never as an override.
+      if (cloning) providerFailure('provider_exists');
+      if (draft.piRegistrationReference) providerFailure('unsupported');
       /* P6：内置供应商的环境变量引用与旧入口一致地允许写入——目录卡片预填的
        * $NAME 引用必须有落盘路径，否则「添加内置 API Key 供应商」的主流程
        * 在管理界面里无法保存。原生化（apply-staged/clear-native）仍不开放：

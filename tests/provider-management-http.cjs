@@ -1342,3 +1342,39 @@ test('Runtime OAuth catalog preserves true false unknown classification without 
   assert.equal(reads.mock.callCount(), 1);
   assert.equal(result.capabilities.modelOverrides, true);
 });
+
+test('copy can share the source endpoint, but cannot target an existing profile, native slot or unverified ID', async t => {
+  const f = await setup(t);
+  const { handle } = f.make();
+  const config = JSON.parse(fs.readFileSync(f.modelsJson));
+  config.providers.unrelated = { baseUrl: 'https://other.invalid/v1', models: [] };
+  fs.writeFileSync(f.modelsJson, JSON.stringify(config));
+  const expectedRevision = (await http(handle, 'GET', root)).body.revision;
+  async function save(id) {
+    const saved = await http(handle, 'POST', root + '/drafts', {
+      requestId: 'copy-draft-' + id, serviceId: 'example', expectedRevision, draft: draft(id),
+    });
+    assert.equal(saved.status, 200);
+    return http(handle, 'POST', root + '/commit', {
+      requestId: 'copy-commit-' + id, action: 'clone', serviceId: 'example', expectedRevision,
+      credentialAction: { type: 'keep' }, draftId: saved.body.draftId, draftRevision: saved.body.draftRevision,
+    });
+  }
+  f.native.set('occupied', { present: true, builtIn: false });
+  f.native.set('unknown', { present: null, builtIn: null });
+  f.native.set('reserved', { present: false, builtIn: true });
+  assert.equal((await save('example')).body.code, 'provider_exists');
+  assert.equal((await save('unrelated')).body.code, 'provider_exists');
+  assert.equal((await save('occupied')).body.code, 'credential_conflict');
+  assert.equal((await save('unknown')).body.code, 'credential_unavailable');
+  assert.equal((await save('reserved')).body.code, 'provider_exists');
+  assert.deepEqual(JSON.parse(fs.readFileSync(f.modelsJson)), config);
+  assert.equal(fs.existsSync(f.metadataPath), false);
+  f.native.set('available', { present: false, builtIn: false, inspectionOnly: true });
+  assert.equal((await save('available')).body.saved, true);
+  const { available, ...untouched } = JSON.parse(fs.readFileSync(f.modelsJson)).providers;
+  assert.deepEqual(untouched, config.providers);
+  assert.deepEqual(available, {
+    baseUrl: config.providers.example.baseUrl, api: 'openai-completions', models: [{ id: 'model-a', name: 'After' }],
+  });
+});

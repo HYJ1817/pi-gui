@@ -2849,3 +2849,103 @@ test('changing the discovery target drops old candidates and recommends only the
     'changing only the credential reference must not discard the model directory');
   assert.equal(card.querySelector('[data-recommendation]').dataset.recommendation, 'idle');
 });
+
+test('copy menu reserves configured and Pi identities, then shows an editable new ID on conflict without a second copy', async t => {
+  const data = clone(fixture.live.snapshot);
+  const source = data.services[0];
+  source.serviceId = source.providerId = 'x'.repeat(64);
+  source.envReference = '$FIXTURE_KEY';
+  const prefix = 'x'.repeat(51) + '-copy';
+  data.auth.providers.push({ providerId: prefix, credentialStored: true });
+  data.services.push({ ...source, serviceId: prefix + '-2', providerId: prefix + '-2' });
+  const { window, dom, calls } = boot({ snapshot: data });
+  t.after(() => dom.window.close());
+  const originalFetch = window.fetch;
+  const conflicts = ['credential_conflict', 'credential_target_conflict', 'provider_exists'];
+  window.fetch = async (url, options) => {
+    if (url === '/api/provider-management/commit' && conflicts.length) {
+      const code = conflicts.shift();
+      calls.commits.push(JSON.parse(options.body));
+      return { ok: false, status: 409, json: async () => ({ ok: false, code }) };
+    }
+    return originalFetch(url, options);
+  };
+  window.openProvidersPanel();
+  const card = window.document.getElementById('modalCard');
+  const row = await uiWaitFor(() => card.querySelector('.prov.pm-service-row'));
+  row.querySelector('.pm-row-more').click();
+  row.querySelector('[data-service-action="复制"]').click();
+  await uiWaitFor(() => card.querySelector('.pm-clone-credential'));
+  const name = card.querySelector('[aria-label="服务名称"]');
+  name.value = 'My duplicate'; name.dispatchEvent(new window.Event('input'));
+  addCustom(card, 'local-model');
+  const rejected = new Set([source.providerId, prefix, prefix + '-2']);
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    card.querySelector('.pm-dialog-actions .pm-primary').click();
+    const action = await uiWaitFor(() => card.querySelector('.pm-alert-host button'));
+    assert.ok(action, 'a conflicting clone offers a usable recovery action');
+    assert.equal(action.textContent, '换用新标识');
+    const id = calls.drafts.at(-1).draft.providerId;
+    assert.equal(rejected.has(id), false);
+    rejected.add(id);
+    action.click();
+    const field = card.querySelector('.pm-provider-id');
+    assert.equal(window.document.activeElement, field);
+    assert.equal(field.readOnly, false);
+    assert.equal(rejected.has(field.value), false, 'including truncated names, never recycle a rejected ID');
+    assert.equal(calls.commits.length, attempt, 'requires explicit save');
+    backToConfiguration(card);
+    assert.equal(card.querySelector('[aria-label="服务名称"]').value, 'My duplicate');
+    assert.equal(card.querySelectorAll('[data-chosen-model]').length, 3);
+  }
+  card.querySelector('.pm-dialog-actions .pm-primary').click();
+  assert.ok(await uiWaitFor(() => window.document.getElementById('modal').hidden));
+  assert.equal(calls.commits.length, 4);
+  assert.equal(new Set(calls.commits.map(c => c.requestId)).size, 4);
+  assert.equal(new Set(calls.drafts.map(d => d.requestId)).size, 4);
+  for (const request of calls.commits) {
+    assert.equal(request.action, 'clone');
+    assert.equal(request.serviceId, source.serviceId);
+    assert.deepEqual(request.credentialAction, { type: 'keep' });
+  }
+  for (const { draft } of calls.drafts) {
+    assert.equal(draft.authMode, 'none');
+    assert.equal(draft.environmentReference, undefined);
+    assert.equal(draft.connection.baseUrl, source.connection.baseUrl);
+    assert.deepEqual(draft.selectedModelIds, ['vision', 'fast', 'local-model']);
+  }
+  assert.equal(calls.credentialStages.length, 0);
+  assert.equal(calls.legacyPosts.length, 0);
+});
+
+test('an edit blocked by a credential-bound endpoint recovers as a new credential-free clone, not an update', async t => {
+  const { dom, window, snapshot, api, calls } = boot();
+  t.after(() => dom.window.close());
+  const source = snapshot.services[0];
+  source.envReference = '$FIXTURE_KEY';
+  const commit = api.commitProviderDraft;
+  api.commitProviderDraft = async request => {
+    if (request.action !== 'update') return commit(request);
+    calls.commits.push(clone(request));
+    return { ok: false, code: 'credential_target_conflict' };
+  };
+  const { card, saved } = openCreate(window, snapshot, api, 'edit', source);
+  const endpoint = card.querySelector('[data-connection-base-url]');
+  endpoint.value = 'https://alternate.invalid/v1'; endpoint.dispatchEvent(new window.Event('input'));
+  card.querySelector('.pm-primary').click();
+  const recover = await uiWaitFor(() => card.querySelector('.pm-alert-host button'));
+  assert.equal(recover.textContent, '保留草稿并复制为新服务');
+  assert.match(card.querySelector('.pm-alert-host').textContent, /凭据不会转移/);
+  recover.click();
+  assert.ok(card.querySelector('.pm-clone-credential'));
+  assert.equal(card.querySelector('[data-connection-base-url]').value, endpoint.value);
+  assert.equal(calls.commits.length, 1);
+  card.querySelector('.pm-primary').click();
+  assert.ok(await uiWaitFor(() => saved.length === 1));
+  assert.equal(calls.commits[1].action, 'clone');
+  assert.equal(calls.commits[1].serviceId, source.serviceId);
+  assert.deepEqual(calls.commits[1].credentialAction, { type: 'keep' });
+  assert.equal(calls.drafts[1].draft.providerId, 'example-ai-copy');
+  assert.equal(calls.drafts[1].draft.environmentReference, undefined);
+  assert.equal(calls.drafts[1].draft.authMode, 'none');
+});
