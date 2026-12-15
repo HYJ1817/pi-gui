@@ -350,6 +350,17 @@ test('Markdown keeps code literal, renders formula/table/TOC and controlled imag
   assert.equal(f.ctx.host.querySelectorAll('mark.fp-md-hit').length, 1); assert.equal(f.reads.length, 1);
   engine.dispose(); f.dispose();
 });
+test('Markdown double backticks keep literal ticks, images and formulas inert in the document reader', async () => {
+  const [, , , , markdown] = await imports;
+  const literal = '![example](in-code.png) $x$ ` one';
+  const f = context('`` ' + literal + ' ``\n\n![actual](outside.png)', 'readme.md');
+  const engine = await markdown.mount(f.ctx);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.reads.map(r => r.href), ['outside.png']);
+  assert.equal(f.ctx.host.querySelector('code').textContent, literal);
+  assert.equal(f.ctx.host.querySelector('code img, .fp-math-inline, .fp-math-display'), null);
+  engine.dispose(); f.dispose();
+});
 test('Markdown relative links freshly project descriptors; authored marker strings remain literal', async () => {
   const [, , , , markdown] = await imports;
   const f = context('MDIMAGE0TOKEN \ue000FP0\ue001\n\n[Next](next.md)', 'a.md'); const engine = await markdown.mount(f.ctx);

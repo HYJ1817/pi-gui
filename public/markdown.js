@@ -123,15 +123,51 @@ function labelNamesFile(label, meta) {
     || text.replace(/:[0-9].*$/, '') === meta.name;
 }
 
+/* 行内代码只和下一个等长的完整反引号串配对。预先记录每种长度
+ * 最后出现的位置，遇到未闭合的串直接跳过，不反复回扫后面的正文。
+ * 文件预览先用同一规则保护代码，再交给 md 渲染，只在最后解转义。 */
+export function replaceInlineCode(text, replace, { preserveEscapes = false } = {}) {
+  if (!text.includes('`')) return text;
+  const ticks = /`+/g;
+  const last = new Map();
+  let run;
+  while ((run = ticks.exec(text))) last.set(run[0].length, run.index);
+
+  let out = '', offset = 0;
+  while ((run = ticks.exec(text))) {
+    let start = run.index;
+    // 只有代码外的反斜杠能转义紧随的第一个反引号。
+    let slash = start;
+    while (text[slash - 1] === '\\') slash--;
+    if ((start - slash) % 2) {
+      if (!preserveEscapes) {
+        out += text.slice(offset, start - 1) + '`';
+        offset = start + 1;
+      }
+      start++;
+    }
+    const body = ticks.lastIndex;
+    const width = body - start;
+    if ((last.get(width) ?? -1) <= start) continue;
+    let close;
+    do { close = ticks.exec(text); } while (close[0].length !== width);
+    out += text.slice(offset, start) + replace(text.slice(start, ticks.lastIndex), text.slice(body, close.index));
+    offset = ticks.lastIndex;
+  }
+  return out + text.slice(offset);
+}
+
 function inline(text, ctx = {}) {
   const links = fileSlots(ctx);
 
   // 行内代码先摘出来占位，免得里面的 * / _ / [] 被后面的规则误伤
   const codes = [];
   const codeMetas = [];
-  let s = String(text).replace(/`([^`\n]+)`/g, (_m, c) => {
+  let s = replaceInlineCode(String(text), (_m, c) => {
+    // CommonMark：两端各去掉一个填充空格，但纯空格内容原样保留。
+    if (c.startsWith(' ') && c.endsWith(' ') && /[^ ]/.test(c)) c = c.slice(1, -1);
     let html;
-    const meta = links ? fileLinkFromInlineCode(c, links.cwd, { allowExternal: true }) : null;
+    const meta = links && !c.includes('`') ? fileLinkFromInlineCode(c, links.cwd, { allowExternal: true }) : null;
     if (!meta) html = `<code>${esc(c)}</code>`;
     else if (meta.candidate) html = fileCandidate(c, meta, links);
     else html = fileChip(meta, links);

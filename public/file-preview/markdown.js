@@ -1,4 +1,4 @@
-import { md } from '../markdown.js';
+import { md, replaceInlineCode } from '../markdown.js';
 import DOMPurify from '../vendor/file-preview/purify.js';
 import { node, navigationButton, toolbarMenu, searchControl, loadStyle } from './common.js';
 import { inspectImage } from './image.js';
@@ -37,7 +37,8 @@ function prepare(source) {
   const slots = [], codes = [];
   const slot = value => `${prefix}${slots.push(value) - 1}`;
   let safe = source.replace(/(^|\n)(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n\2[^\S\n]*(?=\n|$)|$)/g, block => `${prefix}C${codes.push(block) - 1}`);
-  safe = safe.replace(/(`+)([^`\n]*)\1/g, inline => `${prefix}C${codes.push(inline) - 1}`);
+  const protect = inline => `${prefix}C${codes.push(inline) - 1}`;
+  safe = safe.replace(/^[^`\n]*`[^\n]*/gm, line => replaceInlineCode(line, protect, { preserveEscapes: true }));
   let imageCount = 0, mathCount = 0;
   safe = safe.replace(/!\[([^\]]*)\]\((?:<([^>\n]+)>|([^\s)]+))\)/g, (all, alt, angled, plain) => {
     const href = angled || plain;
