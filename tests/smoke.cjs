@@ -3395,9 +3395,18 @@ staticCheck();
 
   // --- 附件 ---
   const mkFile = (name, content, type) => new window.File([content], name, { type });
+  const pickFile = (picker, file) => {
+    Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+    try { picker.dispatchEvent(new window.Event('change', { bubbles: true })); }
+    finally { delete picker.files; }
+  };
 
-  await window.handleFiles([mkFile('shot.png', tinyPng(), 'image/png')]);
-  await new Promise((r) => setTimeout(r, 20));
+  const classicFilePicker = $('fileInput');
+  check('Classic 只挂载本输入区的附件选择器', () =>
+    $('chatComposer').contains(classicFilePicker) && !$('runtimeView').querySelector('input[type=file]'));
+  $('btnAttach').click();
+  pickFile(classicFilePicker, mkFile('shot.png', tinyPng(), 'image/png'));
+  await settleSmokeUI();
   check('图片附件渲染缩略图', () => window.document.querySelectorAll('#attachTray .att-thumb img').length === 1);
   check('附件托盘已显示', () => $('attachTray').hidden === false);
   check('仅有附件也能发送', () => $('btnSend').disabled === false);
@@ -8895,8 +8904,25 @@ staticCheck();
       ordinaryCalls.slice(beforeSwitch).some(c => !c.body && new URL(c.url, 'http://fixture').searchParams.get('conversationId') === targetConversation));
     check('P14-D 收口：所选会话历史在普通会话视图可见', () =>
       $('workspace').dataset.workspaceView === 'runtime' && $('runtimeView').textContent.includes('新会话历史正文'));
+    const runtimePicker = $('fileInput');
+    const classicCount = window.S.attachments.length;
+    check('进入普通会话后只挂载该会话的文件选择器，不能选到隐藏的 Classic', () =>
+      !classicFilePicker.isConnected && $('runtimeView').contains(runtimePicker)
+      && window.document.querySelectorAll('#fileInput').length === 1);
+    const hiddenDrop = new window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(hiddenDrop, 'dataTransfer', { value: { files: [mkFile('hidden.txt', 'hidden', 'text/plain')] } });
+    $('composerBox').dispatchEvent(hiddenDrop);
+    check('隐藏的 Classic 输入框不会接收文件拖放', () => window.S.attachments.length === classicCount);
+    pickFile(runtimePicker, mkFile('ascii.png', tinyPng(), 'image/png'));
+    await settleSmokeUI();
+    check('直接选择图片出现在可见普通会话托盘，不写入隐藏的 Classic 草稿', () =>
+      !$('runtimeView').querySelector('.rtc-attachment-tray').hidden
+      && $('runtimeView').querySelector('.rtc-attachment-tray .att-preview')?.title.includes('ascii.png')
+      && window.S.attachments.length === classicCount);
     stubSwitch = { ok: true, id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能' };
     leaveOrdinaryFixture();
+    check('返回 Classic 还原原选择器，不保留隐藏的 Runtime 文件入口', () =>
+      $('fileInput') === classicFilePicker && !runtimePicker.isConnected);
 
     $('navPlanner').click();
     const oldSurface = $('workSurface').querySelector('.planner-pane');

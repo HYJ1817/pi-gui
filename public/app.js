@@ -96,7 +96,7 @@ import {
   beginUsageTurn, onAssistantMessageStart, onAssistantMessageEnd, onTurnThroughputSettled,
 } from './usage.js';
 import { requestSessionStats } from './session-stats.js';
-import { handleFiles, renderAttachments } from './attachments.js';
+import { bindClassicAttachmentPicker, handleFiles, renderAttachments } from './attachments.js';
 import { loadProjects, openDirPicker, setSessionsSlot, setProjectSessionActions, flushProjectSessionAction, registeredProject, expandConversationProject, projectForConversation, setConversationProject } from './projects.js';
 import { loadProviders, openProvidersPanel, openProviderAuthPanel, setProviderModelPicker, restartPi as restartClassicPi } from './providers.js';
 import { applyProjectPreferences, openProjectSettings, hasProjectSettingsTarget } from './project-config.js';
@@ -1493,12 +1493,14 @@ el.btnCtx.addEventListener('click', () => {
 
 /* --- 附件 --- */
 
-el.btnAttach.onclick = () => el.fileInput.click();
-
-el.fileInput.onchange = () => {
-  handleFiles(el.fileInput.files);
-  el.fileInput.value = ''; // 允许连续选同一个文件
-};
+const presentClassicPicker = bindClassicAttachmentPicker();
+function syncAttachmentPicker() {
+  const view = workspaceView();
+  presentClassicPicker(view === 'chat');
+  runtimeConversation.presentAttachmentPicker(view === 'runtime');
+}
+document.addEventListener('pi-gui:workspace-view', syncAttachmentPicker);
+syncAttachmentPicker();
 
 let dragDepth = 0;
 el.composerBox.addEventListener('dragenter', (e) => {
@@ -1518,7 +1520,7 @@ el.composerBox.addEventListener('drop', (e) => {
   e.preventDefault();
   dragDepth = 0;
   el.composerBox.classList.remove('drop');
-  if (e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
+  if (workspaceView() === 'chat' && e.dataTransfer?.files?.length) handleFiles(e.dataTransfer.files);
 });
 
 // 粘贴图片：剪贴板里是文件才拦，纯文本照常交给 textarea
