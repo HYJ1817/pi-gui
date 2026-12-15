@@ -303,6 +303,22 @@ function mkNative(over = {}) {
     await mod.summary();
     assert.equal(probes, 2);
   });
+  await checkAsync('同工作区旧刷新晚返回，不覆盖后发测试的状态缓存', async () => {
+    const waiters = [];
+    const { mod } = withCreate({
+      cwd: PROJ, resolvePackageDir: () => mkPkg('concurrent-list'),
+      runCli: () => new Promise(resolve => waiters.push(resolve)),
+    });
+    const old = mod.refresh(), test = mod.refresh({ force: true });
+    const finish = state => ({ ok: true, stdout: JSON.stringify({ servers: [{ name: 'memory', scope: 'global', state }] }) });
+    waiters[1](finish('failed'));
+    assert.equal((await test).servers[0].state, 'failed');
+    waiters[0](finish('connected'));
+    assert.equal((await old).servers[0].state, 'connected', '原请求仍拿自己的结果');
+    assert.equal(mod.peekStatus().servers[0].state, 'failed');
+    assert.equal((await mod.refresh()).servers[0].state, 'failed');
+    assert.equal(waiters.length, 2, '没有额外启动 list');
+  });
   await checkAsync('A12. 没有 launch identity 注入时，缓存仍按 cwd 隔离（不塌成全局）', async () => {
     const A = mkRuntimeBox(PROJ);
     const { mod } = withCreate({
@@ -627,7 +643,7 @@ function mkNative(over = {}) {
     assert.ok(!blob.includes(PROJ), '项目绝对路径不能出报告');
     assert.ok(!blob.includes('MCP-CLI-PRIVATE'));
     assert.deepEqual(r.errors, ['Pi 报告一条 MCP 配置错误。']);
-    assert.match(r.note, /信任状态/);
+    assert.equal(r.note, 'Pi 附有一条 MCP 状态说明，原文已隐藏。');
     assert.equal(r.servers[0].state, 'needs-auth');
     assert.ok(r.ok);
     assert.equal(r.exitCode, 1);
@@ -692,7 +708,7 @@ function mkNative(over = {}) {
     assert.deepEqual(s.toolExposure, { read_file: 'direct' });
     assert.equal(s.state, 'connected');
     assert.ok(!JSON.stringify(j).includes(PROJ), 'note 必须脱敏');
-    assert.match(j.note, /信任状态/);
+    assert.equal(j.note, 'Pi 附有一条 MCP 状态说明，原文已隐藏。');
   });
   await checkAsync('D7. `pi mcp add --description` 支持（非凭据字段），且**必须在 `--` 之前**', async () => {
     const { mod, calls } = withCreate({ cwd: PROJ, resolvePackageDir: () => mkPkg('d7') });

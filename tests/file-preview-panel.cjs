@@ -2,6 +2,9 @@
  * owners; this synchronous controller fixture proves panel lifecycle and races.
  * No network, real Pi, user project writes, or assertions about jsdom layout. */
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { JSDOM } = require('jsdom');
 const dom = new JSDOM('<!doctype html><body><div class="app"><main id="workspace"></main><aside id="rightPane" style="width:392px" hidden><div id="rightPaneResizer"></div><div id="workPanelTabs"></div><button id="workPanelMaximize"></button><div class="rp-body"></div></aside></div><div id="toasts"></div></body>', { url: 'http://127.0.0.1/', pretendToBeVisual: true });
 for (const key of ['window', 'document', 'localStorage', 'sessionStorage', 'CustomEvent', 'MutationObserver']) global[key] = key === 'window' ? dom.window : dom.window[key];
@@ -390,6 +393,57 @@ function menuItem(label) { return [...document.querySelectorAll('[role="menuitem
       await until(() => f.host.querySelectorAll('.files-entry').length === 100);
       check('search results are bounded to 100 rows and report truncation', () => { assert.equal(f.host.querySelectorAll('.files-entry').length, 100); assert.match(f.host.textContent, /前 100/); });
       f.dispose();
+    }
+    {
+      // Use the production walk behind the real search field, including the
+      // difference between a partial scan and a proven 101st match.
+      const { searchPreviewFiles } = await import('../lib/file-preview-search.js');
+      const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-search-status-'));
+      const root = fs.realpathSync.native(temp);
+      let limits = {};
+      const f = fixture({ transport: { search: async query => ({ ok: true,
+        ...await searchPreviewFiles({ root, query, assertAccess: async () => {}, ...limits }),
+      }) } });
+      try {
+        await until(() => f.row('src'));
+        const input = f.host.querySelector('.files-search-input');
+        const results = () => f.host.querySelectorAll('.files-entry').length;
+        const search = async query => {
+          input.value = query; event(input, 'keydown', { key: 'Enter' });
+          await until(() => f.host.querySelector('.files-tree').getAttribute('aria-busy') === 'false');
+          return f.host.querySelector('.files-tree-status')?.textContent || '';
+        };
+        for (let i = 0; i < 100; i++) fs.writeFileSync(path.join(root, `hit-${i}.txt`), '');
+        const exact = await search('hit-');
+        check('exactly 100 matching files do not imply an omitted result', () => {
+          assert.equal(results(), 100); assert.equal(exact, '');
+        });
+        const empty = await search('absent');
+        check('complete search can confirm an empty result', () => {
+          assert.equal(results(), 0); assert.match(empty, /没有匹配/);
+        });
+        limits = { maxEntries: 2 };
+        const partialEmpty = await search('absent');
+        check('an exhausted scan with no hits is neither a confirmed zero nor a result cap', () => {
+          assert.equal(results(), 0); assert.match(partialEmpty, /部分/); assert.doesNotMatch(partialEmpty, /100|没有匹配/);
+        });
+        fs.mkdirSync(path.join(root, 'sub'));
+        limits = { maxDepth: 0 };
+        const partial = await search('hit-1.txt');
+        check('skipping a deep directory reports how many matches are actually shown', () => {
+          assert.equal(results(), 1); assert.match(partial, /部分.*1 项/); assert.doesNotMatch(partial, /100/);
+        });
+        const partialFull = await search('hit-');
+        check('a partial scan that found 100 still has no evidence of a 101st', () => {
+          assert.equal(results(), 100); assert.match(partialFull, /部分.*100 项/); assert.doesNotMatch(partialFull, /前 100/);
+        });
+        limits = {};
+        fs.writeFileSync(path.join(root, 'sub', 'hit-100.txt'), '');
+        const overflow = await search('hit-');
+        check('a further match in a later directory confirms overflow', () => {
+          assert.equal(results(), 100); assert.match(overflow, /前 100/);
+        });
+      } finally { f.dispose(); fs.rmSync(temp, { recursive: true, force: true }); }
     }
     {
       const f = fixture();

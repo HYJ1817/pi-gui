@@ -30,7 +30,7 @@ PI-Desktop 阶段 E 将原空白 `rp-titlebar` 与 `#workPanelNav` 合为同一�
 终端与文件是右栏里的两个真实 surface，入口按钮、快捷键和起始页卡片走同一条 `openSecondarySurface` 生命周期：
 
 - **终端**：工作区级多会话 PTY（node-pty，Windows 走 ConPTY），前端为多个 xterm 标签。Windows 默认绝对路径 PowerShell，缺失时回退绝对路径 CMD；POSIX 用 `$SHELL`，统一以 `TERM=xterm-256color` 启动。只有桌面版（本地令牌边界）或显式 `PI_GUI_ENABLE_TERMINAL=1` 时启用；cwd 来自聚焦会话的 workspace identity，Renderer 不传 shell、cwd、参数或环境变量。`create` / `list` / `start` / `read` / `input` / `resize` / `stop` / `close` 全部按 workspace 校验，跨工作区返回 409；`list` 只返回当前工作区的会话。输入拒绝 NUL 与超长、按原始字节写入且不追加换行；输出保留 ANSI/CR 原文、只在内存保留上限内的尾部、不写日志；`cols` / `rows` 有范围校验。每工作区最多 6 个未关闭终端，全局最多 12 个，达到上限时显式拒绝而不是杀掉用户其它终端。关闭面板只销毁 xterm 前端，后端继续运行并在重开时重放缓冲；只有显式 `stop` / `close`、所属会话确认失效、空闲超时或服务关闭才结束整棵进程树。Windows 的停止先按 spawn 时抓取的 `(pid, 创建时间, 映像路径)` 复查身份，匹配才 `taskkill /T`；不匹配/查询失败不杀，且不再回退 `pty.kill()`（P3-B）。源码运行与打包产物都必须带 node-pty 原生模块（`resources/app/node_modules/node-pty` / `build/node_modules/node-pty`）。
-- **文件**在该阶段仅提供项目文件树与文本预览，按目录懒加载，跳过符号链接/junction 与隐藏项（除非用户显式显示），正文上限 256 KiB，二进制只标注不预览。当前编辑范围见上方右栏工作区。
+- **文件**在该阶段仅提供项目文件树与文本预览，按目录懒加载，隐藏项须显式显示。旧文本接口正文上限 256 KiB。当前树和路径搜索将符号链接/junction 标成叶节点；点击或从变更面板「查看文件」仅显示链接信息，不展开、不读目标。当前编辑范围见上方右栏工作区，统一预览另见[预览契约](unified-file-viewer-contract.md)。
 
 ### 多终端与工作区隔离（2026-11 P2）
 

@@ -1914,10 +1914,14 @@ const { JSDOM } = require('jsdom');
     host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
     ok('原生会话首次绑定前，成功上传的附件留在当前草稿内', tray().textContent.includes('新附件.txt')
       && btn('发送').disabled && localStorage.getItem(attachKey(firstBind)) === null);
+    ok('没有稳定身份也不属于后端已登记新草稿时，立即提示刷新后需重新添加附件',
+      host.querySelector('.rtc-notice').textContent.includes('刷新后需重新添加'));
     const bound = ready(firstBind, 'one', 2);
     observeRuntimeFrame({ type: 'runtime_state', owner: bound.owner, item: bound }); await settle();
     ok('原生身份绑定时立即保存已经上传的附件，无需再编辑草稿', !btn('发送').disabled
       && JSON.parse(localStorage.getItem(attachKey(firstBind))).items[0]?.serverId === hex + '_新附件.txt');
+    ok('身份绑定并保存成功后移除降级警告', !host.querySelector('.rtc-notice').textContent.includes('刷新后需重新添加'));
+
     const handoff = 'RJ';
     persist(handoff, [hex + '_换代.txt']);
     seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant(handoff)] });
@@ -1933,7 +1937,77 @@ const { JSDOM } = require('jsdom');
       && JSON.parse(localStorage.getItem(attachKey(handoff))).items[0].serverId === hex + '_换代.txt');
     postHandoff.resolve(fixtureResult(postHandoff.ids)); await settle();
     ok('无 owner 后端换代之后仍可恢复合法附件', tray().textContent.includes('换代.txt') && !tray().querySelector('.att.loading'));
+
+    // BUG-V100-36: F5 recreates the renderer, not the unsubmitted project
+    // conversation in the backend. No native Pi owner or session file yet.
+    const freshId = '00000000-0000-4000-8000-000000000036';
+    const another = '00000000-0000-4000-8000-000000000037';
+    const unsubmitted = { ...dormant(freshId), kind: 'project', nativeSessionId: null,
+      hasHistory: false, provisional: true, projectDraft: true };
+    const sibling = { ...unsubmitted, conversationId: another };
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [unsubmitted, sibling] });
+    const storage = dom.window.sessionStorage;
+    const freshKeys = () => Object.keys(storage).filter(k => k.includes(freshId));
+    const fileId = hex + '_新附件.txt';
+    p2View.show(freshId);
+    host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    ok('首发前上传完成就保存本窗口可恢复的收据，不保存正文、路径或文件字节',
+      freshKeys().length === 1 && storage.getItem(freshKeys()[0]).includes(fileId)
+      && !/新正文|fixture|uploads|data:|blob:/.test(storage.getItem(freshKeys()[0])));
+    const beforeReload = rehydrateCalls.length, beforeSend = commands.length;
     p2View.dispose();
+    const reload = () => createRuntimeConversation({ host });
+    let reopened = reload();
+    reopened.show(another); await settle();
+    ok('同项目另一个空会话既不展示附件，也不尝试借用原会话收据', tray().hidden && rehydrateCalls.length === beforeReload);
+    rehydrateResponse = fixtureResult;
+    reopened.show(freshId); await settle();
+    ok('刷新后按原未发送会话重新授权恢复，零自动发送',
+      tray().textContent.includes('新附件.txt') && rehydrateCalls.length === beforeReload + 1
+      && rehydrateCalls.at(-1).scope.conversationId === freshId && commands.length === beforeSend);
+    const freshOwner = { ...unsubmitted, owner: owner(freshId), nativeSessionId: 's-' + freshId, lifecycle: 'ready', revision: 2 };
+    observeRuntimeFrame({ type: 'runtime_state', owner: freshOwner.owner, item: freshOwner }); await settle();
+    ok('首发绑定原生身份后迁移完整附件，保留托盘且不重复上传或恢复',
+      freshKeys().length === 0 && JSON.parse(localStorage.getItem(attachKey(freshId))).items[0].serverId === fileId
+      && tray().querySelectorAll('.att').length === 1 && rehydrateCalls.length === beforeReload + 1);
+    pressEnter(); await settle();
+    ok('发送成功后只清理本次附件，刷新不会恢复已发送副本',
+      commands.length === beforeSend + 1 && commands.at(-1).owner.conversationId === freshId
+      && localStorage.getItem(attachKey(freshId)) === null && freshKeys().length === 0 && tray().hidden);
+    reopened.dispose(); reopened = reload(); reopened.show(freshId); await settle();
+    ok('再次打开没有已发送附件', tray().hidden && rehydrateCalls.length === beforeReload + 1);
+    reopened.show(another); host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    const deleteCount = deleted.length;
+    tray().querySelector('.att-x').click(); await settle(); reopened.dispose();
+    reopened = reload(); reopened.show(another); await settle();
+    ok('未发送会话移除附件后不再恢复，且原授权撤销一次', tray().hidden && deleted.length === deleteCount + 1);
+    // No receipt exists while an upload is unfinished. A reload must not
+    // silently send the remaining text or resurrect an old in-flight result.
+    const originalUpload = global.fetch;
+    let finishUpload;
+    global.fetch = (url, opts) => String(url).includes('/api/upload?') && opts.method !== 'DELETE'
+      ? new Promise(resolve => { finishUpload = () => resolve(originalUpload(url, opts)); })
+      : originalUpload(url, opts);
+    host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    reopened.dispose(); global.fetch = originalUpload;
+    reopened = reload(); reopened.show(another); await settle();
+    finishUpload(); await settle();
+    ok('上传中刷新用可移除占位说明未保存，旧上传不回填，禁止缺附件发送',
+      tray().querySelectorAll('.att.err').length === 1 && tray().textContent.includes('未保存') && btn('发送').disabled);
+    tray().querySelector('.att-x').click(); await settle();
+    ok('未完成附件可移除，不撤销无关文件', tray().hidden && deleted.length === deleteCount + 1);
+    const write = dom.window.Storage.prototype.setItem;
+    dom.window.Storage.prototype.setItem = function(key, value) {
+      if (this === storage) throw new dom.window.DOMException('fixture quota', 'QuotaExceededError');
+      return write.call(this, key, value);
+    };
+    try {
+      host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+      ok('窗口存储拒绝时原文件仍在，刷新前告知无法保存',
+        tray().textContent.includes('新附件.txt') && host.querySelector('.rtc-notice').textContent.includes('刷新前请保留原文件'));
+    } finally { dom.window.Storage.prototype.setItem = write; }
+    tray().querySelector('.att-x').click(); await settle();
+    reopened.dispose();
     for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind, handoff]) localStorage.removeItem(attachKey(key));
   }
 
@@ -2001,6 +2075,10 @@ const { JSDOM } = require('jsdom');
     sender.show(draftA);
     const draftInput = hostA.querySelector('textarea');
     draftInput.value = 'once only'; draftInput.dispatchEvent(new dom.window.Event('input'));
+    const pasteFile = new dom.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteFile, 'clipboardData', { value: { files: [new dom.window.File(['新正文'], '新附件.txt')] } });
+    draftInput.dispatchEvent(pasteFile); await tick();
+    ok('首发前正文与附件均在原草稿', hostA.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt'));
     hostA.querySelector('.rtc-send').click(); await tick();
     ok('首条消息已交给唯一目标且回执仍在飞', JSON.stringify(promptTargets) === JSON.stringify([draftA]));
     sender.dispose();
@@ -2014,7 +2092,10 @@ const { JSDOM } = require('jsdom');
     retry.click(); await tick();
     ok('首发回执丢失后新草稿不能重复发送，保留查看原会话入口',
       retry.disabled && !reviewButton.hidden && hostB.querySelector('textarea').readOnly && promptTargets.length === 1);
+    ok('另一个空草稿不能继承上次结果未知的附件', hostB.querySelector('.rtc-attachment-tray').hidden);
     reviewButton.click(); await tick();
+    ok('检查后附件仅回到原会话，既未丢失也未重复提交', hostB.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt')
+      && hostB.querySelectorAll('.rtc-attachment-tray .att').length === 1 && promptTargets.length === 1);
     ok('检查已提交身份后仅回到原会话，新草稿没有搬入旧正文',
       review.length === 1 && review[0] === draftA && runtimeStore.get(draftB).draft === '' && promptTargets.length === 1);
     ok('从已访问过的原会话找回未确认文本，切走再返回仍保留', hostB.querySelector('textarea').value === 'once only');

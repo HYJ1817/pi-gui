@@ -3,7 +3,7 @@
  * The renderer never supplies an absolute path for workspace files. The backend
  * resolves the focused conversation's workspace root, then applies the same
  * `resolveProjectPath` guard used by the Git / Specs readers. Symlinks are
- * skipped rather than followed; directory listings and file previews are
+ * metadata-only leaves when requested by the Files panel. Listings and previews are
  * bounded so a large repository cannot turn into an unbounded response.
  *
  * Identity binding: a request must say *which* workspace it believes it is
@@ -29,6 +29,7 @@ import { directoryIdentityOf, fileIdentityOf, sameStatIdentity } from '../lib/fi
 import { PREVIEW_LIMITS, previewPolicy, assertPreviewHeader, previewRange } from '../lib/file-preview-policy.js';
 import { assertPreviewRelative, assertPreviewPath, openPreviewReader, sendPreviewContent } from '../lib/file-preview-reader.js';
 import { searchPreviewFiles } from '../lib/file-preview-search.js';
+import { describePreviewLink } from '../lib/file-preview-link.js';
 
 export const FILE_LIMITS = Object.freeze({
   maxEntries: 512,
@@ -280,6 +281,13 @@ export function createFiles({
     if (dir.length > limits.maxPathChars || dir.includes('\0')) {
       return json(res, 400, { ok: false, code: 'invalid_request', error: '目录路径不合法。' });
     }
+    const includeLinks = url.searchParams.get('links') === 'metadata';
+    if (includeLinks && dir) {
+      try {
+        assertPreviewRelative(dir);
+        assertPreviewPath(workspace.root, path.resolve(workspace.root, dir));
+      } catch (error) { return previewError(res, error); }
+    }
     const guard = resolveVisiblePath(workspace.root, dir || '.');
     if (!guard.ok) {
       const status = guard.code === 'empty' ? 400 : guard.code === 'no-root' ? 503 : 403;
@@ -316,7 +324,7 @@ export function createFiles({
         truncated = true;
         break;
       }
-      if (entry.isSymbolicLink()) continue;
+      if (entry.isSymbolicLink() && !includeLinks) continue;
       const full = path.join(real, entry.name);
       if (protectedPath(full)) continue;
       let childStat;
@@ -325,18 +333,19 @@ export function createFiles({
       } catch {
         continue;
       }
-      if (childStat.isSymbolicLink() || (!childStat.isDirectory() && !childStat.isFile())) continue;
+      const link = childStat.isSymbolicLink();
+      if (link !== entry.isSymbolicLink() || (!link && !childStat.isDirectory() && !childStat.isFile())) continue;
       const childReal = childStat.isDirectory() ? realPathOrNull(full) : null;
       if (childStat.isDirectory() && (!childReal || !isInside(workspace.root, childReal))) continue;
       entries.push({
         name: entry.name,
         path: toSlashes(dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '') + '/' + entry.name : entry.name),
-        type: childStat.isDirectory() ? 'dir' : 'file',
+        type: link ? 'symlink' : childStat.isDirectory() ? 'dir' : 'file',
         bytes: childStat.isFile() ? childStat.size : null,
         hidden: entry.name.startsWith('.'),
       });
     }
-    entries.sort((a, b) => a.type !== b.type ? (a.type === 'dir' ? -1 : 1) : a.name.localeCompare(b.name, 'zh'));
+    entries.sort((a, b) => Number(b.type === 'dir') - Number(a.type === 'dir') || a.name.localeCompare(b.name, 'zh'));
 
     return json(res, 200, {
       ok: true,
@@ -502,9 +511,24 @@ export function createFiles({
     const workspace = workspaceFor(scope);
     if (!workspace) return json(res, 409, { ok: false, code: 'workspace_unavailable', error: '当前工作区不可用。' });
     const { expectedRoot } = workspaceBinding(workspace, url);
+    const expectedFileId = String(url.searchParams.get('fileId') || '');
+    if (url.searchParams.get('links') === 'metadata') {
+      try {
+        const link = describePreviewLink(workspace.root, requested, protectedPath, limits.maxPathChars);
+        if (link) {
+          // The identity belongs to the link, and can never match a file
+          // token accepted by the byte or native-open endpoints.
+          const fileId = 'link:' + fileIdFor(workspace, link.abs, link.stat);
+          if (expectedFileId && expectedFileId !== fileId) return guardError(res, 'file_changed');
+          await assertWorkspaceCurrent(req, workspace);
+          return json(res, 200, { ok: true, file: { type: 'symlink', fileId,
+            name: path.basename(link.abs), path: toSlashes(requested), target: link.target } });
+        }
+      } catch (error) { return previewError(res, error); }
+    }
     const guarded = guardWorkspaceFile(workspace, requested, {
       expectedRoot,
-      expectedFileId: String(url.searchParams.get('fileId') || ''),
+      expectedFileId,
       requireFileId: false,
     });
     if (guarded.code) return guardError(res, guarded.code);
@@ -757,6 +781,7 @@ export function createFiles({
       const workspace = workspaceFor(await resolveScope(req));
       workspaceBinding(workspace, url);
       const result = await searchPreviewFiles({ root: workspace.root, query, excluded: protectedPath,
+        includeLinks: url.searchParams.get('links') === 'metadata',
         hidden: url.searchParams.get('hidden') === '1',
         maxEntries: Math.min(limits.maxFindEntries, 4000), maxDepth: Math.min(limits.maxFindDepth, 8), maxResults: 100,
         assertAccess: async () => {

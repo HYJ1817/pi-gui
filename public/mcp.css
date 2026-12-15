@@ -106,7 +106,7 @@
 .mcp-banner.is-err { border-left-color: var(--ui-danger); background: var(--ui-danger-surface); color: var(--ds-text-primary); }
 .mcp-banner.is-err .mcp-icon { color: var(--ui-danger); }
 .mcp-banner.is-info .mcp-icon { color: var(--ds-text-muted); }
-.mcp-banner-copy { min-width: 0; flex: 1; }
+.mcp-banner-copy { min-width: 0; flex: 1; overflow-wrap: anywhere; }
 .mcp-banner-actions { display: flex; gap: 8px; flex: 0 0 auto; }
 
 /* 旧目录刷新状态：一行事实，不占一条横幅。语义色只落在图标上，
@@ -299,7 +299,7 @@
   min-height: 16px;
 }
 .mcp-server-meta-item { font-size: var(--text-xs); color: var(--ds-text-muted); }
-.mcp-server-status-text { font-size: var(--text-xs); color: var(--ds-text-muted); }
+.mcp-server-status-text { font-size: var(--text-xs); color: var(--ds-text-muted); overflow-wrap: anywhere; }
 .mcp-code-inline {
   max-width: 520px;
   padding: 1px 6px;
@@ -1113,6 +1113,9 @@
   .mcp-server { flex-wrap: wrap; }
   .mcp-server-ops { width: 100%; justify-content: flex-start; padding-left: 48px; }
   .mcp-detail-grid { grid-template-columns: 1fr; gap: 2px; }
+  .mcp-detail-modal .mcp-modal-foot, .mcp-detail-modal .mcp-modal-foot-actions { flex-wrap: wrap; }
+  .mcp-detail-modal .mcp-modal-foot-actions { max-width: 100%; }
+  .mcp-detail-test-status:not(:empty) { flex-basis: 100%; }
   .mcp-detail-label { margin-top: 7px; }
   .mcp-setting-row { flex-wrap: wrap; }
   .mcp-setting-row .mcp-input:first-child { flex: 1 1 100%; }

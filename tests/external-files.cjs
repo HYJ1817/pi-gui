@@ -198,6 +198,9 @@ async function harness({ directory } = {}) {
     assert.ok(ask.detail.includes('文件：C:\\reports\\报告 v1.md'));
     assert.ok(ask.detail.includes('文件夹：C:\\reports'));
     assert.ok(ask.detail.includes('不授予写入、删除或执行权限'));
+    assert.match(ask.detail, /授权范围：当前会话/);
+    assert.match(ask.detail, /桌面端.*读取/);
+    assert.match(ask.detail, /不改变 Agent 和终端的文件读写权限/);
     const create = h.child.sent[1];
     assert.equal(create.approval, APPROVAL);
     assert.equal(create.action, 'create');
@@ -369,6 +372,19 @@ async function harness({ directory } = {}) {
     assert.equal(result.ok, false);
     assert.equal(result.cancelled, true);
     assert.equal(h.child.sent.filter((message) => message.action === 'create').length, 0);
+  });
+
+  await check('the Classic dialog describes project scope without promising an Agent sandbox', async () => {
+    const h = await harness();
+    h.replies.push(inspectReply('directory', 'C:\\reports'));
+    h.dialog.nextResponse = options => options.cancelId;
+    const result = await h.invoke('pi-gui:external-file-authorize', { path: 'C:\\reports', kind: 'directory', conversationId: null });
+    const ask = h.dialogs[0].options;
+    assert.match(ask.detail, /授权范围：当前项目的所有经典会话/);
+    assert.doesNotMatch(ask.detail, /当前会话/);
+    assert.match(ask.detail, /不改变 Agent 和终端的文件读写权限/);
+    assert.equal(result.cancelled, true);
+    assert.deepEqual(h.child.sent.map(message => message.action), ['inspect']);
   });
 
   await check('the choose-directory flow authorizes the picked folder, not a file', async () => {

@@ -4608,11 +4608,11 @@ staticCheck();
       check('MCP 配置页：闭集外的 state 显示「状态未知」，不打印上游原文', () =>
         (/状态未知/.test(mcpRow(c4, 'fs').textContent) && !/zz-upstream-raw/.test(c4.innerHTML)) || c4.textContent.slice(0, 400));
 
-      // pi 给的 note（项目未信任导致 mcp.json 被忽略）如实显示
+      // 任意 Pi note 不可用来推测项目信任状态，也不能原样显示
       stubMcpServers = { ...saved, runtime: { ...saved.runtime, note: '<project> is ignored because the project is not trusted.' } };
       const c5 = await openMcpPage();
-      check('MCP 配置页：把 pi 关于「项目 mcp.json 被忽略」的说明显示出来', () =>
-        /is ignored because the project is not trusted/.test(c5.textContent) || c5.textContent.slice(0, 400));
+      check('MCP 配置页：Pi 附注只提示存在，不泄漏原文或误指信任状态', () =>
+        (/MCP 状态说明/.test(c5.textContent) && !/is ignored because|检查项目配置与信任状态/.test(c5.textContent)) || c5.textContent.slice(0, 400));
 
       /* P20.6-Fix-2 Blocker A：未信任时同名项不覆盖用户级 ——
        * 用户级那条**不能**标成「被项目覆盖」，项目那条标「项目未信任」。 */

@@ -1,8 +1,10 @@
 import { createIcon } from './ui/icons.js';
 import { createFileIcon } from './ui/file-icons.js';
+import { createBadge } from './ui/primitives.js';
 import { iconButton } from './files-layout.js';
 import { pathKey } from './files-state.js';
 
+const SEARCH_LIMIT = 100;
 const node = (tag, cls, text) => {
   const element = document.createElement(tag);
   if (cls) element.className = cls;
@@ -11,7 +13,10 @@ const node = (tag, cls, text) => {
 };
 const safePath = (path) => typeof path === 'string' && path.length <= 4096 && !/[\x00-\x1f]/.test(path)
   && !/^(?:[\\/]|[a-z]:)/i.test(path) && !path.split(/[\\/]/).includes('..');
-const normalize = (entries, budget) => (Array.isArray(entries) ? entries : []).slice(0, budget).filter((entry) => safePath(entry?.path) && ['dir', 'file'].includes(entry.type)).map((entry) => ({ name: String(entry.name || entry.path.split('/').pop()).slice(0, 512), path: entry.path, type: entry.type, bytes: Number.isFinite(entry.bytes) ? entry.bytes : null }));
+const normalize = (entries, budget) => (Array.isArray(entries) ? entries : []).slice(0, budget)
+  .filter((entry) => safePath(entry?.path) && ['dir', 'file', 'symlink'].includes(entry.type))
+  .map((entry) => ({ name: String(entry.name || entry.path.split('/').pop()).slice(0, 512),
+    path: entry.path, type: entry.type, bytes: Number.isFinite(entry.bytes) ? entry.bytes : null }));
 
 /* Workspace-only, directory-at-a-time tree. Search is a bounded server query,
  * never a recursive renderer walk, and never uses external grants. */
@@ -114,7 +119,10 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
     tree.replaceChildren();
     tree.setAttribute('aria-busy', String(status === 'loading' || searchMessage === '正在搜索…'));
     if (searchRows !== null) {
-      if (searchMessage) tree.append(node('div', 'files-tree-status', searchMessage));
+      if (searchMessage) {
+        const statusLine = node('div', 'files-tree-status', searchMessage);
+        statusLine.setAttribute('role', 'status'); tree.append(statusLine);
+      }
       for (const entry of searchRows) tree.append(entryRow(entry, 0, true));
     } else if (status === 'loading') tree.append(node('div', 'files-tree-status', '正在读取项目文件…'));
     else if (status === 'no-project') tree.append(node('div', 'files-tree-status', '还没有打开项目。'));
@@ -164,6 +172,7 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
       row.onclick = () => { focused = entry.path; onOpen(entry); };
     }
     row.append(node('span', 'files-entry-name', result ? entry.path : entry.name));
+    if (entry.type === 'symlink') row.append(createBadge({ text: '符号链接' }));
     return row;
   }
   tree.onkeydown = (event) => {
@@ -291,12 +300,17 @@ export function createFilesTree(sidebar, { transport, getIdentity, isCurrent, st
     catch { result = { ok: false }; }
     if (!current(run) || sequence !== querySequence || controller.signal.aborted) return;
     searchAbort = null;
-    if (!result?.ok || (result.workspace && result.workspace.id !== workspace.id)) {
+    const matches = result?.matches || result?.entries;
+    if (!result?.ok || !Array.isArray(matches) || (result.workspace && result.workspace.id !== workspace.id)) {
       searchRows = []; searchMessage = '搜索失败，请重试。';
     } else {
-      const matches = result.matches || result.entries;
-      searchRows = normalize((Array.isArray(matches) ? matches : []).map((item) => typeof item === 'string' ? { path: item, type: 'file' } : item), 100);
-      searchMessage = result.truncated ? '结果较多，仅显示前 100 项。' : searchRows.length ? '' : '没有匹配的文件。';
+      searchRows = normalize(matches.slice(0, SEARCH_LIMIT).map((item) => typeof item === 'string' ? { path: item, type: 'file' } : item), SEARCH_LIMIT);
+      const count = searchRows.length;
+      if (count === SEARCH_LIMIT && (result.moreMatches === true || matches.length > SEARCH_LIMIT)) {
+        searchMessage = `结果较多，仅显示前 ${count} 项。`;
+      } else if (result.truncated || matches.length > count) {
+        searchMessage = count ? `仅搜索了部分路径，找到 ${count} 项。` : '仅搜索了部分路径，暂未找到匹配项。';
+      } else searchMessage = count ? '' : '没有匹配的文件。';
     }
     render();
   }

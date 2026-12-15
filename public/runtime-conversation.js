@@ -113,7 +113,10 @@ import {
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
   saveAttachmentDraft,
-  readAttachmentDraft,
+  readAttachmentSnapshot,
+  provisionalAttachmentKey,
+  clearAttachmentDraft,
+  clearAcceptedAttachments,
   attachmentFromRehydrated,
 } from './runtime-attachment-draft.js';
 import { createInlineCommandMenu } from './ui/inline-command-menu.js';
@@ -297,7 +300,10 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['请求已取消', 'The request was cancelled'],
   ['模型请求失败，无法确认可安全重试', 'The model request failed. It may be unsafe to retry'],
   ['会话历史身份已变化，请重新搜索。', 'The session history identity changed. Search again.'],
-  ['附件草稿未能保存到本地，重启前请保留原文件。', 'The attachment draft could not be saved locally. Keep the original file until restart.'],
+  ['附件草稿未能保存到本地，刷新前请保留原文件。', 'The attachment draft could not be saved locally. Keep the original file before refreshing.'],
+  ['此会话尚不能恢复附件，刷新后需重新添加。', 'Attachments cannot be restored for this session yet. Add them again after refreshing.'],
+  ['无法读取本地附件草稿，请核对附件后再发送。', 'The attachment draft could not be read. Check your attachments before sending.'],
+  ['附件已发送，请刷新后核对本地草稿。', 'Attachments sent. Refresh to check the local draft.'],
   ['附件已从草稿移除，服务端未确认撤销附件。', 'The attachment was removed from the draft, but the server did not confirm its removal.'],
   ['附件所属会话已变化，请移除后重新添加。', 'The attachment session changed. Remove it and add it again.'],
   ['附件预览未能读取原文件，请重试。', 'The attachment preview could not read the original file. Try again.'],
@@ -953,14 +959,21 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   const ownsUpload = (target, scope) => alive && attachmentPageActive && same(scope, uploadScope(target));
   const attachmentKey = target => {
     const record = store.get(target);
-    return runtimeDraftKey(extractStableLocator(record?.item, record?.owner));
+    return runtimeDraftKey(extractStableLocator(record?.item, record?.owner))
+      || provisionalAttachmentKey(record, store.backendInstance());
   };
   function persistAttachmentDraft(target, view) {
     const key = attachmentKey(target);
-    if (key && key === view.attachmentKey && ownsUpload(target, view.uploadScope)
-      && !saveAttachmentDraft(key, view.attachments)) {
-      view.notice = '附件草稿未能保存到本地，重启前请保留原文件。';
+    if (!ownsUpload(target, view.uploadScope)) return;
+    if (!key) {
+      view.attachmentNotice = view.attachments.length ? '此会话尚不能恢复附件，刷新后需重新添加。' : '';
+      return;
     }
+    if (key !== view.attachmentKey) return;
+    const saved = saveAttachmentDraft(key, view.attachments);
+    // Keep the window-scoped receipt until its native replacement is durable.
+    if (saved && view.temporaryBackup && clearAttachmentDraft(view.temporaryBackup)) view.temporaryBackup = null;
+    view.attachmentNotice = saved && !view.temporaryBackup ? '' : '附件草稿未能保存到本地，刷新前请保留原文件。';
   }
   function attachmentsChanged(target, view) {
     view.attachmentRevision++;
@@ -986,15 +999,35 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function syncAttachmentDraft(target, view) {
     const key = attachmentKey(target), scope = uploadScope(target);
     if (!key || !scope || key === view.attachmentKey) return;
-    if (view.attachmentKey || (view.uploadScope && !same(view.uploadScope, scope))) discardDraftAttachments(view);
+    const record = store.get(target);
+    const temporary = provisionalAttachmentKey(record, store.backendInstance(), {
+      binding: Boolean(view.temporaryKey) || pendingDraftFor(record) === target,
+    });
+    const binding = temporary && temporary !== key && view.attachmentKey === temporary && same(view.uploadScope, scope);
+    if (binding) cancelAttachmentRestore(view);
+    else if (view.attachmentKey || (view.uploadScope && !same(view.uploadScope, scope))) discardDraftAttachments(view);
     view.attachmentKey = key;
+    view.temporaryKey = key === temporary ? key : null;
+    view.temporaryBackup = binding ? temporary : null;
     view.uploadScope = scope;
+    let saved = readAttachmentSnapshot(key);
+    view.attachmentNotice = saved.unavailable ? '无法读取本地附件草稿，请核对附件后再发送。' : '';
+    // The server may have bound the first native session while this renderer
+    // was away. Reuse only this conversation's exact receipt, never a peer's.
+    if (!binding && temporary && temporary !== key && !saved.items.length && !saved.missing) {
+      saved = readAttachmentSnapshot(temporary);
+      if (saved.items.length || saved.missing) view.temporaryBackup = temporary;
+    }
     const existing = new Set(view.attachments.map(a => a.serverId));
-    const stored = readAttachmentDraft(key).filter(item => !existing.has(item.serverId));
+    const stored = saved.items.filter(item => !existing.has(item.serverId));
     view.attachments.unshift(...stored.map(item => ({
       ...item, id: 'attachment-restored-' + item.serverId, name: item.name || item.serverId.slice(25),
       loading: true, restore: 'pending',
     })));
+    if (saved.missing && !view.attachments.some(a => a.interrupted)) {
+      view.attachments.push({ id: 'attachment-interrupted', name: '未恢复的附件', kind: 'binary', size: 0,
+        interrupted: true, uploadFailed: true, error: '附件未保存或已过期，请移除后重新添加。' });
+    }
     view.attachmentRevision++;
     if (view.attachments.length) persistAttachmentDraft(target, view);
   }
@@ -1019,7 +1052,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         const signal = AbortSignal.any([flight.controller.signal, AbortSignal.timeout(30_000)]);
         const result = await rehydrateUploads(batch.map(({ serverId }) => ({ serverId })), scope, { signal });
         if (!current()) return;
-        const byId = new Map((Array.isArray(result?.results) ? result.results : []).map(entry => [entry?.serverId, entry]));
+        const byId = new Map((result?.ok === true && Array.isArray(result.results) ? result.results : []).map(entry => [entry?.serverId, entry]));
         for (const item of batch) {
           const index = view.attachments.indexOf(item);
           if (index < 0) continue; // Explicitly removed while the response was in flight.
@@ -1536,6 +1569,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '历史尚未同步，草稿已保留。请重试发送。';
         return;
       }
+      if (attachments.length) syncAttachmentDraft(target, view);
       const modelConfirmed = modelIntent ? await modelIntent.confirm(owner) : !models?.applyDraft || await models.applyDraft(target);
       if (!ownsBackend()) return;
       if (!modelConfirmed) {
@@ -1611,6 +1645,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       if (!currentOwner() || !attached()) {
         view.notice = '连接或附件状态已变化，草稿已保留。'; return;
       }
+      const submittedKeys = attachments.length ? [view.attachmentKey, view.temporaryBackup].filter(Boolean) : [];
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
       if (!currentOwner() || !attached()) return;
@@ -1627,10 +1662,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           clearRuntimeDraft(firstProjectSend, draft);
           finishProjectDraftSend(currentRecord.item, target);
         }
-        if (attachments.every(a => view.attachments.includes(a))) {
+        if (attachments.length && attachments.every(a => view.attachments.includes(a))) {
           for (const a of attachments) discardAttachment(view.attachments, a.id);
           view.attachmentRevision++;
-          persistAttachmentDraft(target, view);
+          view.attachmentNotice = '';
+        }
+        for (const key of submittedKeys) {
+          if (!clearAcceptedAttachments(key, attachments)) view.attachmentNotice = '附件已发送，请刷新后核对本地草稿。';
         }
       } else {
         if (firstProjectSend && ['maintenance', 'auth_syncing', 'runtime_busy', 'tool_guard_unavailable',
@@ -1859,6 +1897,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       transport.recovering ? uiText('正在重连并同步会话，执行状态未知。', 'Reconnecting and syncing sessions. Execution status is unknown.')
         : !transport.online ? uiText('与后端断开，正在重连，执行状态未知。', 'Disconnected from the backend. Reconnecting. Execution status is unknown.') : '',
       record?.runtimeUncertain ? uiText('后端已重启，上轮执行状态未确认。', 'The backend restarted. The previous run is unconfirmed.') : '',
+      runtimeNoticeText(view.attachmentNotice),
       runtimeNoticeText(view.unsent),
       runtimeNoticeText(view.notice) || (view.pendingSteer ? uiText('正在确认追加指令…', 'Confirming follow-up instruction…') : ''),
       !record?.owner ? runtimeNoticeText(view.autoResumeNotice) : '',
@@ -3714,7 +3753,11 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (!view.draftRestored) {
       maybeRestoreDraft(id);
     }
-    if (!channel) maybeRestoreAttachments(id, view);
+    if (!channel) {
+      const previousNotice = view.attachmentNotice;
+      maybeRestoreAttachments(id, view);
+      if (view.attachmentNotice !== previousNotice) drawSubmissionNotice(r, view, child.notice);
+    }
 
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
       const text = r?.draft || '';

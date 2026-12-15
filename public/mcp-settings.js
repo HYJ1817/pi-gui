@@ -24,7 +24,7 @@ import { createProjectPicker } from './ui/project-picker.js';
 import { createPicker } from './ui/picker.js';
 import {
   MCP_NAME_RE, badge, button, icon, node, relativeTime, runtimeLabel, runtimeServerFor,
-  scopeLabel, serverStatus, statusDot, transportLabel,
+  scopeLabel, serverStatus, statusDot, transportLabel, connectionTestStatus, runtimeFailureHint,
 } from './mcp-shared.js';
 import { openMcpMarket } from './mcp-market.js';
 
@@ -1096,10 +1096,13 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     runtimeError: '',
     nativeErrors: [],
     busyKeys: new Set(),
-    statusNote: '',
+    tests: new Map(),
+    lastTest: null,
   };
   let disposed = false;
   let loadToken = 0;
+  let refreshOrder = 0;
+  let syncDetail = null;
   const isCurrentWorkspace = workspace => !disposed && workspace === getWorkspace();
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
    * 浮层还挂在 body 上，而锚点已经随着旧工具栏被移除。 */
@@ -1113,7 +1116,6 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
    * 页面只重读自己的摘要，不再触发能力报告之类的额外请求。 */
   const refreshAfterRestart = () => {
     if (disposed) return;
-    state.statusNote = '';
     void load({ silent: true });
   };
   document.addEventListener('pi-gui:capability-bridge-ready', refreshAfterRestart);
@@ -1139,7 +1141,12 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   };
   const revisionFor = (scope) => (state.revisionsKnown ? state.revisions[scope] : undefined);
 
-  async function load({ silent = false } = {}) {
+  async function load({ silent = false, afterTest = false, fromRefresh = null } = {}) {
+    if (!afterTest && fromRefresh === null) refreshOrder++;
+    if (!afterTest) {
+      state.tests.clear();
+      state.lastTest = null;
+    }
     const my = ++loadToken;
     if (!silent) { state.loading = true; state.error = ''; render(); }
     state.runtimeError = '';
@@ -1149,9 +1156,11 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       fetchMcpConfig(workspace).catch(() => null),
       fetchProjects().catch(() => null),
     ]);
-    if (disposed || my !== loadToken) return;
+    if (disposed || my !== loadToken || (fromRefresh !== null && fromRefresh !== refreshOrder)) return;
     state.loading = false;
     if (!serversResult || serversResult.ok === false) {
+      syncDetail?.(true);
+      if (afterTest) return;
       state.error = errorText(serversResult) || '读取 MCP 配置失败';
       render();
       return;
@@ -1175,8 +1184,27 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       state.projectName = basename(state.projectPath) || '当前项目';
     }
     const runtime = state.data.runtime;
-    if (runtime && runtime.ok === false) state.runtimeError = runtime.error || '运行时状态刷新失败';
+    if (runtime && runtime.ok === false) state.runtimeError = runtimeFailureHint(runtime);
+    // 刚刚测试的配置可能已被移除、覆盖或失去信任，不能将旧结论贴给新配置。
+    if (afterTest) {
+      const rows = new Map(currentServers().map(s => [testKey(s), s]));
+      for (const [key, attempt] of state.tests) {
+        if (attempt.pending) continue;
+        const server = rows.get(key);
+        if (!server) {
+          state.tests.delete(key);
+          if (state.lastTest === attempt) state.lastTest = null;
+          continue;
+        }
+        const gate = serverStatus(server, null, context());
+        if (gate.state !== 'untested') attempt.status = gate;
+        else if (attempt.revision !== undefined && attempt.revision !== revisionFor(server.scope)) {
+          attempt.status = connectionTestStatus(server, { code: 'config-changed' }, context());
+        }
+      }
+    }
     render();
+    syncDetail?.();
   }
 
   function basename(p) {
@@ -1208,8 +1236,10 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     };
   }
 
+  const controlFor = key => [...card.querySelectorAll('[data-focus-key]')].find(item => item.dataset.focusKey === key);
+
   function restoreFocus(focus, advancedFocus = '') {
-    if (focus.searchFocused) {
+    if (focus.searchFocused && !advancedFocus) {
       const input = card.querySelector('#mcpServerSearch');
       if (input) {
         input.focus();
@@ -1220,7 +1250,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       return;
     }
     const key = advancedFocus || focus.key;
-    if (key) card.querySelector(`[data-focus-key="${key}"]`)?.focus();
+    if (key) controlFor(key)?.focus();
   }
 
   function render({ advancedFocus = '', preserveToolbar = false } = {}) {
@@ -1254,6 +1284,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     restoreFocus(focus, advancedFocus);
   }
 
+  const testing = () => [...state.tests.values()].some(attempt => attempt.pending);
+
   function renderHeader() {
     const head = node('header', 'mcp-page-head');
     const copy = node('div', 'mcp-page-head-copy');
@@ -1273,7 +1305,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     refresh.appendChild(icon('refresh', 'mcp-icon'));
     refresh.appendChild(node('span', '', '刷新状态'));
     refresh.title = '运行 pi mcp list --json（会启动已启用的 stdio server）';
-    refresh.disabled = state.loading || Boolean(state.error);
+    refresh.disabled = state.loading || Boolean(state.error) || testing();
+    if (testing()) refresh.title = '连接测试进行中，请等待结果。';
     refresh.onclick = refreshRuntime;
     actions.appendChild(refresh);
 
@@ -1344,12 +1377,25 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       restart.onclick = () => { restartRuntime().catch(() => {}); };
       add('info', state.reloadNotice, [restart]);
     }
-    if (state.runtimeError) add('warn', `运行时状态刷新失败：${state.runtimeError}`);
-    if (state.statusNote) add('info', state.statusNote);
-    /* 上次 pi mcp list 附带的说明（如「项目 mcp.json 因未信任被忽略」）随摘要返回，
-     * 不必等用户再点刷新才看到。 */
-    const runtimeNote = typeof state.data?.runtime?.note === 'string' ? state.data.runtime.note.slice(0, 300) : '';
-    if (runtimeNote && runtimeNote !== state.statusNote) add('warn', runtimeNote);
+    const latest = state.lastTest;
+    if (latest && !latest.pending && latest.status.tone !== 'ok') {
+      const locate = button('btn tiny ghost', '定位服务');
+      locate.dataset.focusKey = 'locate-test';
+      locate.onclick = () => {
+        if (disposed || state.lastTest !== latest) return;
+        if (state.filter !== 'all' && state.filter !== latest.scope) state.filter = latest.scope;
+        if (!filteredServers().some(s => testKey(s) === testKey(latest))) state.query = '';
+        render({ advancedFocus: testKey(latest) });
+        document.activeElement?.closest('.mcp-server')?.scrollIntoView({ block: 'nearest' });
+      };
+      const name = MCP_NAME_RE.test(latest.name) ? latest.name : '所选服务';
+      add(latest.status.tone === 'err' ? 'err' : 'warn',
+        `${scopeLabel(latest.scope)} · ${name}：${latest.status.label}。${latest.status.detail}`, [locate]);
+    } else if (!latest && state.runtimeError) {
+      add('warn', `运行时状态刷新失败：${state.runtimeError}`);
+    }
+    // note 只有“存在”这一结构事实。项目信任由下方独立的 trust 字段判断。
+    if (!latest && state.data?.runtime?.note) add('info', 'Pi 附有一条 MCP 状态说明，原文已隐藏。');
     const native = state.data?.native;
     /* replaced 是工作方式说明（页头一行），不是需要用户处理的警告。
      * disabled / unsupported 意味着这里的配置不会加载，保留一条真实警告。 */
@@ -1530,10 +1576,37 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     return group;
   }
 
+  const testKey = server => `test:${server.scope}:${server.name}`;
+  const context = () => ({ trust: trust(), nativeState: state.data?.native?.state });
+  const statusFor = server => state.tests.get(testKey(server))?.status
+    || serverStatus(server, state.data?.runtime, context());
+
+  // 列表和详情共用一次操作。只保留安全的展示投影，不把请求错误或命令输出写入页面。
+  async function testConnection(server) {
+    const workspace = getWorkspace();
+    const key = testKey(server);
+    if (disposed || state.tests.get(key)?.pending) return;
+    // 点击顺序才是用户意图。先发的全局刷新不能清空后发的定向测试。
+    refreshOrder++;
+    const attempt = { name: server.name, scope: server.scope, revision: revisionFor(server.scope), pending: true,
+      status: { state: 'testing', tone: 'run', label: '测试中', detail: '正在测试连接…' } };
+    state.tests.set(key, attempt);
+    state.lastTest = attempt;
+    state.reloadNotice = '';
+    render({ preserveToolbar: true });
+    syncDetail?.();
+    const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace);
+    if (!isCurrentWorkspace(workspace) || state.tests.get(key) !== attempt) return;
+    attempt.pending = false;
+    attempt.status = connectionTestStatus(server, result, context());
+    render({ preserveToolbar: true });
+    syncDetail?.();
+    // 此操作已运行过 list。只读取缓存摘要，不能自动再跑一次或让旧摘要盖住本轮结论。
+    if (result?.runtimeAt) await load({ silent: true, afterTest: true });
+  }
+
   function renderServer(server) {
-    const runtime = state.data?.runtime || null;
-    const nativeState = typeof state.data?.native?.state === 'string' ? state.data.native.state : null;
-    const status = serverStatus(server, runtime, { trust: trust(), nativeState });
+    const status = statusFor(server);
     const row = node('article', 'mcp-server');
     row.dataset.name = server.name;
     row.dataset.scope = server.scope;
@@ -1569,7 +1642,10 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     /* 状态标签在右侧 pill 里只出现一次；这里补 pill 放不下的具体信息
      * （工具数、连接错误、停用原因），不再重复标签本身。 */
     if (status.detail) {
-      meta.appendChild(node('span', `mcp-server-status-text ${statusToneClass(status.tone)}`, status.detail));
+      const detail = node('span', `mcp-server-status-text ${statusToneClass(status.tone)}`, status.detail);
+      detail.id = `mcp-status-${server.scope}-${server.name}`;
+      detail.setAttribute('role', 'status');
+      meta.appendChild(detail);
     }
     body.appendChild(meta);
     row.appendChild(body);
@@ -1620,44 +1696,14 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     }
 
     const test = iconButton('test', `测试 ${server.name} 连接`, '测试连接（运行 pi mcp list --json）');
-    test.dataset.focusKey = `test:${server.scope}:${server.name}`;
-    test.disabled = state.busyKeys.has(`test:${server.scope}:${server.name}`);
-    test.onclick = async () => {
-      const workspace = getWorkspace();
-      const key = `test:${server.scope}:${server.name}`;
-      state.busyKeys.add(key);
-      test.disabled = true;
+    test.dataset.focusKey = testKey(server);
+    if (status.detail) test.setAttribute('aria-describedby', `mcp-status-${server.scope}-${server.name}`);
+    if (status.state === 'testing') {
+      test.setAttribute('aria-disabled', 'true');
+      test.setAttribute('aria-busy', 'true');
       test.classList.add('is-busy');
-      statusText.textContent = '正在测试连接…';
-      const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace);
-      if (!isCurrentWorkspace(workspace)) return;
-      state.busyKeys.delete(key);
-      if (result && result.revisions) {
-        state.revisions = {
-          user: String(result.revisions.user || ''),
-          project: String(result.revisions.project || ''),
-        };
-        state.revisionsKnown = true;
-      }
-      if (!result) {
-        toast('测试连接失败：没有响应', 'error');
-        await load({ silent: true });
-        return;
-      }
-      if (result.connected === true) {
-        const tools = result.server && typeof result.server.tools === 'number' ? `，${result.server.tools} 个工具` : '';
-        toast(`已连接${tools}。Agent 会话仍需 /reload 或重启后加载配置。`, 'info');
-        state.statusNote = '连接来自独立的 pi mcp list；运行中的 Agent 会话是否已加载仍需重载确认。';
-      } else if (result.code === 'needs-auth') {
-        toast('这台 server 需要 OAuth 授权。请点“授权”完成 Pi 登录。', 'warn');
-      } else if (result.connected === null || result.connected === undefined) {
-        toast(`无法确认连接状态：${errorText(result)}`, 'warn');
-        state.statusNote = 'pi mcp list 没有返回结果，连接状态未知；这不是“连接失败”。';
-      } else {
-        toast(`未连接：${errorText(result)}`, 'error');
-      }
-      await load({ silent: true });
-    };
+    }
+    test.onclick = () => { if (card.contains(test)) void testConnection(server); };
     ops.appendChild(test);
 
     const edit = iconButton('edit', `编辑 ${server.name}`, '编辑配置');
@@ -1693,18 +1739,19 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   /* ---------- 动作 ---------- */
 
   async function refreshRuntime() {
+    if (disposed || testing()) return;
+    const order = ++refreshOrder;
     const workspace = getWorkspace();
     const btn = card.querySelector('[data-focus-key="refresh"]');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     const result = await refreshMcpStatus(workspace);
-    if (!isCurrentWorkspace(workspace)) return;
+    if (!isCurrentWorkspace(workspace) || order !== refreshOrder) return;
     if (!result || result.ok !== true) {
-      toast(`刷新失败：${errorText(result)}`, 'error');
+      toast(`刷新失败：${runtimeFailureHint(result)}`, 'error');
     } else {
       toast('运行时状态已刷新', 'info');
-      if (result.note) state.statusNote = String(result.note).slice(0, 300);
     }
-    await load({ silent: true });
+    await load({ silent: true, fromRefresh: order });
   }
 
   function openMarket() {
@@ -1770,6 +1817,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
 
   async function openDetail(server) {
     const workspace = getWorkspace();
+    const trigger = document.activeElement;
     let disposedModal = false;
     openModal((modal, close) => {
       modal.classList.add('mcp-detail-modal');
@@ -1799,17 +1847,43 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       foot.appendChild(acts);
       modal.appendChild(foot);
 
+      // 详情表单绑定打开时的配置版本。列表重读后不能把新 revision 配给旧的编辑或删除动作。
+      let detailRevision = revisionFor(server.scope);
+      let stale = false;
+      function validDetail(unavailable = false) {
+        if (disposedModal || stale) return false;
+        let reason = '';
+        if (!isCurrentWorkspace(workspace)) reason = '工作区已切换，请关闭详情。';
+        else if (unavailable || !Array.isArray(state.data?.servers) || state.data.configError?.[server.scope]) {
+          reason = '无法核对最新配置，请关闭详情并刷新列表。';
+        } else if (!currentServers().some(s => testKey(s) === testKey(server))) {
+          reason = '该服务已不在当前范围的列表中，请关闭详情。';
+        } else if (detailRevision !== undefined && revisionFor(server.scope) !== undefined
+            && detailRevision !== revisionFor(server.scope)) {
+          reason = '配置已变化，请关闭详情并重新打开此服务。';
+        }
+        if (!reason) return true;
+        stale = true;
+        const message = node('div', 'mcp-form-error', reason);
+        message.setAttribute('role', 'alert');
+        body.replaceChildren(message);
+        status.textContent = '';
+        const hadFocus = acts.contains(document.activeElement);
+        for (const action of acts.querySelectorAll('button')) {
+          if (action !== closeBtn) { action.disabled = true; action.onclick = null; }
+        }
+        acts.replaceChildren(closeBtn);
+        if (hadFocus) closeBtn.focus();
+        return false;
+      }
+      syncDetail = validDetail;
+
       const buildDetail = (detail) => {
         if (disposedModal) return;
         body.replaceChildren();
         const runtime = state.data?.runtime;
-        const st = serverStatus(server, runtime, { trust: trust() });
         const summary = node('div', 'mcp-detail-status');
-        summary.appendChild(statusDot(st.tone));
         const stCopy = node('div', 'mcp-detail-status-copy');
-        stCopy.appendChild(node('strong', '', st.label));
-        if (st.detail) stCopy.appendChild(node('span', '', st.detail));
-        summary.appendChild(stCopy);
         body.appendChild(summary);
 
         const grid = node('div', 'mcp-detail-grid');
@@ -1870,7 +1944,6 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
             if (typeof rt.resources === 'number') bits.push(`${rt.resources} 个资源`);
             if (typeof rt.resourceTemplates === 'number') bits.push(`${rt.resourceTemplates} 个资源模板`);
             rtBox.appendChild(node('p', '', bits.join(' · ')));
-            if (rt.error) rtBox.appendChild(node('pre', 'mcp-code-block', rt.error));
             body.appendChild(rtBox);
           }
         }
@@ -1885,34 +1958,23 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         };
         acts.insertBefore(edit, closeBtn);
         const test = button('btn', '测试连接');
-        test.onclick = async () => {
-          test.disabled = true;
-          status.textContent = '正在运行 pi mcp list --json…';
-          const result = await mcpConfigAction({ action: 'test', name: server.name, scope: server.scope }, workspace);
-          if (disposedModal) return;
-          test.disabled = false;
-          if (result && result.revisions) {
-            state.revisions = { user: String(result.revisions.user || ''), project: String(result.revisions.project || '') };
-            state.revisionsKnown = true;
-          }
-          if (!result) {
-            status.textContent = '测试失败：没有响应。';
-            status.dataset.state = 'error';
-          } else if (result.connected === true) {
-            const tools = result.server && typeof result.server.tools === 'number' ? `，${result.server.tools} 个工具` : '';
-            status.textContent = `已连接${tools}。配置已存在，连接已建立；运行中的 Agent 会话仍需重载。`;
-            status.dataset.state = 'ok';
-          } else if (result.connected === null || result.connected === undefined) {
-            status.textContent = `无法确认：${errorText(result)}（连接状态未知，不是失败）`;
-            status.dataset.state = 'warn';
-          } else {
-            status.textContent = `未连接：${errorText(result)}`;
-            status.dataset.state = 'error';
-          }
-          await load({ silent: true });
+        test.onclick = () => {
+          if (!disposedModal && isCurrentWorkspace(workspace)) void testConnection(server);
+        };
+        syncDetail = (unavailable = false) => {
+          if (!validDetail(unavailable)) return;
+          const attempt = state.tests.get(testKey(server));
+          const current = statusFor(server);
+          test.setAttribute('aria-disabled', String(Boolean(attempt?.pending)));
+          test.setAttribute('aria-busy', String(Boolean(attempt?.pending)));
+          stCopy.replaceChildren(node('strong', '', current.label));
+          if (current.detail) stCopy.appendChild(node('span', '', current.detail));
+          summary.replaceChildren(statusDot(current.tone), stCopy);
+          if (attempt) body.querySelector('.mcp-detail-runtime')?.remove();
+          status.textContent = attempt ? `${current.label}。${current.detail}` : '';
+          status.dataset.state = current.tone === 'err' ? 'error' : current.tone;
         };
         acts.insertBefore(test, closeBtn);
-
         if (server.transportType === 'http' || (detail.entry.type === 'http')) {
           const authBtn = button('btn', 'OAuth 登录 / 退出');
           authBtn.onclick = () => { close(); openAuth(server); };
@@ -1922,10 +1984,11 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         const del = button('btn danger', '删除');
         del.onclick = () => { close(); removeServer(server); };
         acts.insertBefore(del, closeBtn);
+        syncDetail();
       };
 
       fetchMcpConfigDetail(server.scope, server.name, workspace).then((detail) => {
-        if (disposedModal) return;
+        if (disposedModal || stale) return;
         if (!detail || detail.ok !== true) {
           body.replaceChildren();
           const err = node('div', 'mcp-form-error', errorText(detail));
@@ -1933,15 +1996,23 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
           body.appendChild(err);
           return;
         }
-        buildDetail(detail);
+        if (typeof detail.revision === 'string') detailRevision = detail.revision;
+        if (validDetail(detail.scope !== server.scope || detail.name !== server.name)) buildDetail(detail);
       });
-    }, () => { disposedModal = true; });
+    }, () => {
+      disposedModal = true;
+      syncDetail = null;
+      // 重读摘要后原触发器节点可能已被替换，交还焦点给同一工作区、同一服务的入口。
+      if (isCurrentWorkspace(workspace) && trigger?.dataset?.focusKey && !trigger.isConnected) {
+        (controlFor(trigger.dataset.focusKey) || controlFor('refresh'))?.focus();
+      }
+    });
   }
 
   async function openAuth(server) {
     const workspace = getWorkspace();
     const rt = runtimeServerFor(state.data?.runtime || null, server.name, server.scope);
-    const loggedIn = rt && rt.state !== 'needs-auth';
+    const loggedIn = rt && rt.state !== 'needs-auth' && statusFor(server).state !== 'needs-auth';
     const go = await confirmModal({
       title: loggedIn ? `退出 ${server.name} 的登录？` : `通过 Pi 登录 ${server.name}？`,
       message: loggedIn
@@ -1998,7 +2069,6 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       if (!project) return;
       setWorkspace({ projectPath: project.path });
       state.projectPath = project.path;
-      state.statusNote = '';
       state.reloadNotice = '';
       state.revisionsKnown = false;
       state.busyKeys.clear();
