@@ -63,7 +63,11 @@ async function fixture(t) {
         return json(value);
       }
       if (body.action === 'branch') {
-        if (branchCode) return json({ ok: false, code: branchCode });
+        if (branchCode) {
+          const result = json({ ok: false, code: branchCode });
+          if (releaseBranch) return new Promise(resolve => { releaseBranch = () => resolve(result); });
+          return result;
+        }
         const copy = { ...item('C'), workspace: item('B').workspace, owner: null, lifecycle: 'dormant',
           hasHistory: true, nativeSessionId: sameNative ? native.B : native.C };
         items = [...items.filter(entry => entry.conversationId !== ids.C), copy];
@@ -153,6 +157,21 @@ test('Runtime denied, busy and same-native clone stay visible without success or
     assert.equal(f.button('复制当前分支').disabled, false);
   }
   assert.equal(f.treeCalls().filter(c => c.path === '/api/command').length, 0);
+});
+
+test('retiring a Runtime source before failure warns only its still-selected navigation intent', async t => {
+  for (const destination of ['stay', 'A', 'return']) {
+    const f = await fixture(t); f.select('B'); await tick(); f.open(); await tick();
+    f.branchError('branch_unconfirmed'); f.holdBranch(); f.button('复制当前分支').click(); await tick();
+    f.update('B', { lifecycle: 'dormant', owner: null }); await tick();
+    assert.equal(f.surface(), null);
+    if (destination !== 'stay') { f.select('A'); await tick(); }
+    if (destination === 'return') { f.select('B'); await tick(); }
+    f.release(); await tick();
+    const warning = [...f.d.querySelectorAll('.ui4-feedback-toast')].filter(el => /复制结果未获确认/.test(el.textContent));
+    assert.equal(warning.length, destination === 'stay' ? 1 : 0, destination);
+    assert.equal(f.treeCalls().filter(c => c.body.action === 'branch').length, 1);
+  }
 });
 
 test('Runtime copy arriving after a different selection cannot steal the view', async t => {

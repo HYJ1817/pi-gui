@@ -303,8 +303,9 @@ onRuntimeChange(syncSelectedFocus);
 setRuntimeFocusHandler(id => sessionSelection.select(id));
 setRuntimeForkHandler(sourceId => {
   const current = sessionSelection.captureIntent();
-  return id => {
-    if (current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId) return sessionSelection.select(id);
+  return {
+    current: () => current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId,
+    select: id => sessionSelection.select(id),
   };
 });
 setRuntimeHistoryHandler((locator, match) => {

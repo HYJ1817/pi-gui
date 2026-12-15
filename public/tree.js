@@ -14,6 +14,7 @@ import { launchRuntimeSession, runtimeActionNotice } from './runtime-resources.j
 import { closeModal } from './ui/modal.js';
 import { openSecondarySurface } from './ui/secondary-surface.js';
 import { createPaneHeader } from './right-pane.js';
+import { toast } from './ui/toast.js';
 
 const CLIP = 56;
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
@@ -309,7 +310,7 @@ export function openBranchPanel(target = null) {
     }
     async function branch(command) {
       if (!current() || pending || branching || clone.disabled || runtime && !readable()) return;
-      const selectBranch = runtime && onRuntimeFork(captured.id);
+      const intent = runtime && onRuntimeFork(captured.id);
       branching = true;
       busy(true);
       try {
@@ -317,11 +318,11 @@ export function openBranchPanel(target = null) {
           : await onClone?.();
         if (runtime) {
           const id = confirmedBranch(result, captured.owner);
-          if (id) {
-            const selected = selectBranch?.(id);
-            if (selected === true) view.close();
-            if (selected !== false) return; // A newer navigation wins.
-          }
+          if (!intent?.current() || runtimeStore.backendInstance() !== captured.owner.backendInstance) return;
+          if (id && intent.select(id)) { view.close(); return; }
+          // Registry may retire the source before reporting failure, which
+          // disposes its tree. Warn only while that same intent is selected.
+          if (!current() && result?.code !== 'cancelled') toast(branchFailure(result), 'warn');
         } else if (result?.ok) {
           view.close();
           return;
