@@ -1059,11 +1059,18 @@ const { JSDOM } = require('jsdom');
   ok('视图恢复和状态重绘不重放结果未知任务', submissions.length === 4 && input().value === '已提交结果未知不得重放');
 
   // 4. 超限 20000 字符内联提示
+  const draftStorageKey = 'pi-gui.draft.v1:runtime:p-draft:ws-draft-a:epoch-1:DRAFT-A:native-draft-a';
+  ok('BUG-21 Runtime：旧稿确实已持久化', JSON.parse(localStorage.getItem(draftStorageKey))?.text === input().value);
   const hugeText = 'H'.repeat(20005);
   input().value = hugeText;
   input().dispatchEvent(new dom.window.Event('input'));
   const noticeEl = host.querySelector('.rtc-draft-notice');
   ok('超限显示内联提示', !noticeEl.hidden && noticeEl.textContent.includes('超过本地恢复上限'));
+  ok('BUG-21 Runtime：超限立即清除旧快照', localStorage.getItem(draftStorageKey) === null);
+  draftView2.show('DRAFT-B');
+  ok('BUG-21 Runtime：切换不串草稿和提示', input().value === '' && noticeEl.hidden);
+  draftView2.show('DRAFT-A');
+  ok('BUG-21 Runtime：切回有完整草稿和提示', input().value === hugeText && !noticeEl.hidden);
 
   // 缩短后提示消失
   input().value = '缩短后的安全草稿';
@@ -1128,7 +1135,48 @@ const { JSDOM } = require('jsdom');
   ok('会话切换到不同稳定 locator 后输入框移走旧草稿', input().value === '');
   ok('新身份下 store 草稿为空', runtimeStore.get('CLEAR-1').draft === '');
 
+  // BUG-21：尚未获稳定 locator，不允许降级到公共 key，也不能静默丢掉超限提示。
+  const unboundDraftOwner = { ...clearOwner, sessionId: null, conversationId: 'UNBOUND' };
+  runtimeStore.seed({ backendInstance: 'backend-new', items: [
+    { conversationId: 'UNBOUND', nativeSessionId: null, workspace: { projectId: 'p-clear', workspaceId: 'ws-clear', workspaceEpoch: 'epoch-1' }, owner: unboundDraftOwner, lifecycle: 'ready', activity: 'idle', revision: 1 },
+  ] });
+  draftView2.show('UNBOUND');
+  const savedKeys = () => Object.keys(localStorage).filter(k => k.startsWith('pi-gui.draft.')).sort().map(k => [k, localStorage.getItem(k)]);
+  const beforeUnbound = JSON.stringify(savedKeys());
+  input().value = 'x'.repeat(51200);
+  input().dispatchEvent(new dom.window.Event('input'));
+  ok('BUG-21 无稳定身份的超限草稿立即警告且原文完整', !noticeEl.hidden && noticeEl.textContent.includes('超过本地恢复上限')
+    && runtimeStore.get('UNBOUND').draft === input().value && input().value.length === 51200);
+  input().value = '缩短后的内存草稿';
+  input().dispatchEvent(new dom.window.Event('input'));
+  draftView2.leave();
+  ok('BUG-21 无身份缩短后清除超限提示，不写公共 key', noticeEl.hidden && JSON.stringify(savedKeys()) === beforeUnbound);
   draftView2.dispose();
+
+  // 配额不足时窗口内存仍有新稿；重新挂载视图不能把它表现为可持久恢复。
+  {
+    const target = 'QUOTA-21';
+    runtimeStore.seed({ backendInstance: 'backend', items: [
+      { conversationId: target, nativeSessionId: 's-' + target, workspace: workspace(target), owner: owner(target), lifecycle: 'ready', activity: 'idle', revision: 1 },
+    ] });
+    const setItem = dom.window.Storage.prototype.setItem;
+    let view = createRuntimeConversation({ host });
+    try {
+      dom.window.Storage.prototype.setItem = () => { throw Error('fixture: quota'); };
+      view.show(target);
+      input().value = '只保留在本窗口的草稿';
+      input().dispatchEvent(new dom.window.Event('input'));
+      view.dispose();
+      view = createRuntimeConversation({ host });
+      view.show(target);
+      const notice = host.querySelector('.rtc-draft-notice');
+      ok('BUG-21 配额不足重建视图仍恢复内存全文并明确提示', input().value === '只保留在本窗口的草稿'
+        && !notice.hidden && notice.textContent.includes('仅在本次窗口保留'));
+    } finally {
+      dom.window.Storage.prototype.setItem = setItem;
+      view.dispose();
+    }
+  }
 
   /* ---- R2-Bug3: 旧 ACK 尚未返回，用户清空草稿，相同 Owner/locator 快照插入其间，
    * 用户随后输入与先前完全相同的文本，旧 ACK 到达时绝不能清除新草稿！ ---- */
