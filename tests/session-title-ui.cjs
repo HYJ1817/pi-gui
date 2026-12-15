@@ -688,7 +688,11 @@ async function makeSidebarWorld(handler = null) {
       && /pi-gui:classic-prompt-sent/.test(rpcSrc)
       && /if \(promptSent && text\)/.test(rpcSrc));
     check('D8. 「常规」页新增会话标题卡，复用 Settings 原语与真实开关', () =>
-      appearanceSrc.includes("title: '会话标题'")
+      appearanceSrc.includes("title: uiText('会话标题', 'Session titles')")
+      && /registerText\(titleCard\.querySelector\('\.ds-settings-card-title'\), '会话标题', 'Session titles'\)/.test(appearanceSrc)
+      && /children: \[autoTitleRow, modelRow\]/.test(appearanceSrc)
+      && appearanceSrc.includes("registerRow(autoTitleRow, '自动生成会话标题', 'Generate session titles automatically'")
+      && appearanceSrc.includes("registerRow(modelRow, '标题生成模型', 'Title generation model'")
       && appearanceSrc.includes("label: '自动生成会话标题'")
       && appearanceSrc.includes("label: '标题生成模型'")
       && appearanceSrc.includes('createSettingsToggle')
