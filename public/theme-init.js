@@ -15,6 +15,12 @@
    * surface-preferences.js. This blocking script cannot import ES modules;
    * tests/presentation-init.cjs checks normalization parity. Restoration is
    * read-only: viewport clamping must not replace a saved desktop preference. */
+  // Keep the first paint in sync until app.js takes over visibility and ARIA.
+  try {
+    if (localStorage.getItem('pi-gui.sidebar-collapsed.v1') === 'true') {
+      document.documentElement.dataset.initialSidebarCollapsed = 'true';
+    }
+  } catch { /* A missing or unreadable preference starts expanded. */ }
   let savedWidth = null;
   try { savedWidth = localStorage.getItem('pi-gui.sidebar-width.v1'); } catch { /* Use default. */ }
   const widthNumber = typeof savedWidth === 'string' && savedWidth.trim() ? Number(savedWidth) : NaN;

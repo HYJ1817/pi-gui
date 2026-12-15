@@ -1692,8 +1692,21 @@ function setSidebarCollapsed(collapsed) {
   expandSidebar.setAttribute('aria-expanded', String(expanded));
   sidebarLayout?.reconcile();
 }
-collapseSidebar.onclick = () => { setSidebarCollapsed(true); expandSidebar.focus(); };
-expandSidebar.onclick = () => { setSidebarCollapsed(false); collapseSidebar.focus(); };
+/* 只保存手动切换。打开搜索所需的临时展开不覆盖偏好，也不影响项目行状态。 */
+const sidebarCollapsedKey = 'pi-gui.sidebar-collapsed.v1';
+function chooseSidebarCollapsed(collapsed) {
+  setSidebarCollapsed(collapsed);
+  (collapsed ? expandSidebar : collapseSidebar).focus();
+  try { localStorage.setItem(sidebarCollapsedKey, String(collapsed)); }
+  catch { toast('侧栏状态未能保存，刷新后可能恢复原值。', 'warn'); }
+}
+let initiallyCollapsed = document.documentElement.dataset.initialSidebarCollapsed === 'true';
+try { initiallyCollapsed = localStorage.getItem(sidebarCollapsedKey) === 'true'; }
+catch { /* 沿用首屏状态，默认展开。 */ }
+if (initiallyCollapsed) setSidebarCollapsed(true);
+delete document.documentElement.dataset.initialSidebarCollapsed;
+collapseSidebar.onclick = () => chooseSidebarCollapsed(true);
+expandSidebar.onclick = () => chooseSidebarCollapsed(false);
 $('btnTopbarNew').onclick = () => $('navNew').click();
 $('btnTopbarSearch').onclick = () => toggleSessionSearch($('btnTopbarSearch'));
 
