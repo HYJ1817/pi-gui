@@ -60,7 +60,7 @@ import { loadReviewComments, saveReviewComment, removeReviewComment, reviewPersi
 import { fillReviewComposer } from './review-fill.js';
 import { mountReviewTaskPreview } from './review-task-preview.js';
 import { selectReviewRange, rangeRows, reconcileReviewRange } from './review-comment-range.js';
-import { runtimeStore } from './runtime-state.js';
+import { onRuntimeChange, runtimeStore } from './runtime-state.js';
 
 /* Owner dimensions that make two workspaces or two runtime incarnations
  * different even when the conversation id and cwd stayed the same. Mirrors
@@ -80,7 +80,11 @@ const REFRESH_DEBOUNCE_MS = 450;
 let refreshTimer = null;
 let statusRequest = 0;
 let scopeRevision = 0;
+let gitOwner = null;
 document.addEventListener('pi-gui:git-scope', () => {
+  gitOwner = runtimeStore.get(gitConversationScope())?.owner || null;
+  clearTimeout(refreshTimer);
+  refreshTimer = null;
   scopeRevision++; statusRequest++;
   S.changes = blankChanges(); view.sessionOnly = false;
   dropReviewDraftSurface();
@@ -300,6 +304,7 @@ function emitGitStatus() {
 
 function blankChanges() {
   return {
+    sessionEditCount: 0,
     isRepo: false,
     loaded: false,
     files: [],
@@ -324,6 +329,7 @@ export async function loadGitStatus() {
   if (!ownsWorkspace(generation) || request !== statusRequest) return null;
 
   c.loaded = true;
+  c.sessionEditCount = Number.isSafeInteger(j?.sessionEditCount) && j.sessionEditCount >= 0 ? j.sessionEditCount : 0;
 
   if (!j || j.network) {
     // 后端连不上时保留上一次的文件列表会让数字骗人，索性清空
@@ -368,7 +374,11 @@ export function resetChanges() {
 /** 本次会话改过的文件，归一成项目相对路径的集合。 */
 export function sessionFileSet() {
   const set = new Set();
-  if (gitConversationScope()) return set; // Classic event ledger does not own runtime files.
+  if (gitConversationScope()) {
+    // Never match by SSE display basename or use a Classic entry in a Runtime.
+    for (const row of S.changes.files) if (row.sessionEdited === true) set.add(row.path);
+    return set;
+  }
   for (const e of listChanges()) {
     const rel = toProjectRel(e.path, S.changes.projectRoot);
     if (rel) set.add(rel);
@@ -379,11 +389,14 @@ export function sessionFileSet() {
 /** 会话集合的指纹，用来判断「账本真的变了吗」。
  *  没有它的话，每一次工具调用都会重画面板 —— 用户展开的 diff 会被反复清掉。 */
 const sessionSignature = () => [...sessionFileSet()].sort().join('\n');
+// Git can collapse a new directory or no longer list a reverted edit.
+const sessionCount = files => gitConversationScope() ? S.changes.sessionEditCount : files.size;
 
 let lastSessionSig = sessionSignature();
 
 /* 账本变了：过滤关着时只需刷新计数，过滤开着时列表本身会变，必须重画。 */
 onChanges(() => {
+  if (gitConversationScope()) return;
   const sig = sessionSignature();
   if (sig === lastSessionSig) return;
   lastSessionSig = sig;
@@ -393,6 +406,26 @@ onChanges(() => {
 });
 
 /* ---------- 刷新（防抖） ---------- */
+
+// Only accepted, focused Runtime frames can request a fresh scoped Git read.
+// Tool names here are refresh hints, never proof that a file belongs to us.
+onRuntimeChange(frame => {
+  const id = gitConversationScope();
+  if (!id) return;
+  if (frame?.type === 'runtime_event') {
+    if (frame.owner.conversationId !== id) return;
+    const event = frame.event;
+    if (event.type === 'tool_execution_end' && !event.isError
+      && (event.toolName == null || ['write', 'edit', 'bash', 'powershell'].includes(event.toolName))) scheduleGitRefresh();
+    if (event.type !== 'execution_branch') return;
+  }
+  const next = runtimeStore.get(id)?.owner || null;
+  if (frame?.event?.type === 'execution_branch' || secondaryOwnerKeys.some(key => next?.[key] !== gitOwner?.[key])) {
+    gitOwner = next;
+    resetChanges(); // Also rejects an in-flight status from an older incarnation.
+    scheduleGitRefresh();
+  }
+});
 
 /** 安排一次延迟刷新。连续调用只生效最后一次。 */
 export function scheduleGitRefresh(delay = REFRESH_DEBOUNCE_MS) {
@@ -631,7 +664,7 @@ export function renderChangesBody(reopenSerial = 0) {
      * 混成一句话会让「Agent 明明改过」的用户以为是工具坏了。 */
     box.appendChild(
       hint(
-        session.size
+        sessionCount(session)
           ? '本次会话碰过的文件现在都没有未提交的改动 —— 可能已经提交、或者被撤销了。\n切到「全部」可以看到工作区里剩下的改动。'
           : '本次会话还没有记录到文件改动。\n账本只记 write / edit 这两个工具 —— 通过 bash 改的文件不会出现在这里，切到「全部」可以看到它们。'
       )
@@ -724,7 +757,7 @@ function filterRow(session) {
 
   row.append(
     mk('chgFilterAll', '全部', S.changes.files.length, false),
-    mk('chgFilterSession', '本会话编辑', session.size, true)
+    mk('chgFilterSession', '本会话编辑', sessionCount(session), true)
   );
 
   const note = document.createElement('span');
@@ -743,7 +776,7 @@ function updateFilterCounts() {
   const all = box.querySelector('#chgFilterAll .chg-tab-n');
   const sess = box.querySelector('#chgFilterSession .chg-tab-n');
   if (all) all.textContent = String(S.changes.files.length);
-  if (sess) sess.textContent = String(sessionFileSet().size);
+  if (sess) sess.textContent = String(sessionCount(sessionFileSet()));
 }
 
 /** 「全部撤销」按钮的可用状态：没有可撤销的东西时禁用，
@@ -884,7 +917,8 @@ function changeRow(f, inSession, reopenSerial = 0, listRestore = null) {
     const s = document.createElement('span');
     s.className = 'chg-sess';
     s.textContent = '本会话';
-    s.title = '这次会话里 write / edit 碰过这个文件';
+    s.title = f.isDir ? '本会话的 write / edit 碰过该目录内的文件，不代表整个目录都由本会话修改。'
+      : '本会话的 write / edit 成功操作过此文件，不代表所有改动都来自本会话。';
     metaNodes.push(s);
   }
   main.append(...metaNodes);

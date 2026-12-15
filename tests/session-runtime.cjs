@@ -31,6 +31,13 @@ rl.on('line',line=>{const c=JSON.parse(line);
   send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'output-'+name}});
   const message={role:'assistant',content:[{type:'text',text:'output-'+name}],usage:{input:name==='A'?11:22,output:1,totalTokens:name==='A'?12:23}};
   append(message);send({type:'message_end',message});
+  if(name==='A'){
+    const target=path.join(process.cwd(),'private-folder','changed.txt');
+    fs.mkdirSync(path.dirname(target),{recursive:true});
+    send({type:'tool_execution_start',toolCallId:'write-1|call',toolName:'write',args:{path:target,content:'private payload'}});
+    fs.writeFileSync(target,'real change');
+    send({type:'tool_execution_end',toolCallId:'write-1|call',toolName:'write',isError:false});
+  }
   send({type:'tool_execution_start',toolCallId:'shared-tool',toolName:'read'});
   send({type:'extension_ui_request',id:'shared-approval',method:'confirm',title:'permission-'+name});
  }
@@ -121,6 +128,7 @@ rl.on('line',line=>{const c=JSON.parse(line);
     }});
     await check('真实 RPC 写入之前恰好执行一次同步持久化钩子',()=>assert.equal(beforeSendCalls,1));
     await b.send({ type: 'prompt', id: 'same', message: 'B' }); await until(() => aEvents.some(e => e.type === 'agent_start') && bEvents.some(e => e.type === 'agent_start'));
+    await until(() => [aEvents,bEvents].every(events => events.some(e => e.type === 'response' && e.id === 'same')));
     await check('同 id 事件仍在独立发布闭包', () => { assert.equal(aEvents.filter(e => e.type === 'response' && e.id === 'same').length, 1); assert.equal(bEvents.filter(e => e.type === 'response' && e.id === 'same').length, 1); });
     await until(() => aEvents.some(e => e.type === 'extension_ui_request') && bEvents.some(e => e.type === 'extension_ui_request'));
     await check('真实 RPC 两条输出、Token 与相同 tool/request ID 不串线', () => {
@@ -130,6 +138,15 @@ rl.on('line',line=>{const c=JSON.parse(line);
       assert.equal(bEvents.find(e => e.type === 'message_end').message.usage.input, 22);
       assert.equal(aEvents.find(e => e.type === 'extension_ui_request').title, 'permission-A');
       assert.equal(bEvents.find(e => e.type === 'extension_ui_request').title, 'permission-B');
+    });
+    await check('Runtime 成功 write 只标记本会话 Git 行，不把路径或内容塞进工具事件', () => {
+      const status = cwd => ({projectRoot:fs.realpathSync.native(cwd),files:[{path:'private-folder/changed.txt'},{path:'other/changed.txt'}]});
+      const first = status(aDir), second = status(bDir);
+      a.markSessionEdits(first); b.markSessionEdits(second);
+      assert.equal(first.sessionEditCount, 1);
+      assert.deepEqual(first.files.map(f => !!f.sessionEdited), [true,false]);
+      assert.equal(second.sessionEditCount, 0);
+      assert.doesNotMatch(JSON.stringify(aEvents), /private-folder|private payload/);
     });
     const result = await a.abortAndWait({ type: 'abort' });
     await check('A 权威 Stop 后 B仍streaming', async () => { assert.equal(result.ok, true); assert.equal((await a.request({ type: 'get_state' })).isStreaming, false); assert.equal((await b.request({ type: 'get_state' })).isStreaming, true); });

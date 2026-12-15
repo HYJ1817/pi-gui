@@ -159,6 +159,7 @@ export const S = {
    * 「会话过滤」：账本里记的是 pi 工具参数里的原始路径（可能是绝对路径），
    * 而 Git 给的是项目相对路径，两边要先归一到同一个坐标系才能求交集。 */
   changes: {
+    sessionEditCount: 0,
     isRepo: false,
     loaded: false,
     files: [],

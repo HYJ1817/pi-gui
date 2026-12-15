@@ -957,7 +957,17 @@ const gitRoutes = createGitRoutes({
     if (id === undefined) return action(null);
     const identity = typeof id === 'string' && id ? runtimeRegistryRef?.workspaceIdentityOf?.(id) : null;
     if (!identity) throw Object.assign(Error('unknown_conversation'), { code: 'unknown_conversation' });
-    return withWorkspaceIdentity(identity, workspace => action(workspace.root));
+    return withWorkspaceIdentity(identity, workspace => {
+      // A dormant conversation still has a Git workspace, but no live ledger.
+      // Revalidate the captured owner after Git returns, never borrow a restart.
+      const owner = runtimeRegistryRef.getOwner(id);
+      return action(workspace.root, (status, exclusions) => {
+        if (!owner || owner.workspaceId !== identity.id || owner.workspaceEpoch !== identity.epoch) return;
+        let adapter;
+        try { adapter = runtimeRegistryRef.getAdapter(owner); } catch { return; }
+        adapter?.markSessionEdits?.(status, exclusions);
+      });
+    });
   },
 });
 /* Specs, Files and Terminal share the focused conversation's project cwd.
