@@ -323,7 +323,7 @@ export const fetchPiUpdate = (force = false) => getJSON('/api/pi-update' + (forc
 
 /** 启动 Pi 更新（写操作）。
  *
- *  body 只认这四个键（后端忽略其余一切，所以这里也**只发**这四个）：
+ *  更新确认只传动作、确认标志、版本和后端签发的 confirmationId。
  *  `action:'update'` / `confirm:true` / 两个 expected 版本号。`__expectedCwd`
  *  是「工作区没在切」的守卫（与 mcp-native 的 staleGuard 同一套）——
  *  点按钮那一刻的 cwd 带上去，切了项目就让后端拒掉，而不是去替换正在换的 runtime。

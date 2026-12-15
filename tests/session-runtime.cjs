@@ -153,6 +153,25 @@ rl.on('line',line=>{const c=JSON.parse(line);
         assert.equal(failed.getState().state, 'error');
       } finally { await failed.dispose(); }
     });
+    await check('独立 Runtime 在 CLI 准备期间安装身份变化时不交给 supervisor spawn', async () => {
+      const { createPiLaunch } = await import('../server/pi-launch.js');
+      const { createPiSupervisor } = await import('../server/pi-supervisor.js');
+      const launch = createPiLaunch({ piBin: cli, env: options.env });
+      let identity = launch.identityKey(), spawnCount = 0;
+      const piLaunch = { ...launch, identityKey: () => identity };
+      const childRuntime = await createSessionRuntime({ ...options, piLaunch,
+        captureProviderLaunch: async () => { identity = 'fixture-install-b'; return null; },
+        supervisorFactory: config => ({ ...createPiSupervisor(config),
+          spawnProcess() { spawnCount++; throw Error('unexpected spawn'); } }),
+        context: { cwd: bDir, owner: { conversationId: 'identity-race' }, isCurrent: () => true }, emit() {},
+      });
+      try {
+        await assert.rejects(() => childRuntime.start(), error => error.code === 'runtime_start_failed');
+        assert.equal(identity, 'fixture-install-b');
+        await assert.rejects(() => childRuntime.start(), error => error.code === 'runtime_start_failed');
+        assert.equal(spawnCount, 0);
+      } finally { await childRuntime.dispose(); }
+    });
     await a.dispose();
     await check('A清理整树后 B继续RPC', async () => { assert.equal(a.cleanupConfirmed(), true); assert.equal((await b.request({ type: 'get_state' })).sessionId, 'B'); });
     await check('清理失败后只重试失败资源；并发 dispose 共用一次尝试且 B 保持可读', async () => {

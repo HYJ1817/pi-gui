@@ -136,7 +136,7 @@ function readPiMinNode(packageDir, fsApi) {
  * 与 bridge 共用 `formatLaunch()` 的 launch spec；参数固定、无用户输入；
  * 12 秒超时；进程树由注入的 `killTree` 收掉；不记录 stdout / stderr 原文。
  */
-export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill(), timeoutMs = RPC_TIMEOUT_MS }) {
+export function probePiRpc({ bin, launcher, env, isWin, killTree = (child) => child.kill(), timeoutMs = RPC_TIMEOUT_MS }) {
   return new Promise((resolve) => {
     const startedAt = Date.now();
     let child = null;
@@ -159,7 +159,8 @@ export function probePiRpc({ bin, env, isWin, killTree = (child) => child.kill()
     };
 
     try {
-      const spec = formatLaunch(bin, RPC_ARGS, isWin);
+      const spec = launcher ? launcher(RPC_ARGS) : formatLaunch(bin, RPC_ARGS, isWin);
+      if (!spec) return finish({ ok: false, code: 'missing-entry' });
       child = spawn(spec.command, spec.spawnArgs, {
         cwd: os.tmpdir(),
         env: safeEnv(env),
@@ -398,7 +399,7 @@ export function createEnvironmentSetup({
       : (args) => probePiRpc({ ...args, killTree: killTree || ((child) => child.kill()) });
     let result;
     try {
-      const raw = await probe({ bin, env: rpcEnv(), isWin, timeoutMs: RPC_TIMEOUT_MS });
+      const raw = await probe({ bin, launcher: piLaunch?.launcher, env: rpcEnv(), isWin, timeoutMs: RPC_TIMEOUT_MS });
       result = raw && raw.ok
         ? { state: 'ready', code: null, checkedAt: new Date(now()).toISOString(), ms: Number.isInteger(raw.ms) ? raw.ms : null }
         : { state: 'failed', code: (raw && typeof raw.code === 'string') ? raw.code : 'failed', checkedAt: new Date(now()).toISOString(), ms: Number.isInteger(raw && raw.ms) ? raw.ms : null };
@@ -524,9 +525,7 @@ export function createEnvironmentSetup({
      * 展示的来源要区分 PI_BIN / 手动覆盖 / 受管目录，所以以 store 为准。 */
     const effective = store.effectivePiBin();
     const locked = Boolean(effective.locked);
-    const source = present
-      ? (effective.source === 'path' ? identity.source : effective.source)
-      : (locked ? 'locked' : 'none');
+    const source = present ? effective.source : (locked ? 'locked' : 'none');
     const baseline = oldestBaseline();
     const belowOldest = Boolean(version && baseline && compareVersions(version, baseline.version) < 0);
     const malformed = state.status === 'malformed';
@@ -538,7 +537,7 @@ export function createEnvironmentSetup({
     if (!present) {
       status = 'needs-install';
       action = locked ? 'manual' : 'install-pi';
-      detail = locked
+      detail = locked && effective.bin === null ? '已选定的 Pi 入口发生变化，请修复原安装或手动选择路径。' : locked
         ? '已通过 PI_BIN 或手动路径指定 Pi，但这个入口不可用。请修正路径，或清除指定后由向导安装。'
         : '尚未找到 Pi。向导可以把它安装到当前用户目录，不会覆盖系统里已有的安装。';
     } else if (rpc.code === 'unsupported-no-mcp') {
@@ -757,7 +756,7 @@ export function createEnvironmentSetup({
       node.status, node.version, node.source, pi.status, pi.version, pi.source, pi.locked,
       pi.rpc?.state, pi.rpc?.code, Boolean(interrupted),
     ])).digest('hex');
-    const piBinSource = store.effectivePiBin().source;
+    const selectedPi = store.effectivePiBin();
     // 最后一次读取安装配置后再提交本次推迟状态、RPC 缓存和报告。
     if (request !== pendingCheck) return check();
     if (key !== launchKey()) throw new Error('identity-changed');
@@ -788,7 +787,7 @@ export function createEnvironmentSetup({
         lastRequiredReady: config.setup.lastRequiredReady,
         skippedOptionalAt: config.setup.skippedOptionalAt || null,
         piBinOverride: config.piBinOverride ? redact(config.piBinOverride) : null,
-        piBinSource,
+        piBinSource: selectedPi.source,
       },
       components: { node: clean(node), pi: clean(pi), git: clean(git) },
       items: [clean(node), clean(pi), clean(git)],
@@ -804,7 +803,7 @@ export function createEnvironmentSetup({
         scope: 'user',
       },
       notes: [
-        pi.locked ? '已检测到 PI_BIN 或手动 Pi 路径，向导不会覆盖它。' : null,
+        pi.locked && selectedPi.bin ? '已检测到 PI_BIN 或手动 Pi 路径，向导不会覆盖它。' : null,
         node.npm.present ? null : 'npm 未找到；安装 Pi 前需要先补齐 Node.js 自带的 npm。',
         isWin ? null : '当前平台只提供检测；自动安装目前仅支持 Windows。',
       ].filter(Boolean),

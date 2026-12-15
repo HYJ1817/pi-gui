@@ -441,7 +441,7 @@ export function projectRuntimeEvent(event, activity = null) {
 export async function createSessionRuntime({ context, emit, executionProfile = undefined, subagentLaunch = null,
   withParentStop = null, createSubagentParent = null, parentToolPolicy = null,
   createSubagentToolPolicy = null, bindToolPolicy = null, probeSubagentModelSelection = null, resolveToolCoordination = null,
-  piBin = 'pi', env = process.env, dataDir,
+  piBin = 'pi', piLaunch = null, env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
   captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null } = {}) {
@@ -456,7 +456,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     if (['PI_PROVIDER','PI_MODEL','PI_THINKING','PI_NO_SESSION'].includes(key.toUpperCase())) delete runtimeEnv[key];
   }
   const runtime = createRuntime({ initialCwd: context.cwd });
-  const launch = createPiLaunch({ piBin, env: runtimeEnv, getCwd: () => context.cwd });
+  const launch = piLaunch ?? createPiLaunch({ piBin, env: runtimeEnv, getCwd: () => context.cwd });
   const entry = launch.cliEntry();
   if (!entry?.ok || entry.kind !== 'node' || !fs.statSync(entry.entryPath).isFile()) throw fail('pi_entry_unproven');
   // SEA is not a Node script runner. Resolve the same Node executable the npm
@@ -633,17 +633,23 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       if (current()) emit(projectRuntimeEvent(event));
     }
   }
-  rpc = createRpcBridge({ runtime, launch: { ...launch, bin: node }, piBin: node, isWin: false,
+  // Supervisor 直接托管 Node。入口和扩展均属于构造时的安装，重启时仍须核对。
+  const supervisedLaunch = {
+    bin: node,
+    identityKey: () => launch.identityKey() === entry.identityKey ? entry.identityKey : null,
+    launcher(args) {
+      spawnedLaunchKey = sinceProbeCacheKey(launch, node, entry);
+      return { command: node, spawnArgs: [...entry.baseArgs, ...args], shell: false };
+    },
+  };
+  rpc = createRpcBridge({ runtime, launch: supervisedLaunch, isWin: false,
     autoRestart: false,
     env: { ...runtimeEnv, ELECTRON_RUN_AS_NODE: '1', PI_NO_CONTINUE: '1' }, projectLaunch: launchOptions,
     browserLaunch: runtimeBrowser && { ...runtimeBrowser, prepare: () => runtimeBrowser.prepare(context.getOwner?.()) },
     processLaunch: restricted ? null : managed,
     sessionChangeLaunch: restricted ? null : changes, toolLaunch, planLaunch: planBridge,
     editLaunch, htmlLaunch: htmlBridge, subagentLaunch: restricted ? null : subagentLaunch || nativeParent,
-    spawnProcess: (_command, args, opts) => {
-      spawnedLaunchKey = sinceProbeCacheKey(launch, node, entry);
-      return supervisor.spawnProcess(node, [...entry.baseArgs, ...args], { ...opts, shell: false });
-    },
+    spawnProcess: supervisor.spawnProcess,
     killProcessTree: supervisor.killProcessTree,
     captureProviderLaunch: captureProviderLaunch && (scope => captureProviderLaunch(scope, launch, entry)),
     publish(event) {

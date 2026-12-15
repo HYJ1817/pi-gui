@@ -611,7 +611,9 @@ async function packagedServerCases(dir) {
   // Existing launch identity resolves this shim to its adjacent installed package.
   // No project is activated, so the shim never runs and no real Pi is invoked.
   const shim = path.join(binDir, 'pi.cmd');
-  fs.writeFileSync(shim, '@echo off\r\nexit /b 0\r\n');
+  const manifest = path.join(packageDir, 'package.json');
+  fs.writeFileSync(manifest, JSON.stringify({ ...JSON.parse(fs.readFileSync(manifest)), bin: { pi: 'index.js' } }));
+  fs.writeFileSync(shim, require('./fixtures/pi-npm-shim.cjs').npmShim('index.js'));
   const listener = net.createServer();
   await new Promise((resolve, reject) => { listener.once('error', reject); listener.listen(0, '127.0.0.1', resolve); });
   const port = listener.address().port;

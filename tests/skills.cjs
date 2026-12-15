@@ -188,6 +188,15 @@ function writeJson(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(data, null, 2) + '\n', 'utf8');
 }
+function makeMcpPiPackage(world, version) {
+  const pkg = path.join(world.base, 'prefix', 'node_modules', '@earendil-works', 'pi-coding-agent');
+  const cli = 'dist/bundle/cli.js';
+  const binPath = path.join(pkg, cli);
+  fs.mkdirSync(path.dirname(binPath), { recursive: true });
+  fs.writeFileSync(binPath, '#!/usr/bin/env node\n', 'utf8');
+  writeJson(path.join(pkg, 'package.json'), { name: '@earendil-works/pi-coding-agent', version, bin: { pi: cli } });
+  return { pkg, binPath };
+}
 const listTmp = (dir) => {
   try {
     return fs.readdirSync(dir).filter((n) => n.endsWith('.tmp'));
@@ -981,12 +990,11 @@ const listTmp = (dir) => {
     /* 造一个「像 0.87.0」的假 pi 包：built-in 只有 llama.cpp，ExtensionAPI 没有
      * registerMcpServer —— 这就是「旧版本安全降级」要保住的那一档。 */
     const w = mkWorld('mcp-legacy087');
-    const pkg = path.join(w.base, 'prefix', 'node_modules', '@earendil-works', 'pi-coding-agent');
+    const { pkg, binPath } = makeMcpPiPackage(w, '0.87.0');
     fs.mkdirSync(path.join(pkg, 'dist', 'extensions', 'llama'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'dist', 'core', 'extensions'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'dist', 'modes', 'rpc'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'docs'), { recursive: true });
-    writeJson(path.join(pkg, 'package.json'), { name: '@earendil-works/pi-coding-agent', version: '0.87.0', bin: { pi: 'dist/cli.js' } });
     fs.writeFileSync(
       path.join(pkg, 'dist', 'extensions', 'index.js'),
       'export const builtInExtensions = [{ name: "llama.cpp", factory: llamaExtension, hidden: true }];\n',
@@ -1002,10 +1010,6 @@ const listTmp = (dir) => {
       'export type RpcCommand = {\n    type: "prompt";\n} | {\n    type: "get_state";\n};\n\nexport type RpcResponse = {\n    type: "response";\n};\n',
       'utf8'
     );
-    const binPath = path.join(w.base, 'prefix', 'bin', 'pi');
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-    fs.writeFileSync(binPath, '#!/usr/bin/env node\n', 'utf8');
-
     const env = { HOME: w.home, PI_CODING_AGENT_DIR: w.agent, PI_BIN: binPath };
     const mcp = createMcp({ runtime: mkRuntime(w.proj), env, piBin: binPath });
     const b = mcp.readReport();
@@ -1028,12 +1032,11 @@ const listTmp = (dir) => {
   {
     /* 造一个「像 0.99.x」的假 pi 包：四个 built-in，ExtensionAPI 有 registerMcpServer。 */
     const w = mkWorld('mcp-native099');
-    const pkg = path.join(w.base, 'prefix', 'node_modules', '@earendil-works', 'pi-coding-agent');
+    const { pkg, binPath } = makeMcpPiPackage(w, '0.99.1');
     fs.mkdirSync(path.join(pkg, 'dist', 'extensions'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'dist', 'core', 'extensions'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'dist', 'modes', 'rpc'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'docs'), { recursive: true });
-    writeJson(path.join(pkg, 'package.json'), { name: '@earendil-works/pi-coding-agent', version: '0.99.1' });
     fs.writeFileSync(
       path.join(pkg, 'dist', 'extensions', 'index.js'),
       [
@@ -1058,10 +1061,6 @@ const listTmp = (dir) => {
       'utf8'
     );
     fs.writeFileSync(path.join(pkg, 'docs', 'mcp.md'), '# MCP Servers\n\n```bash\npi mcp add filesystem -- npx -y @modelcontextprotocol/server-filesystem .\n```\n', 'utf8');
-    const binPath = path.join(w.base, 'prefix', 'bin', 'pi');
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-    fs.writeFileSync(binPath, '#!/usr/bin/env node\n', 'utf8');
-
     const env = { HOME: w.home, PI_CODING_AGENT_DIR: w.agent, PI_BIN: binPath };
     const b = createMcp({ runtime: mkRuntime(w.proj), env, piBin: binPath }).readReport();
 
@@ -1083,14 +1082,10 @@ const listTmp = (dir) => {
   {
     /* 形状不认识 → supported=null（不许猜成 false），builtins=null。 */
     const w = mkWorld('mcp-unknown-shape');
-    const pkg = path.join(w.base, 'prefix', 'node_modules', '@earendil-works', 'pi-coding-agent');
+    const { pkg, binPath } = makeMcpPiPackage(w, '9.9.9');
     fs.mkdirSync(path.join(pkg, 'dist', 'extensions'), { recursive: true });
     fs.mkdirSync(path.join(pkg, 'dist', 'modes', 'rpc'), { recursive: true });
-    writeJson(path.join(pkg, 'package.json'), { name: '@earendil-works/pi-coding-agent', version: '9.9.9' });
     fs.writeFileSync(path.join(pkg, 'dist', 'extensions', 'index.js'), 'export const somethingElse = [];\n', 'utf8');
-    const binPath = path.join(w.base, 'prefix', 'bin', 'pi');
-    fs.mkdirSync(path.dirname(binPath), { recursive: true });
-    fs.writeFileSync(binPath, 'x', 'utf8');
     const b = createMcp({ runtime: mkRuntime(w.proj), env: { HOME: w.home, PI_CODING_AGENT_DIR: w.agent, PI_BIN: binPath }, piBin: binPath }).readReport();
     check('L22. built-in 清单形状不认识 → builtins 未知，不硬说没有', () => b.builtins.known === true && b.builtins.entries === null || JSON.stringify(b.builtins));
     check('L23. 两个判据都缺证据 → supported 保持 null（不猜成 false）', () => b.supported === null || JSON.stringify(b.supported));

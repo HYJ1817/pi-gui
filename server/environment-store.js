@@ -16,6 +16,9 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { compareVersions } from './pi-compat-matrix.js';
+import { inspectPiEntry, resolveExecutable } from './pi-launch.js';
+import { parsePiVersion } from './pi-version.js';
 
 /** 官方 Pi 包名。与 pi-launch / pi-update / capability-install 同一个常量语义。 */
 export const PI_PACKAGE = '@earendil-works/pi-coding-agent';
@@ -81,6 +84,34 @@ function isDir(fsApi, dir) {
   } catch {
     return false;
   }
+}
+
+function selectWindowsPi(managed, env, fsApi) {
+  const roots = [env.APPDATA, env.LOCALAPPDATA].filter(dir => dir && path.isAbsolute(dir));
+  const prefixes = roots.map(dir => path.join(dir, 'npm'));
+  const searchPath = env.PATH ?? env.Path ?? env.path ?? '';
+  if (!managed) {
+    const bin = resolveExecutable('pi', { env, isWin: true, windowsProgramsOnly: true });
+    if (!bin) return null;
+    const standard = prefixes.some(root => path.relative(path.join(root, 'pi.cmd'), bin) === '');
+    return { bin, source: 'path', requirePackage: standard || Boolean(inspectPiEntry(bin).entry) };
+  }
+  const fallback = { bin: managed, source: 'managed', requirePackage: true };
+  const managedVersion = parsePiVersion(inspectPiEntry(managed).entry?.version).value;
+  if (!managedVersion) return fallback;
+  for (const part of searchPath.split(path.delimiter)) {
+    const dir = part.trim().replace(/^"(.*)"$/, '$1');
+    if (!path.isAbsolute(dir)) continue;
+    const prefix = prefixes.find(root => path.relative(root, dir) === '');
+    if (!prefix) continue;
+    const bin = path.join(prefix, 'pi.cmd');
+    if (!validatePiBinOverride(bin, { fsApi, isWin: true }).ok) continue;
+    const version = parsePiVersion(inspectPiEntry(bin).entry?.version).value;
+    if (version && !version.split('+')[0].includes('-') && compareVersions(version, managedVersion) === 1) {
+      return { bin, source: 'path', requirePackage: true };
+    }
+  }
+  return fallback;
 }
 
 /** 手动路径的字符白名单。pi-launch 在 Windows 上会把 bin 拼进一条 cmd 命令串，
@@ -150,6 +181,7 @@ export function createEnvironmentStore({
   fsApi = fs,
   now = () => Date.now(),
   runtimeDirOverride = null,
+  isWin = process.platform === 'win32',
 } = {}) {
   if (typeof dataDir !== 'string' || !dataDir) throw new Error('environment store requires dataDir');
   const configFile = path.join(dataDir, 'environment.json');
@@ -162,7 +194,8 @@ export function createEnvironmentStore({
     return path.join(dataDir, 'runtime');
   })();
 
-  const isWin = process.platform === 'win32';
+  let selectedPi;
+  let verifyingPi = null;
 
   function readConfig() {
     let stat;
@@ -243,23 +276,88 @@ export function createEnvironmentStore({
     return isFile(fsApi, bin) ? bin : null;
   }
 
+  // 标记放在目标目录外，部分删除不会先把标记删掉。目录同卷 rename 后
+  // 文件 ID 不变，回滚到旧目录或重试时也能分辨每次候选。
+  function pendingPiMarker(dir) {
+    const stat = fsApi.statSync(dir, { bigint: true });
+    return path.join(runtimeRoot, `.pi-pending-${stat.dev}-${stat.ino}`);
+  }
+
+  function beginPiVerification(staging) {
+    const marker = pendingPiMarker(staging);
+    const { piPrefix } = paths();
+    const previousMarker = isDir(fsApi, piPrefix) ? pendingPiMarker(piPrefix) : null;
+    fsApi.writeFileSync(marker, '', { flag: 'wx', mode: 0o600 });
+    verifyingPi = marker;
+    return {
+      commit() {
+        if (pendingPiMarker(piPrefix) !== marker) throw new Error('Pi directory changed');
+        fsApi.unlinkSync(marker);
+        verifyingPi = null;
+      },
+      rollback(restored) {
+        verifyingPi = null;
+        // 删除候选成功后，恢复旧目录仍可能因占用失败。
+        if (restored || !fsApi.lstatSync(piPrefix, { throwIfNoEntry: false })) {
+          fsApi.rmSync(marker, { force: true });
+        }
+      },
+      discardPrevious(backup) {
+        // 重试成功且旧候选已经删除，才能丢弃它的隔离标记。
+        if (previousMarker && !fsApi.lstatSync(backup, { throwIfNoEntry: false })) {
+          fsApi.rmSync(previousMarker, { force: true });
+        }
+      },
+    };
+  }
+
+  function pendingPi(dir) {
+    try {
+      const marker = pendingPiMarker(dir);
+      return marker !== verifyingPi && Boolean(fsApi.lstatSync(marker, { throwIfNoEntry: false }));
+    } catch { return true; }
+  }
+
   function managedPiBin() {
     const bin = paths().piBin;
-    return isFile(fsApi, bin) ? bin : null;
+    return isFile(fsApi, bin) && !pendingPi(path.dirname(bin)) ? bin : null;
   }
 
   /**
    * 实际要交给 `pi-launch` 的命令。
-   * 优先级：`PI_BIN` 环境变量 > 用户在设置里指定的路径 > Pi GUI 自己装的 Pi > `pi`。
+   * 显式路径优先。Windows 双安装只在首次发现受管 Pi 时比较一次，
+   * 进程运行中升级或更改版本不会让现有会话切换到另一份安装。
    * 环境变量是用户已有配置，**永不覆盖、永不忽略**。
    */
-  function effectivePiBin({ envPiBin = env.PI_BIN } = {}) {
+  function resolvePiSelection({ envPiBin = env.PI_BIN } = {}) {
     if (typeof envPiBin === 'string' && envPiBin.trim()) return { bin: envPiBin.trim(), source: 'env', locked: true };
     const cfg = read();
     if (cfg.piBinOverride) return { bin: cfg.piBinOverride, source: 'override', locked: true };
-    const managed = managedPiBin();
-    if (managed) return { bin: managed, source: 'managed', locked: false };
-    return { bin: 'pi', source: 'path', locked: false };
+    if (!selectedPi) {
+      const managed = managedPiBin();
+      if (!isWin && managed) return { bin: managed, source: 'managed', locked: false };
+      if (isWin) selectedPi = selectWindowsPi(managed, env, fsApi);
+      if (selectedPi?.source === 'path' && pendingPi(path.dirname(selectedPi.bin))) selectedPi = null;
+    }
+    if (selectedPi) {
+      // 只锁定位置。npm 替换文件时重新验证，安装缺失或异常期间不切到另一份 Pi。
+      const { bin, source, requirePackage } = selectedPi;
+      if (pendingPi(path.dirname(bin))) return { bin: null, source, locked: true };
+      const inspected = inspectPiEntry(bin);
+      if (!inspected.fingerprint || (requirePackage && !inspected.entry)) return { bin: null, source, locked: true };
+      return { bin, source, locked: false, inspected };
+    }
+    // Windows 不把项目里的同名脚本当成自动发现的全局安装。
+    return { bin: isWin ? null : 'pi', source: 'path', locked: false };
+  }
+
+  function effectivePiBin(options) {
+    const { bin, source, locked } = resolvePiSelection(options);
+    return { bin, source, locked };
+  }
+
+  function clearRolledBackPiSelection() {
+    if (selectedPi?.source === 'managed' && !managedPiBin()) selectedPi = null;
   }
 
   /**
@@ -391,6 +489,9 @@ export function createEnvironmentStore({
     write,
     patch,
     effectivePiBin,
+    resolvePiSelection,
+    beginPiVerification,
+    clearRolledBackPiSelection,
     managedNodeDir,
     managedGitBin,
     managedPiBin,

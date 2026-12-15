@@ -15,13 +15,13 @@
  *
  * 2. **只跑官方 self-update。** 真更新执行的命令永远是 `pi update --self`，
  *    而且用的是**当前 launch identity** 证明过的那份 pi（`server/pi-launch.js`
- *    的 `packageDir` → `buildPiEntry()`）。**绝不自作主张**：
+ *    的 `cliEntry()`）。**绝不自作主张**：
  *    不 `npm install -g`、不 pnpm/bun、不下载安装包、不 fallback 到 PATH 上的
  *    另一份 `pi`（那正是 P20.5「两份 identity」的老坑）。
  *    路径证明不了就拒绝，并如实告诉用户「当前这份 Pi 无法通过官方 self-update 更新」。
  *
  * 3. **不接受 renderer 传任何执行参数。** endpoint 只认 `action/confirm/
- *    expectedCurrentVersion/expectedLatestVersion`（+ 一个 workspace 过期守卫）。
+ *    expectedCurrentVersion/expectedLatestVersion/confirmationId`（+ 一个 workspace 过期守卫）。
  *    command / args / packageName / version / url / installCommand 一律忽略，
  *    所以它不可能是「任意命令执行器」。
  *
@@ -49,6 +49,7 @@
  * `{ok:false, code:'offline'}`。检查失败只影响这一块 UI，
  * 绝不影响启动 / Bridge / Chat / Planner / MCP / Git / 诊断。
  */
+import { randomUUID } from 'node:crypto';
 import { compareVersions } from './pi-compat-matrix.js';
 /* 脱敏是**共享**的：Capability 安装走同一条边界，所以规则只有一份（lib/redact.js）。
  * 这里继续 re-export，保持 `server/pi-update.js` 的公开名字不变。 */
@@ -78,7 +79,7 @@ const MAX_OUTPUT_CHARS = 4000;
 const STATUS_FIELDS = Object.freeze([
   'ok', 'phase', 'currentVersion', 'latestVersion', 'packageName',
   'updateAvailable', 'verification', 'canUpdate', 'reason', 'cached',
-  'installedVersion', 'errorCode', 'error', 'checkedAt', 'running',
+  'installedVersion', 'confirmationId', 'errorCode', 'error', 'checkedAt', 'running',
 ]);
 
 /** 离线开关。仓库里以前没有这个变量，本轮为「检查」这类公网行为新加：
@@ -101,8 +102,10 @@ function fail(code, error, extra = {}) {
 
 export function createPiUpdate({
   env = process.env,
-  /** 读当前版本：`server/pi-version.js` 的 read（含 verification / verifiedAgainst）。 */
+  /** 生产使用 piVersion.readAsync。兼容已有同步读取器。 */
   readVersion = null,
+  /** 返回当前 launch identity（只在后端使用，不进入响应）。 */
+  resolveIdentity = null,
   /** 解析「这份 pi 的官方 CLI 入口」：`{ok:true, entry}` 或 `{ok:false, code}`。 */
   resolveUpdaterTarget = null,
   /** 跑 updater：`(args, opts) => Promise<{ok, exitCode, timedOut, spawnFailed, error, stdout, stderr}>`。 */
@@ -110,7 +113,7 @@ export function createPiUpdate({
   /** 维护暂停 / 恢复（rpc-bridge）。 */
   pauseBridge = null,
   resumeBridge = null,
-  /** 更新成功后清掉所有与 Pi 包 identity 绑定的缓存。 */
+  /** updater 结束后清掉所有与 Pi 包 identity 绑定的缓存，失败也可能已替换文件。 */
   invalidateCaches = null,
   /** 服务端闸门：返回 `{code, error}` 或 null（忙就别更新）。 */
   busyReason = null,
@@ -128,7 +131,7 @@ export function createPiUpdate({
 
   /* ---------- 两个**互不兼任**的状态 ----------
    *
-   * 1. `checkCache` —— 公网版本检查的结果（可 TTL 复用）。
+   * 1. `remoteCache` —— 公网版本检查结果（可 TTL 复用）。`lastCheck` 仅供诊断与核对确认。
    * 2. `updateState` —— 更新执行本身的状态：跑的时候是相位，
    *    跑完是**终态**（latest / failed），带 installedVersion / errorCode。
    *
@@ -136,22 +139,60 @@ export function createPiUpdate({
    * `phase:'available', running:false`，前端据此停掉轮询、重新点亮「更新到
    * 1.0.0」按钮 —— 后台还在替换文件。更新失败更糟：失败结果被下一次检查
    * 直接覆盖成 available。所以现在**检查缓存不许兼任更新运行状态**：
-   * 只要有 updateState，GET 一律回它，既不回旧缓存也不打公网。 */
-  let checkCache = null; // { at, payload }
+   * 正在更新或同一安装保有终态时，普通 GET 一律回它。 */
+  let remoteCache = null; // { at, latestVersion }
+  let lastCheck = null; // { identity, payload }
   let checkInflight = null;
   let updateInflight = null;
-  let updateState = null; // { phase, ctx, startedAt, result|null }
+  let updateState = null; // { phase, ctx, identity, startedAt, result|null }
   let checkPhase = 'idle'; // 仅用于「检查」这条线（idle/checking/available/latest/failed）
-  let lastError = null; // { code, error } —— 检查或更新的最近一次失败
+  let lastError = null; // { code, identity } —— 最近一次检查失败，更新失败由 updateState 保存
 
-  function currentVersionInfo(force = false) {
-    if (typeof readVersion !== 'function') return { value: null, verification: 'unchecked' };
+  async function currentVersionInfo() {
     try {
-      const v = readVersion({ force }) || {};
-      return { value: isVersionText(v.value) ? v.value.trim() : null, verification: v.verification || 'unchecked' };
+      const v = await readVersion({ force: true });
+      return { value: isVersionText(v?.value) ? v.value.trim() : null, verification: v?.verification || 'unchecked' };
     } catch {
       return { value: null, verification: 'unchecked' };
     }
+  }
+
+  function currentIdentity() {
+    if (typeof resolveIdentity !== 'function') return null;
+    try {
+      const value = resolveIdentity();
+      if (!value || typeof value !== 'object') return null;
+      return {
+        key: typeof value.key === 'string' ? value.key : null,
+        packageDir: typeof value.packageDir === 'string' ? value.packageDir : null,
+      };
+    } catch {
+      return null;
+    }
+  }
+
+  function sameLaunchIdentity(a, b) {
+    if (!resolveIdentity) return true;
+    return Boolean(a?.key && a.key === b?.key && a.packageDir === b.packageDir);
+  }
+
+  // 更新期间 npm 可能正在替换文件。等复验结束后，才按安装身份淘汰旧状态。
+  // 公网版本的 TTL 独立保留，诊断快照也可以安全地调用这里。
+  function discardStaleStatus() {
+    if (!resolveIdentity || updateInflight) return;
+    const previous = updateState || lastCheck || lastError;
+    if (!previous && !checkInflight?.identity) return;
+    const identity = currentIdentity();
+    // 公网阶段可以合并。已开始的本机探测只允许同一身份的请求加入。
+    if (checkInflight?.identity && !sameLaunchIdentity(checkInflight.identity, identity)) {
+      checkInflight = null;
+      checkPhase = 'idle';
+    }
+    if (!previous || sameLaunchIdentity(previous.identity, identity)) return;
+    updateState = null;
+    lastCheck = null;
+    lastError = null;
+    checkPhase = checkInflight ? 'checking' : 'idle';
   }
 
   /** 状态负载（固定字段集，永远是这几个 key）。 */
@@ -242,104 +283,118 @@ export function createPiUpdate({
     });
   }
 
-  /**
-   * 检查有没有新版本。**单飞 + TTL 缓存**：并发调用只会打一次公网，
-   * 失败一律不缓存（下次仍可重试），且永不抛。
-   *
-   * ⚠️ 只有「没有任何更新状态」或调用方**显式 force**（用户点「检查 Pi 更新」）
-   * 时才会走公网检查。更新中 / 更新终态一律回 updateStatusPayload()。
-   */
-  function readStatus({ force = false } = {}) {
-    if (updateInflight || (updateState && !force)) {
-      return Promise.resolve(updateStatusPayload());
-    }
-    /* 显式 force = 用户主动要一次新检查：这时才允许把终态覆盖掉。 */
-    if (force) updateState = null;
-    if (isOffline(env)) {
-      checkPhase = checkPhase === 'failed' ? 'failed' : checkPhase;
-      return Promise.resolve(payload({ ok: false, code: 'offline', error: '离线模式：已跳过 Pi 版本检查', errorCode: 'offline' }));
-    }
-    if (!doFetch) {
-      return Promise.resolve(payload({ ok: false, error: '当前环境没有可用的 fetch', errorCode: 'no-fetch' }));
-    }
-    if (checkCache && !force && now() - checkCache.at < ttlMs) {
-      return Promise.resolve({ ...checkCache.payload, cached: true });
-    }
-    if (checkInflight) return checkInflight;
-
-    checkPhase = 'checking';
-    checkInflight = (async () => {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), timeoutMs);
-      let res;
-      try {
-        res = await doFetch(LATEST_VERSION_URL, {
-          method: 'GET',
-          headers: {
-            /* 只有这两条。不带 cookie / token / Referer，也不带任何本机信息。 */
-            Accept: 'application/json',
-            'User-Agent': `pi-gui/${String(guiVersion).replace(/[^\w.+-]/g, '')}`,
-          },
-          redirect: 'error',
-          signal: controller.signal,
-        });
-      } catch (err) {
-        clearTimeout(timer);
-        const code = err && err.name === 'AbortError' ? 'timeout' : 'network';
-        checkPhase = 'failed';
-        lastError = { code, error: code === 'timeout' ? '检查超时' : '网络不可用' };
-        return payload({ ok: false, errorCode: code, error: lastError.error, phase: 'failed' });
-      }
-      clearTimeout(timer);
-      if (!res || !res.ok) {
-        checkPhase = 'failed';
-        const code = 'http-error';
-        lastError = { code, error: `检查失败（HTTP ${res ? res.status : '?'}）` };
-        return payload({ ok: false, errorCode: code, error: lastError.error, phase: 'failed' });
-      }
-      let body;
-      try {
-        body = await res.json();
-      } catch {
-        checkPhase = 'failed';
-        lastError = { code: 'invalid-response', error: '检查响应不是合法 JSON' };
-        return payload({ ok: false, errorCode: 'invalid-response', error: lastError.error, phase: 'failed' });
-      }
-      /* 形状校验：ok / version / packageName 三者都要对。
-       * packageName 陌生 → 直接判失败，**绝不**据此执行更新。 */
-      if (!body || body.ok !== true || !isVersionText(body.version) || typeof body.packageName !== 'string') {
-        checkPhase = 'failed';
-        lastError = { code: 'invalid-response', error: '检查响应形状不认识' };
-        return payload({ ok: false, errorCode: 'invalid-response', error: lastError.error, phase: 'failed' });
-      }
-      const packageName = body.packageName;
-      const latestVersion = body.version.trim();
-      if (packageName !== PI_PACKAGE) {
-        checkPhase = 'failed';
-        lastError = { code: 'foreign-package', error: '官方 endpoint 报的是另一个包，已忽略' };
-        return payload({ ok: false, errorCode: 'foreign-package', error: lastError.error, phase: 'failed' });
-      }
-      const cur = currentVersionInfo();
-      const updateAvailable = Boolean(cur.value && compareVersions(latestVersion, cur.value) === 1);
-      const target = resolveTarget();
-      const ok = payload({
-        phase: updateAvailable ? 'available' : 'latest',
-        currentVersion: cur.value,
-        latestVersion,
-        packageName,
-        updateAvailable,
-        verification: cur.verification,
-        canUpdate: updateAvailable && target.ok,
-        reason: !cur.value ? 'version-unknown' : (!updateAvailable ? 'latest' : (target.ok ? null : target.code)),
-        checkedAt: new Date(now()).toISOString(),
+  async function fetchLatest() {
+    const controller = new AbortController();
+    // fetch 和正文共用一个时限。即便底层忽略 abort，也要释放等待本次检查的所有请求。
+    const deadline = Promise.withResolvers();
+    const timer = setTimeout(() => {
+      deadline.reject(new Error('timeout'));
+      controller.abort();
+    }, timeoutMs);
+    let res, body;
+    try {
+      const request = doFetch(LATEST_VERSION_URL, {
+        method: 'GET',
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': `pi-gui/${String(guiVersion).replace(/[^\w.+-]/g, '')}`,
+        },
+        redirect: 'error',
+        signal: controller.signal,
       });
-      checkPhase = ok.phase;
-      checkCache = { at: now(), payload: ok };
-      return { ...ok, cached: false };
-    })().finally(() => {
-      checkInflight = null;
+      res = await Promise.race([request, deadline.promise]);
+      if (!res?.ok) {
+        void res?.body?.cancel?.().catch(() => {});
+        return fail('http-error', `检查失败（HTTP ${res ? res.status : '?'}）`);
+      }
+      body = await Promise.race([res.json(), deadline.promise]);
+    } catch (err) {
+      if (controller.signal.aborted || err?.name === 'AbortError') return fail('timeout', '检查超时');
+      return res ? fail('invalid-response', '检查响应不是合法 JSON') : fail('network', '网络不可用');
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!body || body.ok !== true || !isVersionText(body.version) || typeof body.packageName !== 'string') {
+      return fail('invalid-response', '检查响应形状不认识');
+    }
+    if (body.packageName !== PI_PACKAGE) return fail('foreign-package', '官方 endpoint 报的是另一个包，已忽略');
+    return { latestVersion: body.version.trim(), at: now() };
+  }
+
+  function checkFailed({ code, error }) {
+    checkPhase = 'failed';
+    lastCheck = null;
+    lastError = { code, identity: currentIdentity() };
+    return payload({ ok: false, errorCode: code, error, reason: code === 'version-unknown' ? code : null });
+  }
+
+  function superseded() {
+    discardStaleStatus();
+    if (updateState) return updateStatusPayload();
+    return payload({ ok: false, phase: 'failed', errorCode: 'check-stale', error: '检查已失效，请重新检查 Pi 更新' });
+  }
+
+  // 远端 TTL 与本机入口无关。每次重新取本机版本，跨 await 核验同一安装。
+  async function checkInstalled(check) {
+    const remote = check.cached ? remoteCache : await fetchLatest();
+    if (check !== checkInflight) return superseded();
+    if (remote.ok === false) return checkFailed(remote);
+    remoteCache = remote;
+    const identity = currentIdentity();
+    check.identity = identity;
+    const cur = await currentVersionInfo();
+    if (check !== checkInflight) return superseded();
+    if (!sameLaunchIdentity(identity, currentIdentity())) {
+      return checkFailed(fail('identity-changed', '检查时 Pi 安装入口已变化，请重新检查'));
+    }
+    if (!cur.value) return checkFailed(fail('version-unknown', '读不到本机 Pi 的版本号，请重新检查'));
+    const { latestVersion, at } = remote;
+    const updateAvailable = compareVersions(latestVersion, cur.value) === 1;
+    const target = updateAvailable ? resolveTarget() : null;
+    const canUpdate = Boolean(target?.ok && (!resolveIdentity || identity.packageDir));
+    checkPhase = updateAvailable ? 'available' : 'latest';
+    // 同版本的两份安装也必须分开确认。只发送随机 ID，实际路径和身份留在后端。
+    let confirmationId;
+    if (canUpdate && resolveIdentity) {
+      const previous = lastCheck?.payload;
+      const unchanged = previous?.confirmationId && previous.currentVersion === cur.value &&
+        previous.latestVersion === latestVersion && sameLaunchIdentity(lastCheck.identity, identity);
+      confirmationId = unchanged ? previous.confirmationId : randomUUID();
+    }
+    const status = payload({
+      currentVersion: cur.value,
+      latestVersion,
+      packageName: PI_PACKAGE,
+      updateAvailable,
+      verification: cur.verification,
+      canUpdate,
+      reason: !updateAvailable ? 'latest' : (canUpdate ? null : target.code || 'no-proven-entry'),
+      checkedAt: new Date(at).toISOString(),
+      cached: check.cached,
+      ...(confirmationId ? { confirmationId } : {}),
     });
-    return checkInflight;
+    lastCheck = { identity, payload: status };
+    lastError = null;
+    return { ...status };
+  }
+
+  function readStatus({ force = false } = {}) {
+    discardStaleStatus();
+    if (updateInflight || (updateState && !force)) return Promise.resolve(updateStatusPayload());
+    if (force) updateState = null;
+    if (isOffline(env)) return Promise.resolve(payload({ ok: false, error: '离线模式：已跳过 Pi 版本检查', errorCode: 'offline' }));
+    if (!doFetch) return Promise.resolve(payload({ ok: false, error: '当前环境没有可用的 fetch', errorCode: 'no-fetch' }));
+    // 主动刷新可越过正在比较的缓存结果。迟到的旧检查不能清掉新请求或覆盖其结果。
+    if (checkInflight && (!force || !checkInflight.cached)) return checkInflight.promise;
+    const cached = Boolean(!force && remoteCache && now() - remoteCache.at < ttlMs);
+    if (!cached) remoteCache = null;
+    checkPhase = 'checking';
+    const check = { cached };
+    checkInflight = check;
+    check.promise = checkInstalled(check).finally(() => {
+      if (checkInflight === check) checkInflight = null;
+    });
+    return check.promise;
   }
 
   /** 解析 updater 目标（官方 CLI 入口）。**证明不了就拒绝**，不退回 PATH。 */
@@ -347,7 +402,9 @@ export function createPiUpdate({
     if (typeof resolveUpdaterTarget !== 'function') return { ok: false, code: 'no-proven-entry' };
     try {
       const r = resolveUpdaterTarget();
-      if (r && r.ok === true && r.entry) return { ok: true, entry: r.entry };
+      if (r && r.ok === true && r.entry) {
+        return { ok: true, entry: r.entry };
+      }
       return { ok: false, code: (r && r.code) || 'no-proven-entry' };
     } catch {
       return { ok: false, code: 'no-proven-entry' };
@@ -371,17 +428,17 @@ export function createPiUpdate({
     /* 工作区过期守卫（与 mcp-native 的 staleGuard 同一套）：前端把点按钮那一刻的
      * cwd 带上来，这里与后端当前 cwd 比一次。切项目会让 pi 以新 cwd 重启 ——
      * 那次重启期间去替换 runtime 文件是我要避免的。 */
-    if (typeof currentCwd === 'function' && typeof body.__expectedCwd === 'string') {
+    function workspaceChanged() {
+      if (typeof currentCwd !== 'function' || typeof body.__expectedCwd !== 'string') return false;
       let nowCwd = '';
       try {
         nowCwd = currentCwd() || '';
       } catch {
         nowCwd = '';
       }
-      if (body.__expectedCwd !== nowCwd) {
-        return fail('workspace-stale', '工作区已经切换，请刷新后再试');
-      }
+      return body.__expectedCwd !== nowCwd;
     }
+    if (workspaceChanged()) return fail('workspace-stale', '工作区已经切换，请刷新后再试');
     if (isOffline(env)) return fail('offline', '离线模式：不会执行 Pi 更新');
 
     /* latest 必须重新确认，或用仍有效的可信缓存 —— 不采信前端传来的目标版本。
@@ -391,10 +448,15 @@ export function createPiUpdate({
      * 不会这么做**（见 readStatus 的 force 语义），所以失败不会在轮询中被悄悄
      * 覆盖成 available。成功终态则照常走 no-update：已经是最新了。 */
     const failedTerminal = Boolean(updateState && updateState.result && updateState.result.ok === false);
-    const status = await readStatus({ force: failedTerminal });
+    // 已在飞的 GET 可能在确认之前便拿到了本机版本。等它完成后独立重读，仍复用远端 TTL。
+    const joined = Boolean(checkInflight);
+    let status = await readStatus({ force: failedTerminal });
+    if (joined && status.ok && !updateInflight) status = await readStatus();
+    if (updateInflight) return fail('update-running', 'Pi 更新已经在进行中');
     if (!status || status.ok !== true) {
       return fail((status && status.errorCode) || 'check-failed', (status && status.error) || '无法确认最新版本');
     }
+    if (workspaceChanged()) return fail('workspace-stale', '工作区已经切换，请刷新后再试');
     const currentVersion = status.currentVersion;
     const latestVersion = status.latestVersion;
     if (typeof body.expectedCurrentVersion !== 'string' || body.expectedCurrentVersion !== currentVersion) {
@@ -405,6 +467,11 @@ export function createPiUpdate({
     }
     if (!status.updateAvailable) {
       return fail('no-update', '当前已经是最新版本，不需要更新');
+    }
+    if (!status.canUpdate) return fail('unsupported', '当前这份 Pi 无法通过官方 self-update 更新（没有证明到它的官方安装入口）');
+    if (resolveIdentity && (!status.confirmationId || body.confirmationId !== status.confirmationId ||
+        lastCheck?.payload.confirmationId !== status.confirmationId)) {
+      return fail('identity-changed', 'Pi 安装入口或确认信息已变化，请重新检查');
     }
     /* 服务端闸门：正在生成的回合 / 跑着的计划 / 独立验证 / 在飞的 CLI 动作 /
      * 正在切项目 —— 任何一条命中都拒绝（原因由注入方给）。 */
@@ -421,12 +488,17 @@ export function createPiUpdate({
     if (!target.ok) {
       return fail('unsupported', '当前这份 Pi 无法通过官方 self-update 更新（没有证明到它的官方安装入口）');
     }
+    const identity = currentIdentity();
+    if (!sameLaunchIdentity(lastCheck?.identity, identity)) {
+      return fail('identity-changed', 'Pi 安装入口已变化，请重新检查');
+    }
     return {
       ok: true,
       ctx: {
         currentVersion,
         latestVersion,
         entry: target.entry,
+        identity,
         /* 目标版本在兼容矩阵里核过没有 —— 一路带到终态，界面据此显示未验收警告。 */
         verification: status.verification || 'unchecked',
       },
@@ -444,18 +516,73 @@ export function createPiUpdate({
    */
   function finishUpdate(result) {
     /* 这次结论已经产生，检查缓存到此为止（下次普通 GET 只回终态）。 */
-    checkCache = null;
     if (updateState) {
       updateState.phase = result && result.ok === false ? 'failed' : 'latest';
       updateState.result = result;
     }
-    if (!result || result.ok !== true) {
-      lastError = {
-        code: (result && result.code) || 'update-failed',
-        error: (result && result.error) || '更新失败',
-      };
-    }
     return result;
+  }
+
+  /** 维护期间重验确认对象。npm 可以原地替换文件，但升级后的安装目录必须一致。 */
+  async function updatePaused(ctx) {
+    const { currentVersion, latestVersion, entry, identity } = ctx;
+    const versions = { currentVersion, latestVersion };
+    const changed = () => fail('identity-changed', 'Pi 安装入口已变化，请重新检查', versions);
+    if (!sameLaunchIdentity(identity, currentIdentity())) return changed();
+    const before = await currentVersionInfo();
+    if (!sameLaunchIdentity(identity, currentIdentity())) return changed();
+    if (!before.value) return fail('version-unknown', '读不到本机 Pi 的版本号，请重新检查', versions);
+    if (before.value !== currentVersion) {
+      return fail('stale-current', '当前 Pi 版本在更新前发生变化，请刷新后再试', {
+        currentVersion: before.value, latestVersion,
+      });
+    }
+
+    let updaterFailure = null;
+    try {
+      // 使用闸门核验过的同一个 entry，参数固定，不另行解析 PATH。
+      const raw = await runUpdater(['update', '--self'], { timeoutMs: updateTimeoutMs, maxStdoutBytes: MAX_OUTPUT_CHARS, entry });
+      if (raw?.ok !== true) {
+        const code = raw?.timedOut ? 'update-timeout' : raw?.spawnFailed ? 'update-spawn-failed' : 'update-failed';
+        updaterFailure = fail(code, raw?.error || raw?.stderr || '官方 updater 没有成功结束', versions);
+      }
+    } catch (err) {
+      updaterFailure = fail('update-spawn-failed', err?.message || 'updater 启动失败', versions);
+    }
+
+    // 原位替换可能先于超时或非零退出。只把本次结果绑定到同目录复核过的身份，
+    // 读到目标版本也不能覆盖 updater 的失败。
+    if (updateState) updateState.phase = 'verifying';
+    try {
+      invalidateCaches?.();
+    } catch {
+      // 清缓存失败时仍以强制重读的结果验收。
+    }
+    const installed = currentIdentity();
+    if (resolveIdentity && (!installed?.key || !installed.packageDir || installed.packageDir !== identity.packageDir)) {
+      return updaterFailure || changed();
+    }
+    const after = await currentVersionInfo();
+    if (!sameLaunchIdentity(installed, currentIdentity())) return updaterFailure || changed();
+    if (updateState) updateState.identity = installed;
+    if (updaterFailure) {
+      return { ...updaterFailure, currentVersion: after.value, verification: after.verification };
+    }
+    const installedVersion = after.value;
+    if (installedVersion !== latestVersion) {
+      return fail('verify-failed', `更新后读到的仍是 ${installedVersion || '未知版本'}，没有变成 ${latestVersion}`, {
+        ...versions, installedVersion,
+      });
+    }
+    if (updateState) updateState.phase = 'restarting';
+    return {
+      ok: true,
+      phase: 'latest',
+      currentVersion: installedVersion,
+      installedVersion,
+      latestVersion,
+      verification: after.verification,
+    };
   }
 
   /**
@@ -465,11 +592,6 @@ export function createPiUpdate({
    * 统一落终态。暂停失败这类「一个字节都没改」的路径也必须落一个 failed 终态。
    */
   async function execute(ctx) {
-    /* 固定参数，只此一份。**没有** --all / --extensions / --models。 */
-    const args = ['update', '--self'];
-    const setPhase = (p) => {
-      if (updateState) updateState.phase = p;
-    };
     let result = null;
     /* **只有我们真的暂停成功过**才由我们 resume：`pause-timeout` 自己已经回滚
      * 维护态，`already-in-maintenance` 是别人（另一次更新）的维护态 ——
@@ -496,53 +618,7 @@ export function createPiUpdate({
         });
       } else {
         ownsMaintenance = true;
-        setPhase('updating');
-        let raw;
-        try {
-          /* entry 一路带过来：**只解析一次**，保证「闸门检查的那份 pi」与
-           * 「真正被更新的那份 pi」是同一个对象（identity 同源）。 */
-          raw = await runUpdater(args, { timeoutMs: updateTimeoutMs, maxStdoutBytes: MAX_OUTPUT_CHARS, entry: ctx.entry });
-        } catch (err) {
-          raw = { ok: false, spawnFailed: true, error: (err && err.message) || 'updater 启动失败' };
-        }
-        if (!raw || raw.ok !== true) {
-          const code = raw && raw.timedOut ? 'update-timeout'
-            : raw && raw.spawnFailed ? 'update-spawn-failed'
-              : 'update-failed';
-          result = fail(code, sanitizeLine((raw && (raw.error || raw.stderr)) || '官方 updater 没有成功结束'), {
-            currentVersion: ctx.currentVersion,
-            latestVersion: ctx.latestVersion,
-          });
-        } else {
-          /* 退出码 0 ≠ 完成：清缓存 → 用**同一个 launch identity** 重新读版本。 */
-          setPhase('verifying');
-          if (typeof invalidateCaches === 'function') {
-            try {
-              invalidateCaches();
-            } catch {
-              /* 清缓存失败不该把已经成功的更新说成失败；下面的强制重读仍然会验 */
-            }
-          }
-          const after = currentVersionInfo(true);
-          const installedVersion = after.value;
-          if (installedVersion !== ctx.latestVersion) {
-            result = fail('verify-failed', `更新后读到的仍是 ${installedVersion || '未知版本'}，没有变成 ${ctx.latestVersion}`, {
-              currentVersion: ctx.currentVersion,
-              latestVersion: ctx.latestVersion,
-              installedVersion,
-            });
-          } else {
-            setPhase('restarting');
-            result = {
-              ok: true,
-              phase: 'latest',
-              currentVersion: installedVersion,
-              installedVersion,
-              latestVersion: ctx.latestVersion,
-              verification: after.verification,
-            };
-          }
-        }
+        result = await updatePaused(ctx);
       }
     } catch (err) {
       /* 兜底：任何意外都必须变成**明确失败**，不能把 result 留空。 */
@@ -565,8 +641,10 @@ export function createPiUpdate({
 
   /** 起一次更新：把检查缓存让位给执行状态，然后后台跑。 */
   function beginUpdate(ctx) {
-    checkCache = null;
-    updateState = { phase: 'updating', ctx, startedAt: now(), result: null };
+    checkInflight = null;
+    lastCheck = null;
+    remoteCache = null;
+    updateState = { phase: 'updating', ctx, identity: ctx.identity, startedAt: now(), result: null };
     updateInflight = execute(ctx).finally(() => {
       updateInflight = null;
     });
@@ -618,17 +696,20 @@ export function createPiUpdate({
     startUpdate,
     isRunning: () => Boolean(updateInflight),
     reset: () => {
-      checkCache = null;
+      if (updateInflight) return;
+      remoteCache = null;
+      lastCheck = null;
       checkInflight = null;
       updateState = null;
       lastError = null;
-      if (!updateInflight) checkPhase = 'idle';
+      checkPhase = 'idle';
     },
     /**
      * 诊断/状态条用：**不发请求、不触发检查**，只看当前状态。
      * 更新中/终态优先（那才是「Pi 现在到底怎么样」），否则回最近一次检查缓存。
      */
     snapshot: () => {
+      discardStaleStatus();
       if (updateInflight || updateState) {
         const s = updateStatusPayload();
         return {
@@ -646,14 +727,14 @@ export function createPiUpdate({
       }
       return {
         phase: checkPhase,
-        currentVersion: (checkCache && checkCache.payload.currentVersion) || null,
-        latestVersion: (checkCache && checkCache.payload.latestVersion) || null,
-        updateAvailable: Boolean(checkCache && checkCache.payload.updateAvailable),
-        verification: (checkCache && checkCache.payload.verification) || 'unchecked',
-        canUpdate: Boolean(checkCache && checkCache.payload.canUpdate),
-        reason: (checkCache && checkCache.payload.reason) || null,
+        currentVersion: (lastCheck && lastCheck.payload.currentVersion) || null,
+        latestVersion: (lastCheck && lastCheck.payload.latestVersion) || null,
+        updateAvailable: Boolean(lastCheck && lastCheck.payload.updateAvailable),
+        verification: (lastCheck && lastCheck.payload.verification) || 'unchecked',
+        canUpdate: Boolean(lastCheck && lastCheck.payload.canUpdate),
+        reason: (lastCheck && lastCheck.payload.reason) || null,
         running: false,
-        cached: Boolean(checkCache),
+        cached: Boolean(lastCheck),
         errorCode: lastError ? lastError.code : null,
       };
     },
@@ -672,7 +753,7 @@ export function createPiUpdate({
         hasResult: Boolean(updateState && updateState.result),
         running: Boolean(updateInflight),
         checkPhase,
-        hasCheckCache: Boolean(checkCache),
+        hasCheckCache: Boolean(lastCheck),
       }),
     },
   };

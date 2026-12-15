@@ -1147,7 +1147,8 @@ if (!app.requestSingleInstanceLock()) {
       resumeBackend:()=>{app.relaunch();app.quit();},
       readUpdate:async (options={})=>{
         const force=options&&options.force===true?'?force=1':'';
-        const r=await getJson(`${ORIGIN}/api/update${force}`,10000,{[TOKEN_HEADER]:AUTH_TOKEN});
+        // GitHub API 和同仓 Release 后备检查各有 8 秒预算。
+        const r=await getJson(`${ORIGIN}/api/update${force}`,18000,{[TOKEN_HEADER]:AUTH_TOKEN});
         return r.body;
       },
       quit:async()=>{

@@ -145,6 +145,8 @@ IPC 事件、偏好切换和关机标记无法插进这个窗口。检查失败�
 
 ## 权限与完整性
 
+GitHub API 限流或网络异常时，后端可通过[官方 Release 响应头](updates.md#一数据源)获取版本和文件大小。安装版和便携包独立判断可用性。安装前复查遇到临时网络故障或缺少所需文件信息时，已验证的包保留在 `ready`，可以重试。版本、大小或校验值确认不匹配时会阻止安装。
+
 `server/update-check.js` 仍只负责发现；主进程通过已认证的本机 API 复用其结果。GitHub 地址、文件名、大小、版本和 SHA256 不来自 Renderer。IPC 只暴露读取状态、手动检查、设置偏好、忽略/取消忽略、下载、取消、打开便携包目录和请求安装；偏好请求只允许单个 `preference` 字段且值必须是 `automatic`/`manual`，下载和安装分别只接受 `{confirm:true}`，其余字段一律拒绝；事务编号、预期版本和资产批准只存在于主进程与更新器之间，Renderer 不能指定下载目标。所有 handler 只接受主窗口的同源顶层 frame。安装前还会显示原生确认框。
 
 资产必须是固定仓库 `HYJ1817/pi-gui`、精确的 `v<版本>` tag 和 `Pi-GUI-Setup-<版本>.exe`（或便携 ZIP），大小为正整数且不超过 1 GiB。下载只接受固定官方地址；每次重定向也必须是 GitHub Release 下载地址或 `release-assets.githubusercontent.com` / `objects.githubusercontent.com`。没有自定义更新源，也不转发令牌、Cookie、项目、会话或供应商数据。
