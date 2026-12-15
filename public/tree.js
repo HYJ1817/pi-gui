@@ -230,6 +230,7 @@ export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id)
 }
 
 function branchFailure(result) {
+  if (result?.code === 'not_dispatched') return '复制请求未发送，可重新点击复制。';
   if (result?.code === 'session_unavailable') return '当前会话历史未保存或无法读取，请确认历史后再试。';
   if (result?.code === 'branch_unavailable') return '此会话不支持分叉或复制。';
   if (result?.code === 'pi_request_failed') return '分叉或复制失败，请刷新分支树后再试。';

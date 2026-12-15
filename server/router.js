@@ -146,12 +146,27 @@ export function createRouter({
   commandAdmission = async () => false,
   restartGuard = async () => {},
 }) {
+  function requestOwner(req) {
+    try { return JSON.parse(req.headers['x-pi-gui-owner'] || 'null'); } catch { return null; }
+  }
   function matchesLegacyOwner(req) {
-    let expected;
-    try { expected = JSON.parse(req.headers['x-pi-gui-owner'] || 'null'); } catch { return false; }
+    const expected = requestOwner(req);
     const actual = legacyScope?.();
     return expected && actual && Object.keys(expected).length === Object.keys(actual).length
       && Object.keys(actual).every(k => expected[k] === actual[k]);
+  }
+  async function recoverClone(req, res) {
+    try {
+      const body = parseJsonObject((await readRawBody(req, 2048)).toString('utf8'));
+      if (Object.keys(body).length !== 2 || !body.id || typeof body.id !== 'string' || body.id.length > 256
+          || typeof body.revision !== 'string' || !/^\d{1,16}\.\d{1,16}$/.test(body.revision)) {
+        return json(res, 400, { ok: false, code: 'invalid_request' });
+      }
+      const result = rpc.recoverClone(body, requestOwner(req));
+      return json(res, result.ok ? 200 : 409, result);
+    } catch (error) {
+      if (!sendRequestError(res, error)) return json(res, 400, { ok: false, code: 'invalid_request' });
+    }
   }
   function handleCommand(req, res) {
     // 必须按 Buffer 累积再一次性解码：逐块 body += chunk 会在 chunk 边界
@@ -320,6 +335,11 @@ export function createRouter({
       const denied = auth.denyLocalHost?.(req);
       if (denied) return json(res, denied.code, { ok: false, error: denied.error });
       return sessions.handle(req, res, url);
+    }
+    // The confirmed copy may already be active. The writer verifies both the
+    // original owner in this header and its own current identity in one step.
+    if (url.pathname === '/api/command/clone-status' && req.method === 'POST' && rpc.recoverClone) {
+      return recoverClone(req, res);
     }
     if (req.method !== 'GET' && requireLegacyScope()) {
       if (!matchesLegacyOwner(req)) {

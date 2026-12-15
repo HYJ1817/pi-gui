@@ -60,6 +60,7 @@ import {
   setNewSessionNavigator,
   onResponse,
   onStopState,
+  recoverClassicClone,
   recoverClassicExecutionHistory,
   setModel,
   setSessionListRefresh,
@@ -654,6 +655,7 @@ function handleEvent(evt, frameLength) {
   }
   if (evt._replay && evt.legacyOwner && (evt.legacyOwner.runtimeId !== S.bridgeInstance
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
+  if (evt._replay && evt.type === 'response' && evt.command === 'clone') return;
   if (evt._replay && captureClassicBootReplay(evt, frameLength)) return;
   if (evt.legacyOwner && evt.bridgeRun === S.bridgeRun) {
     const previousSession = S.legacyOwner?.sessionId;
@@ -926,7 +928,10 @@ export function reconcileBridgeSnapshot(snapshot) {
   void refreshRuntimeResources().catch(() => {});
   bridgeRecovery.observe({ ...evt, hasProject: S.hasProject });
   observeCapabilities(evt);
-  if (snapshot.type === 'bridge_snapshot') toolReplay.confirm(snapshot, S, observeCapabilities);
+  if (snapshot.type === 'bridge_snapshot') {
+    toolReplay.confirm(snapshot, S, observeCapabilities);
+    void recoverClassicClone();
+  }
   observeApprovalEvent(evt);
   switch (evt.state) {
     case 'environment-required':

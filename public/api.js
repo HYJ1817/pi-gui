@@ -158,7 +158,10 @@ export const stopSubagentConversation = body => sendJSON('/api/subagents/convers
 
 /* ---------- 状态 / 项目 ---------- */
 
-export const fetchStatus = () => getJSON('/api/status');
+export const fetchStatus = signal => getJSON('/api/status', undefined, { signal });
+export const checkClassicClone = (id, revision, source, signal) => sendJSON('/api/command/clone-status', {
+  body: { id, revision }, headers: { 'X-Pi-Gui-Owner': JSON.stringify(source) }, signal,
+});
 let runtimeReadSequence = 0;
 export async function fetchRuntimeSessions({ signal } = {}) {
   const sequence = ++runtimeReadSequence;

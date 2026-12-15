@@ -735,7 +735,13 @@ const rpc = createRpcBridge({
       classicBranch.reset();
     }
     const recoveredSource = classicBranch.reconcile(event);
-    if (recoveredSource === false) return;
+    if (recoveredSource === false) {
+      // Complete the caller's read without applying obsolete state or
+      // treating it as a fresh native session witness.
+      publishClassicExecution({ type: 'response', command: 'get_state', id: event.id,
+        bridgeRun: event.bridgeRun, success: false, code: 'state_superseded', error: '会话状态已变化，请重新读取。' });
+      return;
+    }
     if (event.type === 'response' && (event.command === 'get_state' || cloneSource && event.success)
         && typeof event.data?.sessionId === 'string') {
       primaryNativeSession = event.data.sessionId;
@@ -2202,7 +2208,9 @@ const route = createRouter({
    * 悄悄漏过守卫。 */
   rpc: {
     ...rpc,
-    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive }),
+    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive,
+      cloneRevision: classicBranch.revision() }),
+    recoverClone: classicBranch.recover,
     send: (cmd) => {
       if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
       /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。

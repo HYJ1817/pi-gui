@@ -500,8 +500,42 @@ async function mutationLedgerCases() {
       assert.equal(event.id, id);
       return event;
     }
+    await check('Classic recovery retires an unsent copy before delayed HTTP admission', async () => {
+      branch.send({ type: 'get_state', id: 'model-before-network' });
+      const revision = branch.revision(), count = writes.length;
+      const request = { id: 'offline', revision };
+      assert.equal(branch.recover(request, { ...source, workspaceEpoch: 'wrong' }).ok, false);
+      assert.equal(branch.revision(), revision);
+      assert.equal(branch.recover(request, source).code, 'not_dispatched');
+      assert.throws(() => branch.send({ type: 'clone', id: 'offline', __cloneRevision: revision }), { code: 'stale_runtime' });
+      assert.equal(writes.length, count);
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'model-before-network',
+        bridgeRun: rpc.getState().bridgeRun, success: true, data: { sessionId: 'source' } }), null);
+    });
+    await check('Classic keeps only the verified reply for its source and discards old state reads', async () => {
+      branch.send({ type: 'get_state', id: 'prior-state' });
+      const request = { id: 'disconnected', revision: branch.revision() };
+      const event = await startClone(request.id, {});
+      assert.equal(branch.recover(request, source).pending, true);
+      const completion = confirm(event), state = writes.at(-1);
+      reply(state.child, state.cmd, { data: { sessionId: 'copy', sessionFile: 'private.jsonl' } });
+      await completion;
+      activeSource = { ...source, sessionId: 'copy' };
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'prior-state', bridgeRun: event.bridgeRun,
+        success: true, data: { sessionId: 'source' } }), false);
+      const proof = branch.recover(request, source);
+      assert.equal(proof.success, true); assert.equal(proof.data.sessionId, 'copy');
+      assert.deepEqual(proof.legacyOwner, activeSource);
+      assert.ok(!JSON.stringify(proof).includes('private.jsonl'));
+      assert.equal(branch.recover({ ...request, id: 'foreign' }, source).ok, false);
+      activeSource = { ...source };
+      assert.equal(branch.recover(request, source).ok, false);
+    });
     await check('Classic cancellation does not read a new identity or revoke the original', async () => {
+      branch.send({ type: 'get_state', id: 'model-before-cancel' });
       const event = await startClone('cancelled', { cancelled: true });
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'model-before-cancel',
+        bridgeRun: event.bridgeRun, success: true, data: { sessionId: 'source' } }), null);
       const count = writes.length; await confirm(event);
       assert.equal(writes.length, count);
       assert.equal(published.at(-1).result.data.cancelled, true);
@@ -536,6 +570,7 @@ async function mutationLedgerCases() {
     }
     await check('missing Classic identity keeps submissions locked until an explicit fresh readback', async () => {
       const event = await startClone('unknown', {});
+      branch.send({ type: 'get_state', id: 'before-private-proof' });
       await confirm(event); // fixture returns {} by default, not a session identity
       assert.equal(published.at(-1).result.code, 'branch_unconfirmed');
       assert.equal(branch.pending(), true);
@@ -543,6 +578,8 @@ async function mutationLedgerCases() {
       assert.throws(() => branch.send({ type: 'prompt', message: 'blocked' }), { code: 'runtime_busy' });
       const state = { type: 'response', command: 'get_state', id: 'fresh-read', bridgeRun: event.bridgeRun,
         success: true, data: { sessionId: 'copy' } };
+      assert.equal(branch.reconcile({ ...state, id: 'before-private-proof', data: { sessionId: 'source' } }), false);
+      assert.equal(branch.pending(), true);
       assert.equal(branch.reconcile(state), null);
       assert.equal(branch.pending(), true);
       branch.send({ type: 'get_state', id: state.id });

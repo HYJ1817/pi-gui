@@ -52,7 +52,9 @@ async function fixture(t) {
   w.fetch = async (input, options = {}) => {
     const url = new URL(input, w.location.href), body = options.body ? JSON.parse(options.body) : null;
     const call = { path: url.pathname, method: options.method || 'GET', body, headers: options.headers || {} }; calls.push(call);
-    if (url.pathname === '/api/status') return json({ ok: true, cwd: '', hasProject: false });
+    if (url.pathname === '/api/status') return json({ ok: true, cwd: '', hasProject: false,
+      legacyOwner: w.S?.legacyOwner, cloneRevision: '1.0' });
+    if (url.pathname === '/api/command/clone-status') return json({ ok: true, id: body.id, pending: true });
     if (url.pathname === '/api/projects') return json({ ok: true, active: '', items: [] });
     if (url.pathname === '/api/runtime-sessions') {
       if (!body) return json(readbackFailure ? { ok: false } : { ok: true, backendInstance: 'fixture-backend', items });
@@ -294,6 +296,108 @@ test('Classic waits for its own Pi clone reply and a distinct native identity be
   assert.equal(switches.length, 1); assert.equal(switches[0].newSession, true);
   assert.equal(switches[0].title, 'Copied session'); assert.equal(f.surface(), null);
   f.w.onResponse(response); await tick(); assert.equal(switches.length, 1);
+});
+
+test('Classic reconnect checks the pending copy against its writer, even when its SSE receipt fell out of history', async t => {
+  for (const replay of [true, false]) {
+    const f = await fixture(t); f.open(); await tick();
+    let switches = 0, checks = 0;
+    f.d.addEventListener('pi-gui:session-switch', () => switches++);
+    const source = { ...f.w.S.legacyOwner }, legacyOwner = { ...source, sessionId: native.A };
+    const fetch = f.w.fetch;
+    f.w.fetch = async (url, options) => {
+      if (url !== '/api/command/clone-status') return fetch(url, options);
+      checks++;
+      assert.deepEqual(JSON.parse(options.headers['X-Pi-Gui-Owner']), source);
+      const { id, revision } = JSON.parse(options.body);
+      assert.equal(id, f.treeCalls().at(-1).body.id);
+      assert.equal(revision, '1.0');
+      return { ok: true, json: async () => ({ ok: true, id, legacyOwner, success: true, data: { sessionId: native.A } }) };
+    };
+    f.button('复制当前分支').click(); await tick();
+    const id = f.treeCalls().at(-1).body.id;
+    const reply = { type: 'response', command: 'clone', _replay: true, success: true, id, legacyOwner, data: { sessionId: native.A } };
+    if (replay) f.w.onResponse(reply);
+    await tick(); assert.equal(switches, 0);
+    f.w.recoverClassicClone(); await tick();
+    assert.equal(checks, 1); assert.equal(switches, 1);
+    assert.equal(f.w.S.legacyOwner.sessionId, native.A);
+    f.w.onResponse(reply); f.w.recoverClassicClone(); await tick();
+    assert.equal(checks, 1); assert.equal(switches, 1);
+    assert.equal(f.treeCalls().filter(call => call.body.type === 'clone').length, 1);
+  }
+});
+
+test('Classic reconnect during a delayed pending check requests the latest result once', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  let switches = 0, checks = 0, release;
+  f.d.addEventListener('pi-gui:session-switch', () => switches++);
+  const fetch = f.w.fetch;
+  f.w.fetch = async (url, options) => {
+    if (url !== '/api/command/clone-status') return fetch(url, options);
+    const { id } = JSON.parse(options.body);
+    checks++;
+    if (checks === 1) return new Promise(resolve => {
+      release = () => resolve({ ok: true, json: async () => ({ ok: true, id, pending: true }) });
+    });
+    const legacyOwner = { ...f.w.S.legacyOwner, sessionId: native.A };
+    return { ok: true, json: async () => ({ ok: true, id, success: true, legacyOwner, data: { sessionId: native.A } }) };
+  };
+  f.button('复制当前分支').click(); await tick();
+  f.w.recoverClassicClone(); f.w.recoverClassicClone(); f.w.recoverClassicClone(); await tick();
+  assert.equal(checks, 1); assert.equal(switches, 0);
+  release(); await tick();
+  assert.equal(checks, 2); assert.equal(switches, 1);
+  assert.equal(f.treeCalls().filter(call => call.body.type === 'clone').length, 1);
+});
+
+test('Classic discards a delayed success when a second reconnect requires checking the writer again', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  let checks = 0, release, switches = 0;
+  const source = { ...f.w.S.legacyOwner }, legacyOwner = { ...source, sessionId: native.A };
+  f.d.addEventListener('pi-gui:session-switch', () => switches++);
+  const fetch = f.w.fetch;
+  f.w.fetch = async (url, options) => {
+    if (url !== '/api/command/clone-status') return fetch(url, options);
+    const { id } = JSON.parse(options.body);
+    checks++;
+    if (checks === 1) return new Promise(resolve => {
+      release = () => resolve({ ok: true, json: async () => ({ ok: true, id, success: true, legacyOwner, data: { sessionId: native.A } }) });
+    });
+    return { ok: false, json: async () => ({ ok: false, code: 'stale_runtime' }) };
+  };
+  f.button('复制当前分支').click(); await tick();
+  f.w.recoverClassicClone(); f.w.recoverClassicClone(); await tick();
+  assert.equal(checks, 1); release(); await tick();
+  assert.equal(checks, 2); assert.equal(switches, 0);
+  assert.deepEqual({ ...f.w.S.legacyOwner }, source);
+});
+
+test('Classic network loss releases only after the writer retires the missing dispatch, retry uses a new id', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  let retire, checks = 0;
+  const requests = [];
+  const fetch = f.w.fetch;
+  f.w.fetch = async (url, options) => {
+    const body = options?.body && JSON.parse(options.body);
+    if (url === '/api/command' && body?.type === 'clone') {
+      requests.push(body.id);
+      if (requests.length === 1) throw Error('offline');
+    }
+    if (url === '/api/command/clone-status') {
+      checks++;
+      return new Promise(resolve => { retire = () => resolve({ ok: true, json: async () =>
+        ({ ok: true, id: body.id, success: false, code: 'not_dispatched', legacyOwner: f.w.S.legacyOwner }) }); });
+    }
+    return fetch(url, options);
+  };
+  const button = f.button('复制当前分支'); button.click(); await tick();
+  assert.equal(checks, 1); assert.equal(button.disabled, true);
+  button.click(); await tick(); assert.equal(requests.length, 1);
+  retire(); await tick(); assert.equal(button.disabled, false);
+  assert.match(f.surface().textContent, /未发送/);
+  button.click(); await tick(); assert.equal(requests.length, 2); assert.notEqual(requests[0], requests[1]);
+  assert.equal(f.treeCalls().filter(c => c.body.type === 'clone').length, 1);
 });
 
 test('Classic clone failure, cancellation and unchanged identity never clear the original session', async t => {
