@@ -322,6 +322,13 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   submit.type = 'button';
   submit.className = 'btn tiny primary message-edit-submit';
   submit.textContent = kind === 'regenerate' ? '重新生成' : '重新发送';
+  const recheck = isTargetIdle ? document.createElement('button') : null;
+  if (recheck) {
+    recheck.type = 'button';
+    recheck.className = 'btn tiny ghost message-edit-recheck';
+    recheck.hidden = true;
+    actions.append(recheck);
+  }
   actions.append(cancel, submit);
   wrap.append(label, textarea, warning, status, actions);
 
@@ -330,6 +337,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   let composing = false;
   let baseline = null;
   let idleCheck = null;
+  let canRecheck = false;
   let baselinePromise = null;
   let unresolved = false;
   let needsBaselineRefresh = false;
@@ -355,11 +363,24 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     if (state) status.dataset.state = state;
     else delete status.dataset.state;
   };
+  const syncRecheck = () => {
+    if (!recheck) return;
+    if (closed || busy || unresolved || !canRecheck || preflightState !== 'waiting') {
+      const hadFocus = document.activeElement === recheck;
+      recheck.hidden = true;
+      if (!closed && hadFocus) textarea.focus({ preventScroll: true });
+      return;
+    }
+    recheck.hidden = false;
+    recheck.textContent = idleCheck?.pending ? '正在检查…' : '重新检查';
+    recheck.setAttribute('aria-disabled', String(Boolean(idleCheck?.pending) || !isTargetIdle()));
+  };
   const syncSubmit = () => {
     const blank = !textarea.value.trim() && !hasImages;
     submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'waiting' || blank;
     cancel.disabled = closed || busy;
     textarea.readOnly = busy;
+    syncRecheck();
   };
   const setWarning = value => {
     warning.hidden = value !== true;
@@ -467,23 +488,42 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     return checkAvailability(result);
   };
 
-  /* 空闲只触发只读预检，不证明可提交。每个空闲窗口最多查一次；若重新
-   * 忙碌、切换或关闭，迟到的结果不能解锁。只验证原基线，绝不重新回填。 */
-  const refreshAvailability = async () => {
+  /* 空闲只触发只读预检，不证明可提交。每个空闲窗口最多自动查一次；
+   * 后端状态滞后或暂时失联时允许显式重查，不轮询、不回填、不发送。 */
+  const refreshAvailability = async ({ manual = false } = {}) => {
     if (closed || busy || unresolved || preflightState !== 'waiting') return;
-    if (!isTargetIdle()) { idleCheck = null; return; }
-    if (idleCheck) return;
-    const check = {};
+    if (!isTargetIdle()) {
+      idleCheck = null;
+      syncRecheck();
+      return;
+    }
+    if (idleCheck?.pending || (manual ? !canRecheck : idleCheck)) return;
+    const check = { pending: true };
     idleCheck = check;
+    syncRecheck();
     let result;
     try { result = await preflight({ userIndex: baseline.userIndex, kind }); }
     catch { result = { ok: false, code: 'pi_request_failed' }; }
+    // 若重新忙碌、切换或关闭，迟到的结果不能解锁。
     if (closed || idleCheck !== check) return;
-    if (!isTargetIdle()) { idleCheck = null; return; }
-    if (!verifyBaseline(result)) return;
-    idleCheck = null;
-    preflightState = 'ready';
-    setStatus('', '');
+    if (!isTargetIdle()) {
+      idleCheck = null;
+      syncRecheck();
+      return;
+    }
+    check.pending = false;
+    if (result?.ok === false && !result.aborted
+      && (result.network === true || result.code === 'pi_timeout' || result.code === 'pi_request_failed')) {
+      canRecheck = true;
+      setStatus('暂时无法检查原消息，请稍后重新检查。', 'error');
+    } else if (verifyBaseline(result)) {
+      idleCheck = null;
+      canRecheck = false;
+      preflightState = 'ready';
+      setStatus('', '');
+    } else {
+      canRecheck = preflightState === 'waiting';
+    }
     syncSubmit();
   };
 
@@ -741,14 +781,17 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     autoGrow(textarea);
     syncSubmit();
   });
-  textarea.addEventListener('keydown', event => {
+  const cancelOnEscape = event => {
     if (event.isComposing || composing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       cancelEdit();
     }
-  });
+  };
+  textarea.addEventListener('keydown', cancelOnEscape);
+  recheck?.addEventListener('keydown', cancelOnEscape);
+  recheck?.addEventListener('click', () => { void refreshAvailability({ manual: true }); });
   cancel.addEventListener('click', cancelEdit);
   submit.addEventListener('click', submitEdit);
 

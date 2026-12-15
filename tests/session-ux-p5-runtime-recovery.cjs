@@ -399,6 +399,7 @@ test('late busy preflight and repeated idle edges cannot switch edit targets or 
   preflights[2].resolve({ ...target, leafId: 'changed' });
   await tick();
   assert.match(status.textContent, /历史已经变化/);
+  assert.notEqual(input.closest('.message-edit').querySelector('.message-edit-recheck')?.hidden, false);
   state(a, 5, 'running');
   state(a, 6, 'idle');
   await tick();
@@ -441,6 +442,54 @@ test('cancelling a busy recheck returns focus and fences its late reply from a r
   assert.equal(preflights.length, 4);
   assert.equal(submit.disabled, true);
   assert.equal(sends.length, 0);
+});
+
+test('a lagging busy response or network interruption gives an in-place read-only retry', async t => {
+  const { a, d, w, host, input, submit, status, target, blocked, preflights, sends, state, settle,
+    tick, refreshRuntimeViews } = await runningEdit(t, 'retry');
+  preflights[0].resolve(blocked);
+  await tick();
+  input.value = 'do not discard this draft';
+  input.setSelectionRange(1, 6);
+  settle();
+  state(a, 2, 'idle');
+  await tick();
+  assert.equal(preflights.length, 2);
+  preflights[1].resolve(blocked);
+  await tick();
+  state(a, 3, 'idle');
+  refreshRuntimeViews();
+  assert.equal(preflights.length, 2, 'repaints and repeated idle snapshots do not poll');
+  const retry = host.querySelector('.message-edit-recheck');
+  assert.equal(retry?.hidden, false, 'the editor offers an explicit retry after native idle lags');
+  assert.equal(d.activeElement, input, 'a background recheck cannot steal focus');
+  assert.equal(submit.disabled, true);
+
+  retry.focus();
+  retry.click();
+  retry.click();
+  await tick();
+  assert.equal(preflights.length, 3, 'double-click starts only one read-only request');
+  assert.equal(retry.getAttribute('aria-disabled'), 'true');
+  preflights[2].resolve(Promise.reject(new Error('fixture network interruption')));
+  await tick();
+  assert.match(status.textContent, /无法检查/);
+  assert.equal(retry.getAttribute('aria-disabled'), 'false');
+  assert.equal(d.activeElement, retry);
+  assert.equal(input.readOnly, false);
+
+  retry.click();
+  await tick();
+  assert.equal(preflights.length, 4);
+  assert.deepEqual(preflights[3].body, preflights[0].body);
+  preflights[3].resolve(target);
+  await tick();
+  assert.equal(retry.hidden, true);
+  assert.equal(submit.disabled, false);
+  assert.equal(status.textContent, '');
+  assert.equal(d.activeElement, input);
+  assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ['do not discard this draft', 1, 6]);
+  assert.equal(sends.length, 0, 'the retry is strictly read-only');
 });
 
 test('restored tool order is adopted only when it matches the native tool sequence', async t => {
