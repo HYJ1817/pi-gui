@@ -915,7 +915,7 @@ export function createRpcBridge({
    *   旧队列又把 agent 拉起来」。 */
 
   /** 停止期间同时禁止开启新回合、追加指令和手动压缩。 */
-  const STOP_BLOCKED_COMMANDS = new Set(['prompt', 'steer', 'follow_up', 'compact']);
+  const STOP_BLOCKED_COMMANDS = new Set(['prompt', 'steer', 'follow_up', 'compact', 'clone']);
 
   /** 当前在飞的停止。null = 没有屏障。 */
   let stopRun = null;

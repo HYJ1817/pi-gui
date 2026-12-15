@@ -154,7 +154,7 @@ test('Runtime denied, busy and same-native clone stay visible without success or
     assert.equal(f.d.querySelector('.runtime-conversation')?.dataset.conversationId, ids.B);
     assert.match(f.surface().textContent, reason);
     assert.equal(f.button('刷新').disabled, false);
-    assert.equal(f.button('复制当前分支').disabled, false);
+    assert.equal(f.button('复制当前分支').disabled, code === null);
   }
   assert.equal(f.treeCalls().filter(c => c.path === '/api/command').length, 0);
 });
@@ -286,12 +286,10 @@ test('Classic waits for its own Pi clone reply and a distinct native identity be
   const count = states().length;
   f.w.onResponse({ ...response, _replay: true }); f.w.onResponse({ ...response, id: 'not-mine' });
   await tick(); assert.equal(states().length, count);
-  f.w.onResponse(response); await tick();
-  assert.equal(switches.length, 0); assert.equal(states().length, count + 1);
+  assert.equal(switches.length, 0);
   const legacyOwner = { ...f.w.S.legacyOwner, sessionId: native.A };
   f.w.S.legacyOwner = legacyOwner;
-  f.w.onResponse({ type: 'response', command: 'get_state', id: states().at(-1).body.id, success: true, legacyOwner,
-    data: { sessionId: native.A, sessionName: 'Copied session' } });
+  f.w.onResponse({ ...response, legacyOwner, data: { sessionId: native.A, sessionName: 'Copied session' } });
   await tick();
   assert.equal(switches.length, 1); assert.equal(switches[0].newSession, true);
   assert.equal(switches[0].title, 'Copied session'); assert.equal(f.surface(), null);
@@ -305,14 +303,45 @@ test('Classic clone failure, cancellation and unchanged identity never clear the
     f.button('复制当前分支').click(); await tick();
     const id = f.treeCalls().at(-1).body.id;
     f.w.onResponse({ type: 'response', id, command: 'clone', ...reply }); await tick();
-    if (reply.success && !reply.data) {
-      const state = f.calls.findLast(c => c.body?.type === 'get_state');
-      f.w.onResponse({ type: 'response', command: 'get_state', id: state.body.id, success: true,
-        data: { sessionId: native.C }, legacyOwner: f.w.S.legacyOwner }); await tick();
-    }
     assert.equal(switches, 0); assert.ok(f.surface());
     if (!reply.data) assert.match(f.surface().textContent, /复制.*(失败|未.*确认)/);
-    assert.equal(f.button('复制当前分支').disabled, false);
+    assert.equal(f.button('复制当前分支').disabled, Boolean(reply.success && !reply.data));
+  }
+});
+
+test('Classic timeout holds the same operation, accepts its late proof once and never repeats the write', async t => {
+  const f = await fixture(t); f.open(); await tick();
+  let timeout, switches = 0;
+  f.d.addEventListener('pi-gui:session-switch', () => switches++);
+  const schedule = f.w.setTimeout.bind(f.w);
+  f.w.setTimeout = (fn, ms, ...args) => {
+    if (ms === 12000) { timeout = fn; return 0; }
+    return schedule(fn, ms, ...args);
+  };
+  const button = f.button('复制当前分支'); button.click(); await tick(); timeout();
+  assert.match(f.surface().textContent, /尚未确认/); assert.equal(button.disabled, true); button.click(); await tick();
+  const sent = f.treeCalls().filter(c => c.body.type === 'clone');
+  assert.equal(sent.length, 1);
+  const legacyOwner = { ...f.w.S.legacyOwner, sessionId: native.A };
+  f.w.S.legacyOwner = legacyOwner;
+  f.w.onResponse({ id: sent[0].body.id, command: 'clone', success: true, legacyOwner, data: { sessionId: native.A } });
+  await tick(); assert.equal(switches, 1);
+});
+
+test('late Classic copy cannot replace a new session or unmount a foreground Runtime tree', async t => {
+  for (const target of ['classic', 'runtime']) {
+    const f = await fixture(t); f.open(); await tick();
+    let switches = 0;
+    f.d.addEventListener('pi-gui:session-switch', () => switches++);
+    f.button('复制当前分支').click(); await tick();
+    const id = f.treeCalls().at(-1).body.id;
+    if (target === 'classic') f.w.onResponse({ command: 'new_session', success: true, data: {} });
+    else { f.select('B'); await tick(); f.open(); await tick(); }
+    const legacyOwner = { ...f.w.S.legacyOwner, sessionId: native.A };
+    f.w.S.legacyOwner = legacyOwner;
+    f.w.onResponse({ id, command: 'clone', success: true, legacyOwner, data: { sessionId: native.A } }); await tick();
+    assert.equal(switches, target === 'classic' ? 1 : 0);
+    if (target === 'runtime') assert.match(f.surface()?.textContent || '', /Runtime B message/);
   }
 });
 

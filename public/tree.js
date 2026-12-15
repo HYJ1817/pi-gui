@@ -260,7 +260,7 @@ export function openBranchPanel(target = null) {
   const legacy = { ...S.legacyOwner }, cwd = S.cwd;
   return openSecondarySurface('tree', (host, view) => {
     host.classList.add('tree-surface');
-    let pending = false, branching = false, token = 0;
+    let pending = false, branching = false, unconfirmed = false, token = 0;
     const current = () => view.isCurrent() && (runtime ? gitConversationScope() === captured.id
       : !gitConversationScope() && S.cwd === cwd && Object.keys(legacy).length === Object.keys(S.legacyOwner || {}).length
         && Object.entries(legacy).every(([key, value]) => S.legacyOwner?.[key] === value));
@@ -287,7 +287,7 @@ export function openBranchPanel(target = null) {
       : { fork: entryId => { if (current() && !branching) { closeModal(); onFork(entryId); } } });
     const busy = value => {
       pending = value; refresh.disabled = value || runtime && !readable();
-      clone.disabled = value || runtime && !readable();
+      clone.disabled = value || unconfirmed || runtime && !readable();
       clone.setAttribute('aria-busy', String(value && branching));
       refresh.setAttribute('aria-busy', String(value && !branching)); box.setAttribute('aria-busy', String(value));
     };
@@ -315,7 +315,9 @@ export function openBranchPanel(target = null) {
       busy(true);
       try {
         const result = runtime ? await launchRuntimeSession({ action: 'branch', owner: captured.owner, command })
-          : await onClone?.();
+          : await onClone?.(() => {
+            if (current()) status('复制结果尚未确认，请核对会话列表，不要重复复制。');
+          });
         if (runtime) {
           const id = confirmedBranch(result, captured.owner);
           if (!intent?.current() || runtimeStore.backendInstance() !== captured.owner.backendInstance) return;
@@ -327,7 +329,10 @@ export function openBranchPanel(target = null) {
           view.close();
           return;
         }
-        if (current() && result?.code !== 'cancelled') status(branchFailure(result));
+        if (current() && result?.code !== 'cancelled') {
+          unconfirmed = result?.code === 'branch_unconfirmed' || result?.ok === true || result?.network === true;
+          status(!runtime && unconfirmed ? '复制结果未获确认，请刷新页面核对会话，不要重复复制。' : branchFailure(result));
+        }
       } finally {
         branching = false;
         if (current()) busy(false);

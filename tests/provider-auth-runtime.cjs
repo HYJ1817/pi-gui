@@ -482,6 +482,73 @@ async function mutationLedgerCases() {
         assert.equal(rpc.providerSessionEpoch(), sentEpoch + 1);
       }));
     }
+    const { createClassicBranch } = await load('server/classic-branch.js');
+    const source = { backendInstance: 'backend', projectId: 'project', repoId: null, workspaceId: 'work',
+      workspaceEpoch: 'one', conversationId: 'classic-chat', runtimeId: 'fixture', sessionId: 'source',
+      runtimeGeneration: String(rpc.getState().bridgeRun) };
+    let activeSource = { ...source };
+    const branch = createClassicBranch({ rpc, owner: () => ({ ...activeSource }) });
+    const published = [];
+    const confirm = event => branch.confirm(event, (result, owner) => published.push({ result, owner }));
+    async function startClone(id, data) {
+      branch.send({ type: 'clone', id });
+      const sent = writes.at(-1);
+      assert.equal(sent.cmd.type, 'clone'); assert.notEqual(sent.cmd.id, id);
+      assert.throws(() => branch.send({ type: 'clone', id: 'again' }), { code: 'runtime_busy' });
+      reply(sent.child, sent.cmd, { data });
+      const event = responses.at(-1);
+      assert.equal(event.id, id);
+      return event;
+    }
+    await check('Classic cancellation does not read a new identity or revoke the original', async () => {
+      const event = await startClone('cancelled', { cancelled: true });
+      const count = writes.length; await confirm(event);
+      assert.equal(writes.length, count);
+      assert.equal(published.at(-1).result.data.cancelled, true);
+    });
+    await check('Classic clone awaits private readback, returns only verified identity and blocks an overlapping writer', async () => {
+      const event = await startClone('confirmed', {});
+      const completion = confirm(event);
+      assert.throws(() => branch.send({ type: 'new_session' }), { code: 'runtime_busy' });
+      const state = writes.at(-1); assert.equal(state.cmd.type, 'get_state');
+      reply(state.child, state.cmd, { data: { sessionId: 'copy', sessionName: 'Title', sessionFile: 'private.jsonl' } });
+      await completion;
+      assert.equal(published.at(-1).result.success, true);
+      assert.deepEqual(published.at(-1).result.data, { sessionId: 'copy', sessionName: 'Title' });
+      assert.deepEqual(published.at(-1).owner, source);
+      const count = published.length; await confirm(event); assert.equal(published.length, count);
+    });
+    for (const race of ['owner', 'mutation', 'unchanged']) {
+      await check('Classic clone rejects a different source or insufficient evidence: ' + race, async () => {
+        const event = await startClone('race-' + race, {});
+        const completion = confirm(event), state = writes.at(-1);
+        if (race === 'owner') activeSource.workspaceEpoch = 'new';
+        if (race === 'mutation') {
+          rpc.send({ type: 'new_session', id: 'independent' });
+          const competing = writes.at(-1); reply(competing.child, competing.cmd);
+        }
+        reply(state.child, state.cmd, { data: { sessionId: race === 'unchanged' ? 'source' : 'other' } });
+        await completion;
+        assert.equal(published.at(-1).result.success, false);
+        assert.equal(published.at(-1).result.code, 'branch_unconfirmed');
+        activeSource = { ...source };
+      });
+    }
+    await check('missing Classic identity keeps submissions locked until an explicit fresh readback', async () => {
+      const event = await startClone('unknown', {});
+      await confirm(event); // fixture returns {} by default, not a session identity
+      assert.equal(published.at(-1).result.code, 'branch_unconfirmed');
+      assert.equal(branch.pending(), true);
+      assert.throws(() => branch.send({ type: 'clone', id: 'again' }), { code: 'runtime_busy' });
+      assert.throws(() => branch.send({ type: 'prompt', message: 'blocked' }), { code: 'runtime_busy' });
+      const state = { type: 'response', command: 'get_state', id: 'fresh-read', bridgeRun: event.bridgeRun,
+        success: true, data: { sessionId: 'copy' } };
+      assert.equal(branch.reconcile(state), null);
+      assert.equal(branch.pending(), true);
+      branch.send({ type: 'get_state', id: state.id });
+      assert.deepEqual(branch.reconcile(state), source);
+      assert.equal(branch.pending(), false);
+    });
     const pending = rpc.request({ type: 'switch_session', sessionPath: 'next' }, { timeoutMs: 1000 });
     const interrupted = lastMutation();
     const epoch = rpc.providerSessionEpoch();

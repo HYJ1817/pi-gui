@@ -83,6 +83,7 @@ import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
 import { createProcessBridge } from './server/process-bridge.js';
+import { createClassicBranch } from './server/classic-branch.js';
 import { createSessionChangeStore } from './server/session-change-store.js';
 import { createSessionChangeBridge } from './server/session-change-bridge.js';
 import { createSessionRevertRoutes } from './server/session-revert-routes.js';
@@ -650,7 +651,7 @@ const htmlRenderBridge = createHtmlRenderBridge({ store: htmlArtifactStore, publ
 const guiBrowserLaunch = createGuiBrowserLaunch({ launch: piLaunch });
 const planBridge = createPlanBridge();
 const messageEditLaunch = createMessageEditLaunch();
-const managedProcesses = createProcessBridge({runtime,launch:piLaunch,getRpcState:()=>rpc.getState(),guiPort:()=>server.address()?.port,processAdmission,mutationAdmission});
+const managedProcesses = createProcessBridge({runtime,launch:piLaunch,getRpcState:()=>({ ...rpc.getState(), clonePending: classicBranch.pending() }),guiPort:()=>server.address()?.port,processAdmission,mutationAdmission});
 let evidenceStore = null;
 const getEvidenceStore = () => evidenceStore ||= createSessionChangeStore({ dataDir: DATA_DIR });
 // Start legacy reconciliation independently of requests, without blocking GUI.
@@ -720,18 +721,27 @@ const rpc = createRpcBridge({
    * 不认识业务模块（有架构守卫钉着），复用的是 agents/cli.js 里验证过的 killTree。 */
   killProcessTree: killTree,
   logEvent: (event, details) => logging.log('pi-bridge', event, details),
-  publish: (event) => {
+  publish: function publishPi(event, cloneSource = null) {
+    if (event.type === 'response' && event.command === 'clone' && !cloneSource) {
+      void classicBranch.confirm(event, publishPi);
+      return;
+    }
     try { observeForStructuredLog(event); } catch { /* observation only */ }
     /* Z4-3：建议提取只认这里的原始事件（rpc-bridge 已盖服务端 bridgeRun）。
      * 无进行中生成时是 O(1) 快速返回，不影响普通聊天路径。 */
     try { collabProposalsRef?.observeClassic(event); } catch { /* observation only */ }
-    if (event.type === 'bridge_status' && event.state !== 'ready') primaryNativeSession = null;
-    if (event.type === 'response' && event.command === 'get_state' && typeof event.data?.sessionId === 'string') {
+    if (event.type === 'bridge_status' && event.state !== 'ready') {
+      primaryNativeSession = null;
+      classicBranch.reset();
+    }
+    const recoveredSource = classicBranch.reconcile(event);
+    if (event.type === 'response' && (event.command === 'get_state' || cloneSource && event.success)
+        && typeof event.data?.sessionId === 'string') {
       primaryNativeSession = event.data.sessionId;
       primarySessionWitnessEpoch = rpc.providerSessionEpoch();
     }
     event = projectProcessEvent(event);
-    managedProcesses.observe(event);
+    managedProcesses.observe(event, cloneSource || recoveredSource);
     extensionRegistryRef?.observe(event);
     sessionChanges.observe(event);
     /* bridge 生命周期一变，runtime probe（RPC / 工具事件 / 原生 MCP）就没有意义了 ——
@@ -772,6 +782,7 @@ const rpc = createRpcBridge({
   editLaunch: messageEditLaunch,
   htmlLaunch: htmlRenderBridge,
 });
+const classicBranch = createClassicBranch({ rpc, owner: primaryOwner });
 
 /* 安装完成后重新解析入口。start 合并已在启动或运行的桥；没有项目就延迟。 */
 environmentInstalledHandler = () => {
@@ -2204,7 +2215,7 @@ const route = createRouter({
       const { __fallbackOwner, ...wire } = cmd;
       const result = wire.type === 'abort' ? primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
         if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
-      }) : rpc.send(wire);
+      }) : classicBranch.send(wire);
       modelGeneration.noteCommandAccepted(cmd);
       piActivity.noteCommandAccepted(cmd);
       observeClassicSubmission(cmd);

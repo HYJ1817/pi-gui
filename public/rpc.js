@@ -608,10 +608,9 @@ function acceptModelResponse(evt) {
 }
 
 export function onResponse(evt) {
-  // Clone and its identity readback are a single operation. Late/replayed
-  // readbacks must not apply state to a newer session.
-  if (typeof evt.id === 'string' && evt.id.startsWith('classic-clone-')) {
-    if (!evt._replay && evt.id === cloneReply?.id && evt.command === cloneReply.type) cloneReply.finish(evt);
+  // Only the matching page may present this server-verified clone.
+  if (evt.command === 'clone') {
+    if (!evt._replay && cloneReply && evt.id === cloneReply.id) cloneReply.finish(evt);
     return;
   }
   // Replayed mutation acknowledgements must not initiate another session rebuild.
@@ -876,8 +875,11 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   invalidateSessionStats();
   /* 顶部标题先落到目标会话的权威标题（或新会话的默认标题），
    * 后面的异步 boot / 列表请求只做同一来源的校正。 */
-  setTitleText(title);
-  document.dispatchEvent(new window.CustomEvent('pi-gui:session-switch', { detail: { title, sessionKey, newSession } }));
+  // A late Classic confirmation must not tear down a newer Runtime Surface.
+  if (!options.background) {
+    setTitleText(title);
+    document.dispatchEvent(new window.CustomEvent('pi-gui:session-switch', { detail: { title, sessionKey, newSession } }));
+  }
   cancelFallback('session-switch');
   pendingModel();
   modelRefresh = null;
@@ -906,39 +908,39 @@ export function afterSessionSwitch(previousSessionId = classicThreadSessionId(),
   }, 250);
 }
 
-// POST /api/command only confirms dispatch, not whether Pi actually cloned.
-// Install each waiter before sending: SSE can beat the HTTP response.
+// HTTP confirms dispatch only. The bridge owns the Pi readback, including
+// after this page disconnects. A slow response never authorizes a second copy.
 let cloneReply = null, cloneSequence = 0;
-function cloneStep(type) {
+for (const name of ['pi-gui:session-switch', 'pi-gui:workspace-generation']) {
+  document.addEventListener(name, () => cloneReply?.finish({ success: false, code: 'stale_session' }));
+}
+
+export async function cloneCurrentBranch(onWaiting) {
+  if (cloneReply && !cloneReply.current()) cloneReply.finish({ success: false, code: 'stale_session' });
+  if (cloneReply || S.streaming || S.stopping || S.switching) return { ok: false, code: 'runtime_busy' };
+  const owner = { ...S.legacyOwner };
+  if (!owner.sessionId) return { ok: false, code: 'session_unavailable' };
+  const workspace = S.workspaceGeneration, run = S.bridgeRun, instance = S.bridgeInstance;
+  const current = () => !S.switching && S.workspaceGeneration === workspace && S.bridgeRun === run && S.bridgeInstance === instance;
   const id = `classic-clone-${pageId}-${++cloneSequence}`;
-  return new Promise(resolve => {
+  const receipt = await new Promise(resolve => {
     const finish = event => {
       if (cloneReply?.id !== id) return;
       clearTimeout(timer);
       cloneReply = null;
       resolve(event);
     };
-    const timer = setTimeout(() => finish(null), 12000);
-    cloneReply = { id, type, finish };
-    void sendCommand({ type, id }, { notify: false }).then(result => {
-      if (!result?.ok && !result?.network) finish({ success: false });
-    }, () => finish(null));
+    const timer = setTimeout(() => onWaiting?.(), 12000);
+    cloneReply = { id, current, finish };
+    void sendCommand({ type: 'clone', id }, { notify: false }).then(result => {
+      if (!result?.ok && !result?.network) finish({ success: false, code: result?.code || 'pi_request_failed' });
+    }, () => onWaiting?.());
   });
-}
-
-export async function cloneCurrentBranch() {
-  if (cloneReply || S.streaming || S.stopping || S.switching) return { ok: false, code: 'runtime_busy' };
-  const owner = { ...S.legacyOwner };
-  if (!owner.sessionId) return { ok: false, code: 'session_unavailable' };
-  const workspace = S.workspaceGeneration, run = S.bridgeRun, instance = S.bridgeInstance;
-  const current = () => !S.switching && S.workspaceGeneration === workspace && S.bridgeRun === run && S.bridgeInstance === instance;
-  const result = await cloneStep('clone');
-  if (!current() || !sameOwner(owner, S.legacyOwner)) return { ok: false, code: 'stale_session' };
-  if (result?.success !== true) return { ok: false, code: result ? 'pi_request_failed' : 'branch_unconfirmed' };
-  if (result.data?.cancelled) return { ok: false, code: 'cancelled' };
-  const receipt = await cloneStep('get_state');
-  const sessionId = receipt?.data?.sessionId;
-  if (!current() || receipt?.success !== true || typeof sessionId !== 'string' || !sessionId || sessionId === owner.sessionId
+  if (!current()) return { ok: false, code: 'stale_session' };
+  if (receipt?.success !== true) return { ok: false, code: receipt?.code || 'pi_request_failed' };
+  if (receipt.data?.cancelled) return { ok: false, code: 'cancelled' };
+  const sessionId = receipt.data?.sessionId;
+  if (typeof sessionId !== 'string' || !sessionId || sessionId === owner.sessionId
       || !sameOwner({ ...owner, sessionId }, receipt.legacyOwner) || !sameOwner(receipt.legacyOwner, S.legacyOwner)) {
     return { ok: false, code: 'branch_unconfirmed' };
   }

@@ -146,6 +146,13 @@ export function createRouter({
   commandAdmission = async () => false,
   restartGuard = async () => {},
 }) {
+  function matchesLegacyOwner(req) {
+    let expected;
+    try { expected = JSON.parse(req.headers['x-pi-gui-owner'] || 'null'); } catch { return false; }
+    const actual = legacyScope?.();
+    return expected && actual && Object.keys(expected).length === Object.keys(actual).length
+      && Object.keys(actual).every(k => expected[k] === actual[k]);
+  }
   function handleCommand(req, res) {
     // 必须按 Buffer 累积再一次性解码：逐块 body += chunk 会在 chunk 边界
     // 把多字节字符切开，中文就会变成乱码。
@@ -181,6 +188,11 @@ export function createRouter({
           }
           if (await commandAdmission(cmd)) return json(res, 200, { ok: true });
           admissionGuard?.();
+          // Clone always targets one native source, even without parallel
+          // runtimes. Recheck after body/admission awaits, just before write.
+          if (cmd.type === 'clone' && !matchesLegacyOwner(req)) {
+            return json(res, 409, { ok: false, code: 'stale_runtime', error: '原会话已变化，请核对后再复制。' });
+          }
           await rpc.send(cmd);
           return json(res, 200, { ok: true });
         } catch (err) {
@@ -310,10 +322,7 @@ export function createRouter({
       return sessions.handle(req, res, url);
     }
     if (req.method !== 'GET' && requireLegacyScope()) {
-      let expected;
-      try { expected = JSON.parse(req.headers['x-pi-gui-owner'] || 'null'); } catch { expected = null; }
-      const actual = legacyScope?.();
-      if (!expected || !actual || Object.keys(actual).some(k => expected[k] !== actual[k]) || Object.keys(expected).length !== Object.keys(actual).length) {
+      if (!matchesLegacyOwner(req)) {
         return json(res, 409, { ok: false, code: 'stale_runtime', error: '请求缺少当前会话身份，请同步状态后重试。' });
       }
     }
