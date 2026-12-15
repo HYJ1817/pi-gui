@@ -429,13 +429,14 @@ const { JSDOM } = require('jsdom');
   bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
   const notice = () => document.querySelector('.sidebar-notice-panel button');
   const toasts = () => [...document.querySelectorAll('.ui4-feedback-toast:not([data-leaving])')];
-  let hidden = false;
+  let hidden = false, blurred = false;
   Object.defineProperty(document, 'hidden', { get: () => hidden });
-  Object.defineProperty(document, 'hasFocus', { value: () => !hidden });
+  Object.defineProperty(document, 'hasFocus', { value: () => !hidden && !blurred });
   const picks = [];
   setRuntimeFocusHandler(id => picks.push(id));
   outside.focus();
-  const notifications = initSidebarNotifications({ selected: () => 'A' });
+  let selectedId = 'A';
+  const notifications = initSidebarNotifications({ selected: () => selectedId });
   let revision = 30;
   const publish = (id, result, over = {}) => {
     const item = record(id, '2026-01-01T00:00:00.000Z', { owner: owner(id), lifecycle: 'ready',
@@ -528,15 +529,23 @@ const { JSDOM } = require('jsdom');
   let sequence = runtimeStore.get('A').cursor;
   const activeFrame = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: ++sequence, event });
   const activeState = (activity, over = {}) => publish('A', null, { focused: true, activity, eventSequence: sequence, ...over });
-  const settleAway = () => {
+  const settleHidden = (generationResult = { outcome: 'success' }) => {
     hidden = true;
     activeState('running');
     assert.ok(activeFrame({ type: 'agent_start' }));
-    const event = { type: 'agent_settled', generationResult: { outcome: 'success' } };
+    const event = { type: 'agent_settled', generationResult };
     assert.ok(activeFrame(event));
     notifications.settledWhileAway(owner('A'), event);
+  };
+  const wake = () => {
     hidden = false;
+    blurred = false;
     window.dispatchEvent(new window.Event('focus'));
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  };
+  const settleAway = () => {
+    settleHidden();
+    wake();
   };
   const beforeWake = toasts().length;
   settleAway();
@@ -545,6 +554,85 @@ const { JSDOM } = require('jsdom');
   window.dispatchEvent(new window.Event('focus'));
   ok('匹配的 idle 帧到达后仅补发一次当前会话完成提醒', toasts().length === beforeWake + 1
     && toasts().at(-1).textContent.includes('当前会话已完成'));
+
+  const failure = { outcome: 'failed', failure: { class: 'server_error' }, hasVisibleOutput: false };
+  for (const backgroundFirst of [false, true]) {
+    const before = toasts().length;
+    const result = outcome('completed', backgroundFirst ? 7 : 6);
+    hidden = true;
+    if (backgroundFirst) publish('B', result, newerB);
+    settleHidden(failure);
+    activeState('idle', { error: 'generation_failed' });
+    if (!backgroundFirst) publish('B', result, newerB);
+    refreshRuntimeViews();
+    ok('窗口隐藏时保留后台铃铛，延后显示两条提示', toasts().length === before && bell.hasAttribute('data-has-notices'));
+    wake();
+    publish('B', result, newerB);
+    wake();
+    const added = toasts().slice(before);
+    const current = added.find(node => node.textContent === '当前会话失败');
+    const background = added.find(node => node.textContent === '后台会话已完成查看');
+    ok((backgroundFirst ? '后台先完成' : '当前先失败') + '，回到窗口后各提示一次，仅后台可查看',
+      added.length === 2 && current && !current.querySelector('.ui4-feedback-toast-action')
+      && background?.querySelector('.ui4-feedback-toast-action:enabled'));
+    publish('B', null, newerB);
+    ok('读掉后台结果仅撤回对应提示', toasts().includes(current) && !toasts().includes(background));
+    current.querySelector('.ui4-feedback-toast-close').click();
+  }
+
+  const beforePendingIdle = toasts().length;
+  settleHidden(failure);
+  publish('B', outcome('completed', 8), newerB);
+  wake();
+  ok('当前会话还在等 idle 帧时，后台结果可以先出现', toasts().length === beforePendingIdle + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+  activeState('idle', { error: 'generation_failed' });
+  ok('撤回后台结果后仍能补发已确认的当前会话失败', toasts().length === beforePendingIdle + 1
+    && toasts().at(-1).textContent === '当前会话失败');
+  toasts().at(-1).querySelector('.ui4-feedback-toast-close').click();
+
+  const beforeGroup = toasts().length;
+  settleHidden(failure);
+  activeState('idle', { error: 'generation_failed' });
+  publish('B', outcome('completed', 9), newerB);
+  publish('C', outcome('interrupted', 92));
+  publish('B', outcome('completed', 9), newerB);
+  refreshRuntimeViews();
+  wake(); wake();
+  const group = toasts().slice(beforeGroup);
+  ok('失焦期间多个后台结果只补发最近一条，铃铛保留全部，当前会话另行提示',
+    bell.title.includes('2 个后台会话') && group.length === 2 && group.some(node => node.textContent === '当前会话失败')
+    && group.some(node => node.textContent === '后台会话已中断查看'));
+  group.find(node => node.textContent === '后台会话已中断查看').querySelector('.ui4-feedback-toast-action').click();
+  ok('聚合轻提示的查看动作导航到最近一次实际收尾的会话', picks.at(-1) === 'C');
+  publish('C', null);
+  wake();
+  ok('本批已提示后读掉最近一条，不重播较早的后台结果', toasts().length === beforeGroup + 1
+    && bell.title.includes('后台会话已完成'));
+  publish('B', null, newerB);
+  toasts().at(-1).querySelector('.ui4-feedback-toast-close').click();
+
+  settleHidden(failure);
+  activeState('idle', { error: 'generation_failed' });
+  publish('B', outcome('completed', 10), newerB);
+  selectedId = 'C';
+  refreshRuntimeViews();
+  wake();
+  ok('失焦时已切换会话，旧会话的当前提示作废，后台结果仍有效', toasts().length === beforeGroup + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+  selectedId = 'A';
+  blurred = true;
+  publish('B', outcome('completed', 11), newerB);
+  publish('C', outcome('failed', 93));
+  publish('C', null, { activity: 'running' });
+  ok('窗口可见但失焦时暂缓展示', toasts().length === beforeGroup && bell.title.includes('后台会话已完成'));
+  wake(); wake();
+  ok('最新后台结果换轮失效，补发本批仍未读的上一条一次', toasts().length === beforeGroup + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+
   settleAway();
   activeState('idle', { eventSequence: sequence + 1 });
   settleAway();

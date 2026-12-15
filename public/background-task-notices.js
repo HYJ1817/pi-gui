@@ -27,7 +27,9 @@ function sameResult(a, b) {
 
 export function createBackgroundTaskNotices({ selected, changed }) {
   const results = new Map();
-  let pending = null;
+  // 当前会话没有未读记录，独立等待 idle。后台只汇集尚未展示的实时结果，快照仅恢复铃铛。
+  let pendingCurrent = null;
+  const pendingBackground = new Set();
   let disposed = false;
 
   function view(target) {
@@ -43,24 +45,32 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     return { text, open: () => view(latest) };
   }
 
-  function present() {
-    if (!pending) return;
-    const target = pending;
+  function presentCurrent() {
+    const target = pendingCurrent;
+    if (!target) return;
     const id = target.owner.conversationId;
     const record = runtimeStore.get(id);
-    if (target.current) {
-      if (id !== selected() || !sameOwner(target.owner, record?.owner) || !record.item.focused
-          || !record.settled || record.item.outcome || record.cursor !== target.cursor
-          || record.item.eventSequence > target.cursor) { pending = null; return; }
-      // agent_settled 与其 idle 状态是两帧。窗口可能在两者之间恢复焦点。
-      if (away() || record.item.activity !== 'idle' || record.item.eventSequence < target.cursor) return;
-      pending = null;
-      toast('当前会话' + endings[target.kind], 'info', { important: true, dedupeToken: Symbol() });
+    if (id !== selected() || !sameOwner(target.owner, record?.owner) || !record.item.focused
+        || !record.settled || record.item.outcome || record.cursor !== target.cursor
+        || record.item.eventSequence > target.cursor) {
+      pendingCurrent = null;
       return;
     }
-    if (away()) return;
-    pending = null;
-    if (id === selected() || !sameResult(target, unread(record))) return;
+    // agent_settled 与其 idle 状态是两帧。窗口可能在两者之间恢复焦点。
+    if (away() || record.item.activity !== 'idle' || record.item.eventSequence < target.cursor) return;
+    pendingCurrent = null;
+    toast('当前会话' + endings[target.kind], 'info', { important: true, dedupeToken: Symbol() });
+  }
+
+  function present() {
+    presentCurrent();
+    if (!pendingBackground.size || away()) return;
+    const target = [...pendingBackground].findLast(result => {
+      const id = result.owner.conversationId;
+      return id !== selected() && sameResult(result, unread(runtimeStore.get(id)));
+    });
+    pendingBackground.clear();
+    if (!target) return;
     target.token = Symbol();
     toast('后台会话' + endings[target.kind], target.kind === 'completed' ? 'success' : 'info',
       { dedupeToken: target.token, action: { label: '查看', run: () => view(target) } });
@@ -69,7 +79,7 @@ export function createBackgroundTaskNotices({ selected, changed }) {
   function retire(id) {
     const old = results.get(id);
     if (!old) return;
-    if (pending === old) pending = null;
+    pendingBackground.delete(old);
     withdrawToast(old.token);
     results.delete(id);
   }
@@ -91,14 +101,14 @@ export function createBackgroundTaskNotices({ selected, changed }) {
       }
       for (; i < recovered.length; i++) add(recovered[i]);
     }
-    if (pending?.current) present();
+    presentCurrent();
     changed();
   }
 
   function update(frame) {
     if (!frame) return restore();
     const id = frame.owner?.conversationId || frame.conversationId;
-    if (pending?.current && id === pending.owner.conversationId) present();
+    if (id === pendingCurrent?.owner.conversationId) presentCurrent();
     if (frame.type === 'runtime_event') return;
     const result = unread(runtimeStore.get(id));
     if (sameResult(results.get(id) || null, result)) return;
@@ -106,7 +116,7 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     if (result) results.set(id, result);
     changed();
     if (result && selected() !== id) {
-      pending = result;
+      pendingBackground.add(result);
       present();
     }
   }
@@ -119,7 +129,7 @@ export function createBackgroundTaskNotices({ selected, changed }) {
     const result = event.generationResult;
     const kind = event.aborted || result?.failure?.class === 'user_cancelled' ? 'interrupted'
       : result?.outcome === 'success' ? 'completed' : result?.outcome === 'failed' ? 'failed' : 'unknown';
-    pending = { owner, kind, current: true, cursor: record.cursor };
+    pendingCurrent = { owner, kind, cursor: record.cursor };
   }
 
   const unsubscribe = onRuntimeChange(update);
@@ -127,7 +137,8 @@ export function createBackgroundTaskNotices({ selected, changed }) {
   document.addEventListener('visibilitychange', present);
   return { summary, settledWhileAway, restore, dispose() {
     disposed = true;
-    pending = null;
+    pendingCurrent = null;
+    pendingBackground.clear();
     for (const id of results.keys()) retire(id);
     unsubscribe();
     window.removeEventListener('focus', present);

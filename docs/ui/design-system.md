@@ -167,7 +167,7 @@ Appearance 默认 80%、范围 40–100%、步长 1%，input 即时保存并应�
 | Tabs / Badge | Tabs 使用既有 tablist 模式，选中态用可见标记和 `aria-selected`，关联 tabpanel 并支持方向键。设置切换值用 Radio/Segmented。Badge 复用 `createBadge`（20px、11px、6px 圆角），用可读文本表达状态。 |
 | Tooltip / Popover | Tooltip 用于简短文本，hover 和键盘焦点可见且可关闭。`title` 只补充非必要信息。交互帮助使用有名称的按钮，支持鼠标点击与 Enter/Space。Popover 由所属浮层入口管理定位、展开状态和关闭，打开时按内容角色保留触发点焦点或将焦点移入。Escape 关闭并回到有效触发点；触发点消失时，焦点移到合理后继。点击外部或 Tab 离开时按角色处理，保留用户正在前往的目标。复用相容的 `openPop` 等入口、公共阴影和有界宽度。 |
 | Dialog / Modal | 复用 `openModal` / `confirmModal`，包括独立确认层。对话框有标题、初始焦点、模态 Tab 循环、可用取消路径和关闭后的合理回焦。长正文内部滚动，动作区保持可达，危险确认遵守原确认契约。 |
-| Toast / Notification | 复用 `toast` / `showNotice` 和反馈样式。短暂可处理的反馈用 Toast，需要持续关注的阻断、错误及重试放在对应页面或控件旁。按紧急程度选 `status` / `alert`，重复反馈去重，普通成功优先就地反馈。 |
+| Toast / Notification | 复用 `toast` / `showNotice` 和反馈样式。短暂可处理的反馈用 Toast，需要持续关注的阻断、错误及重试放在对应页面或控件旁。按紧急程度选 `status` / `alert`，重复反馈去重，普通成功优先就地反馈。Toast 堆栈避让当前可见的 Classic 或 Runtime 输入区和右栏，随视口、输入区尺寸和视图切换重算位置。模型选择器展开时优先接收重叠区域的操作。 |
 | EmptyState / Loading / ErrorState | 优先复用 [现有反馈样式](../../public/ui4-feedback.css) 和表面内状态区域。按下文状态语义决定显示条件，复用就地文本、可访问状态和恢复入口。 |
 
 常用行为入口位于 [public/ui](../../public/ui/)。 [动作菜单](../../public/ui/action-menu.js) · [浮层](../../public/ui/popover.js) · [弹窗](../../public/ui/modal.js) · [Toast](../../public/ui/toast.js) · [Notice](../../public/ui/notice.js) · [工作区](../../public/ui/workspace-surface.js)

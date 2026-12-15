@@ -5,6 +5,7 @@ import { el, S } from '../state.js';
 
 const STYLE_ID = 'ui4-feedback-style';
 const HOST_CLASS = 'ui4-feedback-toasts';
+const COMPOSERS = '#chatComposer, #runtimeView .rtc-composer';
 const DEFAULT_DURATION = { info: 4200, success: 4200, warning: 7000, error: null };
 const recent = new Map();
 const DEDUPE_MS = 30000;
@@ -250,6 +251,13 @@ function initHost(host) {
   host.setAttribute('role', 'region');
   host.setAttribute('aria-label', '通知');
   host.addEventListener('keydown', onHostKeydown);
+  // 两个主输入区都随页面常驻。多行草稿和附件会在通知显示期间改变输入区高度。
+  if (typeof window.ResizeObserver === 'function') {
+    const observer = new window.ResizeObserver(() => {
+      if (host.childElementCount) placeToasts();
+    });
+    for (const composer of document.querySelectorAll(COMPOSERS)) observer.observe(composer);
+  }
   if (typeof MutationObserver === 'function') {
     try {
       let queued = false;
@@ -290,10 +298,10 @@ function placeToasts() {
     }
   }
 
-  const composer = document.getElementById('chatComposer');
-  if (composer && composer.getClientRects && composer.getClientRects().length) {
+  for (const composer of document.querySelectorAll(COMPOSERS)) {
+    if (!composer.getClientRects().length) continue;
     const rect = composer.getBoundingClientRect();
-    if (rect.height > 0 && rect.top > 0 && vh > 0) bottom = Math.max(18, vh - rect.top + 12);
+    if (rect.height > 0 && rect.top > 0 && vh > 0) bottom = Math.max(bottom, vh - rect.top + 12);
   }
 
   host.style.setProperty('--ui4-toast-right', right + 'px');
