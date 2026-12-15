@@ -51,13 +51,15 @@ export function mountFilePreview(host, source, options = {}) {
     ]), { icon: 'more' });
     more.classList.add('fp-file-menu'); actionAnchor = more; toolbar.append(more);
   }
-  function fallback(message) {
+  function fallback(message, code) {
     if (disposed) return;
-    release(); toolbar.replaceChildren(); appendFileMenu();
+    const allowActions = code !== 'image_unsafe';
+    release(); toolbar.replaceChildren();
+    if (allowActions) appendFileMenu();
     const summary = node('p', 'files-preview-note fp-fallback', message || '此格式暂不支持内联预览。');
     summary.setAttribute('role', 'status'); host.replaceChildren(summary);
     if (metadata && Number.isFinite(metadata.bytes)) summary.append(node('span', 'fp-fallback-meta', `${metadata.name || ''} · ${formatBytes(metadata.bytes)}`));
-    if (!request.source && request.path) {
+    if (allowActions && !request.source && request.path) {
       const open = button('用系统默认程序打开', () => void openInSystemProgram({ ...request, fileId: metadata?.fileId || request.fileId }));
       open.classList.add('files-preview-open'); host.append(open);
     }
@@ -121,7 +123,7 @@ export function mountFilePreview(host, source, options = {}) {
           },
         },
         open: value => current() ? options.onOpen?.(value) : undefined,
-        error: message => { if (current()) fallback(message); },
+        error: (message, code) => { if (current()) fallback(message, code); },
       };
       const mounted = await plugin.mount(ctx);
       if (!current()) { quietly(() => mounted?.dispose?.()); return; }
