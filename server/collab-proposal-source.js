@@ -315,7 +315,7 @@ export function createCollabProposalSource({
 
   /* ---------- 生成触发与服务接口 ---------- */
 
-  async function beginGeneration({ scope, document, instruction } = {}) {
+  async function beginGeneration({ scope, document, instruction, attemptId = `ga-${randomId()}` } = {}) {
     if (!scope || !hex(scope.key) || !hex(scope.token) || !id(scope.sessionId)) return { ok: false, code: 'collab_invalid' };
     if (scope.origin !== 'classic' && scope.origin !== 'runtime') return { ok: false, code: 'collab_generate_unavailable' };
     if (scope.origin === 'runtime' && typeof scope.conversationId !== 'string') return { ok: false, code: 'collab_generate_unavailable' };
@@ -331,7 +331,7 @@ export function createCollabProposalSource({
     // 同 scope 新 token 的合法生成；同 token 并发仍拒绝。
     for (const attempt of attempts.values()) {
       if (attempt.scopeKey === scope.key && attempt.scopeToken === scope.token && RUNNING_STATES.has(attempt.state)) {
-        return { ok: false, code: 'collab_generation_active' };
+        return { ok: false, code: 'collab_generation_active', attemptId: attempt.attemptId };
       }
     }
     const channel = channels[scope.origin];
@@ -360,8 +360,9 @@ export function createCollabProposalSource({
       return { ok: false, code: 'collab_generate_failed' };
     }
 
+    if (!id(attemptId) || attempts.has(attemptId)) return { ok: false, code: 'collab_invalid' };
     const attempt = {
-      attemptId: `ga-${randomId()}`, scopeKey: scope.key, scopeToken: scope.token, sessionId: scope.sessionId,
+      attemptId, scopeKey: scope.key, scopeToken: scope.token, sessionId: scope.sessionId,
       documentId: document.documentId, baseRevision: document.revision, origin: scope.origin,
       conversationId: scope.conversationId ?? null, identity, scopeRef: scope,
       state: 'armed', startedAt: now(),
@@ -399,10 +400,10 @@ export function createCollabProposalSource({
       latest = attempt;
     }
     if (!latest) return { state: 'idle' };
-    if (RUNNING_STATES.has(latest.state)) return { state: 'running' };
+    if (RUNNING_STATES.has(latest.state)) return { state: 'running', attemptId: latest.attemptId };
     if (latest.consumed) return { state: 'idle' };
     latest.consumed = true;
-    return { state: latest.state, ...(latest.failCode ? { code: latest.failCode } : {}), ...(latest.proposalId ? { proposalId: latest.proposalId } : {}) };
+    return { state: latest.state, attemptId: latest.attemptId, ...(latest.failCode ? { code: latest.failCode } : {}), ...(latest.proposalId ? { proposalId: latest.proposalId } : {}) };
   }
 
   /** 服务用：按当前 scope 取回建议证据；摘要不符即不可见（内容篡改防护）。 */

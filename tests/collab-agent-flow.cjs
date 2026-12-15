@@ -84,6 +84,8 @@ const check = (name, fn) => { checksToRun.push([name, fn]); };
     await assert.rejects(() => generate(service, scope, created.editorId, 1, 'x'.repeat(2001)), e => e.code === 'collab_invalid');
     await assert.rejects(async () => service.execute(scope, { action: 'generate', editorId: created.editorId, expectedRevision: 1 }),
       e => e.code === 'collab_invalid');
+    assert.throws(() => service.execute(scope, { action: 'generate', editorId: created.editorId, expectedRevision: 1,
+      instruction: '更新节点', attemptId: 'ga-client' }), e => e.code === 'collab_invalid');
     await assert.rejects(() => generate(service, scope, created.editorId, 2), e => e.code === 'collab_conflict');
     assert.deepEqual(promptLog, []);
     cleanup();
@@ -96,6 +98,9 @@ const check = (name, fn) => { checksToRun.push([name, fn]); };
     assert.equal(editor.document.revision, 1);
     const generating = await generate(service, scope, editor.editorId, 1);
     assert.equal(generating.generating, true);
+    assert.match(generating.attemptId, /^ga-[a-f0-9-]{36}$/);
+    const running = service.execute(scope, { action: 'proposal_status', editorId: editor.editorId, expectedRevision: 1 });
+    assert.equal(running.attemptId, generating.attemptId);
     assert.equal(promptLog.length, 1);
     assert.match(promptLog[0], /```pi-gui-collab/);
     feedRun(source, ADD_N9);
@@ -103,11 +108,13 @@ const check = (name, fn) => { checksToRun.push([name, fn]); };
     assert.equal(status.proposalSourceAvailable, true);
     assert.equal(status.generating, false);
     assert.equal(status.generation.state, 'ready');
+    assert.equal(status.attemptId, generating.attemptId);
     assert.equal(status.proposal.baseRevision, 1);
     assert.equal(status.proposal.opCount, 1);
     // 信箱只投递一次
     status = service.execute(scope, { action: 'proposal_status', editorId: editor.editorId, expectedRevision: 1 });
     assert.equal(status.generation, null);
+    assert.equal(status.attemptId, undefined);
     assert.notEqual(status.proposal, null);
     const preview = service.execute(scope, { action: 'preview', editorId: editor.editorId, expectedRevision: 1, proposalId: status.proposal.proposalId });
     assert.equal(preview.ok, true);
@@ -174,11 +181,13 @@ const check = (name, fn) => { checksToRun.push([name, fn]); };
     assert.notEqual(statusA.proposal, null);
     const statusB = service.execute(scopeB, { action: 'proposal_status', editorId: service.execute(scopeB, { action: 'open' }).editorId, expectedRevision: 1 });
     assert.equal(statusB.proposal, null);
+    assert.equal(statusB.attemptId, undefined);
     // owner 代次变化 → token 变化 → A 的旧建议不可见
     const staleScope = scopeFor('a'.repeat(64), '9'.repeat(64));
     const staleEditor = service.execute(staleScope, { action: 'open' });
     const stale = service.execute(staleScope, { action: 'proposal_status', editorId: staleEditor.editorId, expectedRevision: 1 });
     assert.equal(stale.proposal, null);
+    assert.equal(stale.attemptId, undefined);
     cleanup();
   });
 
@@ -194,11 +203,13 @@ const check = (name, fn) => { checksToRun.push([name, fn]); };
     assert.equal(status.generation.code, 'collab_generate_failed');
     assert.equal(status.proposal, null);
     // aborted run 不产出建议
-    await generate(service, scope, editor.editorId, 1);
+    const aborted = await generate(service, scope, editor.editorId, 1);
     feedRun(source, ADD_N9, { aborted: true });
     const status2 = service.execute(scope, { action: 'proposal_status', editorId: editor.editorId, expectedRevision: 1 });
     assert.equal(status2.generation.state, 'failed');
     assert.equal(status2.generation.code, 'collab_generate_aborted');
+    assert.equal(status2.attemptId, aborted.attemptId);
+    assert.notEqual(status2.attemptId, status.attemptId);
     assert.equal(status2.proposal, null);
     cleanup();
   });
