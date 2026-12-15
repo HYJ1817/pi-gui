@@ -52,6 +52,7 @@ HTTP 前缀、结构化错误 code/type 和少量已核对的固定 SDK 文案�
 | auth_error | 401/403，优先否决 | 禁止 |
 | request_incompatible | 400/413/422，图片/参数等不兼容 | 禁止 |
 | context_overflow | 明确 context_length_exceeded 等上下文证据 | 禁止 |
+| transport_interrupted | 明确 UND_ERR_SOCKET 或固定 terminated / TypeError: terminated；连接可能在执行中断开，先核对执行结果 | 禁止 |
 | user_cancelled | aborted / retry cancelled / 用户停止 | 禁止 |
 | unknown | 缺证据、泛化网络文字、普通 404、格式漂移 | 禁止 |
 

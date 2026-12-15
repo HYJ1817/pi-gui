@@ -472,6 +472,42 @@ const reviewUrl = (planId, taskId, attempt) =>
     await scheduler.waitIdle(20000);
   }
 
+  // Deliver attempt 1's confirmation after attempt 2 actually owns the
+  // controller. No wall-clock ordering assumption: the fake waits for abort.
+  {
+    const id = 'lc-cancel-receipt', url = '/api/plans/' + id + '/tasks/hangA/cancel';
+    const first = { expectedAttempt: 1, expectedStatus: 'running' };
+    await startNoWait({ id, tasks: [{ id: 'hangA' }] });
+    const original = await waitUntil(id, p => taskOf(p, 'hangA').status === 'running');
+    const receipt = await hit(planner, 'POST', url, first);
+    check('V100-40 matched cancellation reaches the first active attempt', () => receipt.body.ok && receipt.body.cancelledRunning);
+    await scheduler.waitIdle(20000);
+    const retry = scheduler.retryTask(load(id), 'hangA');
+    check('V100-40 retry after stop retains the first outcome and does not auto-start', () =>
+      retry.ok && scheduler.activePlanId() === null && attOf(load(id), 'hangA', 1).outcomeStatus === 'cancelled');
+    const start = await scheduler.start(load(id));
+    if (!start.ok) throw Error('fixture restart failed');
+    await waitUntil(id, p => taskOf(p, 'hangA').status === 'running' && taskOf(p, 'hangA').attempt === 2);
+    try {
+      const stale = await hit(planner, 'POST', url, first);
+      check('V100-40 old HTTP confirmation cannot cancel attempt 2', () => stale.status === 409 && stale.body.code === 'stale_task');
+      const direct = scheduler.cancelTask(original, 'hangA', first);
+      check('V100-40 Scheduler compares the active task, not a stale copy', () => !direct.ok && direct.code === 'stale_task');
+      const wrongStatus = await hit(planner, 'POST', url, { expectedAttempt: 2, expectedStatus: 'ready' });
+      check('V100-40 status change also invalidates confirmation', () => wrongStatus.status === 409 && wrongStatus.body.code === 'stale_task');
+      const malformed = await hit(planner, 'POST', url, { expectedAttempt: '2', expectedStatus: 'running' });
+      check('V100-40 malformed confirmation cannot downgrade to legacy cancellation', () =>
+        malformed.status === 400 && taskOf(load(id), 'hangA').status === 'running');
+      const current = await hit(planner, 'POST', url, { expectedAttempt: 2, expectedStatus: 'running' });
+      check('V100-40 fresh confirmation still cancels exactly the new attempt', () => current.body.ok && current.body.cancelledRunning);
+    } finally {
+      if (scheduler.activePlanId() === id) scheduler.stop();
+      await scheduler.waitIdle(20000);
+    }
+    check('V100-40 both attempts kept once and in order', () =>
+      JSON.stringify(attemptsOf(load(id), 'hangA').map(a => a.attempt)) === '[1,2]');
+  }
+
   /* ================= E. Cancel / Shutdown / Restart ================= */
   section('E. 取消 / 关闭 / 重启不产生重复 attempt');
 

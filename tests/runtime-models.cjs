@@ -1,7 +1,8 @@
 const assert = require('node:assert/strict');
 (async () => {
   const { JSDOM } = require('jsdom'); const dom = new JSDOM('<div id="toasts"></div>', { url: 'http://127.0.0.1/' });
-  global.document = dom.window.document; global.window = dom.window;
+  global.document = dom.window.document; global.window = dom.window; global.CustomEvent = dom.window.CustomEvent;
+  const { setUiLanguage } = await import('../public/ui-language.js');
   const { createRuntimeModels } = await import('../public/runtime-models.js');
   const { createRuntimeStore } = await import('../public/runtime-store.js');
   let checks = 0; const ok = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
@@ -151,6 +152,23 @@ const assert = require('node:assert/strict');
   const draftStore = createRuntimeStore(), draftScope = id => ({ conversationId: id, workspaceId: 'ws-' + id, workspaceEpoch: 'epoch', owner: null });
   const draftItem = id => ({ conversationId: id, owner: null, provisional: true, lifecycle: 'dormant', workspace: { projectId: 'project', workspaceId: 'ws-' + id, workspaceEpoch: 'epoch' } });
   draftStore.seed({ backendInstance: 'backend', items: [draftItem('draft-A'), draftItem('draft-B')] });
+  for (const code of ['secure_files_unsupported', 'stale_workspace']) {
+    const denied = createRuntimeModels({ store: draftStore, subscribe: () => () => {},
+      draftRequest: async () => ({ ok: false, code, error: 'PRIVATE_DETAIL' }) });
+    ok('BUG-V100-04: failed draft directory stays unauthorized: ' + code, await denied.prepareDraft('draft-A') === false);
+    const value = denied.get('draft-A');
+    ok('BUG-V100-04: only explicit platform denial gets Windows guidance: ' + code,
+      value.models.length === 0 && !value.notice.includes('PRIVATE_DETAIL')
+        && /当前平台.*Windows/.test(value.notice) === (code === 'secure_files_unsupported'));
+    if (code === 'secure_files_unsupported') {
+      setUiLanguage('en');
+      ok('BUG-V100-04: cached platform denial changes language without another read',
+        /platform.*Windows/i.test(denied.get('draft-A').notice) && !/当前平台/.test(denied.get('draft-A').notice));
+      setUiLanguage('zh-CN');
+      ok('BUG-V100-04: cached platform denial restores Chinese', /当前平台.*Windows/.test(denied.get('draft-A').notice));
+    }
+    denied.dispose();
+  }
   let draftGate = null, draftListener; const draftRequests = [], draftWrites = [];
   const draftNative = { model: model('a'), thinkingLevel: 'low' };
   const draftController = createRuntimeModels({ store: draftStore, subscribe: listener => { draftListener = listener; return () => {}; }, request: async payload => {

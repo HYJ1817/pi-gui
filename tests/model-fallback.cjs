@@ -22,6 +22,12 @@ async function main(){
       ['500 status code (no body)','retryable_provider_error',true],
       ['Connection error.','provider_unavailable',true],
       ['Request timed out.','provider_unavailable',true],
+      ['UND_ERR_SOCKET','transport_interrupted',false],
+      ['terminated','transport_interrupted',false],
+      ['TypeError: terminated','transport_interrupted',false],
+      ['{"code":"UND_ERR_SOCKET","message":"SECRET"}','transport_interrupted',false],
+      ['worker terminated by user','unknown',false],
+      ['tool mentioned UND_ERR_SOCKET','unknown',false],
       ['404 {"error":{"code":"model_not_found"}}','model_unavailable',true],
       ['401 {"error":{"code":"insufficient_quota"}}','auth_error',false],
       ['403 forbidden','auth_error',false],
@@ -33,6 +39,14 @@ async function main(){
       ['network somehow maybe bad','unknown',false],
     ];
     for(const [message,cls,retryable] of cases) await check('classification '+message,()=>{const e=classify({message,source:'pi-assistant'});assert.equal(e.class,cls);assert.equal(e.retryable,retryable);assert.ok(!e.reason.includes(message));});
+    await check('transport evidence stays bounded, private and subordinate to abort/HTTP authority',()=>{
+      const raw='{"code":"UND_ERR_SOCKET","message":"SECRET"}';
+      assert.equal(classify({message:'terminated',source:'tool'}).class,'unknown');
+      assert.equal(classify({message:'terminated',source:'pi-assistant',stopReason:'aborted'}).class,'user_cancelled');
+      assert.equal(classify({message:'403 '+raw,source:'pi-assistant'}).class,'auth_error');
+      assert.ok(!JSON.stringify(classify({message:raw,source:'pi-assistant'})).includes('SECRET'));
+      assert.equal(pure.safeFallbackFailure({class:'transport_interrupted',retryable:true}).retryable,false);
+    });
     await check('aborted forbidden',()=>assert.equal(classify({stopReason:'aborted',source:'pi-assistant'}).class,'user_cancelled'));
     await check('non-generation source cannot retry',()=>assert.equal(classify({message:'429 too many requests',source:'tool'}).retryable,false));
     await check('history strips raw error body',()=>assert.ok(!JSON.stringify(classify({message:'503 {"Authorization":"SECRET"}',source:'pi-assistant'})).includes('SECRET')));
@@ -67,6 +81,24 @@ async function backendChecks(){
   const start=()=>{const o=create();o.noteCommandAccepted({type:'prompt',id:'owned'});o.observe({type:'response',command:'prompt',id:'owned',success:true,data:{disposition:'started'}});return o;};
   await check('only settled current owned generation yields safe failure',()=>{const o=start();const end=o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'429 {"apiKey":"SECRET"}'}});assert.ok(!JSON.stringify(end).includes('SECRET'));assert.equal(o.observe({type:'agent_end',messages:[]}).generationResult,undefined);const done=o.observe({type:'agent_settled'}).generationResult;assert.equal(done.requestId,'owned');assert.equal(done.failure.class,'rate_limited');assert.equal(done.hasVisibleOutput,false);});
   await check('visible text / thinking / tool activity blocks replay',()=>{for(const event of [{type:'message_update',assistantMessageEvent:{type:'text_delta',delta:'part'}},{type:'message_start',message:{role:'assistant',content:[{type:'thinking',thinking:'private'}]}},{type:'tool_execution_start'}]){const o=start();o.observe(event);o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'503 x'}});assert.equal(o.observe({type:'agent_settled'}).generationResult.hasVisibleOutput,true);}});
+  await check('transport interruption settles once without replay authority, with or without a prior tool',()=>{
+    for(const channel of ['assistant','tool','preflight','retry-end']) {
+      const o=channel==='preflight'?create():start();
+      if(channel==='preflight')o.noteCommandAccepted({type:'prompt',id:'owned'});
+      if(channel==='tool')o.observe({type:'tool_execution_start'});
+      const first=channel==='preflight'
+        ? o.observe({type:'response',command:'prompt',id:'owned',success:false,error:'UND_ERR_SOCKET'})
+        : channel==='retry-end'
+          ? o.observe({type:'auto_retry_end',success:false,finalError:'terminated'})
+          : o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'terminated'}});
+      if(channel!=='preflight')assert.equal(first.generationResult,undefined);
+      const result=first.generationResult||o.observe({type:'agent_settled'}).generationResult;
+      assert.equal(result.outcome,'failed');assert.equal(result.failure.class,'transport_interrupted');
+      assert.equal(result.hasVisibleOutput,channel==='tool');assert.equal(result.failure.retryable,false);
+      assert.throws(()=>o.guardCommand({type:'prompt',__fallbackOwner:'owned'}),{code:'stale_runtime'});
+      assert.equal(o.observe({type:'agent_settled'}).generationResult,undefined);
+    }
+  });
   await check('native retry success replaces earlier failure',()=>{const o=start();o.observe({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'429 x'}});o.observe({type:'auto_retry_start',errorMessage:'429 SECRET'});o.observe({type:'message_end',message:{role:'assistant',content:[{type:'text',text:'ok'}],stopReason:'stop'}});assert.equal(o.observe({type:'agent_settled'}).generationResult.outcome,'success');});
   await check('queued/handled never own fallback generation',()=>{for(const disposition of ['queued','handled']){const o=create();o.noteCommandAccepted({type:'prompt',id:'owned'});o.observe({type:'response',command:'prompt',id:'owned',success:true,data:{disposition}});assert.equal(o.observe({type:'agent_settled'}).generationResult,undefined);}});
   await check('all unsafe generation error channels removed',()=>{const o=start();for(const event of [{type:'auto_retry_start',errorMessage:'SECRET'},{type:'auto_retry_end',finalError:'SECRET'},{type:'message_update',message:{role:'assistant',errorMessage:'SECRET'},assistantMessageEvent:{type:'error',error:{role:'assistant',errorMessage:'SECRET'},partial:{role:'assistant',errorMessage:'SECRET'}}},{type:'agent_end',messages:[{role:'assistant',errorMessage:'SECRET'}]}])assert.ok(!JSON.stringify(o.observe(event)).includes('SECRET'));});
@@ -146,6 +178,12 @@ async function uiChecks(){
   await check('A -> B fails -> C succeeds ordered and finite',async()=>{const cmd=await begin();await failed(cmd.id);await confirm(B);const b=calls.filter(c=>c.type==='prompt').at(-1);await failed(b.id,'provider_unavailable');await confirm(C);const c=calls.filter(c=>c.type==='prompt').at(-1);emit({type:'agent_settled',bridgeRun:1,generationResult:{requestId:c.id,outcome:'success',hasVisibleOutput:true}});await tick();assert.equal(calls.filter(c=>c.type==='prompt').length,3);assert.equal(w.S.state.model.providerId,'c');});
   await check('exhausted stops preserves original input no duplicate replay',async()=>{const cmd=await begin();await failed(cmd.id);await confirm(B);await failed(calls.filter(c=>c.type==='prompt').at(-1).id);await confirm(C);const last=calls.filter(c=>c.type==='prompt').at(-1);await failed(last.id);await failed(last.id);assert.equal(calls.filter(c=>c.type==='prompt').length,3);assert.equal(w.S.fallbackRuntime.exhausted,true);assert.equal(w.el.input.value,'original');});
   for(const cls of ['auth_error','context_overflow','request_incompatible','unknown','user_cancelled'])await check(cls+' stops without switching',async()=>{const cmd=await begin();await failed(cmd.id,cls);assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
+  await check('transport failure clears progress and keeps input without switching or resending',async()=>{
+    const cmd=await begin();await failed(cmd.id,'transport_interrupted');
+    assert.equal(w.S.fallbackActive,false);assert.equal(w.S.fallbackRuntime.phase,'stopped');
+    assert.equal(w.el.input.value,'original');assert.equal(calls.filter(c=>c.type==='prompt').length,1);
+    assert.equal(calls.filter(c=>c.type==='set_model').length,0);
+  });
   await check('visible output forbids replay',async()=>{const cmd=await begin();await failed(cmd.id,'rate_limited',true);assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
   await check('history replay cannot trigger fallback',async()=>{const cmd=await begin();emit({type:'agent_settled',_replay:true,bridgeRun:1,generationResult:{requestId:cmd.id,outcome:'failed',hasVisibleOutput:false,failure:{class:'rate_limited',retryable:true}}});await tick();assert.equal(calls.filter(c=>c.type==='set_model').length,0);});
   await check('stop cancels while Pi not streaming',async()=>{const cmd=await begin();await failed(cmd.id);await w.stop();assert.equal(w.S.fallbackActive,false);await confirm(B);assert.equal(calls.filter(c=>c.type==='prompt').length,1);});

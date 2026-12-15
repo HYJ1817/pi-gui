@@ -70,6 +70,7 @@ import {
   refreshSearch,
   isSearchResultCurrent,
   setSearchChangeHandler,
+  nativeHistoryWarning,
 } from './session-search.js';
 import { forgetTitleSnapshot, titleKey } from './title-revision.js';
 import {
@@ -382,7 +383,7 @@ function runtimeMenu(s) {
           try { await refreshRuntimeResources({ afterMutation: true }); }
           catch { /* Best-effort readback; never hide or retry the actual outcome. */ }
         }
-        if (result?.ok !== true && stillCurrent()) toast(runtimeActionNotice(result) || result?.error || '会话操作未完成。', 'warn');
+        if (result?.ok !== true && stillCurrent()) toast(runtimeActionNotice(result, action) || result?.error || '会话操作未完成。', 'warn');
         return result;
       } catch {
         if (stillCurrent()) toast('会话操作未完成，请重试。', 'warn');
@@ -749,7 +750,12 @@ function paintOrdinaryRows(area) {
 
   /* 空项目也要有可展开的内容：显示空态而不是空白，否则收起 / 展开
    * 看起来都像没反应。并行会话也是内容，不能把它们判成空。 */
-  if (!all.length) { area.replaceChildren(el('div', 'pj-sess-hint', '还没有会话')); searchRowCaches.delete(area); return; }
+  if (!all.length) {
+    const empty = dataRef?.nativeHistoryIssue === 'secure_files_unsupported' ? nativeHistoryWarning() : '还没有会话';
+    area.replaceChildren(el('div', 'pj-sess-hint', empty));
+    searchRowCaches.delete(area);
+    return;
+  }
 
   const shown = expanded ? live : live.filter((session, index) => index < COLLAPSED
     || session.conversationId === selectedConversation || Boolean(session.activity && session.activity !== 'idle'));
@@ -898,15 +904,15 @@ function reconcileRows(area, rows) {
   }
 }
 
-export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false } = {}) {
+export function renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh = null, { animate = false, nativeUnavailable = false } = {}) {
   return listMotion(area).update(() => {
     const sessionsForProject = projectSessionRows(sessions, project, worktreeProjectId).filter(session => !session.archived);
     const existingRows = new Map([...area.children].map(row => [row.dataset.rowKey, row]));
     const render = session => cachedRow(area, existingRows, session, pick, project, refresh);
     const rows = sessionsForProject.filter(session => !session.withoutHistory).map(render);
     rows.push(...rowsWithoutHistory(area, sessionsForProject.filter(session => session.withoutHistory), project,
-      () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh), render));
-    reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', '还没有会话')]);
+      () => renderProjectPreviewRows(area, sessions, project, pick, worktreeProjectId, refresh, { nativeUnavailable }), render));
+    reconcileRows(area, rows.length ? rows : [el('div', 'pj-sess-hint', nativeUnavailable ? nativeHistoryWarning() : '还没有会话')]);
   }, { animate, animateExits: animate });
 }
 

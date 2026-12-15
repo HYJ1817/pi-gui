@@ -17,12 +17,15 @@ export const runtimeStore = createRuntimeStore();
 /* SSE 传输不是 Runtime 会话生命周期。连接短暂中断时，后端可能仍在执行，
  * 所以 Runtime 视图必须把发送与停止锁住，并明确显示“状态未知”。这份状态
  * 由 app.js 的 EventSource 生命周期更新，视图只读并订阅同一个广播。 */
-const runtimeTransport = { online: true, recovering: false, epoch: 0 };
+const runtimeTransport = { online: true, recovering: false, epoch: 0, frozenAt: null };
 export function getRuntimeTransport() { return { ...runtimeTransport }; }
 export function setRuntimeTransport({ online, recovering } = {}) {
   const nextOnline = online !== false;
   const nextRecovering = recovering === true;
   if (runtimeTransport.online === nextOnline && runtimeTransport.recovering === nextRecovering) return false;
+  // One presentation cut for all Runtime panes, including those mounted after
+  // the disconnect. A reconnect attempt is not yet an authoritative snapshot.
+  runtimeTransport.frozenAt = nextOnline && !nextRecovering ? null : runtimeTransport.frozenAt ?? Date.now();
   runtimeTransport.online = nextOnline;
   runtimeTransport.recovering = nextRecovering;
   runtimeTransport.epoch++;

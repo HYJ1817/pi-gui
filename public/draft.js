@@ -29,15 +29,17 @@
  * - 发送成功 → 清掉（`rpc.submit()` 调 `clearDraft()`）。
  * - 用户手动清空输入框 → 空文本**不落盘**，同时删掉旧 key（不留幽灵草稿）。
  * - 显式清空（`clearDraft()`）随时可用。
- * - 隐私模式 / 配额满导致 `localStorage` 抛错 → 静默降级为「不持久化」，
- *   功能照常，只是刷新后不恢复。**绝不因为存不下就报错打扰用户。**
+ * - 超限或写入失败时不截断；清除旧持久副本、页内暂存并就地提示。
  */
-import { el, S } from './state.js';
+import { $, el, S } from './state.js';
+import { onUiLanguageChange, uiText } from './ui-language.js';
 
 export const DRAFT_PREFIX = 'pi-gui.draft.';
 export const DRAFT_VERSION = 1;
-/** 单条草稿的字符上限（超出部分不存，只留前 N 个字符 + 一个标记）。 */
+/** 持久化上限（UTF-16 码元）；只允许保存完整文本。 */
 export const DRAFT_MAX_CHARS = 20000;
+// Classic 不限制输入或发送长度；仅兜底暂存与 Runtime 输入框同等长度的整稿。
+const DRAFT_WINDOW_MAX_CHARS = 256 * 1024;
 /** 防抖窗口。 */
 export const DRAFT_SAVE_DEBOUNCE_MS = 400;
 
@@ -70,9 +72,14 @@ export function draftKey(ws = workspaceHash(), session = sessionHash()) {
 
 /* ---------- 存储层（所有 localStorage 访问都包了 try/catch）---------- */
 
-// 存储被拒绝时只在本页保留同样有字符上限的纯文本；换身份也不能丢掉旧输入。
+// 超出持久化上限或存储被拒绝时只在本页按原身份暂存纯文本。
 // 不含附件，刷新即丢弃；持久化恢复成功或显式清空后移除。
 const transientDrafts = new Map();
+
+/** 只标记该身份、该版本的页内草稿；视图重新挂载不依赖上一次写入回调。 */
+export function isMemoryOnlyDraft(key, text) {
+  return Boolean(key && text && transientDrafts.get(key) === text);
+}
 
 function storage() {
   try {
@@ -97,6 +104,10 @@ export function readDraftText(key) {
   try {
     const data = JSON.parse(raw);
     if (!data || data.v !== DRAFT_VERSION || typeof data.text !== 'string') return '';
+    if (data.text.length > DRAFT_MAX_CHARS) {
+      removeDraft(key);
+      return '';
+    }
     return data.text;
   } catch {
     return '';
@@ -105,38 +116,41 @@ export function readDraftText(key) {
 
 /** 写一条草稿。空文本 = 删除（不留幽灵草稿）。返回真正写下的 payload 或 null。 */
 export function writeDraftText(key, text) {
-  const store = storage();
   if (!key) return null;
   const value = typeof text === 'string' ? text : '';
-  if (!value.trim()) {
-    transientDrafts.delete(key);
-    try {
-      store.removeItem(key);
-    } catch {
-      /* 删不掉也不影响使用 */
-    }
+  if (value.length > DRAFT_MAX_CHARS || !value.trim()) {
+    removeDraft(key);
+    if (value.length <= DRAFT_WINDOW_MAX_CHARS && value.trim()) transientDrafts.set(key, value);
     return null;
   }
-  const payload = { v: DRAFT_VERSION, text: value.slice(0, DRAFT_MAX_CHARS), at: Date.now() };
-  transientDrafts.set(key, payload.text);
-  if (!store) return null;
+  const store = storage();
+  if (!store) {
+    transientDrafts.set(key, value);
+    return null;
+  }
+  const payload = { v: DRAFT_VERSION, text: value, at: Date.now() };
   try {
     store.setItem(key, JSON.stringify(payload));
     transientDrafts.delete(key);
   } catch {
+    // 例如以较长新稿覆盖旧稿时配额不足，不应在刷新后把旧稿当成最新输入。
+    removeDraft(key);
+    transientDrafts.set(key, value);
     return null;
   }
   return payload;
 }
 
 export function removeDraft(key) {
+  if (!key) return;
   transientDrafts.delete(key);
   const store = storage();
-  if (!store || !key) return;
+  if (!store) return;
   try {
     store.removeItem(key);
   } catch {
-    /* 忽略 */
+    // 禁止删除时即使旧副本仍在，也不在本页复活；能覆盖时使旧记录失效。
+    try { store.setItem(key, ''); } catch { transientDrafts.set(key, ''); }
   }
 }
 
@@ -147,6 +161,23 @@ let lastSavedText = '';
 let currentKey = null;
 let timer = null;
 let installed = false;
+
+function refreshClassicDraftNotice() {
+  const notice = $('classicDraftNotice');
+  if (!notice || !el.input) return;
+  const text = el.input.value;
+  let message = '';
+  if (text.length > DRAFT_WINDOW_MAX_CHARS) {
+    message = uiText('草稿超过窗口暂存上限，切换会话或刷新前请复制完整文本。', 'Draft too long to keep in this window. Copy it before switching sessions or refreshing.');
+  } else if (text.length > DRAFT_MAX_CHARS) {
+    message = uiText('草稿超过本地恢复上限，请复制保存完整文本', 'Draft exceeds the local recovery limit. Copy it to keep the full text.');
+  } else if (isMemoryOnlyDraft(currentKey, text)) {
+    message = uiText('草稿仅在本次窗口保留', 'Draft is kept only in this window.');
+  }
+  if (notice.textContent !== message) notice.textContent = message;
+  notice.hidden = !message;
+}
+onUiLanguageChange(refreshClassicDraftNotice);
 
 /** 现在应该用哪个 key。 */
 function liveKey() {
@@ -163,6 +194,7 @@ export function flushDraft() {
   const text = el.input ? el.input.value : '';
   writeDraftText(currentKey, text);
   lastSavedText = text;
+  refreshClassicDraftNotice();
   return currentKey;
 }
 
@@ -190,6 +222,7 @@ export function draftSync() {
     const restored = readDraftText(currentKey);
     if (restored && !el.input.value) el.input.value = restored;
     lastSavedText = el.input.value;
+    refreshClassicDraftNotice();
     return currentKey;
   }
   const next = liveKey();
@@ -210,6 +243,7 @@ export function draftSync() {
   const restored = readDraftText(next);
   el.input.value = restored;
   lastSavedText = restored;
+  refreshClassicDraftNotice();
   return currentKey;
 }
 
@@ -222,6 +256,7 @@ export function clearDraft() {
   if (currentKey === null) currentKey = liveKey();
   removeDraft(currentKey);
   lastSavedText = el.input ? el.input.value : '';
+  refreshClassicDraftNotice();
 }
 
 /** 装配：绑定输入监听（写盘）并做一次初始同步（读盘恢复）。 */
@@ -230,7 +265,13 @@ export function initDraft() {
   installed = true;
   el.input.addEventListener('input', () => {
     if (currentKey === null) currentKey = liveKey();
-    scheduleSave();
+    // 跨过上限时立即撤掉旧快照并取消待写的短稿，不能等到刷新或切换才提示。
+    if (el.input.value.length > DRAFT_MAX_CHARS && lastSavedText.length <= DRAFT_MAX_CHARS) {
+      flushDraft();
+    } else {
+      refreshClassicDraftNotice();
+      scheduleSave();
+    }
   });
   /* 关页面前 flush —— 防抖窗口里的最后几个字不该丢。 */
   if (typeof window !== 'undefined') {

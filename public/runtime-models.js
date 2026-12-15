@@ -5,6 +5,7 @@ import { runtimeSessionAction, fetchDraftModelOptions } from './api.js';
 import { runtimeStore, onRuntimeChange } from './runtime-state.js';
 import { modelIdentity, modelCapability } from './model-capabilities.js';
 import { isThinkingLevel, thinkingAvailability } from './thinking-availability.js';
+import { uiText } from './ui-language.js';
 
 const OWNER_KEYS = ['backendInstance', 'projectId', 'repoId', 'workspaceId', 'workspaceEpoch', 'conversationId', 'runtimeId', 'runtimeGeneration', 'sessionId'];
 const same = (a, b) => Boolean(a && b && OWNER_KEYS.every(k => Object.hasOwn(a, k) && Object.hasOwn(b, k) && a[k] === b[k]));
@@ -60,11 +61,16 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     if (draft.flight) return draft.flight;
     if (draft.valid && Date.now() - draft.loadedAt < 60000) return Promise.resolve(true);
     const token = ++draft.token;
+    draft.platformUnsupported = false;
     draft.value.preparing = true; draft.value.notice = ''; notify(id);
     const flight = (async () => {
       try {
         const result = await draftRequest(draft.scope);
         if (!alive || draftFor(id) !== draft || draft.token !== token) return false;
+        if (result?.ok === false && result.code === 'secure_files_unsupported') {
+          draft.platformUnsupported = true;
+          return false;
+        }
         if (!result?.ok || JSON.stringify(result.scope) !== JSON.stringify(draft.scope) || !Array.isArray(result.models)) return false;
         const models = result.models.flatMap(raw => {
           const model = safeModel(raw);
@@ -87,7 +93,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       finally {
         if (alive && drafts.get(id) === draft && draft.token === token) {
           draft.value.preparing = false;
-          if (!draft.valid) draft.value.notice = '未能读取模型偏好，请重新打开模型列表重试。';
+          if (!draft.valid && !draft.platformUnsupported) draft.value.notice = '未能读取模型偏好，请重新打开模型列表重试。';
           notify(id);
         }
       }
@@ -335,7 +341,15 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
     };
   }
   return {
-    get(id) { if (!alive) return null; const entry = entryFor(id) || draftFor(id); return entry ? { ...entry.value, writeUnconfirmed: Boolean(entry.blocked), catalogValid: entry.catalogValid, models: [...entry.value.models], levels: entry.value.levels && [...entry.value.levels], availability: thinkingAvailability(entry.value) } : null; },
+    get(id) {
+      if (!alive) return null;
+      const entry = entryFor(id) || draftFor(id);
+      if (!entry) return null;
+      const notice = entry.platformUnsupported ? uiText('当前平台不支持安全读取项目模型偏好，请在 Windows 端查看。',
+        'This platform cannot safely read project model preferences. Use Pi GUI on Windows to view them.') : entry.value.notice;
+      return { ...entry.value, notice, writeUnconfirmed: Boolean(entry.blocked), catalogValid: entry.catalogValid,
+        models: [...entry.value.models], levels: entry.value.levels && [...entry.value.levels], availability: thinkingAvailability(entry.value) };
+    },
     refresh,
     prepareDraft,
     captureSendIntent,

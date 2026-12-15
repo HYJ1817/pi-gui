@@ -700,6 +700,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     return true;
   }
+  function verifyStoredSession(record, file) {
+    if (typeof file !== 'string' || !file || (record.sessionIdentity && !record.sessionLocator)
+      || (record.sessionLocator && rootKey(file) !== rootKey(record.sessionLocator))
+      || !readSessionText(file, { maxBytes: 0, expected: {
+        sessionId: record.sessionId, cwd: record.workspace.cwd, sessionIdentity: record.sessionIdentity,
+      } }).ok) throw fail('session_unavailable');
+  }
   async function launchRecord(record, options = {}) {
     guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
     if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId); guardStore();
@@ -778,9 +785,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }) : null;
       if (isSubagentRequestId(record.requestId)) executionProfile = validateSubagentExecutionProfile(executionProfile, record.requestId);
       if (!belongs(live)) throw fail('stale_runtime');
-      if (record.sessionIdentity && !readSessionText(record.sessionLocator, { maxBytes: 0, expected: {
-        sessionId: record.sessionId, cwd: record.workspace.cwd, sessionIdentity: record.sessionIdentity,
-      } }).ok) throw fail('session_unavailable');
+      if (record.sessionIdentity) verifyStoredSession(record, record.sessionLocator);
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
         sessionId: record.sessionId, sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
         unflushedBranch: record.unflushedBranch === true,
@@ -1680,18 +1685,53 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); throw fail('cleanup_pending'); });
     return live.retirePromise;
   }
-  function close(expected) {
-    const live = resolve(expected, true);
+  function assertClosable(live) {
     /* 关闭/重启**仍然可用**的 Runtime 会销毁事务的 RPC 通道与恢复能力；
      * 结果未知期间必须先经 recover 收口，不能靠关闭来“释放”锁。
      * 生命周期已经不是 ready（bridge 已退出，或身份回读失败）时，通道无法
      * 继续核对事务，允许用户显式关闭/重启；事务保持未确认，不会伪造成功。 */
     if (live.lifecycle === 'ready' && (live.editing || live.editTurn || live.editUnresolved)) throw fail('edit_in_progress');
+  }
+  function close(expected) {
+    const live = resolve(expected, true);
+    assertClosable(live);
     pendingResumes.delete(live.record.conversationId);
     live.retired = true;
     return serialize(() => retire(live));
   }
-  async function restart(expected) { const live = resolve(expected, true), id = live.record.conversationId; await close(expected); return resume(id); }
+  async function restart(expected) {
+    const live = resolve(expected, true), record = live.record;
+    const captured = { ...expected };
+    assertClosable(live);
+    // Prove a bound session is recoverable *before* closing its only working
+    // channel. Never reserve a replacement or block close while awaiting I/O.
+    // A start still in flight must remain synchronously revocable.
+    if (!live.retired && live.everReady && record.sessionId) {
+      guardStore();
+      const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
+      await validateWorkspace(record.workspace, record.sessionId);
+      resolve(captured);
+      let file = record.sessionLocator;
+      if (live.adapter?.sessionLocator) {
+        try {
+          file = await live.adapter.sessionLocator({ sessionId: record.sessionId, sessionFile: record.sessionLocator },
+            { requireExisting: !record.unflushedBranch });
+        } catch {
+          resolve(captured);
+          throw fail('session_unavailable');
+        }
+      }
+      resolve(captured);
+      guardStore();
+      const after = beforeStart(record.workspace); if (after) throw fail(after);
+      if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
+      if (file || record.sessionLocator || record.sessionIdentity) verifyStoredSession(record, file);
+    }
+    // close rechecks edit/owner guards synchronously. Resume, factory and
+    // launch independently repeat their proofs; this check grants no lease.
+    await close(captured);
+    return resume(record.conversationId);
+  }
   async function invalidateWorkspace(id) {
     const targets = [...lives.values()].filter(l => l.record.workspace.workspaceId === id);
     if (targets.some(l => l.editing || l.editTurn || l.editUnresolved)) throw fail('edit_in_progress');
@@ -1727,6 +1767,30 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       };
     });
   }
+  // Planner runs outside the tool scheduler. Include retired owners until
+  // cleanup, all linked worktrees, and uncertain Git coordination keys.
+  function visitOverlapping(root, visit) {
+    const key = syncGitCommonKey(root);
+    for (const live of lives.values()) {
+      const related = rootsOverlap(root, live.record.workspace.root) || (key && key === live.gitCommon && !gitCoordinationUnknown(key));
+      const unknown = gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon);
+      if ((related || unknown) && visit(live, !related)) return true;
+    }
+    return false;
+  }
+  function overlapSummary(root) {
+    // Keep cross-project labels, paths, owner tokens and conversation IDs out
+    // of the Planner response. Counts are hints only, never an admission proof.
+    const counts = { kind: 'sessions', ordinary: 0, isolated: 0, child: 0, cleaning: 0, unknown: 0 };
+    visitOverlapping(root, (live, uncertain) => {
+      if (uncertain) counts.unknown++;
+      else if (live.retired) counts.cleaning++;
+      else if (isSubagentRequestId(live.record.requestId)) counts.child++;
+      else if (projectWorkspace(live.record.workspace)) counts.ordinary++;
+      else counts.isolated++;
+    });
+    return counts;
+  }
   return { start, openProjectSession, reserveInternal, findByRequestId, launchReserved,
     resume, close, restart, command, read, branch, focus, blur, events, executionBranch, liveBranchWitness, executionHistory,
     isExecutionBranchCurrent(expected, branchEpoch) {
@@ -1744,17 +1808,8 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     // Include retired owners until disposal and resource cleanup are confirmed.
     // cwd identifies the registered project; repository roots can be shared.
     usesWorkspace: owns => [...lives.values()].some(live => owns(live.record.workspace.cwd)),
-    inUseOverlapping: root => {
-      /* 协调键语义：路径包含之外，同一个 git common-dir 的所有工作树也
-       * 互相重叠 —— 它们共享 refs/objects，而计划执行进程不走工具调度
-       * 通道，彼此没有任何协调器。键未知（error:）按保守重叠处理。 */
-      const key = syncGitCommonKey(root);
-      return [...lives.values()].some(live => {
-        if (rootsOverlap(root, live.record.workspace.root)) return true;
-        if (gitCoordinationUnknown(key) || gitCoordinationUnknown(live.gitCommon)) return true;
-        return Boolean(key) && key === live.gitCommon;
-      });
-    },
+    inUseOverlapping: root => visitOverlapping(root, () => true),
+    overlapSummary,
     busy: () => [...lives.values()].some(l => l.activity !== 'idle' || l.lifecycle !== 'ready' || l.compactRequest || l.editing || l.editTurn || l.editUnresolved),
     updateBusy: () => [...lives.values()].some(l => l.compactRequest || l.approvals.size || l.editing || l.editTurn || l.editUnresolved || l.adapter?.updateBusy?.()),
     async closeAll() { const results = await Promise.allSettled([...lives.values()].map(retire)); if (results.some(r => r.status === 'rejected')) throw fail('cleanup_pending'); },

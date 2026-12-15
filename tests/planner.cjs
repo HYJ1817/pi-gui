@@ -999,10 +999,31 @@ async function mkProject(name) {
     const guardedHit = async suffix => {
       const res = mockRes();await guardedPlanner.handle({ method: 'POST' }, res, new URL(`/api/plans/${pid}/${suffix}`, 'http://127.0.0.1:7788'));return res;
     };
+    const blocker = { kind: 'sessions', ordinary: 1, isolated: 2, child: 0, cleaning: 0, unknown: 0, title: 'PRIVATE' };
+    independentLive = blocker;
+    const genUrl = '/api/plans/generate', genReq = mockReq({ method: 'POST', url: genUrl }), genRes = mockRes();
+    const handling = guardedPlanner.handle(genReq, genRes, new URL(genUrl, 'http://127.0.0.1'));
+    genReq.emit('data', Buffer.from(JSON.stringify({ goal: 'offline fixture' }))); genReq.emit('end'); await handling;
+    check('V100-17 生成返回可操作的占用分类、保留错误码，不暴露内部记录', () =>
+      genRes.json().code === 'workspace_in_use' && /普通会话 1/.test(genRes.json().error)
+        && /独立会话 2/.test(genRes.json().error) && /关闭会话/.test(genRes.json().error)
+        && /空闲/.test(genRes.json().error) && !genRes.body().includes('PRIVATE') && generations.length === 0);
     const blockedStart = await guardedHit('start');
     check('P32 独立runtime阻断scheduler.start', () => blockedStart.code === 409 && blockedStart.json().code === 'workspace_in_use' && plannerStarts === 0);
     const blockedVerify = await guardedHit('tasks/a/attempts/1/verify');
     check('P32 独立runtime阻断verification.start', () => blockedVerify.code === 409 && blockedVerify.json().code === 'workspace_in_use' && verifyStarts === 0);
+    check('V100-17 开始和验证显示同一占用原因，无额外执行', () =>
+      blockedStart.json().error === genRes.json().error && blockedVerify.json().error === genRes.json().error);
+    independentLive = { kind: 'coordination' };
+    const coordinated = await guardedHit('start');
+    check('V100-17 子任务协调不误导用户关闭普通会话', () =>
+      coordinated.code === 409 && /子任务/.test(coordinated.json().error)
+        && !/关闭会话/.test(coordinated.json().error) && plannerStarts === 0);
+    independentLive = { kind: 'sessions', cleaning: 1 };
+    const cleaning = await guardedHit('start');
+    check('V100-17 清理中继续阻断，不提示重复关闭', () =>
+      cleaning.code === 409 && /清理/.test(cleaning.json().error)
+        && !/关闭会话/.test(cleaning.json().error) && plannerStarts === 0);
     const allowedStop = await guardedHit('stop');
     check('P32 互斥不会阻断计划Stop', () => allowedStop.json().ok && plannerStops === 1);
     const allowedVerifyStop = await guardedHit('tasks/a/attempts/1/verify/stop');

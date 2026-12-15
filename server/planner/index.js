@@ -129,7 +129,23 @@ export function buildPlannerPrompt({ goal, title, agentIds, maxTasks = 8 }) {
 
 export function createPlanner({ runtime, registry, store, scheduler, env = process.env, sessionDir = null, generate = null, sessions = null, verifier = null, executionBlocked = () => false, withConversation = null }) {
   const generating = new Map();
-  const isolationError = () => ({ ok: false, code: 'workspace_in_use', error: '请先关闭独立会话，再执行计划或验证。' });
+  function isolationError(cwd) {
+    const blocked = executionBlocked(cwd);
+    if (!blocked) return null;
+    const deny = error => ({ ok: false, code: 'workspace_in_use', error });
+    if (blocked.kind === 'coordination') return deny('子任务正在协调工作区。请等待子任务及清理结束，再重试。');
+    if (blocked.kind === 'sessions') {
+      const labels = { ordinary: '普通会话', isolated: '独立会话', child: '子代理', cleaning: '清理中' };
+      const counts = Object.entries(labels).filter(([key]) => Number.isSafeInteger(blocked[key]) && blocked[key] > 0)
+        .map(([key, label]) => label + ' ' + blocked[key]);
+      const steps = [];
+      if (blocked.ordinary || blocked.isolated) steps.push('空闲会话也占用工作区。先保存工作，待任务结束后在会话菜单选择「关闭会话」；仅切换会话不会释放占用。');
+      if (blocked.child || blocked.cleaning) steps.push('请等待子代理或会话清理完成。');
+      if (blocked.unknown) steps.push('无法确认工作区范围，请检查项目目录是否可访问。');
+      if (steps.length) return deny((counts.length ? '本项目或同一仓库被占用：' + counts.join('、') + '。' : '') + steps.join(''));
+    }
+    return deny('暂时无法独占工作区。请检查项目目录是否可访问，并等待其他工作区操作完成后重试。');
+  }
   /* ---------- 生成计划 ---------- */
 
   /** 默认生成器：用 pi 适配器 + 独立会话跑一次，然后严格校验它的输出。 */
@@ -168,7 +184,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
    * @returns {{ok:true, plan}|{ok:false, error, raw, errors}}
    */
   async function generatePlan({ goal, title }, cwd = runtime.getCurrentCwd()) {
-    if (executionBlocked(cwd)) return isolationError();
+    const blocked = isolationError(cwd);
+    if (blocked) return blocked;
     if (!cwd) return { ok: false, error: '还没有选择项目', raw: null, errors: [] };
 
     let g;
@@ -464,6 +481,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
        * 带身份（planId / taskId / attempt）是刻意的：用户要知道该去停哪一条。
        * 与上面那些一样是**视图字段，绝不写回文件**。 */
       verificationActive: verifier && typeof verifier.activeVerification === 'function' ? verifier.activeVerification() : null,
+      // Terminal-looking tasks can still belong to a scheduler that is draining.
+      executionActive: scheduler.activePlanId() === plan.id,
       /* P11：Plan 级的门控汇总（`{gated, satisfied, waiting}`）—— **运行时推导**，
        * 与 `plan.status` 一样是视图字段，不落盘，也就不可能有 stale cache（§三十三）。 */
       reviewGateSummary: reviewGateSummary(plan),
@@ -580,7 +599,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         const r = await generatePlan({ goal, title: typeof body.title === 'string' ? body.title.trim() : '' }, cwd);
         if (!r.ok) {
           // 生成失败不是 500 —— 这是可预期的结果，把原因和原始输出一起给出去
-          return json(res, 200, { ok: false, error: r.error, errors: r.errors || [], raw: r.raw || null });
+          return json(res, 200, { ok: false, error: r.error, errors: r.errors || [], raw: r.raw || null,
+            ...(r.code === 'workspace_in_use' ? { code: r.code } : {}) });
         }
         store.save(r.plan);
         // 生成出来的计划是 **draft**：等用户看过、改过、点了「开始执行」才跑（§8）
@@ -686,6 +706,29 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
       /* /api/plans/:id 与 /api/plans/:id/<action> */
       const id = parts[0];
       if (id.length > 80) return json(res, 400, { ok: false, error: 'ID 不合法' });
+      let expectedCancellation = null;
+      if (method === 'POST' && parts.length === 4 && parts[1] === 'tasks' && parts[3] === 'cancel') {
+        // 先读请求再取计划，不能拿着读请求之前的旧快照去取消。
+        const generation = scope ? null : runtime.getWorkspaceGeneration?.();
+        let body;
+        try {
+          body = parseJsonObject(await readBody(req, 1024));
+        } catch {
+          return json(res, 400, { ok: false, code: 'invalid_request', error: '取消请求无效。' });
+        }
+        if (!scope && (cwd !== runtime.getCurrentCwd() || generation !== runtime.getWorkspaceGeneration?.())) {
+          return json(res, 409, { ok: false, code: 'stale_workspace', error: '会话所属工作区不可用。' });
+        }
+        // 兼容旧客户端空请求；给出了条件就必须是完整、有效的一对。
+        const keys = Object.keys(body);
+        if (keys.length) {
+          if (keys.length !== 2 || !Number.isSafeInteger(body.expectedAttempt) || body.expectedAttempt < 0
+            || ![TASK_STATUS.PENDING, TASK_STATUS.BLOCKED, TASK_STATUS.READY, TASK_STATUS.RUNNING].includes(body.expectedStatus)) {
+            return json(res, 400, { ok: false, code: 'invalid_request', error: '请重新确认任务状态。' });
+          }
+          expectedCancellation = body;
+        }
+      }
       const plan = loadPlan(id);
       if (!plan) return json(res, 404, { ok: false, error: '找不到这个计划' });
       if (!ownedByCurrentProject(plan, cwd)) {
@@ -851,7 +894,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
         }
         if (parts.length !== 6) return json(res, 404, { ok: false, error: '不认识的验证操作' });
 
-        if (executionBlocked(cwd)) return json(res, 409, isolationError());
+        const blocked = isolationError(cwd);
+        if (blocked) return json(res, 409, blocked);
         const r = verifier.start(base, cwd);
         return json(res, 200, r.ok ? { ok: true, ...base, verification: r.verification } : { ok: false, code: r.code, error: r.error });
       }
@@ -859,7 +903,8 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
       if (method !== 'POST') return json(res, 405, { ok: false, error: 'Method not allowed' });
 
       if (action === 'start') {
-        if (executionBlocked(cwd)) return json(res, 409, isolationError());
+        const blocked = isolationError(cwd);
+        if (blocked) return json(res, 409, blocked);
         /* 运行前必须确认 agent 可用（§34），不要启动到一半才报 command not found */
         const problems = checkAgents(plan);
         if (problems.length) {
@@ -883,12 +928,12 @@ export function createPlanner({ runtime, registry, store, scheduler, env = proce
           return json(res, r.ok ? 200 : 200, r.ok ? { ok: true, taskId, nextAttempt: r.nextAttempt, plan } : { ok: false, error: r.error, code: r.code });
         }
         if (taskAction === 'cancel') {
-          const r = scheduler.cancelTask(plan, taskId);
+          const r = scheduler.cancelTask(plan, taskId, expectedCancellation);
           /* 计划在跑时 Scheduler 改的是 **active.plan**，不是这里这份 load 出来的
            * 副本 —— 所以要回它改过的那一份（r.plan），否则响应的 plan 字段里
            * 任务还停在 pending，与 ok:true 自相矛盾。规则只在 Scheduler 里判断，
            * 路由不做第二次 active 判定。 */
-          return json(res, 200, r.ok ? { ok: true, taskId, cancelledRunning: r.cancelledRunning, plan: r.plan || plan } : { ok: false, error: r.error, code: r.code });
+          return json(res, r.code === 'stale_task' ? 409 : 200, r.ok ? { ok: true, taskId, cancelledRunning: r.cancelledRunning, plan: r.plan || plan } : { ok: false, error: r.error, code: r.code });
         }
         if (taskAction === 'skip') {
           const r = scheduler.skipTask(plan, taskId);

@@ -11,6 +11,7 @@ const {JSDOM}=require('jsdom');
   const {S}=await import('../public/state.js');S.hasProject=true;
   const pane=initRightPane();configureSecondaryPane(pane,{getScope:()=>JSON.stringify([S.workspaceGeneration,gitConversationScope()])});
   const requests=[];let pendingStatus, edited=false;
+  let unsupported=false;
   global.fetch=async(url,opts={})=>({json:async()=>{
     requests.push({url,opts});const scope=opts.headers?.['X-Pi-Gui-Conversation'];
     if(String(url).endsWith('status')){
@@ -21,6 +22,7 @@ const {JSDOM}=require('jsdom');
           {path:'other/shared.js',status:'M'}]};
       return {ok:true,isRepo:true,projectRoot:'/fixture/'+scope,files:[{path:scope+'.txt',status:'M',staged:false,untracked:false,additions:1,deletions:1}]};
     }
+    if(unsupported&&/restore(-all)?$/.test(String(url)))return {ok:false,code:'secure_files_unsupported',error:'PRIVATE_DETAIL'};
     if(String(url).endsWith('restore-all'))return {ok:false,needsPlan:true,plan:{plain:['A.txt'],staged:[],untracked:[],skipped:[]}};
     return {ok:true,action:'restored'};
   }});
@@ -36,6 +38,26 @@ const {JSDOM}=require('jsdom');
   setGitConversationScope('B');document.querySelector('#confirmCard .danger').click();await tick();
   ok('switch during restore-all confirmation executes no write',requests.filter(r=>String(r.url).endsWith('restore-all')).length===1);
   await restoreGitPath('A.txt',{},'A');ok('explicit captured API identity survives current B',requests.at(-1).opts.headers['X-Pi-Gui-Conversation']==='A');
+  unsupported=true;
+  setGitConversationScope('A');await refreshGitNow();openChangesPanel();await tick();
+  [...document.querySelectorAll('.chg-row button')].find(b=>b.textContent==='撤销').click();await tick();
+  document.querySelector('#confirmCard .danger').click();await tick();
+  const feedback=()=>document.getElementById('toasts').textContent;
+  ok('BUG-V100-15: unsupported restore gets platform guidance, not raw detail',
+    /当前平台.*安全撤销.*Windows/.test(feedback())&&!feedback().includes('PRIVATE_DETAIL'));
+  const prior=requests.filter(r=>String(r.url).endsWith('restore-all')).length;
+  [...document.querySelectorAll('.chg-head button')].find(b=>b.textContent==='全部撤销').click();await tick();
+  ok('BUG-V100-15: failed plan shows the same safe message and never submits restore-all',
+    document.querySelector('#confirmLayer').hidden&&!feedback().includes('PRIVATE_DETAIL')
+      &&requests.filter(r=>String(r.url).endsWith('restore-all')).length===prior+1);
+  const {setUiLanguage}=await import('../public/ui-language.js');
+  setUiLanguage('en');
+  [...document.querySelectorAll('.chg-head button')].find(b=>b.textContent==='全部撤销').click();await tick();
+  ok('BUG-V100-15: English UI gets English guidance for an unsupported restore',
+    /platform.*safely revert.*Windows/i.test(document.querySelector('#toasts .ui4-feedback-toast:last-child').textContent)
+      &&!feedback().includes('PRIVATE_DETAIL'));
+  setUiLanguage('zh-CN');
+  unsupported=false;
   setGitConversationScope('A');pendingStatus=true;const old=refreshGitNow();await tick();setGitConversationScope('B');await refreshGitNow();
   pendingStatus({ok:true,isRepo:true,files:[{path:'OLD_A.txt'}]});await old;
   ok('late A Changes status does not overwrite B',S.changes.files[0].path==='B.txt');

@@ -596,3 +596,141 @@ test('editing a supplemental/steer user message creates a fresh unsettled turn a
   }).find(body => body?.action === 'edit-preflight' && body.edit?.kind === 'regenerate');
   assert.equal(preflight?.edit?.userIndex, 1, 'regenerate on edited supplemental turn targets userIndex 1, not Turn 1 userIndex 0');
 });
+
+for (const verified of [true, false]) {
+  test('BUG-V100-18: Runtime disconnect freezes ' + (verified ? 'verified P5' : 'native fallback') + ' clocks until authoritative sync', async t => {
+    const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'),
+      { url: 'http://fixture.invalid/', pretendToBeVisual: true });
+    const w = dom.window, d = w.document;
+    for (const key of ['window', 'document', 'localStorage', 'HTMLElement', 'Event', 'CustomEvent',
+      'Node', 'MutationObserver']) global[key] = key === 'window' ? w : w[key];
+    global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
+    global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
+    global.fetch = async () => ({ ok: true, json: async () => ({ ok: true, items: [] }) });
+    const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+    const { observeRuntimeFrame, runtimeStore, seedRuntimeSnapshot, setRuntimeTransport } = await import('../public/runtime-state.js');
+    const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+    let now = 1000;
+    t.mock.method(Date, 'now', () => now);
+    const clocks = new Map();
+    const schedule = w.setInterval.bind(w), cancel = w.clearInterval.bind(w);
+    t.mock.method(w, 'setInterval', (fn, period) => {
+      const handle = schedule(fn, period);
+      if (period === 1000) clocks.set(handle, fn);
+      return handle;
+    });
+    t.mock.method(w, 'clearInterval', handle => { clocks.delete(handle); cancel(handle); });
+    const advance = ms => { now += ms; for (const paint of clocks.values()) paint(); };
+    const backendInstance = 'clock-' + verified;
+    const items = ['a', 'b'].map(conversationId => ({
+      conversationId, revision: 1, lifecycle: 'ready', activity: 'running',
+      owner: { backendInstance, projectId: 'project', repoId: 'repo', workspaceId: backendInstance + '-ws-' + conversationId,
+        workspaceEpoch: '1', conversationId, runtimeId: 'runtime-' + conversationId, runtimeGeneration: '1', sessionId: backendInstance + '-session-' + conversationId },
+      execution: verified ? { branchEpoch: 0, startSequence: 0, observedAt: now } : undefined,
+    }));
+    seedRuntimeSnapshot({ backendInstance, items });
+    const host = d.createElement('div'); d.body.append(host);
+    const view = createRuntimeConversation({ host });
+    t.after(() => { view.dispose(); setRuntimeTransport({ online: true }); w.close(); });
+    view.show('a');
+    const sequences = [0, 0];
+    const emit = (i, event) => assert.equal(observeRuntimeFrame({
+      type: 'runtime_event', owner: items[i].owner, eventSequence: ++sequences[i],
+      execution: verified ? { ...items[i].execution, observedAt: now } : undefined, event: projectRuntimeEvent(event),
+    }), true);
+    for (const i of [0, 1]) {
+      emit(i, { type: 'agent_start' });
+      const question = user([text('clock-' + i)]);
+      emit(i, start(question)); emit(i, end(question));
+      const reading = assistant([call('read-' + i, 'read')], 'toolUse');
+      emit(i, start(reading)); emit(i, end(reading));
+      advance(1000);
+      emit(i, { type: 'tool_execution_start', toolCallId: 'read-' + i, toolName: 'read' });
+    }
+    const head = () => host.querySelector(verified ? '.execution-activity-group > button' : '.conversation-work-head');
+    const title = () => head().querySelector(verified ? '.execution-head-title' : '.conversation-work-title').textContent;
+    const row = () => host.querySelector(verified ? '.execution-activity-item' : '.ui2-runtime-tool');
+    const elapsed = () => row().querySelector('.execution-time')?.textContent;
+    advance(3000);
+    assert.match(title(), /执行中 · 已运行 5 秒/);
+    assert.equal(clocks.size, 1);
+    now += 300; // Drop between ticks: freeze at loss, not at the last paint.
+    setRuntimeTransport({ online: false });
+    const frozen = title();
+    assert.match(frozen, /状态未知.*5\.3 秒/);
+    assert.match(head().title, /状态未知/);
+    assert.doesNotMatch(head().title, /运行中|执行中|已停止|中断/);
+    assert.match(row().textContent, /状态未知/);
+    if (verified) assert.equal(elapsed(), '4.3s');
+    assert.equal(clocks.size, 0, 'no live interval survives transport loss');
+    assert.equal(runtimeStore.get('a').settled, false);
+    assert.equal(runtimeStore.get('a').tools[0].state, 'running');
+    const { setUiLanguage } = await import('../public/ui-language.js');
+    try {
+      setUiLanguage('en');
+      assert.match(title(), /Status unknown.*5\.3s/);
+      assert.match(row().textContent, /Status unknown/);
+    } finally { setUiLanguage('zh-CN'); }
+    head().click();
+    advance(1800);
+    setRuntimeTransport({ online: false, recovering: true });
+    assert.equal(head().getAttribute('aria-expanded'), 'false');
+    assert.equal(head().querySelector('.execution-current-step').hidden, true);
+    head().click();
+    assert.equal(title(), frozen);
+    if (verified) assert.equal(elapsed(), '4.3s', 'lazy rows must not read a later wall clock');
+    view.show('b');
+    assert.match(title(), /状态未知.*4\.3 秒/, 'inactive session uses its own start and the same disconnect cut');
+    assert.equal(clocks.size, 0);
+    view.show('a');
+    assert.equal(title(), frozen);
+    setRuntimeTransport({ online: true, recovering: true });
+    advance(2000);
+    assert.equal(title(), frozen, 'transport alone is not authoritative recovery');
+    const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
+    const recover = createRuntimeRecovery({
+      seed: seedRuntimeSnapshot, store: runtimeStore, observe: observeRuntimeFrame,
+      readSnapshot: async () => ({ ok: true, backendInstance, items: items.map(item => ({ ...item, revision: 2 })) }),
+      read: async ({ action, owner, cursor }) => {
+        assert.equal(action, 'events');
+        return { ok: true, owner, cursor, approvals: [], events: [] };
+      },
+    });
+    assert.equal(await recover(1), true);
+    assert.equal(title(), frozen, 'snapshot redraws cannot thaw the view before the transport guard clears');
+    setRuntimeTransport({ online: true, recovering: false });
+    advance(1000);
+    assert.equal(clocks.size, 1);
+    assert.match(title(), /执行中 · 已运行 10 秒/);
+    if (verified) assert.equal(elapsed(), '9.1s');
+    emit(0, { type: 'tool_execution_end', toolCallId: 'read-0', isError: false });
+    const answer = assistant([text('read finished')], 'stop');
+    emit(0, start(answer)); emit(0, end(answer));
+    emit(0, { type: 'agent_settled', aborted: false });
+    assert.equal(clocks.size, 0);
+    const settled = title();
+    assert.match(settled, /执行了 10 秒/);
+    setRuntimeTransport({ online: false }); advance(3000);
+    assert.equal(title(), settled, 'confirmed final evidence stays intact');
+    view.show('b');
+    assert.match(title(), /状态未知.*9\.1 秒/);
+    setRuntimeTransport({ online: true });
+    assert.equal(clocks.size, 1);
+    const plan = { tool: 'gui_plan', version: 1, revision: 1, turnId: 'plan-b', tasks: [
+      { id: 'one', title: 'Inspect', status: 'in_progress' },
+      { id: 'two', title: 'Verify', status: 'in_progress' },
+    ] };
+    emit(1, { type: 'tool_execution_start', toolName: 'gui_plan', toolCallId: 'plan-b', args: { tasks: plan.tasks } });
+    emit(1, { type: 'tool_execution_end', toolCallId: 'plan-b', result: { details: plan } });
+    const card = host.querySelector('.plan-card');
+    assert.match(card.textContent, /进行中/);
+    setRuntimeTransport({ online: false });
+    assert.match(card.textContent, /状态未知/);
+    assert.doesNotMatch(card.textContent, /正在执行|进行中|未完成/);
+    assert.match(card.querySelector('.plan-item').getAttribute('aria-label'), /状态未知/);
+    setRuntimeTransport({ online: true });
+    assert.match(card.textContent, /进行中/);
+    view.leave();
+    assert.equal(clocks.size, 0, 'leaving a resumed view releases its clock');
+  });
+}

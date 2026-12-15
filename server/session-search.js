@@ -484,6 +484,7 @@ export function createSessionSearch({ runtime, sessions, runtimeCandidates = asy
       scope: sc,
       hasProject: true,
       ...flagsNote,
+      ...(inventory.nativeHistoryIssue === 'secure_files_unsupported' ? { nativeHistoryIssue: inventory.nativeHistoryIssue } : {}),
       results: results.slice(0, L.maxResults),
       /* sessions = 本次**考虑过**的会话数（scope 过滤之后）；
        * skipped = 读不出来被跳过的（坏文件 / symlink 越界）；

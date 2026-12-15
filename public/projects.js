@@ -136,6 +136,7 @@ function attachPreview(item, p, controls) {
   let loading = false;
   let loaded = false;
   let sessions = [];
+  let nativeUnavailable = false;
   const trigger = item.querySelector('.pj-select');
   paintProjectDisclosure(box, trigger, projectExpanded(p.path));
   function status(text) {
@@ -163,7 +164,7 @@ function attachPreview(item, p, controls) {
   function draw({ animate = false, motionProjects = [] } = {}) {
     if (!loaded || !box.isConnected) return;
     animate ||= motionProjects.some(project => samePath(project, p.path));
-    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate });
+    if (sessionActions.renderPreviewRows) sessionActions.renderPreviewRows(box, sessions, p.path, pick, p.worktreeProjectId, load, { animate, nativeUnavailable });
     else {
       const rows = sessions.filter(session => !session.archived);
       box.replaceChildren(...(rows.length
@@ -183,6 +184,7 @@ function attachPreview(item, p, controls) {
       if (!box.isConnected || token !== request) return;
       if (!result || result.ok !== true) throw new Error();
       sessions = result.sessions || [];
+      nativeUnavailable = result.nativeHistoryIssue === 'secure_files_unsupported';
       loaded = true;
       draw({ animate });
     } catch {

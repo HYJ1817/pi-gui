@@ -1149,6 +1149,7 @@ window.fetch = async (url, opts) => {
     }
     plannerCalls.push({ method, url: u, body });
     if (u.includes('/generate')) return { json: async () => stubGenerate };
+    if (u.endsWith('/tasks/stale-case/cancel')) return { json: async () => ({ ok: false, code: 'stale_task', error: '任务状态已变化，请重新确认。' }) };
     /* ⚠️ 顺序要紧：`relations` 与 `open-session` 都必须排在下面那条「:id」之前，
      * 否则会被当成「查一个 id 叫 relations 的计划」。这和 router.js 里
      * 「顺序即语义」是同一类坑。 */
@@ -4867,6 +4868,59 @@ staticCheck();
       const box = card.querySelector('.planner-next');
       return (box && !/开始执行/.test(T(box)) && /执行/.test(T(box))) || (box ? T(box) : '没有 .planner-next');
     });
+
+    // A confirmation belongs to one plan/task/attempt, never a later attempt.
+    {
+      const fixture = { ...stubPlanRunning, id: 'plan-1', tasks: [
+        mkTask('running-case', [], { status: 'running', attempt: 1 }),
+        mkTask('cancelled-case', [], { status: 'cancelled' }),
+        mkTask('skipped-case', [], { status: 'skipped' }),
+      ] };
+      const button = (id, label) => [...(taskEl(card, id)?.querySelectorAll('button') || [])].find(b => T(b) === label);
+      const cancel = () => button('running-case', '取消这个任务')?.click();
+      const confirm = label => [...$('confirmCard').querySelectorAll('button')].find(b => T(b) === label)?.click();
+      const count = action => plannerCalls.filter(c => c.method === 'POST' && c.url.endsWith('/' + action)).length;
+      card = await openFixture(fixture);
+      const before = count('cancel');
+      cancel(); await wait(10);
+      check('V100-40 取消前明确提示任务、影响及恢复路径，未发请求', () =>
+        !$('confirmLayer').hidden && /running-case/.test(T($('confirmCard'))) && /重试/.test(T($('confirmCard')))
+        && count('cancel') === before);
+      confirm('返回'); await wait(10);
+      check('V100-40 返回不取消', () => count('cancel') === before && $('confirmLayer').hidden);
+      cancel();
+      window.onExecutionEvent({ planId: 'plan-1', taskId: 'running-case', kind: 'task_start', data: { attempt: 2 } });
+      confirm('确认取消'); await wait(10);
+      check('V100-40 迟到确认不能取消另一轮任务', () => count('cancel') === before);
+      cancel(); confirm('确认取消'); await wait(30);
+      check('V100-40 确认后只取消指定任务一次', () =>
+        count('cancel') === before + 1 && plannerCalls.some(c => c.url.endsWith('/plan-1/tasks/running-case/cancel')
+          && c.body?.expectedAttempt === 2 && c.body?.expectedStatus === 'running'));
+      check('V100-40 尚在执行时不能重试取消或跳过的任务', () =>
+        ['cancelled-case', 'skipped-case'].every(id => button(id, '重试')?.disabled === true));
+      const stopped = { ...fixture, status: 'cancelled', tasks: fixture.tasks.slice(1) };
+      stubPlanDetail = { ...stopped, tasks: [...stopped.tasks, mkTask('waiting-case', [], { status: 'cancelled' })] };
+      window.onExecutionEvent({ planId: 'plan-1', kind: 'plan_cancelled' });
+      await wait(420);
+      check('V100-40 停止计划后补读收尾时批量取消的任务', () => button('waiting-case', '重试')?.disabled === false);
+      card = await openFixture({ ...stopped, executionActive: true });
+      check('V100-40 执行器仍在收尾时不提前开放重试', () => button('cancelled-case', '重试')?.disabled === true);
+      card = await openFixture(stopped);
+      const retried = count('retry'), started = count('start');
+      for (const id of ['cancelled-case', 'skipped-case']) {
+        button(id, '重试')?.click(); await wait(30);
+        check('V100-40 停止后可手动重试 ' + id, () =>
+          plannerCalls.some(c => c.method === 'POST' && c.url.endsWith('/plan-1/tasks/' + id + '/retry')));
+      }
+      check('V100-40 重试不自动执行', () => count('retry') === retried + 2 && count('start') === started);
+      card = await openFixture({ ...fixture, tasks: [mkTask('stale-case', [], { status: 'running', attempt: 1 })] });
+      button('stale-case', '取消这个任务')?.click();
+      stubPlanDetail = { ...fixture, tasks: [mkTask('stale-case', [], { status: 'running', attempt: 2 })] };
+      confirm('确认取消'); await wait(30);
+      check('V100-40 后端拒绝旧确认后刷新当前轮次，不自动重发', () =>
+        /第 2 次/.test(T(taskEl(card, 'stale-case'))) && plannerCalls.filter(c => c.url.endsWith('/tasks/stale-case/cancel')).length === 1);
+      card = await openFixture(stubPlanRunning);
+    }
 
     check('P13-A5. waiting-review → 下一步指向「验收 … 的最新成功结果」', () => {
       /* 门控夹具里带两条**真的失败**的任务 —— 那种情况下失败就该优先（见 A6），
@@ -9597,13 +9651,67 @@ staticCheck();
     window.S.cwd = 'C:\\work\\beta';
     window.draftSync();
     check('P24 草稿：换项目不会串到上一个项目的草稿', () => $('input').value !== 'alpha 的草稿' || $('input').value);
-    check('P24 草稿：草稿长度有上限（不会把 localStorage 撑爆）', () => {
-      $('input').value = 'x'.repeat(window.DRAFT_MAX_CHARS + 500);
-      window.flushDraft();
-      const raw = JSON.parse(store.getItem(window.draftKey()));
-      $('input').value = '';
-      return raw.text.length === window.DRAFT_MAX_CHARS;
+    const draftInput = $('input'), notice = $('classicDraftNotice');
+    const typeDraft = text => { draftInput.value = text; draftInput.dispatchEvent(new window.Event('input')); };
+    const limitText = 'x'.repeat(window.DRAFT_MAX_CHARS - 2) + '🌱';
+    const excessText = 'x'.repeat(51198) + '🌱';
+    const key = window.draftKey();
+    typeDraft(limitText);
+    window.flushDraft();
+    check('P24 草稿：草稿长度有上限（不会把 localStorage 撑爆），恰好 20000 完整保存', () => {
+      const raw = JSON.parse(store.getItem(key));
+      return raw.text.length === window.DRAFT_MAX_CHARS && raw.text === limitText;
     });
+    typeDraft('防抖中的短草稿');
+    typeDraft(excessText);
+    check('BUG-21 Classic：51200 字输入立即警告且完整保留，不残留旧持久副本', () =>
+      draftInput.value === excessText && store.getItem(key) === null && !notice.hidden && notice.textContent.includes('超过本地恢复上限'));
+    window.S.state = { sessionId: 'sess-beta' };
+    window.draftSync();
+    check('BUG-21 Classic：切换不写超限前缀、不串入其它会话或显示旧警告', () =>
+      store.getItem(key) === null && draftInput.value === '' && notice.hidden);
+    window.S.state = { sessionId: 'sess-alpha' };
+    window.draftSync();
+    check('BUG-21 Classic：同窗口切回仍有完整原文和警告', () =>
+      draftInput.value === excessText && !notice.hidden);
+    window.dispatchEvent(new window.Event('beforeunload'));
+    window.resetDraftState();
+    draftInput.value = '';
+    window.draftSync();
+    check('BUG-21 Classic：刷新后既不恢复前缀也不复活前一版，其他身份不受影响', () =>
+      draftInput.value === '' && store.getItem(key) === null && JSON.parse(store.getItem(alphaKey)).text === 'alpha 的草稿');
+    typeDraft(limitText + '!');
+    window.flushDraft();
+    check('BUG-21 Classic：只超出一个字符也不落盘', () => store.getItem(key) === null && !notice.hidden);
+    typeDraft(limitText);
+    check('BUG-21 Classic：缩短后立即隐藏超限提示', () => notice.hidden);
+    window.flushDraft();
+    check('BUG-21 Classic：缩短后提示消失并重新完整保存', () =>
+      notice.hidden && JSON.parse(store.getItem(key)).text === limitText);
+    typeDraft('a'.repeat(256 * 1024 + 1));
+    check('BUG-21 Classic：超出页内预算明确提示切换风险且不改动输入', () =>
+      draftInput.value.length === 256 * 1024 + 1 && store.getItem(key) === null && !notice.hidden && notice.textContent.includes('切换'));
+    typeDraft('');
+    window.flushDraft();
+    check('BUG-21 Classic：手动清空后不留警告或内存草稿', () => notice.hidden && window.readDraftText(key) === '');
+    check('BUG-21 Classic：配额不足只保留窗口内新稿，不能回退到旧持久副本', () => {
+      typeDraft('旧版本');
+      window.flushDraft();
+      const setItem = window.Storage.prototype.setItem;
+      try {
+        window.Storage.prototype.setItem = () => { throw Error('fixture: quota'); };
+        typeDraft('仅存于窗口');
+        window.flushDraft();
+        return store.getItem(key) === null && window.readDraftText(key) === '仅存于窗口'
+          && !notice.hidden && notice.textContent.includes('仅在本次窗口保留');
+      } finally {
+        window.Storage.prototype.setItem = setItem;
+        typeDraft('');
+        window.flushDraft();
+      }
+    });
+    store.setItem(key, JSON.stringify({ v: 1, text: excessText, at: Date.now() }));
+    check('BUG-21 Classic：拒绝异常超限持久副本并清除', () => window.readDraftText(key) === '' && store.getItem(key) === null);
     for (const k of Object.keys(store)) if (String(k).startsWith('pi-gui.draft.')) store.removeItem(k);
     window.resetDraftState();
     window.S.cwd = 'C:\\pi-GUI';

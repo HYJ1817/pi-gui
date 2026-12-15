@@ -31,6 +31,12 @@ import {
 
 const DEFERRED_SETUP = 'pi-gui:environment-deferred:v1';
 let pendingReport = null;
+let requiredReady = null;
+
+// Reuse accepted probes (including a completed background job), not the badge DOM.
+export function environmentNeedsSetup(bridgeState) {
+  return requiredReady === false || (requiredReady === null && bridgeState === 'environment-required');
+}
 
 // The latest detection owns the badge even when the user has closed the
 // wizard. A new request (including a reopen) supersedes its predecessor.
@@ -113,7 +119,8 @@ function stopPolling() {
   state.pollTimer = null;
 }
 
-function syncBadge(requiredReady) {
+function syncBadge(ready) {
+  requiredReady = typeof ready === 'boolean' ? ready : null;
   const bad = requiredReady === false;
   setApplicationNotice('environment', bad);
   for (const id of ['environmentDot', 'settingsEnvironmentDot']) {

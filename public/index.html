@@ -213,7 +213,8 @@
       <div class="composer-box ds-composer-field" id="composerBox">
         <div class="attach-tray" id="attachTray" role="list" aria-label="待发送附件" hidden></div>
         <div id="classicAttachmentNotice" class="hint-empty" role="status" data-ui-zh="此会话的附件仅在当前页面保留，刷新后需重新添加。" data-ui-en="Attachments in this session only last for this page. Add them again after refreshing." hidden>此会话的附件仅在当前页面保留，刷新后需重新添加。</div>
-        <textarea id="input" rows="1" placeholder="描述任务，或输入 / 查看命令…" data-ui-placeholder-zh="描述任务，或输入 / 查看命令…" data-ui-placeholder-en="Describe a task, or type / to browse commands…" aria-label="输入消息" data-ui-aria-zh="输入消息" data-ui-aria-en="Message input" aria-describedby="connText"></textarea>
+        <div id="classicDraftNotice" class="hint-empty" role="status" hidden></div>
+        <textarea id="input" rows="1" placeholder="描述任务，或输入 / 查看命令…" data-ui-placeholder-zh="描述任务，或输入 / 查看命令…" data-ui-placeholder-en="Describe a task, or type / to browse commands…" aria-label="输入消息" data-ui-aria-zh="输入消息" data-ui-aria-en="Message input" aria-describedby="connText classicDraftNotice"></textarea>
         <div class="composer-bar">
           <div class="cb-left">
             <button type="button" class="icon-btn" id="btnAttach" title="添加文件：图片 / PDF / Word / 文本" data-ui-title-zh="添加文件：图片 / PDF / Word / 文本" data-ui-title-en="Add files: images / PDF / Word / text" aria-label="添加文件" data-ui-aria-zh="添加文件" data-ui-aria-en="Add files">

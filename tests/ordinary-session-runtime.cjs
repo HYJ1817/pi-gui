@@ -56,6 +56,16 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   try{
    const w=await ordinary.workspaceFor(cwd),opened=await resuming.openProjectSession({workspace:w,sessionId:'native-resume'});await tick();
    const previous=resuming.getOwner(opened.conversationId);
+   await check('restart cannot retire an active owner when Classic has taken the native session or maintenance blocks launch',async()=>{
+    for(const reason of ['session_in_use','maintenance']) {
+     primary=reason==='session_in_use'?previous.sessionId:null;maintenance=reason==='maintenance';
+     try {
+      await assert.rejects(()=>resuming.restart(previous),{code:reason});
+      assert.deepEqual(resuming.getOwner(opened.conversationId),previous);
+      assert.equal(resuming.getAdapter(previous),spawned[0]);assert.equal(spawned.length,1);
+     } finally {primary=null;maintenance=false;}
+    }
+   });
    await check('project restart reuses ordinary authority and native session, not worktree admission',async()=>{
     const restarted=await resuming.restart(previous);await tick();const current=resuming.getOwner(opened.conversationId);
     assert.equal(restarted.ok,true);assert.equal(current.sessionId,previous.sessionId);assert.notEqual(current.runtimeId,previous.runtimeId);

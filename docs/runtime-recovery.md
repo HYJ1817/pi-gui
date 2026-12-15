@@ -18,6 +18,10 @@
 重复事件不延长期限，不做无限轮询，不自动重启。10 秒后提供重新同步、已有的
 带确认重启、诊断三个入口。restart accepted 不代表 ready。
 
+已就绪 Runtime 的显式重启先确认工作区、原生 UUID 定位、原路径与文件身份、会话头和 cwd；
+预检失败时保留当前实例、焦点和租约，不推断为新对话。尚未落盘的已证明分支沿用原有单独规则。
+预检不是启动授权：关闭后的恢复仍重新准入、校验历史；期间文件变化则拒绝启动，不猜测其他文件。
+
 原生额度查询复用 Pi ModelRuntime 的 Provider descriptor 与私有 Auth worker。
 worker 内解析凭据并调用已有 DeepSeek / OpenRouter adapter，仅规范化结果跨边界。
 缓存身份为 SHA-256，不包含明文 key；额度超时/取消不终止并行 OAuth worker。

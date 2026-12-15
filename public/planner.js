@@ -1918,17 +1918,16 @@ export function openPlanner(focus = null) {
        * 把「现在能做的事」提到**尝试历史之前** —— 重试 / 验收不该排在十次尝试
        * 后面让人滚（P13 之前它们在卡片最底部，甚至在实时输出之后）。
        *
-       * ⚠️ **资格判断一个字没动**：哪些状态能重试 / 跳过 / 取消仍然由下面这些
-       * 原有分支 + 后端决定，这里只动**顺序与主次**（primary 归最该做的那件）。 */
+       * 重试仅重置任务，不会自动开始执行。资格最终由后端 Scheduler 判断。 */
       const tacts = el('div', 'ext-acts');
       const settled = ['success', 'failed', 'cancelled', 'skipped', 'interrupted'].includes(t.status);
       /* P9 收口：验证在跑时 Retry 会被后端拒（全局互斥）。跳过 / 取消不受影响 ——
        * 它们只改计划里的状态，不在工作区里跑命令，后端也没锁它们。 */
-      const taskLocked = Boolean(current && current.verificationActive);
+      const taskLocked = planRunning || current.executionActive || current.verificationActive;
       const lockTaskBtn = (b) => {
         if (taskLocked) {
           b.disabled = true;
-          b.title = '有独立验证正在运行，先停止它再重试';
+          b.title = current.verificationActive ? '有独立验证正在运行，先停止它再重试' : '请等计划执行结束，或先停止计划，再重试任务';
         }
         return b;
       };
@@ -1941,15 +1940,14 @@ export function openPlanner(focus = null) {
       if (gateWaiting) {
         tacts.append(btn('验收结果', 'primary', () => acceptLatestAttempt(t)));
       }
-      if (t.status === 'failed' || t.status === 'interrupted') {
-        tacts.append(lockTaskBtn(btn('重试', 'primary', () => doTaskAction('retry', t.id))));
-        tacts.append(btn('跳过', 'ghost', () => doTaskAction('skip', t.id)));
+      if (['failed', 'interrupted', 'cancelled', 'skipped'].includes(t.status)) {
+        tacts.append(lockTaskBtn(btn('重试', 'primary', () => doTaskAction('retry', t))));
       }
-      if (t.status === 'blocked' || t.status === 'pending' || t.status === 'ready') {
-        tacts.append(btn('跳过', 'ghost', () => doTaskAction('skip', t.id)));
+      if (['failed', 'interrupted', 'blocked', 'pending', 'ready'].includes(t.status)) {
+        tacts.append(btn('跳过', 'ghost', () => doTaskAction('skip', t)));
       }
       if (!settled && t.status !== 'blocked' && t.status !== 'pending') {
-        tacts.append(btn('取消这个任务', 'danger', () => doTaskAction('cancel', t.id)));
+        tacts.append(btn('取消这个任务', 'danger', () => doTaskAction('cancel', t)));
       }
       if (tacts.childElementCount) wrap.append(tacts);
 
@@ -2175,20 +2173,45 @@ export function openPlanner(focus = null) {
       }
     }
 
-    async function doTaskAction(action, taskId) {
+    const pendingTaskActions = new WeakSet();
+    async function doTaskAction(action, task) {
+      const plan = current;
+      if (!plannerAlive() || !plan?.tasks.includes(task) || pendingTaskActions.has(task)) return;
+      const { id: taskId, status, attempt } = task;
+      const ownsTask = () => plannerAlive() && current === plan && current.tasks.includes(task) && task.id === taskId;
+      if (action === 'retry' && (plan.status === 'running' || plan.executionActive || plan.verificationActive)) return;
+      pendingTaskActions.add(task);
       try {
-        const fn = action === 'retry' ? retryPlanTask : action === 'cancel' ? cancelPlanTask : skipPlanTask;
-        const r = await fn(current.id, taskId, conversationId);
+        if (action === 'cancel') {
+          const confirmed = await confirmModal({
+            title: '取消这个任务？',
+            message: '将停止任务「' + taskId + '」，已产生的文件改动不会撤销。计划停止后可点「重试」，再手动开始执行。',
+            okText: '确认取消', cancelText: '返回', danger: true,
+          });
+          if (!confirmed || !ownsTask()) return;
+          if (task.attempt !== attempt || task.status !== status) {
+            toast('任务状态已变化，请核对后再操作。', 'warn');
+            return;
+          }
+        }
+        const r = action === 'cancel'
+          ? await cancelPlanTask(plan.id, taskId, conversationId, { expectedAttempt: attempt ?? 0, expectedStatus: status })
+          : await (action === 'retry' ? retryPlanTask : skipPlanTask)(plan.id, taskId, conversationId);
+        if (!ownsTask()) return;
         if (!r.ok) {
           toast(r.error || '操作失败', 'warn');
+          if (r.code === 'stale_task') await refreshCurrent({ preserveDraft: true });
           return;
         }
         if (action === 'skip' && r.blockedDependents && r.blockedDependents.length) {
           toast(`已跳过。依赖它的 ${r.blockedDependents.join(', ')} 仍然是「被阻塞」——要跑就得先改依赖。`, 'warn');
         }
+        if (action === 'retry') toast('已重新排队，点击「开始执行」后才会运行。', 'ok');
         await refreshCurrent();
       } catch (err) {
-        toast('操作失败：' + err.message, 'error');
+        if (ownsTask()) toast('操作失败：' + err.message, 'error');
+      } finally {
+        pendingTaskActions.delete(task);
       }
     }
 
@@ -2206,6 +2229,7 @@ export function openPlanner(focus = null) {
         plans = r.plans || [];
         renderList();
         if (current && !plans.some((p) => p.id === current.id)) current = null;
+        if (current && Object.hasOwn(r, 'activePlanId')) current.executionActive = r.activePlanId === current.id;
         renderDetail();
         loadPlannerBadge(conversationId);
       } catch (err) {
@@ -2214,16 +2238,17 @@ export function openPlanner(focus = null) {
       }
     }
 
-    async function refreshCurrent() {
-      if (!current) return;
+    async function refreshCurrent({ preserveDraft = false } = {}) {
+      if (!current || (preserveDraft && dirty)) return;
       /* 切过项目之后旧面板点「刷新」，不该又去请求旧项目的计划（§十八）。 */
       if (!plannerAlive()) {
         renderStalePlanner();
         return;
       }
       try {
-        const r = await fetchPlan(current.id, conversationId);
-        if (!plannerAlive()) return; // response 回来时又切走了
+        const requested = current;
+        const r = await fetchPlan(requested.id, conversationId);
+        if (!plannerAlive() || current !== requested || (preserveDraft && dirty)) return;
         if (r.ok) {
           current = r.plan;
           renderDetail();
@@ -2386,8 +2411,10 @@ export function openPlanner(focus = null) {
       /* 状态类事件直接就地改内存里的 plan 并重画，不为了每条事件都打一次接口 */
       const t = evt.taskId ? current.tasks.find((x) => x.id === evt.taskId) : null;
       if (t) {
-        if (evt.kind === 'task_start') t.status = 'running';
-        else if (evt.kind === 'task_success') t.status = 'success';
+        if (evt.kind === 'task_start') {
+          t.status = 'running';
+          if (Number.isSafeInteger(evt.data?.attempt) && evt.data.attempt > (t.attempt ?? 0)) t.attempt = evt.data.attempt;
+        } else if (evt.kind === 'task_success') t.status = 'success';
         else if (evt.kind === 'task_error') t.status = 'failed';
         else if (evt.kind === 'task_cancelled') t.status = 'cancelled';
         else if (evt.kind === 'task_skipped') t.status = 'skipped';
@@ -2400,8 +2427,10 @@ export function openPlanner(focus = null) {
 
       renderDetail();
       if (evt.kind.startsWith('plan_')) {
-        // 计划级收尾时补一次权威数据
+        // 停止计划会批量取消未开始的任务，不一定逐个发 task_cancelled。
         setTimeout(() => {
+          if (!plannerAlive()) return;
+          if (evt.kind === 'plan_cancelled' && current?.id === evt.planId) void refreshCurrent({ preserveDraft: true });
           reload();
         }, 300);
       }

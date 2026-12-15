@@ -1,5 +1,6 @@
 /* Shared, live execution-turn layout. Hosts supply their authorized native message
  * and tool nodes. The layout never requests data or revises the P5-A event model. */
+import { getUiLanguage, uiText } from './ui-language.js';
 import { preserveScrollAround } from './reading-position.js';
 import { selectionIntersects } from './ui/text-selection.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
@@ -21,7 +22,7 @@ const ACTIVE = new Set(['queued', 'running', 'waiting', 'stopping']);
 const LABEL = {
   queued: '待执行', running: '进行中', waiting: '等待中', stopping: '正在停止',
   completed: '已完成', failed: '失败', cancelled: '已取消', interrupted: '已中断',
-  incomplete: '未完成', unknown: '状态未知', complete: '已完成', stopped: '已停止',
+  incomplete: '未完成', get unknown() { return uiText('状态未知', 'Status unknown'); }, complete: '已完成', stopped: '已停止',
   detached: '已分离',
 };
 let sectionId = 0;
@@ -94,11 +95,11 @@ function activityTitle(item) {
   }
 }
 
-function summaryText(summary = {}, title = '') {
+function summaryText(summary = {}, title = '', frozen = false) {
   const added = summary.diffStat?.added ?? summary.diffStat?.add;
   const removed = summary.diffStat?.removed ?? summary.diffStat?.del;
   const actionFact = summary.command || summary.query || summary.pattern || summary.search;
-  const runningChildren = summary.children?.filter(child => child.status === 'running').length;
+  const runningChildren = !frozen && summary.children?.filter(child => child.status === 'running').length;
   const withoutTitle = value => value && !(` ${title} `).includes(' ' + value + ' ') ? value : '';
   return [
     withoutTitle(summary.fileName),
@@ -356,7 +357,8 @@ function supportPlan(make, preferences) {
     more.hidden = list.hidden || tasks.length <= visible;
     write(more, '显示其余 ' + Math.max(0, tasks.length - visible) + ' 项');
     const activeOutsidePage = tasks.slice(visible).some(row => row.dataset.status === 'in_progress');
-    write(parallel, activeCount > 1 || activeOutsidePage ? activeCount + (active ? ' 项进行中' : ' 项未完成') : '');
+    const confirmed = !head.closest('.plan-card[data-unconfirmed]');
+    write(parallel, confirmed && (activeCount > 1 || activeOutsidePage) ? activeCount + (active ? ' 项进行中' : ' 项未完成') : '');
     parallel.hidden = !parallel.textContent;
   }
 
@@ -447,6 +449,7 @@ function makeActivityRow(make, item, expanded, onToggle) {
 
   let adopted = null;
   let latest = item;
+  let frozen = false;
   let native = null;
   let observer = null;
   let childSignature = '';
@@ -486,17 +489,17 @@ function makeActivityRow(make, item, expanded, onToggle) {
       }
     }
     syncNative();
-    write(detailFacts, adopted ? '' : summaryText(latest.summary));
+    write(detailFacts, adopted ? '' : summaryText(latest.summary, '', frozen));
     detailFacts.hidden = !detailFacts.textContent;
     error.hidden = !latest.issue?.displayText;
     write(error, latest.issue?.displayText || '');
     const children = adopted ? [] : latest.summary?.children ?? [];
-    const signature = JSON.stringify(children);
+    const signature = JSON.stringify([frozen, children]);
     childList.hidden = children.length === 0;
     if (signature !== childSignature) {
       childSignature = signature;
       childList.replaceChildren(...children.map(child =>
-        make('li', '', [label(child.status), child.model].filter(Boolean).join(' · '))));
+        make('li', '', [label(frozen && ACTIVE.has(child.status) ? 'unknown' : child.status), child.model].filter(Boolean).join(' · '))));
     }
   }
 
@@ -517,13 +520,15 @@ function makeActivityRow(make, item, expanded, onToggle) {
   return {
     node: row.node, restore, tick, cancel: row.motion.cancel,
     active: () => ACTIVE.has(latest.status),
-    update(value, detail, now, live) {
+    update(value, detail, now, live, disconnected) {
       if (row.body.hidden) restore();
       latest = value;
       native = detail || null;
-      row.node.dataset.status = value.status;
+      frozen = disconnected && ACTIVE.has(value.status);
+      row.node.dataset.status = frozen ? 'unknown' : value.status;
+      row.node.toggleAttribute('data-frozen', frozen);
       row.node.dataset.anchorId = 'activity-' + value.id;
-      const moving = live && value.position?.domain === 'live' && value.status === 'running';
+      const moving = !frozen && live && value.position?.domain === 'live' && value.status === 'running';
       updateThinkingFloatText(row.title, activityTitle(value), moving);
       const iconName = workIconName({
         kind: value.kind === 'tool' ? undefined : value.kind,
@@ -534,10 +539,10 @@ function makeActivityRow(make, item, expanded, onToggle) {
         icon.dataset.icon = iconName;
         icon.innerHTML = iconMarkup(iconName); // local constant only
       }
-      const summary = summaryText(value.summary, row.title.textContent);
+      const summary = summaryText(value.summary, row.title.textContent, frozen);
       updateThinkingFloatText(facts, summary, moving && Boolean(summary));
       if (facts.title !== facts.textContent) facts.title = facts.textContent;
-      write(status, label(value.status));
+      write(status, label(row.node.dataset.status));
       tick(now);
       paintDetails();
     },
@@ -578,6 +583,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
 
   const openRows = new Set();
   let timer = null;
+  let frozenAt = null;
 
   function stopClock() {
     if (timer !== null) document.defaultView.clearInterval(timer);
@@ -685,13 +691,13 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         row.node.remove();
         rows.delete(id);
       }
-      const instant = now();
+      const instant = frozenAt ?? now();
       for (const item of subset) {
         if (!rows.has(item.id)) rows.set(item.id, makeActivityRow(make, item,
           openRows.has(item.id) || preferences?.get('activity-item:' + item.id) === true,
           open => setOpenRow(item.id, open)));
         const row = rows.get(item.id);
-        row.update(item, currentDetails.get(item.id), instant, turnStatus === 'running');
+        row.update(item, currentDetails.get(item.id), instant, turnStatus === 'running', frozenAt !== null);
       }
       alignWork();
       earlier.hidden = visible.size === items.length;
@@ -720,7 +726,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     }, { onSettled: () => { if (disclosure.body.hidden) removeRows(); } }));
 
     function paintLabel(instant) {
-      labelText = turnFoldLabel({ status: turnStatus, timing, now: instant, continued });
+      labelText = turnFoldLabel({ status: turnStatus, timing, now: instant, continued, frozenAt, language: getUiLanguage() });
       const visible = labelText + (note ? ' · ' + note : '');
       write(disclosure.title, visible || '工作记录');
       const accessible = [visible, turnStatus === 'running' ? activeStep : '', summaryTextValue, countText].filter(Boolean).join(' · ');
@@ -741,7 +747,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         activeStep = '';
         // Follow the actual ordered entries, including native fallback rows.
         // Only confirmed running tools/thoughts may supply animated text.
-        for (let index = work.length - 1; index >= 0 && !activeStep; index--) {
+        for (let index = work.length - 1; frozenAt === null && index >= 0 && !activeStep; index--) {
           const entry = work[index];
           const current = itemsById.get(entry.activityId);
           if (current?.position?.domain === 'live' && current.status === 'running') {
@@ -753,10 +759,10 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
         timing = nextTiming || null;
         continued = isContinued === true;
         statusValue = segmentActivityStatus(states, group?.status);
-        const running = turnStatus === 'running' ? items.filter(item => item.status === 'running'
+        const running = frozenAt === null && turnStatus === 'running' ? items.filter(item => item.status === 'running'
           && item.position?.domain === 'live').length : 0;
         note = [running > 1 ? running + ' 项并行' : '', nextNote].filter(Boolean).join(' · ');
-        disclosure.node.dataset.status = statusValue;
+        disclosure.node.dataset.status = frozenAt !== null && ACTIVE.has(statusValue) ? 'unknown' : statusValue;
         disclosure.node.dataset.turnStatus = turnStatus;
         disclosure.node.dataset.attention = nextNote || hasFailureStatus(statusValue) ? 'true' : 'false';
         disclosure.node.dataset.continued = continued ? 'true' : 'false';
@@ -833,7 +839,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
   let currentDetails = EMPTY_DETAILS;
 
   function tick() {
-    if (!node.isConnected) {
+    if (frozenAt !== null || !node.isConnected) {
       stopClock();
       return;
     }
@@ -849,11 +855,14 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
   function update({
     turn, group, items = EMPTY_NODES, input, plan, progress: process = EMPTY_NODES, steers = EMPTY_NODES,
     thinking: activeThinking = EMPTY_NODES, answer: final = EMPTY_NODES, outcomes: terminal = EMPTY_NODES,
-    details = EMPTY_DETAILS, workOrder = null, boundaries = EMPTY_NODES,
+    details = EMPTY_DETAILS, workOrder = null, boundaries = EMPTY_NODES, frozenAt: cut = null,
   }) {
+    // Keep the verified turn and its actual timestamps intact. Lazy rows and
+    // repeated renders must sample the same cut, not the current wall clock.
+    frozenAt = cut;
     node.dataset.executionTurn = turn.id;
     node.dataset.status = turn.status;
-    setThinkingFloatPaused(node, turn.position?.domain !== 'live' || turn.status !== 'running');
+    setThinkingFloatPaused(node, frozenAt !== null || turn.position?.domain !== 'live' || turn.status !== 'running');
     render(taskContent, input ? [input] : []);
     preview.update();
     render(planSlot, plan ? [plan] : []);
@@ -942,7 +951,7 @@ export function createExecutionTurnView({ document = globalThis.document, now = 
     render(answer, final);
     render(outcomes, terminal);
 
-    if (isActiveTurnStatus(turn.status) && (Number.isFinite(turn.timing?.startedAt)
+    if (frozenAt === null && isActiveTurnStatus(turn.status) && (Number.isFinite(turn.timing?.startedAt)
       || parts.some(part => Number.isFinite(part.startedAt)) || currentItems.some(item => Number.isFinite(item.timing?.startedAt)))) {
       if (timer === null && document.defaultView) timer = document.defaultView.setInterval(tick, 1000);
     } else stopClock();

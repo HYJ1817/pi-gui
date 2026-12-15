@@ -1475,11 +1475,12 @@ const planner = createPlanner({
     });
   },
   executionBlocked: cwd => {
-    if (toolScheduler.coordinating()) return true;
+    if (toolScheduler.coordinating()) return { kind: 'coordination' };
     try {
       if (cwd) {
         const root = fs.realpathSync(cwd);
-        if (runtimeRegistryRef?.inUseOverlapping(root)) return true;
+        // The decision stands even if the diagnostic lookup fails.
+        if (runtimeRegistryRef?.inUseOverlapping(root)) return runtimeRegistryRef.overlapSummary(root) || true;
         mutationAdmission.assertAllowed(root);
       }
     } catch { return true; }

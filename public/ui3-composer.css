@@ -6,6 +6,7 @@
 }
 /* Dragging takes precedence over the shared focus ring on the same outline. */
 #chatComposer .composer-box.drop {outline:2px solid var(--ds-focus);outline-offset:3px}
+#chatComposer #classicDraftNotice {color:var(--ds-text-warning)}
 #chatComposer #input {
   display:block;font-family:var(--ui-font-sans);font-size:var(--text-base);
   color:var(--ds-text-primary);font-weight:var(--font-weight-control);line-height:var(--leading-message);min-height:62px;padding:2px 0 10px;

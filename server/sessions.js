@@ -677,6 +677,7 @@ export function createSessions({
     }
     notifyCompat((c) => c.observeSessionScan({ attempted, headerOk, cwdOk, namingSeen, shapes: { nested: sawNested } }));
     return { cwd, items, skipped, flagsUnavailable: flags.unavailable === true,
+      ...(!nativeFiles ? { nativeHistoryIssue: 'secure_files_unsupported' } : {}),
       readUnavailable: candidates.unconfirmed === true || summaries.unconfirmed === true };
   }
 
@@ -696,7 +697,7 @@ export function createSessions({
       return { ok: false, error: '项目不在已添加的列表中', hasProject: false, sessions: [] };
     }
     const target = project === null ? runtime.getCurrentCwd() : registered;
-    const { cwd, items, skipped, flagsUnavailable, readUnavailable } = await ownedSessions(target);
+    const { cwd, items, skipped, flagsUnavailable, readUnavailable, nativeHistoryIssue } = await ownedSessions(target);
     const diagnostics = [];
     if (!cwd) return { ok: true, hasProject: false, sessions: [], currentId: null, diagnostics };
     if (readUnavailable) return { ok: false, code: 'session_lookup_unconfirmed', hasProject: true,
@@ -760,6 +761,7 @@ export function createSessions({
       hasProject: true,
       currentId,
       diagnostics,
+      ...(nativeHistoryIssue ? { nativeHistoryIssue } : {}),
       sessions: sessions.map((s) => ({
         id: s.id,
         title: s.title,
@@ -1387,7 +1389,8 @@ export function createSessions({
     if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id) || !cwd || !readHistory) return { ok: false, code: 'history_unavailable' };
     if (project !== null && !getProjects().some(p => typeof p.path === 'string' && normCwd(p.path) === normCwd(project))) return { ok: false, code: 'unknown_project' };
     const target = await resolveIdAsync(id, cwd);
-    if (!target) return { ok: false, code: 'history_unavailable' };
+    if (!target) return { ok: false, code: 'history_unavailable',
+      ...(!nativeFiles ? { nativeHistoryIssue: 'secure_files_unsupported' } : {}) };
     return historyTarget(target);
   }
   async function historyTarget(target) {

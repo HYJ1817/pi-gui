@@ -488,6 +488,11 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
       }
     } catch (err) {
       securityFailure = err?.code !== 'secure_files_not_found';
+      if (err?.code === 'secure_files_unsupported') {
+        warnings.push('当前平台不支持安全读取项目配置，已使用默认值。请在 Windows 端管理项目设置。');
+        return { public: { hasProject: true, cwd, path: file, exists: false, config: defaultConfig(), warnings, configReadIssue: 'secure_files_unsupported' },
+          auth: null, securityFailure: true, securityCode: 'secure_files_unsupported' };
+      }
       if (securityFailure) warnings.push(`读取 ${DIR_NAME}/${FILE_NAME} 失败（${err.code || err.message}），已按默认值处理`);
     }
     if (!exists) return { public: { hasProject: true, cwd, path: file, exists: false, config: defaultConfig(), warnings }, auth, securityFailure };
@@ -897,6 +902,10 @@ export function createProjectConfig({ runtime, env = process.env, restartPi = nu
       const captured = await withScopedProject(req, ({ cwd, scope }) => ({ cwd, scope }));
       const store = createProjectConfig({ runtime: { getCurrentCwd: () => captured.cwd }, env });
       const detail = await store.readAuthorizedAsync();
+      if (detail.securityCode === 'secure_files_unsupported') {
+        await withScopedProject(req, ({ cwd }) => { if (cwd !== captured.cwd) scopeFailure('stale_workspace'); });
+        return json(res, 409, { ok: false, code: 'secure_files_unsupported' });
+      }
       if (detail.securityFailure) scopeFailure('stale_workspace');
       const result = await readModelOptions({ config: detail.public.config || defaultConfig(), cwd: captured.cwd });
       await withScopedProject(req, ({ cwd }) => { if (cwd !== captured.cwd) scopeFailure('stale_workspace'); });

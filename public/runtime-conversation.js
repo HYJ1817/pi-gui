@@ -110,6 +110,7 @@ import {
   createRuntimeDraftCoordinator,
   DRAFT_MAX_CHARS,
 } from './runtime-draft.js';
+import { isMemoryOnlyDraft } from './draft.js';
 import { hasRuntimeStartupGap, isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
 import {
   saveAttachmentDraft,
@@ -291,6 +292,7 @@ const RUNTIME_NOTICE_TEXT = new Map([
   ['新消息未发送，草稿已保留。', 'The new message was not sent. Your draft was kept.'],
   ['当前模型触发限流', 'The current model reached its rate limit'],
   ['当前模型额度已耗尽', 'The current model has exhausted its quota'],
+  ['模型连接中断，未自动重发。请先核对执行结果', 'The model connection was interrupted. Check what ran before resending. No automatic resend was made.'],
   ['模型服务暂时不可用', 'The model service is temporarily unavailable'],
   ['模型服务端暂时出错', 'The model service encountered a temporary error'],
   ['当前模型不可用', 'The current model is unavailable'],
@@ -762,14 +764,16 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     });
   }) : null;
   inputSizeObserver?.observe(input);
-  const draftNotice = el('div', 'rtc-draft-notice'); draftNotice.hidden = true; root.append(draftNotice);
-
-  function updateDraftNotice(statusObj) {
-    if (!statusObj || statusObj.status === 'saved' || statusObj.status === 'empty' || statusObj.status === 'unbound') {
-      draftNotice.hidden = true; draftNotice.textContent = '';
-    } else if (statusObj.status === 'exceeded' || statusObj.status === 'memory_only') {
-      draftNotice.hidden = false; draftNotice.textContent = runtimeNoticeText(statusObj.notice || '');
-    }
+  const draftNotice = el('div', 'rtc-draft-notice');
+  draftNotice.setAttribute('role', 'status'); draftNotice.hidden = true;
+  function updateDraftNotice() {
+    // 是否超限只由当前可见的输入决定，不能依赖稳定 locator 或已翻译的提示文案。
+    const message = input.value.length > DRAFT_MAX_CHARS
+      ? runtimeNoticeText('草稿超过本地恢复上限，请复制保存完整文本')
+      : input.value && isMemoryOnlyDraft(textDraftKey(store.get(id)), input.value)
+        ? runtimeNoticeText('草稿仅在本次窗口保留') : '';
+    if (draftNotice.textContent !== message) draftNotice.textContent = message;
+    draftNotice.hidden = !message;
   }
 
   function textDraftKey(record) {
@@ -795,8 +799,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   }
 
   const draftCoordinator = createRuntimeDraftCoordinator({
-    onStatus: (key, statusObj) => {
-      if (textDraftKey(store.get(id)) === key) updateDraftNotice(statusObj);
+    onStatus: key => {
+      if (textDraftKey(store.get(id)) === key) updateDraftNotice();
     },
   });
 
@@ -847,21 +851,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       const key = textDraftKey(r);
       if (key) {
-        if (!input.value.trim()) {
+        if (input.value.length > DRAFT_MAX_CHARS || !input.value.trim()) {
           draftCoordinator.cancel();
           clearRuntimeDraft(key);
-          draftNotice.hidden = true; draftNotice.textContent = '';
         } else {
           draftCoordinator.schedule(key, input.value);
-          if (input.value.length > DRAFT_MAX_CHARS) {
-            updateDraftNotice({ status: 'exceeded', notice: '草稿超过本地恢复上限，请复制保存完整文本' });
-          } else if (draftNotice.textContent.includes('超过本地恢复上限')) {
-            draftNotice.hidden = true; draftNotice.textContent = '';
-          }
         }
-      } else {
-        draftNotice.hidden = true;
       }
+      updateDraftNotice();
     }
   };
   input.onkeydown = event => {
@@ -1983,7 +1980,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function isSessionThinking(item, record, view) {
     if (!alive || !active || !channelCurrent()) return false;
     if (view?.history || view?.pendingHistory || view?.pendingStop || !item || item.error) return false;
-    if (record?.approvals?.length) return false;
+    if (record?.approvals?.length || getRuntimeTransport().frozenAt !== null) return false;
     if (item.lifecycle !== 'ready' || item.activity !== 'running') return false;
     if (record?.tools?.some(t => t.state === 'running' || t.state === 'waiting')) return false;
     return record?.thinkingActive === true;
@@ -2071,7 +2068,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     interrupted: uiText('已中断', 'Interrupted'),
   }[value] || '');
 
-  function toolEntryOf(tool) {
+  function toolEntryOf(tool, frozen) {
     const name = typeof tool?.name === 'string' ? tool.name : '';
     const { label, known } = labelFor(name);
     return {
@@ -2085,7 +2082,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       output: '',
       resultLine: '',
       detailState: 'restricted',
-      status: TOOL_STATUS[tool?.state] || 'unknown',
+      status: frozen ? 'unknown' : TOOL_STATUS[tool?.state] || 'unknown',
       waiting: tool?.waiting === true,
       durationMs: Number.isFinite(tool?.durationMs) ? tool.durationMs : null,
       diffStat: null,
@@ -2197,7 +2194,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const textEl = row.querySelector('.rtc-history-user-text');
     const actions = row.querySelector('.message-actions');
     let pendingRef = null;
-    return openMessageEditor({
+    const view = viewOf(conversationId);
+    const editor = openMessageEditor({
       text: block.text,
       userIndex: block.userIndex,
       hasImages: block.hasImages === true,
@@ -2212,6 +2210,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       returnFocus: actions?.querySelector('.message-edit'),
       pendingScope: { kind: 'runtime', conversationId, backendInstance: owner.backendInstance },
       pendingOwner: owner,
+      isTargetIdle: () => {
+        const transport = getRuntimeTransport();
+        return alive && active && id === conversationId && row.isConnected && !view.history && !view.pendingStop
+          && transport.online && !transport.recovering && record.item.lifecycle === 'ready'
+          && record.item.activity === 'idle' && !record.approvals.length && !isRuntimeCompacting(record)
+          && currentEditBlock(record, owner, block);
+      },
+      onClose: () => { view.messageEditor = null; },
       preflight: ({ kind }) => preflightRuntimeMessage(record, owner, block, kind),
       resend: async payload => {
         if (!currentEditBlock(record, owner, block)) return { ok: false, code: 'stale_history' };
@@ -2246,6 +2252,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         refreshRuntimeViews();
       },
     });
+    if (editor) view.messageEditor = editor;
+    return editor;
   }
 
   async function regenerateRuntimeTurn(button, userIndex, record, notify) {
@@ -2619,7 +2627,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           const text = viewed ? viewed.text : next.text;
           const state = viewed ? viewed.state : next.state;
           const truncated = viewed ? viewed.truncated : next.truncated === true;
-          const stateLabel = thinkingStateText(state);
+          const stateLabel = state === 'streaming' && !history && !recovered && getRuntimeTransport().frozenAt !== null
+            ? uiText('状态未知', 'Status unknown') : thinkingStateText(state);
           details.dataset.state = state || '';
           if (body.textContent !== text) preserveTextSelection(body, () => { body.textContent = text; });
           updateThinkingFloatText(preview, String(text ?? '').trim() ? thinkingPreview(text) : '思考中…',
@@ -2652,8 +2661,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             entries.delete(key);
           }
           const ordered = [];
+          const blocked = !history && !recovered && getRuntimeTransport().frozenAt !== null;
           for (const tool of next.tools) {
-            const entry = toolEntryOf(tool);
+            const frozen = blocked && TOOL_STATUS[tool.state] === 'running';
+            const entry = toolEntryOf(tool, frozen);
             let node = entries.get(entry.id);
             if (!node) {
               node = renderEntry(entry, expanded => view.timeline.entryOpen.set(openKey(entry.id), expanded));
@@ -2663,7 +2674,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
               if (view.timeline.entryOpen.get(openKey(entry.id)) === true) setEntryExpanded(node, true);
               addToGroup(group, node);
             } else updateEntry(node, entry);
-            node.dataset.state = LEGACY_STATE[tool.state] || String(tool.state || 'unknown');
+            if (frozen) node.dataset.lastKnownStatus = tool.state;
+            else delete node.dataset.lastKnownStatus;
+            node.dataset.state = frozen ? 'unknown' : LEGACY_STATE[tool.state] || String(tool.state || 'unknown');
             node.dataset.toolName = entry.name;
             ordered.push(node);
           }
@@ -2696,7 +2709,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             || (record?.item?.lifecycle === 'ready' && (record.item.activity === 'running' || (record?.approvals?.length || 0) > 0));
           /* 旧回合的计划不再呼吸；当前回合按真实运行态决定。 */
           const currentPlan = record?.planBlock?.id === next.id;
-          setPlanStalled(card, history || recovered || !currentPlan || !activeRun);
+          const stalled = history || recovered || !currentPlan || !activeRun;
+          setPlanStalled(card, stalled, !stalled && getRuntimeTransport().frozenAt !== null
+            ? uiText('状态未知', 'Status unknown') : '');
         },
       };
     }
@@ -3126,7 +3141,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     return { key, node: execution.node };
   }
 
-  function composeExecutionRows(rows, timeline, record, recovered, history, canShow) {
+  function composeExecutionRows(rows, timeline, record, recovered, history, canShow, frozenAt) {
     const { snapshot, groups, items: itemsByTurn } = history ? {} : executionSource(timeline, record);
     const used = new Set();
     const nodes = [];
@@ -3219,7 +3234,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             || String(steer.sequence) })),
         ...items.map(item => ({ activityId: item.id, ...item.position })),
       ].sort((a, b) => a.sequence - b.sequence || a.part - b.part);
-      execution.update({ turn, group, items, input: row.info.node, plan, progress,
+      execution.update({ turn, group, items, input: row.info.node, plan, progress, frozenAt,
         steers: steers.map(steer => steer.node), thinking, answer, outcomes, boundaries, workOrder });
       if (canShow(row.block) && !fallbackRunning) applyTurnUsage(lastAnswer, verifiedUsageRecords(turn), verifiedUsageOptions(turn));
       else applyTurnUsage(lastAnswer, [], verifiedUsageOptions(turn));
@@ -3248,6 +3263,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
   function renderTimeline(blocks, view, record, history, prefixBlocks = null) {
     if (!view.timeline) view.timeline = EMPTY_TIMELINE_VIEW();
     const mode = history ? 'history' : 'live';
+    const frozenAt = history ? null : getRuntimeTransport().frozenAt;
     const ownerKey = record?.owner
       ? `${record.owner.runtimeId || ''}:${record.owner.runtimeGeneration || ''}:${record.owner.sessionId || ''}`
       : 'none';
@@ -3372,6 +3388,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const actionTarget = actionsByBlock.get(block.id);
       const recoveredBlock = recovered?.members.has(block.id) === true;
       const signature = `lang:${languageRevision}|` + JSON.stringify(block) + (recoveredBlock ? '|recovered' : '')
+        + (frozenAt !== null && !recoveredBlock && ['tools', 'thinking', 'plan'].includes(block.kind) ? '|frozen' : '')
         + (block.kind === 'user' && block.hasImages ? '|images:' + artifactScopeKey : '')
         + (block.kind === 'assistant' && actionTarget ? '|actions:' + (actionTarget.userIndex ?? '') : '')
         + (block.kind === 'plan'
@@ -3436,13 +3453,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     syncNativeUsageActions(blocks, view, actionSupplemental, canShow);
     syncSettledUsageAction(blocks, view, actionSupplemental, record, canShow);
     const { nodes } = rows
-      ? composeExecutionRows(rows, view.timeline, record, recovered, history, canShow)
+      ? composeExecutionRows(rows, view.timeline, record, recovered, history, canShow, frozenAt)
       : { nodes: [...wanted] };
     if (!view.timeline.flow) view.timeline.flow = createConversationFlow({ document, preferences: {
       get: key => view.timeline.workOpen.get(prefix + key),
       set: (key, value) => view.timeline.workOpen.set(prefix + key, value),
     } });
-    view.timeline.flow.render(output, nodes);
+    view.timeline.flow.render(output, nodes, { frozenAt });
     const tail = blocks.at(-1);
     view.timeline.stream = !history && tail?.state === 'streaming' && tail === record?.assistant?.tail
       ? { tail, owner: record.owner, revision: record.executionRevision, input: record.executionLive.input,
@@ -3535,7 +3552,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const r = store.get(id), view = current(), child = channelState();
     const transport = getRuntimeTransport();
     const transportBlocked = !transport.online || transport.recovering;
-    setThinkingFloatPaused(output, !active || Boolean(view.history) || view.pendingHistory || view.pendingStop
+    setThinkingFloatPaused(output, transportBlocked || !active || Boolean(view.history) || view.pendingHistory || view.pendingStop
       || r?.item?.lifecycle !== 'ready' || r?.item?.activity !== 'running' || Boolean(r?.item?.error)
       || (r?.approvals?.length || 0) > 0);
     if (channel && !channelCurrent()) {
@@ -3764,13 +3781,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (renderedId !== id || locatorChanged || document.activeElement !== input) {
       const text = r?.draft || '';
       if (input.value !== text || entered) { input.value = text; autoGrowTextarea(input); }
-      if (input.value.length > DRAFT_MAX_CHARS) {
-        updateDraftNotice({ status: 'exceeded', notice: uiText('草稿超过本地恢复上限，请复制保存完整文本', 'Draft exceeds the local recovery limit. Copy it to keep the full text.') });
-      } else if (draftNotice.textContent.includes('超过本地恢复上限') || draftNotice.textContent.includes('local recovery limit')) {
-        draftNotice.hidden = true; draftNotice.textContent = '';
-      }
     }
+    updateDraftNotice();
     renderedId = id;
+    void view.messageEditor?.refreshAvailability();
     /* 断线只锁定发送/停止，草稿仍可继续编辑并持久化。 */
     input.disabled = !channelCurrent();
     input.readOnly = awaitingDraftReview || Boolean(view.pendingSteer);

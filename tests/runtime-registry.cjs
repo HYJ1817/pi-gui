@@ -1098,6 +1098,12 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           assert.equal(coord.inUseOverlapping(treeB), true, 'same common-dir must overlap even without path containment');
           assert.equal(coord.inUseOverlapping(treeA), true);
         });
+        await check('Planner 重叠摘要只给类别与数量，不暴露路径、标题和 owner', () => {
+          assert.deepEqual(coord.overlapSummary(treeB),
+            { kind: 'sessions', ordinary: 0, isolated: 1, child: 0, cleaning: 0, unknown: 0 });
+          assert.equal(coord.overlapSummary(plain).isolated, 0);
+          assert.equal(coord.overlapSummary(path.join(dir, 'coord-missing')).unknown, 1);
+        });
         await check('非 Git 目录与同库 worktree 不重叠', () => {
           assert.equal(coord.inUseOverlapping(plain), false);
         });
@@ -1108,6 +1114,7 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
         await coord.close(coord.getOwner(opened.conversationId));
         await check('关闭后协调重叠随之解除', () => {
           assert.equal(coord.inUseOverlapping(treeB), false);
+          assert.equal(coord.overlapSummary(treeB).isolated, 0);
         });
       } finally { await coord.dispose().catch(() => {}); }
     }
@@ -1175,6 +1182,69 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
           assert.equal(f.instance.liveCount(), 1); assert.equal(f.instance.inUse(f.workspace.root), true);
           await reject(() => f.instance.command(expected, { type: 'prompt', message: 'fixture' }), 'runtime_not_ready');
         } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('restart 前历史暂不可读时保留旧实例和焦点，恢复同一文件后才换代', async () => {
+        const f = refreshFixture('restart-missing');
+        try {
+          const previous = await f.bind(), child = f.children[0];
+          await f.instance.focus(previous);
+          fs.renameSync(f.file, f.file + '.held');
+          await reject(() => f.instance.restart(previous), 'session_unavailable');
+          assert.equal(child.disposeCalls, 0); assert.equal(f.instance.getAdapter(previous), child);
+          assert.equal(f.instance.snapshot().items[0].focused, true);
+          assert.equal(f.instance.inUse(f.workspace.root), true);
+          assert.ok(!f.events.some(event => event.type === 'runtime_closed'));
+          fs.renameSync(f.file + '.held', f.file);
+          await f.instance.restart(previous); await tick();
+          assert.equal(child.disposeCalls, 1); assert.equal(f.children.length, 2);
+          const current = f.instance.getOwner(previous.conversationId);
+          assert.equal(current.sessionId, previous.sessionId); assert.notEqual(current.runtimeGeneration, previous.runtimeGeneration);
+          assert.throws(() => f.instance.getAdapter(previous), { code: 'stale_runtime' });
+        } finally { await f.instance.dispose(); }
+      });
+      for (const problem of ['lookup', 'locator', 'file', 'cwd', 'session']) {
+        await refreshCheck('restart 拒绝未确认或不匹配的 ' + problem + '，不关闭原实例、不泄露路径', async () => {
+          const f = refreshFixture('restart-reject-' + problem);
+          try {
+            const previous = await f.bind(), child = f.children[0], copy = f.file + '.other';
+            if (problem === 'lookup') child.sessionLocator = async () => { throw Error(f.file); };
+            if (problem === 'locator') { fs.copyFileSync(f.file, copy); child.sessionLocator = async () => copy; }
+            if (problem === 'file') { fs.renameSync(f.file, copy); fs.copyFileSync(copy, f.file); }
+            if (problem === 'cwd' || problem === 'session') {
+              const header = JSON.parse(fs.readFileSync(f.file, 'utf8'));
+              header[problem === 'cwd' ? 'cwd' : 'id'] = 'other';
+              fs.writeFileSync(f.file, JSON.stringify(header) + '\n');
+            }
+            await assert.rejects(() => f.instance.restart(previous), error =>
+              error.code === 'session_unavailable' && !String(error).includes(f.file));
+            assert.equal(child.disposeCalls, 0); assert.equal(f.instance.getAdapter(previous), child);
+            assert.equal(f.children.length, 1); assert.equal(f.instance.inUse(f.workspace.root), true);
+          } finally { await f.instance.dispose(); }
+        });
+      }
+      await refreshCheck('restart 的预检晚到不能关闭手动恢复后的新 owner', async () => {
+        const f = refreshFixture('restart-race'); let gate;
+        try {
+          const previous = await f.bind(); gate = f.gate();
+          const restarting = f.instance.restart(previous); restarting.catch(() => {});
+          await tick(); assert.equal(f.children[0].disposeCalls, 0);
+          await f.instance.close(previous); await f.instance.resume(previous.conversationId); await tick();
+          const current = f.instance.getOwner(previous.conversationId);
+          gate.result.resolve(f.file); await reject(() => restarting, 'stale_runtime');
+          assert.deepEqual(f.instance.getOwner(previous.conversationId), current);
+          assert.equal(f.children[1].disposeCalls, 0); assert.equal(f.children.length, 2);
+        } finally { gate?.result.resolve(f.file); await f.instance.dispose(); }
+      });
+      await refreshCheck('restart 预检通过也不能跳过清理后启动前的文件复核', async () => {
+        const f = refreshFixture('restart-final-proof');
+        try {
+          const previous = await f.bind(), child = f.children[0], dispose = child.dispose;
+          child.dispose = async () => { fs.renameSync(f.file, f.file + '.held'); await dispose(); };
+          await reject(() => f.instance.restart(previous), 'session_unavailable');
+          assert.equal(child.disposeCalls, 1); assert.equal(f.children.length, 1);
+          assert.equal(f.instance.getOwner(previous.conversationId), null);
+          assert.equal(f.instance.historyTarget(previous.conversationId).sessionId, previous.sessionId);
+        } finally { await f.instance.dispose(); }
       });
       await refreshCheck('settled lookup 未确认后显式 restart 清理旧 child 并建立新 owner', async () => {
         const f = refreshFixture('refresh-reject-restart'); let gate;

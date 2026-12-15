@@ -18,6 +18,8 @@ let active = null;
 let editorSeq = 0;
 import { toast } from './toast.js';
 
+const TEMPORARY_BUSY = new Set(['runtime_busy', 'session_streaming', 'session_compacting', 'session_queued', 'session_busy', 'stop_in_progress']);
+
 const ERROR_TEXT = {
   session_streaming: '当前会话正在生成，完成后再试。',
   session_compacting: '当前会话正在压缩历史，完成后再试。',
@@ -277,7 +279,7 @@ function sameTarget(baseline, result) {
 }
 
 function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateKnown = true, textTruncated = false,
-  mount, originals, preflight, resend, readStatus, recover, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null }) {
+  mount, originals, preflight, resend, readStatus, recover, isTargetIdle, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null }) {
   let hasImages = initialHasImages === true;
   const initialText = typeof text === 'string' ? text : '';
   const wrap = document.createElement('div');
@@ -320,6 +322,13 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   submit.type = 'button';
   submit.className = 'btn tiny primary message-edit-submit';
   submit.textContent = kind === 'regenerate' ? '重新生成' : '重新发送';
+  const recheck = isTargetIdle ? document.createElement('button') : null;
+  if (recheck) {
+    recheck.type = 'button';
+    recheck.className = 'btn tiny ghost message-edit-recheck';
+    recheck.hidden = true;
+    actions.append(recheck);
+  }
   actions.append(cancel, submit);
   wrap.append(label, textarea, warning, status, actions);
 
@@ -327,13 +336,14 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   let busy = false;
   let composing = false;
   let baseline = null;
-  let baselineSettled = false;
+  let idleCheck = null;
+  let canRecheck = false;
   let baselinePromise = null;
   let unresolved = false;
   let needsBaselineRefresh = false;
   let lastRequest = null;
   let recoverButton = null;
-  let preflightState = 'pending'; // pending | ready | blocked | failed
+  let preflightState = 'pending'; // pending | ready | waiting | blocked
   let preserveDraft = false;
   /* 只有本编辑器真正持有的草稿才能回写。刷新后在同会话另一条消息上打开
    * 编辑器时，它会接回原 requestId 以便恢复，但那不等于接管原草稿：关闭
@@ -353,11 +363,24 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     if (state) status.dataset.state = state;
     else delete status.dataset.state;
   };
+  const syncRecheck = () => {
+    if (!recheck) return;
+    if (closed || busy || unresolved || !canRecheck || preflightState !== 'waiting') {
+      const hadFocus = document.activeElement === recheck;
+      recheck.hidden = true;
+      if (!closed && hadFocus) textarea.focus({ preventScroll: true });
+      return;
+    }
+    recheck.hidden = false;
+    recheck.textContent = idleCheck?.pending ? '正在检查…' : '重新检查';
+    recheck.setAttribute('aria-disabled', String(Boolean(idleCheck?.pending) || !isTargetIdle()));
+  };
   const syncSubmit = () => {
     const blank = !textarea.value.trim() && !hasImages;
-    submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'failed' || blank;
+    submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'waiting' || blank;
     cancel.disabled = closed || busy;
     textarea.readOnly = busy;
+    syncRecheck();
   };
   const setWarning = value => {
     warning.hidden = value !== true;
@@ -377,8 +400,15 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     syncSubmit();
   };
 
+  const checkAvailability = result => {
+    if (result.canEdit === true) return true;
+    preflightState = isTargetIdle && TEMPORARY_BUSY.has(result.reason) ? 'waiting' : 'blocked';
+    setStatus(errorText(result.reason), 'error');
+    syncSubmit();
+    return false;
+  };
+
   const captureBaseline = result => {
-    baselineSettled = true;
     /* 刷新后原 requestId 仍在持久化记录里。后端说明锁还没释放时，
      * 把它接回编辑器，提供“重新同步会话状态”入口，而不是让用户面对
      * 一个无法解除的忙状态。Classic 与 Runtime 的 preflight 形状不同，
@@ -433,12 +463,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     }
     if (result.hasImages === true) hasImages = true;
     setWarning(result.hasToolsAfter === true);
-    if (result.canEdit === false) {
-      preflightState = 'blocked';
-      setStatus(errorText(result.reason) || '当前无法编辑这条消息。', 'error');
-      syncSubmit();
-      return false;
-    }
+    if (!checkAvailability(result)) return false;
     preflightState = 'ready';
     setStatus('', '');
     syncSubmit();
@@ -460,13 +485,46 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       syncSubmit();
       return false;
     }
-    if (result.canEdit === false) {
-      preflightState = 'blocked';
-      setStatus(errorText(result.reason) || '当前无法编辑这条消息。', 'error');
-      syncSubmit();
-      return false;
+    return checkAvailability(result);
+  };
+
+  /* 空闲只触发只读预检，不证明可提交。每个空闲窗口最多自动查一次；
+   * 后端状态滞后或暂时失联时允许显式重查，不轮询、不回填、不发送。 */
+  const refreshAvailability = async ({ manual = false } = {}) => {
+    if (closed || busy || unresolved || preflightState !== 'waiting') return;
+    if (!isTargetIdle()) {
+      idleCheck = null;
+      syncRecheck();
+      return;
     }
-    return true;
+    if (idleCheck?.pending || (manual ? !canRecheck : idleCheck)) return;
+    const check = { pending: true };
+    idleCheck = check;
+    syncRecheck();
+    let result;
+    try { result = await preflight({ userIndex: baseline.userIndex, kind }); }
+    catch { result = { ok: false, code: 'pi_request_failed' }; }
+    // 若重新忙碌、切换或关闭，迟到的结果不能解锁。
+    if (closed || idleCheck !== check) return;
+    if (!isTargetIdle()) {
+      idleCheck = null;
+      syncRecheck();
+      return;
+    }
+    check.pending = false;
+    if (result?.ok === false && !result.aborted
+      && (result.network === true || result.code === 'pi_timeout' || result.code === 'pi_request_failed')) {
+      canRecheck = true;
+      setStatus('暂时无法检查原消息，请稍后重新检查。', 'error');
+    } else if (verifyBaseline(result)) {
+      idleCheck = null;
+      canRecheck = false;
+      preflightState = 'ready';
+      setStatus('', '');
+    } else {
+      canRecheck = preflightState === 'waiting';
+    }
+    syncSubmit();
   };
 
   const applyPreflight = result => baseline ? verifyBaseline(result) : captureBaseline(result);
@@ -600,6 +658,13 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       /* 首次预检可能还在飞；必须等它落定并锁定目标，不能拿提交时的投影
        * 临时生成一个新的目标。 */
       if (!baseline && baselinePromise) await baselinePromise;
+      if (closed) return;
+      if (preflightState === 'waiting') {
+        busy = false;
+        syncSubmit();
+        void refreshAvailability();
+        return;
+      }
       if (needsBaselineRefresh) {
         const refreshed = await preflight({ userIndex: baseline?.userIndex ?? userIndex, kind });
         const priorEntryId = baseline?.entryId || null;
@@ -610,6 +675,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
           }
           busy = false;
           syncSubmit();
+          void refreshAvailability();
           return;
         }
         needsBaselineRefresh = false;
@@ -627,6 +693,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         if (!verifyBaseline(fresh)) {
           busy = false;
           syncSubmit();
+          void refreshAvailability();
           return;
         }
       }
@@ -714,14 +781,17 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     autoGrow(textarea);
     syncSubmit();
   });
-  textarea.addEventListener('keydown', event => {
+  const cancelOnEscape = event => {
     if (event.isComposing || composing || event.keyCode === 229) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
       cancelEdit();
     }
-  });
+  };
+  textarea.addEventListener('keydown', cancelOnEscape);
+  recheck?.addEventListener('keydown', cancelOnEscape);
+  recheck?.addEventListener('click', () => { void refreshAvailability({ manual: true }); });
   cancel.addEventListener('click', cancelEdit);
   submit.addEventListener('click', submitEdit);
 
@@ -732,6 +802,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     isBusy: () => busy,
     isClosed: () => closed,
     applyPreflight,
+    refreshAvailability,
     setStatus,
     setWarning,
     submit: submitEdit,
@@ -748,7 +819,11 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
    * 事务唯一的目标身份来源。 */
   baselinePromise = Promise.resolve()
     .then(() => preflight({ userIndex, kind }))
-    .then(result => { if (!closed) captureBaseline(result); })
+    .then(result => {
+      if (closed) return;
+      captureBaseline(result);
+      void refreshAvailability(); // 首次忙碌回执可能比空闲通知更晚。
+    })
     .catch(() => { if (!closed) captureBaseline({ ok: false, code: 'pi_request_failed' }); });
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn => setTimeout(fn, 0));
   raf(() => { if (!closed) textarea.focus(); });

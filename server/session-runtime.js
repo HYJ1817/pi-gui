@@ -1105,7 +1105,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       }
       return { ok: true, data: result };
     },
-    async sessionLocator(state) {
+    async sessionLocator(state, { requireExisting = false } = {}) {
       // Registry intentionally revokes ordinary commands while it owns a native
       // branch. Locate that branch under its own proof, without allowing a
       // normal lookup already waiting on I/O to acquire branch authority.
@@ -1118,7 +1118,11 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       const { sessionId, sessionFile } = state;
       const target = await sessions.resolveByUuidAsync(sessionId, context.cwd, { requireComplete: true });
       if (!current()) return null;
-      return target && (!sessionFile || path.resolve(target.file) === path.resolve(sessionFile)) ? fs.realpathSync(target.file) : null;
+      const file = target && (!sessionFile || path.resolve(target.file) === path.resolve(sessionFile)) ? fs.realpathSync(target.file) : null;
+      // Normal binding can precede Pi's first flush. Explicit restart cannot
+      // abandon the current child if the next launch would require a file.
+      if (requireExisting && !file) throw fail('session_unavailable');
+      return file;
     },
     async branchNative(command, source) {
       if (restricted || !context.isBranchCurrent?.() || rpc.updateBusy()) return { unchanged: true, code: 'runtime_busy' };

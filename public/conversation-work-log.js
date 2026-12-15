@@ -4,6 +4,7 @@
  * Existing nodes, order, anchors and event handlers remain recoverable.
  * Inspired by T3 Code's WorkLog organization; independently implemented for
  * Pi's native DOM / ToolEntry contract, without copying React or backend code. */
+import { getUiLanguage, uiText } from './ui-language.js';
 import { setGroupEmbedded, groupEntries } from './tool-view.js';
 import { createDisclosureMotion } from './ui/disclosure-motion.js';
 import { preserveTextSelection, selectionIntersects } from './ui/text-selection.js';
@@ -178,7 +179,7 @@ function workDescriptors(nodes) {
 }
 
 const STATUS = { running: '运行中', waiting: '等待', error: '失败', incomplete: '未完成',
-  interrupted: '已中断', cancelled: '已取消', unknown: '状态未知' };
+  interrupted: '已中断', cancelled: '已取消', get unknown() { return uiText('状态未知', 'Status unknown'); } };
 let logId = 0;
 
 const USER_NODE = '.msg.user, .rtc-timeline-message[data-role="user"], [data-role="user"]';
@@ -259,6 +260,7 @@ function createLog(document, first, preferences) {
   let laterSteer = false;
   let localStatuses = [];
   let observedEnd = null;
+  let frozenAt = null;
   const disclosure = createDisclosureMotion(list, { anchor: head, container: node });
 
   function paintStep() {
@@ -292,7 +294,8 @@ function createLog(document, first, preferences) {
   function paintClock(now = Date.now()) {
     const timing = foldTiming();
     const note = timing && isAbnormalTurnStatus(timing.status) ? '' : latestNote;
-    const label = turnFoldLabel({ status: timing?.status || '', timing, now, continued: timing?.continued === true });
+    const label = turnFoldLabel({ status: timing?.status || '', timing, now, frozenAt,
+      language: getUiLanguage(), continued: timing?.continued === true });
     const parallel = parallelCount > 1 && runningText ? parallelCount + ' 项并行' : '';
     const text = [label || '工作记录', parallel, note].filter(Boolean).join(' · ');
     if (title.textContent !== text) title.textContent = text;
@@ -302,13 +305,14 @@ function createLog(document, first, preferences) {
   }
 
   function needsClock(timing = foldTiming()) {
-    return node.isConnected && isActiveTurnStatus(timing?.status) && Number.isFinite(timing?.startedAt)
+    return frozenAt === null && node.isConnected && isActiveTurnStatus(timing?.status) && Number.isFinite(timing?.startedAt)
       && timing.endedAt === null;
   }
 
   return {
     node, paintClock, needsClock,
-    update(nodes, owner, hasLaterSteer = false) {
+    update(nodes, owner, hasLaterSteer, cut) {
+      frozenAt = cut;
       const groups = new Set(nodes.flatMap(nativeGroups));
       for (const group of adopted) if (!groups.has(group) && list.contains(group)) setGroupEmbedded(group, false);
       for (const group of groups) {
@@ -321,11 +325,13 @@ function createLog(document, first, preferences) {
       const summaryText = workSummary(descriptors) || nodes.length + ' 项工作记录';
       if (summary.textContent !== summaryText) summary.textContent = summaryText;
       const tools = [...groups].flatMap(groupEntries);
-      runningText = activeNativeWorkStep(nodes);
+      runningText = frozenAt === null ? activeNativeWorkStep(nodes) : '';
       parallelCount = tools.filter(tool => tool.dataset.status === 'running' && tool.dataset.waiting !== 'true'
         && tool.querySelector('.tl-label[data-tf-active="true"]')).length;
-      const statuses = tools.map(tool => tool.dataset.status === 'running' && tool.dataset.waiting === 'true'
-        ? 'waiting' : tool.dataset.status || 'unknown');
+      // Preserve real segment boundaries even when an active row is projected
+      // as unknown. Its presence still prevents an earlier fold from settling.
+      const statuses = tools.map(tool => tool.dataset.lastKnownStatus || (tool.dataset.status === 'running' && tool.dataset.waiting === 'true'
+        ? 'waiting' : tool.dataset.status || 'unknown'));
       laterSteer = hasLaterSteer;
       localStatuses = runningText ? [...statuses, 'running'] : statuses;
       observedEnd = null;
@@ -343,17 +349,21 @@ function createLog(document, first, preferences) {
         for (const mark of item.querySelectorAll('[data-turn-observed-at]')) consider(Number(mark.dataset.turnObservedAt));
       }
       const counts = new Map();
-      for (const status of statuses) if (status !== 'success') counts.set(status, (counts.get(status) || 0) + 1);
+      for (const status of statuses) if (status !== 'success') {
+        const key = frozenAt !== null && isActiveTurnStatus(status) ? 'unknown' : status;
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }
       count.textContent = tools.length ? tools.length + ' 次工具' : nodes.length + ' 条记录';
       state.textContent = [...counts].map(([status, total]) => (STATUS[status] || STATUS.unknown) + ' ' + total).join(' · ');
-      const active = counts.has('running') || counts.has('waiting') || Boolean(runningText);
+      const active = statuses.some(isActiveTurnStatus) || Boolean(runningText);
       /* Every abnormal tool state opens by default, including cancellation.
        * The P5 timeline uses the same set (failed/interrupted/cancelled/
        * incomplete); running and waiting already open as active work. */
       const needsAttention = counts.has('error') || counts.has('interrupted')
         || counts.has('cancelled') || counts.has('incomplete');
       // This is an activity summary, never a task/run outcome.
-      node.dataset.status = active ? !counts.has('running') && counts.has('waiting') ? 'waiting' : 'running'
+      node.dataset.status = active && frozenAt !== null ? 'unknown'
+        : active ? !counts.has('running') && counts.has('waiting') ? 'waiting' : 'running'
         : counts.has('error') ? 'failed' : counts.has('cancelled') ? 'cancelled'
           : counts.size ? 'incomplete' : 'recorded';
       timingOwnerNode = owner;
@@ -425,7 +435,7 @@ export function createConversationFlow({ document = globalThis.document, prefere
     if (!ticking.size) stopClock();
   }
   return {
-    render(parent, nodes = nativeConversationChildren(parent)) {
+    render(parent, nodes = nativeConversationChildren(parent), { frozenAt = null } = {}) {
       return preserveTextSelection(parent, () => {
         const focused = document.activeElement;
         const focusedLog = [...logs.values()].find(log => log.node.contains(focused));
@@ -462,7 +472,7 @@ export function createConversationFlow({ document = globalThis.document, prefere
           } else {
             const log = logs.get(first) || createLog(document, first, preferences);
             if (!log.node.parentNode) parent.append(log.node);
-            log.update(batch, owner, priorToSteer.has(owner));
+            log.update(batch, owner, priorToSteer.has(owner), frozenAt);
             result.push(log.node);
             nextLogs.set(first, log);
           }

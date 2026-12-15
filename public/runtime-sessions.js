@@ -154,7 +154,7 @@ export function openRuntimeSessions(project, workspace = null, options = {}) {
         const staleApproval = payload.command?.type === 'extension_ui_response'
           && (!same(owner, payload.owner) || !same(payload.owner, owner));
         if (!staleApproval) {
-          notice.textContent = result.cancelled ? '' : runtimeActionNotice(result) || (result.ok === false ? `${result.error || uiText('操作未完成', 'Operation was not completed')}${result.code ? ' (' + result.code + ')' : ''}` : '');
+          notice.textContent = result.cancelled ? '' : runtimeActionNotice(result, payload.action) || (result.ok === false ? `${result.error || uiText('操作未完成', 'Operation was not completed')}${result.code ? ' (' + result.code + ')' : ''}` : '');
           after?.(result);
         }
         await refresh(); return staleApproval ? null : result;

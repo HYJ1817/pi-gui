@@ -1061,6 +1061,13 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
     emit({ type: 'agent_settled', generationResult: { requestId: 'r1', outcome: 'failed', hasVisibleOutput: false, failure, ...fields } });
     w.observeRuntimeFrame({ type: 'runtime_state', owner, item: { ...record.item, activity: 'idle', error: 'generation_failed' } });
   }
+  fail('socket fixture', { failure: { class: 'transport_interrupted', source: 'pi-assistant', retryable: true, reason: 'RAW_FAILURE' } });
+  assert.equal(record.settled, true); assert.equal(retry(), null);
+  assert.match(host.querySelector('.rtc-state').textContent, /连接中断/);
+  assert.doesNotMatch(host.textContent, /RAW_FAILURE/);
+  w.setUiLanguage('en');
+  assert.match(host.querySelector('.rtc-state').textContent, /connection was interrupted/i);
+  w.setUiLanguage('zh-CN');
   fail('retry fixture');
   assert.match(host.querySelector('.rtc-state').textContent, /限流.*429/);
   assert.doesNotMatch(host.textContent, /RAW_FAILURE/);

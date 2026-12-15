@@ -24,6 +24,10 @@ export function createModelGeneration() {
   // An interruption revokes replay admission immediately. Keep the old
   // generation observation until Pi settles so its outcome remains attributable.
   function revokeReplay() { replayOwner=null; if(owner) owner.replayRevoked=true; }
+  function finishOwner(result) {
+    replayOwner=owner.replayRevoked || owner.visible
+      || result.outcome==='failed' && !result.failure?.retryable ? null : owner.id;
+  }
   function guardCommand(cmd) {
     if(!cmd?.__fallbackOwner) return;
     if(cmd.__fallbackOwner!==replayOwner || busy || !['set_model','prompt'].includes(cmd.type)) throw Object.assign(Error('自动备用请求已失效，未执行'), { code: 'stale_runtime' });
@@ -61,17 +65,25 @@ export function createModelGeneration() {
         ? {outcome:'failed',failure:classifyGenerationError({message:m.errorMessage,source:'pi-assistant',stopReason:m.stopReason})}
         : ['stop','toolUse','length'].includes(m.stopReason)?{outcome:'success'}:{outcome:'unknown'};
     }
+    if(owner && event.type==='auto_retry_end' && event.success===false && typeof event.finalError==='string') {
+      // Some failed native retries end without another assistant message.
+      // Keep the turn live until settled and allow a later success to supersede it.
+      const failure=classifyGenerationError({message:event.finalError,source:'pi-assistant'});
+      if(failure.class==='transport_interrupted' && (!owner.last || owner.last.failure?.retryable || owner.last.outcome==='unknown')) {
+        owner.last={outcome:'failed',failure};
+      }
+    }
     if(event.type==='response' && ['prompt','steer','follow_up'].includes(event.command)) {
       if(event.success===false) out.error=classifyGenerationError({message:event.error,source:'pi-prompt-preflight'}).reason;
       if(owner && event.command==='prompt' && event.id===owner.id) {
         if(event.success===true && event.data?.disposition==='started') owner.started=true;
         else if(event.success===false){out.generationResult={requestId:owner.id,outcome:'failed',hasVisibleOutput:owner.visible,
-          failure:classifyGenerationError({message:event.error,source:'pi-prompt-preflight'})};replayOwner=owner.replayRevoked ? null : owner.id;owner=null;busy=false;}
+          failure:classifyGenerationError({message:event.error,source:'pi-prompt-preflight'})};finishOwner(out.generationResult);owner=null;busy=false;}
         else {reset();if(event.data?.disposition==='handled')busy=false;}
       }
     }
     if(event.type==='agent_settled') {
-      if(owner?.started){out.generationResult={requestId:owner.id,...(owner.last||{outcome:'unknown'}),hasVisibleOutput:owner.visible};replayOwner=owner.replayRevoked ? null : owner.id;}
+      if(owner?.started){out.generationResult={requestId:owner.id,...(owner.last||{outcome:'unknown'}),hasVisibleOutput:owner.visible};finishOwner(out.generationResult);}
       owner=null;busy=false;
     }
     // History carries no ownership; normalize error fields there too.
