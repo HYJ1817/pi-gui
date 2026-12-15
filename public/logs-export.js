@@ -1,4 +1,5 @@
 /* 日志与诊断的导出标签。只消费已脱敏 API，不读取路径或安装/更新服务。 */
+import { reportTextDisposition } from './log-report-text.js';
 import { fetchDiagnostics, previewLogExport, downloadLogReport } from './api.js';
 import { buildDiagnosticSummary, downloadDiagnosticJSON, renderDiagnosticDetails } from './diagnostics.js';
 import { driftSnapshot } from './schema-drift.js';
@@ -106,22 +107,18 @@ export function mountLogExport(host, { state, getStatus }) {
     menuClassName: 'ui5-logs-picker-menu',
     onSelect: value => {
       state.windowMinutes = Number(value);
-      previewRequest++;
-      previewing = false;
-      preview = null;
-      previewHost.replaceChildren();
-      paintExport();
+      invalidatePreview();
     },
   });
   const problem = node('textarea', 'ds-input');
   problem.rows = 3; problem.maxLength = 2000; problem.value = state.description;
   problem.setAttribute('aria-label', '问题描述');
   problem.placeholder = '不要填写密钥、聊天正文或完整路径。';
-  problem.oninput = () => { state.description = problem.value; };
+  problem.oninput = () => { state.description = problem.value; invalidatePreview(); };
   const repro = node('textarea', 'ds-input');
   repro.rows = 3; repro.maxLength = 2000; repro.value = state.repro;
   repro.setAttribute('aria-label', '复现步骤');
-  repro.oninput = () => { state.repro = repro.value; };
+  repro.oninput = () => { state.repro = repro.value; invalidatePreview(); };
   function field(label, input) {
     const wrap = node('label', 'ui5-logs-field-block');
     wrap.append(node('span', '', label), input);
@@ -142,7 +139,15 @@ export function mountLogExport(host, { state, getStatus }) {
   const privacy = node('p', 'ui5-logs-inline-note', '报告仅在本机生成，不自动上传。不含聊天、项目文件或配置正文；发送前请检查填写内容。');
   host.append(createSettingsCard({ title: '故障报告', children: [privacy, form, previewHost, actions] }));
 
+  function invalidatePreview() {
+    previewRequest++;
+    previewing = false;
+    preview = null;
+    previewHost.replaceChildren();
+    paintExport();
+  }
   function paintExport() {
+    problem.readOnly = repro.readOnly = exporting;
     range.setDisabled(exporting);
     previewButton.disabled = previewing || exporting;
     previewButton.setAttribute('aria-busy', String(previewing));
@@ -155,14 +160,20 @@ export function mountLogExport(host, { state, getStatus }) {
     previewing = true; preview = null;
     previewHost.textContent = '正在预览…';
     paintExport();
-    const result = await previewLogExport(state.windowMinutes);
+    const draft = { windowMinutes: state.windowMinutes, description: problem.value, repro: repro.value };
+    const result = await previewLogExport(draft.windowMinutes);
     if (!current() || request !== previewRequest) return;
     previewing = false;
-    preview = result?.ok ? result : null;
+    preview = result?.ok ? { ...result, draft } : null;
     previewHost.replaceChildren();
     if (!preview) previewHost.append(node('p', 'ui5-logs-error', '无法预览导出内容，请重试。'));
     else {
       previewHost.append(node('p', 'ui5-logs-inline-note', `${preview.entryCount ?? 0} 条事件 · ${preview.errorCount ?? 0} 条错误${preview.truncated ? ' · 已截断到安全上限' : ''}`));
+      for (const [label, text] of [['问题描述', draft.description], ['复现步骤', draft.repro]]) {
+        const disposition = reportTextDisposition(text);
+        if (disposition === 'omitted') previewHost.append(node('p', 'ui5-logs-inline-note', `${label}：疑似包含敏感信息，导出时将整段省略。`));
+        if (disposition === 'redacted') previewHost.append(node('p', 'ui5-logs-inline-note', `${label}：导出时将对部分内容脱敏。`));
+      }
       const files = node('ul', 'ui5-logs-manifest');
       for (const name of preview.filesIncluded || []) files.append(node('li', '', name));
       previewHost.append(files);
@@ -171,14 +182,20 @@ export function mountLogExport(host, { state, getStatus }) {
   }
   async function exportReport() {
     if (!preview || exporting || previewing) return;
+    const { draft } = preview;
+    if (draft.description !== problem.value || draft.repro !== repro.value || draft.windowMinutes !== state.windowMinutes) {
+      invalidatePreview();
+      return;
+    }
     exporting = true;
     paintExport();
-    const result = await downloadLogReport({ windowMinutes: state.windowMinutes, description: problem.value, repro: repro.value });
+    const result = await downloadLogReport(draft);
     if (!current()) return;
     exporting = false;
     if (!result?.ok) {
       logRendererEvent('ui.logs_export_failed', { reason: result?.network ? 'network' : 'export_failed' });
-      previewHost.replaceChildren(node('p', 'ui5-logs-error', '故障报告未能生成。可重试导出，或使用上方的诊断摘要。'));
+      previewHost.querySelector('.ui5-logs-error')?.remove();
+      previewHost.append(node('p', 'ui5-logs-error', '故障报告未能生成。可重试导出，或使用上方的诊断摘要。'));
     } else toast('故障报告已保存', 'success');
     paintExport();
   }

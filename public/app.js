@@ -38,10 +38,10 @@ import { observeBrowserEvent } from './browser.js';
 import { observeGuiBrowserEvent, initGuiBrowserState } from './gui-browser-capabilities.js';
 import { observeMcpEvent } from './mcp-observer.js';
 import { createToolReplay } from './tool-observation.js';
-import { initEnvironmentSetup, observeEnvironmentEvent, openEnvironmentSettings } from './environment-setup.js';
+import { initEnvironmentSetup, observeEnvironmentEvent, openEnvironmentSettings, environmentNeedsSetup } from './environment-setup.js';
 import { cancelPendingApprovals, expireAll, observeApprovalEvent, approvalSnapshot } from './approval.js';
 import { acceptSubagentEvent } from './subagent-capabilities.js';
-import { configureFeedbackContext, configureNotificationLogging, refreshFeedbackContext, toast, withNotificationSource } from './ui/toast.js';
+import { configureFeedbackContext, configureNotificationLogging, refreshFeedbackContext, toast, withdrawToast, withNotificationSource } from './ui/toast.js';
 import { resumePendingMessageEdit, clearPendingMessageEdit, messageEditErrorText } from './ui/message-edit.js';
 import { handleExtensionNotification, syncExtensionNoticeRun } from './extension-notices.js';
 import { closePop, currentAnchor, openPop, pop, popItem, popTitle, popVisible } from './ui/popover.js';
@@ -262,10 +262,29 @@ function runtimeLocator(item) {
   return { conversationId: item.conversationId, projectId, workspaceId, workspaceEpoch, nativeSessionId: item.nativeSessionId };
 }
 
+const sessionSetupNotice = Symbol('session-setup');
 const sessionSelection = createSessionSelection({
   lookup: id => runtimeStore.get(id),
   register: args => launchRuntimeSession({ action: 'open-session', args }),
-  failed: result => toast(runtimeActionNotice(result) || result?.error || '会话未能打开，请重试。', 'warn'),
+  failed(result) {
+    const notice = runtimeActionNotice(result);
+    // A missing registration/readback can coincide with an incomplete setup.
+    // Do not claim it caused a specific owner, resource or transport failure.
+    const generic = !result?.network && (!result?.code || ['session_unavailable', 'runtime_unavailable'].includes(result.code));
+    if (!notice && generic && environmentNeedsSetup(S.bridgeState)) {
+      const hint = uiText('运行环境未就绪，请检查环境与依赖。', 'The runtime is not ready. Check the environment and dependencies.');
+      const message = result?.error || uiText('会话未能打开。', 'Could not open the session.');
+      toast(`${message} ${hint}`, 'warn', {
+        dedupeToken: sessionSetupNotice,
+        action: { label: uiText('环境与依赖', 'Environment and dependencies'), run: () => {
+          withdrawToast(sessionSetupNotice);
+          openEnvironmentSettings();
+        } },
+      });
+      return;
+    }
+    toast(notice || result?.error || '会话未能打开，请重试。', 'warn');
+  },
   present(target) {
     if (!target) {
       setSelectedSession(null);

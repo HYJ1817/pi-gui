@@ -82,6 +82,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   let holdSearch = false;
   let heldSearch = null;
   let hideLong = false;
+  let openFailure = null;
   let registerRuntimeRows = false;
   let holdRuntimePost = false;
   let heldRuntimePost = null;
@@ -133,6 +134,7 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
         const post = JSON.parse(opts.body);
         runtimePosts.push(post);
         const conversationId = 'fixture-conv-' + runtimePosts.length;
+        if (post.action === 'open-session' && openFailure) return json(openFailure);
         if (post.action === 'open-session' && registerRuntimeRows) {
           if (holdRuntimePost) {
             holdRuntimePost = false;
@@ -175,6 +177,42 @@ const tick = (ms = 40) => new Promise((r) => setTimeout(r, ms));
   const boxOf = (p) => rowOf(p)?.nextElementSibling || null;
   const click = (node) => node.dispatchEvent(new w.MouseEvent('click', { bubbles: true, cancelable: true }));
   const activeBox = () => $('pjSessionsBox');
+
+  await check('BUG-V100-02: 真正的项目切换失败只在环境未就绪时引导检查，保留具体失败', async () => {
+    const originalRun = w.S.bridgeRun;
+    const switchToB = async result => {
+      openFailure = result;
+      const before = runtimePosts.length;
+      const previous = d.querySelectorAll('.ui4-feedback-toast').length;
+      click(rowOf(B).querySelector('.pj-row-menu-trigger'));
+      const entry = [...d.querySelectorAll('[role="menuitem"]')].find(n => n.textContent.includes('切换到此项目'));
+      assert.ok(entry, 'missing project-switch menu item');
+      click(entry); await tick(100);
+      assert.ok(runtimePosts.length > before);
+      assert.equal(runtimePosts.at(-1)?.action, 'open-session');
+      assert.equal(runtimePosts.at(-1)?.args?.project, B);
+      const notifications = d.querySelectorAll('.ui4-feedback-toast');
+      assert.ok(notifications.length > previous);
+      return notifications[notifications.length - 1];
+    };
+    try {
+      w.S.bridgeRun = 'fixture-setup'; // isolate warning deduplication from startup
+      w.S.bridgeState = 'environment-required';
+      const warning = await switchToB({ ok: false, code: 'session_unavailable' });
+      assert.match(warning.textContent, /环境.*未就绪/);
+      assert.match(warning.querySelector('.ui4-feedback-toast-action').textContent, /环境与依赖/);
+      const specific = await switchToB({ ok: false, code: 'stale_workspace', error: '项目已变更。' });
+      assert.match(specific.textContent, /项目已变更/);
+      assert.doesNotMatch(specific.textContent, /环境与依赖/);
+      w.S.bridgeState = 'ready';
+      w.S.bridgeRun = 'fixture-ready';
+      const ready = await switchToB({ ok: false, code: 'session_unavailable' });
+      assert.match(ready.textContent, /会话未能打开/);
+      assert.doesNotMatch(ready.textContent, /环境与依赖/);
+      assert.equal(activations.length, 0);
+      assert.equal(active, A);
+    } finally { openFailure = null; w.S.bridgeState = 'ready'; w.S.bridgeRun = originalRun; }
+  });
 
   await check('每个项目行都有加号与三点，标题区域只有一个语义按钮', () => {
     const all = rows();

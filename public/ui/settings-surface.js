@@ -28,6 +28,9 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
   let resumeRuntime = null;
   let returnRequest = 0;
   let detailButton = null;
+  // The overview is a projection of the same destinations, never a second search index.
+  let overview = null;
+  const searchInput = $('settingsSearchInput');
   const returnStatus = document.createElement('p');
   returnStatus.className = 'settings-return-status'; returnStatus.setAttribute('role', 'status');
   returnStatus.hidden = true; back.after(returnStatus);
@@ -87,12 +90,18 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       const grid = document.createElement('div');
       grid.className = 'settings-grid';
 
+      const empty = document.createElement('p');
+      empty.className = 'settings-description';
+      empty.setAttribute('role', 'status');
+      register(empty, '没有匹配的设置，请换个关键词。', 'No matching settings. Try another keyword.');
+      const mirrors = new Map();
       for (const section of menu.querySelectorAll('section')) {
         const group = document.createElement('section'); group.className = 'settings-section ds-settings-card';
         const title = document.createElement('h3');
         const sourceTitle = section.querySelector('h3');
         register(title, sourceTitle?.dataset.uiZh || sourceTitle?.textContent || '设置', sourceTitle?.dataset.uiEn || sourceTitle?.textContent || 'Settings');
         group.append(title);
+        mirrors.set(section, group);
         for (const target of section.querySelectorAll('button')) {
           const button = document.createElement('button');
           button.type = 'button';
@@ -103,16 +112,21 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
           button.innerHTML = `<div class="settings-overview-item-lead"><span class="settings-overview-item-icon">${svg}</span><span class="settings-overview-item-label"></span></div>${iconMarkup('chevronRight').replace('<svg ', '<svg class="settings-overview-item-arrow" ')}`;
           register(button.querySelector('.settings-overview-item-label'), labelNode?.dataset.uiZh || label, labelNode?.dataset.uiEn || label);
           button.onclick = () => { target.focus(); target.click(); };
+          mirrors.set(target, button);
           group.append(button);
         }
         grid.append(group);
       }
-      host.append(grid);
-      life.onDispose(() => disposers.splice(0).forEach(dispose => dispose()));
+      host.append(grid, empty);
+      overview = { mirrors, empty };
+      filterSettings();
+      life.onDispose(() => {
+        if (overview?.mirrors === mirrors) overview = null;
+        disposers.splice(0).forEach(dispose => dispose());
+      });
     });
     sync();
-    const search = $('settingsSearchInput');
-    if (search && !search.hidden) search.focus();
+    if (searchInput && !searchInput.hidden) searchInput.focus();
     else menu.querySelector('button:not([disabled])')?.focus();
   }
 
@@ -141,7 +155,8 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
       };
       const close = () => {
         if (!life.isCurrent()) return;
-        open(); target?.focus();
+        open();
+        if (!target.hidden && !target.closest('section')?.hidden) target.focus();
       };
       life.onDispose(() => {
         if (disposed) return;
@@ -163,21 +178,28 @@ export function initSettingsSurface({ captureRuntimeReturn = () => null } = {}) 
 
   trigger.onclick = open;
   back.onclick = returnToWorkspace;
-  const searchInput = $('settingsSearchInput');
-  if (searchInput) {
-    searchInput.oninput = () => {
-      const q = searchInput.value.trim().toLowerCase();
-      for (const section of menu.querySelectorAll('section')) {
-        let hasMatch = false;
-        for (const btn of section.querySelectorAll('button')) {
-          const searchable = `${btn.dataset.search || ''} ${btn.textContent}`.toLowerCase();
-          const match = !q || searchable.includes(q);
-          btn.hidden = !match;
-          if (match) hasMatch = true;
-        }
-        section.hidden = !hasMatch;
+  function filterSettings() {
+    const q = searchInput?.value.trim().toLowerCase() || '';
+    let found = false;
+    for (const section of menu.querySelectorAll('section')) {
+      let hasMatch = false;
+      for (const btn of section.querySelectorAll('button')) {
+        const searchable = `${btn.dataset.search || ''} ${btn.textContent}`.toLowerCase();
+        btn.hidden = !!q && !searchable.includes(q);
+        const item = overview?.mirrors.get(btn);
+        if (item) item.hidden = btn.hidden;
+        if (!btn.hidden) hasMatch = true;
       }
-    };
+      section.hidden = !hasMatch;
+      const group = overview?.mirrors.get(section);
+      if (group) group.hidden = section.hidden;
+      if (hasMatch) found = true;
+    }
+    if (overview) overview.empty.hidden = found || !q;
+  }
+  if (searchInput) {
+    searchInput.oninput = filterSettings;
+    document.addEventListener('pi-gui:language-change', filterSettings);
     searchInput.addEventListener('keydown', event => {
       if (event.key === 'ArrowDown') {
         const visibleButtons = [...menu.querySelectorAll('button:not([disabled])')].filter(btn => {

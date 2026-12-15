@@ -388,6 +388,33 @@ async function isolated(run, initialTab = 'overview') {
     input(f, '刷新诊断快照').click(); await until(() => !action(f, 'copy-json').disabled); assert.equal(f.count('/api/diagnostics'), 3);
   }, 'export'));
 
+  await check('BUG-V100-30: 本地预览区别整段省略与部分脱敏，改动后必须重新预览', () => isolated(async f => {
+    const problem = input(f, '问题描述'), repro = input(f, '复现步骤');
+    const preview = () => body(f).querySelector('.ui5-logs-preview').textContent;
+    const submit = () => button(f, '确认导出 ZIP');
+    const load = async () => { button(f, '预览摘要').click(); await until(() => !submit().disabled); };
+    type(f, problem, '连接失败 renderer-report-marker');
+    type(f, repro, '重复操作 abcdefghijklmnopqrstuvw');
+    await load();
+    assert.match(preview(), /问题描述.*脱敏/);
+    assert.match(preview(), /复现步骤.*省略/);
+    assert.doesNotMatch(preview(), /renderer-report-marker|abcdefghijklmnopqrstuvw|重复操作|连接失败/);
+    assert.deepEqual(f.calls.find(c => c.url === '/api/logs/export/preview').body, { windowMinutes: 30 });
+    type(f, repro, '重试');
+    assert.equal(submit().disabled, true); assert.equal(preview(), '');
+    const finish = f.deferNext('/api/logs/export/preview');
+    button(f, '预览摘要').click();
+    type(f, problem, '已编辑');
+    finish({ ok: true, windowMinutes: 30, filesIncluded: ['OLD_PREVIEW'] }); await wait();
+    assert.equal(submit().disabled, true); assert.equal(preview(), '');
+    await load();
+    assert.doesNotMatch(preview(), /省略|脱敏|OLD_PREVIEW/);
+    problem.value = '未经预览';
+    submit().click();
+    assert.equal(f.count('/api/logs/export'), 0);
+    assert.equal(submit().disabled, true);
+  }, 'export'));
+
   await check('ZIP 时间范围变动使在途预览失效，重新预览后仅导出确认范围与草稿', () => isolated(async f => {
     const finish = f.deferNext('/api/logs/export/preview'); button(f, '预览摘要').click(); button(f, '预览摘要').click();
     assert.equal(f.count('/api/logs/export/preview'), 1); await choose(f, 'exportRange', '120');

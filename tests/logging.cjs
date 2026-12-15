@@ -535,6 +535,22 @@ async function main() {
         });
         assert.equal(missing.status, 400);
       });
+      await checkAsync('BUG-V100-30: 预览的两阶段脱敏判定与实际 HTTP ZIP 保持一致', async () => {
+        const { reportTextDisposition } = require('../public/log-report-text.js');
+        const description = '连接失败 renderer-report-marker', repro = '重复操作 abcdefghijklmnopqrstuvw';
+        const response = await fetchRetry(origin + '/api/logs/export', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ confirm: true, windowMinutes: 60, description, repro }),
+        });
+        assert.equal(response.status, 200);
+        const report = unzip(Buffer.from(await response.arrayBuffer())).get('report.md').toString('utf8');
+        assert.match(report, /连接失败 <redacted>/);
+        assert.match(report, /疑似敏感信息，已省略/);
+        assert.doesNotMatch(report, /renderer-report-marker|abcdefghijklmnopqrstuvw|重复操作/);
+        assert.equal(reportTextDisposition(description), 'redacted');
+        assert.equal(reportTextDisposition(repro), 'omitted');
+        assert.equal(reportTextDisposition('正常重试'), 'unchanged');
+      });
       await checkAsync('导出 ZIP 可直接解压，且不再向日志写入用户描述原文', async () => {
         const response = await fetchRetry(origin + '/api/logs/export', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },

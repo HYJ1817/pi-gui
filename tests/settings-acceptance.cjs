@@ -171,6 +171,46 @@ const pub = path.join(root, 'public');
     const btnShortcuts = window.document.querySelector('#navShortcutHelp');
     const btnProviders = window.document.querySelector('#navProviders');
 
+    check('BUG-V100-22: overview mirrors navigation across search, details, empty state and clear', () => {
+      const d = window.document;
+      d.getElementById('navGlobalMore').click();
+      const items = () => [...d.querySelectorAll('.settings-overview-item:not([hidden])')];
+      const visible = () => [...menu.querySelectorAll('section:not([hidden]) button:not([hidden])')];
+      const filter = value => {
+        searchInput.value = value;
+        searchInput.dispatchEvent(new window.Event('input', { bubbles: true }));
+        assert.equal(d.activeElement, searchInput);
+        assert.equal(items().length, visible().length);
+        for (const section of d.querySelectorAll('.settings-grid section')) {
+          assert.equal(section.hidden, !section.querySelector('button:not([hidden])'));
+        }
+      };
+      const initial = visible().length;
+      assert.ok(initial > 1);
+      filter('  快捷  ');
+      assert.equal(items().length, 1);
+      assert.equal(items()[0].textContent.trim(), btnShortcuts.textContent.trim());
+      items()[0].click();
+      assert.equal(btnShortcuts.getAttribute('aria-current'), 'page');
+      d.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+      assert.equal(d.activeElement, btnShortcuts);
+      assert.equal(items().length, 1);
+      searchInput.focus();
+      filter('NO_RESULT_XYZ');
+      assert.equal(items().length, 0);
+      const empty = d.querySelector('.settings-surface [role="status"]');
+      assert.equal(empty.hidden, false);
+      assert.match(empty.textContent, /没有匹配|未找到/);
+      searchInput.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true, cancelable: true }));
+      assert.equal(d.activeElement, searchInput);
+      filter('ZIP');
+      assert.equal(empty.hidden, true);
+      assert.equal(items().length, 1);
+      assert.equal(visible()[0].id, 'navLogs');
+      filter('');
+      assert.equal(items().length, initial);
+    });
+
     check('real settingsSearchInput input event filters navigation items and sections', () => {
       assert.ok(searchInput, 'searchInput element must exist');
       assert.ok(menu, 'globalMoreMenu must exist');
