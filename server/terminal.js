@@ -156,6 +156,7 @@ function conversationIdOf(req) {
 export function createTerminal({
   scopeForRequest = async () => null,
   scopeForSession = null,
+  canOpen = () => true,
   enabled = true,
   limits = TERMINAL_LIMITS,
   spawnPty = defaultSpawnPty,
@@ -556,6 +557,11 @@ export function createTerminal({
     if (!workspace) {
       return json(res, 200, { ok: true, noProject: true, enabled: true, session: null });
     }
+    // Project removal may have committed while the scope was resolving.
+    // Recheck synchronously before the session joins the ledger and spawns.
+    if (canOpen(scope) !== true) {
+      return json(res, 409, { ok: false, code: 'stale_workspace', error: '工作区已变化，未打开终端。请重新选择项目。' });
+    }
     const dimensions = readDimensions(body, limits, false);
     /* scopeForRequest is async. Shutdown may have started while it resolved;
      * spawning after dispose() snapshotted the session list would leave a PTY
@@ -599,6 +605,7 @@ export function createTerminal({
     const session = {
       id: crypto.randomUUID(),
       conversationId: conversationIdOf(req),
+      ownerCwd: scope.root,
       workspace,
       pty: null,
       shell: shell.shell,
@@ -1068,9 +1075,11 @@ export function createTerminal({
     return disposePromise;
   }
 
-  return { handle, dispose,
-    // A cold storage transaction must not terminate a user shell as a side
-    // effect. Finished tabs hold no writer; starting/closing/unconfirmed do.
-    maintenanceBusy: () => [...sessions.values()].some(session => !FINISHED_STATES.has(session.state)),
+  // Finished tabs hold no writer; starting/closing/unconfirmed do. Match the
+  // captured registration rather than following Classic's current focus.
+  const usesWorkspace = owns => [...sessions.values()].some(session =>
+    !FINISHED_STATES.has(session.state) && owns(session.ownerCwd));
+  return { handle, dispose, usesWorkspace,
+    maintenanceBusy: () => usesWorkspace(() => true),
     _sessions: sessions };
 }

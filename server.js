@@ -809,6 +809,7 @@ const projects = createProjects({
   beforeActivate: () => runtimeRegistryRef?.liveCount() ? '请先关闭独立会话，再切换经典聊天工作区。'
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
       : piBusyReason(false)?.error || null,
+  removalResources: () => ({ registry: runtimeRegistry, terminal, manager: managedProcesses.manager, rpc, scheduler: toolScheduler }),
   getWorkspaceProject: cwd => worktreesRef?.projectFor(cwd),
   projectIdentity: worktreeProjectId,
   withActivation: (cwd, action) => worktreesRef ? worktreesRef.withActivation(cwd, action) : action(),
@@ -993,6 +994,11 @@ const files = createFiles({
  * was opened. The router still applies Origin + token gates to every call. */
 const terminal = createTerminal({
   scopeForRequest: workspaceScopeForRequest,
+  canOpen: scope => {
+    if (scope.stable) return scope.root === runtime.getCurrentCwd() && scope.generation === String(runtime.getWorkspaceGeneration());
+    const project = worktrees.projectFor(scope.root) || scope.root;
+    return projects.read().items.some(item => samePath(item.path, project));
+  },
   /* P2 keeps a workspace's terminals alive when the user focuses another
    * workspace; returning to the first workspace reconnects to the same PTYs.
    * Each session is therefore validated against its *own* conversation, not

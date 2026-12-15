@@ -438,22 +438,29 @@ export async function addProject(target, name) {
  * 真正的动作仍然是既有的 `removeProject()`，这里不复制它的实现。
  */
 async function confirmRemoveProject(target, label) {
-  const ok = await confirmModal({
+  await confirmModal({
     title: '移除这个项目？',
-    message: `「${label}」会从 Pi GUI 的项目列表里移除，不会删除磁盘上的项目文件。${samePath(target, S.cwd) ? '当前工作区将关闭，请先停止正在运行的工作。' : ''}`,
+    message: `「${label}」会从 Pi GUI 的项目列表里移除，不会删除磁盘上的项目文件。${samePath(target, projectData.active) ? '当前工作区将关闭。' : ''}`,
+    risk: '移除不会自动停止后台任务。请先停止本项目的任务和终端，再关闭相关会话。',
     okText: '移除项目',
     danger: true,
+    submittingText: '正在检查项目并移除…',
+    onDecide: async answer => {
+      if (answer !== true) return true;
+      return await removeProject(target);
+    },
   });
-  if (ok !== true) return;
-  await removeProject(target);
 }
 
 export async function removeProject(target) {
   const requestedGeneration = S.workspaceGeneration;
   const task = activationQueue.catch(() => {}).then(async () => {
     const j = await deleteProject(target);
-    if (!j.ok) return toast(j.error || '移除失败', 'error');
-    if (!ownsWorkspace(requestedGeneration)) return;
+    if (j?.network || j?.code === 'projects_commit_unknown' || typeof j?.ok !== 'boolean') {
+      return { ok: false, uncertain: true, error: '无法确认项目是否已移除，请刷新列表核对。' };
+    }
+    if (!j.ok) return { ok: false, error: j.error || '移除失败，请重试。' };
+    if (!ownsWorkspace(requestedGeneration)) return j;
     let generation = requestedGeneration;
     if (j.closedWorkspace) {
       saveClassicReadingPosition(classicThreadSessionId());
@@ -489,6 +496,7 @@ export async function removeProject(target) {
       setBridgeState('no-project');
     }
     await Promise.all([loadProjects(generation, { animate: true }), loadStatus(generation)]);
+    return j;
   });
   activationQueue = task;
   return task;

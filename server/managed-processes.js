@@ -96,7 +96,11 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
   function notify(){prune();for(const fn of [...waiters])fn();}
   function guard(g,permission=true){const owner=current();if(disposed||!owner.cwd||g!==generation)throw fail('stale_generation');if(permission&&(!enabled||isBlocked()))throw fail(!enabled?'process_control_disabled':'cancelled');return owner;}
   function summary(r){return {id:r.id,revision:r.revision,command:path.basename(r.spec.command).slice(0,256),argCount:r.spec.args.length,state:r.state,ready:r.state==='ready',cleanupConfirmed:r.closed,endpoint:r.spec.ready?.type==='http'?r.spec.ready.url:r.spec.ready?.type==='tcp'?`http://${r.spec.ready.host==='::1'?'[::1]':r.spec.ready.host}:${r.spec.ready.port}/`:null,uptimeMs:Math.max(0,(r.endedAt||Date.now())-r.startedAt),exitCode:r.exitCode??null,code:r.code||null};}
-  function snapshot(){current();prune();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed||r.restarting).length,cleanupPending:[...records.values()].some(r=>r.generation!==generation&&!r.closed),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
+  const inUse = r => ACTIVE.has(r.state) || !r.closed || r.restarting;
+  // Inspect the original owner even after a generation change. Unlike snapshot,
+  // a removal check must not trigger current()'s implicit invalidation.
+  const usesWorkspace = owns => [...records.values()].some(r => inUse(r) && owns(r.ownerCwd));
+  function snapshot(){current();prune();return {ok:true,generation,enabled,activeCount:[...records.values()].filter(inUse).length,cleanupPending:[...records.values()].some(r=>r.generation!==generation&&!r.closed),processes:[...records.values()].filter(r=>r.generation===generation).map(summary)};}
   function lookup(args,g){guard(g,false);const r=records.get(args.id);if(!r||r.generation!==g||r.revision!==args.revision)throw fail('stale_process');return r;}
   function append(r,line){
     const entry={cursor:++r.cursor,text:redactProcessLine(line)};
@@ -156,7 +160,7 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
       if(duplicate)return {ok:true,duplicate:true,process:summary(duplicate)};
       if([...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed).length>=8)throw fail('process_limit');
       // Reserve ownership before asynchronous preflight so concurrent starts deduplicate.
-      const r={id:randomUUID(),generation:g,revision:1,spec,fingerprint,state:'starting',startedAt:Date.now(),lines:[],bytes:0,cursor:0,closed:true,probeAbort:new AbortController()};records.set(r.id,r);
+      const r={id:randomUUID(),generation:g,revision:1,ownerCwd:owner.cwd,spec,fingerprint,state:'starting',startedAt:Date.now(),lines:[],bytes:0,cursor:0,closed:true,probeAbort:new AbortController()};records.set(r.id,r);
       try {
         if(!canStart())throw fail('process_limit');
         if(spec.ready&&spec.ready.type!=='log'&&await probeReady({...spec.ready,type:'tcp'},signal))throw fail('port_in_use');
@@ -200,5 +204,5 @@ export function createManagedProcesses({context,launch=launchOwnedProcess,blocke
   }
   async function cancelActions(){cancelEpoch++;notify();await Promise.all([...records.values()].filter(r=>r.state==='starting'||r.restarting).map(r=>terminate(r)));}
   async function invalidate(){enabled=false;generation=randomUUID();cancelEpoch++;notify();await Promise.all([...records.values()].filter(r=>ACTIVE.has(r.state)||!r.closed).map(r=>terminate(r)));}
-  return {snapshot,action,enable(value,g){guard(g,false);if(typeof value!=='boolean')throw fail('invalid_permission');if(value&&snapshot().cleanupPending)throw fail('cleanup_pending');enabled=value;if(!value)return invalidate().then(snapshot);return snapshot();},cancelActions,invalidate,async dispose(){await invalidate();disposed=true;}};
+  return {snapshot,usesWorkspace,action,enable(value,g){guard(g,false);if(typeof value!=='boolean')throw fail('invalid_permission');if(value&&snapshot().cleanupPending)throw fail('cleanup_pending');enabled=value;if(!value)return invalidate().then(snapshot);return snapshot();},cancelActions,invalidate,async dispose(){await invalidate();disposed=true;}};
 }
