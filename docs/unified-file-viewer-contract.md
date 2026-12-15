@@ -1,6 +1,6 @@
 # 统一文件查看器：实施契约
 
-初始阶段基线 `032b96659faee5d2a1252fbb744b2da4c5f3ef3d`；2026-11-25 最终整改比较基线为 `78ca4dcb9dd3e4293e9dcb0f7507a0a6d51d7d5d`。本文件协调模块边界，不另立授权系统。第一阶段 `file-links.md` 的授权、对象身份、撤销与外部打开策略保持权威。只读，不保存/删除/重命名文件。当前 Surface 合同见 [work-surfaces.md](work-surfaces.md#当前右栏工作区2026-11-25-最终整改)，证据与未验证边界见 [最终整改验收](surface-final-acceptance.md)。
+初始阶段基线 `032b96659faee5d2a1252fbb744b2da4c5f3ef3d`；2026-11-25 最终整改比较基线为 `78ca4dcb9dd3e4293e9dcb0f7507a0a6d51d7d5d`。本文件协调模块边界，不另立授权系统。第一阶段 `file-links.md` 的授权、对象身份、撤销与外部打开策略保持权威。预览默认只读。应用内保存仅限下文约定的工作区文本编辑。当前 Surface 合同见 [work-surfaces.md](work-surfaces.md#当前右栏工作区2026-11-25-最终整改)，证据与未验证边界见 [最终整改验收](surface-final-acceptance.md)。
 
 ## 状态与入口
 
@@ -8,9 +8,21 @@
 
 入口统一调用 `openFileReference(request)`，请求沿用 `{path,name,cwd,conversationId,fileId,workspace,generation,external,grantId,line,column,endLine,endColumn,bytes}`。附件额外允许 `{source:'attachment',file:File,name,size,attachmentId}`，只读取该 File；禁止将附件绝对 path 当成授权工作区文件。附件业务/视觉不重构。
 
+### 工作区文本编辑
+
+工作区 `text` / `markdown` 文件的元数据含 `editWorkspace` 时，预览工具栏显示「编辑」。外部授权文件、附件和压缩包成员只读。`POST /api/files/edit` 按原会话、工作区、代次、相对路径和 `fileId` 重新校验，返回正文、签名版本 `revision` 和 `maxBytes`。打开失败时保留原预览。平台和路径限制见[文件面板安全边界](security.md#文件面板与工作区文本编辑)。
+
+原文件与保存后字节均限 256 KiB，含 UTF-8 BOM 和换行。严格解码 UTF-8，仅把首个 BOM 视为编码标记，后续 BOM 作为正文保留。编辑框统一用 LF，保存恢复原 BOM 和 LF 或 CRLF，无换行的文件新增换行时用 LF。末尾是否换行由草稿决定。读取拒绝混合换行和孤立 CR，提交拒绝 CR 和未配对的代理字符，读写均拒绝 NUL。
+
+点击「保存」或按 Ctrl/Cmd+S 后，用户确认覆盖目标，编辑器才向 `POST /api/files/save` 提交原身份、`revision`、`content` 和 `confirmed: true`。成功后 `onSaved(file)` 更新原标签的文件身份、大小及预览。失败时保留草稿和错误提示，保存结果未知时先核对磁盘内容。
+
+草稿只在内存中按工作区、代次、会话和相对路径隔离。放弃未保存的更改须确认。发生冲突或重开时 `fileId`、`revision` 任一变化，旧草稿只供查看和复制。用户确认「载入磁盘版本」并成功重读元数据和正文后，才能基于新版本编辑。
+
+可见预览重新核对文件身份时，文件被替换或删除会立即撤下旧预览与文件操作。同一工作区内未保存的编辑仍可复制，不再允许覆盖；已确认并提交的保存等待原回执，成功后改用返回的新文件身份。切换会话、工作区失效或访问被撤销时，编辑器随原预览一起关闭。
+
 ## 预览接口（所有实现共同遵守）
 
-`mountFilePreview(host, request, options={})` 从 `public/file-preview/index.js` 导出，**同步**返回 `{ready:Promise, dispose(), getState()}`。options 包括 `{toolbar:HTMLElement, state:Object, transport:Object, onMetadata(file), onOpen(request)}`。面板切换前通过 getState 保存，再 dispose，过期 ready 不得写回。
+`mountFilePreview(host, request, options={})` 从 `public/file-preview/index.js` 导出，**同步**返回 `{ready:Promise, dispose(), getState()}`。options 包括 `{toolbar:HTMLElement, state:Object, transport:Object, onMetadata(file), onOpen(request), onSaved(file)}`。面板切换前通过 getState 保存，再 dispose，过期 ready 不得写回。
 
 注册表按扩展名选择懒加载插件，但实际字节头/格式校验是独立门控，不把扩展名当真。插件 `export async function mount(ctx)` 返回 `{dispose?(),getState?()}`。
 
@@ -40,6 +52,9 @@ PPTX 已移除 `pptx-preview@1.0.7` 及其独占依赖/预打包代码，改由�
 所有内容读均重新 lexical/realpath/lstat/O_NOFOLLOW/fstat/读后对象及scope/grant复核。JSON/错误不回显原始解析 payload。支持单个合法 Range，限制每次响应至8MiB（媒体可以多个Range逐步读取）；Range为206/416有真实Content-Range。不因Range放大可访问路径。非媒体全读取限额由格式策略决定；拒绝可执行 magic伪装为文档/图片/媒体。危险HTML/SVG不可作为可信DOM载入，字节接口带nosniff/no-store/attachment+CSP，不允许任意顶层脚本执行。
 
 文件树搜索：新增 `/api/files/search?q=...`，复用workspace身份/有界遍历，不扫外部授权目录，不无界递归；最多4000条、深度8、结果100。隐藏项显式控制。
+兼容字段 `truncated` 表示搜索不完整或结果超出上限；仅当有界扫描确实遇到第 101 个匹配项才置 `moreMatches` 并提示只显示前 100 项。深度、扫描预算或目录不可读导致的部分搜索按已显示的匹配数提示，未找到不等于确认零结果。
+
+文件面板对 list、search、metadata 显式传 `links=metadata`。列表和搜索中的 `type: 'symlink'` 只表示链接本身，没有目标字节、目录展开或目标授权。由同一 metadata 入口校验链接；Files 显示非交互的链接提示，只有链接自身的对象标识可随标签恢复，目标路径不持久化。详见[文件面板只读边界](security.md#文件面板只读)。
 
 后端实施代理拥有 server/files.js、新增 lib/file-preview-*.js 叶子、相关专用tests；不改api.js/package.json/构建脚本（交主代理）。可不修改第一阶段grant账本；需要时报告接口原因。
 

@@ -12,7 +12,7 @@ const requestPrefix='composer-generation-'+Math.random().toString(36).slice(2)+'
 const sessionIdentity=()=>S.state?.sessionId || S.state?.sessionFileName || null;
 function identity(){return {workspace:S.workspaceGeneration,cwd:S.cwd,session:sessionIdentity(),run:S.bridgeRun,instance:S.bridgeInstance};}
 function owns(s){const i=identity();return active===s && s.epoch===epoch && !S.switching && S.bridgeState==='ready'
-  && Object.keys(i).every(k=>i[k]===s.identity[k]);}
+  && S.transportOnline !== false && !S.transportRecovering && Object.keys(i).every(k=>i[k]===s.identity[k]);}
 export function setFallbackModelSwitcher(fn){switchModel=fn;}
 function publish(s){
   S.fallbackRuntime=s.runtime.snapshot();
@@ -39,9 +39,11 @@ export function cancelFallback(reason='user-operation') {
 S.cancelFallback=cancelFallback;
 export async function startFallbackRequest(command,cleanup) {
   if(command.type!=='prompt' || command.message.trimStart().startsWith('/') || !sessionIdentity() || !switchModel) return false;
+  if(S.transportOnline === false || S.transportRecovering) return true;
   const before=identity(),startEpoch=epoch;
   const j=await fetchProjectConfig();
-  if(startEpoch!==epoch || Object.keys(before).some(k=>before[k]!==identity()[k]) || S.switching || S.bridgeState!=='ready')return true;
+  if(startEpoch!==epoch || Object.keys(before).some(k=>before[k]!==identity()[k]) || S.switching || S.bridgeState!=='ready'
+    || S.transportOnline === false || S.transportRecovering)return true;
   if(!j?.ok || !j.hasProject || !j.config || (j.cwd && j.cwd!==S.cwd))return false;
   const config=normalizeFallbackConfig(j.config.fallback,S.state?.model);
   if(!config.enabled)return false;

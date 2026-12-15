@@ -18,6 +18,7 @@ const path = require('node:path');
 
 let count = 0;
 const check = (name, fn) => { fn(); count++; console.log('  ok  ' + name); };
+const checkAsync = async (name, fn) => { await fn(); count++; console.log('  ok  ' + name); };
 const section = (t) => console.log('\n--- ' + t + ' ---');
 
 (async () => {
@@ -38,12 +39,13 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
   dom.window.fetch = fetchStub;
 
   const pm = await import('../public/palette-model.js');
-  const { createInlineCommandMenu, parseSlashTrigger, ensureStylesheet } = await import('../public/ui/inline-command-menu.js');
+  const { createInlineCommandMenu, parseSlashTrigger, parseFileMentionTrigger, ensureStylesheet } = await import('../public/ui/inline-command-menu.js');
+  const { setUiLanguage } = await import('../public/ui-language.js');
 
   const input = dom.window.document.getElementById('input');
 
   /* ---------- 造一批真实注册表命令（与 app.js 同一份注册表） ---------- */
-  const runs = { alpha: 0, beta: 0, hidden: 0, flaky: 0 };
+  const runs = { alpha: 0, beta: 0, hidden: 0, flaky: 0, chat: 0, fork: 0 };
   const ctx = { allow: false, ok: true };
   pm.resetPaletteRegistry();
   pm.defineCommands([
@@ -51,6 +53,8 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     { id: 'beta', title: 'Beta 命令', group: '测试', keywords: 'second 乙', run: () => runs.beta++ },
     { id: 'hidden', title: 'Gamma 秘密', group: '测试', when: (c) => c.allow === true, run: () => runs.hidden++ },
     { id: 'flaky', title: 'Flaky 命令', group: '测试', when: (c) => c.ok !== false, run: () => runs.flaky++ },
+    { id: 'view.chat', title: '对话', group: '视图', keywords: 'chat home 会话', run: () => runs.chat++ },
+    { id: 'session.fork', title: '分叉会话', group: '会话', keywords: 'fork branch 分支', run: () => runs.fork++ },
   ]);
 
   /* ---------- 集成契约：与 app.js 建议的接法完全一致 ----------
@@ -348,6 +352,16 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     assert.equal(stops, 0, '不停止任务');
     assert.equal(runs.alpha, 0, '不执行待选命令');
   });
+  check('切换会话时中断的 IME composition 被重置', () => {
+    input.dispatchEvent(new dom.window.CompositionEvent('compositionstart', { bubbles: true }));
+    assert.equal(controller.isComposing(), true);
+    dom.window.document.dispatchEvent(new dom.window.CustomEvent('pi-gui:session-switch'));
+    assert.equal(controller.isComposing(), false);
+    setInput('/al');
+    assert.equal(controller.isOpen(), true, '新会话能重新触发菜单');
+    key('Enter');
+    assert.equal(runs.alpha, 1, '新会话命令被当前菜单执行');
+  });
   check('会话切换后旧候选不能被执行、不发 RPC', () => {
     reset();
     setInput('/al');
@@ -394,6 +408,45 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     assert.equal(controller.isOpen(), false);
     ctx.ok = true;
   });
+  check('当前输入已经是普通草稿时，接受不沿用旧候选或删除草稿', () => {
+    reset();
+    setInput('/al');
+    input.value = 'Preserve this message';
+    input.setSelectionRange(input.value.length, input.value.length);
+    key('Enter');
+    assert.equal(input.value, 'Preserve this message');
+    assert.equal(runs.alpha, 0);
+    assert.equal(controller.isOpen(), false);
+  });
+  check('当前输入已不是旧 trigger 时，接受不会删除普通草稿或执行旧命令', () => {
+    reset();
+    setInput('/al');
+    assert.equal(controller.isOpen(), true);
+    ctx.contextKey = 'A';
+    dom.window.document.dispatchEvent(new dom.window.CustomEvent('pi-gui:session-switch'));
+    ctx.contextKey = 'B';
+    setInput('/al');
+    assert.equal(controller.isOpen(), true);
+    input.value = 'Preserve this message';
+    input.setSelectionRange(input.value.length, input.value.length);
+    key('Enter');
+    assert.equal(input.value, 'Preserve this message');
+    assert.equal(runs.alpha, 0, 'B does not accept A’s stale candidate');
+    ctx.contextKey = 'A';
+    setInput('/al');
+    assert.equal(controller.isOpen(), true, 'A→B→A can open a fresh command menu');
+    key('Enter');
+    assert.equal(runs.alpha, 1, 'A executes its fresh candidate');
+  });
+  check('未发生输入事件时的旧 trigger 也不能删除普通草稿或执行旧命令', () => {
+    reset();
+    setInput('/al');
+    input.value = 'Preserve this message';
+    input.setSelectionRange(input.value.length, input.value.length);
+    key('Enter');
+    assert.equal(input.value, 'Preserve this message');
+    assert.equal(runs.alpha, 0);
+  });
   check('候选 id 从注册表消失（未知命令）→ 不执行、不发 RPC', () => {
     reset();
     setInput('/al');
@@ -411,6 +464,8 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
       { id: 'beta', title: 'Beta 命令', group: '测试', keywords: 'second 乙', run: () => runs.beta++ },
       { id: 'hidden', title: 'Gamma 秘密', group: '测试', when: (c) => c.allow === true, run: () => runs.hidden++ },
       { id: 'flaky', title: 'Flaky 命令', group: '测试', when: (c) => c.ok !== false, run: () => runs.flaky++ },
+      { id: 'view.chat', title: '对话', group: '视图', keywords: 'chat home 会话', run: () => runs.chat++ },
+      { id: 'session.fork', title: '分叉会话', group: '会话', keywords: 'fork branch 分支', run: () => runs.fork++ },
     ]);
   });
   check('模块从不调用 fetch / 不拼 RPC（只调 cmd.run）', () => {
@@ -445,6 +500,58 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     assert.match(controller.menuElement().querySelector('.ui3-inline-footer').textContent, /Enter.*Tab.*Esc/);
     assert.equal(opt.querySelector('.ui3-inline-hint').textContent, 'Ctrl+A');
     controller.close();
+  });
+  check('已打开菜单的 footer、默认 aria-label 与空态随中英往返更新', () => {
+    setInput('/zzz');
+    const footer = controller.menuElement().querySelector('.ui3-inline-footer');
+    const empty = controller.menuElement().querySelector('.ui3-inline-empty');
+    assert.equal(footer.textContent, '↑ ↓ 导航 · Enter / Tab 选择 · Esc 关闭');
+    assert.equal(controller.listElement().getAttribute('aria-label'), '命令');
+    try {
+      assert.equal(setUiLanguage('en'), true);
+      assert.equal(footer.textContent, '↑ ↓ Navigate · Enter / Tab select · Esc close');
+      assert.equal(controller.listElement().getAttribute('aria-label'), 'Commands');
+      assert.equal(empty.textContent, 'No matching commands');
+      assert.equal(input.value, '/zzz', '切语言保留输入');
+      assert.equal(controller.isOpen(), true);
+      assert.equal(setUiLanguage('zh-CN'), true);
+      assert.equal(footer.textContent, '↑ ↓ 导航 · Enter / Tab 选择 · Esc 关闭');
+      assert.equal(controller.listElement().getAttribute('aria-label'), '命令');
+      assert.equal(empty.textContent, '没有匹配的命令');
+    } finally {
+      setUiLanguage('zh-CN');
+      controller.close();
+    }
+  });
+  check('关闭期间切语言后重开使用当前语言，调用方自定 label 与禁用 Tab 保留', () => {
+    const soloInput = dom.window.document.createElement('textarea');
+    dom.window.document.body.append(soloInput);
+    const solo = createInlineCommandMenu({ input: soloInput, label: 'Fixture commands', acceptTab: false, injectStyles: false });
+    solo.attach();
+    try {
+      assert.equal(setUiLanguage('en'), true);
+      setInput('/al');
+      assert.equal(controller.menuElement().querySelector('.ui3-inline-footer').textContent, '↑ ↓ Navigate · Enter / Tab select · Esc close');
+      assert.equal(controller.listElement().getAttribute('aria-label'), 'Commands');
+      soloInput.value = '/zzz';
+      soloInput.setSelectionRange(4, 4);
+      solo.refresh();
+      assert.equal(solo.menuElement().querySelector('.ui3-inline-footer').textContent, '↑ ↓ Navigate · Enter select · Esc close');
+      assert.equal(solo.listElement().getAttribute('aria-label'), 'Fixture commands');
+      setUiLanguage('zh-CN');
+      assert.equal(solo.menuElement().querySelector('.ui3-inline-footer').textContent, '↑ ↓ 导航 · Enter 选择 · Esc 关闭');
+      assert.equal(solo.listElement().getAttribute('aria-label'), 'Fixture commands');
+      solo.destroy();
+      setUiLanguage('en');
+      solo.attach();
+      assert.equal(solo.menuElement().querySelector('.ui3-inline-footer').textContent, '↑ ↓ Navigate · Enter select · Esc close');
+      assert.equal(solo.listElement().getAttribute('aria-label'), 'Fixture commands');
+    } finally {
+      solo.destroy();
+      soloInput.remove();
+      setUiLanguage('zh-CN');
+      controller.close();
+    }
   });
   check('鼠标点击候选执行', () => {
     reset();
@@ -538,5 +645,185 @@ const section = (t) => console.log('\n--- ' + t + ' ---');
     assert.ok(css.includes('--ui-popover-surface') || css.includes('var(--ui-'), '使用 token 变量而非写死颜色');
   });
 
+  const fileInput = dom.window.document.createElement('textarea');
+  dom.window.document.body.append(fileInput);
+  let fileContextKey = 'A';
+  const selectedFiles = [];
+  const fileQueries = [];
+  let resolveSlowA, resolveSlowB, resolveSlowCurrent;
+  const candidatesFor = ({ query, signal }) => {
+    fileQueries.push({ query, signal });
+    if (query === 'slow') return new Promise(resolve => {
+      if (!resolveSlowA) resolveSlowA = resolve;
+      else if (!resolveSlowB) resolveSlowB = resolve;
+      else resolveSlowCurrent = resolve;
+    });
+    if (query === 'denied' || query === 'stale') return { ok: false, code: query === 'stale' ? 'stale_workspace' : 'forbidden' };
+    if (query === 'partial') return { ok: true, matches: [{ path: 'docs/partial.md' }], truncated: true };
+    if (query === 'partial-zero') return { ok: true, matches: [], truncated: true };
+    if (query === 'missing') return { ok: true, matches: [] };
+    if (query === 'docs/i') return { ok: true, matches: [{ path: 'docs/index.md' }] };
+    if (query === '说明') return { ok: true, matches: [{ path: '说明.md' }] };
+    return { ok: true, matches: [] };
+  };
+  const fileMenu = createInlineCommandMenu({
+    input: fileInput, injectStyles: false,
+    getContext: () => ({ contextKey: fileContextKey }),
+    getFileCandidates: candidatesFor,
+    onFileSelect: file => selectedFiles.push(file.path),
+  });
+  fileMenu.attach();
+  const setFileInput = value => {
+    fileInput.value = value;
+    fileInput.setSelectionRange(value.length, value.length);
+    fileInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  };
+  const settle = () => new Promise(resolve => setTimeout(resolve, 0));
+
+  check('中文文件名、邮件与 emoji 边界解析', () => {
+    assert.deepEqual(parseFileMentionTrigger('@说明', 3), { kind: 'file', start: 0, end: 3, query: '说明', caret: 3 });
+    assert.equal(parseFileMentionTrigger('user@example.com', 16), null, '邮箱地址不触发');
+    assert.equal(parseFileMentionTrigger('😀@说明', 5), null, 'emoji 紧邻 @ 不触发');
+    assert.equal(parseFileMentionTrigger('@😀', 3), null, 'emoji 不是文件名字符');
+    assert.equal(parseFileMentionTrigger('@说明😀', 5), null, '文件词尾 emoji 不会被吞成文件名');
+    assert.equal(parseFileMentionTrigger('😀 @说明', 6).query, '说明', '空格后的中文文件名可以触发');
+  });
+  await checkAsync('中文文件名候选可以选择并替换 @ token', async () => {
+    setFileInput('@说明'); await settle();
+    assert.deepEqual(fileQueries.at(-1).query, '说明');
+    assert.equal(fileMenu.listElement().querySelector('.ui3-inline-item .ui3-inline-title').textContent, '说明.md');
+    fileMenu.handleKeydown(new dom.window.KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    assert.equal(fileInput.value, '@说明.md ');
+    assert.deepEqual(selectedFiles, ['说明.md']);
+  });
+  await checkAsync('文件候选默认分组随界面语言显示', async () => {
+    try {
+      setUiLanguage('en');
+      setFileInput('@说明'); await settle();
+      assert.equal(fileMenu.listElement().querySelector('.ui3-inline-section').textContent, 'Project files');
+      setUiLanguage('zh-CN');
+      await settle();
+      assert.equal(fileMenu.listElement().querySelector('.ui3-inline-section').textContent, '项目文件');
+    } finally {
+      setUiLanguage('zh-CN');
+      fileMenu.close();
+    }
+  });
+  await checkAsync('Windows 反斜杠查询归一为可查的 docs/i', async () => {
+    setFileInput('@docs\\i'); await settle();
+    assert.equal(fileQueries.at(-1).query, 'docs/i');
+    assert.equal(fileMenu.listElement().querySelector('.ui3-inline-title').textContent, 'docs/index.md');
+  });
+  await checkAsync('完整零结果与截断部分结果有不同状态', async () => {
+    setFileInput('@missing'); await settle();
+    const empty = fileMenu.menuElement().querySelector('.ui3-inline-empty');
+    assert.match(empty.textContent, /没有找到项目文件/);
+    assert.equal(fileMenu.listElement().querySelectorAll('[role="option"]').length, 0);
+    setFileInput('@partial'); await settle();
+    assert.equal(fileMenu.listElement().querySelectorAll('[role="option"]').length, 1);
+    assert.match(fileMenu.menuElement().querySelector('.ui3-inline-empty').textContent, /部分结果/);
+    assert.equal(fileMenu.menuElement().querySelector('.ui3-inline-empty').hidden, false, '部分结果说明与候选同时可见');
+    setFileInput('@partial-zero'); await settle();
+    assert.match(fileMenu.menuElement().querySelector('.ui3-inline-empty').textContent, /截断/);
+    assert.doesNotMatch(fileMenu.menuElement().querySelector('.ui3-inline-empty').textContent, /没有找到项目文件/);
+  });
+  await checkAsync('权限与 stale_workspace 查询失败不冒充零结果', async () => {
+    for (const query of ['denied', 'stale']) {
+      setFileInput('@' + query); await settle();
+      const status = fileMenu.menuElement().querySelector('.ui3-inline-empty');
+      assert.match(status.textContent, /搜索失败/);
+      assert.doesNotMatch(status.textContent, /没有找到项目文件/);
+      assert.equal(fileMenu.listElement().querySelectorAll('[role="option"]').length, 0);
+    }
+  });
+  await checkAsync('A→B→A 新查询不被旧异步结果覆盖', async () => {
+    fileContextKey = 'A'; setFileInput('@slow');
+    fileContextKey = 'B'; dom.window.document.dispatchEvent(new dom.window.CustomEvent('pi-gui:session-switch'));
+    setFileInput('@slow');
+    fileContextKey = 'A'; dom.window.document.dispatchEvent(new dom.window.CustomEvent('pi-gui:session-switch'));
+    setFileInput('@slow');
+    assert.equal(fileQueries.at(-3).signal.aborted, true);
+    assert.equal(fileQueries.at(-2).signal.aborted, true);
+    resolveSlowA({ ok: true, matches: [{ path: 'A-stale.md' }] });
+    resolveSlowB({ ok: true, matches: [{ path: 'B-stale.md' }] });
+    await settle();
+    assert.equal(fileMenu.isOpen(), true);
+    assert.equal(fileMenu.listElement().querySelectorAll('[role="option"]').length, 0, '旧响应不能填入当前菜单');
+    resolveSlowCurrent({ ok: true, matches: [{ path: 'A-current.md' }] });
+    await settle();
+    assert.equal(fileMenu.listElement().querySelector('.ui3-inline-title').textContent, 'A-current.md');
+  });
+
+  const sendInput = dom.window.document.createElement('textarea');
+  dom.window.document.body.append(sendInput);
+  const sendRuns = { fork: 0, chat: 0, stop: 0, compact: 0 };
+  let forkAvailable = true;
+  let stopAvailable = false;
+  const sentPrompts = [];
+  const sendMenu = createInlineCommandMenu({
+    input: sendInput, injectStyles: false,
+    listCommands: ({ query }) => {
+      if (query === 'fork' && forkAvailable) return [{ id: 'session.fork', title: 'Fork', group: 'Session', run: () => sendRuns.fork++ }];
+      if (query === 'home') return [{ id: 'view.chat', title: 'Chat', group: 'View', keywords: 'home', run: () => sendRuns.chat++ }];
+      if (query === 'stop' && stopAvailable) return [{ id: 'child.stop', title: 'Stop child', group: 'Session', run: () => sendRuns.stop++ }];
+      return [];
+    },
+    isKnownCommandToken: query => ['stop', 'compact', 'fork'].includes(query),
+  });
+  sendMenu.attach();
+  const setSendInput = (value, caret = value.length) => {
+    sendInput.value = value;
+    sendInput.setSelectionRange(caret, caret);
+    sendInput.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+  };
+  const sendAsButton = () => {
+    if (!sendMenu.acceptSendCommand()) sentPrompts.push(sendInput.value);
+  };
+  await checkAsync('发送专用路径只执行精确 /id 末段，兼容光标两端与尾空格', async () => {
+    setSendInput('/fork', 0); sendAsButton();
+    assert.equal(sendRuns.fork, 1); assert.deepEqual(sentPrompts, []);
+    setSendInput('/fork '); sendAsButton();
+    assert.equal(sendRuns.fork, 2); assert.deepEqual(sentPrompts, []);
+  });
+  await checkAsync('多行正文的尾部 /home 不会被模糊菜单当命令，Esc 后 Enter 原样发送', async () => {
+    setSendInput('参考路径\n/home');
+    assert.equal(sendMenu.isOpen(), true, '原始编辑过程会显示 fuzzy 菜单');
+    sendMenu.close();
+    const event = new dom.window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
+    if (!sendMenu.handleKeydown(event) && !sendMenu.acceptActiveCommand() && !sendMenu.acceptSendCommand()) sentPrompts.push(sendInput.value);
+    assert.deepEqual(sentPrompts, ['参考路径\n/home']);
+    assert.equal(sendRuns.chat, 0);
+  });
+  await checkAsync('多行正文菜单打开时点击发送也提交完整原文一次', async () => {
+    setSendInput('参考路径\n/home');
+    assert.equal(sendMenu.isOpen(), true);
+    sendAsButton();
+    assert.deepEqual(sentPrompts, ['参考路径\n/home', '参考路径\n/home']);
+    assert.equal(sendRuns.chat, 0);
+    assert.equal(sendMenu.isOpen(), false);
+  });
+  await checkAsync('已知但不可用的精确命令拦住发送并保留草稿', async () => {
+    forkAvailable = false; setSendInput('/fork'); sendAsButton();
+    assert.equal(sendRuns.fork, 2); assert.deepEqual(sentPrompts, ['参考路径\n/home', '参考路径\n/home']);
+    setSendInput('/stop'); sendAsButton();
+    assert.equal(sendRuns.stop, 0); assert.equal(sendInput.value, '/stop');
+    setSendInput('/compact'); sendAsButton();
+    assert.equal(sendRuns.compact, 0); assert.equal(sendInput.value, '/compact');
+    stopAvailable = true; setSendInput('/stop'); sendAsButton();
+    assert.equal(sendRuns.stop, 1); assert.equal(sendInput.value, '');
+  });
+  await checkAsync('关闭 @ 搜索后点发送不重查且不残留菜单', async () => {
+    setFileInput('@docs\\i'); await settle();
+    const before = fileQueries.length;
+    fileMenu.handleKeydown(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    assert.equal(fileMenu.acceptSendCommand(), false);
+    assert.equal(fileQueries.length, before, '关闭与发送之间未产生第二次查询');
+    assert.equal(fileMenu.isOpen(), false, '发送检查不会刷新或重开 @ 菜单');
+  });
+
+  fileMenu.destroy();
+  sendMenu.destroy();
+  fileInput.remove();
+  sendInput.remove();
   console.log(`\n${count}/${count} 通过`);
 })().catch((err) => { console.error(err); process.exitCode = 1; });

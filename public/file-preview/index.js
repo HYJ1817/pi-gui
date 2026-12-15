@@ -2,9 +2,10 @@
 import * as Api from '../api.js';
 import { createAccess, previewTypeFor } from './access.js';
 import { relativeRequest } from './relative.js';
-import { node, button, loadStyle, shortError, formatBytes } from './common.js';
+import { node, button, loadStyle, shortError, unavailableFileMessage, formatBytes } from './common.js';
 import { openActionMenu, closeActionMenu } from '../ui/action-menu.js';
 import { copyRelativePath, copyAbsolutePath, openInSystemProgram, openInExternalEditor, revealInFileManager } from '../file-actions.js';
+import { registerUiText, uiText } from '../ui-language.js';
 
 export const PREVIEW_REGISTRY = Object.freeze({
   text: { load: () => import('./text.js') },
@@ -29,7 +30,16 @@ export function mountFilePreview(host, source, options = {}) {
   const originalType = previewTypeFor(request.name || request.path);
   let disposed = false, active = null, state = options.state || {}, metadata = null, actionAnchor = null;
   let mode = originalType === 'markdown' && state.rendered === false ? 'text' : null;
-  function release() {
+  // Reading a preview and editing a draft have different lifetimes. Retire
+  // stale bytes/actions immediately, but let the same tab own a locked draft
+  // or an already confirmed save until the editor or its surface closes.
+  let editor = null;
+  function releaseEditor() {
+    const previous = editor; editor = null;
+    if (previous) for (const dispose of previous.owned) quietly(dispose);
+  }
+  function release({ keepEditor = false } = {}) {
+    if (!keepEditor) releaseEditor();
     const run = active; active = null;
     if (actionAnchor?.getAttribute('aria-expanded') === 'true') closeActionMenu({ restoreFocus: false });
     actionAnchor = null;
@@ -37,6 +47,12 @@ export function mountFilePreview(host, source, options = {}) {
     run.abort.abort(); quietly(() => run.engine?.dispose?.());
     for (const dispose of run.owned) quietly(dispose);
     run.owned.clear(); for (const url of run.urls) URL.revokeObjectURL(url); run.urls.clear();
+  }
+  function invalidateFile(message) {
+    if (!editor?.invalidate?.(message)) return false;
+    release({ keepEditor: true });
+    host.replaceChildren(); toolbar.replaceChildren();
+    return true;
   }
   function appendFileMenu() {
     if (request.source || !request.path) return;
@@ -51,13 +67,48 @@ export function mountFilePreview(host, source, options = {}) {
     ]), { icon: 'more' });
     more.classList.add('fp-file-menu'); actionAnchor = more; toolbar.append(more);
   }
-  function fallback(message) {
+  function appendEditor(current, own) {
+    if (!metadata?.editWorkspace || request.source || request.external || !request.path) return;
+    const label = uiText('编辑', 'Edit');
+    const edit = button(label, () => {
+      if (!current()) return;
+      void import('./editor.js').then(module => {
+        if (!current()) return;
+        releaseEditor();
+        const owner = { owned: new Set() };
+        editor = owner;
+        const editorCurrent = () => !disposed && editor === owner;
+        return module.openFileEditor({
+          request,
+          error: reportEditorError,
+          onFileChange: fn => { if (editorCurrent()) owner.invalidate = fn; },
+          onSaved: file => { if (editorCurrent()) options.onSaved?.(file); },
+          resources: {
+            isCurrent: editorCurrent,
+            own(dispose) { if (editorCurrent()) owner.owned.add(dispose); else quietly(dispose); },
+          },
+        }, metadata);
+      }).catch(() => { if (current()) reportEditorError(uiText('无法打开编辑器，请重试。', 'Unable to open the editor. Try again.')); });
+    });
+    const updateLabel = registerUiText(edit, '编辑', 'Edit');
+    edit.classList.add('fp-file-edit'); toolbar.append(edit); own(updateLabel);
+  }
+  function reportEditorError(message) {
     if (disposed) return;
-    release(); toolbar.replaceChildren(); appendFileMenu();
+    toolbar.querySelector('.fp-editor-error')?.remove();
+    const summary = node('p', 'files-preview-note fp-editor-error', message || uiText('无法打开编辑器，请重试。', 'Unable to open the editor. Try again.'));
+    summary.setAttribute('role', 'alert');
+    toolbar.append(summary);
+  }
+  function fallback(message, code) {
+    if (disposed) return;
+    const allowActions = metadata && code !== 'image_unsafe';
+    release(); toolbar.replaceChildren();
+    if (allowActions) appendFileMenu();
     const summary = node('p', 'files-preview-note fp-fallback', message || '此格式暂不支持内联预览。');
     summary.setAttribute('role', 'status'); host.replaceChildren(summary);
     if (metadata && Number.isFinite(metadata.bytes)) summary.append(node('span', 'fp-fallback-meta', `${metadata.name || ''} · ${formatBytes(metadata.bytes)}`));
-    if (!request.source && request.path) {
+    if (allowActions && !request.source && request.path) {
       const open = button('用系统默认程序打开', () => void openInSystemProgram({ ...request, fileId: metadata?.fileId || request.fileId }));
       open.classList.add('files-preview-open'); host.append(open);
     }
@@ -69,6 +120,7 @@ export function mountFilePreview(host, source, options = {}) {
   }
   async function start(typeOverride) {
     release();
+    metadata = null;
     const run = { abort: new AbortController(), owned: new Set(), urls: new Set(), engine: null };
     active = run;
     const signal = run.abort.signal, current = () => !disposed && active === run && !signal.aborted;
@@ -97,12 +149,19 @@ export function mountFilePreview(host, source, options = {}) {
         url(blob) { if (!current()) throw new Error('cancelled'); const url = URL.createObjectURL(blob); run.urls.add(url); return url; },
       };
       let relativeReads = 0, relativeBytes = 0;
+      // A file can disappear between metadata and a content chunk. Preserve
+      // that error before format plugins turn it into a generic decode error.
+      const readFailed = error => {
+        const message = unavailableFileMessage(error?.code);
+        if (current() && message) { metadata = null; fallback(message); }
+        throw error;
+      };
       const ctx = {
         host, toolbar, request, meta: metadata, state, resources,
         resolve: href => relativeRequest(request, href),
         access: {
-          bytes: cap => access.readAll(cap, signal),
-          text: (cap, encoding) => access.text(cap, signal, encoding || 'auto'),
+          bytes: cap => access.readAll(cap, signal).catch(readFailed),
+          text: (cap, encoding) => access.text(cap, signal, encoding || 'auto').catch(readFailed),
           async relative(href, maxBytes = 2 * 1024 * 1024) {
             const related = relativeRequest(request, href);
             if (!current() || !related || ++relativeReads > 32 || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || maxBytes > 2 * 1024 * 1024) throw new Error('relative_unavailable');
@@ -121,8 +180,10 @@ export function mountFilePreview(host, source, options = {}) {
           },
         },
         open: value => current() ? options.onOpen?.(value) : undefined,
-        error: message => { if (current()) fallback(message); },
+        onSaved: file => current() ? options.onSaved?.(file) : undefined,
+        error: (message, code) => { if (current()) fallback(message, code); },
       };
+      appendEditor(current, own);
       const mounted = await plugin.mount(ctx);
       if (!current()) { quietly(() => mounted?.dispose?.()); return; }
       run.engine = mounted || {};
@@ -134,5 +195,5 @@ export function mountFilePreview(host, source, options = {}) {
     }
   }
   const ready = start(mode);
-  return { ready, getState, dispose() { if (disposed) return; disposed = true; release(); host.replaceChildren(); toolbar.replaceChildren(); } };
+  return { ready, getState, invalidateFile, dispose() { if (disposed) return; disposed = true; release(); host.replaceChildren(); toolbar.replaceChildren(); } };
 }

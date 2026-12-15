@@ -44,7 +44,14 @@ async function main() {
   await new Promise(r => setImmediate(r));
   check(rpc.getState().bridgeState === 'ready', 'private RPC handshake proves ready');
   check(!events.some(e => e.type === 'response'), 'internal handshake never enters Renderer stream');
-  const bus = createEventBus({ getBridgeSnapshot: () => rpc.getState() });
+  // Exercise the production SSE wiring. The HTTP status snapshot can contain
+  // extra fields, and is not fetched again for every reconnect.
+  const { createPiActivity } = await import('../server/pi-activity.js');
+  const piActivity = createPiActivity();
+  const source = require('node:fs').readFileSync(path.resolve(__dirname, '../server.js'), 'utf8');
+  const [busSetup] = source.match(/const sse = createEventBus\([\s\S]*?\);/);
+  const bus = require('node:vm').runInNewContext(busSetup + '\nsse;', { createEventBus, rpc, piActivity });
+  piActivity.observe({ type: 'agent_start' });
   bus.publish(events.at(-1));
   for (let i = 0; i < 805; i++) bus.publish({ type: 'fixture_event', i });
   check(!bus.backlog().some(e => e.state === 'ready'), 'original ready evicted from bounded backlog');
@@ -54,9 +61,16 @@ async function main() {
   }
   const req = new EventEmitter(), frames = [];
   bus.subscribe(req, { writeHead() {}, write(s) { if (s.startsWith('data:')) frames.push(JSON.parse(s.slice(6))); }, end() {} });
+  req.emit('close');
   check(frames.at(-1).type === 'bridge_snapshot' && frames.at(-1).bridgeState === 'ready', 'fresh SSE gets current ready after replay');
   check(frames.length === 801 && !('_seq' in frames.at(-1)), 'snapshot is not a historical business event');
-  req.emit('close'); bus.closeAll();
+  check(frames.at(-1).classicRunActive === true, 'SSE snapshot retains activity when agent_start has left the backlog');
+  piActivity.observe({ type: 'agent_settled' });
+  const next = new EventEmitter();
+  let latest;
+  bus.subscribe(next, { writeHead() {}, write(s) { if (s.startsWith('data:')) latest = JSON.parse(s.slice(6)); }, end() {} });
+  next.emit('close'); bus.closeAll();
+  check(latest.classicRunActive === false, 'each reconnect reads the current Classic activity');
   const replayed = frames.filter(e => e.type === 'response');
   check(replayed.length === 3 && replayed.every(e => e._replay) && !JSON.stringify(replayed).includes(privateLabel), 'SSE reconnect replays only projected session data and safe errors');
   check(!events.some(e => e.type === 'bridge_status' && Object.hasOwn(e, 'args'))
@@ -734,6 +748,105 @@ async function main() {
   check(!empty.hidden && list.hidden && !bell.hasAttribute('data-connection-issue'), 'recovery withdraws the application alert without leaving stale text');
   await new Promise(r => setTimeout(r, 20));
   b.dom.window.close();
+  {
+    const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
+    active.w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
+    check(active.w.S.streaming, 'active Classic execution starts its timer');
+    active.w.el.input.value = 'keep this draft';
+    active.w.el.input.dispatchEvent(new active.w.Event('input', { bubbles: true }));
+    const commandCount = () => active.calls.filter(([url]) => url === '/api/command').length;
+    const beforeDisconnect = commandCount();
+    active.w.events.onerror();
+    check(active.w.S.streaming && active.w.el.input.value === 'keep this draft'
+      && active.w.el.btnSend.disabled && active.w.el.btnStop.disabled
+      && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未知'),
+    'Classic transport loss keeps the draft, locks send and stop, and reports unknown execution');
+    active.w.el.btnSend.click(); active.w.el.btnStop.click();
+    check(commandCount() === beforeDisconnect, 'Classic direct submit and stop handlers cannot write while disconnected');
+    active.w.events.onopen();
+    await new Promise(resolve => setImmediate(resolve));
+    active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 11, classicRunActive: true, legacyOwner: owner });
+    check(active.w.S.streaming && !active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未知'),
+      'authoritative live snapshot clears uncertainty and keeps the active Classic timer running');
+    active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-1', bridgeRun: 5, bridgeRevision: 12, classicRunActive: false, legacyOwner: owner });
+    check(!active.w.S.streaming && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未同步'),
+      'authoritative idle snapshot ends a stale Classic run without inventing an interruption result');
+    await new Promise(resolve => setImmediate(resolve));
+    active.dom.window.close();
+  }
+  {
+    const active = await browser('ready', { status: { classicRunActive: false, legacyOwner: owner } });
+    const { w } = active;
+    try {
+      w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', bridgeInstance: 'fixture-server-1',
+        bridgeRun: 5, bridgeRevision: 11, classicRunActive: true });
+      check(w.S.streaming, 'same-generation reconnect restores an active turn when its start was missed');
+      w.events.emit({ type: 'extension_ui_request', id: 'pending-before-restart', method: 'confirm',
+        title: 'Confirm tool execution', bridgeRun: 5, _seq: 10, legacyOwner: owner });
+      check(w.approvalSnapshot().pending.length === 1, 'fixture has a live confirmation before replacement');
+      w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', bridgeInstance: 'replacement-backend',
+        bridgeRun: 5, bridgeRevision: 1, classicRunActive: false });
+      check(!w.S.streaming && w.approvalSnapshot().pending.length === 0, 'same counter in a new backend expires the previous confirmation');
+      w.events.emit({ type: 'extension_ui_request', id: 'pending-before-restart', method: 'confirm',
+        title: 'Replacement request', bridgeRun: 5, _seq: 1 });
+      check(w.approvalSnapshot().pending.length === 1, 'the replacement backend can reuse the expired request ID');
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      active.dom.window.close();
+    }
+  }
+  {
+    const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
+    const { w } = active;
+    w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
+    w.events.onerror();
+    w.events.onopen();
+    await new Promise(resolve => setImmediate(resolve));
+    const commands = active.calls.filter(([url]) => url === '/api/command').map(([, opts]) => JSON.parse(opts.body));
+    const stateCommand = [...commands].reverse().find(command => command.type === 'get_state');
+    check(Boolean(stateCommand), 'reconnect starts a bounded state read before replay settlement');
+    bootFrame(w, { type: 'response', command: 'get_state', success: true,
+      data: { sessionId: owner.sessionId, isStreaming: true }, id: stateCommand.id }, false);
+    await new Promise(resolve => setImmediate(resolve));
+    bootFrame(w, { type: 'agent_settled', aborted: false }, true);
+    w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', bridgeInstance: 'fixture-server-1',
+      bridgeRun: 5, bridgeRevision: 11, classicRunActive: false });
+    const notice = w.document.querySelector('#stageNotice');
+    check(!w.S.streaming && (notice.hidden || !/执行状态未知|执行状态未同步/.test(notice.textContent)),
+      'replayed settlement resolves uncertainty before the idle snapshot');
+    await new Promise(resolve => setImmediate(resolve));
+    active.dom.window.close();
+  }
+  {
+    const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
+    const { w } = active;
+    try {
+      w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
+      w.events.onerror();
+      w.events.onopen();
+      await new Promise(resolve => setImmediate(resolve));
+      w.events.emit({ type: 'agent_settled', bridgeRun: 5, _seq: 2, _replay: true,
+        legacyOwner: { ...owner, sessionId: 'foreign-session' },
+        executionClassic: { ...currentBranch, sessionId: 'foreign-session' } });
+      check(w.S.streaming && w.document.querySelector('#stageNotice')?.textContent.includes('执行状态未知'),
+        'foreign replayed settlement cannot clear the current execution uncertainty');
+    } finally {
+      await new Promise(resolve => setImmediate(resolve));
+      active.dom.window.close();
+    }
+  }
+  {
+    const active = await browser('ready', { status: { classicRunActive: true, legacyOwner: owner } });
+    active.w.events.emit({ type: 'agent_start', bridgeRun: 5, _seq: 1, legacyOwner: owner });
+    active.w.events.emit({ type: 'bridge_snapshot', bridgeState: 'ready', cwd: 'C:\\fixture', hasProject: true,
+      bridgeInstance: 'fixture-server-2', bridgeRun: 1, bridgeRevision: 1, classicRunActive: false });
+    check(!active.w.S.streaming && active.w.document.querySelector('#stageNotice')?.textContent.includes('执行已中断'),
+      'replacement backend confirms the prior Classic execution was interrupted');
+    await new Promise(resolve => setImmediate(resolve));
+    active.dom.window.close();
+  }
   const delayedBrowser = await browser('starting');
   delayedBrowser.recoveryTimers[0](); await new Promise(r => setTimeout(r, 20));
   check(delayedBrowser.w.document.querySelector('#stageNotice').textContent.includes('Pi 状态同步时间过长'), 'overdue notice is visible in real Renderer state machine');

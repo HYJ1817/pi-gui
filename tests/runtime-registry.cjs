@@ -398,6 +398,66 @@ const tick = () => new Promise(resolve => setImmediate(resolve));
     });
     await check('不能用 switch_session 改写固定 conversation', () => reject(() => registry.command(ao, { type: 'switch_session', sessionPath: '/tmp/unknown' }), 'invalid_command'));
     await check('Focus 只选视图，不 spawn/stop', async () => { await registry.focus(bo); await registry.focus(ao); assert.equal(spawnCount, 3); assert.equal(adapters[1].commands.length, 1); });
+    await check('Runtime 审批保留绝对截止，超时清卡且相同 ID 不跨 owner', async () => {
+      const deadlineA = Date.now() + 45, deadlineB = Date.now() + 10000;
+      adapters[0].emit({ type: 'extension_ui_request', id: 'same-deadline-id', method: 'confirm', approvalDeadline: deadlineA });
+      adapters[1].emit({ type: 'extension_ui_request', id: 'same-deadline-id', method: 'confirm', approvalDeadline: deadlineB });
+      assert.equal(registry.events(ao, 0).approvals[0].approvalDeadline, deadlineA);
+      assert.equal(registry.events(bo, 0).approvals[0].approvalDeadline, deadlineB);
+      await new Promise(resolve => setTimeout(resolve, 60));
+      assert.equal(registry.events(ao, 0).approvals.length, 0);
+      assert.equal(registry.events(bo, 0).approvals[0].approvalDeadline, deadlineB);
+      await reject(() => registry.command(ao, { type: 'extension_ui_response', id: 'same-deadline-id', approvalDeadline: deadlineA, confirmed: true }), 'stale_approval');
+      await reject(() => registry.command(bo, { type: 'extension_ui_response', id: 'same-deadline-id', confirmed: true }), 'stale_approval');
+      await registry.command(bo, { type: 'extension_ui_response', id: 'same-deadline-id', approvalDeadline: deadlineB, confirmed: true });
+      assert.equal(adapters[1].commands.at(-1).id, 'same-deadline-id');
+      adapters[1].commands.pop();
+    });
+    await check('同 owner 同 ID 的新审批不会收到工作区校验期间失效的旧应答或取消', async () => {
+      const child = adapters[0], sent = child.commands.length;
+      const id = 'reused-in-flight', first = Date.now() + 10000, next = first + 5000;
+      const request = approvalDeadline => child.emit({ type: 'extension_ui_request', id, method: 'confirm', approvalDeadline });
+      const respond = (approvalDeadline, decision) => registry.command(ao, { type: 'extension_ui_response', id, approvalDeadline, ...decision });
+      request(first);
+      let release;
+      hold = new Promise(resolve => { release = resolve; });
+      const pending = respond(first, { confirmed: true });
+      try {
+        await tick();
+        child.emit({ type: 'extension_ui_expired', id, approvalDeadline: first });
+        request(next);
+      } finally { hold = null; release(); }
+      await reject(() => pending, 'stale_approval');
+      await reject(() => respond(first, { cancelled: true }), 'stale_approval');
+      assert.equal(child.commands.length, sent);
+      assert.equal(registry.events(ao, 0).approvals[0].approvalDeadline, next);
+      await respond(next, { cancelled: true });
+      assert.equal(child.commands.pop().cancelled, true);
+      assert.equal(registry.events(ao, 0).approvals.length, 0);
+    });
+    await check('适配器已经写出后才出现的同 ID 审批保留，旧请求完成只结算原实例', async () => {
+      const f = controlled('approval-after-write');
+      try {
+        await f.instance.start({}); await tick();
+        const owner = f.instance.snapshot().items[0].owner, child = f.children[0];
+        const id = 'reused-after-write', first = Date.now() + 10000, next = first + 5000;
+        const request = approvalDeadline => child.emit({ type: 'extension_ui_request', id, method: 'confirm', approvalDeadline });
+        request(first);
+        const sent = [];
+        let replaced = false;
+        child.send = async (cmd, { beforeSend }) => {
+          beforeSend(); sent.push(cmd);
+          if (!replaced) { replaced = true; request(next); }
+        };
+        await f.instance.command(owner, { type: 'extension_ui_response', id, approvalDeadline: first, confirmed: true });
+        assert.equal(f.instance.events(owner, 0).approvals[0].approvalDeadline, next);
+        await f.instance.command(owner, { type: 'extension_ui_response', id, approvalDeadline: next, cancelled: true });
+        assert.equal(sent.length, 2);
+        assert.equal(sent[0].confirmed, true);
+        assert.equal(sent[1].cancelled, true);
+        assert.equal(f.instance.events(owner, 0).approvals.length, 0);
+      } finally { await f.instance.dispose(); }
+    });
     await check('换焦点时旧会话也被广播（前端按 item.focused 画，否则会两行同时高亮）', async () => {
       const before = events.length;
       await registry.focus(bo);

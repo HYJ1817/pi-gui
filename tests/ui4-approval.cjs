@@ -680,9 +680,13 @@ async function main() {
 
   await check('approval.js 不再 fire-and-forget respond，也不拼 innerHTML', async () => {
     const src = fs.readFileSync(path.join(PUB, 'approval.js'), 'utf8');
+    const model = fs.readFileSync(path.join(PUB, 'approval-model.js'), 'utf8');
     assert.doesNotMatch(src, /from '\.\/rpc\.js'/, '应答投递必须走可观察的 sendCommand');
     assert.doesNotMatch(src, /\.innerHTML\s*=/, '审批内容只能走 textContent');
-    assert.match(src, /sendCommand\(\{ type: 'extension_ui_response'/);
+    assert.match(src, /sendCommand\(approvalResponseCommand\(request, send\)/,
+      '审批应答必须通过统一响应构造器进入可观察的 sendCommand');
+    assert.match(model, /export function approvalResponseCommand\(request, response\)[\s\S]*?type: 'extension_ui_response'[\s\S]*?approvalDeadline/,
+      '统一响应构造器保留协议类型和绝对审批期限');
   });
 
   await check('modal.js 默认行为未变：没有 onDecide 时点击即关闭', async () => {

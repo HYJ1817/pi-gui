@@ -252,7 +252,7 @@ const bootWorkEvents = new Set(['agent_start', 'message_start', 'message_update'
 
 // Pi commits messages at message_end. Only the unfinished suffix before this
 // page's own get_messages reply needs to be joined to the native branch.
-export function captureClassicBootReplay(event, frameLength) {
+export function captureClassicBootReplay(event, frameLength, onConfirmedSettlement = null) {
   if (event.type === 'bridge_snapshot') {
     initialBacklog = false;
     backlogAuthority = null;
@@ -306,7 +306,11 @@ export function captureClassicBootReplay(event, frameLength) {
     return Boolean(event._replay);
   }
   if (settled) {
-    if (!event._replay || matchesBranch(bootAuthority(load), event)) settleBootFrames(load, event._replay);
+    const confirmed = event._replay && matchesBranch(bootAuthority(load), event);
+    if (!event._replay || confirmed) {
+      settleBootFrames(load, event._replay);
+      if (confirmed) onConfirmedSettlement?.();
+    }
     else if (load.activeAtBoot && load.sessionId === undefined) {
       load.replayedSettlement = { legacyOwner: event.legacyOwner, executionClassic: event.executionClassic };
     } else clearBootFrames(load);
@@ -683,6 +687,7 @@ export function respond(id, payload) {
 
 export async function submit() {
   if (S.submitting || S.fallbackActive) return;
+  if (S.transportOnline === false || S.transportRecovering) return;
   /* 停止中**一律不发**。这一条是 Stop 语义的核心：停止期间发出去的消息，
    * 会在下面被 `S.streaming` 判成 steer，排进那个还没停干净的旧 run
    * —— 旧任务继续跑、新任务被吞。后端也有同样的闸门（stop_in_progress），
@@ -790,6 +795,7 @@ export function onStopState(evt) {
 }
 
 export async function stop() {
+  if (S.transportOnline === false || S.transportRecovering) return;
   /* 停止中再点 Stop：**不重发**。后端会用同一个屏障去重（不会写出第二条
    * clear_queue / abort），这里只是不做无意义的第二次往返。 */
   if (S.stopping) return;
@@ -1025,6 +1031,7 @@ export async function exportHtml(owner = null) {
 export const setSessionName = (name) => sendCommand({ type: 'set_session_name', name });
 
 export function compactNow() {
+  if (S.transportOnline === false || S.transportRecovering) return;
   sendCommand({ type: 'compact' });
   toast('已请求压缩上下文', 'info');
 }

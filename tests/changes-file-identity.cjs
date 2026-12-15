@@ -2,9 +2,10 @@
 /* F7: the Changes "查看文件" action must bind the workspace identity that
  * rendered the row. A click whose dynamic import resolves after the workspace,
  * worktree, generation or runtime owner moved on must not open a same-named
- * file in the replacement scope. In-memory fixture only. */
+ * file in the replacement scope. In-memory Git status; Files uses TEMP below. */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { JSDOM } = require('jsdom');
 const tick = (ms = 10) => new Promise(r => setTimeout(r, ms));
@@ -32,7 +33,8 @@ async function main() {
   setGitConversationScope(null);
 
   const diffBody = 'diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,2 +1,3 @@\n+alpha\n+beta\n context\n';
-  const statusFiles = () => [{ path: 'a.txt', status: 'M', staged: false, untracked: false, additions: 2, deletions: 0 }];
+  let changedPath = 'a.txt';
+  const statusFiles = () => [{ path: changedPath, status: 'M', staged: false, untracked: false, additions: 2, deletions: 0 }];
   // Count any file metadata read: a view-file open that passes the identity
   // binding reaches the Files transport, which is exactly what we are guarding.
   let fileMetadataReads = 0;
@@ -180,6 +182,80 @@ async function main() {
     await tick(60);
     ok('stable runtime click reaches the file transport', () => fileMetadataReads > before9);
     setGitConversationScope(null);
+
+    // Drive Changes -> Files -> Search using the real Files handler. A local
+    // junction runs without Windows symlink privileges; POSIX also covers a
+    // relative link to a regular file. No target data is needed for either.
+    const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-link-display-'));
+    const fetchFixture = global.fetch;
+    try {
+      const root = fs.realpathSync.native(temp);
+      fs.mkdirSync(path.join(root, 'docs'));
+      fs.writeFileSync(path.join(root, 'docs', 'note.txt'), 'fixture content');
+      fs.symlinkSync(path.join(root, 'docs'), path.join(root, 'alias'), 'junction');
+      fs.symlinkSync(path.join(root, 'docs'), path.join(root, '.hidden-alias'), 'junction');
+      if (process.platform !== 'win32') fs.symlinkSync('docs/note.txt', path.join(root, 'alias.txt'));
+      const { createFiles } = await import('../server/files.js');
+      const files = createFiles({ scopeForRequest: async () => ({ root, scopeId: 'files', generation: '7' }) });
+      const calls = [];
+      global.fetch = async (input, init) => {
+        const url = new URL(input, 'http://fixture.local');
+        if (!url.pathname.startsWith('/api/files')) return fetchFixture(input, init);
+        const call = { route: url.pathname };
+        calls.push(call);
+        const req = { method: 'GET', headers: {}, url: url.pathname + url.search };
+        await files.handle(req, {
+          writeHead(status) { call.status = status; },
+          end(text) { call.body = JSON.parse(text); },
+        }, url);
+        return { status: call.status, ok: call.status === 200, json: async () => call.body };
+      };
+      changedPath = 'alias';
+      resetWorkspace(root, 7, 'files');
+      document.dispatchEvent(new window.CustomEvent('pi-gui:workspace-generation'));
+      await openChangesPanel();
+      await refreshGitNow();
+      const find = selector => pane.root.querySelector(selector);
+      await until(() => find('.chg-path')?.textContent === changedPath, 'link change');
+      find('.chg-view-file').click();
+      const note = () => find('.files-preview-note[role="status"]');
+      const row = name => find(`.files-entry[data-file-path="${name}"]`);
+      await until(() => note() && row('alias'), 'link preview via Changes');
+      ok('查看文件 describes the link, not a file error, a target read, or an open command', () =>
+        note().textContent.includes('符号链接') && note().textContent.includes('docs')
+        && !note().textContent.includes(root) && !find('.fp-file-menu,.files-preview-open'));
+      ok('the tree labels the link as a non-expandable leaf and respects hidden items', () =>
+        row('alias').textContent.includes('符号链接') && !row('alias').hasAttribute('aria-expanded') && !row('.hidden-alias'));
+      const input = find('.files-search-input');
+      const search = async query => {
+        input.value = query;
+        input.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await until(() => find('.files-tree').getAttribute('aria-busy') === 'false', 'file search');
+      };
+      await search('alias');
+      ok('search includes link names as leaves without walking the linked directory', () =>
+        row('alias')?.textContent.includes('符号链接') && !row('alias/note.txt') && !row('.hidden-alias'));
+      const selected = process.platform === 'win32' ? 'alias' : 'alias.txt';
+      const prior = note();
+      row(selected).click();
+      await until(() => note() && note() !== prior, 'link preview via search');
+      ok('search selection displays only project-relative link metadata',
+        () => note().textContent.includes(selected === 'alias' ? 'docs' : 'docs/note.txt')
+          && calls.every(call => !JSON.stringify(call.body).includes(root)));
+      await search('note.txt');
+      ok('the original path is the only regular hit; link selection never reads target bytes',
+        () => row('docs/note.txt') && pane.root.querySelectorAll('.files-entry').length === 1
+          && calls.every(call => ['/api/files', '/api/files/metadata', '/api/files/search'].includes(call.route)));
+      await search('');
+      const priorSearch = note();
+      row('alias').dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      await until(() => note() && note() !== priorSearch, 'link preview by keyboard');
+      ok('tree Enter uses the same notice without creating a target tab', () =>
+        !find('.files-tab[data-file-tab="docs"]') && !find('.files-tab[data-file-tab="docs/note.txt"]'));
+    } finally {
+      global.fetch = fetchFixture;
+      fs.rmSync(temp, { recursive: true, force: true });
+    }
 
     console.log(`\nChanges file identity: ${checks}/${checks}`);
   } finally {

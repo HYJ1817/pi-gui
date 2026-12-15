@@ -2,17 +2,32 @@
  * Counts include external classic children and cleanup_pending. Never count
  * DOM rows or infer completed cleanup from an individual item. */
 import { fetchRuntimeSessions, runtimeSessionAction } from './api.js';
-import { runtimeStore, seedRuntimeSnapshot, onRuntimeLifecycle, refreshRuntimeViews } from './runtime-state.js';
+import { getRuntimeTransport, runtimeStore, seedRuntimeSnapshot, onRuntimeLifecycle, refreshRuntimeViews } from './runtime-state.js';
 import { isRuntimeCompacting, runtimeCompactionId } from './runtime-store.js';
+import { uiText } from './ui-language.js';
 
 export function resourceText(resources = runtimeStore.resources()) {
-  if (!Number.isInteger(resources?.totalCount) || resources.totalCount < 0) return '运行数量暂不可用';
-  return `${resources.totalCount} 个会话正在运行`;
+  if (!Number.isInteger(resources?.totalCount) || resources.totalCount < 0) {
+    return uiText('运行数量暂不可用', 'Running count unavailable');
+  }
+  return uiText(`${resources.totalCount} 个会话正在运行`, `${resources.totalCount} sessions running`);
 }
 export function runtimeActionNotice(result) {
-  if (result?.code === 'runtime_busy') return '此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。';
-  if (result?.code === 'tool_guard_unavailable') return '工具写入协调未能就绪，输入已保留；请等待任务结束后，手动重启受影响会话再试。';
-  if (result?.code === 'cleanup_pending') return '清理未完成。请等待清理完成后再试。';
+  if (result?.code === 'runtime_busy') {
+    return uiText(
+      '此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。',
+      'This session already has a task running. The draft was kept, so you can switch to another session.',
+    );
+  }
+  if (result?.code === 'tool_guard_unavailable') {
+    return uiText(
+      '工具写入协调未能就绪，输入已保留；请等待任务结束后，手动重启受影响会话再试。',
+      'Tool-write coordination is unavailable. The input was kept. Wait for the task to finish, then restart the affected session and try again.',
+    );
+  }
+  if (result?.code === 'cleanup_pending') {
+    return uiText('清理未完成。请等待清理完成后再试。', 'Cleanup is still in progress. Wait for it to finish, then try again.');
+  }
   return null;
 }
 
@@ -32,11 +47,12 @@ export function compactionStopPending(record) {
 export function runtimeCompactionStatus(record, { alreadyVisible = false } = {}) {
   const attempt = currentCompactionStop(record);
   if (record.item.compactionUnconfirmed || attempt?.pending === false) {
-    return compactionStopPending(record) ? '压缩状态未确认，仍在等待停止。可重启当前会话。'
-      : '压缩状态未确认，请重试停止或重启当前会话。';
+    return compactionStopPending(record)
+      ? uiText('压缩状态未确认，仍在等待停止。可重启当前会话。', 'Compaction status is unknown. Still waiting for Stop. You can restart the session.')
+      : uiText('压缩状态未确认，请重试停止或重启当前会话。', 'Compaction status is unknown. Try Stop again or restart the session.');
   }
-  if (compactionStopPending(record)) return '正在停止上下文压缩…';
-  return alreadyVisible ? '' : '正在压缩上下文';
+  if (compactionStopPending(record)) return uiText('正在停止上下文压缩…', 'Stopping context compaction…');
+  return alreadyVisible ? '' : uiText('正在压缩上下文', 'Compacting context');
 }
 
 function validCompactionReadback(snapshot, record, { owner, id }) {
@@ -51,6 +67,8 @@ function validCompactionReadback(snapshot, record, { owner, id }) {
 }
 
 export async function stopRuntimeCompaction(record) {
+  const transport = getRuntimeTransport();
+  if (!transport.online || transport.recovering) return;
   if (!record?.owner || !isRuntimeCompacting(record) || compactionStopPending(record)) return;
   const owner = { ...record.owner };
   const attempt = { owner, id: runtimeCompactionId(record), revision: record.compactionRevision, pending: true };

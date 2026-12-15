@@ -419,7 +419,7 @@ function memoryStorage(initial = {}) {
   // 5. Font picker UI ---------------------------------------------------------
   {
     const fonts = Array.from({ length: 240 }, (_, index) => `Font ${String(index).padStart(3, '0')}`);
-    fonts.push('微软雅黑', 'Consolas');
+    fonts.push('微软雅黑', 'Consolas', 'Noto Sans Georgian', 'Georgia');
     const dom = moduleDom('ui/font-picker.js');
     const w = dom.window;
     const calls = [];
@@ -494,6 +494,24 @@ function memoryStorage(initial = {}) {
       await paint(w);
       assert.ok(calls.length >= 2);
       assert.notEqual(calls.at(-1), undefined);
+      assert.equal(w.document.querySelector('.pi-anchored-menu'), null);
+    });
+
+    await checkAsync('keyboard search selects the exact family before substring matches', async () => {
+      picker.trigger.click();
+      await paint(w);
+      const menu = w.document.querySelector('.pi-anchored-menu');
+      const input = menu.querySelector('input');
+      assert.equal(w.document.activeElement, input);
+      input.value = 'Georgia';
+      input.dispatchEvent(new w.Event('input', { bubbles: true }));
+      assert.equal(menu.querySelector('.settings-font-option.is-active')?.textContent.trim(), 'Georgia',
+        'an exact family name takes precedence over a broader substring match');
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await paint(w);
+      assert.ok(calls.length >= 2);
+      assert.equal(calls.at(-1), w.systemStackForFamily('Georgia'));
+      assert.equal(picker.trigger.textContent.trim(), 'Georgia');
       assert.equal(w.document.querySelector('.pi-anchored-menu'), null);
     });
 

@@ -47,62 +47,62 @@
 
 <div class="app">
 
-  <aside class="rail project-sidebar" id="projectSidebar" aria-label="项目与会话">
+  <aside class="rail project-sidebar" id="projectSidebar" aria-label="项目与会话" data-ui-aria-zh="项目与会话" data-ui-aria-en="Projects and sessions">
     <header class="rail-head">
       <div class="brand"><span class="brand-mark">π</span><span>pi-GUI</span></div>
-      <button type="button" class="icon-btn" id="btnSidebarCollapse" aria-label="收起侧边栏" aria-controls="projectSidebar" aria-expanded="true" title="收起侧边栏"><svg data-icon="sidebarCollapse" aria-hidden="true" focusable="false"></svg></button>
+      <button type="button" class="icon-btn" id="btnSidebarCollapse" aria-label="收起侧边栏" data-ui-aria-zh="收起侧边栏" data-ui-aria-en="Collapse sidebar" aria-controls="projectSidebar" aria-expanded="true" title="收起侧边栏" data-ui-title-zh="收起侧边栏" data-ui-title-en="Collapse sidebar"><svg data-icon="sidebarCollapse" aria-hidden="true" focusable="false"></svg></button>
     </header>
-    <button type="button" class="settings-return nav-item" id="settingsReturn" hidden><svg class="return-ic" data-icon="chevronLeft" aria-hidden="true" focusable="false"></svg><span>返回应用</span></button>
-    <nav class="rail-nav" aria-label="会话操作">
+    <button type="button" class="settings-return nav-item" id="settingsReturn" hidden><svg class="return-ic" data-icon="chevronLeft" aria-hidden="true" focusable="false"></svg><span data-ui-zh="返回应用" data-ui-en="Back to app">返回应用</span></button>
+    <nav class="rail-nav" aria-label="会话操作" data-ui-aria-zh="会话操作" data-ui-aria-en="Session actions">
       <div class="sidebar-session-heading">
-        <button type="button" class="nav-item rail-icon is-active" id="navHome" aria-label="对话" aria-current="page" title="对话"><span class="ni-label">会话</span></button>
-        <button type="button" class="icon-btn" id="navSearch" aria-label="搜索会话" title="搜索会话" aria-controls="groupBody" aria-expanded="false"><svg data-icon="search" aria-hidden="true" focusable="false"></svg></button>
+        <button type="button" class="nav-item rail-icon is-active" id="navHome" aria-label="对话" data-ui-aria-zh="对话" data-ui-aria-en="Chat" aria-current="page" title="对话" data-ui-title-zh="对话" data-ui-title-en="Chat"><span class="ni-label" data-ui-zh="会话" data-ui-en="Sessions">会话</span></button>
+        <button type="button" class="icon-btn" id="navSearch" aria-label="搜索会话" data-ui-aria-zh="搜索会话" data-ui-aria-en="Search sessions" title="搜索会话" data-ui-title-zh="搜索会话" data-ui-title-en="Search sessions" aria-controls="groupBody" aria-expanded="false"><svg data-icon="search" aria-hidden="true" focusable="false"></svg></button>
       </div>
-      <button type="button" class="nav-item" id="navNew"><svg class="ni-ic" data-icon="conversation" aria-hidden="true" focusable="false"></svg><span class="ni-label">新对话</span><svg class="ni-add-ic" data-icon="plus" aria-hidden="true" focusable="false"></svg></button>
-      <button type="button" class="nav-item" id="navExtensions"><svg class="ni-ic" data-icon="box" aria-hidden="true" focusable="false"></svg><span class="ni-label">扩展</span></button>
+      <button type="button" class="nav-item" id="navNew"><svg class="ni-ic" data-icon="conversation" aria-hidden="true" focusable="false"></svg><span class="ni-label" data-ui-zh="新对话" data-ui-en="New chat">新对话</span><svg class="ni-add-ic" data-icon="plus" aria-hidden="true" focusable="false"></svg></button>
+      <button type="button" class="nav-item" id="navExtensions"><svg class="ni-ic" data-icon="box" aria-hidden="true" focusable="false"></svg><span class="ni-label" data-ui-zh="扩展" data-ui-en="Extensions">扩展</span></button>
     </nav>
     <div class="rail-group open">
-      <div class="group-bar"><button type="button" class="group-head" id="groupHead" aria-controls="groupBody" aria-expanded="true"><span>项目</span><svg class="chev" data-icon="chevronRight" aria-hidden="true" focusable="false"></svg></button><button type="button" class="icon-btn project-actions-toggle" id="btnProjectMenu" aria-label="项目操作" aria-controls="projectActions" aria-expanded="false" title="项目操作"><svg data-icon="more" aria-hidden="true" focusable="false"></svg></button></div>
+      <div class="group-bar"><button type="button" class="group-head" id="groupHead" aria-controls="groupBody" aria-expanded="true"><span data-ui-zh="项目" data-ui-en="Projects">项目</span><svg class="chev" data-icon="chevronRight" aria-hidden="true" focusable="false"></svg></button><button type="button" class="icon-btn project-actions-toggle" id="btnProjectMenu" aria-label="项目操作" data-ui-aria-zh="项目操作" data-ui-aria-en="Project actions" aria-controls="projectActions" aria-expanded="false" title="项目操作" data-ui-title-zh="项目操作" data-ui-title-en="Project actions"><svg data-icon="more" aria-hidden="true" focusable="false"></svg></button></div>
       <div class="project-actions" id="projectActions" hidden>
-        <button type="button" class="group-add" id="btnAddProject">添加文件夹</button>
-        <button type="button" class="group-add" id="btnProjectSettings">项目设置</button>
+        <button type="button" class="group-add" id="btnAddProject" data-ui-zh="添加文件夹" data-ui-en="Add folder">添加文件夹</button>
+        <button type="button" class="group-add" id="btnProjectSettings" data-ui-zh="项目设置" data-ui-en="Project settings">项目设置</button>
       </div>
       <div class="group-body" id="groupBody"><div class="projects" id="projects"><div class="hint-empty">加载中…</div></div></div>
     </div>
     <nav class="global-more-menu settings-menu" id="globalMoreMenu" hidden aria-label="设置">
       <div class="settings-search-bar ds-search-field ds-search-control" id="settingsSearchBar">
         <svg class="search-ic" data-icon="search" aria-hidden="true" focusable="false"></svg>
-        <input type="text" class="settings-search-input" id="settingsSearchInput" placeholder="搜索设置..." aria-label="搜索设置">
+        <input type="text" class="settings-search-input" id="settingsSearchInput" placeholder="搜索设置..." data-ui-placeholder-zh="搜索设置..." data-ui-placeholder-en="Search settings..." aria-label="搜索设置" data-ui-aria-zh="搜索设置" data-ui-aria-en="Search settings">
       </div>
-      <section role="group" aria-labelledby="settingsAppearance"><h3 id="settingsAppearance">常规与界面</h3>
-        <button type="button" id="navAppearance"><svg data-icon="sliders" aria-hidden="true" focusable="false"></svg><span>常规</span></button>
-        <button type="button" id="navShortcutHelp" title="查看键盘快捷键"><svg data-icon="keyboard" aria-hidden="true" focusable="false"></svg><span>快捷键</span></button>
+      <section role="group" aria-labelledby="settingsAppearance"><h3 id="settingsAppearance" data-ui-zh="常规与界面" data-ui-en="General and interface">常规与界面</h3>
+        <button type="button" id="navAppearance"><svg data-icon="sliders" aria-hidden="true" focusable="false"></svg><span data-ui-zh="常规" data-ui-en="General">常规</span></button>
+        <button type="button" id="navShortcutHelp" title="查看键盘快捷键" data-ui-title-zh="查看键盘快捷键" data-ui-title-en="View keyboard shortcuts"><svg data-icon="keyboard" aria-hidden="true" focusable="false"></svg><span data-ui-zh="快捷键" data-ui-en="Shortcuts">快捷键</span></button>
       </section>
-      <section role="group" aria-labelledby="settingsWorkspace"><h3 id="settingsWorkspace">工作区</h3>
-        <button type="button" class="settings-destination" id="navPlanner" aria-label="任务" title="任务"><svg data-icon="task" aria-hidden="true" focusable="false"></svg><span>任务与审阅</span><span class="rail-badge" id="planCount"></span></button>
-        <button type="button" id="navBrowser" data-search="浏览器 浏览 权限 配置 临时 browser profile agent preview"><svg data-icon="globe" aria-hidden="true" focusable="false"></svg><span>浏览器</span></button>
+      <section role="group" aria-labelledby="settingsWorkspace"><h3 id="settingsWorkspace" data-ui-zh="工作区" data-ui-en="Workspace">工作区</h3>
+        <button type="button" class="settings-destination" id="navPlanner" aria-label="任务" data-ui-aria-zh="任务" data-ui-aria-en="Tasks" title="任务" data-ui-title-zh="任务" data-ui-title-en="Tasks"><svg data-icon="task" aria-hidden="true" focusable="false"></svg><span data-ui-zh="任务与审阅" data-ui-en="Tasks and reviews">任务与审阅</span><span class="rail-badge" id="planCount"></span></button>
+        <button type="button" id="navBrowser" data-search="浏览器 浏览 权限 配置 临时 browser profile agent preview"><svg data-icon="globe" aria-hidden="true" focusable="false"></svg><span data-ui-zh="浏览器" data-ui-en="Browser">浏览器</span></button>
       </section>
-      <section role="group" aria-labelledby="settingsAccounts"><h3 id="settingsAccounts">模型与账户</h3>
-        <button type="button" id="navProviders" data-search="模型供应商 provider providers 供应商 OAuth oauth 登录 login 认证 authentication 账户 account API Key key subscription 订阅"><svg data-icon="package" aria-hidden="true" focusable="false"></svg><span>模型供应商</span><span class="rp-count" id="providerCount"></span></button>
+      <section role="group" aria-labelledby="settingsAccounts"><h3 id="settingsAccounts" data-ui-zh="模型与账户" data-ui-en="Models and accounts">模型与账户</h3>
+        <button type="button" id="navProviders" data-search="模型供应商 provider providers 供应商 OAuth oauth 登录 login 认证 authentication 账户 account API Key key subscription 订阅"><svg data-icon="package" aria-hidden="true" focusable="false"></svg><span data-ui-zh="模型供应商" data-ui-en="Model providers">模型供应商</span><span class="rp-count" id="providerCount"></span></button>
       </section>
-      <section role="group" aria-labelledby="settingsAgent"><h3 id="settingsAgent">Agent 能力</h3>
-        <button type="button" class="settings-destination" id="navSkills" data-search="技能 skill skills SKILL.md 启用 停用 全局 项目 agent 能力"><svg data-icon="book" aria-hidden="true" focusable="false"></svg><span>技能</span><span class="rail-badge" id="skillCount"></span></button>
+      <section role="group" aria-labelledby="settingsAgent"><h3 id="settingsAgent" data-ui-zh="Agent 能力" data-ui-en="Agent capabilities">Agent 能力</h3>
+        <button type="button" class="settings-destination" id="navSkills" data-search="技能 skill skills SKILL.md 启用 停用 全局 项目 agent 能力"><svg data-icon="book" aria-hidden="true" focusable="false"></svg><span data-ui-zh="技能" data-ui-en="Skills">技能</span><span class="rail-badge" id="skillCount"></span></button>
       </section>
-      <section role="group" aria-labelledby="settingsExtensions"><h3 id="settingsExtensions">扩展与 MCP</h3>
-        <button type="button" id="navMcp" data-search="mcp server 服务器 能力报告 built-in 内置 extension 扩展"><svg data-icon="layers" aria-hidden="true" focusable="false"></svg><span>MCP 配置</span></button>
+      <section role="group" aria-labelledby="settingsExtensions"><h3 id="settingsExtensions" data-ui-zh="扩展与 MCP" data-ui-en="Extensions and MCP">扩展与 MCP</h3>
+        <button type="button" id="navMcp" data-search="mcp server 服务器 能力报告 built-in 内置 extension 扩展"><svg data-icon="layers" aria-hidden="true" focusable="false"></svg><span data-ui-zh="MCP 配置" data-ui-en="MCP settings">MCP 配置</span></button>
       </section>
-      <section role="group" aria-labelledby="settingsApp"><h3 id="settingsApp">系统与应用</h3>
-        <button type="button" id="navEnvironment" data-search="环境 依赖 检查 检测 安装 node npm pi git environment dependencies check install"><svg data-icon="terminal" aria-hidden="true" focusable="false"></svg><span>环境与依赖</span><span class="rp-dot" id="settingsEnvironmentDot" hidden></span></button>
-        <button type="button" id="navSystem" data-search="系统 运行环境 操作系统 架构 宿主 node bridge 项目 健康 网络 代理 宽松 存储 数据 保存 路径 缓存 清理 电源 唤醒 屏幕 休眠 关闭 托盘 退出 system runtime os architecture health network proxy storage cache power awake sleep tray quit"><svg data-icon="monitor" aria-hidden="true" focusable="false"></svg><span>系统</span></button>
-        <button type="button" id="navInfo" data-search="更新 重启 日志 版本 关于 信息 info update restart logs version about pi gui"><svg data-icon="info" aria-hidden="true" focusable="false"></svg><span>信息</span><span class="rp-dot" id="menuUpdateDot" hidden></span><span class="rp-dot" id="piUpdateDot" hidden></span></button>
+      <section role="group" aria-labelledby="settingsApp"><h3 id="settingsApp" data-ui-zh="系统与应用" data-ui-en="System and app">系统与应用</h3>
+        <button type="button" id="navEnvironment" data-search="环境 依赖 检查 检测 安装 node npm pi git environment dependencies check install"><svg data-icon="terminal" aria-hidden="true" focusable="false"></svg><span data-ui-zh="环境与依赖" data-ui-en="Environment and dependencies">环境与依赖</span><span class="rp-dot" id="settingsEnvironmentDot" hidden></span></button>
+        <button type="button" id="navSystem" data-search="系统 运行环境 操作系统 架构 宿主 node bridge 项目 健康 网络 代理 宽松 存储 数据 保存 路径 缓存 清理 电源 唤醒 屏幕 休眠 关闭 托盘 退出 system runtime os architecture health network proxy storage cache power awake sleep tray quit"><svg data-icon="monitor" aria-hidden="true" focusable="false"></svg><span data-ui-zh="系统" data-ui-en="System">系统</span></button>
+        <button type="button" id="navInfo" data-search="更新 重启 日志 版本 关于 信息 info update restart logs version about pi gui"><svg data-icon="info" aria-hidden="true" focusable="false"></svg><span data-ui-zh="信息" data-ui-en="About">信息</span><span class="rp-dot" id="menuUpdateDot" hidden></span><span class="rp-dot" id="piUpdateDot" hidden></span></button>
       </section>
-      <section role="group" aria-labelledby="settingsDiagnostics"><h3 id="settingsDiagnostics">诊断</h3>
-        <button type="button" id="navLogs" data-search="日志 诊断 运行状态与诊断 日志与故障报告 错误 崩溃 排查 兼容 能力 摘要 JSON 导出 清理 logs diagnostics status errors crash troubleshooting compatibility report zip export"><svg data-icon="fileText" aria-hidden="true" focusable="false"></svg><span>日志与诊断</span></button>
+      <section role="group" aria-labelledby="settingsDiagnostics"><h3 id="settingsDiagnostics" data-ui-zh="诊断" data-ui-en="Diagnostics">诊断</h3>
+        <button type="button" id="navLogs" data-search="日志 诊断 运行状态与诊断 日志与故障报告 错误 崩溃 排查 兼容 能力 摘要 JSON 导出 清理 logs diagnostics status errors crash troubleshooting compatibility report zip export"><svg data-icon="fileText" aria-hidden="true" focusable="false"></svg><span data-ui-zh="日志与诊断" data-ui-en="Logs and diagnostics">日志与诊断</span></button>
       </section>
     </nav>
     <div class="rail-spacer"></div>
-    <details class="quota" id="usageDetails"><summary class="quota-head"><svg class="quota-ic" data-icon="context" aria-hidden="true" focusable="false"></svg><span>上下文</span><b id="uPct">—</b></summary><div class="quota-detail"><div class="bar"><span id="uCtxBar"></span></div><div class="quota-note" id="uNote">上下文 —</div><div class="quota-rows"><div><span>输入 / 输出</span><b id="uTok">—</b></div><div><span>缓存读取</span><b id="uCache">—</b></div><div><span>累计成本</span><b id="uCost">—</b></div><div><span>远端额度</span><b id="uQuota">—</b></div></div></div></details>
-    <div class="sidebar-preferences"><button type="button" class="rail-icon nav-item" id="navGlobalMore" aria-label="设置" aria-controls="globalMoreMenu" aria-expanded="false" title="设置"><svg data-icon="settings" aria-hidden="true" focusable="false"></svg><span class="rp-dot" id="updateDot" hidden></span><span>设置</span></button><button type="button" class="icon-btn" id="btnTheme" aria-label="外观与主题" title="外观与主题"><svg data-icon="sun" aria-hidden="true" focusable="false"></svg></button>
+    <details class="quota" id="usageDetails"><summary class="quota-head"><svg class="quota-ic" data-icon="context" aria-hidden="true" focusable="false"></svg><span data-ui-zh="上下文" data-ui-en="Context">上下文</span><b id="uPct">—</b></summary><div class="quota-detail"><div class="bar"><span id="uCtxBar"></span></div><div class="quota-note" id="uNote">上下文 —</div><div class="quota-rows"><div><span data-ui-zh="输入 / 输出" data-ui-en="Input / output">输入 / 输出</span><b id="uTok">—</b></div><div><span data-ui-zh="缓存读取" data-ui-en="Cache reads">缓存读取</span><b id="uCache">—</b></div><div><span data-ui-zh="累计成本" data-ui-en="Total cost">累计成本</span><b id="uCost">—</b></div><div><span data-ui-zh="远端额度" data-ui-en="Remote quota">远端额度</span><b id="uQuota">—</b></div></div></div></details>
+    <div class="sidebar-preferences"><button type="button" class="rail-icon nav-item" id="navGlobalMore" aria-label="设置" data-ui-aria-zh="设置" data-ui-aria-en="Settings" aria-controls="globalMoreMenu" aria-expanded="false" title="设置" data-ui-title-zh="设置" data-ui-title-en="Settings"><svg data-icon="settings" aria-hidden="true" focusable="false"></svg><span class="rp-dot" id="updateDot" hidden></span><span data-ui-zh="设置" data-ui-en="Settings">设置</span></button><button type="button" class="icon-btn" id="btnTheme" aria-label="外观与主题" data-ui-aria-zh="外观与主题" data-ui-aria-en="Appearance and theme" title="外观与主题" data-ui-title-zh="外观与主题" data-ui-title-en="Appearance and theme"><svg data-icon="sun" aria-hidden="true" focusable="false"></svg></button>
       <button type="button" id="sidebarAppUpdate" class="icon-btn sidebar-app-update" aria-label="下载软件更新" hidden>
         <svg class="sidebar-update-ring" viewBox="0 0 24 24" fill="none" aria-hidden="true" focusable="false">
           <circle class="sidebar-update-track" cx="12" cy="12" r="9"></circle>
@@ -128,8 +128,8 @@
       <!-- 侧栏折叠后的展开入口必须留在 .stage-head 的拖拽区**内部**，
            并在自身反向声明 no-drag；放在顶栏外面做覆盖层时，原生标题栏
            命中测试可能把点击当成拖拽起手，页面收不到事件。 -->
-      <nav class="global-rail" id="globalRail" aria-label="折叠的侧栏" hidden>
-        <button type="button" class="rail-icon" id="btnSidebarExpand" aria-label="展开侧边栏" aria-controls="projectSidebar" aria-expanded="true" title="展开侧边栏" hidden><svg data-icon="sidebarExpand" aria-hidden="true" focusable="false"></svg></button>
+      <nav class="global-rail" id="globalRail" aria-label="折叠的侧栏" data-ui-aria-zh="折叠的侧栏" data-ui-aria-en="Collapsed sidebar" hidden>
+        <button type="button" class="rail-icon" id="btnSidebarExpand" aria-label="展开侧边栏" data-ui-aria-zh="展开侧边栏" data-ui-aria-en="Expand sidebar" aria-controls="projectSidebar" aria-expanded="true" title="展开侧边栏" data-ui-title-zh="展开侧边栏" data-ui-title-en="Expand sidebar" hidden><svg data-icon="sidebarExpand" aria-hidden="true" focusable="false"></svg></button>
       </nav>
 
       <div class="conversation-heading">
@@ -141,12 +141,12 @@
       <h1 id="workViewTitle" hidden></h1>
       <div class="sess-plans" id="sessionPlans" hidden></div>
       <div class="head-right">
-        <div class="conversation-actions" role="group" aria-label="会话操作">
-          <button type="button" class="icon-btn" id="btnTopbarNew" aria-label="新对话" title="新对话"><svg data-icon="conversation" aria-hidden="true" focusable="false"></svg></button>
-          <button type="button" class="icon-btn" id="btnTopbarSearch" aria-label="搜索会话" title="搜索会话" aria-controls="groupBody" aria-expanded="false"><svg data-icon="search" aria-hidden="true" focusable="false"></svg></button>
+        <div class="conversation-actions" role="group" aria-label="会话操作" data-ui-aria-zh="会话操作" data-ui-aria-en="Session actions">
+          <button type="button" class="icon-btn" id="btnTopbarNew" aria-label="新对话" data-ui-aria-zh="新对话" data-ui-aria-en="New chat" title="新对话" data-ui-title-zh="新对话" data-ui-title-en="New chat"><svg data-icon="conversation" aria-hidden="true" focusable="false"></svg></button>
+          <button type="button" class="icon-btn" id="btnTopbarSearch" aria-label="搜索会话" data-ui-aria-zh="搜索会话" data-ui-aria-en="Search sessions" title="搜索会话" data-ui-title-zh="搜索会话" data-ui-title-en="Search sessions" aria-controls="groupBody" aria-expanded="false"><svg data-icon="search" aria-hidden="true" focusable="false"></svg></button>
         </div>
-        <button type="button" class="icon-btn" id="btnWorkPanel" aria-label="工作面板" title="工作面板" aria-controls="rightPane" aria-expanded="false"><svg data-icon="panel" aria-hidden="true" focusable="false"></svg></button>
-        <button type="button" class="icon-btn" id="btnMore" title="更多" aria-label="更多操作">
+        <button type="button" class="icon-btn" id="btnWorkPanel" aria-label="工作面板" data-ui-aria-zh="工作面板" data-ui-aria-en="Work panel" title="工作面板" data-ui-title-zh="工作面板" data-ui-title-en="Work panel" aria-controls="rightPane" aria-expanded="false"><svg data-icon="panel" aria-hidden="true" focusable="false"></svg></button>
+        <button type="button" class="icon-btn" id="btnMore" title="更多" data-ui-title-zh="更多" data-ui-title-en="More" aria-label="更多操作" data-ui-aria-zh="更多操作" data-ui-aria-en="More actions">
           <svg data-icon="more" aria-hidden="true" focusable="false"></svg>
         </button>
       </div>
@@ -166,8 +166,8 @@
       <div class="stream" id="stream" role="log" aria-live="off" aria-relevant="additions" aria-atomic="false" aria-label="对话记录">
       <div class="welcome" id="welcome">
         <div class="welcome-pane" id="welcomeRestore" hidden>
-          <h2>正在恢复工作区…</h2>
-          <p>正在连接上次使用的项目。</p>
+          <h2 data-ui-zh="正在恢复工作区…" data-ui-en="Restoring workspace…">正在恢复工作区…</h2>
+          <p data-ui-zh="正在连接上次使用的项目。" data-ui-en="Connecting to the last project.">正在连接上次使用的项目。</p>
         </div>
         <!-- 两块引导一开始就都藏着，等 /api/status 回来再决定显哪一块
              （applyProjectState）。
@@ -187,8 +187,8 @@
               <path class="mascot-eye" d="M57 49V57"></path>
             </g>
           </svg>
-          <h2>开始一个任务</h2>
-          <p>在下方输入你想完成的事。</p>
+          <h2 data-ui-zh="开始一个任务" data-ui-en="Start a task">开始一个任务</h2>
+          <p data-ui-zh="在下方输入你想完成的事。" data-ui-en="Describe what you want to complete below.">在下方输入你想完成的事。</p>
         </div>
 
         <!-- 形态 B：还没选项目。
@@ -197,11 +197,11 @@
              不该由程序替用户决定。 -->
         <div class="welcome-pane" id="welcomeNoProj" hidden>
           <svg class="welcome-mark" data-icon="folder" aria-hidden="true" focusable="false"></svg>
-          <h2>打开项目，开始工作</h2>
-          <p>选择 Pi 将要读写和执行命令的项目文件夹。</p>
+          <h2 data-ui-zh="打开项目，开始工作" data-ui-en="Open a project to get started">打开项目，开始工作</h2>
+          <p data-ui-zh="选择 Pi 将要读写和执行命令的项目文件夹。" data-ui-en="Choose the project folder Pi will read, write, and run commands in.">选择 Pi 将要读写和执行命令的项目文件夹。</p>
           <button type="button" class="welcome-cta" id="btnPickProject">
             <svg data-icon="plus" aria-hidden="true" focusable="false"></svg>
-            <span>添加文件夹</span>
+            <span data-ui-zh="添加文件夹" data-ui-en="Add folder">添加文件夹</span>
           </button>
         </div>
       </div>
@@ -212,10 +212,11 @@
     <div class="composer" id="chatComposer">
       <div class="composer-box ds-composer-field" id="composerBox">
         <div class="attach-tray" id="attachTray" role="list" aria-label="待发送附件" hidden></div>
-        <textarea id="input" rows="1" placeholder="描述任务，或输入 / 查看命令…" aria-label="输入消息" aria-describedby="connText"></textarea>
+        <div id="classicAttachmentNotice" class="hint-empty" role="status" data-ui-zh="此会话的附件仅在当前页面保留，刷新后需重新添加。" data-ui-en="Attachments in this session only last for this page. Add them again after refreshing." hidden>此会话的附件仅在当前页面保留，刷新后需重新添加。</div>
+        <textarea id="input" rows="1" placeholder="描述任务，或输入 / 查看命令…" data-ui-placeholder-zh="描述任务，或输入 / 查看命令…" data-ui-placeholder-en="Describe a task, or type / to browse commands…" aria-label="输入消息" data-ui-aria-zh="输入消息" data-ui-aria-en="Message input" aria-describedby="connText"></textarea>
         <div class="composer-bar">
           <div class="cb-left">
-            <button type="button" class="icon-btn" id="btnAttach" title="添加文件：图片 / PDF / Word / 文本" aria-label="添加文件">
+            <button type="button" class="icon-btn" id="btnAttach" title="添加文件：图片 / PDF / Word / 文本" data-ui-title-zh="添加文件：图片 / PDF / Word / 文本" data-ui-title-en="Add files: images / PDF / Word / text" aria-label="添加文件" data-ui-aria-zh="添加文件" data-ui-aria-en="Add files">
               <svg data-icon="plus" aria-hidden="true" focusable="false"></svg>
             </button>
             <input type="file" id="fileInput" multiple hidden>
@@ -241,11 +242,11 @@
             <button type="button" class="chip" id="btnThink" hidden aria-hidden="true" tabindex="-1" title="思考强度" aria-label="思考强度" aria-controls="composerPopover" aria-expanded="false">
               <span id="thinkText">思考 —</span>
             </button>
-            <button type="button" class="btn-stop" id="btnStop" title="停止" aria-label="停止" hidden>
+            <button type="button" class="btn-stop" id="btnStop" title="停止" data-ui-title-zh="停止" data-ui-title-en="Stop" aria-label="停止" data-ui-aria-zh="停止" data-ui-aria-en="Stop" hidden>
               <svg data-icon="stop" aria-hidden="true" focusable="false"></svg>
-              <span>停止</span>
+              <span data-ui-zh="停止" data-ui-en="Stop">停止</span>
             </button>
-            <button type="button" class="mic-btn" id="btnSend" disabled title="发送" aria-label="发送消息">
+            <button type="button" class="mic-btn" id="btnSend" disabled title="发送" data-ui-title-zh="发送" data-ui-title-en="Send" aria-label="发送消息" data-ui-aria-zh="发送消息" data-ui-aria-en="Send message">
               <svg data-icon="paperPlane" aria-hidden="true" focusable="false"></svg>
             </button>
           </div>

@@ -3,6 +3,7 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
 (async()=>{
  let createSessionToolBridge;try{({createSessionToolBridge}=await import('../server/session-tool-bridge.js'));}catch(e){if(e.code!=='ERR_MODULE_NOT_FOUND')throw e;}
  assert.equal(typeof createSessionToolBridge,'function','private per-launch tool guard is required');
+ const {createToolApprovalSettings}=await import('../server/tool-approval-settings.js');
  const {createSessionToolScheduler}=await import('../server/session-tool-scheduler.js');
  const world=fs.mkdtempSync(path.join(os.tmpdir(),'pi-tool-private-')),scheduler=createSessionToolScheduler();let native='native-A';
  const a=createSessionToolBridge({scheduler,launch:{},getCwd:()=>world,readState:async()=>({sessionId:native}),supported:true});
@@ -15,6 +16,18 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   });request.on('error',reject);request.end(JSON.stringify(body));
  });
  try{
+  await check('tool approval settings fail closed when persistence is corrupt',async()=>{
+    const settingsDir=fs.mkdtempSync(path.join(os.tmpdir(),'pi-tool-approval-'));
+    try {
+      const settings=createToolApprovalSettings({dataDir:settingsDir});
+      assert.deepEqual(settings.get(),{ok:true,enabled:false});
+      assert.deepEqual(settings.set(true),{ok:true,enabled:true});
+      assert.equal(settings.requireApproval(),true);
+      fs.writeFileSync(path.join(settingsDir,'tool-approval-settings.json'),'{}');
+      assert.deepEqual(settings.get(),{ok:false,code:'approval_settings_unavailable'});
+      assert.throws(()=>settings.requireApproval(),error=>error.code==='approval_settings_unavailable');
+    } finally { fs.rmSync(settingsDir,{recursive:true,force:true}); }
+  });
   const sa=await a.prepare(),sb=await b.prepare();
   // Contract excerpts from Pi 1.6.0's public declarations. No installed Pi,
   // credentials, global npm directory or external model is used by this suite.
@@ -130,6 +143,29 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
   function extension(spec,post){const hooks=new Map();const installed=installToolGuard({on:(type,fn)=>hooks.set(type,fn),getAllTools:()=>[{name:'write',sourceInfo:{source:'builtin',path:'builtin:write',scope:'temporary',origin:'top-level'}}]},
     {url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN,retryDelayMs:1,...(post?{post}:{})});
     const ctx={cwd:world,sessionManager:{getSessionId:()=> 'native-fixture'}};return{hooks,installed,ctx};}
+  await check('tool approval is fail-closed when UI is unavailable or declines',()=>fixture({},async(guard,spec)=>{
+    let begins=0;
+    const x=extension(spec,async(action)=>{if(action==='begin')begins++;return action==='hello'?{ok:true,approvalRequired:true}:{ok:true};});
+    try {
+      const blocked=await x.hooks.get('tool_call')({toolName:'write',toolCallId:'approval-none',input:{}},x.ctx);
+      assert.deepEqual(blocked,{block:true,reason:'Tool approval is unavailable.'});
+      x.ctx.ui={confirm:async()=>false};
+      const declined=await x.hooks.get('tool_call')({toolName:'write',toolCallId:'approval-no',input:{}},x.ctx);
+      assert.deepEqual(declined,{block:true,reason:'Tool call was not approved.'});
+      assert.equal(begins,0);
+      assert.equal(x.installed.status().leases,0);
+    } finally { x.installed.dispose(); }
+  }));
+  await check('tool approval accepts only an explicit true and submits one lease',()=>fixture({},async(guard,spec)=>{
+    let begins=0;
+    const x=extension(spec,async(action)=>{if(action==='begin')begins++;return action==='hello'?{ok:true,approvalRequired:true}:{ok:true};});
+    x.ctx.ui={confirm:async()=>true};
+    try {
+      const allowed=await x.hooks.get('tool_call')({toolName:'write',toolCallId:'approval-yes',input:{}},x.ctx);
+      assert.equal(allowed,undefined); assert.equal(begins,1);
+      await x.hooks.get('tool_execution_end')({toolCallId:'approval-yes'});
+    } finally { x.installed.dispose(); }
+  }));
   await check('first hello transport failure recovers without a prompt and tool_call joins the same initialization',()=>fixture({},async(guard,spec)=>{
     let hellos=0,begins=0,release;const gate=new Promise(resolve=>{release=resolve;});
     const x=extension(spec,async(action,body,options)=>{if(action==='hello'&&++hellos===1){await gate;throw Error('synthetic transient');}if(action==='begin')begins++;return toolTransport({url:spec.env.PI_GUI_TOOL_URL,token:spec.env.PI_GUI_TOOL_TOKEN},action,body,options);});
@@ -282,7 +318,8 @@ let passed=0;async function check(name,run){await run();passed++;console.log('PA
       // source probing or orchestration. Keep those collaborators explicit.
       nativeParentPolicy:null,bindRuntimeToolPolicy:null,resolveToolCommonDir:async()=>({commonDir:null}),
       createSubagentParent:()=>({}),sessions:{},nativeSubagentsRef:null,
-      createSessionToolBridge:options=>createSessionToolBridge({...options,resolveCoordination:null,supported:true,initializationMs:1000,readTimeoutMs:80,retryDelayMs:1}),publishClassicExecution:()=>{}});
+      createSessionToolBridge:options=>createSessionToolBridge({...options,resolveCoordination:null,supported:true,initializationMs:1000,readTimeoutMs:80,retryDelayMs:1}),publishClassicExecution:()=>{},
+      toolApprovalSettings:{requireApproval:()=>false}});
     guard=vm.runInNewContext(classicAssembly+'\nprimaryToolGuard',scope);
     try{rpc.start();await until(()=>rpc.getState().state==='ready');scope.primarySessionWitnessEpoch=rpc.providerSessionEpoch();
       const spec=await guard.prepare();

@@ -3137,7 +3137,11 @@ staticCheck();
 
   // --- 弹层：更多 ---
   $('btnMore').click();
-  check('更多菜单 6 项（含本会话变更与开发进程，重启已移入设置）', () => window.document.querySelectorAll('#modalCard .modal-item').length === 6);
+  check('更多菜单保留原有六项并新增从消息分叉，重启仍在设置中', () => {
+    const labels = [...window.document.querySelectorAll('#modalCard .modal-item')].map(item => item.textContent.trim());
+    const expected = ['从消息分叉', '本会话变更', '开发进程', '重命名会话', '导出会话 HTML', '压缩上下文', '会话统计'];
+    return labels.length === expected.length && expected.every(label => labels.includes(label));
+  });
   $('modal').click();
 
   // --- 导出：相对路径补成绝对 ---
@@ -3395,9 +3399,18 @@ staticCheck();
 
   // --- 附件 ---
   const mkFile = (name, content, type) => new window.File([content], name, { type });
+  const pickFile = (picker, file) => {
+    Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+    try { picker.dispatchEvent(new window.Event('change', { bubbles: true })); }
+    finally { delete picker.files; }
+  };
 
-  await window.handleFiles([mkFile('shot.png', tinyPng(), 'image/png')]);
-  await new Promise((r) => setTimeout(r, 20));
+  const classicFilePicker = $('fileInput');
+  check('Classic 只挂载本输入区的附件选择器', () =>
+    $('chatComposer').contains(classicFilePicker) && !$('runtimeView').querySelector('input[type=file]'));
+  $('btnAttach').click();
+  pickFile(classicFilePicker, mkFile('shot.png', tinyPng(), 'image/png'));
+  await settleSmokeUI();
   check('图片附件渲染缩略图', () => window.document.querySelectorAll('#attachTray .att-thumb img').length === 1);
   check('附件托盘已显示', () => $('attachTray').hidden === false);
   check('仅有附件也能发送', () => $('btnSend').disabled === false);
@@ -4604,11 +4617,11 @@ staticCheck();
       check('MCP 配置页：闭集外的 state 显示「状态未知」，不打印上游原文', () =>
         (/状态未知/.test(mcpRow(c4, 'fs').textContent) && !/zz-upstream-raw/.test(c4.innerHTML)) || c4.textContent.slice(0, 400));
 
-      // pi 给的 note（项目未信任导致 mcp.json 被忽略）如实显示
+      // 任意 Pi note 不可用来推测项目信任状态，也不能原样显示
       stubMcpServers = { ...saved, runtime: { ...saved.runtime, note: '<project> is ignored because the project is not trusted.' } };
       const c5 = await openMcpPage();
-      check('MCP 配置页：把 pi 关于「项目 mcp.json 被忽略」的说明显示出来', () =>
-        /is ignored because the project is not trusted/.test(c5.textContent) || c5.textContent.slice(0, 400));
+      check('MCP 配置页：Pi 附注只提示存在，不泄漏原文或误指信任状态', () =>
+        (/MCP 状态说明/.test(c5.textContent) && !/is ignored because|检查项目配置与信任状态/.test(c5.textContent)) || c5.textContent.slice(0, 400));
 
       /* P20.6-Fix-2 Blocker A：未信任时同名项不覆盖用户级 ——
        * 用户级那条**不能**标成「被项目覆盖」，项目那条标「项目未信任」。 */
@@ -8895,8 +8908,25 @@ staticCheck();
       ordinaryCalls.slice(beforeSwitch).some(c => !c.body && new URL(c.url, 'http://fixture').searchParams.get('conversationId') === targetConversation));
     check('P14-D 收口：所选会话历史在普通会话视图可见', () =>
       $('workspace').dataset.workspaceView === 'runtime' && $('runtimeView').textContent.includes('新会话历史正文'));
+    const runtimePicker = $('fileInput');
+    const classicCount = window.S.attachments.length;
+    check('进入普通会话后只挂载该会话的文件选择器，不能选到隐藏的 Classic', () =>
+      !classicFilePicker.isConnected && $('runtimeView').contains(runtimePicker)
+      && window.document.querySelectorAll('#fileInput').length === 1);
+    const hiddenDrop = new window.Event('drop', { bubbles: true, cancelable: true });
+    Object.defineProperty(hiddenDrop, 'dataTransfer', { value: { files: [mkFile('hidden.txt', 'hidden', 'text/plain')] } });
+    $('composerBox').dispatchEvent(hiddenDrop);
+    check('隐藏的 Classic 输入框不会接收文件拖放', () => window.S.attachments.length === classicCount);
+    pickFile(runtimePicker, mkFile('ascii.png', tinyPng(), 'image/png'));
+    await settleSmokeUI();
+    check('直接选择图片出现在可见普通会话托盘，不写入隐藏的 Classic 草稿', () =>
+      !$('runtimeView').querySelector('.rtc-attachment-tray').hidden
+      && $('runtimeView').querySelector('.rtc-attachment-tray .att-preview')?.title.includes('ascii.png')
+      && window.S.attachments.length === classicCount);
     stubSwitch = { ok: true, id: 'bbbbbbbbbbbbbbbb', title: '帮我写个登录功能' };
     leaveOrdinaryFixture();
+    check('返回 Classic 还原原选择器，不保留隐藏的 Runtime 文件入口', () =>
+      $('fileInput') === classicFilePicker && !runtimePicker.isConnected);
 
     $('navPlanner').click();
     const oldSurface = $('workSurface').querySelector('.planner-pane');

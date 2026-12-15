@@ -31,7 +31,8 @@ const gitMarker = root => {
 // not reconstructed from a possibly stale get_state response.
 export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = getCwd, readState, supported, toolPolicy: defaultToolPolicy = null, bindToolPolicy = null,
   capture = () => null, isCurrent = () => true, canRevalidate = () => false, isInitializing = () => false, onEvent = () => {}, audit = null,
-  initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false } = {}) {
+  initializationMs = 30000, readTimeoutMs = 1000, retryDelayMs = 50, resolveCoordination = null, allowLegacyPolicy = () => false,
+  requireToolApproval = () => false } = {}) {
   let server = null, binding = null, disposed = false, preparing = null, preparingOptions = null, revision = 0;
   const bindings = new Set();
   const sourceKey = () => launch.identityKey?.() ?? launch.packageDir?.() ?? null;
@@ -177,11 +178,12 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
           if (b.paused || b.native !== previousNative && b.native !== body.sessionId) fail('stale_runtime');
           b.native = body.sessionId; b.witness = witness; b.finishInitial(true);
         } catch (error) { if (changingNative && b.epoch === epoch) revoke(b); throw error; }
-        return json(res,200,{ok:true});
+        return json(res,200,{ok:true,approvalRequired:requireToolApproval() === true});
       }
       if (body.sessionId !== b.native || !text(b.native)) fail('stale_runtime');
       if (req.url !== '/begin') fail('invalid_request');
-      if (!closed(body,['sessionId','callId','toolCallId','readOnly',...(b.toolPolicy?['evidence','launchProof','registry']:[]),...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean' || b.calls.has(body.callId)) fail('invalid_request');
+      if (!closed(body,['sessionId','callId','toolCallId','readOnly','approvalApproved',...(b.toolPolicy?['evidence','launchProof','registry']:[]),...(audit?['audit']:[])]) || !text(body.callId) || !text(body.toolCallId) || typeof body.readOnly !== 'boolean'
+        || Object.hasOwn(body,'approvalApproved') && typeof body.approvalApproved !== 'boolean' || b.calls.has(body.callId)) fail('invalid_request');
       // The extension reports a registry observation, not its own authorization.
       // Only the policy and per-launch proof bound by backend prepare can classify
       // control/native tools; a request's readOnly flag is ignored on this path.
@@ -199,6 +201,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
       const refreshing = revalidation(b,witness);
       await current(b,b.native,witness,epoch,refreshing);
       check(b,witness,epoch,refreshing);
+      if (requireToolApproval() && body.approvalApproved !== true) fail('tool_approval_required');
       b.witness = witness;
       if (b.paused || b.calls.has(body.callId)) fail('tool_wait_cancelled');
       // A nested control call under codemode/another writer would still inherit
@@ -215,6 +218,7 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
         check(b,witness,epoch);
         await audit?.({phase:'begin',callId:body.callId,audit:body.audit});
         check(b,witness,epoch);
+        if (requireToolApproval() && body.approvalApproved !== true) fail('tool_approval_required');
         if (b.paused || res.destroyed || b.calls.get(body.callId) !== call) fail('tool_wait_cancelled');
       } catch (error) {
         // Acquisition failure never owned a writer. Once granted, loss of an ACK
@@ -323,6 +327,9 @@ export function createSessionToolBridge({ scheduler, launch, getCwd, getRoot = g
     ready(cwd = getCwd(), sessionId = binding?.native) {
       try { const b = binding; return Boolean(b && valid(b) && b.native && b.native === sessionId && b.cwd === directory(cwd) && b.witness !== undefined && isCurrent(b.witness)); }
       catch { return false; }
+    },
+    assertApprovalReady() {
+      if (requireToolApproval() && !this.ready()) fail('tool_guard_unavailable');
     },
     assertControlCall(toolCallId, toolName) { controlCall(toolCallId,toolName); return true; },
     captureParentBuiltins(toolCallId) {

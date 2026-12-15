@@ -90,6 +90,8 @@ function res() {
     assert.equal(t.tools, 5);
     assert.equal(t.resources, 1);
     assert.equal(t.resourceTemplates, 0);
+    assert.equal(sanitizeRuntimeServer({ toolCount: 210, tools: ['sample'] }).tools, 210, '工具展示列表有截断，以真实计数为准');
+    assert.equal(sanitizeRuntimeServer({ toolCount: null, tools: null }).tools, null, '未知不冒充零工具');
   });
   check('A·transport 读取 mcpNative 真实投影字段 transportType', () => {
     assert.equal(sanitizeRuntimeServer({ name: 'x', transportType: 'stdio' }).transport, 'stdio');

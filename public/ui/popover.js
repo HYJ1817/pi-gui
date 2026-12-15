@@ -342,7 +342,7 @@ export function toggleHelpPop(target, text) {
   }
   const description = document.createElement('div');
   description.id = helpTextId;
-  description.textContent = text;
+  description.textContent = typeof text === 'function' ? text() : text;
   pop.replaceChildren(description);
   openPop(target, { help: true, align: 'left' });
 }

@@ -265,6 +265,24 @@ test('initial binary and over-limit text still use terminal fallback with no enc
     controller.dispose(); host.remove(); toolbar.remove();
   }
 });
+test('preview engine error after metadata success keeps terminal fallback and never reports an editor error', async () => {
+  const [, , { mountFilePreview }] = await imports;
+  const host = document.createElement('div'), toolbar = document.createElement('div');
+  document.body.append(toolbar, host);
+  let reads = 0;
+  const controller = mountFilePreview(host, { path: 'docs/binary.txt' }, { toolbar, transport: {
+    metadata: async () => ({ ok: true, file: { name: 'binary.txt', fileId: 'binary', bytes: 2 } }),
+    content: async () => { reads++; return { ok: true, bytes: new Uint8Array([0, 1]) }; },
+  } });
+  await controller.ready;
+  const fallback = host.querySelector('.fp-fallback');
+  assert.ok(fallback, 'the preview host must expose the terminal fallback');
+  assert.ok(fallback.textContent.trim(), 'the fallback must explain why inline preview is unavailable');
+  assert.equal(host.querySelector('.fp-text-source'), null);
+  assert.equal(toolbar.querySelector('.fp-editor-error'), null, 'a preview failure is not an editor failure');
+  assert.equal(reads, 1);
+  controller.dispose(); host.remove(); toolbar.remove();
+});
 test('changing encodings cannot render more than 100,000 lines, but the same menu can recover', async () => {
   const [, , , text] = await imports;
   // Each U+0A00 character becomes a line feed if the endianness is reversed.
@@ -348,6 +366,17 @@ test('Markdown keeps code literal, renders formula/table/TOC and controlled imag
   assert.equal(f.ctx.host.querySelectorAll('script,iframe').length, 0); assert.match(f.ctx.host.textContent, /<script>bad\(\)<\/script>/);
   const search = f.ctx.toolbar.querySelector('input'); search.value = 'Heading'; search.dispatchEvent(new dom.window.Event('input'));
   assert.equal(f.ctx.host.querySelectorAll('mark.fp-md-hit').length, 1); assert.equal(f.reads.length, 1);
+  engine.dispose(); f.dispose();
+});
+test('Markdown double backticks keep literal ticks, images and formulas inert in the document reader', async () => {
+  const [, , , , markdown] = await imports;
+  const literal = '![example](in-code.png) $x$ ` one';
+  const f = context('`` ' + literal + ' ``\n\n![actual](outside.png)', 'readme.md');
+  const engine = await markdown.mount(f.ctx);
+  assert.deepEqual(f.errors, []);
+  assert.deepEqual(f.reads.map(r => r.href), ['outside.png']);
+  assert.equal(f.ctx.host.querySelector('code').textContent, literal);
+  assert.equal(f.ctx.host.querySelector('code img, .fp-math-inline, .fp-math-display'), null);
   engine.dispose(); f.dispose();
 });
 test('Markdown relative links freshly project descriptors; authored marker strings remain literal', async () => {

@@ -7,6 +7,8 @@ const { PassThrough } = require('node:stream');
   let checks = 0;
   const check = (label, value) => { assert.ok(value, label); checks++; console.log('  ok  ' + label); };
   const { createGitRoutes } = await import('../server/git-routes.js');
+  const { createRuntimeGitEdits } = await import('../server/runtime-git-edits.js');
+  const { createExecutionToolProjection } = await import('../server/execution-timeline.js');
   const { createRuntimeRegistry } = await import('../server/runtime-registry.js');
   const { createWorktrees } = await import('../server/worktrees.js');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'p324-changes-'));
@@ -27,13 +29,14 @@ const { PassThrough } = require('node:stream');
       request: async () => null, dispose: async () => {}, getState: () => ({}), cleanupConfirmed: () => true }) };
   let registry = createRuntimeRegistry(options), classicReads = 0;
   const protectedRoots = [];
+  const liveEdits = new Map();
   const routes = createGitRoutes({ protectedRoots, runtime: { getCurrentCwd() { classicReads++; return repo; } },
     withScopedWorkspace: (req, action) => {
       const id = req.headers?.['x-pi-gui-conversation'];
       if (id === undefined) return action(null);
       const identity = registry.workspaceIdentityOf(id);
       if (!identity) throw Object.assign(Error('unknown_conversation'), { code: 'unknown_conversation' });
-      return worktrees.withWorkspace(identity, workspace => action(workspace.root));
+      return worktrees.withWorkspace(identity, workspace => action(workspace.root, liveEdits.get(id)?.markStatus));
     } });
   const response = () => ({ code: 0, writeHead(code) { this.code = code; }, end(body) { this.body = JSON.parse(body); } });
   const request = async (id, operation = 'status', payload = { path: 'a.txt', planned: true }) => {
@@ -71,6 +74,59 @@ const { PassThrough } = require('node:stream');
     check('status projectRoot is authoritative A root', path.resolve((await request(a.id)).body.projectRoot) === path.resolve(a.workspace.path));
     check('A diff is scoped', JSON.stringify((await request(a.id, 'diff')).body).includes('changed-A'));
     check('A open is scoped', (await request(a.id, 'open')).body.abs === path.join(a.workspace.path, 'a.txt'));
+    const ledgerRoot = a.workspace.path;
+    protectedRoots.push(path.join(ledgerRoot,'app-data','.uploads'));
+    const edits = createRuntimeGitEdits({cwd: path.join(ledgerRoot, 'app-data'), workspace: {root:ledgerRoot}});
+    const tools = createExecutionToolProjection({edits});
+    liveEdits.set(a.id, edits);
+    const begin = (id, value, toolName = 'edit') => tools.observe({type:'tool_execution_start',
+      toolCallId:id, toolName, args:{path:value}, bridgeRun:1});
+    const end = (id, more = {}) => tools.observe({type:'tool_execution_end', toolCallId:id, isError:false, bridgeRun:1, ...more});
+    const aFile = path.join(ledgerRoot, 'a.txt');
+    begin('read', aFile, 'read'); end('read');
+    begin('shell', aFile, 'bash'); end('shell');
+    begin('failure', aFile); end('failure', {isError:true}); end('failure');
+    begin('unchanged', aFile); end('unchanged', {result:{details:{diff:''}}});
+    begin('collision', aFile); begin('collision', aFile); end('collision');
+    begin('mismatch', aFile); end('mismatch', {toolName:'write'}); end('mismatch');
+    begin('recovered', aFile); end('recovered', {recovered:true});
+    begin('nested', aFile); end('nested', {parentToolCallId:'parent'});
+    begin('external', path.join(repo,'a.txt')); end('external');
+    begin('protected', path.join(ledgerRoot, original)); end('protected');
+    begin('stale', aFile); tools.observe({type:'agent_settled'}); end('stale');
+    end('missing-start', {toolName:'write', args:{path:aFile}});
+    const none = (await request(a.id)).body;
+    check('no attribution for failed, no-op, read, shell, stale, ambiguous or out-of-scope edits',
+      none.sessionEditCount === 0 && !none.files.some(row => row.sessionEdited));
+    begin('edit|1', '../a.txt'); end('edit|1');
+    begin('write', aFile, 'write'); end('write', {toolName:'write'});
+    const marked = (await request(a.id)).body;
+    check('successful relative edit and absolute write share a single authorized Git row',
+      marked.sessionEditCount === 1 && marked.files[0].sessionEdited && !JSON.stringify(marked).includes('owned-fixture'));
+    check('neither peer nor Classic inherits A marks', !(await request(b.id)).body.files.some(row => row.sessionEdited)
+      && !(await request(undefined)).body.files.some(row => row.sessionEdited));
+    begin('new', 'a.txt', 'write');
+    fs.writeFileSync(path.join(ledgerRoot,'app-data','a.txt'), 'not tracked');
+    end('new');
+    const nested = (await request(a.id)).body;
+    check('different directories with the same basename remain distinct',
+      nested.sessionEditCount === 2 && nested.files.filter(row => row.sessionEdited).length === 2);
+    fs.unlinkSync(path.join(ledgerRoot,'app-data','a.txt'));
+    const reverted = (await request(a.id)).body;
+    check('reverted edit stays in the count but not in the Git list', reverted.sessionEditCount === 2 && reverted.files.length === 1);
+    const folder = path.join(ledgerRoot, 'new');
+    fs.mkdirSync(folder);
+    begin('fresh', '../new/child.txt', 'write');
+    fs.writeFileSync(path.join(folder, 'child.txt'), 'new');
+    end('fresh');
+    const collapsed = (await request(a.id)).body;
+    check('collapsed untracked directory is marked without leaking extra child paths', collapsed.sessionEditCount === 3
+      && collapsed.files.some(row => row.path === 'new' && row.isDir && row.sessionEdited)
+      && !JSON.stringify(collapsed).includes('child.txt'));
+    fs.unlinkSync(path.join(folder, 'child.txt')); fs.rmdirSync(folder);
+    tools.observe({type:'execution_branch'});
+    check('branch boundary clears old attribution', (await request(a.id)).body.sessionEditCount === 0);
+    liveEdits.delete(a.id); protectedRoots.pop();
     check('restore A succeeds', (await request(a.id, 'restore')).body.ok);
     check('restore A changes only A', fs.readFileSync(path.join(a.workspace.path, 'a.txt'), 'utf8') === 'base-a\n'
       && fs.readFileSync(path.join(b.workspace.path, 'b.txt'), 'utf8') === 'changed-B\n' && fs.readFileSync(path.join(repo, 'a.txt'), 'utf8') === 'classic\n');

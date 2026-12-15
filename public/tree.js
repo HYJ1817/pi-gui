@@ -184,8 +184,18 @@ export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id)
    * 真正需要「结构」的只有分叉点，所以改成：**全部左对齐 + 在分叉处标一下**。 */
   const walk = (list) => {
     for (const n of list) {
-      const div = document.createElement('div');
+      const id = n.entry?.id;
+      const forkable = Boolean(id && fork && canFork(n.entry));
+      const div = document.createElement(forkable ? 'button' : 'div');
       div.className = 'tree-node';
+      if (forkable) {
+        div.type = 'button';
+        div.setAttribute('aria-label', '从此消息分叉');
+        const action = document.createElement('span');
+        action.className = 'tree-fork-action';
+        action.textContent = '从消息分叉';
+        div.appendChild(action);
+      }
 
       const short = entryText(n.entry);
       const full = entryText(n.entry, 240);
@@ -209,8 +219,7 @@ export function renderTree(nodes, box, { fork = id => { closeModal(); onFork(id)
         div.appendChild(fk);
       }
 
-      const id = n.entry?.id;
-      if (id && fork && canFork(n.entry)) {
+      if (forkable) {
         /* 节点文本截到 56 字，两条开头相似的消息会看不出区别 ——
          * 悬停给出完整那行，再补上可点击的说明。 */
         div.title = full === short ? '点击从此节点分叉' : `${full}\n点击从此节点分叉`;
@@ -285,7 +294,8 @@ export function openBranchPanel(target = null) {
       fork: entryId => void branch({ type: 'fork', entryId }),
       canFork: entry => (entry.message?.role || entry.role) === 'user',
     }
-      : { fork: entryId => { if (current() && !branching) { closeModal(); onFork(entryId); } } });
+      : { fork: entryId => { if (current() && !branching) { closeModal(); onFork(entryId); } },
+        canFork: entry => (entry.message?.role || entry.role) === 'user' });
     const busy = value => {
       pending = value; refresh.disabled = value || runtime && !readable();
       clone.disabled = value || unconfirmed || runtime && !readable();

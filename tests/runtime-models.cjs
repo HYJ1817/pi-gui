@@ -265,7 +265,10 @@ const assert = require('node:assert/strict');
     } finally { scoped.dispose(); }
   }
   const lateDraftGate = {}; draftGate = lateDraftGate; const lateDraft = draftController.prepareDraft('draft-B'); await until(() => lateDraftGate.resolve);
+  const handoffDraft = draftStore.get('draft-B');
   draftStore.seed({ backendInstance: 'replacement', items: [draftItem('draft-B')] });
+  ok('backend handoff keeps the dormant recovery object but changes the request identity',
+    draftStore.get('draft-B') === handoffDraft && !draftController.get('draft-B')?.preparing);
   lateDraftGate.resolve({ ok: true, scope: draftScope('draft-B'), models: [model('a')], defaultModel: { provider: 'fixture', id: 'a' } });
   ok('late draft catalog is rejected after backend identity replacement', await lateDraft === false && !draftController.get('draft-B')?.model);
   draftController.dispose();

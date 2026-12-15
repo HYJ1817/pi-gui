@@ -19,6 +19,10 @@ const { JSDOM } = require('jsdom');
   const {
     saveAttachmentDraft,
     readAttachmentDraft,
+    readAttachmentSnapshot,
+    clearAcceptedAttachments,
+    provisionalAttachmentKey,
+    attachmentDraftKey,
     clearAttachmentDraft,
     attachmentFromRehydrated,
   } = await import('../public/runtime-attachment-draft.js');
@@ -91,6 +95,43 @@ const { JSDOM } = require('jsdom');
   ok('clear 返回成功', clearAttachmentDraft(KEY) === true);
   ok('clear 后读取为空', readAttachmentDraft(KEY).length === 0);
   ok('空 key clear 返回 false', clearAttachmentDraft(null) === false);
+
+  // Window-only receipts for new project drafts cannot use the shared text key.
+  const draft = { item: { kind: 'project', conversationId: 'draft-A', projectDraft: true, provisional: true,
+    hasHistory: false, nativeSessionId: null, workspace: { projectId: 'p', workspaceId: 'ws', workspaceEpoch: 'e' } } };
+  const temporary = provisionalAttachmentKey(draft, 'backend'), tempKey = attachmentDraftKey(temporary);
+  const tab = dom.window.sessionStorage;
+  ok('临时键仅供有后端身份的未发送项目草稿', temporary && !provisionalAttachmentKey(draft, null)
+    && !provisionalAttachmentKey({ item: { ...draft.item, projectDraft: false } }, 'backend')
+    && !provisionalAttachmentKey({ ...draft, owner: { conversationId: 'other' } }, 'backend'));
+  ok('后端重启、项目、工作区、代次、会话各自隔离', provisionalAttachmentKey(draft, 'other') !== temporary
+    && provisionalAttachmentKey({ item: { ...draft.item, conversationId: 'draft-B' } }, 'backend') !== temporary
+    && Object.keys(draft.item.workspace).every(field => provisionalAttachmentKey({ item: { ...draft.item,
+      workspace: { ...draft.item.workspace, [field]: 'other' } } }, 'backend') !== temporary));
+  const privateItem = ready({ path: 'C:/secret', dataUrl: 'data:image/png;base64,Zg==', text: '正文', name: 'C:/secret/说明.md' });
+  ok('临时附件只写当前窗口，不写本地持久存储或原始字段',
+    saveAttachmentDraft(temporary, [privateItem]) && !localStorage.getItem(tempKey)
+    && !!tab.getItem(tempKey) && !/正文|C:|data:image/.test(tab.getItem(tempKey)));
+  tab.setItem(tempKey, JSON.stringify({ v: 1, at: Date.now(), items: [privateItem] }));
+  ok('不接受客户端数据自带正文、路径或预览权限', !/正文|C:|data:image/.test(JSON.stringify(readAttachmentDraft(temporary))));
+  const large = Array.from({ length: 650 }, (_, i) => ready({ name: 'n'.repeat(115), serverId: 'aaaaaaaaaaaaaaaaaaaaaaaa_' + i + '.txt' }));
+  ok('稳定原生键兼容大于 128 项、128 Ki 字符的完整 v1 草稿，不应用临时限额',
+    saveAttachmentDraft(KEY, large) && localStorage.getItem(storageKey).length > 128 * 1024
+    && readAttachmentDraft(KEY).length === large.length && localStorage.getItem(storageKey) !== null);
+  clearAttachmentDraft(KEY);
+  ok('临时键恰好 128 项可恢复，超限明确降级不截断', saveAttachmentDraft(temporary, large.slice(0, 128))
+    && readAttachmentDraft(temporary).length === 128 && !saveAttachmentDraft(temporary, large.slice(0, 129))
+    && readAttachmentSnapshot(temporary).missing && !readAttachmentDraft(temporary).length);
+  for (const bad of ['{broken', 'x'.repeat(128 * 1024 + 1), JSON.stringify({ v: 1, at: 1, items: [privateItem] }),
+    JSON.stringify({ v: 1, at: Date.now(), items: large.slice(0, 129) })]) {
+    tab.setItem(tempKey, bad);
+    const read = readAttachmentSnapshot(temporary);
+    ok('临时副本损坏、过期或超预算均不采信并提示重新添加', read.missing && !read.items.length && tab.getItem(tempKey) === null);
+  }
+  saveAttachmentDraft(temporary, [many[0]]);
+  ok('旧 ACK 不得清除已替换的草稿，匹配的 ACK 才清空',
+    !clearAcceptedAttachments(temporary, [many[1]]) && readAttachmentDraft(temporary)[0].serverId === many[0].serverId
+    && clearAcceptedAttachments(temporary, [many[0]]) && !tab.getItem(tempKey));
 
   /* ---- 7. attachmentFromRehydrated 重建形状 ---- */
   const imageResult = {

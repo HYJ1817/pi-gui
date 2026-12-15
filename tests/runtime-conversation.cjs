@@ -19,8 +19,14 @@ const { JSDOM } = require('jsdom');
   const ownedViews = new Set();
   const { stopThinkingDotsCycle } = await import('../public/thinking-dots.js');
   try {
-  const { runtimeStore, observeRuntimeFrame, seedRuntimeSnapshot, onRuntimeChange, refreshRuntimeViews } = await import('../public/runtime-state.js');
+  const { runtimeStore, observeRuntimeFrame, seedRuntimeSnapshot, onRuntimeChange, refreshRuntimeViews, setRuntimeTransport } = await import('../public/runtime-state.js');
+  const { createRuntimeStore } = await import('../public/runtime-store.js');
+  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
   const { createRuntimeConversation: createView } = await import('../public/runtime-conversation.js');
+  const { defineCommands } = await import('../public/palette-model.js');
+  const { openRuntimeSessions } = await import('../public/runtime-sessions.js');
+  const { getUiLanguage, setUiLanguage } = await import('../public/ui-language.js');
+  const { closeModal } = await import('../public/ui/modal.js');
   const createRuntimeConversation = options => { const view = createView(options); ownedViews.add(view); return view; };
   const sidebar = await import('../public/sessions.js');
   const { createSessionSelection, createSessionFocus } = await import('../public/session-selection.js');
@@ -61,17 +67,174 @@ const { JSDOM } = require('jsdom');
   const tick = async (n = 6) => { for (let i = 0; i < n; i++) await new Promise(r => setImmediate(r)); };
   const frame = (id, seq, text, gen = 'one') => observeRuntimeFrame({ type: 'runtime_event', owner: owner(id, gen), eventSequence: seq,
     event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: text } } });
+  defineCommands([{ id: 'view.chat', title: '对话', group: '视图', keywords: 'chat home', run() {} }]);
 
   runtimeStore.seed({ backendInstance: 'backend', items: [
     { conversationId: 'A', createdAt: '2026-01-01T00:00:00.000Z', workspace: { branch: 'branch-A', projectId: 'project' }, owner: owner('A'), lifecycle: 'ready', activity: 'running', attention: false, error: null, stop: null },
     { conversationId: 'B', createdAt: '2026-01-02T00:00:00.000Z', workspace: { branch: 'branch-B', projectId: 'project' }, owner: owner('B'), lifecycle: 'ready', activity: 'running', attention: false, error: null, stop: null },
+    { conversationId: 'C', createdAt: '2026-01-03T00:00:00.000Z', workspace: { branch: 'branch-C', projectId: 'project' }, owner: owner('C'), lifecycle: 'ready', activity: 'idle', attention: false, error: null, stop: null },
     { conversationId: 'D', nativeSessionId: 's-D', createdAt: '2026-01-03T00:00:00.000Z', workspace: workspace('D'), owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
     { conversationId: 'E', nativeSessionId: 's-E', createdAt: '2026-01-04T00:00:00.000Z', workspace: workspace('E'), owner: null, lifecycle: 'dormant', activity: 'idle', attention: false, error: null, stop: null },
   ] });
 
+  /* 行内模糊候选在 Escape 关闭后，Enter 与发送按钮都必须保留完整普通正文。 */
+  {
+    const sendHost = document.createElement('div'); document.body.append(sendHost);
+    const sendView = createRuntimeConversation({ host: sendHost });
+    sendView.show('C');
+    const sendInput = () => sendHost.querySelector('textarea');
+    const sendButton = () => [...sendHost.querySelectorAll('button')].find(button => button.textContent.includes('发送'));
+    const promptCalls = () => requests.filter(request => request.command?.type === 'prompt');
+    const openMenu = () => document.querySelector('.ui3-inline-menu:not([hidden])');
+    const message = '参考路径\n/home';
+    sendInput().focus(); sendInput().value = message; sendInput().setSelectionRange(message.length, message.length);
+    sendInput().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    ok('Runtime 显示正文末尾的模糊命令候选', Boolean(openMenu()));
+    sendInput().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    ok('Runtime Escape 只关闭候选菜单', !openMenu());
+    sendInput().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, bubbles: true, cancelable: true }));
+    await tick();
+    ok('Runtime Escape 后 Enter 原样发送完整正文一次', promptCalls().length === 1 && promptCalls()[0].command.message === message);
+
+    sendInput().focus(); sendInput().value = message; sendInput().setSelectionRange(message.length, message.length);
+    sendInput().dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    sendInput().dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    sendButton().click(); await tick();
+    ok('Runtime Escape 后点击发送原样提交第二次正文', promptCalls().length === 2 && promptCalls()[1].command.message === message);
+    sendView.dispose(); sendHost.remove(); requests.length = 0;
+  }
+
   frame('A', 1, 'A-output'); frame('B', 1, 'B-output');
   view.show('A');
   ok('切到 A 显示 A 自己的输出', output().textContent === 'A-output');
+  {
+    const priorRequests = requests.length;
+    input().value = '断线期间保留的草稿'; input().dispatchEvent(new dom.window.Event('input'));
+    setRuntimeTransport({ online: false, recovering: false }); view.draw();
+    ok('Runtime 断线显示执行状态未知并禁用发送和停止，草稿仍可编辑',
+      host.querySelector('.rtc-notice').textContent.includes('执行状态未知') && !input().disabled
+        && btn('发送').disabled && btn('停止').disabled);
+    btn('发送').click(); btn('停止').click(); await tick();
+    ok('Runtime 断线期间不发送或停止且保留草稿',
+      requests.length === priorRequests && runtimeStore.get('A').draft === '断线期间保留的草稿');
+    setRuntimeTransport({ online: false, recovering: true }); view.draw();
+    ok('Runtime 权威同步期间仍锁住操作并显示同步提示',
+      host.querySelector('.rtc-notice').textContent.includes('正在重连并同步') && btn('发送').disabled && btn('停止').disabled);
+    setRuntimeTransport({ online: true, recovering: false }); view.draw();
+    ok('Runtime 权威同步成功后恢复操作且草稿保留', !input().disabled && !btn('停止').disabled
+      && input().value === '断线期间保留的草稿');
+  }
+
+  {
+    view.show('A');
+    requests.length = 0;
+    setRuntimeTransport({ online: false, recovering: false }); view.draw();
+    view.show('D'); await tick();
+    ok('断线时选择休眠会话不会提前发送 resume', !requests.some(request => request.action === 'resume'));
+    setRuntimeTransport({ online: false, recovering: true }); view.draw();
+    view.show('D'); await tick();
+    ok('权威同步未完成时选择休眠会话仍不会发送 resume',
+      !requests.some(request => request.action === 'resume'));
+    view.show('A');
+    setRuntimeTransport({ online: true, recovering: false }); await tick();
+    ok('同步恢复后只对当前休眠会话自动恢复，不补发已切走的目标',
+      !requests.some(request => request.action === 'resume' && request.conversationId === 'D'));
+    requests.length = 0;
+  }
+
+  /* 独立会话面板与中央视图共用同一传输守卫。断线或权威同步期间，本地
+   * 选择仍可发生，但不得发出 focus/read、进程控制、重启、关闭、浏览器
+   * 或弹窗关闭 blur。在线请求跨越 epoch 的迟到结果也不能再派发后续写。 */
+  {
+    const { configureRuntimeSessions } = await import('../public/runtime-sessions.js');
+    const previousFetch = global.fetch, previousDesktop = window.piGuiDesktop;
+    const sessionRequests = [], focusCalls = [];
+    let browserCalls = 0, heldFocus = null, heldStatus = null;
+    const respond = data => ({ json: async () => data });
+    window.piGuiDesktop = { ...(previousDesktop || {}), runtimeBrowser: {} };
+    configureRuntimeSessions({ pane: document.body, focusView: () => focusCalls.push('focus'), openBrowser: async () => { browserCalls++; } });
+    global.fetch = async (url, options = {}) => {
+      if (String(url) === '/api/runtime-sessions' && !options.body) {
+        return respond({ ok: true, backendInstance: 'backend', items: runtimeStore.values().map(record => record.item) });
+      }
+      if (String(url) === '/api/runtime-sessions' && options.body) {
+        const body = JSON.parse(options.body); sessionRequests.push(body);
+        if (body.action === 'focus' && heldFocus) return new Promise(resolve => { heldFocus.resolve = () => resolve(respond({ ok: true })); });
+        if (body.action === 'read') return respond({ ok: true, data: { messages: [] } });
+        if (body.action === 'process' && body.args?.action === 'status') {
+          const status = { ok: true, available: true, enabled: true, generation: 4,
+            processes: [{ id: 'dev-1', name: 'dev', state: 'running', revision: 2 }] };
+          return heldStatus ? new Promise(resolve => { heldStatus.resolve = () => resolve(respond(status)); }) : respond(status);
+        }
+        return respond({ ok: true });
+      }
+      return previousFetch(url, options);
+    };
+    const dialog = () => document.querySelector('#modalCard');
+    const control = label => [...dialog().querySelectorAll('.runtime-controls button')].find(item => item.textContent === label);
+    const processButtons = () => [...dialog().querySelectorAll('.runtime-processes button')];
+    try {
+      setRuntimeTransport({ online: true, recovering: false });
+      openRuntimeSessions({}, null, { selectedId: 'A' }); await tick(12);
+      control('开发进程').click(); await tick(10);
+      ok('独立会话面板在线可读取进程并生成操作按钮', processButtons().length === 4);
+
+      setRuntimeTransport({ online: false, recovering: false }); await tick(6);
+      const offlineBefore = sessionRequests.length;
+      ok('独立会话面板断线禁用重启、关闭、进程与浏览器入口', control('重启').disabled && control('关闭会话').disabled
+        && control('开发进程').disabled && control('Browser').disabled && processButtons().every(button => button.disabled));
+      dialog().querySelector('[data-conversation-id="B"]').click(); await tick(8);
+      for (const label of ['开发进程', 'Browser', '重启', '关闭会话']) control(label).click();
+      for (const button of processButtons()) button.click();
+      await tick(8);
+      ok('独立会话面板断线仍本地切选且不发 focus、read、进程或生命周期写',
+        dialog().querySelector('[data-conversation-id="B"]').getAttribute('aria-pressed') === 'true'
+          && sessionRequests.length === offlineBefore
+          && sessionRequests.slice(offlineBefore).length === 0);
+      dialog().querySelector('.wt-head button').click(); await tick(8);
+      ok('独立会话面板断线关闭不补发 blur', sessionRequests.length === offlineBefore
+        && !sessionRequests.some(body => body.action === 'blur'));
+
+      setRuntimeTransport({ online: false, recovering: true });
+      openRuntimeSessions({}, null, { selectedId: 'A' }); await tick(12);
+      const recoveringBefore = sessionRequests.length;
+      dialog().querySelector('[data-conversation-id="B"]').click(); await tick(8);
+      for (const label of ['重启', '关闭会话', '开发进程', 'Browser']) control(label).click();
+      await tick(8);
+      ok('权威同步期间独立会话面板选择与操作全部保持只读', control('重启').disabled && control('关闭会话').disabled
+        && control('开发进程').disabled && control('Browser').disabled && sessionRequests.length === recoveringBefore);
+      dialog().querySelector('.wt-head button').click(); await tick(8);
+      ok('权威同步期间关闭独立会话面板不补发 blur', sessionRequests.length === recoveringBefore
+        && !sessionRequests.some(body => body.action === 'blur'));
+
+      setRuntimeTransport({ online: true, recovering: false }); await tick(4);
+      openRuntimeSessions({}, null, { selectedId: 'A' }); await tick(12);
+      heldFocus = {}; dialog().querySelector('[data-conversation-id="B"]').click(); await tick(10);
+      assert.equal(typeof heldFocus.resolve, 'function');
+      const focusRequests = sessionRequests.filter(body => body.action === 'focus').length;
+      setRuntimeTransport({ online: false, recovering: false }); await tick(4);
+      heldFocus.resolve(); await tick(10); heldFocus = null;
+      ok('在线 focus 响应跨越断线 epoch 后不续发 read 或切中央视图',
+        sessionRequests.filter(body => body.action === 'focus').length === focusRequests
+          && !sessionRequests.some(body => body.action === 'read') && focusCalls.length === 0);
+
+      setRuntimeTransport({ online: true, recovering: false }); await tick(4);
+      heldStatus = {}; control('开发进程').click(); await tick(10);
+      assert.equal(typeof heldStatus.resolve, 'function');
+      const statusesBefore = sessionRequests.filter(body => body.action === 'process' && body.args?.action === 'status').length;
+      setRuntimeTransport({ online: false, recovering: false }); await tick(4);
+      heldStatus.resolve(); await tick(10); heldStatus = null;
+      ok('在线进程查询响应跨越断线 epoch 后不渲染过期操作',
+        sessionRequests.filter(body => body.action === 'process' && body.args?.action === 'status').length === statusesBefore
+          && processButtons().length === 0 && !sessionRequests.some(body => body.action === 'process' && body.args?.action !== 'status'));
+    } finally {
+      setRuntimeTransport({ online: true, recovering: false });
+      closeModal(); await tick();
+      global.fetch = previousFetch;
+      configureRuntimeSessions({ pane: null, focusView: null, openBrowser: null });
+      window.piGuiDesktop = previousDesktop;
+    }
+  }
 
   /* ---- 7：草稿分离 ---- */
   input().value = 'draft A'; input().dispatchEvent(new dom.window.Event('input'));
@@ -110,8 +273,10 @@ const { JSDOM } = require('jsdom');
   ok('迟到的 A Stop 响应不改 B 的输出', output().textContent === 'B-output');
 
   /* ---- 13：同 approval id 按 owner 隔离 ---- */
+  const sharedApprovalDeadline = Date.now() + 10000;
   const approval = (id, gen = 'one') => observeRuntimeFrame({ type: 'runtime_event', owner: owner(id, gen), eventSequence: 9,
-    event: { type: 'extension_ui_request', id: 'shared-approval', method: 'confirm', title: 'Approve ' + id } });
+    event: { type: 'extension_ui_request', id: 'shared-approval', method: 'confirm', title: 'Approve ' + id,
+      approvalDeadline: sharedApprovalDeadline } });
   view.show('A'); approval('A'); await tick();
   const capturedA = btn('确认');
   ok('A 的审批出现在 A 的视图里', Boolean(capturedA) && host.textContent.includes('Approve A'));
@@ -121,10 +286,289 @@ const { JSDOM } = require('jsdom');
   capturedA.click(); await tick();
   const answered = requests.filter(r => r.command?.type === 'extension_ui_response');
   ok('捕获 A 的审批后切 B，应答仍只发给 A 的完整 owner',
-    answered.length === 1 && answered[0].owner.conversationId === 'A' && answered[0].command.id === 'shared-approval');
+    answered.length === 1 && answered[0].owner.conversationId === 'A' && answered[0].command.id === 'shared-approval'
+      && answered[0].command.approvalDeadline === sharedApprovalDeadline);
   ok('A 的审批应答不清掉 B 自己的审批', host.textContent.includes('Approve B'));
 
+  /* ---- 13-F5：审批输入在语言往返和 A→B→A 时按请求保留 ---- */
+  {
+    const previousLanguage = getUiLanguage();
+    const methods = ['input', 'editor'];
+    const addApproval = (approvalOwner, method, requestId, sequence) => observeRuntimeFrame({ type: 'runtime_event', owner: approvalOwner,
+      eventSequence: sequence, event: { type: 'extension_ui_request', id: requestId, method, title: `Fixture ${method}` } });
+    const fields = (container, selector) => [...container.querySelectorAll(`${selector} textarea`)];
+    const values = (container, selector) => fields(container, selector).map(field => field.value);
+    const approvalRow = (container, selector, title) => [...container.querySelectorAll(selector)]
+      .find(row => row.querySelector('p')?.textContent === title);
+    const enterValues = (container, selector, prefix) => fields(container, selector).forEach((field, index) => {
+      field.value = `${prefix}-${methods[index]}-draft`;
+      field.dispatchEvent(new dom.window.Event('input', { bubbles: true }));
+    });
+    const chooseInDialog = async (dialog, conversationId) => {
+      dialog.querySelector(`[data-conversation-id="${conversationId}"]`).click();
+      await tick();
+    };
+
+    try {
+      setUiLanguage('zh-CN');
+      for (const conversationId of ['A', 'B']) {
+        const record = runtimeStore.get(conversationId);
+        addApproval(record.owner, 'input', 'f5-input', record.cursor + 1);
+        addApproval(record.owner, 'editor', 'f5-editor', record.cursor + 2);
+        addApproval(record.owner, 'confirm', 'f5-confirm', record.cursor + 3);
+      }
+
+      const primaryValues = () => values(host, '.rtc-approval');
+      view.show('A'); await tick();
+      enterValues(host, '.rtc-approval', 'A');
+      const expectedPrimaryA = primaryValues();
+      setUiLanguage('en');
+      assert.deepEqual(primaryValues(), expectedPrimaryA);
+      assert.equal(approvalRow(host, '.rtc-approval', 'Fixture confirm')?.querySelector('button')?.textContent.trim(), 'Confirm');
+      setUiLanguage('zh-CN');
+      assert.deepEqual(primaryValues(), expectedPrimaryA);
+      view.show('B'); await tick();
+      assert.deepEqual(primaryValues(), ['', '']);
+      enterValues(host, '.rtc-approval', 'B');
+      const expectedPrimaryB = primaryValues();
+      setUiLanguage('en'); setUiLanguage('zh-CN');
+      assert.deepEqual(primaryValues(), expectedPrimaryB);
+      view.show('A'); await tick();
+      assert.deepEqual(primaryValues(), expectedPrimaryA);
+      view.show('B'); await tick();
+      assert.deepEqual(primaryValues(), expectedPrimaryB);
+      ok('中央会话审批的 input/editor 草稿在语言往返和 A→B→A 后仍按请求保留', true);
+
+      const fetchBeforeSessions = global.fetch;
+      global.fetch = async (_url, options = {}) => {
+        if (!options.body) return { json: async () => ({ ok: true, backendInstance: 'backend',
+          items: runtimeStore.values().map(record => record.item) }) };
+        const body = JSON.parse(options.body);
+        requests.push(body);
+        return { ok: true, json: async () => body.action === 'read' ? { ok: true, data: { messages: [] } } : { ok: true } };
+      };
+      try {
+        openRuntimeSessions({}, null, { selectedId: 'A' });
+        await tick();
+        const dialog = document.querySelector('#modalCard');
+        const sessionValues = () => values(dialog, '.runtime-approval');
+        const sessionInputRow = () => approvalRow(dialog, '.runtime-approval', 'Fixture input');
+        const sessionConfirmRow = () => approvalRow(dialog, '.runtime-approval', 'Fixture confirm');
+        enterValues(dialog, '.runtime-approval', 'A');
+        const expectedSessionA = sessionValues();
+        setUiLanguage('en');
+        assert.deepEqual(sessionValues(), expectedSessionA);
+        assert.equal(sessionInputRow()?.querySelector('button')?.textContent.trim(), 'Submit');
+        assert.equal(sessionInputRow()?.querySelectorAll('button')[1]?.textContent.trim(), 'Cancel');
+        assert.equal(sessionConfirmRow()?.querySelector('button')?.textContent.trim(), 'Confirm');
+        assert.equal(sessionConfirmRow()?.querySelectorAll('button')[1]?.textContent.trim(), 'Reject');
+        assert.equal(sessionConfirmRow()?.querySelectorAll('button')[2]?.textContent.trim(), 'Cancel');
+        setUiLanguage('zh-CN');
+        assert.deepEqual(sessionValues(), expectedSessionA);
+        await chooseInDialog(dialog, 'B');
+        assert.deepEqual(sessionValues(), ['', '']);
+        enterValues(dialog, '.runtime-approval', 'B');
+        const expectedSessionB = sessionValues();
+        setUiLanguage('en'); setUiLanguage('zh-CN');
+        assert.deepEqual(sessionValues(), expectedSessionB);
+        await chooseInDialog(dialog, 'A');
+        assert.deepEqual(sessionValues(), expectedSessionA);
+        await chooseInDialog(dialog, 'B');
+        assert.deepEqual(sessionValues(), expectedSessionB);
+        ok('独立会话审批输入保留 A/B 草稿且所有固定按钮随界面语言切换', true);
+
+        await chooseInDialog(dialog, 'A');
+        view.show('A'); await tick();
+        enterValues(host, '.rtc-approval', 'old-owner');
+        enterValues(dialog, '.runtime-approval', 'old-owner');
+        const changedOwner = owner('A', 'replacement-generation');
+        const snapshotItems = runtimeStore.values().map(record => record.item.conversationId === 'A'
+          ? { ...record.item, owner: changedOwner, revision: (record.item.revision || 0) + 1 } : record.item);
+        assert.equal(runtimeStore.seed({ backendInstance: 'backend', items: snapshotItems }), true);
+        for (const method of methods) {
+          const record = runtimeStore.get('A');
+          addApproval(record.owner, method, `f5-${method}`, record.cursor + 1);
+        }
+        await tick();
+        assert.deepEqual(values(host, '.rtc-approval'), ['', '']);
+        assert.deepEqual(sessionValues(), ['', '']);
+        ok('owner 替换后同 ID 的新审批不继承旧 owner 草稿', true);
+
+        enterValues(host, '.rtc-approval', 'old-request');
+        enterValues(dialog, '.runtime-approval', 'old-request');
+        const responsesBeforeReplacement = requests.filter(body => body.command?.type === 'extension_ui_response').length;
+        const record = runtimeStore.get('A');
+        assert.equal(runtimeStore.reconcileApprovals(record.owner, [], record.cursor), true);
+        refreshRuntimeViews();
+        for (const method of methods) {
+          const current = runtimeStore.get('A');
+          addApproval(current.owner, method, `f5-${method}`, current.cursor + 1);
+        }
+        await tick();
+        setUiLanguage('en'); setUiLanguage('zh-CN');
+        assert.deepEqual(values(host, '.rtc-approval'), ['', '']);
+        assert.deepEqual(sessionValues(), ['', '']);
+        assert.equal(requests.filter(body => body.command?.type === 'extension_ui_response').length, responsesBeforeReplacement);
+        ok('同 owner 的请求以相同 ID 替换后草稿隔离且不自动应答', true);
+      } finally {
+        closeModal();
+        global.fetch = fetchBeforeSessions;
+      }
+    } finally {
+      setUiLanguage(previousLanguage);
+      /* Leave the later select/recovery cases on their original A generation.
+       * The F5 owner-replacement probe intentionally advances A to a new owner. */
+      const cleanupItems = runtimeStore.values().map(record => record.item.conversationId === 'A'
+        ? { ...record.item, owner: owner('A'), lifecycle: 'ready', activity: 'running', revision: (record.item.revision || 0) + 1 }
+        : record.item);
+      seedRuntimeSnapshot({ backendInstance: 'backend', items: cleanupItems });
+    }
+  }
+
+  const selectPrefix = 'p'.repeat(80);
+  const selectValues = [selectPrefix + '000', ...Array.from({ length: 98 }, (_, index) => selectPrefix + String(index + 1).padStart(3, '0')),
+    selectPrefix + 'last-' + 'z'.repeat(1800)];
+  const selectRequest = (id, options) => ({ type: 'extension_ui_request', id, method: 'select', title: 'Choose an option', options });
+  const clickRuntimeOption = async (index, label) => {
+    await tick();
+    const row = host.querySelector('.rtc-approval');
+    assert.ok(row, 'Runtime select approval is rendered');
+    const buttons = [...row.querySelectorAll('button')];
+    assert.equal(buttons.length, 101, '100 options plus cancel');
+    assert.equal(buttons[index].textContent, label);
+    requests.length = 0;
+    buttons[index].click();
+    await tick();
+    const response = requests.find(item => item.command?.type === 'extension_ui_response');
+    assert.equal(response?.command?.value, selectValues[index]);
+  };
+  view.show('A');
+  const liveCursor = runtimeStore.get('A').cursor + 1;
+  observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: liveCursor,
+    event: selectRequest('runtime-select-live', selectValues) });
+  const liveLabels = runtimeStore.get('A').approvals.find(item => item.id === 'runtime-select-live').optionLabels;
+  ok('Runtime live select labels disambiguate matching prefixes', liveLabels.length === 100 && new Set(liveLabels).size === 100);
+  await clickRuntimeOption(99, liveLabels[99]);
+  ok('Runtime live click responds with the exact 100th value', requests.some(item => item.command?.value === selectValues[99]));
+
+  const recoveryRecord = runtimeStore.get('A');
+  const recoveredApproval = { id: 'runtime-select-recovered', method: 'select', title: 'Recovered select', options: selectValues };
+  const recoverApprovals = createRuntimeRecovery({ store: runtimeStore, seed: snapshot => seedRuntimeSnapshot(snapshot),
+    observe: observeRuntimeFrame, changed: refreshRuntimeViews, readSnapshot: async () => ({ ok: true, items: [] }),
+    read: async args => {
+      if (args.action === 'events') return { ok: true, owner: owner('A'), cursor: recoveryRecord.cursor, events: [], approvals: [recoveredApproval] };
+      if (args.action === 'execution-history') return { ok: false, code: 'history_unavailable' };
+      if (args.action === 'read') return { ok: true, data: { messages: [] } };
+      throw new Error('unexpected recovery read ' + args.action);
+    } });
+  await recoverApprovals.one('A', owner('A'));
+  const recoveredLabels = runtimeStore.get('A').approvals.find(item => item.id === recoveredApproval.id).optionLabels;
+  ok('Runtime recovery restores all uniquely labeled select choices', recoveredLabels.length === 100 && new Set(recoveredLabels).size === 100);
+  await clickRuntimeOption(20, recoveredLabels[20]);
+  ok('Runtime recovered click responds with the exact original value', requests.some(item => item.command?.value === selectValues[20]));
+
+  /* Runtime recovery is an authority-bound read. A failed events read must
+   * settle false so the caller can retry, and a disconnected generation must
+   * not apply a late snapshot or history response. */
+  {
+    const recoveryOwner = { ...owner('RECOVERY-EPOCH'), sessionId: 'native-recovery-epoch' };
+    const recoveryRecord = { owner: recoveryOwner,
+      item: { conversationId: recoveryOwner.conversationId, revision: 1, lifecycle: 'ready', activity: 'running' },
+      cursor: 1, needsNativeHistory: false, truncated: false, approvals: [], pendingEdit: null };
+    const recoveryStore = {
+      get: id => id === recoveryOwner.conversationId ? recoveryRecord : null,
+      values: () => [recoveryRecord],
+      reconcileApprovals: () => true,
+    };
+    let eventsMode = 'failed', failedReads = 0, changedReads = 0, eventsGate;
+    const epochRecovery = createRuntimeRecovery({
+      store: recoveryStore,
+      seed: () => true,
+      observe: () => {},
+      changed: () => { changedReads++; },
+      failed: () => { failedReads++; },
+      readSnapshot: async () => ({ ok: true, items: [] }),
+      read: async args => {
+        assert.equal(args.action, 'events');
+        if (eventsMode === 'failed') return { ok: false, code: 'events_unavailable' };
+        if (eventsMode === 'gate') return new Promise(resolve => { eventsGate = resolve; });
+        return { ok: true, owner: recoveryOwner, cursor: 1, events: [], approvals: [] };
+      },
+    });
+    assert.equal(await epochRecovery(5), false);
+    ok('Runtime events 失败向 recover 传播 false 并触发失败回调', failedReads === 1 && changedReads === 0);
+    eventsMode = 'ok';
+    assert.equal(await epochRecovery(5), true);
+    ok('同一代次失败后可重试并恢复成功', changedReads === 1);
+
+    eventsMode = 'gate';
+    const pendingRecovery = epochRecovery(6);
+    await tick(2);
+    assert.equal(typeof eventsGate, 'function');
+    assert.equal(epochRecovery.invalidate(6), true);
+    eventsGate({ ok: true, owner: recoveryOwner, cursor: 1, events: [], approvals: [] });
+    assert.equal(await pendingRecovery, false);
+    ok('断线 invalidate 立即使在途恢复失效且不落地迟到结果', changedReads === 1 && failedReads === 1);
+    assert.equal(await epochRecovery(6), false);
+    eventsMode = 'ok';
+    assert.equal(await epochRecovery(7), true);
+    ok('新连接代次可恢复，旧代次调用不会重新打开请求', changedReads === 2 && await epochRecovery(5) === false);
+  }
+
   /* ---- 14/15：打开 dormant 历史会话立即呈现历史并自动在后台恢复，不发 prompt，无旧恢复占位文案 ---- */
+  /* Backend restart history fixture. The owner:null/revision=0 bridge
+   * transition must preserve only the visible summary and draft until the new
+   * owner can read native history at its fresh revision. */
+  {
+    const restartStore = createRuntimeStore();
+    const restartWorkspace = { projectId: 'restart-project', workspaceId: 'restart-ws', workspaceEpoch: 'restart-epoch' };
+    const restartOwner = { backendInstance: 'restart-before', projectId: restartWorkspace.projectId,
+      workspaceId: restartWorkspace.workspaceId, workspaceEpoch: restartWorkspace.workspaceEpoch,
+      conversationId: 'RESTART-HISTORY', runtimeId: 'restart-old', runtimeGeneration: 'restart-old-gen', sessionId: 'native-restart' };
+    const resumedOwner = { ...restartOwner, backendInstance: 'restart-after', runtimeId: 'restart-new', runtimeGeneration: 'restart-new-gen' };
+    const restartItem = { conversationId: restartOwner.conversationId, nativeSessionId: restartOwner.sessionId,
+      workspace: restartWorkspace, owner: restartOwner, lifecycle: 'ready', activity: 'running', revision: 42 };
+    restartStore.seed({ backendInstance: restartOwner.backendInstance, items: [restartItem] });
+    const restartRecord = restartStore.get(restartOwner.conversationId);
+    restartRecord.draft = 'unsent draft';
+    restartStore.apply({ type: 'runtime_event', owner: restartOwner, eventSequence: 2,
+      event: { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'old output' } } });
+    let restartPhase = 'dormant', restartHistoryReads = 0;
+    const restartRecovery = createRuntimeRecovery({
+      store: restartStore,
+      seed: snapshot => restartStore.seed(snapshot),
+      observe: frame => restartStore.apply(frame),
+      changed: () => {},
+      readSnapshot: async () => ({ ok: true, backendInstance: 'restart-after', items: [{
+        conversationId: restartOwner.conversationId, nativeSessionId: restartOwner.sessionId, workspace: restartWorkspace,
+        owner: restartPhase === 'dormant' ? null : resumedOwner,
+        lifecycle: restartPhase === 'dormant' ? 'dormant' : 'ready', activity: 'idle', revision: restartPhase === 'dormant' ? 0 : 1,
+      }] }),
+      read: async args => {
+        if (args.action === 'events') return { ok: true, owner: resumedOwner, cursor: 0, events: [], approvals: [],
+          item: { conversationId: restartOwner.conversationId, owner: resumedOwner, lifecycle: 'ready', activity: 'idle', revision: 1 } };
+        if (args.action === 'read') {
+          restartHistoryReads++;
+          return { ok: true, data: { messages: [
+            { role: 'user', content: [{ type: 'text', text: 'history prompt' }] },
+            { role: 'assistant', content: [{ type: 'text', text: 'history answer' }] },
+          ] } };
+        }
+        throw new Error('unexpected restart recovery read ' + args.action);
+      },
+    });
+    assert.equal(await restartRecovery(20), true);
+    ok('backend restart retains old summary and draft without owner', restartRecord.owner === null
+      && restartRecord.text === 'old output' && restartRecord.draft === 'unsent draft'
+      && restartRecord.runtimeUncertain === true);
+    restartPhase = 'ready';
+    assert.equal(await restartRecovery(21), true);
+    ok('new owner revision restores authoritative native history', restartRecord.owner?.runtimeGeneration === resumedOwner.runtimeGeneration
+      && restartRecord.item.revision === 1 && restartHistoryReads === 1
+      && restartRecord.text.includes('history prompt') && restartRecord.text.includes('history answer')
+      && restartRecord.draft === 'unsent draft');
+  }
+
   requests.length = 0;
   view.show('D'); await tick();
   ok('切到 dormant 立即呈现历史并自动后台恢复（去重、不发 prompt）',
@@ -339,7 +783,6 @@ const { JSDOM } = require('jsdom');
     return { ok: true };
   } });
   seedRuntimeSnapshot({ ok: true, backendInstance: 'backend', items: [coldItem] });
-  const { createRuntimeRecovery } = await import('../public/runtime-recovery.js');
   let coldView;
   const coldRecovery = createRuntimeRecovery({ store: runtimeStore, read: runtimeSessionAction,
     readSnapshot: async () => ({ ok: true, backendInstance: 'backend', items: [coldItem] }),
@@ -1302,6 +1745,7 @@ const { JSDOM } = require('jsdom');
     const rehydrateCalls = [];
     const commands = [];
     const deleted = [];
+    const pickedImages = [];
     let rehydrateResponse = () => ({ ok: true, results: [] });
     let readImage = async () => new dom.window.Blob([Buffer.from(TINY_PNG_BASE64, 'base64')], { type: 'image/png' });
     global.File = dom.window.File;
@@ -1320,6 +1764,13 @@ const { JSDOM } = require('jsdom');
         if (opts.method === 'DELETE') {
           deleted.push(new URL(u, 'http://fixture.invalid').searchParams.get('serverId'));
           return { ok: true };
+        }
+        if (opts.body.type === 'image/png') {
+          const name = new URL(u, 'http://fixture.invalid').searchParams.get('name');
+          pickedImages.push({ name, scope: JSON.parse(opts.headers['X-Pi-Gui-Upload-Conversation']),
+            legacyOwner: opts.headers['X-Pi-Gui-Owner'] });
+          return { ok: true, id: hex + '_' + name, name, kind: 'image', mimeType: 'image/png',
+            path: 'C:/fixture/.uploads/' + name, size: opts.body.size };
         }
         return { ok: true, id: hex + '_新附件.txt', name: '新附件.txt', kind: 'text', text: '新正文',
           chars: 3, path: 'C:/fixture/.uploads/new', size: opts.body.size };
@@ -1471,12 +1922,142 @@ const { JSDOM } = require('jsdom');
     host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
     ok('原生会话首次绑定前，成功上传的附件留在当前草稿内', tray().textContent.includes('新附件.txt')
       && btn('发送').disabled && localStorage.getItem(attachKey(firstBind)) === null);
+    ok('没有稳定身份也不属于后端已登记新草稿时，立即提示刷新后需重新添加附件',
+      host.querySelector('.rtc-notice').textContent.includes('刷新后需重新添加'));
     const bound = ready(firstBind, 'one', 2);
     observeRuntimeFrame({ type: 'runtime_state', owner: bound.owner, item: bound }); await settle();
     ok('原生身份绑定时立即保存已经上传的附件，无需再编辑草稿', !btn('发送').disabled
       && JSON.parse(localStorage.getItem(attachKey(firstBind))).items[0]?.serverId === hex + '_新附件.txt');
+    ok('身份绑定并保存成功后移除降级警告', !host.querySelector('.rtc-notice').textContent.includes('刷新后需重新添加'));
+
+    const handoff = 'RJ';
+    persist(handoff, [hex + '_换代.txt']);
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant(handoff)] });
+    p2View.show(handoff); await settle();
+    const handoffRecord = runtimeStore.get(handoff), handoffCall = deferred.at(-1), handoffSignal = rehydrateCalls.at(-1).signal;
+    seedRuntimeSnapshot({ backendInstance: 'attachment-replacement', items: [dormant(handoff)] }); await settle();
+    const postHandoff = deferred.at(-1);
+    ok('无 owner 后端换代复用草稿记录但重启附件恢复请求',
+      runtimeStore.get(handoff) === handoffRecord && handoffSignal.aborted && postHandoff !== handoffCall);
+    handoffCall.resolve({ ok: true, results: [{ ...fixtureResult(handoffCall.ids).results[0], name: '换代前不可恢复' }] });
+    await settle();
+    ok('无 owner 后端换代拒绝旧恢复响应且保持草稿存储', !tray().textContent.includes('换代前不可恢复')
+      && JSON.parse(localStorage.getItem(attachKey(handoff))).items[0].serverId === hex + '_换代.txt');
+    postHandoff.resolve(fixtureResult(postHandoff.ids)); await settle();
+    ok('无 owner 后端换代之后仍可恢复合法附件', tray().textContent.includes('换代.txt') && !tray().querySelector('.att.loading'));
+
+    // BUG-V100-36: F5 recreates the renderer, not the unsubmitted project
+    // conversation in the backend. No native Pi owner or session file yet.
+    const freshId = '00000000-0000-4000-8000-000000000036';
+    const another = '00000000-0000-4000-8000-000000000037';
+    const unsubmitted = { ...dormant(freshId), kind: 'project', nativeSessionId: null,
+      hasHistory: false, provisional: true, projectDraft: true };
+    const sibling = { ...unsubmitted, conversationId: another };
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [unsubmitted, sibling] });
+    const storage = dom.window.sessionStorage;
+    const freshKeys = () => Object.keys(storage).filter(k => k.includes(freshId));
+    const fileId = hex + '_新附件.txt';
+    p2View.show(freshId);
+    host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    ok('首发前上传完成就保存本窗口可恢复的收据，不保存正文、路径或文件字节',
+      freshKeys().length === 1 && storage.getItem(freshKeys()[0]).includes(fileId)
+      && !/新正文|fixture|uploads|data:|blob:/.test(storage.getItem(freshKeys()[0])));
+    const beforeReload = rehydrateCalls.length, beforeSend = commands.length;
     p2View.dispose();
-    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind]) localStorage.removeItem(attachKey(key));
+    const reload = () => createRuntimeConversation({ host });
+    let reopened = reload();
+    reopened.show(another); await settle();
+    ok('同项目另一个空会话既不展示附件，也不尝试借用原会话收据', tray().hidden && rehydrateCalls.length === beforeReload);
+    rehydrateResponse = fixtureResult;
+    reopened.show(freshId); await settle();
+    ok('刷新后按原未发送会话重新授权恢复，零自动发送',
+      tray().textContent.includes('新附件.txt') && rehydrateCalls.length === beforeReload + 1
+      && rehydrateCalls.at(-1).scope.conversationId === freshId && commands.length === beforeSend);
+    const freshOwner = { ...unsubmitted, owner: owner(freshId), nativeSessionId: 's-' + freshId, lifecycle: 'ready', revision: 2 };
+    observeRuntimeFrame({ type: 'runtime_state', owner: freshOwner.owner, item: freshOwner }); await settle();
+    ok('首发绑定原生身份后迁移完整附件，保留托盘且不重复上传或恢复',
+      freshKeys().length === 0 && JSON.parse(localStorage.getItem(attachKey(freshId))).items[0].serverId === fileId
+      && tray().querySelectorAll('.att').length === 1 && rehydrateCalls.length === beforeReload + 1);
+    pressEnter(); await settle();
+    ok('发送成功后只清理本次附件，刷新不会恢复已发送副本',
+      commands.length === beforeSend + 1 && commands.at(-1).owner.conversationId === freshId
+      && localStorage.getItem(attachKey(freshId)) === null && freshKeys().length === 0 && tray().hidden);
+    reopened.dispose(); reopened = reload(); reopened.show(freshId); await settle();
+    ok('再次打开没有已发送附件', tray().hidden && rehydrateCalls.length === beforeReload + 1);
+    reopened.show(another); host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    const deleteCount = deleted.length;
+    tray().querySelector('.att-x').click(); await settle(); reopened.dispose();
+    reopened = reload(); reopened.show(another); await settle();
+    ok('未发送会话移除附件后不再恢复，且原授权撤销一次', tray().hidden && deleted.length === deleteCount + 1);
+    // No receipt exists while an upload is unfinished. A reload must not
+    // silently send the remaining text or resurrect an old in-flight result.
+    const originalUpload = global.fetch;
+    let finishUpload;
+    global.fetch = (url, opts) => String(url).includes('/api/upload?') && opts.method !== 'DELETE'
+      ? new Promise(resolve => { finishUpload = () => resolve(originalUpload(url, opts)); })
+      : originalUpload(url, opts);
+    host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+    reopened.dispose(); global.fetch = originalUpload;
+    reopened = reload(); reopened.show(another); await settle();
+    finishUpload(); await settle();
+    ok('上传中刷新用可移除占位说明未保存，旧上传不回填，禁止缺附件发送',
+      tray().querySelectorAll('.att.err').length === 1 && tray().textContent.includes('未保存') && btn('发送').disabled);
+    tray().querySelector('.att-x').click(); await settle();
+    ok('未完成附件可移除，不撤销无关文件', tray().hidden && deleted.length === deleteCount + 1);
+    const write = dom.window.Storage.prototype.setItem;
+    dom.window.Storage.prototype.setItem = function(key, value) {
+      if (this === storage) throw new dom.window.DOMException('fixture quota', 'QuotaExceededError');
+      return write.call(this, key, value);
+    };
+    try {
+      host.querySelector('.rtc-composer').dispatchEvent(drop); await settle();
+      ok('窗口存储拒绝时原文件仍在，刷新前告知无法保存',
+        tray().textContent.includes('新附件.txt') && host.querySelector('.rtc-notice').textContent.includes('刷新前请保留原文件'));
+    } finally { dom.window.Storage.prototype.setItem = write; }
+    tray().querySelector('.att-x').click(); await settle();
+    reopened.dispose();
+    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind, handoff]) localStorage.removeItem(attachKey(key));
+
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [ready(target), ready(peer)] });
+    const pickerView = createRuntimeConversation({ host, onNotice: () => {} });
+    // File selection can emit change without an earlier button click. It must
+    // use the visible draft. A dialog already opened in A still belongs to A.
+    const picker = host.querySelector('.rtc-composer input[type=file]');
+    const selectPng = name => {
+      const file = new dom.window.File([Buffer.from(TINY_PNG_BASE64, 'base64')], name, { type: 'image/png' });
+      Object.defineProperty(picker, 'files', { configurable: true, value: [file] });
+      picker.dispatchEvent(new dom.window.Event('change', { bubbles: true }));
+    };
+    pickerView.show(peer); typeDraft('图片是什么？');
+    selectPng('photo.png'); await settle();
+    ok('直接选择 ASCII PNG 即在当前会话显示就绪预览，只上传到该工作区一次',
+      !tray().hidden && tray().querySelector('.att-preview')?.title.includes('photo.png')
+      && !tray().querySelector('.att.loading,.att.err') && !btn('发送').disabled
+      && pickedImages.length === 1 && pickedImages[0].scope.conversationId === peer
+      && pickedImages[0].scope.workspaceId === 'ws-' + peer && pickedImages[0].scope.workspaceEpoch === 'epoch'
+      && pickedImages[0].legacyOwner === undefined);
+    const beforePrompt = commands.length;
+    pressEnter();
+    for (let i = 0; commands.length === beforePrompt && i < 100; i++) await new Promise(resolve => setTimeout(resolve, 5));
+    const last = commands.at(-1);
+    ok('已建立会话的原生 prompt 携带准确图像字节而非本地路径，发送成功清空托盘',
+      commands.length === beforePrompt + 1 && last.owner.conversationId === peer && last.command.images?.length === 1
+      && last.command.images[0].type === 'image' && last.command.images[0].mimeType === 'image/png'
+      && last.command.images[0].data === TINY_PNG_BASE64 && last.command.message.includes('图片是什么？')
+      && !JSON.stringify(last.command).includes('C:/fixture') && tray().hidden);
+    host.querySelector('.rtc-attach').click();
+    pickerView.show(target); selectPng('late.png'); await settle();
+    ok('选择文件期间切到另一会话，迟到结果仍按打开时归属上传且不出现在新会话',
+      tray().hidden && pickedImages.length === 2 && pickedImages[1].scope.conversationId === peer);
+    pickerView.show(peer);
+    ok('返回原会话才显示迟到图片', !tray().hidden && tray().querySelector('.att-preview')?.title.includes('late.png'));
+    host.querySelector('.rtc-attach').click();
+    seedRuntimeSnapshot({ backendInstance: 'replacement', items: [{ ...ready(target),
+      owner: { ...owner(target), backendInstance: 'replacement' } }] });
+    pickerView.show(target); selectPng('retired.png'); await settle();
+    ok('选择器原会话已退出 Registry 时丢弃结果，不得转投当前会话', pickedImages.length === 2 && tray().hidden);
+    pickerView.dispose();
+    for (const key of [target, peer]) localStorage.removeItem(attachKey(key));
   }
 
   const pristineId = '00000000-0000-4000-8000-000000000099';
@@ -1543,6 +2124,10 @@ const { JSDOM } = require('jsdom');
     sender.show(draftA);
     const draftInput = hostA.querySelector('textarea');
     draftInput.value = 'once only'; draftInput.dispatchEvent(new dom.window.Event('input'));
+    const pasteFile = new dom.window.Event('paste', { bubbles: true, cancelable: true });
+    Object.defineProperty(pasteFile, 'clipboardData', { value: { files: [new dom.window.File(['新正文'], '新附件.txt')] } });
+    draftInput.dispatchEvent(pasteFile); await tick();
+    ok('首发前正文与附件均在原草稿', hostA.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt'));
     hostA.querySelector('.rtc-send').click(); await tick();
     ok('首条消息已交给唯一目标且回执仍在飞', JSON.stringify(promptTargets) === JSON.stringify([draftA]));
     sender.dispose();
@@ -1556,7 +2141,10 @@ const { JSDOM } = require('jsdom');
     retry.click(); await tick();
     ok('首发回执丢失后新草稿不能重复发送，保留查看原会话入口',
       retry.disabled && !reviewButton.hidden && hostB.querySelector('textarea').readOnly && promptTargets.length === 1);
+    ok('另一个空草稿不能继承上次结果未知的附件', hostB.querySelector('.rtc-attachment-tray').hidden);
     reviewButton.click(); await tick();
+    ok('检查后附件仅回到原会话，既未丢失也未重复提交', hostB.querySelector('.rtc-attachment-tray').textContent.includes('新附件.txt')
+      && hostB.querySelectorAll('.rtc-attachment-tray .att').length === 1 && promptTargets.length === 1);
     ok('检查已提交身份后仅回到原会话，新草稿没有搬入旧正文',
       review.length === 1 && review[0] === draftA && runtimeStore.get(draftB).draft === '' && promptTargets.length === 1);
     ok('从已访问过的原会话找回未确认文本，切走再返回仍保留', hostB.querySelector('textarea').value === 'once only');
@@ -1844,6 +2432,39 @@ const { JSDOM } = require('jsdom');
     } finally {
       global.fetch = prevFetch;
     }
+  }
+
+  {
+    const target = 'handoff-during-send-preflight';
+    const dormant = { conversationId: target, owner: null, provisional: true, lifecycle: 'dormant',
+      activity: 'idle', workspace: workspace(target), hasHistory: false };
+    const replacementOwner = { ...owner(target), backendInstance: 'send-preflight-replacement' };
+    const scopedHost = document.createElement('div'); document.body.append(scopedHost);
+    let deferPrepare = false, releasePrepare, captured = 0;
+    const modelStub = {
+      get: () => null, refresh: async () => true,
+      prepareDraft: () => deferPrepare ? new Promise(resolve => { releasePrepare = resolve; }) : Promise.resolve(true),
+      captureSendIntent() { captured++; return { confirm: async () => true, current: () => true }; },
+    };
+    const scoped = createRuntimeConversation({ host: scopedHost, models: modelStub });
+    ownedViews.add(scoped);
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant] });
+    scoped.show(target); await tick();
+    const composer = scopedHost.querySelector('textarea');
+    composer.value = '换代时仍保留这条草稿';
+    composer.dispatchEvent(new dom.window.Event('input'));
+    const before = requests.length;
+    deferPrepare = true;
+    scopedHost.querySelector('.rtc-send').click();
+    ok('首发在模型准备期间挂起，尚未捕获拥有者或发请求', typeof releasePrepare === 'function' && captured === 0);
+    deferPrepare = false;
+    seedRuntimeSnapshot({ backendInstance: replacementOwner.backendInstance, items: [
+      { ...dormant, owner: replacementOwner, nativeSessionId: replacementOwner.sessionId, lifecycle: 'ready' },
+    ] });
+    releasePrepare(true); await tick();
+    ok('无 transport 变化的后端换代阻止旧发送预检捕获新 owner，草稿仍在',
+      captured === 0 && requests.length === before && runtimeStore.get(target).draft === '换代时仍保留这条草稿');
+    scoped.dispose(); scopedHost.remove();
   }
 
   console.log(`Runtime conversation: ${checks}/${checks}`);

@@ -64,6 +64,32 @@ const contentFor = (filePath) => {
   /* ---------- 渲染 ---------- */
 
   const links = { cwd: WIN, conversationId: '' };
+  ok('inline code pairs entire equal-length backtick runs without consuming mismatched runs', () => {
+    for (const [source, expected] of [
+      ['``foo`bar``', '<code>foo`bar</code>'],
+      ['`` ` ``', '<code>`</code>'],
+      ['` `` `', '<code>``</code>'],
+      ['``  a  b  ``', '<code> a  b </code>'],
+      ['``   ``', '<code>   </code>'],
+      ['``foo`', '``foo`'],
+      ['`foo``bar``', '`foo<code>bar</code>'],
+      ['```foo``', '```foo``'],
+      ['`a` 和 ``b`` 和 ```c```', '<code>a</code> 和 <code>b</code> 和 <code>c</code>'],
+      ['\\`literal\\` ``a\\`b``', '`literal` <code>a\\`b</code>'],
+      ['`foo\\`bar`', '<code>foo\\</code>bar`'],
+    ]) assert.equal(md(source), '<p>' + expected + '</p>', source);
+  });
+  ok('inline backticks protect literal markup, without changing file chips or fenced code', () => {
+    const host = document.createElement('div');
+    const literal = '`src/app.js` **bold** [link](link.md) <img src=x> &';
+    host.innerHTML = md('`` ' + literal + ' `` ``src/app.js:12``\n\n```md\n``x``\n```', { fileLinks: links });
+    assert.equal(host.querySelector('p code').textContent, literal);
+    assert.equal(host.querySelector('strong, img, code a, [data-file-candidate]'), null);
+    assert.equal(host.querySelectorAll('a').length, 1);
+    assert.equal(host.querySelector('a').dataset.filePath, 'src/app.js');
+    assert.equal(host.querySelector('a').dataset.fileLine, '12');
+    assert.equal(host.querySelector('pre.code code').textContent, '``x``');
+  });
   const messageHtml = md([
     '见 `src/app.js:12`、[说明](docs/README.md)、`README.md` 与 `npm install`。',
     '',
@@ -891,6 +917,18 @@ const contentFor = (filePath) => {
 
   /* 流式：未闭合的行内代码不会半个路径就成链接 */
   const streaming = document.createElement('div');
+  ok('streaming waits for the complete double backtick closer and settles in place', () => {
+    const incomplete = 'prefix\n\n``value`';
+    updateMessageMarkdown(streaming, incomplete, { fileLinks: links, streaming: true });
+    const prefix = streaming.firstChild;
+    assert.equal(streaming.lastChild.innerHTML, '``value`');
+    updateMessageMarkdown(streaming, incomplete + '`', { fileLinks: links, streaming: true });
+    const code = streaming.querySelector('code');
+    assert.equal(streaming.firstChild, prefix);
+    assert.equal(streaming.lastChild.innerHTML, '<code>value</code>');
+    updateMessageMarkdown(streaming, incomplete + '`', { fileLinks: links });
+    assert.equal(streaming.querySelector('code'), code);
+  });
   streaming.innerHTML = md('正在看 `src/ap', { fileLinks: links });
   ok('an unfinished streamed path stays plain text until the code span closes', () => {
     assert.equal(streaming.querySelectorAll('a.md-file-link').length, 0);

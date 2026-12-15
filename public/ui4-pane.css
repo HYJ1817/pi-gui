@@ -808,6 +808,7 @@ body.workbench-resizing{cursor:row-resize;user-select:none}
 .files-surface .files-format-tools:empty{display:none}
 .files-surface .files-preview-content{display:flex;flex-direction:column;flex:1 1 auto;min-height:0;min-width:0;overflow:hidden}
 .files-surface .files-preview-note{margin:var(--ui-space-3);color:var(--ds-text-secondary);font-size:var(--text-sm);line-height:var(--leading-body)}
+.files-surface .files-link-target{font-family:var(--font-mono);overflow-wrap:anywhere}
 .files-surface .files-empty{display:flex;flex-direction:column;align-items:flex-start;gap:var(--ui-space-1);padding:var(--ui-space-4)}
 .files-surface .files-empty-title{margin:0;color:var(--ds-text-secondary);font-size:var(--text-md);font-weight:var(--font-weight-medium)}
 .files-surface .files-empty-text{margin:0;color:var(--ds-text-muted);font-size:var(--text-sm);line-height:var(--leading-normal)}

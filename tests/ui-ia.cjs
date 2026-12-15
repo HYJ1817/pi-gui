@@ -517,12 +517,19 @@ const tick = () => new Promise(r => setTimeout(r, 40));
       assert.deepEqual(actions.filter(action => ['focus', 'blur'].includes(action.action)).map(action => [action.action, action.owner.sessionId]), [['focus', 'native-A'], ['blur', 'native-A']]);
     } finally { release?.(); w.fetch = fetchBefore; $('navHome').click(); }
   });
-  for (const method of ['click', 'Enter']) await check('Inline command settings hands off menu and focus via ' + method, async () => {
+  for (const method of ['click', 'Enter', 'Send']) await check('Inline command settings hands off menu and focus via ' + method, async () => {
     $('input').focus();
-    $('input').value = '/settings'; $('input').dispatchEvent(new w.Event('input', { bubbles: true }));
-    if (method === 'click') d.querySelector('[data-command-id="app.preferences"]').dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+    $('input').value = method === 'Send' ? '/SETTINGS ' : '/settings'; $('input').dispatchEvent(new w.Event('input', { bubbles: true }));
+    const item = d.querySelector('[data-command-id="app.preferences"]');
+    if (method !== 'Send') {
+      assert.ok(item, '/settings must select global preferences');
+      assert.equal(d.querySelector('[data-command-id="app.settings"]'), null, '/settings must not select project settings');
+    }
+    if (method === 'click') item.dispatchEvent(new w.MouseEvent('mousedown', { bubbles: true }));
+    else if (method === 'Send') $('btnSend').click();
     else $('input').dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
     await tick(); assert.equal($('globalMoreMenu').hidden, false);
+    assert.equal($('input').value, '', 'handled command must not become a prompt');
     assert.equal(d.activeElement, $('settingsSearchInput'));
     d.activeElement.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
   });

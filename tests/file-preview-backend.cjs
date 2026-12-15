@@ -48,6 +48,7 @@ function sparse(root, rel, size, header) {
   const outside = path.join(world, 'outside');
   fs.mkdirSync(rootA); fs.mkdirSync(rootB); fs.mkdirSync(outside);
   const { createFiles, FILE_LIMITS } = await import('../server/files.js');
+  const { createFileEditor } = await import('../server/file-editor.js');
   const { createExternalGrants } = await import('../server/external-grants.js');
   const { createRouter } = await import('../server/router.js');
   const { createAuth } = await import('../server/auth.js');
@@ -61,7 +62,15 @@ function sparse(root, rel, size, header) {
   };
   const grants = createExternalGrants();
   let onResolve = null;
-  const files = createFiles({ grants, protectedRoots: [path.join(rootA, '.uploads')], scopeForRequest: async req => {
+  let editingBlocked = false;
+  const editor = createFileEditor({
+    protectedRoots: [path.join(rootA, 'app-data')],
+    withScope: async (req, workspace, action) => {
+      if (editingBlocked) throw Object.assign(Error(), { code: 'workspace_revert_busy' });
+      return action();
+    },
+  });
+  const files = createFiles({ grants, editor, protectedRoots: [path.join(rootA, '.uploads')], scopeForRequest: async req => {
     if (onResolve) await onResolve(req);
     return scopes[req.headers?.['x-pi-gui-conversation'] ?? 'classic'] || null;
   } });
@@ -97,8 +106,8 @@ function sparse(root, rel, size, header) {
     return router(req, res);
   });
   const urlFor = (route, args) => route + '?' + new URLSearchParams(args);
-  const request = async (url, { conversation = A, headers = {}, method = 'GET', auth = true } = {}) => {
-    const response = await fetch(`http://127.0.0.1:${port}${url}`, { method,
+  const request = async (url, { conversation = A, headers = {}, method = 'GET', auth = true, data } = {}) => {
+    const response = await fetch(`http://127.0.0.1:${port}${url}`, { method, body: data && JSON.stringify(data),
       headers: { ...(auth ? { 'x-pi-gui-token': TOKEN } : {}),
         ...(conversation === null ? {} : { 'x-pi-gui-conversation': conversation }), ...headers } });
     const bytes = Buffer.from(await response.arrayBuffer());
@@ -149,6 +158,112 @@ function sparse(root, rel, size, header) {
     const id = doc.body.file.fileId;
     const rangeMeta = await metadata('range.txt');
     const rangeUrl = contentUrl('range.txt', rangeMeta.body.file.fileId);
+
+    const post = (action, data, options) => request('/api/files/' + action, { method: 'POST', data, ...options });
+    const editable = async rel => {
+      const { file } = (await metadata(rel)).body;
+      const { id: workspace, generation } = file.editWorkspace;
+      return { path: rel, workspace, generation, fileId: file.fileId };
+    };
+    await check('file edit endpoints retain method, Origin and token checks', async () => {
+      for (const route of ['edit', 'save']) {
+        eq((await request('/api/files/' + route)).status, 405);
+        eq((await post(route, {}, { auth: false })).status, 401);
+        eq((await post(route, {}, { headers: { Origin: 'https://evil.example' } })).status, 403);
+      }
+    });
+    if (process.platform === 'win32' && process.arch === 'x64') {
+      await check('editor preserves UTF-8 BOM, CRLF, final newline choice and refreshes identity', async () => {
+        const target = write(rootA, 'src/note.md', '\ufeffbefore\r\n');
+        const binding = await editable('src/note.md');
+        const opened = await post('edit', binding);
+        eq(opened.status, 200); eq(opened.body.content, 'before\n');
+        eq(opened.headers.get('cache-control'), 'no-store');
+        const update = { ...binding, revision: opened.body.revision, content: '你好\nnew', confirmed: true };
+        eq((await post('save', { ...update, confirmed: false })).status, 400);
+        eq((await post('save', { ...update, grant: 'external' })).status, 400);
+        eq((await post('save', { ...update, generation: '200' })).status, 409);
+        eq((await post('save', update, { conversation: C })).status, 409);
+        eq((await post('save', { ...update, revision: 'x'.repeat(43) })).status, 409);
+        eq((await post('save', { ...update, content: '\ud800' })).status, 400);
+        eq((await post('save', { ...update, content: 'unsafe\0content' })).status, 400);
+        eq((await post('save', { ...update, content: 'X'.repeat(256 * 1024) })).status, 413);
+        editingBlocked = true;
+        eq((await post('save', update)).status, 409);
+        editingBlocked = false;
+        eq(fs.readFileSync(target, 'utf8'), '\ufeffbefore\r\n');
+        write(rootA, 'src/other.txt', 'independent');
+        const saved = await post('save', update);
+        eq(saved.status, 200); eq(fs.readFileSync(target, 'utf8'), '\ufeff你好\r\nnew');
+        eq(saved.body.file.fileId, (await editable(binding.path)).fileId);
+        eq((await post('save', update)).status, 409);
+      });
+      await check('editor preserves a second BOM as content during an exact byte round-trip', async () => {
+        const target = write(rootA, 'src/double-bom.txt', Buffer.from('\ufeff\ufeffbody\r\n', 'utf8'));
+        const before = fs.readFileSync(target);
+        const binding = await editable('src/double-bom.txt');
+        const opened = await post('edit', binding);
+        eq(opened.status, 200); eq(opened.body.content, '\ufeffbody\n');
+        const saved = await post('save', { ...binding, revision: opened.body.revision, confirmed: true, content: opened.body.content });
+        eq(saved.status, 200); eq(fs.readFileSync(target), before);
+      });
+      await check('editor awaits asynchronous workspace identity checks before opening or writing', async () => {
+        const target = write(rootA, 'src/async-scope.txt', 'before\n');
+        const binding = await editable('src/async-scope.txt');
+        let resolutions = 0, changeAtSecondResolution = true;
+        onResolve = async req => {
+          if (req.url?.startsWith('/api/files/edit') || req.url?.startsWith('/api/files/save')) {
+            if (++resolutions === 2 && changeAtSecondResolution) {
+              await new Promise(resolve => setTimeout(resolve, 5));
+              scopes[A] = { ...scopes[A], root: rootB };
+            }
+          }
+        };
+        try {
+          const opened = await post('edit', binding);
+          eq(opened.status, 409); eq(opened.body.code, 'edit_conflict');
+          scopes[A] = { ...scopes[A], root: rootA };
+          resolutions = 0; changeAtSecondResolution = false;
+          const current = await post('edit', binding);
+          eq(current.status, 200);
+          resolutions = 0; changeAtSecondResolution = true;
+          const saved = await post('save', { ...binding, revision: current.body.revision, confirmed: true, content: 'after\n' });
+          eq(saved.status, 409); eq(saved.body.code, 'edit_conflict');
+          eq(fs.readFileSync(target, 'utf8'), 'before\n');
+        } finally {
+          onResolve = null;
+          scopes[A] = { ...scopes[A], root: rootA };
+        }
+      });
+      await check('editor retains disk changes, refuses unsafe or unsupported targets and rejects binary payloads', async () => {
+        const target = write(rootA, 'src/conflict.txt', 'old');
+        const binding = await editable('src/conflict.txt');
+        const opened = await post('edit', binding);
+        eq(opened.status, 200);
+        fs.writeFileSync(target, 'new');
+        const saved = await post('save', { ...binding, revision: opened.body.revision, confirmed: true, content: 'lost' });
+        eq(saved.status, 409); eq(fs.readFileSync(target, 'utf8'), 'new');
+        for (const rel of ['app-data/store.txt', '.git/config', '.pi/config.json', 'src/large.txt']) {
+          write(rootA, rel, rel.includes('large') ? 'x'.repeat(256 * 1024 + 1) : 'protected');
+        }
+        fs.linkSync(target, path.join(rootA, 'alias.txt'));
+        for (const rel of ['app-data/store.txt', '.git/config', '.pi/config.json', 'src/large.txt', 'image.png', 'alias.txt']) {
+          const { file } = (await metadata(rel)).body;
+          eq(file.editWorkspace, undefined, rel);
+          ok((await post('edit', { ...binding, path: rel, fileId: file.fileId })).status >= 400, rel);
+        }
+        for (const rel of ['../outside/file.txt', target, 'src/./conflict.txt']) {
+          ok((await post('edit', { ...binding, path: rel })).status >= 400);
+        }
+        for (const content of [Buffer.from([0xff]), 'a\0b', 'a\r\nb\n', 'a\rb']) {
+          write(rootA, 'bad.txt', content);
+          eq((await post('edit', await editable('bad.txt'))).status, 415);
+        }
+      });
+    } else {
+      eq(doc.body.file.editWorkspace, undefined);
+      eq((await post('save', {})).status, 403);
+    }
 
     await check('new endpoints retain production Origin, token and HTTP method gates', async () => {
       for (const url of [rangeUrl, '/api/files/search?q=same', '/api/files/external/content']) {
@@ -567,6 +682,7 @@ function sparse(root, rel, size, header) {
     server.closeAllConnections?.();
     await new Promise(resolve => server.close(resolve));
     grants.dispose();
+    await (await import('../lib/secure-files.js')).closeNativeFiles();
     fs.rmSync(world, { recursive: true, force: true });
   }
 })().catch(error => { console.error(error); process.exitCode = 1; });

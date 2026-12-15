@@ -220,7 +220,7 @@ export function createRpcBridge({
    * 是不必要的 —— pi 只是原样回显，本模块只认自己发出去的那些 id。
    * 真正需要防的是「同一时刻有多条 request 在等」，所以用 Map 而不是单变量。 */
   const pending = new Map();
-  const updateApprovals = new Set();
+  const updateApprovals = new Map();
   const updateCommands = new Map();
   // Request `command` is payload for bash (and may be an extra caller field).
   // Only request.type and response.command name the RPC operation.
@@ -265,7 +265,22 @@ export function createRpcBridge({
       entry.resolve(value);
     }
     pending.clear();
-    updateApprovals.clear();updateCommands.clear();
+    clearApprovals();
+    updateCommands.clear();
+  }
+
+  function clearApprovals() {
+    for (const approval of updateApprovals.values()) if (approval.timer) clearTimeout(approval.timer);
+    updateApprovals.clear();
+  }
+
+  function expireApproval(id, approval, run = bridgeRun) {
+    if (updateApprovals.get(id) !== approval) return false;
+    updateApprovals.delete(id);
+    if (approval.timer) clearTimeout(approval.timer);
+    if (approval.deadline !== null) publish({ type: 'extension_ui_expired', id,
+      approvalDeadline: approval.deadline, bridgeRun: run });
+    return true;
   }
 
   /** 项目配置贡献的参数。纯读，失败不抛（拿不到就当没有）。 */
@@ -613,8 +628,28 @@ export function createRpcBridge({
         /* 兼容层先看一眼上游发了什么 —— 应答与事件都看。
          * **放在配对之前**：后端自己发起的 request 的应答也要被观察到。 */
         observeCompat((c) => c.observeUpstream(msg));
-        if (msg?.type === 'extension_ui_request' && ['select','confirm','input','editor'].includes(msg.method)) updateApprovals.add(msg.id);
-        if (msg?.type === 'agent_settled') updateApprovals.clear();
+        if (msg?.type === 'extension_ui_request' && ['select','confirm','input','editor'].includes(msg.method)
+          && typeof msg.id === 'string') {
+          const { approvalDeadline: _untrustedDeadline, ...request } = msg;
+          msg = request;
+          const previous = updateApprovals.get(msg.id);
+          if (previous?.timer) clearTimeout(previous.timer);
+          const timeout = Number.isFinite(msg.timeout) && msg.timeout > 0
+            ? Math.min(Math.floor(msg.timeout), 24 * 60 * 60 * 1000) : null;
+          const approval = { deadline: timeout === null ? null : Date.now() + timeout, timer: null };
+          if (timeout !== null) {
+            approval.timer = setTimeout(() => expireApproval(msg.id, approval, run), timeout);
+            approval.timer.unref?.();
+          }
+          if (!updateApprovals.has(msg.id) && updateApprovals.size >= 32) {
+            const [oldestId, oldest] = updateApprovals.entries().next().value;
+            if (oldest.timer) clearTimeout(oldest.timer);
+            updateApprovals.delete(oldestId);
+          }
+          updateApprovals.set(msg.id, approval);
+          if (approval.deadline !== null) msg = { ...msg, approvalDeadline: approval.deadline };
+        }
+        if (msg?.type === 'agent_settled') clearApprovals();
         const completedCommand = msg?.type === 'response' ? commandResponse(msg) : null;
         if (msg?.type === 'response' && msg.id === readinessId && msg.command === 'get_state' && msg.success === true && !maintenance) {
           readinessId = null;
@@ -770,7 +805,7 @@ export function createRpcBridge({
     if (cmd.__bridgeRun != null && cmd.__bridgeRun !== bridgeRun) {
       throw new Error('项目已切换，请在当前项目重试此操作');
     }
-    const { __bridgeRun, ...wireCommand } = cmd;
+    const { __bridgeRun, approvalDeadline: responseDeadline, ...wireCommand } = cmd;
     /* Stop 不是 fire-and-forget：它必须等 Pi 那条权威 abort 应答。
      * 兼容入口也走同一条路 —— 谁调 send({type:'abort'}) 都拿到 abortAndWait()
      * 的 Promise，不会再出现「写进 stdin 就当停了」的第二套语义。 */
@@ -790,7 +825,16 @@ export function createRpcBridge({
       subagentLaunch?.resume?.();
     }
     if (wire.type === 'extension_ui_response') {
-      pi.stdin.write(line); updateApprovals.delete(wire.id);
+      const approval = updateApprovals.get(wire.id);
+      if (!approval || approval.deadline !== (responseDeadline ?? null)
+        || approval.deadline !== null && Date.now() >= approval.deadline) {
+        if (approval && approval.deadline === (responseDeadline ?? null)
+          && approval.deadline !== null && Date.now() >= approval.deadline) expireApproval(wire.id, approval);
+        throw Object.assign(Error('This approval is no longer pending.'), { code: 'stale_approval' });
+      }
+      pi.stdin.write(line);
+      if (approval.timer) clearTimeout(approval.timer);
+      if (updateApprovals.get(wire.id) === approval) updateApprovals.delete(wire.id);
     } else {
       const ticket = trackCommand(wire, mutation, wireCommand.id);
       try {
@@ -923,7 +967,8 @@ export function createRpcBridge({
 
   /** 停止期间对「会开新 run 的命令」的唯一闸门。`send()` 与 `request()` 共用。 */
   function stopGuard(cmd) {
-    if (!stopRun || !STOP_BLOCKED_COMMANDS.has(cmd && cmd.type)) return;
+    if (!STOP_BLOCKED_COMMANDS.has(cmd?.type)) return;
+    if (!stopRun) return toolLaunch?.assertApprovalReady?.();
     const err = new Error('上一轮正在停止，等 Pi 确认停止后再发送。');
     err.code = 'stop_in_progress';
     throw err;

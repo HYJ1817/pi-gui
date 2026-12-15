@@ -26,6 +26,7 @@ import { logRendererEvent } from './log-client.js';
 import { workspaceView, showChat } from './ui/workspace-surface.js';
 import {
   approvalSummary,
+  approvalResponseCommand,
   decidePayload,
   normalizeApprovalRequest,
   statusForDecision,
@@ -36,6 +37,7 @@ import {
 const pending = new Map();
 /** 已结算的 requestId。**防重放**：同一 id 再来（SSE backlog / 重连补发）不再弹窗。 */
 const settled = new Map();
+const settledIdentity = new Map();
 /** 应答投递结果：requestId -> { requestId, outcome, network }。
  *  只记结构与结果，**不记应答正文或错误原文**（诊断报告可能被贴出去）。 */
 const deliveries = new Map();
@@ -46,9 +48,24 @@ const SETTLED_MAX = 200;
  *  只当「expire」，不要顺手把它说成崩溃。 */
 const BRIDGE_GONE = new Set(['starting', 'restarting', 'exited', 'error', 'no-project', 'maintenance']);
 
-function rememberSettled(requestId, status) {
+function rememberSettled(requestId, status, request = pending.get(requestId)?.request) {
   settled.set(requestId, status);
-  while (settled.size > SETTLED_MAX) settled.delete(settled.keys().next().value);
+  settledIdentity.set(requestId, request ? {
+    approvalDeadline: request.approvalDeadline ?? null,
+    bridgeInstance: request.bridgeInstance ?? null,
+    bridgeRun: request.bridgeRun ?? null,
+  } : null);
+  while (settled.size > SETTLED_MAX) {
+    const oldest = settled.keys().next().value;
+    settled.delete(oldest);
+    settledIdentity.delete(oldest);
+  }
+}
+
+function sameApprovalIdentity(left, right) {
+  return left?.bridgeInstance === (right?.bridgeInstance ?? null)
+    && left?.bridgeRun === (right?.bridgeRun ?? null)
+    && left?.approvalDeadline === (right?.approvalDeadline ?? null);
 }
 
 function rememberDelivery(requestId, outcome, network = false) {
@@ -56,9 +73,9 @@ function rememberDelivery(requestId, outcome, network = false) {
   while (deliveries.size > SETTLED_MAX) deliveries.delete(deliveries.keys().next().value);
 }
 
-function dropPending(requestId) {
+function dropPending(requestId, expectedEntry = null) {
   const entry = pending.get(requestId);
-  if (!entry) return null;
+  if (!entry || (expectedEntry && entry !== expectedEntry)) return null;
   if (entry.timer) clearTimeout(entry.timer);
   pending.delete(requestId);
   refreshPendingEntry();
@@ -72,6 +89,7 @@ function dropPending(requestId) {
  *  当前项目的授权 —— 即使卡片还留在屏幕上，点下去也只能本地作废。 */
 function stillCurrent(request) {
   if (S.switching) return false;
+  if (request.bridgeInstance && S.bridgeInstance !== request.bridgeInstance) return false;
   if (Number.isInteger(S.workspaceGeneration) && Number.isInteger(request.workspaceGeneration)
     && request.workspaceGeneration !== S.workspaceGeneration) return false;
   if (Number.isInteger(S.bridgeRun) && Number.isInteger(request.bridgeRun) && request.bridgeRun !== S.bridgeRun) return false;
@@ -94,7 +112,7 @@ async function deliver(request, send) {
   const entry = pending.get(request.requestId);
   let result;
   try {
-    result = await sendCommand({ type: 'extension_ui_response', id: request.requestId, ...send }, { notify: false });
+    result = await sendCommand(approvalResponseCommand(request, send), { notify: false });
     // The owned card (or Stop's local warning) displays this result once.
   } catch {
     result = { ok: false, network: true };
@@ -115,7 +133,7 @@ async function deliver(request, send) {
 function settle(requestId, status) {
   const dropped = dropPending(requestId);
   if (!dropped) return false;
-  rememberSettled(requestId, status);
+  rememberSettled(requestId, status, dropped.request);
   return true;
 }
 
@@ -127,6 +145,18 @@ function settle(requestId, status) {
  * @param {{workspaceGeneration:number, bridgeRun:number|null, switching?:boolean}} scope
  */
 export function observeApprovalEvent(evt, scope = S) {
+  if (evt?.type === 'extension_ui_expired') {
+    if (typeof evt.id !== 'string' || !evt.id) return;
+    const entry = pending.get(evt.id);
+    if (entry && (evt.approvalDeadline == null || entry.request.approvalDeadline === evt.approvalDeadline)) {
+      expire(evt.id, 'timeout', entry);
+    } else if (Number.isSafeInteger(evt.approvalDeadline)) {
+      rememberSettled(evt.id, 'expired', { approvalDeadline: evt.approvalDeadline,
+        bridgeInstance: scope.bridgeInstance ?? null,
+        bridgeRun: Number.isInteger(evt.bridgeRun) ? evt.bridgeRun : scope.bridgeRun ?? null });
+    }
+    return;
+  }
   if (evt?.type === 'bridge_status' && BRIDGE_GONE.has(evt.state)) {
     /* Pi 没了 / 正在换：pending 的对话框不可能再被应答，本地作废，**不发应答**
      * （发了也是给一个不存在的进程）。 */
@@ -143,8 +173,20 @@ export function observeApprovalEvent(evt, scope = S) {
   if (evt?.type !== 'extension_ui_request') return;
   const request = normalizeApprovalRequest(evt, scope);
   if (!request) return;
-  /* 回放 / 重复：已经结算过或正在等待的 id 都不再弹第二次。 */
-  if (settled.has(request.requestId) || pending.has(request.requestId)) return;
+  const existing = pending.get(request.requestId);
+  if (existing) {
+    if (sameApprovalIdentity(existing.request, request)) return;
+    expire(request.requestId, 'replaced', existing);
+  }
+  const priorIdentity = settledIdentity.get(request.requestId);
+  if (settled.has(request.requestId) && sameApprovalIdentity(priorIdentity, request)) return;
+  settled.delete(request.requestId);
+  settledIdentity.delete(request.requestId);
+  if (request.approvalDeadline !== null && request.approvalDeadline <= Date.now()
+    || evt._replay === true && request.timeout !== null && request.approvalDeadline === null) {
+    rememberSettled(request.requestId, 'expired', request);
+    return;
+  }
   /* 陈旧守卫：请求属于旧 workspace / 旧 bridge run 时直接丢弃。 */
   if (Number.isInteger(S.workspaceGeneration) && Number.isInteger(request.workspaceGeneration)
     && request.workspaceGeneration !== S.workspaceGeneration) return;
@@ -172,7 +214,7 @@ export function cancelPendingApprovals() {
     if (entry.timer) clearTimeout(entry.timer);
     entry.expired = true;
     pending.delete(id);
-    rememberSettled(id, 'cancelled');
+    rememberSettled(id, 'cancelled', entry.request);
     if (!entry.submitting && !entry.deliveryUnknown) {
       /* Stop 的取消是**用户明确意图**：即使投递失败也要收卡，并把失败原因
        * 说出来。留着卡片让用户再点一次「拒绝」并不能让 Pi 收到取消。 */
@@ -186,13 +228,13 @@ export function cancelPendingApprovals() {
   refreshPendingEntry();
 }
 
-function expire(requestId, reason) {
+function expire(requestId, reason, expected = null) {
   const entry = pending.get(requestId);
-  if (!entry) return;
+  if (!entry || expected && expected !== entry) return;
   if (entry.timer) clearTimeout(entry.timer);
   entry.expired = true;
   pending.delete(requestId);
-  rememberSettled(requestId, 'expired');
+  rememberSettled(requestId, 'expired', entry.request);
   closeSurface(entry);
   refreshPendingEntry();
   if (reason === 'timeout') toast('这次 Pi Extension 请求已超时，Pi 按默认值处理了', 'info');
@@ -492,14 +534,18 @@ ensureApprovalStylesheet();
  *  「点了允许但后端没接受」不会再被静默吞掉。 */
 async function commitDecision(request, decision, value) {
   const entry = pending.get(request.requestId);
-  if (!entry || entry.settled) return { ok: false, error: '这条审批已经处理过了' };
+  if (!entry || entry.request !== request || entry.settled) return { ok: false, error: '这条审批已经处理过了' };
   if (entry.expired) return { ok: false, error: '这条审批已失效（工作区 / 会话已切换或已超时）' };
   if (entry.submitting) return { ok: false, error: '上一条决定还在发送中' };
+  if (request.approvalDeadline !== null && request.approvalDeadline <= Date.now()) {
+    expire(request.requestId, 'timeout', entry);
+    return { ok: false, error: '这条审批已超时' };
+  }
   if (!stillCurrent(request)) {
     /* 卡片还在屏幕上，但它已经不属于当前项目：本地作废，不发应答，并且
      * 把卡片收掉 —— 留一张点了也没用的卡只会让用户反复尝试。 */
     entry.expired = true;
-    rememberSettled(request.requestId, 'expired');
+    rememberSettled(request.requestId, 'expired', request);
     dropPending(request.requestId);
     closeSurface(entry);
     return { ok: false, error: '项目或会话已切换，这条审批已失效；没有向 Pi 发送任何应答' };
@@ -521,7 +567,7 @@ async function commitDecision(request, decision, value) {
   if (!result.ok) {
     if (result.outcome === 'unknown') {
       entry.deliveryUnknown = true;
-      rememberSettled(request.requestId, 'unknown');
+      rememberSettled(request.requestId, 'unknown', request);
       return { ok: false, uncertain: true, outcome: 'unknown', error: '投递结果未知：决定可能已送达，不能重复发送。Stop 不能撤回已经发出的决定；可关闭提示并重新读取会话状态。' };
     }
     /* 投递失败：撤销本地结算，把卡片留在屏幕上让用户重试。
@@ -550,7 +596,8 @@ function show(request) {
   /* timeout 是 Pi 真实给的字段，且 rpc-mode.js 到点就自己用默认值 resolve ——
    * 所以这里只做「到点把卡片收掉并标记 expired」，不替 Pi 决定。 */
   if (request.timeout) {
-    entry.timer = setTimeout(() => expire(requestId, 'timeout'), Math.min(request.timeout + 50, 24 * 60 * 60 * 1000));
+    const remaining = request.approvalDeadline === null ? request.timeout : request.approvalDeadline - Date.now();
+    entry.timer = setTimeout(() => expire(requestId, 'timeout', entry), Math.max(0, remaining));
   }
 
   refreshPendingEntry();
@@ -593,7 +640,7 @@ function present(entry) {
       if (entry.suspended || entry.presentation !== presentation) return;
       /* 没有 onDecide 成功路径之外的关闭只可能来自：被别的确认框顶掉、
        * Esc / 点遮罩（提交中已屏蔽）。这些在协议语义里都是「取消」。 */
-      if (entry.deliveryUnknown) { dropPending(requestId); return; }
+      if (entry.deliveryUnknown) { dropPending(requestId, entry); return; }
       if (entry.expired || entry.settled) return;
       if (answer === true) void commitDecision(request, 'allow');
       else if (answer === 'alt') void commitDecision(request, 'cancel');
@@ -704,12 +751,13 @@ function present(entry) {
     if (kind === 'select') {
       const list = document.createElement('div');
       list.className = 'modal-list';
-      for (const opt of request.options) {
+      for (const [index, opt] of request.options.entries()) {
         const item = document.createElement('button');
         item.type = 'button';
         item.className = 'modal-item';
         item.textContent = opt;
-        item.onclick = () => void decide('value', opt, item);
+        const value = request.optionValues[index];
+        item.onclick = () => void decide('value', value, item);
         buttons.push(item);
         list.appendChild(item);
       }
@@ -741,7 +789,7 @@ function present(entry) {
     /* 被别的弹层顶掉（openModal 会先关旧的）：没结算过的按取消结掉，
      * 不能让这条请求永远挂着。用户主动的 Esc / 点遮罩走下面的 onCancel，
      * 那条路径会把失败原因留在卡片上。 */
-    if (entry.deliveryUnknown) { dropPending(requestId); return; }
+    if (entry.deliveryUnknown) { dropPending(requestId, entry); return; }
     if (!entry.expired && !entry.settled) void commitDecision(request, 'cancel');
   }, {
     surface: 'approval',

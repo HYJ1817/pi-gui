@@ -18,8 +18,11 @@ export function normalizeCommand(item) {
   }
   return {
     id: item.id,
-    title: item.title || item.id,
-    group: item.group || '通用',
+    slashTokens: Array.isArray(item.slashTokens)
+      ? item.slashTokens.filter(token => typeof token === 'string' && /^[a-z0-9_-]+$/iu.test(token)).map(token => token.toLowerCase())
+      : [],
+    get title() { return typeof item.title === 'function' ? item.title() : item.title || item.id; },
+    get group() { return typeof item.group === 'function' ? item.group() : item.group || '通用'; },
     keywords: typeof item.keywords === 'string' ? item.keywords : '',
     hint: typeof item.hint === 'string' ? item.hint : '',
     // 有 shortcutId 时提示由快捷键注册表实时解析（禁用显示「未绑定」），
@@ -32,7 +35,7 @@ export function normalizeCommand(item) {
 
 /**
  * 注册一批命令。
- * @param list 形如 `{ id, title, group, keywords?, hint?, when?, run }`
+ * @param list 形如 `{ id, title, group, keywords?, hint?, slashTokens?, when?, run }`
  */
 export function defineCommands(list) {
   for (const item of Array.isArray(list) ? list : []) {

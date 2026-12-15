@@ -21,13 +21,13 @@
 | **Extension 可以在工具执行前阻断** | `docs/extensions.md`：`pi.on("tool_call", …)`「Fired after `tool_execution_start`, before the tool executes. **Can block.**」；`dist/core/extensions/types.d.ts` 的 `ToolCallEventResult` 有 `block?: boolean` | **支持**（在 Extension 侧）|
 | **扩展可以问用户，并阻塞等待回答** | `docs/rpc.md`：对话框方法（`select`/`confirm`/`input`/`editor`）「emit an `extension_ui_request` on stdout and **block until** the client sends back an `extension_ui_response` with the matching `id`」 | **支持**（RPC 子协议）|
 | **Pi 核心自带审批弹窗 / 全局权限闸门** | `docs/usage.md`：「It intentionally does not include built-in MCP, sub-agents, **permission popups**, plan mode…」 | **不支持** |
-| **GUI 自己决定「每个工具调用都先问我」** | 没有这种通道：`tool_call` handler 只能由 pi 进程内的 Extension 注册；Pi GUI 是 RPC 客户端 | **不支持** |
+| **普通会话逐次确认** | `extensions/pi-gui-tool-guard/index.js` 在 Pi 进程内注册 `tool_call`，通过 RPC 请求用户确认 | **由内置守卫支持**，默认关闭 |
 | **用 `ctx.ui.custom()` 画审批框的扩展** | `dist/modes/rpc/rpc-mode.js`：`async custom() { // Custom UI not supported in RPC mode; return undefined }` | **在 Pi GUI 里退化为不弹窗**（拿不到对话框）|
 
 **官方/第三方 permission 扩展**（例如 `pi-ask-permission`、`pi-edit-approval`、
 `@thurstonsand/pi-permissions`）就是靠上表前两行工作的：`tool_call` 里
 `await ctx.ui.confirm(...)`，用户点「拒绝」→ 返回 `{ block: true }` → 工具不执行。
-**Pi GUI 不实现这些 Extension**，只负责把它们的对话框如实呈现。
+Pi GUI 也提供独立的内置守卫，普通会话可直接开启逐次确认。
 
 ### 典型写法（pi docs/extensions.md 原文示例）
 
@@ -62,11 +62,11 @@ Pi 进程里的 Extension
 
 ### 统一确认 foundation
 
-`confirm` 类请求走 `ui/modal.js` 的 `confirmModal` —— **和撤销文件、删除会话、
+Classic 的 `confirm` 类请求走 `ui/modal.js` 的 `confirmModal` —— **和撤销文件、删除会话、
 重启 Pi 是同一层、同一套危险语义**（危险操作用 `.btn.danger`，键盘 Enter 不会误确认）。
 `select` / `input` / `editor` 需要真正的输入控件，走 `#modal`，但生命周期由
 `approval.js` 的同一张表管理。P19 删掉了 `app.js` 里原先自己实现的三套对话框函数
-（`uiSelect` / `uiConfirm` / `uiInput`），因此不存在两套并行的确认 UI。
+（`uiSelect` / `uiConfirm` / `uiInput`）。Runtime 在所属会话内显示审批卡片，按原会话身份应答。
 
 ## 三、生命周期
 
@@ -91,7 +91,7 @@ Pi 进程里的 Extension
 对话框是**不可信输入**（来自第三方 Extension）：
 
 - 只投影协议真实字段：`id`、`method`、`title`、`message`、`options`、`placeholder`、`prefill`、`timeout`。
-- `title` ≤ 200 字符、`message` ≤ 600、每个 `option` ≤ 80 字符且最多 20 条、`prefill` ≤ 2000。
+- `title` ≤ 200 字符、`message` ≤ 600、每个显示 label ≤ 80 字符且最多 100 条、`prefill` ≤ 2000。
 - 一律 `textContent`：`<img onerror>`、`<script>` 只是文本。
 - 事件里多出来的字段（`env`、`token`、`apiKey`、`authorization`、`cookie`、`command`、`rawArgs`…）
   **不投影**，也不进 DOM。
@@ -104,17 +104,28 @@ Pi 进程里的 Extension
 `toolCallHook` / `uiPromptDialog` / `coreApproval` / `customUiOverRpc`，每项都带
 「文件名:行号 + 原文」的证据。找不到证据就是 `null`（未知），**不猜**。
 
-Extensions 页的 **Approval / Permission** 区块把它显示出来，并写明：
+### 执行工具前确认
 
-> Pi GUI 只能阻断「走 extension_ui_request 来问」的请求 —— 也就是装了这类
-> permission Extension 之后才存在的闸门。它无法拦下没人来问的工具调用，也不是 OS sandbox。
+「对话」设置中的**执行工具前确认**按应用保存，默认关闭。开启后，普通 Classic 和 Runtime
+会话的内置守卫对每次工具调用发起 `ctx.ui.confirm`，包括 `bash`、`write`、`edit` 和只读工具。
+用户明确允许后才申请执行租约。拒绝、取消、120 秒超时、后端失联、会话身份变化或守卫未就绪
+都会阻止本次调用。受限子任务使用独立策略，第三方扩展也可自行请求确认。
 
-**没有装这类 Extension 时，界面上不会出现任何「允许/拒绝」按钮**（也没有全局开关），
-因为那种按钮会是假的。
+`GET /api/approvals/settings` 读取服务端设置，`PUT` 仅接受布尔值 `enabled`。设置不可读时
+守卫阻止调用，界面禁用开关并提供「重置为关闭」。保存失败时恢复上次确认值并显示错误。
+
+确认提示只显示经过限制的工具名，不展示命令、参数、文件内容或凭据。工具调用在获得
+确认前不会占用写锁，确认后仍会在提交前后复核会话、工具注册表及调用输入。
+
+### 扩展选择项
+
+Classic 对话框最多展示 100 个 label，并通过 `optionValues` 映射回完整合法原值。单个 select
+原值最多 4096 个 UTF-16 码元，所有原值合计最多 256 KiB（UTF-8）。相同前缀与空白值生成可区分的
+短 label。Classic 合并完全相同的原值，Runtime 的恢复和实时路径保留各项顺序和符合限额的原值。
 
 ## 六、明确不做
 
-- 不做全局权限系统 / RBAC / 策略引擎 / 云策略；不做「按路径自动白名单」。
+- 不做 RBAC / 策略引擎 / 云策略；设置只控制普通会话的逐次确认，不做「按路径自动白名单」。
 - 不从模型文本猜风险，不做自动批准。
 - 不修改第三方 Extension，不自动安装 package（包括 permission 扩展）。
 - 不做 Browser Use、不做 OS sandbox。
@@ -123,7 +134,7 @@ Extensions 页的 **Approval / Permission** 区块把它显示出来，并写明
 
 ## 七、验证
 
-`npm run test:approvals`（79 条，已并入 `npm test`，完全离线）：模型字段与边界、
+`npm run test:approvals`（已并入 `npm test`，完全离线）：模型字段与边界、
 四种对话框、allow/deny/answered/cancelled/expired、缺失 id 拒弹、重放去重、
 陈旧守卫、桥接重启、Stop、超时、恶意 HTML 惰性、额外字段不投影、
 「不存在总是允许」、能力块不出现假按钮、能力探测（fixture 世界 + 缺包未知 + 不泄露路径）、
@@ -133,10 +144,8 @@ Extensions 页的 **Approval / Permission** 区块把它显示出来，并写明
 重放不重复弹窗、允许走 `extension_ui_response`、已结算不再弹、Stop 取消并收卡、
 切项目同步期间不弹新请求、重启清空并收卡。
 
-live（不属于默认 CI）：装一个真实的 permission Extension（例如
-`pi install npm:<你信任的 permission 包>`），重启 Pi，让它问一次，确认
-「拒绝」真的让这次工具调用没有执行 —— 这是唯一能证明端到端拦截的人工步骤。
-本阶段**没有执行** live。
+`tests/session-tool-bridge.cjs` 离线验证内置守卫的设置读取、拒绝及单次允许。
+真实 Pi 端到端验证单列，在普通会话开启逐次确认后核对拒绝时工具未执行。P19 阶段未执行 live。
 
 ## 八、MCP 调用也走这条管道（P20.6）
 

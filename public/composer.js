@@ -10,6 +10,7 @@ import { modelCapability } from './model-capabilities.js';
 import { thinkingAvailability } from './thinking-availability.js';
 import { applyChipState } from './ui3-model-picker.js';
 import { attachmentSendBlocked } from './attachment-types.js';
+import { onUiLanguageChange, uiText } from './ui-language.js';
 
 let modelControlsHook = null;
 
@@ -34,9 +35,15 @@ export function renderModelControls() {
   applyChipState(el.btnModel, availability.state);
   const level = S.state?.thinkingLevel;
   const knownLevel = available && levels.includes(level);
-  const label = availability.state === 'pending' ? '思考' : !available ? '思考不可用' : knownLevel ? '思考 ' + level : '思考 —';
+  const label = availability.state === 'pending'
+    ? uiText('思考', 'Thinking')
+    : !available
+      ? uiText('思考不可用', 'Thinking unavailable')
+      : knownLevel
+        ? uiText('思考 ', 'Thinking ') + level
+        : uiText('思考 —', 'Thinking —');
   el.thinkText.textContent = label;
-  el.btnThink.title = availability.detail || `思考强度：${level || '—'}`;
+  el.btnThink.title = availability.detail || uiText(`思考强度：${level || '—'}`, `Thinking level: ${level || '—'}`);
   el.btnThink.setAttribute('aria-label', el.btnThink.title);
   el.btnThink.setAttribute('aria-busy', String(availability.state === 'pending'));
 
@@ -48,16 +55,24 @@ export function renderModelControls() {
     el.thinkBadge.hidden = !badge;
   }
   if (el.btnModel) {
-    const modelName = S.state?.model?.name || S.state?.model?.id || '模型';
+    const modelName = S.state?.model?.name || S.state?.model?.id || uiText('模型', 'Model');
     const thinking = availability.state === 'ready' ? (knownLevel ? level : '—') : availability.label;
-    const chipLabel = `模型与思考等级：${modelName}${thinking ? ' · ' + thinking : ''}`;
+    const chipLabel = `${uiText('模型与思考等级：', 'Model and thinking level: ')}${modelName}${thinking ? ' · ' + thinking : ''}`;
     el.btnModel.title = chipLabel;
     el.btnModel.setAttribute('aria-label', chipLabel);
     el.btnModel.setAttribute('aria-busy', String(availability.state === 'pending'));
   }
   const imageBlocked = imageInputBlocked();
-  el.btnAttach.title = imageBlocked ? '添加文件：当前模型不支持图片，普通文件仍可用' : '添加文件：图片 / PDF / Word / 文本';
+  el.btnAttach.title = imageBlocked
+    ? uiText('添加文件：当前模型不支持图片，普通文件仍可用', 'Add files: this model does not support images, but ordinary files are available')
+    : uiText('添加文件：图片 / PDF / Word / 文本', 'Add files: images / PDF / Word / text');
   el.btnAttach.setAttribute('aria-label', el.btnAttach.title);
+  el.btnStop.title = uiText('停止', 'Stop');
+  el.btnStop.setAttribute('aria-label', uiText('停止', 'Stop'));
+  const stopLabel = el.btnStop.querySelector('span');
+  if (stopLabel) stopLabel.textContent = uiText('停止', 'Stop');
+  el.btnSend.title = uiText('发送', 'Send');
+  el.btnSend.setAttribute('aria-label', uiText('发送消息', 'Send message'));
   // Keep the shared picker open to every ordinary file type. Image selection,
   // drop and paste are rejected together in handleFiles when explicitly false.
   el.fileInput.accept = '';
@@ -152,7 +167,14 @@ export function playSendFlight(button = el.btnSend) {
 }
 
 export function updateSendState() {
-  el.btnStop.disabled = Boolean(S.stopping);
+  el.btnStop.title = uiText('停止', 'Stop');
+  el.btnStop.setAttribute('aria-label', uiText('停止', 'Stop'));
+  const stopLabel = el.btnStop.querySelector('span');
+  if (stopLabel) stopLabel.textContent = uiText('停止', 'Stop');
+  el.btnSend.title = uiText('发送', 'Send');
+  el.btnSend.setAttribute('aria-label', uiText('发送消息', 'Send message'));
+  const transportBlocked = S.transportOnline === false || S.transportRecovering === true;
+  el.btnStop.disabled = Boolean(S.stopping) || transportBlocked;
   // Presentation mirrors the authoritative button state, never a second gate.
   const reflect = () => {
     el.composerBox.dataset.sendDisabled = String(el.btnSend.disabled);
@@ -161,7 +183,7 @@ export function updateSendState() {
   // 没有项目时 pi 没起来，发出去只会 503 —— 直接按住发送键
   /* `S.stopping`：停止期间**不许发**。这一条是 Stop 语义的一部分 ——
    * 界面上「正在停止」时还能点发送的话，新消息会变成旧 run 的 steer。 */
-  if (!S.hasProject || S.switching || S.bridgeState !== 'ready' || S.submitting || S.modelSwitchPending || S.fallbackActive || S.stopping
+  if (transportBlocked || !S.hasProject || S.switching || S.bridgeState !== 'ready' || S.submitting || S.modelSwitchPending || S.fallbackActive || S.stopping
     || S.attachments.some(a => a.loading || attachmentSendBlocked(a))
     || (imageInputBlocked() && S.attachments.some(a => a.kind === 'image'))) {
     el.btnSend.disabled = true;
@@ -173,3 +195,8 @@ export function updateSendState() {
   el.btnSend.disabled = !hasText && !hasAtt;
   reflect();
 }
+
+onUiLanguageChange(() => {
+  renderModelControls();
+  updateSendState();
+});

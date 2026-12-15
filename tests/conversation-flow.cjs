@@ -827,6 +827,17 @@ test('Runtime compaction keeps the draft and scopes Stop to the active request a
   input.value = 'preserved while compacting'; input.dispatchEvent(new w.Event('input'));
   state(1, { eventSequence: 0, compacting: true, compactionId: a });
   assert.equal(stop.hidden, false); assert.equal(stop.disabled, false); assert.equal(send.disabled, true);
+  for (const transport of [{ online: false }, { online: true, recovering: true }]) {
+    w.setRuntimeTransport(transport);
+    assert.equal(stop.disabled, true);
+    assert.match(host.textContent, /执行状态未知/);
+    key('Escape');
+    const attempt = w.stopRuntimeCompaction(w.runtimeStore.get('focus'));
+    assert.equal(sent.length, 0, 'a disconnected or recovering transport must not dispatch abort');
+    await attempt;
+  }
+  w.setRuntimeTransport({ online: true });
+  assert.equal(stop.disabled, false);
   key('Enter'); key('Enter');
   assert.match(host.querySelector('.rtc-notice').textContent, /未发送.*草稿已保留/);
   key('Escape'); stop.click(); await wait(0);
@@ -1053,6 +1064,12 @@ test('Runtime failed generation offers one owner-bound retry for empty-output te
   fail('retry fixture');
   assert.match(host.querySelector('.rtc-state').textContent, /限流.*429/);
   assert.doesNotMatch(host.textContent, /RAW_FAILURE/);
+  w.setUiLanguage('en');
+  assert.match(host.querySelector('.rtc-state').textContent, /rate limit.*HTTP 429/i);
+  assert.doesNotMatch(host.querySelector('.rtc-state').textContent, /[一-龥]/);
+  assert.equal(retry().textContent, 'Retry sending');
+  w.setUiLanguage('zh-CN');
+  assert.equal(retry().textContent, '重试发送');
   const stale = retry(); assert.ok(stale);
   view.show('other'); stale.click(); assert.equal(commands.length, 0);
   view.show('focus');

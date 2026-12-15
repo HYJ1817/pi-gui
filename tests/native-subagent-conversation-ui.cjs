@@ -23,6 +23,14 @@ const uuid = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   const { initRightPane } = await import('../public/right-pane.js');
   const surfaces = await import('../public/ui/secondary-surface.js');
   const { createSubagentConversations } = await import('../public/subagent-conversation.js');
+  const { openSubagentConversation } = await import('../public/subagent-conversation.js');
+  const palette = await import('../public/palette-model.js');
+  palette.defineCommands([
+    { id: 'run.stop', title: 'Stop', when: () => false, run() {} },
+    { id: 'run.compact', title: 'Compact', when: () => false, run() {} },
+    { id: 'session.fork', title: 'Fork', when: () => false, run() {} },
+    { id: 'view.chat', title: 'Chat', keywords: 'home', run() {} },
+  ]);
   const parent = { kind: 'classic', nativeSessionId: 'parent-session' };
   const A = uuid(101), B = uuid(102), taskA = uuid(1), taskB = uuid(2);
   const workspace = { projectId: 'project', workspaceId: 'fixture', workspaceEpoch: 'epoch', branch: 'fixture', cwd: 'fixture-only' };
@@ -102,6 +110,65 @@ const uuid = n => '00000000-0000-4000-8000-' + n.toString(16).padStart(12, '0');
   first.activate(); await tick();
   check('returning to first child restores its own draft', () => assert.equal(inputA().value, 'draft A'));
   check('first child does not overwrite hidden second draft', () => assert.equal(inputB().value, 'draft B'));
+
+  const C = uuid(103), D = uuid(104), taskC = uuid(3), taskD = uuid(4);
+  statuses.set(taskC, status(taskC, C)); statuses.set(taskD, status(taskD, D));
+  seedRuntimeSnapshot({ backendInstance: 'fixture-backend', items: [item(A), item(B), item(C), item(D)] });
+  const realC = openSubagentConversation({ parent, task: task(taskC, C) }); await tick();
+  const realD = openSubagentConversation({ parent, task: task(taskD, D) }); await tick();
+  const inputC = () => realC.host.querySelector('.rtc-composer textarea');
+  const inputD = () => realD.host.querySelector('.rtc-composer textarea');
+  const sendC = () => realC.host.querySelector('.rtc-send');
+  const stopCount = () => requests.filter(request => request.pathname === '/api/subagents/conversation-stop').length;
+  const sendCount = () => requests.filter(request => request.pathname === '/api/subagents/conversation-send').length;
+  const nonChildActionCount = () => requests.filter(request => !request.pathname.startsWith('/api/subagents/'))
+    .length;
+  inputC().value = 'draft C'; inputC().dispatchEvent(new window.Event('input'));
+  inputD().value = 'draft D'; inputD().dispatchEvent(new window.Event('input'));
+  realC.activate(); await tick();
+  check('real openSubagentConversation preserves C→D→C draft identity', () => {
+    assert.equal(inputC().value, 'draft C'); assert.equal(inputD().value, 'draft D');
+  });
+  const beforeIdleCommands = { send: sendCount(), stop: stopCount() };
+  const beforeIdleGeneric = nonChildActionCount();
+  inputC().value = '/stop'; inputC().dispatchEvent(new window.Event('input'));
+  const idleEnter = new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }); inputC().dispatchEvent(idleEnter);
+  check('real idle child /stop Enter is consumed without sending or stopping', () => {
+    assert.equal(idleEnter.defaultPrevented, true); assert.equal(inputC().value, '/stop');
+    assert.equal(sendCount(), beforeIdleCommands.send); assert.equal(stopCount(), beforeIdleCommands.stop);
+    assert.equal(nonChildActionCount(), beforeIdleGeneric);
+  });
+  for (const command of ['/stop', '/compact', '/fork']) {
+    inputC().value = command; inputC().dispatchEvent(new window.Event('input')); sendC().click(); await tick();
+    check(`real idle child ${command} button send is blocked and retained`, () => {
+      assert.equal(inputC().value, command);
+      assert.equal(sendCount(), beforeIdleCommands.send); assert.equal(stopCount(), beforeIdleCommands.stop);
+      assert.equal(nonChildActionCount(), beforeIdleGeneric);
+    });
+  }
+  for (const mention of ['@说明', '@docs\\i']) {
+    inputC().value = mention; inputC().setSelectionRange(mention.length, mention.length);
+    inputC().dispatchEvent(new window.Event('input'));
+    check(`real child Composer parses ${mention} without issuing a child action`, () => {
+      assert.ok(document.querySelector('.ui3-inline-menu:not([hidden])'), JSON.stringify({
+        mention, value: inputC().value, caret: inputC().selectionStart,
+        menus: [...document.querySelectorAll('.ui3-inline-menu')].map(node => ({ hidden: node.hidden, text: node.textContent })),
+      }));
+      assert.equal(sendCount(), beforeIdleCommands.send); assert.equal(stopCount(), beforeIdleCommands.stop);
+    });
+    inputC().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  }
+  inputC().value = '参考路径\n/home'; inputC().dispatchEvent(new window.Event('input'));
+  inputC().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+  inputC().dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); await tick();
+  const ordinarySend = sendGates.at(-1);
+  assert.equal(sendGates.shift(), ordinarySend);
+  check('real child Escape then Enter sends the full ordinary prompt once', () => {
+    assert.equal(sendCount(), beforeIdleCommands.send + 1);
+    assert.equal(ordinarySend.body.message, '参考路径\n/home');
+  });
+  ordinarySend.resolve({ ...status(taskC, C, 'accepted'), accepted: true, requestId: ordinarySend.body.requestId }); await tick();
+  first.activate(); await tick();
   check('child activation never focuses the main conversation', () => assert.equal(api.gitConversationScope(), 'parent-main'));
   inputA().focus(); sendA().click(); sendA().click(); await tick();
   check('double click submits exactly one explicit send', () => assert.equal(sendGates.length, 1));

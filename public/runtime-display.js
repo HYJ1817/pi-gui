@@ -90,7 +90,12 @@ export function createRuntimeDisplay({ store = runtimeStore, subscribe = onRunti
   let alive = true;
 
   const ownerKeyOf = owner => owner ? JSON.stringify(owner) : null;
-  function blank(ownerKey, storeRecord) { return { ownerKey, storeRecord, cursor: 0, usage: null, usageSource: null }; }
+  const backendEpoch = () => store.backendEpoch?.();
+  function blank(ownerKey, storeRecord) { return { ownerKey, storeRecord, epoch: backendEpoch(), cursor: 0, usage: null, usageSource: null }; }
+  function matches(record, current, ownerKey) {
+    return record.epoch === backendEpoch() && record.storeRecord === current
+      && (ownerKey === null || record.ownerKey === ownerKey);
+  }
 
   function recordFor(id, owner) {
     const ownerKey = ownerKeyOf(owner);
@@ -101,7 +106,7 @@ export function createRuntimeDisplay({ store = runtimeStore, subscribe = onRunti
     /* 换**runtime 身份**（重启 / 恢复 / 关闭后再起）就是另一条运行，旧记录一律作废。
      * owner 变成 null（关闭）时**不**重置 —— 与 runtime-store 对 text/tools 的处理一致：
      * 关闭后仍能读到上一次观察到的内容，直到下次真的换了 runtime 或权威快照重来。 */
-    else if (record.storeRecord !== current || ownerKey !== null && record.ownerKey !== ownerKey) { record = blank(ownerKey, current); records.set(id, record); }
+    else if (!matches(record, current, ownerKey)) { record = blank(ownerKey, current); records.set(id, record); }
     /* 有界内存：只保留最近用到的若干条会话记录。 */
     while (records.size > conversationLimit) records.delete(records.keys().next().value);
     return record;
@@ -114,7 +119,7 @@ export function createRuntimeDisplay({ store = runtimeStore, subscribe = onRunti
   function reconcile() {
     for (const [id, record] of [...records]) {
       const key = ownerKeyOf(store.get(id)?.owner);
-      if (store.get(id) !== record.storeRecord || key !== null && key !== record.ownerKey) records.delete(id);
+      if (!matches(record, store.get(id), key)) records.delete(id);
     }
   }
 
@@ -159,7 +164,7 @@ export function createRuntimeDisplay({ store = runtimeStore, subscribe = onRunti
     const record = records.get(id);
     if (!record) return null;
     const key = ownerKeyOf(store.get(id)?.owner);
-    return store.get(id) !== record.storeRecord || key !== null && key !== record.ownerKey ? null : record;
+    return !matches(record, store.get(id), key) ? null : record;
   }
 
   function thinkingBlockOf(id) {

@@ -18,6 +18,7 @@ import {
 } from './runtime-timeline.js';
 import { htmlArtifactFromToolResult, projectHtmlArtifactReference } from './html-artifact-model.js';
 import { messageImageReferences } from './message-image-model.js';
+import { normalizeSelectOptions } from './approval-model.js';
 import { safeFallbackFailure } from './model-fallback.js';
 
 const same = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(k => a[k] === b[k]);
@@ -68,7 +69,12 @@ export function runtimeCompactionId(record) {
 }
 
 export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
-  let backend = null, resources = null, resourceReadSequence = 0; const records = new Map();
+  let backend = null, backendEpoch = 0, resources = null, resourceReadSequence = 0, approvalExpiredObserver = null; const records = new Map();
+  /* Backend replacement removes old rows from the visible registry, but keep a
+   * bounded-in-memory handoff until the new registry proves the same stable
+   * conversation. This lets a delayed ready row inherit draft/history without
+   * exposing old sessions while the replacement snapshot is empty. */
+  let detachedRecords = null;
   const executionWitnesses = new WeakMap();
   const contentIndices = new WeakMap();
   // Native start/end events can still bind a steer when P5 coverage is partial.
@@ -92,7 +98,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
   function fresh(item, baseRevision = 0) {
     return {
       item, owner: item.owner, cursor: 0, text: '', tools: [], plan: null, planCalls: new Map(),
-      draft: '', draftRevision: baseRevision, approvals: [], truncated: false,
+      draft: '', draftRevision: baseRevision, approvals: [], approvalTimers: new Map(), truncated: false,
       timeline: [], timelineSeq: 0, timelineChars: 0, timelineTruncated: false,
       userIndexSeq: 0, pendingEdit: null, needsNativeHistory: item.hasHistory === true,
       executionRevision: 0, recoveredExecution: null,
@@ -112,6 +118,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       /* Display-only observation time. It is never used as P5 run evidence;
        * the native fallback uses it to label a settled turn's wall clock. */
       settledAt: null,
+      /* backendInstance 变化期间，旧 owner 的运行可能已经执行或停止。
+       * 这条只读提示保留到下一轮真实 agent_start，不能把空闲会话误报为中断。 */
+      runtimeUncertain: false,
+      backendHandoff: false,
       /* 真实思考状态：仅由 Pi 协议事件 thinking_start / thinking_delta 点亮，
        * 思考结束、正文生成、工具调用、审批等待、停止、出错或回合结束时立即归零。 */
       thinkingActive: false,
@@ -658,6 +668,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     const active = (confirmed && r.settledAt === null) || !r.settled || r.activeTurnInput || r.executionLive.input
       || r.timeline.some(block => block.state === 'streaming')
       || r.tools.some(tool => tool.state === 'running' || tool.state === 'waiting');
+    clearApprovalTimers(r);
     r.approvals = [];
     clearTransientActivity(r);
     interruptOpenBlocks(r);
@@ -677,7 +688,29 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (sequence < resourceReadSequence) { reject('stale_snapshot'); return false; }
       resourceReadSequence = sequence;
     }
-    if (snapshot.backendInstance !== backend) { records.clear(); resources = null; backend = snapshot.backendInstance; }
+    const backendChanged = snapshot.backendInstance !== backend;
+    const previousOwners = backendChanged
+      ? new Map([...records.values()].map(record => [record.item?.conversationId, record.owner])) : null;
+    if (backendChanged) {
+      detachedRecords = new Map([...records.values()].map(record => [record.item?.conversationId, record]));
+      for (const record of records.values()) {
+        clearApprovalTimers(record);
+        const active = record.item?.activity === 'running' || record.item?.activity === 'stopping'
+          || isRuntimeCompacting(record) || record.settled === false || record.activeTurnInput || record.pendingStop;
+        if (active) record.runtimeUncertain = true;
+        record.backendHandoff = true;
+        /* 旧 backend 的 owner 不能再用于 send/stop。保留 item、timeline 和
+         * draft 供恢复提示使用，直到新快照重新绑定权威 owner。 */
+        record.owner = null;
+      }
+      /* A new backend snapshot is authoritative for the set of conversations.
+       * Keep detached records only as recovery candidates for rows present in
+       * this snapshot. An empty snapshot must not expose old conversations. */
+      records.clear();
+      resources = null;
+      backend = snapshot.backendInstance;
+      backendEpoch++;
+    }
     // Only complete authoritative snapshots update occupancy. SSE items cannot
     // prove that cleanup finished, or account for the classic external child.
     if (['liveCount', 'totalCount'].every(k => Number.isInteger(snapshot[k]) && snapshot[k] >= 0)) {
@@ -700,55 +733,110 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
         }
         : rawItem;
       const prior = records.get(item.conversationId);
-      if (prior && Number.isInteger(item.revision) && item.revision < (prior.item.revision || 0)) { reject('stale_revision'); continue; }
+      if (!backendChanged && prior && Number.isInteger(item.revision) && item.revision < (prior.item.revision || 0)) { reject('stale_revision'); continue; }
+      const detached = !prior && detachedRecords?.get(item.conversationId);
+      const priorRecord = prior || detached || null;
+      if (detachedRecords) detachedRecords.delete(item.conversationId);
+      if (detached) records.set(item.conversationId, priorRecord);
       // 两次没有 owner 的快照仍是同一条关闭记录；只读资源预检不能换掉它。
-      const ownerUnchanged = prior && (prior.owner === item.owner || same(prior.owner, item.owner));
-      const sameRuntime = prior?.owner && item.owner && prior.owner.runtimeId === item.owner.runtimeId
-        && prior.owner.runtimeGeneration === item.owner.runtimeGeneration;
-      const sameIdentity = prior && isSameIdentity(prior, item);
+      /* During a backend handoff the detached record's owner has already been
+       * nulled above. Comparing that null with the dormant snapshot would make
+       * the first replacement row look unchanged and leak its old cursor,
+       * approvals, and execution state. Force the handoff path once, then use
+       * the new owner normally on later snapshots. */
+      const ownerUnchanged = priorRecord && !backendChanged && (priorRecord.owner === item.owner || same(priorRecord.owner, item.owner));
+      const sameRuntime = priorRecord?.owner && item.owner && priorRecord.owner.runtimeId === item.owner.runtimeId
+        && priorRecord.owner.runtimeGeneration === item.owner.runtimeGeneration;
+      const identityPrior = priorRecord && (previousOwners?.has(item.conversationId) || detached)
+        ? { ...priorRecord, owner: previousOwners?.get(item.conversationId) || priorRecord.owner } : priorRecord;
+      const sameIdentity = priorRecord && isSameIdentity(identityPrior, item);
       if (!ownerUnchanged && !sameRuntime) {
-        const nextRevision = prior ? (sameIdentity ? prior.draftRevision : (prior.draftRevision || 0) + 1) : 0;
+        /* 后端换代时同一稳定会话仍可能出现在权威快照中。保留旧时间线、
+         * 草稿和审批外的视图状态，替换 owner 后从 cursor=0 重新取权威历史，
+         * 避免把一次未知执行直接清成空白。 */
+        const oldActive = priorRecord?.item?.activity === 'running' || priorRecord?.item?.activity === 'stopping'
+          || isRuntimeCompacting(priorRecord) || priorRecord?.settled === false || priorRecord?.activeTurnInput;
+        if (priorRecord && sameIdentity && (backendChanged || priorRecord.backendHandoff || priorRecord.runtimeUncertain && !priorRecord.owner)) {
+          priorRecord.owner = item.owner;
+          priorRecord.item = item;
+          priorRecord.cursor = 0;
+          priorRecord.truncated = true;
+          priorRecord.needsNativeHistory = oldActive || priorRecord.needsNativeHistory;
+          clearApprovalTimers(priorRecord);
+          priorRecord.approvals = [];
+          priorRecord.tools = [];
+          priorRecord.plan = null;
+          priorRecord.planBlock = null;
+          priorRecord.planCalls.clear();
+          priorRecord.pendingEdit = null;
+          priorRecord.recoveredExecution = null;
+          interruptOpenBlocks(priorRecord);
+          /* The old execution timeline belongs to the dead backend. Keep the
+           * bounded text summary above as read-only context, while requiring a
+           * fresh native history cut before projecting new execution blocks. */
+          priorRecord.timeline = [];
+          priorRecord.timelineSeq = 0;
+          priorRecord.timelineChars = 0;
+          priorRecord.timelineTruncated = false;
+          priorRecord.assistant = null;
+          priorRecord.thinkingBlock = null;
+          priorRecord.userIndexSeq = 0;
+          clearTransientActivity(priorRecord);
+          // A replacement backend cannot confirm the prior owner's operation.
+          clearCompaction(priorRecord);
+          clearOperationResults(priorRecord);
+          priorRecord.settled = true;
+          priorRecord.activeTurnInput = null;
+          priorRecord.executionLive = { frame: null, input: null, echo: null, responseSequence: null };
+          priorRecord.runtimeUncertain = oldActive || priorRecord.runtimeUncertain;
+          priorRecord.backendHandoff = !item.owner;
+          records.set(item.conversationId, priorRecord);
+          continue;
+        }
+        const nextRevision = priorRecord ? (sameIdentity ? priorRecord.draftRevision : (priorRecord.draftRevision || 0) + 1) : 0;
         const next = fresh(item, nextRevision);
-        if (sameIdentity) next.draft = prior.draft;
+        if (priorRecord) clearApprovalTimers(priorRecord);
+        if (sameIdentity) next.draft = priorRecord.draft;
         records.set(item.conversationId, next);
         continue;
       }
-      if (sameRuntime && prior.owner.sessionId && !item.owner.sessionId) continue;
+      if (sameRuntime && priorRecord.owner.sessionId && !item.owner.sessionId) continue;
       if (!sameIdentity) {
-        prior.draft = '';
-        prior.draftRevision = (prior.draftRevision || 0) + 1;
+        priorRecord.draft = '';
+        priorRecord.draftRevision = (priorRecord.draftRevision || 0) + 1;
       }
-      const becameIdle = item.activity === 'idle' && ['running', 'stopping'].includes(prior.item.activity);
-      const coversStart = item.eventSequence >= prior.compactionSequence;
-      const startedCompaction = item.compacting && (!prior.compactionId || coversStart)
-        && (!isRuntimeCompacting(prior) || item.compactionId !== runtimeCompactionId(prior));
-      const startedRun = item.activity === 'running' && prior.item.activity === 'idle';
-      prior.owner = item.owner;
-      prior.item = item;
+      const becameIdle = item.activity === 'idle' && ['running', 'stopping'].includes(priorRecord.item.activity);
+      const coversStart = item.eventSequence >= priorRecord.compactionSequence;
+      const startedCompaction = item.compacting && (!priorRecord.compactionId || coversStart)
+        && (!isRuntimeCompacting(priorRecord) || item.compactionId !== runtimeCompactionId(priorRecord));
+      const startedRun = item.activity === 'running' && priorRecord.item.activity === 'idle';
+      priorRecord.owner = item.owner;
+      priorRecord.item = item;
       // Only a snapshot covering the observed start may retire its local flag.
       // Old servers omit both fields, including during preflight compaction.
-      if (typeof item.compacting === 'boolean' && coversStart) clearCompaction(prior);
-      const branchEpoch = branchEpochOf(prior);
-      if (!sameIdentity || prior.branchEpoch !== branchEpoch || item.lifecycle && item.lifecycle !== 'ready') {
-        clearCompaction(prior);
-        clearOperationResults(prior);
+      if (typeof item.compacting === 'boolean' && coversStart) clearCompaction(priorRecord);
+      const branchEpoch = branchEpochOf(priorRecord);
+      if (!sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.lifecycle && item.lifecycle !== 'ready') {
+        clearCompaction(priorRecord);
+        clearOperationResults(priorRecord);
       } else if (startedCompaction) {
-        prior.compactionRevision++;
-        prior.compactionResult = null;
+        priorRecord.compactionRevision++;
+        priorRecord.compactionResult = null;
       } else if (startedRun) {
-        prior.generationFailure = null;
-        prior.compactionResult = null;
+        priorRecord.generationFailure = null;
+        priorRecord.compactionResult = null;
       }
       // An idle transition ends pending retries. Repeated idle snapshots can
       // still describe threshold compaction before the first agent_start.
-      if (becameIdle || !sameIdentity || prior.branchEpoch !== branchEpoch || item.error || (item.lifecycle && item.lifecycle !== 'ready')) {
-        clearTransientActivity(prior);
+      if (becameIdle || !sameIdentity || priorRecord.branchEpoch !== branchEpoch || item.error || (item.lifecycle && item.lifecycle !== 'ready')) {
+        clearTransientActivity(priorRecord);
       }
-      prior.branchEpoch = branchEpoch;
+      priorRecord.branchEpoch = branchEpoch;
       // A snapshot may be the only evidence of a failed bridge after an SSE gap.
-      if (item.lifecycle === 'error' && item.error === 'runtime_unavailable') finishRun(prior);
-      if (item.lifecycle !== 'ready' || item.activity !== 'running') prior.thinkingActive = false;
+      if (item.lifecycle === 'error' && item.error === 'runtime_unavailable') finishRun(priorRecord);
+      if (item.lifecycle !== 'ready' || item.activity !== 'running') priorRecord.thinkingActive = false;
     }
+    if (backendChanged) detachedRecords = null;
     return true;
   }
   function applyDetailed(frame, { fallbackInputSequence = null } = {}) {
@@ -835,6 +923,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       r.settled = false;
       r.settledAt = null;
       r.thinkingActive = false;
+      r.runtimeUncertain = false;
     }
     if (e.type === 'agent_settled' || e.type === 'agent_end' || e.type === 'turn_end') r.thinkingActive = false;
     const ended = e.type === 'agent_settled' || e.type === 'execution_stop'
@@ -1011,8 +1100,25 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     }
     if (e.type === 'extension_ui_request' && ['select', 'confirm', 'input', 'editor'].includes(e.method)) {
       r.thinkingActive = false;
-      r.approvals.push({ id: e.id, method: e.method, title: String(e.title || '').slice(0, 1024), options: Array.isArray(e.options) ? e.options.slice(0, 100).map(String) : [] });
-      if (r.approvals.length > 32) r.approvals.shift();
+      if (!Number.isSafeInteger(e.approvalDeadline) || e.approvalDeadline > Date.now()) {
+        const selectOptions = e.method === 'select' ? normalizeSelectOptions(e.options) : { labels: [], values: [] };
+        const approval = { id: e.id, method: e.method, title: String(e.title || '').slice(0, 200), message: String(e.message || '').slice(0, 600), options: selectOptions.values, optionLabels: selectOptions.labels,
+          ...(Number.isSafeInteger(e.approvalDeadline) ? { approvalDeadline: e.approvalDeadline } : {}) };
+        for (const old of r.approvals.filter(item => item.id === approval.id)) clearApprovalTimer(r, old.id, old.approvalDeadline ?? null);
+        r.approvals = r.approvals.filter(item => item.id !== approval.id);
+        r.approvals.push(approval);
+        scheduleApprovalExpiry(r, approval);
+        if (r.approvals.length > 32) {
+          const removed = r.approvals.shift();
+          clearApprovalTimer(r, removed.id, removed.approvalDeadline ?? null);
+        }
+      }
+    }
+    if (e.type === 'extension_ui_expired') {
+      const expired = r.approvals.filter(approval => approval.id === e.id
+        && (e.approvalDeadline == null || approval.approvalDeadline === e.approvalDeadline));
+      for (const approval of expired) clearApprovalTimer(r, approval.id, approval.approvalDeadline ?? null);
+      r.approvals = r.approvals.filter(approval => !expired.includes(approval));
     }
     if (['stop_state', 'auto_retry_start', 'compaction_start', 'execution_branch', 'extension_error'].includes(e.type)) {
       r.thinkingActive = false;
@@ -1021,6 +1127,7 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       finishRun(r, e.type !== 'bridge_status');
       if (e.type === 'agent_settled' || e.type === 'execution_stop') r.pendingEdit = null;
     } else if (e.type === 'bridge_status' && e.state !== 'ready') {
+      clearApprovalTimers(r);
       r.approvals = [];
       clearTransientActivity(r);
       interruptOpenBlocks(r);
@@ -1251,6 +1358,8 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
 
   return { seed, apply, applyDetailed, resources: () => resources && { ...resources }, get: id => records.get(id), values: () => [...records.values()],
     backendInstance: () => backend,
+    // Records may survive handoff for recovery; backend-scoped work may not.
+    backendEpoch: () => backendEpoch,
     canRecoverExecutionHistory, recoverExecutionHistory, recoverLegacyExecutionHistory,
     isSupplementalRunInput: block => subsequentRunInputs.has(block),
     turnSettlement(record, block) {
@@ -1279,17 +1388,50 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       return true;
     },
     setRejectObserver(fn) { rejectObserver = typeof fn === 'function' ? fn : null; },
+    setApprovalExpiredObserver(fn) { approvalExpiredObserver = typeof fn === 'function' ? fn : null; },
     reconcileApprovals(owner, approvals, cursor) {
       const r = records.get(owner?.conversationId);
       if (!r || !same(r.owner, owner) || r.cursor > cursor || !Array.isArray(approvals)) return false;
-      const live = new Set(approvals.map(a => a.id));
-      r.approvals = r.approvals.filter(a => live.has(a.id));
-      for (const a of approvals) if (!r.approvals.some(old => old.id === a.id)) r.approvals.push({ id: a.id, method: a.method, title: String(a.title || '').slice(0, 1024), options: Array.isArray(a.options) ? a.options.slice(0, 100).map(String) : [] });
+      const sameList = (left, right) => Array.isArray(left) && Array.isArray(right)
+        && left.length === right.length && left.every((value, index) => value === right[index]);
+      const sameRequest = (left, right) => Boolean(left && right)
+        && left.id === right.id && left.method === right.method && left.title === right.title
+        && left.message === right.message
+        && (left.approvalDeadline ?? null) === (right.approvalDeadline ?? null)
+        && sameList(left.options, right.options) && sameList(left.optionLabels, right.optionLabels);
+      const current = approvals.filter(a => !Number.isSafeInteger(a.approvalDeadline) || a.approvalDeadline > Date.now())
+        .map(a => {
+          const selectOptions = a.method === 'select' ? normalizeSelectOptions(a.options) : { labels: [], values: [] };
+          return { id: a.id, method: a.method, title: String(a.title || '').slice(0, 200),
+            message: String(a.message || '').slice(0, 600), options: selectOptions.values,
+            optionLabels: selectOptions.labels,
+            ...(Number.isSafeInteger(a.approvalDeadline) ? { approvalDeadline: a.approvalDeadline } : {}) };
+        });
+      const live = new Map(current.map(a => [a.id, a]));
+      for (const old of r.approvals) {
+        const replacement = live.get(old.id);
+        if (!sameRequest(old, replacement)) {
+          clearApprovalTimer(r, old.id, old.approvalDeadline ?? null);
+        }
+      }
+      r.approvals = r.approvals.filter(a => {
+        const replacement = live.get(a.id);
+        return sameRequest(a, replacement);
+      });
+      for (const approval of live.values()) if (!r.approvals.some(old => old.id === approval.id)) {
+        r.approvals.push(approval);
+        scheduleApprovalExpiry(r, approval);
+      }
       return true;
     },
     beginApproval(owner, approval) {
       const r = records.get(owner?.conversationId);
       if (!r || !same(r.owner, owner) || !r.approvals.includes(approval) || approval.submitting) return false;
+      if (Number.isSafeInteger(approval.approvalDeadline) && Date.now() >= approval.approvalDeadline) {
+        r.approvals = r.approvals.filter(item => item !== approval);
+        clearApprovalTimer(r, approval.id, approval.approvalDeadline);
+        return false;
+      }
       approval.submitting = true; return true;
     },
     finishApproval(owner, approval, success) {
@@ -1297,7 +1439,10 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
       if (!r || !r.approvals.includes(approval)) return;
       // 同一代 runtime 补齐 sessionId 时仍可能保留此对象；只释放旧请求的 pending，
       // 不把旧 owner 的成功当成新 owner 的审批完成。
-      if (success && same(r.owner, owner)) r.approvals = r.approvals.filter(a => a !== approval);
+      if (success && same(r.owner, owner)) {
+        r.approvals = r.approvals.filter(a => a !== approval);
+        clearApprovalTimer(r, approval.id, approval.approvalDeadline ?? null);
+      }
       else delete approval.submitting;
     },
     beginUserEdit,
@@ -1305,4 +1450,35 @@ export function createRuntimeStore({ limit = 1024 * 1024 } = {}) {
     cancelUserEdit,
     history: loadHistory,
   };
+
+  function clearApprovalTimer(record, id, deadline = null) {
+    const current = record?.approvalTimers?.get(id);
+    if (!current || deadline !== null && current.deadline !== deadline) return;
+    clearTimeout(current.timer);
+    record.approvalTimers.delete(id);
+  }
+
+  function clearApprovalTimers(record) {
+    for (const current of record?.approvalTimers?.values() || []) clearTimeout(current.timer);
+    record?.approvalTimers?.clear();
+  }
+
+  function scheduleApprovalExpiry(record, approval) {
+    const deadline = approval.approvalDeadline;
+    if (!Number.isSafeInteger(deadline)) return;
+    const existing = record.approvalTimers.get(approval.id);
+    if (existing?.deadline === deadline) return;
+    clearApprovalTimer(record, approval.id);
+    const timer = setTimeout(() => {
+      if (record.approvalTimers.get(approval.id)?.timer !== timer) return;
+      record.approvalTimers.delete(approval.id);
+      const current = records.get(record.item.conversationId);
+      const pending = record.approvals.find(item => item === approval);
+      if (current !== record || !pending) return;
+      record.approvals = record.approvals.filter(item => item !== pending);
+      try { approvalExpiredObserver?.({ owner: record.owner, id: approval.id, approvalDeadline: deadline }); }
+      catch { /* observer only */ }
+    }, Math.max(0, deadline - Date.now()));
+    record.approvalTimers.set(approval.id, { deadline, timer });
+  }
 }

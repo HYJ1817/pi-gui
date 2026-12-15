@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { createRuntime } from './runtime.js';
+import { createRuntimeGitEdits } from './runtime-git-edits.js';
 import { createPiLaunch } from './pi-launch.js';
 import { createRpcBridge } from './rpc-bridge.js';
 import { createPlanBridge } from './plan-bridge.js';
@@ -28,6 +29,7 @@ import { projectRuntimeMessageImages } from './message-image-references.js';
 import { captureNativeSessionBaseline, verifyFrozenFileStampSync, MAX_LIVE_DELTA_BYTES } from './runtime-message-images.js';
 import { scrubInternalEnv } from './child-env.js';
 import { safeToolName, usageProjection } from '../public/runtime-timeline.js';
+import { normalizeSelectOptions } from '../lib/approval-model.js';
 import { classifyGenerationError, safeFallbackFailure } from '../lib/model-fallback.js';
 import { createHtmlRenderBridge } from './html-render-bridge.js';
 import { projectHtmlArtifacts, projectHtmlToolResult } from './html-artifact-projection.js';
@@ -347,6 +349,32 @@ export function projectRuntimeEvent(event, activity = null) {
   }
   if (['bridge_stderr', 'bridge_parse_error'].includes(event?.type)) return { type: event.type, bridgeRun: event.bridgeRun };
   if (event?.type === 'extension_error') return { type: event.type, error: '扩展执行或加载失败', bridgeRun: event.bridgeRun };
+  if (event?.type === 'extension_ui_request') {
+    const methods = new Set(['select', 'confirm', 'input', 'editor']);
+    if (!methods.has(event.method) || !validWireId(event.id)) return { type: event.type, bridgeRun: event.bridgeRun };
+    const text = (value, limit, multiline = false) => typeof value === 'string'
+      ? value.replace(multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g : /[\u0000-\u001f\u007f]/g, '').slice(0, limit)
+      : '';
+    const out = { type: event.type, id: event.id, method: event.method, bridgeRun: event.bridgeRun,
+      title: text(event.title, 200), message: text(event.message, 600, true) };
+    if (event.method === 'select' && Array.isArray(event.options)) {
+      // `response.value` is compared with the original option by Pi 1.10.
+      // Keep the existing bounded Runtime window, but retain each exact value
+      // and its order. Trimming or deduplicating labels changes the value that
+      // Pi receives when a user selects a long or similarly-prefixed option.
+      out.options = normalizeSelectOptions(event.options).values;
+    }
+    if (event.method === 'input' || event.method === 'editor') out.placeholder = text(event.placeholder, 200);
+    if (event.method === 'editor') out.prefill = text(event.prefill, 2000, true);
+    if (Number.isFinite(event.timeout) && event.timeout > 0) out.timeout = Math.min(Math.floor(event.timeout), 24 * 60 * 60 * 1000);
+    if (Number.isSafeInteger(event.approvalDeadline) && event.approvalDeadline > 0) out.approvalDeadline = event.approvalDeadline;
+    return out;
+  }
+  if (event?.type === 'extension_ui_expired') {
+    if (!validWireId(event.id)) return { type: event.type, bridgeRun: event.bridgeRun };
+    return { type: event.type, id: event.id, approvalDeadline: Number.isSafeInteger(event.approvalDeadline)
+      ? event.approvalDeadline : null, bridgeRun: event.bridgeRun };
+  }
   if (event?.type?.startsWith('tool_execution_')) {
     const out = { type: event.type, toolCallId: validWireId(event.toolCallId) ? event.toolCallId : undefined,
       toolName: typeof event.toolName === 'string' ? safeToolName(event.toolName) : undefined,
@@ -444,7 +472,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   piBin = 'pi', piLaunch = null, env = process.env, dataDir,
   guiPort = () => null, browser = null, processAdmission = () => true, readModelsConfig = () => null,
   sessionDir = null, extraArgs = [], supervisorFactory = createPiSupervisor, createChanges = null, mutationAdmission = null, toolScheduler = null, candidateAudit = null,
-  captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null } = {}) {
+  captureProviderLaunch = null, htmlArtifactStore = null, htmlPublication = null, previewHtml = null, prepareHtml = null, logEvent = null,
+  requireToolApproval = () => false } = {}) {
   const profile = resolveExecutionProfile(context, executionProfile);
   const restricted = profile !== null;
   const childBrowser = restricted && typeof browser?.extensionPath === 'string' && path.isAbsolute(browser.extensionPath) ? browser : null;
@@ -464,7 +493,8 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   const node = isSea() ? resolveExecutable('node', [], env).command : process.execPath;
   const supervisor = supervisorFactory({ node });
   const activity = createPiActivity(), generation = createModelGeneration(), approvals = new Map();
-  const executionTools = createExecutionToolProjection();
+  const edits = restricted ? null : createRuntimeGitEdits(context);
+  const executionTools = createExecutionToolProjection({ edits });
   let rpc, disposed = false, cleanup = false, disposal = null, cleanupFailed = false;
   const cleanedResources = new Map();
   function cleanResource(key, action) {
@@ -516,6 +546,7 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
     readState:()=>rpc.request({type:'get_state'},{timeoutMs:1000,strict:true}),capture:captureGuard,isCurrent:guardCurrent,
     canRevalidate:(previous,witness) => guardAdvance(previous,witness) && guardCurrent(witness),onEvent:emit,audit:restricted ? null : candidateAudit,
     resolveCoordination:restrictedPolicy || nativeParentPolicy ? resolveToolCoordination : null,
+    requireToolApproval:restricted ? () => false : requireToolApproval,
     ...(restrictedPolicy ? { toolPolicy: restrictedPolicy.toolPolicy, bindToolPolicy: restrictedPolicy.bindToolPolicy }
       : nativeParentPolicy ? {toolPolicy:nativeParentPolicy,bindToolPolicy} : {})}) : null;
   const nativeParent = !restricted && typeof createSubagentParent === 'function' ? createSubagentParent({
@@ -660,7 +691,12 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       try { messageEdit?.observe(event, context.getOwner?.()?.sessionId || null); } catch { /* observation only */ }
       if (event.type === 'extension_ui_request' && typeof event.id === 'string') {
         if (approvals.size >= 32) approvals.delete(approvals.keys().next().value);
-        approvals.set(event.id, event.method);
+        approvals.set(event.id, { method: event.method,
+          deadline: Number.isSafeInteger(event.approvalDeadline) ? event.approvalDeadline : null });
+      }
+      if (event.type === 'extension_ui_expired') {
+        const approval = approvals.get(event.id);
+        if (approval && (event.approvalDeadline == null || approval.deadline === event.approvalDeadline)) approvals.delete(event.id);
       }
       if (event.type === 'agent_settled' || event.type === 'stop_state' || event.type === 'bridge_status' && event.state !== 'ready') {
         lateEditAcceptGuard = null;
@@ -838,6 +874,9 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
   }
   return {
     assertToolGuardReady,
+    markSessionEdits(status, exclusions) {
+      if (!disposed && context.isCurrent()) edits?.markStatus(status, exclusions);
+    },
     configureTaskSelection,
     captureCommandGuard: rpc.captureCommandGuard,
     providerLaunch: rpc.providerLaunch,
@@ -946,9 +985,21 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       assertTaskCommand(cmd);
       admissionGuard?.();
       cmd = { ...cmd, id: typeof cmd.id === 'string' ? cmd.id : randomUUID() };
+      let approvalResponse = null;
+      const requirePendingApproval = () => {
+        const approval = approvals.get(cmd.id);
+        if (!approval || approval !== approvalResponse
+          || approval.deadline !== (cmd.approvalDeadline ?? null)) throw fail('stale_approval');
+        if (approval.deadline !== null && Date.now() >= approval.deadline) {
+          if (approvals.get(cmd.id) === approval) approvals.delete(cmd.id);
+          emit({ type: 'extension_ui_expired', id: cmd.id, approvalDeadline: approval.deadline,
+            bridgeRun: rpc.getState().bridgeRun });
+          throw fail('stale_approval');
+        }
+      };
       if (cmd.type === 'extension_ui_response') {
-        if (!approvals.has(cmd.id)) throw fail('stale_approval');
-        approvals.delete(cmd.id);
+        approvalResponse = approvals.get(cmd.id);
+        requirePendingApproval();
       }
       if (!requestConnected()) throw fail('cancelled');
       generation.guardCommand(cmd);
@@ -957,7 +1008,10 @@ export async function createSessionRuntime({ context, emit, executionProfile = u
       // The Registry promotes an unsent draft only after all asynchronous
       // admission finished. Keep this synchronous and adjacent to the write.
       beforeSend();
-      const result = rpc.send(wire); generation.noteCommandAccepted(cmd); activity.noteCommandAccepted(cmd);
+      if (approvalResponse) requirePendingApproval();
+      const result = rpc.send(wire);
+      if (approvalResponse && approvals.get(cmd.id) === approvalResponse) approvals.delete(cmd.id);
+      generation.noteCommandAccepted(cmd); activity.noteCommandAccepted(cmd);
       const submission = executionSubmission(cmd);
       if (submission) emit({ ...submission, bridgeRun: rpc.getState().bridgeRun });
       if (['prompt','steer','follow_up'].includes(cmd.type)) toolGuard?.resume();

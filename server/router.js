@@ -116,6 +116,7 @@ export function createRouter({
   sessions,
   sessionSearch,
   sessionTitles = null,
+  toolApprovalSettings = null,
   planner,
   gitRoutes,
   uploads,
@@ -243,6 +244,11 @@ export function createRouter({
       const denied = auth.denyLocalHost?.(req);
       if (denied) return json(res, denied.code, { ok: false, error: denied.error });
       return systemStorage ? systemStorage.handle(req, res) : json(res, 503, { ok: false, code: 'storage_unavailable' });
+    }
+    if (url.pathname === '/api/approvals/settings') {
+      const denied = auth.denyLocalHost?.(req);
+      if (denied) return json(res, denied.code, { ok: false, error: denied.error });
+      return toolApprovalSettings ? toolApprovalSettings.handle(req, res) : json(res, 503, { ok: false, code: 'approval_settings_unavailable' });
     }
     if (url.pathname === '/api/events' && req.method === 'GET') return sse.subscribe(req, res);
     if (['/api/provider-management','/api/providers','/api/provider-auth'].some(prefix => url.pathname === prefix || url.pathname.startsWith(prefix + '/'))) {

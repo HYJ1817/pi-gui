@@ -57,6 +57,7 @@ const snapshot = (editor, customPath = '') => ({
 
   const calls = { save: [], custom: [], list: [], revoke: [], chooseDir: [] };
   let current = snapshot('system');
+  let listResponse = null;
   let grants = [
     { id: 'a'.repeat(32), kind: 'file', scope: 'session', target: 'D:\\报告\\外部.md' },
     { id: 'b'.repeat(32), kind: 'directory', scope: 'persistent', target: 'D:\\日志' },
@@ -79,7 +80,7 @@ const snapshot = (editor, customPath = '') => ({
     externalFiles: {
       list: async (request) => {
         calls.list.push(request);
-        return { ok: true, grants };
+        return listResponse ?? { ok: true, grants };
       },
       revoke: async (request) => {
         calls.revoke.push(request);
@@ -142,6 +143,20 @@ const snapshot = (editor, customPath = '') => ({
   });
 
   const accessButton = editorAccess.card.querySelector('.external-access-trigger');
+  const boundary = editorAccess.card.querySelector('.external-access-row .ds-settings-row-desc');
+  const list = editorAccess.card.querySelector('.external-grant-list');
+  ok('the collapsed file grant list is not an Agent permission switch', () => {
+    const row = editorAccess.card.querySelector('.external-access-row');
+    assert.equal(row.querySelector('.ds-settings-row-label').textContent, '工作区外文件授权');
+    assert.match(boundary.textContent, /桌面端.*文件链接、预览和打开/);
+    assert.match(boundary.textContent, /即使未授权，Agent 和终端仍可能读写工作区外的文件/);
+    assert.equal(boundary.closest('[hidden]'), null);
+    assert.equal(document.getElementById(accessButton.getAttribute('aria-describedby')).textContent, boundary.textContent);
+    assert.equal(accessButton.textContent, '管理');
+    assert.equal(row.querySelector('[role="switch"],[aria-checked],input[type="checkbox"]'), null);
+    assert.equal(list.hidden, true);
+    assert.equal(calls.list.length, 0);
+  });
   accessButton.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true }));
   await until(() => editorAccess.card.querySelectorAll('.external-grant-item').length === 2);
   ok('opening access management lists the current conversation grants with scope', () => {
@@ -155,12 +170,24 @@ const snapshot = (editor, customPath = '') => ({
     assert.equal(items[0].querySelector('.btn').textContent, '撤销');
   });
 
+  accessButton.click();
+  ok('collapsing management neither revokes nor creates a grant', () => {
+    assert.equal(accessButton.getAttribute('aria-expanded'), 'false');
+    assert.equal(list.hidden, true);
+    assert.equal(boundary.closest('[hidden]'), null);
+    assert.equal(calls.list.length, 1);
+    assert.deepEqual(calls.revoke, []);
+    assert.deepEqual(calls.chooseDir, []);
+  });
+  const previousItem = list.querySelector('.external-grant-item');
+  accessButton.click();
+  await until(() => calls.list.length === 2 && !list.hidden && !previousItem.isConnected);
   const firstRevoke = editorAccess.card.querySelector('.external-grant-item .btn');
   firstRevoke.click();
   await until(() => editorAccess.card.querySelectorAll('.external-grant-item').length === 1);
   ok('revoking removes the row and passes the conversation identity', () => {
     assert.deepEqual(calls.revoke, [{ grantId: 'a'.repeat(32), conversationId: CONVERSATION }]);
-    assert.equal(document.getElementById('toasts').textContent.includes('已撤销访问授权'), true);
+    assert.equal(document.getElementById('toasts').textContent.includes('已撤销桌面端文件授权'), true);
   });
 
   const addButton = [...editorAccess.card.querySelectorAll('.external-grant-toolbar .btn')]
@@ -174,6 +201,29 @@ const snapshot = (editor, customPath = '') => ({
     assert.ok(paths.includes('D:\\新目录'));
   });
 
+  grants = [];
+  setGitConversationScope(null);
+  await until(() => list.querySelector('.external-grant-empty'));
+  ok('an empty Classic list describes only desktop grants, not disabled access', () => {
+    assert.deepEqual(calls.list.at(-1), { conversationId: null });
+    assert.match(list.textContent, /桌面端.*文件或文件夹/);
+    assert.doesNotMatch(list.textContent, /关闭|禁用/);
+    assert.equal(boundary.closest('[hidden]'), null);
+  });
+  listResponse = { ok: false, code: 'unknown_conversation' };
+  setGitConversationScope(CONVERSATION);
+  await until(() => list.textContent.includes('无法读取'));
+  ok('an unavailable conversation is not described as an empty or disabled grant list', () => {
+    assert.doesNotMatch(list.textContent, /暂无|没有|关闭|禁用/);
+    assert.equal(boundary.closest('[hidden]'), null);
+  });
+  const previousError = list.querySelector('.external-grant-empty');
+  listResponse = { ok: true };
+  document.dispatchEvent(new dom.window.CustomEvent('pi-gui:external-grants'));
+  await until(() => !previousError.isConnected);
+  ok('a missing list does not assert that no files are authorized', () => {
+    assert.match(list.textContent, /无法读取/);
+  });
   const listCallsBeforeDispose = calls.list.length;
   editorAccess.dispose();
   document.dispatchEvent(new dom.window.CustomEvent('pi-gui:external-grants', { detail: { revoked: 'c'.repeat(32) } }));
@@ -181,6 +231,20 @@ const snapshot = (editor, customPath = '') => ({
   ok('disposing the settings page stops listening for grant changes', () => {
     assert.equal(calls.list.length, listCallsBeforeDispose);
   });
+
+  editorAccess.card.remove();
+  delete window.piGuiDesktop;
+  const web = createEditorAndAccessCard();
+  document.getElementById('host').append(web.card);
+  ok('the web fallback names the missing desktop feature and keeps the warning visible', () => {
+    const button = web.card.querySelector('.external-access-trigger');
+    assert.equal(button.disabled, true);
+    assert.equal(button.textContent, '仅桌面应用');
+    const detail = web.card.querySelector('.external-access-row .ds-settings-row-desc');
+    assert.equal(detail.textContent, boundary.textContent);
+    assert.equal(detail.closest('[hidden]'), null);
+  });
+  web.dispose();
 
   console.log(`editor-settings-ui: ${checks} checks passed`);
 })().catch((error) => {

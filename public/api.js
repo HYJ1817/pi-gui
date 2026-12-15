@@ -499,15 +499,22 @@ export const fetchSpecDocument = (id, workspace, generation) => getJSON(
 
 /* Files and Terminal reuse the focused conversation's workspace scope.
  * The renderer sends only the opaque workspace token and a relative path. */
-export const fetchFiles = (dir = '', { workspace, generation, hidden = false } = {}) => getJSON(
+export const fetchFiles = (dir = '', options = {}) => {
+  const { workspace, generation, root = '', hidden = false, signal } = options;
+  const headers = typeof options.conversationId === 'string' && options.conversationId
+    ? fileLinkHeaders(options.conversationId)
+    : gitScopeHeaders();
+  return getJSON(
   '/api/files?' + new URLSearchParams({
     dir,
+    ...(root ? { root } : {}),
+    links: 'metadata',
     workspace: workspace?.id || '',
     generation: String(generation ?? ''),
     hidden: hidden ? '1' : '0',
   }),
-  gitScopeHeaders()
-);
+  headers, { signal });
+};
 
 /* `workspace` 是文件树的不透明令牌；消息引用没有令牌，改用消息自己的
  * 工作区根 + 后端签发的 fileId。两者后端都会复核，页面只能让它失败。 */
@@ -541,10 +548,11 @@ const fileLinkHeaders = (conversationId) => (typeof conversationId === 'string' 
 export const fetchFileMetadata = (
   filePath,
   conversationId,
-  { root = '', fileId = '', workspace, generation, signal } = {},
+  { root = '', fileId = '', workspace, generation, includeLinks = false, signal } = {},
 ) => getJSON(
   '/api/files/metadata?' + new URLSearchParams({
     path: filePath,
+    ...(includeLinks ? { links: 'metadata' } : {}),
     ...(root ? { root } : {}),
     ...(fileId ? { fileId } : {}),
     ...(workspace?.id ? { workspace: workspace.id } : {}),
@@ -552,6 +560,17 @@ export const fetchFileMetadata = (
   }),
   fileLinkHeaders(conversationId),
   { signal },
+);
+
+export const beginFileEdit = (filePath, conversationId, binding = {}, { signal } = {}) => sendJSON(
+  '/api/files/edit', {
+    body: { path: filePath, workspace: binding.workspace || '', generation: binding.generation, fileId: binding.fileId || '' },
+    headers: fileLinkHeaders(conversationId), signal,
+  },
+);
+
+export const saveFileEdit = (body, conversationId, { signal } = {}) => sendJSON(
+  '/api/files/save', { body, headers: fileLinkHeaders(conversationId), signal },
 );
 
 export const findWorkspaceFile = (name, conversationId, { root = '', signal } = {}) => getJSON(
@@ -687,8 +706,9 @@ export function filePreviewMediaUrl(request) {
   if (request?.conversationId) query.set('conversation', request.conversationId);
   return `/api/files/${external ? 'external/' : ''}content?${query}`;
 }
-export const searchWorkspaceFiles = (q, conversationId, { workspace, generation, hidden = false, signal } = {}) => getJSON(
-  '/api/files/search?' + new URLSearchParams({ q: String(q || '').slice(0, 200), workspace: workspace?.id || '', generation: String(generation ?? ''), hidden: hidden ? '1' : '0' }),
+export const searchWorkspaceFiles = (q, conversationId, { workspace, generation, root = '', hidden = false, signal } = {}) => getJSON(
+  '/api/files/search?' + new URLSearchParams({ q: String(q || '').slice(0, 200), ...(root ? { root } : {}), links: 'metadata',
+    workspace: workspace?.id || '', generation: String(generation ?? ''), hidden: hidden ? '1' : '0' }),
   fileLinkHeaders(conversationId), { signal },
 );
 

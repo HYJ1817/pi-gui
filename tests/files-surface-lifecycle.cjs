@@ -60,6 +60,76 @@ async function fixture({ transport = {}, previewMount, width = 1000 } = {}) {
 }
 after(() => { fixtures.forEach(f => f.dispose()); dom.window.close(); });
 
+test('active deletion retires the rendered file and actions; a missing tab or a read race cannot offer system open', async () => {
+  const { mountFilePreview } = await import('../public/file-preview/index.js');
+  const tokens = new Map([['a.txt', 'old content'], ['b.txt', 'other content'], ['race.txt', 'gone']]);
+  const metadata = [], reads = [];
+  const f = await fixture({ previewMount: mountFilePreview, transport: {
+    async metadata(path, _, options) {
+      metadata.push({ path, options });
+      const text = tokens.get(path);
+      return text ? { ok: true, file: { name: path, fileId: 'id:' + text, bytes: text.length } } : { ok: false, code: 'file_missing' };
+    },
+    async content(path) {
+      reads.push(path);
+      return path === 'race.txt' ? { ok: false, code: 'file_missing' } : { ok: true, bytes: new TextEncoder().encode(tokens.get(path)) };
+    },
+  } });
+  const preview = f.host.querySelector('.files-preview');
+  const tab = path => f.host.querySelector(`[data-file-tab="${path}"] [role="tab"]`);
+  const missing = () => {
+    assert.match(preview.textContent, /文件不存在/);
+    assert.doesNotMatch(preview.textContent, /old content|其他打开方式/);
+    assert.equal(f.host.querySelector('.files-preview-open,.fp-file-menu,.fp-text-source'), null);
+  };
+  try {
+    f.host.querySelector('.files-entry').click();
+    await until(() => preview.textContent.includes('old content'));
+    f.host.querySelector('.fp-file-menu').click();
+    tokens.delete('a.txt');
+    window.dispatchEvent(new window.Event('focus'));
+    await tick(); missing();
+    assert.equal(document.querySelector('[role="menu"]'), null);
+    assert.equal(metadata.at(-1).options.fileId, 'id:old content');
+    assert.deepEqual(reads, ['a.txt']);
+    await f.open('b.txt'); await until(() => preview.textContent.includes('other content'));
+    tab('a.txt').click(); await tick(); missing();
+    tokens.set('a.txt', 'new content'); f.host.querySelector('.files-entry').click();
+    await until(() => preview.textContent.includes('new content'));
+    tokens.delete('b.txt'); tab('b.txt').click(); await tick(); missing();
+    assert.deepEqual(reads, ['a.txt', 'b.txt', 'a.txt']);
+    await f.open('race.txt'); await until(() => preview.querySelector('.fp-fallback')); missing();
+  } finally { f.dispose(); }
+});
+test('active metadata checks coalesce, ignore transient failures, abort on tab switch and reject replacement', async () => {
+  const waiting = deferred();
+  let mode = 'stable', checks = 0, signal;
+  const f = await fixture({ transport: {
+    async metadata(path, _, options) {
+      if (options.fileId) {
+        checks++; signal = options.signal;
+        if (mode === 'offline') return { ok: false, network: true };
+        if (mode === 'pending') return waiting.promise;
+      }
+      return { ok: true, file: { name: path, fileId: mode === 'replaced' ? 'new' : 'id:' + path, bytes: 4 } };
+    },
+  } });
+  const refresh = () => document.dispatchEvent(new CustomEvent('pi-gui:files-refresh'));
+  try {
+    await f.open(); mode = 'offline'; refresh(); await tick();
+    assert.equal(f.calls.preview[0].disposed, false);
+    mode = 'pending'; refresh(); refresh(); assert.equal(checks, 2);
+    await f.open('b.txt'); assert.equal(signal.aborted, true);
+    waiting.resolve({ ok: false, code: 'file_missing' }); await tick();
+    assert.equal(f.calls.preview.at(-1).disposed, false);
+    mode = 'replaced'; refresh(); await tick();
+    assert.equal(f.calls.preview.at(-1).disposed, true);
+    assert.match(f.host.querySelector('.files-preview').textContent, /已变化/);
+    assert.equal(f.calls.preview.length, 2);
+  } finally { f.dispose(); }
+  refresh(); assert.equal(checks, 3);
+});
+
 test('hiding snapshots bounded reading state, disposes the preview, and retains exact tree/tab DOM', async () => {
   const f = await fixture(); await f.open();
   const tree = f.host.querySelector('.files-tree'), row = f.host.querySelector('.files-entry'), tab = f.host.querySelector('[role="tab"]');

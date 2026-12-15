@@ -49,13 +49,15 @@ function sanitizeRuntimeServer(s) {
     transport,
     state: typeof s.state === 'string' ? s.state : 'unknown',
     error: typeof s.error === 'string' ? s.error.slice(0, 300) : '',
-    tools: countOf(s.tools),
+    // tools 是截断后的展示列表。优先用完整计数；未报告工具不等于零。
+    tools: Number.isSafeInteger(s.toolCount) && s.toolCount >= 0
+      ? s.toolCount : s.tools == null ? null : countOf(s.tools),
     resources: countOf(s.resources),
     resourceTemplates: countOf(s.resourceTemplates),
   };
 }
 
-export function createMcpManager({ runtime, mcpNative, configStore, market, importer } = {}) {
+export function createMcpManager({ runtime, mcpNative, configStore, market, importer, projectTrust } = {}) {
   async function configDetail(url) {
     if (!configStore) return { code: 503, body: { ok: false, code: 'not-wired', error: 'MCP 配置模块未装配' } };
     const scope = url.searchParams.get('scope') || 'user';
@@ -63,7 +65,7 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
     let revisions;
     try { revisions = configStore.revisions(); } catch { revisions = { user: '', project: '' }; }
     if (!name) {
-      return { code: 200, body: { ok: true, revisions, limits: configLimits() } };
+      return { code: 200, body: { ok: true, revisions, limits: configLimits(), projectTrust: projectTrust?.preview() ?? null } };
     }
     const detail = await configStore.getDetail({ scope, name });
     return { code: 200, body: { ...detail, revisions } };
@@ -176,7 +178,7 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
       return {
         ok: false,
         code: 'not-loaded',
-        error: '本次 pi mcp list 没有返回这台 server，无法确认连接状态；请确认项目信任状态，或在重启 Pi 会话后重试。',
+        error: '本次 pi mcp list 未返回此范围的服务，无法确认连接状态。',
         configured,
         connected: null,
         loaded: null,
@@ -263,13 +265,17 @@ export function createMcpManager({ runtime, mcpNative, configStore, market, impo
     } else if (action === 'set-enabled') {
       result = await configStore.setEnabled({ scope: body.scope, name: body.name, enabled: body.enabled, expectedRevision: body.expectedRevision });
       if (result.ok) mcpNative?.reset?.();
+    } else if (action === 'set-project-trust') {
+      if (!projectTrust) return json(res, 403, { ok: false, code: 'trust-unavailable', error: '请在 Pi GUI 桌面端管理项目信任。' });
+      result = projectTrust.apply(body);
+      mcpNative?.reset?.();
     } else if (action === 'test') {
       result = await testConnection(body);
     } else {
       return json(res, 400, {
         ok: false,
         code: 'unsupported-action',
-        error: '只支持 save / delete / set-enabled / test；OAuth 登录仍走 pi mcp login',
+        error: '只支持 save / delete / set-enabled / set-project-trust / test；OAuth 登录仍走 pi mcp login',
       });
     }
     let revisions;

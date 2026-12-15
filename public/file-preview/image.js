@@ -8,8 +8,13 @@ export const IMAGE_LIMITS = Object.freeze({
   maxAnimationPixels: 64 * 1024 * 1024,
 });
 
+const imageErrors = {
+  budget: '图片分辨率或动画超出安全预览范围。',
+  unsafe: '此 SVG 含脚本或其他受限内容，已阻止预览。',
+  unsupported: '暂不支持预览此图片。',
+};
 function invalid(code = 'invalid') {
-  const error = new Error(code === 'budget' ? '图片分辨率或动画超出安全预览范围。' : '图片格式损坏或暂不支持。');
+  const error = new Error(imageErrors[code] || '图片格式损坏或暂不支持。');
   error.code = `image_${code}`;
   throw error;
 }
@@ -438,7 +443,7 @@ export async function mount(ctx) {
       viewport.scrollTop = Math.max(0, Number(ctx.state?.scrollTop) || 0);
     }
   } catch (error) {
-    if (current()) ctx.error(error?.code?.startsWith('image_') ? error.message : '图片读取失败。');
+    if (current()) ctx.error(error?.code?.startsWith('image_') ? error.message : '图片读取失败。', error?.code);
   }
   return handle;
 }

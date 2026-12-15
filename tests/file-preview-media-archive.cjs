@@ -283,13 +283,33 @@ test('SVG rejects scripts/foreignObject/external references/DTD/animation, never
   const [, { inspectImage, mount }] = await modules;
   const wrap = body => new Uint8Array(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="24" height="12">${body}</svg>`));
   for (const body of ['<script>alert(1)</script>', '<foreignObject/>', '<use href="https://evil.invalid/x"/>', '<image href="file:///secret"/>', '<animate attributeName="width"/>', '<path onload="x()"/>', '<style>@import "https://evil.invalid";</style>', '<filter id="x"/>']) {
-    assert.throws(() => inspectImage(wrap(body)));
+    assert.throws(() => inspectImage(wrap(body)), { code: 'image_unsafe' });
   }
   assert.throws(() => inspectImage(new Uint8Array(Buffer.from('<!DOCTYPE svg [<!ENTITY x SYSTEM "file:///x">]><svg xmlns="http://www.w3.org/2000/svg" width="1" height="1">&x;</svg>'))));
   const scope = context(svg, 'image.svg'); const instance = await mount(scope.ctx);
   assert.equal(scope.ctx.host.querySelectorAll('svg,script,iframe').length, 0);
   assert.equal(scope.ctx.host.querySelector('img').getAttribute('src'), scope.urls[0]);
   instance.dispose(); scope.dispose();
+});
+test('SVG preview distinguishes a blocked valid document from damaged XML without offering to run it', async () => {
+  const { mountFilePreview } = await load('index.js');
+  const host = document.createElement('div'), toolbar = document.createElement('div');
+  document.body.append(host, toolbar);
+  const bytes = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 12"><script>window.svgRan = true</script></svg>');
+  const controller = mountFilePreview(host, { path: 'art.svg' }, { toolbar, transport: {
+    metadata: async () => ({ ok: true, file: { name: 'art.svg', fileId: 'object', bytes: bytes.length } }),
+    content: async () => ({ ok: true, bytes }),
+  } });
+  try {
+    await controller.ready;
+    const message = host.querySelector('.fp-fallback[role="status"]').textContent;
+    assert.match(message, /SVG.*脚本.*阻止预览/);
+    assert.doesNotMatch(message, /损坏|svgRan/);
+    assert.equal(host.querySelector('img,svg,script,iframe,.files-preview-open'), null);
+    assert.equal(toolbar.querySelector('.fp-file-menu'), null);
+    const [, { inspectImage }] = await modules;
+    assert.throws(() => inspectImage(new TextEncoder().encode('<svg>')), { code: 'image_invalid', message: /损坏/ });
+  } finally { controller.dispose(); host.remove(); toolbar.remove(); }
 });
 test('image fit/original/zoom and disposal remove own listeners/source, stale reads add nothing', async () => {
   const [, { mount }] = await modules;

@@ -1,4 +1,14 @@
 /* Unified reader surface: shared app tokens own theme, density and focus. */
+.modal-card.fp-file-editor { box-sizing: border-box; display: flex; flex-direction: column; gap: var(--ui-space-2); width: min(920px, calc(100vw - 32px)); max-width: 920px; max-height: calc(100dvh - 32px); overflow: hidden; }
+.fp-file-editor h2 { margin: 0; color: var(--ds-text-primary); font-size: var(--text-lg); font-weight: var(--font-weight-semibold); }
+.fp-file-editor .fp-editor-name { flex: none; margin: 0; color: var(--ds-text-secondary); font: var(--text-sm-plus)/1.45 var(--font-mono); overflow-wrap: anywhere; }
+.fp-file-editor label { flex: none; color: var(--ds-text-secondary); font-size: var(--text-sm); }
+.fp-file-editor .fp-editor-textarea { box-sizing: border-box; flex: 1 1 12rem; width: 100%; min-width: 0; min-height: 0; max-height: min(54vh, 680px); resize: vertical; overflow: auto; padding: var(--ui-space-3); color: var(--ds-text-primary); background: var(--ds-bg-primary); font: var(--text-sm-plus)/1.5 var(--font-mono); tab-size: 4; white-space: pre; }
+.fp-file-editor .fp-editor-description,
+.fp-file-editor .fp-editor-status { flex: none; margin: 0; color: var(--ds-text-secondary); font-size: var(--text-sm); line-height: var(--leading-body); }
+.fp-file-editor .fp-editor-status[data-tone="error"] { color: var(--ds-danger-text, var(--ui-danger)); }
+.fp-file-editor .fp-editor-actions { display: flex; flex: none; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: var(--ui-space-2); }
+.fp-file-editor .fp-editor-reload { margin-inline-end: auto; }
 .files-surface .fp-loading,
 .files-surface .fp-fallback { margin: var(--ui-space-3); color: var(--ds-text-secondary); font-size: var(--text-base); line-height: var(--leading-body); }
 .files-surface .fp-fallback-meta { display: block; margin-top: var(--ui-space-2); color: var(--ds-text-muted); font-size: var(--text-sm); }

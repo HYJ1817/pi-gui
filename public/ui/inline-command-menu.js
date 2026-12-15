@@ -48,11 +48,14 @@
  * 交给 Composer 换行。
  */
 
-import { allCommands, filterCommands } from '../palette-model.js';
+import { allCommands, filterCommands, registeredCommands } from '../palette-model.js';
+import { uiText } from '../ui-language.js';
 
 const STYLE_ID = 'ui3-inline-commands-style';
-const EMPTY_TEXT = '没有匹配的命令';
-const DEFAULT_MENU_LABEL = '命令';
+const EMPTY_TEXT = () => uiText('没有匹配的命令', 'No matching commands');
+const FILE_EMPTY_TEXT = () => uiText('没有找到项目文件', 'No project files found');
+const FILE_GROUP_TEXT = () => uiText('项目文件', 'Project files');
+const DEFAULT_MENU_LABEL = () => uiText('命令', 'Commands');
 const MIN_WIDTH = 200;
 
 let uidSeq = 0;
@@ -105,6 +108,21 @@ export function parseSlashTrigger(value, caret) {
   return { start: lineStart + slashOffset, end: pos, query: m[1], caret: pos };
 }
 
+/** 行内 @文件补全只接受独立标记及其相邻文件名，不接管邮箱和单词中间的 @。 */
+export function parseFileMentionTrigger(value, caret) {
+  const text = typeof value === 'string' ? value : '';
+  const pos = Number.isInteger(caret) ? caret : text.length;
+  if (pos < 1 || pos > text.length) return null;
+  const lineStart = text.lastIndexOf('\n', pos - 1) + 1;
+  const before = text.slice(lineStart, pos);
+  const match = /(?:^|[\s(])@([\p{L}\p{M}\p{N}_./\\-]*)$/u.exec(before);
+  if (!match) return null;
+  const next = text[pos];
+  if (next && /[\p{L}\p{M}\p{N}_./\\-]/u.test(next)) return null;
+  const tokenOffset = before.length - match[1].length - 1;
+  return { kind: 'file', start: lineStart + tokenOffset, end: pos, query: match[1], caret: pos };
+}
+
 /**
  * 创建并绑定一个 Composer 内联命令菜单。
  *
@@ -119,6 +137,8 @@ export function parseSlashTrigger(value, caret) {
  * @param options.maxItems   列表最多渲染多少条（默认 50）
  * @param options.injectStyles 是否自动注入样式表（默认 true）
  * @param options.label      listbox 的 aria-label
+ * @param options.getFileCandidates 读取当前工作区匹配文件，异步返回候选
+ * @param options.onFileSelect      文件候选选择后的可选回调
  */
 export function createInlineCommandMenu(options = {}) {
   const input = options.input;
@@ -136,7 +156,10 @@ export function createInlineCommandMenu(options = {}) {
   const acceptTab = options.acceptTab !== false;
   const maxItems = Number.isFinite(options.maxItems) ? options.maxItems : 50;
   const injectStyles = options.injectStyles !== false;
-  const menuLabel = options.label || DEFAULT_MENU_LABEL;
+  const menuLabel = options.label || null;
+  const getFileCandidates = typeof options.getFileCandidates === 'function' ? options.getFileCandidates : null;
+  const onFileSelect = typeof options.onFileSelect === 'function' ? options.onFileSelect : null;
+  const isKnownCommandToken = typeof options.isKnownCommandToken === 'function' ? options.isKnownCommandToken : null;
   const preferredHost = options.host || doc.body;
 
   const uid = ++uidSeq;
@@ -153,6 +176,18 @@ export function createInlineCommandMenu(options = {}) {
   let items = [];
   let index = 0;
   let trigger = null;
+  let requestSequence = 0;
+  let fileSearch = null;
+  let emptyText = EMPTY_TEXT();
+  let showStatusWithItems = false;
+  let footerEl = null;
+
+  function footerText() {
+    return uiText(
+      `↑ ↓ 导航 · Enter${acceptTab ? ' / Tab' : ''} 选择 · Esc 关闭`,
+      `↑ ↓ Navigate · Enter${acceptTab ? ' / Tab' : ''} select · Esc close`,
+    );
+  }
 
   /* ---------- DOM ---------- */
 
@@ -172,13 +207,13 @@ export function createInlineCommandMenu(options = {}) {
     listEl = node('div', 'ui3-inline-list');
     listEl.id = listId;
     listEl.setAttribute('role', 'listbox');
-    listEl.setAttribute('aria-label', menuLabel);
-    emptyEl = node('div', 'ui3-inline-empty', EMPTY_TEXT);
+    listEl.setAttribute('aria-label', menuLabel || DEFAULT_MENU_LABEL());
+    emptyEl = node('div', 'ui3-inline-empty', emptyText);
     emptyEl.hidden = true;
     emptyEl.setAttribute('role', 'status');
     menuEl.append(listEl, emptyEl);
-    const footer = node('div', 'ui3-inline-footer', `↑ ↓ 导航 · Enter${acceptTab ? ' / Tab' : ''} 选择 · Esc 关闭`);
-    menuEl.appendChild(footer);
+    footerEl = node('div', 'ui3-inline-footer', footerText());
+    menuEl.appendChild(footerEl);
     host = (preferredHost && preferredHost.isConnected !== false) ? preferredHost : doc.body;
     host.appendChild(menuEl);
     /* 用事件委托处理点击：列表每次重画都换新节点，逐个挂 onclick 会漏。 */
@@ -217,7 +252,8 @@ export function createInlineCommandMenu(options = {}) {
 
   function paint() {
     if (!menuEl) return;
-    emptyEl.hidden = items.length > 0;
+    emptyEl.hidden = items.length > 0 && !showStatusWithItems;
+    emptyEl.textContent = emptyText;
     listEl.replaceChildren();
     let group = null;
     items.forEach((cmd, i) => {
@@ -234,6 +270,10 @@ export function createInlineCommandMenu(options = {}) {
       opt.dataset.commandId = cmd.id;
       opt.setAttribute('aria-selected', String(i === index));
       opt.append(node('span', 'ui3-inline-title', cmd.title));
+      if (cmd.kind !== 'file') {
+        const commandName = String(cmd.id || '').startsWith('session.switch.') ? '' : String(cmd.id || '').split('.').pop();
+        if (commandName) opt.append(node('span', 'ui3-inline-command-name', '/' + commandName));
+      }
       const hint = hintFor ? hintFor(cmd) : cmd.hint;
       if (hint) opt.append(node('span', 'ui3-inline-hint', hint));
       listEl.appendChild(opt);
@@ -320,9 +360,13 @@ export function createInlineCommandMenu(options = {}) {
       return false;
     }
     open = false;
+    requestSequence++;
+    fileSearch?.abort();
+    fileSearch = null;
     trigger = null;
     items = [];
     index = 0;
+    showStatusWithItems = false;
     if (menuEl) {
       menuEl.hidden = true;
       if (listEl) listEl.replaceChildren();
@@ -338,23 +382,83 @@ export function createInlineCommandMenu(options = {}) {
   /* ---------- 刷新（输入 → 候选） ---------- */
 
   function recompute() {
-    const next = parseSlashTrigger(input.value, input.selectionStart);
+    const next = parseSlashTrigger(input.value, input.selectionStart)
+      || (getFileCandidates ? parseFileMentionTrigger(input.value, input.selectionStart) : null);
     if (!next) {
       close();
       return;
     }
-    const sameQuery = trigger && trigger.query === next.query;
-    trigger = next;
-    const ctx = { ...getContext(), query: next.query };
+    const sameQuery = trigger && trigger.kind === (next.kind || 'command') && trigger.query === next.query;
+    const baseContext = getContext();
+    const searchQuery = next.kind === 'file' ? next.query.replace(/\\/g, '/') : next.query;
+    const ctx = { ...baseContext, query: searchQuery, trigger: next.kind || 'command' };
+    trigger = { ...next, kind: next.kind || 'command', contextKey: baseContext?.contextKey, stopKey: baseContext?.stopKey };
+    if (trigger.kind === 'file') {
+      const sequence = ++requestSequence;
+      fileSearch?.abort();
+      fileSearch = new AbortController();
+      items = [];
+      index = 0;
+      emptyText = next.query
+        ? uiText('正在搜索项目文件…', 'Searching project files…')
+        : uiText('输入文件名以搜索当前项目', 'Type a filename to search this project');
+      if (!open) openMenu();
+      else { paint(); position(); }
+      if (!next.query) return;
+      const controller = fileSearch;
+      void Promise.resolve(getFileCandidates({ ...ctx, signal: controller.signal })).then((candidates) => {
+        if (sequence !== requestSequence || controller.signal.aborted || !open) return;
+        if (getContext()?.contextKey !== trigger?.contextKey) { close(); return; }
+        const response = Array.isArray(candidates) ? { ok: true, matches: candidates } : candidates;
+        if (!response || response.ok !== true) {
+          items = [];
+          emptyText = uiText('项目文件搜索失败，请稍后重试', 'Project file search failed. Try again.');
+          showStatusWithItems = false;
+          paint(); position();
+          return;
+        }
+        const found = Array.isArray(response.matches) ? response.matches : [];
+        items = found.slice(0, Math.max(0, maxItems)).map(item => ({
+          ...item, kind: 'file', id: item.id || `file:${item.path}`, title: item.title || item.path,
+          group: item.group || FILE_GROUP_TEXT(), hint: item.hint || item.path,
+          run: typeof item.run === 'function' ? item.run : () => {},
+        }));
+        const truncated = response.truncated === true;
+        showStatusWithItems = truncated && items.length > 0;
+        emptyText = truncated
+          ? uiText('搜索结果不完整，以下为部分结果', 'Search results are partial.')
+          : FILE_EMPTY_TEXT();
+        if (truncated && items.length === 0) {
+          emptyText = uiText('搜索结果已截断，当前部分没有匹配项', 'No matches in the truncated search results.');
+        }
+        index = sameQuery ? Math.min(index, Math.max(0, items.length - 1)) : 0;
+        paint(); position();
+      }).catch((error) => {
+        if (sequence !== requestSequence || controller.signal.aborted || !open) return;
+        onError(error);
+        items = [];
+        emptyText = uiText('项目文件搜索失败，请稍后重试', 'Project file search failed. Try again.');
+        showStatusWithItems = false;
+        paint(); position();
+      }).finally(() => {
+        if (fileSearch === controller) fileSearch = null;
+      });
+      return;
+    }
+    requestSequence++;
+    fileSearch?.abort();
+    fileSearch = null;
+    emptyText = EMPTY_TEXT();
     let list;
     try {
-      list = filter(listCommands(ctx), next.query);
+      list = matchingCommands(ctx);
     } catch (err) {
       onError(err);
       close();
       return;
     }
     items = list.slice(0, Math.max(0, maxItems));
+    showStatusWithItems = false;
     index = sameQuery ? Math.min(index, Math.max(0, items.length - 1)) : 0;
     if (!open) openMenu();
     else { paint(); position(); }
@@ -449,6 +553,16 @@ export function createInlineCommandMenu(options = {}) {
     }
   }
 
+  function replaceToken(trig, replacement) {
+    const value = input.value;
+    if (!trig || trig.start < 0 || trig.end > value.length || trig.start > trig.end) return;
+    const next = value.slice(0, trig.start) + replacement + value.slice(trig.end);
+    const caret = trig.start + replacement.length;
+    input.value = next;
+    try { input.setSelectionRange(caret, caret); } catch { /* 某些类型不支持 */ }
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch { /* 状态随下次输入恢复 */ }
+  }
+
   /**
    * 接受第 i 个候选。
    * @param {number} i
@@ -457,27 +571,117 @@ export function createInlineCommandMenu(options = {}) {
   function accept(i, opts = {}) {
     const picked = items[i];
     if (!picked) return false;
-    const current = parseSlashTrigger(input.value, input.selectionStart) || trigger;
+    const current = trigger?.kind === 'file'
+      ? parseFileMentionTrigger(input.value, input.selectionStart)
+      : parseSlashTrigger(input.value, input.selectionStart);
+    if (trigger?.kind === 'file') {
+      const context = getContext();
+      if (!sameTrigger(current, trigger) || context?.contextKey !== trigger.contextKey) {
+        close();
+        return false;
+      }
+      const value = `@${picked.path} `;
+      replaceToken(current, value);
+      close({ restoreFocus: true });
+      try { onFileSelect?.(picked, context); } catch (err) { onError(err); }
+      return true;
+    }
+    const context = getContext();
+    if (!sameTrigger(current, trigger) || trigger?.kind !== 'command'
+      || context?.contextKey !== trigger.contextKey
+      || (hasCommandToken(picked, 'stop') && context?.stopKey !== trigger.stopKey)) {
+      close();
+      return false;
+    }
+    const commandTrigger = current;
     /* 命令可能在菜单打开的这段时间里变得不可用（会话/项目切换、run 结束…）。
      * 绝不拿旧候选直接执行 —— 重新问一次注册表，按 id 找当前仍可执行的实例。 */
     let fresh = null;
     try {
-      const ctx = { ...getContext(), query: current ? current.query : '' };
-      fresh = listCommands(ctx).find((c) => c.id === picked.id) || null;
+      const ctx = { ...context, query: commandTrigger.query, trigger: 'command' };
+      fresh = matchingCommands(ctx).find((command) => command.id === picked.id) || null;
     } catch (err) {
       onError(err);
     }
     /* 先把输入里那截 `/命令` 去掉，再关菜单、再执行：执行可能开弹层/切视图，
      * 留着文字会像「没执行成功」。 */
-    if (current) removeToken(current);
-    close({ restoreFocus: true });
     if (!fresh) {
       /* 命令已不可用：什么都不做（更不会伪造任何 RPC）。 */
-      if (!opts.force) return false;
+      close();
       return false;
     }
+    removeToken(commandTrigger);
+    close({ restoreFocus: true });
     try {
-      fresh.run({ ...getContext(), query: current ? current.query : '' });
+      fresh.run({ ...context, query: commandTrigger.query, trigger: 'command' });
+    } catch (err) {
+      onError(err);
+    }
+    return true;
+  }
+
+  function sameTrigger(current, captured) {
+    return Boolean(current && captured && current.start === captured.start && current.end === captured.end
+      && current.query === captured.query && (current.kind || 'command') === (captured.kind || 'command'));
+  }
+
+  function exactCommandToken(value) {
+    const match = /^[ \t]*\/([A-Za-z0-9_-]+)[ \t]*$/u.exec(String(value || ''));
+    return match ? match[1].toLowerCase() : null;
+  }
+
+  function hasCommandToken(command, token) {
+    const id = command?.id;
+    if (String(id || '').startsWith('session.switch.')) return false;
+    // Stable registry IDs and public slash tokens can intentionally differ.
+    if (command?.slashTokens?.length) return command.slashTokens.includes(token);
+    const parts = String(id || '').split('.');
+    return (parts.at(-1) || '').toLowerCase() === token;
+  }
+
+  function matchingCommands(context) {
+    const available = listCommands(context);
+    const query = context.query.toLowerCase();
+    if (query) {
+      const exact = available.filter(command => hasCommandToken(command, query));
+      if (exact.length || registeredCommands().some(command => hasCommandToken(command, query))
+        || isKnownCommandToken?.(query, context)) return exact;
+    }
+    return filter(available, context.query);
+  }
+
+  function acceptSendCommand() {
+    const query = exactCommandToken(input.value);
+    if (!query) {
+      close();
+      return false;
+    }
+
+    const context = getContext();
+    const commandContext = { ...context, query, trigger: 'command' };
+    let candidates;
+    let isKnown = registeredCommands().some(command => hasCommandToken(command, query));
+    try {
+      candidates = listCommands(commandContext);
+      isKnown ||= Array.isArray(candidates) && candidates.some(command => hasCommandToken(command, query));
+      isKnown ||= isKnownCommandToken?.(query, context) === true;
+    } catch (err) {
+      onError(err);
+      close();
+      return true;
+    }
+
+    const matches = Array.isArray(candidates)
+      ? candidates.filter(command => hasCommandToken(command, query) && typeof command.run === 'function')
+      : [];
+    close();
+    if (matches.length !== 1) return isKnown;
+
+    input.value = '';
+    try { input.setSelectionRange(0, 0); } catch { /* 某些类型不支持 */ }
+    try { input.dispatchEvent(new Event('input', { bubbles: true })); } catch { /* 下次输入会刷新状态 */ }
+    try {
+      matches[0].run(commandContext);
     } catch (err) {
       onError(err);
     }
@@ -499,7 +703,10 @@ export function createInlineCommandMenu(options = {}) {
   /* 会话换掉（新建 / 切换 / 分叉）时，当前待选命令属于**上一条会话**，
    * 必须立刻关闭并清掉活动候选 —— 注意这条事件在**同一 workspaceGeneration 内**
    * 也会触发（`afterSessionSwitch` 不递增代次），所以不能只靠 workspace-generation。 */
-  function onSessionSwitch() { close(); }
+  function onSessionSwitch() {
+    composing = false;
+    close();
+  }
   /* 中央视图离开 Classic Chat（Planner / Runtime / Extensions）时关闭；
    * 回到 chat 时**不自动打开**（用户没敲 `/` 就不该弹）。 */
   function onWorkspaceView(event) {
@@ -507,6 +714,11 @@ export function createInlineCommandMenu(options = {}) {
     if (view && view !== 'chat') close();
   }
   function onResize() { if (open) position(); }
+  function onLanguageChange() {
+    if (footerEl) footerEl.textContent = footerText();
+    if (listEl && !menuLabel) listEl.setAttribute('aria-label', DEFAULT_MENU_LABEL());
+    if (open) refresh();
+  }
   function onScopedKeydown(event) {
     if (event.target !== input) return;
     handleKeydown(event);
@@ -528,6 +740,7 @@ export function createInlineCommandMenu(options = {}) {
     doc.addEventListener('pi-gui:workspace-generation', onWorkspaceSwitch);
     doc.addEventListener('pi-gui:session-switch', onSessionSwitch);
     doc.addEventListener('pi-gui:workspace-view', onWorkspaceView);
+    doc.addEventListener('pi-gui:language-change', onLanguageChange);
     const win = doc.defaultView;
     if (win) win.addEventListener('resize', onResize);
     attached = true;
@@ -563,6 +776,7 @@ export function createInlineCommandMenu(options = {}) {
     doc.removeEventListener('pi-gui:workspace-generation', onWorkspaceSwitch);
     doc.removeEventListener('pi-gui:session-switch', onSessionSwitch);
     doc.removeEventListener('pi-gui:workspace-view', onWorkspaceView);
+    doc.removeEventListener('pi-gui:language-change', onLanguageChange);
     const win = doc.defaultView;
     if (win) win.removeEventListener('resize', onResize);
     if (keyScope) {
@@ -573,6 +787,7 @@ export function createInlineCommandMenu(options = {}) {
     menuEl = null;
     listEl = null;
     emptyEl = null;
+    footerEl = null;
     host = null;
     items = [];
     trigger = null;
@@ -587,8 +802,14 @@ export function createInlineCommandMenu(options = {}) {
     attach,
     bindKeyboard,
     handleKeydown,
+    acceptActiveCommand() {
+      if (!open || trigger?.kind === 'file') return false;
+      return accept(index);
+    },
+    acceptSendCommand,
     refresh,
     close,
+    resetContext() { composing = false; close(); },
     destroy,
     isOpen: () => open,
     isComposing: () => composing,

@@ -134,7 +134,7 @@ const click = (d, text, id = 'confirmCard') => {
       const f = fixture('B', 'approval.js');
       try {
         const { w, d, calls } = f, release = f.defer();
-        w.observeApprovalEvent({ ...request('old'), ...(lifecycle === 'timeout' ? { timeout: 1 } : {}) }, w.S); click(d, decision);
+        w.observeApprovalEvent({ ...request('old'), ...(lifecycle === 'timeout' ? { timeout: 100 } : {}) }, w.S); click(d, decision);
         assert.equal(calls.length, 1);
         if (lifecycle === 'stop') w.cancelPendingApprovals();
         else if (lifecycle === 'workspace') { w.S.workspaceGeneration++; d.dispatchEvent(new w.CustomEvent('pi-gui:workspace-generation')); }

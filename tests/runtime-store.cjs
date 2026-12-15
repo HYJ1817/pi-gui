@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
   const A = owner('A'), B = owner('B'); store.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A }, { conversationId: 'B', owner: B }] });
   const event = (o, seq, e) => ({ type: 'runtime_event', owner: o, eventSequence: seq, event: e });
   const { projectRuntimeEvent } = await import('../server/session-runtime.js');
+  const { OPTION_VALUE_MAX, OPTION_TOTAL_MAX_BYTES } = await import('../public/approval-model.js');
   const { MAX_BLOCKS, MAX_TIMELINE_CHARS, blockChars, timelineFromMessages } = await import('../public/runtime-timeline.js');
   function streamingStore() {
     const live = createRuntimeStore();
@@ -21,6 +22,223 @@ const assert = require('node:assert/strict');
       assistantMessageEvent: { type: kind + '_delta', contentIndex, delta: text },
     });
     return { live, record: live.get('A'), send, delta, item };
+  }
+  {
+    const recovering = createRuntimeStore();
+    const oldOwner = { ...A, backendInstance: 'backend-before-restart', runtimeId: 'rt-before', runtimeGeneration: 'g-before' };
+    const newOwner = { ...oldOwner, backendInstance: 'backend-after-restart', runtimeId: 'rt-after', runtimeGeneration: 'g-after' };
+    const workspace = { projectId: 'project', workspaceId: 'workspace-A', workspaceEpoch: 'epoch-A' };
+    recovering.seed({ backendInstance: oldOwner.backendInstance, items: [{ conversationId: 'A', nativeSessionId: oldOwner.sessionId,
+      workspace, owner: oldOwner, lifecycle: 'ready', activity: 'running' }] });
+    const record = recovering.get('A');
+    record.draft = '保留的重启前草稿';
+    recovering.apply(event(oldOwner, 1, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: '已显示的旧输出' } }));
+    recovering.seed({ backendInstance: newOwner.backendInstance, items: [{ conversationId: 'A', nativeSessionId: newOwner.sessionId,
+      workspace, owner: newOwner, lifecycle: 'ready', activity: 'idle' }] });
+    assert.equal(record.runtimeUncertain, true); checks++;
+    assert.equal(record.owner.runtimeGeneration, newOwner.runtimeGeneration); checks++;
+    assert.equal(record.text, '已显示的旧输出'); checks++;
+    assert.equal(record.draft, '保留的重启前草稿'); checks++;
+    assert.equal(record.needsNativeHistory, true); checks++;
+    recovering.apply(event(newOwner, 1, { type: 'agent_start' }));
+    assert.equal(record.runtimeUncertain, false); checks++;
+
+    const idleStore = createRuntimeStore();
+    idleStore.seed({ backendInstance: oldOwner.backendInstance, items: [{ conversationId: 'A', workspace, owner: oldOwner,
+      lifecycle: 'ready', activity: 'idle' }] });
+    idleStore.seed({ backendInstance: newOwner.backendInstance, items: [{ conversationId: 'A', workspace, owner: newOwner,
+      lifecycle: 'ready', activity: 'idle' }] });
+    assert.equal(idleStore.get('A').runtimeUncertain, false); checks++;
+
+    // Manual compaction is active even when the generation slot is idle.
+    const compacting = createRuntimeStore();
+    const before = { conversationId: 'A', workspace, owner: oldOwner, lifecycle: 'ready', activity: 'idle' };
+    compacting.seed({ backendInstance: oldOwner.backendInstance, items: [before] });
+    const old = compacting.get('A');
+    old.draft = 'unsubmitted';
+    compacting.apply(event(oldOwner, 1, { type: 'compaction_start', reason: 'manual', compactionId: 'old' }));
+    compacting.apply(event(oldOwner, 2, { type: 'compaction_end', reason: 'manual', compactionId: 'old', success: true }));
+    assert.equal(old.compactionId, 'old'); checks++;
+    assert.equal(old.compactionResult.code, 'completed'); checks++;
+    compacting.seed({ backendInstance: newOwner.backendInstance, items: [{ ...before, owner: newOwner }] });
+    const current = compacting.get('A');
+    assert.equal(current.runtimeUncertain, true); checks++;
+    assert.equal(current.needsNativeHistory, true); checks++;
+    assert.equal(current.draft, 'unsubmitted'); checks++;
+    assert.equal(current.compactionId, null); checks++;
+    assert.equal(current.compacting, false); checks++;
+    compacting.apply(event(oldOwner, 3, { type: 'response', command: 'compact', id: 'old', success: true }));
+    assert.equal(current.compactionResult, null); checks++;
+  }
+  {
+    /* 后端换代时 revision 会从零重新开始。旧 owner 的审批、cursor 和
+     * 运行中流程不能污染新实例，但同一稳定 native 会话的草稿、已见历史和
+     * 未确认提示要保留到新 owner 绑定。 */
+    const restarted = createRuntimeStore();
+    const oldBackend = 'registry-before-restart', newBackend = 'registry-after-restart';
+    const workspace = { projectId: 'project-restart', workspaceId: 'workspace-restart', workspaceEpoch: 'epoch-restart' };
+    const oldOwner = { ...A, backendInstance: oldBackend, projectId: workspace.projectId,
+      workspaceId: workspace.workspaceId, workspaceEpoch: workspace.workspaceEpoch, sessionId: 'native-s1' };
+    const newOwner = { ...oldOwner, backendInstance: newBackend, runtimeId: 'runtime-new', runtimeGeneration: 'generation-new' };
+    const oldItem = { conversationId: 'A', nativeSessionId: 'native-s1', workspace, owner: oldOwner,
+      lifecycle: 'ready', activity: 'running', revision: 42 };
+    restarted.seed({ backendInstance: oldBackend, items: [oldItem] });
+    const oldRecord = restarted.get('A');
+    oldRecord.draft = 'draft across backend restart'; oldRecord.draftRevision = 7;
+    assert.equal(restarted.apply(event(oldOwner, 1, { type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta: 'history before restart' } })), true);
+    assert.equal(restarted.apply(event(oldOwner, 2, { type: 'extension_ui_request', id: 'old-approval', method: 'confirm', title: 'old approval' })), true);
+    assert.equal(oldRecord.cursor, 2); assert.equal(oldRecord.approvals.length, 1);
+    restarted.seed({ backendInstance: newBackend, items: [{ conversationId: 'A', nativeSessionId: 'native-s1', workspace,
+      owner: null, lifecycle: 'dormant', activity: 'idle', revision: 0 }] });
+    assert.equal(oldRecord.owner, null); assert.equal(oldRecord.item.revision, 0);
+    assert.equal(oldRecord.cursor, 0); assert.equal(oldRecord.approvals.length, 0);
+    assert.equal(oldRecord.text, 'history before restart'); assert.equal(oldRecord.draft, 'draft across backend restart');
+    assert.equal(oldRecord.runtimeUncertain, true); assert.equal(oldRecord.needsNativeHistory, true); checks++;
+    restarted.seed({ backendInstance: newBackend, items: [{ conversationId: 'A', nativeSessionId: 'native-s1', workspace,
+      owner: newOwner, lifecycle: 'ready', activity: 'idle', revision: 1 }] });
+    assert.equal(restarted.get('A'), oldRecord); assert.equal(oldRecord.owner, newOwner);
+    assert.equal(oldRecord.item.revision, 1); assert.equal(oldRecord.cursor, 0);
+    assert.equal(oldRecord.approvals.length, 0); assert.equal(oldRecord.draft, 'draft across backend restart'); checks++;
+
+    const changedSession = createRuntimeStore();
+    const changedOwner = { ...oldOwner, sessionId: 'native-s1' };
+    changedSession.seed({ backendInstance: oldBackend, items: [{ ...oldItem, owner: changedOwner }] });
+    const changedRecord = changedSession.get('A'); changedRecord.draft = 'must not cross native session';
+    changedSession.apply(event(changedOwner, 1, { type: 'message_update',
+      assistantMessageEvent: { type: 'text_delta', delta: 'old native history' } }));
+    changedSession.apply(event(changedOwner, 2, { type: 'extension_ui_request', id: 'old-native-approval', method: 'confirm', title: 'old approval' }));
+    changedSession.seed({ backendInstance: newBackend, items: [{ conversationId: 'A', nativeSessionId: 'native-s2', workspace,
+      owner: null, lifecycle: 'dormant', activity: 'idle', revision: 0 }] });
+    assert.equal(changedSession.get('A').text, ''); assert.equal(changedSession.get('A').draft, '');
+    assert.equal(changedSession.get('A').approvals.length, 0); assert.equal(changedSession.get('A').cursor, 0);
+    assert.equal(changedSession.get('A').item.revision, 0); checks++;
+    const emptyReplacement = createRuntimeStore();
+    emptyReplacement.seed({ backendInstance: oldBackend, items: [{ ...oldItem, owner: oldOwner }] });
+    emptyReplacement.seed({ backendInstance: newBackend, items: [] });
+    assert.equal(emptyReplacement.values().length, 0); checks++;
+  }
+  for (const prefix of ['short', 'A'.repeat(80)]) {
+    const options = Array.from({ length: 24 }, (_, i) => prefix + i);
+    const request = { type: 'extension_ui_request', id: 'select', method: 'select', title: 'Pick', options };
+    const projected = projectRuntimeEvent(request);
+    assert.deepEqual(projected.options, options); checks++;
+    const { record, send } = streamingStore();
+    send(request.type, request);
+    assert.deepEqual(record.approvals[0].options, options); checks++;
+    const { live } = streamingStore();
+    assert.equal(live.reconcileApprovals(A, [projected], 1), true);
+    assert.deepEqual(live.get('A').approvals[0].options, options); checks++;
+  }
+  const bytes = value => Buffer.byteLength(value, 'utf8');
+  const manyOptions = Array.from({ length: 150 }, (_, index) => `choice-${index}`);
+  const manyProjected = projectRuntimeEvent({ type: 'extension_ui_request', id: 'many', method: 'select', options: manyOptions });
+  assert.equal(manyProjected.options.length, 100); checks++;
+  assert.deepEqual(manyProjected.options, manyOptions.slice(0, 100)); checks++;
+  const boundaryOptions = ['x'.repeat(OPTION_VALUE_MAX + 1), '', '   ', ...Array.from({ length: 100 }, (_, i) => 'q'.repeat(4090) + i)];
+  const boundaryProjected = projectRuntimeEvent({ type: 'extension_ui_request', id: 'bounded', method: 'select', options: boundaryOptions });
+  assert.ok(boundaryProjected.options.every(value => value.length <= OPTION_VALUE_MAX)); checks++;
+  assert.ok(boundaryProjected.options.reduce((sum, value) => sum + bytes(value), 0) <= OPTION_TOTAL_MAX_BYTES); checks++;
+  assert.ok(boundaryProjected.options.includes('') && boundaryProjected.options.includes('   ')); checks++;
+  const { record: boundaryRecord, send: boundarySend } = streamingStore();
+  boundarySend('extension_ui_request', { type: 'extension_ui_request', id: 'bounded-live', method: 'select', options: boundaryOptions });
+  assert.deepEqual(boundaryRecord.approvals[0].options, boundaryProjected.options); checks++;
+  assert.ok(boundaryRecord.approvals[0].optionLabels.every(label => label.length > 0 && label.length <= 80)); checks++;
+  const { live: recoveredBoundary } = streamingStore();
+  assert.equal(recoveredBoundary.reconcileApprovals(A, [{ ...boundaryProjected, id: 'bounded-recovered' }], 1), true); checks++;
+  assert.deepEqual(recoveredBoundary.get('A').approvals[0].options, boundaryProjected.options); checks++;
+  {
+    const reusedRequest = createRuntimeStore();
+    reusedRequest.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A, lifecycle: 'ready', activity: 'running' }] });
+    const sendApproval = (sequence, title) => reusedRequest.apply(event(A, sequence,
+      { type: 'extension_ui_request', id: 'same-id', method: 'input', title }));
+    assert.equal(sendApproval(1, 'First request'), true);
+    const first = reusedRequest.get('A').approvals[0];
+    assert.equal(reusedRequest.reconcileApprovals(A, [], 1), true);
+    assert.equal(sendApproval(2, 'Replacement request'), true);
+    const replacement = reusedRequest.get('A').approvals[0];
+    assert.notEqual(replacement, first);
+    assert.equal(replacement.id, first.id);
+    assert.equal(replacement.title, 'Replacement request'); checks++;
+
+    const reconciled = createRuntimeStore();
+    reconciled.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A, lifecycle: 'ready', activity: 'running' }] });
+    assert.equal(reconciled.apply(event(A, 1, { type: 'extension_ui_request', id: 'same-reconcile',
+      method: 'input', title: 'OLD input' })), true);
+    const oldApproval = reconciled.get('A').approvals[0];
+    assert.equal(reconciled.reconcileApprovals(A, [{ id: 'same-reconcile', method: 'select',
+      title: 'NEW select', options: ['safe', 'danger'] }], 1), true);
+    const nextApproval = reconciled.get('A').approvals[0];
+    assert.notEqual(nextApproval, oldApproval);
+    assert.equal(nextApproval.method, 'select');
+    assert.equal(nextApproval.title, 'NEW select');
+    assert.deepEqual(nextApproval.options, ['safe', 'danger']);
+    assert.deepEqual(nextApproval.optionLabels, ['safe', 'danger']); checks++;
+
+    const deadline = Date.now() + 60000;
+    assert.equal(reconciled.apply(event(A, 2, { type: 'extension_ui_request', id: 'same-deadline',
+      method: 'input', title: 'OLD timed input', approvalDeadline: deadline })), true);
+    const oldTimed = reconciled.get('A').approvals.find(item => item.id === 'same-deadline');
+    const oldTimer = reconciled.get('A').approvalTimers.get('same-deadline');
+    assert.equal(reconciled.reconcileApprovals(A, [{ id: 'same-deadline', method: 'confirm',
+      title: 'NEW timed confirmation', approvalDeadline: deadline }], 2), true);
+    const newTimed = reconciled.get('A').approvals.find(item => item.id === 'same-deadline');
+    const newTimer = reconciled.get('A').approvalTimers.get('same-deadline');
+    assert.notEqual(newTimed, oldTimed);
+    assert.equal(newTimed.method, 'confirm');
+    assert.equal(newTimed.title, 'NEW timed confirmation');
+    assert.notEqual(newTimer.timer, oldTimer.timer);
+    assert.equal(reconciled.reconcileApprovals(A, [], 2), true);
+    assert.equal(reconciled.get('A').approvalTimers.has('same-deadline'), false); checks++;
+  }
+  {
+    const expiring = createRuntimeStore();
+    expiring.seed({ backendInstance: 'backend', items: [{ conversationId: 'A', owner: A, lifecycle: 'ready', activity: 'running' }] });
+    const deadline = Date.now() + 100;
+    assert.equal(expiring.apply(event(A, 1, { type: 'extension_ui_request', id: 'deadline', method: 'confirm',
+      approvalDeadline: deadline })), true);
+    const approval = expiring.get('A').approvals[0];
+    assert.equal(approval.approvalDeadline, deadline);
+    assert.equal(expiring.reconcileApprovals(A, [{ id: 'deadline', method: 'confirm', approvalDeadline: deadline }], 1), true);
+    assert.equal(expiring.get('A').approvals[0].approvalDeadline, deadline); checks++;
+    assert.equal(expiring.apply(event(A, 2, { type: 'extension_ui_expired', id: 'deadline', approvalDeadline: deadline })), true);
+    assert.equal(expiring.get('A').approvals.length, 0);
+    assert.equal(expiring.beginApproval(A, approval), false); checks++;
+    assert.equal(expiring.reconcileApprovals(A, [{ id: 'late-recovery', method: 'confirm', approvalDeadline: Date.now() - 1 }], 2), true);
+    assert.equal(expiring.get('A').approvals.length, 0); checks++;
+    assert.equal(expiring.apply(event(A, 3, { type: 'extension_ui_request', id: 'already-expired', method: 'confirm',
+      approvalDeadline: Date.now() - 1 })), true);
+    assert.equal(expiring.get('A').approvals.length, 0); checks++;
+    const record = expiring.get('A');
+    const request = (sequence, id, approvalDeadline) => {
+      assert.equal(expiring.apply(event(A, sequence, { type: 'extension_ui_request', id, method: 'confirm', approvalDeadline })), true);
+      return record.approvals.find(item => item.id === id);
+    };
+    const original = request(4, 'same-id', Date.now() + 10000);
+    assert.equal(expiring.beginApproval(A, original), true);
+    const next = request(5, 'same-id', original.approvalDeadline + 1000);
+    const nextTimer = record.approvalTimers.get(next.id);
+    expiring.finishApproval(A, original, true);
+    assert.equal(record.approvals[0], next);
+    assert.equal(record.approvalTimers.get(next.id), nextTimer);
+    assert.equal(expiring.beginApproval(A, next), true);
+    expiring.finishApproval(A, next, false);
+    assert.equal(record.approvalTimers.get(next.id), nextTimer);
+    assert.equal(expiring.beginApproval(A, next), true);
+    expiring.finishApproval(A, next, true);
+    assert.equal(record.approvalTimers.size, 0); checks++;
+    for (let index = 0; index < 40; index++) {
+      const pending = request(6 + index, `answered-${index}`, Date.now() + 10000);
+      assert.equal(expiring.beginApproval(A, pending), true);
+      expiring.finishApproval(A, pending, true);
+    }
+    assert.equal(record.approvals.length, 0);
+    assert.equal(record.approvalTimers.size, 0); checks++;
+    const orphaned = request(46, 'already-removed', Date.now() + 30);
+    record.approvals.length = 0;
+    assert.equal(orphaned.id, 'already-removed');
+    await new Promise(resolve => setTimeout(resolve, 55));
+    assert.equal(record.approvalTimers.size, 0); checks++;
   }
   function assertBounded(record) {
     const { timeline, assistant } = record;
@@ -243,8 +461,10 @@ const assert = require('node:assert/strict');
   assert.equal(store.get('A').tools[0].name, 'write'); assert.equal(store.get('B').tools[0].name, 'bash'); assert.ok(!JSON.stringify(store.get('A')).includes('secret')); checks++;
   for (let i = 3; i < 210; i++) store.apply(event(A, i, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'x'.repeat(8192) } }));
   assert.ok(store.get('A').text.length <= 1024 * 1024); assert.equal(store.get('A').truncated, true); checks++;
+  const retainedAfterRestart = store.get('A').text;
   store.seed({ backendInstance: 'new', items: [{ conversationId: 'A', owner: { ...A, backendInstance: 'new', runtimeGeneration: 'new' } }] });
-  store.apply(event(A, 210, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'stale' } })); assert.equal(store.get('A').text, ''); checks++;
+  store.apply(event(A, 210, { type: 'message_update', assistantMessageEvent: { type: 'text_delta', delta: 'stale' } }));
+  assert.equal(store.get('A').text, retainedAfterRestart); checks++;
   const isolated = createRuntimeStore({ limit: 127 }), oldOwner = owner('history'), newOwner = { ...oldOwner, runtimeId: 'new-child', runtimeGeneration: 'two' };
   const seed = o => isolated.seed({ backendInstance: 'backend', items: [{ conversationId: 'history', owner: o }] });
   const closed = o => ({ type: 'runtime_closed', backendInstance: 'backend', conversationId: 'history', owner: o, item: { conversationId: 'history', owner: null } });
@@ -493,6 +713,22 @@ const assert = require('node:assert/strict');
   assert.equal(startup.get('startup').truncated, false);
   assert.equal(startup.get('startup').text, 'complete recovered answer'); checks++;
   assert.equal(boundedHistory.get('history').truncated, true, 'real bounded history retains its truncation warning'); checks++;
+
+  const { runtimeStore, seedRuntimeSnapshot, observeRuntimeFrame, onRuntimeChange } = await import('../public/runtime-state.js');
+  const expiryOwner = { ...owner('expiry-ui'), backendInstance: 'approval-expiry-test', runtimeId: 'expiry-runtime', runtimeGeneration: 'expiry-generation' };
+  seedRuntimeSnapshot({ backendInstance: expiryOwner.backendInstance, items: [{ conversationId: expiryOwner.conversationId,
+    owner: expiryOwner, lifecycle: 'ready', activity: 'running' }] });
+  const expiryFrames = [];
+  const unsubscribeExpiry = onRuntimeChange(frame => expiryFrames.push(frame));
+  const deadline = Date.now() + 45;
+  assert.equal(observeRuntimeFrame({ type: 'runtime_event', owner: expiryOwner, eventSequence: 1,
+    event: { type: 'extension_ui_request', id: 'offline-expiry', method: 'confirm', approvalDeadline: deadline } }), true);
+  await new Promise(resolve => setTimeout(resolve, 70));
+  assert.equal(runtimeStore.get(expiryOwner.conversationId).approvals.length, 0);
+  assert.ok(expiryFrames.some(frame => frame.type === 'runtime_approval_expired' && frame.id === 'offline-expiry'
+    && frame.approvalDeadline === deadline));
+  assert.equal(runtimeStore.get(expiryOwner.conversationId).cursor, 1); checks++;
+  unsubscribeExpiry();
 
   console.log(`Runtime conversation store: ${checks}/${checks}`);
 })().catch(e => { console.error(e); process.exitCode = 1; });

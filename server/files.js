@@ -3,7 +3,7 @@
  * The renderer never supplies an absolute path for workspace files. The backend
  * resolves the focused conversation's workspace root, then applies the same
  * `resolveProjectPath` guard used by the Git / Specs readers. Symlinks are
- * skipped rather than followed; directory listings and file previews are
+ * metadata-only leaves when requested by the Files panel. Listings and previews are
  * bounded so a large repository cannot turn into an unbounded response.
  *
  * Identity binding: a request must say *which* workspace it believes it is
@@ -16,8 +16,8 @@
  * (`/api/files/external/*`). Grants are created only through the trusted
  * Electron parent channel; this module merely verifies them.
  *
- * This surface has no write, delete, rename or upload action. Those need a
- * separate design and explicit authorization.
+ * The optional editor is a separately gated, workspace-only UTF-8 text writer.
+ * External grants, attachments and archive members never enter that path.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -29,6 +29,7 @@ import { directoryIdentityOf, fileIdentityOf, sameStatIdentity } from '../lib/fi
 import { PREVIEW_LIMITS, previewPolicy, assertPreviewHeader, previewRange } from '../lib/file-preview-policy.js';
 import { assertPreviewRelative, assertPreviewPath, openPreviewReader, sendPreviewContent } from '../lib/file-preview-reader.js';
 import { searchPreviewFiles } from '../lib/file-preview-search.js';
+import { describePreviewLink } from '../lib/file-preview-link.js';
 
 export const FILE_LIMITS = Object.freeze({
   maxEntries: 512,
@@ -232,11 +233,15 @@ export function createFiles({
   limits = FILE_LIMITS,
   protectedRoots = [],
   grants = null,
+  editor = null,
   publish = () => {},
 } = {}) {
   if (typeof scopeForRequest !== 'function') throw new TypeError('scopeForRequest must be a function');
   const findCache = new Map();
   const resolveScope = (req) => scopeForRequest(requestForFileScope(req));
+  const editorScope = (req, workspace, action) => typeof editor?.withScope === 'function'
+    ? editor.withScope(req, workspace, action)
+    : action();
   // An app data directory can be nested inside a registered workspace.
   // Upload originals and receipts are only accessible through the upload API.
   const protectedPath = candidate => protectedRoots.some(root => isInside(root, candidate));
@@ -276,6 +281,13 @@ export function createFiles({
     if (dir.length > limits.maxPathChars || dir.includes('\0')) {
       return json(res, 400, { ok: false, code: 'invalid_request', error: '目录路径不合法。' });
     }
+    const includeLinks = url.searchParams.get('links') === 'metadata';
+    if (includeLinks && dir) {
+      try {
+        assertPreviewRelative(dir);
+        assertPreviewPath(workspace.root, path.resolve(workspace.root, dir));
+      } catch (error) { return previewError(res, error); }
+    }
     const guard = resolveVisiblePath(workspace.root, dir || '.');
     if (!guard.ok) {
       const status = guard.code === 'empty' ? 400 : guard.code === 'no-root' ? 503 : 403;
@@ -312,7 +324,7 @@ export function createFiles({
         truncated = true;
         break;
       }
-      if (entry.isSymbolicLink()) continue;
+      if (entry.isSymbolicLink() && !includeLinks) continue;
       const full = path.join(real, entry.name);
       if (protectedPath(full)) continue;
       let childStat;
@@ -321,18 +333,19 @@ export function createFiles({
       } catch {
         continue;
       }
-      if (childStat.isSymbolicLink() || (!childStat.isDirectory() && !childStat.isFile())) continue;
+      const link = childStat.isSymbolicLink();
+      if (link !== entry.isSymbolicLink() || (!link && !childStat.isDirectory() && !childStat.isFile())) continue;
       const childReal = childStat.isDirectory() ? realPathOrNull(full) : null;
       if (childStat.isDirectory() && (!childReal || !isInside(workspace.root, childReal))) continue;
       entries.push({
         name: entry.name,
         path: toSlashes(dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '') + '/' + entry.name : entry.name),
-        type: childStat.isDirectory() ? 'dir' : 'file',
+        type: link ? 'symlink' : childStat.isDirectory() ? 'dir' : 'file',
         bytes: childStat.isFile() ? childStat.size : null,
         hidden: entry.name.startsWith('.'),
       });
     }
-    entries.sort((a, b) => a.type !== b.type ? (a.type === 'dir' ? -1 : 1) : a.name.localeCompare(b.name, 'zh'));
+    entries.sort((a, b) => Number(b.type === 'dir') - Number(a.type === 'dir') || a.name.localeCompare(b.name, 'zh'));
 
     return json(res, 200, {
       ok: true,
@@ -431,15 +444,91 @@ export function createFiles({
     return json(res, status, { ok: false, code, error: message });
   };
 
+  const editorError = (res, error) => {
+    if (!editor?.error) return false;
+    const projected = editor.error(error);
+    if (!projected) return false;
+    return json(res, projected.status || 409, { ok: false, code: projected.code, error: projected.error });
+  };
+
+  function editBinding(workspace, body) {
+    if (!body || typeof body !== 'object' || typeof body.path !== 'string'
+      || typeof body.workspace !== 'string' || body.workspace.length > 128
+      || body.generation === undefined || body.generation === null) throw fail('invalid_request');
+    if (path.isAbsolute(body.path) || path.win32.isAbsolute(body.path)
+      || /^[\\/]{2}/.test(body.path)
+      || body.path.replace(/\\/g, '/').split('/').some(part => !part || part === '.' || part === '..')) throw fail('unsafe_path');
+    validateWorkspaceIdentity(workspace, body.workspace, body.generation, true);
+    const guarded = guardWorkspaceFile(workspace, body.path, { expectedFileId: body.fileId, requireFileId: true });
+    if (guarded.code) throw fail(guarded.code);
+    return guarded;
+  }
+
+  async function edit(req, res) {
+    if (!editor?.supported) return json(res, 403, { ok: false, code: 'edit_unsupported', error: '当前平台不支持应用内编辑。' });
+    try {
+      const body = parseJsonObject(await readBody(req, 1024 * 1024), { allowEmpty: false });
+      const workspace = workspaceFor(await resolveScope(req));
+      if (!workspace) throw fail('workspace_unavailable');
+      const guarded = editBinding(workspace, body);
+      if (!editor.isEditable(workspace, guarded)) throw fail('edit_unsupported');
+      const result = await editorScope(req, workspace, () => editor.open(workspace, guarded, () => assertWorkspaceCurrent(req, workspace)));
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, { ok: true, content: result.content, revision: result.revision, maxBytes: result.maxBytes,
+        file: { path: guarded.path, name: path.basename(guarded.abs), fileId: guarded.fileId, bytes: guarded.stat.size } });
+    } catch (error) {
+      if (editorError(res, error)) return;
+      if (error?.code) return guardError(res, error.code);
+      return workspaceError(res, error);
+    }
+  }
+
+  async function saveEdit(req, res) {
+    if (!editor?.supported) return json(res, 403, { ok: false, code: 'edit_unsupported', error: '当前平台不支持应用内编辑。' });
+    try {
+      const body = parseJsonObject(await readBody(req, 1024 * 1024), { allowEmpty: false });
+      if (body.confirmed !== true || typeof body.content !== 'string' || typeof body.revision !== 'string'
+        || body.revision.length < 16 || body.revision.length > 128 || Object.hasOwn(body, 'grant')) throw fail('invalid_request');
+      const workspace = workspaceFor(await resolveScope(req));
+      if (!workspace) throw fail('workspace_unavailable');
+      const guarded = editBinding(workspace, body);
+      if (!editor.isEditable(workspace, guarded)) throw fail('edit_unsupported');
+      await editorScope(req, workspace, () => editor.save(workspace, guarded, body, () => assertWorkspaceCurrent(req, workspace)));
+      const current = guardWorkspaceFile(workspace, guarded.path, { requireFileId: false });
+      if (current.code) throw fail(current.code);
+      res.setHeader('Cache-Control', 'no-store');
+      return json(res, 200, { ok: true, file: { path: current.path, name: path.basename(current.abs), fileId: current.fileId, bytes: current.stat.size } });
+    } catch (error) {
+      if (editorError(res, error)) return;
+      if (error?.code) return guardError(res, error.code);
+      return workspaceError(res, error);
+    }
+  }
+
   async function metadata(req, res, url) {
     const requested = String(url.searchParams.get('path') || '');
     const scope = await resolveScope(req);
     const workspace = workspaceFor(scope);
     if (!workspace) return json(res, 409, { ok: false, code: 'workspace_unavailable', error: '当前工作区不可用。' });
     const { expectedRoot } = workspaceBinding(workspace, url);
+    const expectedFileId = String(url.searchParams.get('fileId') || '');
+    if (url.searchParams.get('links') === 'metadata') {
+      try {
+        const link = describePreviewLink(workspace.root, requested, protectedPath, limits.maxPathChars);
+        if (link) {
+          // The identity belongs to the link, and can never match a file
+          // token accepted by the byte or native-open endpoints.
+          const fileId = 'link:' + fileIdFor(workspace, link.abs, link.stat);
+          if (expectedFileId && expectedFileId !== fileId) return guardError(res, 'file_changed');
+          await assertWorkspaceCurrent(req, workspace);
+          return json(res, 200, { ok: true, file: { type: 'symlink', fileId,
+            name: path.basename(link.abs), path: toSlashes(requested), target: link.target } });
+        }
+      } catch (error) { return previewError(res, error); }
+    }
     const guarded = guardWorkspaceFile(workspace, requested, {
       expectedRoot,
-      expectedFileId: String(url.searchParams.get('fileId') || ''),
+      expectedFileId,
       requireFileId: false,
     });
     if (guarded.code) return guardError(res, guarded.code);
@@ -453,6 +542,7 @@ export function createFiles({
         image: Boolean(IMAGE_TYPES[ext]),
         fileId: guarded.fileId,
         ...previewMetadata(guarded.abs),
+        ...(editor?.supported && editor.isEditable(workspace, guarded) ? { editWorkspace: publicWorkspace(workspace) } : {}),
       },
     });
   }
@@ -691,6 +781,7 @@ export function createFiles({
       const workspace = workspaceFor(await resolveScope(req));
       workspaceBinding(workspace, url);
       const result = await searchPreviewFiles({ root: workspace.root, query, excluded: protectedPath,
+        includeLinks: url.searchParams.get('links') === 'metadata',
         hidden: url.searchParams.get('hidden') === '1',
         maxEntries: Math.min(limits.maxFindEntries, 4000), maxDepth: Math.min(limits.maxFindDepth, 8), maxResults: 100,
         assertAccess: async () => {
@@ -1018,6 +1109,14 @@ export function createFiles({
       if (url.pathname === '/api/files/external/open-target') {
         if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
         return await externalOpenTarget(req, res);
+      }
+      if (url.pathname === '/api/files/edit') {
+        if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
+        return await edit(req, res);
+      }
+      if (url.pathname === '/api/files/save') {
+        if (req.method !== 'POST') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
+        return await saveEdit(req, res);
       }
       if (req.method !== 'GET') return json(res, 405, { ok: false, code: 'method_not_allowed', error: 'Method not allowed' });
       if (url.pathname === '/api/files') return await list(req, res, url);

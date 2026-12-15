@@ -72,6 +72,11 @@ export const S = {
   desiredCwd: '',
   bridgeRun: null,
   bridgeState: 'starting',
+  /* EventSource connectivity is separate from Pi's lifecycle. A ready bridge
+   * with a lost stream cannot safely accept send or stop until the next
+   * authoritative snapshot has been observed. */
+  transportOnline: true,
+  transportRecovering: false,
   syncPending: null,
   streaming: false,
   /* 「正在停止」是**独立于 streaming 的第三态**（P30 Stop 语义）。
@@ -159,6 +164,7 @@ export const S = {
    * 「会话过滤」：账本里记的是 pi 工具参数里的原始路径（可能是绝对路径），
    * 而 Git 给的是项目相对路径，两边要先归一到同一个坐标系才能求交集。 */
   changes: {
+    sessionEditCount: 0,
     isRepo: false,
     loaded: false,
     files: [],

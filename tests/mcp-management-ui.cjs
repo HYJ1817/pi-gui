@@ -73,9 +73,11 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
   let projectItems = [{ name: 'Workspace', path: 'C:\\workspace' }];
   let serversFail = false;
   let serversGate = null;
+  let trustPreview = null;
   let forceArgsProtected = false;
   let forceUrlProtected = false;
   let testResponse = null;
+  let testGate = null;
   const postBodies = (target) => calls.filter((c) => c.target === target && c.method === 'POST').map((c) => c.body);
   let customSources = [];
   let marketInstalls = [];
@@ -183,7 +185,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     if (typeof opts.body === 'string') {
       try { body = JSON.parse(opts.body); } catch { body = null; }
     }
-    calls.push({ target, method, body });
+    calls.push({ target, method, body, mcpScope: opts.headers?.['X-Pi-Gui-Mcp-Workspace'] });
     const ok = (data) => ({ ok: true, status: 200, json: async () => data, text: async () => JSON.stringify(data) });
     const pathOnly = target.split('?')[0];
 
@@ -195,9 +197,20 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     }
     if (target === '/api/mcp/servers' && method === 'POST') return ok({ ok: true, action: body?.action, name: body?.name });
     if (pathOnly === '/api/mcp/config' && method === 'POST') {
+      if (body?.action === 'set-project-trust') {
+        summary.trust = { trusted: body.trusted, requiresTrust: true };
+        summary.runtime = null;
+        trustPreview = { trusted: body.trusted, token: 'revoked-token' };
+        return ok({ ok: true, trusted: body.trusted });
+      }
       const action = body?.action;
       if (action === 'save') return ok({ ok: true, scope: body.scope, name: body.name, revision: 'rev-next', revisions: { user: 'rev-next', project: 'rev-project' }, backup: null });
-      if (action === 'test') return ok(testResponse || { ok: true, connected: true, loaded: null, server: { name: body.name, tools: 3 }, code: '', revisions: { user: 'rev-user', project: 'rev-project' } });
+      if (action === 'test') {
+        const response = testResponse || { ok: true, connected: true, configured: true, loaded: null, state: 'connected', runtimeAt: new Date().toISOString(),
+          server: { name: body.name, scope: body.scope, state: 'connected', tools: 3 }, code: '', revisions: { user: 'rev-user', project: 'rev-project' } };
+        if (testGate) await testGate;
+        return ok(response);
+      }
       if (action === 'set-enabled') {
         const server = summary.servers.find((s) => s.name === body.name);
         if (server) server.enabled = body.enabled;
@@ -209,7 +222,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       }
       return ok({ ok: false, code: 'bad-action', error: '未知动作' });
     }
-    if (target === '/api/mcp/config' && method === 'GET') return ok({ ok: true, revisions: { user: 'rev-user', project: 'rev-project' }, limits: {} });
+    if (target === '/api/mcp/config' && method === 'GET') return ok({ ok: true, revisions: { user: 'rev-user', project: 'rev-project' }, limits: {}, projectTrust: trustPreview });
     if (pathOnly === '/api/mcp/config' && method === 'GET') {
       const u = new URL(target, 'http://fixture');
       const name = u.searchParams.get('name');
@@ -385,7 +398,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     const status = (name) => d.querySelector(`.mcp-server[data-name="${name}"] .mcp-status-pill`).textContent.trim();
     assert.equal(status('memory'), '已连接');
     assert.equal(status('remote'), '需要授权');
-    assert.equal(status('proj'), '未加载');
+    assert.equal(status('proj'), '未列出');
     assert.ok(d.querySelector('[data-focus-key="test:user:memory"]'));
     assert.ok(d.querySelector('[data-focus-key="edit:user:memory"]'));
     assert.ok(d.querySelector('[data-focus-key="delete:user:memory"]'));
@@ -694,7 +707,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
         assert.doesNotMatch(row.querySelector('.mcp-status-pill')?.textContent || '', /接管/);
       }
       assert.equal(d.querySelector('[data-name="memory"] .mcp-status-pill').textContent.trim(), '已连接');
-      assert.equal(d.querySelector('[data-name="proj"] .mcp-status-pill').textContent.trim(), '未加载');
+      assert.equal(d.querySelector('[data-name="proj"] .mcp-status-pill').textContent.trim(), '未列出');
       const memoryMeta = d.querySelector('[data-name="memory"] .mcp-server-meta').textContent;
       assert.match(memoryMeta, /3 个工具/);
       assert.doesNotMatch(memoryMeta, /已连接/, 'the status label is not repeated in the meta line');
@@ -1004,6 +1017,235 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     assert.ok(page().textContent.includes('连接状态未知'), page().textContent.slice(0, 200));
     assert.ok(!page().textContent.includes('未连接：'), '未知不能显示成连接失败');
     testResponse = null;
+  });
+
+  const memoryTest = () => d.querySelector('[data-focus-key="test:user:memory"]');
+  const memoryRow = () => memoryTest().closest('.mcp-server');
+  const failure = (name = 'memory') => ({
+    ok: false, configured: true, connected: false, loaded: null, code: 'connect-failed', state: 'failed', runtimeAt: new Date().toISOString(),
+    error: 'SECRET-TEST C:/private/secret',
+    server: { name, scope: 'user', state: 'failed', transport: name === 'memory' ? 'stdio' : 'http', error: 'SECRET-TEST' },
+  });
+  await check('连接失败定位到实际范围和服务，重试清旧结果，不碰聊天栏', async () => {
+    const old = $('statusText').textContent;
+    let release;
+    try {
+      $('statusText').textContent = '聊天状态不应被改写';
+      testGate = new Promise(resolve => { release = resolve; });
+      testResponse = failure();
+      memoryTest().focus(); memoryTest().click();
+      assert.equal($('statusText').textContent, '聊天状态不应被改写');
+      assert.match(memoryRow().textContent, /正在测试连接/);
+      const before = postBodies('/api/mcp/config').length;
+      memoryTest().click();
+      assert.equal(postBodies('/api/mcp/config').length, before, '重复点击不能启动第二次测试');
+      release(); testGate = null;
+      await tick();
+      assert.equal(d.activeElement, memoryTest());
+      assert.match(memoryRow().querySelector('.mcp-status-pill.is-err').textContent, /连接失败/);
+      assert.match(memoryRow().querySelector('.mcp-server-status-text.is-err').textContent, /命令/);
+      assert.doesNotMatch(memoryRow().textContent, /已连接/);
+      assert.match(page().querySelector('.mcp-banner.is-err').textContent, /全局.*memory.*连接失败/);
+      assert.doesNotMatch(page().querySelector('.mcp-banners').textContent, /重启|信任|reload|没有返回结果/);
+      assert.doesNotMatch(d.body.textContent, /SECRET-TEST|C:\/private/);
+      d.querySelector('[data-focus-key="filter:project"]').click();
+      assert.equal(memoryTest(), null);
+      d.querySelector('[data-focus-key="locate-test"]').click();
+      assert.equal(d.activeElement, memoryTest());
+      assert.equal(postBodies('/api/mcp/config').length, before, '定位不能自动重试');
+      testResponse = null;
+      memoryTest().click();
+      await tick();
+      assert.match(memoryRow().textContent, /已连接/);
+      assert.equal(page().querySelector('[data-focus-key="locate-test"]'), null);
+    } finally {
+      testGate = null; release?.(); testResponse = null; await tick();
+      $('statusText').textContent = old;
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('测试和报告都不借用另一范围同名服务，附注不推断项目信任', async () => {
+    const old = summary.runtime;
+    try {
+      summary.runtime = { ok: true, servers: [{ name: 'memory', scope: 'project', state: 'connected' }],
+        note: 'SECRET-TEST 检查项目配置与信任状态' };
+      $('navMcp').click(); await tick();
+      assert.doesNotMatch(memoryRow().textContent, /已连接|未信任|尚未重载/);
+      assert.doesNotMatch(page().textContent, /SECRET-TEST|信任状态/);
+      testResponse = { ok: true, connected: true, state: 'connected', server: summary.runtime.servers[0] };
+      memoryTest().click(); await tick();
+      assert.doesNotMatch(memoryRow().textContent, /已连接/);
+      assert.match(memoryRow().textContent, /范围/);
+    } finally {
+      testResponse = null; summary.runtime = old; $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('列表超时、状态读取和本地请求失败不冒充服务连接失败，迟到结果不篡改焦点', async () => {
+    let release;
+    const old = summary.runtime;
+    try {
+      for (const [code, detail] of [['list-timeout', /超时/], ['bad-json', /解析/], ['spawn-failed', /启动/], ['network', /本地/]]) {
+        testResponse = { ok: false, connected: null, code, network: code === 'network', error: 'SECRET-TEST' };
+        summary.runtime = { ok: false, code, error: 'SECRET-TEST' };
+        memoryTest().click(); await tick();
+        const text = memoryRow().textContent;
+        assert.match(text, /连接状态未知/); assert.match(text, detail);
+        assert.doesNotMatch(text, /连接失败|已连接/);
+        assert.doesNotMatch(d.body.textContent, /SECRET-TEST/);
+      }
+      testGate = new Promise(resolve => { release = resolve; });
+      testResponse = failure(); memoryTest().click();
+      const search = $('mcpServerSearch');
+      search.focus(); search.value = 'remote'; search.dispatchEvent(new w.Event('input'));
+      release(); testGate = null; await tick();
+      assert.equal(d.activeElement, $('mcpServerSearch'));
+      assert.equal(memoryTest(), null, '不强行清除筛选');
+      d.querySelector('[data-focus-key="locate-test"]').click();
+      assert.equal(d.activeElement, memoryTest());
+    } finally {
+      testGate = null; release?.(); testResponse = null; summary.runtime = old;
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('详情测试失败同步到对应行，不再显示过期授权或连接状态，关闭回到原行', async () => {
+    const key = '[data-focus-key="detail:user:remote"]';
+    try {
+      testResponse = failure('remote');
+      d.querySelector(key).focus(); d.querySelector(key).click(); await tick();
+      const modal = d.querySelector('.mcp-detail-modal');
+      const test = [...modal.querySelectorAll('button')].find(b => b.textContent === '测试连接');
+      test.focus(); test.click(); await tick();
+      assert.equal(d.activeElement, test);
+      assert.match(modal.querySelector('.mcp-detail-status').textContent, /连接失败/);
+      assert.match(modal.querySelector('.mcp-detail-test-status').textContent, /地址/);
+      assert.doesNotMatch(modal.textContent, /SECRET-TEST|需要授权/);
+      clickText(modal.querySelector('.mcp-modal-foot-actions'), 'button', '关闭'); await tick();
+      assert.equal(d.activeElement, d.querySelector(key));
+      assert.match(d.querySelector(key).closest('article').textContent, /连接失败/);
+    } finally {
+      testResponse = null;
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('测试返回时目标消失或失去信任，不保留失效定位，也不把成功贴给别的范围', async () => {
+    const servers = summary.servers, trust = summary.trust;
+    try {
+      testResponse = failure();
+      summary.servers = servers.filter(server => server.name !== 'memory');
+      memoryTest().click(); await tick();
+      assert.equal(memoryTest(), null);
+      assert.equal(page().querySelector('[data-focus-key="locate-test"]'), null);
+      testResponse = null;
+      summary.trust = { trusted: false, requiresTrust: true };
+      d.querySelector('[data-focus-key="test:project:proj"]').click(); await tick();
+      const project = d.querySelector('[data-focus-key="test:project:proj"]').closest('article');
+      assert.match(project.textContent, /项目未信任/);
+      assert.doesNotMatch(project.textContent, /已连接/);
+    } finally {
+      testResponse = null; summary.servers = servers; summary.trust = trust;
+      $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('Pi 重启后旧测试响应不能覆盖当前工作区摘要', async () => {
+    let release;
+    try {
+      testGate = new Promise(resolve => { release = resolve; });
+      testResponse = failure(); memoryTest().click();
+      d.dispatchEvent(new w.CustomEvent('pi-gui:capability-bridge-ready'));
+      await tick(); release(); await tick();
+      assert.match(memoryRow().textContent, /已连接/);
+      assert.doesNotMatch(page().textContent, /连接失败|正在测试连接/);
+      assert.equal(memoryTest().disabled, false);
+      assert.doesNotMatch(d.body.textContent, /SECRET-TEST/);
+    } finally {
+      testGate = null; release?.(); testResponse = null; $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('较早的刷新先后返回均不能吞掉后发的定向测试或替换其焦点', async () => {
+    const originalFetch = w.fetch;
+    let releaseTest, releaseRefresh;
+    try {
+      for (const refreshFirst of [true, false]) {
+        const gate = new Promise(resolve => { releaseRefresh = resolve; });
+        w.fetch = async (url, opts) => {
+          if (url !== '/api/mcp/status') return originalFetch(url, opts);
+          await gate;
+          return { ok: true, status: 200, json: async () => summary.runtime };
+        };
+        testResponse = failure();
+        testGate = new Promise(resolve => { releaseTest = resolve; });
+        d.querySelector('[data-focus-key="refresh"]').click();
+        memoryTest().focus(); memoryTest().click();
+        const refresh = d.querySelector('[data-focus-key="refresh"]');
+        assert.equal(refresh.disabled, true, '测试中禁用返回旧缓存的全局刷新');
+        refresh.click();
+        if (refreshFirst) {
+          releaseRefresh(); await tick();
+          assert.equal(memoryTest().getAttribute('aria-busy'), 'true');
+        }
+        releaseTest(); testGate = null; await tick();
+        if (!refreshFirst) { releaseRefresh(); await tick(); }
+        assert.match(memoryRow().textContent, /连接失败/);
+        assert.equal(d.activeElement, memoryTest());
+        assert.equal(d.querySelector('[data-focus-key="refresh"]').disabled, false);
+      }
+    } finally {
+      releaseRefresh?.(); releaseTest?.(); testGate = null;
+      w.fetch = originalFetch; testResponse = null; $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('详情测试期间条目消失、配置版本变化或读取不确定时撤销旧操作并区分提示', async () => {
+    const originalFetch = w.fetch;
+    const key = '[data-focus-key="detail:user:memory"]';
+    let release;
+    try {
+      for (const [mode, reason] of [['missing', /不在.*列表/], ['changed', /配置已变化/], ['unavailable', /无法核对/]]) {
+        d.querySelector(key).focus(); d.querySelector(key).click(); await tick();
+        const modal = d.querySelector('.mcp-detail-modal');
+        const actions = () => [...modal.querySelectorAll('.mcp-modal-foot-actions button')];
+        const test = actions().find(b => b.textContent === '测试连接');
+        const prior = actions().filter(b => b.textContent !== '关闭');
+        testGate = new Promise(resolve => { release = resolve; });
+        test.focus(); test.click();
+        w.fetch = async (url, opts = {}) => {
+          const response = await originalFetch(url, opts);
+          if (url === '/api/mcp/servers' && mode !== 'changed') {
+            const list = { ...summary, servers: summary.servers.filter(s => s.name !== 'memory') };
+            if (mode === 'unavailable') list.configError = { user: 'unreadable' };
+            return { ...response, json: async () => list };
+          }
+          if (url === '/api/mcp/config' && !opts.method && mode === 'changed') {
+            return { ...response, json: async () => ({ ok: true, revisions: { user: 'rev-other', project: 'rev-project' } }) };
+          }
+          return response;
+        };
+        release(); testGate = null; await tick();
+        assert.match(modal.querySelector('[role="alert"]')?.textContent || '', reason);
+        assert.doesNotMatch(modal.textContent, /已连接|正在测试/);
+        assert.deepEqual(actions().filter(b => !b.disabled).map(b => b.textContent), ['关闭']);
+        const before = postBodies('/api/mcp/config').length;
+        for (const stale of prior) stale.click();
+        assert.equal(postBodies('/api/mcp/config').length, before);
+        assert.equal(d.activeElement.textContent, '关闭');
+        clickText(modal, '.mcp-modal-foot-actions button', '关闭');
+        assert.equal(d.activeElement, d.querySelector(key) || d.querySelector('[data-focus-key="refresh"]'));
+        w.fetch = originalFetch; $('navMcp').click(); await tick();
+      }
+    } finally {
+      release?.(); testGate = null; w.fetch = originalFetch;
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
+    }
   });
 
   await check('启停写入 set-enabled 并提示需要重载', async () => {
@@ -1650,6 +1892,112 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     await tick(40);
     assert.equal($('modal').hidden, true);
     assert.equal(d.activeElement, add);
+  });
+
+  await check('项目 MCP 的信任需二次确认，取消无副作用，信任后不自动运行或伪报连接，可显式撤销', async () => {
+    summary.trust = { trusted: false, requiresTrust: true };
+    trustPreview = { trusted: false, token: 'grant-token' };
+    $('navMcp').click();
+    await tick(160);
+    const writes = () => postBodies('/api/mcp/config').filter(b => b.action === 'set-project-trust');
+    const runs = () => postBodies('/api/mcp/status').length + postBodies('/api/mcp/config').filter(b => b.action === 'test').length;
+    const before = runs();
+    const approve = clickText(page(), 'button', '信任此项目…');
+    await tick(30);
+    assert.equal($('ui4ConfirmContext').textContent, 'C:\\workspace');
+    assert.match($('confirmCard').textContent, /子目录/);
+    assert.match($('confirmCard').textContent, /运行本地代码/);
+    assert.equal(writes().length, 0);
+    confirmYes('取消');
+    await tick(40);
+    assert.equal(writes().length, 0);
+    approve.click();
+    await tick(30);
+    confirmYes('确认信任');
+    await tick(90);
+    assert.deepEqual(writes(), [{ action: 'set-project-trust', scope: 'project', trusted: true, confirm: true,
+      token: 'grant-token', __expectedCwd: 'C:\\workspace' }]);
+    assert.match(page().textContent, /已信任此项目.*重启/);
+    assert.ok([...page().querySelectorAll('.mcp-banners button')].some(b => b.textContent === '重启 Pi…'));
+    assert.equal(d.querySelector('[data-focus-key="toggle:project:proj"]').disabled, false);
+    assert.match(d.querySelector('.mcp-server[data-name="proj"]').textContent, /未测试/);
+    clickText(page(), 'button', '撤销信任…');
+    await tick(30);
+    confirmYes('撤销信任');
+    await tick(90);
+    assert.equal(writes().at(-1).trusted, false);
+    assert.equal(writes().at(-1).token, 'revoked-token');
+    assert.equal(d.querySelector('[data-focus-key="toggle:project:proj"]').disabled, true);
+    assert.equal(runs(), before);
+    trustPreview = null;
+  });
+
+  await check('运行时会话的信任结果可以重启本会话，切换到其他项目后只能提示', async () => {
+    $('settingsReturn').click();
+    await tick(40);
+    const card = d.createElement('section');
+    d.body.appendChild(card);
+    const current = { conversationId: '00000000-0000-4000-8000-000000000000', projectPath: 'C:\\workspace' };
+    projectItems = [{ name: 'Workspace', path: current.projectPath }, { name: 'Second', path: 'C:\\second' }];
+    const needsApproval = () => {
+      summary.trust = { trusted: false, requiresTrust: true };
+      trustPreview = { trusted: false, token: 'grant-token' };
+    };
+    const restartButton = () => [...card.querySelectorAll('.mcp-banners button')].find(b => b.textContent === '重启 Pi…');
+    const grant = async path => {
+      clickText(card, 'button', '信任此项目…');
+      await tick(30);
+      assert.equal($('ui4ConfirmContext').textContent, path);
+      confirmYes('确认信任');
+      await tick(90);
+    };
+    const target = () => {
+      const posted = calls.findLast(c => c.body?.action === 'set-project-trust');
+      return JSON.parse(decodeURIComponent(posted.mcpScope));
+    };
+    const restarts = [];
+    let close;
+    try {
+      needsApproval();
+      w.openMcpSettings({ workspace: current,
+        present: (build, dispose) => { close = dispose; build(card); },
+        restart: async workspace => { restarts.push(workspace); return { ok: true }; } });
+      await tick(120);
+      await grant(current.projectPath);
+      assert.deepEqual(target(), { conversationId: current.conversationId });
+      assert.ok(restartButton());
+      restartButton().click();
+      assert.deepEqual(restarts, [current]);
+      needsApproval();
+      const trigger = card.querySelector('.project-picker-trigger');
+      trigger.getBoundingClientRect = () => ({
+        x: 100, y: 100, top: 100, bottom: 134, left: 100, right: 340, width: 240, height: 34, toJSON() {},
+      });
+      trigger.click();
+      await tick(40);
+      clickText(d, '.ds-picker-menu [role="option"]', 'Second');
+      await tick(90);
+      await grant('C:\\second');
+      assert.deepEqual(target(), { project: 'C:\\second' });
+      assert.match(card.textContent, /请打开该项目的 Pi 会话.*如果会话已经在运行，请先重启它/);
+      assert.equal(restartButton(), undefined);
+      assert.deepEqual(restarts, [current]);
+    } finally {
+      close?.();
+      card.remove();
+      projectItems = [{ name: 'Workspace', path: 'C:\\workspace' }];
+      trustPreview = null;
+    }
+  });
+
+  await check('读不到信任决定时即使有旧令牌也不展示授权按钮', async () => {
+    summary.trust = null;
+    trustPreview = { trusted: false, token: 'stale' };
+    $('navMcp').click();
+    await tick(160);
+    assert.equal(page().querySelector('[data-focus-key="project-trust"]'), null);
+    assert.match(page().textContent, /读不到当前项目的信任状态/);
+    trustPreview = null;
   });
 
   await check('项目未信任时禁止项目写入并如实标注', async () => {

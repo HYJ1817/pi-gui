@@ -11,13 +11,14 @@ const fs = require('node:fs');
 const os = require('node:os');
 
 const ROOT = path.resolve(__dirname, '..');
-const OUT = path.join(ROOT, '.shots', 'appearance');
+const OUT = process.env.APPEARANCE_SHOTS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-appearance-shots-'));
 
 if (!process.versions.electron) {
   const env = { ...process.env };
   delete env.ELECTRON_RUN_AS_NODE;
   const world = fs.mkdtempSync(path.join(os.tmpdir(), 'pi-gui-appearance-'));
   env.APPEARANCE_WORLD = world;
+  env.APPEARANCE_SHOTS_DIR = OUT;
   const child = spawn(require('electron'), [__filename, '--no-sandbox'], { env, stdio: 'inherit', windowsHide: true });
   child.on('exit', (code) => {
     fs.rm(world, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 }, () => {});
@@ -130,6 +131,7 @@ if (!process.versions.electron) {
       await read(`document.querySelector('.settings-font-trigger').click()`);
       await waitFor(`!!document.querySelector('.pi-anchored-menu.is-open')`, 'font menu');
       await waitFor(`document.querySelectorAll('.settings-font-option').length > 0`, 'font options');
+      await waitFor(`(()=>{const menu=document.querySelector('.settings-font-menu');return !!menu && menu.getAnimations({subtree:true}).every(animation=>animation.playState!=='running'&&animation.playState!=='pending')})()`, 'font menu motion settled');
     }
     async function closeMenu() {
       await read(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}))`);
@@ -320,6 +322,7 @@ if (!process.versions.electron) {
       await key('Enter', 'Enter', 13);
       await waitFor(`!!document.querySelector('.settings-font-menu-anchored.is-open')`, 'keyboard font menu');
       await waitFor(`document.activeElement===document.querySelector('.settings-font-search-input')`, 'keyboard search focus', 30);
+      await win.webContents.debugger.sendCommand('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 40, y: 40 });
       await win.webContents.debugger.sendCommand('Input.insertText', { text: 'Georgia' });
       await sleep(150);
       await key('Enter', 'Enter', 13);
@@ -328,6 +331,7 @@ if (!process.versions.electron) {
       await key('Enter', 'Enter', 13);
       await waitFor(`!!document.querySelector('.settings-font-menu-anchored.is-open')`, 'keyboard font menu reopened');
       await key('Escape', 'Escape', 27);
+      await waitFor(`!document.querySelector('.pi-anchored-menu') && document.activeElement.matches('.settings-font-trigger')`, 'keyboard menu handles Escape and focus');
       check(await read(`!document.querySelector('.pi-anchored-menu') && document.activeElement.matches('.settings-font-trigger')`), 'keyboard menu handles Escape and focus');
 
       await key('Escape', 'Escape', 27);

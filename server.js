@@ -52,6 +52,7 @@ import { samePath } from './lib/git-worktree.js';
 import { createProjectConfig, createProjectConfigScope } from './server/project-config.js';
 import { createSpecs } from './server/specs.js';
 import { createFiles } from './server/files.js';
+import { createFileEditor } from './server/file-editor.js';
 import { createExternalGrants, projectExternalGrantError } from './server/external-grants.js';
 import { createTerminal } from './server/terminal.js';
 import { createProviders } from './server/providers.js';
@@ -144,6 +145,7 @@ import { createMcpMarket } from './server/mcp-market.js';
 import { createParentMarketNetwork } from './server/market-network.js';
 import { createMcpImporter } from './server/mcp-import.js';
 import { createMcpManager } from './server/mcp-manager.js';
+import { createProjectTrust, scopedProjectTrustIdentity } from './server/project-trust.js';
 import { createPiBuiltins } from './server/pi-builtins.js';
 import { createPiLaunch } from './server/pi-launch.js';
 import { createPiVersion, createPiVersionProbe, createPiVersionProbeAsync } from './server/pi-version.js';
@@ -156,6 +158,7 @@ import { createApprovalProbe } from './server/approval-probe.js';
 import { createSessions } from './server/sessions.js';
 import { createSessionSearch, createRuntimeSearchCandidates } from './server/session-search.js';
 import { createSessionTitleStore } from './server/session-title-store.js';
+import { createToolApprovalSettings } from './server/tool-approval-settings.js';
 import { createSessionTitleSdk } from './server/session-title-sdk.js';
 import { createSessionTitles } from './server/session-titles.js';
 import { createPiCompat } from './server/pi-compat.js';
@@ -256,6 +259,7 @@ const DATA_DIR = resolveDataDir({
     } catch {}
   },
 });
+const toolApprovalSettings = createToolApprovalSettings({ dataDir: DATA_DIR });
 
 /* 首次环境安装的持久状态与受管运行时目录。
  *
@@ -315,7 +319,7 @@ const piLaunch = createPiLaunch({
   getCwd: () => runtime.getCurrentCwd(),
 });
 
-const sse = createEventBus({ getBridgeSnapshot: () => rpc.getState() });
+const sse = createEventBus({ getBridgeSnapshot: () => ({ ...rpc.getState(), classicRunActive: piActivity.state().runActive }) });
 
 const auth = createAuth({
   token: process.env.PI_GUI_TOKEN,
@@ -620,7 +624,7 @@ const primaryToolGuard = createSessionToolBridge({scheduler:toolScheduler,launch
   isCurrent:primaryToolCurrent,
   canRevalidate:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness),
   isInitializing:(previous,witness) => primaryToolAdvance(previous,witness) && primaryToolCurrent(witness,true) && rpc.providerSessionPending(),
-  onEvent:publishClassicExecution});
+  onEvent:publishClassicExecution,requireToolApproval:toolApprovalSettings.requireApproval});
 const primaryNativeParent = createSubagentParent({launch:piLaunch,kind:'classic',
   capture:sessionId=>{const state=rpc.getState(),sessionEpoch=rpc.providerSessionEpoch();return {owner:primaryToolOwner(sessionEpoch),sessionId,
     cwd:runtime.getCurrentCwd(),sessionEpoch,bridgeInstance:state.bridgeInstance,bridgeRun:state.bridgeRun,pid:state.pid};},
@@ -956,7 +960,17 @@ const gitRoutes = createGitRoutes({
     if (id === undefined) return action(null);
     const identity = typeof id === 'string' && id ? runtimeRegistryRef?.workspaceIdentityOf?.(id) : null;
     if (!identity) throw Object.assign(Error('unknown_conversation'), { code: 'unknown_conversation' });
-    return withWorkspaceIdentity(identity, workspace => action(workspace.root));
+    return withWorkspaceIdentity(identity, workspace => {
+      // A dormant conversation still has a Git workspace, but no live ledger.
+      // Revalidate the captured owner after Git returns, never borrow a restart.
+      const owner = runtimeRegistryRef.getOwner(id);
+      return action(workspace.root, (status, exclusions) => {
+        if (!owner || owner.workspaceId !== identity.id || owner.workspaceEpoch !== identity.epoch) return;
+        let adapter;
+        try { adapter = runtimeRegistryRef.getAdapter(owner); } catch { return; }
+        adapter?.markSessionEdits?.(status, exclusions);
+      });
+    });
   },
 });
 /* Specs, Files and Terminal share the focused conversation's project cwd.
@@ -1000,11 +1014,35 @@ const externalGrants = desktopEnvironment
       },
     })
   : null;
+const fileEditor = createFileEditor({
+  protectedRoots: [uploads.uploadDir, DATA_DIR, path.dirname(MODELS_JSON)],
+  withScope: async (req, workspace, action) => {
+    const conversationId = req.headers?.['x-pi-gui-conversation'];
+    if (typeof conversationId === 'string' && conversationId) {
+      const identity = runtimeRegistryRef?.workspaceIdentityOf?.(conversationId);
+      if (!identity) throw Object.assign(Error(), { code: 'unknown_conversation' });
+      return withWorkspaceIdentity(identity, async current => {
+        if (!samePath(current.cwd, workspace.root)) throw Object.assign(Error(), { code: 'workspace_changed' });
+        const target = runtimeRegistryRef?.historyTarget?.(conversationId);
+        if (target?.restricted) throw Object.assign(Error(), { code: 'edit_forbidden' });
+        if (candidateRunsRef?.busy?.()) throw Object.assign(Error(), { code: 'tool_coordination_active' });
+        const release = externalMutationAdmission.enterWriter(current.cwd);
+        try { return await action(); } finally { release(); }
+      });
+    }
+    const current = runtime.getCurrentCwd();
+    if (!current || !samePath(current, workspace.root)) throw Object.assign(Error(), { code: 'workspace_changed' });
+    if (candidateRunsRef?.busy?.()) throw Object.assign(Error(), { code: 'tool_coordination_active' });
+    const release = externalMutationAdmission.enterWriter(current);
+    try { return await action(); } finally { release(); }
+  },
+});
 const files = createFiles({
   scopeForRequest: workspaceScopeForRequest,
   protectedRoots: [uploads.uploadDir],
   grants: externalGrants,
   mainOwnedPersistence: Boolean(desktopEnvironment),
+  editor: fileEditor,
   publish: event => sse.publish(event),
 });
 /* The desktop build has a token (auth.isDevMode is false), so the terminal is
@@ -1085,8 +1123,7 @@ const mcpRpc = {
   },
 };
 function mcpTrust() {
-  const scope = mcpWorkspace.getStore();
-  return scope ? skills.readProjectTrust(mcpRuntime.getCurrentCwd()) : skills.readIndex().then(result => result.trust);
+  return skills.readProjectTrust(mcpRuntime.getCurrentCwd(), { requireSaved: true });
 }
 /* P20.6 Native MCP 状态与受控动作。
  *
@@ -1204,6 +1241,15 @@ const mcpImporter = createMcpImporter({
 });
 const mcpManager = createMcpManager({
   runtime: mcpRuntime,
+  // No persistent grant from an unauthenticated development server.
+  projectTrust: auth.isDevMode ? null : createProjectTrust({
+    runtime: mcpRuntime, agentDir: skills.agentDir, homeDir: skills.homeDir,
+    scope() {
+      const current = mcpWorkspace.getStore();
+      return current ? scopedProjectTrustIdentity(current, runtimeRegistryRef) : ['classic', runtime.getWorkspaceGeneration()];
+    },
+    assertAllowed: cwd => mutationAdmission.assertAllowed(cwd),
+  }),
   mcpNative,
   configStore: mcpConfigStore,
   market: mcpMarket,
@@ -1238,7 +1284,7 @@ async function handleScopedMcp(req, res, url) {
         } catch { return false; }
       };
       if (!current()) throw Error('stale_workspace');
-      const scope = { cwd: workspace.cwd, epoch: workspace.workspaceEpoch, owner: id ? runtimeRegistryRef.getOwner(id) : null, current };
+      const scope = { cwd: workspace.cwd, epoch: workspace.workspaceEpoch, conversationId: id, owner: id ? runtimeRegistryRef.getOwner(id) : null, current };
       return mcpWorkspace.run(scope, () => {
         if (url.pathname === '/api/mcp') return mcp.handle(req, res, url);
         if (url.pathname === '/api/mcp/servers') return mcpNative.handleServers(req, res);
@@ -1762,6 +1808,7 @@ const runtimeRegistry = runtimeRegistryRef = createRuntimeRegistry({
       if (launch.identityKey() !== launchKey) throw new Error('pi_entry_unproven');
       adapter = await createSessionRuntime({ context, emit, piLaunch: launch, env: process.env, dataDir: DATA_DIR,
       guiPort: () => server.address()?.port, browser, processAdmission, readModelsConfig: providers.readModelsConfig, mutationAdmission, toolScheduler,
+      requireToolApproval: () => toolApprovalSettings.requireApproval(),
       parentToolPolicy:nativeParentPolicy,createSubagentToolPolicy,bindToolPolicy:bindRuntimeToolPolicy,probeSubagentModelSelection,
       resolveToolCoordination: context.executionProfile
         ? ()=>nativeConversationsRef?.toolOptions(context.executionProfile.taskId,context.getOwner())
@@ -2136,6 +2183,7 @@ const messageEditRoutes = createMessageEditRoutes({
   isolateForRecovery: isolateClassicEdit,
 });
 const route = createRouter({
+  toolApprovalSettings,
   systemStorage: createSystemStorage({ dataDir: DATA_DIR, piAgentDir: path.dirname(MODELS_JSON), env: process.env,
     executionMode: process.env.PI_GUI_DESKTOP === '1' ? 'electron' : runningInSea ? 'portable-sea' : 'source-web',
     artifactStats: () => htmlArtifactStore.stats() }),

@@ -97,7 +97,18 @@ async function runUiChecks() {
   w.matchMedia = () => ({ matches: false, addEventListener() {} }); w.ResizeObserver = class { observe() {} };
   w.HTMLElement.prototype.scrollIntoView = () => {};
   w.EventSource = class { close() {} };
-  w.fetch = async (url, options = {}) => { if (url === '/api/command') calls.push(JSON.parse(options.body)); return { ok: true, json: async () => ({ ok: true, items: [], sessions: [] }) }; };
+  w.fetch = async (url, options = {}) => {
+    if (url === '/api/provider-management') {
+      // Pi supplies the model catalog. This workspace has no managed service overrides.
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ ok: true, schemaVersion: 1, services: [], catalog: [], capabilities: {} }),
+      };
+    }
+    if (url === '/api/command') calls.push(JSON.parse(options.body));
+    return { ok: true, json: async () => ({ ok: true, items: [], sessions: [] }) };
+  };
   w.eval(bundle(path.join(pub, 'app.js')).code);
   await new Promise(r => setTimeout(r, 40));
   w.S.hasProject = true; w.S.bridgeState = 'ready'; w.S.switching = false;
@@ -111,7 +122,9 @@ async function runUiChecks() {
     assert.equal(w.S.models[0].providerId, 'a'); assert.equal(w.S.models[0].modelId, 'm');
     state(w.S.models[0]); w.applyProjectState(); w.document.getElementById('btnModel').click();
     /* 统一菜单默认落在「最近使用」；行内保留 Provider + 正向能力事实。 */
-    const text = w.document.querySelector('.model-pane-list .pi-sub').textContent;
+    const modelDetails = w.document.querySelector('.model-pane-list .pi-sub');
+    assert.ok(modelDetails, 'the selected model has a visible details row after provider status loads');
+    const text = modelDetails.textContent;
     assert.ok(text.includes('图片') && text.includes('推理') && text.includes('400K'));
     /* 另一个 Provider 的同名模型：未知能力不能画成「不支持」。 */
     [...w.document.querySelectorAll('.model-rail-item')]

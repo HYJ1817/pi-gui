@@ -40,6 +40,7 @@ import {
   newRequestId,
   needsBuiltinOverride,
   needsInheritedSelectionConfirmation,
+  reduceDraft,
   toDraftPayload,
   validateDraft,
 } from './state.js';
@@ -47,6 +48,7 @@ import { renderServiceChooser } from './service-chooser.js';
 import { renderConnectionFields } from './connection-fields.js';
 import { renderModelPanes } from './model-panes.js';
 import { renderAdvanced } from './advanced.js';
+import { applyPickerServiceReceipt } from './picker-visibility.js';
 import {
   createDiscoveryController,
   discoveryModes,
@@ -163,7 +165,18 @@ export function openProviderDialog({
   let unsubscribe = null;
   let errorState = null;
   let conflictState = null;
-  let conflictLoading = false;
+  const rejectedCloneIds = new Set();
+
+  function nextCloneId(sourceId) {
+    // Pi 槽可能没有对应的配置行。建议值避开已知占用，最终仍须由提交验证。
+    const native = snapshotState.auth?.providers;
+    const taken = [sourceId, ...rejectedCloneIds,
+      ...(snapshotState.services || []).map(item => item.providerId),
+      ...(Array.isArray(native) ? native.map(item => item?.providerId) : [])];
+    // suggestProviderId 将基础名截到 56 位，先给 -copy 留出空间。
+    return suggestProviderId(sourceId.slice(0, 51) + '-copy', taken, 'copy');
+  }
+
   let successState = null;
   /* 缓存首屏（FIX-01）：草稿保存响应里的匹配缓存候选只做展示合并；
    * 不改变选择/顺序，且同一目标只合并一次（避免刷新后复活已移除项）。 */
@@ -437,8 +450,9 @@ export function openProviderDialog({
     if (!statusHost) return;
     statusHost.innerHTML = '';
     if (conflictState) {
+      const conflict = conflictState;
       const actions = [];
-      if (conflictLoading) {
+      if (conflictState.loading) {
         actions.push(h('span', { class: 'pm-status-loading', text: '正在读取最新配置…' }));
       } else {
         if (conflictState.canKeep) {
@@ -448,7 +462,10 @@ export function openProviderDialog({
           actions.push(button('重新载入最新配置', 'pm-btn pm-btn-small pm-btn-danger-ghost', () => reloadLatestDraft()));
         }
         if (conflictState.canClone) {
-          actions.push(button('保留草稿并复制为新服务', 'pm-btn pm-btn-small', () => retryAsClone()));
+          actions.push(button('保留草稿并复制为新服务', 'pm-btn pm-btn-small', () => retryAsClone(conflict)));
+        }
+        if (conflictState.canChangeCloneId) {
+          actions.push(button('换用新标识', 'pm-btn pm-btn-small', () => retryAsClone(conflict)));
         }
         if (conflictState.canFixId) {
           actions.push(button('修改供应商标识', 'pm-btn pm-btn-small', () => {
@@ -574,6 +591,7 @@ export function openProviderDialog({
       consentExpiresAt: result.consentExpiresAt || null,
       sourceKind: result.sourceKind || 'none',
       cachedModels: Array.isArray(result.cachedModels) ? result.cachedModels : [],
+      pickerService: { providerId: payload.providerId, enabled: payload.enabled },
       payloadSignature,
     };
     if (previousId !== draftHandle.draftId) {
@@ -1022,6 +1040,7 @@ export function openProviderDialog({
     targetSignature = draftTargetSignature(nextDraft);
     authSignature = effectiveAuthMode(nextDraft);
     resetRecommendation();
+    resetCacheState();
     draftStore = createDraftStore(nextDraft);
     unsubscribe = draftStore.subscribe((state, action) => {
       const previous = draft;
@@ -1030,6 +1049,8 @@ export function openProviderDialog({
       const nextAuth = effectiveAuthMode(state);
       const targetContextChanged = nextTarget !== targetSignature || nextAuth !== authSignature;
       if (targetContextChanged) {
+        // 冲突处理本身也会撤销暂存；不要因此把用户需要的恢复按钮一并清掉。
+        if (conflictState && action?.type !== 'native-stage-clear') { conflictState = null; renderStatus(); }
         if (!stagingInlineKey && (credentialBusy || previous?.nativeStage || action?.field === 'providerId' ||
             ['env-reference', 'auth-mode'].includes(action?.type))) {
           keyInputState.value = '';
@@ -1409,6 +1430,7 @@ export function openProviderDialog({
         renderStatus();
         return;
       }
+      applyPickerServiceReceipt(result, handle.pickerService);
       // 配置已落盘但凭据失败/未确认：不能当成“保存失败”，也不能自动重发。
       if (!result?.ok && result?.saved === true
         && (result.credentialSaved === false || result.credentialSaved === null)) {
@@ -1578,11 +1600,11 @@ export function openProviderDialog({
     renderStatus();
   }
 
-  async function readLatestSnapshot() {
+  async function readLatestSnapshot(current = () => true) {
     const attempt = ++snapshotReadAttempt;
     try {
       const result = await fetchSnapshot();
-      if (disposed || attempt !== snapshotReadAttempt) return null;
+      if (disposed || attempt !== snapshotReadAttempt || !current()) return null;
       if (result?.ok && typeof result.revision === 'string' && result.revision) {
         snapshotState = applyDesktopCapabilities(result);
         lastSnapshotRead += 1;
@@ -1602,15 +1624,28 @@ export function openProviderDialog({
       canClone: false,
       canFixId: result.code === 'provider_exists',
     };
+    if (draft?.mode === 'clone' && ['provider_exists', 'credential_target_conflict', 'credential_conflict'].includes(result.code)) {
+      // 副本本就不携带凭据。不要再复制一遍，也不要让用户改源服务或清除原凭据。
+      rejectedCloneIds.add(draft.providerId.trim());
+      conflictState = { title: '无法使用这个副本标识', canChangeCloneId: true,
+        message: '请换用独立的供应商标识，检查后再保存。原服务及其凭据不会改动。' };
+      renderStatus();
+      return;
+    }
     if (result.code === 'provider_exists') {
       renderStatus();
       document.querySelector('.pm-provider-id')?.focus();
       return;
     }
-    conflictLoading = true;
+    const hadCredential = Boolean(draft?.nativeStage || keyInputState.value || draft?.envReference || draft?.piRegistrationReference);
+    const pending = conflictState;
+    const epoch = lifecycleEpoch;
+    const current = () => conflictState === pending && lifecycleEpoch === epoch && !disposed;
+    pending.loading = true;
     renderStatus();
-    const latest = await readLatestSnapshot();
-    conflictLoading = false;
+    const latest = await readLatestSnapshot(current);
+    if (!current()) return;
+    pending.loading = false;
     if (!latest) {
       conflictState.message = `${conflictState.message} 无法读取最新配置；草稿保留，可稍后重试。`;
       renderStatus();
@@ -1622,10 +1657,11 @@ export function openProviderDialog({
     const source = draft?.sourceServiceId ? serviceFromSnapshot(latest, draft.sourceServiceId) : null;
     if (result.code === 'credential_target_conflict' || result.code === 'credential_conflict') {
       conflictState.title = '端点与凭据目标冲突';
-      conflictState.canClone = Boolean(draft?.sourceServiceId) && !draft?.readOnly;
+      conflictState.canClone = Boolean(source) && !draft?.readOnly && draft?.authMode !== 'oauth';
       conflictState.canFixId = !draft?.sourceServiceId && draft?.mode === 'create';
       conflictState.message = conflictState.canClone
-        ? '已有认证的服务不能直接更换端点。请保留草稿并复制为新服务，或先清除凭据。'
+        ? '已有认证的服务不能直接更换端点。可保留配置并复制为新服务。' +
+          (hadCredential ? '凭据不会转移，保存副本后请重新配置。' : '')
         : conflictState.canFixId
           ? '这个目标已有认证凭据，当前草稿也没有可复制的来源服务。请修改供应商标识，或先清除原服务的凭据。'
           : '这个目标已有认证凭据，当前草稿也没有可复制的来源服务。请返回选择其它服务，或先清除原服务的凭据。';
@@ -1635,8 +1671,7 @@ export function openProviderDialog({
     if (draft?.mode === 'update') {
       if (!source) {
         conflictState.title = '原服务已不存在';
-        conflictState.message = '最新配置里找不到这个服务。你的草稿还在，可以复制为新服务。';
-        conflictState.canClone = !draft.readOnly;
+        conflictState.message = '最新配置里找不到这个服务，无法继续更新或复制。你的草稿仍保留。';
       } else if (sourceUnchanged(draft, source)) {
         conflictState.title = '配置版本已更新';
         conflictState.message = '服务本身没有变化，只是读取版本更新了。可以保留当前草稿继续保存。';
@@ -1652,8 +1687,10 @@ export function openProviderDialog({
       conflictState.canKeep = true;
     } else if (draft?.mode === 'clone') {
       conflictState.canReload = Boolean(source);
-      conflictState.canClone = Boolean(source);
-      conflictState.message = '源服务已变化。重新载入会重置草稿；也可以保留当前改动并换一个标识复制。';
+      conflictState.canChangeCloneId = Boolean(source);
+      conflictState.message = source
+        ? '源服务已变化。重新载入会重置草稿；也可以保留当前改动并换一个标识复制。'
+        : '最新配置里找不到源服务，无法继续复制。你的草稿仍保留。';
     }
     renderStatus();
   }
@@ -1729,40 +1766,50 @@ export function openProviderDialog({
       return;
     }
     if (draft.mode === 'clone') {
-      const existingIds = (latest.services || []).map(service => service.providerId);
-      openDraft(draftFromClone(source, latest, suggestProviderId(`${source.providerId}-copy`, existingIds, 'copy')));
+      openDraft(draftFromClone(source, latest, nextCloneId(source.providerId)));
     } else {
       openDraft(draftFromService(source, latest, 'edit'));
     }
   }
 
-  function retryAsClone() {
-    if (!draft) return;
-    const existingIds = (snapshotState.services || []).map(service => service.providerId);
-    const providerId = suggestProviderId(`${draft.providerId || draft.sourceServiceId || 'service'}-copy`, existingIds, 'copy');
+  function retryAsClone(conflict) {
+    if (!draft?.sourceServiceId || conflict !== conflictState || disposed || saving) return;
+    const source = serviceFromSnapshot(snapshotState, draft.sourceServiceId);
+    if (!source?.providerId) {
+      conflictState = { title: '无法复制', message: '找不到源服务，当前草稿仍保留。请检查服务列表。' };
+      renderStatus();
+      return;
+    }
+    const retry = draft.mode === 'clone';
+    if (retry) rejectedCloneIds.add(draft.providerId.trim());
     const next = {
       ...draft,
       mode: 'clone',
       sourceServiceId: draft.sourceServiceId,
       serviceId: null,
-      providerId,
-      displayName: `${draft.displayName || draft.providerId} 副本`.slice(0, 200),
+      providerId: nextCloneId(source.providerId),
+      displayName: retry ? draft.displayName : `${draft.displayName || draft.providerId} 副本`.slice(0, 200),
       authMode: 'none',
       envReference: '',
       piRegistrationReference: '',
       credentialAction: { type: 'keep' },
       credentialState: { state: 'none', source: 'none' },
       confirmBuiltinOverride: false,
+      nativeStage: null,
+      inheritedSelection: false,
       initialSignature: '',
+      dirty: true,
       requestIds: {},
+      requestIdKeys: {},
     };
-    if (!next.sourceServiceId) {
-      errorState = { title: '无法复制', message: '找不到源服务标识。' };
-      conflictState = null;
-      renderStatus();
-      return;
+    // 与在高级设置中手动修改标识一致：旧目标的发现候选和缓存不能跨目标复用。
+    openDraft(reduceDraft(next, { type: 'drop-target-discovery' }));
+    if (retry) {
+      showAdvanced();
+      const field = bodyHost.querySelector('.pm-provider-id');
+      field.focus();
+      field.select();
     }
-    openDraft(next);
   }
 
   function requestCancel() {
@@ -1894,7 +1941,7 @@ export function openProviderDialog({
         refreshHeader();
         return;
       }
-      openDraft(draftFromClone(service, snapshotState, suggestProviderId(`${service.providerId}-copy`, existingIds, 'copy')));
+      openDraft(draftFromClone(service, snapshotState, nextCloneId(service.providerId)));
       return;
     }
     view = 'error';

@@ -9,13 +9,13 @@ module.exports = async function ({ read, waitFor, paint, shot, click, key, check
   const inputs = path.join(world, 'inputs'); fs.mkdirSync(inputs);
   for (const file of files) fs.writeFileSync(path.join(inputs, file.name), file.body);
   await read(`window.fixtureDocs=${JSON.stringify(files.map(file => ({ name: file.name, type: file.type, data: file.body.toString('base64') })))}.map(f=>new File([Uint8Array.from(atob(f.data),c=>c.charCodeAt(0))],f.name,{type:f.type}));`);
-  const reset = () => read(`document.getElementById('rightPaneClose')?.click();ST.S.attachments=[];A.renderAttachments();ST.el.input.value='';C.autoGrow();C.updateSendState();void 0`);
+  const reset = () => read(`document.getElementById('workPanelClose')?.click();ST.S.attachments=[];A.renderAttachments();ST.el.input.value='';C.autoGrow();C.updateSendState();void 0`);
   async function settle(count) { await waitFor(`ST.S.attachments.length===${count}&&!ST.S.attachments.some(a=>a.loading)`); await paint(); }
   async function closePreview() {
     const sent = commands.length;
     // Focus the real common pane before trusted Escape. Its documented close
     // target is the work-panel launcher, not the former attachment modal.
-    await read(`window.fixturePreviewPlayer=document.querySelector('#rightPane .fp-media-player');document.getElementById('rightPaneClose').focus();void 0`);
+    await read(`window.fixturePreviewPlayer=document.querySelector('#rightPane .fp-media-player');document.getElementById('workPanelClose').focus();void 0`);
     await key('ESC');
     return commands.length === sent && await read(`document.getElementById('rightPane').hidden&&document.getElementById('modal').hidden&&document.activeElement.id==='btnWorkPanel'&&(!fixturePreviewPlayer||(!fixturePreviewPlayer.isConnected&&!fixturePreviewPlayer.hasAttribute('src')&&fixturePreviewPlayer.paused))`);
   }

@@ -195,7 +195,19 @@ async function fixture(t,{kind='classic',prepareGate=null,prepareFails=false,clo
   return {world,store,engine,registry,conversations,parent,makeParent,frames,releases,preparing,trace,tasks,adapters,cli,settings,settingsBytes,agentDir,
     allowClose:()=>{currentCloseFails=false;},
     emitChild:(task,event)=>{emitters.get(task.childConversationId)(event);return frames.at(-1);},
-    finish:async task=>{const owner=registry.getOwner(task.childConversationId);await registry.command(owner,{type:'extension_ui_response',id:'fixture-finish',confirmed:true});},
+    finish:async task=>{
+      const owner=registry.getOwner(task.childConversationId);
+      assert.ok(owner);
+      // The running task state can precede the RPC approval request. Reply to
+      // the same owner/generation and exact deadline a real UI observes.
+      const findRequest=()=>frames.findLast(frame=>frame.type==='runtime_event'
+        && Object.keys(owner).every(key=>owner[key]===frame.owner?.[key])
+        && frame.event?.type==='extension_ui_request'&&frame.event.id==='fixture-finish');
+      await until(findRequest);
+      const frame=findRequest();
+      await registry.command(owner,{type:'extension_ui_response',id:frame.event.id,confirmed:true,
+        ...(Number.isSafeInteger(frame.event.approvalDeadline)?{approvalDeadline:frame.event.approvalDeadline}:{})});
+    },
   };
 }
 const input=(key,text='HOLD-'+key)=>({key,task:text});
@@ -445,6 +457,10 @@ test('immediate natural completion creates one terminal result and racing cancel
   const [first,race]=receipt.tasks;await until(()=>getTask(f,first.taskId).state==='completed'&&getTask(f,race.taskId).state==='running');
   assert.equal(getTask(f,first.taskId).result.summary,'verified-finish-inline');
   const task=getTask(f,race.taskId);
+  const owner=f.registry.getOwner(task.childConversationId);
+  await until(()=>f.frames.some(frame=>frame.type==='runtime_event'
+    && Object.keys(owner).every(key=>owner[key]===frame.owner?.[key])
+    && frame.event?.type==='extension_ui_request'&&frame.event.id==='fixture-finish'));
   await Promise.allSettled([f.finish(task),f.engine.cancelFromUi(task.parentAnchor,[task.taskId])]);
   await until(()=>['cancelled','completed'].includes(getTask(f,race.taskId).state));
   const before=getTask(f,race.taskId);await f.engine.cancelFromUi(task.parentAnchor,[task.taskId]);

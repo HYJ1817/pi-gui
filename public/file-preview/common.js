@@ -115,9 +115,20 @@ function checked(text) {
   return text.replace(/^﻿/, '');
 }
 
+// Only positive invalidation evidence retires an already visible preview.
+// An aborted request or a transient network failure is not a deleted file.
+export function unavailableFileMessage(code) {
+  if (code === 'file_missing' || code === 'not_a_file') return '文件不存在，可能已被移动或删除。';
+  if (['file_changed', 'stale_workspace', 'workspace_changed', 'external_file_changed'].includes(code)) return '文件或工作区已变化，请重新打开。';
+  if (code === 'unsafe_path' || code === 'sensitive_path') return '文件路径已不可用。';
+  if (['grant_invalid', 'grant_required', 'grant_scope', 'grant_changed', 'unauthorized', 'access_denied'].includes(code)) return '文件访问权限已失效。';
+  return '';
+}
+
 export function shortError(code) {
+  const unavailable = unavailableFileMessage(code);
+  if (unavailable) return unavailable;
   if (code === 'unsupported_type') return '此二进制或不支持的格式暂不内联预览。';
-  if (['file_changed', 'stale_workspace', 'external_file_changed'].includes(code)) return '文件或工作区已变化，请重新打开。';
   if (/grant|denied|unauthorized|scope/.test(code || '')) return '文件访问权限已失效。';
   if (/large|size|budget|limit/.test(code || '')) return '此文件超出安全预览范围，可选择其他打开方式。';
   return '无法预览此文件，可选择其他打开方式。';
