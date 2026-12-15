@@ -1918,8 +1918,23 @@ const { JSDOM } = require('jsdom');
     observeRuntimeFrame({ type: 'runtime_state', owner: bound.owner, item: bound }); await settle();
     ok('原生身份绑定时立即保存已经上传的附件，无需再编辑草稿', !btn('发送').disabled
       && JSON.parse(localStorage.getItem(attachKey(firstBind))).items[0]?.serverId === hex + '_新附件.txt');
+    const handoff = 'RJ';
+    persist(handoff, [hex + '_换代.txt']);
+    seedRuntimeSnapshot({ backendInstance: 'backend', items: [dormant(handoff)] });
+    p2View.show(handoff); await settle();
+    const handoffRecord = runtimeStore.get(handoff), handoffCall = deferred.at(-1), handoffSignal = rehydrateCalls.at(-1).signal;
+    seedRuntimeSnapshot({ backendInstance: 'attachment-replacement', items: [dormant(handoff)] }); await settle();
+    const postHandoff = deferred.at(-1);
+    ok('无 owner 后端换代复用草稿记录但重启附件恢复请求',
+      runtimeStore.get(handoff) === handoffRecord && handoffSignal.aborted && postHandoff !== handoffCall);
+    handoffCall.resolve({ ok: true, results: [{ ...fixtureResult(handoffCall.ids).results[0], name: '换代前不可恢复' }] });
+    await settle();
+    ok('无 owner 后端换代拒绝旧恢复响应且保持草稿存储', !tray().textContent.includes('换代前不可恢复')
+      && JSON.parse(localStorage.getItem(attachKey(handoff))).items[0].serverId === hex + '_换代.txt');
+    postHandoff.resolve(fixtureResult(postHandoff.ids)); await settle();
+    ok('无 owner 后端换代之后仍可恢复合法附件', tray().textContent.includes('换代.txt') && !tray().querySelector('.att.loading'));
     p2View.dispose();
-    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind]) localStorage.removeItem(attachKey(key));
+    for (const key of ['RA', 'RB', 'RC', 'RD', 'RE', target, peer, late, firstBind, handoff]) localStorage.removeItem(attachKey(key));
   }
 
   const pristineId = '00000000-0000-4000-8000-000000000099';

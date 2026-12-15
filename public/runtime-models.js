@@ -350,6 +350,7 @@ export function createRuntimeModels({ store = runtimeStore, request = runtimeSes
       if (draft) {
         const selected = draft.value.models.find(candidate => candidate.providerId === model.providerId && candidate.modelId === model.modelId);
         draft.selected = true;
+        draft.chosenModel = model;
         if (!matchesModel(model, draft.value.model)) draft.thinkingChoice = null;
         draft.value.model = selected || { ...model, provider: model.providerId, id: model.modelId };
         draft.confirmedOwner = null;
