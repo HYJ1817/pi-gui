@@ -620,7 +620,9 @@ function handleEvent(evt, frameLength) {
   }
   if (evt.type === 'subagent_conversation') { observeSubagentConversation(evt); return; }
   if (['runtime_event', 'runtime_state', 'runtime_closed'].includes(evt.type)) {
-    observeRuntimeFrame(evt); return;
+    const ending = evt.event?.type === 'agent_settled' && runtimeStore.get(evt.owner?.conversationId)?.settled === false;
+    if (observeRuntimeFrame(evt) && ending) sidebarNotifications?.settledWhileAway(evt.owner, evt.event);
+    return;
   }
   /* 标题服务是**应用级**的：事件可能属于另一个项目、或侧栏里并非当前会话的
    * 那一行。它必须在「没有项目」与 bridgeRun 的过滤之前到达，否则后台会话
@@ -1667,6 +1669,7 @@ window.addEventListener('pagehide', event => {
   // A bfcache return resumes this document and its existing application owners.
   if (event.persisted) return;
   runtimeFallback.dispose();
+  sidebarNotifications?.dispose();
   sidebarLayout?.dispose();
   surfacePreferencesOwner.dispose();
 });
@@ -1905,7 +1908,9 @@ loadStatus().then(async () => {
  * （那时 pi 桥接正在拉起，任何并发都只会互相干扰）。
  * 失败与无更新都完全静默，只有真的发现新版才给一次轻提示 ——
  * 不弹 Modal、不重复打扰。详见 public/update.js。 */
-initSidebarNotifications();
+const sidebarNotifications = initSidebarNotifications({
+  selected: () => workspaceView() === 'runtime' ? sessionSelection.selected : null,
+});
 initUpdateAuto();
 
 /* Pi 运行时（外部程序 pi）的版本检查：同样延迟、同样静默、同样只检查。

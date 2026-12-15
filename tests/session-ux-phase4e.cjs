@@ -422,6 +422,81 @@ const { JSDOM } = require('jsdom');
   await waitFor(() => legacySwitches.includes('E') && !modalRow('E').dataset.outcome, 'E 的结果被读掉');
   modalButton('关闭').click();
 
+  /* BUG-V100-29：即使目标行在折叠区或视口外，仍有不抢焦点、可定位的应用内通知。 */
+  const { initSidebarNotifications } = await import('../public/sidebar-notifications.js');
+  const { setRuntimeFocusHandler } = await import('../public/runtime-nav.js');
+  const bell = document.querySelector('#sidebarNotifications');
+  bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
+  const notice = () => document.querySelector('.sidebar-notice-panel button');
+  const toasts = () => [...document.querySelectorAll('.ui4-feedback-toast')];
+  let hidden = false;
+  Object.defineProperty(document, 'hidden', { get: () => hidden });
+  Object.defineProperty(document, 'hasFocus', { value: () => !hidden });
+  const picks = [];
+  setRuntimeFocusHandler(id => picks.push(id));
+  outside.focus();
+  const notifications = initSidebarNotifications({ selected: () => 'A' });
+  let revision = 30;
+  const publish = (id, result, over = {}) => {
+    const item = record(id, '2026-01-01T00:00:00.000Z', { owner: owner(id), lifecycle: 'ready',
+      revision: ++revision, title: 'private-session-title', attention: Boolean(result), outcome: result, ...over });
+    return observeRuntimeFrame({ type: 'runtime_state', owner: item.owner, item });
+  };
+  const baselineToasts = toasts().length;
+  publish('B', outcome('completed', 2));
+  ok('后台任务收尾后，铃铛和非阻断轻提示均可见，编辑焦点不动', bell.hasAttribute('data-has-notices')
+    && toasts().length === baselineToasts + 1 && toasts().at(-1).textContent.includes('已完成')
+    && document.activeElement === outside && !picks.length);
+  const firstToastAction = toasts().at(-1).querySelector('button');
+  publish('B', outcome('completed', 2));
+  publish('B', outcome('failed', 1), { revision: 1 });
+  ok('重复与过期 revision 不产生新提醒', toasts().length === baselineToasts + 1);
+  bell.click();
+  ok('通知不暴露会话名、路径、原生 ID，打开后键盘可操作', notice()?.textContent.includes('已完成')
+    && !/private-session|fixture|s-B/.test(notice().textContent + toasts().at(-1).textContent)
+    && document.activeElement === notice() && !picks.length);
+  notice().click();
+  ok('点击铃铛里的单条结果只导航到原 owner', picks.join(',') === 'B' && !notice());
+  publish('B', null, { focused: true });
+  ok('读掉结果后铃铛自动撤下', !bell.hasAttribute('data-has-notices'));
+  publish('B', outcome('completed', 2), { owner: { ...owner('B'), runtimeGeneration: 'two' } });
+  firstToastAction.click();
+  ok('同会话换代复用终态序号，旧轻提示也不能导航到新 owner', picks.length === 1);
+  publish('C', outcome('failed', 2));
+  bell.click();
+  ok('同时有多条未读结果，铃铛内只有一个聚合入口', notice()?.textContent.includes('2 个')
+    && document.querySelectorAll('.sidebar-notice-panel button').length === 1);
+  notice().click();
+  ok('点击聚合提醒只打开最近的未读会话', picks.join(',') === 'B,C');
+  publish('C', null);
+  publish('B', null, { owner: { ...owner('B'), runtimeGeneration: 'two' } });
+  const priorCount = toasts().length;
+  const prior = record('D', '2026-01-01T00:00:00.000Z', { owner: owner('D'), lifecycle: 'ready',
+    attention: true, outcome: outcome('interrupted', 3), revision: ++revision });
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [prior] });
+  publish('D', prior.outcome);
+  ok('快照恢复未读摘要但不重放轻提示，包括恢复后的重复状态', bell.hasAttribute('data-has-notices')
+    && toasts().length === priorCount);
+  publish('D', null);
+  hidden = true;
+  publish('D', outcome('unknown', 4));
+  ok('窗口隐藏期间不让轻提示过期', bell.hasAttribute('data-has-notices') && toasts().length === priorCount);
+  hidden = false;
+  window.dispatchEvent(new window.Event('focus'));
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  ok('恢复窗口后提示一次，未确认结果不冒充成功', toasts().length === priorCount + 1
+    && toasts().at(-1).textContent.includes('未确认'));
+  publish('D', null);
+  hidden = true;
+  publish('D', outcome('failed', 5));
+  observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'backend', conversationId: 'D',
+    owner: owner('D'), item: record('D', prior.createdAt, { revision: ++revision }) });
+  hidden = false;
+  window.dispatchEvent(new window.Event('focus'));
+  ok('关闭会话会撤销尚未展示的提醒', !bell.hasAttribute('data-has-notices') && toasts().length === priorCount + 1);
+  notifications.dispose();
+  setRuntimeFocusHandler(null);
+
   console.log(`\nSession UX P4-E: ${checks}/${checks}`);
   dom.window.close();
 })().catch(error => { console.error(error); process.exitCode = 1; });
