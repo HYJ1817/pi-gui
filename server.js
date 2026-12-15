@@ -83,6 +83,7 @@ import { parseSessionTitleContext } from './server/session-title-context.js';
 import { createRpcBridge } from './server/rpc-bridge.js';
 import { createGuiBrowserLaunch } from './server/gui-browser-launch.js';
 import { createProcessBridge } from './server/process-bridge.js';
+import { createClassicBranch } from './server/classic-branch.js';
 import { createSessionChangeStore } from './server/session-change-store.js';
 import { createSessionChangeBridge } from './server/session-change-bridge.js';
 import { createSessionRevertRoutes } from './server/session-revert-routes.js';
@@ -650,7 +651,7 @@ const htmlRenderBridge = createHtmlRenderBridge({ store: htmlArtifactStore, publ
 const guiBrowserLaunch = createGuiBrowserLaunch({ launch: piLaunch });
 const planBridge = createPlanBridge();
 const messageEditLaunch = createMessageEditLaunch();
-const managedProcesses = createProcessBridge({runtime,launch:piLaunch,getRpcState:()=>rpc.getState(),guiPort:()=>server.address()?.port,processAdmission,mutationAdmission});
+const managedProcesses = createProcessBridge({runtime,launch:piLaunch,getRpcState:()=>({ ...rpc.getState(), clonePending: classicBranch.pending() }),guiPort:()=>server.address()?.port,processAdmission,mutationAdmission});
 let evidenceStore = null;
 const getEvidenceStore = () => evidenceStore ||= createSessionChangeStore({ dataDir: DATA_DIR });
 // Start legacy reconciliation independently of requests, without blocking GUI.
@@ -720,18 +721,34 @@ const rpc = createRpcBridge({
    * 不认识业务模块（有架构守卫钉着），复用的是 agents/cli.js 里验证过的 killTree。 */
   killProcessTree: killTree,
   logEvent: (event, details) => logging.log('pi-bridge', event, details),
-  publish: (event) => {
+  publish: function publishPi(event, cloneSource = null) {
+    if (event.type === 'response' && event.command === 'clone' && !cloneSource) {
+      void classicBranch.confirm(event, publishPi);
+      return;
+    }
     try { observeForStructuredLog(event); } catch { /* observation only */ }
     /* Z4-3：建议提取只认这里的原始事件（rpc-bridge 已盖服务端 bridgeRun）。
      * 无进行中生成时是 O(1) 快速返回，不影响普通聊天路径。 */
     try { collabProposalsRef?.observeClassic(event); } catch { /* observation only */ }
-    if (event.type === 'bridge_status' && event.state !== 'ready') primaryNativeSession = null;
-    if (event.type === 'response' && event.command === 'get_state' && typeof event.data?.sessionId === 'string') {
+    if (event.type === 'bridge_status' && event.state !== 'ready') {
+      primaryNativeSession = null;
+      classicBranch.reset();
+    }
+    const recoveredSource = classicBranch.reconcile(event);
+    if (recoveredSource === false) {
+      // Complete the caller's read without applying obsolete state or
+      // treating it as a fresh native session witness.
+      publishClassicExecution({ type: 'response', command: 'get_state', id: event.id,
+        bridgeRun: event.bridgeRun, success: false, code: 'state_superseded', error: '会话状态已变化，请重新读取。' });
+      return;
+    }
+    if (event.type === 'response' && (event.command === 'get_state' || cloneSource && event.success)
+        && typeof event.data?.sessionId === 'string') {
       primaryNativeSession = event.data.sessionId;
       primarySessionWitnessEpoch = rpc.providerSessionEpoch();
     }
     event = projectProcessEvent(event);
-    managedProcesses.observe(event);
+    managedProcesses.observe(event, cloneSource || recoveredSource);
     extensionRegistryRef?.observe(event);
     sessionChanges.observe(event);
     /* bridge 生命周期一变，runtime probe（RPC / 工具事件 / 原生 MCP）就没有意义了 ——
@@ -748,12 +765,13 @@ const rpc = createRpcBridge({
     try { messageEditService.observe(event, primaryNativeSession); } catch { /* observation only */ }
     providerAuthRef?.observeRuntime(event);
     if (event.type === 'bridge_status' || event.type === 'agent_settled' ||
-        event.type === 'response' && ['get_state','new_session','switch_session','fork'].includes(event.command)) providerConfigSync.observe();
+        event.type === 'response' && ['get_state','new_session','switch_session','fork','clone'].includes(event.command)) providerConfigSync.observe();
     // Only the generation coordinator may author these fields.
     const { generationRequestId: _requestId, generationResult: _result, ...observed } = event;
     const projected = modelGeneration.observe(event?.type === 'extension_error'
       ? { ...observed, error: '扩展执行或加载错误；详情请查看本机 Pi 日志。' }
-      : sanitizeModelEvent(observed, event?.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? providers.readModelsConfig() : null));
+      : sanitizeModelEvent(observed, event?.type === 'response' && ['get_state', 'get_available_models', 'set_model', 'cycle_model'].includes(event.command) ? providers.readModelsConfig() : null,
+        cloneSource && event.code === 'branch_unconfirmed' ? 'branch_unconfirmed' : null));
     /* 自动标题只消费 model-generation 已归一化的终态；失败/中断/空回复
      * 不会提交任务。这里不等待模型调用，也不改变任何 SSE 帧。 */
     try { sessionTitlesRef?.observeClassic(projected); } catch { /* observation only */ }
@@ -772,6 +790,7 @@ const rpc = createRpcBridge({
   editLaunch: messageEditLaunch,
   htmlLaunch: htmlRenderBridge,
 });
+const classicBranch = createClassicBranch({ rpc, owner: primaryOwner });
 
 /* 安装完成后重新解析入口。start 合并已在启动或运行的桥；没有项目就延迟。 */
 environmentInstalledHandler = () => {
@@ -809,6 +828,7 @@ const projects = createProjects({
   beforeActivate: () => runtimeRegistryRef?.liveCount() ? '请先关闭独立会话，再切换经典聊天工作区。'
     : messageEditService.busy(primaryNativeSession, rpc.getState().bridgeRun) ? '消息编辑事务进行中，请稍候。'
       : piBusyReason(false)?.error || null,
+  removalResources: () => ({ registry: runtimeRegistry, terminal, manager: managedProcesses.manager, rpc, scheduler: toolScheduler }),
   getWorkspaceProject: cwd => worktreesRef?.projectFor(cwd),
   projectIdentity: worktreeProjectId,
   withActivation: (cwd, action) => worktreesRef ? worktreesRef.withActivation(cwd, action) : action(),
@@ -993,6 +1013,11 @@ const files = createFiles({
  * was opened. The router still applies Origin + token gates to every call. */
 const terminal = createTerminal({
   scopeForRequest: workspaceScopeForRequest,
+  canOpen: scope => {
+    if (scope.stable) return scope.root === runtime.getCurrentCwd() && scope.generation === String(runtime.getWorkspaceGeneration());
+    const project = worktrees.projectFor(scope.root) || scope.root;
+    return projects.read().items.some(item => samePath(item.path, project));
+  },
   /* P2 keeps a workspace's terminals alive when the user focuses another
    * workspace; returning to the first workspace reconnects to the same PTYs.
    * Each session is therefore validated against its *own* conversation, not
@@ -2183,9 +2208,11 @@ const route = createRouter({
    * 悄悄漏过守卫。 */
   rpc: {
     ...rpc,
-    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive }),
+    getState: () => ({ ...rpc.getState(), legacyOwner: primaryOwner(), classicRunActive: piActivity.state().runActive,
+      cloneRevision: classicBranch.revision() }),
+    recoverClone: classicBranch.recover,
     send: (cmd) => {
-      if (['new_session', 'switch_session', 'fork'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
+      if (['new_session', 'switch_session', 'fork', 'clone'].includes(cmd.type) && (piActivity.busy() || rpc.stopState()?.pending || cmd.type==='switch_session'&&runtimeRegistry.liveCount())) throw new Error('session_running');
       /* 编辑事务在飞时不允许任何会改变目标历史、owner 或 bridge 代次的命令。
        * 事务自己的导航 / prompt 走 `rpc.request`，不经过这里。读取、Stop 与
        * 审批应答显式放行；前端 disabled 之外的这层保护同样重要：双击、旧标签页、
@@ -2198,7 +2225,7 @@ const route = createRouter({
       const { __fallbackOwner, ...wire } = cmd;
       const result = wire.type === 'abort' ? primaryNativeParent.stop(()=>rpc.abortAndWait(wire)).then(report=>{
         if(report.parent.status==='rejected')throw report.parent.reason;return report.parent.value;
-      }) : rpc.send(wire);
+      }) : classicBranch.send(wire);
       modelGeneration.noteCommandAccepted(cmd);
       piActivity.noteCommandAccepted(cmd);
       observeClassicSubmission(cmd);

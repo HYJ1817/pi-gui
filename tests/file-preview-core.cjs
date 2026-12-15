@@ -178,6 +178,106 @@ test('source virtualizes large wrapped and unwrapped files, restores reading and
   assert.ok(f.ctx.host.querySelectorAll('.fp-text-line').length <= 180);
   readingAction(f.ctx.toolbar, '隐藏行号'); assert.equal(engine.getState().lineNumbers, false); engine.dispose(); f.dispose();
 });
+test('text find keeps the caret while typing, editing and navigating syntax-spanning matches', async () => {
+  const [, , , text] = await imports;
+  const source = 'const value = 1;\nconst value = 2;\n中文 中文';
+  const f = context(source, 'find.js'); const engine = await text.mount(f.ctx);
+  const { toolbar, host } = f.ctx, search = toolbar.querySelector('.fp-search');
+  const hit = () => host.querySelector('.fp-text-source mark.is-current');
+  const key = (key, options) => search.dispatchEvent(new dom.window.KeyboardEvent('keydown', { key, cancelable: true, ...options }));
+  document.getSelection().removeAllRanges();
+  search.focus();
+  function insert(value) {
+    assert.equal(document.activeElement, search);
+    search.setRangeText(value, search.selectionStart, search.selectionEnd, 'end');
+    const caret = search.selectionStart;
+    search.dispatchEvent(new dom.window.InputEvent('input', { data: value, bubbles: true }));
+    assert.equal(document.activeElement, search);
+    assert.deepEqual([search.selectionStart, search.selectionEnd], [caret, caret]);
+    // jsdom does not blur an input when the document selection is replaced.
+    // Assert that the renderer did not move it into the preview in the first place.
+    assert.ok(document.getSelection().isCollapsed);
+    assert.equal(hit()?.textContent, search.value);
+  }
+  for (const letter of 'const value') insert(letter);
+  assert.equal(search.value, 'const value');
+  assert.equal(hit().closest('.fp-text-line').dataset.line, '1');
+  assert.equal(key('Enter', { isComposing: true }), true);
+  assert.equal(key('Escape', { isComposing: true }), true);
+  assert.equal(search.value, 'const value');
+  key('Enter'); assert.equal(hit().closest('.fp-text-line').dataset.line, '2');
+  key('Enter', { shiftKey: true }); assert.equal(hit().closest('.fp-text-line').dataset.line, '1');
+  assert.equal([...host.querySelectorAll('.fp-text-source')].map(row => row.textContent).join('\n'), source);
+  assert.equal(document.activeElement, search); assert.ok(document.getSelection().isCollapsed);
+  search.select(); insert('中'); insert('文');
+  key('Enter'); assert.equal(hit().previousSibling.textContent, '中文 ');
+  key('Escape'); assert.equal(search.value, ''); assert.equal(hit(), null);
+  insert('中'); insert('文');
+  const next = toolbar.querySelector('[aria-label="下一个匹配项"]');
+  next.focus(); next.click();
+  assert.equal(document.activeElement, next); assert.ok(document.getSelection().isCollapsed);
+  next.dispatchEvent(new dom.window.MouseEvent('click', { detail: 1, bubbles: true }));
+  assert.equal(document.getSelection().toString(), '中文');
+  engine.dispose(); f.dispose();
+});
+for (const [incorrect, source, expected] of [
+  ['UTF-16 LE', utf8('alpha\nalpha'), 'alpha'],
+  ['UTF-8', new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]), '中文'],
+  ['UTF-16 BE', new Uint8Array(Buffer.from('\ufeffĀ中文', 'utf16le')), 'Ā中文'],
+]) test('text registry recovers via the original reading menu after invalid ' + incorrect, async () => {
+  const [, , { mountFilePreview }] = await imports;
+  const host = document.createElement('div'), toolbar = document.createElement('div'); document.body.append(toolbar, host);
+  let reads = 0;
+  const controller = mountFilePreview(host, { path: 'test.txt', line: 1 }, { toolbar, transport: {
+    metadata: async () => ({ ok: true, file: { name: 'test.txt', fileId: 'demo', bytes: source.length } }),
+    content: async () => { reads++; return { ok: true, bytes: source }; },
+  } });
+  await controller.ready;
+  const menu = toolbar.querySelector('.fp-reading-menu'), search = toolbar.querySelector('.fp-search');
+  assert.equal(host.querySelector('.fp-text-source').textContent, expected);
+  search.value = expected; search.dispatchEvent(new dom.window.Event('input'));
+  readingAction(toolbar, incorrect);
+  assert.equal(toolbar.querySelector('.fp-reading-menu'), menu);
+  assert.match(host.querySelector('[role=alert]')?.textContent || '', /编码.*阅读选项/);
+  assert.equal(host.querySelector('.fp-text-source'), null); assert.ok(!host.textContent.includes(expected));
+  assert.ok(search.disabled && toolbar.querySelector('.fp-line-input').disabled);
+  assert.ok(toolbar.querySelector('[aria-label="下一个匹配项"]').disabled);
+  assert.equal(toolbar.querySelector('.fp-text-count').textContent, '');
+  assert.equal(controller.getState().encoding, 'auto', 'never persist a failed encoding');
+  menu.click(); assert.doesNotMatch(document.querySelector('#actionMenu').textContent, /复制/); menu.click();
+  readingAction(toolbar, '自动编码');
+  assert.equal(toolbar.querySelector('.fp-reading-menu'), menu);
+  assert.equal(host.querySelector('[role=alert]'), null); assert.equal(host.querySelector('.fp-text-source').textContent, expected);
+  assert.ok(!search.disabled && !toolbar.querySelector('.fp-line-input').disabled);
+  assert.equal(search.value, expected); assert.match(toolbar.querySelector('.fp-text-count').textContent, /^1\//);
+  readingAction(toolbar, '复制全文'); await tick();
+  assert.equal(clipboard, [...host.querySelectorAll('.fp-text-source')].map(row => row.textContent).join('\n'));
+  assert.equal(reads, 1); controller.dispose(); host.remove(); toolbar.remove();
+});
+test('initial binary and over-limit text still use terminal fallback with no encoding bypass', async () => {
+  const [, , { mountFilePreview }] = await imports;
+  for (const [body, message] of [[new Uint8Array([0, 1]), /二进制/], ['\n'.repeat(100000), /100,000/]]) {
+    const host = document.createElement('div'), toolbar = document.createElement('div'); document.body.append(toolbar, host);
+    const controller = mountFilePreview(host, { source: 'attachment', name: 'large.txt', file: new File([body], 'large.txt') }, { toolbar });
+    await controller.ready;
+    assert.match(host.querySelector('.fp-fallback').textContent, message);
+    assert.equal(host.querySelector('.fp-text-line'), null); assert.equal(toolbar.querySelector('.fp-reading-menu'), null);
+    controller.dispose(); host.remove(); toolbar.remove();
+  }
+});
+test('changing encodings cannot render more than 100,000 lines, but the same menu can recover', async () => {
+  const [, , , text] = await imports;
+  // Each U+0A00 character becomes a line feed if the endianness is reversed.
+  const f = context('', 'bounded.txt');
+  f.ctx.access.bytes = async () => new Uint8Array(Buffer.from('\ufeff' + '\u0a00'.repeat(100000), 'utf16le'));
+  const engine = await text.mount(f.ctx);
+  readingAction(f.ctx.toolbar, 'UTF-16 LE'); readingAction(f.ctx.toolbar, 'UTF-16 BE');
+  assert.equal(f.ctx.host.querySelector('.fp-text-source'), null);
+  assert.match(f.ctx.host.textContent, /100,000 行/); assert.equal(engine.getState().encoding, 'utf-16le');
+  readingAction(f.ctx.toolbar, 'UTF-16 LE');
+  assert.equal(f.ctx.host.querySelector('.fp-text-source').textContent.length, 100000);
+  assert.deepEqual(f.errors, []); engine.dispose(); f.dispose();
+});
 test('text encoding selector actually decodes GB18030 source', async () => {
   const [, , , text] = await imports; const f = context('', 'encoded.txt');
   f.ctx.access.bytes = async () => new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]); const engine = await text.mount(f.ctx);

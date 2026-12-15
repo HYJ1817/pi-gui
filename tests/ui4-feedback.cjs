@@ -35,7 +35,12 @@ async function unit() {
   });
   const w = dom.window;
   const d = w.document;
-  w.ResizeObserver = class { observe() {} disconnect() {} };
+  const resizeHandlers = new Map();
+  w.ResizeObserver = class {
+    constructor(callback) { this.callback = callback; }
+    observe(target) { resizeHandlers.set(target, this.callback); }
+    disconnect() { for (const [target, callback] of resizeHandlers) if (callback === this.callback) resizeHandlers.delete(target); }
+  };
   w.matchMedia = () => ({ matches: false, addEventListener() {}, removeEventListener() {} });
   w.eval(bundle(path.join(ROOT, 'public/ui/notice.js')).code);
 
@@ -50,6 +55,43 @@ async function unit() {
     assert.equal(links[0].getAttribute('href'), '/ui4-feedback.css');
     assert.equal(w.ensureFeedbackStyles(), true);
     assert.equal(d.querySelectorAll('link[data-ui4-feedback]').length, 1);
+  });
+
+  await check('toast stack clears the visible Runtime or Classic composer, including draft growth and view switches', () => {
+    const classic = d.getElementById('chatComposer');
+    const view = d.getElementById('runtimeView');
+    const runtime = d.createElement('div');
+    runtime.className = 'rtc-composer ds-composer-field';
+    view.append(runtime);
+    let height = 110;
+    runtime.getClientRects = () => view.hidden ? [] : [runtime.getBoundingClientRect()];
+    runtime.getBoundingClientRect = () => ({ height, top: w.innerHeight - 16 - height });
+    classic.getClientRects = () => classic.hidden ? [] : [classic.getBoundingClientRect()];
+    classic.getBoundingClientRect = () => ({ height: 150, top: w.innerHeight - 150 });
+    const bottom = () => host.style.getPropertyValue('--ui4-toast-bottom');
+    try {
+      classic.hidden = true;
+      view.hidden = false;
+      w.toast('当前会话已完成', 'info', { important: true });
+      assert.equal(bottom(), '138px');
+      height = 200;
+      resizeHandlers.get(runtime)?.();
+      assert.equal(bottom(), '228px');
+      view.hidden = true;
+      classic.hidden = false;
+      d.dispatchEvent(new w.Event('pi-gui:workspace-view'));
+      assert.equal(bottom(), '162px');
+      classic.hidden = true;
+      d.dispatchEvent(new w.Event('pi-gui:workspace-view'));
+      assert.equal(bottom(), '18px');
+    } finally {
+      classic.hidden = false;
+      view.hidden = true;
+      runtime.remove();
+      delete classic.getClientRects;
+      delete classic.getBoundingClientRect;
+      clear();
+    }
   });
 
   await check('explicit important info toast auto closes after its short duration', async () => {
@@ -346,6 +388,29 @@ async function unit() {
     }
     for (const selector of css.match(/\.ui4-feedback-[a-z0-9-]+/g) || []) {
       assert.match(selector, /^\.ui4-feedback-[a-z0-9-]+$/);
+    }
+  });
+
+  await check('the open model picker takes precedence over toasts until it closes', () => {
+    const style = d.createElement('style');
+    style.textContent = ['styles.css', 'ui4-feedback.css'].map(name =>
+      fs.readFileSync(path.join(ROOT, 'public', name), 'utf8')).join('\n');
+    const picker = d.createElement('div');
+    picker.id = 'composerPopover';
+    picker.className = 'pop model-mode model-menu';
+    picker.hidden = true;
+    d.head.append(style);
+    d.body.append(picker);
+    const layer = node => Number(w.getComputedStyle(node).zIndex);
+    try {
+      const initial = layer(host);
+      picker.hidden = false;
+      assert.ok(layer(host) < layer(picker));
+      picker.hidden = true;
+      assert.equal(layer(host), initial);
+    } finally {
+      picker.remove();
+      style.remove();
     }
   });
 

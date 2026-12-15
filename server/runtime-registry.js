@@ -1721,6 +1721,9 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     ownsNativeSession: id => pendingNativeAdmissions.has(id) || conflictingNativeSession(id),
     contextRevision: () => contextRevision,
     inUse: root => leases.has(rootKey(root)), liveCount: () => lives.size, runningCount: () => [...lives.values()].filter(l => l.activity !== 'idle').length,
+    // Include retired owners until disposal and resource cleanup are confirmed.
+    // cwd identifies the registered project; repository roots can be shared.
+    usesWorkspace: owns => [...lives.values()].some(live => owns(live.record.workspace.cwd)),
     inUseOverlapping: root => {
       /* 协调键语义：路径包含之外，同一个 git common-dir 的所有工作树也
        * 互相重叠 —— 它们共享 refs/objects，而计划执行进程不走工具调度

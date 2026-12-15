@@ -55,11 +55,12 @@ import {
   captureClassicBootReplay,
   compactNow,
   exportHtml,
-  forkFrom,
+  forkFrom, cloneCurrentBranch,
   newSession,
   setNewSessionNavigator,
   onResponse,
   onStopState,
+  recoverClassicClone,
   recoverClassicExecutionHistory,
   setModel,
   setSessionListRefresh,
@@ -185,7 +186,7 @@ const surfacePreferencesOwner = initSurfacePreferences();
 
 // tree.js 的节点点击要触发分叉，但 tree.js 不能 import rpc.js（会成环），
 // 所以在这里把回调递进去。
-setForkHandler(forkFrom);
+setForkHandler(forkFrom, cloneCurrentBranch);
 
 /* 会话列表挂在当前项目那一行下面（参考 Codex，不单开窗口）。
  * projects.js 不 import sessions.js，由这里把渲染函数递进去。 */
@@ -303,8 +304,9 @@ onRuntimeChange(syncSelectedFocus);
 setRuntimeFocusHandler(id => sessionSelection.select(id));
 setRuntimeForkHandler(sourceId => {
   const current = sessionSelection.captureIntent();
-  return id => {
-    if (current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId) sessionSelection.select(id);
+  return {
+    current: () => current() && workspaceView() === 'runtime' && sessionSelection.selected === sourceId,
+    select: id => sessionSelection.select(id),
   };
 });
 setRuntimeHistoryHandler((locator, match) => {
@@ -620,7 +622,9 @@ function handleEvent(evt, frameLength) {
   }
   if (evt.type === 'subagent_conversation') { observeSubagentConversation(evt); return; }
   if (['runtime_event', 'runtime_state', 'runtime_closed'].includes(evt.type)) {
-    observeRuntimeFrame(evt); return;
+    const ending = evt.event?.type === 'agent_settled' && runtimeStore.get(evt.owner?.conversationId)?.settled === false;
+    if (observeRuntimeFrame(evt) && ending) sidebarNotifications?.settledWhileAway(evt.owner, evt.event);
+    return;
   }
   /* 标题服务是**应用级**的：事件可能属于另一个项目、或侧栏里并非当前会话的
    * 那一行。它必须在「没有项目」与 bridgeRun 的过滤之前到达，否则后台会话
@@ -651,6 +655,7 @@ function handleEvent(evt, frameLength) {
   }
   if (evt._replay && evt.legacyOwner && (evt.legacyOwner.runtimeId !== S.bridgeInstance
       || Number(evt.legacyOwner.runtimeGeneration) !== S.bridgeRun)) return;
+  if (evt._replay && evt.type === 'response' && evt.command === 'clone') return;
   if (evt._replay && captureClassicBootReplay(evt, frameLength)) return;
   if (evt.legacyOwner && evt.bridgeRun === S.bridgeRun) {
     const previousSession = S.legacyOwner?.sessionId;
@@ -923,7 +928,10 @@ export function reconcileBridgeSnapshot(snapshot) {
   void refreshRuntimeResources().catch(() => {});
   bridgeRecovery.observe({ ...evt, hasProject: S.hasProject });
   observeCapabilities(evt);
-  if (snapshot.type === 'bridge_snapshot') toolReplay.confirm(snapshot, S, observeCapabilities);
+  if (snapshot.type === 'bridge_snapshot') {
+    toolReplay.confirm(snapshot, S, observeCapabilities);
+    void recoverClassicClone();
+  }
   observeApprovalEvent(evt);
   switch (evt.state) {
     case 'environment-required':
@@ -1296,6 +1304,7 @@ function renameSession(target = selectedRuntimeActionTarget()) {
   if (target && !target.id) return;
   openModal((card, close) => {
     const h = document.createElement('h3');
+    h.id = 'sessionRenameTitle';
     h.textContent = '重命名会话';
     card.appendChild(h);
 
@@ -1306,8 +1315,14 @@ function renameSession(target = selectedRuntimeActionTarget()) {
      * 侧栏必须显示同一个答案，否则确认过的 AI 标题会被原生名盖掉。 */
     input.value = target ? target.title : currentSessionTitle() || S.state?.sessionName || '';
     input.maxLength = 80;
-    card.appendChild(input);
-    setTimeout(() => input.focus(), 30);
+    input.required = true;
+    input.setAttribute('aria-label', '会话名称');
+    const error = document.createElement('div');
+    error.id = 'sessionRenameError';
+    error.className = 'session-rename-error';
+    error.setAttribute('role', 'alert');
+    error.textContent = '会话名称不能为空。';
+    card.append(input, error);
 
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
@@ -1320,15 +1335,34 @@ function renameSession(target = selectedRuntimeActionTarget()) {
     const ok = document.createElement('button');
     ok.className = 'btn primary';
     ok.textContent = '保存';
-    ok.onclick = async () => {
+    function validate() {
       const name = input.value.trim();
-      if (!name || ok.disabled) return;
+      error.hidden = Boolean(name);
+      if (!name) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', error.id);
+      } else {
+        input.removeAttribute('aria-invalid');
+        input.removeAttribute('aria-describedby');
+      }
+      ok.disabled = input.readOnly || !name;
+      return name;
+    }
+    input.addEventListener('input', validate);
+    validate();
+    ok.onclick = async () => {
+      const name = validate();
+      if (!name || input.readOnly) return;
+      input.readOnly = true;
       ok.disabled = true;
+      ok.setAttribute('aria-busy', 'true');
       const res = target ? await renameSessionTitle({ scope: 'runtime', conversationId: target.id,
         expectedRevision: target.titleRevision }, name) : await renameCurrentSession(name);
-      if (!card.isConnected) return;
+      if (!input.isConnected) return;
       if (!res || res.ok !== true) {
-        ok.disabled = false;
+        input.readOnly = false;
+        ok.removeAttribute('aria-busy');
+        validate();
         toast((res && res.error) || '改名失败，已保留原标题', 'error');
         return;
       }
@@ -1340,12 +1374,15 @@ function renameSession(target = selectedRuntimeActionTarget()) {
     };
 
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') ok.click();
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      validate();
+      ok.click();
     });
 
     actions.append(cancel, ok);
     card.appendChild(actions);
-  });
+  }, null, { labelledBy: 'sessionRenameTitle' });
 }
 
 function openMoreMenu() {
@@ -1667,6 +1704,7 @@ window.addEventListener('pagehide', event => {
   // A bfcache return resumes this document and its existing application owners.
   if (event.persisted) return;
   runtimeFallback.dispose();
+  sidebarNotifications?.dispose();
   sidebarLayout?.dispose();
   surfacePreferencesOwner.dispose();
 });
@@ -1689,8 +1727,21 @@ function setSidebarCollapsed(collapsed) {
   expandSidebar.setAttribute('aria-expanded', String(expanded));
   sidebarLayout?.reconcile();
 }
-collapseSidebar.onclick = () => { setSidebarCollapsed(true); expandSidebar.focus(); };
-expandSidebar.onclick = () => { setSidebarCollapsed(false); collapseSidebar.focus(); };
+/* 只保存手动切换。打开搜索所需的临时展开不覆盖偏好，也不影响项目行状态。 */
+const sidebarCollapsedKey = 'pi-gui.sidebar-collapsed.v1';
+function chooseSidebarCollapsed(collapsed) {
+  setSidebarCollapsed(collapsed);
+  (collapsed ? expandSidebar : collapseSidebar).focus();
+  try { localStorage.setItem(sidebarCollapsedKey, String(collapsed)); }
+  catch { toast('侧栏状态未能保存，刷新后可能恢复原值。', 'warn'); }
+}
+let initiallyCollapsed = document.documentElement.dataset.initialSidebarCollapsed === 'true';
+try { initiallyCollapsed = localStorage.getItem(sidebarCollapsedKey) === 'true'; }
+catch { /* 沿用首屏状态，默认展开。 */ }
+if (initiallyCollapsed) setSidebarCollapsed(true);
+delete document.documentElement.dataset.initialSidebarCollapsed;
+collapseSidebar.onclick = () => chooseSidebarCollapsed(true);
+expandSidebar.onclick = () => chooseSidebarCollapsed(false);
 $('btnTopbarNew').onclick = () => $('navNew').click();
 $('btnTopbarSearch').onclick = () => toggleSessionSearch($('btnTopbarSearch'));
 
@@ -1905,7 +1956,9 @@ loadStatus().then(async () => {
  * （那时 pi 桥接正在拉起，任何并发都只会互相干扰）。
  * 失败与无更新都完全静默，只有真的发现新版才给一次轻提示 ——
  * 不弹 Modal、不重复打扰。详见 public/update.js。 */
-initSidebarNotifications();
+const sidebarNotifications = initSidebarNotifications({
+  selected: () => workspaceView() === 'runtime' ? sessionSelection.selected : null,
+});
 initUpdateAuto();
 
 /* Pi 运行时（外部程序 pi）的版本检查：同样延迟、同样静默、同样只检查。

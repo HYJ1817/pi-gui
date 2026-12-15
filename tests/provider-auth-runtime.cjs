@@ -470,7 +470,7 @@ async function mutationLedgerCases() {
       assert.equal(rpc.updateBusy(), true); reply(bash.child, bash.cmd);
       assert.equal(rpc.updateBusy(), false);
     }));
-    for (const type of ['switch_session', 'new_session', 'fork']) {
+    for (const type of ['switch_session', 'new_session', 'fork', 'clone']) {
       rpc.send({ id: 'extra-command-' + type, type, command: 'get_state', sessionPath: 'fixture-session' });
       const mutation = writes.at(-1), sentEpoch = rpc.providerSessionEpoch();
       reply(mutation.child, mutation.cmd, { command: 'get_state' });
@@ -482,6 +482,147 @@ async function mutationLedgerCases() {
         assert.equal(rpc.providerSessionEpoch(), sentEpoch + 1);
       }));
     }
+    const { createClassicBranch } = await load('server/classic-branch.js');
+    const source = { backendInstance: 'backend', projectId: 'project', repoId: null, workspaceId: 'work',
+      workspaceEpoch: 'one', conversationId: 'classic-chat', runtimeId: 'fixture', sessionId: 'source',
+      runtimeGeneration: String(rpc.getState().bridgeRun) };
+    let activeSource = { ...source };
+    const branch = createClassicBranch({ rpc, owner: () => ({ ...activeSource }) });
+    const published = [];
+    const confirm = event => branch.confirm(event, (result, owner) => published.push({ result, owner }));
+    async function startClone(id, data) {
+      branch.send({ type: 'clone', id });
+      const sent = writes.at(-1);
+      assert.equal(sent.cmd.type, 'clone'); assert.notEqual(sent.cmd.id, id);
+      assert.throws(() => branch.send({ type: 'clone', id: 'again' }), { code: 'runtime_busy' });
+      reply(sent.child, sent.cmd, { data });
+      const event = responses.at(-1);
+      assert.equal(event.id, id);
+      return event;
+    }
+    await check('Classic recovery retires an unsent copy before delayed HTTP admission', async () => {
+      branch.send({ type: 'get_state', id: 'model-before-network' });
+      const revision = branch.revision(), count = writes.length;
+      const request = { id: 'offline', revision };
+      assert.equal(branch.recover(request, { ...source, workspaceEpoch: 'wrong' }).ok, false);
+      assert.equal(branch.revision(), revision);
+      assert.equal(branch.recover(request, source).code, 'not_dispatched');
+      assert.throws(() => branch.send({ type: 'clone', id: 'offline', __cloneRevision: revision }), { code: 'stale_runtime' });
+      assert.equal(writes.length, count);
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'model-before-network',
+        bridgeRun: rpc.getState().bridgeRun, success: true, data: { sessionId: 'source' } }), null);
+    });
+    await check('Classic keeps only the verified reply for its source and discards old state reads', async () => {
+      branch.send({ type: 'get_state', id: 'prior-state' });
+      const request = { id: 'disconnected', revision: branch.revision() };
+      const event = await startClone(request.id, {});
+      assert.equal(branch.recover(request, source).pending, true);
+      const completion = confirm(event), state = writes.at(-1);
+      reply(state.child, state.cmd, { data: { sessionId: 'copy', sessionFile: 'private.jsonl' } });
+      await completion;
+      activeSource = { ...source, sessionId: 'copy' };
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'prior-state', bridgeRun: event.bridgeRun,
+        success: true, data: { sessionId: 'source' } }), false);
+      const proof = branch.recover(request, source);
+      assert.equal(proof.success, true); assert.equal(proof.data.sessionId, 'copy');
+      assert.deepEqual(proof.legacyOwner, activeSource);
+      assert.ok(!JSON.stringify(proof).includes('private.jsonl'));
+      assert.equal(branch.recover({ ...request, id: 'foreign' }, source).ok, false);
+      activeSource = { ...source };
+      assert.equal(branch.recover(request, source).ok, false);
+    });
+    await check('Classic cancellation does not read a new identity or revoke the original', async () => {
+      branch.send({ type: 'get_state', id: 'model-before-cancel' });
+      const event = await startClone('cancelled', { cancelled: true });
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'model-before-cancel',
+        bridgeRun: event.bridgeRun, success: true, data: { sessionId: 'source' } }), null);
+      const count = writes.length; await confirm(event);
+      assert.equal(writes.length, count);
+      assert.equal(published.at(-1).result.data.cancelled, true);
+    });
+    await check('Classic clone awaits private readback, returns only verified identity and blocks an overlapping writer', async () => {
+      const event = await startClone('confirmed', {});
+      const completion = confirm(event);
+      assert.throws(() => branch.send({ type: 'new_session' }), { code: 'runtime_busy' });
+      const state = writes.at(-1); assert.equal(state.cmd.type, 'get_state');
+      reply(state.child, state.cmd, { data: { sessionId: 'copy', sessionName: 'Title', sessionFile: 'private.jsonl' } });
+      await completion;
+      assert.equal(published.at(-1).result.success, true);
+      assert.deepEqual(published.at(-1).result.data, { sessionId: 'copy', sessionName: 'Title' });
+      assert.deepEqual(published.at(-1).owner, source);
+      const count = published.length; await confirm(event); assert.equal(published.length, count);
+    });
+    for (const race of ['owner', 'mutation', 'unchanged']) {
+      await check('Classic clone rejects a different source or insufficient evidence: ' + race, async () => {
+        const event = await startClone('race-' + race, {});
+        const completion = confirm(event), state = writes.at(-1);
+        if (race === 'owner') activeSource.workspaceEpoch = 'new';
+        if (race === 'mutation') {
+          rpc.send({ type: 'new_session', id: 'independent' });
+          const competing = writes.at(-1); reply(competing.child, competing.cmd);
+        }
+        reply(state.child, state.cmd, { data: { sessionId: race === 'unchanged' ? 'source' : 'other' } });
+        await completion;
+        assert.equal(published.at(-1).result.success, false);
+        assert.equal(published.at(-1).result.code, 'branch_unconfirmed');
+        activeSource = { ...source };
+      });
+    }
+    await check('missing Classic identity keeps submissions locked until an explicit fresh readback', async () => {
+      const event = await startClone('unknown', {});
+      branch.send({ type: 'get_state', id: 'before-private-proof' });
+      await confirm(event); // fixture returns {} by default, not a session identity
+      assert.equal(published.at(-1).result.code, 'branch_unconfirmed');
+      assert.equal(branch.pending(), true);
+      assert.throws(() => branch.send({ type: 'clone', id: 'again' }), { code: 'runtime_busy' });
+      assert.throws(() => branch.send({ type: 'prompt', message: 'blocked' }), { code: 'runtime_busy' });
+      const state = { type: 'response', command: 'get_state', id: 'fresh-read', bridgeRun: event.bridgeRun,
+        success: true, data: { sessionId: 'copy' } };
+      assert.equal(branch.reconcile({ ...state, id: 'before-private-proof', data: { sessionId: 'source' } }), false);
+      assert.equal(branch.pending(), true);
+      assert.equal(branch.reconcile(state), null);
+      assert.equal(branch.pending(), true);
+      branch.send({ type: 'get_state', id: state.id });
+      assert.deepEqual(branch.reconcile(state), source);
+      assert.equal(branch.pending(), false);
+    });
+    for (const first of ['a', 'b']) {
+      await check('concurrent copy readbacks retire the original once, first reply ' + first, async () => {
+        const event = await startClone('paired-' + first, {});
+        await confirm(event);
+        const state = id => ({ type: 'response', command: 'get_state', id, bridgeRun: event.bridgeRun,
+          success: true, data: { sessionId: 'copy' } });
+        for (const id of ['a', 'b']) branch.send({ type: 'get_state', id });
+        activeSource = { ...source, sessionId: 'copy' };
+        assert.deepEqual(branch.reconcile(state(first)), source);
+        assert.equal(branch.pending(), false);
+        assert.equal(branch.reconcile({ ...state(first === 'a' ? 'b' : 'a'), data: { sessionId: 'source' } }), false);
+        activeSource = { ...source };
+      });
+    }
+    await check('public state observed ahead of the clone confirmation survives a missing private readback', async () => {
+      const event = await startClone('early-copy', {});
+      branch.send({ type: 'get_state', id: 'early-read' });
+      assert.equal(branch.reconcile({ type: 'response', command: 'get_state', id: 'early-read', bridgeRun: event.bridgeRun,
+        success: true, data: { sessionId: 'copy' } }), null);
+      activeSource = { ...source, sessionId: 'copy' };
+      await confirm(event);
+      assert.equal(published.at(-1).result.data.sessionId, 'copy');
+      assert.deepEqual(published.at(-1).owner, source);
+      assert.equal(branch.pending(), false);
+      activeSource = { ...source };
+    });
+    await check('only a host-verified unconfirmed clone retains the safe code after model projection', async () => {
+      const { sanitizeModelEvent } = await load('server/provider-auth-sdk.js');
+      const event = await startClone('project-unknown', {});
+      await confirm(event);
+      const result = { ...published.at(-1).result, error: 'raw-secret', data: { sessionFile: 'raw-secret' } };
+      assert.equal(sanitizeModelEvent(result).code, undefined);
+      assert.equal(sanitizeModelEvent(result, null, 'raw-secret').code, undefined);
+      const safe = sanitizeModelEvent(result, null, result.code);
+      assert.equal(safe.code, 'branch_unconfirmed'); assert.doesNotMatch(JSON.stringify(safe), /raw-secret|重试/);
+      branch.reset();
+    });
     const pending = rpc.request({ type: 'switch_session', sessionPath: 'next' }, { timeoutMs: 1000 });
     const interrupted = lastMutation();
     const epoch = rpc.providerSessionEpoch();

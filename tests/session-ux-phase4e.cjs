@@ -262,7 +262,7 @@ const { JSDOM } = require('jsdom');
 
   const sessions = await import('../public/sessions.js');
   const { configureRuntimeSessions, openRuntimeSessions } = await import('../public/runtime-sessions.js');
-  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot, refreshRuntimeViews } = await import('../public/runtime-state.js');
   const { runtimeSessionAction } = await import('../public/api.js');
   const { createSessionFocus, createSessionSelection } = await import('../public/session-selection.js');
   const { S } = await import('../public/state.js');
@@ -421,6 +421,225 @@ const { JSDOM } = require('jsdom');
   ok('独立会话详情同时显示上一轮完成和当前运行异常', details().includes('已完成') && details().includes('运行异常'));
   await waitFor(() => legacySwitches.includes('E') && !modalRow('E').dataset.outcome, 'E 的结果被读掉');
   modalButton('关闭').click();
+
+  /* BUG-V100-29：即使目标行在折叠区或视口外，仍有不抢焦点、可定位的应用内通知。 */
+  const { initSidebarNotifications } = await import('../public/sidebar-notifications.js');
+  const { setRuntimeFocusHandler } = await import('../public/runtime-nav.js');
+  const bell = document.querySelector('#sidebarNotifications');
+  bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
+  const notice = () => document.querySelector('.sidebar-notice-panel button');
+  const toasts = () => [...document.querySelectorAll('.ui4-feedback-toast:not([data-leaving])')];
+  let hidden = false, blurred = false;
+  Object.defineProperty(document, 'hidden', { get: () => hidden });
+  Object.defineProperty(document, 'hasFocus', { value: () => !hidden && !blurred });
+  const picks = [];
+  setRuntimeFocusHandler(id => picks.push(id));
+  outside.focus();
+  let selectedId = 'A';
+  const notifications = initSidebarNotifications({ selected: () => selectedId });
+  let revision = 30;
+  const publish = (id, result, over = {}) => {
+    const item = record(id, '2026-01-01T00:00:00.000Z', { owner: owner(id), lifecycle: 'ready',
+      revision: ++revision, title: 'private-session-title', attention: Boolean(result), outcome: result, ...over });
+    return observeRuntimeFrame({ type: 'runtime_state', owner: item.owner, item });
+  };
+  const baselineToasts = toasts().length;
+  publish('B', outcome('completed', 2));
+  ok('后台任务收尾后，铃铛和非阻断轻提示均可见，编辑焦点不动', bell.hasAttribute('data-has-notices')
+    && toasts().length === baselineToasts + 1 && toasts().at(-1).textContent.includes('已完成')
+    && document.activeElement === outside && !picks.length);
+  const firstToastAction = toasts().at(-1).querySelector('button');
+  publish('B', outcome('completed', 2));
+  publish('B', outcome('failed', 1), { revision: 1 });
+  ok('重复与过期 revision 不产生新提醒', toasts().length === baselineToasts + 1);
+  bell.click();
+  ok('通知不暴露会话名、路径、原生 ID，打开后键盘可操作', notice()?.textContent.includes('已完成')
+    && !/private-session|fixture|s-B/.test(notice().textContent + toasts().at(-1).textContent)
+    && document.activeElement === notice() && !picks.length);
+  notice().click();
+  ok('点击铃铛里的单条结果只导航到原 owner', picks.join(',') === 'B' && !notice());
+  publish('B', null, { focused: true });
+  ok('读掉结果后铃铛自动撤下', !bell.hasAttribute('data-has-notices'));
+  publish('B', outcome('completed', 2), { owner: { ...owner('B'), runtimeGeneration: 'two' } });
+  firstToastAction.click();
+  ok('同会话换代复用终态序号，旧轻提示也不能导航到新 owner', picks.length === 1);
+  publish('C', outcome('failed', 2));
+  bell.click();
+  ok('同时有多条未读结果，铃铛内只有一个聚合入口', notice()?.textContent.includes('2 个')
+    && document.querySelectorAll('.sidebar-notice-panel button').length === 1);
+  notice().click();
+  ok('点击聚合提醒只打开最近的未读会话', picks.join(',') === 'B,C');
+  publish('C', null);
+  publish('B', null, { owner: { ...owner('B'), runtimeGeneration: 'two' } });
+  const priorCount = toasts().length;
+  const prior = record('D', '2026-01-01T00:00:00.000Z', { owner: owner('D'), lifecycle: 'ready',
+    attention: true, outcome: outcome('interrupted', 3), revision: ++revision });
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [prior] });
+  publish('D', prior.outcome);
+  ok('快照恢复未读摘要但不重放轻提示，包括恢复后的重复状态', bell.hasAttribute('data-has-notices')
+    && toasts().length === priorCount);
+  publish('D', null);
+  hidden = true;
+  publish('D', outcome('unknown', 4));
+  ok('窗口隐藏期间不让轻提示过期', bell.hasAttribute('data-has-notices') && toasts().length === priorCount);
+  hidden = false;
+  window.dispatchEvent(new window.Event('focus'));
+  document.dispatchEvent(new window.Event('visibilitychange'));
+  ok('恢复窗口后提示一次，未确认结果不冒充成功', toasts().length === priorCount + 1
+    && toasts().at(-1).textContent.includes('未确认'));
+  publish('D', null);
+  const beforeClose = toasts().length;
+  hidden = true;
+  publish('D', outcome('failed', 5));
+  observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'backend', conversationId: 'D',
+    owner: owner('D'), item: record('D', prior.createdAt, { revision: ++revision }) });
+  hidden = false;
+  window.dispatchEvent(new window.Event('focus'));
+  ok('关闭会话会撤销尚未展示的提醒', !bell.hasAttribute('data-has-notices') && toasts().length === beforeClose);
+
+  const newerB = { owner: { ...owner('B'), runtimeGeneration: 'two' } };
+  publish('C', outcome('completed', 90));
+  publish('B', outcome('completed', 3), newerB);
+  const bAction = toasts().at(-1).querySelector('.ui4-feedback-toast-action');
+  publish('C', outcome('completed', 90)); // 同一结果的后续状态并非新终态。
+  refreshRuntimeViews();
+  bell.click(); notice().click();
+  ok('无新帧刷新不按创建顺序、局部终态序号或非终态更新重排已知提醒', picks.at(-1) === 'B');
+  publish('B', null, newerB);
+  publish('B', outcome('completed', 4), newerB);
+  const nextAction = toasts().at(-1).querySelector('.ui4-feedback-toast-action');
+  picks.length = 0;
+  bAction.click(); nextAction.click();
+  ok('30 秒内同会话新一轮完成有新的可用按钮，上一轮已撤下', bAction !== nextAction
+    && (!bAction.isConnected || bAction.disabled) && picks.join(',') === 'B');
+  publish('C', null);
+  publish('B', null, newerB);
+  const older = record('C', prior.createdAt, { owner: owner('C'), lifecycle: 'ready', attention: true,
+    outcome: outcome('completed', 91), revision: ++revision });
+  const later = record('B', prior.createdAt, { ...newerB, lifecycle: 'ready', attention: true,
+    outcome: outcome('completed', 5), revision: ++revision });
+  const beforeRestore = toasts().length;
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [later, older] });
+  bell.click(); notice().click();
+  ok('新恢复的未读按同一后端全局 revision 定序且不补发历史轻提示', picks.join(',') === 'B,B'
+    && toasts().length === beforeRestore);
+  publish('C', null);
+  publish('B', null, newerB);
+
+  let sequence = runtimeStore.get('A').cursor;
+  const activeFrame = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: ++sequence, event });
+  const activeState = (activity, over = {}) => publish('A', null, { focused: true, activity, eventSequence: sequence, ...over });
+  const settleHidden = (generationResult = { outcome: 'success' }) => {
+    hidden = true;
+    activeState('running');
+    assert.ok(activeFrame({ type: 'agent_start' }));
+    const event = { type: 'agent_settled', generationResult };
+    assert.ok(activeFrame(event));
+    notifications.settledWhileAway(owner('A'), event);
+  };
+  const wake = () => {
+    hidden = false;
+    blurred = false;
+    window.dispatchEvent(new window.Event('focus'));
+    document.dispatchEvent(new window.Event('visibilitychange'));
+  };
+  const settleAway = () => {
+    settleHidden();
+    wake();
+  };
+  const beforeWake = toasts().length;
+  settleAway();
+  ok('窗口先于 idle 帧恢复时不提前宣告完成', toasts().length === beforeWake);
+  activeState('idle'); refreshRuntimeViews();
+  window.dispatchEvent(new window.Event('focus'));
+  ok('匹配的 idle 帧到达后仅补发一次当前会话完成提醒', toasts().length === beforeWake + 1
+    && toasts().at(-1).textContent.includes('当前会话已完成'));
+
+  const failure = { outcome: 'failed', failure: { class: 'server_error' }, hasVisibleOutput: false };
+  for (const backgroundFirst of [false, true]) {
+    const before = toasts().length;
+    const result = outcome('completed', backgroundFirst ? 7 : 6);
+    hidden = true;
+    if (backgroundFirst) publish('B', result, newerB);
+    settleHidden(failure);
+    activeState('idle', { error: 'generation_failed' });
+    if (!backgroundFirst) publish('B', result, newerB);
+    refreshRuntimeViews();
+    ok('窗口隐藏时保留后台铃铛，延后显示两条提示', toasts().length === before && bell.hasAttribute('data-has-notices'));
+    wake();
+    publish('B', result, newerB);
+    wake();
+    const added = toasts().slice(before);
+    const current = added.find(node => node.textContent === '当前会话失败');
+    const background = added.find(node => node.textContent === '后台会话已完成查看');
+    ok((backgroundFirst ? '后台先完成' : '当前先失败') + '，回到窗口后各提示一次，仅后台可查看',
+      added.length === 2 && current && !current.querySelector('.ui4-feedback-toast-action')
+      && background?.querySelector('.ui4-feedback-toast-action:enabled'));
+    publish('B', null, newerB);
+    ok('读掉后台结果仅撤回对应提示', toasts().includes(current) && !toasts().includes(background));
+    current.querySelector('.ui4-feedback-toast-close').click();
+  }
+
+  const beforePendingIdle = toasts().length;
+  settleHidden(failure);
+  publish('B', outcome('completed', 8), newerB);
+  wake();
+  ok('当前会话还在等 idle 帧时，后台结果可以先出现', toasts().length === beforePendingIdle + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+  activeState('idle', { error: 'generation_failed' });
+  ok('撤回后台结果后仍能补发已确认的当前会话失败', toasts().length === beforePendingIdle + 1
+    && toasts().at(-1).textContent === '当前会话失败');
+  toasts().at(-1).querySelector('.ui4-feedback-toast-close').click();
+
+  const beforeGroup = toasts().length;
+  settleHidden(failure);
+  activeState('idle', { error: 'generation_failed' });
+  publish('B', outcome('completed', 9), newerB);
+  publish('C', outcome('interrupted', 92));
+  publish('B', outcome('completed', 9), newerB);
+  refreshRuntimeViews();
+  wake(); wake();
+  const group = toasts().slice(beforeGroup);
+  ok('失焦期间多个后台结果只补发最近一条，铃铛保留全部，当前会话另行提示',
+    bell.title.includes('2 个后台会话') && group.length === 2 && group.some(node => node.textContent === '当前会话失败')
+    && group.some(node => node.textContent === '后台会话已中断查看'));
+  group.find(node => node.textContent === '后台会话已中断查看').querySelector('.ui4-feedback-toast-action').click();
+  ok('聚合轻提示的查看动作导航到最近一次实际收尾的会话', picks.at(-1) === 'C');
+  publish('C', null);
+  wake();
+  ok('本批已提示后读掉最近一条，不重播较早的后台结果', toasts().length === beforeGroup + 1
+    && bell.title.includes('后台会话已完成'));
+  publish('B', null, newerB);
+  toasts().at(-1).querySelector('.ui4-feedback-toast-close').click();
+
+  settleHidden(failure);
+  activeState('idle', { error: 'generation_failed' });
+  publish('B', outcome('completed', 10), newerB);
+  selectedId = 'C';
+  refreshRuntimeViews();
+  wake();
+  ok('失焦时已切换会话，旧会话的当前提示作废，后台结果仍有效', toasts().length === beforeGroup + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+  selectedId = 'A';
+  blurred = true;
+  publish('B', outcome('completed', 11), newerB);
+  publish('C', outcome('failed', 93));
+  publish('C', null, { activity: 'running' });
+  ok('窗口可见但失焦时暂缓展示', toasts().length === beforeGroup && bell.title.includes('后台会话已完成'));
+  wake(); wake();
+  ok('最新后台结果换轮失效，补发本批仍未读的上一条一次', toasts().length === beforeGroup + 1
+    && toasts().at(-1).textContent === '后台会话已完成查看');
+  publish('B', null, newerB);
+
+  settleAway();
+  activeState('idle', { eventSequence: sequence + 1 });
+  settleAway();
+  activeState('idle', { owner: { ...owner('A'), runtimeGeneration: 'other' } });
+  ok('新序号或 owner 已取代待确认的结束帧，不补发过期提醒', toasts().length === beforeWake + 1);
+  notifications.dispose();
+  setRuntimeFocusHandler(null);
 
   console.log(`\nSession UX P4-E: ${checks}/${checks}`);
   dom.window.close();

@@ -146,6 +146,28 @@ export function createRouter({
   commandAdmission = async () => false,
   restartGuard = async () => {},
 }) {
+  function requestOwner(req) {
+    try { return JSON.parse(req.headers['x-pi-gui-owner'] || 'null'); } catch { return null; }
+  }
+  function matchesLegacyOwner(req) {
+    const expected = requestOwner(req);
+    const actual = legacyScope?.();
+    return expected && actual && Object.keys(expected).length === Object.keys(actual).length
+      && Object.keys(actual).every(k => expected[k] === actual[k]);
+  }
+  async function recoverClone(req, res) {
+    try {
+      const body = parseJsonObject((await readRawBody(req, 2048)).toString('utf8'));
+      if (Object.keys(body).length !== 2 || !body.id || typeof body.id !== 'string' || body.id.length > 256
+          || typeof body.revision !== 'string' || !/^\d{1,16}\.\d{1,16}$/.test(body.revision)) {
+        return json(res, 400, { ok: false, code: 'invalid_request' });
+      }
+      const result = rpc.recoverClone(body, requestOwner(req));
+      return json(res, result.ok ? 200 : 409, result);
+    } catch (error) {
+      if (!sendRequestError(res, error)) return json(res, 400, { ok: false, code: 'invalid_request' });
+    }
+  }
   function handleCommand(req, res) {
     // 必须按 Buffer 累积再一次性解码：逐块 body += chunk 会在 chunk 边界
     // 把多字节字符切开，中文就会变成乱码。
@@ -181,6 +203,11 @@ export function createRouter({
           }
           if (await commandAdmission(cmd)) return json(res, 200, { ok: true });
           admissionGuard?.();
+          // Clone always targets one native source, even without parallel
+          // runtimes. Recheck after body/admission awaits, just before write.
+          if (cmd.type === 'clone' && !matchesLegacyOwner(req)) {
+            return json(res, 409, { ok: false, code: 'stale_runtime', error: '原会话已变化，请核对后再复制。' });
+          }
           await rpc.send(cmd);
           return json(res, 200, { ok: true });
         } catch (err) {
@@ -309,11 +336,13 @@ export function createRouter({
       if (denied) return json(res, denied.code, { ok: false, error: denied.error });
       return sessions.handle(req, res, url);
     }
+    // The confirmed copy may already be active. The writer verifies both the
+    // original owner in this header and its own current identity in one step.
+    if (url.pathname === '/api/command/clone-status' && req.method === 'POST' && rpc.recoverClone) {
+      return recoverClone(req, res);
+    }
     if (req.method !== 'GET' && requireLegacyScope()) {
-      let expected;
-      try { expected = JSON.parse(req.headers['x-pi-gui-owner'] || 'null'); } catch { expected = null; }
-      const actual = legacyScope?.();
-      if (!expected || !actual || Object.keys(actual).some(k => expected[k] !== actual[k]) || Object.keys(expected).length !== Object.keys(actual).length) {
+      if (!matchesLegacyOwner(req)) {
         return json(res, 409, { ok: false, code: 'stale_runtime', error: '请求缺少当前会话身份，请同步状态后重试。' });
       }
     }

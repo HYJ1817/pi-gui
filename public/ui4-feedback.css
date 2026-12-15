@@ -14,6 +14,11 @@
   scrollbar-gutter: stable;
 }
 
+/* 选择模型时让出输入区上方的交互层，关闭后恢复普通 Toast 层级。 */
+body:has(> #composerPopover.model-mode:not([hidden])) > .toasts.ui4-feedback-toasts {
+  z-index: 69;
+}
+
 .ui4-feedback-toast {
   pointer-events: auto;
   position: relative;

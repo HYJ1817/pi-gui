@@ -18,11 +18,23 @@ let checks = 0; const check = async (name, fn) => { await fn(); checks++; consol
   registry.resume = (...args) => { resumes.push(args); return resume(...args); };
   const auth = createAuth({ token: 'fixture-auth', port: 7788, appId: 'pi-gui', protocol: 1, version: '0.22.0' });
   const legacy = { backendInstance: 'primary', runtimeId: 'classic', runtimeGeneration: '1' };
-  const router = createRouter({ auth, sse: { subscribe() {} }, rpc: { getState: () => ({ state: 'ready' }), send: cmd => wire.push({ legacy: true, ...cmd }) },
+  let afterAdmission = null;
+  const router = createRouter({ auth, commandAdmission: async () => { afterAdmission?.(); return false; }, sse: { subscribe() {} }, rpc: { getState: () => ({ state: 'ready' }), send: cmd => wire.push({ legacy: true, ...cmd }) },
     runtimeSessions: createRuntimeRoutes({ registry }), requireLegacyScope: () => registry.liveCount() > 0, legacyScope: () => legacy });
   const server = http.createServer(router); await new Promise(r => server.listen(0, '127.0.0.1', r)); const base = `http://127.0.0.1:${server.address().port}`;
   const post = async (body, headers = {}, endpoint = '/api/runtime-sessions') => { const r = await fetch(base + endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Pi-Gui-Token': 'fixture-auth', ...headers }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
   try {
+    await check('Classic clone requires the original owner even without a parallel runtime, including across admission', async () => {
+      const cmd = { id: 'clone-fixture', type: 'clone' };
+      const headers = { 'X-Pi-Gui-Owner': JSON.stringify(legacy) };
+      assert.equal((await post(cmd, {}, '/api/command')).status, 409);
+      afterAdmission = () => { legacy.runtimeGeneration = '2'; };
+      assert.equal((await post(cmd, headers, '/api/command')).status, 409);
+      afterAdmission = null; legacy.runtimeGeneration = '1';
+      assert.equal(wire.length, 0);
+      assert.equal((await post(cmd, headers, '/api/command')).status, 200);
+      assert.deepEqual(wire.pop(), { legacy: true, ...cmd });
+    });
     await check('runtime HTTP受现有 token鉴权', async () => { const r = await fetch(base + '/api/runtime-sessions'); assert.equal(r.status, 401); });
     await check('跨 Origin token正确仍拒绝', async () => assert.equal((await post({ action: 'start', args: { id: 'w', epoch: 'e' } }, { Origin: 'https://foreign.invalid' })).status, 403));
     const started = await post({ action: 'start', allowThird: true, args: { id: 'w', epoch: 'e', allowThird: true } }); assert.equal(started.body.ok, true);

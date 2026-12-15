@@ -106,6 +106,29 @@ const item = id => ({ conversationId: ids[id] || id, kind: 'project', title: 'Ti
       assert.deepEqual(JSON.parse(sent[0].headers['X-Pi-Gui-Runtime-Owner']), owner('A'));
       assert.equal(sent[0].headers['X-Pi-Gui-Owner'], undefined); assert.equal(downloads.length, 1);
     });
+    await check('Rename validates an empty or whitespace title visibly and never submits an IME confirmation', async () => {
+      select('A'); await tick(); menu(); find('重命名会话').click();
+      const input = d.querySelector('#modalCard input'), save = find('保存');
+      const type = value => { input.value = value; input.dispatchEvent(new w.Event('input', { bubbles: true })); };
+      for (const bad of ['', '   ', '\u3000\t\u00a0']) {
+        type(bad);
+        assert.equal(save.disabled, true);
+        assert.equal(input.getAttribute('aria-invalid'), 'true');
+        const error = d.getElementById(input.getAttribute('aria-describedby'));
+        assert.ok(error && !error.hidden && error.textContent.includes('不能为空'));
+        save.click(); input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        await tick(); assert.ok(!d.getElementById('modal').hidden);
+        assert.equal(w.runtimeStore.get(ids.A).item.title, 'Title A');
+      }
+      type('可修改的标题');
+      assert.equal(save.disabled, false);
+      assert.ok(!input.hasAttribute('aria-invalid'));
+      assert.ok(!input.hasAttribute('aria-describedby'));
+      input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+      await tick();
+      assert.equal(calls.filter(call => call.path === '/api/session-titles/rename').length, 0);
+      find('取消').click();
+    });
     await check('More-menu rename keeps captured conversation and nonempty title after switching', async () => {
       select('A'); await tick(); menu(); const rename = find('重命名会话'); select('B'); rename.click();
       const input = d.querySelector('#modalCard input'); assert.equal(input.value, 'Title A'); input.value = 'Renamed A';

@@ -40,6 +40,17 @@ let checks=0;const ok=(v)=>{assert.ok(v);checks++;};
     await new Promise(r=>setTimeout(r,20));abort.abort();await waiting;await new Promise(r=>setTimeout(r,20));
     ok(host.manager.snapshot().processes.find(p=>p.id===fresh.process.id).state==='exited');
     ok(host.manager.snapshot().processes.find(p=>p.id===other.process.id).state==='starting');
+    const source={sessionId:'source',runtimeGeneration:'1'};
+    const clone={type:'response',command:'clone',success:true,bridgeRun:1};
+    const original=host.manager.snapshot();
+    for(const e of [{...clone,data:{cancelled:true}}, {...clone,success:false}, {...clone,data:{sessionId:'source'}},
+      {...clone,bridgeRun:2,data:{sessionId:'other'}}]){
+      host.observe(e,source);
+      ok(host.manager.snapshot().enabled&&host.manager.snapshot().generation===original.generation);
+      ok(host.manager.snapshot().processes.find(p=>p.id===other.process.id).state==='starting');
+    }
+    host.observe({...clone,data:{sessionId:'copy'}},source);
+    ok(!host.manager.snapshot().enabled&&host.manager.snapshot().generation!==original.generation);
     const oldToken=config.env.PI_GUI_PROCESS_TOKEN;await host.prepare();
     const stale=await extension.transport({url:config.env.PI_GUI_PROCESS_URL,token:oldToken},'/state',{requestId:'old'});ok(stale.code==='unauthorized');
     const projected=projectProcessEvent({type:'tool_execution_start',toolName:'gui_process_start',args:{env:{API_KEY:'raw-secret'},args:['raw-secret']}});ok(!JSON.stringify(projected).includes('raw-secret'));

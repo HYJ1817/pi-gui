@@ -91,7 +91,7 @@ export async function getJSON(url, headers, { signal } = {}) {
 /** POST / DELETE 一个 JSON 接口。网络层失败同样返回结构化结果，不抛。 */
 export async function sendJSON(url, { method = 'POST', body, contentType, headers, applicationScoped = false, signal } = {}) {
   if (url === '/api/restart' || url === '/api/sessions/switch' || url.includes('/open-session')
-    || (url === '/api/command' && ['abort', 'new_session', 'fork', 'switch_session', 'steer', 'follow_up'].includes(body?.type))) S.cancelFallback?.('user-operation');
+    || (url === '/api/command' && ['abort', 'new_session', 'fork', 'clone', 'switch_session', 'steer', 'follow_up'].includes(body?.type))) S.cancelFallback?.('user-operation');
   const opts = { method };
   if (signal) opts.signal = signal;
   if (contentType) {
@@ -158,7 +158,10 @@ export const stopSubagentConversation = body => sendJSON('/api/subagents/convers
 
 /* ---------- 状态 / 项目 ---------- */
 
-export const fetchStatus = () => getJSON('/api/status');
+export const fetchStatus = signal => getJSON('/api/status', undefined, { signal });
+export const checkClassicClone = (id, revision, source, signal) => sendJSON('/api/command/clone-status', {
+  body: { id, revision }, headers: { 'X-Pi-Gui-Owner': JSON.stringify(source) }, signal,
+});
 let runtimeReadSequence = 0;
 export async function fetchRuntimeSessions({ signal } = {}) {
   const sequence = ++runtimeReadSequence;
