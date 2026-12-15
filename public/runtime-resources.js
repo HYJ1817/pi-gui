@@ -12,7 +12,13 @@ export function resourceText(resources = runtimeStore.resources()) {
   }
   return uiText(`${resources.totalCount} 个会话正在运行`, `${resources.totalCount} sessions running`);
 }
-export function runtimeActionNotice(result) {
+export function runtimeActionNotice(result, action) {
+  if (action === 'restart' && result?.code === 'session_unavailable') {
+    return uiText(
+      '无法核对会话历史，重启未完成。请确认原会话文件可用，再刷新会话状态。',
+      'Restart could not verify session history. Check the original session file and refresh the session status.',
+    );
+  }
   if (result?.code === 'runtime_busy') {
     return uiText(
       '此会话已有任务正在执行，草稿已保留；可以切到其它会话继续。',

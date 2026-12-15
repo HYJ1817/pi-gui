@@ -382,7 +382,7 @@ function runtimeMenu(s) {
           try { await refreshRuntimeResources({ afterMutation: true }); }
           catch { /* Best-effort readback; never hide or retry the actual outcome. */ }
         }
-        if (result?.ok !== true && stillCurrent()) toast(runtimeActionNotice(result) || result?.error || '会话操作未完成。', 'warn');
+        if (result?.ok !== true && stillCurrent()) toast(runtimeActionNotice(result, action) || result?.error || '会话操作未完成。', 'warn');
         return result;
       } catch {
         if (stillCurrent()) toast('会话操作未完成，请重试。', 'warn');

@@ -40,6 +40,11 @@ const { JSDOM } = require('jsdom');
   count = 100; result = await launch({ action: 'resume', conversationId: 'later' });
   ok('subsequent sessions are not capped by count', result.ok && count === 101 && requests.length === 4 && confirms === 0);
   ok('no implicit kill stop close archive or restart', requests.every(p => ['start', 'resume', 'open-session'].includes(p.action)));
+  const historyFailure = { code: 'session_unavailable', error: 'fixture-path' };
+  const restartNotice = runtimeActionNotice(historyFailure, 'restart');
+  ok('restart explains missing history without exposing paths or promising the child survived',
+    /历史.*重启/.test(restartNotice) && !/fixture-path|已保留/.test(restartNotice));
+  ok('opening historical sessions keeps its own guidance', runtimeActionNotice(historyFailure) === null);
   const guardNotice = runtimeActionNotice({ code: 'tool_guard_unavailable' });
   ok('guard recovery notice preserves input and targets only the affected session', /输入已保留/.test(guardNotice) && /手动重启受影响会话/.test(guardNotice) && !/重启应用/.test(guardNotice));
   ok('busy notice still preserves the current draft', /草稿已保留/.test(runtimeActionNotice({ code: 'runtime_busy' })));

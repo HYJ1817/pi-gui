@@ -1336,7 +1336,7 @@ async function restartSelectedRuntime(target = selectedRuntimeActionTarget(), ch
     try { await refreshRuntimeResources({ afterMutation: true }); }
     catch { /* Readback must not hide an accepted restart or trigger another one. */ }
     if (workspaceView() === 'runtime' && sessionSelection.selected === target.id) {
-      const notice = runtimeActionNotice(result);
+      const notice = runtimeActionNotice(result, 'restart');
       if (!result?.ok) toast(notice || result?.error || '会话重启未获确认。', 'warn');
     }
     return result;

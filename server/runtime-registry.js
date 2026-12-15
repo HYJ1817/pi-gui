@@ -700,6 +700,13 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
     }
     return true;
   }
+  function verifyStoredSession(record, file) {
+    if (typeof file !== 'string' || !file || (record.sessionIdentity && !record.sessionLocator)
+      || (record.sessionLocator && rootKey(file) !== rootKey(record.sessionLocator))
+      || !readSessionText(file, { maxBytes: 0, expected: {
+        sessionId: record.sessionId, cwd: record.workspace.cwd, sessionIdentity: record.sessionIdentity,
+      } }).ok) throw fail('session_unavailable');
+  }
   async function launchRecord(record, options = {}) {
     guardStore(); const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
     if (!options.workspaceChecked) await validateWorkspace(record.workspace, record.sessionId); guardStore();
@@ -778,9 +785,7 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       }) : null;
       if (isSubagentRequestId(record.requestId)) executionProfile = validateSubagentExecutionProfile(executionProfile, record.requestId);
       if (!belongs(live)) throw fail('stale_runtime');
-      if (record.sessionIdentity && !readSessionText(record.sessionLocator, { maxBytes: 0, expected: {
-        sessionId: record.sessionId, cwd: record.workspace.cwd, sessionIdentity: record.sessionIdentity,
-      } }).ok) throw fail('session_unavailable');
+      if (record.sessionIdentity) verifyStoredSession(record, record.sessionLocator);
       live.adapter = await factory({ cwd: record.workspace.cwd, workspace: { ...record.workspace }, owner: owner(live),
         sessionId: record.sessionId, sessionLocator: record.sessionLocator, sessionIdentity: record.sessionIdentity,
         unflushedBranch: record.unflushedBranch === true,
@@ -1680,18 +1685,53 @@ export function createRuntimeRegistry({ dataDir, factory, resolveWorkspace, vali
       publish({ type: 'runtime_state', owner: owner(live), item: summary(live.record) }); throw fail('cleanup_pending'); });
     return live.retirePromise;
   }
-  function close(expected) {
-    const live = resolve(expected, true);
+  function assertClosable(live) {
     /* 关闭/重启**仍然可用**的 Runtime 会销毁事务的 RPC 通道与恢复能力；
      * 结果未知期间必须先经 recover 收口，不能靠关闭来“释放”锁。
      * 生命周期已经不是 ready（bridge 已退出，或身份回读失败）时，通道无法
      * 继续核对事务，允许用户显式关闭/重启；事务保持未确认，不会伪造成功。 */
     if (live.lifecycle === 'ready' && (live.editing || live.editTurn || live.editUnresolved)) throw fail('edit_in_progress');
+  }
+  function close(expected) {
+    const live = resolve(expected, true);
+    assertClosable(live);
     pendingResumes.delete(live.record.conversationId);
     live.retired = true;
     return serialize(() => retire(live));
   }
-  async function restart(expected) { const live = resolve(expected, true), id = live.record.conversationId; await close(expected); return resume(id); }
+  async function restart(expected) {
+    const live = resolve(expected, true), record = live.record;
+    const captured = { ...expected };
+    assertClosable(live);
+    // Prove a bound session is recoverable *before* closing its only working
+    // channel. Never reserve a replacement or block close while awaiting I/O.
+    // A start still in flight must remain synchronously revocable.
+    if (!live.retired && live.everReady && record.sessionId) {
+      guardStore();
+      const blocked = beforeStart(record.workspace); if (blocked) throw fail(blocked);
+      await validateWorkspace(record.workspace, record.sessionId);
+      resolve(captured);
+      let file = record.sessionLocator;
+      if (live.adapter?.sessionLocator) {
+        try {
+          file = await live.adapter.sessionLocator({ sessionId: record.sessionId, sessionFile: record.sessionLocator },
+            { requireExisting: !record.unflushedBranch });
+        } catch {
+          resolve(captured);
+          throw fail('session_unavailable');
+        }
+      }
+      resolve(captured);
+      guardStore();
+      const after = beforeStart(record.workspace); if (after) throw fail(after);
+      if (conflictingNativeSession(record.sessionId, record.conversationId)) throw fail('session_in_use');
+      if (file || record.sessionLocator || record.sessionIdentity) verifyStoredSession(record, file);
+    }
+    // close rechecks edit/owner guards synchronously. Resume, factory and
+    // launch independently repeat their proofs; this check grants no lease.
+    await close(captured);
+    return resume(record.conversationId);
+  }
   async function invalidateWorkspace(id) {
     const targets = [...lives.values()].filter(l => l.record.workspace.workspaceId === id);
     if (targets.some(l => l.editing || l.editTurn || l.editUnresolved)) throw fail('edit_in_progress');
