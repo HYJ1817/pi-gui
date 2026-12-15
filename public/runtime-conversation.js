@@ -1474,6 +1474,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const controller = new AbortController();
     view.submitController = controller;
     let armedId, modelIntent;
+    const ownsBackend = () => alive && !controller.signal.aborted && store.backendEpoch() === backendEpoch;
     const attached = () => !controller.signal.aborted && view.attachments.length === attachments.length
       && (!attachments.length || ownsUpload(target, scope)
         && attachments.every(a => view.attachments.includes(a) && !a.loading && !attachmentSendBlocked(a)));
@@ -1484,30 +1485,34 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     playSendFlight(send); draw();
     try {
       if (!record.owner && record.item.provisional === true) await models?.prepareDraft?.(target);
-      if (!alive || controller.signal.aborted || resumeWorkspace(store.get(target)?.item) !== workspace) return;
+      if (!ownsBackend() || resumeWorkspace(store.get(target)?.item) !== workspace) return;
       modelIntent = models?.captureSendIntent?.(target);
       let owner = record.owner?.sessionId ? { ...record.owner } : null;
       if (fromDormant) {
         await view.autoHistory;
+        if (!ownsBackend()) return;
         if (inFlightRestore) {
           const resumed = await inFlightRestore;
-          if (!alive) return;
+          if (!ownsBackend()) return;
           if (!resumed?.ok || !resumed.owner?.sessionId) return;
           owner = { ...resumed.owner };
         } else if (!owner?.sessionId) {
           if (runtimeLifecyclePending(target)) {
             await runRuntimeLifecycleAction(target, () => {});
-            if (!alive) return;
+            if (!ownsBackend()) return;
           }
           const dormant = store.get(target);
-          if (!alive || !dormant || resumeWorkspace(dormant.item) !== workspace
+          if (!ownsBackend() || !dormant || resumeWorkspace(dormant.item) !== workspace
             || (locator && !sameStableLocator(locator, extractStableLocator(dormant.item, dormant.owner)))) return;
           if (dormant.owner) {
             owner = dormant.item.lifecycle === 'ready' && dormant.owner.sessionId
               ? { ...dormant.owner }
               : await waitForReadyOwner(target, dormant.owner, workspace, locator, view);
           } else if (dormant.item.lifecycle === 'dormant' && !inFlightRestore) {
-            const result = await runRuntimeLifecycleAction(target, () => launchRuntimeSession({ action: 'resume', conversationId: target }));
+            const result = await runRuntimeLifecycleAction(target, () => ownsBackend()
+              ? launchRuntimeSession({ action: 'resume', conversationId: target })
+              : { ok: false });
+            if (!ownsBackend()) return;
             if (!result?.ok) {
               view.notice = runtimeActionNotice(result) || '会话恢复未获确认，草稿已保留。';
               return;
@@ -1518,9 +1523,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           }
         }
       }
+      if (!ownsBackend()) return;
       if (owner && store.get(target)?.needsNativeHistory) await hydrate?.(target, owner);
       const currentRecord = store.get(target);
-      if (!alive) return;
+      if (!ownsBackend()) return;
       if (!owner?.sessionId || !same(currentRecord?.owner, owner) || !same(owner, currentRecord?.owner)
         || currentRecord.item.lifecycle !== 'ready' || !sameTurn(currentRecord)) {
         view.notice = '会话尚未就绪或运行身份已变化，草稿已保留。';
@@ -1530,11 +1536,13 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         view.notice = '历史尚未同步，草稿已保留。请重试发送。';
         return;
       }
-      if (modelIntent ? !await modelIntent.confirm(owner) : models?.applyDraft && !await models.applyDraft(target)) {
+      const modelConfirmed = modelIntent ? await modelIntent.confirm(owner) : !models?.applyDraft || await models.applyDraft(target);
+      if (!ownsBackend()) return;
+      if (!modelConfirmed) {
         view.notice = '模型偏好尚未得到 Pi 确认，草稿已保留。请重新选择模型后发送。';
         return;
       }
-      if (!alive || !same(store.get(target)?.owner, owner)) return;
+      if (!same(store.get(target)?.owner, owner)) return;
       view.submitOwner = owner;
       if (fromDormant && active && target === id && selection === focusEpoch) onResume?.(target, owner);
       if (view.history !== view.nativeHistory?.payload) view.history = null;
@@ -1555,7 +1563,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       const currentOwner = () => {
         const current = store.get(target);
         const transport = channel ? transportAtStart : getRuntimeTransport();
-        return alive && transport.online && !transport.recovering
+        return ownsBackend() && transport.online && !transport.recovering
           && (channel || transport.epoch === transportAtStart.epoch)
           && (!modelIntent || modelIntent.current(owner)) && same(current?.owner, owner) && same(owner, current?.owner)
           && current.item.lifecycle === 'ready' && sameTurn(current);
@@ -1586,7 +1594,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           if (armed === false) return;
           if (armed) { command = armed; armedId = command.id; }
         } catch { /* 自动备用是增强：装配异常不阻断普通发送 */ }
-        if (!alive) return;
+        if (!ownsBackend()) return;
       }
       if (!currentOwner() || !attached() || (images.length && imageBlocked(target))) {
         view.notice = '会话或附件状态已变化，草稿已保留。'; return;
@@ -1605,13 +1613,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       view.dispatching = true; view.attachmentRevision++;
       if (active && id === target) draw();
+      if (!currentOwner() || !attached()) return;
       const result = await runtimeSessionAction({ action: 'command', owner, command, ...(steer ? { cursor: steerCursor } : {}) },
         { signal: fallback?.signal?.(target, armedId) });
-      fallback?.submissionResult?.(target, armedId, result?.ok === true);
-      armedId = undefined;
       // A receipt from a retired writer cannot consume the durable draft or attachments.
       const latestOwner = store.get(target)?.owner;
-      if (!alive || store.backendEpoch() !== backendEpoch || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
+      if (!ownsBackend() || !same(owner, latestOwner) || !same(latestOwner, owner)) return;
+      fallback?.submissionResult?.(target, armedId, result?.ok === true);
+      armedId = undefined;
       if (result.ok) {
         clearSubmittedDraft(target, owner, submittedLocator, draft, revision);
         if (firstProjectSend) {
@@ -1631,7 +1640,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             : runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
       }
     } catch {
-      if (alive && store.backendEpoch() === backendEpoch && !controller.signal.aborted) {
+      if (ownsBackend()) {
         view.notice = '发送未获确认，草稿已保留。';
       }
     } finally {
@@ -1793,7 +1802,10 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
       if (expectedLocator && (!matchesLocator(latest.item, expectedLocator)
         || !result.locator || Object.keys(expectedLocator).some(key => result.locator[key] !== expectedLocator[key]))) {
-        view.history = null; view.notice = '会话历史身份已变化，请重新搜索。'; return;
+        if (store.backendEpoch() === backendEpoch) {
+          view.history = null; view.notice = '会话历史身份已变化，请重新搜索。';
+        }
+        return;
       }
       const payload = { messages: result.messages || [], truncated: result.truncated === true, sessionId: result.sessionId,
         toolSummary: result.toolSummary || null, execution: result.execution || null, match };
