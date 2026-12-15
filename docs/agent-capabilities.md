@@ -132,6 +132,7 @@ Pi 原生 MCP 协议都**没有改**，变的只是前端承载。
 
 2A / 2B 的独占文件分工已随阶段结束。按当前写集协调，集成时核对共享入口、路由、样式与测试链。
 Skills 持有项目信任语义。经典入口读取 `readIndex().trust`，指定工作区通过 `readProjectTrust(cwd)` 查询。
+MCP 的经典与指定工作区都使用 `readProjectTrust(cwd, { requireSaved: true })`，因为独立 MCP 命令只认[持久决定](mcp.md#在-mcp-配置页管理信任bug-v100-42)。
 修改返回形状或信任判定时同时核对 Extensions、MCP 和各 Runtime 的作用域，禁止以当前焦点代替目标身份。
 
 ## 2A 已实现：技能完整管理

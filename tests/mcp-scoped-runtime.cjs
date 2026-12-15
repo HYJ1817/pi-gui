@@ -153,6 +153,40 @@ function check(name, cond, extra) {
     }
     check('作用域证明失败不产生任何 CLI spawn', mcpActionCalls().length === 0, JSON.stringify(mcpActionCalls()));
 
+    /* BUG-42: 已经有 .pi/mcp.json 或首次添加时都要有明确决定。 */
+    {
+      const file = path.join(agentSeedDir, 'trust.json');
+      const other = fs.realpathSync(projectB);
+      fs.writeFileSync(file, JSON.stringify({ [other]: true }));
+      const plan = async () => (await readRevisions(targetA())).projectTrust;
+      const change = (target, token, trusted, extra = {}) => scoped(target, '/api/mcp/config',
+        { action: 'set-project-trust', scope: 'project', __expectedCwd: target.project, confirm: true, trusted, token, ...extra });
+      const readA = async () => (await scoped(targetA(), '/api/mcp/servers')).body;
+      check('没有保存的决定不能写入第一个项目 MCP', (await saveServer(targetA(), 'no', 'ignored')).body?.code === 'project-untrusted'
+        && !fs.existsSync(configFile(projectA)));
+      fs.mkdirSync(path.dirname(configFile(projectA)), { recursive: true });
+      fs.writeFileSync(configFile(projectA), JSON.stringify({ mcpServers: { alpha: { command: 'alpha-command' } } }));
+      const before = await readA();
+      check('仅有 .pi/mcp.json 也需要信任', before.trust?.trusted === false && before.servers?.[0]?.effective?.active === false);
+      const p = await plan();
+      check('预览必须明确给出未信任，不能把信任库路径或其他项目泄漏给页面',
+        p?.trusted === false && !!p?.token && !JSON.stringify(p).includes(other));
+      check('跨项目不能重放确认', (await change(targetB(), p?.token, true)).body?.ok === false);
+      check('缺少显式确认不能授权', (await change(targetA(), (await plan())?.token, true, { confirm: false })).body?.ok === false);
+      check('错误当前目录被拒', (await change(targetA(), (await plan())?.token, true, { __expectedCwd: projectB })).status === 409);
+      const grant = await change(targetA(), (await plan())?.token, true);
+      const after = await readA();
+      check('显式授权后回读目录记录，原配置生效且未假报连接',
+        grant.body?.ok === true && after.trust?.trusted === true && after.servers?.[0]?.effective?.active === true
+        && after.runtime?.ok !== true && JSON.parse(fs.readFileSync(file, 'utf8'))[other] === true,
+        grant.text.slice(0, 140));
+      check('撤销后立即恢复写闸门', (await change(targetA(), (await plan())?.token, false)).body?.ok === true
+        && (await saveServer(targetA(), 'no', 'ignored')).body?.code === 'project-untrusted');
+      assert.equal((await change(targetA(), (await plan()).token, true)).body.ok, true);
+      check('所有预览和信任决定都不执行 MCP 命令', mcpActionCalls().length === 0);
+      fs.unlinkSync(configFile(projectA));
+    }
+
     /* ---------- 2. scoped 写读的落点与跨项目隔离 ---------- */
     {
       const save = await saveServer(targetA(), 'alpha', 'alpha-command');

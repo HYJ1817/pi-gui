@@ -59,6 +59,7 @@ import { json, readBody, parseJsonObject } from './http-utils.js';
 import { readFrontmatterScalar } from './skills-document.js';
 import { pathKey, skillId } from './skills-identity.js';
 import { createSkillsRoutes } from './skills-routes.js';
+import { nearestTrustDecision } from './project-trust.js';
 
 const CONFIG_DIR = '.pi';
 const SKILL_FILE = 'SKILL.md';
@@ -272,7 +273,7 @@ function disabledByPatterns(filePath, patterns, baseDir) {
 /* ---------- 信任状态（对齐 core/trust-manager.js + core/project-trust.js） ---------- */
 
 /** pi 认为「需要信任」的项目资源：.pi 下这几项，以及 cwd/祖先的 .agents/skills。 */
-const TRUST_REQUIRING = ['settings.json', 'extensions', 'skills', 'prompts', 'themes', 'SYSTEM.md', 'APPEND_SYSTEM.md'];
+const TRUST_REQUIRING = ['settings.json', 'mcp.json', 'extensions', 'skills', 'prompts', 'themes', 'SYSTEM.md', 'APPEND_SYSTEM.md'];
 
 function hasTrustRequiringProjectResources(cwd, homeDir) {
   if (!cwd) return false;
@@ -287,29 +288,6 @@ function hasTrustRequiringProjectResources(cwd, homeDir) {
     if (path.resolve(agentsSkills) !== path.resolve(userAgentsSkills) && fs.existsSync(agentsSkills)) return true;
     const parent = path.dirname(dir);
     if (parent === dir) return false;
-    dir = parent;
-  }
-}
-
-/** trust.json 的「最近祖先决定」—— 与 pi 的 findNearestTrustEntry 同语义。 */
-function nearestTrustDecision(trustFile, cwd) {
-  const data = (() => {
-    try {
-      const raw = fs.readFileSync(trustFile, 'utf8');
-      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-      return parsed;
-    } catch {
-      return null;
-    }
-  })();
-  if (!data) return null;
-  let dir = path.resolve(cwd);
-  for (;;) {
-    const v = data[dir];
-    if (v === true || v === false) return { path: dir, decision: v };
-    const parent = path.dirname(dir);
-    if (parent === dir) return null;
     dir = parent;
   }
 }
@@ -331,7 +309,7 @@ function nearestTrustDecision(trustFile, cwd) {
  * assumeResources：按「项目里已经有需要信任的资源」来判定 —— 写入项目级技能之前，
  * 用它预知「写完之后 pi 还信不信任这个项目」。
  */
-function readTrustState({ cwd, agentDir, homeDir, trustOverride, assumeResources = false }) {
+function readTrustState({ cwd, agentDir, homeDir, trustOverride, assumeResources = false, requireSaved = false }) {
   const trustFile = path.join(agentDir, 'trust.json');
   const settingsFile = path.join(agentDir, 'settings.json');
   const base = { trustFile, trustOverride: trustOverride ?? null };
@@ -341,14 +319,18 @@ function readTrustState({ cwd, agentDir, homeDir, trustOverride, assumeResources
   if (trustOverride === true || trustOverride === false) {
     return { ...base, trusted: trustOverride, reason: trustOverride ? 'approve-flag' : 'no-approve-flag', requiresTrust: true };
   }
-  const requiresTrust = assumeResources || hasTrustRequiringProjectResources(cwd, homeDir);
+  const requiresTrust = requireSaved || assumeResources || hasTrustRequiringProjectResources(cwd, homeDir);
   if (!requiresTrust) {
     return { ...base, trusted: true, reason: 'no-project-resources', requiresTrust: false };
   }
-  const decision = nearestTrustDecision(trustFile, cwd);
+  let decision;
+  try { decision = nearestTrustDecision(trustFile, cwd); }
+  catch { return { ...base, trusted: requireSaved ? null : false, reason: 'trust-unavailable', requiresTrust: true }; }
   if (decision) {
     return { ...base, trusted: decision.decision, reason: 'trust-file', requiresTrust: true, decidedAt: decision.path };
   }
+  // pi mcp list/login/logout 只读 ProjectTrustStore，不采纳 RPC 的默认策略。
+  if (requireSaved) return { ...base, trusted: false, reason: 'no-saved-decision', requiresTrust: true };
   const settings = (() => {
     try {
       const parsed = JSON.parse(fs.readFileSync(settingsFile, 'utf8').replace(/^\uFEFF/, ''));
@@ -1137,8 +1119,8 @@ export function createSkills({
     handle,
     // 供测试与其它模块使用。不接受参数：读的永远是当前工作区（它也是全仓库项目信任的唯一来源）
     readIndex: () => buildIndex(),
-    readProjectTrust(cwd) {
-      return cwd ? readTrustState({ cwd, agentDir: AGENT_DIR, homeDir: HOME, trustOverride: approve }) : null;
+    readProjectTrust(cwd, { requireSaved = false } = {}) {
+      return cwd ? readTrustState({ cwd, agentDir: AGENT_DIR, homeDir: HOME, trustOverride: approve, requireSaved }) : null;
     },
     /** 把桌面端的代理线路接进技能市场（server.js 在网络桥就绪后调用一次）。 */
     configureMarket: (options) => routes.configureMarket(options),

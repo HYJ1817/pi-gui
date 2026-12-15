@@ -703,6 +703,76 @@ const resetFiles = () => {
     console.log('  skip I·目录链接（当前环境不能创建 junction/symlink）');
   }
 
+  section('J. 项目信任只能显式授予当前目录');
+  const { createProjectTrust, nearestTrustDecision } = await import('../server/project-trust.js');
+  const trustFile = path.join(AGENT, 'trust.json');
+  const canonical = fs.realpathSync(PROJECT);
+  let epoch = 1;
+  const trust = createProjectTrust({ runtime, agentDir: AGENT, homeDir: TMP, scope: () => epoch, assertAllowed() {} });
+  const decide = (token, trusted, extra = {}) => trust.apply({
+    action: 'set-project-trust', scope: 'project', __expectedCwd: PROJECT, trusted, token, confirm: true, ...extra,
+  });
+  check('J·预览无副作用，拒绝缺确认、篡改路径和过期工作区', () => {
+    const plan = trust.preview();
+    assert.equal(plan.trusted, false);
+    assert.equal(decide(plan.token, true, { confirm: false }).ok, false);
+    assert.equal(decide(plan.token, true, { cwd: TMP }).ok, false);
+    epoch++;
+    assert.equal(decide(plan.token, true).code, 'trust-stale');
+    assert.equal(fs.existsSync(trustFile), false);
+  });
+  check('J·空记录首次确认，重新读盘仍生效；不能复用旧确认', () => {
+    const plan = trust.preview();
+    assert.equal(decide(plan.token, true).ok, true);
+    assert.deepEqual(read(trustFile), { [canonical]: true });
+    assert.equal(nearestTrustDecision(trustFile, PROJECT).decision, true);
+    assert.equal(decide(plan.token, false).code, 'trust-stale');
+  });
+  check('J·撤销写入明确的 false，不会继承父目录 true，兄弟项目不变', () => {
+    const parent = path.dirname(canonical);
+    const other = path.join(parent, 'other');
+    write(trustFile, { [parent]: true, [other]: null });
+    assert.equal(trust.preview().trusted, true);
+    assert.equal(decide(trust.preview().token, false).ok, true);
+    assert.deepEqual(read(trustFile), { [parent]: true, [other]: null, [canonical]: false });
+    assert.equal(nearestTrustDecision(trustFile, PROJECT).decision, false);
+  });
+  check('J·陈旧记录、其他 Pi 持有锁、项目目录替换都不能授权', () => {
+    const plan = trust.preview();
+    write(trustFile, {});
+    assert.equal(decide(plan.token, true).ok, false);
+    const lock = trustFile + '.lock';
+    fs.mkdirSync(lock);
+    assert.equal(decide(trust.preview().token, true).ok, false);
+    assert.ok(fs.statSync(lock).isDirectory());
+    fs.rmdirSync(lock);
+    const replaced = trust.preview();
+    fs.renameSync(PROJECT, PROJECT + '-previous');
+    fs.mkdirSync(PROJECT);
+    assert.equal(decide(replaced.token, true).code, 'trust-stale');
+    assert.deepEqual(read(trustFile), {});
+  });
+  check('J·损坏、过大或有其他硬链接的 trust.json 绝不覆盖', () => {
+    for (const bad of ['{', '[]', JSON.stringify({ [canonical]: 'yes' }), ' '.repeat(1024 * 1024) + '{}']) {
+      const plan = trust.preview();
+      fs.writeFileSync(trustFile, bad);
+      assert.equal(trust.preview(), null);
+      assert.equal(decide(plan.token, true).ok, false);
+      assert.equal(fs.readFileSync(trustFile, 'utf8'), bad);
+      write(trustFile, {});
+    }
+    fs.linkSync(trustFile, trustFile + '.linked');
+    assert.equal(trust.preview(), null);
+    fs.unlinkSync(trustFile + '.linked');
+    if (linkedProject) {
+      state.cwd = linkedProject;
+      assert.equal(trust.preview(), null);
+      state.cwd = path.join(linkedProject, '.pi');
+      assert.equal(trust.preview(), null);
+      state.cwd = PROJECT;
+    }
+  });
+
   console.log(`\n${count} assertions passed`);
   fs.rmSync(TMP, { recursive: true, force: true });
 })().catch((err) => {
