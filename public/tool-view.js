@@ -1,3 +1,4 @@
+import { uiText } from './ui-language.js';
 import { iconMarkup } from './ui/icons.js';
 import { workIconName } from './ui/work-presentation.js';
 import { updateThinkingFloatText } from './thinking-float.js';
@@ -46,7 +47,7 @@ const STATUS_TEXT = {
   incomplete: '未完成',
   interrupted: '已中断',
   cancelled: '已取消',
-  unknown: '状态未知',
+  get unknown() { return uiText('状态未知', 'Status unknown'); },
 };
 
 /* 子代理子项状态只映射白名单值；未知值保持「状态未知」，不猜完成度。 */

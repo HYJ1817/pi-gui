@@ -66,15 +66,21 @@ function stateTextFor(task, stalled) {
 
 /** 执行已经结束但计划里仍有 in_progress：不伪造 completed，也不继续显示「进行中」。
  *  数据状态保持扩展最后一次真实上报的值，只把**展示文案**改成「未完成」。 */
-export function setPlanStalled(card, stalled) {
+export function setPlanStalled(card, stalled, unconfirmed = '') {
   const p = card?._plan;
   if (!p) return;
   const value = stalled === true;
-  card.dataset.stalled = String(value);
+  // Transport loss pauses the pulse, but unlike a settled turn it is not
+  // evidence that a task was left unfinished.
+  p.unconfirmed = unconfirmed;
+  card.toggleAttribute('data-unconfirmed', Boolean(unconfirmed));
+  card.dataset.stalled = String(value || Boolean(unconfirmed));
   for (const row of p.rows.values()) {
     const status = row.dataset.status;
-    const state = row._planRow.state;
-    setText(state, stateTextFor({ status }, value));
+    if (status !== 'in_progress') continue;
+    const label = unconfirmed || stateTextFor({ status }, value);
+    setText(row._planRow.state, label);
+    row.setAttribute('aria-label', `${row._planRow.title.textContent}，${label}`);
   }
   syncNow(card);
 }
@@ -94,7 +100,7 @@ function syncNow(card) {
   }
   p.now.hidden = false;
   const stalled = card.dataset.stalled === 'true';
-  setText(p.now, `${stalled ? '未完成' : '正在执行'}：${task.title}`);
+  setText(p.now, `${p.unconfirmed || (stalled ? '未完成' : '正在执行')}：${task.title}`);
   p.now.title = task.title;
 }
 

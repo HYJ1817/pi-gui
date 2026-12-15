@@ -61,7 +61,7 @@ export function formatElapsed(ms) {
 }
 
 /** Resolve a duration only when the timing carries usable evidence. */
-export function elapsedOf(timing, { now = Date.now(), status = '' } = {}) {
+export function elapsedOf(timing, { now = Date.now(), status = '', english = false } = {}) {
   if (!timing || timing.evidence === 'unknown') return '';
   let ms = timing.durationMs;
   if (typeof ms !== 'number' || !Number.isFinite(ms)) {
@@ -71,6 +71,11 @@ export function elapsedOf(timing, { now = Date.now(), status = '' } = {}) {
       ? timing.endedAt : ACTIVE.has(status) ? now : null;
     if (endedAt === null || endedAt < startedAt) return '';
     ms = endedAt - startedAt;
+  }
+  if (english) {
+    if (ms < 0) return '';
+    const duration = ms < 1000 ? 'under 1s' : (Math.round(ms / 100) / 10) + 's';
+    return timing.evidence === 'estimated' ? 'about ' + duration : duration;
   }
   const formatted = formatElapsed(ms);
   return formatted && timing.evidence === 'estimated' ? '约 ' + formatted : formatted;
@@ -95,13 +100,20 @@ function joinMeta(prefix, duration) {
  *   status?: string,
  *   timing?: {startedAt?: number|null, endedAt?: number|null, durationMs?: number|null, evidence?: string}|null,
  *   now?: number,
+ *   frozenAt?: number|null,
+ *   language?: string,
  *   continued?: boolean
  * }} input
  * @returns {string} visible low-priority fold label
  */
-export function turnFoldLabel({ status = '', timing = null, now = Date.now(), continued = false } = {}) {
+export function turnFoldLabel({ status = '', timing = null, now = Date.now(), continued = false, frozenAt = null, language = 'zh-CN' } = {}) {
   const state = status === 'complete' ? 'completed' : status;
-  const duration = elapsedOf(timing, { now, status: state });
+  const frozen = frozenAt !== null && ACTIVE.has(state);
+  const duration = elapsedOf(timing, { now: frozenAt ?? now, status: state, english: frozen && language === 'en' });
+  if (frozen) {
+    if (language === 'en') return duration ? 'Status unknown · Last recorded: ' + duration : 'Status unknown';
+    return duration ? joinDuration('状态未知 · 上次记录', duration) : '状态未知';
+  }
   if (continued) {
     if (state === 'running' || state === 'waiting' || state === 'queued' || state === 'stopping') {
       const waiting = state === 'waiting' ? '继续等待中' : state === 'queued' ? '准备继续执行'

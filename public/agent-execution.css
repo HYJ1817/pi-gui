@@ -693,6 +693,7 @@
   white-space: nowrap;
 }
 .execution-activity-item[data-status="running"] > .execution-head > .execution-time,
+.execution-activity-item[data-frozen] > .execution-head > .execution-time,
 .execution-activity-item > .execution-head:hover > .execution-time,
 .execution-activity-item > .execution-head:focus-visible > .execution-time {
   position: static;
