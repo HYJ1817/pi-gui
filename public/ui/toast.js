@@ -102,7 +102,9 @@ export function toast(msg, kind = 'info', options = {}) {
   if ((normalized === 'info' || normalized === 'success') && !opts.action && opts.important !== true) return null;
   const now = Date.now();
   const context = opts.context ?? feedbackContext();
-  const key = `${context}\u0000${normalized}\u0000${text}`;
+  // An owner-verified result can carry an opaque presentation identity. Never
+  // put owner IDs or payload data into attributes or the generic dedupe key.
+  const key = typeof opts.dedupeToken === 'symbol' ? opts.dedupeToken : `${context}\u0000${normalized}\u0000${text}`;
   const host = el.toasts;
   if ([...host?.querySelectorAll('.ui4-feedback-toast') || []]
     .some(node => node._ui4Key === key && node.dataset.leaving !== 'true')) return null;
@@ -170,6 +172,17 @@ export function toast(msg, kind = 'info', options = {}) {
     if (!node.contains(event.relatedTarget)) { node._ui4Focused = false; resume(node); }
   });
   return node;
+}
+
+// Retire the old action immediately, including during the exit animation.
+export function withdrawToast(token) {
+  if (typeof token !== 'symbol') return;
+  for (const node of el.toasts?.querySelectorAll('.ui4-feedback-toast') || []) {
+    if (node._ui4Key !== token) continue;
+    dismiss(node);
+    const action = node.querySelector('.ui4-feedback-toast-action');
+    if (action) { action.disabled = true; action.onclick = null; }
+  }
 }
 
 function normalizeKind(kind) {

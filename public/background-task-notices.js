@@ -2,7 +2,7 @@
  * 会话名、项目、原始错误与正文不进全局通知，也不通过 DOM 传递 owner。 */
 import { onRuntimeChange, runtimeStore } from './runtime-state.js';
 import { focusRuntimeById } from './runtime-nav.js';
-import { toast } from './ui/toast.js';
+import { toast, withdrawToast } from './ui/toast.js';
 
 const endings = { completed: '已完成', failed: '失败', interrupted: '已中断', unknown: '已结束，结果未确认' };
 const sameOwner = (a, b) => a && b && Object.keys(a).length === Object.keys(b).length
@@ -16,7 +16,8 @@ function unread(record) {
       || owner.conversationId !== item.conversationId || item.nativeSessionId && owner.sessionId !== item.nativeSessionId
       || !item.attention || item.focused || !Object.hasOwn(endings, result?.kind)
       || !Number.isSafeInteger(result.sequence) || result.sequence <= 0) return null;
-  return { owner, kind: result.kind, sequence: result.sequence };
+  return { owner, kind: result.kind, sequence: result.sequence,
+    revision: Number.isSafeInteger(item.revision) ? item.revision : 0 };
 }
 
 function sameResult(a, b) {
@@ -43,43 +44,65 @@ export function createBackgroundTaskNotices({ selected, changed }) {
   }
 
   function present() {
-    if (!pending || away()) return;
+    if (!pending) return;
     const target = pending;
-    pending = null;
     const id = target.owner.conversationId;
     const record = runtimeStore.get(id);
     if (target.current) {
-      if (id === selected() && sameOwner(target.owner, record?.owner) && record.settled
-          && !record.item.outcome && record.item.activity !== 'running') {
-        toast('当前会话' + endings[target.kind], 'info', { important: true });
-      }
+      if (id !== selected() || !sameOwner(target.owner, record?.owner) || !record.item.focused
+          || !record.settled || record.item.outcome || record.cursor !== target.cursor
+          || record.item.eventSequence > target.cursor) { pending = null; return; }
+      // agent_settled 与其 idle 状态是两帧。窗口可能在两者之间恢复焦点。
+      if (away() || record.item.activity !== 'idle' || record.item.eventSequence < target.cursor) return;
+      pending = null;
+      toast('当前会话' + endings[target.kind], 'info', { important: true, dedupeToken: Symbol() });
       return;
     }
+    if (away()) return;
+    pending = null;
     if (id === selected() || !sameResult(target, unread(record))) return;
+    target.token = Symbol();
     toast('后台会话' + endings[target.kind], target.kind === 'completed' ? 'success' : 'info',
-      { action: { label: '查看', run: () => view(target) } });
+      { dedupeToken: target.token, action: { label: '查看', run: () => view(target) } });
+  }
+
+  function retire(id) {
+    const old = results.get(id);
+    if (!old) return;
+    if (pending === old) pending = null;
+    withdrawToast(old.token);
+    results.delete(id);
+  }
+
+  function restore() {
+    // 保留已观察到的到达顺序；重复快照、审批或标题更新并不表示又完成了一轮。
+    for (const [id, result] of results) if (!sameResult(result, unread(runtimeStore.get(id)))) retire(id);
+    const recovered = runtimeStore.values().map(unread).filter(result => result && !results.has(result.owner.conversationId));
+    if (recovered.length) {
+      // 只有同一后端的状态 revision 可跨会话比较。outcome.sequence 仅在本 owner 内递增。
+      recovered.sort((a, b) => a.revision - b.revision);
+      const retained = [...results.values()];
+      results.clear();
+      const add = result => results.set(result.owner.conversationId, result);
+      let i = 0;
+      for (const known of retained) {
+        while (i < recovered.length && recovered[i].revision <= known.revision) add(recovered[i++]);
+        add(known);
+      }
+      for (; i < recovered.length; i++) add(recovered[i]);
+    }
+    if (pending?.current) present();
+    changed();
   }
 
   function update(frame) {
-    if (!frame) {
-      // 重连或重新打开时只恢复未读摘要；不把历史消息当成新一轮通知。
-      results.clear();
-      for (const record of runtimeStore.values()) {
-        const result = unread(record);
-        if (result) results.set(result.owner.conversationId, result);
-      }
-      changed();
-      return;
-    }
-    if (frame.type === 'runtime_event') {
-      if (pending?.current && frame.owner.conversationId === pending.owner.conversationId
-          && ['agent_start', 'execution_submission', 'execution_branch'].includes(frame.event.type)) pending = null;
-      return;
-    }
+    if (!frame) return restore();
     const id = frame.owner?.conversationId || frame.conversationId;
+    if (pending?.current && id === pending.owner.conversationId) present();
+    if (frame.type === 'runtime_event') return;
     const result = unread(runtimeStore.get(id));
     if (sameResult(results.get(id) || null, result)) return;
-    results.delete(id);
+    retire(id);
     if (result) results.set(id, result);
     changed();
     if (result && selected() !== id) {
@@ -91,20 +114,21 @@ export function createBackgroundTaskNotices({ selected, changed }) {
   // 切到其他程序时不改变资源 focus。只收实时 SSE 中正在运行→收尾的事件；
   // Registry 对仍聚焦的会话不写未读点，因此仅在回到同一窗口时补一条轻提示。
   function settledWhileAway(owner, event) {
-    if (!away() || selected() !== owner.conversationId || !runtimeStore.get(owner.conversationId)?.item.focused) return;
+    const record = runtimeStore.get(owner.conversationId);
+    if (!away() || selected() !== owner.conversationId || !record?.item.focused || !sameOwner(owner, record.owner)) return;
     const result = event.generationResult;
     const kind = event.aborted || result?.failure?.class === 'user_cancelled' ? 'interrupted'
       : result?.outcome === 'success' ? 'completed' : result?.outcome === 'failed' ? 'failed' : 'unknown';
-    pending = { owner, kind, current: true };
+    pending = { owner, kind, current: true, cursor: record.cursor };
   }
 
   const unsubscribe = onRuntimeChange(update);
   window.addEventListener('focus', present);
   document.addEventListener('visibilitychange', present);
-  return { summary, settledWhileAway, restore: () => update(), dispose() {
+  return { summary, settledWhileAway, restore, dispose() {
     disposed = true;
     pending = null;
-    results.clear();
+    for (const id of results.keys()) retire(id);
     unsubscribe();
     window.removeEventListener('focus', present);
     document.removeEventListener('visibilitychange', present);

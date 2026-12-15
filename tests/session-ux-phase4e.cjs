@@ -262,7 +262,7 @@ const { JSDOM } = require('jsdom');
 
   const sessions = await import('../public/sessions.js');
   const { configureRuntimeSessions, openRuntimeSessions } = await import('../public/runtime-sessions.js');
-  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot } = await import('../public/runtime-state.js');
+  const { observeRuntimeFrame, onRuntimeChange, runtimeStore, seedRuntimeSnapshot, refreshRuntimeViews } = await import('../public/runtime-state.js');
   const { runtimeSessionAction } = await import('../public/api.js');
   const { createSessionFocus, createSessionSelection } = await import('../public/session-selection.js');
   const { S } = await import('../public/state.js');
@@ -428,7 +428,7 @@ const { JSDOM } = require('jsdom');
   const bell = document.querySelector('#sidebarNotifications');
   bell.getBoundingClientRect = () => ({ left: 80, right: 108, top: 500, bottom: 528 });
   const notice = () => document.querySelector('.sidebar-notice-panel button');
-  const toasts = () => [...document.querySelectorAll('.ui4-feedback-toast')];
+  const toasts = () => [...document.querySelectorAll('.ui4-feedback-toast:not([data-leaving])')];
   let hidden = false;
   Object.defineProperty(document, 'hidden', { get: () => hidden });
   Object.defineProperty(document, 'hasFocus', { value: () => !hidden });
@@ -487,13 +487,69 @@ const { JSDOM } = require('jsdom');
   ok('恢复窗口后提示一次，未确认结果不冒充成功', toasts().length === priorCount + 1
     && toasts().at(-1).textContent.includes('未确认'));
   publish('D', null);
+  const beforeClose = toasts().length;
   hidden = true;
   publish('D', outcome('failed', 5));
   observeRuntimeFrame({ type: 'runtime_closed', backendInstance: 'backend', conversationId: 'D',
     owner: owner('D'), item: record('D', prior.createdAt, { revision: ++revision }) });
   hidden = false;
   window.dispatchEvent(new window.Event('focus'));
-  ok('关闭会话会撤销尚未展示的提醒', !bell.hasAttribute('data-has-notices') && toasts().length === priorCount + 1);
+  ok('关闭会话会撤销尚未展示的提醒', !bell.hasAttribute('data-has-notices') && toasts().length === beforeClose);
+
+  const newerB = { owner: { ...owner('B'), runtimeGeneration: 'two' } };
+  publish('C', outcome('completed', 90));
+  publish('B', outcome('completed', 3), newerB);
+  const bAction = toasts().at(-1).querySelector('.ui4-feedback-toast-action');
+  publish('C', outcome('completed', 90)); // 同一结果的后续状态并非新终态。
+  refreshRuntimeViews();
+  bell.click(); notice().click();
+  ok('无新帧刷新不按创建顺序、局部终态序号或非终态更新重排已知提醒', picks.at(-1) === 'B');
+  publish('B', null, newerB);
+  publish('B', outcome('completed', 4), newerB);
+  const nextAction = toasts().at(-1).querySelector('.ui4-feedback-toast-action');
+  picks.length = 0;
+  bAction.click(); nextAction.click();
+  ok('30 秒内同会话新一轮完成有新的可用按钮，上一轮已撤下', bAction !== nextAction
+    && (!bAction.isConnected || bAction.disabled) && picks.join(',') === 'B');
+  publish('C', null);
+  publish('B', null, newerB);
+  const older = record('C', prior.createdAt, { owner: owner('C'), lifecycle: 'ready', attention: true,
+    outcome: outcome('completed', 91), revision: ++revision });
+  const later = record('B', prior.createdAt, { ...newerB, lifecycle: 'ready', attention: true,
+    outcome: outcome('completed', 5), revision: ++revision });
+  const beforeRestore = toasts().length;
+  seedRuntimeSnapshot({ backendInstance: 'backend', items: [later, older] });
+  bell.click(); notice().click();
+  ok('新恢复的未读按同一后端全局 revision 定序且不补发历史轻提示', picks.join(',') === 'B,B'
+    && toasts().length === beforeRestore);
+  publish('C', null);
+  publish('B', null, newerB);
+
+  let sequence = runtimeStore.get('A').cursor;
+  const activeFrame = event => observeRuntimeFrame({ type: 'runtime_event', owner: owner('A'), eventSequence: ++sequence, event });
+  const activeState = (activity, over = {}) => publish('A', null, { focused: true, activity, eventSequence: sequence, ...over });
+  const settleAway = () => {
+    hidden = true;
+    activeState('running');
+    assert.ok(activeFrame({ type: 'agent_start' }));
+    const event = { type: 'agent_settled', generationResult: { outcome: 'success' } };
+    assert.ok(activeFrame(event));
+    notifications.settledWhileAway(owner('A'), event);
+    hidden = false;
+    window.dispatchEvent(new window.Event('focus'));
+  };
+  const beforeWake = toasts().length;
+  settleAway();
+  ok('窗口先于 idle 帧恢复时不提前宣告完成', toasts().length === beforeWake);
+  activeState('idle'); refreshRuntimeViews();
+  window.dispatchEvent(new window.Event('focus'));
+  ok('匹配的 idle 帧到达后仅补发一次当前会话完成提醒', toasts().length === beforeWake + 1
+    && toasts().at(-1).textContent.includes('当前会话已完成'));
+  settleAway();
+  activeState('idle', { eventSequence: sequence + 1 });
+  settleAway();
+  activeState('idle', { owner: { ...owner('A'), runtimeGeneration: 'other' } });
+  ok('新序号或 owner 已取代待确认的结束帧，不补发过期提醒', toasts().length === beforeWake + 1);
   notifications.dispose();
   setRuntimeFocusHandler(null);
 
