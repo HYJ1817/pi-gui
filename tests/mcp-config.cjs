@@ -704,7 +704,7 @@ const resetFiles = () => {
   }
 
   section('J. 项目信任只能显式授予当前目录');
-  const { createProjectTrust, nearestTrustDecision } = await import('../server/project-trust.js');
+  const { createProjectTrust, nearestTrustDecision, scopedProjectTrustIdentity } = await import('../server/project-trust.js');
   const trustFile = path.join(AGENT, 'trust.json');
   const canonical = fs.realpathSync(PROJECT);
   let epoch = 1;
@@ -775,6 +775,35 @@ const resetFiles = () => {
     fs.mkdirSync(PROJECT);
     assert.equal(decide(replaced.token, true).code, 'trust-stale');
     assert.deepEqual(read(trustFile), {});
+  });
+  check('J·会话确认跟随实时 Registry 归属，替换和正在关闭都必须重新确认', () => {
+    const first = { backendInstance: 'backend', runtimeId: 'first', runtimeGeneration: 'one', sessionId: 'native' };
+    const workspace = { epoch: 1, conversationId: 'conversation', owner: first };
+    let live = first, closing = false;
+    const registry = {
+      getOwner(id) { assert.equal(id, workspace.conversationId); return live; },
+      getAdapter(owner) {
+        assert.strictEqual(owner, live);
+        if (closing) throw Error('stale_runtime');
+        return {};
+      },
+    };
+    const scoped = createProjectTrust({ runtime, agentDir: AGENT, homeDir: TMP,
+      scope: () => scopedProjectTrustIdentity(workspace, registry), assertAllowed() {} });
+    const grant = token => scoped.apply({ action: 'set-project-trust', scope: 'project',
+      confirm: true, trusted: true, token });
+    const before = fs.readFileSync(trustFile, 'utf8');
+    const fromOldRuntime = scoped.preview();
+    live = { ...first, runtimeId: 'second', runtimeGeneration: 'two' };
+    assert.equal(grant(fromOldRuntime.token).code, 'trust-stale');
+    const fromCurrent = scoped.preview();
+    closing = true; // getOwner() still reports the owner while disposal is pending.
+    assert.equal(grant(fromCurrent.token).code, 'trust-stale');
+    assert.equal(scoped.preview(), null);
+    assert.equal(fs.readFileSync(trustFile, 'utf8'), before);
+    closing = false;
+    live = null; // Exact dormant conversation scope is still supported.
+    assert.equal(scoped.preview()?.trusted, false);
   });
   check('J·损坏、过大或有其他硬链接的 trust.json 绝不覆盖', () => {
     for (const bad of ['{', '[]', JSON.stringify({ [canonical]: 'yes' }), ' '.repeat(1024 * 1024) + '{}']) {

@@ -62,6 +62,19 @@ export function nearestTrustDecision(file, cwd) {
   return nearest(readStore(file).data, fs.realpathSync(cwd));
 }
 
+export function scopedProjectTrustIdentity({ epoch, conversationId }, registry) {
+  // RPC stays pinned to the request's owner; trust must read the current
+  // one each time, since the dialog and confirmation body are asynchronous.
+  const owner = conversationId ? registry.getOwner(conversationId) : null;
+  if (owner) {
+    // getOwner() can still report an owner while it is retiring. Use the
+    // Registry's strict check to reject unusable/retired incarnations.
+    try { if (!registry.getAdapter(owner)) return null; } catch { return null; }
+  }
+  return ['scoped', epoch, conversationId,
+    owner && [owner.backendInstance, owner.runtimeId, owner.runtimeGeneration, owner.sessionId]];
+}
+
 /* Passive reads never create files or launch Pi. The short-lived, one-use
  * handle describes a particular choice on a particular owner and snapshot.
  * No ledger paths, other projects or file contents leave the server. */
@@ -91,7 +104,9 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
         mcp = [parent, stat && identity(stat), stat?.size, stat?.ctimeMs];
       }
     }
-    const stamp = JSON.stringify([scope(), cwd, dir, project, agent, revision, mcp]);
+    const context = scope();
+    if (context === null) throw Error('trust-stale');
+    const stamp = JSON.stringify([context, cwd, dir, project, agent, revision, mcp]);
     return { stamp, data, dir, trusted };
   }
 
@@ -136,7 +151,8 @@ export function createProjectTrust({ runtime, agentDir, homeDir, scope, assertAl
       temporary = null;
       requireSafe(nearestTrustDecision(file, dir)?.decision === body.trusted);
       return { ok: true, trusted: body.trusted };
-    } catch {
+    } catch (error) {
+      if (error?.message === 'trust-stale') return stale;
       return { ok: false, code: 'trust-unavailable', error: '无法确认信任记录已保存。请检查 Pi 目录和 trust.json，或在项目中运行 pi 后使用 /trust。' };
     } finally {
       try { if (temporary && identity(fs.lstatSync(temporary.path)) === temporary.id) fs.unlinkSync(temporary.path); } catch {}

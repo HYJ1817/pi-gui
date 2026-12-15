@@ -144,7 +144,7 @@ import { createMcpMarket } from './server/mcp-market.js';
 import { createParentMarketNetwork } from './server/market-network.js';
 import { createMcpImporter } from './server/mcp-import.js';
 import { createMcpManager } from './server/mcp-manager.js';
-import { createProjectTrust } from './server/project-trust.js';
+import { createProjectTrust, scopedProjectTrustIdentity } from './server/project-trust.js';
 import { createPiBuiltins } from './server/pi-builtins.js';
 import { createPiLaunch } from './server/pi-launch.js';
 import { createPiVersion, createPiVersionProbe, createPiVersionProbeAsync } from './server/pi-version.js';
@@ -1219,13 +1219,7 @@ const mcpManager = createMcpManager({
     runtime: mcpRuntime, agentDir: skills.agentDir, homeDir: skills.homeDir,
     scope() {
       const current = mcpWorkspace.getStore();
-      if (!current) return ['classic', runtime.getWorkspaceGeneration()];
-      // MCP RPC calls stay pinned to the request's owner. Trust, however,
-      // must compare the preview with the *live* owner after reading the
-      // confirmation body (the conversation may have restarted meanwhile).
-      const owner = current.conversationId ? runtimeRegistryRef.getOwner(current.conversationId) : null;
-      return ['scoped', current.epoch, current.conversationId,
-        owner && [owner.backendInstance, owner.runtimeId, owner.runtimeGeneration, owner.sessionId]];
+      return current ? scopedProjectTrustIdentity(current, runtimeRegistryRef) : ['classic', runtime.getWorkspaceGeneration()];
     },
     assertAllowed: cwd => mutationAdmission.assertAllowed(cwd),
   }),
