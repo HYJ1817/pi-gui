@@ -504,8 +504,8 @@ npm run test:mcp
 # tests/mcp-market.cjs     72 条（内置目录 / Registry 完整目录与游标分页 / cursor 特殊字符、4096 上限与空白 cursor 语义 / 去重与 latest / 搜索分类本地筛选 / 内存与磁盘缓存 / 过期后台刷新与退避 / 启动预取 / 边加载边显示（partial 快照与失败重试）/ 加载进度 / 页码与每页大小边界 / 页数 / 条数 / 总时限守卫 / Registry schema 适配 / 第三方源 / 安装 / SSRF / DNS 固定 / 直连与代理线路 / unknown 失败关闭 / 环境变量代理冲突 / fake-IP / NO_PROXY / 重定向 / 非法状态码 / 覆盖安装凭据）
 # tests/mcp-market-network.cjs 19 条（代理线路分类 / 地址分类 / 主进程代理桥 / 后端 IPC 客户端 / 凭据脱敏）
 # tests/mcp-import.cjs     14 条（只读扫描 / 脱敏 / 冲突结构差异 / 导入）
-# tests/mcp-management-ui.cjs 47 条（范围隔离 / 连接测试定位、脱敏与过期回执 / 管理页 / 表单 / exposure / 详情 / keepUrl / 市场分页与筛选重置 / 页码窗口边界（1/2/7/8/9/20 页）/ 完整目录加载进度 / 后台刷新状态行 / 刷新完成自动更新 / 刷新失败保留旧列表 / 本地请求失败不误报 Registry / 缩页后焦点回退 / 翻页与切源竞态 / 销毁清理轮询 / 搜索竞态 / 市场 scope / 已配置状态 / 连续安装 revision / 命令预览 / Escape 焦点 / 导入 / 项目信任 / 连接未知态 / 摘要读取失败时的页尾能力报告）
-# tests/mcp-native.cjs     206 条（Pi 契约 / 运行时投影 / 状态机 / 缓存）
+# tests/mcp-management-ui.cjs 49 条（范围隔离 / 连接测试定位、脱敏与过期回执 / 管理页 / 表单 / exposure / 详情 / keepUrl / 市场分页与筛选重置 / 页码窗口边界（1/2/7/8/9/20 页）/ 完整目录加载进度 / 后台刷新状态行 / 刷新完成自动更新 / 刷新失败保留旧列表 / 本地请求失败不误报 Registry / 缩页后焦点回退 / 翻页与切源竞态 / 销毁清理轮询 / 搜索竞态 / 市场 scope / 已配置状态 / 连续安装 revision / 命令预览 / Escape 焦点 / 导入 / 项目信任 / 连接未知态 / 摘要读取失败时的页尾能力报告）
+# tests/mcp-native.cjs     207 条（Pi 契约 / 运行时投影 / 状态机 / 缓存）
 ```
 
 覆盖：**上游 validateMcpServerConfig 逐条对拍**（接受集合 ⊆ Pi 接受集合）、

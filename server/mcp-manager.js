@@ -49,7 +49,9 @@ function sanitizeRuntimeServer(s) {
     transport,
     state: typeof s.state === 'string' ? s.state : 'unknown',
     error: typeof s.error === 'string' ? s.error.slice(0, 300) : '',
-    tools: countOf(s.tools),
+    // tools 是截断后的展示列表。优先用完整计数；未报告工具不等于零。
+    tools: Number.isSafeInteger(s.toolCount) && s.toolCount >= 0
+      ? s.toolCount : s.tools == null ? null : countOf(s.tools),
     resources: countOf(s.resources),
     resourceTemplates: countOf(s.resourceTemplates),
   };

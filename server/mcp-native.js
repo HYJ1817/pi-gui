@@ -655,6 +655,7 @@ export function createMcpNative({
    * TTL 仍在（同一个 key 内 60s 复用）；**不新增任何后台轮询**。
    * 这里存的 key 是**内部比较用**的字符串，不进任何响应。 */
   let statusCache = null; // {key, at, data}
+  let statusRead = 0;
   let commandsCache = null; // {key, at, data}
   let summaryCache = null; // {key, at, data}
   let cacheEpoch = 0;
@@ -1127,6 +1128,7 @@ export function createMcpNative({
     const key = workspaceKey();
     const force = opts === true || opts.force === true;
     if (!force && cacheHit(statusCache, key, t)) return { ...statusCache.data, cached: true };
+    const order = ++statusRead;
     const cfg = readConfigs();
     const byKey = new Map(cfg.servers.map((s) => [`${s.scope}:${s.name}`, s]));
     const r = await runListJson();
@@ -1154,7 +1156,8 @@ export function createMcpNative({
         };
       }),
     };
-    statusCache = { key, at: t, data };
+    // 并发 list 各自返回本次事实，缓存只采纳最新发起的一次，不按完成时间倒灌。
+    if (order === statusRead) statusCache = { key, at: t, data };
     return data;
   }
 

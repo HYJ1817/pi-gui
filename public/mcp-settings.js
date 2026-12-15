@@ -1101,6 +1101,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   };
   let disposed = false;
   let loadToken = 0;
+  let refreshOrder = 0;
   let syncDetail = null;
   const isCurrentWorkspace = workspace => !disposed && workspace === getWorkspace();
   /* 工具栏每次 render 重建；旧的共享 picker 必须先销毁，否则它打开的
@@ -1140,7 +1141,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   };
   const revisionFor = (scope) => (state.revisionsKnown ? state.revisions[scope] : undefined);
 
-  async function load({ silent = false, afterTest = false } = {}) {
+  async function load({ silent = false, afterTest = false, fromRefresh = null } = {}) {
+    if (!afterTest && fromRefresh === null) refreshOrder++;
     if (!afterTest) {
       state.tests.clear();
       state.lastTest = null;
@@ -1154,9 +1156,10 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       fetchMcpConfig(workspace).catch(() => null),
       fetchProjects().catch(() => null),
     ]);
-    if (disposed || my !== loadToken) return;
+    if (disposed || my !== loadToken || (fromRefresh !== null && fromRefresh !== refreshOrder)) return;
     state.loading = false;
     if (!serversResult || serversResult.ok === false) {
+      syncDetail?.(true);
       if (afterTest) return;
       state.error = errorText(serversResult) || '读取 MCP 配置失败';
       render();
@@ -1233,6 +1236,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     };
   }
 
+  const controlFor = key => [...card.querySelectorAll('[data-focus-key]')].find(item => item.dataset.focusKey === key);
+
   function restoreFocus(focus, advancedFocus = '') {
     if (focus.searchFocused && !advancedFocus) {
       const input = card.querySelector('#mcpServerSearch');
@@ -1245,7 +1250,7 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       return;
     }
     const key = advancedFocus || focus.key;
-    if (key) [...card.querySelectorAll('[data-focus-key]')].find(item => item.dataset.focusKey === key)?.focus();
+    if (key) controlFor(key)?.focus();
   }
 
   function render({ advancedFocus = '', preserveToolbar = false } = {}) {
@@ -1279,6 +1284,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     restoreFocus(focus, advancedFocus);
   }
 
+  const testing = () => [...state.tests.values()].some(attempt => attempt.pending);
+
   function renderHeader() {
     const head = node('header', 'mcp-page-head');
     const copy = node('div', 'mcp-page-head-copy');
@@ -1298,7 +1305,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     refresh.appendChild(icon('refresh', 'mcp-icon'));
     refresh.appendChild(node('span', '', '刷新状态'));
     refresh.title = '运行 pi mcp list --json（会启动已启用的 stdio server）';
-    refresh.disabled = state.loading || Boolean(state.error);
+    refresh.disabled = state.loading || Boolean(state.error) || testing();
+    if (testing()) refresh.title = '连接测试进行中，请等待结果。';
     refresh.onclick = refreshRuntime;
     actions.appendChild(refresh);
 
@@ -1578,6 +1586,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
     const workspace = getWorkspace();
     const key = testKey(server);
     if (disposed || state.tests.get(key)?.pending) return;
+    // 点击顺序才是用户意图。先发的全局刷新不能清空后发的定向测试。
+    refreshOrder++;
     const attempt = { name: server.name, scope: server.scope, revision: revisionFor(server.scope), pending: true,
       status: { state: 'testing', tone: 'run', label: '测试中', detail: '正在测试连接…' } };
     state.tests.set(key, attempt);
@@ -1729,17 +1739,19 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
   /* ---------- 动作 ---------- */
 
   async function refreshRuntime() {
+    if (disposed || testing()) return;
+    const order = ++refreshOrder;
     const workspace = getWorkspace();
     const btn = card.querySelector('[data-focus-key="refresh"]');
     if (btn) { btn.disabled = true; btn.classList.add('is-busy'); }
     const result = await refreshMcpStatus(workspace);
-    if (!isCurrentWorkspace(workspace)) return;
+    if (!isCurrentWorkspace(workspace) || order !== refreshOrder) return;
     if (!result || result.ok !== true) {
       toast(`刷新失败：${runtimeFailureHint(result)}`, 'error');
     } else {
       toast('运行时状态已刷新', 'info');
     }
-    await load({ silent: true });
+    await load({ silent: true, fromRefresh: order });
   }
 
   function openMarket() {
@@ -1835,6 +1847,37 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
       foot.appendChild(acts);
       modal.appendChild(foot);
 
+      // 详情表单绑定打开时的配置版本。列表重读后不能把新 revision 配给旧的编辑或删除动作。
+      let detailRevision = revisionFor(server.scope);
+      let stale = false;
+      function validDetail(unavailable = false) {
+        if (disposedModal || stale) return false;
+        let reason = '';
+        if (!isCurrentWorkspace(workspace)) reason = '工作区已切换，请关闭详情。';
+        else if (unavailable || !Array.isArray(state.data?.servers) || state.data.configError?.[server.scope]) {
+          reason = '无法核对最新配置，请关闭详情并刷新列表。';
+        } else if (!currentServers().some(s => testKey(s) === testKey(server))) {
+          reason = '该服务已不在当前范围的列表中，请关闭详情。';
+        } else if (detailRevision !== undefined && revisionFor(server.scope) !== undefined
+            && detailRevision !== revisionFor(server.scope)) {
+          reason = '配置已变化，请关闭详情并重新打开此服务。';
+        }
+        if (!reason) return true;
+        stale = true;
+        const message = node('div', 'mcp-form-error', reason);
+        message.setAttribute('role', 'alert');
+        body.replaceChildren(message);
+        status.textContent = '';
+        const hadFocus = acts.contains(document.activeElement);
+        for (const action of acts.querySelectorAll('button')) {
+          if (action !== closeBtn) { action.disabled = true; action.onclick = null; }
+        }
+        acts.replaceChildren(closeBtn);
+        if (hadFocus) closeBtn.focus();
+        return false;
+      }
+      syncDetail = validDetail;
+
       const buildDetail = (detail) => {
         if (disposedModal) return;
         body.replaceChildren();
@@ -1918,8 +1961,8 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         test.onclick = () => {
           if (!disposedModal && isCurrentWorkspace(workspace)) void testConnection(server);
         };
-        syncDetail = () => {
-          if (disposedModal || !isCurrentWorkspace(workspace)) return;
+        syncDetail = (unavailable = false) => {
+          if (!validDetail(unavailable)) return;
           const attempt = state.tests.get(testKey(server));
           const current = statusFor(server);
           test.setAttribute('aria-disabled', String(Boolean(attempt?.pending)));
@@ -1931,7 +1974,6 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
           status.textContent = attempt ? `${current.label}。${current.detail}` : '';
           status.dataset.state = current.tone === 'err' ? 'error' : current.tone;
         };
-        syncDetail();
         acts.insertBefore(test, closeBtn);
         if (server.transportType === 'http' || (detail.entry.type === 'http')) {
           const authBtn = button('btn', 'OAuth 登录 / 退出');
@@ -1942,10 +1984,11 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
         const del = button('btn danger', '删除');
         del.onclick = () => { close(); removeServer(server); };
         acts.insertBefore(del, closeBtn);
+        syncDetail();
       };
 
       fetchMcpConfigDetail(server.scope, server.name, workspace).then((detail) => {
-        if (disposedModal) return;
+        if (disposedModal || stale) return;
         if (!detail || detail.ok !== true) {
           body.replaceChildren();
           const err = node('div', 'mcp-form-error', errorText(detail));
@@ -1953,14 +1996,15 @@ function createPage(card, { reopen, present, restart, getWorkspace, setWorkspace
           body.appendChild(err);
           return;
         }
-        buildDetail(detail);
+        if (typeof detail.revision === 'string') detailRevision = detail.revision;
+        if (validDetail(detail.scope !== server.scope || detail.name !== server.name)) buildDetail(detail);
       });
     }, () => {
       disposedModal = true;
       syncDetail = null;
       // 重读摘要后原触发器节点可能已被替换，交还焦点给同一工作区、同一服务的入口。
       if (isCurrentWorkspace(workspace) && trigger?.dataset?.focusKey && !trigger.isConnected) {
-        restoreFocus({ key: trigger.dataset.focusKey });
+        (controlFor(trigger.dataset.focusKey) || controlFor('refresh'))?.focus();
       }
     });
   }

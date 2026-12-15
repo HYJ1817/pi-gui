@@ -391,7 +391,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
     const status = (name) => d.querySelector(`.mcp-server[data-name="${name}"] .mcp-status-pill`).textContent.trim();
     assert.equal(status('memory'), '已连接');
     assert.equal(status('remote'), '需要授权');
-    assert.equal(status('proj'), '未加载');
+    assert.equal(status('proj'), '未列出');
     assert.ok(d.querySelector('[data-focus-key="test:user:memory"]'));
     assert.ok(d.querySelector('[data-focus-key="edit:user:memory"]'));
     assert.ok(d.querySelector('[data-focus-key="delete:user:memory"]'));
@@ -700,7 +700,7 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
         assert.doesNotMatch(row.querySelector('.mcp-status-pill')?.textContent || '', /接管/);
       }
       assert.equal(d.querySelector('[data-name="memory"] .mcp-status-pill').textContent.trim(), '已连接');
-      assert.equal(d.querySelector('[data-name="proj"] .mcp-status-pill').textContent.trim(), '未加载');
+      assert.equal(d.querySelector('[data-name="proj"] .mcp-status-pill').textContent.trim(), '未列出');
       const memoryMeta = d.querySelector('[data-name="memory"] .mcp-server-meta').textContent;
       assert.match(memoryMeta, /3 个工具/);
       assert.doesNotMatch(memoryMeta, /已连接/, 'the status label is not repeated in the meta line');
@@ -1159,6 +1159,85 @@ const tick = (ms = 60) => new Promise((r) => setTimeout(r, ms));
       assert.doesNotMatch(d.body.textContent, /SECRET-TEST/);
     } finally {
       testGate = null; release?.(); testResponse = null; $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('较早的刷新先后返回均不能吞掉后发的定向测试或替换其焦点', async () => {
+    const originalFetch = w.fetch;
+    let releaseTest, releaseRefresh;
+    try {
+      for (const refreshFirst of [true, false]) {
+        const gate = new Promise(resolve => { releaseRefresh = resolve; });
+        w.fetch = async (url, opts) => {
+          if (url !== '/api/mcp/status') return originalFetch(url, opts);
+          await gate;
+          return { ok: true, status: 200, json: async () => summary.runtime };
+        };
+        testResponse = failure();
+        testGate = new Promise(resolve => { releaseTest = resolve; });
+        d.querySelector('[data-focus-key="refresh"]').click();
+        memoryTest().focus(); memoryTest().click();
+        const refresh = d.querySelector('[data-focus-key="refresh"]');
+        assert.equal(refresh.disabled, true, '测试中禁用返回旧缓存的全局刷新');
+        refresh.click();
+        if (refreshFirst) {
+          releaseRefresh(); await tick();
+          assert.equal(memoryTest().getAttribute('aria-busy'), 'true');
+        }
+        releaseTest(); testGate = null; await tick();
+        if (!refreshFirst) { releaseRefresh(); await tick(); }
+        assert.match(memoryRow().textContent, /连接失败/);
+        assert.equal(d.activeElement, memoryTest());
+        assert.equal(d.querySelector('[data-focus-key="refresh"]').disabled, false);
+      }
+    } finally {
+      releaseRefresh?.(); releaseTest?.(); testGate = null;
+      w.fetch = originalFetch; testResponse = null; $('navMcp').click(); await tick();
+    }
+  });
+
+  await check('详情测试期间条目消失、配置版本变化或读取不确定时撤销旧操作并区分提示', async () => {
+    const originalFetch = w.fetch;
+    const key = '[data-focus-key="detail:user:memory"]';
+    let release;
+    try {
+      for (const [mode, reason] of [['missing', /不在.*列表/], ['changed', /配置已变化/], ['unavailable', /无法核对/]]) {
+        d.querySelector(key).focus(); d.querySelector(key).click(); await tick();
+        const modal = d.querySelector('.mcp-detail-modal');
+        const actions = () => [...modal.querySelectorAll('.mcp-modal-foot-actions button')];
+        const test = actions().find(b => b.textContent === '测试连接');
+        const prior = actions().filter(b => b.textContent !== '关闭');
+        testGate = new Promise(resolve => { release = resolve; });
+        test.focus(); test.click();
+        w.fetch = async (url, opts = {}) => {
+          const response = await originalFetch(url, opts);
+          if (url === '/api/mcp/servers' && mode !== 'changed') {
+            const list = { ...summary, servers: summary.servers.filter(s => s.name !== 'memory') };
+            if (mode === 'unavailable') list.configError = { user: 'unreadable' };
+            return { ...response, json: async () => list };
+          }
+          if (url === '/api/mcp/config' && !opts.method && mode === 'changed') {
+            return { ...response, json: async () => ({ ok: true, revisions: { user: 'rev-other', project: 'rev-project' } }) };
+          }
+          return response;
+        };
+        release(); testGate = null; await tick();
+        assert.match(modal.querySelector('[role="alert"]')?.textContent || '', reason);
+        assert.doesNotMatch(modal.textContent, /已连接|正在测试/);
+        assert.deepEqual(actions().filter(b => !b.disabled).map(b => b.textContent), ['关闭']);
+        const before = postBodies('/api/mcp/config').length;
+        for (const stale of prior) stale.click();
+        assert.equal(postBodies('/api/mcp/config').length, before);
+        assert.equal(d.activeElement.textContent, '关闭');
+        clickText(modal, '.mcp-modal-foot-actions button', '关闭');
+        assert.equal(d.activeElement, d.querySelector(key) || d.querySelector('[data-focus-key="refresh"]'));
+        w.fetch = originalFetch; $('navMcp').click(); await tick();
+      }
+    } finally {
+      release?.(); testGate = null; w.fetch = originalFetch;
+      const foot = d.querySelector('.mcp-detail-modal .mcp-modal-foot-actions');
+      if (foot) clickText(foot, 'button', '关闭');
+      $('navMcp').click(); await tick();
     }
   });
 

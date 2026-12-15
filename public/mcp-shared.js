@@ -215,7 +215,7 @@ export function serverStatus(server, runtime, { trust, nativeState = null } = {}
   if (!entry) {
     return {
       tone: 'warn',
-      label: '未加载',
+      label: '未列出',
       detail: '本次 pi mcp list 未返回此范围的服务，连接状态未知',
       state: 'not-loaded',
     };
