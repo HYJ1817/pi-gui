@@ -1298,6 +1298,7 @@ function renameSession(target = selectedRuntimeActionTarget()) {
   if (target && !target.id) return;
   openModal((card, close) => {
     const h = document.createElement('h3');
+    h.id = 'sessionRenameTitle';
     h.textContent = '重命名会话';
     card.appendChild(h);
 
@@ -1308,8 +1309,14 @@ function renameSession(target = selectedRuntimeActionTarget()) {
      * 侧栏必须显示同一个答案，否则确认过的 AI 标题会被原生名盖掉。 */
     input.value = target ? target.title : currentSessionTitle() || S.state?.sessionName || '';
     input.maxLength = 80;
-    card.appendChild(input);
-    setTimeout(() => input.focus(), 30);
+    input.required = true;
+    input.setAttribute('aria-label', '会话名称');
+    const error = document.createElement('div');
+    error.id = 'sessionRenameError';
+    error.className = 'session-rename-error';
+    error.setAttribute('role', 'alert');
+    error.textContent = '会话名称不能为空。';
+    card.append(input, error);
 
     const actions = document.createElement('div');
     actions.className = 'modal-actions';
@@ -1322,15 +1329,34 @@ function renameSession(target = selectedRuntimeActionTarget()) {
     const ok = document.createElement('button');
     ok.className = 'btn primary';
     ok.textContent = '保存';
-    ok.onclick = async () => {
+    function validate() {
       const name = input.value.trim();
-      if (!name || ok.disabled) return;
+      error.hidden = Boolean(name);
+      if (!name) {
+        input.setAttribute('aria-invalid', 'true');
+        input.setAttribute('aria-describedby', error.id);
+      } else {
+        input.removeAttribute('aria-invalid');
+        input.removeAttribute('aria-describedby');
+      }
+      ok.disabled = input.readOnly || !name;
+      return name;
+    }
+    input.addEventListener('input', validate);
+    validate();
+    ok.onclick = async () => {
+      const name = validate();
+      if (!name || input.readOnly) return;
+      input.readOnly = true;
       ok.disabled = true;
+      ok.setAttribute('aria-busy', 'true');
       const res = target ? await renameSessionTitle({ scope: 'runtime', conversationId: target.id,
         expectedRevision: target.titleRevision }, name) : await renameCurrentSession(name);
-      if (!card.isConnected) return;
+      if (!input.isConnected) return;
       if (!res || res.ok !== true) {
-        ok.disabled = false;
+        input.readOnly = false;
+        ok.removeAttribute('aria-busy');
+        validate();
         toast((res && res.error) || '改名失败，已保留原标题', 'error');
         return;
       }
@@ -1342,12 +1368,15 @@ function renameSession(target = selectedRuntimeActionTarget()) {
     };
 
     input.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') ok.click();
+      if (e.key !== 'Enter' || e.isComposing || e.keyCode === 229) return;
+      e.preventDefault();
+      validate();
+      ok.click();
     });
 
     actions.append(cancel, ok);
     card.appendChild(actions);
-  });
+  }, null, { labelledBy: 'sessionRenameTitle' });
 }
 
 function openMoreMenu() {

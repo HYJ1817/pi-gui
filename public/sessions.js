@@ -1058,6 +1058,7 @@ function startRename(row, titleEl, s, project) {
     if (!save || !value || value === s.title) {
       done = true;
       restore();
+      if (save && !value) toast('会话名称不能为空，已保留原标题。', 'warn');
       return;
     }
     done = true;
@@ -1100,6 +1101,7 @@ function startRename(row, titleEl, s, project) {
   input.onpointerdown = (e) => e.stopPropagation();
   input.onkeydown = (e) => {
     e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter') { e.preventDefault(); finish(true); }
     else if (e.key === 'Escape') { e.preventDefault(); finish(false); }
   };
