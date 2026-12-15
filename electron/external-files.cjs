@@ -238,9 +238,11 @@ async function installExternalFiles({ ipcMain, dialog, getWindow, getServer, ori
         isFile ? `文件：${target}` : `文件夹：${target}`,
         isFile ? `文件夹：${folder}` : '',
         '',
+        conversationId ? '授权范围：当前会话。' : '授权范围：当前项目的所有经典会话。',
         '仅本次运行：退出应用后失效。',
-        ...(canPersist ? ['记住此文件夹：保存到系统设置，重启后仍对当前会话有效。'] : []),
-        '授权只允许读取；不授予写入、删除或执行权限。',
+        ...(canPersist ? ['记住此文件夹：保存到系统设置，重启后重新核验。'] : []),
+        '此授权只允许桌面端读取，不授予写入、删除或执行权限。',
+        '此授权不改变 Agent 和终端的文件读写权限。',
       ].filter(line => line !== '').join('\n');
       const result = await dialog.showMessageBox(getWindow(), {
         type: 'question',

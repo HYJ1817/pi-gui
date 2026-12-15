@@ -1,4 +1,4 @@
-/* 设置 → 常规：外部编辑器与工作区外访问。
+/* 设置 → 常规：外部编辑器与工作区外文件授权。
  *
  * 只做展示与发起请求：
  *   - 编辑器检测/保存/选择可执行文件在主进程（electron/editor-settings.cjs）；
@@ -57,13 +57,18 @@ export function createEditorAndAccessCard({ setStatus = () => {} } = {}) {
   const accessButton = document.createElement('button');
   accessButton.type = 'button';
   accessButton.className = 'btn tiny ghost ds-settings-trigger external-access-trigger';
-  accessButton.textContent = '管理';
   accessButton.disabled = !hasExternalFileBridge();
+  accessButton.textContent = accessButton.disabled ? '仅桌面应用' : '管理';
   accessButton.setAttribute('aria-expanded', 'false');
 
+  const accessScope = document.createElement('span');
+  accessScope.id = 'external-access-scope';
+  accessScope.textContent = '仅管理桌面端的文件链接、预览和打开。即使未授权，Agent 和终端仍可能读写工作区外的文件。';
+  accessButton.setAttribute('aria-describedby', accessScope.id);
   const accessRow = createSettingsRow({
-    label: '工作区外访问',
-    help: '查看或撤销当前会话已授权的文件与文件夹。',
+    label: '工作区外文件授权',
+    detail: accessScope,
+    help: '可查看或撤销授权，也可添加文件夹。并行会话分别授权，同一项目的经典会话共用授权。',
     control: accessButton,
     extraClass: 'external-access-row',
     flat: true,
@@ -180,7 +185,7 @@ export function createEditorAndAccessCard({ setStatus = () => {} } = {}) {
     if (!grants.length) {
       const empty = document.createElement('p');
       empty.className = 'external-grant-empty';
-      empty.textContent = '当前会话没有已授权的工作区外位置。';
+      empty.textContent = '这里还没有授权给桌面端的文件或文件夹。';
       grantList.append(empty);
       return;
     }
@@ -214,17 +219,16 @@ export function createEditorAndAccessCard({ setStatus = () => {} } = {}) {
     const ticket = ++request;
     const scope = gitConversationScope() || null;
     const result = await listExternalGrants(scope);
-    /* 授权按会话隔离：等待列表返回期间切换了会话，不能把上一个会话的
-     * 授权显示在新会话下面。 */
+    /* 并行会话按会话隔离，经典会话按项目根绑定。忽略过期的列表响应。 */
     if (disposed || ticket !== request || !grantsOpen || (gitConversationScope() || null) !== scope) return;
-    if (!result?.ok) {
+    if (!result?.ok || !Array.isArray(result.grants)) {
       grants = [];
       renderGrants();
       const empty = grantList.querySelector('.external-grant-empty');
-      if (empty) empty.textContent = result?.error || '无法读取授权列表。';
+      if (empty) empty.textContent = result?.error || '无法读取文件授权，请选择项目或会话后刷新。';
       return;
     }
-    grants = Array.isArray(result.grants) ? result.grants : [];
+    grants = result.grants;
     renderGrants();
   }
 
@@ -243,7 +247,7 @@ export function createEditorAndAccessCard({ setStatus = () => {} } = {}) {
     if (result.storeError) {
       toast('已撤销本次运行；长期授权记录未能保存，重启后可能恢复。', 'error', { important: true });
     } else {
-      toast('已撤销访问授权。', 'success', { important: true });
+      toast('已撤销桌面端文件授权。', 'success', { important: true });
     }
   }
 
