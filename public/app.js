@@ -1985,7 +1985,7 @@ const commandTitles = {
 };
 defineCommands([
   { id:'view.processes',title:'开发进程',group:'视图',keywords:'process dev server 服务 进程 日志',run:openProcessPanel },
-  { id: 'app.preferences', title: '设置', group: '全局', keywords: 'settings 偏好 账户 updates 更新', run: () => settingsSurface.open() },
+  { id: 'app.preferences', slashTokens: ['settings', 'preferences'], title: '设置', group: '全局', keywords: 'settings 偏好 账户 updates 更新', run: () => settingsSurface.open() },
   { id: 'app.system', title: '系统', group: '全局', keywords: '系统 网络 代理 存储 缓存 电源 唤醒 休眠 托盘 关闭 退出 system network storage cache power tray quit', run: () => $('navSystem').click() },
   { id: 'app.info', title: '信息', group: '全局', keywords: 'about info 信息 更新 版本 重启 日志 update restart logs version pi gui', run: () => $('navInfo').click() },
   { id: 'app.environment', title: '环境与依赖', group: '全局', keywords: 'environment 环境 node npm pi git 安装 修复', run: () => openEnvironmentSettings() },
@@ -2025,7 +2025,7 @@ defineCommands([
   { id: 'session.restart', title: '重启会话', group: '会话', keywords: 'restart conversation 重启恢复', when: () => workspaceView() === 'runtime' && Boolean(selectedRuntimeActionTarget()?.owner), run: () => restartSelectedRuntime() },
   /* Classic 的 pi 重启保留既有确认流程，不作用于 Runtime 会话。 */
   { id: 'run.restart', title: '重启 Pi', group: '执行', keywords: 'restart 重载 reload pi', when: () => workspaceView() === 'chat' && S.hasProject, run: () => restartClassicPi() },
-  { id: 'app.settings', title: '项目设置', group: '全局', keywords: 'settings 设置 配置', when: () => hasProjectSettingsTarget(), run: () => openProjectSettings() },
+  { id: 'app.settings', slashTokens: ['project-settings'], title: '项目设置', group: '全局', keywords: 'settings 设置 配置', when: () => hasProjectSettingsTarget(), run: () => openProjectSettings() },
   { id: 'app.providers', title: '模型供应商', group: '全局', keywords: 'provider providers 供应商 模型 key authentication OAuth login 认证 账户 account subscription 订阅', run: () => $('navProviders').click() },
   // Keep the old command ID callable without offering a duplicate search row.
   { id: 'app.providerAuth', title: '模型供应商', group: '全局', when: () => false, run: () => $('navProviders').click() },

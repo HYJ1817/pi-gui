@@ -589,7 +589,7 @@ export function createInlineCommandMenu(options = {}) {
     const context = getContext();
     if (!sameTrigger(current, trigger) || trigger?.kind !== 'command'
       || context?.contextKey !== trigger.contextKey
-      || (commandToken(picked.id) === 'stop' && context?.stopKey !== trigger.stopKey)) {
+      || (hasCommandToken(picked, 'stop') && context?.stopKey !== trigger.stopKey)) {
       close();
       return false;
     }
@@ -630,18 +630,21 @@ export function createInlineCommandMenu(options = {}) {
     return match ? match[1].toLowerCase() : null;
   }
 
-  function commandToken(id) {
-    if (String(id || '').startsWith('session.switch.')) return '';
+  function hasCommandToken(command, token) {
+    const id = command?.id;
+    if (String(id || '').startsWith('session.switch.')) return false;
+    // Stable registry IDs and public slash tokens can intentionally differ.
+    if (command?.slashTokens?.length) return command.slashTokens.includes(token);
     const parts = String(id || '').split('.');
-    return (parts.at(-1) || '').toLowerCase();
+    return (parts.at(-1) || '').toLowerCase() === token;
   }
 
   function matchingCommands(context) {
     const available = listCommands(context);
     const query = context.query.toLowerCase();
     if (query) {
-      const exact = available.filter(command => commandToken(command.id) === query);
-      if (exact.length || registeredCommands().some(command => commandToken(command.id) === query)
+      const exact = available.filter(command => hasCommandToken(command, query));
+      if (exact.length || registeredCommands().some(command => hasCommandToken(command, query))
         || isKnownCommandToken?.(query, context)) return exact;
     }
     return filter(available, context.query);
@@ -657,10 +660,10 @@ export function createInlineCommandMenu(options = {}) {
     const context = getContext();
     const commandContext = { ...context, query, trigger: 'command' };
     let candidates;
-    let isKnown = registeredCommands().some(command => commandToken(command.id) === query);
+    let isKnown = registeredCommands().some(command => hasCommandToken(command, query));
     try {
       candidates = listCommands(commandContext);
-      isKnown ||= Array.isArray(candidates) && candidates.some(command => commandToken(command?.id) === query);
+      isKnown ||= Array.isArray(candidates) && candidates.some(command => hasCommandToken(command, query));
       isKnown ||= isKnownCommandToken?.(query, context) === true;
     } catch (err) {
       onError(err);
@@ -669,7 +672,7 @@ export function createInlineCommandMenu(options = {}) {
     }
 
     const matches = Array.isArray(candidates)
-      ? candidates.filter(command => commandToken(command?.id) === query && typeof command.run === 'function')
+      ? candidates.filter(command => hasCommandToken(command, query) && typeof command.run === 'function')
       : [];
     close();
     if (matches.length !== 1) return isKnown;
