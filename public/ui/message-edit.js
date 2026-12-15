@@ -18,6 +18,8 @@ let active = null;
 let editorSeq = 0;
 import { toast } from './toast.js';
 
+const TEMPORARY_BUSY = new Set(['runtime_busy', 'session_streaming', 'session_compacting', 'session_queued', 'session_busy', 'stop_in_progress']);
+
 const ERROR_TEXT = {
   session_streaming: '当前会话正在生成，完成后再试。',
   session_compacting: '当前会话正在压缩历史，完成后再试。',
@@ -277,7 +279,7 @@ function sameTarget(baseline, result) {
 }
 
 function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateKnown = true, textTruncated = false,
-  mount, originals, preflight, resend, readStatus, recover, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null }) {
+  mount, originals, preflight, resend, readStatus, recover, isTargetIdle, onAccepted, onRecovered, onClose, returnFocus, pendingScope = null, pendingOwner = null }) {
   let hasImages = initialHasImages === true;
   const initialText = typeof text === 'string' ? text : '';
   const wrap = document.createElement('div');
@@ -327,13 +329,13 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   let busy = false;
   let composing = false;
   let baseline = null;
-  let baselineSettled = false;
+  let idleCheck = null;
   let baselinePromise = null;
   let unresolved = false;
   let needsBaselineRefresh = false;
   let lastRequest = null;
   let recoverButton = null;
-  let preflightState = 'pending'; // pending | ready | blocked | failed
+  let preflightState = 'pending'; // pending | ready | waiting | blocked
   let preserveDraft = false;
   /* 只有本编辑器真正持有的草稿才能回写。刷新后在同会话另一条消息上打开
    * 编辑器时，它会接回原 requestId 以便恢复，但那不等于接管原草稿：关闭
@@ -355,7 +357,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
   };
   const syncSubmit = () => {
     const blank = !textarea.value.trim() && !hasImages;
-    submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'failed' || blank;
+    submit.disabled = closed || busy || unresolved || preflightState === 'blocked' || preflightState === 'waiting' || blank;
     cancel.disabled = closed || busy;
     textarea.readOnly = busy;
   };
@@ -377,8 +379,15 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     syncSubmit();
   };
 
+  const checkAvailability = result => {
+    if (result.canEdit === true) return true;
+    preflightState = isTargetIdle && TEMPORARY_BUSY.has(result.reason) ? 'waiting' : 'blocked';
+    setStatus(errorText(result.reason), 'error');
+    syncSubmit();
+    return false;
+  };
+
   const captureBaseline = result => {
-    baselineSettled = true;
     /* 刷新后原 requestId 仍在持久化记录里。后端说明锁还没释放时，
      * 把它接回编辑器，提供“重新同步会话状态”入口，而不是让用户面对
      * 一个无法解除的忙状态。Classic 与 Runtime 的 preflight 形状不同，
@@ -433,12 +442,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     }
     if (result.hasImages === true) hasImages = true;
     setWarning(result.hasToolsAfter === true);
-    if (result.canEdit === false) {
-      preflightState = 'blocked';
-      setStatus(errorText(result.reason) || '当前无法编辑这条消息。', 'error');
-      syncSubmit();
-      return false;
-    }
+    if (!checkAvailability(result)) return false;
     preflightState = 'ready';
     setStatus('', '');
     syncSubmit();
@@ -460,13 +464,27 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       syncSubmit();
       return false;
     }
-    if (result.canEdit === false) {
-      preflightState = 'blocked';
-      setStatus(errorText(result.reason) || '当前无法编辑这条消息。', 'error');
-      syncSubmit();
-      return false;
-    }
-    return true;
+    return checkAvailability(result);
+  };
+
+  /* 空闲只触发只读预检，不证明可提交。每个空闲窗口最多查一次；若重新
+   * 忙碌、切换或关闭，迟到的结果不能解锁。只验证原基线，绝不重新回填。 */
+  const refreshAvailability = async () => {
+    if (closed || busy || unresolved || preflightState !== 'waiting') return;
+    if (!isTargetIdle()) { idleCheck = null; return; }
+    if (idleCheck) return;
+    const check = {};
+    idleCheck = check;
+    let result;
+    try { result = await preflight({ userIndex: baseline.userIndex, kind }); }
+    catch { result = { ok: false, code: 'pi_request_failed' }; }
+    if (closed || idleCheck !== check) return;
+    if (!isTargetIdle()) { idleCheck = null; return; }
+    if (!verifyBaseline(result)) return;
+    idleCheck = null;
+    preflightState = 'ready';
+    setStatus('', '');
+    syncSubmit();
   };
 
   const applyPreflight = result => baseline ? verifyBaseline(result) : captureBaseline(result);
@@ -600,6 +618,13 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
       /* 首次预检可能还在飞；必须等它落定并锁定目标，不能拿提交时的投影
        * 临时生成一个新的目标。 */
       if (!baseline && baselinePromise) await baselinePromise;
+      if (closed) return;
+      if (preflightState === 'waiting') {
+        busy = false;
+        syncSubmit();
+        void refreshAvailability();
+        return;
+      }
       if (needsBaselineRefresh) {
         const refreshed = await preflight({ userIndex: baseline?.userIndex ?? userIndex, kind });
         const priorEntryId = baseline?.entryId || null;
@@ -610,6 +635,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
           }
           busy = false;
           syncSubmit();
+          void refreshAvailability();
           return;
         }
         needsBaselineRefresh = false;
@@ -627,6 +653,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
         if (!verifyBaseline(fresh)) {
           busy = false;
           syncSubmit();
+          void refreshAvailability();
           return;
         }
       }
@@ -732,6 +759,7 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
     isBusy: () => busy,
     isClosed: () => closed,
     applyPreflight,
+    refreshAvailability,
     setStatus,
     setWarning,
     submit: submitEdit,
@@ -748,7 +776,11 @@ function build({ text, kind, userIndex, hasImages: initialHasImages, imageStateK
    * 事务唯一的目标身份来源。 */
   baselinePromise = Promise.resolve()
     .then(() => preflight({ userIndex, kind }))
-    .then(result => { if (!closed) captureBaseline(result); })
+    .then(result => {
+      if (closed) return;
+      captureBaseline(result);
+      void refreshAvailability(); // 首次忙碌回执可能比空闲通知更晚。
+    })
     .catch(() => { if (!closed) captureBaseline({ ok: false, code: 'pi_request_failed' }); });
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : (fn => setTimeout(fn, 0));
   raf(() => { if (!closed) textarea.focus(); });

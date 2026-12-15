@@ -2197,7 +2197,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     const textEl = row.querySelector('.rtc-history-user-text');
     const actions = row.querySelector('.message-actions');
     let pendingRef = null;
-    return openMessageEditor({
+    const view = viewOf(conversationId);
+    const editor = openMessageEditor({
       text: block.text,
       userIndex: block.userIndex,
       hasImages: block.hasImages === true,
@@ -2212,6 +2213,14 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       returnFocus: actions?.querySelector('.message-edit'),
       pendingScope: { kind: 'runtime', conversationId, backendInstance: owner.backendInstance },
       pendingOwner: owner,
+      isTargetIdle: () => {
+        const transport = getRuntimeTransport();
+        return alive && active && id === conversationId && row.isConnected && !view.history && !view.pendingStop
+          && transport.online && !transport.recovering && record.item.lifecycle === 'ready'
+          && record.item.activity === 'idle' && !record.approvals.length && !isRuntimeCompacting(record)
+          && currentEditBlock(record, owner, block);
+      },
+      onClose: () => { view.messageEditor = null; },
       preflight: ({ kind }) => preflightRuntimeMessage(record, owner, block, kind),
       resend: async payload => {
         if (!currentEditBlock(record, owner, block)) return { ok: false, code: 'stale_history' };
@@ -2246,6 +2255,8 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
         refreshRuntimeViews();
       },
     });
+    if (editor) view.messageEditor = editor;
+    return editor;
   }
 
   async function regenerateRuntimeTurn(button, userIndex, record, notify) {
@@ -3771,6 +3782,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
       }
     }
     renderedId = id;
+    void view.messageEditor?.refreshAvailability();
     /* 断线只锁定发送/停止，草稿仍可继续编辑并持久化。 */
     input.disabled = !channelCurrent();
     input.readOnly = awaitingDraftReview || Boolean(view.pendingSteer);

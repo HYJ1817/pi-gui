@@ -283,6 +283,166 @@ test('history view groups authorized blocks, reveals precise search hits, and fe
   assert.match(output.textContent, /new live task/);
 });
 
+async function runningEdit(t, suffix) {
+  const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), {
+    url: 'http://fixture.invalid/', pretendToBeVisual: true,
+  });
+  const w = dom.window, d = w.document;
+  for (const key of ['window', 'document', 'localStorage', 'HTMLElement', 'Event', 'CustomEvent',
+    'Node', 'MutationObserver']) global[key] = key === 'window' ? w : w[key];
+  global.requestAnimationFrame = w.requestAnimationFrame.bind(w);
+  global.cancelAnimationFrame = w.cancelAnimationFrame.bind(w);
+  const { createRuntimeConversation } = await import('../public/runtime-conversation.js');
+  const { seedRuntimeSnapshot, observeRuntimeFrame, refreshRuntimeViews } = await import('../public/runtime-state.js');
+  const { closeMessageEditor } = await import('../public/ui/message-edit.js');
+  const a = owner('edit-A-' + suffix), b = owner('edit-B-' + suffix);
+  const busyItem = o => ({ ...liveItem(o), activity: 'running' });
+  seedRuntimeSnapshot({ backendInstance: a.backendInstance, items: [busyItem(a), busyItem(b)] });
+  const preflights = [], sends = [];
+  const target = { ok: true, canEdit: true, sessionId: a.sessionId, userIndex: 0, text: 'original',
+    entryId: 'u1', parentId: null, leafId: 'a1', hasImages: false, hasToolsAfter: true };
+  const blocked = { ...target, canEdit: false, reason: 'runtime_busy' };
+  global.fetch = async (_, options) => {
+    const body = options?.body ? JSON.parse(options.body) : null;
+    if (body?.action === 'edit-preflight') {
+      const reply = defer();
+      preflights.push({ ...reply, body });
+      return { ok: true, json: () => reply.promise };
+    }
+    if (body?.action === 'edit-resend') sends.push(body);
+    return { ok: true, json: async () => ({ ok: true, newEntryId: 'new', userIndex: 0 }) };
+  };
+  const host = d.createElement('div');
+  d.body.append(host);
+  const view = createRuntimeConversation({ host });
+  t.after(() => { closeMessageEditor(); view.dispose(); w.close(); });
+  view.show(a.conversationId);
+  const tick = () => new Promise(resolve => setImmediate(resolve));
+  const emit = (o, seq, event) => assert.equal(observeRuntimeFrame(frame(o, seq, event)), true);
+  const state = (o, revision, activity) => assert.equal(observeRuntimeFrame({
+    type: 'runtime_state', owner: o, item: { ...liveItem(o), revision, activity },
+  }), true);
+  const message = { role: 'user', content: 'original' };
+  emit(a, 1, { type: 'message_start', message });
+  emit(a, 2, { type: 'message_end', message });
+  emit(a, 3, { type: 'agent_start' });
+  const open = host.querySelector('button.message-edit');
+  open.click();
+  await tick();
+  await new Promise(resolve => w.requestAnimationFrame(resolve));
+  const input = host.querySelector('.message-edit-input');
+  const submit = host.querySelector('.message-edit-submit');
+  const status = host.querySelector('.message-edit-status');
+  const settle = () => emit(a, 4, { type: 'agent_settled' });
+  return { w, d, view, host, open, input, submit, status, target, blocked, preflights, sends,
+    a, b, state, settle, tick, seedRuntimeSnapshot, refreshRuntimeViews };
+}
+
+test('Runtime rechecks a busy message edit in place only after its own idle transition', async t => {
+  const { w, d, view, host, input, submit, status, target, blocked, preflights, sends,
+    a, b, state, settle, tick, refreshRuntimeViews } = await runningEdit(t, 'success');
+  preflights[0].resolve(blocked);
+  await tick();
+  assert.equal(submit.disabled, true);
+  assert.match(status.textContent, /正在生成/);
+  input.value = '我的新草稿';
+  input.dispatchEvent(new w.Event('input', { bubbles: true }));
+  input.setSelectionRange(1, 3);
+  state(b, 2, 'idle');
+  settle();
+  await tick();
+  assert.equal(preflights.length, 1, 'neither a parallel idle nor settlement alone authorizes a retry');
+  state(a, 2, 'idle');
+  refreshRuntimeViews();
+  view.draw();
+  await tick();
+  assert.equal(preflights.length, 2, 'the idle edge schedules just one read-only check');
+  assert.equal(submit.disabled, true, 'idle alone cannot unlock the editor');
+  assert.equal(input.readOnly, false);
+  assert.deepEqual(preflights[1].body, preflights[0].body);
+  preflights[1].resolve(target);
+  await tick();
+  assert.equal(host.querySelector('.message-edit-input'), input);
+  assert.equal(d.activeElement, input);
+  assert.deepEqual([input.value, input.selectionStart, input.selectionEnd], ['我的新草稿', 1, 3]);
+  assert.equal(host.querySelector('.message-edit-warning').hidden, false);
+  assert.equal(submit.disabled, false);
+  assert.equal(status.textContent, '');
+  assert.equal(sends.length, 0);
+  submit.click();
+  await tick();
+  assert.equal(preflights.length, 3, 'an explicit submit must still verify the original target');
+  preflights[2].resolve(target);
+  await tick();
+  assert.equal(sends.length, 1);
+  assert.deepEqual(sends[0].owner, a);
+  assert.equal(sends[0].edit.text, '我的新草稿');
+  assert.equal(sends[0].edit.expectedEntryId, 'u1');
+  assert.equal(sends[0].edit.expectedLeafId, 'a1');
+});
+
+test('late busy preflight and repeated idle edges cannot switch edit targets or replace the draft', async t => {
+  const { a, input, status, submit, target, blocked, preflights, sends, state, settle, tick } = await runningEdit(t, 'late');
+  input.value = 'typed before the busy result';
+  settle();
+  state(a, 2, 'idle');
+  preflights[0].resolve(blocked);
+  await tick();
+  assert.equal(preflights.length, 2, 'a late busy result must not miss the idle edge');
+  state(a, 3, 'running');
+  state(a, 4, 'idle');
+  await tick();
+  assert.equal(preflights.length, 3);
+  preflights[1].resolve(target);
+  await tick();
+  assert.equal(submit.disabled, true, 'a superseded success cannot unlock a later idle window');
+  preflights[2].resolve({ ...target, leafId: 'changed' });
+  await tick();
+  assert.match(status.textContent, /历史已经变化/);
+  state(a, 5, 'running');
+  state(a, 6, 'idle');
+  await tick();
+  assert.equal(preflights.length, 3, 'stale history is not a transient busy reason');
+  assert.equal(submit.disabled, true);
+  assert.equal(input.value, 'typed before the busy result');
+  assert.equal(sends.length, 0);
+});
+
+test('cancelling a busy recheck returns focus and fences its late reply from a replacement editor or backend', async t => {
+  const { a, d, w, input, open, host, target, blocked, preflights, sends, state, settle, tick,
+    seedRuntimeSnapshot } = await runningEdit(t, 'cancel');
+  preflights[0].resolve(blocked);
+  await tick();
+  settle();
+  state(a, 2, 'idle');
+  await tick();
+  assert.equal(preflights.length, 2);
+  input.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+  assert.equal(d.activeElement, open);
+  assert.equal(input.isConnected, false);
+  state(a, 3, 'running');
+  open.click();
+  await tick();
+  preflights[2].resolve(blocked);
+  const replacement = host.querySelector('.message-edit-input');
+  const submit = host.querySelector('.message-edit-submit');
+  replacement.value = 'another edit';
+  preflights[1].resolve(target);
+  await tick();
+  assert.equal(submit.disabled, true);
+  assert.equal(replacement.value, 'another edit');
+  state(a, 4, 'idle');
+  await tick();
+  assert.equal(preflights.length, 4);
+  const next = { ...a, backendInstance: 'replacement' };
+  seedRuntimeSnapshot({ backendInstance: next.backendInstance, items: [liveItem(next)] });
+  preflights[3].resolve(target);
+  await tick();
+  assert.equal(preflights.length, 4);
+  assert.equal(submit.disabled, true);
+  assert.equal(sends.length, 0);
+});
+
 test('restored tool order is adopted only when it matches the native tool sequence', async t => {
   const dom = new JSDOM(fs.readFileSync(path.join(__dirname, '../public/index.html'), 'utf8'), {
     url: 'http://fixture.invalid/', pretendToBeVisual: true,
