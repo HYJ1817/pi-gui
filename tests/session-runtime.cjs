@@ -122,6 +122,9 @@ rl.on('line',line=>{const c=JSON.parse(line);
     }});
     await check('真实 RPC 写入之前恰好执行一次同步持久化钩子',()=>assert.equal(beforeSendCalls,1));
     await b.send({ type: 'prompt', id: 'same', message: 'B' }); await until(() => aEvents.some(e => e.type === 'agent_start') && bEvents.some(e => e.type === 'agent_start'));
+    // agent_start precedes the fixture's RPC response on each child.
+    await until(() => [aEvents,bEvents].every(events =>
+      events.some(event => event.type === 'response' && event.id === 'same')));
     await check('同 id 事件仍在独立发布闭包', () => { assert.equal(aEvents.filter(e => e.type === 'response' && e.id === 'same').length, 1); assert.equal(bEvents.filter(e => e.type === 'response' && e.id === 'same').length, 1); });
     await until(() => aEvents.some(e => e.type === 'extension_ui_request') && bEvents.some(e => e.type === 'extension_ui_request'));
     await check('真实 RPC 两条输出、Token 与相同 tool/request ID 不串线', () => {
