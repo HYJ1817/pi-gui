@@ -36,8 +36,8 @@ export function openCollabPanel({ replace = false } = {}) {
 /* Only this adapter holds the current server snapshot. Canvas emits intents;
  * request failures preserve that snapshot, and context changes synchronously
  * remove it before any pending response can repaint or enable a new owner.
- * Z4-3：Agent 建议轮询使用独立序号与 busy 旁路，不会让用户请求的迟到响应
- * 被误判为过期，也不与用户操作争用 busy。 */
+ * Agent 建议查询独立于用户编辑，每个面板同时只允许一个查询在途。
+ * 与生成请求交错时，由服务端回执确认查询结果所属的生成任务。 */
 export function mountCollabPanel(host,view) {
   const captured=context();
   const help=createHelpIcon({
@@ -62,8 +62,8 @@ export function mountCollabPanel(host,view) {
   const source=node('p','collab-panel-source','Agent 建议来源尚未接入；当前支持用户编辑与保存。');
   agentRow.hidden=source.hidden=true;
   body.append(status,controls,agentRow,canvasHost,productivityHost,proposalHost,source);host.append(head,body);
-  let alive=true,invalid=false,busy=false,generating=false,sequence=0,pollSequence=0,snapshot=null,canvas=null,productivity=null,proposal=null;
-  let polling=null,pollPending=false,lastInstruction='';
+  let alive=true,invalid=false,busy=false,generating=false,sequence=0,snapshot=null,canvas=null,productivity=null,proposal=null;
+  let polling=null,pollPending=null,lastInstruction='';
   let waitingForHistory=false;
   let editorToClose = null;
   const confirmationOwner=crypto.randomUUID();
@@ -150,12 +150,12 @@ export function mountCollabPanel(host,view) {
     proposal.update({document:doc,proposal:snapshot.proposal??null,preview:snapshot.preview??null,busy,error,readOnly:!current()});
   }
   /* ---------- Z4-3：Agent 建议生成与轮询 ----------
-   * 轮询只在「生成终局」或「拾取到建议」时停止；idle 继续轮询，
-   * 因为 generate 返回成功时 Pi 的 run 往往尚未产出任何事件。 */
+   * 通道接收 prompt 之前已登记运行中的任务。若此时重开面板，通道拒绝后
+   * 任务会被直接移除，下一次查询能确认空闲，但没有一次性失败通知。 */
   function stopPolling(){ if(polling!==null){window.clearInterval(polling);polling=null;} }
   function releaseEditor({ deferClose = false } = {}) {
     invalid = true;
-    sequence++; pollSequence++;
+    sequence++;
     stopPolling();
     busy = generating = waitingForHistory = false;
     // While Git or the native history is unavailable, even `close` cannot be
@@ -198,27 +198,41 @@ export function mountCollabPanel(host,view) {
     offerReopenAfterHistory();
     return true;
   }
-  function startPolling(){ stopPolling(); polling=window.setInterval(()=>void pollStatus(),1500); }
+  function startPolling(){ if(polling===null)polling=window.setInterval(()=>void pollStatus(),1500); }
   async function pollStatus() {
     if(!current()||busy||pollPending)return false;
-    pollPending=true;
+    pollPending = { generate: null };
     try {
-      const myPoll = ++pollSequence, editorId = snapshot?.editorId, requestSequence = sequence;
+      const editorId = snapshot?.editorId, requestSequence = sequence;
       const result=await collabDocumentAction({action:'proposal_status',editorId,expectedRevision:snapshot?.document?.revision??null},captured.headers);
-      if (!current() || myPoll !== pollSequence || editorId !== snapshot?.editorId) return false;
+      // 先发查询也可能先读走新任务的一次性终态。只有受理回执或已有
+      // 任务的拒绝回执能确认归属，普通拒绝保留原错误并丢弃旧查询。
+      if (pollPending.generate) {
+        const receipt = await pollPending.generate;
+        if (!receipt?.attemptId || result?.attemptId !== receipt.attemptId) return false;
+      }
+      if (!current() || editorId !== snapshot?.editorId) return false;
       if (!result?.ok && requestSequence !== sequence) return false;
       if(showBlockedEditor(result))return false;
       if(!result?.ok){stopPolling();generating=false;reload.hidden=false;render(result?.error||'建议状态查询失败。');return false;}
       if(result.generating){generating=true;render();return true;}
       const generation=result.generation||null;
       const proposalId=generation?.proposalId??result.proposal?.proposalId??null;
-      if(proposalId&&busy)return true;
-      if(generation){stopPolling();generating=false;}
-      if(generation?.state==='failed'){render(generation.error||'生成失败，请重试。');return false;}
-      if(proposalId){stopPolling();void request('preview',{proposalId});return false;}
-      render();
+      if (generation?.state === 'failed') {
+        stopPolling(); generating = false;
+        render(generation.error || '生成失败，请重试。');
+        return false;
+      }
+      if (proposalId && busy) return true;
+      if (proposalId) {
+        stopPolling(); generating = false;
+        void request('preview', {proposalId});
+      } else if (generating && result.generating === false) {
+        stopPolling(); generating = false;
+        render('当前没有进行中的生成任务，请重试。');
+      }
       return false;
-    } finally { pollPending=false; }
+    } finally { pollPending = null; }
   }
   async function regenerate() {
     if(!alive||busy||generating||!snapshot?.editorId)return;
@@ -241,16 +255,22 @@ export function mountCollabPanel(host,view) {
   instruction.addEventListener('keydown',event=>{if(event.key==='Enter'&&!generateBtn.disabled)generateBtn.onclick();});
   async function request(action,extra={}) {
     if(!current()||busy)return;
-    // A cancelled generation can still have a successful status reply in
-    // flight. Only a new generation supersedes that mailbox, ordinary edits
-    // must still receive a proposal delivered just once.
-    if (action === 'generate') pollSequence++;
     const requestSequence=++sequence;
     const payload=action==='open'?{action}:{action,editorId:snapshot?.editorId,expectedRevision:snapshot?.document?.revision??null,...extra};
     busy=true;render();
-    const result=await collabDocumentAction(payload,captured.headers);
+    const response = collabDocumentAction(payload,captured.headers);
+    if (action === 'generate' && pollPending) pollPending.generate = response;
+    const result = await response;
     if(!current()||requestSequence!==sequence){if(action==='open'&&result?.ok)closeEditor(result.editorId);return;}
     busy=false;
+    if (action === 'generate' && ((result?.ok && result.generating) || result?.code === 'collab_generation_active')) {
+      if (result.ok) snapshot = result;
+      generating = true;
+      render(result.error);
+      startPolling();
+      void pollStatus();
+      return;
+    }
     if(!result?.ok) {
       if(showBlockedEditor(result))return;
       if (action === 'open' || result?.network || result?.code === 'collab_conflict') blockedPanels.add(view);
@@ -264,8 +284,7 @@ export function mountCollabPanel(host,view) {
     }
     if (action === 'open') blockedPanels.delete(view);
     snapshot=result;render();
-    if(action==='generate'&&result.generating){generating=true;startPolling();void pollStatus();}
-    else if(action==='open'&&result.proposalSourceAvailable){void pollStatus().then(stillGenerating=>{if(stillGenerating&&current())startPolling();});}
+    if(action==='open'&&result.proposalSourceAvailable){void pollStatus().then(stillGenerating=>{if(stillGenerating&&current())startPolling();});}
   }
   function invalidate(event) {
     if (!alive) return;
