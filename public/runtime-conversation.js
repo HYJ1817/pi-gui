@@ -1631,7 +1631,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
             : runtimeActionNotice(result) || '发送未获确认，草稿已保留。';
       }
     } catch {
-      view.notice = '发送未获确认，草稿已保留。';
+      if (alive && store.backendEpoch() === backendEpoch && !controller.signal.aborted) {
+        view.notice = '发送未获确认，草稿已保留。';
+      }
     } finally {
       if (armedId) fallback?.submissionResult?.(target, armedId, false);
       view.submitController = null;
@@ -1768,7 +1770,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
     if (view.pendingHistory) return;
     if (expectedLocator) view.history = null;
     view.locateNotice = '';
-    const record = store.get(target), stamp = historyStamp(record);
+    const record = store.get(target), stamp = historyStamp(record), backendEpoch = store.backendEpoch();
     view.historyRecord = record; view.historyStamp = stamp;
     view.historyLocator = expectedLocator && { ...expectedLocator };
     view.autoHistoryOrdinary = ordinary === true;
@@ -1784,6 +1786,7 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           ? !matchesLocator(latest.item, expectedLocator) || (latest.owner && !latest.needsNativeHistory)
           : latest !== record || historyStamp(latest) !== stamp)) return;
       if (result?.ok === false) {
+        if (store.backendEpoch() !== backendEpoch) return;
         if (channel) view.notice = '暂时无法读取子会话历史，请刷新记录重试。';
         else view.notice = result.code === 'history_unavailable' ? '这条会话没有可读的历史（原生记录已失效），只能新建会话。' : '读取历史失败。';
         return;
@@ -1822,7 +1825,9 @@ export function createRuntimeConversation({ host, onNotice = () => {}, onTitle =
           : null;
       }
     } catch {
-      if (alive && view.historyToken === token) view.notice = channel ? '暂时无法读取子会话历史，请刷新记录重试。' : '读取历史失败。';
+      if (alive && view.historyToken === token && store.backendEpoch() === backendEpoch) {
+        view.notice = channel ? '暂时无法读取子会话历史，请刷新记录重试。' : '读取历史失败。';
+      }
     }
     finally {
       if (view.historyToken === token) {
